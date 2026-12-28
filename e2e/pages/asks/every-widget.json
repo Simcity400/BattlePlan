@@ -1,0 +1,27 @@
+{
+ "about": "Every widget of each category, all on one page: each is shown, takes a press, opens its own settings, closes them by Escape, and draws its data or says why not",
+ "from": ["acceptance.rs every_widget_on_overview", "acceptance.rs every_widget_on_politics", "acceptance.rs every_widget_on_diplomacy", "acceptance.rs every_widget_on_economy", "acceptance.rs every_widget_on_research", "acceptance.rs every_widget_on_army", "acceptance.rs every_widget_on_air", "acceptance.rs every_widget_on_navy", "acceptance.rs every_widget_on_occupation", "acceptance.rs every_widget_on_intelligence"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"for": "category", "in": "$([category for category in defaults.categories])", "do": [
+    {"fresh": "$(category)"},
+    {"check": ["views = [view for view in defaults.categories[category] if view != 'map/default']"]},
+    {"pages": {"front": ["army-size/lines"], "$(category)": "$(views)"}},
+    {"play": [{"opened": "$(campaign)"}, {"resize": [1280, 3200]}, [2, "settle", 2], [{"app": {"Pages": {"Show": "$(category)"}}}, 2, "settle", 1, "settle", 1, "settle", 1, "settle", 2]], "points": true,
+     "so": [
+      "it.app.page.id == category",
+      "tall = max(3200, int(max([drawn.rect[3] for drawn in it.dashboard.widgets])) + 201)"]},
+    {"play": [{"opened": "$(campaign)"}, {"resize": [1280, "$(tall)"]}, [2, "settle", 2], [{"app": {"Pages": {"Show": "$(category)"}}}, 2, "settle", 1, "settle", 1, "settle", 1, "settle", 2]], "points": true,
+     "so": [
+      "probe = it",
+      "len(it.dashboard.widgets) == len(views) and all(drawn.hidden is False for drawn in it.dashboard.widgets)",
+      "sorted(each.kind + '/' + each.view for each in it.app.page.widgets) == sorted(views)"]},
+    {"play": [{"opened": "$(campaign)"}, {"resize": [1280, "$(tall)"]}, [2, "settle", 2], [{"app": {"Pages": {"Show": "$(category)"}}}, 2, "settle", 1, "settle", 1, "settle", 1, "settle", 2], "$*([step for drawn in probe.dashboard.widgets for step in ({'move': middle(drawn.shown)}, 2, {'click': middle(drawn.shown)}, 1, {'key': 'shift+F10'}, 2, {'snapshot': 'open' + str(drawn.placement)}, {'key': 'Escape'}, 2)])", {"draw": true}, 1, {"snapshot": "done"}], "points": true,
+     "so": [
+      "opened = {drawn.placement: read_json(f'{run}/open{drawn.placement}.json') for drawn in probe.dashboard.widgets}",
+      "all(opened[drawn.placement].popover == drawn.placement and on(opened[drawn.placement], drawn.name + ' · Widget Settings') for drawn in probe.dashboard.widgets)",
+      "all(drawn.placement in it.releases for drawn in probe.dashboard.widgets) and done.popover is None",
+      "all(drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason.strip() for drawn in done.dashboard.widgets)",
+      "all(not drawn.faults for drawn in done.dashboard.widgets)"]}]}
+ ]
+}

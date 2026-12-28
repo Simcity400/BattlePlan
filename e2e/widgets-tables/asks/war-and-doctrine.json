@@ -1,0 +1,65 @@
+{
+ "about": "Pick the Spanish Civil War on both War Contribution views. Compare both breakdowns and the named doctrine shared by the British faction at the same hour.",
+ "from": [],
+ "recordings": {"campaign":"long8"},
+ "steps": [
+  {
+   "pages": {
+    "fixture": [
+     {"view":"war-contribution/measure","cell":["0",0,"1/3",10]},
+     {"view":"war-contribution/sides","cell":["1/3",0,"1/3",10]},
+     {"view":"faction-pooled-strength/doctrine","options":{"country":{"Country":"ENG"}},"cell":["2/3",0,"1/3",10]}
+    ]
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    1,
+    "settle",
+    1,
+    {"until-snapshot":{"at":"/dashboard/widgets/2/body","is":"picture","seconds":600}},
+    {"settled":"offered"},
+    {"click":[500,286]},
+    4,
+    {"move":[125,82]},
+    2,
+    "settle",
+    4,
+    {"click":[1060,286]},
+    4,
+    {"move":[125,82]},
+    4,
+    {"settled":"picked"}
+   ],
+   "size": "1920x555",
+   "so": [
+    "it.app.playback.hour == 60820000 and it.app.header_countries[0].tag == 'GER'",
+    "all(widget(offered, n).body == 'choose' and widget(picked, n).body == 'picture' for n in (1, 2))",
+    "placed = picked.documents.layouts.pages[0].layouts[0].placements",
+    "[p.options.war.Row for p in placed[:2]] == ['60771605.0', '60771605.0']",
+    "placed[2].options.country.Country == 'ENG' and widget(picked, 3).body == 'picture'",
+    "rows = lambda n: [[p.role, p.name, p.value, p.hour] for p in parts(picked, n) if p.hour is not None and p.role in ('Row', 'Cell', 'ListItem', 'Series')]",
+    "all(any(value for role, label, value, hour in rows(n)) for n in (1, 2))",
+    "any(label and role == 'ListItem' for role, label, value, hour in rows(3))"
+   ]
+  },
+  {
+   "kept": "war-and-doctrine",
+   "is": {
+    "war-contribution/measure": "$(rows(1))",
+    "war-contribution/sides": "$(rows(2))",
+    "faction-pooled-strength/doctrine": "$(rows(3))"
+   },
+   "digest": true
+  }
+ ]
+}

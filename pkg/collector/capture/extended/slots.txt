@@ -1,0 +1,3 @@
+UnitsReport what the units say for status.json, as text
+UnitsReportWanted whether somebody has asked for it since the last one was made
+TellingHour what the jobs of the hour that is being told all look at

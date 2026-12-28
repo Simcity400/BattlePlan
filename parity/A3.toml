@@ -1,0 +1,9 @@
+unit = "A3"
+folders = ["pkg/app/pages"]
+note = "Written ahead: there are no cases yet, and nothing was compared. The places to look at first stand in the unit's notes."
+
+[[allowed]]
+where = "theme editor: the stops of the keyboard at a colour"
+why = "theme_editor.rs makes the whole row a control and says nothing of it, and its name another one: Tab stops twice at every colour, first at something without a name. Ours stops at the name; the pointer still presses the whole row."
+approved = true
+agreed = "2026-12-25"

@@ -1,0 +1,153 @@
+/// How whatever happens elsewhere reaches the task that draws, and how that task sleeps.
+///
+/// It sleeps on ONE list, `window.Told`, which the desktop fills by itself: so a move of the pointer goes from the system to the picture by one hop. Whoever else has something puts it into
+/// `made` and then lays a word for nobody into the first list, which wakes it. Nobody asks again and again whether there is something, and nobody spins.
+namespace app.turn
+
+/// The number of no window: `Told.Redraw` for it is how somebody else than the desktop wakes the task.
+pub const NOBODY: window.Id = window.Id { number: 0 }
+/// The same for whoever only rang: an agent that asks something, a second launch. He is answered at once, and no picture is made for it.
+const BELL: window.Id = window.Id { number: 0xffff_ffff }
+/// The app's window and the map's own.
+pub const MAIN: window.Id = window.Id { number: 1 }
+pub const POPOUT: window.Id = window.Id { number: 2 }
+/// The controls over a full-screen map, where the system wants a window of its own for them.
+pub const CONTROLS: window.Id = window.Id { number: 3 }
+
+/// Both lists. Made by `main` before any task and lent to all of them. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+///
+/// `held`: what `wait` took out while it slept, for `next_told`. `is_awake`: a word for nobody lies in `told` already, so no second one is needed. `is_rung`: a bell since the last check of the desks. `keeper`: a sink of `told` in a box of
+/// `std.hot`; without it that list would close for good when the desktop lets go of the last one, and nobody could wake the task any more.
+/// `order`: whether something of the screen is still missing, for whoever works ahead.
+/// `walks`: for the two who mount the game's files at an opening, the campaign's keeper and the map.
+/// `now`: pieces for the very next turn, also for one that moves the hour; `made`: all others.
+pub struct Inbox { priv told: std.sync.Channel<window.Told>, priv now: std.sync.Channel<Made>, priv made: std.sync.Channel<Made>, priv held: std.sync.Channel<window.Told>, priv is_awake: std.sync.Atomic<bool>, priv is_rung: std.sync.Atomic<bool>, priv keeper: u64, pub marks: sys.marks.Marks, pub order: sys.order.Order, pub holds: std.sync.Shared<MapHolds>, pub walks: content.layers.Walks }
+/// Tests and whoever measures nothing.
+pub fn Inbox.new() -> Inbox { Inbox.marked(false) }
+/// `is_on`: whether what took how long is written down (`sys.marks`).
+pub fn Inbox.marked(is_on: bool) -> Inbox {
+    let told = std.sync.Channel.unbounded<window.Told>()
+    let keeper: u64 = match move std.hot.try_box_new_shared<std.sync.Sink<window.Told>>(told.sink()) { .Ok(key) => key, .Err(sink) => { sink.release(); 0 } }
+    Inbox { told, now: std.sync.Channel.unbounded<Made>(), made: std.sync.Channel.unbounded<Made>(), held: std.sync.Channel.unbounded<window.Told>(), is_awake: std.sync.Atomic.new(false), is_rung: std.sync.Atomic.new(false), keeper, marks: sys.marks.Marks.new(is_on), order: sys.order.Order.new(), holds: std.sync.Shared.new(MapHolds.new()), walks: content.layers.Walks.new() }
+}
+/// After all tasks have ended. What still lies in it is thrown away, with what it holds of the card.
+pub fn Inbox.close(move inbox: Inbox) needs { std.sys.Fs, wgpu.Gpu } {
+    let Inbox { told, now, made, held, keeper, marks, holds, walks, .. } = move inbox
+    marks.close()
+    holds.release()
+    walks.close()
+    now.close_drain { move one => one.discard() }
+    made.close_drain { move one => one.discard() }
+    held.release()
+    if keeper != 0 {
+        let own = std.hot.box_into_inner<std.sync.Sink<window.Told>>(keeper)
+        own.release()
+    }
+    told.release()
+}
+/// For `window.Desk.open`, which fills it.
+pub fn Inbox.told(inbox: Inbox) -> view std.sync.Channel<window.Told> from { inbox } { inbox.told }
+
+/// Hands something over and wakes the task that draws. From any task, never waits; 0.3 us, or 5 us when the task slept.
+///
+///     inbox.put(.Changed { folder })
+pub fn Inbox.put(inbox: Inbox, move made: Made) {
+    match move inbox.made.send(move made) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => not_taken(move item) }
+    inbox.wake()
+}
+/// The same for what a drag shows: the card, an opening and its findings. A turn that moves the hour takes all of these in, and of the others only one. Each of the two
+/// lists keeps its order; what lies here comes before what lies there.
+pub fn Inbox.put_now(inbox: Inbox, move made: Made) {
+    match move inbox.now.send(move made) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => not_taken(move item) }
+    inbox.wake()
+}
+pub fn Inbox.put_card(inbox: Inbox, move card: OpenedCard) { inbox.put_now(.Card(.Ok(move card))) }
+/// The list has no limit and is closed only when nobody holds the inbox any more, so this never happens. A piece may not be dropped here: only the task that draws can give back what it
+/// holds of the card.
+priv fn not_taken(move made: Made) {
+    never()
+    not_taken(move made)
+}
+priv fn never() { assert false }
+/// Only wakes it, for whoever has put his news somewhere else: an update, an agent's want, a second launch.
+pub fn Inbox.wake(inbox: Inbox) { if !inbox.is_awake.swap(true, std.sync.Ordering.AcqRel) { let _ = inbox.told.send(.Redraw(NOBODY)) } }
+/// For `app.agent.Desk.wake_with` and `app.agent.instance.Door.new`, which ring a bell instead: a task that passes each ring on, until the channel is closed.
+pub fn Inbox.pass_on(inbox: Inbox, bell: std.sync.Channel<bool>) {
+    loop {
+        if (try bell.recv()) is .Err(_) { return }
+        inbox.ring()
+    }
+}
+fn Inbox.ring(inbox: Inbox) { if !inbox.is_rung.swap(true, std.sync.Ordering.AcqRel) { let _ = inbox.told.send(.Redraw(BELL)) } }
+fn Inbox.has_bell(inbox: Inbox) -> bool { inbox.is_rung.load(std.sync.Ordering.Acquire) }
+/// Before whoever rang is asked what he wants: from here on he rings anew. What else was heard meanwhile stays in its order; says whether somebody waits for the answer to any of it.
+fn Inbox.hear_bell(inbox: Inbox) -> bool {
+    let (count, is_waited_for) = (inbox.held.len(), false)
+    for _ in 0..count { if inbox.held.try_recv() is .Ok(told) {
+        if !(told is .Redraw(whose) && whose == BELL) {
+            is_waited_for = is_waited_for || is_awaited(told)
+            let _ = inbox.held.send(told)
+        }
+    } }
+    if inbox.has_bell() { let _ = inbox.is_rung.swap(false, std.sync.Ordering.AcqRel) }
+    is_waited_for
+}
+
+/// Sleeps until something comes, or so many seconds; nothing: as long as it takes. For the task that draws alone, and the only place where an app at rest is. False when the time was over.
+///
+/// `pace.wait` stands around it: it counts for no picture.
+pub fn Inbox.wait(inbox: Inbox, seconds: Option<f64>) -> bool {
+    if inbox.has_news() { return true }
+    let came: Option<window.Told> = match seconds {
+        .None => try inbox.told.recv()
+        .Some(limit) => inbox.told.recv_timeout(nanoseconds(limit)).ok()
+    }
+    let .Some(first) = came else { return false }
+    let _ = inbox.held.send(first)
+    true
+}
+/// Sleeps for so many nanoseconds, though something has come, until something comes that somebody waits for the answer to (`is_awaited`), and says whether it has. What came stays in its order.
+pub fn Inbox.wait_out(inbox: Inbox, left: u64) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now().saturating_add(left)
+    // What `wait` has taken out lies in the other list already.
+    let count = inbox.held.len()
+    let is_over = false
+    for _ in 0..count { if inbox.held.try_recv() is .Ok(told) {
+        is_over = is_over || is_awaited(told)
+        let _ = inbox.held.send(told)
+    } }
+    while !is_over {
+        let now = std.sys.Clock.now()
+        // What lies there once the time is over is looked at all the same.
+        let next: Option<window.Told> = if now < end { inbox.told.recv_timeout(end - now).ok() } else { inbox.told.try_recv().ok() }
+        let .Some(told) = next else { return false }
+        is_over = is_awaited(told)
+        let _ = inbox.held.send(told)
+    }
+    true
+}
+/// A day at most: whoever waits longer asks again, and no wish is too large for the clock.
+fn nanoseconds(seconds: f64) -> u64 { if seconds > 0.0 { (seconds.min(86_400.0) * 1e9).to_u64() } else { 0 } }
+/// Whether something lies in it. 20 ns: asked between two pieces of work that can wait.
+pub fn Inbox.has_news(inbox: Inbox) -> bool { inbox.told.len() != 0 || inbox.now.len() != 0 || inbox.made.len() != 0 || inbox.held.len() != 0 }
+/// How many pieces the other tasks have made that were not taken in yet, for `App.is_settled` and the group `resources` of a script's snapshot.
+pub fn Inbox.waiting(inbox: Inbox) -> u64 { inbox.now.len() + inbox.made.len() }
+
+/// The next word of the desktop, for `App.take_in` alone; what only woke the task is left out. First all of these, then `next_made`: whoever puts something in after the word that woke the
+/// task was taken wakes it anew, so nothing is ever left lying.
+fn Inbox.next_told(inbox: Inbox) -> Option<window.Told> {
+    loop {
+        // What `wait` took out first. It is a word like the others: one for nobody that came through there without its flag taken back, and nobody could wake the task any more.
+        let held: Option<window.Told> = inbox.held.try_recv().ok()
+        let next: Option<window.Told> = if held is .Some(_) { held } else { inbox.told.try_recv().ok() }
+        let .Some(told) = next else { return .None }
+        // Only the check of the desks acknowledges a bell, never a desktop event drain.
+        if told is .Redraw(whose) && whose == BELL { continue }
+        if !(told is .Redraw(whose) && whose == NOBODY) { return .Some(told) }
+        // Takes over what was put in before the word: a swap, for a plain store promises that to nobody.
+        let _ = inbox.is_awake.swap(false, std.sync.Ordering.AcqRel)
+    }
+}
+/// The next piece of the other tasks: first those that no turn may leave lying, then the rest.
+fn Inbox.next_for_now(inbox: Inbox) -> Option<Made> { match move inbox.now.try_recv() { .Ok(made) => .Some(move made), .Err(_) => .None } }
+fn Inbox.next_made(inbox: Inbox) -> Option<Made> { match move inbox.made.try_recv() { .Ok(made) => .Some(move made), .Err(_) => .None } }

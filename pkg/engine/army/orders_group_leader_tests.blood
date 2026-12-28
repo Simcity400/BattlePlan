@@ -1,0 +1,129 @@
+namespace engine.army
+
+const ALONE: u64 = 0x2000
+const NEWCOMER: u64 = 0x3000
+const FORMING: u64 = 0x5000
+const HIS_TEMPLATE: u64 = 0x6000
+const ALONE_HANDLE: u64 = (5u64 << 32) | 53
+const FORMING_HANDLE: u64 = (7u64 << 32) | 53
+const NEWCOMER_HANDLE: u64 = (3u64 << 32) | 4713
+const TEMPLATE_HANDLE: u64 = (4u64 << 32) | 52
+
+/// The table at `at` of the objects of one kind, which the word at `root` points to.
+fn Scene.registry(mut scene: Scene, root: exe.Rva, at: u64, objects: [(u64, u64)]) {
+    scene.global(root, [at])
+    let cells = at + 0x100
+    scene.u64(at + engine.equipment.ReferenceRegistry.ENTRIES, cells)
+    scene.u32(at + engine.equipment.ReferenceRegistry.COUNT.offset, objects.len().to_u32())
+    scene.u32(at + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    scene.u8(at + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    scene.u8(cells + 13 * 0x18 + 4, 255)
+    for (handle, pointer) in objects {
+        let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let cell = cells + (((hash >> 32) ^ hash) & 7) * 0x18
+        let distance: u8 = 1
+        while scene.bytes[cell + 4 - scene.base] != 0 {
+            cell += 0x18
+            distance += 1
+        }
+        scene.u8(cell + 4, distance)
+        scene.u64(cell + 8, handle)
+        scene.u64(cell + 16, pointer)
+    }
+}
+fn low_root(kind: u64) -> exe.Rva { exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8 } }
+fn Scene.date(mut scene: Scene, at: u64, hour: i32) {
+    scene.table(at, engine.parts.GameDate.VTABLE_RVA)
+    scene.i32(at + 8, hour)
+}
+
+/// An army whose new leader is held up for four days and has a headquarters to form for ten more.
+fn newcomer_scene() -> Scene {
+    let scene = Scene.new(0x1000, 0x1_2000)
+    for (at, handle, table) in [(ALONE, ALONE_HANDLE, OrdersGroup.VTABLE_RVA), (FORMING, FORMING_HANDLE, engine.parts.ArmyGroup.VTABLE_RVA)] {
+        scene.table(at, table)
+        scene.u64(at + 8, handle)
+        scene.u32(at + 0x3c, 1)
+    }
+    scene.u64(ALONE + 0x88, NEWCOMER)
+    scene.table(NEWCOMER, ArmyLeader.VTABLE_RVA)
+    scene.u64(NEWCOMER + UnitLeader.TYPE.offset, NEWCOMER_HANDLE)
+    scene.i32(NEWCOMER + 0xe84, 4)
+    scene.date(NEWCOMER + 0xea0, 1073)
+    scene.date(0x1000 + 0x460, 1000)
+    scene.u64(NEWCOMER + 0x1048, FORMING_HANDLE)
+    scene.u8(FORMING + 0x19a, 1)
+    scene.u64(FORMING + 0x190, TEMPLATE_HANDLE)
+    scene.table(HIS_TEMPLATE, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    scene.u64(HIS_TEMPLATE + 8, TEMPLATE_HANDLE)
+    scene.i32(HIS_TEMPLATE + 0x190, 1000)
+    scene.deployment(10, 3, 100_000)
+    scene.registry(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, 0x1_0000, [(NEWCOMER_HANDLE, NEWCOMER)])
+    scene.registry(low_root(53), 0x1_1000, [(ALONE_HANDLE, ALONE), (FORMING_HANDLE, FORMING)])
+    scene.registry(low_root(52), 0x1_2000, [(TEMPLATE_HANDLE, HIS_TEMPLATE)])
+    scene
+}
+/// The rules of forming a headquarters.
+fn Scene.deployment(mut scene: Scene, days: i64, minimum: i64, exponent: u64) {
+    scene.global(DEPLOY_DAYS_RVA, [days.to_u64()])
+    scene.global(DEPLOY_MIN_RVA, [minimum.to_u64()])
+    scene.global(REFERENCE_MANPOWER_RVA, [100_000_000])
+    scene.global(MANPOWER_EXPONENT_RVA, [exponent])
+}
+fn days_until(move image: engine.memory.Image) -> i32 fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let registry = engine.equipment.HeaderResolver {}
+        leader_enroute_days(0x1000, object<OrdersGroup>(ALONE), mut registry)?
+    }
+}
+
+test "a new leader waits for his own date and for his headquarters to form" {
+    let scene = newcomer_scene()
+    assert days_until(scene.image())? == 14
+    scene.i32(HIS_TEMPLATE + 0x190, 100)
+    assert days_until(scene.image())? == 7
+    scene.u8(FORMING + 0x19a, 0)
+    assert days_until(scene.image())? == 4
+    scene.date(NEWCOMER + 0xea0, 953)
+    assert days_until(scene.image())? == -1
+    scene.i32(NEWCOMER + 0xe84, 0)
+    assert days_until(scene.torn([0x1000 + 0x460, 0x1000 + 0x468]))? == 0
+    scene.u64(ALONE + 0x88, 0)
+    assert days_until(scene.torn([NEWCOMER, NEWCOMER + 0xe84]))? == 0
+}
+
+test "what is not known of one army hides neither its other values nor the next army" {
+    let scene = newcomer_scene()
+    scene.u8(ALONE + 0x19b, 255)
+    scene.i32(ALONE + 0x1c4, -7)
+    scene.u64(ALONE + 0x1b0, std.u64.MAX)
+    let roots: Vec<OrdersGroupRoot> = [OrdersGroupRoot { pointer: ALONE, handle: ALONE_HANDLE, country: 1 }, OrdersGroupRoot { pointer: FORMING, handle: FORMING_HANDLE, country: 1 }]
+    let none: Vec<u64> = []
+    for (holes, days, border, distance) in [
+        (none, Option<i32>.Some(14), Option<u8>.Some(1), Option<i32>.Some(-7)), ([NEWCOMER + 0xea0], .None, .Some(1), .Some(-7)), ([ALONE + 0x1b0], .Some(14), .None, .Some(-7))
+        ([ALONE + 0x1c4], .Some(14), .Some(1), .None), ([HIS_TEMPLATE + 0x190], .None, .Some(1), .Some(-7))
+    ] {
+        provide { engine.memory.Memory.Recorded(scene.torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let rows: Vec<CounterInputsRow> = []
+            OrdersGroup.walk_counter_inputs(0x1000, roots, .Rows(2), mut rows)?
+            assert rows.len() == 2
+            assert rows[0].group == ALONE_HANDLE && rows[0].withdrawing == 255
+            assert rows[0].leader_enroute_days == days && rows[0].border_war_presence == border && rows[0].hq_distance == distance
+            assert rows[1].group == FORMING_HANDLE && rows[1].leader_enroute_days == .Some(0)
+        }
+    }
+}
+
+fn days_for(rules: Scene, men: i32, holes: [u64]) -> Result<i32, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(rules.torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try deployment_days(men) }
+}
+test "forming takes the days of the rules, never fewer than the least" {
+    let scene = newcomer_scene()
+    assert days_for(scene, -1, []) == .Ok(10)
+    scene.deployment(5, -1, 0)
+    assert days_for(scene, 1, []) == .Ok(5)
+    scene.deployment(5, 7, 0)
+    assert days_for(scene, 1000, []) == .Ok(7)
+    scene.deployment(0, 7, 0)
+    assert days_for(scene, 500, [SITES.base + REFERENCE_MANPOWER_RVA.at]) == .Ok(0)
+}

@@ -1,0 +1,18 @@
+{
+ "about": "A field tells a screen reader the letters that stand in it, one piece below the field, while somebody types",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"press": "Archive"}, 20, {"snapshot": "archive"}, {"text": "east"}, 2],
+   "so": [
+    "any(p.role == 'TextInput' and p.label == 'Find A Campaign' and p.focused for p in archive.accessibility)",
+    "any(p.role == 'TextInput' and p.label == 'Find A Campaign' and p.focused and p['value'] == 'east' for p in it.accessibility)"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Go": {"Settings": "Appearance"}}}, 30, {"press": "Search Settings"}, 5, {"snapshot": "empty"}, {"text": "scale"}, 5, {"snapshot": "typed"}],
+   "so": [
+    "typed = read_json(f'{run}/typed.json')",
+    "tree = typed.accessibility",
+    "field = [at for at, part in enumerate(tree) if part.role == 'TextInput' and part.label == 'Search Settings'][0]",
+    "tree[field].focused and tree[field]['value'] == 'scale'",
+    "[part['value'] for part in tree if part.role == 'TextRun' and part.depth == tree[field].depth + 1] == ['scale']"]}
+ ]
+}

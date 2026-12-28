@@ -1,0 +1,130 @@
+/// Marks which tables the recorder read in an hour. Most follow a schedule, so only what departs from it is written down.
+namespace record.write.hours
+
+/// The name of the table, one of the recorder's own. Its key is the number of the table that was read or not. The first cell says
+/// whether it was read, the second whether all its rows were, of a table that is read in slices.
+pub const READS: str = "recorder.reads"
+
+/// The declaration of the log.
+fn reads_table(mut writer: record.write.Writer) -> record.file.TableDirectory { own_log(mut writer, READS, [.Number, .Number]) }
+
+/// A log that the recorder keeps for itself.
+fn own_log(mut writer: record.write.Writer, name: str, kinds: [record.file.ColumnKind]) -> record.file.TableDirectory {
+    let form = writer.form(record.file.Form { name: name.clone(), kind: LOG, carry: 0, seed: SEED_RUN, carry_table: true, version: 0, derived: false })
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = []
+    for at in 0..kinds.len() { columns.push((.Value(at.to_u16()), kinds[at], 2)) }
+    record.write.table_of(.Carry(form), .Log, columns)
+}
+
+/// What a form's declaration says of a log and of a table of points, and that it begins anew in each run.
+const LOG: u8 = 1
+const POINTS: u8 = 3
+const SEED_RUN: u8 = 0
+
+/// A table whose reads are watched.
+@derive(Copy)
+priv struct Watched {
+    store: u64
+    id: u16
+    refresh: record.file.Refresh
+}
+
+struct ReadMarks {
+    /// The place of the log among the run's.
+    log: u64
+    tables: Vec<Watched>
+    /// The table that says for each slice when it was last read, and its column with the hour.
+    slices: Option<(u64, u64)>
+    /// How many slices each table has, by its number.
+    owners: Map<u32, u32>
+}
+
+fn ReadMarks.of(log: u64, recorded: [Recorded]) -> ReadMarks {
+    let marks = ReadMarks { log, tables: [], slices: .None, owners: Map.new() }
+    for table in recorded {
+        if table.declared.table is .Recorded(id) {
+            marks.tables.push(Watched { store: table.store, id, refresh: table.declared.refresh })
+            if id == record.tables.Table.id(.SliceReads) && record.tables.Table.columns(.SliceReads).find_index({ column => column.name == "sample_hour" }) is .Some(column) { marks.slices = .Some((table.store, column)) }
+        }
+    }
+    marks
+}
+
+/// Counts the slices again, of a store that was put together from a recording.
+fn ReadMarks.recount(mut marks: ReadMarks, mut store: record.columnar.store.Store) needs { codec.zstd.Library } {
+    let .Some((table, _)) = marks.slices else { return }
+    marks.owners.clear()
+    store.thaw(table)
+    let slot = store.rows(table).next(0)
+    while slot != record.columnar.table.NONE {
+        marks.count(sliced_table(store.rows(table).key(slot)), true)
+        slot = store.rows(table).next(slot + 1)
+    }
+}
+
+priv fn sliced_table(key: uint.U128) -> u32 { (key.low_u64() >> 32).to_u32() }
+
+priv fn ReadMarks.count(mut marks: ReadMarks, table: u32, is_new: bool) {
+    let count = marks.owners.get_cloned(table) ?? 0
+    marks.owners.insert(table, if is_new { count + 1 } else { count.saturating_sub(1) })
+}
+
+/// The tables of which every slice was read in this hour.
+priv fn ReadMarks.whole(mut marks: ReadMarks, mut store: record.columnar.store.Store, hour: i32, is_first: bool) -> Vec<u32> needs { codec.zstd.Library } {
+    let .Some((table, column)) = marks.slices else { return [] }
+    if !is_first && !store.tables[table].changes.present { return [] }
+    let slots: Vec<u32> = []
+    store.thaw(table)
+    if is_first {
+        marks.recount(mut store)
+        let slot = store.rows(table).next(0)
+        while slot != record.columnar.table.NONE {
+            slots.push(slot.to_u32())
+            slot = store.rows(table).next(slot + 1)
+        }
+    } else {
+        for gone in store.tables[table].changes.deleted { marks.count(sliced_table(gone.key), false) }
+        for slot in store.tables[table].changes.inserted {
+            if !store.rows(table).holds(slot.to_u64()) { continue }
+            marks.count(sliced_table(store.rows(table).key(slot.to_u64())), true)
+            slots.push(slot)
+        }
+        for slot in store.tables[table].changes.written(column) { slots.push(slot) }
+        slots.sort_unstable()
+        slots.dedup()
+    }
+    let read: Map<u32, u32> = Map.new()
+    for slot in slots {
+        if !store.rows(table).holds(slot.to_u64()) { continue }
+        if store.rows(table).value(slot.to_u64(), column) is .Number(at) && at == hour.to_i64() {
+            let owner = sliced_table(store.rows(table).key(slot.to_u64()))
+            read.insert(owner, (read.get_cloned(owner) ?? 0) + 1)
+        }
+    }
+    let whole: Vec<u32> = []
+    for owner in read.keys_view() { if read.get_cloned(owner) == marks.owners.get_cloned(owner) { whole.push(owner) } }
+    whole
+}
+
+/// Writes down what the hour read apart from the schedule.
+fn ReadMarks.hour(mut marks: ReadMarks, mut store: record.columnar.store.Store, mut run: record.write.OpenRun, hour: i32) needs { codec.zstd.Library } fails { record.write.NotWritten } {
+    let whole = marks.whole(mut store, hour, hour == run.first())
+    for table in marks.tables {
+        let key = record.file.Key { high: 0, low: table.id.to_u64() }
+        if table.refresh == .Sliced && whole.any({ owner => owner.to_u64() == table.store }) {
+            let _ = run.logs[marks.log].born(hour, key, [.Number(1), .Number(1)])?
+            continue
+        }
+        let .Some(read) = store.tables[table.store].read else { continue }
+        if read != is_scheduled(table.refresh, hour) { let _ = run.logs[marks.log].born(hour, key, [.Number(if read { 1 } else { 0 }), .Number(0)])? }
+    }
+}
+
+/// Whether a table is read in an hour when nothing special happens.
+priv fn is_scheduled(refresh: record.file.Refresh, hour: i32) -> bool {
+    match refresh {
+        .Hourly | .Sliced => true
+        .Daily { slot } => game.number.rem_euclid_i32(hour, record.tables.STAGGER_PERIOD).to_u32() == slot % record.tables.STAGGER_PERIOD.to_u32()
+        .Static => false
+    }
+}

@@ -1,0 +1,81 @@
+/// The resources of states and countries, their air and missile sites, and claims (Rust: `raid_changes.rs`, named after its first reader).
+/// A row is the number of a state or a country.
+namespace collector.observe.changes.raids
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// States: their resources, claims, places of importance and buildings.
+pub const RAID_STATES: collector.timing.Watch = collector.timing.Watch.of(.RaidStates)
+/// The same without the buildings, for what a division's window shows of a state.
+pub const PANEL_STATES: collector.timing.Watch = collector.timing.Watch.of(.PanelStates)
+pub const RESOURCE_COUNTRIES: collector.timing.Watch = collector.timing.Watch.of(.ResourceCountries)
+/// Countries whose air bases or missile sites changed, or how much room those have for them.
+pub const AIR_SITES: collector.timing.Watch = collector.timing.Watch.of(.AirSites)
+/// Whether any state got or lost resources that are there for a time.
+pub const TIMED_RESOURCES: collector.timing.Watch = collector.timing.Watch.of(.TimedResources)
+/// Whether the list of air or missile sites of any country was emptied.
+pub const AIR_CLEARS: collector.timing.Watch = collector.timing.Watch.of(.AirClears)
+
+/// A building of a status changes (construction, K16), as in `territory.building_changed`.
+pub fn building_changed(flags: u32, location: u32) needs { collector.timing.Marking } {
+    if flags & game.values.native.province_buildings.STATE_FLAG != 0 { collector.observe.changes.touch_row(RAID_STATES, if location == 0 { .None } else { .Some(location) }) }
+}
+/// Nobody can tell which building changes, or the map is being edited.
+pub fn any_building_changed() needs { collector.timing.Marking } { RAID_STATES.touch_every() }
+
+/// Touches a watch with the country that a note took: nobody for 0, all when it couldn't be read.
+priv fn touch_country(watch: collector.timing.Watch, taken: Option<u64>) needs { collector.timing.Marking } { if taken != .Some(0) { collector.observe.changes.touch_row(watch, collector.observe.changes.number_of(taken)) } }
+/// `is_modified`: its modifiers change with it.
+priv fn state_changed(taken: Option<u64>, is_modified: bool) needs { collector.timing.Marking } {
+    let state = collector.observe.changes.number_of(taken)
+    collector.observe.changes.touch_row(RAID_STATES, state)
+    collector.observe.changes.touch_row(PANEL_STATES, state)
+    if is_modified { collector.observe.changes.touch_row(collector.observe.changes.territory.MODIFIER_STATES, state) }
+}
+priv fn any_state_changed(taken: Option<u64>) -> bool needs { collector.core.Noted } { state_changed(taken, false); true }
+/// The same for something that lies in a state, or in none. Its note took first where the state lies and then the state's number.
+priv fn state_behind_changed(call: collector.core.Call) -> bool needs { collector.core.Noted } {
+    if call.taken(0) != .Some(0) { state_changed(call.taken(1), false) }
+    true
+}
+priv fn site_changed(call: collector.core.Call) -> bool needs { collector.core.Noted } { touch_country(AIR_SITES, call.taken(0)); true }
+priv fn sites_cleared(call: collector.core.Call) -> bool needs { collector.core.Noted } { AIR_CLEARS.touch_also(ONLY); site_changed(call) }
+priv fn resources_changed(call: collector.core.Call) -> bool needs { collector.core.Noted } { collector.observe.changes.touch_row(RESOURCE_COUNTRIES, collector.observe.changes.number_of(call.taken(0))); true }
+
+/// Once a day the game sets the room of every air base for every country, some ten thousand times, and nearly always to what it was. What it was lies too deep for a note: behind the country's
+/// place in the game's list. So each call counts as a change. At midnight, when it goes over all bases, it leaves this hook out, and the bases and the sites of all countries are read again (`set_country_pool_capacity_daily`).
+pub fn set_country_pool_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
+    collector.observe.changes.air_bases.touch_known(call.taken(1))
+    site_changed(call)
+}
+
+pub fn refresh_resource_modifier_gates_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { state_changed(call.taken(0), true); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+pub fn add_building_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }
+pub fn remove_building_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }
+pub fn add_resource_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { TIMED_RESOURCES.touch_also(ONLY); any_state_changed(call.taken(0)) }
+/// It gets the resources of the state, which lie in it.
+pub fn expire_timed_resource_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { TIMED_RESOURCES.touch_also(ONLY); any_state_changed(call.taken(0)) }
+pub fn destroy_state_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { TIMED_RESOURCES.touch_also(ONLY); state_changed(call.taken(0), true); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+pub fn add_core_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { collector.observe.changes.countries.cores_changed(call.taken(1)); any_state_changed(call.taken(0)) }
+pub fn remove_core_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { collector.observe.changes.countries.cores_changed(call.taken(1)); any_state_changed(call.taken(0)) }
+/// The state is the third argument, or 0.
+pub fn construct_resource_origin_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { call.arguments[2] == 0 || any_state_changed(call.taken(0)) }
+pub fn destroy_resource_origin_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { state_behind_changed(call) }
+pub fn add_building_resource_modifier_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { resources_changed(call) }
+pub fn clear_country_resources_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { resources_changed(call) }
+pub fn construct_strategic_air_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn append_air_site_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn append_missile_site_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn refresh_air_base_access_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn populate_air_sites_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { AIR_SITES.touch_every(); true }
+pub fn repair_air_base_containers_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { AIR_SITES.touch_every(); true }
+pub fn withdraw_air_site_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn withdraw_missile_site_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn transfer_air_base_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn clear_air_sites_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { sites_cleared(call) }
+pub fn clear_missile_sites_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { sites_cleared(call) }
+pub fn destroy_strategic_air_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
+pub fn add_claim_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }
+pub fn remove_claim_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }
+pub fn add_state_strategic_location_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }
+pub fn add_province_strategic_location_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { state_behind_changed(call) }

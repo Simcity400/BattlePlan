@@ -1,0 +1,265 @@
+/// What belongs to the page below the bars and not to a widget on it: how far pages are scrolled, what stands in the place of a page or a map
+/// that can't be shown, and what the app has to tell.
+namespace app.bars
+
+/// How far down each page is scrolled, and where it glides to. A page that comes back is where it was left. In pixels of the window, as
+/// `dash.page.Page.scroll_to` takes them; `most` is `Page.most_offset`.
+pub struct PageScrolls { priv pages: Vec<(settings.pages.PageId, widget.core.PageScroll)> = [] }
+pub fn PageScrolls.new() -> PageScrolls { PageScrolls {} }
+/// Its place in the list, at the end for one that was never shown.
+fn PageScrolls.at(mut scrolls: PageScrolls, page: settings.pages.PageId) -> u64 {
+    for i in 0..scrolls.pages.len() { if scrolls.pages[i].0 == page { return i } }
+    scrolls.pages.push((page.clone(), widget.core.PageScroll.resting(0.0)))
+    scrolls.pages.len() - 1
+}
+/// A wheel glides (`smooth`), a touchpad is followed (`direct`); down is more.
+pub fn PageScrolls.wheel(mut scrolls: PageScrolls, page: settings.pages.PageId, smooth: f32, direct: f32, most: f32) {
+    let i = scrolls.at(page)
+    if smooth != 0.0 { scrolls.pages[i].1.glide_by(smooth, most) }
+    if direct != 0.0 { scrolls.pages[i].1.move_by(direct, most) }
+}
+/// At once, for a rail that is pulled, a widget that has to be seen and an agent.
+pub fn PageScrolls.jump(mut scrolls: PageScrolls, page: settings.pages.PageId, to: f32, most: f32) {
+    let i = scrolls.at(page)
+    scrolls.pages[i].1.jump(to, most)
+}
+/// Goes on by one frame. Answers where the page is now and whether it still glides. A look into a short list: under 0.2 us at rest, no memory
+/// but for a page that was never shown.
+pub fn PageScrolls.step(mut scrolls: PageScrolls, page: settings.pages.PageId, dt: f32, most: f32, look: Look) -> (f32, bool) needs { sys.maths.C } {
+    let i = scrolls.at(page)
+    scrolls.pages[i].1.hold(most)
+    // The Rust app counts in points, and rests a quarter of a pixel before the goal.
+    let _ = scrolls.pages[i].1.tick(dt, most, look.is_reduced, draw.style.scroll_eps(look.scale) * look.scale, look.cx.tokens)
+    (scrolls.pages[i].1.at, scrolls.pages[i].1.is_moving())
+}
+/// The bar at the right edge of the page, in points: always seen, and as wide as the page's `gap` under the pointer (Rust: `grid`, chrome.rs). `seen`: where
+/// the page is; `most` and `offset` in pixels. Nothing where all of it is seen.
+pub fn page_way(seen: draw.marks.Rect, offset: f32, most: f32, gap: f32, look: ui.controls.Look) -> Option<ui.controls.Way> {
+    let way = ui.controls.Way { seen, whole: seen.height() + most / look.scale, offset: offset / look.scale, across: false, always: .Some((look.c.scroll_bar_width.min(gap), gap)) }
+    if way.is_long() { .Some(way) } else { .None }
+}
+/// The bar as it is drawn, in pixels.
+@derive(Copy, Eq)
+pub struct PageBar { pub boxes: [(draw.marks.Rect, draw.style.ColourRole, f32); 2] }
+pub fn PageBar.of(bar: ui.controls.Bar, way: ui.controls.Way, look: ui.controls.Look) -> PageBar {
+    let boxes = bar.boxes(look, way, way.seen)
+    for own in mut boxes {
+        let r = own.0
+        own.0 = draw.marks.Rect { x0: r.x0 * look.scale, y0: r.y0 * look.scale, x1: r.x1 * look.scale, y1: r.y1 * look.scale }.rounded()
+    }
+    PageBar { boxes }
+}
+
+/// What stands in the place of the page. `Nothing`: the page itself. `Welcome`: no campaign is open. `Elsewhere`: the map is in its own window, in
+/// a widget or in a battle's (`elsewhere_words`). `Status`: a box with what is being done or what went wrong; `retry` is what its button does.
+/// `Empty`: a page without widgets, whose button adds one.
+pub enum Plate { Nothing, Welcome, Elsewhere(settings.map.MapSurface), Status { box: ui.controls.Status, retry: Option<Wish> }, Empty }
+pub const OPENING: str = "Opening The Campaign"
+pub const LOADING_MAP: str = "Loading Map"
+pub const COULD_NOT_OPEN_MAP: str = "Map Couldn\u{2019}t Open"
+pub const SET_UP_MAP: str = "Set up map"
+pub const IN_POPOUT: str = "In The Pop-Out Window"
+pub const IN_BATTLE: str = "In The Battle Window"
+pub const IN_TILE: str = "In Another Tile"
+pub const BRING_BACK: str = "Bring Map Back"
+pub const SHOW_HERE: str = "Show Map Here"
+/// Which one it is now. Some comparisons while it is `.Nothing`; a failure makes texts, so keep it until `App.changes` is another one.
+pub fn plate_of(given: Given) -> Plate {
+    let state = given.app
+    let page = state.page()
+    if !(page is .Map | .Analytics) { return .Nothing }
+    let campaigns = state.campaigns()
+    let is_opening = false
+    if campaigns.shown_role() is .Some(role) && campaigns.slot(role) is .Some(slot) {
+        match slot.state() {
+            .Opening { .. } => {
+                // Its row in the library shows how far the file is.
+                if given.upgrades.any({ own => own.role == role }) { return .Nothing }
+                is_opening = true
+            }
+            .Failed { why, .. } => {
+                let recovery = app.menus.Recovery.of(state, role) ?? app.menus.Recovery.TryAgain
+                return .Status { box: not_opened(why.clone(), recovery), retry: .Some(.Recover(role)) }
+            }
+            _ => {}
+        }
+    }
+    let is_open = campaigns.shown() is .Some(_)
+    if page is .Analytics {
+        if is_opening { return opening() }
+        if !is_open { return .Welcome }
+        return if state.pages().placements().is_empty() { .Empty } else { .Nothing }
+    }
+    if state.map_place() is .Some(at) { if at != .Page { return .Elsewhere(at) } }
+    match state.map().state() {
+        .Failed { why } => map_failed(state, why)
+        .Creating { .. } => opening()
+        _ => if is_opening { opening() } else if is_open { .Nothing } else { .Welcome }
+    }
+}
+fn opening() -> Plate { .Status { box: ui.controls.Status { tone: .Busy, title: OPENING }, retry: .None } }
+/// The one for the map alone: its own window, or a widget that has it.
+pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface) -> Plate {
+    match app.map_shows(surface) {
+        .Plate { at } => .Elsewhere(at)
+        .Nothing => opening()
+        .Live => match app.map().state() {
+            .Failed { why } => map_failed(app, why)
+            .Ready { .. } => .Nothing
+            _ => opening()
+        }
+    }
+}
+/// Where the map is and what is offered there. `here`: the widget that shows the plate, if one does; it takes the map with `SHOW_HERE`.
+pub fn elsewhere_words(at: settings.map.MapSurface) -> (str, Option<str>) {
+    match at {
+        .PopOut => (IN_POPOUT, .Some(BRING_BACK))
+        .Widget(_) => (IN_TILE, .Some(SHOW_HERE))
+        .Battle => (IN_BATTLE, .None)
+        .Page => ("", .None)
+    }
+}
+pub fn elsewhere_event(at: settings.map.MapSurface, here: Option<settings.pages.PlacementId>) -> Option<settings.app.AppEvent> {
+    if at is .PopOut { return .Some(.PopOut(.Close)) }
+    if at is .Widget(_) && here is .Some(placement) { return .Some(.MapHere(placement)) }
+    .None
+}
+/// The first words of what a map says that finds no game folder; behind them the system's own names of the program.
+const NO_GAME: str = "Choose the game folder that contains hoi4.exe"
+const NO_USER: str = "This Paradox user folder doesn\u{2019}t exist."
+/// Whether a map that didn't open lacks a folder; if not, it is tried again.
+pub fn lacks_folder(state: settings.app.App, why: str) -> bool {
+    let folders = state.folders()
+    folders.game is .None || folders.user is .None || why.contains(NO_GAME) || why.contains(NO_USER)
+}
+fn map_failed(state: settings.app.App, why: str) -> Plate {
+    if !lacks_folder(state, why) { return failed_map(TRY_AGAIN, why, .RetryMap) }
+    // Folders of this session, from the command line, are not asked for.
+    let folders = state.folders()
+    if state.session().game is .None && (folders.game is .None || why.contains(NO_GAME)) { return failed_map("Find Game", why, .PickFolder(.Game)) }
+    if state.session().user is .None && (folders.user is .None || why.contains(NO_USER)) { return failed_map("Browse", why, .PickFolder(.User)) }
+    failed_map(SET_UP_MAP, why, app_wish(to_folders()))
+}
+fn failed_map(action: str, why: str, move retry: Wish) -> Plate { .Status { box: ui.controls.failure(COULD_NOT_OPEN_MAP, action, why), retry: .Some(move retry) } }
+fn to_folders() -> settings.app.AppEvent { .Go(.Settings(.Folders)) }
+/// The box over a map that is there and still loads: what is missing yet, as `Provinces, Units`.
+pub fn map_loading(parts: str) -> ui.controls.Status { ui.controls.Status { tone: .Busy, title: LOADING_MAP, reason: if parts.is_empty() { .None } else { .Some(parts.clone()) } } }
+/// The box of a recording that didn't open: it was moved away, a newer version wrote it, or it can't be read. `recovery`: what helps, whose word is
+/// on its button, as the menus of the library have it too.
+pub fn not_opened(why: str, recovery: app.menus.Recovery) -> ui.controls.Status {
+    match recovery {
+        .Locate => ui.controls.Status { tone: .Error, title: "Recording Not Found", action: .Some(recovery.label()), reason: .Some("The file was moved, renamed or deleted."), details: .Some(why.clone()) }
+        .CheckForUpdate | .Download | .UpdateAndReopen | .ShowUpdates => ui.controls.Status { tone: .Error, title: "Newer Replay Format", action: .Some(recovery.label()) }
+        .TryAgain | .Choose => ui.controls.failure("Recording Couldn\u{2019}t Open", recovery.label(), why)
+    }
+}
+
+// What the app has to tell.
+
+/// What a notice is about, for whoever posts one (`settings.machine.Notice.fact`).
+pub const ABOUT_DEVICE: str = "graphics device"
+pub const ABOUT_DASHBOARD: str = "dashboard"
+pub const ABOUT_WATCHER: str = "recordings folder watcher"
+pub const ABOUT_REFUSED: str = "refused"
+pub const ABOUT_FRAME: str = "frame"
+pub const ABOUT_DETAIL: str = "detail window"
+pub const ABOUT_FLAGS: str = "flags"
+pub const ABOUT_CAMPAIGN_FLAGS: str = "Campaign Flags"
+pub const ABOUT_DETECTION: str = "folder detection"
+pub const ABOUT_BACKDROP: str = "backdrop image"
+pub const ABOUT_CLEAR_BACKDROP: str = "clear backdrop"
+pub const ABOUT_THEME: str = "theme"
+pub const ABOUT_EXPORT: str = "Video Export"
+pub const ABOUT_COUNTRY: str = "Header Country"
+pub const ABOUT_STYLES: str = "dev styles"
+pub const ABOUT_SESSION: str = "dev session"
+/// The beginning of one about a recording whose scan came to nothing, and its title; behind it the number of its role.
+pub const ABOUT_CHECK: str = "Recording Check Failed"
+/// The beginning of one about a file that was saved, and the end of one about a task.
+pub const ABOUT_UNCONFIRMED: str = "Saved, but not confirmed on disk"
+pub const ABOUT_JOB: str = "job"
+/// Said of flags and art while a folder isn't known. There is a line about the folder then, so these are left out.
+pub const NO_GAME_FOLDER: str = "Game folder not found."
+pub const NO_USER_FOLDER: str = "Paradox user folder not found."
+const CHANGE_REFUSED: str = "Change Refused"
+/// The title of a notice, by what it is about.
+pub fn notice_title(about: settings.machine.About) -> str {
+    match about {
+        .Refusal(_) => CHANGE_REFUSED
+        .NotBuilt(_) => "Not Built Yet"
+        .Document(name) => {
+            if name == settings.machine.Document.name<settings.choices.Settings>() { return "Settings Not Restored" }
+            if name == settings.machine.Document.name<settings.pages.PagesDocument>() { return "Pages Not Restored" }
+            if name == settings.machine.Document.name<settings.campaigns.CampaignNotes>() { "Notes Not Restored" } else { "Saved File Not Restored" }
+        }
+        .Fact(what) => fact_title(what)
+    }
+}
+const FACTS: [(str, str); 19] = [
+    (ABOUT_DEVICE, "Graphics Device Reset"), (ABOUT_DASHBOARD, "Dashboard Not Drawn"), (ABOUT_WATCHER, "Recordings Folder Not Watched"), (ABOUT_REFUSED, CHANGE_REFUSED),
+    (ABOUT_FRAME, "Window Not Drawn"), (ABOUT_DETAIL, "Detail Window Unavailable"), (ABOUT_FLAGS, "Art Could Not Be Loaded"), (ABOUT_CAMPAIGN_FLAGS, "Art Could Not Be Loaded"),
+    (ABOUT_DETECTION, "Folders Not Found"), (ABOUT_BACKDROP, "Backdrop Unavailable"), (ABOUT_CLEAR_BACKDROP, "Clear Backdrop Unavailable"), (ABOUT_THEME, "Theme Unavailable"),
+    (ABOUT_EXPORT, "Export Failed"), (ABOUT_COUNTRY, "Country Unavailable"), (settings.app.CHECK_FAILED_NOTICE, "Update Check Failed"), (settings.app.DOWNLOAD_FAILED_NOTICE, "Update Not Downloaded"),
+    (settings.app.DOWNLOADED_NOTICE, "Update Downloaded"), (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"),
+]
+fn fact_title(what: str) -> str {
+    for own in FACTS { if own.0 == what { return own.1.clone() } }
+    if what.starts_with(ABOUT_UNCONFIRMED) { return "Save Unconfirmed" }
+    if what.starts_with(ABOUT_CHECK) { return ABOUT_CHECK.clone() }
+    if what.ends_with(ABOUT_JOB) { "Task Failed" } else { "Notice" }
+}
+
+/// A line in the list behind the notices button. `act`: what its button does; `dismiss`: what takes it away, where the user may.
+pub struct NoticeLine { pub status: ui.controls.Status, pub act: Option<settings.app.AppEvent> = .None, pub dismiss: Option<settings.app.AppEvent> = .None }
+/// All that the app has to tell now, errors first. Makes texts: when `App.changes` is another one, not in a frame.
+pub fn notice_lines(app: settings.app.App) -> Vec<NoticeLine> {
+    let warnings: Vec<NoticeLine> = []
+    if app.campaigns().shown() is .Some(_) {
+        let folders = app.folders()
+        if folders.game is .None { warnings.push(no_folder("Game Folder Not Set", "Country flags and map art aren\u{2019}t drawn.")) }
+        if folders.user is .None { warnings.push(no_folder("Paradox User Folder Not Set", "Mod flags and art aren\u{2019}t drawn.")) }
+    }
+    for notice in app.notices().shown() {
+        let is_art = notice.about == .Fact(ABOUT_FLAGS)
+        if is_art && (notice.text == NO_GAME_FOLDER || notice.text == NO_USER_FOLDER) { continue }
+        let status = ui.controls.failure(notice_title(notice.about), if is_art { TRY_AGAIN } else { "" }, notice.text)
+        status.tone = .Warning
+        let dismiss: Option<settings.app.AppEvent> = if notice.dismissal is .BySender { .None } else { .Some(.Notice(.Dismiss(notice.about.clone()))) }
+        warnings.push(NoticeLine { status, act: if is_art { .Some(.RetryArt) } else { .None }, dismiss })
+    }
+    let lines: Vec<NoticeLine> = []
+    if app.popout().state() is .Failed { why } { lines.push(NoticeLine { status: ui.controls.failure("Pop-Out Map Stopped", TRY_AGAIN, why), act: .Some(.PopOut(.Retry)) }) }
+    if app.popout().refused() is .Some(why) { lines.push(NoticeLine { status: ui.controls.failure("Pop-Out Map Not Moved", TRY_AGAIN, why), act: .Some(.PopOut(.Retry)) }) }
+    for save in failed_saves(app) {
+        if save.box.tone is .Error { lines.push(NoticeLine { status: ui.controls.Status { quantity: .None, ..save.box.clone() }, act: .Some(save.retry.clone()) }) }
+    }
+    for line in move warnings { lines.push(move line) }
+    lines
+}
+fn no_folder(title: str, reason: str) -> NoticeLine { NoticeLine { status: ui.controls.Status { tone: .Warning, title: title.clone(), action: .Some(OPEN_FOLDER_SETTINGS), reason: .Some(reason.clone()) }, act: .Some(to_folders()) } }
+/// A document that could not be written, or is being tried again: `box` says it, `retry` is its button. `name`: that of the document, the same
+/// from try to try.
+pub struct FailedSave { pub name: str, pub box: ui.controls.Status, pub retry: settings.app.AppEvent }
+/// All four documents. Mostly empty, and takes no memory then.
+pub fn failed_saves(app: settings.app.App) -> Vec<FailedSave> {
+    let failed: Vec<FailedSave> = []
+    if save_box(app.settings(), "Settings Not Saved", "Saving Settings Again") is .Some(box) { failed.push(FailedSave { name: "Settings Not Saved", box, retry: .SettingsWrite(.Retry) }) }
+    if save_box(app.layouts(), "Pages Not Saved", "Saving Pages Again") is .Some(box) { failed.push(FailedSave { name: "Pages Not Saved", box, retry: .LayoutsWrite(.Retry) }) }
+    if save_box(app.notes(), "Notes Not Saved", "Saving Notes Again") is .Some(box) { failed.push(FailedSave { name: "Notes Not Saved", box, retry: .NotesWrite(.Retry) }) }
+    if save_box(app.simulator().shelf(), "Simulator Not Saved", "Saving Simulator Again") is .Some(box) { failed.push(FailedSave { name: "Simulator Not Saved", box, retry: .Simulator(.Write(.Retry)) }) }
+    failed
+}
+fn save_box<T>(document: settings.machine.Persisted<T>, title: str, again: str) -> Option<ui.controls.Status> {
+    if document.why() is .Some(why) {
+        let box = ui.controls.failure(title, TRY_AGAIN, why)
+        if document.failures() > 1 { box.quantity = .Some("${document.failures()} Tries") }
+        return .Some(box)
+    }
+    if document.is_retrying() { .Some(ui.controls.Status { tone: .Busy, title: again.clone() }) } else { .None }
+}
+/// Whether a page holds changes that are not on the disk because writing failed.
+pub fn is_unsaved(app: settings.app.App, page: settings.pages.Page) -> bool {
+    if app.layouts().failures() == 0 { return false }
+    for held in app.layouts().disk().pages { if held.id == page.id { return held != page } }
+    true
+}

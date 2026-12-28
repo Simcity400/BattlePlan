@@ -1,0 +1,75 @@
+/// The alpha plane of a picture as libwebp's lossless coder packs it for a lossy film (method 4, quality 32), byte for byte. libwebp looks
+/// at every pixel many times. Here the work goes with the stretches of equal pixels and the matches between them, of which the planes of a
+/// film have few: they hold 0 and 255 only, in blocks of 8 by 8 pixels. No other plane is taken, so its palette has one value or two, and
+/// the filters that libwebp tries from 17 values on are not here.
+///
+/// `palette` turns a plane into an image with eight pixels a byte (`image`), `matches` and `nearby` look for equal parts, `tokens` and `way` tell the image as copies and single pixels, `clusters` divides it into tiles with codes of their own, and
+/// `write` puts all of it into the bits of the file.
+namespace codec.webp.mask
+
+/// What one thread needs to pack planes one after another. It keeps its memory from plane to plane.
+struct Room {
+    priv pen: Pen
+    priv image: Image
+    priv small: Image
+    priv bits: Bits
+}
+
+fn Room.new() -> Room {
+    Room {
+        pen: Pen.new(), image: Image.new(), small: Image.new(), bits: Bits.new()
+    }
+}
+
+/// The body of an `ALPH` chunk, without the zero that makes its length even. `plane` holds `width * height` bytes without gaps, each 0 or
+/// 255, and neither side is longer than 16,383. In front stands how it is packed (`EncodeAlphaInternal`), or that it isn't, where packing
+/// makes it longer.
+fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> {
+    assert width > 0 && height > 0 && width < 16_384 && height < 16_384
+    let pixels = plane[..width * height]
+    room.write_plane(pixels, width, height)
+    let size = room.bits.size()
+    let packed = size <= pixels.len()
+    let out: Vec<u8> = Vec.with_capacity(1 + std.num.min(size, pixels.len()))
+    out.push(if packed { 1 } else { 0 })
+    if packed { room.bits.append_to(mut out) } else { out.push_bytes(pixels) }
+    out
+}
+
+/// `ClampBits`: tiles of `2^wanted` pixels a side, larger ones where there would be more than `most`, and if there is only one the smallest
+/// size that covers the image.
+priv fn tile_size(width: u64, height: u64, wanted: u32, most: u64) -> u32 {
+    let bits = wanted
+    while bits < MOST_TILE_BITS && tiles_across(width, bits) * tiles_across(height, bits) > most { bits += 1 }
+    while bits > LEAST_TILE_BITS && tiles_across(width, bits - 1) * tiles_across(height, bits - 1) == 1 { bits -= 1 }
+    bits
+}
+
+/// `VP8LEncodeStream`: writes a plane into `room.bits`.
+priv fn Room.write_plane(mut room: Room, plane: [u8], width: u64, height: u64) {
+    room.bits.clear()
+    room.image.begin(tiles_across(width, 3), height, OPAQUE)
+    let (has_clear, has_opaque) = pack_two(plane, width, height, mut room.image.low)
+    // A bit is a value's place in the palette, and a value that is alone has the first.
+    if !has_clear { for at in 0..room.image.count { room.image.low[at] = 0 } }
+    let colors = room.write_palette(has_clear, has_opaque)
+    room.bits.put(0, 1)
+    room.image.find_runs()
+    room.pen.write(room.image, colors, tile_size(width, height, 5, 2600), mut room.bits)
+}
+
+priv const OPAQUE: u32 = 0xff00_0000
+
+/// `EncodePalette`: the palette as an image of the steps from value to value. Answers how many values there are.
+priv fn Room.write_palette(mut room: Room, has_clear: bool, has_opaque: bool) -> u32 {
+    let count: u64 = if has_clear && has_opaque { 2 } else { 1 }
+    room.small.begin(count, 1, 0)
+    room.small.low[0] = 0
+    if has_opaque { room.small.low[count - 1] = 255 }
+    room.small.find_runs()
+    room.bits.put(1, 1)
+    room.bits.put(3, 2)
+    room.bits.put((count - 1).to_u32(), 8)
+    room.pen.write_small(room.small, PALETTE_EFFORT, mut room.bits)
+    count.to_u32()
+}

@@ -1,0 +1,48 @@
+namespace dash.stack
+
+priv fn part(view: str, weight: u16) -> settings.pages.Stacked { settings.pages.Stacked { view: view.clone(), weight } }
+priv fn id(number: u32) -> settings.pages.PlacementId { settings.pages.PlacementId { number } }
+priv fn whole(height: f32) -> draw.marks.Rect { draw.marks.Rect.of(10.0f32, 20.0f32, 110.0f32, 20.0f32 + height) }
+priv fn widget_with(stack: [settings.pages.Stacked]) -> settings.pages.Placement {
+    settings.pages.Placement {
+        id: id(3), view: settings.pages.ViewRef { kind: "army-size", view: "race" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new()
+        cell: settings.pages.Cell { x: settings.pages.Share.ZERO, y: 0, w: settings.pages.Share.WHOLE, h: 10 }, title: .None, preset: .None, zoom: 100, countries: .Follow
+        time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: stack.to_vec()
+    }
+}
+priv fn names(stack: [settings.pages.Stacked]) -> Vec<str> { ["${one.view} ${one.weight}" for one in stack] }
+
+test "numbers of further views and of previews never meet" {
+    assert owner_of(pane(id(3), 2)) == .Some((id(3), 2)) && owner_of(id(3)).is_none()
+    // More than a widget has numbers for: the last one.
+    assert owner_of(pane(id(3), 99)) == .Some((id(3), 15))
+    assert preview(0).number == std.u32.MAX && is_preview(preview(9999)) && preview(9999) == preview(PREVIEWS - 1)
+    assert owner_of(preview(5)).is_none() && !is_preview(id(std.u32.MAX - PREVIEWS)) && owner_of(id(std.u32.MAX - PREVIEWS)).is_some()
+}
+test "a box is shared out by weight above the least height" {
+    let .Some(laid) = lay([part("race", 1000), part("lines", 3000)], whole(300.0f32), 50.0f32) else { assert false; return }
+    // 200 pixels are left above two times 50: 50 and 150 of them.
+    assert laid.parts[0].rect.height() == 100.0f32 && laid.parts[1].rect.height() == 200.0f32
+    assert laid.below() == 200.0f32 && laid.dividers() == [120.0f32]
+    let .Some(tight) = lay([part("race", 1000), part("lines", 3000)], whole(60.0f32), 50.0f32) else { assert false; return }
+    assert tight.parts[0].rect.height() == 30.0f32 && tight.parts[1].rect.height() == 30.0f32
+    assert lay([part("race", 1000)], whole(300.0f32), 50.0f32).is_none()
+}
+test "a dragged line gives new weights and stops at the least height" {
+    let .Some(laid) = lay([part("race", 1000), part("lines", 1000)], whole(300.0f32), 50.0f32) else { assert false; return }
+    assert laid.dividers() == [170.0f32]
+    let .Some(down) = resized(laid, 0, 220.0f32, 50.0f32) else { assert false; return }
+    assert names(down) == ["race 1500", "lines 500"]
+    let .Some(far) = resized(laid, 0, 9000.0f32, 50.0f32) else { assert false; return }
+    assert names(far) == ["race 2000", "lines 1"]
+    assert resized(laid, 1, 200.0f32, 50.0f32).is_none() && resized(laid, 0, 200.0f32, 150.0f32).is_none()
+}
+test "a view is added, taken away and moved" {
+    let both = widget_with([part("race", 500), part("lines", 1500)])
+    assert names(toggled(both, "mix")) == ["race 500", "lines 1500", "mix 1000"]
+    assert names(toggled(both, "race")) == ["lines 1500"]
+    assert names(toggled(widget_with([]), "race")) == ["race 1000"]
+    let three = widget_with([part("a", 1), part("b", 2), part("c", 3)])
+    assert names(moved(three, 2, 0)) == ["c 3", "a 1", "b 2"] && names(moved(three, 0, 2)) == ["b 2", "c 3", "a 1"]
+    assert names(moved(three, 0, 1)) == ["b 2", "a 1", "c 3"] && names(moved(three, 0, 3)) == ["a 1", "b 2", "c 3"]
+}

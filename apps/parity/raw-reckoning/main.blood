@@ -1,0 +1,138 @@
+/// `parity_raw_reckoning COMMAND ..`: the sweep over a whole campaign with nothing kept from before.
+///
+///     find FILE [FINDING ..]     every finding of every run in one pass, or those that are named: `FOUND|run|finding|bytes|digest` and what the pass took. Two programs that print the same lines
+///                                find the same.
+///     each FILE [FINDING ..]     each finding in a pass of its own: `EACH|finding|ms|ms of processors`
+///     bytes FILE                 what one pass has to go through at the least: `TABLE|table|columns|changes|cells of first states|raw bytes|stored bytes`, of columns above a megabyte
+///                                `COLUMN|table|column|run|changes|raw|stored|its largest section`, and how long unpacking them takes
+namespace parity_raw_reckoning
+
+struct Failed { why: str }
+priv const USAGE: str = "find|each FILE [FINDING ..], or bytes FILE"
+priv bundle Reads = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native }
+
+priv fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+priv fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+priv fn ms(nanoseconds: u64) -> str { game.text.fixed(nanoseconds.to_f64() / 1e6, 1) }
+
+priv fn opened(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { Reads } fails { Failed } { record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) } }
+/// Those that are named, or all.
+priv fn chosen(names: [str]) -> Vec<facts.all.Finding> { [finding for finding in facts.all.FINDINGS if names.is_empty() || std.slice.any(names, { name => name == facts.all.name_of(finding) })] }
+@overflow(wrap)
+priv fn digest(bytes: [u8]) -> u64 {
+    let state: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { state = (state ^ byte.to_u64()) * 0x100_0000_01b3 }
+    state
+}
+
+priv fn find_all(path: str, names: [str]) needs { Reads } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let wanted = chosen(names)
+    let (clock, all) = (std.time.Timer.start(), sys.process.process_ns())
+    for run in on.runs {
+        let (began, before) = (clock.elapsed_ns(), sys.process.process_ns())
+        let made = facts.all.find(on, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+        let (ended, after) = (clock.elapsed_ns(), sys.process.process_ns())
+        line("RUN|${run.directory.run}|${run.directory.through - run.directory.first + 1} hours|whole ${made.is_whole}|${ms(ended - began)} ms|${ms(after - before)} ms of processors")
+        for finding in wanted { if made.found.bytes_of(finding) is .Some(bytes) { line("FOUND|${run.directory.run}|${facts.all.name_of(finding)}|${bytes.len()}|${digest(bytes)}") } }
+    }
+    line("ALL|${ms(clock.elapsed_ns())} ms|${ms(sys.process.process_ns() - all)} ms of processors, the bytes and their digests with them")
+}
+priv fn find_each(path: str, names: [str]) needs { Reads } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    for finding in chosen(names) {
+        if finding == .MapEngaged { continue }
+        let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+        for run in on.runs { let _ = facts.all.find(on, run, [finding], record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) } }
+        line("EACH|${facts.all.name_of(finding)}|${ms(clock.elapsed_ns())}|${ms(sys.process.process_ns() - before)}")
+    }
+}
+priv fn tell_bytes(path: str) needs { Reads } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let fields: Vec<facts.kit.Field> = []
+    for finding in facts.all.FINDINGS { for field in facts.all.reads_of(finding) { fields.push(field) } }
+    let everything: Vec<record.file.Extent> = []
+    let (all_changes, all_cells): (u64, u64) = (0, 0)
+    for wanted in facts.kit.wanted(fields) {
+        let (columns, changes, cells): (u64, u64, u64) = (0, 0, 0)
+        let own: Vec<record.file.Extent> = []
+        for run in on.runs {
+            let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+            for column in table.columns {
+                let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => false }
+                if !is_read { continue }
+                columns += 1
+                let of_column: Vec<record.file.Extent> = []
+                let told: u64 = 0
+                for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                    let epochs = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail failed(why.text()) }
+                    for epoch in epochs.entries {
+                        changes += epoch.changes.to_u64()
+                        cells += epoch.keys.to_u64()
+                        told += epoch.changes.to_u64()
+                        for part in epochs.parts_of(epoch) { own.push(part.section.extent); of_column.push(part.section.extent) }
+                    }
+                }
+                let largest: u64 = 0
+                for extent in of_column { largest = std.num.max(largest, extent.raw.to_u64()) }
+                let (raw, stored) = sizes(move of_column)
+                let name: str = match column.field { .Value(number) => "$number", _ => "alive" }
+                if raw > 1_000_000 { line("COLUMN|${wanted.table}|$name|run ${run.directory.run}|$told|$raw|$stored|largest $largest") }
+            }
+        }
+        for extent in own { everything.push(extent) }
+        let (raw, stored) = sizes(move own)
+        all_changes += changes
+        all_cells += cells
+        line("TABLE|${wanted.table}|$columns|$changes|$cells|$raw|$stored")
+    }
+    let (raw, stored) = sizes(everything.clone())
+    line("TOGETHER|$all_changes changes|$all_cells cells|$raw raw|$stored stored")
+    let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+    let read = on.container.sections_beside(record.file.Shelf.empty(), move everything)
+    line("UNPACKED|${read.raw_bytes()} bytes|${ms(clock.elapsed_ns())} ms|${ms(sys.process.process_ns() - before)} ms of processors")
+}
+/// The raw and the stored bytes of sections, each counted once.
+priv fn sizes(move extents: Vec<record.file.Extent>) -> (u64, u64) {
+    let own = move extents
+    own.sort_by { a, b => a.offset.cmp(b.offset) }
+    let (raw, stored, last): (u64, u64, Option<u64>) = (0, 0, .None)
+    for extent in own {
+        if last == .Some(extent.offset) { continue }
+        last = .Some(extent.offset)
+        raw += extent.raw.to_u64()
+        stored += extent.stored.to_u64()
+    }
+    (raw, stored)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } {
+        let names = args.slice(2, args.len())
+        let done: Result<(), Failed> = match args[0] {
+            "find" => try find_all(args[1], names)
+            "each" => try find_each(args[1], names)
+            "bytes" => try tell_bytes(args[1])
+            _ => .Err(failed(USAGE))
+        }
+        if done is .Err(Failed { why }) {
+            line(why)
+            return 1
+        }
+    }
+    0
+}

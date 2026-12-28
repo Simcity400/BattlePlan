@@ -1,0 +1,12 @@
+{
+ "about": "The controls of the time stand in the middle of the header, with the sidebar and without it",
+ "from": ["acceptance.rs the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1500, 850]}, 2, "settle", {"snapshot": "docked"}, {"press": "Hide Sidebar"}, 30, "settle"],
+   "so": [
+    "centred = lambda seen, left: (lambda play, steps, speed: abs((play[0] + speed[2]) / 2 - (left + box(seen, 'Close')[2]) / 2) <= 0.5 and play[2] <= steps[0] and steps[2] <= speed[0] and speed[2] < box(seen, 'Export Page')[0])(box(seen, 'Play From Start'), box(seen, 'Speed'), box(seen, 'Page Speed'))",
+    "centred(docked, box(docked, 'Resize Sidebar')[2])",
+    "not on(it, 'Resize Sidebar') and centred(it, 0)"]}
+ ]
+}

@@ -1,0 +1,669 @@
+diff --git a/build.rs b/build.rs
+index 0b5f174..bfb7fae 100644
+--- a/build.rs
++++ b/build.rs
+@@ -23,27 +23,31 @@ fn main() {
+     #[rustfmt::skip]
+     let types_to_rename = vec![
+         ("WGPUAdapter", "WGPUAdapterImpl"),
+-        ("WGPUBindGroup", "WGPUBindGroupImpl"),
+-        ("WGPUBindGroupLayout", "WGPUBindGroupLayoutImpl"),
+-        ("WGPUBuffer", "WGPUBufferImpl"),
+         ("WGPUCommandBuffer", "WGPUCommandBufferImpl"),
+         ("WGPUCommandEncoder", "WGPUCommandEncoderImpl"),
+         ("WGPUComputePassEncoder", "WGPUComputePassEncoderImpl"),
+-        ("WGPUComputePipeline", "WGPUComputePipelineImpl"),
+         ("WGPUDevice", "WGPUDeviceImpl"),
+         ("WGPUInstance", "WGPUInstanceImpl"),
+-        ("WGPUPipelineLayout", "WGPUPipelineLayoutImpl"),
+-        ("WGPUQuerySet", "WGPUQuerySetImpl"),
+         ("WGPUQueue", "WGPUQueueImpl"),
+         ("WGPURenderBundle", "WGPURenderBundleImpl"),
+         ("WGPURenderBundleEncoder", "WGPURenderBundleEncoderImpl"),
+         ("WGPURenderPassEncoder", "WGPURenderPassEncoderImpl"),
+-        ("WGPURenderPipeline", "WGPURenderPipelineImpl"),
+-        ("WGPUSampler", "WGPUSamplerImpl"),
+-        ("WGPUShaderModule", "WGPUShaderModuleImpl"),
+         ("WGPUSurface", "WGPUSurfaceImpl"),
+-        ("WGPUTexture", "WGPUTextureImpl"),
+-        ("WGPUTextureView", "WGPUTextureViewImpl"),
++    ];
++    // Their handles name one object for ever (src/places.rs).
++    let objects = [
++        "WGPUBindGroup",
++        "WGPUBindGroupLayout",
++        "WGPUBuffer",
++        "WGPUComputePipeline",
++        "WGPUPipelineCache",
++        "WGPUPipelineLayout",
++        "WGPUQuerySet",
++        "WGPURenderPipeline",
++        "WGPUSampler",
++        "WGPUShaderModule",
++        "WGPUTexture",
++        "WGPUTextureView",
+     ];
+     let mut builder = bindgen::Builder::default()
+         .header("ffi/wgpu.h")
+@@ -58,8 +62,12 @@ fn main() {
+         .layout_tests(true)
+         .clang_macro_fallback();
+ 
+-    for (old_name, new_name) in types_to_rename {
+-        let line = format!("pub type {old_name} = *const crate::{new_name};");
++    let addresses = types_to_rename
++        .into_iter()
++        .map(|(name, object)| (name, format!("*const crate::{object}")));
++    let places = objects.map(|name| (name, format!("crate::places::Handle<crate::{name}Impl>")));
++    for (old_name, handle) in addresses.chain(places) {
++        let line = format!("pub type {old_name} = {handle};");
+         builder = builder
+             .blocklist_type(old_name)
+             .blocklist_type(format!("{old_name}Impl"))
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index a6c88d8..f8d0301 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1518,6 +1518,14 @@ extern "C"
+     void wgpuInstanceTakeFault(WGPUInstance instance, WGPUFault *fault);
+ 
+     void wgpuFaultFreeMembers(WGPUFault fault);
++
++    /**
++     * What was made and not released yet, as `2 buffer, 1 texture`. Free it with @ref wgpuStringFree.
++     * Handles of buffers, textures, views, samplers, shader modules, layouts, bind groups, pipelines, query sets and
++     * pipeline caches never come to name another object: one that is used after its release ends the program.
++     */
++    void wgpuGetHeldObjects(WGPUStringView *names);
++    void wgpuStringFree(WGPUStringView text);
+     WGPUShaderModule wgpuDeviceCreateShaderModuleSpirV(WGPUDevice device, WGPUShaderModuleDescriptorSpirV const *descriptor);
+ 
+     void wgpuSetLogCallback(WGPULogCallback callback, void *userdata);
+diff --git a/src/lib.rs b/src/lib.rs
+index ad60ed0..0810643 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -31,9 +31,11 @@ use wgc::{
+ use wgt::error::{ErrorType, WebGpuError};
+ 
+ use crate::conv::map_primitive_state;
++use crate::places::Handle;
+ 
+ pub mod conv;
+ pub mod logging;
++mod places;
+ pub mod unimplemented;
+ pub mod utils;
+ 
+@@ -1027,28 +1029,24 @@ pub unsafe extern "C" fn wgpuAdapterRelease(adapter: native::WGPUAdapter) {
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBindGroupAddRef(bind_group: native::WGPUBindGroup) {
+-    assert!(!bind_group.is_null(), "invalid bind group");
+-    Arc::increment_strong_count(bind_group);
++    bind_group.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBindGroupRelease(bind_group: native::WGPUBindGroup) {
+-    assert!(!bind_group.is_null(), "invalid bind group");
+-    Arc::decrement_strong_count(bind_group);
++    bind_group.release();
+ }
+ 
+ // BindGroupLayout methods
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBindGroupLayoutAddRef(bind_group_layout: native::WGPUBindGroupLayout) {
+-    assert!(!bind_group_layout.is_null(), "invalid bind group layout");
+-    Arc::increment_strong_count(bind_group_layout);
++    bind_group_layout.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBindGroupLayoutRelease(
+     bind_group_layout: native::WGPUBindGroupLayout,
+ ) {
+-    assert!(!bind_group_layout.is_null(), "invalid bind group layout");
+-    Arc::decrement_strong_count(bind_group_layout);
++    bind_group_layout.release();
+ }
+ 
+ // Buffer methods
+@@ -1235,13 +1233,11 @@ pub unsafe extern "C" fn wgpuBufferUnmap(buffer: native::WGPUBuffer) {
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBufferAddRef(buffer: native::WGPUBuffer) {
+-    assert!(!buffer.is_null(), "invalid buffer");
+-    Arc::increment_strong_count(buffer);
++    buffer.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBufferRelease(buffer: native::WGPUBuffer) {
+-    assert!(!buffer.is_null(), "invalid buffer");
+-    Arc::decrement_strong_count(buffer);
++    buffer.release();
+ }
+ 
+ // CommandBuffer methods
+@@ -2014,21 +2010,19 @@ pub unsafe extern "C" fn wgpuComputePipelineGetBindGroupLayout(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUBindGroupLayoutImpl {
++    Handle::new(WGPUBindGroupLayoutImpl {
+         context: context.clone(),
+         id: bind_group_layout_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuComputePipelineAddRef(compute_pipeline: native::WGPUComputePipeline) {
+-    assert!(!compute_pipeline.is_null(), "invalid command pipeline");
+-    Arc::increment_strong_count(compute_pipeline);
++    compute_pipeline.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuComputePipelineRelease(compute_pipeline: native::WGPUComputePipeline) {
+-    assert!(!compute_pipeline.is_null(), "invalid command pipeline");
+-    Arc::decrement_strong_count(compute_pipeline);
++    compute_pipeline.release();
+ }
+ 
+ // Device methods
+@@ -2068,10 +2062,10 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
+         handle_error(error_sink, cause, desc.label, "wgpuDeviceCreateBindGroup");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUBindGroupImpl {
++    Handle::new(WGPUBindGroupImpl {
+         context: context.clone(),
+         id: bind_group_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2109,10 +2103,10 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroupLayout(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUBindGroupLayoutImpl {
++    Handle::new(WGPUBindGroupLayoutImpl {
+         context: context.clone(),
+         id: bind_group_layout_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2138,7 +2132,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
+         handle_error(error_sink, cause, desc.label, "wgpuDeviceCreateBuffer");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUBufferImpl {
++    Handle::new(WGPUBufferImpl {
+         context: context.clone(),
+         id: buffer_id,
+         error_sink: error_sink.clone(),
+@@ -2152,7 +2146,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
+                 false => native::WGPUBufferMapState_Unmapped as u32,
+             },
+         ))),
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2253,11 +2247,11 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUComputePipelineImpl {
++    Handle::new(WGPUComputePipelineImpl {
+         context: context.clone(),
+         id: compute_pipeline_id,
+         error_sink: error_sink.clone(),
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2282,10 +2276,10 @@ pub unsafe extern "C" fn wgpuDeviceCreatePipelineLayout(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUPipelineLayoutImpl {
++    Handle::new(WGPUPipelineLayoutImpl {
+         context: context.clone(),
+         id: pipeline_layout_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2310,14 +2304,14 @@ pub unsafe extern "C" fn wgpuDeviceCreateQuerySet(
+         handle_error(error_sink, cause, desc.label, "wgpuDeviceCreateQuerySet");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUQuerySetImpl {
++    Handle::new(WGPUQuerySetImpl {
+         context: context.clone(),
+         id: query_set_id,
+         data: QuerySetData {
+             query_type: descriptor.type_,
+             query_count: descriptor.count,
+         },
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2540,11 +2534,11 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPURenderPipelineImpl {
++    Handle::new(WGPURenderPipelineImpl {
+         context: context.clone(),
+         id: render_pipeline_id,
+         error_sink: error_sink.clone(),
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2607,10 +2601,10 @@ pub unsafe extern "C" fn wgpuDeviceCreateSampler(
+         handle_error(error_sink, cause, desc.label, "wgpuDeviceCreateSampler");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUSamplerImpl {
++    Handle::new(WGPUSamplerImpl {
+         context: context.clone(),
+         id: sampler_id,
+-    }))
++    })
+ }
+ 
+ unsafe fn create_shader_module_impl(
+@@ -2637,10 +2631,10 @@ unsafe fn create_shader_module_impl(
+         Err(cause) => {
+             handle_error(error_sink, cause, desc_label, fn_ident);
+ 
+-            return Arc::into_raw(Arc::new(WGPUShaderModuleImpl {
++            return Handle::new(WGPUShaderModuleImpl {
+                 context: context.clone(),
+                 id: None,
+-            }));
++            });
+         }
+     };
+ 
+@@ -2655,10 +2649,10 @@ unsafe fn create_shader_module_impl(
+         handle_error(error_sink, cause, desc.label, fn_ident);
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUShaderModuleImpl {
++    Handle::new(WGPUShaderModuleImpl {
+         context: context.clone(),
+         id: Some(shader_module_id),
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -2723,7 +2717,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
+         handle_error(error_sink, cause, desc.label, "wgpuDeviceCreateTexture");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUTextureImpl {
++    Handle::new(WGPUTextureImpl {
+         context: context.clone(),
+         id: texture_id,
+         error_sink: error_sink.clone(),
+@@ -2737,7 +2731,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
+             mip_level_count: descriptor.mipLevelCount,
+             sample_count: descriptor.sampleCount,
+         },
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -3167,13 +3161,11 @@ pub unsafe extern "C" fn wgpuInstanceRelease(instance: native::WGPUInstance) {
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuPipelineLayoutAddRef(pipeline_layout: native::WGPUPipelineLayout) {
+-    assert!(!pipeline_layout.is_null(), "invalid pipeline layout");
+-    Arc::increment_strong_count(pipeline_layout);
++    pipeline_layout.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPUPipelineLayout) {
+-    assert!(!pipeline_layout.is_null(), "invalid pipeline layout");
+-    Arc::decrement_strong_count(pipeline_layout);
++    pipeline_layout.release();
+ }
+ 
+ // QuerySet methods
+@@ -3205,13 +3197,11 @@ pub unsafe extern "C" fn wgpuQuerySetGetType(
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuQuerySetAddRef(query_set: native::WGPUQuerySet) {
+-    assert!(!query_set.is_null(), "invalid query set");
+-    Arc::increment_strong_count(query_set);
++    query_set.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuQuerySetRelease(query_set: native::WGPUQuerySet) {
+-    assert!(!query_set.is_null(), "invalid query set");
+-    Arc::decrement_strong_count(query_set);
++    query_set.release();
+ }
+ 
+ // Queue methods
+@@ -4189,47 +4179,41 @@ pub unsafe extern "C" fn wgpuRenderPipelineGetBindGroupLayout(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUBindGroupLayoutImpl {
++    Handle::new(WGPUBindGroupLayoutImpl {
+         context: context.clone(),
+         id: bind_group_layout_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuRenderPipelineAddRef(render_pipeline: native::WGPURenderPipeline) {
+-    assert!(!render_pipeline.is_null(), "invalid render pipeline");
+-    Arc::increment_strong_count(render_pipeline);
++    render_pipeline.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuRenderPipelineRelease(render_pipeline: native::WGPURenderPipeline) {
+-    assert!(!render_pipeline.is_null(), "invalid render pipeline");
+-    Arc::decrement_strong_count(render_pipeline);
++    render_pipeline.release();
+ }
+ 
+ // Sampler methods
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuSamplerAddRef(sampler: native::WGPUSampler) {
+-    assert!(!sampler.is_null(), "invalid sampler");
+-    Arc::increment_strong_count(sampler);
++    sampler.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuSamplerRelease(sampler: native::WGPUSampler) {
+-    assert!(!sampler.is_null(), "invalid sampler");
+-    Arc::decrement_strong_count(sampler);
++    sampler.release();
+ }
+ 
+ // ShaderModule methods
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuShaderModuleAddRef(shader_module: native::WGPUShaderModule) {
+-    assert!(!shader_module.is_null(), "invalid shader module");
+-    Arc::increment_strong_count(shader_module);
++    shader_module.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuShaderModuleRelease(shader_module: native::WGPUShaderModule) {
+-    assert!(!shader_module.is_null(), "invalid shader module");
+-    Arc::decrement_strong_count(shader_module);
++    shader_module.release();
+ }
+ 
+ // Surface methods
+@@ -4402,14 +4386,14 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+                 }
+             };
+             surface_texture.texture = match texture {
+-                Some(texture_id) => Arc::into_raw(Arc::new(WGPUTextureImpl {
++                Some(texture_id) => Handle::new(WGPUTextureImpl {
+                     context: context.clone(),
+                     id: texture_id,
+                     error_sink: surface_data.error_sink.clone(),
+                     data: surface_data.texture_data,
+                     surface_id: Some(surface.id),
+                     has_surface_presented: surface.has_surface_presented.clone(),
+-                })),
++                }),
+                 None => std::ptr::null_mut(),
+             };
+         }
+@@ -4539,10 +4523,10 @@ pub unsafe extern "C" fn wgpuTextureCreateView(
+         handle_error(error_sink, cause, None, "wgpuTextureCreateView");
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUTextureViewImpl {
++    Handle::new(WGPUTextureViewImpl {
+         context: context.clone(),
+         id: texture_view_id,
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+@@ -4634,26 +4618,22 @@ pub unsafe extern "C" fn wgpuTextureGetNativeMetalTexture(
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureAddRef(texture: native::WGPUTexture) {
+-    assert!(!texture.is_null(), "invalid texture");
+-    Arc::increment_strong_count(texture);
++    texture.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureRelease(texture: native::WGPUTexture) {
+-    assert!(!texture.is_null(), "invalid texture");
+-    Arc::decrement_strong_count(texture);
++    texture.release();
+ }
+ 
+ // TextureView methods
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureViewAddRef(texture_view: native::WGPUTextureView) {
+-    assert!(!texture_view.is_null(), "invalid texture");
+-    Arc::increment_strong_count(texture_view);
++    texture_view.keep();
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureViewRelease(texture_view: native::WGPUTextureView) {
+-    assert!(!texture_view.is_null(), "invalid texture");
+-    Arc::decrement_strong_count(texture_view);
++    texture_view.release();
+ }
+ 
+ // wgpu.h functions
+@@ -4815,10 +4795,10 @@ pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleSpirV(
+         );
+     }
+ 
+-    Arc::into_raw(Arc::new(WGPUShaderModuleImpl {
++    Handle::new(WGPUShaderModuleImpl {
+         context: context.clone(),
+         id: Some(shader_module_id),
+-    }))
++    })
+ }
+ 
+ #[no_mangle]
+diff --git a/src/places.rs b/src/places.rs
+new file mode 100644
+index 0000000..c7242a3
+--- /dev/null
++++ b/src/places.rs
+@@ -0,0 +1,170 @@
++//! Handles that never come to name another object. A plain address does: the next object is often made where a released
++//! one lay, and whoever still holds the old handle then draws with the new object and nobody notices. Here every object
++//! has a place that is used again but never given back to the system, and the handle's upper 16 bits say the how manieth
++//! object there it means. Using a handle after its release ends the program and says of what kind it was.
++use crate::native;
++use parking_lot::Mutex;
++use std::{
++    cell::UnsafeCell,
++    collections::VecDeque,
++    fmt,
++    marker::PhantomData,
++    mem::MaybeUninit,
++    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
++};
++
++/// The addresses of a program have 48 bits on every system this library is built for.
++const ADDRESS: u64 = (1 << 48) - 1;
++/// In `Place::state` the number of owners lies below the number of the object.
++const TURN: u64 = 1 << 32;
++
++struct Place<T> {
++    state: AtomicU64,
++    object: UnsafeCell<MaybeUninit<T>>,
++}
++
++/// The places of one kind of object that hold none, the one that has waited longest first.
++pub struct Places {
++    free: Mutex<VecDeque<usize>>,
++    held: AtomicUsize,
++}
++
++impl Places {
++    const fn new() -> Self {
++        Places {
++            free: Mutex::new(VecDeque::new()),
++            held: AtomicUsize::new(0),
++        }
++    }
++}
++
++pub trait Object: Sized + Send + Sync + 'static {
++    const NAME: &'static str;
++    fn places() -> &'static Places;
++}
++
++#[repr(transparent)]
++pub struct Handle<T>(u64, PhantomData<*const T>);
++
++impl<T> Clone for Handle<T> {
++    fn clone(&self) -> Self {
++        *self
++    }
++}
++
++impl<T> Copy for Handle<T> {}
++
++impl<T> fmt::Debug for Handle<T> {
++    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(out, "{:#x}", self.0)
++    }
++}
++
++impl<T: Object> Handle<T> {
++    pub fn new(object: T) -> Self {
++        let places = T::places();
++        places.held.fetch_add(1, Ordering::Relaxed);
++        let free = places.free.lock().pop_front();
++        let address = free.unwrap_or_else(|| {
++            let place = Box::new(Place::<T> {
++                state: AtomicU64::new(0),
++                object: UnsafeCell::new(MaybeUninit::uninit()),
++            });
++            Box::into_raw(place) as usize
++        });
++        let place = unsafe { &*(address as *const Place<T>) };
++        // Nobody else has this place: it came from the list or is new.
++        unsafe { (*place.object.get()).write(object) };
++        let turn = place.state.fetch_add(1, Ordering::Release) / TURN;
++        Handle(address as u64 | turn << 48, PhantomData)
++    }
++
++    fn place<'a>(self) -> &'a Place<T> {
++        let place = unsafe { &*((self.0 & ADDRESS) as *const Place<T>) };
++        let state = place.state.load(Ordering::Acquire);
++        if state % TURN == 0 || (state / TURN) & 0xffff != self.0 >> 48 {
++            panic!("a {} was used after its release", T::NAME);
++        }
++        place
++    }
++
++    /// The object, or none for the handle of zero.
++    ///
++    /// # Safety
++    /// The handle came from here, and nobody releases it while the answer is used.
++    pub unsafe fn as_ref<'a>(self) -> Option<&'a T> {
++        (self.0 != 0).then(|| (*self.place().object.get()).assume_init_ref())
++    }
++
++    /// Adds an owner.
++    pub fn keep(self) {
++        assert!(self.0 != 0, "invalid {}", T::NAME);
++        self.place().state.fetch_add(1, Ordering::Relaxed);
++    }
++
++    /// Takes an owner away, and with the last one the object.
++    pub fn release(self) {
++        assert!(self.0 != 0, "invalid {}", T::NAME);
++        let place = self.place();
++        if place.state.fetch_sub(1, Ordering::AcqRel) % TURN != 1 {
++            return;
++        }
++        let object = unsafe { (*place.object.get()).assume_init_read() };
++        place.state.fetch_add(TURN, Ordering::Release);
++        let places = T::places();
++        places.held.fetch_sub(1, Ordering::Relaxed);
++        places
++            .free
++            .lock()
++            .push_back(place as *const Place<T> as usize);
++        drop(object);
++    }
++}
++
++macro_rules! objects {
++    ($($object:ident $name:literal),* $(,)?) => {
++        $(impl Object for crate::$object {
++            const NAME: &'static str = $name;
++            fn places() -> &'static Places {
++                static PLACES: Places = Places::new();
++                &PLACES
++            }
++        })*
++
++        /// What was made and not released, as `2 buffer, 1 texture`; empty when that is nothing.
++        fn held() -> String {
++            let mut kinds = Vec::new();
++            $(match <crate::$object as Object>::places().held.load(Ordering::Relaxed) {
++                0 => (),
++                count => kinds.push(format!("{count} {}", $name)),
++            })*
++            kinds.join(", ")
++        }
++    };
++}
++
++objects! {
++    WGPUBufferImpl "buffer",
++    WGPUTextureImpl "texture",
++    WGPUTextureViewImpl "texture view",
++    WGPUSamplerImpl "sampler",
++    WGPUShaderModuleImpl "shader module",
++    WGPUBindGroupLayoutImpl "bind group layout",
++    WGPUPipelineLayoutImpl "pipeline layout",
++    WGPUBindGroupImpl "bind group",
++    WGPURenderPipelineImpl "render pipeline",
++    WGPUComputePipelineImpl "compute pipeline",
++    WGPUQuerySetImpl "query set",
++    WGPUPipelineCacheImpl "pipeline cache",
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuGetHeldObjects(names: Option<&mut native::WGPUStringView>) {
++    *names.expect("invalid return pointer \"names\"") =
++        crate::utils::str_into_owned_string_view(&held());
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuStringFree(text: native::WGPUStringView) {
++    crate::utils::drop_string_view(text);
++}

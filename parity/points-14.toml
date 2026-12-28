@@ -1,0 +1,66 @@
+folders = ["pkg/app/agent", "pkg/map/layers/run", "pkg/facts", "pkg/content/layers"]
+
+
+[[allowed]]
+where = "app map --report, modes: the map mode Operatives in a recording whose game had no La Resistance (e2e map-modes/made-up-world)"
+ours = "left out, as the game leaves out its fourth button"
+rust = "listed"
+why = "Rust's picker leaves it out as well as soon as an hour is there (viewer/src/app, `four_buttons` of the row SimulationFeatures). It tells the app its modes once for each content, in take_view_events, and in this play that comes before the first hour is read, where a recording that says nothing counts as one with the button. The list behind it is never told again."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "Data Limitations of the map and app map --report, warnings, with a game that lacks shaders, models, sounds and sprites (e2e map-modes/made-up-world)"
+ours = "each missing shader file, each aircraft scene without an entity, the towns, trees, cities and the weather that are not there, and each refused pass by its own name"
+rust = "three refused passes by the name of the one before them (`output of land borders is unavailable`), the size and mark of the program that the release was made for, and `Unit models: not drawn`"
+why = "Our map is built of other passes and reads each file by itself, so the lines are other ones; no line of ours names something that is there. All that the map shows at the same hours, modes and provinces is the same, and is held against Rust by itself (kept/made-up-world.json). 109 lines are the same, at the same hours and in the same map modes."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "the reason of a name or a definition without the game: recordings opened where the game is not installed (e2e data-states/every-dataset-of-old-ones: fixture6, damaged-fixture8, lowest6, main7; 22 answers)"
+ours = "`The recording's equipment definitions are unreadable: game files of vanilla are not installed ..`, and the name of a leader as the recording holds it"
+rust = "`This content definition is not yet read from this recording format, so values that need it are not recorded`, and the same name marked as known in part"
+why = "The rows, figures and keys are the same (points-14-work/leaves.py goes through every cell). Rust's reason sends a reader to a later version; the game is what is missing. A leader's name that is recorded as text needs no file of the game."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "a count that begins with its session: 15 tables of a recording whose sessions may not be one campaign (joined7), also where a table has no row"
+ours = "the note `.. counts from the start of this session, not of the branch: what the branch held before the load is not carried into it ..`"
+rust = "nothing"
+why = "Rust has the very sentence (fold-shapes/src/carry.rs:78, recorder-forms/src/carry.rs:11) and leaves it out where no figure stands. The rule is the one of air.aces in datasets.toml. The figures are the same."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "politics.government-changes, version 4: the version itself, and in lowest6 and main7 the hours that were only partly recorded"
+ours = "`at least 3`, with the hour named as only partly recorded"
+rust = "version 3: 3 changes and no gap"
+why = "The hour is marked as partly recorded, so a change in it may be missing; all other logs of both programs say so. The rows are the same."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "air.aces, the country of an ace that the recording links to none (lowest6, main7)"
+ours = "`This ace's country is not known at this hour`"
+rust = "`This recording does not hold this ace's country`"
+why = "Another sentence for the same gap; the rows are the same. The ledger's rule: what holds for one hour is not said of the recording."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "a recording with damaged sections (damaged-fixture8), what Rust refuses whole: air.aces, economy.licence-totals, economy.market-ledger, land.battle-details, naval.refit-history, production.conversions, production.repairs, production.spending-months"
+ours = "the answer"
+rust = "`This recording's analytics could not be updated ..`, or `The recording is damaged: VariantDefinitions ..`"
+why = "Rust keeps these in one file of the recorder that it gives up as a whole for one damaged table. Ours reads the sections that are sound, and names what is missing of the others."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "a recording with damaged sections (damaged-fixture8), the kinds of designs: production.spending-month-totals, land.equipment-losses-months, production.design-stats"
+ours = "the amounts of the month (country 1: 410.9, country 2: 859.453, as in the sound recording), a part `unclassified` where the kind of a lost design is not known; no stats of designs behind the damage, with the reason"
+rust = "the month's amount is not known; the whole month's losses are not known; the stats as the recorder had packed them"
+why = "The amounts are those of the same hours of the sound fixture8 (points-14-work/s8, 912 rows, version 31). The stats stand in VariantStats, whose designs are named by the damaged table alone."
+approved = true
+agreed = "the lead, 2026-12-28, 16:46"

@@ -1,0 +1,54 @@
+{
+ "about": "With installed fonts, inspect the live map, its catalogue thumbnail and the exported page. Compare the preview and saved map at two resolutions and the card for a pinned map outside the recording.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "only": "windows",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"check": [
+    "theme = {'id': 'selected', 'name': 'Selected', 'dark': {'canvas': '#0f1115', 'accent': '#569cd6', 'glow': '#569cd6'}, 'style': {'fonts': {'titles': 'Georgia', 'text': 'Georgia', 'figures': 'Courier New'}}}",
+    "custom = changed(changed(defaults.settings, 'folders.game', game), 'appearance.theme', 'selected')",
+    "job = {'from': 60759821, 'to': 60759825, 'hours_per_second': 10, 'skip_gaps': False, 'cut_card_seconds': 1, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': True, 'audio': False, 'output': 'Picture', 'at': 60759821}",
+    "edit = lambda w, h: {'app': {'Export': {'Edit': {**job, 'width': w, 'height': h}}}}"]},
+  {"settings": "$({**custom, 'themes': [theme]})"},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"pages": {"live": [{"view": "map/default", "cell": ["0", 0, "1", 12]}], "gap": [{"view": "map/default", "cell": ["0", 0, "1", 12], "time": {"Pin": 60759300}}]}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"seek": 60759821}, 3, "settle", {"app": {"Go": "Map"}}, 4, "settle", 5,
+    {"snapshot": "live"}, {"shot": "live"},
+    {"app": {"ExportOf": "Map"}}, 4, {"app": {"Export": {"Refix": {"x": 2900, "z": 1500, "height": 600}}}},
+    "$(edit(1920, 1080))", 5, "settle", 4, {"snapshot": "hd"}, {"shot": "hd"},
+    {"app": {"Export": {"Destination": "$(run)/full.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4, {"snapshot": "saved"},
+    {"app": {"Export": "Dismiss"}}, 3, {"app": {"ExportOf": "Map"}}, 4, {"app": {"Export": {"Refix": {"x": 2900, "z": 1500, "height": 600}}}},
+    "$(edit(3840, 2160))", 5, "settle", 4, {"snapshot": "uhd"}, {"shot": "uhd"},
+    {"app": {"Export": {"Destination": "$(run)/large.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4],
+   "env": {"BATTLEPLAN_BUNDLED_FONTS": null}, "size": "1920x1080", "points": true,
+   "so": [
+    "live.app.playback.hour == hd.exportPreview.shownHour == uhd.exportPreview.shownHour == 60759821",
+    "hd.exportPreview.size == size_of(run + '/full.png') == [1920, 1080]",
+    "uhd.exportPreview.size == size_of(run + '/large.png') == [3840, 2160]",
+    "saved.app.export.state == it.app.export.state == 'done'",
+    "box(hd, 'Preview', 'Image') == box(uhd, 'Preview', 'Image')"]},
+  {"play": [
+    {"opened": "$(campaign)"}, {"seek": 60759821}, 3, "settle", {"app": {"Pages": {"Show": "live"}}}, 4, "settle",
+    {"press": "Edit Layout"}, 3, {"press": "Add Widget"}, 3, {"press": "Gallery"}, 4,
+    {"press": "Find A Widget"}, 2, {"text": "Campaign Map"}, 5, "settle", 5, {"snapshot": "gallery"}, {"shot": "gallery"},
+    {"press": "Done Adding"}, 2, {"press": "Done"}, 4, "settle",
+    {"app": {"ExportOf": {"Page": "live"}}}, 3, "$(edit(800, 600))", 4, "settle", 4,
+    {"app": {"Export": {"Destination": "$(run)/page.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4, {"snapshot": "page"},
+    {"app": {"Export": "Dismiss"}}, 3, {"app": {"Pages": {"Show": "gap"}}}, 4, "settle",
+    {"app": {"ExportOf": {"Page": "gap"}}}, 3, "$(edit(800, 600))", 4, "settle", 4,
+    {"snapshot": "gap"}, {"shot": "gap"},
+    {"app": {"Export": {"Destination": "$(run)/pinned.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4],
+   "env": {"BATTLEPLAN_BUNDLED_FONTS": null}, "size": "1920x1080", "points": true,
+   "so": [
+    "on(gallery, 'Campaign Map') and page.app.export.state == 'done'",
+    "gap.exportPreview.shownHour == 60759821 and it.app.export.state == 'done'",
+    "size_of(run + '/page.png') == size_of(run + '/pinned.png') == [800, 600]",
+    "picture(run + '/page.png') != picture(run + '/pinned.png')"]}
+ ]
+}

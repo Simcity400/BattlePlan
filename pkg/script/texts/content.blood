@@ -1,0 +1,176 @@
+/// What texts need of the game's files.
+namespace script.texts
+
+/// Which part of the game answers for a property that a number in a text can ask for.
+@derive(Copy, Eq)
+enum Handler { Country, State, UnitLeader, Character, Balance, Callback }
+
+/// The balances of power, read with the modifiers that were registered at an hour. They change what the files say.
+struct Balances {
+    /// The run and the hours in which the modifiers are certainly the same.
+    source: Option<script.triggers.Source>
+    held: record.hour.Held
+    registered: std.BTreeSet<Vec<u8>>
+    database: script.triggers.Part<content.politics.power_balance.Database>
+}
+
+pub struct Content {
+    /// The texts that scripts choose.
+    scripted: script.triggers.Part<content.texts.scripted_localisation.LazyNames>
+    /// How often the brackets that a bracket gave are filled in.
+    recursion: i32
+    pub recorded_language: str
+    state_names: std.BTreeMap<u32, Result<str, str>>
+    templates: script.triggers.Part<content.politics.faction_templates.Catalog>
+    statics: script.triggers.Part<content.politics.static_modifiers.Descriptions>
+    terrains: script.triggers.Part<content.script.terrain.TerrainDefinitions>
+    /// The properties that a number can ask for, by name, or why the program's list can't be read.
+    numeric: Result<Map<str, Result<Handler, str>>, str>
+    rules: Result<Vec<exe.auxiliary.Rule>, str>
+    /// The files of the balances of power. What they say depends on the hour.
+    balance_files: script.triggers.Part<content.politics.power_balance.Sources>
+    /// Static modifiers and balances of power that another file defines today.
+    doubts: [content.layers.reach.Catalogue; 2]
+}
+
+/// What the app has read of the same content. It is only lent.
+@derive(Copy)
+pub struct ReadBefore {
+    pub defines: view content.defines_values.Defines
+    /// The names that keys of scripts can be.
+    pub names: view content.script.key_names.KeyNames
+    /// Nothing: the states of the game can't be read, and their names are refused.
+    pub states: Option<view content.map.states.States>
+}
+/// As `read`, but of the texts that scripts choose none is read: `Expander.unread` says which somebody asks for, and `read_texts` reads those. For a recording that carries its files.
+pub fn Content.read_sparing(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading } fails { content.Failure } { Content.read_with(layers, before, language, numeric, rules, layers.all_carried())? }
+pub fn Content.read_texts(mut own: Content, layers: content.layers.Layers, names: content.script.key_names.KeyNames, wanted: [str]) needs { content.Reading } {
+    let lent: view content.script.key_names.KeyNames = names
+    let words: Vec<Vec<u8>> = [std.bytes.of_str(word) for word in wanted]
+    own.scripted.change { mut held => held.read_for(layers, .Some(lent), words) }
+}
+/// Reads the rest. `language` is the one the recording was made in. `numeric` and `rules` come from the tables of the game's program.
+pub fn Content.read(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading } fails { content.Failure } { Content.read_with(layers, before, language, numeric, rules, false)? }
+priv fn Content.read_with(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, is_sparing: bool) -> Content needs { content.Reading } fails { content.Failure } {
+    let recursion = before.defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION") catch { failure => fail content.Failure.invalid("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: ${failure.why}") }
+    let made = Content.empty(language, recursion)
+    if before.states is .Some(states) { states.definitions().for_each { id, state => made.state_names.insert(id, state.name_key.clone()) } }
+    let read = std.tasks.par_map_dynamic(PIECES, 1) { piece => read_piece(layers, before, piece, is_sparing) }
+    for one in move read {
+        match move one {
+            .Scripted(own) => { made.scripted = own }
+            .Templates(own) => { made.templates = own }
+            .Statics(own) => { made.statics = own }
+            .Terrains(own) => { made.terrains = own }
+            .Balances(own) => { made.balance_files = own }
+        }
+    }
+    made.doubts = [layers.name_doubts().catalogue(["common/modifiers"]), layers.name_doubts().catalogue(["common/bop"])]
+    made.numeric = match numeric { .Ok(tables) => .Ok(handlers_of(tables)), .Err(withheld) => .Err(withheld.why.clone()) }
+    made.rules = match rules { .Ok(list) => .Ok(list.clone()), .Err(withheld) => .Err(withheld.why.clone()) }
+    made
+}
+/// What is read side by side, the longest first.
+@derive(Copy, Eq)
+priv enum Piece { Scripted, Statics, Templates, Balances, Terrains }
+priv const PIECES: [Piece; 5] = [.Scripted, .Statics, .Templates, .Balances, .Terrains]
+priv enum Found {
+    Scripted(script.triggers.Part<content.texts.scripted_localisation.LazyNames>)
+    Statics(script.triggers.Part<content.politics.static_modifiers.Descriptions>)
+    Templates(script.triggers.Part<content.politics.faction_templates.Catalog>)
+    Balances(script.triggers.Part<content.politics.power_balance.Sources>)
+    Terrains(script.triggers.Part<content.script.terrain.TerrainDefinitions>)
+}
+priv fn read_piece(layers: content.layers.Layers, before: ReadBefore, piece: Piece, is_sparing: bool) -> Found needs { content.Reading } {
+    match piece {
+        .Scripted => {
+            let read = if is_sparing { try content.texts.scripted_localisation.begin_names(layers) } else { try content.texts.scripted_localisation.lazy_names(layers, .Some(before.names)) }
+            .Scripted(part_of("common/scripted_localisation is unreadable: ", move read))
+        }
+        .Statics => .Statics(part_of("", try content.politics.static_modifiers.Descriptions.read(layers, before.names)))
+        .Templates => .Templates(part_of("Faction templates are unreadable: ", try content.politics.faction_templates.read(layers, before.names)))
+        .Balances => .Balances(part_of("", try content.politics.power_balance.Sources.read(layers)))
+        .Terrains => .Terrains(part_of("", try content.map.terrain.read_definitions(layers)))
+    }
+}
+priv fn part_of<T>(what: str, move read: Result<T, content.Failure>) -> script.triggers.Part<T> {
+    match move read { .Ok(value) => script.triggers.Part.of_value(value), .Err(failure) => script.triggers.Part.refused("$what${failure.why}") }
+}
+/// Content in which nothing is written: what a small made-up game starts from.
+fn Content.empty(language: str, recursion: i32) -> Content {
+    Content {
+        scripted: script.triggers.Part.refused("scripted localisation is not read"), recursion, recorded_language: language.clone(), state_names: std.BTreeMap.new()
+        templates: script.triggers.Part.refused("Faction templates are not read"), statics: script.triggers.Part.refused("static modifiers are not read"), terrains: script.triggers.Part.refused("terrain definitions are not read"), numeric: .Ok(Map.new()), rules: .Err("the rules of the game's program are not read")
+        balance_files: script.triggers.Part.refused("the balances of power are not read"), doubts: [content.layers.reach.Catalogue.default(), content.layers.reach.Catalogue.default()]
+    }
+}
+
+priv fn handlers_of(tables: exe.numeric.Tables) -> Map<str, Result<Handler, str>> {
+    let held: Map<str, Result<Handler, str>> = Map.new()
+    for property in tables.properties { if !held.contains(property.name) { held.insert(property.name.clone(), handler_of(property)) } }
+    held
+}
+priv fn handler_of(property: exe.numeric.Property) -> Result<Handler, str> {
+    match property.identity {
+        .Callback { .. } => .Ok(.Callback)
+        .Scope { scope, ordinal, .. } => match scope {
+            .State => .Ok(.State)
+            .UnitLeader => .Ok(.UnitLeader)
+            .Character => .Ok(.Character)
+            .Country => {
+                if ordinal < 46 || ordinal > 58 { return .Ok(.Country) }
+                if BalanceProperty.of_ordinal(ordinal) == BalanceProperty.asked(property.name) { .Ok(.Balance) } else { .Err("${property.name}: numeric balance property has no matching implemented handler") }
+            }
+        }
+    }
+}
+/// Who answers for the property. Its letters have to be right.
+fn Content.handler(own: Content, name: str) -> Option<Handler> fails { content.Refused } {
+    match own.numeric {
+        .Err(why) => fail refused(why.clone())
+        .Ok(held) => match held.get_cloned(name) { .None => .None, .Some(.Ok(found)) => .Some(found), .Some(.Err(why)) => fail refused(why.clone()) }
+    }
+}
+
+/// The balances of power as they read at the hour. They are made again only if the hour has other modifiers than those they were made
+/// with, which hardly ever happens in a campaign.
+fn Content.balances_at(own: Content, move before: Option<Balances>, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, world: script.triggers.World) -> Option<Balances> {
+    world.look_at(.PowerBalances)
+    let rows = world.rows
+    // Without these tables no text can come as far as the balances (`Texts.balance`, `Texts.modifiers_by_name`).
+    if !world.has_read(script.triggers.TableSet.of([.PowerBalances, .ModifierDefinitions, .LexicalTokens])) || rows.power_balances.is_empty() { return before }
+    let held = rows.held[script.triggers.place_of(.ModifierDefinitions)].and(rows.held[script.triggers.place_of(.LexicalTokens)])
+    let registered: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    if move before is .Some(old) {
+        if rows.source is .Some(_) && old.source == rows.source && old.held.holds(world.hour()) { return .Some(old) }
+        registered = registered_at(world)
+        if old.registered == registered {
+            old.source = rows.source
+            old.held = held
+            return .Some(old)
+        }
+    } else { registered = registered_at(world) }
+    let database: script.triggers.Part<content.politics.power_balance.Database> = match own.rules {
+        .Err(why) => script.triggers.Part.refused(why.clone())
+        .Ok(rules) => {
+            match (try lent(own.balance_files, "")) {
+                .Err(refusal) => script.triggers.Part.refused(refusal.why.clone())
+                .Ok(files) => {
+                    let made = try files.database(words, names, rules, { key => .Some(registered.contains(content.parser.lower(key))) })
+                    match move made { .Ok(all) => script.triggers.Part.of_value(all), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+                }
+            }
+        }
+    }
+    .Some(Balances { source: rows.source, held, registered, database })
+}
+/// The names of the modifiers that the hour has, in small letters.
+priv fn registered_at(world: script.triggers.World) -> std.BTreeSet<Vec<u8>> {
+    world.look_at(.ModifierDefinitions)
+    world.look_at(.LexicalTokens)
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for definition in world.rows.modifier_definitions {
+        if world.rows.lexical_tokens.place(definition.token) is .Some(at) && definition.token != 0 { let _ = names.insert(content.parser.lower(world.rows.lexical_tokens.literal(at))) }
+    }
+    names
+}

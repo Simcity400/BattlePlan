@@ -1,0 +1,50 @@
+/// The newest event choices out of the end of the last run (`NewestLog`). `research.projects` and `land.leader-commands` have no newest page: they are no logs, and all of them are shown.
+namespace facts.all
+
+/// How many rows of the feed are looked at for each event that is wanted, to begin with: most of them are no event that anybody can answer.
+priv const ROWS_AN_EVENT: u64 = 4
+/// Whoever finds too few events in a quarter of a year leaves the page to the whole log.
+priv const HOURS_OF_CHOICES: i32 = record.file.HOURS_A_YEAR / 4
+
+/// The newest event choices of a line at an hour. Nothing when only the whole log can tell them.
+///
+/// Beside the frames: some ten milliseconds, for a long campaign some more, because the numbers of all its events are read.
+pub fn newest_choices(on: record.file.Recording, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<NewestLog> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.write.NotWritten } {
+    let runs = runs_of(.EventChoices, line, hour)
+    if runs.is_empty() { return .None }
+    let hours = runs[runs.len() - 1]
+    let last = std.num.min(hours.last, hour)
+    if hours.first > last { return .None }
+    let run = on.run(hours.run)?
+    let first = run.directory.first
+    let rows = NEWEST_MOMENTS * ROWS_AN_EVENT
+    loop {
+        let from = facts.politics.hour_before_choices(on.container, run, last, rows, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+        // So few events that the whole of them is no more work.
+        let .Some(begins) = from else { return .None }
+        if begins <= std.num.max(first, hours.from) { return .None }
+        let known = facts.politics.numbers_before(on.container, run, begins, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+        let .Some(numbers) = known else { return .None }
+        let sweeps: Vec<facts.politics.ChoiceSweep> = [facts.politics.ChoiceSweep.of_last(begins, move numbers)]
+        let narrow = if on.is_holding_epochs() { run.to_owned() } else { facts.sweep.narrowed(on.container, run, sweeps, (begins, last), mut unpacker) }
+        if !facts.sweep.sweep_between(on, narrow, (begins, last), mut sweeps, stop, mut unpacker)? { return .None }
+        if !(sweeps[0].prove(on.container, run, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }) { return .None }
+        let .Some(told_from) = sweeps[0].is_told_from() else { return .None }
+        let events = sweeps[0].found()
+        let span = facts.politics.ChoiceSpan { run: hours.run, first: begins, last, ends: run.directory.finished && last == run.directory.through }
+        let log = facts.politics.choice_log(events, span, facts.politics.Waiting.since(first))
+        let count = log.log.born.len() - log.log.born.view_of().partition_point({ birth => birth.hour < told_from })
+        if count >= NEWEST_MOMENTS && told_from <= last {
+            let own = Found { choices: .Some(move events), choice_log: .Some(move log), ..Found.nothing(hours.run) }
+            let until = told_from - 1
+            let earlier = Found { choices: .Some(facts.politics.ChoiceEvents.nothing()), choice_log: .Some(facts.politics.ChoiceLog.unread((runs[0].first, until), EARLIER_UNREAD)), ..Found.nothing(EARLIER) }
+            return .Some(NewestLog {
+                dataset: .EventChoices, line: line.id, hour, from: told_from, is_all: false, found: [move earlier, move own]
+                runs: [facts.kit.RunHours { run: EARLIER, first: runs[0].first, last: until, from: runs[0].first }, facts.kit.RunHours { run: hours.run, first: told_from, last, from: told_from }]
+            })
+        }
+        // An event of a number that was not answered before keeps everything up to it from being told, however far back one looks.
+        if last.saturating_sub(begins) > HOURS_OF_CHOICES { return .None }
+        rows *= 4
+    }
+}

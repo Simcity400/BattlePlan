@@ -1,0 +1,22 @@
+/// The settings of the widget that is chosen in the preview, as rows of the export dialog, and the menus opened from them: those of `app.menus.widgets`, for the export's own copy of the widget.
+namespace app.dialogs
+
+struct WidgetRows { menus: app.menus.widgets.WidgetMenus }
+fn WidgetRows.new() -> WidgetRows { WidgetRows { menus: app.menus.widgets.WidgetMenus.new() } }
+/// The widget that is chosen, as its settings take it; nothing for the map.
+priv fn Form.chosen(fm: Form) -> Option<app.menus.widgets.Tile> from { fm } {
+    let id = fm.app.export().selected()?
+    let own = fm.job.framed.board.tile(id)?
+    .Some(app.menus.widgets.Tile { placement: own.placement, hour: fm.job.preview_hour(), facts: fm.film.facts, lists: fm.film.lists })
+}
+fn WidgetRows.rows(mut w: WidgetRows, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } { if fm.widgets is .Some(given) && fm.chosen() is .Some(tile) { w.menus.rows(mut m, tile, given) } }
+fn WidgetRows.show(mut w: WidgetRows, mut s: app.menus.Surfaces, fm: Form) needs { draw.text.Measure, sys.maths.C64 } { if fm.widgets is .Some(given) && fm.chosen() is .Some(tile) { w.menus.show_tile(mut s, DialogSurface.Export.key(), tile, given) } }
+/// `heard`: all that was heard in the dialog in this turn.
+fn WidgetRows.hear(mut w: WidgetRows, mut s: app.menus.Surfaces, heard: Vec<app.menus.Heard>, fm: Form, mut wishes: Vec<app.bars.Wish>) {
+    if fm.widgets is .Some(given) && fm.chosen() is .Some(tile) {
+        let id = tile.placement.id
+        for change in w.menus.hear_tile(mut s, DialogSurface.Export.key(), heard, tile, given, mut wishes) { wishes.push(app.bars.app_wish(.ExportWidget(id, change.clone()))) }
+    }
+}
+/// A number for all that the rows show. It belongs to the stamp of the dialog. The hour of the preview is in it: what a widget shows and can be told hangs on that.
+fn WidgetRows.stamp(w: WidgetRows, fm: Form) -> u64 { if fm.widgets is .Some(given) && fm.chosen() is .Some(tile) { w.menus.tile_stamp(tile, given) } else { 0 } }

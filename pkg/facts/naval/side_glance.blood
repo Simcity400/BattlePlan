@@ -1,0 +1,154 @@
+/// The two sides of a naval battle as the sweep over battles reads them: their task forces, and whether a plane hit anything but convoys.
+///
+/// The cell that says it (`NavalCombatDetails.sides`) holds all of a battle's planes, damage and commanders, and moves nearly every hour in which the
+/// battle goes on. So the structs here have the fields of `record.tables.domains.land.NavalCombatSideDetails` one for one, and where that holds a
+/// list that nobody asks for they pass it by and keep nothing.
+namespace facts.naval
+
+/// A list of the recording that is passed by. It fails where the list itself would.
+struct Passed<T> { count: u64 }
+impl<T: record.rows.Value> record.rows.Value for Passed<T> {
+    fn zero() -> Passed<T> { Passed { count: 0 } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Passed<T>) -> bool { x.count == 0 }
+    fn put(_x: Passed<T>, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "a list that was passed by cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> Passed<T> fails { record.Invalid } {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if !record.codec.fits(count, record.rows.Value.least<T>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        for _ in 0..count { let _: T = record.rows.Value.take(bytes, mut at)? }
+        Passed { count }
+    }
+}
+
+/// `NavalCombatHit` without the name of what was hit. It is laid out by hand there, and so it is here.
+struct HitGlance { convoy: u8, last_hit: u8 }
+priv const HIT_EMPTY: str = "noncanonical empty part of a naval combat hit"
+impl record.rows.Value for HitGlance {
+    fn zero() -> HitGlance { HitGlance { convoy: 0, last_hit: 0 } }
+    fn least() -> u64 { 1 }
+    fn put(_x: HitGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "a hit that was only looked at cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> HitGlance fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags & 3 == 3 || (flags >> 2) & 3 == 3 { fail record.Invalid { why: "invalid naval combat hit flags" } }
+        let _: u32 = record.rows.take_held(flags, 4, bytes, mut at, HIT_EMPTY)?
+        let _: Passed<u8> = record.rows.take_held(flags, 5, bytes, mut at, HIT_EMPTY)?
+        let convoy = record.rows.take_two(flags, 0, bytes, mut at, HIT_EMPTY)?
+        let _: i64 = record.rows.take_held(flags, 6, bytes, mut at, HIT_EMPTY)?
+        let _: i64 = record.rows.take_held(flags, 7, bytes, mut at, HIT_EMPTY)?
+        let last_hit = record.rows.take_two(flags, 2, bytes, mut at, HIT_EMPTY)?
+        HitGlance { convoy, last_hit }
+    }
+}
+
+/// A list of hits, or of planes with theirs, of which only one thing is kept: whether nothing but convoys was hit, without sinking one.
+struct Hits { count: u64, is_clear: bool }
+struct Planes { count: u64, is_clear: bool }
+priv trait Struck { fn is_clear(own: Self) -> bool }
+impl Struck for HitGlance { fn is_clear(own: HitGlance) -> bool { own.convoy == 1 && own.last_hit == 0 } }
+impl Struck for PlaneGlance { fn is_clear(own: PlaneGlance) -> bool { own.naval_hits.is_clear } }
+/// How many there are, and whether all are clear.
+priv fn take_struck<T: Struck + record.rows.Value>(bytes: [u8], mut at: u64) -> (u64, bool) fails { record.Invalid } {
+    let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+    if !record.codec.fits(count, record.rows.Value.least<T>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+    let is_clear = true
+    for _ in 0..count {
+        let own: T = record.rows.Value.take(bytes, mut at)?
+        if !own.is_clear() { is_clear = false }
+    }
+    (count, is_clear)
+}
+impl record.rows.Value for Hits {
+    fn zero() -> Hits { Hits { count: 0, is_clear: true } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Hits) -> bool { x.count == 0 }
+    fn put(_x: Hits, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "hits that were only looked at cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> Hits fails { record.Invalid } {
+        let (count, is_clear) = take_struck<HitGlance>(bytes, mut at)?
+        Hits { count, is_clear }
+    }
+}
+impl record.rows.Value for Planes {
+    fn zero() -> Planes { Planes { count: 0, is_clear: true } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Planes) -> bool { x.count == 0 }
+    fn put(_x: Planes, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "planes that were only looked at cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> Planes fails { record.Invalid } {
+        let (count, is_clear) = take_struck<PlaneGlance>(bytes, mut at)?
+        Planes { count, is_clear }
+    }
+}
+
+@derive(record.rows.Value)
+struct PlaneGlance {
+    wing_types: Passed<u32>
+    source: u8
+    group_index: u32
+    index: u32
+    carrier_slot: i32
+    carrier_member_present: u8
+    carrier_state: u32
+    air_base: u64
+    wings: [Passed<u64>; 2]
+    initial_planes: i32
+    current_planes: i32
+    casualties: i32
+    time_duration: i32
+    country: u32
+    date: i32
+    flags: [u8; 2]
+    variant: u64
+    naval_hits: Hits
+    air_hits: [Passed<record.tables.domains.land.NavalCombatAirHit>; 2]
+    kills: Passed<record.tables.domains.land.NavalCombatAirWingKill>
+    efficiency: record.tables.domains.land.NavalCombatAirEfficiency
+}
+@derive(record.rows.Value)
+struct SummaryGlance {
+    recent_join_penalty: i64
+    escort_bonus: i64
+    countries: Passed<u32>
+    secondary_countries: Passed<u32>
+    modifiers: [[record.tables.domains.land.NavalCombatSummaryModifier; 5]; 5]
+    modifier_metadata: [[u32; 2]; 5]
+    feature_flags: u32
+    eligibility_callback: u8
+}
+@derive(record.rows.Value)
+struct CommanderGlance {
+    commander: u64
+    country: u32
+    category: i32
+    experience: i64
+    skills: [i32; 5]
+    skill_definitions: [record.tables.domains.land.CombatCommanderSkillDefinition; 5]
+    next_skill: record.tables.domains.land.CombatCommanderSkillDefinition
+    name: Passed<u8>
+    description: Passed<u8>
+    presentation: record.tables.domains.land.CombatCommanderPresentation
+    traits: Passed<record.tables.domains.land.LandCombatCommanderTrait>
+    learning_traits: Passed<record.tables.domains.land.LandCombatCommanderLearningTrait>
+    learning_threshold: i64
+    modifiers: Passed<record.tables.domains.land.LandCombatCommanderPortraitModifier>
+    modifier_feature_flags: u32
+    modifier_callback_kind: u8
+    tooltips: Passed<record.tables.domains.land.LandCombatCommanderPortraitTooltip>
+    timed_traits: record.rows.Recorded<Passed<record.tables.domains.land.LandCombatCommanderTimedTrait>>
+}
+@derive(record.rows.Value)
+struct SideGlance {
+    damage_history: [[i64; 6]; 6]
+    original_health: i64
+    total_damage: i64
+    damage_by_type: Passed<record.tables.domains.land.NavalDamageSource>
+    commander: u64
+    engaged: u8
+    retreating: u8
+    capital_screening: i64
+    carrier_screening: i64
+    positioning: i64
+    anti_air: i64
+    planes: Planes
+    summary: SummaryGlance
+    commander_inputs: Option<CommanderGlance>
+    units: Vec<u64>
+}

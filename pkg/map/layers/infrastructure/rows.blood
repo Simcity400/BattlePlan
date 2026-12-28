@@ -1,0 +1,38 @@
+/// What several layers here ask of a table.
+namespace map.layers.infrastructure
+
+/// The key of a row that has one number.
+fn map_key(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+
+/// The key of a row that has two numbers of 32 bits, as of a country and a place.
+fn pair_key(high: u32, low: u32) -> record.file.Key { map_key(high.to_u64() << 32 | low.to_u64()) }
+
+/// The lower half of the key of each row: all of a key that is one number, or two small ones.
+fn low_keys(table: map.hour.TableAt, rows: [u32], mut out: Vec<u64>) {
+    out.clear()
+    out.reserve(rows.len())
+    if table.rows() is .Some(held) { for row in rows { out.push(held.key(row.to_u64()).low) } } else { for row in rows { out.push(table.key(row.to_u64()).low) } }
+}
+
+/// A table that has rows to believe at the hour, also when the recorder left some out. None where it was not recorded, which is no failure.
+fn readable(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None }
+}
+
+/// The same for a table that counts only when all its rows are there.
+fn complete(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? == .Complete { .Some(hour.whole(table)?) } else { .None }
+}
+
+/// A look into an `Option` that leaves the table where it is.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+
+/// A nested value as the recording has it, or none where it has none or one that cannot be read.
+fn nested<T: record.rows.Value>(bytes: [u8]) -> Option<T> from {} {
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    match move read {
+        .Ok(value) => if at == bytes.len() { .Some(value) } else { .None }
+        .Err(_) => .None
+    }
+}

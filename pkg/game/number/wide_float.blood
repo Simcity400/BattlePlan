@@ -1,0 +1,13 @@
+/// Rust's `x as f64` for a `u128`.
+namespace game.number
+
+/// The nearest float, on a tie the even one.
+pub fn u128_to_f64(x: uint.U128) -> f64 {
+    let bits = x.bit_len()
+    if bits <= 64 { return x.low_u64().to_f64() }
+    // 64 bits keep every digit that rounding looks at; the last one stands for all that fell away.
+    let places = bits - 64
+    let top = x.shr(places).low_u64()
+    let lost = x.shr(places).shl(places) != x
+    (if lost { top | 1 } else { top }).to_f64() * std.f64.from_bits((1023 + places) << 52)
+}

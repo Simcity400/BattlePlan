@@ -1,0 +1,40 @@
+/// The game's sums as the windows at sea need them (Rust: `viewer-combat/src/fixed.rs`), and small helpers for their texts.
+namespace map.windows.naval_combat
+
+const ONE: i64 = game.number.SCALE
+/// What the game answers where it cannot divide.
+const EXCEPTIONAL: i64 = 0xffff_ffff
+
+/// `a * b` of two fixed numbers. The product keeps its low half.
+@inline
+fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / ONE }
+
+/// A share in 1/100,000. What the game would stop on is told as `EXCEPTIONAL`.
+fn share_of(value: i64, whole: i64) -> i64 { game.number.fraction(value, whole) catch { game.number.Trapped {} => EXCEPTIONAL } }
+
+/// Whether a number is one of the three that the game's division takes for no number.
+fn is_exceptional(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd }
+
+/// To the nearest whole number, halves away from 0.
+fn rounded(value: i64) -> i32 { (value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / ONE).to_i32() }
+
+/// The next whole number that is not smaller, of a number that is not below 0.
+fn whole_up(value: i64) -> i64 { value / ONE + (if value > 0 && value % ONE != 0 { 1 } else { 0 }) }
+
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+/// The value, or its refusal once more.
+fn lent<T>(answer: Result<T, str>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Ok(value) = answer else { fail content.Refused { why: "" } }
+    value
+}
+fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(record.Invalid { why }) => fail content.Refused { why }
+    }
+}
+fn utf8(bytes: [u8], why: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: why.clone() } } }
+
+/// Begins a new line, unless the text is empty or at the beginning of one.
+fn end_line(mut text: str) { if !text.is_empty() && !text.ends_with("\n") { text.push("\n") } }

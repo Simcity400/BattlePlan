@@ -1,0 +1,36 @@
+/// When the desktop shows its next picture. Whoever draws sleeps until then where a click can wake it, and never inside the card's library, which would hold it for the rest of the beat.
+namespace window
+
+/// In nanoseconds: until the desktop takes up the pictures that lie ready, and from one such moment to the next.
+@derive(Copy, Eq)
+pub struct Beat { pub left: u64, pub period: u64 }
+
+/// `DWM_TIMING_INFO`, packed as Windows has it: its size, the rate, the length of a beat and the moment of the last one, both in ticks of the counter.
+priv const TIMING_SIZE: u64 = 292
+priv const PERIOD_AT: u64 = 12
+priv const BLANK_AT: u64 = 28
+/// Ticks of the counter in a second, on every Windows that there is; another number would only be a wrong beat, which `of_ticks` refuses.
+priv const TICK: u64 = 100
+
+/// Nothing where the system doesn't say. Some microseconds.
+pub fn beat() -> Option<Beat> needs { window.win32.Win32 } {
+    if std.os.target() is .Windows {
+        let info: [u8; 292] = [0; 292]
+        info[0] = (TIMING_SIZE & 255).to_u8()
+        info[1] = (TIMING_SIZE >> 8).to_u8()
+        let now: i64 = 0
+        if window.win32.Win32.composition_timing(0, mut info) == 0 && window.win32.Win32.counter(mut now) != 0 { of_ticks(number_at(info, PERIOD_AT), number_at(info, BLANK_AT), now.to_u64()) } else { .None }
+    } else { .None }
+}
+priv fn number_at(info: [u8], at: u64) -> u64 {
+    let out: u64 = 0
+    for i: u64 in 0..8 { out = out | info[at + i].to_u64() << (i * 8) }
+    out
+}
+/// A screen shows between 10 and 2,000 pictures a second; anything else is no beat to sleep by.
+fn of_ticks(period: u64, blank: u64, now: u64) -> Option<Beat> {
+    if period < 5_000 || period > 1_000_000 { return .None }
+    // The moment told may be the last one or one that comes.
+    let since: u64 = if now >= blank { (now - blank) % period } else { (period - (blank - now) % period) % period }
+    .Some(Beat { left: (period - since) * TICK, period: period * TICK })
+}

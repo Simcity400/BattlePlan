@@ -1,0 +1,550 @@
+/// Edit Layout: what lies over a page while it is laid out. Each widget has a frame that can be taken hold of, a corner that makes it larger, and its header's controls; one that is held shows
+/// where it would lie. It is no surface: it belongs to the page, scrolls with it and lies under the bars and all menus, in a layer and a sheet of its own. A turn goes:
+///
+///     edit.put_places(mut layer)                                       // over the layer of the page, under `above` of the bars
+///     router.turn(layers, events, now, mut told)
+///     edit.hear(told, given, look, router, now, dt, mut wishes)        // carry them out, then lay the page out: `edit.lifted()`
+///     edit.show(given, look, router, now, dt)                          // with the boxes of THIS turn
+///     edit.build(look, router)
+///     let refused = edit.send(mut store, card, mut ring, mut frame, text)?
+///     ..`page.steps`..; edit.steps(mut steps); ..`bars.steps(.Above, ..)`..
+///     edit.say(mut spoken, given, router)                              // only while a reader or a script listens
+///
+/// All of it costs next to nothing while no page is laid out. The times are what a call may cost on 4 cores; nobody has measured one.
+namespace app.dialogs
+
+/// The grid of the shown page in the window: `room` as `Pages.arrangement` lays it out, `origin` where it begins now, in points, scrolled as it is.
+@derive(Copy, Eq)
+pub struct PageGrid { pub room: settings.pages.Room, pub origin: draw.marks.Point }
+/// The box of a cell in the window. Six sums.
+pub fn PageGrid.box_of(grid: PageGrid, cell: settings.pages.Cell) -> draw.marks.Rect {
+    let own = grid.room.rect(cell)
+    draw.marks.Rect.from_size(grid.origin.x + own.x, grid.origin.y + own.y, own.w, own.h)
+}
+/// Which part of the page a left and a right edge at `x` are at, and which row begins at `y`.
+fn PageGrid.share_at(grid: PageGrid, x: f32) -> f32 { grid.room.share_at(x - grid.origin.x) }
+fn PageGrid.right_share_at(grid: PageGrid, x: f32) -> f32 { grid.room.share_at(x - grid.origin.x + grid.room.metrics.gap) }
+fn PageGrid.row_at(grid: PageGrid, y: f32) -> u16 { grid.room.row_at(y - grid.origin.y + grid.room.metrics.row / 2.0) }
+/// A control of a widget's header that opens a menu. `shown`: the value on it, for a reader: `Follow Page`.
+@derive(Eq)
+pub struct SpotControl { pub popover: settings.app.Popover, pub rect: draw.marks.Rect, pub shown: str = "" }
+/// A widget of the page as it is drawn, in points of the window. `controls`: `dash.page.Page.place_of`.
+@derive(Eq)
+pub struct Spot { pub placement: settings.pages.PlacementId, pub title: str, pub rect: draw.marks.Rect, pub controls: Vec<SpotControl> = [] }
+/// `spots`: all widgets of the page, those out of sight as well; keep the list and move only its boxes when the page scrolls. `area`: the part of the window that the page has. `is_covered`:
+/// `surfaces.is_any_open(.None)`; undo and redo belong to what is open then.
+pub struct EditGiven { pub app: view settings.app.App, pub grid: PageGrid, pub spots: [Spot], pub area: draw.marks.Rect, pub is_covered: bool = false }
+
+/// A widget as it lies there now. `at`: its place in `EditLayout.visible`; `title` and `controls` are those of its spot.
+struct EditCard { at: u64, spot: u64, id: settings.pages.PlacementId, title: str, rect: draw.marks.Rect, controls: Vec<SpotControl> }
+/// What of a widget a key belongs to: its frame, the header that it is moved by, a control of the header, the corner that makes it larger.
+@derive(Copy, Eq)
+enum Part { Card, Grip, Control(settings.app.Popover), Corner }
+/// A widget that is held: from where in the window, where the page began then, the cell it had and the one that it is over.
+@derive(Copy)
+struct Hold { id: settings.pages.PlacementId, is_resizing: bool, from: draw.marks.Point, origin: f32, cell: settings.pages.Cell, target: settings.pages.Cell }
+/// The outline of where it would lie, on its way to there.
+@derive(Copy)
+struct Glide { from: draw.marks.Rect, to: draw.marks.Rect, since: f64 }
+@derive(Copy)
+struct Pointed { id: settings.pages.PlacementId, since: Option<f64> }
+/// What it keeps from frame to frame: its sheet, what is held, where the outline glides to, and which widget is pointed out.
+///
+/// `placed`: the widgets of the page as they were when `visible` was made of them, which is the page as it is laid out in this window; `cells` and `stops`: their cells, and where edges may
+/// come to rest. `lifted` has one entry or none.
+pub struct EditLayout {
+    priv is_shown: bool
+    priv is_new_page: bool
+    priv changes: u64
+    priv room: Option<settings.pages.Room>
+    priv placed: Vec<settings.pages.Placement>
+    priv visible: Vec<settings.pages.Placement>
+    priv cells: Vec<settings.pages.Cell>
+    priv stops: Vec<settings.pages.Share>
+    priv cards: Vec<EditCard>
+    priv grid: Option<PageGrid>
+    priv area: draw.marks.Rect
+    priv held: Option<Hold>
+    priv lifted: Vec<Lifted>
+    priv glide: Option<Glide>
+    priv shown_glide: draw.marks.Rect
+    priv pointed: Option<Pointed>
+    priv scroll: EditScroll
+    priv wants_remove: Option<settings.pages.PlacementId>
+    priv now: f64
+    priv sheet: draw.marks.Sheet
+    priv drawn: draw.marks.Stamp
+    priv id: Option<draw.card.SheetId>
+    priv scale: f32
+    /// How high a header is and how large the corner, in points.
+    priv sizes: (f32, f32)
+    priv reveal_seconds: f64
+}
+pub fn EditLayout.new() -> EditLayout {
+    EditLayout {
+        is_shown: false, is_new_page: false, changes: 0, room: .None, placed: [], visible: [], cells: [], stops: [], cards: [], grid: .None, area: draw.marks.Rect {}, held: .None, lifted: [], glide: .None, shown_glide: draw.marks.Rect {},
+        pointed: .None, scroll: EditScroll {}, wants_remove: .None, now: 0.0, sheet: draw.marks.Sheet.new(), drawn: draw.marks.Stamp { bits: 0 }, id: .None, scale: 1.0, sizes: (0.0, 0.0), reveal_seconds: 0.0,
+    }
+}
+fn part_key(id: settings.pages.PlacementId, part: Part) -> draw.marks.Key {
+    let own = EditLayout.layer_key()
+    match part {
+        .Card => own.child(("card", id.number))
+        .Grip => own.child(("grip", id.number))
+        .Corner => own.child(("corner", id.number))
+        .Control(popover) => own.child(("control", id.number, popover_number(popover)))
+    }
+}
+priv fn popover_number(popover: settings.app.Popover) -> u8 {
+    match popover {
+        .Settings => 0
+        .Countries => 1
+        .Time => 2
+        .View => 3
+        .Measure => 4
+    }
+}
+/// The key of its layer: a wheel over it scrolls the page.
+pub fn EditLayout.layer_key() -> draw.marks.Key { draw.marks.Key.of("edit layout") }
+
+// A turn.
+
+/// Lists its places, each from the lowest to the highest: frames, headers, controls, corners. The layer stays empty while no page is laid out or the list of widgets is open over it.
+/// 2 us for 21 widgets, no memory once the list has its room.
+pub fn EditLayout.put_places(e: EditLayout, mut layer: ui.route.Layer) {
+    if !e.is_shown { return }
+    let clip: Option<draw.marks.Rect> = .Some(e.area)
+    let look_at = e.sizes
+    for card in e.cards {
+        let r = card.rect
+        // The arrows move the widget, so they do not take the keyboard elsewhere.
+        layer.places.push(ui.route.Place { key: part_key(card.id, .Card), rect: r, clip, sense: ui.route.Sense { clicks: true, stops: true, keeps: ui.route.Keeps { across: true, down: true } } })
+        layer.places.push(ui.route.Place { key: part_key(card.id, .Grip), rect: draw.marks.Rect { y1: r.y0 + look_at.0.min(r.height()), ..r }, clip, sense: ui.route.Sense.BOTH })
+        for own in card.controls { layer.places.push(ui.route.Place { key: part_key(card.id, .Control(own.popover)), rect: own.rect, clip, sense: ui.route.Sense.CLICK }) }
+        layer.places.push(ui.route.Place { key: part_key(card.id, .Corner), rect: draw.marks.Rect.of(r.x1 - look_at.1, r.y1 - look_at.1, r.x1, r.y1), clip, sense: ui.route.Sense { drags: true, stops: true } })
+    }
+}
+/// The widget and what of it a key belongs to.
+priv fn EditLayout.hit_of(e: EditLayout, key: draw.marks.Key) -> Option<(settings.pages.PlacementId, Part)> {
+    for card in e.cards {
+        if key == part_key(card.id, .Card) { return .Some((card.id, .Card)) }
+        if key == part_key(card.id, .Grip) { return .Some((card.id, .Grip)) }
+        if key == part_key(card.id, .Corner) { return .Some((card.id, .Corner)) }
+        for own in card.controls { if key == part_key(card.id, .Control(own.popover)) { return .Some((card.id, .Control(own.popover))) } }
+    }
+    .None
+}
+priv fn EditLayout.card_of(e: EditLayout, id: settings.pages.PlacementId) -> Option<u64> { e.cards.find_index({ card => card.id == id }) }
+/// Whether the page is laid out now and nothing of its list of widgets lies over it.
+priv fn is_laid_out(state: settings.app.App) -> bool { if open_draft(state) is .Some(draft) { !(draft.panel is .Picker { .. }) } else { false } }
+/// Forgets the page. What is pointed out waits: it was added while the list of widgets lay over the page.
+priv fn EditLayout.rest(mut e: EditLayout) {
+    e.is_shown = false
+    e.cards.clear()
+    e.held = .None
+    e.lifted.clear()
+    e.glide = .None
+    e.scroll.by = 0.0
+}
+/// Looks whether the page or the window is another one, and lays the widgets out for it once.
+priv fn EditLayout.take_page(mut e: EditLayout, given: EditGiven) {
+    let pages = given.app.pages()
+    let room = given.grid.room
+    if e.is_shown && e.room == .Some(room) {
+        if e.changes == given.app.changes() { return }
+        e.changes = given.app.changes()
+        if e.placed == pages.placements() { return }
+    }
+    e.is_shown = true
+    e.changes = given.app.changes()
+    e.room = .Some(room)
+    e.placed = [own.clone() for own in pages.placements()]
+    e.visible = pages.fitted(room) ?? [own.clone() for own in pages.placements()]
+    e.cells = [own.cell for own in e.visible]
+    e.stops = room.stops(e.cells)
+    // What was done in this turn was done to the cards as they were drawn last; `show` makes them anew.
+    e.is_new_page = true
+}
+/// Does what the router told: takes hold of a widget, moves and lets go of it, opens the menus of its header, and with the keyboard moves it by one step, or makes it larger with Shift.
+/// The wishes are events for `App.step`; what a step with the keyboard did, or why it could not, is announced.
+///
+/// 1 us at rest. While a widget is held 3 us and no memory; when it comes over another cell the page is laid out for it once: 40 us for 21 widgets.
+pub fn EditLayout.hear(mut e: EditLayout, told: [ui.route.Told], given: EditGiven, look: app.bars.Look, router: ui.route.Router, now: f64, dt: f32, mut wishes: Vec<app.bars.Wish>) {
+    e.scroll.by = 0.0
+    if !is_laid_out(given.app) { return e.rest() }
+    e.take_page(given)
+    e.grid = .Some(given.grid)
+    let c = look.c()
+    for one in told {
+        match one {
+            .Clicked { key, .. } => if e.hit_of(key) is .Some(hit) {
+                match hit.1 {
+                    .Card | .Grip => wishes.push(.Focus(.Some(part_key(hit.0, .Card))))
+                    .Control(popover) => wishes.push(app.bars.app_wish(.Frames(.Open(hit.0, popover))))
+                    .Corner => {}
+                }
+            }
+            .DragBegan { key, from, .. } => if e.hit_of(key) is .Some(hit) && (hit.1 is .Grip | .Corner) {
+                let place = e.visible.find_index({ own => own.id == hit.0 })
+                if place is .Some(at) {
+                    let cell = e.visible[at].cell
+                    e.held = .Some(Hold { id: hit.0, is_resizing: hit.1 is .Corner, from, origin: given.grid.origin.y, cell, target: cell })
+                    e.glide = .None
+                    wishes.push(.Focus(.Some(part_key(hit.0, .Card))))
+                }
+            }
+            .DragEnded { at, is_lost, .. } => {
+                if !is_lost { e.let_go(at, given, mut wishes) }
+                e.held = .None
+                e.lifted.clear()
+                e.glide = .None
+            }
+            .Key { to, key, mods, .. } => {
+                if to is .Some(place) && e.hit_of(place) is .Some(hit) && hit.1 is .Card { e.press(hit.0, key, mods.shift, given, mut wishes) }
+                if e.owns_undo(given, router) && mods.ctrl {
+                    if key is .Y || (key is .Z && mods.shift) { wishes.push(app.bars.app_wish(.Pages(.Redo))) } else if key is .Z { wishes.push(app.bars.app_wish(.Pages(.Undo))) }
+                }
+            }
+            _ => {}
+        }
+    }
+    if e.held is .Some(hold) {
+        let .Some(at) = router.pointer() else { return }
+        e.pull(at, given)
+        if (at.x - hold.from.x).hypot(at.y - hold.from.y) > c.edit_scroll_edge { e.scroll.by = scroll_speed(at, given.area, c.edit_scroll_edge, c.edit_scroll_speed) * dt }
+    }
+    e.now = now
+}
+/// Whether undo and redo belong to the page: nothing is open over it, nobody writes, and nothing is held.
+priv fn EditLayout.owns_undo(e: EditLayout, given: EditGiven, router: ui.route.Router) -> bool {
+    let pages = given.app.pages()
+    let is_closed = if pages.draft(pages.shown()) is .Some(draft) { draft.panel is .Closed } else { false }
+    is_closed && !given.is_covered && !given.app.input().is_typing() && !(given.app.frames().state() is .Open { .. }) && pages.task() is .Idle && router.clicking.is_none() && router.dragging.is_none()
+}
+priv fn EditLayout.press(mut e: EditLayout, id: settings.pages.PlacementId, key: window.input.Key, is_shifted: bool, given: EditGiven, mut wishes: Vec<app.bars.Wish>) {
+    match key {
+        .Enter | .F2 => wishes.push(app.bars.app_wish(.Frames(.Open(id, .Settings))))
+        .Delete => {
+            wishes.push(app.bars.app_wish(.Frames(.Open(id, .Settings))))
+            e.wants_remove = .Some(id)
+        }
+        _ => if step_of(key, is_shifted) is .Some(step) { e.take_step(id, step, given, mut wishes) }
+    }
+}
+/// Moves it or changes its size by one step, and says what became of it, or why nothing did.
+priv fn EditLayout.take_step(e: EditLayout, id: settings.pages.PlacementId, step: EditStep, given: EditGiven, mut wishes: Vec<app.bars.Wish>) {
+    let place = e.visible.find_index({ own => own.id == id })
+    let .Some(at) = place else { return }
+    let pages = given.app.pages()
+    let found = Ground { pages, room: given.grid.room, visible: e.visible, stops: e.stops }.step(e.visible[at], step)
+    let .Some(made) = found else {
+        let title: str = if e.card_of(id) is .Some(card) { e.cards[card].title.clone() } else { pages.title(e.visible[at]) }
+        wishes.push(.Announce(no_step(title, step, pages.catalogue().least_rows(e.visible[at].view))))
+        return
+    }
+    let cell = made.0
+    let now = cell
+    for own in made.1 { if own.id == id { now = own.cell } }
+    if step is .Resize(_) {
+        wishes.push(app.bars.app_wish(.Pages(.Resize(id, cell.w, cell.h))))
+        wishes.push(.Announce(now_sized(now)))
+    } else {
+        wishes.push(app.bars.app_wish(.Pages(.Move(id, cell.x, cell.y))))
+        wishes.push(.Announce(moved_to(now)))
+    }
+}
+/// How far the held one is pulled with the pointer at `at`, and over which cell it is.
+priv fn EditLayout.reach(e: EditLayout, hold: Hold, at: draw.marks.Point, given: EditGiven) -> (draw.marks.Point, settings.pages.Cell) {
+    // The page may have scrolled under the pointer meanwhile.
+    let moved = draw.marks.Point { x: at.x - hold.from.x, y: at.y - hold.from.y + hold.origin - given.grid.origin.y }
+    let place = e.visible.find_index({ own => own.id == hold.id })
+    let rows = if place is .Some(i) { std.num.max(given.app.pages().catalogue().least_rows(e.visible[i].view), 1) } else { 1u16 }
+    given.grid.pulled(e.cells, hold.cell, hold.target, moved, hold.is_resizing, rows)
+}
+priv fn EditLayout.pull(mut e: EditLayout, at: draw.marks.Point, given: EditGiven) {
+    let hold = e.held ?? return
+    let (by, target) = e.reach(hold, at, given)
+    if e.lifted.is_empty() { e.lifted.push(Lifted { placement: hold.id, cell: hold.cell, page: [], by, is_resizing: hold.is_resizing }) }
+    e.lifted[0].by = by
+    if target == e.lifted[0].cell { return }
+    e.held = .Some(Hold { target, ..hold })
+    e.lifted[0].cell = target
+    e.lifted[0].page = if target == hold.cell { [] } else { given.app.pages().preview(given.grid.room, e.visible, hold.id, target) ?? [] }
+}
+priv fn EditLayout.let_go(e: EditLayout, at: draw.marks.Point, given: EditGiven, mut wishes: Vec<app.bars.Wish>) {
+    let hold = e.held ?? return
+    let target = e.reach(hold, at, given).1
+    if target == hold.cell { return }
+    wishes.push(app.bars.app_wish(.Pages(if hold.is_resizing { .Resize(hold.id, target.w, target.h) } else { .Move(hold.id, target.x, target.y) })))
+}
+/// A screen reader moved a widget or its corner, as `Bars.adjust`. `false`: the key is none of these.
+pub fn EditLayout.adjust(mut e: EditLayout, key: draw.marks.Key, by: i32, given: EditGiven, mut wishes: Vec<app.bars.Wish>) -> bool {
+    let .Some(hit) = e.hit_of(key) else { return false }
+    let way: Way = if by > 0 { .Right } else { .Left }
+    match hit.1 {
+        .Grip => e.take_step(hit.0, .Move(way), given, mut wishes)
+        .Corner => e.take_step(hit.0, .Resize(way), given, mut wishes)
+        _ => return false
+    }
+    true
+}
+/// Takes over where the widgets lie, and moves on what glides. 2 us.
+pub fn EditLayout.show(mut e: EditLayout, given: EditGiven, look: app.bars.Look, router: ui.route.Router, now: f64, dt: f32) needs { sys.maths.C64 } {
+    if !is_laid_out(given.app) { return e.rest() }
+    e.take_page(given)
+    let c = look.c()
+    e.grid = .Some(given.grid)
+    e.area = given.area
+    e.sizes = (look.styles.frame.header_height, c.resize_handle_size)
+    e.now = now
+    e.place_cards(given)
+    e.move_glide(given.grid, c, look.is_reduced)
+    e.point_out(given.grid, c)
+}
+/// The boxes of this turn, and the cards anew when others are there or they are read in another order.
+priv fn EditLayout.place_cards(mut e: EditLayout, given: EditGiven) {
+    let known: u64 = 0
+    for spot in given.spots { if e.visible.any({ own => own.id == spot.placement }) { known += 1 } }
+    let is_same = !e.is_new_page && known == e.cards.len()
+    e.is_new_page = false
+    for i in 0..e.cards.len() {
+        let at = e.cards[i].spot
+        if !is_same || at >= given.spots.len() || given.spots[at].placement != e.cards[i].id || given.spots[at].title != e.cards[i].title || given.spots[at].controls.len() != e.cards[i].controls.len() {
+            is_same = false
+            break
+        }
+        e.cards[i].rect = given.spots[at].rect
+        for own in mut e.cards[i].controls {
+            let place = given.spots[at].controls.find_index({ one => one.popover == own.popover && one.shown == own.shown })
+            if place is .Some(n) { own.rect = given.spots[at].controls[n].rect } else { is_same = false }
+        }
+        if i > 0 && comes_before(e.cards[i].rect, e.cards[i - 1].rect) { is_same = false }
+    }
+    if is_same { return }
+    e.cards.clear()
+    for spot in 0..given.spots.len() {
+        let own: view Spot = given.spots[spot]
+        let place = e.visible.find_index({ placement => placement.id == own.placement })
+        let .Some(at) = place else { continue }
+        let controls = own.controls.clone()
+        controls.sort_by({ a, b => game.number.total_cmp_f32(a.rect.x0, b.rect.x0) })
+        e.cards.push(EditCard { at, spot, id: own.placement, title: own.title.clone(), rect: own.rect, controls })
+    }
+    e.cards.sort_by({ a, b =>
+        let down = game.number.total_cmp_f32(a.rect.y0, b.rect.y0)
+        if down is .Equal { game.number.total_cmp_f32(a.rect.x0, b.rect.x0) } else { down }
+    })
+}
+priv fn comes_before(a: draw.marks.Rect, b: draw.marks.Rect) -> bool { a.y0 < b.y0 || (a.y0 == b.y0 && a.x0 < b.x0) }
+/// The outline goes from where it is seen now to the box of the cell that the held one would get.
+priv fn EditLayout.move_glide(mut e: EditLayout, grid: PageGrid, c: draw.style.ChromeStyle, is_reduced: bool) {
+    let hold = e.held ?? return
+    if e.lifted.is_empty() { return }
+    let cell = hold.cell
+    let page: [settings.pages.Placement] = if e.lifted[0].page.is_empty() { e.visible } else { e.lifted[0].page }
+    for own in page { if own.id == hold.id { cell = own.cell } }
+    let to = grid.box_of(cell)
+    let lasts = if is_reduced { 0.0 } else { c.placeholder_glide_ms.to_f64() / 1000.0 }
+    let glide = e.glide ?? Glide { from: to, to, since: e.now }
+    let share: f32 = if lasts > 0.0 { ((e.now - glide.since) / lasts).clamp(0.0, 1.0).to_f32() } else { 1.0 }
+    let seen = draw.marks.Rect {
+        x0: draw.marks.lerp(glide.from.x0, glide.to.x0, share), y0: draw.marks.lerp(glide.from.y0, glide.to.y0, share),
+        x1: draw.marks.lerp(glide.from.x1, glide.to.x1, share), y1: draw.marks.lerp(glide.from.y1, glide.to.y1, share),
+    }
+    if glide.to != to {
+        glide = Glide { from: seen, to, since: e.now }
+        if lasts <= 0.0 { seen = to }
+    }
+    e.glide = .Some(glide)
+    e.shown_glide = seen
+}
+/// Has the page scroll to the widget that is pointed out, and lets it go after a while.
+priv fn EditLayout.point_out(mut e: EditLayout, grid: PageGrid, c: draw.style.ChromeStyle) {
+    let own = e.pointed ?? return
+    let page: [settings.pages.Placement] = if !e.lifted.is_empty() && !e.lifted[0].page.is_empty() { e.lifted[0].page } else { e.visible }
+    let place = page.find_index({ placement => placement.id == own.id })
+    let .Some(at) = place else {
+        e.pointed = .None
+        return
+    }
+    let cell = page[at].cell
+    let since = own.since ?? e.now
+    e.reveal_seconds = c.catalogue_reveal_ms.to_f64() / 1000.0
+    if own.since.is_none() {
+        // Counted from where the page begins, whose left edge is that of its first gap.
+        let box = grid.box_of(cell).moved(grid.room.metrics.gap - grid.origin.x, -grid.origin.y)
+        e.scroll.to = .Some(draw.marks.Rect { y0: box.y0 - c.catalogue_inset, y1: box.y1 + c.catalogue_inset, ..box })
+    }
+    e.pointed = if e.now - since >= e.reveal_seconds { .None } else { .Some(Pointed { id: own.id, since: .Some(since) }) }
+}
+/// Where the held one is drawn, in points.
+fn EditLayout.live_box(e: EditLayout) -> Option<draw.marks.Rect> {
+    let hold = e.held?
+    let grid = e.grid?
+    if e.lifted.is_empty() { return .None }
+    let (base, by) = (grid.box_of(hold.cell), e.lifted[0].by)
+    .Some(if hold.is_resizing { draw.marks.Rect { x1: base.x1 + by.x, y1: base.y1 + by.y, ..base } } else { base.moved(by.x, by.y) })
+}
+/// Builds its sheet when something looks different: 1 us if not, 5 us for a hover, 30 us while a widget is held or the page scrolls, with the dots of the grid.
+pub fn EditLayout.build(mut e: EditLayout, look: app.bars.Look, router: ui.route.Router) needs { sys.maths.C, sys.maths.C64 } {
+    e.scale = look.scale
+    let stamp = e.picture_stamp(look, router)
+    if stamp == e.drawn { return }
+    let sheet = std.mem.replace(mut e.sheet, draw.marks.Sheet.new())
+    if e.is_shown { sheet.out.part(EditLayout.layer_key(), stamp, { mut out => e.draw(mut out, look, router) }) }
+    sheet.settle(draw.marks.Fades.NONE)
+    e.sheet = sheet
+    e.drawn = stamp
+}
+/// All that the picture hangs on.
+priv fn EditLayout.picture_stamp(e: EditLayout, look: app.bars.Look, router: ui.route.Router) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u8(if e.is_shown { 1 } else { 0 })
+    if !e.is_shown { return d.stamp() }
+    d.u64(look.cx.look)
+    d.f32(look.scale)
+    draw.marks.Keyed.feed(e.area, mut d)
+    if e.grid is .Some(grid) { for own in [grid.origin.x, grid.origin.y, grid.room.width, grid.room.metrics.row, grid.room.metrics.gap] { d.f32(own) } }
+    for stop in e.stops { d.u32(stop.numerator()); d.u32(stop.denominator()) }
+    for card in e.cards {
+        d.u32(card.id.number)
+        draw.marks.Keyed.feed(card.rect, mut d)
+        let key = part_key(card.id, .Card)
+        d.u8((if router.has_keys(key) { 1u8 } else { 0u8 }) + (if e.held.is_none() && router.under.contains(key) { 2u8 } else { 0u8 }))
+    }
+    if e.pointed is .Some(own) { d.u32(own.id.number) }
+    if e.live_box() is .Some(box) && e.held is .Some(hold) {
+        d.u32(hold.id.number)
+        draw.marks.Keyed.feed(box, mut d)
+        draw.marks.Keyed.feed(e.shown_glide, mut d)
+    }
+    d.stamp()
+}
+/// The card area that `EditLayout` draws into: expanded vertically by the grid gap so the focus ring on the first widget is not clipped.
+fn EditLayout.seen_area(e: EditLayout) -> draw.marks.Rect {
+    let more: f32 = if e.grid is .Some(grid) { grid.room.metrics.gap } else { 0.0 }
+    draw.marks.Rect.of(e.area.x0 * e.scale, (e.area.y0 - more) * e.scale, e.area.x1 * e.scale, (e.area.y1 + more) * e.scale)
+}
+fn EditLayout.step_cut(e: EditLayout) -> draw.Area { draw.Area.touched(e.seen_area()) }
+/// As `Surfaces.send`, `steps`, `say`, `next_turn` and `lose_card`.
+pub fn EditLayout.send(mut e: EditLayout, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let refused: Vec<str> = []
+    if !e.is_shown && e.id.is_none() { return refused }
+    let seen = e.seen_area()
+    let placement = draw.card.Placement { rect: draw.marks.Rect.of(0.0, 0.0, seen.x1, seen.y1), clip: .Some(seen) }
+    if e.id.is_none() {
+        let made = try store.add(placement)
+        if made is .Ok(id) { e.id = .Some(id) }
+        if made is .Err(own) { refused.push(own.why.clone()) }
+    }
+    let .Some(id) = e.id else { return refused }
+    store.place(id, placement)
+    if e.sheet.is_told() { return refused }
+    store.update(card, mut ring, mut frame, id, mut e.sheet, text) catch {
+        draw.card.Refused { why } => refused.push(why)
+        _ => ?
+    }
+    refused
+}
+pub fn EditLayout.steps(e: EditLayout, mut steps: Vec<draw.card.Step>) {
+    if !e.is_shown { return }
+    if e.id is .Some(id) { steps.push(.Sheet { id, cut: e.step_cut(), behind: .Ground }) }
+}
+pub fn EditLayout.say(mut e: EditLayout, mut spoken: ui.spoken.Page, given: EditGiven, router: ui.route.Router) {
+    if !e.is_shown { return }
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed(e.area, mut d)
+    for card in e.cards {
+        d.u32(card.id.number)
+        d.text(card.title)
+        draw.marks.Keyed.feed(card.rect, mut d)
+        let cell = e.visible[card.at].cell
+        for own in [cell.x.numerator(), cell.x.denominator(), cell.w.numerator(), cell.w.denominator(), cell.y.to_u32(), cell.h.to_u32()] { d.u32(own) }
+        for own in card.controls { d.text(own.shown); d.u8(popover_number(own.popover)); draw.marks.Keyed.feed(own.rect, mut d) }
+    }
+    let layer = ui.route.Layer.new(EditLayout.layer_key())
+    e.put_places(mut layer)
+    spoken.group(EditLayout.layer_key(), d.stamp(), e.area, ui.spoken.holder(.Region, dash.page.REGION)) { mut g =>
+        for place in layer.places {
+            let .Some(hit) = e.hit_of(place.key) else { continue }
+            let .Some(at) = e.card_of(hit.0) else { continue }
+            let title: view str = e.cards[at].title
+            // Moved and made larger one step at a time by a reader as well.
+            let steps: Vec<window.access.Action> = [.Increment, .Decrement]
+            let said = match hit.1 {
+                .Card => window.access.Node { value: .Some(placed_at(e.visible[e.cards[at].at].cell)), ..ui.spoken.button("$MOVE_OR_RESIZE “$title”", .Open) }
+                .Grip => window.access.Node { actions: steps, ..ui.spoken.button("$MOVE “$title”", .Open) }
+                .Corner => window.access.Node { actions: steps, ..ui.spoken.button("$RESIZE “$title”", .Open) }
+                .Control(popover) => ui.spoken.button(control_name(title, popover, shown_on(e.cards[at].controls, popover)), .Open)
+            }
+            let _ = g.say(place, said, .None)
+        }
+    }
+}
+priv fn shown_on(controls: [SpotControl], popover: settings.app.Popover) -> str {
+    for own in controls { if own.popover == popover { return own.shown.clone() } }
+    ""
+}
+priv fn control_name(title: str, popover: settings.app.Popover, shown: str) -> str {
+    match popover {
+        .Settings => "Configure $title"
+        .Countries => "$title: choose countries"
+        .Time => "$title: time, $shown"
+        .View => "$title view: $shown"
+        .Measure => "$title: measure, $shown"
+    }
+}
+pub fn EditLayout.next_turn(e: EditLayout, now: f64) -> Option<f32> {
+    if !e.is_shown { return .None }
+    let is_gliding = e.glide is .Some(glide) && e.shown_glide != glide.to
+    if e.scroll.by != 0.0 || is_gliding { return .Some(0.0) }
+    // One that is pointed out is let go by a turn, which `point_out` waits for.
+    if e.pointed is .Some(own) && own.since is .Some(since) { .Some((since + e.reveal_seconds - now).max(0.0).to_f32()) } else { .None }
+}
+pub fn EditLayout.lose_card(mut e: EditLayout) {
+    e.id = .None
+    e.sheet.resend()
+}
+/// The pointer over it: a hand that can take hold, one that holds, the arrows of a corner.
+pub fn EditLayout.cursor(e: EditLayout, router: ui.route.Router) -> Option<window.Cursor> {
+    if e.held is .Some(hold) { return .Some(if hold.is_resizing { .ResizeNorthWestSouthEast } else { .Grabbing }) }
+    for key in router.hovered {
+        if e.hit_of(key) is .Some(hit) {
+            match hit.1 {
+                .Grip => return .Some(.Grab)
+                .Control(_) => return .Some(.Hand)
+                .Corner => return .Some(.ResizeNorthWestSouthEast)
+                .Card => {}
+            }
+        }
+    }
+    .None
+}
+
+// What the page is told by it.
+
+/// A widget that is held. `cell`: where it would lie if it were let go now. `page`: all widgets as they would lie then, as `Pages.preview` answers it, kept until the cell is another; empty
+/// while nothing would change. `by`: how far the widget itself, or with `is_resizing` its lower right corner, was pulled from where it lies on the page, in points.
+pub struct Lifted { pub placement: settings.pages.PlacementId, pub cell: settings.pages.Cell, pub page: Vec<settings.pages.Placement>, pub by: draw.marks.Point, pub is_resizing: bool }
+/// Lay the page out with `page` in the place of the draft, and draw the held one at its old box moved by `by`, over the others:
+///
+///     let placements = if edit.lifted() is .Some(held) && !held.page.is_empty() { held.page } else { app.pages().placements() }
+///
+/// A look, no copy.
+pub fn EditLayout.lifted(e: EditLayout) -> Option<view Lifted> from { e } { if e.lifted.is_empty() { .None } else { .Some(e.lifted[0]) } }
+/// How the page has to scroll. `by`: so many points, as a wheel counts them, above 0 towards its beginning, while a widget is held near the edge; for `PageScrolls.wheel` as what is followed at once. `to`: a box, counted from
+/// where the page begins, that has to come into sight, for `PageScrolls.jump`; once.
+@derive(Copy, Eq)
+pub struct EditScroll { pub by: f32 = 0.0f32, pub to: Option<draw.marks.Rect> = .None }
+/// Whether a widget is held: then `hear` belongs to every turn, also to one without input, because the page scrolls under a pointer that rests.
+pub fn EditLayout.is_holding(e: EditLayout) -> bool { e.held is .Some(_) }
+/// After `show`. Next to nothing.
+pub fn EditLayout.scroll(mut e: EditLayout) -> EditScroll {
+    let own = e.scroll
+    e.scroll.to = .None
+    own
+}
+/// The widget whose settings were just opened with Delete: the keyboard goes to the button that removes it there. Once.
+pub fn EditLayout.wants_remove(mut e: EditLayout) -> Option<settings.pages.PlacementId> { std.mem.replace(mut e.wants_remove, .None) }
+/// Points a widget out: the page scrolls to it and it has a ring for a while. For one that was just added (`Dialogs.added`), and for a widget that the settings speak of.
+pub fn EditLayout.reveal(mut e: EditLayout, placement: settings.pages.PlacementId) { e.pointed = .Some(Pointed { id: placement, since: .None }) }

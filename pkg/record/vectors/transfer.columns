@@ -1,0 +1,4 @@
+base	U64	-
+ordinal	OptionalU32	-
+progress_raw	OptionalI64	-
+distance_raw	OptionalI64	-

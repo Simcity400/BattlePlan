@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:10:49 +1100
+Subject: [PATCH 73/85] perf(query): a large recorded loan ring is asked again
+ on the pool, as from an empty store
+
+---
+ compiler/query/scc_ring_tests.blood | 50 +++++++++++++++++++++++++++--
+ compiler/query/wave.blood           | 42 ++++++++++++++++++++----
+ 2 files changed, 82 insertions(+), 10 deletions(-)
+
+diff --git a/compiler/query/scc_ring_tests.blood b/compiler/query/scc_ring_tests.blood
+index d27bce78..0a0d0e21 100644
+--- a/compiler/query/scc_ring_tests.blood
++++ b/compiler/query/scc_ring_tests.blood
+@@ -587,8 +587,8 @@ test "a ring of five solves its loans on the pool to the same rows as one worker
+     }
+ }
+
+-/// A warm `prior_ring` dispatch hands the ring to `frontier_solve` at the requested width
+-/// (`ReadyFrontier.solve_width`); one and four workers must produce the same rows.
++/// A warm `prior_ring` dispatch hands the ring to `frontier_solve` on one worker and asks its members
++/// as claims of the pool on four (`ReadyFrontier.part_ring`); both must produce the same rows.
+ test "warm prior_ring dispatch solves a four-member ring to the same rows at one and four workers" {
+     provide { std.sim.SimDisk } {
+         provide { std.sys.SimFs, std.sys.Process.Test } {
+@@ -623,7 +623,7 @@ test "warm prior_ring dispatch solves a four-member ring to the same rows at one
+             assert single.is_clean() && pooled.is_clean()
+             assert single.result.stats.rebuilds == 0 && pooled.result.stats.rebuilds == 0
+             assert single.result.stats.work.serial_group_solves >= 1
+-            assert pooled.result.stats.work.serial_group_solves >= 1
++            assert pooled.result.stats.work.serial_group_solves == 0
+             assert single.result.stats.ring_calls == 1 && single.result.stats.ring_done == n
+             assert pooled.result.stats.ring_calls == 1 && pooled.result.stats.ring_done == n
+             for lo in 1..(n + 1) {
+@@ -633,6 +633,50 @@ test "warm prior_ring dispatch solves a four-member ring to the same rows at one
+     }
+ }
+
++/// Eight functions, each calling the next; the last calls the first unless `cut` names a function
++/// that calls nobody. `lim` is in the body of the function `odd`.
++priv fn scc_chain(cut: u64, odd: u64, lim: u64) -> str {
++    let out = ""
++    for i in 0u64..8 {
++        let at: u64 = if i == odd { lim } else { 99 }
++        let then = if i == cut { "x" } else { "f${(i + 1) % 8}(x)" }
++        out.push("fn f$i(x: [u8]) -> [u8] { if x.len == $at { $then } else { x } }\n")
++    }
++    out
++}
++
++/// A ring that breaks, closes again and changes on a wide pool, warm beside cold. A function that has
++/// left the ring stands alone afterwards: a change of it asks nobody else's ownership again.
++test "a large ring that splits and closes again answers warm as it does cold on four workers" {
++    let edits: Vec<str> = [scc_chain(9, 9, 0), scc_chain(9, 2, 50), scc_chain(5, 2, 50), scc_chain(5, 6, 51), scc_chain(9, 6, 51), scc_chain(9, 0, 52)]
++    let seen: Vec<Vec<ReplayObservation>> = []
++    let alone: u64 = 0
++    for mode in [CacheMode.Cold, CacheMode.Incremental] {
++        let history: Vec<ReplayObservation> = []
++        provide { std.sim.SimDisk } {
++            provide { std.sys.SimFs, std.sys.Process.Test } {
++                std.sys.Fs.make_dir_all("/cache")?
++                let cuts = blood.store_v2.Cuts {}
++                blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++                let req = cutoff_request()
++                req.mode = mode
++                req.workers = 4
++                for i in 0..edits.len() {
++                    let session = real_check(edits[i], req)?
++                    assert session.is_clean()
++                    let (obs, _, _) = session.replay_evidence()?
++                    history.push(obs)
++                    if mode is .Incremental && i == 3 { alone = session.result.stats.ring_attempts + session.result.stats.passes[4] }
++                }
++            }
++        }
++        seen.push(move history)
++    }
++    for i in 0..edits.len() { assert seen[0][i] == seen[1][i] }
++    // f6 changed after the ring was cut behind f5: at most f6 itself is attempted, and asked once more.
++    assert alone <= 2
++}
++
+ priv fn scc_ready_loan() -> blood_core.Output {
+     blood_core.Output { facet: .ControlFlowLoan, answer: .Ready([]) }
+ }
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index b58d6a9b..958f3908 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -3037,6 +3037,8 @@ struct PendingClaim {
+     follow_budget: u64 = 0
+     // The claims this one waits on through `await_hints`, while `ahead` is `.Waiting`.
+     early: Vec<u64> = []
++    // A member of a recorded ring that this frontier asks again as claims of their own (`part_ring`).
++    parted: bool = false
+ }
+
+ /// Where a claim that has not run stands with waits taken before its first pass.
+@@ -3081,6 +3083,8 @@ struct ReadyFrontier {
+     hints: Map<blood_core.Product, Vec<blood_core.Product>> = Map.new()
+     // Speculative specialized claims waiting for an earlier caller to record their `inst_key`.
+     param_waits: Map<blood_core.InputKey, Vec<u64>> = Map.new()
++    // Recorded rings asked again member by member (`part_ring`), to be linked anew at the end.
++    parted: Vec<Vec<blood_core.Product>> = []
+     // Requested worker width for frontier batches (`frontier_round`/`frontier_stall`) and serial group solves.
+     priv solve_width: u64 = 1
+ }
+@@ -3968,13 +3972,16 @@ priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier,
+         }
+         if !f.todo[i].started && cache.parent is .Some(_) {
+             if recursive_phase(p.phase) {
+-                let ring = try { prior_ring(mut cache, wave, p)? } catch { fault => fail QueryFault.Cache(fault) }
+-                if ring.len() > 1 {
+-                    if !(f.todo[i].kind is .Demanded) {
+-                        f.at[band] += 1
+-                        f.drop_speculative(wave, i)?
+-                        continue
+-                    }
++                let ring: Vec<blood_core.Product> = if f.todo[i].parted { [] }
++                    else { try { prior_ring(mut cache, wave, p)? } catch { fault => fail QueryFault.Cache(fault) } }
++                if ring.len() > 1 && !(f.todo[i].kind is .Demanded) {
++                    f.at[band] += 1
++                    f.drop_speculative(wave, i)?
++                    continue
++                }
++                if p.phase is .Access && ring_parallel(f.solve_width, ring.len()) {
++                    f.part_ring(f.todo[i].depth, move ring)
++                } else if ring.len() > 1 {
+                     // Flush any earlier claims before admitting a serial component.
+                     if tasks.len() != 0 { stopped_on_ring = true; break }
+                     frontier_solve(mut cache, mut owner, mut wave, stage, f.solve_width, move ring)?
+@@ -4090,6 +4097,26 @@ priv fn speculative_wait_blocked(f: ReadyFrontier, wave: Wave, p: blood_core.Pro
+     false
+ }
+
++/// Ask every member of a large recorded loan ring again as a claim of its own, all on the pool, as a
++/// check from an empty store does: their waits then name the ring that is really there, which
++/// `frontier_stall` solves jointly. The serial solver attempts one member after the other and copies
++/// every signature each one reaches, minutes for a few hundred functions that share a large type.
++priv fn ReadyFrontier.part_ring(mut f: ReadyFrontier, depth: u64, move ring: Vec<blood_core.Product>) {
++    for m in ring {
++        let i = f.enqueue(m, depth)
++        f.todo[i].parted = true
++        // One changed member unsettles the answer of each: nothing recorded can serve.
++        f.todo[i].replay = .Refuted
++    }
++    f.parted.push(move ring)
++}
++
++/// Link the rings that `part_ring` took apart as they settled: whoever left one forgets it.
++priv fn ReadyFrontier.relink(f: ReadyFrontier, mut cache: Cache, wave: Wave) needs { std.sys.Fs } fails { CacheFault } {
++    if cache.mode is .Cold || wave.publication is .ReadOnly || wave.gap is .Some(_) || wave.issues.len() != 0 { return }
++    for ring in f.parted { let _ = rebuild_groups(mut cache, ring.view_of())? }
++}
++
+ priv fn frontier_wait(mut f: ReadyFrontier, mut cache: Cache, mut owner: blood.store_v2.Session, mut wave: Wave, i: u64, demands: [blood_core.Selector], follow_budget: u64) needs { std.sys.Fs } fails { QueryFault } {
+     cache.stats.retries += 1
+     let p = f.index.keys_view()[i]
+@@ -4590,4 +4617,5 @@ priv fn run_frontier<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Ca
+             try { retire_deferred(mut cache, mut wave)? } catch { fault => fail QueryFault.Cache(fault) }
+         } else { break }
+     }
++    if f.parted.len() != 0 { try { f.relink(mut cache, wave)? } catch { fault => fail QueryFault.Cache(fault) } }
+ }
+--
+2.52.0.windows.1

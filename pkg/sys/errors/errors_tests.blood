@@ -1,0 +1,12 @@
+namespace sys.errors
+
+test "an error in the system's words" {
+    let said = provide { Native } { text(5) }
+    assert said.ends_with(" (os error 5)") && said.len() > 14
+}
+test "why a file could not be written, in plain words before those of the system" {
+    let said = provide { Native } { explained(2) }
+    assert said.starts_with("The file or its folder isn’t there.\n") && said.ends_with(" (os error 2)")
+    assert provide { Native } { explained(1000) } == provide { Native } { text(1000) }
+    if std.os.target() is .Windows { assert cause(32) == .Some("Another program is using the file.") && cause(28) is .None } else { assert cause(28) == .Some("The drive is full.") && cause(32) is .None }
+}

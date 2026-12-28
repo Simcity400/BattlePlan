@@ -1,0 +1,183 @@
+namespace facts.production
+
+/// What `Produced::window` of the Rust app says of one line at one hour, looked up plainly. `seen`: what was known in that hour.
+priv struct SeenHour { since: Option<i32>, read: Option<i32>, reads: std.BTreeSet<i32>, stood: Vec<Option<i32>> }
+priv fn plain_period(measure: Measure, total: facts.kit.Points, line: u64, slot: u64, hour: i32, seen: SeenHour) -> str {
+    let is_there = total.held_at(line, hour) != .Absent
+    let .Some(read) = seen.read else { return if is_there { PERIOD_INCOMPLETE } else { "" } }
+    let units: i64 = match (if seen.reads.contains(read) { total.held_at(line, read) } else { facts.kit.Reading.Absent }) {
+        .Absent => return if is_there { PERIOD_INCOMPLETE } else { "" }
+        .Value(own) => own
+        .AtLeast { why, .. } => return if total.reasons[why.to_u64()] == TYPE_NOT_PLACED { PLACED_IN_PERIOD } else { total.reasons[why.to_u64()].clone() }
+        .Missing(why) => return total.reasons[why.to_u64()].clone()
+    }
+    let .Some(start) = measure.back(read) else { return PERIOD_INCOMPLETE }
+    let is_held = if seen.stood[slot] is .Some(from) { from <= start } else { false }
+    if !seen.reads.contains(start) || !is_held { return PERIOD_INCOMPLETE }
+    if seen.since is .Some(counted) && counted > start { return PERIOD_RESTARTED }
+    match total.held_at(line, start) {
+        .Absent => "$units"
+        .Value(own) => "${units - own}"
+        .AtLeast { why, .. } => if total.reasons[why.to_u64()] == TYPE_NOT_PLACED { PLACED_IN_PERIOD } else { total.reasons[why.to_u64()].clone() }
+        .Missing(why) => total.reasons[why.to_u64()].clone()
+    }
+}
+priv fn period_told(points: facts.kit.Points, reading: facts.kit.Reading) -> str {
+    match reading {
+        .Absent => ""
+        .Value(units) => "$units"
+        .Missing(why) => points.reasons[why.to_u64()].clone()
+        .AtLeast { units, why } => "$units or more: ${points.reasons[why.to_u64()]}"
+    }
+}
+
+priv const PLAY_FIRST: i32 = 100
+priv const PLAY_LAST: i32 = 460
+/// Six lines in three slots through a campaign with gaps, hours that nobody could tell, hours in which production was not read, loads, hours from which on it
+/// is counted anew and was last read earlier, and slots that change hands.
+priv struct Played { drawing: ProducedDrawing, total: facts.kit.Points, seen: Vec<SeenHour> }
+priv fn played(measure: Measure, mut state: u64) -> Played {
+    let own = Played { drawing: ProducedDrawing.new(.Units, false, measure), total: facts.kit.Points.new(PLAY_FIRST, PLAY_LAST, .None), seen: [] }
+    let whys: [u32; 2] = [own.total.why(TYPE_NOT_PLACED), own.total.why("Not known then")]
+    let gap_why = own.total.why("This hour was not recorded")
+    let held: Vec<facts.kit.Reading> = Vec.filled(6, facts.kit.Reading.Absent)
+    let holders: Vec<Vec<u32>> = [[11], [12], [13]]
+    let now = SeenHour { since: .Some(PLAY_FIRST), read: .None, reads: std.BTreeSet.new(), stood: [.None, .None, .None] }
+    let (dark_for, is_gap, was_gap) = (0u64, false, false)
+    let run = 0u32
+    assert !own.drawing.walk.note_run(run, PLAY_FIRST)
+    for hour in PLAY_FIRST..=PLAY_LAST {
+        own.total.hour = hour
+        if dark_for == 0 && hour > PLAY_FIRST && facts.kit.below(mut state, 70) == 0 { dark_for = 1 + facts.kit.below(mut state, 4); is_gap = facts.kit.below(mut state, 2) == 0 }
+        if dark_for > 0 {
+            dark_for -= 1
+            if is_gap { own.total.light(.Gap(gap_why)) } else { own.total.blind("Nobody could tell") }
+            was_gap = was_gap || is_gap
+            own.seen.push(now.clone())
+            continue
+        }
+        let is_new_run = facts.kit.below(mut state, 110) == 0
+        if was_gap || is_new_run {
+            if was_gap { own.drawing.walk.note_gap(own.total.gap_since(PLAY_FIRST - 1) ?? hour) }
+            if is_new_run {
+                run += 1
+                assert own.drawing.walk.note_run(run, hour) && !own.drawing.walk.note_run(run, hour)
+            }
+            now.reads.clear()
+            now.stood = [.None, .None, .None]
+        }
+        if facts.kit.below(mut state, 90) == 0 {
+            // It is counted from nothing, and what was read last lies further back.
+            now.since = .Some(hour)
+            now.read = .Some(std.num.max(hour - 1 - facts.kit.below(mut state, 30).to_i32(), PLAY_FIRST))
+            for at in 0..6u64 { held[at] = .Absent }
+        } else if facts.kit.below(mut state, 12) > 0 { now.read = .Some(hour) }
+        if now.read == .Some(hour) { let _ = now.reads.insert(hour) }
+        if facts.kit.below(mut state, 60) == 0 {
+            let slot = facts.kit.below(mut state, 3)
+            holders[slot] = if holders[slot].is_empty() || facts.kit.below(mut state, 2) == 0 { [20 + facts.kit.below(mut state, 5).to_u32()] } else { [] }
+        }
+        for slot in 0..3u64 {
+            let is_same = own.drawing.walk.active_holders.get_cloned(slot.to_u32()) == .Some(holders[slot].clone())
+            if holders[slot].is_empty() { now.stood[slot] = .None } else if now.stood[slot] is .None || !is_same { now.stood[slot] = .Some(hour) }
+        }
+        own.drawing.walk.note_clock(hour, now.since, now.read)
+        let standing: Vec<(u32, Vec<u32>)> = []
+        for slot in 0..3u64 { if !holders[slot].is_empty() { standing.push((slot.to_u32(), holders[slot].clone())) } }
+        own.drawing.walk.note_holders(hour, standing)
+        let _ = own.total.lit()
+        own.total.start_over()
+        for at in 0..6u64 {
+            if facts.kit.below(mut state, 4) == 0 {
+                held[at] = match facts.kit.below(mut state, 12) { 0 => .Absent, 1 => .Missing(whys[1]), 2 => .AtLeast { units: 5, why: whys[facts.kit.below(mut state, 2)] }, _ => .Value(hour.to_i64() * 7 + at.to_i64()) }
+            }
+            own.total.put(facts.shared.part_line((at / 2).to_u32(), (at % 2).to_u32()), if holders[at / 2].is_empty() { .Absent } else { held[at] })
+        }
+        own.total.end_hour()
+        was_gap = false
+        own.seen.push(now.clone())
+    }
+    own
+}
+
+test "a day or a week of production is at every hour what the rules of the Rust app make of the totals" {
+    let state: u64 = 5
+    let shown: [u64; 4] = [0u64; 4]
+    for round in 0..40u64 {
+        let own = played(if round % 2 == 0 { .Day } else { .Week }, mut state)
+        let first = PLAY_FIRST + 20 + facts.kit.below(mut state, 200).to_i32()
+        let quick = facts.kit.Points.new(first, PLAY_LAST, .None)
+        let _ = own.drawing.put_periods(mut own.total, first, PLAY_LAST, mut quick)
+        // The same hour by hour, in steps of two hours.
+        let steps = facts.kit.Points.new(first, PLAY_LAST, .Some(1))
+        let _ = own.drawing.put_periods(mut own.total, first, PLAY_LAST, mut steps)
+        let slow = facts.kit.Points.new(first, PLAY_LAST, .Some(1))
+        for line in 0..own.total.keys.len() {
+            let key = own.total.keys[line]
+            let at = quick.line(key)
+            for hour in first..=PLAY_LAST {
+                let light = own.total.light_at(hour)
+                let wanted: str = if light != .Lit { "" } else { plain_period(own.drawing.measure, own.total, line, key >> 32, hour, own.seen[(hour - PLAY_FIRST).to_u64()]) }
+                let seen: view SeenHour = own.seen[(hour - PLAY_FIRST).to_u64()]
+                let of = "$round $line $hour, read ${seen.read ?? 0}, since ${seen.since ?? 0}, stood ${seen.stood[key >> 32] ?? 0}, reads ${seen.reads.len()}: "
+                assert "$of${period_told(quick, quick.held_at(at, hour))}" == "$of$wanted"
+                assert (quick.light_at(hour) == .Lit) == (light == .Lit)
+                shown[if wanted == "" { 0 } else if wanted == PERIOD_INCOMPLETE { 1 } else if wanted == PERIOD_RESTARTED { 2 } else { 3 }] += 1
+            }
+        }
+        for text in quick.reasons { let _ = slow.why(text) }
+        for hour in first..=PLAY_LAST {
+            slow.hour = hour
+            slow.light(quick.light_at(hour))
+            if quick.light_at(hour) != .Lit { continue }
+            slow.start_over()
+            for line in 0..quick.keys.len() { slow.put(quick.keys[line], quick.held_at(line, hour)) }
+            slow.end_hour()
+        }
+        let drawn: Vec<Vec<(u64, u64, facts.kit.Sum, str)>> = []
+        for points in [steps, slow] {
+            let lines = facts.kit.Lines.nothing(PLAY_LAST)
+            lines.frame = facts.kit.Frame { first, last: PLAY_LAST, shift: 1 }
+            lines.steps = (facts.kit.step_of(PLAY_LAST, 1) - facts.kit.step_of(first, 1)).to_u64()
+            lines.take_blocks(points.clone(), facts.kit.step_of(first, 1 + facts.kit.BLOCK_STEPS))
+            let all: Vec<(u64, u64, facts.kit.Sum, str)> = []
+            for key in lines.stepped() { lines.each_step(key, { at, sum, why => all.push((key, at, sum, if why == facts.kit.NO_REASON { "" } else { lines.reasons[why.to_u64()].clone() })) }) }
+            drawn.push(all)
+        }
+        assert drawn[0] == drawn[1]
+    }
+    // Each of the four was met often enough to mean something.
+    assert shown.all({ count => count > 500 })
+}
+
+test "a chart over a period looks at a line where its total moved, however many hours and lines there are" {
+    let (hours, lines) = (2000i32, 50u64)
+    let drawing = ProducedDrawing.new(.Units, false, .Day)
+    let total = facts.kit.Points.new(100, 100 + hours, .None)
+    let moves: u64 = 0
+    for hour in 100i32..=100 + hours {
+        total.hour = hour
+        // Two hours in a hundred production is not read, and what ends or begins there is no whole day.
+        if hour % 50 != 7 { drawing.walk.note_clock(hour, .Some(100), .Some(hour)) }
+        if hour == 100 { drawing.walk.note_holders(hour, [(4u32, [11u32])]) }
+        for line in 0..lines { if hour == 100 || (hour.to_u64() + line * 13) % 40 == 0 { total.put(facts.shared.part_line(4, line.to_u32()), .Value(hour.to_i64())); moves += 1 } }
+    }
+    let out = facts.kit.Points.new(200, 100 + hours, .None)
+    let worked = drawing.put_periods(mut total, 200, 100 + hours, mut out)
+    let spans = drawing.periods(total, 200, 100 + hours).spans.len()
+    assert spans < 100
+    // Where the total moved, where that lies a day back, and where a rule begins to hold.
+    assert worked <= 2 * moves + (spans + 1) * lines
+    assert worked < hours.to_u64() * lines / 4
+}
+
+test "a chart is only drawn from further back when a period that it shows begins there" {
+    let drawing = ProducedDrawing.new(.Units, false, .Day)
+    for hour in 76i32..=100 { drawing.walk.note_clock(hour, .Some(10), .Some(hour)) }
+    assert !drawing.lacks_before(76, 100, 100)
+    // Last read at 95, so the day began at 71.
+    drawing.walk.note_clock(101, .Some(10), .Some(95))
+    assert drawing.lacks_before(76, 100, 110) && !drawing.lacks_before(71, 100, 110)
+    // An hour behind those that are shown is nobody's business.
+    assert !drawing.lacks_before(76, 100, 100)
+}

@@ -1,0 +1,159 @@
+/// Finds what changed inside a list, so that only that is written.
+namespace record.columnar.writer
+
+/// Longer changes than this are searched for pieces that only moved.
+priv const SEARCH_FROM: u64 = 32
+/// How many places with an equal beginning are tried.
+priv const TRIES: u64 = 8
+priv const NOWHERE: u32 = 4_294_967_295
+
+/// Two forms of a list, `width` bytes an item, and what they have alike at both ends.
+@derive(Copy)
+priv struct Pair { held: [u8], new: [u8], width: u64 }
+
+@inline
+priv fn Pair.alike(pair: Pair, held: u64, new: u64) -> bool {
+    match pair.width {
+        1 => pair.held[held] == pair.new[new]
+        4 => std.bytes.load_u32_le(pair.held, held * 4) == std.bytes.load_u32_le(pair.new, new * 4)
+        _ => std.bytes.load_u64_le(pair.held, held * 8) == std.bytes.load_u64_le(pair.new, new * 8)
+    }
+}
+
+/// How many bytes the new items `from..to` take in a section.
+priv fn Pair.cost(pair: Pair, from: u64, to: u64) -> u64 {
+    if pair.width == 1 { return to - from }
+    let bytes: u64 = 0
+    for item in from..to {
+        bytes += record.columnar.leaf.varint_len(if pair.width == 4 { std.bytes.load_u32_le(pair.new, item * 4).to_u64() } else { std.bytes.load_u64_le(pair.new, item * 8) })
+    }
+    bytes
+}
+
+priv fn cost_of(hunks: [record.columnar.section.Hunk]) -> u64 {
+    let bytes = record.columnar.leaf.varint_len(hunks.len())
+    for hunk in hunks { bytes += record.columnar.leaf.varint_len(hunk.skip.to_u64()) + record.columnar.leaf.varint_len(hunk.removed.to_u64()) + record.columnar.leaf.varint_len(hunk.inserted.to_u64()) }
+    bytes
+}
+
+priv fn hunk_of(skip: u64, removed: u64, inserted: u64) -> record.columnar.section.Hunk {
+    // A list is shorter than 4 GiB.
+    record.columnar.section.Hunk { skip: skip.to_u32(), removed: removed.to_u32(), inserted: inserted.to_u32() }
+}
+
+/// Appends the places where `new` differs from `held`. False when it is no longer written whole.
+fn put_hunks(held: [u8], new: [u8], width: u64, mut hunks: Vec<record.columnar.section.Hunk>) -> bool {
+    let pair = Pair { held, new, width }
+    let (held_len, new_len) = (held.len() / width, new.len() / width)
+    let shorter = std.num.min(held_len, new_len)
+    let prefix: u64 = 0
+    while prefix < shorter && pair.alike(prefix, prefix) { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < shorter - prefix && pair.alike(held_len - 1 - suffix, new_len - 1 - suffix) { suffix += 1 }
+    let start = hunks.len()
+    let (bytes, added) = (0u64, 0u64)
+    if held_len != new_len {
+        added = new_len - prefix - suffix
+        hunks.push(hunk_of(prefix, held_len - prefix - suffix, added))
+        bytes = pair.cost(prefix, prefix + added)
+    } else {
+        // In nested values two equal bytes between changes cost less than another place.
+        let gap: u64 = if width == 1 { 3 } else { 1 }
+        let end = held_len - suffix
+        let (at, kept) = (prefix, 0u64)
+        while at < end {
+            if pair.alike(at, at) {
+                at += 1
+                continue
+            }
+            let (stop, probe, equal) = (at + 1, at + 1, 0u64)
+            while probe < end && equal < gap {
+                if pair.alike(probe, probe) { equal += 1 } else {
+                    equal = 0
+                    stop = probe + 1
+                }
+                probe += 1
+            }
+            hunks.push(hunk_of(at - kept, stop - at, stop - at))
+            bytes += pair.cost(at, stop)
+            added += stop - at
+            kept = stop
+            at = stop
+        }
+    }
+    let cost = cost_of(hunks.view_of()[start..]) + bytes
+    let whole = record.columnar.leaf.varint_len(new_len) + pair.cost(0, new_len)
+    if added > SEARCH_FROM {
+        let moved: Vec<record.columnar.section.Hunk> = []
+        let found = pair.search(prefix, held_len - suffix, new_len - suffix, mut moved)
+        if found < cost && found * 2 <= whole {
+            hunks.truncate(start)
+            hunks.append_copy(moved)
+            cost = found
+        }
+    }
+    cost < whole
+}
+
+/// How many items from these places on are alike.
+priv fn Pair.run(pair: Pair, held: u64, held_end: u64, new: u64, new_end: u64) -> u64 {
+    let most = std.num.min(held_end - held, new_end - new)
+    let length: u64 = 0
+    while length < most && pair.alike(held + length, new + length) { length += 1 }
+    length
+}
+
+/// Looks for pieces of `held`, from the front on, that stand somewhere in `new`. Both begin to differ at `start`. Returns the
+/// bytes that the found hunks take with what comes in.
+priv fn Pair.search(pair: Pair, start: u64, held_end: u64, new_end: u64, mut hunks: Vec<record.columnar.section.Hunk>) -> u64 {
+    // Eight bytes are looked up at once.
+    let probe = 8 / pair.width
+    let windows = if held_end - start + 1 > probe { held_end - start + 1 - probe } else { 0 }
+    let bits: u64 = 4
+    while 1u64 << bits < windows { bits += 1 }
+    let heads: Vec<u32> = Vec.filled(1u64 << bits, NOWHERE)
+    let next: Vec<u32> = Vec.filled(windows, NOWHERE)
+    let place = windows
+    while place > 0 {
+        place -= 1
+        let bucket = std.bytes.load_u64_le(pair.held, (start + place) * pair.width).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - bits)
+        next[place] = heads[bucket]
+        heads[bucket] = (start + place).to_u32()
+    }
+    let (cursor, at, unmatched, kept, bytes) = (start, start, start, start, 0u64)
+    while at + probe <= new_end {
+        let bucket = std.bytes.load_u64_le(pair.new, at * pair.width).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - bits)
+        let position = heads[bucket]
+        while position != NOWHERE && position.to_u64() < cursor { position = next[position.to_u64() - start] }
+        heads[bucket] = position
+        let (from, length) = (0u64, 0u64)
+        for _ in 0..TRIES {
+            if position == NOWHERE { break }
+            let candidate = position.to_u64()
+            let run = pair.run(candidate, held_end, at, new_end)
+            if run > length {
+                from = candidate
+                length = run
+            }
+            position = next[candidate - start]
+        }
+        if length < probe {
+            at += 1
+            continue
+        }
+        if from != cursor || at != unmatched {
+            hunks.push(hunk_of(kept, from - cursor, at - unmatched))
+            bytes += pair.cost(unmatched, at)
+            kept = 0
+        }
+        kept += length
+        cursor = from + length
+        at += length
+        unmatched = at
+    }
+    if cursor != held_end || unmatched != new_end {
+        hunks.push(hunk_of(kept, held_end - cursor, new_end - unmatched))
+        bytes += pair.cost(unmatched, new_end)
+    }
+    cost_of(hunks) + bytes
+}

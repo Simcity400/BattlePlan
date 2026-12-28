@@ -1,0 +1,188 @@
+namespace app.turn
+
+priv const MS: u64 = 1_000_000
+priv const BEAT: u64 = 10 * MS
+
+test "a picture that only goes on with a fade is made shortly before its beat, so nothing waits for the screen till then" {
+    let pace = Pace {}
+    // The answer to a click, 2 ms into a beat: it is seen at 110, and the fade goes on with the picture of 120.
+    pace.made(102 * MS, .Some(window.Beat { left: 8 * MS, period: BEAT }), .Some(100.0))
+    assert pace.until == 110 * MS && 102 * MS + pace.left(102 * MS) == 120 * MS - BEFORE_BEAT
+    pace.made(117 * MS, .Some(window.Beat { left: 3 * MS, period: BEAT }), .Some(100.0))
+    assert pace.until == 120 * MS && 117 * MS + pace.left(117 * MS) == 130 * MS - BEFORE_BEAT && pace.left(140 * MS) == 0
+    // A click right behind that one: its picture stands in the row for 130, and the fade leaves that beat to it.
+    pace.made(119 * MS, .Some(window.Beat { left: 1 * MS, period: BEAT }), .Some(100.0))
+    assert pace.until == 130 * MS && 119 * MS + pace.left(119 * MS) == 140 * MS - BEFORE_BEAT
+}
+/// How late the sleeps of a fade end.
+@derive(Copy, Eq)
+priv enum Late { Never, Each { count: u64, by: u64 }, Scattered { most: u64 } }
+priv fn Late.at(late: Late, at: u64) -> u64 {
+    match late {
+        .Never => 0
+        .Each { count, by } => if at % count == 0 { by } else { 0 }
+        // Without any order that a rule could learn by heart.
+        .Scattered { most } => (((at * 2_654_435_761 + 12_345) % 4_294_967_296) >> 8) % 1000 * (most / 1000)
+    }
+}
+/// How many beats of a fade of so many pictures show nothing new, each a millisecond of work. `knows`: whether the computer was full just before.
+priv fn lost(count: u64, late: Late, knows: bool) -> u64 {
+    let (pace, now, seen, out): (Pace, u64, u64, u64) = (Pace { calm: if knows { 0 } else { CALM } }, 1002 * MS, 0, 0)
+    for at in 0..count {
+        // One waits in the row, so whoever is ahead is shown in the beat behind the last.
+        let beat = std.num.max(now / BEAT + 1, seen + 1)
+        if seen != 0 { out += beat - seen - 1 }
+        seen = beat
+        pace.made(now, .Some(window.Beat { left: (now / BEAT + 1) * BEAT - now, period: BEAT }), .Some(100.0))
+        let due = now + pace.left(now)
+        pace.begin(false, due)
+        now = due + late.at(at) + 1 * MS
+    }
+    out
+}
+test "a fade on a full computer has its next picture ready a beat ahead, however its sleeps end" {
+    let (a_third, a_seventh, scattered): (Late, Late, Late) = (.Each { count: 3, by: 6 * MS }, .Each { count: 7, by: 85 * MS / 10 }, .Scattered { most: 85 * MS / 10 })
+    for late in [a_third, a_seventh, scattered] {
+        // Only the first one that the computer lets wait can cost a beat, and none where it was full before.
+        assert lost(600, late, false) <= 1 && lost(600, late, true) == 0
+    }
+    // One that comes so seldom that the computer counts as calm again costs its own beat: one in seventy.
+    assert lost(700, .Each { count: 70, by: 6 * MS }, false) <= 10
+    assert lost(600, .Never, false) == 0 && lost(600, .Each { count: 3, by: 2 * MS }, false) == 0
+}
+/// One picture of a fade that was begun in time and came so long behind that.
+priv fn pictured(mut own: Pace, took: u64, answers: bool) {
+    let due = own.until + own.left(own.until)
+    own.begin(answers, due)
+    let now = due + took
+    own.made(now, .Some(window.Beat { left: (now / BEAT + 1) * BEAT - now, period: BEAT }), .Some(100.0))
+}
+test "a computer is full from one picture on that came near its beat, until enough of them did not" {
+    let pace = Pace { until: 1000 * MS, period: BEAT }
+    // What a fade takes where nothing holds it up, 2.6 ms at most.
+    for _ in 0..200 { pictured(mut pace, 26 * MS / 10, false) }
+    assert !pace.is_full()
+    // An answer to a click takes as long as it takes, and one that was not held back says nothing either.
+    pictured(mut pace, 30 * MS, true)
+    assert !pace.is_full() && pace.due == 0
+    pictured(mut pace, 35 * MS / 10, false)
+    assert pace.is_full() && pace.left(pace.until) == 0
+    for _ in 0..CALM - 1 { pictured(mut pace, 2 * MS, false) }
+    assert pace.is_full()
+    pictured(mut pace, 2 * MS, false)
+    assert !pace.is_full() && pace.left(pace.until) == BEAT - BEFORE_BEAT
+}
+/// How long a click waits for its picture on the screen while something fades, the mean and the most over a whole beat, in tenths of a millisecond. The answer takes a millisecond, as each picture of the fade.
+priv fn click_waits(is_full: bool) -> (u64, u64) {
+    let (sum, most, count): (u64, u64, u64) = (0, 0, 0)
+    for step in 0..100u64 {
+        let pace = Pace { until: 1000 * MS, period: BEAT, calm: if is_full { 0 } else { CALM } }
+        let at = 1000 * MS + step * MS / 10
+        let begins = 1000 * MS + pace.left(1000 * MS)
+        // The one of the fade has been begun already, and is shown at the end of this beat; the click's stands behind it. Or it takes its place.
+        let seen = if at >= begins { 1020 * MS } else { 1010 * MS }
+        sum += seen - at
+        most = std.num.max(most, seen - at)
+        count += 1
+    }
+    (sum / count / (MS / 10), most / (MS / 10))
+}
+test "a click while something fades waits no longer than before for its picture, and less than a beat longer on a full computer" {
+    // 9.0 ms and 14 at most, as with the four milliseconds before the beat that every fade had until 28 December.
+    assert click_waits(false) == (90, 140)
+    // 15.0 ms and 20 at most: a finished picture is in hand there.
+    assert click_waits(true) == (150, 200)
+}
+test "without a beat, or with that of another screen, pictures follow each other by the screen's rate" {
+    for beat in [Option<window.Beat>.None, .Some(window.Beat { left: 1, period: 16 * MS })] {
+        let pace = Pace {}
+        pace.made(1000 * MS, beat, .Some(100.0))
+        assert pace.until == 1010 * MS && pace.period == BEAT
+        // The work of the next one took three of the ten.
+        pace.made(1013 * MS, beat, .Some(100.0))
+        assert pace.until == 1020 * MS
+        // Behind a rest it begins anew.
+        pace.made(5000 * MS, beat, .Some(100.0))
+        assert pace.until == 5010 * MS
+    }
+}
+test "nothing that moves for long is held back, nor an answer that is not whole" {
+    assert is_held_back(true, false, false, .Some(0.0))
+    // Every turn that ends behind its beat would cost a picture.
+    assert !is_held_back(true, true, false, .Some(0.0))
+    assert !is_held_back(true, false, true, .Some(0.0)) && !is_held_back(false, false, false, .Some(0.0))
+    assert !is_held_back(true, false, false, .Some(0.5)) && !is_held_back(true, false, false, .None)
+}
+priv fn moved(x: f32) -> window.Told { .Input { window: MAIN, event: .Moved(window.input.Point { x, y: 0.0 }) } }
+priv fn pressed() -> window.Told { .Input { window: MAIN, event: .Button { at: window.input.Point { x: 1.0, y: 1.0 }, button: .Primary, pressed: true, mods: window.input.Mods {} } } }
+/// How long it slept, in nanoseconds.
+priv fn slept(inbox: Inbox, left: u64) -> u64 needs { std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    let _ = inbox.wait_out(left)
+    std.sys.Clock.now() - from
+}
+test "a click ends the wait for the screen, a pointer that goes on does not, and both are heard in their order" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, wgpu.Calls, wgpu.Memory } {
+        let inbox = Inbox.new()
+        let _ = inbox.told().send(moved(1.0))
+        let whole = slept(inbox, 30 * MS)
+        // A click behind it, long before the beat: so far away that a busy computer changes nothing.
+        let _ = inbox.told().send(moved(2.0))
+        let _ = inbox.told().send(pressed())
+        let short = slept(inbox, 20_000 * MS)
+        let order: Vec<str> = []
+        while inbox.next_told() is .Some(told) { if told is .Input { event, .. } { order.push(match event { .Moved(at) => "to ${at.x.to_i32()}", _ => "press" }) } }
+        // What another task has made.
+        inbox.wake()
+        let news = slept(inbox, 20_000 * MS)
+        while inbox.next_told() is .Some(_) {}
+        // An agent who asks something ends it too. Once he is heard, what the user did meanwhile is still there and the rest of the time goes on; and he can ring again.
+        let (asks, is_waited_for): (Vec<u64>, bool) = ([], false)
+        for _ in 0..3 {
+            let _ = inbox.told().send(moved(3.0))
+            inbox.ring()
+            inbox.ring()
+            asks.push(slept(inbox, 20_000 * MS))
+            // Nobody waits for the answer to a pointer that goes on, so the picture still has its time.
+            is_waited_for = is_waited_for || inbox.hear_bell()
+            asks.push(slept(inbox, 20 * MS))
+        }
+        // A click that came right behind the ring ends the next sleep at once.
+        inbox.ring()
+        let _ = inbox.told().send(pressed())
+        let _ = slept(inbox, 20_000 * MS)
+        let _ = inbox.hear_bell()
+        let click = slept(inbox, 20_000 * MS)
+        let has_click = inbox.hear_bell()
+        let kept: u64 = 0
+        while inbox.next_told() is .Some(_) { kept += 1 }
+        inbox.close()
+        for at in 0..6 { assert (asks[at] >= 20 * MS) == (at % 2 == 1) && asks[at] < 10_000 * MS }
+        assert kept == 4 && !is_waited_for
+        assert has_click && click < 10_000 * MS
+        assert whole >= 30 * MS && short < 10_000 * MS && news < 10_000 * MS
+        assert order == ["to 1", "to 2", "press"]
+    }
+    assert is_awaited(.Redraw(NOBODY)) && is_awaited(.Redraw(BELL)) && is_awaited(.CloseAsked(MAIN)) && !is_awaited(.Input { window: MAIN, event: .Left }) && !is_awaited(.Redraw(MAIN))
+}
+
+test "a picture waits for an hour only as long as it is still there for its beat, and not at all where no picture is in the row" {
+    let pace = Pace {}
+    assert pace.room(5 * MS) == 0
+    // Taken up at 110, so the one that begins at 101 is made for 120.
+    pace.made(101 * MS, .Some(window.Beat { left: 9 * MS, period: BEAT }), .Some(100.0))
+    assert pace.room(101 * MS) == 120 * MS - 2 * BEFORE_BEAT - 101 * MS && pace.room(110 * MS) == 0
+    // A hand that pulls while every hour takes 9 ms and the picture's own work 3: whoever waited each time comes near his beat, and then waits no longer. No beat goes without a picture.
+    let (now, missed) = (101 * MS, 0u64)
+    for _ in 0..200 {
+        let begun = now
+        let room = pace.room(now)
+        now += std.num.min(room, 9 * MS) + 3 * MS
+        if now > pace.until + BEAT { missed += 1 }
+        // The row takes it when the one before has gone up.
+        now = std.num.max(now, pace.until)
+        pace.made(now, .Some(window.Beat { left: BEAT - now % BEAT, period: BEAT }), .Some(100.0))
+        assert now > begun
+    }
+    assert missed == 0
+}

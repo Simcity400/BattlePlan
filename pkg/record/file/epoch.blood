@@ -1,0 +1,279 @@
+/// Answers for a column at one hour from the epoch that holds it.
+namespace record.file
+
+const EPOCH: str = "an epoch"
+const EPOCH_PART: str = "an epoch's part"
+
+@cold
+priv fn differs(entry: EpochEntry) -> Refused { damaged(EPOCH, "differs from its directory entry at hour ${entry.first}") }
+
+priv fn check_parts(entry: EpochEntry, parts: [EpochPart]) fails { Refused } {
+    let after = entry.first
+    let changes: u64 = 0
+    for part in parts {
+        if part.after != after { fail differs(entry) }
+        after = part.through
+        changes += part.changes.to_u64()
+    }
+    if after > entry.last || changes != entry.changes.to_u64() { fail differs(entry) }
+}
+
+/// The parts of an epoch that a read at `hour` needs.
+pub fn parts_due(parts: [EpochPart], hour: i32) -> [EpochPart] {
+    let due: u64 = 1
+    while due < parts.len() && parts[due].after < hour { due += 1 }
+    parts[..due]
+}
+
+/// The cells of a column at `hour`, from the epoch `entry` with all its `parts`.
+pub fn Sections.cells_at(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32) -> Plane fails { Refused } {
+    sections.cells_in(entry, parts, hour, EVERY_CHUNK)?
+}
+
+/// The same for the rows of some chunks only. The first of them is at the first place of the plane.
+pub fn Sections.cells_in(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks) -> Plane fails { Refused } {
+    let nobody = Unwatched {}
+    sections.watch(entry, parts, hour, wanted, mut nobody)?
+}
+
+/// Decodes the epoch up to `hour` while `watcher` hears of every cell, and returns the cells then. The watcher is told the
+/// places of rows in the plane, which are the rows themselves unless some chunks are left out in front.
+pub fn Sections.watch<W: Watcher>(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    let events = SharedEvents.nothing()
+    sections.watch_beside(entry, parts, hour, wanted, mut events, mut watcher)?
+}
+/// The same for the columns of a bundle one after the other: what they share is read for the first of them and stays in `events`.
+pub fn Sections.watch_beside<W: Watcher>(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
+    check_parts(entry, parts)?
+    let plane = open_epoch(sections.raw(parts[0].section.extent)?, entry, parts[0], hour, wanted, mut events, mut watcher)?
+    sections.go_on(plane, entry, parts, hour, wanted, mut watcher)?
+}
+
+/// Goes on from the epoch's first part with the ones behind it.
+priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    let due = parts_due(parts, hour)
+    for part in due[1..] { plane.replay_part(own_bytes(sections.raw(part.section.extent)?, part.section)?, entry, part, hour, wanted, mut watcher)? }
+    plane.since = std.num.max(plane.since, entry.first)
+    plane.until = std.num.min(plane.until, entry.last.saturating_add(1))
+    // What the parts behind these change is not read, only when it can begin.
+    if due.len() < parts.len() { plane.until = std.num.min(plane.until, parts[due.len()].after.saturating_add(1)) }
+    let rewrite = parts[0].coding.rewrite()
+    if rewrite == .Nothing { plane } else { plane.rewritten(rewrite)? }
+}
+
+/// The cells of the epoch at `hour`, as `Sections.cells_in` gives them. `later` has the sections of the parts behind the first one. The columns
+/// of one section should follow one another: it is unpacked once, and what the columns of a bundle share is read once.
+pub fn Walker.cells(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks) -> Plane needs { Reading } fails { Refused } {
+    check_parts(place.entry, place.parts)?
+    if walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)? { walker.shared = .None }
+    let nobody = Unwatched {}
+    let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], hour, wanted, mut walker.events, mut nobody)?
+    later.go_on(plane, place.entry, place.parts, hour, wanted, mut nobody)?
+}
+
+/// What a name means of its section: all of it, or a slot of a pack.
+priv fn own_bytes(raw: [u8], section: SectionRef) -> [u8] fails { Refused } { if section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw } }
+
+/// Decodes the epoch's snapshot and replays the changes of its first part, which lies in the section `raw`.
+priv fn open_epoch<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
+    if part.section.slot is .Some(slot) && SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, wanted, mut events, mut watcher)? }
+    open_whole(own_bytes(raw, part.section)?, entry, part, hour, wanted, mut watcher)?
+}
+
+priv fn read_kind(mut c: Cursor, what: str) -> ColumnKind fails { Refused } {
+    let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail damaged(what, "names an unknown column kind") }
+    kind
+}
+
+priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    let c = open_section(.Epoch, raw)?
+    let kind = read_kind(mut c, EPOCH)?
+    let first = c.hour()?
+    let through = c.hour_after(first, EPOCH)?
+    let rows = c.count32()?
+    let changes = c.count()?
+    let bytes = c.count()?
+    if first != entry.first || through != part.through || rows != entry.keys || changes != part.changes.to_u64() { fail differs(entry) }
+    let rewrite = part.coding.rewrite()
+    let plane = decode_snapshot(c.raw(bytes)?, kind, rows.to_u64(), wanted, watcher.skips_front() && rewrite == .Nothing)?
+    if rewrite == .Nothing { watcher.opened(plane, first) } else if watcher.hears() { watcher.opened(plane.rewritten(rewrite)?, first) }
+    if hour > first {
+        plane.replay(c.ahead(c.remaining())?, part.coding, Replay { after: first, through, changes, upto: hour, wanted }, mut watcher)?
+    } else if changes > 0 {
+        plane.until = first.saturating_add(1)
+    }
+    plane
+}
+
+fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) fails { Refused } {
+    let c = open_section(.EpochPart, raw)?
+    let kind = read_kind(mut c, EPOCH_PART)?
+    let after = c.hour()?
+    let through = c.hour_after(after, EPOCH_PART)?
+    let changes = c.count()?
+    if kind != plane.kind || after != part.after || through != part.through || changes != part.changes.to_u64() { fail differs(entry) }
+    plane.replay(c.ahead(c.remaining())?, part.coding, Replay { after, through, changes, upto: hour, wanted }, mut watcher)?
+}
+
+/// The events of a bundle, which all of its columns share.
+pub struct SharedEvents {
+    priv section: Option<Extent>
+    priv wanted: Chunks
+    /// As many of the wanted chunks as were read so far.
+    priv chunks: Vec<EventChunk>
+}
+
+/// The rows, hours and columns of a chunk's events.
+struct EventChunk {
+    runs: Vec<KeyRun>
+    /// By run the columns that any of its events changes.
+    any: Vec<u64>
+    hours: Vec<i32>
+    /// By event a bit for each column that it changes: columns 0 to 31, and those after them only where the chunk changes one. A
+    /// reader holds the events of every chunk that it opens, some hundred thousand for each thread, and few bundles are wider.
+    first_masks: Vec<u32>
+    later_masks: Vec<u32>
+    present: u64
+    /// Where the states and numbers of its columns begin.
+    planes: u64
+}
+
+pub fn SharedEvents.nothing() -> SharedEvents { SharedEvents { section: .None, wanted: EVERY_CHUNK, chunks: [] } }
+
+/// Decodes one column of a bundle, whose changes share their rows and hours with the other columns.
+priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: EpochPart, hour: i32, wanted_rows: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
+    let c = open_section(.Bundle, raw)?
+    let head = BundleHead.read(mut c)?
+    let wanted = slot.to_u64()
+    if wanted >= head.columns.len() { fail damaged(BUNDLE, "names an invalid column slot") }
+    let column = head.columns[wanted]
+    if head.first != entry.first || column.through != part.through || head.keys != entry.keys || column.changes != part.changes.to_u64() { fail differs(entry) }
+    let heads = read_chunk_heads(mut c)?
+    let snapshot = c
+    for i in 0..wanted { snapshot.skip(head.columns[i].snapshot_bytes)? }
+    let plane = decode_snapshot(snapshot.ahead(column.snapshot_bytes)?, .Number, head.keys.to_u64(), wanted_rows, watcher.skips_front() && part.coding.rewrite() == .Nothing)?
+    watcher.opened(plane, head.first)
+    if hour <= head.first {
+        if column.changes > 0 { plane.until = head.first.saturating_add(1) }
+        return plane
+    }
+    for held in head.columns { c.skip(held.snapshot_bytes)? }
+    let replay = Replay { after: head.first, through: head.through, changes: 0, upto: hour, wanted: wanted_rows }
+    if events.section != .Some(part.section.extent) || events.wanted != wanted_rows { events = SharedEvents { section: .Some(part.section.extent), wanted: wanted_rows, chunks: [] } }
+    let (found, at): (u64, u64) = (0, 0)
+    for chunk in 0..heads.len() {
+        let body = c.within(heads[chunk].bytes)?
+        if !wanted_rows.wants(chunk) || heads[chunk].changes == 0 { continue }
+        if at == events.chunks.len() { events.chunks.push(EventChunk.read(body, chunk - wanted_rows.from, heads[chunk].changes, replay)?) }
+        found += plane.replay_bundled(body, events.chunks[at], head.columns[wanted].law, wanted, hour, mut watcher)?
+        at += 1
+    }
+    c.finish(BUNDLE)?
+    if found != column.changes && wanted_rows.cover(heads.len()) { fail damaged(BUNDLE, "extracted a different change count than declared") }
+    plane
+}
+
+priv fn EventChunk.read(body: Cursor, chunk: u64, events: u64, replay: Replay) -> EventChunk fails { Refused } {
+    let c = body
+    let runs = read_key_runs(mut c, chunk, events, BUNDLE)?
+    let hours = read_hours(mut c, mut runs, events, replay, BUNDLE)?
+    let Varints { read, refused } = c.varints(events)
+    if refused is .Some(why) { fail why }
+    EventChunk.of(runs, hours, read, c.position())
+}
+
+/// `masks` has a bit by event for each column that it changes.
+fn EventChunk.of(move runs: Vec<KeyRun>, move hours: Vec<i32>, masks: [u64], planes: u64) -> EventChunk {
+    let any: Vec<u64> = Vec.with_capacity(runs.len())
+    let (present, from): (u64, u64) = (0, 0)
+    for run in runs {
+        let own: u64 = 0
+        for mask in masks[from..from + run.changes] { own |= mask }
+        present |= own
+        any.push(own)
+        from += run.changes
+    }
+    // Room for just as many: a list that grows by itself ends with half as much again.
+    let first_masks: Vec<u32> = Vec.with_capacity(masks.len())
+    for mask in masks { first_masks.push((mask & 0xffff_ffff).to_u32()) }
+    let later_masks: Vec<u32> = []
+    if present >> 32 != 0 {
+        later_masks.reserve(masks.len())
+        for mask in masks { later_masks.push((mask >> 32).to_u32()) }
+    }
+    EventChunk { runs, any, hours, first_masks, later_masks, present, planes }
+}
+
+/// Replays the changes of one column in a chunk of a bundle and returns how many there are.
+priv fn Plane.replay_bundled<W: Watcher>(mut plane: Plane, body: Cursor, events: EventChunk, law: NumberLaw, wanted: u64, upto: i32, mut watcher: W) -> u64 fails { Refused } {
+    if events.present & (1u64 << wanted) == 0 { return 0 }
+    let c = body
+    c.skip(events.planes)?
+    let (states, values) = find_bundled_planes(c, events.present, wanted)?
+    let own = events.column(wanted, upto)
+    let marks = Marks.flagged(states, own.hours.len())?
+    if states.remaining() != 1 + marks.bits.len() { fail damaged("a table bundle chunk", "holds states of another length than its changes need") }
+    plane.note_runs(own.runs, own.hours, upto)
+    plane.replay_key_numbers(values, own.runs, own.hours, marks, law, mut watcher)?
+    own.hours.len()
+}
+
+/// Finds the states and the numbers of one column among those of every column in the chunk.
+priv fn find_bundled_planes(from: Cursor, present: u64, wanted: u64) -> (Cursor, Cursor) fails { Refused } {
+    let c = from
+    let lengths: Vec<(u64, u64)> = []
+    let place: u64 = 0
+    for column in 0..MAX_BUNDLE_COLUMNS {
+        if (present >> column) & 1 == 0 { continue }
+        if column == wanted { place = lengths.len() }
+        let states = c.count()?
+        lengths.push((states, c.count()?))
+    }
+    let found = (c, c)
+    for i in 0..lengths.len() {
+        let (states, values) = lengths[i]
+        if i == place {
+            let after = c
+            after.skip(states)?
+            found = (Cursor.over(c.ahead(states)?), Cursor.over(after.ahead(values)?))
+        }
+        c.skip(states + values)?
+    }
+    c.finish("a table bundle chunk")?
+    found
+}
+
+/// The changes of one column among a chunk's events.
+struct ColumnEvents {
+    runs: Vec<KeyRun>
+    hours: Vec<i32>
+}
+
+@overflow(wrap)
+fn EventChunk.column(events: EventChunk, wanted: u64, upto: i32) -> ColumnEvents {
+    // One place more, because an event of another column is written as well, and then written over.
+    let own = ColumnEvents { runs: Vec.with_capacity(events.runs.len()), hours: Vec.filled(events.hours.len() + 1, 0i32) }
+    let masks = if wanted < 32 { events.first_masks.view_of() } else { events.later_masks.view_of() }
+    let bit = (wanted % 32).to_u32()
+    let (from, picked): (u64, u64) = (0, 0)
+    for i in 0..events.runs.len() {
+        let to = from + events.runs[i].changes
+        if events.any[i] >> wanted & 1 == 1 {
+            let (begins, due): (u64, u64) = (picked, 0)
+            for at in from..to {
+                let hour = events.hours[at]
+                let is_own = (masks[at] >> bit & 1).to_u64()
+                own.hours[picked] = hour
+                picked += is_own
+                due += if hour <= upto { is_own } else { 0 }
+            }
+            own.runs.push(KeyRun { row: events.runs[i].row, changes: picked - begins, due })
+        }
+        from = to
+    }
+    own.hours.truncate(picked)
+    own
+}
+
+/// How many chunks of rows an epoch opens with.
+pub fn EpochEntry.chunks(entry: EpochEntry) -> u64 { (entry.keys.to_u64() + CHUNK - 1) / CHUNK }

@@ -1,0 +1,173 @@
+/// The technologies that a country has researched and works on, one by one, and counted by category or by research slot.
+namespace views.research
+
+fn technologies_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "research", view: "technologies", title: "Research History", label: "Technologies", family: .Table, offers: [views.shared.country_option(), research_folders_option()], prompt: research_prompt() } }
+const GROUP_BY: str = "groupBy"
+priv const BY_CATEGORY: str = "category"
+priv const BY_SLOT: str = "slot"
+fn research_summary_sheet() -> views.shared.Sheet {
+    let group = views.shared.Offer { name: GROUP_BY.clone(), label: "Group By", kind: .Measure { choices: [(BY_CATEGORY.clone(), "Category"), (BY_SLOT.clone(), "Research Slot")], default: BY_CATEGORY.clone() } }
+    views.shared.Sheet { kind: "research", view: "summary", title: "Research History", label: "Summary", family: .Table, offers: [views.shared.country_option(), research_folders_option(), group], prompt: research_prompt() }
+}
+priv const NOT_EXACT: str = "The day this research began or was completed was not recorded exactly"
+priv const BEFORE_RECORDING: str = "Before recording"
+priv const NONE_YET: str = "No Research Yet"
+
+/// A technology that is completed or in work. `is_before`: it was under way already when the recording began. `completed`: the hour by which
+/// it was. `days`: how long it took, or has taken so far.
+struct Researched { key: str, technology: u64, slot: u32, started: i32, is_before: bool, completed: Option<i32>, days: value.Value<value.number.Fixed> }
+priv fn whole_days(count: i32) -> value.number.Fixed { value.number.Fixed.integer(count.to_i64()) }
+/// One entry for each piece of research, in the order of the history, whichever slots it went through. `first`: the first hour that is shown.
+fn researched_in(past: ResearchPast, follower: Follower) -> Vec<Researched> {
+    let all: Vec<Researched> = []
+    let met: Set<i64> = Set.new()
+    for span in past.works {
+        let (slot, holder) = work_place(span)
+        let parts = follower.clip(span, holder)
+        let status = past.journal.status(span.id)
+        if parts.is_empty() || !(status is .Completed | .InProgress) || !met.insert(span.id) { continue }
+        all.push(researched(span, slot, parts, status is .Completed, past.journal, follower))
+    }
+    all
+}
+priv fn researched(span: facts.kit.Span, slot: u32, parts: [Clipped], is_completed: bool, journal: Journal, follower: Follower) -> Researched {
+    let (began, started): (i64, i32) = (span.id, parts[0].start)
+    if journal.origin(span.id) is .Some(origin) {
+        began = origin.0
+        started = std.num.max(facts.research.first_observed(origin.0), follower.first)
+    }
+    let is_before = !journal.began_exactly(began) && day_number(started) == day_number(follower.first)
+    let own = Researched { key: "${span.key}#${span.id}", technology: facts.research.technology_of(span.id), slot, started, is_before, completed: .None, days: .Known(value.number.Fixed.ZERO) }
+    let until = follower.hour
+    if is_completed {
+        until = journal.ended_by(span.id) ?? parts[parts.len() - 1].last(follower.hour)
+        own.completed = .Some(until)
+    }
+    let days = whole_days(day_number(until) - day_number(started))
+    // The day of its end may be known where that of its beginning is not, and the other way round.
+    own.days = if is_completed && journal.took(span.id) is .Some(took) { .Known(whole_days(took)) } else if is_before { value.part(days, label_of(BEFORE_RECORDING), .AtLeast) } else if is_completed { value.part(days, label_of(NOT_EXACT), .Partial) } else { .Known(days) }
+    own
+}
+/// What both tables are made of: the entries whose folder is shown, and the names of their technologies.
+priv struct ResearchList { items: Vec<Researched>, names: Numbered, now: SlotsNow, first: i32, has_gaps: bool }
+priv fn research_list(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> ResearchList needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    let follower = followed_country(options, on, mut work)?
+    work.has_countries(on)
+    work.at_this_hour()
+    let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
+    let items = researched_in(research_past(work.spans(0)?.spans, follower), follower)
+    let wanted: Vec<u64> = [item.technology for item in items]
+    let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
+    let shown: Vec<Researched> = [item.clone() for item in items if is_in_folders(picks, names.text(facts.research.TECHNOLOGY_FOLDER_KEY, item.technology))]
+    ResearchList { items: shown, names, now: slots_now(on, options, work), first: follower.first, has_gaps: !work.spans(0)?.gaps.is_empty() }
+}
+priv fn known_hour(hour: i32) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(hour.to_i64())) }
+priv fn count_figure(count: u64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.count(count)) }
+
+/// In a frame: once an hour, because the days of what is in work are counted from the hour; what `research_past` does, and a line for each
+/// technology.
+fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let list = research_list(options, on, mut work)?
+    let table = widget.table.Builder.new(on.hour())
+    let technology = table.names("technology", "Technology")
+    table.pin(technology)
+    let slot = table.figures("slot", "Slot", .Integer)
+    table.columns[slot.at].priority = 2
+    let started = table.dates("started", "Started")
+    table.columns[started.at].priority = 1
+    // What is still in work stands before everything that is completed.
+    let order = table.figures("sort:completed", "Completed", .Integer)
+    table.columns[order.at].visibility = .Hidden
+    table.columns[order.at].can_hide = false
+    table.columns[order.at].can_sort = false
+    let completed = table.figures("completed", "Completed", .Progress)
+    table.columns[completed.at].has_bars = true
+    table.columns[completed.at].sort_by = .Some(order.at)
+    let days = table.figures("days", "Days", .Integer)
+    table.columns[days.at].priority = 3
+    table.sort(completed, .Descending)
+    table.spec.media = .Some(.Standard)
+    table.spec.noun = .Some(("Technology", "Technologies"))
+    let done: u64 = 0
+    for item in list.items { if item.completed is .Some(_) { done += 1 } }
+    table.spec.end_note = .Some("$done Researched \u{b7} ${list.items.len() - done} In Progress")
+    if list.items.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NONE_YET.clone() }) }
+    let researched_group: Option<u64> = if done > 0 { .Some(table.group(widget.table.Group { key: "completed", label: plain_words("Completed"), order: 0 })) } else { .None }
+    let working_group: Option<u64> = if done < list.items.len() { .Some(table.group(widget.table.Group { key: "researching", label: plain_words("Researching"), order: 1 })) } else { .None }
+    for item in list.items {
+        let line = widget.table.Line.new(item.key)
+        line.put(technology, widget.table.Who { name: list.names.name(item.technology), paint: list.names.paint(item.technology), art: list.names.art(item.technology) })
+        line.amount(slot, .Known(value.number.Fixed.count(item.slot.to_u64() + 1)))
+        line.put(started, widget.table.Moment { hour: if item.is_before { value.not_applicable(label_of(BEFORE_RECORDING)) } else { known_hour(item.started) } })
+        line.amount(order, known_hour(item.completed ?? std.i32.MAX))
+        line.put(completed, if item.completed is .Some(hour) { widget.table.Figure { amount: known_hour(hour), format: .Some(.Date) } } else { widget.table.Figure { amount: list.now.progress.get_cloned(item.slot) ?? value.not_recorded(label_of(NOT_READ)), format: .Some(PROGRESS) } })
+        line.amount(days, item.days)
+        if item.is_before { line.info.tips = [widget.table.TipLine { restates: .Some(.Column("started")), ..widget.table.TipLine.words("Started", plain_words("Before ${value.date.format_day(list.first)}")) }] }
+        line.info.group = if item.completed is .Some(_) { researched_group } else { working_group }
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+
+/// Entries that are counted together. `latest`: the hour and the technology of the last one that was completed.
+struct ResearchGroup { key: str, name: value.Value<value.Text>, completed: u64, active: u64, latest: Option<(i32, u64)> }
+/// The entries by slot, or by the folder of their technology, by the keys of the groups.
+fn grouped(items: [Researched], names: Numbered, by_slot: bool) -> Vec<ResearchGroup> {
+    let groups: Vec<ResearchGroup> = []
+    for item in items {
+        let (key, name) = if by_slot { slot_group(item.slot) } else { folder_group(names, item.technology) }
+        let at = groups.find_index({ group => group.key == key }) ?? groups.len()
+        if at == groups.len() { groups.push(ResearchGroup { key, name, completed: 0, active: 0, latest: .None }) }
+        if item.completed is .Some(hour) {
+            groups[at].completed += 1
+            let own = (hour, item.technology)
+            if own > (groups[at].latest ?? own) || groups[at].latest is .None { groups[at].latest = .Some(own) }
+        } else { groups[at].active += 1 }
+    }
+    groups.sort_by_key { group => group.key.clone() }
+    groups
+}
+priv fn slot_group(slot: u32) -> (str, value.Value<value.Text>) { ("slot/${slot.to_u64() + 1}", plain_words("Slot ${slot.to_u64() + 1}")) }
+priv fn folder_group(names: Numbered, technology: u64) -> (str, value.Value<value.Text>) {
+    if names.text(facts.research.TECHNOLOGY_FOLDER_KEY, technology) is .Some(word) { if word.measured() is .Some(text) { return ("folder/${text.text()}", names.text(facts.research.TECHNOLOGY_FOLDER, technology) ?? word.clone()) } }
+    ("unknown", plain_words("Unknown Category"))
+}
+/// In a frame: as `technologies`, with a line for each group.
+fn research_summary(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let list = research_list(options, on, mut work)?
+    let by_slot = options.choice(GROUP_BY) == BY_SLOT
+    let table = widget.table.Builder.new(on.hour())
+    let group = table.names("group", if by_slot { "Slot" } else { "Category" })
+    table.pin(group)
+    let done = table.figures("completed", "Completed", .Integer)
+    table.columns[done.at].short = .Some("Done")
+    table.columns[done.at].has_bars = true
+    table.columns[done.at].can_hide = false
+    let active = table.figures("active", "In Progress", .Integer)
+    table.columns[active.at].short = .Some("Active")
+    table.columns[active.at].priority = 2
+    let latest = table.names("latest", "Last Completed")
+    let date = table.dates("date", "Date")
+    table.columns[date.at].priority = 3
+    table.columns[date.at].inapplicable = .Some("")
+    table.spec.noun = .Some(if by_slot { ("Slot", "Slots") } else { ("Category", "Categories") })
+    table.sort(done, .Descending)
+    if list.items.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NONE_YET.clone() }) }
+    if list.has_gaps { table.warn("The recording has gaps. Only observed research is included.") }
+    for own in grouped(list.items, list.names, by_slot) {
+        let line = widget.table.Line.new(own.key)
+        line.put(group, widget.table.Who { name: own.name.clone() })
+        line.amount(done, count_figure(own.completed))
+        line.amount(active, count_figure(own.active))
+        if own.latest is .Some(last) {
+            line.put(latest, widget.table.Who { name: list.names.name(last.1), art: list.names.art(last.1) })
+            line.put(date, widget.table.Moment { hour: known_hour(last.0) })
+        } else {
+            line.put(latest, widget.table.Who { name: plain_words("None") })
+            line.put(date, widget.table.Moment { hour: value.not_applicable(label_of("No completed technology in this group")) })
+        }
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}

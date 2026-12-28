@@ -1,0 +1,29 @@
+{
+ "about": "A film of the map that the window has begun goes on while another recording is opened and shown, and is the same file as the one that nobody disturbed. No Rust test asks it",
+ "from": [],
+ "recordings": {"other": "two-days"},
+ "folders": {"names": "map-world-names"},
+ "drawn": true,
+ "steps": [
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(names + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(names + '/user'))"}},
+  {"check": ["edit = {'from': 0, 'to': 4, 'hours_per_second': 0.25, 'skip_gaps': False, 'cut_card_seconds': 1.0, 'width': 640, 'height': 360, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': True, 'audio': False, 'output': {'Loop': 'Gif'}, 'at': 2.0, 'loop_fps': 15}"]},
+  {"play": [{"opened": "$(names)/map.battleplan"}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": "$(edit)"}}}, {"app": {"Export": {"Destination": "$(run)/alone.gif"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state == 'done'", "len(film(run + '/alone.gif')) > 60"]},
+  {"play": [{"opened": "$(names)/map.battleplan"}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": "$(edit)"}}}, {"app": {"Export": {"Destination": "$(run)/beside.gif"}}}, {"app": {"Export": "Start"}}, 1,
+    {"app": {"Load": "$(other)"}}, {"until-snapshot": {"at": "/app/export/state", "is": "running", "seconds": 10.0}},
+    {"until-snapshot": {"at": "/app/campaigns/1/state", "is": "open", "seconds": 20.0}}, {"app": {"Show": 1}}, 3,
+    {"until-snapshot": {"at": "/app/shown/role", "is": 1, "seconds": 10.0}}, {"snapshot": "meanwhile"},
+    {"app": {"Show": 0}}, {"app": {"Go": "Map"}}, 6, {"snapshot": "rebuilt"}, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": [
+    "meanwhile.app.export.state == 'running' and meanwhile.app.shown.recording != meanwhile.app.export.recording",
+    "rebuilt.app.location == 'Map' and rebuilt.app.export.state == 'running'",
+    "rebuilt.app.shown.recording == rebuilt.app.export.recording == meanwhile.app.export.recording",
+    "job.state == 'done'",
+    "raw(run + '/beside.gif') == raw(run + '/alone.gif')"]}
+ ]
+}

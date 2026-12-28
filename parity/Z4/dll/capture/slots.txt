@@ -1,0 +1,4 @@
+CollectorSmall what the reader of the test game keeps
+TestgameTurns how often the writer had a turn without an hour
+TestgameRefreshes how often a capture heard that somebody has asked for a refresh
+TestgameAside in how many passes a thread of the game that has helped still is

@@ -1,0 +1,23 @@
+/// pkg/game/vectors/order.tsv: bits of `f64` and then of `f32`, each list as Rust's `sort_by(total_cmp)` leaves it.
+namespace game.number
+
+test "floats sort as total_cmp sorts them" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/order.tsv")? }
+    let (doubles, singles): (Vec<u64>, Vec<u32>) = ([], [])
+    for line in text.lines() {
+        let at: u64 = 0
+        let bits = std.bytes.parse_u64(line, 16, mut at)?
+        if line.len() == 16 { doubles.push(bits) } else { singles.push(bits.to_u32()) }
+    }
+    assert doubles.len() == 1571 && singles.len() == 827
+    for i in 1..doubles.len() {
+        let (a, b) = (std.f64.from_bits(doubles[i - 1]), std.f64.from_bits(doubles[i]))
+        let want: Ordering = if doubles[i - 1] == doubles[i] { .Equal } else { .Less }
+        assert total_cmp(a, b) == want && total_cmp(b, a) == want.reverse()
+    }
+    for i in 1..singles.len() {
+        let (a, b) = (std.f32.from_bits(singles[i - 1]), std.f32.from_bits(singles[i]))
+        let want: Ordering = if singles[i - 1] == singles[i] { .Equal } else { .Less }
+        assert total_cmp_f32(a, b) == want && total_cmp_f32(b, a) == want.reverse()
+    }
+}

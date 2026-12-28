@@ -1,0 +1,144 @@
+/// Which pool gives a piece of equipment its picture and its model, a rule a test. The equipment is `gun`, of the archetype `guns`.
+namespace content.graphics.equipment_graphics
+
+priv fn made_names() -> Names {
+    let names = Names { countries: std.BTreeSet.new(), continents: std.BTreeSet.new() }
+    for tag in ["GER", "ENG"] { let _ = names.countries.insert(tag.clone()) }
+    for name in ["asia", "europe", "ice"] { let _ = names.continents.insert(name.clone()) }
+    names
+}
+/// The sample's words with those that the game has for conditions on a DLC.
+priv fn made_words() -> content.script.Vocabulary fails { content.Refused } {
+    let own = content.script.sample_words()
+    let registries = own.registry()?.to_owned()
+    for (number, name, reader) in [(30u32, "has_dlc", exe.registries.TriggerReader.Assign), (31, "and", .Body), (32, "or", .Body), (33, "not", .Body)] {
+        registries.triggers.push((number, name.clone()))
+        registries.trigger_classes.push((number, 0, reader))
+        registries.trigger_key_readers.push((number, 0))
+    }
+    content.script.Vocabulary.new(own.keywords.clone(), .Ok(registries), .Ok(own.auxiliary.clone()), own.variables.clone())
+}
+/// The pools of files with these texts.
+priv fn pools(files: [str]) -> Content fails { content.Failure } {
+    let made = Content.empty()
+    let words = made_words() catch { content.Refused { why } => fail content.Failure.content(why) }
+    let names = made_names()
+    for at in 0..files.len() { made.add(document(words, files[at], names, .Some(content.script.sample_names()))?, names, "$at.txt")? }
+    made
+}
+priv fn asked() -> Context { Context { equipment: "Gun", archetype: .Some("guns"), family: .None, subunit: .None, ideology: .None, culture: .None, country: .Some("GER"), faction_tags: [], capital_continent: .Ok(.None) } }
+/// One DLC is there, one is not, and of all others nobody knows.
+priv fn has(name: str) -> Option<bool> { if name == "here" { .Some(true) } else if name == "gone" { .Some(false) } else { .None } }
+priv fn models(own: Content, context: Context) -> str {
+    match (try own.lookup(context, { name => has(name) }, { name => name != "lost" })) { .Ok(all) => std.text.join(["${one.entity} ${one.weight / 1_000}" for one in all], ", "), .Err(refused) => refused.why.clone() }
+}
+priv fn shown(branch: CandidateBranch) -> str { "${std.text.join(branch.items, " ")}${if branch.truncated { " .." } else { "" }}" }
+priv fn icons(own: Content, context: Context) -> str {
+    match (try own.lookup_icon_plan(context, { name => has(name) })) { .Ok(plan) => std.text.join([shown(branch) for branch in plan.branches], " | "), .Err(refused) => refused.why.clone() }
+}
+
+test "the heavier pool first, then the equipment before its family, country before continent before all, the last pool before the first" {
+    let own = pools(["default = { gun = { pool = { models = { a b } } pool = { models = { c lost } } pool = { weight = 2 models = { heavy } } } guns = { pool = { models = { arch } } } old = { pool = { models = { old } } } } GER = { GUN = { pool = { models = { ger b } } } } europe = { gun = { pool = { models = { euro } } } } FACTION_ENG = { gun = { pool = { models = { club } } } }"])?
+    let context = asked()
+    assert models(own, context) == "heavy 200, b 100, ger 100, c 100, a 100, arch 100"
+    context.capital_continent = .Ok(.Some("Europe"))
+    context.faction_tags = ["ENG"]
+    context.family = .Some(("old", .None))
+    assert models(own, context) == "heavy 200, b 100, ger 100, club 100, euro 100, c 100, a 100, arch 100, old 100"
+    // Without a country only what is for everybody.
+    context.country = .None
+    assert models(own, context) == "heavy 200, c 100, b 100, a 100, arch 100, old 100"
+    assert own.models().len() == 11 && own.refusals().is_empty()
+}
+
+test "a pool has weights of its own for models and for pictures, and admits units, ideologies and cultures" {
+    let own = pools(["default = { gun = { pool = { weight = 3 models_weight = 1 icons = { i } models = { m } } pool = { weight = 2 icons = { j } models = { n } } pool = { weight = x models = { plain } } pool = { sub_units = { Tank } models = { crew } } pool = { ideologies = { left right } models = { idea } } pool = { cultures = { made_gfx } models = { style } } } }"])?
+    let context = asked()
+    assert models(own, context) == "n 200, plain 100, m 100" && icons(own, context) == "i j"
+    context.subunit = .Some("tank")
+    context.ideology = .Some("Right")
+    context.culture = .Some("made_gfx")
+    assert models(own, context) == "n 200, style 100, idea 100, crew 100, plain 100, m 100"
+}
+
+test "conditions: a DLC, AND, OR and NOT" {
+    let wrong: Vec<str> = []
+    for (limit, answer) in [
+        ("has_dlc = here", "m 100")
+        ("has_dlc = gone", "")
+        ("AND = { has_dlc = here has_dlc = gone }", "")
+        ("AND = { has_dlc = here has_dlc = here }", "m 100")
+        ("AND = { }", "m 100")
+        ("OR = { has_dlc = gone has_dlc = here }", "m 100")
+        ("OR = { has_dlc = gone }", "")
+        ("OR = { }", "")
+        ("NOT = { has_dlc = gone }", "m 100")
+        ("NOT = { has_dlc = gone has_dlc = here }", "")
+        ("NOT = { }", "m 100")
+        ("NOT = { AND = { has_dlc = here OR = { has_dlc = gone } } }", "m 100")
+        // What settles the answer first hides what nobody knows.
+        ("has_dlc = gone has_dlc = other", "")
+        ("OR = { has_dlc = here has_dlc = other }", "m 100")
+        ("has_dlc = other", "equipment graphics pool for Gun in 0.txt: DLC availability is unknown for other")
+        ("always = yes", "equipment graphics pool for Gun in 0.txt: unsupported empty-scope predicate always")
+        ("has_dlc > here", "equipment graphics pool for Gun in 0.txt: unsupported empty-scope predicate has_dlc >")
+    ] {
+        let said = match (try pools(["default = { gun = { pool = { models = { m } limit = { $limit } } } }"])) { .Ok(own) => models(own, asked()), .Err(failure) => failure.why.clone() }
+        if said != answer { wrong.push("$limit: $said") }
+    }
+    assert std.text.join(wrong, " / ") == ""
+    let odd = pools(["default = { gun = { pool = { models = { m } } pool = { models = { m } limit = { has_dlc = here OR = { always = yes NOT = { has_war = no } } } } } }"])?
+    assert odd.refusals() == [("0.txt", "Default pool 2 of 2 for gun, limit OR[2] > always[1]: unsupported empty-scope predicate always"), ("0.txt", "Default pool 2 of 2 for gun, limit OR[2] > NOT[2] > has_war[1]: unsupported empty-scope predicate has_war")]
+}
+
+test "a capital that is unknown gives a branch for each continent that would make a difference" {
+    let text = "default = { gun = { pool = { icons = { all } } } } europe = { gun = { pool = { weight = 2 icons = { euro } } } } asia = { gun = { pool = { icons = { silk } limit = { has_dlc = other } } } } ice = { ship = { pool = { icons = { cold } } } }"
+    let own = pools([text.clone()])?
+    let context = asked()
+    context.capital_continent = .Err("the capital is unknown")
+    // Asia's pool may count or not, so nobody knows what comes from there on.
+    assert icons(own, context) == "all |  .. | euro all"
+    assert own.relevant_icon_continents(context, { name => has(name) }) == ["asia", "europe"]
+    let plan = own.lookup_icon_plan(context, { name => has(name) })?
+    assert plan.ambiguity == .Some("the capital is unknown") && (try plan.resolve({ _ => true })) == .Err(content.Refused { why: "the capital is unknown" })
+    assert models(own, context) == "" && models(pools([text.replace("icons", "models")])?, context) == "the capital is unknown"
+    // Where all branches agree the answer is known all the same.
+    let agreed = SinglePlan { branches: [CandidateBranch { items: ["a", "b"], truncated: false }, CandidateBranch { items: ["c", "b"], truncated: true }], ambiguity: .Some("why") }
+    assert agreed.resolve({ item => item == "b" })? == .Some("b") && (try agreed.resolve({ item => item != "b" })) is .Err(_) && (try agreed.resolve({ _ => false })) is .Err(_)
+    assert SinglePlan { branches: [], ambiguity: .None }.resolve({ _ => true })? is .None
+    // The same with the capital put on one of them.
+    let on: Vec<str> = []
+    for continent in ["Europe", "asia", "ice"] { on.push(shown(own.lookup_icon_branch(context, .Some(continent.clone()), { name => has(name) })?)) }
+    assert on == ["euro all", " ..", "all"] && shown(own.lookup_icon_branch(context, .None, { name => has(name) })?) == "all"
+    context.country = .None
+    assert icons(own, context) == "all" && own.relevant_icon_continents(context, { name => has(name) }).is_empty()
+}
+
+test "the first picture and the first model that will do" {
+    let own = pools(["default = { gun = { pool = { icons = { a b } models = { x y } } } } GER = { gun = { pool = { icons = { b } models = { z } } } }"])?
+    let context = asked()
+    let tried: Vec<str> = []
+    let found = own.find_icon_known_continent(context, { name => has(name) }, { name =>
+        tried.push(name.clone())
+        if name == "a" { Option.Some(7u32) } else { Option.None }
+    })?
+    assert found == .Some(7) && tried == ["b", "b", "a"]
+    assert own.aircraft_override(context, { _, _ => .Ok(true) }, { name => name == "x" })? == .Some("x") && own.aircraft_override(context, { _, _ => .Ok(false) }, { _ => true })? is .None
+    assert (try own.aircraft_override(context, { _, _ => .Err("no limits") }, { _ => true })) == .Err(content.Refused { why: "equipment graphics pool for Gun in 0.txt: no limits" })
+    context.capital_continent = .Err("unknown")
+    assert own.find_icon_known_continent(context, { name => has(name) }, { _ => Option.Some(7u32) })? is .None
+}
+
+test "whose a pool is: a tag, a faction, a continent whatever its letters, everybody" {
+    let names = made_names()
+    let read: Vec<Option<Bucket>> = [names.bucket(std.bytes.of_str(key), false) for key in ["ger", "FRA", "ICE", "FACTION_GER", "FACTION_G_R", "faction_GER", "EUROPE", "nowhere"]]
+    assert read == [.Some(.Country("GER")), .None, .Some(.Continent("ice")), .Some(.Faction("GER")), .None, .None, .Some(.Continent("europe")), .None]
+    assert names.bucket("x", true) == .Some(.Default) && Bucket.Faction("GER").text() == "FACTION_GER"
+}
+
+test "a candidate of the older names goes before others of its weight, and each model comes once" {
+    let candidates = [Candidate { entity: "a", weight: 30 }, Candidate { entity: "b", weight: 20 }, Candidate { entity: "c", weight: 10 }].to_vec()
+    assert insert_legacy(mut candidates, Candidate { entity: "new", weight: 20 }) && !insert_legacy(mut candidates, Candidate { entity: "c", weight: 99 })
+    assert insert_legacy(mut candidates, Candidate { entity: "last", weight: 1 }) && insert_legacy(mut candidates, Candidate { entity: "first", weight: 30 })
+    assert [one.entity.clone() for one in candidates] == ["first", "a", "new", "b", "c", "last"]
+}

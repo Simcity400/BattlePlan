@@ -1,0 +1,32 @@
+/// Every kind of signature with nothing behind it yet: this file checks, so signatures can land first.
+namespace sys
+
+struct Refused { why: str }
+struct Row { a: u64, b: str }
+linear struct Handle { priv raw: u64 }
+service Store { fn load(key: u64) -> Row fails { Refused } }
+layer Store.Live: Store { fn load(key: u64) -> Row fails { Refused } { missing() } }
+trait Named { fn named(x: Self) -> str }
+impl Named for Row { fn named(x: Row) -> str { missing() } }
+
+fn rows(n: u64) -> Vec<Row> { missing() }
+fn row(n: u64) -> Row needs { Store } fails { Refused } { missing() }
+fn open(n: u64) -> Handle { missing() }
+/// A linear parameter has to be used up first.
+fn close(move h: Handle) {
+    let Handle { .. } = move h
+    missing()
+}
+/// Name the lender when more than one parameter could be it: callers are checked against this line.
+fn longer(a: Row, b: Row) -> view str from { a, b } { missing() }
+fn part(bytes: [u8], from: u64) -> [u8] { missing() }
+fn change(mut row: Row, by: u64) { missing() }
+fn each<T: std.Eq>(items: [T], f: T -> () fails E) fails E { missing() }
+
+fn caller() -> u64 needs { Store } {
+    let handle = open(3)
+    close(move handle)
+    let one = Row { a: 1, b: "x" }
+    change(mut one, longer(one, one).len())
+    try { row(1)?.a } catch { Refused { .. } => rows(2).len() }
+}

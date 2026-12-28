@@ -1,0 +1,15 @@
+/// One battle, for a window: out of its own hours, and over every run that it was fought in.
+namespace campaign.open
+
+/// The findings of one battle as `facts.all.battle_alone` has them, its runs put together as those of the lists are (`join_logs`): it begins and ends where its row does, whichever of its keys somebody has, and whether
+/// a list was made or not. Nothing when the history has no hour up to this one.
+pub fn battle_alone(on: record.file.Recording, key: facts.all.BattleKey, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<facts.all.BattleAlone> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let made = facts.all.battle_alone(on, key, line, hour, stop, mut unpacker) catch { why => if why is .Held(refused) { fail refused.clone() } else { fail record.file.Refused.Inconsistent { why: why.text() } } }
+    let .Some(alone) = move made else { return .None }
+    let own = move alone
+    if own.parts > 1 {
+        let runs = own.line.clone()
+        join_logs(on, record.hour.Kept.nothing(), [runs], [if key is .Land(_) { .LandBattleLinks } else { .Naval(.BattleLinks) }], [], mut own.found) catch { why => if why is .Run { why: refused, .. } { fail refused.clone() } else { fail record.file.Refused.Inconsistent { why: why.text() } } }
+    }
+    .Some(move own)
+}

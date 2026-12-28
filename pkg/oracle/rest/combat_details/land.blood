@@ -1,0 +1,261 @@
+/// Combats on land: the sides, their commanders, and the divisions that fight.
+namespace oracle.rest.combat_details
+
+/// How the save calls the damage of a side, in the order in which it keeps it.
+priv const DAMAGE: [str; 6] = ["air_damage_str", "air_damage_org", "ground_damage_str", "ground_damage_org", "prevented_damage_str", "prevented_damage_org"]
+/// Prevented damage is recorded in whole points.
+priv const PREVENTED_STEP: record.rows.Step = record.rows.Step { raw: 100_000, rounding: .TowardZero }
+
+/// What a combat keeps of the one who commands a side.
+struct Commander { reference: u64, category: i32, skill: i32, experience: Option<i64>, name_token: Option<Vec<u8>>, traits: Vec<record.tables.domains.land.LandCombatCommanderTrait> }
+/// Only the first three kinds of commanders are saved.
+priv fn is_saved_kind(category: i32) -> bool { category >= 0 && category <= 2 }
+/// The commander in the save, if it has him.
+fn saved_leader(save: content.save.Save, reference: u64) -> Option<view content.save.characters.UnitLeader> from { save } {
+    let .Some(manager) = oracle.there(save.characters.manager) else { return .None }
+    manager.unit_leaders.get_view(reference)
+}
+fn compare_commander(label: str, own: Commander, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    if own.reference == 0 { return }
+    if !is_saved_kind(own.category) {
+        report.limitation("character manager serializes only unit-leader categories 0, 1 and 2", label.clone())
+        return
+    }
+    if save.characters.manager.is_none() { fail oracle.invalid("combat commander comparison requires saved character_manager") }
+    let .Some(saved) = saved_leader(save, own.reference) else {
+        report.difference("$label commander", own.reference, "absent from saved manager")
+        return
+    }
+    report.check({ => "$label skill" }, own.skill, saved.skill)
+    report.check({ => "$label category" }, own.category, saved.category)
+    if own.experience is .Some(experience) { report.check({ => "$label experience" }, experience, saved.experience.raw) }
+    if oracle.there(own.name_token) is .Some(token) { check_optional_text("$label name token", token.view_of(), saved.name, mut report) } else { report.limitation("the combat display name is distinct from the saved leader name", label.clone()) }
+    report.check({ => "$label assigned trait count" }, own.traits.len(), saved.traits.len())
+    for at in 0..std.num.min(own.traits.len(), saved.traits.len()) { compare_trait("$label assigned trait $at", own.traits[at], saved.traits[at], mut report) }
+}
+priv fn compare_trait(label: str, own: record.tables.domains.land.LandCombatCommanderTrait, saved: Vec<u8>, mut report: oracle.Report) {
+    let is_number = false
+    if own.token_id >= 0 {
+        is_number = oracle.fixed_at(own.token_id.to_u32(), oracle.present(own.token), .Fixed15Formatter) catch { record.Invalid { why } => {
+            report.limitation(why, label.clone())
+            return
+        } }
+    }
+    if is_number || content.parser.c_string(own.token).len() < own.token.len() { report.limitation("reserved numeric or interior-NUL trait token has no proven literal text projection", label.clone()) } else { report.check({ => label.clone() }, own.token, saved) }
+}
+/// Traits that a commander has for some days.
+fn compare_timed_traits(label: str, commander: u64, category: i32, actual: [record.tables.domains.land.LandCombatCommanderTimedTrait], save: content.save.Save, tokens: oracle.Tokens, mut report: oracle.Report) {
+    if commander == 0 {
+        report.check({ => "$label timed traits" }, actual.len(), 0u64)
+        return
+    }
+    if !is_saved_kind(category) { return }
+    let .Some(saved) = saved_leader(save, commander) else { return }
+    report.check({ => "$label timed trait count" }, actual.len(), saved.timed_traits.len())
+    for at in 0..std.num.min(actual.len(), saved.timed_traits.len()) {
+        report.check({ => "$label timed trait $at days" }, actual[at].remaining_days, saved.timed_traits[at].days)
+        compare_timed_token("$label timed trait $at", actual[at].token_id, saved.timed_traits[at].token, tokens, mut report)
+    }
+}
+priv fn compare_timed_token(label: str, token: i32, saved: Vec<u8>, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let formatter = game.values.fixed_tokens.FixedToken.Fixed15Formatter
+    if token >= 0 {
+        let is_number = tokens.is_fixed(token.to_u32(), formatter) catch { record.Invalid { why } => {
+            report.limitation(why, label.clone())
+            return
+        } }
+        if !is_number && tokens.word(token.to_u32()) is .Some(word) && content.parser.c_string(word.view_of()).len() == word.len() {
+            report.check({ => "$label token" }, word.view_of(), saved.view_of())
+            return
+        }
+    }
+    report.limitation("timed trait token has no recorded lexical spelling or is the reserved numeric formatter token; only its days are compared", label.clone())
+}
+/// The words for timed traits, asked for only where there are any. `nothing` stands for them when nobody needs them or they aren't whole.
+fn timed_words(captured: oracle.Captured, nothing: oracle.Tokens, is_needed: bool, mut report: oracle.Report) -> view oracle.Tokens from { captured, nothing } {
+    if !is_needed { return nothing }
+    captured.tokens(mut report) catch { record.Invalid { why } => {
+        report.limitation("recorded lexical dictionary is incomplete; timed trait tokens are not compared", why)
+        return nothing
+    } }
+}
+
+/// Which formation each leader of the save commands.
+priv fn formations_of(save: content.save.Save) -> std.BTreeMap<u64, u64> fails { record.Invalid } {
+    let .Some(countries) = oracle.there(save.naval_history.theatre_countries) else { fail oracle.invalid("HQ comparison requires saved theatre country roster") }
+    let formations: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    countries.for_each { _, country =>
+        for theatre in country.land {
+            for group in theatre.definitions {
+                let .Some(leader) = group.leader else { continue }
+                if formations.contains(leader) { fail oracle.invalid("saved leader commands more than one formation") }
+                formations.insert(leader, group.id)
+            }
+        }
+    }
+    formations
+}
+
+fn compare_land(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the combat, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.LandCombatDetailsRow> = captured.frame.complete()?
+    let formations = formations_of(save)?
+    let is_timed = rows.any({ row => row.side_inputs is .Value(sides) && (!sides[0].timed_traits.is_empty() || !sides[1].timed_traits.is_empty()) })
+    let nothing = oracle.Tokens { rows: [] }
+    let tokens = timed_words(captured, nothing, is_timed, mut report)
+    for row in rows {
+        let label = "LandCombatDetails ${row.combat}"
+        let .Some(saved) = save.land_combats.get_view(row.combat) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        compare_border_war(captured, row, saved.details, label, mut report)?
+        report.check({ => "$label province" }, row.province, saved.province)
+        let terrain: Option<Vec<u8>> = .Some(projected(row.stored_terrain_name, { => label.clone() }, mut report))
+        if row.stored_terrain_valid == 0 { terrain = .None }
+        report.check({ => "$label stored terrain" }, terrain, saved.details.terrain)
+        let inputs = report.recorded_copy(row.side_inputs, "LandCombatDetails.side_inputs", { => "$label side inputs" })
+        for side in 0..2u64 {
+            let own: view record.tables.domains.land.LandCombatSideDetails = row.sides[side]
+            compare_commander("$label:$side commander", commander_of(own), save, mut report)?
+            if oracle.there(inputs) is .Some(sides) { compare_side_inputs("$label:$side", own, sides[side], saved.details.sides[side], save, tokens, mut report) }
+            compare_side("$label:$side", own, saved.details.sides[side], formations, mut report)
+        }
+    }
+    note_absent(save, { id => oracle.found(rows.len(), { at => rows[at].combat }, id).is_some() }, "LandCombatDetails", mut report)
+    report.compared("LandCombatDetails", rows.len())
+    report.limitation(
+        "Hourly samples cannot reproduce every tick or battles beginning and ending between samples. Ordered committed/reserve handles, air counts, positive air damage, anti-air, prevented damage (at its display step) and kill fields, valid tactic ids, commander name tokens, ordered timed traits (tokens and signed days) and formation references, and mature organisation-loss rings are compared; the saved loss-ring index has no recorded counterpart (no window or tooltip reads it). A positive-only omitted scalar proves only nonpositive, not its exact raw value. Before 24 organisation-loss observations the window does not consume the ring and the recording leaves its values unsampled; only the count is compared. Saved terrain is compared to its separately captured stored terrain cache, never to the independent province-derived window terrain. Phase, width/bonus inputs, tactic definition metadata, commander runtime modifiers/traits and other presentation caches are not validated by these save matches. The side hover inputs' skill progress (the save keeps the residual experience but not the next level's requirement), offence and defence (keys 0x5F/0x60 of a runtime leader block), description token and learning rows above the live LEADER_TRAITS_XP_SHOW have no saved counterpart and are not compared",
+        "LandCombatDetails"
+    )
+}
+priv fn commander_of(side: record.tables.domains.land.LandCombatSideDetails) -> Commander {
+    Commander { reference: side.commander, category: side.commander_category, skill: side.commander_skill, experience: .None, name_token: .Some(side.commander_name_token.clone()), traits: side.traits.clone() }
+}
+
+/// A war over a border has more of its own.
+priv fn compare_border_war(captured: oracle.Captured, row: record.tables.domains.land.LandCombatDetailsRow, saved: content.save.combat_details.LandDetails, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(kept) = report.recorded(row.border_war, "LandCombatDetails.border_war", { => "$label border-war operands" }) else { return }
+    report.check({ => "$label border-war class" }, kept.is_some(), saved.border_war)
+    let .Some(border) = oracle.there(kept) else { return }
+    let countries = captured.countries()?
+    if border.transfer_state > 1 { report.limitation("the game saves change_state_after_war as boolean; the magnitude of an unusual nonzero byte is unsaved", "$label border transfer byte") }
+    if report.recorded_copy(border.combat_width, "LandBorderWarInputs.combat_width", { => "$label combat_width" }) is .Some(width) { report.scalar(label, "combat_width", .Some(width), oracle.raw(saved.combat_width)) }
+    report.check({ => "$label change_state_after_war" }, Option.Some(border.transfer_state != 0), saved.transfer_state)
+    for index in 0..2u64 {
+        let (own, side): (view record.tables.domains.land.LandBorderWarSide, view content.save.combat_details.LandSide) = (border.sides[index], saved.sides[index])
+        let tag: Option<Vec<u8>> = .None
+        if countries.tag(own.country.to_u32())? is .Some(known) { tag = .Some(known.to_owned()) }
+        report.check({ => "$label:$index border tag" }, tag, side.border_country)
+        report.check({ => "$label:$index border state" }, Option.Some(own.state), side.border_state)
+        report.check({ => "$label:$index on_win" }, if_any(own.win_event), side.border_win_event)
+        report.check({ => "$label:$index on_lose" }, if_any(own.lose_event), side.border_lose_event)
+    }
+}
+/// A text that the save leaves out when it is empty.
+priv fn if_any(text: Vec<u8>) -> Option<Vec<u8>> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+priv fn compare_side_inputs(label: str, own: record.tables.domains.land.LandCombatSideDetails, inputs: record.tables.domains.land.LandCombatSideInputs, saved: content.save.combat_details.LandSide, save: content.save.Save, tokens: oracle.Tokens, mut report: oracle.Report) {
+    check_positive("$label anti_air_attack", inputs.anti_air_attack, saved.anti_air, mut report)
+    for at in 0..2u64 {
+        if oracle.raw(saved.damage[at + 4]) is .Some(exact) {
+            let expected = report.displayed("LandCombatDetails.side_inputs.prevented_damage", PREVENTED_STEP, exact)
+            report.check({ => "$label ${DAMAGE[at + 4]}" }, inputs.prevented_damage[at], expected)
+        } else { report.check({ => "$label ${DAMAGE[at + 4]} positive-field presence" }, inputs.prevented_damage[at] > 0, false) }
+    }
+    compare_timed_traits("$label commander", own.commander, own.commander_category, inputs.timed_traits, save, tokens, mut report)
+}
+/// How many losses of organisation the game keeps of a side before its window shows them.
+priv const LOSSES: u32 = 24
+priv fn compare_side(label: str, own: record.tables.domains.land.LandCombatSideDetails, saved: content.save.combat_details.LandSide, formations: std.BTreeMap<u64, u64>, mut report: oracle.Report) {
+    report.check({ => "$label committed" }, own.committed, saved.committed)
+    report.check({ => "$label reserves" }, own.reserves, saved.reserves)
+    report.check({ => "$label air counts" }, own.air_counts, saved.air_counts)
+    let tactic: Option<i32> = if own.tactic_kind == 2 { .Some(own.tactic_id) } else { .None }
+    report.check({ => "$label tactic" }, tactic, saved.tactic)
+    if own.commander == 0 || own.commander_category < 0 || own.commander_category >= 2 { report.check({ => "$label commander formation" }, own.commander_formation, 0u64) } else if formations.get_cloned(own.commander) is .Some(formation) {
+        report.check({ => "$label commander formation" }, own.commander_formation, formation)
+    } else { report.limitation("side commander leads no saved formation; its forward reference has no text-save counterpart this hour", label.clone()) }
+    check_positive_count("$label air_kills", "positive-field presence", own.air_kills.to_i32(), saved.air_kills, mut report)
+    for at in 0..2u64 { check_positive("$label ${DAMAGE[at]}", own.damage[at], saved.damage[at], mut report) }
+    report.check({ => "$label num_org_losses" }, Option.Some(own.organisation_loss_count), saved.organisation_loss_count)
+    if own.organisation_loss_count < LOSSES { return }
+    let (samples, sum): (Option<u64>, Option<i64>) = (.None, .None)
+    if oracle.there(saved.organisation_loss) is .Some(values) {
+        let total: i64 = 0
+        for value in values.view_of() { total = total.wrapping_add(value.raw) }
+        samples = .Some(values.len())
+        sum = .Some(total)
+    }
+    report.check({ => "$label org_loss_summary samples" }, Option.Some(LOSSES.to_u64()), samples)
+    report.check({ => "$label org_loss_summary sum" }, Option.Some(own.organisation_loss_sum), sum)
+}
+
+/// The divisions in a combat, each with its place, its part and its name.
+fn compare_divisions(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = kept.members()?
+    let statuses: Vec<record.tables.domains.land.DivisionStatusRow> = captured.frame.complete()?
+    let members = MemberTemplates.of(statuses)
+    let templates = NameTemplates.of(captured, members, report)?
+    let panels: Vec<record.tables.domains.land.DivisionPanelStatsRow> = (try captured.frame.complete<record.tables.domains.land.DivisionPanelStatsRow>()).ok() ?? []
+    let movements: Vec<record.tables.domains.land.DivisionMovementRow> = (try captured.frame.complete<record.tables.domains.land.DivisionMovementRow>()).ok() ?? []
+    let values = record.tables.domains.land.land_combat_member_values(rows, panels, statuses, movements)
+    let seen: std.BTreeSet<(u64, u8, u32)> = std.BTreeSet.new()
+    for at in 0..rows.len() {
+        let row: view record.tables.domains.land.LandCombatDivisionRow = rows[at]
+        if row.side > 1 { fail oracle.invalid("duplicate or invalid land division key") }
+        let _ = seen.insert((row.combat, row.side, row.ordinal))
+        let label = "LandCombatDivisions ${row.combat}:${row.side}:${row.ordinal}"
+        let .Some(saved) = save.land_combats.get_view(row.combat) else { fail oracle.invalid("land detail division combat absent from save") }
+        compare_place(label, row, saved, mut report)?
+        let .Some(unit) = save.divisions.get_view(row.division) else {
+            report.difference(label, "division present", "division absent")
+            continue
+        }
+        report.check({ => "$label province" }, Option.Some(row.province), unit.province)
+        report.check({ => "$label template" }, row.context.template, unit.template ?? 0)
+        if oracle.there(values[at]) is .Some(own) { compare_naming(label, own.naming, members.template(row.division), unit, templates, save, mut report) } else {
+            report.limitation("A member's naming operands are in neither its row nor its division's rows of the hour, so its name is not compared", label)
+        }
+    }
+    save.land_combats.for_each { id, combat =>
+        for side in 0..2u8 { for ordinal in 0..members_of(combat, side).len() { if !seen.contains((id, side, ordinal.to_u32())) { report.difference("LandCombatDivisions $id:$side:$ordinal", "absent", "present") } } }
+    }
+    report.compared("LandCombatDivisions", rows.len())
+    report.limitation(
+        "Only participant order/full handles, province, template, committed/reserve role, the reserve speed share's presence on exactly the saved reserves and the naming operands are compared; the share's value (composed from live movement-speed operands and SLOWEST_SPEED) and the stat block's initiative have no save counterpart; hit points, organisation and entrenchment are the Divisions and DivisionStatus oracle's. The naming type, order word, ordered and programmatic flags and a player's custom name are compared against the saved division_name block, and the selected group key against the saved division_names_group of the member's template (its recorded reference, a deleted one holding none; in a recording that does not record the reference, the template a load rebinds, or another of its country's or none under a named limitation); a programmatic override is compared where the game shows it (a type-zero member whose group is null) and is otherwise generated text the game does not show, never recorded. Direction latch words, exile operands and the stat block's equipment category mask (`categories`) are live combat inputs with no text-save counterpart (the per-unit stat block is rebuilt, not saved) and are never compared here; their viewer replay is verified by render parity instead. Current combat stat block, raw maximum caches, attack/defense composition operands, initiative/reconnaissance and commander selection are not established by those matches. Current division names are hourly inputs; remaining template/icon dictionary joins retain their existing cadence. This table is an hourly input sample, not a per-attack damage event stream",
+        "LandCombatDivisions"
+    )
+}
+/// A division stands in the front (1), waits behind it (2) or is only listed (0).
+priv fn compare_place(label: str, row: record.tables.domains.land.LandCombatDivisionRow, saved: content.save.units.LandCombat, mut report: oracle.Report) fails { record.Invalid } {
+    let all = members_of(saved, row.side)
+    let ordinal = row.ordinal.to_u64()
+    let expected: Option<u64> = if ordinal < all.len() { .Some(all[ordinal]) } else { .None }
+    report.check({ => "$label ordered participant" }, Option.Some(row.division), expected)
+    let side: view content.save.combat_details.LandSide = saved.details.sides[row.side.to_u64()]
+    let (is_committed, is_reserve) = (side.committed.contains(row.division), side.reserves.contains(row.division))
+    if is_committed && is_reserve { fail oracle.invalid("saved division is both committed and reserve") }
+    let role: u8 = if is_committed { 1 } else if is_reserve { 2 } else { 0 }
+    report.check({ => "$label role" }, row.role, role)
+    if row.reinforcement_speed.is_none() && role == 2 {
+        report.limitation("A reserve's speed share was refused at capture (an operand unreadable or a movement-speed form the port does not follow; collector status land_reserve_speed), so its reinforcement chance is unknown", label.clone())
+    } else { report.check({ => "$label reserve speed share presence" }, row.reinforcement_speed.is_some(), role == 2) }
+}
+
+test "a trait is compared by its word" {
+    let report = oracle.Report.new(.None)
+    let own = record.tables.domains.land.LandCombatCommanderTrait { token_id: 900_000, definition_ordinal: 0, kind: 0, relevant: 0, token: b"old_guard".to_vec() }
+    compare_trait("x", own, b"old_guard".to_vec(), mut report)
+    compare_trait("x", record.tables.domains.land.LandCombatCommanderTrait { token: b"old\x00".to_vec(), ..own }, b"old".to_vec(), mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1 && report.scalar_checks == 1
+    compare_trait("x", record.tables.domains.land.LandCombatCommanderTrait { token_id: -1, ..own }, b"a".to_vec(), mut report)
+    assert report.differences == ["x: replay [111, 108, 100, 95, 103, 117, 97, 114, 100], save [97]"]
+}
+test "timed traits of nobody are none" {
+    let report = oracle.Report.new(.None)
+    let tokens = oracle.Tokens { rows: [] }
+    compare_timed_token("x", 900_000, b"a".to_vec(), tokens, mut report)
+    compare_timed_token("x", -1, b"a".to_vec(), tokens, mut report)
+    assert report.limitations.len() == 1 && report.scalar_checks == 0
+}

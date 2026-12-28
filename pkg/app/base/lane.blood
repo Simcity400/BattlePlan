@@ -1,0 +1,75 @@
+/// The order in which files are written. Two writes to one file never overlap, and the later one counts; writes to different files don't wait for each other.
+namespace app.base
+
+/// What one job writes or reads: `destination` decides whom it waits for. `request`, `token`: whose answer it is (`settings.app.Awaited`), for each document counts its own tokens.
+/// `label`: for whoever says at the end what still runs. `is_saved`: closing waits for it.
+@derive(Eq)
+pub struct Errand { pub destination: settings.paths.Path, pub request: str, pub token: settings.machine.Token, pub label: str, pub is_saved: bool }
+/// `settings Token(12)`, as the Rust app calls it in a script's snapshot.
+pub fn Errand.of(what: str, request: str, token: settings.machine.Token, destination: settings.paths.Path, is_saved: bool) -> Errand {
+    Errand { destination: destination.clone(), request: request.clone(), token, label: "$what Token(${token.number})", is_saved }
+}
+/// Whether the app still waits for its answer.
+pub fn Errand.is_awaited(errand: Errand, awaiting: [settings.app.Awaited]) -> bool { awaiting.any({ one => one.request == errand.request && one.token == errand.token }) }
+
+/// Who waits for whom. It belongs to the task that draws and holds no work, only its names.
+pub struct Lane { priv waiting: Vec<Errand>, priv running: Vec<Errand>, priv is_held: bool, priv started: Vec<str>, priv skipped: Vec<str> }
+pub fn Lane.new() -> Lane { Lane { waiting: [], running: [], is_held: false, started: [], skipped: [] } }
+priv fn Lane.is_busy(lane: Lane, destination: settings.paths.Path) -> bool { lane.running.any({ one => one.destination == destination }) }
+priv fn Lane.begin(mut lane: Lane, errand: Errand) {
+    lane.started.push(errand.label.clone())
+    lane.running.push(errand.clone())
+}
+/// True: it may begin now. False: it waits until `done` hands it out.
+pub fn Lane.push(mut lane: Lane, errand: Errand) -> bool {
+    if lane.is_held || lane.is_busy(errand.destination) {
+        lane.waiting.push(errand.clone())
+        return false
+    }
+    lane.begin(errand)
+    true
+}
+/// The next one for a file that nobody writes now.
+priv fn Lane.next(mut lane: Lane, destination: settings.paths.Path, is_wanted: (Errand) -> bool) -> Option<Errand> {
+    if lane.is_held || lane.is_busy(destination) { return .None }
+    let at: u64 = 0
+    while at < lane.waiting.len() {
+        if lane.waiting[at].destination != destination {
+            at += 1
+            continue
+        }
+        let errand = lane.waiting.remove(at) catch { std.NotFound {} => break }
+        if is_wanted(errand) {
+            lane.begin(errand)
+            return .Some(errand)
+        }
+        lane.skipped.push(errand.label)
+    }
+    .None
+}
+/// The write to this file has ended. Answers what may begin now; what nobody waits for any more (`is_wanted` says no: its token has been given up) is left out for good.
+///
+///     for errand in lane.done(path, { errand => errand.is_awaited(awaiting) }) { beside.send(..) }
+pub fn Lane.done(mut lane: Lane, destination: settings.paths.Path, is_wanted: (Errand) -> bool) -> Vec<Errand> {
+    lane.running.retain({ one => one.destination != destination })
+    if lane.next(destination, is_wanted) is .Some(errand) { [errand] } else { [] }
+}
+/// Holds everything back that has not begun, for scripts (`Act.HoldFiles`). Letting go answers what may begin, by the names of the files.
+pub fn Lane.hold(mut lane: Lane, on: bool, is_wanted: (Errand) -> bool) -> Vec<Errand> {
+    lane.is_held = on
+    let out: Vec<Errand> = []
+    if on { return out }
+    let files: Vec<settings.paths.Path> = []
+    for errand in lane.waiting { if !files.contains(errand.destination) { files.push(errand.destination.clone()) } }
+    files.sort()
+    for file in files { if lane.next(file, is_wanted) is .Some(errand) { out.push(errand) } }
+    out
+}
+/// Whether it still waits: one that was left out for good does not.
+pub fn Lane.holds(lane: Lane, errand: Errand) -> bool { lane.waiting.any({ one => one == errand }) }
+/// What still runs, for the sentence at the end.
+pub fn Lane.running(lane: Lane) -> [Errand] from { lane } { lane.running }
+/// The group `files` of a script's snapshot: whether it is held, how many wait, and the labels of all that began or were left out.
+@derive(Eq)
+pub struct LaneSeen { pub is_held: bool, pub queued: u64, pub started: Vec<str>, pub skipped: Vec<str> }
+pub fn Lane.seen(lane: Lane) -> LaneSeen { LaneSeen { is_held: lane.is_held, queued: lane.waiting.len(), started: lane.started.clone(), skipped: lane.skipped.clone() } }

@@ -1,0 +1,72 @@
+/// Logs in a frame: `read_frame` shows such a table as whole and without rows, whatever it holds.
+namespace record.derive
+
+/// The rows that were born in this hour, with all columns as they stood at its end. For a table that is a log (`Table.is_log`).
+pub fn held_of_log(on: record.file.Recording, table: record.tables.Table, at: record.file.RunHour) -> Held needs { record.file.Reading, std.tasks.Tasks } {
+    for held in move log_at_hours(on, table, at.run, [at.hour]) { return held }
+    Held.without(table, stand_of(table, .NotInSession, at.hour))
+}
+/// The same for several logs at several hours of a run: for each table a list with one entry for each hour. Tables are read side by
+/// side and no block twice, so whoever wants more than one table or hour asks for them together.
+pub fn held_of_logs(on: record.file.Recording, tables: [record.tables.Table], run: u32, hours: [i32]) -> Vec<Vec<Held>> needs { record.file.Reading, std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(tables, 1) { table => log_at_hours(on, table, run, hours) }
+}
+
+priv fn log_at_hours(on: record.file.Recording, table: record.tables.Table, run: u32, hours: [i32]) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let id = record.file.TableId.Recorded(table.id())
+    let .Some(own) = on.run(run) else { return [Held.without(table, stand_of(table, .NotInSession, hour)) for hour in hours] }
+    let .Some(directory) = own.directory.table(id) else { return [Held.without(table, stand_of(table, on.standing_without(id), hour)) for hour in hours] }
+    let described = table.columns()
+    let changed = other_kind(table, described, directory, record.rows.full_mask(described.len()))
+    // An hour that says why it has no rows is not read, so that damage can't take the place of its reason.
+    let stands: Vec<Stand> = []
+    let read: Vec<i32> = []
+    for hour in hours {
+        let (standing, _) = record.hour.standing_of(own, directory, hour)
+        if standing.has_values() && changed is .Some(why) {
+            stands.push(.Unavailable { reason: why.clone() })
+            continue
+        }
+        if standing.has_values() { read.push(hour) }
+        stands.push(stand_of(table, standing, hour))
+    }
+    if read.is_empty() { return [Held.without(table, stand) for stand in stands] }
+    let log = record.hour.log_born(on, id, run, read)
+    if log.standing is .Unreadable(_) && hours.len() > 1 {
+        // Damage counts only for the hours whose own blocks have it.
+        let alone: Vec<Held> = []
+        for hour in hours { for held in move log_at_hours(on, table, run, [hour]) { alone.push(move held) } }
+        return alone
+    }
+    // The recording has its own order of the columns, and may lack some that this build knows.
+    let sources = [directory.columns.find_index({ column => column.field == .Value(at.to_u16()) }) for at in 0..described.len()]
+    let found: Vec<Held> = []
+    for at in 0..hours.len() {
+        let stand = if stands[at].has_rows() && log.standing is .Unreadable(_) { stand_of(table, log.standing, hours[at]) } else { stands[at].clone() }
+        if !stand.has_rows() {
+            found.push(Held.without(table, stand))
+            continue
+        }
+        found.push(rows_of_hour(table, stand, described, log, sources, hours[at]) catch { refused => Held.without(table, stand_of(table, .Unreadable(record.hour.Damage { epoch: .None, why: .Some(refused) }), hours[at])) })
+    }
+    found
+}
+
+/// The rows of one hour out of those of several. `sources` says where each column stands in the log.
+priv fn rows_of_hour(table: record.tables.Table, stand: Stand, described: [record.rows.Column], log: record.hour.LogAt, sources: [Option<u64>], hour: i32) -> Held fails { record.file.Refused } {
+    let own = [at for at in 0..log.born.len() if log.born[at] == hour]
+    let keys = [log.keys[at] for at in own]
+    let columns: Vec<record.file.Plane> = []
+    for source in sources {
+        let plane = record.file.Plane.with_capacity(if source is .Some(from) { log.columns[from].kind } else { .Number }, own.len())
+        for at in own {
+            let .Some(from) = source else {
+                plane.push_unrecorded()
+                continue
+            }
+            plane.push_cell(log.columns[from], at)?
+        }
+        columns.push(move plane)
+    }
+    held_from(table, stand.clone(), described, record.rows.full_mask(described.len()), keys, [row.to_u32() for row in 0..own.len()], false, move columns)
+}

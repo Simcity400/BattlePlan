@@ -1,0 +1,159 @@
+/// The job of air and sea: K11 and K12, for the air theatres hold the wings that the air has read.
+namespace collector.capture.extended
+
+struct AirWork {
+    air: collector.air.Air
+    naval: collector.capture.sampling.Naval
+    /// The army groups of the hour: a wing that supports one names it by its address. A copy, for the orders themselves are at another job.
+    roots: Vec<engine.army.OrdersGroupRoot>
+    /// Whether the reserved country's own names could be read. If not, nothing is said of its theatres.
+    has_reserved_prefix: bool
+}
+struct AirSaid { air: collector.air.AirTables, naval: NavalSaid }
+struct NavalSaid {
+    battles: collector.naval.battles.Tables
+    counters: collector.naval.counters.Tables
+    history: collector.naval.history.Tables
+    missions: collector.naval.missions.Tables
+    rails: collector.naval.rails.Tables
+    fleets: collector.naval.repairs.FleetTables
+    ports: collector.naval.repairs.PortTables
+    theatres: collector.naval.theatres.Tables
+}
+
+fn AirWork.tell(mut work: AirWork, hour: Common, mut took: Took) -> AirSaid needs { collector.core.Afterwards } {
+    let air = took.telling(.Air) { mut times => work.air.tell(hour.at_of(.Air), hour.stretch, work.roots, mut times) }
+    let naval = took.telling(.Naval) { mut times => tell_naval(mut work.naval, work.air, work.has_reserved_prefix, hour, mut times) }
+    AirSaid { air: move air, naval: move naval }
+}
+priv fn tell_naval(mut naval: collector.capture.sampling.Naval, air: collector.air.Air, has_reserved_prefix: bool, hour: Common, mut times: collector.timing.TableTimes) -> NavalSaid needs { collector.core.Afterwards } {
+    let wings = try air.memberships()
+    NavalSaid {
+        battles: naval.battles.tell(hour.at, hour.stretch, mut times)
+        counters: naval.counters.tell(hour.at, hour.stretch, mut times)
+        history: naval.history.tell(hour.at_of(.NavalHistory), hour.stretch, mut times)
+        missions: naval.missions.tell(hour.at, hour.stretch, mut times)
+        rails: naval.rails.tell(hour.at, hour.stretch, mut times)
+        fleets: naval.fleets.tell(hour.at, hour.stretch, mut times)
+        ports: naval.ports.tell(hour.at, hour.stretch, mut times)
+        theatres: naval.theatres.tell(hour.at_of(.NavalTheatres), hour.stretch, wings, has_reserved_prefix, mut times)
+    }
+}
+
+fn hand_flights(move said: AirSaid, mut hour: collector.spool.Hour, mut neighbours: collector.combat.countries.Neighbours) {
+    let AirSaid { air, naval } = move said
+    let NavalSaid { battles, counters, history, missions, rails, fleets, ports, theatres } = move naval
+    hand_air(move air, mut hour)
+    hand_naval_battles(move battles, mut hour)
+    hand_counters(move counters, mut hour)
+    hand_naval_history(move history, mut hour)
+    hand_missions(move missions, mut hour)
+    hand_rails(move rails, mut hour)
+    hand_fleet_repairs(move fleets, mut hour)
+    hand_port_repairs(move ports, mut hour)
+    hand_theatres(move theatres, mut hour, mut neighbours)
+}
+priv fn hand_air(move told: collector.air.AirTables, mut hour: collector.spool.Hour) {
+    let collector.air.AirTables { wings, wing_equipment, wing_cumulative, bases, base_registrations, aces, statistics, regional_missions, mission_inputs, reference_witnesses, sortie_base_countries, sortie_modifiers, sortie_special_bases, sortie_modifier_metadata, naval_patrol_combats, ground_crews, transfers, raid_scores, radar, volunteer_hosts, sent_volunteers, theatre_areas, stationed_units, unit_intel, country_scores, wing_scores, score_multipliers } = move told
+    hour.tell(.AirWings, move wings, { move rows => .AirWings(rows) })
+    hour.tell(.WingEquipment, move wing_equipment, { move rows => .WingEquipment(rows) })
+    hour.tell(.WingCumulative, move wing_cumulative, { move rows => .WingCumulative(rows) })
+    hour.tell(.AirBases, move bases, { move rows => .AirBases(rows) })
+    hour.tell(.AirBaseRegistrations, move base_registrations, { move rows => .AirBaseRegistrations(rows) })
+    hour.tell(.AirAces, move aces, { move rows => .AirAces(rows) })
+    hour.tell(.AirStatistics, move statistics, { move rows => .AirStatistics(rows) })
+    hour.tell(.AirRegionalMissions, move regional_missions, { move rows => .AirRegionalMissions(rows) })
+    hour.tell(.AirMissionInputs, move mission_inputs, { move rows => .AirMissionInputs(rows) })
+    hour.tell(.AirReferenceWitnesses, move reference_witnesses, { move rows => .AirReferenceWitnesses(rows) })
+    hour.tell(.AirSortieBaseCountries, move sortie_base_countries, { move rows => .AirSortieBaseCountries(rows) })
+    hour.tell(.AirSortieModifiers, move sortie_modifiers, { move rows => .AirSortieModifiers(rows) })
+    hour.tell(.AirSortieSpecialBases, move sortie_special_bases, { move rows => .AirSortieSpecialBases(rows) })
+    hour.tell(.AirSortieModifierMetadata, move sortie_modifier_metadata, { move rows => .AirSortieModifierMetadata(rows) })
+    hour.tell(.AirNavalPatrolCombats, move naval_patrol_combats, { move rows => .AirNavalPatrolCombats(rows) })
+    hour.tell(.AirGroundCrews, move ground_crews, { move rows => .AirGroundCrews(rows) })
+    hour.tell(.AirTransferInputs, move transfers, { move rows => .AirTransferInputs(rows) })
+    hour.tell(.RaidAirScores, move raid_scores, { move rows => .RaidAirScores(rows) })
+    hour.tell(.RadarCoverage, move radar, { move rows => .RadarCoverage(rows) })
+    hour.tell(.VolunteerHosts, move volunteer_hosts, { move rows => .VolunteerHosts(rows) })
+    hour.tell(.SentVolunteers, move sent_volunteers, { move rows => .SentVolunteers(rows) })
+    hour.tell(.TheatreAreas, move theatre_areas, { move rows => .TheatreAreas(rows) })
+    hour.tell(.StationedUnits, move stationed_units, { move rows => .StationedUnits(rows) })
+    hour.tell(.UnitIntel, move unit_intel, { move rows => .UnitIntel(rows) })
+    hour.tell(.CountryGameScoreInputs, move country_scores, { move rows => .CountryGameScoreInputs(rows) })
+    hour.tell(.AirWingGameScoreStats, move wing_scores, { move rows => .AirWingGameScoreStats(rows) })
+    hour.tell(.GameScoreMultipliers, move score_multipliers, { move rows => .GameScoreMultipliers(rows) })
+}
+priv fn hand_naval_battles(move told: collector.naval.battles.Tables, mut hour: collector.spool.Hour) {
+    let collector.naval.battles.Tables { details, ships, air_base_wings, trees, tree_samples, provinces, transfers, transfer_units } = move told
+    hour.tell(.NavalCombatDetails, move details, { move rows => .NavalCombatDetails(rows) })
+    hour.tell(.NavalCombatShips, move ships, { move rows => .NavalCombatShips(rows) })
+    hour.tell(.NavalCombatAirBaseWingHandles, move air_base_wings, { move rows => .NavalCombatAirBaseWingHandles(rows) })
+    hour.tell(.NavalModifierTrees, move trees, { move rows => .NavalModifierTrees(rows) })
+    hour.tell(.NavalModifierTreeSamples, move tree_samples, { move rows => .NavalModifierTreeSamples(rows) })
+    hour.tell(.NavalProvinceCombats, move provinces, { move rows => .NavalProvinceCombats(rows) })
+    hour.tell(.NavalCombatTransfers, move transfers, { move rows => .NavalCombatTransfers(rows) })
+    hour.tell(.NavalTransferUnits, move transfer_units, { move rows => .NavalTransferUnits(rows) })
+}
+priv fn hand_counters(move told: collector.naval.counters.Tables, mut hour: collector.spool.Hour) {
+    let collector.naval.counters.Tables { task_forces, fleets, motion, missions } = move told
+    hour.tell(.TaskForceCounterInputs, move task_forces, { move rows => .TaskForceCounterInputs(rows) })
+    hour.tell(.FleetCounterInputs, move fleets, { move rows => .FleetCounterInputs(rows) })
+    hour.tell(.TaskForceMapMotion, move motion, { move rows => .TaskForceMapMotion(rows) })
+    hour.tell(.TaskForceMissions, move missions, { move rows => .TaskForceMissions(rows) })
+}
+priv fn hand_naval_history(move told: collector.naval.history.Tables, mut hour: collector.spool.Hour) {
+    let collector.naval.history.Tables { supremacy, sunk_convoys, sunk_ships, results, members, countries, details, sources } = move told
+    hour.tell(.NavalSupremacy, move supremacy, { move rows => .NavalSupremacy(rows) })
+    hour.tell(.SunkConvoys, move sunk_convoys, { move rows => .SunkConvoys(rows) })
+    hour.tell(.SunkShips, move sunk_ships, { move rows => .SunkShips(rows) })
+    hour.tell(.NavalResults, move results, { move rows => .NavalResults(rows) })
+    hour.tell(.NavalResultMembers, move members, { move rows => .NavalResultMembers(rows) })
+    hour.tell(.NavalResultCountries, move countries, { move rows => .NavalResultCountries(rows) })
+    hour.tell(.NavalCombatResultDetails, move details, { move rows => .NavalCombatResultDetails(rows) })
+    hour.tell(.NavalResultSources, move sources, { move rows => .NavalResultSources(rows) })
+}
+priv fn hand_missions(move told: collector.naval.missions.Tables, mut hour: collector.spool.Hour) {
+    let collector.naval.missions.Tables { task_forces, ledgers, countries, commanders, mines, accidents, ranges, patrols } = move told
+    hour.tell(.NavalMissionTaskForces, move task_forces, { move rows => .NavalMissionTaskForces(rows) })
+    hour.tell(.NavalMissionLedgers, move ledgers, { move rows => .NavalMissionLedgers(rows) })
+    hour.tell(.NavalMissionCountries, move countries, { move rows => .NavalMissionCountries(rows) })
+    hour.tell(.NavalMissionCommanders, move commanders, { move rows => .NavalMissionCommanders(rows) })
+    hour.tell(.NavalRegionalMines, move mines, { move rows => .NavalRegionalMines(rows) })
+    hour.tell(.NavalAccidentReports, move accidents, { move rows => .NavalAccidentReports(rows) })
+    hour.tell(.NavalDominanceTaskForceRanges, move ranges, { move rows => .NavalDominanceTaskForceRanges(rows) })
+    hour.tell(.NavalPatrolMissionInputs, move patrols, { move rows => .NavalPatrolMissionInputs(rows) })
+}
+priv fn hand_rails(move told: collector.naval.rails.Tables, mut hour: collector.spool.Hour) {
+    let collector.naval.rails.Tables { cooldowns, read_at, edges } = move told
+    hour.tell(.RailCooldowns, move cooldowns, { move rows => .RailCooldowns(rows) })
+    if read_at.is_some() { hour.fill(.RailCooldowns, collector.naval.rails.READ_AT, read_at) }
+    hour.tell(.RailEdges, move edges, { move rows => .RailEdges(rows) })
+}
+priv fn hand_fleet_repairs(move told: collector.naval.repairs.FleetTables, mut hour: collector.spool.Hour) {
+    let collector.naval.repairs.FleetTables { countries, fleets, task_forces, composition, refit_ships, refit_progress, children } = move told
+    hour.tell(.NavalRepairCountries, move countries, { move rows => .NavalRepairCountries(rows) })
+    hour.tell(.NavalRepairFleets, move fleets, { move rows => .NavalRepairFleets(rows) })
+    hour.tell(.NavalRepairTaskForces, move task_forces, { move rows => .NavalRepairTaskForces(rows) })
+    hour.tell(.NavalTaskForceComposition, move composition, { move rows => .NavalTaskForceComposition(rows) })
+    hour.tell(.NavalRefitShips, move refit_ships, { move rows => .NavalRefitShips(rows) })
+    hour.tell(.NavalRefitProgress, move refit_progress, { move rows => .NavalRefitProgress(rows) })
+    hour.tell(.NavalRepairChildren, move children, { move rows => .NavalRepairChildren(rows) })
+}
+priv fn hand_port_repairs(move told: collector.naval.repairs.PortTables, mut hour: collector.spool.Hour) {
+    let collector.naval.repairs.PortTables { bases, queue } = move told
+    hour.tell(.NavalRepairBases, move bases, { move rows => .NavalRepairBases(rows) })
+    hour.tell(.NavalRepairQueue, move queue, { move rows => .NavalRepairQueue(rows) })
+}
+priv fn hand_theatres(move told: collector.naval.theatres.Tables, mut hour: collector.spool.Hour, mut neighbours: collector.combat.countries.Neighbours) {
+    let collector.naval.theatres.Tables { land, land_groups, land_members, air, air_groups, air_members, orders_groups, orders_group_members, army_group_members, reserved_count } = move told
+    hour.tell(.LandTheatres, move land, { move rows => .LandTheatres(rows) })
+    hour.tell(.LandTheatreGroups, move land_groups, { move rows => .LandTheatreGroups(rows) })
+    hour.tell(.LandTheatreMembers, move land_members, { move rows => .LandTheatreMembers(rows) })
+    hour.tell(.AirTheatres, move air, { move rows => .AirTheatres(rows) })
+    hour.tell(.AirTheatreGroups, move air_groups, { move rows => .AirTheatreGroups(rows) })
+    hour.tell(.AirTheatreMembers, move air_members, { move rows => .AirTheatreMembers(rows) })
+    hour.tell(.OrdersGroups, move orders_groups, { move rows => .OrdersGroups(rows) })
+    hour.tell(.OrdersGroupMembers, move orders_group_members, { move rows => .OrdersGroupMembers(rows) })
+    hour.tell(.ArmyGroupMembers, move army_group_members, { move rows => .ArmyGroupMembers(rows) })
+    neighbours.land_theatres = reserved_count
+}

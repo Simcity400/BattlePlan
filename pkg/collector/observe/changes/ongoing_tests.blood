@@ -1,0 +1,21 @@
+namespace collector.observe.changes
+
+test "each of several calls at the same time gets back what stood before it, and two about the same thing are never inside together" {
+    let ongoing: Ongoing<u32> = Ongoing.new()
+    let (first, second) = (ongoing.enter(0x10), ongoing.enter(0x20))
+    assert first != 0 && second != 0 && first != second
+    ongoing.saw(second, 17u32)
+    assert ongoing.before(first) == .None && ongoing.before(second) == .Some(17u32)
+    ongoing.saw(first, 3u32)
+    // From the first step to the last, also while nobody has read anything yet.
+    assert ongoing.enter(0x10) == 0 && ongoing.enter(0x20) == 0
+    assert ongoing.before(first) == .Some(3u32) && ongoing.enter(0x10) == 0
+    ongoing.leave(first)
+    ongoing.leave(0)
+    let third = ongoing.enter(0x10)
+    assert third != 0 && third != first && third != second && ongoing.before(third) == .None && ongoing.before(first) == .None && ongoing.before(second) == .Some(17u32)
+    let (one, other) = (ongoing.enter(0), ongoing.enter(0))
+    assert one != 0 && other != 0 && one != other
+    for number in [one, other, second, third] { ongoing.leave(number) }
+    assert ongoing.calls.is_empty()
+}

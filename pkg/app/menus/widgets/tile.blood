@@ -1,0 +1,139 @@
+/// The same settings in the export dialog, for its own copy of a widget: what the header of a widget opens stands there as rows above the options.
+namespace app.menus.widgets
+
+/// A widget of an export. `hour`: the one its picture shows. `facts`: what its picture knows of it, once there is one.
+pub struct Tile { pub placement: view settings.pages.Placement, pub hour: i32, pub facts: Option<view dash.page.WidgetFacts> = .None, pub lists: Option<view Lists> = .None }
+/// `nothing`: stands for the facts while there are none.
+priv fn Tile.of(tile: Tile, nothing: dash.page.WidgetFacts, stamp: u64) -> Of from { tile, nothing } {
+    let facts: view dash.page.WidgetFacts = if tile.facts is .Some(own) { own } else { nothing }
+    let id = tile.placement.id
+    Of { key: draw.marks.Key.of(("export tile", id.number)), id, placement: tile.placement, facts, lists: tile.lists, is_tile: true, hour: .Some(tile.hour), stamp }
+}
+/// Everything that `rows` and the menus opened from them read: it belongs into the stamp of the dialog, or the rows stay as they were. Ask it in each turn, after `hear_tile`.
+///
+/// 3 us, as the settings of a widget on the page: what its picture knows is compared.
+pub fn WidgetMenus.tile_stamp(w: WidgetMenus, tile: Tile, given: Given) -> u64 {
+    let d = draw.marks.Digest.new()
+    d.u32(tile.placement.id.number)
+    w.feed_own(given.app, mut d)
+    if tile.facts is .Some(facts) { feed_facts(facts, mut d) }
+    feed_lists(tile.lists, mut d)
+    feed_chooser(given.chooser, mut d)
+    draw.marks.Keyed.feed(tile.hour, mut d)
+    d.finish()
+}
+/// Puts its settings into the dialog, as rows of forms. In a build.
+///
+///     let changes = tiles.hear_tile(mut surfaces, EXPORT, all, tile, given, mut wishes)      // `all`: what was heard in the dialog; in each turn
+///     for change in changes { wishes.push(app_wish(.ExportWidget(tile.placement.id, change))) }
+///     surfaces.dialog(EXPORT, .., stamp of the dialog with `tiles.tile_stamp(tile, given)`, { mut m => ..; tiles.rows(mut m, tile, given) })
+///     tiles.show_tile(mut surfaces, EXPORT, tile, given)                                    // the menus opened from its rows
+pub fn WidgetMenus.rows(mut w: WidgetMenus, mut m: app.menus.Menu, tile: Tile, given: Given) needs { draw.text.Measure } {
+    w.level = 0
+    w.acts.clear()
+    // In a dialog that has just opened no group of options is unfolded.
+    if m.is_new() { w.groups.clear() }
+    let nothing = dash.page.WidgetFacts {}
+    let of = tile.of(nothing, w.tile_stamp(tile, given))
+    let .Some(entry) = given.app.pages().catalogue().entry(of.placement.view) else { return m.note(settings.pages.not_installed(of.placement.view.kind)) }
+    let offers = tile_offers(given.kinds, entry, of.placement)
+    for popover in offers {
+        let what: SubOf = .Offer(popover)
+        let label = control_name(given.kinds, of.placement.view, popover)
+        let trigger = app.menus.Trigger { label: label.clone(), shown: offer_shown(of, given, entry, popover), is_open: w.is_open_sub(what.key(of.key)) }
+        w.offer_row(mut m, of.key, what, app.menus.Row { label }, trigger)
+    }
+    w.option_rows(mut m, of, given, entry, !offers.is_empty())
+    w.zoom_row(mut m, of, TEXT_SIZE)
+}
+priv fn WidgetMenus.offer_row(mut w: WidgetMenus, mut m: app.menus.Menu, root: draw.marks.Key, what: SubOf, row: app.menus.Row, trigger: app.menus.Trigger) needs { draw.text.Measure } {
+    m.setting_row(what.key(root).child("row"), row, { mut m => w.on(m.trigger(what.button(root), trigger), .Sub(what.clone())) })
+}
+/// Says the menus that were opened from these rows; `dialog` is the surface they stand in.
+pub fn WidgetMenus.show_tile(mut w: WidgetMenus, mut s: app.menus.Surfaces, dialog: draw.marks.Key, tile: Tile, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    if w.sub is .Some(sub) { if !s.is_open(sub.key) { w.sub = .None } }
+    let had_dates = w.has_dates
+    w.has_dates = if w.sub is .Some(sub) { s.is_open(range_key(sub.key)) } else { false }
+    if w.sub is .None && !had_dates { return }
+    let nothing = dash.page.WidgetFacts {}
+    w.show_inner(mut s, dialog, tile.of(nothing, w.tile_stamp(tile, given)), given)
+}
+/// What was done in the dialog, as far as it was meant for these rows, and in their menus: the changes of the widget. Everything else that is wished goes to `wishes`.
+pub fn WidgetMenus.hear_tile(mut w: WidgetMenus, mut s: app.menus.Surfaces, dialog: draw.marks.Key, heard: [app.menus.Heard], tile: Tile, given: Given, mut wishes: Vec<app.bars.Wish>) -> Vec<settings.pages.Change> {
+    let changes: Vec<settings.pages.Change> = []
+    if heard.is_empty() && w.sub is .None { return changes }
+    let nothing = dash.page.WidgetFacts {}
+    let of = tile.of(nothing, 0)
+    let deeds: Vec<Deed> = []
+    w.hear_inner(mut s, of, given, mut deeds)
+    for one in heard { w.take(mut s, dialog, one, of, given, mut deeds) }
+    for deed in move deeds {
+        match move deed {
+            .Change(change) => changes.push(change)
+            .Wish(wish) => wishes.push(wish)
+            .Over => {}
+        }
+    }
+    if w.sub is .Some(sub) { if !s.is_open(sub.key) { w.sub = .None } }
+    changes
+}
+
+/// The menus that such a widget has: those whose control its header would have.
+fn tile_offers(kinds: dash.kinds.Kinds, entry: settings.pages.ViewEntry, placement: settings.pages.Placement) -> Vec<settings.app.Popover> {
+    let view_ref: view settings.pages.ViewRef = placement.view
+    let out: Vec<settings.app.Popover> = []
+    if !country_options(kinds, entry, placement).is_empty() { out.push(.Countries) }
+    if kinds.measure_label(view_ref, placement.options) is .Some(_) || kinds.header_rows(view_ref) is .Some(_) { out.push(.Measure) }
+    if kinds.kin(view_ref.kind).len() > 1 { out.push(.View) }
+    if has_times(kinds, view_ref) { out.push(.Time) }
+    out
+}
+/// What each of them says is chosen.
+fn offer_shown(of: Of, given: Given, entry: settings.pages.ViewEntry, popover: settings.app.Popover) -> str {
+    match popover {
+        .Countries => countries_shown(of, given, entry)
+        .Measure => if rows_said(of, given.kinds, false) is .Some(said) { said.0.clone() } else { CHOICES }
+        .View => if view_shown(of, given.kinds) is .Some(at) { given.kinds.label(at).to_owned() } else { "" }
+        .Time => match of.placement.time {
+            .Follow => FOLLOWS_VIDEO
+            .Campaign => app.menus.WHOLE_CAMPAIGN
+            .Pin(hour) => value.date.format_date_time(hour)
+            .Range(hours) => value.date.format_date_range(hours.from, hours.to)
+        }
+        .Settings => ""
+    }
+}
+/// `Top 10`, `Germany`, `3 Countries`, a group, or that every one is shown.
+priv fn countries_shown(of: Of, given: Given, entry: settings.pages.ViewEntry) -> str {
+    if of.placement.countries.group() is .Some(group) { return group_shown(of, given.chooser, group) }
+    let resolved = given.app.pages().catalogue().resolved(of.placement)
+    let options = country_options(given.kinds, entry, of.placement)
+    for at in options {
+        let option: view settings.widgets.OptionEntry = entry.options[at]
+        if !(option.kind is .Countries) { continue }
+        let tags = chosen_countries(resolved, option.name)
+        if tags.len() == 1 { return title_of(given.chooser, tags[0]) }
+        if !tags.is_empty() { return value.format.counted(tags.len().to_i64(), "Country", "Countries") }
+        if resolved.get_view(views.shared.TOP) is .Some(value) { if value is .Count(count) { if count is .Some(most) { return "$TOP_COUNTRIES $most" } } }
+        return EVERY_COUNTRY
+    }
+    for at in options {
+        let option: view settings.widgets.OptionEntry = entry.options[at]
+        if !(option.kind is .Country) { continue }
+        if resolved.get_view(option.name) is .Some(value) {
+            if value is .NoCountry { return EVERY_COUNTRY }
+            if value is .Country(tag) { if tag is .Some(own) { return title_of(given.chooser, own.clone()) } }
+        }
+        return SELECTED_COUNTRY
+    }
+    CHOICES
+}
+priv fn group_shown(of: Of, chooser: Chooser, group: settings.pages.Group) -> str {
+    let told = group.clone()
+    if group is .Faction(id) { if of.factions() is .Some(read) {
+        if factions_in(read) is .Some(all) { if all.find_index({ own => own.id == id }) is .Some(at) { return all[at].name.clone() } }
+        // One that nobody knows is called as one whose number can't be read.
+        told = .Faction("")
+    } }
+    dash.groups.label(told, .None, { tag => title_of(chooser, tag) })
+}

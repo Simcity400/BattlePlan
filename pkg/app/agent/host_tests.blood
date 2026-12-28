@@ -1,0 +1,105 @@
+/// Who is let in to talk, and when.
+namespace app.agent
+
+test "the hosted app shows the player's folder as in use and leaves the profile's game in settings" {
+    let found = publish.games.Found { game: .Some("detected game"), user: .Some("detected user") }
+    let used = Hosting {}.overrides(true, { => found.clone() })
+    assert used.game is .None && used.user == found.user
+    let profile = Hosting { profile_user: .Some("profile user") }
+    let from_profile = profile.overrides(false, { => found.clone() })
+    assert from_profile.game == found.game && from_profile.user == profile.profile_user
+    let given = Hosting { game: .Some("game"), user: .Some("player"), ..profile }
+    let chosen = given.overrides(false, { => publish.games.Found.nothing() })
+    assert chosen.game == given.game && chosen.user == given.user
+}
+
+priv fn let_in(listeners: std.sync.Channel<agent.channel.Listener>, desk: Desk, window: bool) needs { Outside } {
+    let .Ok(listener) = listeners.try_recv() else { return }
+    listen(move listener, desk, window)
+}
+priv fn is_answered(name: str, within: u64) -> bool needs { Outside } { (try ask(name, game.json.object([("control", game.json.of_text("ping"))]), .Some(within), Asker {})).is_ok() }
+/// Lets eight call who say nothing, and asks whether a ninth is answered: while they are there, and after the first of them has hung up. The name counts as served all the while.
+priv fn ninth_heard(name: str) -> Vec<bool> needs { Outside } {
+    let mute = Vec.new_linear<agent.channel.Stream>()
+    for _ in 0..8u64 { if move (try agent.channel.connect(name, 10 * SECOND, .None)) is .Ok(stream) { mute.push_linear(move stream) } }
+    let heard = [mute.len() == 8u64, is_answered(name, SECOND / 2), is_served(name)]
+    if move (try mute.remove(0)) is .Ok(first) { first.close() }
+    heard.push(is_answered(name, 10 * SECOND))
+    for stream in move mute { stream.close() }
+    heard
+}
+test "a ninth caller reaches the window while the first eight are silent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        let name = provide { std.sys.Env.Fixed(Variables.all()) } { agent.channel.endpoint("test", [agent.channel.part("a6 callers"), agent.channel.part("${std.os.current_pid()}")])? }
+        let listener = agent.channel.Listener.bind(name)?
+        let desk = Desk.new(a_window())
+        let (listeners, stoppers) = (std.sync.Channel.unbounded<agent.channel.Listener>(), std.sync.Channel.unbounded<agent.channel.Stopper>())
+        lay_down(listeners, stoppers, move listener)
+        let heard = scope {
+            let listening = fork { let_in(listeners, desk, true) }
+            let heard = ninth_heard(name)
+            desk.shut()
+            if move stoppers.try_recv() is .Ok(stopper) { stopper.stop() }
+            std.tasks.Task.join_ok(move listening)
+            heard
+        }
+        listeners.close_drain { move own => own.close() }
+        stoppers.close_drain { move own => own.close() }
+        desk.close()
+        assert heard == [true, true, true, true]
+    }
+}
+
+/// Hold each call only once it has reached the real desk.
+priv fn waiting_at_desk(name: str, desk: Desk, mut calls: Vec<agent.channel.Call>) -> Vec<agent.channel.Stream> needs { Outside } {
+    let waiting = Vec.new_linear<agent.channel.Stream>()
+    let wire = game.json.object([("command", game.json.of_text("app ui"))])
+    for _ in 0..180u64 {
+        let .Ok(stream) = move (try agent.channel.connect(name, 5 * SECOND, .None)) else { break }
+        if (try agent.channel.write_frame(stream, wire)).is_err() { stream.close(); break }
+        match move desk.calls.recv_timeout(5 * SECOND) {
+            .Ok(call) => { calls.push_linear(move call); waiting.push_linear(move stream) }
+            .Err(_) => { stream.close(); break }
+        }
+    }
+    waiting
+}
+
+test "session stop gets through beside 180 pending calls and 300 silent clients and every waiter hears the session is closing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        let name = provide { std.sys.Env.Fixed(Variables.all()) } { agent.channel.endpoint("test", [agent.channel.part("desk stop"), agent.channel.part("${std.os.current_pid()}")])? }
+        let listener = agent.channel.Listener.bind(name)?
+        let desk = Desk.new(Place { kind: .Session, session: "test", out: "out" })
+        let (listeners, stoppers) = (std.sync.Channel.unbounded<agent.channel.Listener>(), std.sync.Channel.unbounded<agent.channel.Stopper>())
+        lay_down(listeners, stoppers, move listener)
+        let outcome = scope {
+            let listening = fork { let_in(listeners, desk, false) }
+            let calls = Vec.new_linear<agent.channel.Call>()
+            let waiting = waiting_at_desk(name, desk, mut calls)
+            let mute = Vec.new_linear<agent.channel.Stream>()
+            for _ in 0..300u64 {
+                if move (try agent.channel.connect(name, 5 * SECOND, .None)) is .Ok(stream) { mute.push_linear(move stream) }
+            }
+            let ping = try ask(name, game.json.object([("control", game.json.of_text("ping"))]), .Some(2 * SECOND), Asker {})
+            let busy = ping is .Ok(pong) && game.json.bool_at(pong, "busy") == .Some(true) && game.json.bool_at(pong, "pong") == .Some(true)
+            let stop = try ask(name, game.json.object([("control", game.json.of_text("stop")), ("keep", game.json.of_bool(true))]), .Some(2 * SECOND), Asker {})
+            let stopped = stop is .Ok(reply) && reply == stopping(true) && desk.is_shut() && desk.keeps()
+            desk.shut()
+            if move stoppers.try_recv() is .Ok(stopper) { stopper.stop() }
+            std.tasks.Task.join_ok(move listening)
+            let answered: u64 = 0
+            for stream in move waiting {
+                if (try agent.channel.read_frame_within(mut stream, SECOND)) is .Ok(.Some(reply)) && reply == session_closing() { answered += 1 }
+                stream.close()
+            }
+            let opened = mute.len()
+            for stream in move mute { stream.close() }
+            for call in move calls { call.leave() }
+            (busy, stopped, opened, answered, desk.has_calls())
+        }
+        listeners.close_drain { move own => own.close() }
+        stoppers.close_drain { move own => own.close() }
+        desk.close()
+        assert outcome.0 && outcome.1 && outcome.2 == 300 && outcome.3 == 180 && !outcome.4
+    }
+}

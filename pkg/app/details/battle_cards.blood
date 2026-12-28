@@ -1,0 +1,216 @@
+/// The card beside what the pointer is on in the pane of a battle: the countries of a side, the hour of a chart, a design that was lost, a day of weather, a ship.
+/// One card is made for one thing, and stays while the pointer is on that.
+namespace app.details
+
+/// A small picture of the game in a card or a line. `is_tinted`: only its shape counts.
+struct CardSign { art: value.Art, width: f32, height: f32, is_tinted: bool = false }
+/// `Side`: with the colour of a side before it. `Bar`: with a bar below it, unless its share is 0.
+enum CardLine { Pair(str, str), Side { side: u64, label: str, figure: str }, Country(CountryNamed), Bar { label: str, figure: str, share: f32, ink: draw.marks.Rgba, sign: Option<CardSign> }, Rule, Heading(str) }
+/// `under`: a second line of the heading with the colour of what it is about.
+struct BattleCard { sign: Option<CardSign> = .None, title: str, under: Option<(str, draw.marks.Rgba)> = .None, lines: Vec<CardLine> }
+
+priv const SUNK: str = "Sunk"
+/// So many ships that hit a ship are named.
+priv const HITTERS: u64 = 3
+
+// What it says.
+
+fn BattlePane.card(pane: BattlePane, given: PaneGiven, over: PaneOver, cx: widget.core.Cx) -> BattleCard needs { value.missing.Met } {
+    let section: view PaneSection = pane.sections[over.section]
+    match over.of {
+        .Side(side) => BattleCard { title: SIDE_WORDS[side].clone(), lines: [.Country(own.clone()) for own in given.sides.named[side]] }
+        .Unshown(at) => BattleCard { title: PROGRESS, lines: [.Pair(section.plots[0].unshown[at].why.clone(), "")] }
+        .Chart => chart_card(section.plots[0], given, over.hour ?? given.hour, cx)
+        .Loss(at) => loss_card(section.losses[at], cx)
+        .Day(at) => day_card(given, at)
+        .Ship { place, side } => ship_card(given.hours[0], given.hours[0].ships.ships()[place.to_u64()], side, cx)
+    }
+}
+priv fn chart_card(plot: Plot, given: PaneGiven, hour: i32, cx: widget.core.Cx) -> BattleCard {
+    let lines: Vec<CardLine> = []
+    if plot.part is .Damage {
+        let count = plot.stacks.view_of().partition_point({ own => own.0 <= hour })
+        let lanes: [i64; 6] = if count == 0 { [0; 6] } else { plot.stacks[count - 1].1 }
+        for lane in 0..LANE_SLOTS.len() { if lanes[lane] > 0 { lines.push(.Bar { label: given.hours[0].lane(lane), figure: fixed5_words(lanes[lane]), share: 0.0, ink: lane_ink(lane, cx), sign: .Some(lane_sign(lane, cx)) }) } }
+    } else if plot.part is .Course && plot.is_share {
+        lines.push(.Side { side: 0, label: SIDE_WORDS[0].clone(), figure: figure_or_blank(figure_at(plot.series[0].points, hour), true) })
+        if !given.hours.is_empty() {
+            if given.hours[0].forces.last_at(hour) is .Some(own) { if both_sides(own) is .Some(_) { for side in 0..2u64 { lines.push(.Side { side, label: "${SIDE_WORDS[side]} $ORGANISATION", figure: force_words(.Some(own), side, false) }) } } }
+        }
+    } else { for side in 0..plot.series.len() { lines.push(.Side { side, label: SIDE_WORDS[side].clone(), figure: figure_or_blank(figure_at(plot.series[side].points, hour), plot.is_share) }) } }
+    BattleCard { title: "${plot.title} · ${value.date.format_date_time(hour)}", lines }
+}
+priv fn loss_card(own: LossSaid, cx: widget.core.Cx) -> BattleCard {
+    let ink = side_inks(cx)[own.side]
+    let lines: Vec<CardLine> = [.Pair("Units Lost", own.units.clone()), .Pair(IC_LOST, own.ic.clone())]
+    if own.share is .Some(share) { lines.push(.Bar { label: "Share Of IC Lost", figure: share_words(share), share, ink, sign: .None }) }
+    BattleCard { title: own.name.clone(), under: .Some(("${SIDE_WORDS[own.side]} · $EQUIPMENT_LOST", ink)), lines }
+}
+priv fn day_card(given: PaneGiven, at: u64) -> BattleCard needs { value.missing.Met } {
+    let days = given.hours[0].weather.days(given.hour)
+    if at >= days.len() { return BattleCard { title: value.missing.BLANK, lines: [] } }
+    let label: str = match days[at].condition {
+        .Ok(condition) => condition.label()
+        .Err(why) => {
+            skip("Battle Weather", why, .None)
+            value.missing.BLANK.clone()
+        }
+    }
+    BattleCard { title: value.date.format_day(facts.world.first_hour_of_day(days[at].day)), lines: [.Pair(label, "")] }
+}
+priv fn ship_card(hours: BattleHours, ship: facts.naval.BattleShip, side: u64, cx: widget.core.Cx) -> BattleCard {
+    let inks = side_inks(cx)
+    let most = std.num.max(ship.maximum, 1).to_f32()
+    let lines: Vec<CardLine> = []
+    if ship.sunk is .Some(_) {
+        lines.push(.Pair(HIT_POINTS, SUNK))
+        lines.push(.Bar { label: "Entered With", figure: "${tenths_words(ship.entered)} / ${tenths_words(ship.maximum)}", share: ship.entered.to_f32() / most, ink: cx.ink(.FillControlHover), sign: .None })
+    } else { lines.push(.Bar { label: HIT_POINTS, figure: "${tenths_words(ship.hit_points)} / ${tenths_words(ship.maximum)}", share: ship.hit_points.to_f32() / most, ink: inks[side], sign: .None }) }
+    let taken = ship.damage_taken()
+    lines.push(.Rule)
+    lines.push(.Pair("Damage Taken", tenths_words(taken)))
+    let total = std.num.max(taken, 1).to_f32()
+    for lane in 0..LANE_SLOTS.len() { if ship.received[lane] > 0 { lines.push(.Bar { label: hours.lane(lane), figure: tenths_words(ship.received[lane]), share: ship.received[lane].to_f32() / total, ink: lane_ink(lane, cx), sign: .Some(lane_sign(lane, cx)) }) } }
+    if !ship.damage_from.is_empty() {
+        lines.push(.Rule)
+        lines.push(.Heading("Damaged By"))
+        let from = ship.damage_from.clone()
+        from.sort_by { a, b => b.damage.cmp(a.damage) }
+        let worst = std.num.max(from[0].damage, 1).to_f32()
+        for at in 0..std.num.min(from.len(), HITTERS) {
+            let share = from[at].damage.to_f32() / worst
+            let figure = tenths_words(from[at].damage)
+            if hours.ships.place(from[at].source) is .Some(place) {
+                let own: view facts.naval.BattleShip = hours.ships.ships()[place.to_u64()]
+                lines.push(.Bar { label: ship_called(own), figure, share, ink: inks[std.num.min(own.side, 1).to_u64()], sign: hull_sign(own, false, cx) })
+            } else { lines.push(.Bar { label: value.missing.BLANK, figure, share, ink: inks[1 - side], sign: .None }) }
+        }
+    }
+    if ship.sunk_by is .Some(by) {
+        lines.push(.Rule)
+        lines.push(.Pair("Sunk By", by.clone()))
+        if ship.sunk is .Some(hour) { lines.push(.Pair("Sunk At", short_hour(hour))) }
+    }
+    let role = SIDE_WORDS[side].clone()
+    BattleCard { sign: hull_sign(ship, true, cx), title: ship_called(ship), under: .Some((if ship.class is .Some(class) { "$role · $class" } else { role }, inks[side])), lines }
+}
+
+// How it is drawn.
+
+priv fn CardLine.width(line: CardLine, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    match line {
+        .Rule => 0.0
+        .Heading(words) => cx.width(words, .Label)
+        .Country(own) => c.battle_flag_width + c.tooltip_mark_gap + cx.width(own.name, .Body)
+        .Pair(label, figure) => pair_width(label, figure, cx)
+        .Side { label, figure, .. } => c.battle_mark_size + c.tooltip_mark_gap + pair_width(label, figure, cx)
+        .Bar { label, figure, sign, .. } => pair_width(label, figure, cx) + (if sign is .Some(own) { own.width + c.tooltip_mark_gap } else { 0.0 })
+    }
+}
+priv fn pair_width(label: str, figure: str, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { cx.width(label, .Body) + (if figure.is_empty() { 0.0 } else { cx.styles.chrome.tooltip_value_gap + cx.width(figure, .DataStrong) }) }
+priv fn CardLine.height(line: CardLine, cx: widget.core.Cx) -> f32 {
+    let c = cx.styles.chrome
+    match line {
+        .Rule => c.battle_dot_size
+        .Bar { share, .. } => if share > 0.0 { c.battle_row_height + c.battle_bar_height } else { c.battle_row_height }
+        _ => c.battle_row_height
+    }
+}
+/// How wide and how high it is, and how much of that is its heading.
+fn BattleCard.size(card: BattleCard, widest: f32, cx: widget.core.Cx) -> (f32, f32, f32) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let line = c.battle_row_height
+    let title = cx.width(card.title, .BodyStrong)
+    if card.under is .Some(under) { title = title.max(c.battle_mark_size + c.tooltip_mark_gap + cx.width(under.0, .Label)) }
+    let wide = title + (if card.sign is .Some(sign) { sign.width + c.battle_card_icon_gap } else { 0.0 })
+    let high: f32 = 0.0
+    for own in card.lines {
+        wide = wide.max(own.width(cx))
+        high += own.height(cx)
+    }
+    let head = if card.sign is .Some(_) { c.battle_hull_large_height.max(line + line) } else if card.under is .Some(_) { line + line } else { line }
+    let parting: f32 = if card.lines.is_empty() { 0.0 } else { c.tooltip_row_pad_y + c.tooltip_row_pad_y }
+    ((wide.ceil() + c.tooltip_pad_x + c.tooltip_pad_x).min(widest.max(0.0)), c.tooltip_pad_y + c.tooltip_pad_y + head + parting + high, head)
+}
+/// Above what it is about, or below that where there is no room, and never outside of `pane`.
+fn BattleCard.draw(card: BattleCard, mut out: draw.marks.Out, about: draw.marks.Rect, pane: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas } {
+    let c = cx.styles.chrome
+    let dot = c.battle_dot_size
+    let (wide, high, head) = card.size(pane.width() - dot - dot, cx)
+    let y = if about.y0 - pane.y0 >= high + dot { about.y0 - high - dot } else { (about.y1 + dot).min(pane.y1 - high).max(pane.y0) }
+    let least = pane.x0 + dot
+    let x = (about.centre().x - half(wide)).clamp(least, (pane.x1 - wide - dot).max(least))
+    let plate = draw.marks.Rect.from_size(x, y, wide, high)
+    let radius = cx.radius(c.tooltip_radius)
+    out.rect(draw.marks.Key.of("battle card ground"), plate, draw.marks.RectStyle.filled(cx.ink(.SurfaceCanvas)).with_radius(radius))
+    draw_plate(mut out, draw.marks.Key.of("battle card plate"), plate, .Hover, radius, true, cx)
+    let (x0, x1) = (plate.x0 + c.tooltip_pad_x, plate.x1 - c.tooltip_pad_x)
+    let top = plate.y0 + c.tooltip_pad_y
+    let from = x0
+    if card.sign is .Some(sign) {
+        put_sign(mut out, draw.marks.Key.of("battle card icon"), sign, from, top, head, cx)
+        from += sign.width + c.battle_card_icon_gap
+    }
+    let title = if card.under is .Some(_) { half(head) } else { head }
+    put_line(mut out, draw.marks.Key.of("battle card title"), from, top, title, cx.shape(card.title, .BodyStrong, .Some((x1 - from).max(0.0))), c.overlay_ink, cx)
+    let mark = c.battle_mark_size
+    if card.under is .Some(under) {
+        let line = top + title
+        out.rect(draw.marks.Key.of("battle card mark"), draw.marks.Rect.of(from, line + half(title - mark), from + mark, line + half(title + mark)), draw.marks.RectStyle.filled(under.1).with_radius(c.battle_mark_radius))
+        let after = from + mark + c.tooltip_mark_gap
+        put_line(mut out, draw.marks.Key.of("battle card subtitle"), after, line, title, cx.shape(under.0, .Label, .Some((x1 - after).max(0.0))), c.overlay_quiet_ink, cx)
+    }
+    top += head
+    if card.lines.is_empty() { return }
+    top += c.tooltip_row_pad_y + c.tooltip_row_pad_y
+    let rule = top - c.tooltip_row_pad_y
+    out.rect(draw.marks.Key.of("battle card rule"), draw.marks.Rect.of(plate.x0, rule, plate.x1, rule + c.control_stroke), draw.marks.RectStyle.filled(cx.ink(c.divider_line)))
+    for at in 0..card.lines.len() {
+        card.lines[at].draw(mut out, draw.marks.Key.of(("battle card line", at.to_u16())), x0, x1, top, cx)
+        top += card.lines[at].height(cx)
+    }
+}
+priv fn put_sign(mut out: draw.marks.Out, key: draw.marks.Key, sign: CardSign, x: f32, top: f32, height: f32, cx: widget.core.Cx) needs { draw.icons.Atlas } {
+    draw_sprite(mut out, key, draw.marks.Rect.of(x, top + half(height - sign.height), x + sign.width, top + half(height + sign.height)), sign.art, sign.is_tinted, cx)
+}
+priv fn CardLine.draw(own: CardLine, mut out: draw.marks.Out, key: draw.marks.Key, x0: f32, x1: f32, top: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas } {
+    let c = cx.styles.chrome
+    let line = c.battle_row_height
+    match own {
+        .Rule => out.rect(key, draw.marks.Rect.of(x0, top + half(c.battle_dot_size), x1, top + half(c.battle_dot_size) + c.control_stroke), draw.marks.RectStyle.filled(cx.ink(c.overlay_edge)))
+        .Heading(words) => put_line(mut out, key, x0, top, line, cx.shape(words, .Label, .None), c.overlay_quiet_ink, cx)
+        .Country(country) => {
+            if country.art is .Some(art) { put_sign(mut out, key.child("flag"), CardSign { art: value.Art.of(art, country.name), width: c.battle_flag_width, height: c.battle_flag_height }, x0, top, line, cx) }
+            let from = x0 + c.battle_flag_width + c.tooltip_mark_gap
+            put_line(mut out, key, from, top, line, cx.shape(country.name, .Body, .Some((x1 - from).max(0.0))), c.overlay_ink, cx)
+        }
+        .Pair(label, figure) => put_pair(mut out, key, label, figure, if figure == SUNK { c.negative_ink } else { c.overlay_ink }, x0, x1, top, if figure.is_empty() { 0.0 } else { c.tooltip_value_gap }, cx)
+        .Side { side, label, figure } => {
+            let mark = c.battle_mark_size
+            out.rect(key.child("side"), draw.marks.Rect.from_size(x0, top + half(line - mark), mark, mark), draw.marks.RectStyle.filled(side_inks(cx)[side]).with_radius(c.battle_mark_radius))
+            put_pair(mut out, key, label, figure, c.overlay_ink, x0 + mark + c.tooltip_mark_gap, x1, top, if figure.is_empty() { 0.0 } else { c.tooltip_value_gap }, cx)
+        }
+        .Bar { label, figure, share, ink, sign } => {
+            let from = x0
+            if sign is .Some(picture) {
+                put_sign(mut out, key.child("icon"), picture, from, top, line, cx)
+                from += picture.width + c.tooltip_mark_gap
+            }
+            put_pair(mut out, key, label, figure, c.overlay_ink, from, x1, top, c.tooltip_value_gap, cx)
+            if share > 0.0 {
+                let bar = draw.marks.Rect.of(x0, top + line, x1, top + line + c.battle_bar_height - 1.0)
+                let radius = half(bar.height())
+                out.rect(key.child("bar").child("track"), bar, draw.marks.RectStyle.filled(cx.ink(.FillControl)).with_radius(radius))
+                out.rect(key.child("bar").child("fill"), bar.with_x(bar.x0, bar.x0 + bar.width() * share.min(1.0)), draw.marks.RectStyle.filled(ink).with_radius(radius))
+            }
+        }
+    }
+}
+/// A name and its figure at the right end, which has room first.
+priv fn put_pair(mut out: draw.marks.Out, key: draw.marks.Key, label: str, figure: str, ink: draw.style.ColourRole, x0: f32, x1: f32, top: f32, gap: f32, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let line = cx.styles.chrome.battle_row_height
+    let shown = cx.shape(figure, .DataStrong, .Some((x1 - x0).max(0.0)))
+    put_line(mut out, key.child("v"), x1 - shown.width, top, line, shown, ink, cx)
+    put_line(mut out, key.child("l"), x0, top, line, cx.shape(label, .Body, .Some((x1 - x0 - shown.width - gap).max(0.0))), cx.styles.chrome.overlay_quiet_ink, cx)
+}

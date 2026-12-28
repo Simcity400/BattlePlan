@@ -1,0 +1,46 @@
+/// The naval simulator as the app knows it: the battle the user puts together, what came of it, the search for a better fleet, the
+/// battles beside each other and the saved ones. Files, recordings, fighting and share codes are the host's work.
+namespace settings.simulator
+
+@derive(Eq, game.json.Serde)
+pub struct Saved { pub name: str, pub held: naval.setup.Shared }
+@derive(game.json.Serde)
+priv struct ShelfJson {
+    @game.json.Serde(default: true) current: Option<naval.setup.Setup>
+    @game.json.Serde(default: true) saved: Vec<Saved>
+}
+/// The document `naval-simulator.json`: the battle the user was at, and those saved under a name.
+/// `held` holds zero or one battle so `Simulator.setup` lends it without copying an `Option` field.
+@derive(Eq)
+pub struct Shelf {
+    priv held: Vec<naval.setup.Setup>
+    pub saved: Vec<Saved>
+}
+pub fn Shelf.new() -> Shelf { Shelf { held: [], saved: [] } }
+pub fn Shelf.with_current(move setup: naval.setup.Setup, move saved: Vec<Saved>) -> Shelf { Shelf { held: [move setup], saved: move saved } }
+/// The current battle without copying it.
+pub fn Shelf.current(shelf: Shelf) -> Option<view naval.setup.Setup> from { shelf } { if shelf.held.len() > 0 { .Some(shelf.held[0]) } else { .None } }
+impl game.json.Serde for Shelf {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Shelf fails { game.json.Unread } {
+        let raw = game.json.Serde.read<ShelfJson>(mut r, bytes)?
+        let held: Vec<naval.setup.Setup> = if move raw.current is .Some(setup) { [move setup] } else { [] }
+        Shelf { held, saved: move raw.saved }
+    }
+    fn write(x: Shelf, mut out: str) {
+        out.push("{\"current\":")
+        if x.held.len() > 0 { game.json.Serde.write<naval.setup.Setup>(x.held[0], mut out) } else { out.push("null") }
+        out.push(",\"saved\":")
+        game.json.Serde.write<Vec<Saved>>(x.saved, mut out)
+        out.push("}")
+    }
+    fn blank() -> Shelf { Shelf.new() }
+}
+impl settings.machine.Document for Shelf {
+    fn name() -> str { "naval simulator battles" }
+    fn version() -> u32 { 1 }
+    fn converts(_version: u32) -> bool { false }
+    fn converted(move value: std.json.Value, _version: u32) -> std.json.Value { value }
+    fn check(_x: Shelf) fails { settings.machine.Undone } {}
+    fn lists() -> Vec<str> { ["saved"] }
+    fn mend(mut _x: Shelf) {}
+}

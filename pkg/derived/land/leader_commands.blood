@@ -1,0 +1,115 @@
+/// Which leader commanded which army, army group or fleet, and from when to when.
+namespace derived.land
+
+pub struct LeaderCommands { last: Option<i32> }
+
+pub fn LeaderCommands.new() -> LeaderCommands { LeaderCommands { last: .None } }
+
+priv const GROUP_LEADER: u64 = derived.kit.column(.OrdersGroups, "leader")
+priv const GROUP_IS_ARMY_GROUP: u64 = derived.kit.column(.OrdersGroups, "is_army_group")
+priv const GROUP_NAME: u64 = derived.kit.column(.OrdersGroups, "name")
+priv const FLEET_LEADER: u64 = derived.kit.column(.Fleets, "leader")
+priv const FLEET_NAME: u64 = derived.kit.column(.Fleets, "name")
+
+/// A table whose rows have a leader.
+@derive(Copy)
+priv struct Formations { source: u8, table: record.tables.Table, leader: u64, name: u64 }
+
+priv const FORMATIONS: [Formations; 2] = [
+    Formations { source: record.tables.derived.LeaderCommandRow.ORDERS_GROUP, table: .OrdersGroups, leader: GROUP_LEADER, name: GROUP_NAME }
+    Formations { source: record.tables.derived.LeaderCommandRow.FLEET, table: .Fleets, leader: FLEET_LEADER, name: FLEET_NAME }
+]
+
+/// A command that ended.
+priv struct EndedCommand { leader: u64, source: u8, formation: u64, kind: i64, first_hour: i64, last_hour: i32, name: Option<Vec<u8>> }
+
+priv fn command_key(source: u8, formation: u64) -> uint.U128 { uint.U128.from_halves(source.to_u64(), formation) }
+
+priv fn copied(bytes: Option<[u8]>) -> Option<Vec<u8>> { if bytes is .Some(own) { .Some(own.to_vec()) } else { .None } }
+
+priv fn name_value(name: Option<Vec<u8>>) -> record.columnar.table.Value from { name } { if name is .Some(bytes) { .List(bytes) } else { .Unrecorded } }
+
+/// Ends the command under a key, if there is one.
+priv fn end_command(mut out: derived.kit.Rows, key: uint.U128, last_hour: i32, mut ended: Vec<EndedCommand>) {
+    let spans = out.table(.LeaderCommandSpans)
+    let slot = spans.find(key)
+    if slot == derived.kit.NONE { return }
+    if derived.kit.number(spans, slot, 0) is .Some(leader) && derived.kit.number(spans, slot, 1) is .Some(first_hour) && derived.kit.number(spans, slot, 2) is .Some(kind) {
+        ended.push(EndedCommand { leader: leader.to_u64(), source: key.high_u64().to_u8(), formation: key.low_u64(), kind, first_hour, last_hour, name: copied(derived.kit.list_in(spans, slot, 3)) })
+    }
+    out.delete(.LeaderCommandSpans, key)
+}
+
+priv fn begin_command(hour: derived.kit.Hour, mut out: derived.kit.Rows, own: Formations, slot: u64, leader: u64) {
+    let rows = hour.table(own.table)
+    let kind = if own.source == record.tables.derived.LeaderCommandRow.FLEET { record.tables.derived.LeaderCommandRow.NAVY } else if (derived.kit.number(rows, slot, GROUP_IS_ARMY_GROUP) ?? 0) != 0 { record.tables.derived.LeaderCommandRow.ARMY_GROUP } else { record.tables.derived.LeaderCommandRow.ARMY }
+    let name = copied(derived.kit.list_in(rows, slot, own.name))
+    out.set(.LeaderCommandSpans, command_key(own.source, rows.key(slot).low_u64()), [.Number(leader.to_i64()), .Number(hour.hour.to_i64()), .Number(kind.to_i64()), name_value(name)])
+}
+
+/// Ends every command and begins those of the hour.
+priv fn LeaderCommands.read_all(writer: LeaderCommands, hour: derived.kit.Hour, mut out: derived.kit.Rows, mut ended: Vec<EndedCommand>) {
+    for key in derived.kit.keys_of(out.table(.LeaderCommandSpans)) { if writer.last is .Some(last) { end_command(mut out, key, last, mut ended) } else { out.delete(.LeaderCommandSpans, key) } }
+    for own in FORMATIONS {
+        for slot in derived.kit.slots_of(hour.table(own.table)) {
+            let leader = (derived.kit.number(hour.table(own.table), slot, own.leader) ?? 0).to_u64()
+            if leader != 0 { begin_command(hour, mut out, own, slot, leader) }
+        }
+    }
+}
+
+/// Ends and begins the commands that the hour changed.
+priv fn read_changed(hour: derived.kit.Hour, mut out: derived.kit.Rows, mut ended: Vec<EndedCommand>) {
+    let before = hour.hour.wrapping_sub(1)
+    for own in FORMATIONS {
+        let rows = hour.table(own.table)
+        for gone in hour.changes(own.table).deleted { if rows.find(gone.key) == derived.kit.NONE { end_command(mut out, command_key(own.source, gone.key.low_u64()), before, mut ended) } }
+        for slot in hour.written_rows(own.table, 1u64 << own.leader) {
+            let key = command_key(own.source, rows.key(slot.to_u64()).low_u64())
+            let leader = (derived.kit.number(rows, slot.to_u64(), own.leader) ?? 0).to_u64()
+            let spans = out.table(.LeaderCommandSpans)
+            let at = spans.find(key)
+            let held: Option<i64> = if at == derived.kit.NONE { .None } else { derived.kit.number(spans, at, 0) }
+            if held == .Some(leader.to_i64()) { continue }
+            if held.is_some() { end_command(mut out, key, before, mut ended) }
+            if leader != 0 { begin_command(hour, mut out, own, slot.to_u64(), leader) }
+        }
+    }
+}
+
+impl derived.kit.Writer for LeaderCommands {
+    fn plan(_writer: LeaderCommands) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "LeaderCommands"
+            tables: [.State(.LeaderCommandSpans), .Log { table: .LeaderCommands, hour_at: 32 }]
+            reads: [
+                derived.kit.Read { table: .OrdersGroups, columns: 1u64 << GROUP_LEADER | 1u64 << GROUP_IS_ARMY_GROUP | 1u64 << GROUP_NAME, watch: .Changed, required: true }
+                derived.kit.Read { table: .Fleets, columns: 1u64 << FLEET_LEADER | 1u64 << FLEET_NAME, watch: .Changed, required: true }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: LeaderCommands) { writer = LeaderCommands.new() }
+    fn hour(mut writer: LeaderCommands, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        out.forget_listed(.LeaderCommands)
+        let ended: Vec<EndedCommand> = []
+        if hour.fresh { writer.read_all(hour, mut out, mut ended) } else { read_changed(hour, mut out, mut ended) }
+        writer.last = .Some(hour.hour)
+        ended.sort_by { a, b => a.leader.cmp(b.leader).then(a.source.cmp(b.source)).then(a.formation.cmp(b.formation)) }
+        let ordinal: u32 = 0
+        for i in 0..ended.len() {
+            ordinal = if i != 0 && ended[i].leader == ended[i - 1].leader { ordinal + 1 } else { 0 }
+            let own: view EndedCommand = ended[i]
+            out.append_row(.LeaderCommands, uint.U128.from_halves(own.leader, hour.hour.to_u32().to_u64() << 32 | ordinal.to_u64()), [.Number(own.source.to_i64()), .Number(own.formation.to_i64()), .Number(own.kind), .Number(own.first_hour), .Number(own.last_hour.to_i64()), name_value(own.name)])
+        }
+    }
+    fn save(writer: LeaderCommands, mut out: std.bytes.Bytes) { derived.kit.put_hour(mut out, writer.last) }
+    fn load(mut writer: LeaderCommands, bytes: [u8]) fails { record.Invalid } {
+        writer = LeaderCommands.new()
+        if bytes.is_empty() { return }
+        let at: u64 = 0
+        writer.last = derived.kit.take_hour(bytes, mut at)?
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: LeaderCommands, _hour: derived.kit.Hour) {}
+}

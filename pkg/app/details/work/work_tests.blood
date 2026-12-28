@@ -1,0 +1,224 @@
+/// What the windows of technologies, projects and things say, out of rows and descriptions that are made up here. The names of the game are its keys with "The" before them.
+namespace app.details.work
+
+priv fn said(rows: [widget.core.TipRow]) -> Vec<str> { ["${row.label}|${row.tip.text()}" for row in rows] }
+priv fn words(text: str) -> campaign.content.GameRun { .Text { text: text.clone(), tone: .None } }
+
+test "subjects name a row, a technology or a thing, or nothing" {
+    let own = ProjectAsked { key: "GER#1/p/62/4", slot: 1, owner: 62, local: 4 }
+    assert project_of("research.projects:GER#1/p/62/4") == .Some(own.clone()) && project_of("GER#1/p/62/4") == .Some(own.clone()) && own.row() == (62u64 << 32) + 4
+    for bad in ["", "GER#1", "GER/p/62/4", "GER#1/p/62", "GER#1/p/62/x", "GER#one/p/62/4", "GER#1/p/62/4/p/5"] { assert project_of(bad) is .None }
+    assert technology_of("7/infantry_weapons1@12") == .Some((7u32, "infantry_weapons1", Option<i32>.Some(12))) && technology_of("7/infantry_weapons1") == .Some((7u32, "infantry_weapons1", Option<i32>.None))
+    for bad in ["", "7", "7/", "7/@3", "7/a@x", "7/a@", "x/a"] { assert technology_of(bad) is .None }
+    assert technology_subject(7, "a@b", .Some(-1)) == "7/a@b@-1" && technology_of("7/a@b@-1") == .Some((7u32, "a@b", Option<i32>.Some(-1)))
+    assert entity_subject(.Building, "bunker") == "building:bunker" && entity_label(.SubUnit) == "Sub-unit" && entity_label(.Technology) == "Technology"
+    assert entity_of("tactic:tactic_ambush") is .Some(found) && KINDS[found.0].0 == .Tactic && found.1 == "tactic_ambush" && entity_of("tactic:") is .None && entity_of("ship:x") is .None
+}
+
+test "a description becomes lines, and what it names can be opened" {
+    provide { value.missing.Met.Gathering } {
+        let runs: Vec<campaign.content.GameRun> = [
+            words("Unlocks "), .Icon { sprite: "GFX_rocket" }, .Link { entity: .Equipment, token: "rocket_1", database_index: .None, text: " Rocket ", tone: .None }, words("\n - \n Adds 5% \n")
+            .Link { entity: .Technology, token: "jets", database_index: .Some(12), text: "Jets", tone: .None }
+        ]
+        let described = Described { runs, withheld: std.BTreeMap.new() }
+        described.refuse("key a: no text")
+        described.refuse("key a: no text")
+        let shown = Shown.about("Technology")
+        shown.effects(described, 7, 300)
+        // A line of signs alone says nothing, and a reason stands once however often it came.
+        assert said(shown.rows) == ["Unlocks  Rocket|", "Equipment|Rocket", "Adds 5%|", "Jets|", "Technology|Jets", "Effect|"] && shown.rows.all({ row => row.indent })
+        assert [own.0 for own in shown.links] == [1u64, 4] && shown.links[0].1 == app.details.Link { kind: .Entity, subject: "equipment:rocket_1", title: "Rocket", hour: 300 }
+        assert shown.links[1].1.subject == "7/jets@12" && shown.links[1].1.kind == .Technology
+        let met = value.missing.Gathered.taken()
+        assert met.len() == 1 && met.groups()[0].reason == "key a: no text" && met.groups()[0].data[0].data == "Technology"
+        // The first line goes, and what the others open goes with them.
+        shown.take_out(0)
+        shown.take_out(99)
+        assert shown.rows[0].label == "Equipment" && [own.0 for own in shown.links] == [0u64, 3]
+        let told = (move shown).told("Jets", 300)
+        assert told.facts.title == "Jets" && told.link(0) is .Some(own) && own.title == "Rocket" && told.link(1) is .None
+    }
+}
+
+test "the sections of a choice stand one below the other" {
+    let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    refusals.insert("state effects: no state", 1)
+    let sections: Vec<script.effects.OutputSection> = [script.effects.OutputSection { heading: .None, text: "First" }, script.effects.OutputSection { heading: .Some("Second:"), text: "Third" }]
+    let one = Iteration.of(script.effects.IterationDescription { heading: .Some("Brings:"), sections, no_changes: false, refusals })
+    let all: str = ""
+    for run in one.described.runs { if run is .Text { text, .. } { all.push(text) } }
+    assert all == "Brings:\nFirst\nSecond:\nThird\n" && one.described.withheld.get_cloned("state effects: no state") == .Some(1u64) && !one.no_changes
+    // Without a section there is nothing to stand below the heading.
+    let none = Iteration.of(script.effects.IterationDescription { heading: .Some("Brings:"), sections: [], no_changes: true, refusals: std.BTreeMap.new() })
+    assert none.described == Described.default() && none.no_changes && Described.refused("why").withheld.get_cloned("why") == .Some(1u64)
+}
+
+test "figures of research have a tenth where they are small" {
+    assert [research_number(raw) for raw in [250_000i64, 100_000, 123_456_789, 0, -150_000]] == ["2.5", "1", "1,235", "0", "\u{2212}1.5"]
+    assert breakthrough(12_500) == "1.25" && breakthrough(10_000) == "1" && breakthrough(12_599) == "1.25"
+    assert role_of(0) == "Lead" && role_of(1) == "Supporting"
+}
+
+// A country with one project
+
+priv fn project_row(completed: u8, move runtime: record.rows.Recorded<record.tables.domains.projects.ProjectRuntime>) -> record.tables.domains.projects.ProjectRow {
+    record.tables.domains.projects.ProjectRow {
+        owner: 7, local_id: 4, definition_id: 31, program_reference: (5u64 << 32) | 83, started: 1, completed, state_current_offset: 0, state_state_enums_0: 0, state_state_enums_1: 0, state_state_enums_2: 0
+        state_state_enums_3: 0, state_not_completed: 1, state_phase_progress: 0, state_phase_target: 0, state_prototype_progress: 40, state_iterations: 2, runtime
+    }
+}
+priv fn history_row(ordinal: u32, reward: u32, option: u32, date: i32) -> record.tables.domains.projects.ProjectHistoryRow {
+    record.tables.domains.projects.ProjectHistoryRow {
+        owner: 7, project: 4, ordinal, prototype_reward_handle: reward, option_handle: option, date, context_province: 900, context_progress: 0, context_character_reference: (44u64 << 32) | 73, context_country_present: 1
+        context_country_reference: .Some(9), context_scientist_present: 0, context_scientist_reference: .None, context_state_present: 0, context_state_reference: .None
+    }
+}
+priv fn put<T: record.rows.Row + record.derive.Tabled>(mut frame: record.derive.Frame, rows: [T]) fails { record.Invalid } { frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?) }
+/// `hour`: when the country's projects were read. The first `count` lines of the history.
+priv fn frame_of(hour: i32, count: u64, project: record.tables.domains.projects.ProjectRow) -> record.derive.Frame fails { record.Invalid } {
+    let marker = game.values.fixed_tokens.FixedToken.Unselected
+    let frame = record.derive.Frame.empty(hour)
+    let tokens: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    for (token, literal) in [(31u32, "sp_bomb"), (41u32, "reward_a"), (42u32, "option_b"), (50u32, "nuclear"), (60u32, "careful"), (70u32, "hahn"), (marker.id(), "undefined")] { tokens.push(record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) }) }
+    tokens.sort_by_key { row => row.token }
+    put(mut frame, tokens)?
+    put(mut frame, [project.clone()])?
+    let history = [history_row(0, 41, 42, 100), history_row(1, marker.id(), marker.id(), 150), history_row(2, 41, 42, 200)]
+    put(mut frame, history[..count])?
+    put(mut frame, [record.tables.domains.politics.SliceReadRow { table: record.tables.Table.Projects.id().to_u32(), owner: 7, sample_hour: hour }, record.tables.domains.politics.SliceReadRow { table: record.tables.Table.ProjectHistory.id().to_u32(), owner: 7, sample_hour: hour }])?
+    put(mut frame, [record.tables.domains.world.CountryLinkRow { id: 7, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 9, canonical_slot: 3 }])?
+    frame
+}
+priv fn catalog() -> content.military.special_projects.Catalog {
+    let option = content.military.special_projects.PrototypeOption { token: "OPTION_B", name: .None, description: .None, output: content.military.special_projects.output.Output.default() }
+    let reward = content.military.special_projects.PrototypeReward { token: "reward_a", name: .Some("REWARD_NAME"), description: .Some("REWARD_TEXT"), options: [option] }
+    let bomb = content.military.special_projects.Project.default()
+    bomb.reward_order = [.Inline(reward)]
+    let all = content.military.special_projects.Catalog.default()
+    all.projects.insert("SP_BOMB", bomb)
+    all.vouch_by(content.layers.Proof.of(content.layers.reach.Catalogue.default()), content.layers.Proof.of(content.layers.reach.Catalogue.default()))
+    all
+}
+priv const ASKED: ProjectAsked = ProjectAsked { key: "GER#1/p/7/4", slot: 1, owner: 7, local: 4 }
+priv fn runtime(waits: Option<u32>) -> record.rows.Recorded<record.tables.domains.projects.ProjectRuntime> {
+    let variables = record.tables.domains.projects.ProjectVariableStore { seed: 12, entries: [record.tables.domains.projects.ProjectVariable { name: std.bytes.of_str("speed"), value_raw: 250_000 }] }
+    .Value(record.tables.domains.projects.ProjectRuntime { pending_known: true, pending_reward: waits, pending_ordinal: .Some(0), variables: .Some(variables) })
+}
+
+test "the choices of a project are called by their names, and those before its completion stand apart" {
+    provide { facts.kit.Plain(.Err("no game")), value.missing.Met.Gathering } {
+        let frame = frame_of(300, 3, project_row(0, runtime(.None)))?
+        let defined = catalog()
+        let projects: Result<view content.military.special_projects.Catalog, content.Refused> = .Ok(defined)
+        let shown = Shown.about("Special Project")
+        let .Some(read) = shown.read_project(frame, projects, ASKED) else { assert false; return }
+        assert read.token == .Ok("sp_bomb") && read.listing.len() == 3 && read.conditioned.is_empty()
+        // Programmes and facilities are not in this hour.
+        assert read.scientist is .Err(_) && read.facility is .Err(_)
+        let .Ok(choices) = read.choices else { assert false; return }
+        assert [choice.is_over for choice in choices] == [true, false] && [choice.at for choice in choices] == [0u64, 2]
+        // The case of the letters makes no difference, neither for the project nor for the option.
+        assert choices[0].label == "The REWARD_NAME · The OPTION_B" && choices.view_of().all({ choice => is_chosen(choice) })
+        let header = Described { runs: [words("The $REWARDS_HEADER\nAdds 5%\n")], withheld: std.BTreeMap.new() }
+        shown.iterations(read, [.Err("no state"), .Ok(Iteration { described: header, no_changes: false })], 1)
+        // The game's own heading is left out, because the window has one.
+        assert said(shown.rows) == ["Iterations|2", "${value.date.format_day(200)}|The REWARD_NAME · The OPTION_B", "Adds 5%|", "Earlier Attempts|1", "${value.date.format_day(100)}|The REWARD_NAME · The OPTION_B", "Project Output|"]
+        let quiet = Shown.about("Special Project")
+        quiet.iterations(read, [.Ok(Iteration { described: Described.default(), no_changes: true }), .Ok(Iteration { described: Described.default(), no_changes: false })], 1)
+        assert quiet.rows[quiet.rows.len() - 1].tip == .Text("No changes")
+        // A project that an update changed says nothing of its rewards but why, and the choice keeps the words of the recording.
+        let changed = catalog()
+        let names: Map<str, str> = Map.new()
+        names.insert("sp_bomb", "a file defined it, and the game changed")
+        changed.vouch_by(content.layers.Proof.of(content.layers.reach.Catalogue.of(.None, names)), content.layers.Proof.of(content.layers.reach.Catalogue.default()))
+        let other = shown.read_project(frame, .Ok(changed), ASKED)
+        let .Some(later) = other else { assert false; return }
+        let .Ok(kept) = later.choices else { assert false; return }
+        assert kept.len() == 2 && !kept[0].label.contains("REWARD_NAME") && kept[0].chosen is .Err(why) && why == "sp_bomb is withheld: a file defined it, and the game changed"
+        // Without the files a choice keeps the words of the recording, and nobody knows what it brought.
+        let bare = shown.read_project(frame, .Err(content.Refused { why: "no files" }), ASKED)
+        assert bare is .Some(plainly) && plainly.choices is .Ok(own) && own[0].label == "The reward_a · The option_b" && !is_chosen(own[0])
+        assert shown.read_project(frame, projects, ProjectAsked { local: 5, ..ASKED }) is .None
+    }
+}
+
+test "a reward that waits is shown with its options" {
+    provide { facts.kit.Plain(.Err("no game")), value.missing.Met.Gathering } {
+        let defined = catalog()
+        let projects: Result<view content.military.special_projects.Catalog, content.Refused> = .Ok(defined)
+        let waits = frame_of(300, 1, project_row(0, runtime(.Some(41))))?
+        let shown = Shown.about("Special Project")
+        let .Some(read) = shown.read_project(waits, projects, ASKED) else { assert false; return }
+        shown.pending(waits, projects, read, [Described { runs: [words("Adds 5%")], withheld: std.BTreeMap.new() }], 1)
+        assert said(shown.rows) == ["Pending Reward|The REWARD_NAME", "The REWARD_TEXT|", "Option|The OPTION_B", "Adds 5%|"]
+        // The files don't have that reward: its word alone is told.
+        let other = frame_of(300, 1, project_row(0, runtime(.Some(50))))?
+        let strange = Shown.about("Special Project")
+        let .Some(again) = strange.read_project(other, projects, ASKED) else { assert false; return }
+        strange.pending(other, projects, again, [], 1)
+        assert said(strange.rows) == ["Pending Reward|The nuclear", "Option|"]
+        // A finished project waits for nothing, and that nobody knows goes into the report alone.
+        let _ = value.missing.Gathered.taken()
+        for (completed, is_told) in [(1u8, false), (0u8, true)] {
+            let quiet = Shown.about("Special Project")
+            let frame = frame_of(300, 1, project_row(completed, .NotRecorded))?
+            let .Some(own) = quiet.read_project(frame, projects, ASKED) else { assert false; return }
+            let _ = value.missing.Gathered.taken()
+            quiet.pending(frame, projects, own, [], 1)
+            assert quiet.rows.is_empty() && value.missing.Gathered.taken().is_empty() != is_told
+        }
+    }
+}
+
+test "a choice counts only when the project at its hour is proven to be this one" {
+    provide { facts.kit.Plain(.Err("no game")), value.missing.Met.Nowhere } {
+        let now = frame_of(300, 3, project_row(0, runtime(.None)))?
+        let shown = Shown.about("Special Project")
+        let .Some(read) = shown.read_project(now, .Err(content.Refused { why: "no files" }), ASKED) else { assert false; return }
+        assert not_proven(frame_of(100, 1, project_row(0, runtime(.None)))?, read, 0, ASKED) is .None
+        // It was read at another hour, or belongs to somebody else by now.
+        assert not_proven(frame_of(124, 1, project_row(0, runtime(.None)))?, read, 0, ASKED) is .Some(_)
+        assert not_proven(frame_of(100, 1, project_row(0, runtime(.None)))?, read, 0, ProjectAsked { slot: 3, ..ASKED }) is .Some(_)
+        // The province of the choice is not in the hour, so only what needs it is refused.
+        let scopes = scopes_of(now, read.listing[0])
+        assert scopes.scientist == .Ok(.Some(44)) && scopes.country_seed == .Some(9) && scopes.facility is .Err(_)
+        assert character_in(0) == .Ok(.None) && character_in(99) is .Err(_)
+    }
+}
+
+test "the people and places of a project's country" {
+    provide { facts.kit.Plain(.Err("no game")), value.missing.Met.Nowhere } {
+        let frame = frame_of(300, 3, project_row(0, runtime(.None)))?
+        let shown = Shown.about("Special Project")
+        let .Some(read) = shown.read_project(frame, .Err(content.Refused { why: "no files" }), ASKED) else { assert false; return }
+        shown.variables(read.project)
+        assert said(shown.rows) == ["Project Variables|", "speed|2.5", "Variable Random Seed|12"]
+        // Nothing was read of them.
+        let lost = Shown.about("Special Project")
+        lost.scientists(frame, [7], .None, read, [])
+        lost.breakthroughs(frame, [7])
+        lost.facilities(frame, [7])
+        assert said(lost.rows) == ["Scientists|", "Scientists|", "Specialization Progress|", "Specialization Progress|", "Facility Assignments|", "Facility Assignments|"]
+
+        let scientist = record.tables.domains.intelligence.ScientistRow { character: 44, country: 7, ordinal: 0, trait_count: 1, skill_count: 1, active: .Value(.Some(1)) }
+        put(mut frame, [scientist, record.tables.domains.intelligence.ScientistRow { character: 45, country: 9, ..scientist }])?
+        put(mut frame, [record.tables.domains.intelligence.ScientistSkillRow { character: 44, ordinal: 0, token: 50, level: 3, experience_raw: 250_000 }])?
+        put(mut frame, [record.tables.domains.intelligence.ScientistDailyRow { character: 44, country: 7, injury_days: .Value(.Some(0)), template_visibility: .Value(.Some(0)), template_origin: .NotRecorded }])?
+        put(mut frame, [record.tables.domains.intelligence.CharacterRoleTraitRow { character: 44, kind: record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST, role: 0, tokens: [60], definitions: [] }])?
+        put(mut frame, [record.tables.domains.projects.ProjectBreakthroughRow { owner: 7, specialization: 50, points: 12_500 }])?
+        put(mut frame, [record.tables.domains.intelligence.CharacterRow {
+            id: 44, country: 7, name_token_id: 70, roster: 0, ordinal: 0, name: [], token: [], template_present: 0, template_tag: 0, template_file: [], template_line: 0, template_generated: 0, gender: 0
+        }])?
+        let assignments: Vec<record.tables.domains.projects.ProjectScientistAssignment> = [record.tables.domains.projects.ProjectScientistAssignment { scientist: (44u64 << 32) | 73, target: 5, current: 2, timed: 1 }, record.tables.domains.projects.ProjectScientistAssignment { scientist: 0, target: 0, current: 0, timed: 0 }]
+        put(mut frame, [record.tables.domains.projects.ProjectProgramRow { id: 5, owner: 7, province: 900, active_project: .Some(4), scientist: (44u64 << 32) | 73, unread_rewards: 0, building: [], assignments: .Value(.Some(assignments)), facility: .NotRecorded }])?
+        let full = Shown.about("Special Project")
+        full.scientists(frame, [7], .None, read, [])
+        assert said(full.rows) == ["Scientists|1", "The hahn|Assigned", "Injury Recovery Days|0", "The nuclear|Level 3 · 2.5 experience", "Traits|The careful", "Roster Visibility|Visible"]
+        let rest = Shown.about("Special Project")
+        rest.breakthroughs(frame, [7])
+        rest.facilities(frame, [7])
+        assert said(rest.rows) == ["Specialization Progress|", "The nuclear|1.25", "Facility Assignments|1", "Facility in Province|900", "Lead|The hahn", "Delayed unassignment, days left|3", "Supporting|Unassigned", "Research Speed|"]
+        assert scientist_of(frame, read.project) == .Ok(.Some(44)) && facility_of(frame, read.project) is .Err(_)
+    }
+}

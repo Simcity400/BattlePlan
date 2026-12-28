@@ -1,0 +1,49 @@
+namespace collector.memory
+
+priv fn text(kept: u64) -> Vec<u8> needs { Keeping } {
+    let out: Vec<u8> = [9]
+    push_kept(kept, mut out)
+    out.drop_front(1)
+    out
+}
+
+test "texts come back whole, whatever their length, and their room is used again" {
+    provide { Keeping } {
+        assert prepare_texts()
+        for round in 0u64..40 {
+            let kept: Vec<u64> = []
+            for i in 0u64..500 { kept.push(keep(Vec.filled((i * 37 + round) % 700, (i + round).to_u8())) ?? 0) }
+            let long = keep(Vec.filled(200_000, 7u8)) ?? 0
+            assert prepare_texts()
+            for i in 0u64..500 { assert text(kept[i]) == Vec.filled((i * 37 + round) % 700, (i + round).to_u8()) }
+            assert text(long).len() == 200_000
+            for one in kept { let_go(one) }
+            let_go(long)
+        }
+        assert keep([]) is .Some(empty) && text(empty) == []
+    }
+}
+
+test "threads that keep at the same time don't write into each other's texts" {
+    provide { std.tasks.PoolTasks, Keeping } {
+        let rounds = [thread for thread in 0u64..8]
+        let whole = std.tasks.par_map(rounds) { thread =>
+            let good: u64 = 0
+            let held: Vec<(u64, u64)> = []
+            for i in 0u64..20_000 {
+                let length = (i * 13 + thread) % 900
+                let bytes = Vec.filled(length, (i + thread * 31).to_u8())
+                if keep(bytes) is .Some(one) { held.push((one, i)) }
+                if held.len() == 50 || i == 19_999 {
+                    for (one, at) in held {
+                        if text(one) == Vec.filled((at * 13 + thread) % 900, (at + thread * 31).to_u8()) { good += 1 }
+                        let_go(one)
+                    }
+                    held.clear()
+                }
+            }
+            good
+        }
+        assert whole == Vec.filled(8, 20_000u64)
+    }
+}

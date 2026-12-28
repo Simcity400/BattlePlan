@@ -1,0 +1,50 @@
+/// The order of battle one group and one theatre at a time, for whoever keeps the game's bytes and compares them, and put together again from these pieces. Any refusal here is one of `OrdersGroup.walk_order_of_battle` as well.
+namespace engine.army
+
+/// The row of a group without its own reference and its country, and the address of its theatre. `name` is missing when it can't be read.
+pub struct GroupPiece { pub row: GroupRow, pub theatre: u64, pub units: Vec<u64>, pub children: Vec<u64>, pub name: Option<Vec<u8>> }
+pub fn OrdersGroup.read_piece(pointer: u64) -> GroupPiece needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (row, theatre) = group_row(OrdersGroupRoot { pointer, handle: 0, country: 0 })?
+    let units: Vec<u64> = []
+    let children: Vec<u64> = []
+    let .Some(divisions) = object<OrdersGroup>(pointer).list(OrdersGroup.MEMBER_DATA, 8) else { return refused("orders group member vector unreadable or invalid")? }
+    for ordinal in 0..divisions.count { units.push(member_unit(group_entry(divisions, ordinal)?, pointer)?) }
+    if row.is_army_group != 0 {
+        let .Some(armies) = engine.memory.List.read(pointer.wrapping_add(engine.parts.ArmyGroup.MEMBER_DATA.offset), 8) else { return refused("army group child vector unreadable or invalid")? }
+        for ordinal in 0..armies.count { children.push(group_handle(group_entry(armies, ordinal)?)?) }
+    }
+    let bytes: Vec<u8> = []
+    let name = try OrdersGroup.copy_name(pointer, mut bytes)
+    GroupPiece { row, theatre, units: move units, children: move children, name: if name.is_ok() { .Some(move bytes) } else { .None } }
+}
+
+/// The armies and the army groups of a theatre, in its order.
+pub struct TheatreRosters { priv armies: Vec<u64>, priv army_groups: Vec<u64> }
+pub fn TheatreRosters.read(theatre: u64) -> TheatreRosters needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rosters = TheatreRosters { armies: [], army_groups: [] }
+    theatre_entries(theatre, false, mut rosters.armies)?
+    theatre_entries(theatre, true, mut rosters.army_groups)?
+    rosters
+}
+
+pub fn OrderOfBattle.new() -> OrderOfBattle { OrderOfBattle { groups: [], members: [], children: [], roster: [] } }
+/// The next group in the order of the handles, with its name behind those in `names`.
+pub fn OrderOfBattle.add(mut battle: OrderOfBattle, root: OrdersGroupRoot, piece: GroupPiece, mut names: Vec<u8>) {
+    let row = GroupRow { handle: root.handle, country: root.country, ..piece.row }
+    if piece.name is .Some(name) {
+        row.name = .Some(engine.memory.Span { start: names.len(), length: name.len() })
+        names.push_bytes(name)
+    }
+    battle.roster.push(RosterEntry { pointer: root.pointer, theatre: piece.theatre, root: battle.groups.len(), is_army_group: row.is_army_group != 0, ordinal: .None })
+    battle.groups.push(row)
+    for i in 0..piece.units.len() { battle.members.push(MemberRow { group: root.handle, ordinal: i.to_u32(), unit: piece.units[i] }) }
+    for i in 0..piece.children.len() { battle.children.push(ChildRow { group: root.handle, ordinal: i.to_u32(), child: piece.children[i] }) }
+}
+/// Behind the last group: gives each its place in its theatre.
+pub fn OrderOfBattle.place_all(mut battle: OrderOfBattle, theatres: Map<u64, TheatreRosters>) fails { engine.memory.Refused } {
+    place_in_theatres(mut battle.roster, mut battle.groups) { theatre, is_army_group, mut entries =>
+        let .Some(known) = theatres.get_view(theatre) else { return .Some("theatre orders group roster unreadable or invalid") }
+        entries.append_copy(if is_army_group { known.army_groups.clone() } else { known.armies.clone() })
+        Option<str>.None
+    }?
+}

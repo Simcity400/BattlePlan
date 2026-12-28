@@ -1,0 +1,67 @@
+unit = "D3"
+folders = ["pkg/draw/shapes", "pkg/glyph/hint"]
+rust = "bash apps/parity/D3/oracle/build.sh CHECKOUT OUT, which gives OUT/shapes-reference: the app's own drawing code, its fonts and egui 0.36.2 at the reference commit"
+blood = "python tools/blood.py build parity_d3.main -o OUT/parity_d3, and pkg/wgpu/lib/wgpu_native.dll beside it for the pictures"
+compare = "python apps/parity/D3/compare.py OUT/shapes-reference OUT/parity_d3 WORK PART .. --fonts FOLDER .. --texts FILE"
+wrong = "python apps/parity/D3/wrong.py TREE OUT/shapes-reference WORK --fonts FOLDER .. --texts FILE"
+fonts = "bundled/ with the 18 fonts of the app and the four of egui; test/ and perf/ of HarfBuzz 14.3.1; copies of both without their programs (strip_fonts.py); the computer's own fonts and copies of them, which stay on the computer"
+texts = "lines of the game's localisation in every language, and random letters of 61 scripts; a second file with the six signs that egui's own fonts must not draw"
+inputs = "nothing comes from the Blood side: the scenes are what the Rust app's own functions draw, written down shape by shape, and made-up ones. Fonts, style and the kind of ground are those of the context that each place draws in, asked from egui itself"
+
+[[case]]
+kind = "vectors"
+part = "controls, boxes, fields, pages, map, recorder"
+what = "every place where the app still draws through egui, dark and light, by day and by night, at the scales 0.9, 1, 1.25, 1.5 and 2: every row and letter of every text, 82 cursors and 72 clicks in each, selections over several rows, every corner and the order of every triangle, every pixel of the letters' texture"
+
+[[case]]
+kind = "vectors"
+part = "made-up"
+what = "random boxes, circles, lines, paths, meshes and texts of many scripts with every option the app uses, at any scale, clipped"
+
+[[case]]
+kind = "vectors"
+part = "texts"
+what = "texts of 61 scripts and ten languages with the app's fonts and with a font of the computer in front of them"
+
+[[case]]
+kind = "vectors"
+part = "bundled, folder"
+what = "every glyph of a font fitted to the pixels: outline, mask and its place, on both kinds of processor; TrueType programs, CFF strokes and the automatic hinter, collections, axes, damaged files"
+
+[[case]]
+kind = "pictures"
+part = "picture"
+what = "the scenes above drawn by the card through draw.card.Picture and a Step.Other, against egui's own renderer, dithered as windows are and not as exported pictures are; the second frame shows what was painted for the first again, after more letters came"
+
+[[allowed]]
+case = "folder"
+line = "files with the draft table VARC, which compare.py leaves out"
+lines = 7
+reason = "pkg/glyph refuses fonts with the draft table VARC, as X3 decided; the Rust app draws them. compare.py leaves these files out and says how many"
+approved = true
+agreed = "the lead, 2026-12-24, 22:16: fonts with VARC are refused by name"
+
+[[allowed]]
+case = "folder"
+line = "hashes where the Rust library ends with an error of its own: 84 in folder:fused, 28 in folder:plain"
+lines = 112
+reason = "seven of 507 damaged fonts end the Rust library with an error of its own; ours draws what is left of them. compare.py counts them"
+approved = true
+agreed = "the lead, 2026-12-24, 22:16: what is left of the seven damaged fonts is drawn where the Rust library panics"
+
+[[allowed]]
+case = "map"
+line = "Chinese, Japanese and Korean letters in what the map writes itself"
+lines = 0
+shown = "pkg/draw/shapes/shapes_tests.blood: what no font of ours has comes from the last ones, and only then a box stands for it"
+reason = "the Rust app has egui's own fonts alone there and draws boxes; ours asks the computer's fonts behind them (Fonts.Map), by the lead's word of 25 December, 01:23. The scenes `map` give none, so they are compared as the Rust app draws them; the unit test on the last fonts shows ours"
+approved = true
+agreed = "the lead, 2026-12-25, 01:23 and 07:48: the computer's fonts stand behind the map's Ubuntu-Light"
+
+[[allowed]]
+case = "recorder"
+line = "the ground and the style of the recorder panel under a light Windows with a dark theme"
+lines = 0
+reason = "the Rust app then draws with egui's own light style; ours goes by the recorder's theme, by the lead's word of 25 December, 01:23. The scenes by day show that draw.shapes draws what the Rust app asks for; which style the panel asks for is for whoever ports it, who compares with the Rust app under a dark Windows"
+approved = true
+agreed = "the lead, 2026-12-25, 01:23 and 07:48: the recorder's own style in both, and the chosen theme decides"

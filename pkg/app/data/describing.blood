@@ -1,0 +1,175 @@
+/// What datasets say of themselves (`data datasets`, `data describe`), and which one a request means. Memory only. Whoever asks goes through all datasets with all of their
+/// choices, so ask once a command and never an hour.
+namespace app.data
+
+const HOLDERS: str = "world.holders"
+const FACTION_NAMES: str = "wars.faction-names"
+const FACTION_STRENGTH: str = "wars.faction-strength"
+
+/// A dataset as a request asks for it. `instance`: what replies call it, `land.templates?count=host`. `lists`: what it is to count, one for each parameter that takes numbers instead of a
+/// word, in rising order. `refused`: why one of those is no list of numbers; then every hour says so instead of rows.
+struct Chosen { dataset: facts.all.Dataset, descriptor: facts.all.Descriptor, instance: str, lists: Vec<Vec<u32>>, refused: Option<str> }
+
+const UNKNOWN_DATASET: str = "No dataset is named"
+/// `dataset.unknown` with the nearest names, `param.unknown` or `param.choice`. A parameter that is not given is as the dataset has it by itself.
+///
+///     chosen("land.templates", [("count", "host")])?
+fn chosen(name: str, given: [(str, str)]) -> Chosen fails { agent.Failure } {
+    let own: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let descriptor = dataset.descriptor()
+        if descriptor.name != name { continue }
+        own.push(dataset)
+        // Only one with parameters stands there more than once.
+        if descriptor.params.is_empty() { break }
+    }
+    // It stands in the list of all with its usual choices alone.
+    if name == FACTION_STRENGTH { own = [facts.all.Dataset.FactionStrength(way) for way in facts.wars.Strength.every()] }
+    if own.is_empty() {
+        let names: Vec<str> = [descriptor.name.clone() for descriptor in every_descriptor()]
+        let near = agent.request.nearest(name, names)
+        fail agent.Failure.usage("dataset.unknown", "$UNKNOWN_DATASET $name.").with_hint("Nearest: ${std.text.join(near, ", ")}. `data datasets` lists them all.").with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+    }
+    let params = own[0].descriptor().params.clone()
+    let choices = choices_of(name, params, given)?
+    let spelled = choices.spelled()
+    // With the lists empty: a dataset doesn't know them, the question brings them.
+    let known = choices.without_lists().spelled()
+    let place = if params.is_empty() || own.len() == 1 { 0 } else { own.find_index({ dataset => in_name_order(dataset.descriptor().choices) == known }) ?? own.len() }
+    if place == own.len() { fail agent.Failure.internal("$name is not made for $known") }
+    let descriptor = own[place].descriptor()
+    let lists: Vec<Vec<u32>> = []
+    let refused: Option<str> = .None
+    for choice in choices.of {
+        if !choice.is_list { continue }
+        match (try numbers_of(choice)) {
+            .Ok(numbers) => lists.push(numbers.clone())
+            .Err(wrong) => { if refused is .None { refused = .Some(wrong.why.clone()) } }
+        }
+    }
+    Chosen { dataset: own[place], descriptor, instance: if spelled.is_empty() { name.clone() } else { "$name?$spelled" }, lists, refused }
+}
+
+/// The parameters of a dataset and what each of them is. `of` stands in the order in which the dataset has them.
+struct Choices { of: Vec<Choice> }
+struct Choice { name: str, value: str, is_list: bool }
+fn choices_of(dataset: str, params: [facts.all.Param], given: [(str, str)]) -> Choices fails { agent.Failure } {
+    let choices = Choices { of: [Choice { name: param.name.clone(), value: param.default.clone(), is_list: param.choices.is_empty() } for param in params] }
+    for (name, value) in given {
+        let .Some(at) = params.find_index({ param => param.name == name }) else { fail agent.Failure.usage("param.unknown", "${game.text.quoted(name)} is not a parameter of $dataset; its parameters: ${parameters(params)}") }
+        if !params[at].choices.is_empty() && !params[at].choices.any({ own => own == value }) {
+            fail agent.Failure.usage("param.choice", "$dataset parameter $name cannot be ${game.text.quoted(value)}; its parameters: ${parameters(params)}")
+        }
+        choices.of[at].value = value.clone()
+    }
+    choices
+}
+priv fn parameters(params: [facts.all.Param]) -> str {
+    if params.is_empty() { return "none" }
+    let told: Vec<str> = []
+    for param in params { told.push("${param.name}=${std.text.join(param.choices, "|")} (default ${param.default})") }
+    std.text.join(told, ", ")
+}
+/// `count=host&split=type`, by name.
+fn Choices.spelled(choices: Choices) -> str {
+    let all: Vec<(str, str)> = [(choice.name.clone(), choice.value.clone()) for choice in choices.of]
+    all.sort()
+    let told: Vec<str> = ["${choice.0}=${choice.1}" for choice in all]
+    std.text.join(told, "&")
+}
+/// The same of a dataset's own choices, which it says in the order of its parameters.
+priv fn in_name_order(choices: str) -> str {
+    let told: Vec<str> = std.text.split(choices, "&")
+    told.sort()
+    std.text.join(told, "&")
+}
+priv fn Choices.without_lists(choices: Choices) -> Choices { Choices { of: [Choice { value: if choice.is_list { "" } else { choice.value.clone() }, name: choice.name.clone(), is_list: choice.is_list } for choice in choices.of] } }
+/// `regions=4,2` as 2 and 4. Nothing given: no list, which counts all.
+priv fn numbers_of(choice: Choice) -> Vec<u32> fails { NoList } {
+    let numbers: Vec<u32> = []
+    if choice.value.is_empty() { return numbers }
+    for part in choice.value.split(",") {
+        let number: Option<u32> = try std.num.parse_u32(part)
+        let .Some(own) = number else {
+            // `region` out of `regions`.
+            let what = "${choice.name[..choice.name.len() - 1]}"
+            fail NoList { why: "The $what filter ${game.text.quoted(choice.value)} is not a list of $what ids" }
+        }
+        numbers.push(own)
+    }
+    numbers.sort()
+    numbers.dedup()
+    numbers
+}
+priv struct NoList { why: str }
+
+/// Every dataset once, by name.
+priv fn every_descriptor() -> Vec<facts.all.Descriptor> {
+    let all: Vec<facts.all.Descriptor> = []
+    for dataset in facts.all.every_dataset() {
+        let descriptor = dataset.descriptor()
+        if !all.any({ held => held.name == descriptor.name }) { all.push(descriptor) }
+    }
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    all
+}
+fn kind_name(shape: facts.all.Shape) -> str {
+    match shape {
+        .Table | .Countries { .. } => "table"
+        .Series => "series"
+        .History => "history"
+        .Log => "log"
+    }
+}
+priv fn cadence(descriptor: facts.all.Descriptor) -> str { if descriptor.is_daily { "daily" } else { "hourly" } }
+
+/// `data datasets`. `matching`: a part of the name or the title. `only`: one kind.
+fn datasets_json(matching: Option<str>, only: Option<str>) -> std.json.Value {
+    let needle = if matching is .Some(own) { game.text.lower(own) } else { "" }
+    let listed: Vec<std.json.Value> = []
+    for descriptor in every_descriptor() {
+        if !needle.is_empty() && !game.text.lower(descriptor.name).contains(needle) && !game.text.lower(descriptor.title).contains(needle) { continue }
+        if only is .Some(kind) && kind != kind_name(descriptor.shape) { continue }
+        listed.push(game.json.object([
+            ("cadence", game.json.of_text(cadence(descriptor))), ("kind", game.json.of_text(kind_name(descriptor.shape))), ("name", game.json.of_text(descriptor.name)), ("parameters", game.json.of_u64(descriptor.params.len()))
+            ("title", game.json.of_text(descriptor.title)), ("version", game.json.of_u64(descriptor.version.to_u64())),
+        ]))
+    }
+    game.json.object([("datasets", game.json.list(move listed))])
+}
+
+/// `data describe`: all that a dataset says of itself.
+fn descriptor_json(descriptor: facts.all.Descriptor) -> std.json.Value {
+    let parameters: Vec<std.json.Value> = [param_json(param) for param in descriptor.params]
+    let columns: Vec<std.json.Value> = [whole_column_json(column) for column in descriptor.columns]
+    game.json.object([
+        ("cadence", game.json.of_text(cadence(descriptor))), ("columns", game.json.list(move columns)), ("content", game.json.of_bool(descriptor.needs_content || descriptor.names_need_content)), ("key", game.json.of_text(descriptor.key))
+        ("kind", game.json.of_text(kind_name(descriptor.shape))), ("missing", game.json.of_text(descriptor.missing)), ("name", game.json.of_text(descriptor.name)), ("parameters", game.json.list(move parameters))
+        ("title", game.json.of_text(descriptor.title)), ("version", game.json.of_u64(descriptor.version.to_u64())),
+    ])
+}
+priv fn param_json(param: facts.all.Param) -> std.json.Value {
+    game.json.object([("choices", game.json.of_texts(param.choices)), ("default", game.json.of_text(param.default)), ("meaning", game.json.of_text(param.meaning)), ("name", game.json.of_text(param.name))])
+}
+priv fn whole_column_json(column: facts.all.Column) -> std.json.Value {
+    game.json.object([
+        ("decimals", game.json.of_u64(column.decimals.to_u64())), ("family", game.json.of_bool(column.is_family)), ("indexed", game.json.of_bool(column.is_indexed)), ("key", game.json.of_text(column.key))
+        ("kind", game.json.of_text(cell_kind(column.kind))), ("label", game.json.of_text(column.label)), ("meaning", game.json.of_text(column.meaning)), ("unit", unit_json(column)),
+    ])
+}
+/// A column as a reading tells it. `key`, `label`: its own, or those of one of the parts that it stands for.
+fn column_json(column: facts.all.Column, key: str, label: str) -> std.json.Value {
+    game.json.object([
+        ("decimals", game.json.of_u64(column.decimals.to_u64())), ("key", game.json.of_text(key)), ("kind", game.json.of_text(cell_kind(column.kind))), ("label", game.json.of_text(label)), ("unit", unit_json(column)),
+    ])
+}
+priv fn unit_json(column: facts.all.Column) -> std.json.Value { if column.unit.is_empty() { .Null } else { game.json.of_text(column.unit) } }
+priv fn cell_kind(kind: facts.all.CellKind) -> str {
+    match kind {
+        .Text => "text"
+        .Figure => "value"
+        .Paint => "paint"
+        .Art => "art"
+        .List => "list"
+    }
+}

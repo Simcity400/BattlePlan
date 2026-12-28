@@ -1,0 +1,28 @@
+{
+ "about": "The free cameras: walking with its card, a step forward, flying, the overlays off, and back to the map. No Rust test draws them",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2730,1300,120", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "map"},
+  ["app", "click", "Walk"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "walk"},
+  ["app", "key", "w", "--seconds", "1"],
+  {"keep": "walked"},
+  ["app", "click", "Overlays"],
+  {"keep": "walk-without-overlays"},
+  ["app", "click", "Overlays"],
+  ["app", "click", "Fly"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "fly"},
+  ["app", "click", "Map", "--within", "Camera"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "map-again"}
+ ]
+}

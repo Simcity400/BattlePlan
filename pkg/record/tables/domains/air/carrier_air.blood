@@ -1,0 +1,32 @@
+/// Which of a carrier's wings may fly with those it holds.
+namespace record.tables.domains.air
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirBaseCountryOccurrence {
+    pub country: u32
+    pub slot: u32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct AirBaseCarrierInputs {
+    pub registered_countries: Option<Vec<AirBaseCountryOccurrence>>
+    pub host_name: Option<Vec<u8>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CarrierAirPool {
+    pub type_index: i32
+    pub subunit_index: u32
+    pub wing_start: u32
+    pub wing_count: u32
+    pub current_fuel_raw: Option<i64>
+    pub maximum_fuel_raw: Option<i64>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct AirBaseRegistrationCarrierInputs {
+    pub country: u32
+    pub fuel_demand_raw: Option<i64>
+    pub fuel_allocated_raw: Option<i64>
+    pub pools: Option<Vec<CarrierAirPool>>
+}

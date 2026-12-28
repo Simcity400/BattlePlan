@@ -1,0 +1,341 @@
+/// What the names of a page cost, in the order in which they come, and whether they are the same however they came.
+namespace parity_names_first
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+const USAGE: str = "cost RECORDING HOUR GAME USER CACHE\n    how long each step takes until the names of a page of the feed and those of scripts are there
+steps RECORDING HOUR[,HOUR] GAME USER CACHE [LOG ..]
+    every log, or these, as a page has it: with the rows that are seen first named first, then whole, then with names that stayed when more of the game's files came, each held against all names given in one go by somebody who had told nothing"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+            if args.len() == 6 && args[0] == "cost" { cost(args[1], number_of(args[2])?.to_i32(), places_of(args[3], args[4], args[5]))? } else if args.len() >= 6 && args[0] == "steps" { steps(args[1], args[2], places_of(args[3], args[4], args[5]), args[6..])? } else { fail failed(USAGE) }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn places_of(game: str, user: str, cache: str) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: cache.clone(), program: "parity" } }
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+priv fn opened(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let stop = record.write.Stop.new()
+    campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stop) catch { why => fail failed(why.text()) }
+}
+/// The feed as its widget asks for it.
+priv fn feed_ask() -> facts.kit.PageAsk { facts.kit.PageAsk { limit: 256, moments: .Some(facts.politics.FeedKinds.usual().bits) } }
+
+priv fn cost(path: str, hour: i32, places: content.layers.ResolveOptions) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let clock = std.time.Timer.start()
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    say("threads ${std.tasks.Tasks.width()}, files opened in ${clock.elapsed_ms()} ms")?
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let before: Vec<facts.kit.ContentPart> = [.Texts, .Sprites, .Defines, .Keys, .Provinces, .States, .Focuses, .Decisions, .AceEvents, .FactionTemplates, .Ideas, .Characters]
+    for part in before { read_one(mut known, files, part, stop)? }
+    {
+        // What a command reads that answers once: of scripts only what somebody looks at.
+        let few = known.share()
+        defer few.close()
+        few.is_sparing = true
+        let clock = std.time.Timer.start()
+        few.read(files, [.Scripts], stop) catch { failure => fail failed(failure.why) }
+        say("few scripts ${clock.elapsed_ms()} ms")?
+    }
+    read_one(mut known, files, .Scripts, stop)?
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let made = std.time.Timer.start()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.prepare([.FeedMoments]) catch { why => fail failed(why.text()) } }
+    say("the log is made in ${made.elapsed_ms()} ms")?
+    let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask: feed_ask() }] }
+    loop {
+        let given = facts.all.Answers.nothing()
+        let clock = std.time.Timer.start()
+        provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) } }
+        say("rows chosen in ${clock.elapsed_ns() / 1000} us: ${given.pages[0].page.rows.len()} rows, ${given.pages[0].page.answer.keys.len()} with those below")?
+        let lacked = known.surprises()
+        if lacked.is_empty() { break }
+        let read = std.time.Timer.start()
+        known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+        say("read ${lacked.told()} in ${read.elapsed_ms()} ms")?
+    }
+    // Each with nothing told before.
+    let clock = std.time.Timer.start()
+    for most in [8u64, 16, 32, 64, 128, 256, 8, 256] {
+        let fresh = campaign.content.Telling.new()
+        defer fresh.close()
+        let given = facts.all.Answers.nothing()
+        let spent = std.sync.Mutex.new(Spent {})
+        defer { let _ = std.sync.Mutex.into_inner(move spent) }
+        provide { campaign.content.Recorded(known, countries, fresh, beside.recording, beside.lines[line], false) } { provide { Timed(spent, clock) } {
+            own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) }
+            let until: u64 = 0
+            let (moments, last) = (0u64, std.u64.MAX)
+            for row in given.pages[0].page.rows {
+                if row.position != last { moments += 1; last = row.position }
+                if moments > most { break }
+                until = row.first.to_u64() + row.count.to_u64()
+            }
+            let rows: Vec<u32> = [row.to_u32() for row in 0..until]
+            let began = clock.elapsed_ns()
+            spent.with { mut own_spent => own_spent = Spent {} }
+            let _ = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+            let whole = (clock.elapsed_ns() - began) / 1000
+            let went = spent.with { mut own_spent => own_spent.clone() }
+            say("the newest $most moments, $until rows, named in $whole us: ${fresh.did().worlds} worlds, ${fresh.did().tables} tables; worlds read ${went.reading / 1000}, taken with their texts ${went.taking / 1000}, ${went.told} texts asked for ${went.telling / 1000}")?
+        } }
+        let lacked = known.surprises()
+        if !lacked.is_empty() {
+            let read = std.time.Timer.start()
+            known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+            say("read ${lacked.told()} in ${read.elapsed_ms()} ms")?
+        }
+    }
+    for part in [facts.kit.ContentPart.Ideologies, .Doctrines, .SpecialProjects, .Leaders, .Pictures, .SubUnits, .Technologies, .Medals, .DivisionNames, .ContinuousFocuses, .Temperature, .ProvinceTerrain] { read_one(mut known, files, part, stop)? }
+}
+/// Nanoseconds that went into the texts that follow from the state of the world, by what was done. `asked`: when the last worlds were asked for.
+priv struct Spent { telling: u64 = 0, told: u64 = 0, taking: u64 = 0, reading: u64 = 0, asked: u64 = 0 }
+priv layer Timed(spent: view std.sync.Mutex<Spent>, clock: view std.time.Timer): facts.kit.Content needs { facts.kit.Content, std.sys.Clock } {
+    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str> {
+        let from = clock.elapsed_ns()
+        let told = facts.kit.Content.expand_for(scope, hour, key, text)
+        let took = clock.elapsed_ns() - from
+        spent.with { mut own => own.telling += took; own.told += 1 }
+        told
+    }
+    fn worlds_wanted(most: u64) -> Option<facts.kit.CarriedWants> {
+        let wanted = facts.kit.Content.worlds_wanted(most)
+        let now = clock.elapsed_ns()
+        spent.with { mut own => own.asked = now }
+        move wanted
+    }
+    fn take_world(at: record.file.RunHour, move world: facts.kit.CarriedWorld) -> bool {
+        let from = clock.elapsed_ns()
+        let has_told = facts.kit.Content.take_world(at, move world)
+        let took = clock.elapsed_ns() - from
+        // The first of those that were read side by side comes when all of them are read.
+        spent.with { mut own =>
+            if own.asked > 0 { own.reading += from - own.asked; own.asked = 0 }
+            own.taking += took
+        }
+        has_told
+    }
+    ..
+}
+priv fn read_one(mut known: campaign.content.Content, files: campaign.content.Files, part: facts.kit.ContentPart, stop: content.layers.Stop) needs { campaign.content.Reading, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let clock = std.time.Timer.start()
+    known.read(files, [part], stop) catch { failure => fail failed(failure.why) }
+    say("part ${campaign.content.told_parts([part])} ${part.index()}: ${clock.elapsed_ms()} ms")?
+}
+
+/// One way to ask for a page of a log.
+priv struct Asking { told: str, ask: facts.kit.PageAsk }
+/// As pages ask for logs, and as none that comes with the app does: scrolled down, few rows, the oldest first.
+priv fn asks_of(dataset: facts.all.Dataset) -> Vec<Asking> {
+    let moments: Option<u32> = if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None }
+    let oldest = facts.kit.Sift { order: .Some(facts.kit.LogOrder { column: 0, descending: false }) }
+    [
+        Asking { told: "newest", ask: facts.kit.PageAsk { limit: 256, moments } }
+        Asking { told: "scrolled", ask: facts.kit.PageAsk { limit: 256, offset: 192, moments } }
+        Asking { told: "few", ask: facts.kit.PageAsk { limit: 12, moments } }
+        Asking { told: "oldest", ask: facts.kit.PageAsk { limit: 256, sift: oldest, moments } }
+    ].to_vec()
+}
+/// What every page of the comparison is made from.
+@derive(Copy)
+priv struct Bench { beside: view campaign.open.Campaign, files: view campaign.content.Files, countries: view campaign.content.Countries, line: u64, stop: view content.layers.Stop }
+/// How a page came: microseconds until its first part, or none, and until it was whole; how often something of the files was lacking.
+priv struct Came { part: Option<u64>, whole: u64, lacked: u64, waits: u64, wrong: Vec<str> }
+
+/// `PAGE|log|how|hour|rows|texts|ms until the first part|ms until all|ms in one go|texts that waited in the part|times something was lacking|SAME`, or what was wrong.
+priv fn steps(path: str, hours: str, places: content.layers.ResolveOptions, logs: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let datasets: Vec<facts.all.Dataset> = [dataset for dataset in facts.all.every_dataset() if dataset.descriptor().shape == .Log && (logs.is_empty() || std.slice.any(logs, { name => name == dataset.descriptor().name }))]
+    known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
+    let bench = Bench { beside, files, countries, line, stop }
+    let (pages, wrong) = (0u64, 0u64)
+    for dataset in datasets {
+        let telling = campaign.content.Telling.new()
+        let made: Result<(), Failed> = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { try show_one(mut own, dataset) }
+        telling.close()
+        made?
+        for own_hour in std.text.split(hours, ",") {
+            let hour = number_of(own_hour)?.to_i32()
+            for asking in asks_of(dataset) {
+                let told = step_page(mut own, mut known, bench, dataset, asking, hour)?
+                pages += 1
+                if !told.ends_with("|SAME") { wrong += 1 }
+                say(told)?
+            }
+        }
+    }
+    say("$pages pages, $wrong wrong")?
+    if wrong > 0 { fail failed("some names are not the same") }
+}
+priv fn show_one(mut own: campaign.open.Campaign, dataset: facts.all.Dataset) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    own.want([dataset], [])
+    own.show([dataset]) catch { why => fail failed(why.text()) }
+}
+priv fn tenths(us: u64) -> str { "${us / 1000}.${us / 100 % 10}" }
+priv fn step_page(mut own: campaign.open.Campaign, mut known: campaign.content.Content, bench: Bench, dataset: facts.all.Dataset, asking: Asking, hour: i32) -> str needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Clock } fails { Failed } {
+    let question = facts.all.PageQuestion { dataset, ask: asking.ask.clone() }
+    let (drawing, working, plain) = (campaign.content.Telling.beside(), campaign.content.Telling.new(), campaign.content.Telling.new())
+    defer drawing.close()
+    defer working.close()
+    defer plain.close()
+    let (board, searcher) = (campaign.open.Board.nothing(), campaign.open.Searcher.nothing())
+    board.search_beside()
+    board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [question.clone()] } }])
+    let _ = turned(own, known, bench, drawing, hour, mut board)?
+    let came = Came { part: .None, whole: 0, lacked: 0, waits: 0, wrong: [] }
+    let parts = std.sync.Channel.unbounded<(u64, campaign.open.Searched)>()
+    defer parts.release()
+    let clock = std.time.Timer.start()
+    if move board.search_job(own, false) is .Some(first) {
+        let job = move first
+        loop {
+            let again = job.again()
+            let made = provide { campaign.content.Recorded(known, bench.countries, working, bench.beside.recording, bench.beside.lines[bench.line], false) } {
+                try searcher.search_in_steps(bench.beside.recording, move job, record.write.Stop.new(), { => true }, { => !known.has_surprises() }) { move part => let _ = parts.send((clock.elapsed_ns() / 1000, move part)) }
+            }
+            let lacked = known.surprises()
+            if !lacked.is_empty() {
+                came.lacked += 1
+                known.read_lacked(bench.files, lacked, bench.stop) catch { failure => fail failed(failure.why) }
+                job = move again
+                continue
+            }
+            let done: campaign.open.Stepped = match move made { .Ok(own) => own, .Err(why) => fail failed(why.text()) }
+            let .Done(answer) = move done else { fail failed("a search was short of nothing") }
+            // Nothing was lacking, as the lane of the app says of it.
+            let found = move answer
+            found.has_everything()
+            came.whole = clock.elapsed_ns() / 1000
+            // The part first, as the app hears of it.
+            let said: Vec<(u64, campaign.open.Searched)> = []
+            while parts.try_recv() is .Ok(one) { said.push(one) }
+            if (try said.pop()) is .Ok((at, part)) {
+                came.part = .Some(at)
+                if !board.take_part(own, part.clone()) || !board.awaits_rest() { came.wrong.push("the board did not take the part") }
+                let seen = turned(own, known, bench, drawing, hour, mut board)?
+                let right = in_one_go(own, mut known, bench, plain, question, hour)?
+                came.waits = compare(board.given.pages[0].page, seen, right, "part", asking.ask, mut came.wrong)
+            }
+            if !board.take_search(own, move found) { came.wrong.push("the board did not take the page") }
+            break
+        }
+    } else { came.wrong.push("nothing was looked for") }
+    let seen = turned(own, known, bench, drawing, hour, mut board)?
+    let fresh = campaign.content.Telling.new()
+    defer fresh.close()
+    let one_go = std.time.Timer.start()
+    let right = in_one_go(own, mut known, bench, fresh, question, hour)?
+    let alone = one_go.elapsed_ns() / 1000
+    if board.awaits_rest() || !board.waiting().is_empty() { came.wrong.push("the page still waits") }
+    if compare(board.given.pages[0].page, seen, right, "whole", asking.ask, mut came.wrong) > 0 { came.wrong.push("texts of the whole page wait") }
+    // More of the game's files comes: what was given whole stays, and reads as if it was given again.
+    own.names_came()
+    let kept = turned(own, known, bench, drawing, hour, mut board)?
+    if compare(board.given.pages[0].page, kept, right, "kept", asking.ask, mut came.wrong) > 0 { came.wrong.push("texts that had stood wait") }
+    let texts: u64 = 0
+    for column in right.texts { for text in column { if text is .Some(_) { texts += 1 } } }
+    let first: str = if came.part is .Some(at) { tenths(at) } else { "-" }
+    let verdict: str = if came.wrong.is_empty() { "SAME" } else { std.text.join(came.wrong, "; ") }
+    "PAGE|${dataset.descriptor().name}|${asking.told}|$hour|${rows_of(seen)}|$texts|$first|${tenths(came.whole)}|${tenths(alone)}|${came.waits}|${came.lacked}|$verdict"
+}
+priv fn rows_of(names: facts.kit.Names) -> u64 { if names.texts.is_empty() { 0 } else { names.texts[0].len() } }
+/// A turn of the page, and what its rows are called in it.
+priv fn turned(own: campaign.open.Campaign, known: campaign.content.Content, bench: Bench, drawing: campaign.content.Telling, hour: i32, mut board: campaign.open.Board) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    drawing.stand_at(hour)
+    let named: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, bench.countries, drawing, bench.beside.recording, bench.beside.lines[bench.line], false) } { try turn_of(own, bench.line, hour, mut board) }
+    (move named)?
+}
+priv fn turn_of(own: campaign.open.Campaign, line: u64, hour: i32, mut board: campaign.open.Board) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    if own.turn(line, campaign.open.PageHour { hour }, mut board) == .Rewritten { fail failed("the recording was written anew") }
+    if board.given.pages.is_empty() || board.given.pages[0].is_waiting { return facts.kit.Names.of(0, 0) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..board.given.pages[0].page.answer.keys.len()]
+    own.page_names(line, mut board.given, 0, rows) catch { why => fail failed(why.text()) }
+}
+/// All names of the page in one go, with everything that they need.
+priv fn in_one_go(own: campaign.open.Campaign, mut known: campaign.content.Content, bench: Bench, telling: campaign.content.Telling, question: facts.all.PageQuestion, hour: i32) -> facts.kit.Names needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    loop {
+        let named: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, bench.countries, telling, bench.beside.recording, bench.beside.lines[bench.line], false) } { try page_alone(own, bench.line, question, hour) }
+        let lacked = known.surprises()
+        if lacked.is_empty() { return (move named)? }
+        known.read_lacked(bench.files, lacked, bench.stop) catch { failure => fail failed(failure.why) }
+    }
+}
+priv fn page_alone(own: campaign.open.Campaign, line: u64, question: facts.all.PageQuestion, hour: i32) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    own.answers(line, hour, facts.all.Questions { pages: [question.clone()] }, mut given) catch { why => fail failed(why.text()) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+}
+/// How many texts still wait. Every other one has to be what it is in the end, and in the rows that are seen first none may wait: the top 32 entries, or where somebody has scrolled, 96 from a quarter of the page on.
+priv fn compare(page: facts.kit.Page, seen: facts.kit.Names, right: facts.kit.Names, stage: str, ask: facts.kit.PageAsk, mut wrong: Vec<str>) -> u64 {
+    if rows_of(seen) != rows_of(right) || seen.texts.len() != right.texts.len() {
+        wrong.push("$stage: ${rows_of(seen)} rows for ${rows_of(right)}")
+        return 0
+    }
+    let is_part = stage == "part"
+    let (above, until): (u64, u64) = if ask.offset == 0 { (0, 32) } else { (64, 160) }
+    let (from, first) = (0u64, 0u64)
+    let (entries, last) = (0u64, std.u64.MAX)
+    for row in page.rows {
+        if row.position != last { entries += 1; last = row.position }
+        if entries > until { break }
+        first = row.first.to_u64() + row.count.to_u64()
+        if entries <= above { from = first }
+    }
+    let (waits, others, early) = (0u64, 0u64, 0u64)
+    for column in 0..seen.texts.len() {
+        for row in 0..seen.texts[column].len() {
+            if seen.texts[column][row] == right.texts[column][row] { continue }
+            if is_untold(seen.texts[column][row]) { waits += 1; if row >= from && row < first { early += 1 } } else { others += 1 }
+        }
+    }
+    if others > 0 { wrong.push("$stage: $others texts are others") }
+    if early > 0 && is_part { wrong.push("$early texts of the first rows wait") }
+    if !is_part {
+        if seen.arts != right.arts { wrong.push("$stage: pictures are others") }
+        if seen.paints != right.paints { wrong.push("$stage: paints are others") }
+        if seen.lists != right.lists { wrong.push("$stage: lists are others") }
+    }
+    waits
+}
+priv fn is_untold(text: Option<value.Value<value.Text>>) -> bool {
+    match text {
+        .Some(.Absent { reason, .. }) | .Some(.Part { reason, .. }) => facts.rules.is_not_yet(reason.text())
+        _ => false
+    }
+}

@@ -1,0 +1,536 @@
+/// How the recording keeps values whose types belong to `game`. Each is only a list of fields, like the structs that derive
+/// `record.rows.Value`; `game` can't derive it, because it knows nothing of recordings.
+namespace record.tables.base
+
+impl record.rows.Value for game.values.equipment.VariantStatEntry {
+    fn zero() -> game.values.equipment.VariantStatEntry { game.values.equipment.VariantStatEntry { index: record.rows.Value.zero(), value: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.VariantStatEntry) -> bool { record.rows.Value.is_zero(x.index) && record.rows.Value.is_zero(x.value) }
+    fn put(x: game.values.equipment.VariantStatEntry, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.index, 0) | record.rows.flag_of(x.value, 1))
+        record.rows.put_held(x.index, mut out)?
+        record.rows.put_held(x.value, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantStatEntry fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let index: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let value: i64 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.equipment.VariantStatEntry { index, value }
+    }
+}
+
+impl record.rows.Value for game.values.equipment.VariantModuleMissionExclusion {
+    fn zero() -> game.values.equipment.VariantModuleMissionExclusion { game.values.equipment.VariantModuleMissionExclusion { module_token: record.rows.Value.zero(),
+        mask: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.VariantModuleMissionExclusion) -> bool { record.rows.Value.is_zero(x.module_token) && record.rows.Value.is_zero(x.mask) }
+    fn put(x: game.values.equipment.VariantModuleMissionExclusion, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.module_token, 0) | record.rows.flag_of(x.mask, 1))
+        record.rows.put_held(x.module_token, mut out)?
+        record.rows.put_held(x.mask, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantModuleMissionExclusion fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let module_token: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let mask: u32 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.equipment.VariantModuleMissionExclusion { module_token, mask }
+    }
+}
+
+impl record.rows.Value for game.values.equipment.VariantMissionStats {
+    fn zero() -> game.values.equipment.VariantMissionStats { game.values.equipment.VariantMissionStats { mask: record.rows.Value.zero(),
+        stats: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.VariantMissionStats) -> bool { record.rows.Value.is_zero(x.mask) && record.rows.Value.is_zero(x.stats) }
+    fn put(x: game.values.equipment.VariantMissionStats, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.mask, 0) | record.rows.flag_of(x.stats, 1))
+        record.rows.put_held(x.mask, mut out)?
+        record.rows.put_held(x.stats, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantMissionStats fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let mask: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let stats: Vec<game.values.equipment.VariantStatEntry> = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.equipment.VariantMissionStats { mask, stats }
+    }
+}
+
+impl record.rows.Value for game.values.equipment.VariantNamedBonus {
+    fn zero() -> game.values.equipment.VariantNamedBonus { game.values.equipment.VariantNamedBonus { owner: record.rows.Value.zero(),
+        handle: record.rows.Value.zero(), name: record.rows.Value.zero(), description: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.VariantNamedBonus) -> bool { record.rows.Value.is_zero(x.owner) && record.rows.Value.is_zero(x.handle)
+            && record.rows.Value.is_zero(x.name) && record.rows.Value.is_zero(x.description) }
+    fn put(x: game.values.equipment.VariantNamedBonus, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.owner, 0) | record.rows.flag_of(x.handle, 1) | record.rows.flag_of(x.name, 2)
+            | record.rows.flag_of(x.description, 3))
+        record.rows.put_held(x.owner, mut out)?
+        record.rows.put_held(x.handle, mut out)?
+        record.rows.put_held(x.name, mut out)?
+        record.rows.put_held(x.description, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantNamedBonus fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 4)?
+        let owner: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let handle: u32 = record.rows.take_field(held, 1, bytes, mut at)?
+        let name: Vec<u8> = record.rows.take_field(held, 2, bytes, mut at)?
+        let description: Vec<u8> = record.rows.take_field(held, 3, bytes, mut at)?
+        game.values.equipment.VariantNamedBonus { owner, handle, name, description }
+    }
+}
+
+impl record.rows.Value for game.values.equipment.OrganisationBonus {
+    fn zero() -> game.values.equipment.OrganisationBonus { game.values.equipment.OrganisationBonus { key: record.rows.Value.zero(),
+        value_raw: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.OrganisationBonus) -> bool { record.rows.Value.is_zero(x.key) && record.rows.Value.is_zero(x.value_raw) }
+    fn put(x: game.values.equipment.OrganisationBonus, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.key, 0) | record.rows.flag_of(x.value_raw, 1))
+        record.rows.put_held(x.key, mut out)?
+        record.rows.put_held(x.value_raw, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.OrganisationBonus fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let key: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let value_raw: i64 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.equipment.OrganisationBonus { key, value_raw }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.Policy {
+    fn zero() -> game.values.industrial_organisations.Policy { game.values.industrial_organisations.Policy { token: record.rows.Value.zero(),
+        cost: record.rows.Value.zero(), days: record.rows.Value.zero(), country: record.rows.Value.zero(), name: record.rows.Value.zero(),
+        cached_score_raw: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.Policy) -> bool { record.rows.Value.is_zero(x.token) && record.rows.Value.is_zero(x.cost)
+            && record.rows.Value.is_zero(x.days) && record.rows.Value.is_zero(x.country) && record.rows.Value.is_zero(x.name)
+            && record.rows.Value.is_zero(x.cached_score_raw) }
+    fn put(x: game.values.industrial_organisations.Policy, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.token, 0) | record.rows.flag_of(x.cost, 1) | record.rows.flag_of(x.days, 2)
+            | record.rows.flag_of(x.country, 3) | record.rows.flag_of(x.name, 4) | record.rows.flag_of(x.cached_score_raw, 5))
+        record.rows.put_held(x.token, mut out)?
+        record.rows.put_held(x.cost, mut out)?
+        record.rows.put_held(x.days, mut out)?
+        record.rows.put_held(x.country, mut out)?
+        record.rows.put_held(x.name, mut out)?
+        record.rows.put_held(x.cached_score_raw, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.Policy fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 6)?
+        let token: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let cost: i32 = record.rows.take_field(held, 1, bytes, mut at)?
+        let days: i32 = record.rows.take_field(held, 2, bytes, mut at)?
+        let country: u32 = record.rows.take_field(held, 3, bytes, mut at)?
+        let name: Vec<u8> = record.rows.take_field(held, 4, bytes, mut at)?
+        let cached_score_raw: i64 = record.rows.take_field(held, 5, bytes, mut at)?
+        game.values.industrial_organisations.Policy { token, cost, days, country, name, cached_score_raw }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.Technology {
+    fn zero() -> game.values.industrial_organisations.Technology { game.values.industrial_organisations.Technology { country: record.rows.Value.zero(),
+        handle: record.rows.Value.zero(), index: record.rows.Value.zero(), token: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.Technology) -> bool { record.rows.Value.is_zero(x.country) && record.rows.Value.is_zero(x.handle)
+            && record.rows.Value.is_zero(x.index) && record.rows.Value.is_zero(x.token) }
+    fn put(x: game.values.industrial_organisations.Technology, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.country, 0) | record.rows.flag_of(x.handle, 1) | record.rows.flag_of(x.index, 2)
+            | record.rows.flag_of(x.token, 3))
+        record.rows.put_held(x.country, mut out)?
+        record.rows.put_held(x.handle, mut out)?
+        record.rows.put_held(x.index, mut out)?
+        record.rows.put_held(x.token, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.Technology fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 4)?
+        let country: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let handle: u32 = record.rows.take_field(held, 1, bytes, mut at)?
+        let index: i32 = record.rows.take_field(held, 2, bytes, mut at)?
+        let token: u32 = record.rows.take_field(held, 3, bytes, mut at)?
+        game.values.industrial_organisations.Technology { country, handle, index, token }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.Task {
+    fn zero() -> game.values.industrial_organisations.Task { game.values.industrial_organisations.Task { technology: record.rows.Value.zero(),
+        line: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.Task) -> bool { record.rows.Value.is_zero(x.technology) && record.rows.Value.is_zero(x.line) }
+    fn put(x: game.values.industrial_organisations.Task, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.technology, 0) | record.rows.flag_of(x.line, 1))
+        record.rows.put_held(x.technology, mut out)?
+        record.rows.put_held(x.line, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.Task fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let technology: Option<game.values.industrial_organisations.Technology> = record.rows.take_field(held, 0, bytes, mut at)?
+        let line: Option<u64> = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.industrial_organisations.Task { technology, line }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.Variable {
+    fn zero() -> game.values.industrial_organisations.Variable { game.values.industrial_organisations.Variable { name: record.rows.Value.zero(),
+        value_raw: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.Variable) -> bool { record.rows.Value.is_zero(x.name) && record.rows.Value.is_zero(x.value_raw) }
+    fn put(x: game.values.industrial_organisations.Variable, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.name, 0) | record.rows.flag_of(x.value_raw, 1))
+        record.rows.put_held(x.name, mut out)?
+        record.rows.put_held(x.value_raw, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.Variable fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let name: Vec<u8> = record.rows.take_field(held, 0, bytes, mut at)?
+        let value_raw: i64 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.industrial_organisations.Variable { name, value_raw }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.Variables {
+    fn zero() -> game.values.industrial_organisations.Variables { game.values.industrial_organisations.Variables { seed: record.rows.Value.zero(),
+        entries: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.Variables) -> bool { record.rows.Value.is_zero(x.seed) && record.rows.Value.is_zero(x.entries) }
+    fn put(x: game.values.industrial_organisations.Variables, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.seed, 0) | record.rows.flag_of(x.entries, 1))
+        record.rows.put_held(x.seed, mut out)?
+        record.rows.put_held(x.entries, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.Variables fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let seed: Option<u32> = record.rows.take_field(held, 0, bytes, mut at)?
+        let entries: Vec<game.values.industrial_organisations.Variable> = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.industrial_organisations.Variables { seed, entries }
+    }
+}
+
+impl record.rows.Value for game.values.industrial_organisations.State {
+    fn zero() -> game.values.industrial_organisations.State { game.values.industrial_organisations.State { research_bonus_raw: record.rows.Value.zero(),
+        task_capacity: record.rows.Value.zero(), research_assign_cost_raw: record.rows.Value.zero(), production_assign_cost_raw: record.rows.Value.zero(),
+        design_team_change_cost: record.rows.Value.zero(), funds_gain_factor_raw: record.rows.Value.zero(), size_cost_factor_raw: record.rows.Value.zero(),
+        funds_raw: record.rows.Value.zero(), size: record.rows.Value.zero(), points: record.rows.Value.zero(), upgrades: record.rows.Value.zero(),
+        queue_index: record.rows.Value.zero(), policy: record.rows.Value.zero(), cooldown_hour: record.rows.Value.zero(), source_location: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.industrial_organisations.State) -> bool { record.rows.Value.is_zero(x.research_bonus_raw) && record.rows.Value.is_zero(x.task_capacity)
+            && record.rows.Value.is_zero(x.research_assign_cost_raw) && record.rows.Value.is_zero(x.production_assign_cost_raw)
+            && record.rows.Value.is_zero(x.design_team_change_cost) && record.rows.Value.is_zero(x.funds_gain_factor_raw)
+            && record.rows.Value.is_zero(x.size_cost_factor_raw) && record.rows.Value.is_zero(x.funds_raw) && record.rows.Value.is_zero(x.size)
+            && record.rows.Value.is_zero(x.points) && record.rows.Value.is_zero(x.upgrades) && record.rows.Value.is_zero(x.queue_index)
+            && record.rows.Value.is_zero(x.policy) && record.rows.Value.is_zero(x.cooldown_hour) && record.rows.Value.is_zero(x.source_location) }
+    fn put(x: game.values.industrial_organisations.State, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.research_bonus_raw, 0) | record.rows.flag_of(x.task_capacity, 1)
+            | record.rows.flag_of(x.research_assign_cost_raw, 2) | record.rows.flag_of(x.production_assign_cost_raw, 3)
+            | record.rows.flag_of(x.design_team_change_cost, 4) | record.rows.flag_of(x.funds_gain_factor_raw, 5) | record.rows.flag_of(x.size_cost_factor_raw, 6)
+            | record.rows.flag_of(x.funds_raw, 7) | record.rows.flag_of(x.size, 8) | record.rows.flag_of(x.points, 9) | record.rows.flag_of(x.upgrades, 10)
+            | record.rows.flag_of(x.queue_index, 11) | record.rows.flag_of(x.policy, 12) | record.rows.flag_of(x.cooldown_hour, 13)
+            | record.rows.flag_of(x.source_location, 14))
+        record.rows.put_held(x.research_bonus_raw, mut out)?
+        record.rows.put_held(x.task_capacity, mut out)?
+        record.rows.put_held(x.research_assign_cost_raw, mut out)?
+        record.rows.put_held(x.production_assign_cost_raw, mut out)?
+        record.rows.put_held(x.design_team_change_cost, mut out)?
+        record.rows.put_held(x.funds_gain_factor_raw, mut out)?
+        record.rows.put_held(x.size_cost_factor_raw, mut out)?
+        record.rows.put_held(x.funds_raw, mut out)?
+        record.rows.put_held(x.size, mut out)?
+        record.rows.put_held(x.points, mut out)?
+        record.rows.put_held(x.upgrades, mut out)?
+        record.rows.put_held(x.queue_index, mut out)?
+        record.rows.put_held(x.policy, mut out)?
+        record.rows.put_held(x.cooldown_hour, mut out)?
+        record.rows.put_held(x.source_location, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.industrial_organisations.State fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 15)?
+        let research_bonus_raw: i64 = record.rows.take_field(held, 0, bytes, mut at)?
+        let task_capacity: i32 = record.rows.take_field(held, 1, bytes, mut at)?
+        let research_assign_cost_raw: i64 = record.rows.take_field(held, 2, bytes, mut at)?
+        let production_assign_cost_raw: i64 = record.rows.take_field(held, 3, bytes, mut at)?
+        let design_team_change_cost: i32 = record.rows.take_field(held, 4, bytes, mut at)?
+        let funds_gain_factor_raw: i64 = record.rows.take_field(held, 5, bytes, mut at)?
+        let size_cost_factor_raw: i64 = record.rows.take_field(held, 6, bytes, mut at)?
+        let funds_raw: i64 = record.rows.take_field(held, 7, bytes, mut at)?
+        let size: i32 = record.rows.take_field(held, 8, bytes, mut at)?
+        let points: i32 = record.rows.take_field(held, 9, bytes, mut at)?
+        let upgrades: u8 = record.rows.take_field(held, 10, bytes, mut at)?
+        let queue_index: i32 = record.rows.take_field(held, 11, bytes, mut at)?
+        let policy: u32 = record.rows.take_field(held, 12, bytes, mut at)?
+        let cooldown_hour: Option<i32> = record.rows.take_field(held, 13, bytes, mut at)?
+        let source_location: Option<[u32; 2]> = record.rows.take_field(held, 14, bytes, mut at)?
+        game.values.industrial_organisations.State { research_bonus_raw, task_capacity, research_assign_cost_raw, production_assign_cost_raw, design_team_change_cost, funds_gain_factor_raw, size_cost_factor_raw, funds_raw, size, points, upgrades, queue_index, policy, cooldown_hour, source_location }
+    }
+}
+
+impl record.rows.Value for game.values.script_flag.Row {
+    fn zero() -> game.values.script_flag.Row { game.values.script_flag.Row { token: record.rows.Value.zero(), set_hour: record.rows.Value.zero(),
+        value: record.rows.Value.zero(), remaining_days: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.script_flag.Row) -> bool { record.rows.Value.is_zero(x.token) && record.rows.Value.is_zero(x.set_hour)
+            && record.rows.Value.is_zero(x.value) && record.rows.Value.is_zero(x.remaining_days) }
+    fn put(x: game.values.script_flag.Row, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.token, 0) | record.rows.flag_of(x.set_hour, 1) | record.rows.flag_of(x.value, 2)
+            | record.rows.flag_of(x.remaining_days, 3))
+        record.rows.put_held(x.token, mut out)?
+        record.rows.put_held(x.set_hour, mut out)?
+        record.rows.put_held(x.value, mut out)?
+        record.rows.put_held(x.remaining_days, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.script_flag.Row fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 4)?
+        let token: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let set_hour: i32 = record.rows.take_field(held, 1, bytes, mut at)?
+        let value: i16 = record.rows.take_field(held, 2, bytes, mut at)?
+        let remaining_days: i16 = record.rows.take_field(held, 3, bytes, mut at)?
+        game.values.script_flag.Row { token, set_hour, value, remaining_days }
+    }
+}
+
+impl record.rows.Value for game.values.air_power.Contribution {
+    fn zero() -> game.values.air_power.Contribution { game.values.air_power.Contribution { country: record.rows.Value.zero(), amount: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.air_power.Contribution) -> bool { record.rows.Value.is_zero(x.country) && record.rows.Value.is_zero(x.amount) }
+    fn put(x: game.values.air_power.Contribution, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.country, 0) | record.rows.flag_of(x.amount, 1))
+        record.rows.put_held(x.country, mut out)?
+        record.rows.put_held(x.amount, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.air_power.Contribution fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let country: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let amount: i64 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.air_power.Contribution { country, amount }
+    }
+}
+
+impl record.rows.Value for game.values.air_power.Menu {
+    fn zero() -> game.values.air_power.Menu { game.values.air_power.Menu { coverage: record.rows.Value.zero(), reductions: record.rows.Value.zero(),
+        contributions: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.air_power.Menu) -> bool { record.rows.Value.is_zero(x.coverage) && record.rows.Value.is_zero(x.reductions)
+            && record.rows.Value.is_zero(x.contributions) }
+    fn put(x: game.values.air_power.Menu, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.coverage, 0) | record.rows.flag_of(x.reductions, 1) | record.rows.flag_of(x.contributions, 2))
+        record.rows.put_held(x.coverage, mut out)?
+        record.rows.put_held(x.reductions, mut out)?
+        record.rows.put_held(x.contributions, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.air_power.Menu fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 3)?
+        let coverage: i64 = record.rows.take_field(held, 0, bytes, mut at)?
+        let reductions: [i64; 4] = record.rows.take_field(held, 1, bytes, mut at)?
+        let contributions: [Vec<game.values.air_power.Contribution>; 2] = record.rows.take_field(held, 2, bytes, mut at)?
+        game.values.air_power.Menu { coverage, reductions, contributions }
+    }
+}
+
+impl record.rows.Value for game.values.modifier_breakdown.SourceValue {
+    fn zero() -> game.values.modifier_breakdown.SourceValue { game.values.modifier_breakdown.SourceValue { key: record.rows.Value.zero(),
+        raw: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.modifier_breakdown.SourceValue) -> bool { record.rows.Value.is_zero(x.key) && record.rows.Value.is_zero(x.raw) }
+    fn put(x: game.values.modifier_breakdown.SourceValue, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.key, 0) | record.rows.flag_of(x.raw, 1))
+        record.rows.put_held(x.key, mut out)?
+        record.rows.put_held(x.raw, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.modifier_breakdown.SourceValue fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let key: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let raw: i64 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.modifier_breakdown.SourceValue { key, raw }
+    }
+}
+
+impl record.rows.Value for game.values.occupation.EffectExtra {
+    fn zero() -> game.values.occupation.EffectExtra { game.values.occupation.EffectExtra { child_sources: record.rows.Value.zero(),
+        custom_tooltips: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.occupation.EffectExtra) -> bool { record.rows.Value.is_zero(x.child_sources) && record.rows.Value.is_zero(x.custom_tooltips) }
+    fn put(x: game.values.occupation.EffectExtra, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.child_sources, 0) | record.rows.flag_of(x.custom_tooltips, 1))
+        record.rows.put_held(x.child_sources, mut out)?
+        record.rows.put_held(x.custom_tooltips, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.occupation.EffectExtra fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 2)?
+        let child_sources: u32 = record.rows.take_field(held, 0, bytes, mut at)?
+        let custom_tooltips: u32 = record.rows.take_field(held, 1, bytes, mut at)?
+        game.values.occupation.EffectExtra { child_sources, custom_tooltips }
+    }
+}
+
+impl record.rows.Value for game.values.occupation.Markers {
+    fn zero() -> game.values.occupation.Markers { game.values.occupation.Markers { stored_target: record.rows.Value.zero(), core_country: record.rows.Value.zero(),
+        resistance: record.rows.Value.zero(), compliance: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.occupation.Markers) -> bool { record.rows.Value.is_zero(x.stored_target) && record.rows.Value.is_zero(x.core_country)
+            && record.rows.Value.is_zero(x.resistance) && record.rows.Value.is_zero(x.compliance) }
+    fn put(x: game.values.occupation.Markers, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.stored_target, 0) | record.rows.flag_of(x.core_country, 1) | record.rows.flag_of(x.resistance, 2)
+            | record.rows.flag_of(x.compliance, 3))
+        record.rows.put_held(x.stored_target, mut out)?
+        record.rows.put_held(x.core_country, mut out)?
+        record.rows.put_held(x.resistance, mut out)?
+        record.rows.put_held(x.compliance, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.occupation.Markers fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 4)?
+        let stored_target: Option<i64> = record.rows.take_field(held, 0, bytes, mut at)?
+        let core_country: Option<u32> = record.rows.take_field(held, 1, bytes, mut at)?
+        let resistance: Vec<Vec<u8>> = record.rows.take_field(held, 2, bytes, mut at)?
+        let compliance: Vec<Vec<u8>> = record.rows.take_field(held, 3, bytes, mut at)?
+        game.values.occupation.Markers { stored_target, core_country, resistance, compliance }
+    }
+}
+
+impl record.rows.Value for game.values.strategic_action.StrategicRedeploymentInputs {
+    fn zero() -> game.values.strategic_action.StrategicRedeploymentInputs { game.values.strategic_action.StrategicRedeploymentInputs {
+        country_modifier: record.rows.Value.zero(), state_modifier: record.rows.Value.zero(), friendly_state_modifier: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.strategic_action.StrategicRedeploymentInputs) -> bool { record.rows.Value.is_zero(x.country_modifier)
+            && record.rows.Value.is_zero(x.state_modifier) && record.rows.Value.is_zero(x.friendly_state_modifier) }
+    fn put(x: game.values.strategic_action.StrategicRedeploymentInputs, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.country_modifier, 0) | record.rows.flag_of(x.state_modifier, 1)
+            | record.rows.flag_of(x.friendly_state_modifier, 2))
+        record.rows.put_held(x.country_modifier, mut out)?
+        record.rows.put_held(x.state_modifier, mut out)?
+        record.rows.put_held(x.friendly_state_modifier, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.strategic_action.StrategicRedeploymentInputs fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 3)?
+        let country_modifier: i64 = record.rows.take_field(held, 0, bytes, mut at)?
+        let state_modifier: Option<i64> = record.rows.take_field(held, 1, bytes, mut at)?
+        let friendly_state_modifier: Option<i64> = record.rows.take_field(held, 2, bytes, mut at)?
+        game.values.strategic_action.StrategicRedeploymentInputs { country_modifier, state_modifier, friendly_state_modifier }
+    }
+}
+
+impl record.rows.Value for game.values.railways.RailwayBuildingHealth {
+    fn zero() -> game.values.railways.RailwayBuildingHealth { game.values.railways.RailwayBuildingHealth { level: record.rows.Value.zero(),
+        healthy: record.rows.Value.zero(), partial: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.railways.RailwayBuildingHealth) -> bool { record.rows.Value.is_zero(x.level) && record.rows.Value.is_zero(x.healthy)
+            && record.rows.Value.is_zero(x.partial) }
+    fn put(x: game.values.railways.RailwayBuildingHealth, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.level, 0) | record.rows.flag_of(x.healthy, 1) | record.rows.flag_of(x.partial, 2))
+        record.rows.put_held(x.level, mut out)?
+        record.rows.put_held(x.healthy, mut out)?
+        record.rows.put_held(x.partial, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.railways.RailwayBuildingHealth fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 3)?
+        let level: i16 = record.rows.take_field(held, 0, bytes, mut at)?
+        let healthy: i16 = record.rows.take_field(held, 1, bytes, mut at)?
+        let partial: Option<i64> = record.rows.take_field(held, 2, bytes, mut at)?
+        game.values.railways.RailwayBuildingHealth { level, healthy, partial }
+    }
+}
+
+impl record.rows.Value for game.values.railways.RailwayBuildingState {
+    fn zero() -> game.values.railways.RailwayBuildingState { game.values.railways.RailwayBuildingState { building: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.railways.RailwayBuildingState) -> bool { record.rows.Value.is_zero(x.building) }
+    fn put(x: game.values.railways.RailwayBuildingState, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.building, 0))
+        record.rows.put_held(x.building, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.railways.RailwayBuildingState fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 1)?
+        let building: Option<game.values.railways.RailwayBuildingHealth> = record.rows.take_field(held, 0, bytes, mut at)?
+        game.values.railways.RailwayBuildingState { building }
+    }
+}
+
+impl record.rows.Value for game.values.equipment.VariantDesignState<u64> {
+    fn zero() -> game.values.equipment.VariantDesignState<u64> { game.values.equipment.VariantDesignState<u64> { parent: record.rows.Value.zero(),
+        max_version: record.rows.Value.zero(), is_frame: record.rows.Value.zero(), manpower: record.rows.Value.zero(), auto_upgraded: record.rows.Value.zero(),
+        highlight: record.rows.Value.zero(), can_upgrade_type: record.rows.Value.zero(), can_upgrade_variant: record.rows.Value.zero(),
+        can_upgrade_modules: record.rows.Value.zero(), role_icon_index: record.rows.Value.zero(), division_names_group: record.rows.Value.zero(),
+        pending_parent_version: record.rows.Value.zero(), module_priority_sum: record.rows.Value.zero(), module_mission_exclusions: record.rows.Value.zero(),
+        terrain_attrition: record.rows.Value.zero(), niches: record.rows.Value.zero(), build_cost: record.rows.Value.zero(),
+        build_resources: record.rows.Value.zero(), design_team: record.rows.Value.zero(), design_team_serialized: record.rows.Value.zero(),
+        design_team_traits: record.rows.Value.zero(), design_team_bonus: record.rows.Value.zero(), named_bonuses: record.rows.Value.zero(),
+        bonus_sources: record.rows.Value.zero(), named_sources: record.rows.Value.zero(), mission_stats: record.rows.Value.zero(),
+        stat_cache: record.rows.Value.zero() } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: game.values.equipment.VariantDesignState<u64>) -> bool { record.rows.Value.is_zero(x.parent) && record.rows.Value.is_zero(x.max_version)
+            && record.rows.Value.is_zero(x.is_frame) && record.rows.Value.is_zero(x.manpower) && record.rows.Value.is_zero(x.auto_upgraded)
+            && record.rows.Value.is_zero(x.highlight) && record.rows.Value.is_zero(x.can_upgrade_type) && record.rows.Value.is_zero(x.can_upgrade_variant)
+            && record.rows.Value.is_zero(x.can_upgrade_modules) && record.rows.Value.is_zero(x.role_icon_index) && record.rows.Value.is_zero(x.division_names_group)
+            && record.rows.Value.is_zero(x.pending_parent_version) && record.rows.Value.is_zero(x.module_priority_sum)
+            && record.rows.Value.is_zero(x.module_mission_exclusions) && record.rows.Value.is_zero(x.terrain_attrition) && record.rows.Value.is_zero(x.niches)
+            && record.rows.Value.is_zero(x.build_cost) && record.rows.Value.is_zero(x.build_resources) && record.rows.Value.is_zero(x.design_team)
+            && record.rows.Value.is_zero(x.design_team_serialized) && record.rows.Value.is_zero(x.design_team_traits)
+            && record.rows.Value.is_zero(x.design_team_bonus) && record.rows.Value.is_zero(x.named_bonuses) && record.rows.Value.is_zero(x.bonus_sources)
+            && record.rows.Value.is_zero(x.named_sources) && record.rows.Value.is_zero(x.mission_stats) && record.rows.Value.is_zero(x.stat_cache) }
+    fn put(x: game.values.equipment.VariantDesignState<u64>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.put_mask(mut out, record.rows.flag_of(x.parent, 0) | record.rows.flag_of(x.max_version, 1) | record.rows.flag_of(x.is_frame, 2)
+            | record.rows.flag_of(x.manpower, 3) | record.rows.flag_of(x.auto_upgraded, 4) | record.rows.flag_of(x.highlight, 5)
+            | record.rows.flag_of(x.can_upgrade_type, 6) | record.rows.flag_of(x.can_upgrade_variant, 7) | record.rows.flag_of(x.can_upgrade_modules, 8)
+            | record.rows.flag_of(x.role_icon_index, 9) | record.rows.flag_of(x.division_names_group, 10) | record.rows.flag_of(x.pending_parent_version, 11)
+            | record.rows.flag_of(x.module_priority_sum, 12) | record.rows.flag_of(x.module_mission_exclusions, 13) | record.rows.flag_of(x.terrain_attrition, 14)
+            | record.rows.flag_of(x.niches, 15) | record.rows.flag_of(x.build_cost, 16) | record.rows.flag_of(x.build_resources, 17)
+            | record.rows.flag_of(x.design_team, 18) | record.rows.flag_of(x.design_team_serialized, 19) | record.rows.flag_of(x.design_team_traits, 20)
+            | record.rows.flag_of(x.design_team_bonus, 21) | record.rows.flag_of(x.named_bonuses, 22) | record.rows.flag_of(x.bonus_sources, 23)
+            | record.rows.flag_of(x.named_sources, 24) | record.rows.flag_of(x.mission_stats, 25) | record.rows.flag_of(x.stat_cache, 26))
+        record.rows.put_held(x.parent, mut out)?
+        record.rows.put_held(x.max_version, mut out)?
+        record.rows.put_held(x.is_frame, mut out)?
+        record.rows.put_held(x.manpower, mut out)?
+        record.rows.put_held(x.auto_upgraded, mut out)?
+        record.rows.put_held(x.highlight, mut out)?
+        record.rows.put_held(x.can_upgrade_type, mut out)?
+        record.rows.put_held(x.can_upgrade_variant, mut out)?
+        record.rows.put_held(x.can_upgrade_modules, mut out)?
+        record.rows.put_held(x.role_icon_index, mut out)?
+        record.rows.put_held(x.division_names_group, mut out)?
+        record.rows.put_held(x.pending_parent_version, mut out)?
+        record.rows.put_held(x.module_priority_sum, mut out)?
+        record.rows.put_held(x.module_mission_exclusions, mut out)?
+        record.rows.put_held(x.terrain_attrition, mut out)?
+        record.rows.put_held(x.niches, mut out)?
+        record.rows.put_held(x.build_cost, mut out)?
+        record.rows.put_held(x.build_resources, mut out)?
+        record.rows.put_held(x.design_team, mut out)?
+        record.rows.put_held(x.design_team_serialized, mut out)?
+        record.rows.put_held(x.design_team_traits, mut out)?
+        record.rows.put_held(x.design_team_bonus, mut out)?
+        record.rows.put_held(x.named_bonuses, mut out)?
+        record.rows.put_held(x.bonus_sources, mut out)?
+        record.rows.put_held(x.named_sources, mut out)?
+        record.rows.put_held(x.mission_stats, mut out)?
+        record.rows.put_held(x.stat_cache, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantDesignState<u64> fails { record.Invalid } {
+        let held = record.rows.take_mask(bytes, mut at, 27)?
+        let parent: Option<u64> = record.rows.take_field(held, 0, bytes, mut at)?
+        let max_version: u8 = record.rows.take_field(held, 1, bytes, mut at)?
+        let is_frame: u8 = record.rows.take_field(held, 2, bytes, mut at)?
+        let manpower: i32 = record.rows.take_field(held, 3, bytes, mut at)?
+        let auto_upgraded: u8 = record.rows.take_field(held, 4, bytes, mut at)?
+        let highlight: u8 = record.rows.take_field(held, 5, bytes, mut at)?
+        let can_upgrade_type: u8 = record.rows.take_field(held, 6, bytes, mut at)?
+        let can_upgrade_variant: u8 = record.rows.take_field(held, 7, bytes, mut at)?
+        let can_upgrade_modules: u8 = record.rows.take_field(held, 8, bytes, mut at)?
+        let role_icon_index: i32 = record.rows.take_field(held, 9, bytes, mut at)?
+        let division_names_group: Option<Vec<u8>> = record.rows.take_field(held, 10, bytes, mut at)?
+        let pending_parent_version: i16 = record.rows.take_field(held, 11, bytes, mut at)?
+        let module_priority_sum: i32 = record.rows.take_field(held, 12, bytes, mut at)?
+        let module_mission_exclusions: Vec<game.values.equipment.VariantModuleMissionExclusion> = record.rows.take_field(held, 13, bytes, mut at)?
+        let terrain_attrition: Vec<i64> = record.rows.take_field(held, 14, bytes, mut at)?
+        let niches: Vec<u32> = record.rows.take_field(held, 15, bytes, mut at)?
+        let build_cost: i64 = record.rows.take_field(held, 16, bytes, mut at)?
+        let build_resources: Vec<game.values.equipment.VariantStatEntry> = record.rows.take_field(held, 17, bytes, mut at)?
+        let design_team: u64 = record.rows.take_field(held, 18, bytes, mut at)?
+        let design_team_serialized: bool = record.rows.take_field(held, 19, bytes, mut at)?
+        let design_team_traits: i32 = record.rows.take_field(held, 20, bytes, mut at)?
+        let design_team_bonus: Vec<game.values.equipment.VariantStatEntry> = record.rows.take_field(held, 21, bytes, mut at)?
+        let named_bonuses: Vec<u32> = record.rows.take_field(held, 22, bytes, mut at)?
+        let bonus_sources: Vec<u64> = record.rows.take_field(held, 23, bytes, mut at)?
+        let named_sources: Vec<u64> = record.rows.take_field(held, 24, bytes, mut at)?
+        let mission_stats: Vec<game.values.equipment.VariantMissionStats> = record.rows.take_field(held, 25, bytes, mut at)?
+        let stat_cache: Vec<game.values.equipment.VariantStatEntry> = record.rows.take_field(held, 26, bytes, mut at)?
+        game.values.equipment.VariantDesignState<u64> { parent, max_version, is_frame, manpower, auto_upgraded, highlight, can_upgrade_type, can_upgrade_variant, can_upgrade_modules, role_icon_index, division_names_group, pending_parent_version, module_priority_sum, module_mission_exclusions, terrain_attrition, niches, build_cost, build_resources, design_team, design_team_serialized, design_team_traits, design_team_bonus, named_bonuses, bonus_sources, named_sources, mission_stats, stat_cache }
+    }
+}

@@ -1,0 +1,187 @@
+/// Countries that share their research, and balances of power.
+namespace oracle.state.governance
+
+/// Where the saved group of each name stands.
+priv fn saved_groups(pack: content.save.governance.Pack) -> std.BTreeMap<Vec<u8>, u64> fails { record.Invalid } {
+    let groups: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..pack.tech_sharing.len() { if groups.replace(pack.tech_sharing[at].token.clone(), at).is_some() { fail oracle.invalid("duplicate saved technology-sharing ID") } }
+    groups
+}
+priv const TWICE: str = "duplicate captured technology-sharing ID"
+
+fn compare_sharing_groups(captured: oracle.Captured, pack: content.save.governance.Pack, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.TechSharingGroupRow> = captured.frame.complete()?
+    let groups = saved_groups(pack)?
+    report.equal({ => "TechSharingGroups.count" }, rows.len(), groups.len())
+    let matched: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let (count, unresolved) = (0u64, 0u64)
+    for at in 0..rows.len() {
+        let id = rows[at].id
+        if at > 0 && rows[at - 1].id == id { fail oracle.invalid(TWICE.clone()) }
+        let .Some(token) = tokens.word(id) else {
+            unresolved += 1
+            report.limitation("technology-sharing group token is absent from the recorded lexical dictionary; group identity, per-group saved member count and ordered member joins cannot be compared", "TechSharingGroups.$id.id; TechSharingMembers.$id.group/ordinal")
+            continue
+        }
+        if token.contains(0) {
+            unresolved += 1
+            report.limitation("technology-sharing token contains NUL and its concrete serializer target is unproved; group identity, saved member count and ordered member joins have unavailable mapping", "TechSharingGroups.$id.id; TechSharingMembers.$id.group/ordinal")
+            continue
+        }
+        if !matched.insert(token.to_owned()) { fail oracle.invalid("duplicate captured technology-sharing serialized token") }
+        if groups.get_cloned(token) is .Some(place) {
+            report.equal({ => "TechSharingGroups.member_count" }, rows[at].member_count.to_u64(), pack.tech_sharing[place].countries.len())
+            count += 1
+        } else { report.difference("TechSharingGroups", token, "missing saved group") }
+    }
+    if unresolved == 0 { groups.for_each { token, _ => if !matched.contains(token) { report.difference("TechSharingGroups", "missing captured group", token) } } }
+    report.compared("TechSharingGroups", count)
+    report.limitation("technology-sharing saves exact group tokens and ordered member bonuses; base bonus and numeric lexical ID are not serialized", "TechSharingGroups")
+}
+
+/// The first of the rows that belong to `group`, and the one behind the last.
+priv fn members_of(rows: [record.tables.domains.politics.TechSharingMemberRow], group: u32) -> (u64, u64) { (rows.partition_point({ row => row.group < group }), rows.partition_point({ row => row.group <= group })) }
+fn compare_sharing_members(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let groups: Vec<record.tables.domains.politics.TechSharingGroupRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.politics.TechSharingMemberRow> = captured.frame.complete()?
+    let saved = saved_groups(pack)?
+    // The saved group of each recorded one, where the game's word for it has one.
+    let place_of: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..groups.len() {
+        if at > 0 && groups[at - 1].id == groups[at].id { fail oracle.invalid(TWICE.clone()) }
+        if tokens.word(groups[at].id) is .Some(token) && !token.contains(0) && saved.get_cloned(token) is .Some(place) { place_of.insert(groups[at].id, place) }
+    }
+    let expected: Vec<(Vec<u8>, i64)> = []
+    let total: u64 = 0
+    for group in pack.tech_sharing {
+        total += group.countries.len()
+        for i in 0..std.num.min(group.countries.len(), group.bonuses.len()) { expected.push((group.countries[i].clone(), group.bonuses[i].raw)) }
+    }
+    report.equal({ => "TechSharingMembers.count" }, rows.len(), total)
+    let actual: Vec<(Vec<u8>, i64)> = Vec.with_capacity(rows.len())
+    let count: u64 = 0
+    for at in 0..rows.len() {
+        let row = rows[at]
+        let own = groups.view_of().partition_point({ group => group.id < row.group })
+        if own == groups.len() || groups[own].id != row.group { fail oracle.invalid("technology-sharing member has no group") }
+        if at > 0 && rows[at - 1].group == row.group && rows[at - 1].ordinal == row.ordinal { fail oracle.invalid("duplicate technology-sharing member ordinal") }
+        let country = countries.required_tag(row.country)?
+        actual.push((country.to_owned(), row.bonus))
+        let .Some(place) = place_of.get_cloned(row.group) else { continue }
+        let group: view content.save.governance.TechSharing = pack.tech_sharing[place]
+        let ordinal = row.ordinal.to_u64()
+        if ordinal >= std.num.min(group.countries.len(), group.bonuses.len()) {
+            report.difference("TechSharingMembers", (row.group, row.ordinal), "missing saved member")
+            continue
+        }
+        if country.view_of() != group.countries[ordinal].view_of() { report.difference("TechSharingMembers.country", country, group.countries[ordinal]) }
+        report.equal({ => "TechSharingMembers.bonus" }, row.bonus, group.bonuses[ordinal].raw)
+        count += 1
+    }
+    for group in groups {
+        let (from, to) = members_of(rows, group.id)
+        report.equal({ => "TechSharingGroups.${group.id}.captured_member_count" }, to - from, group.member_count.to_u64())
+        for at in from..to { if rows[at].ordinal.to_u64() != at - from { fail oracle.invalid(GAP.clone()) } }
+    }
+    place_of.for_each { id, place =>
+        let (from, to) = members_of(rows, id)
+        // The rows are numbered without a hole here, so only those behind the last can be missing.
+        for ordinal in to - from..std.num.max(to - from, pack.tech_sharing[place].countries.len()) { report.difference("TechSharingMembers", "missing captured member", (pack.tech_sharing[place].token.clone(), ordinal)) }
+    }
+    actual.sort()
+    expected.sort()
+    if actual != expected { report.difference("TechSharingMembers.country_bonus_multiset", actual, expected) }
+    report.compared("TechSharingMembers", count)
+}
+
+/// Notes that the save has no balances, where the recording has some. `table` was not compared then.
+priv fn note_missing_manager(mut report: oracle.Report, table: str, rows: u64) {
+    if rows != 0 { report.difference(table, "captured state", "missing save manager") }
+    report.compared(table, 0)
+}
+fn compare_balances(captured: oracle.Captured, pack: content.save.governance.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.PowerBalanceRow> = captured.frame.complete()?
+    let .Some(balances) = oracle.there(pack.power_balances) else {
+        note_missing_manager(mut report, "PowerBalances", rows.len())
+        return
+    }
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        if !seen.insert(row.ordinal) { fail oracle.invalid("duplicate power-balance ordinal") }
+        if row.ordinal.to_u64() >= balances.len() {
+            report.difference("PowerBalances", row.ordinal, "missing saved record")
+            continue
+        }
+        let saved: view content.save.governance.PowerBalance = balances[row.ordinal]
+        report.equal({ => "PowerBalances.value" }, row.value_raw, saved.value.raw)
+        compare_literal(mut report, { => "PowerBalances.${row.ordinal}.template" }, row.balance, saved.template)
+        compare_literal(mut report, { => "PowerBalances.${row.ordinal}.left" }, row.left, saved.left)
+        compare_literal(mut report, { => "PowerBalances.${row.ordinal}.right" }, row.right, saved.right)
+        compare_literal(mut report, { => "PowerBalances.${row.ordinal}.trending" }, row.trending, saved.trending)
+        count += 1
+    }
+    for ordinal in 0..balances.len() { if !seen.contains(ordinal.to_u32()) { report.difference("PowerBalances", "missing captured record", ordinal) } }
+    report.compared("PowerBalances", count)
+}
+fn compare_balance_members(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.PowerBalanceMemberRow> = captured.frame.complete()?
+    let .Some(balances) = oracle.there(pack.power_balances) else {
+        note_missing_manager(mut report, "PowerBalanceMembers", rows.len())
+        return
+    }
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        if !seen.insert((row.record, row.ordinal)) { fail oracle.invalid("orphan or duplicate power-balance member") }
+        if row.record.to_u64() >= balances.len() || row.ordinal.to_u64() >= balances[row.record].countries.len() {
+            report.difference("PowerBalanceMembers", (row.record, row.ordinal), "missing saved member")
+            continue
+        }
+        let tag = countries.required_tag(row.country)?
+        if tag.view_of() != balances[row.record].countries[row.ordinal].view_of() { report.difference("PowerBalanceMembers.country", tag, balances[row.record].countries[row.ordinal]) }
+        count += 1
+    }
+    for own in 0..balances.len() {
+        for ordinal in 0..balances[own].countries.len() { if !seen.contains((own.to_u32(), ordinal.to_u32())) { report.difference("PowerBalanceMembers", "missing captured member", (own, ordinal)) } }
+    }
+    report.compared("PowerBalanceMembers", count)
+    report.limitation("power-balance member daily/weekly accumulator operands, presence and metadata flags are not serialized by the balance writer", "PowerBalanceMembers")
+}
+fn compare_balance_overrides(captured: oracle.Captured, pack: content.save.governance.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.PowerBalanceOverrideRow> = captured.frame.complete()?
+    let .Some(balances) = oracle.there(pack.power_balances) else {
+        note_missing_manager(mut report, "PowerBalanceOverrides", rows.len())
+        return
+    }
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        if !seen.insert((row.record, row.ordinal)) { fail oracle.invalid("orphan or duplicate power-balance override") }
+        if row.record.to_u64() >= balances.len() || row.ordinal.to_u64() >= balances[row.record].overrides.len() {
+            report.difference("PowerBalanceOverrides", (row.record, row.ordinal), "missing saved override")
+            continue
+        }
+        let saved: view content.save.governance.PowerBalanceOverride = balances[row.record].overrides[row.ordinal]
+        compare_literal(mut report, { => "PowerBalanceOverrides.side" }, row.side, saved.side)
+        compare_literal(mut report, { => "PowerBalanceOverrides.gfx" }, row.gfx, saved.gfx)
+        count += 1
+    }
+    for own in 0..balances.len() {
+        for ordinal in 0..balances[own].overrides.len() { if !seen.contains((own.to_u32(), ordinal.to_u32())) { report.difference("PowerBalanceOverrides", "missing captured override", (own, ordinal)) } }
+    }
+    report.compared("PowerBalanceOverrides", count)
+}
+/// The save has nothing beside the ranges, so only whether each belongs to a balance is looked at.
+fn check_balance_ranges(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.PowerBalanceRangeRow> = captured.frame.complete()?
+    let balances: Vec<record.tables.domains.politics.PowerBalanceRow> = captured.frame.complete()?
+    for at in 0..rows.len() {
+        let own = balances.view_of().partition_point({ balance => balance.ordinal < rows[at].record })
+        let has_balance = own < balances.len() && balances[own].ordinal == rows[at].record
+        let is_repeated = at > 0 && rows[at - 1].record == rows[at].record && rows[at - 1].ordinal == rows[at].ordinal
+        if !has_balance || is_repeated { fail oracle.invalid("orphan or duplicate power-balance range") }
+    }
+    report.compared("PowerBalanceRanges", 0)
+    report.limitation("power-balance active-range cache and range vector are not serialized; side tokens are not substitutes for range identity", "PowerBalanceRanges: ${rows.len()} rows")
+}

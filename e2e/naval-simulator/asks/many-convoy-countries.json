@@ -1,0 +1,27 @@
+{
+ "about": "Raiders look out for convoys once an hour, however many countries sail them",
+ "from": ["#2060 naval_simulator.rs raiders_look_out_for_convoys_once_an_hour_however_many_countries_sail_them"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "raid = battle(fleet('ZZA', 'ConvoyRaiding', 'AlwaysEngage', {'Eel': 2}), fleet('ZZB', 'ConvoyEscort', 'AlwaysEngage', {'Picket': 1}), 'Hunting')",
+    "host = {**raid['sides'][1]['nations'][0], 'convoys': [{'count': 30}]}",
+    "seen_at_once = [{'Setting': {'section': 'NNavy', 'key': 'BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING', 'values': [100000000]}}]",
+    "hours = {}"]},
+  {"for": "countries", "in": [1, 5], "do": [
+    {"write": "$(run)/battles/countries-$(countries).json", "json": "$(altered(raid, {'sides.1.nations': [host] + [{**host, 'forces': []}] * (countries - 1), 'edits': seen_at_once}))"},
+    [["simulator", "run", "$(run)/battles/countries-$(countries).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "hours = {**hours, countries: it.report.meeting.meanHours}"]]},
+  {"check": ["abs(hours[1] - hours[5]) < 0.8"]}
+ ]
+}

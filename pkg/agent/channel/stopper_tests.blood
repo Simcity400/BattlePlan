@@ -1,0 +1,560 @@
+namespace agent.channel
+
+/// What a session is at when it closes while its client holds on.
+@derive(Copy, Eq)
+priv enum At { Reading, Writing, Relaying }
+
+priv fn place(what: str) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } { endpoint("test", [part(what), part("${std.os.current_pid()}")])? }
+
+/// Calls a session, has it stopped when it has begun, and hangs up only when it has ended, or after ten seconds. Whether it ended.
+priv fn holds_on(name: str, stopper: Stopper, begun: std.sync.WaitFlag, over: std.sync.WaitFlag) -> bool needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(caller) = move (try connect(name, 5_000_000_000, .None)) else { return false }
+    let _ = begun.wait_timeout(5_000_000_000)
+    let _ = try std.tasks.sleep(std.time.millis(100))
+    stopper.share().stop()
+    let ended = over.wait_timeout(10_000_000_000)
+    caller.close()
+    ended
+}
+priv fn does(mut stream: Stream, at: At, long: str) needs { System, std.sys.Net, std.sys.Clock } {
+    match at {
+        .Reading => { let _ = try read_frame(mut stream) }
+        .Writing => { let _ = try write_frame(stream, game.json.of_text(long)) }
+        .Relaying => {
+            // Somebody has the call and never answers.
+            let calls = std.sync.Channel.unbounded<Call>()
+            let _ = try relay(mut stream, question("hold"), { move call => put(calls, move call) }, { => game.json.of_text("closing") })
+            calls.close_drain { move call => was_told(move call) }
+        }
+    }
+}
+/// Whoever still works on an answer has heard that nobody listens.
+priv fn was_told(move call: Call) {
+    let told = call.is_cancelled()
+    call.leave()
+    assert told
+}
+priv fn ends_with_its_client_holding_on(at: At, long: str) -> bool needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("holding on")?
+    let listener = Listener.bind(name)?
+    let (stopper, begun, over) = (listener.stopper(), std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+    let ended = scope {
+        let holding = fork { holds_on(name, stopper, begun, over) }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                begun.notify_all()
+                does(mut stream, at, long)
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        over.notify_all()
+        std.tasks.Task.join_ok(move holding)
+    }
+    begun.close()
+    over.close()
+    stopper.close()
+    listener.close()
+    ended
+}
+
+test "a session ends while a client holds on: silent, not reading a long answer, waiting for one that nobody gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let long: str = ""
+        for _ in 0..200_000u64 { long.push("0123456789") }
+        for at in [At.Reading, At.Writing, At.Relaying] { assert ends_with_its_client_holding_on(at, long)? }
+    }
+}
+
+test "a stop that comes just after accept has looked is not lost, nor after a caller who left at once" {
+    provide { std.sys.Host, System } {
+        for left in [false, true] {
+            let listener = Listener.bind(place("just after")?)?
+            if left { if move (try connect(listener.name, 0, .None)) is .Ok(caller) { caller.close() } }
+            listener.stopper().stop()
+            // What `accept` does once it has seen that nobody has stopped it. On Linux the caller who left is still taken.
+            let came = if std.os.target() is .Windows { try accept_pipe(mut listener) } else { try accept_socket(listener) }
+            let taken = match move came { .Ok(stream) => { stream.close(); true }, .Err(_) => false }
+            let after = match move (try listener.accept()) { .Ok(.Some(stream)) => { stream.close(); false }, .Ok(.None) => true, .Err(_) => false }
+            listener.close()
+            assert after && (!taken || left && !(std.os.target() is .Windows))
+        }
+    }
+}
+
+/// Has a relay told to stop when its answer is there already, or not at all, and says what the client reads.
+priv fn stopped_with(answer: Option<std.json.Value>) -> Vec<str> needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let listener = Listener.bind(place("answered")?)?
+    let heard: Vec<str> = []
+    if move (try connect(listener.name, 5_000_000_000, .None)) is .Ok(caller) {
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                heard = carried(mut stream, mut caller, listener.stopper(), answer)
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        caller.close()
+    }
+    listener.close()
+    heard
+}
+priv fn carried(mut stream: Stream, mut caller: Stream, move stopper: Stopper, answer: Option<std.json.Value>) -> Vec<str> needs { System, std.sys.Net, std.sys.Clock } {
+    let ((updates, back), checks, cancel) = (sys.threads.line<Update>(0), std.sync.Channel.unbounded<bool>(), Shared.new(Cancel.new()))
+    let _ = back.tell(.Progress { note: game.json.of_text("on the way"), checked: false })
+    if answer is .Some(answer) { let _ = back.tell(.Done(answer.clone())) }
+    stopper.stop()
+    let nobody = try carry(mut stream, "app ui", false, cancel, updates, checks, RelayTiming {})
+    if nobody is .Ok(.Unavailable { .. }) { let _ = try write_frame(stream, game.json.of_text("closing")) }
+    let heard: Vec<str> = [said_next(mut caller), "${is_set(cancel)}"]
+    // Nothing more is read, though it is there.
+    let _ = try write_frame(caller, game.json.of_text("more"))
+    heard.push("${(try read_frame(mut stream)) is .Ok(.None)}")
+    back.close()
+    updates.close()
+    checks.release()
+    cancel.release()
+    heard
+}
+priv fn said_next(mut caller: Stream) -> str needs { System, std.sys.Net } { match (try read_frame(mut caller)) { .Ok(.Some(value)) => sys.json.text(value), .Ok(.None) => "gone", .Err(broken) => broken.why.clone() } }
+
+test "an answer that was given before the stop still goes out, and otherwise that the session is closing" {
+    provide { std.sys.Host, System } {
+        assert stopped_with(.Some(game.json.of_text("done")))? == ["\"done\"", "true", "true"]
+        assert stopped_with(.None)? == ["\"closing\"", "true", "true"]
+    }
+}
+
+priv fn stops_later(stopper: Stopper) needs { System, std.tasks.Tasks } {
+    let _ = try std.tasks.sleep(std.time.millis(100))
+    stopper.share().stop()
+}
+/// What becomes of a question that nobody answers when it is stopped on the way, and of one asked after that.
+priv fn asked_and_stopped(name: str) -> (str, bool) needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    let stopper = Stopper.new()?
+    let answer = scope {
+        let stopping = fork { stops_later(stopper) }
+        let answer = said(try ask(name, question("hello"), 5_000_000_000, .Some(stopper)))
+        std.tasks.Task.join_ok(move stopping)
+        answer
+    }
+    let after = (try ask(name, question("hello"), 5_000_000_000, .Some(stopper))) is .Err(broken) && broken == stopped()
+    stopper.close()
+    (answer, after)
+}
+
+test "a question of our own ends with its stopper, also before it is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        // Nobody ever accepts.
+        let listener = Listener.bind(place("unanswered")?)?
+        let ended = try asked_and_stopped(listener.name)
+        listener.close()
+        assert ended? == ("no answer: true", true)
+    }
+}
+
+test "somebody else may end a call" {
+    let ((updates, back), checks) = (sys.threads.line<Update>(0), std.sync.Channel.unbounded<bool>())
+    let call = Call { request: .Null, at: 0, cancel: Shared.new(Cancel.new()), cancellable: false, back, checks: checks.with_receiver { checks => checks.share() } }
+    let (other, before) = (call.canceller(), call.is_cancelled())
+    set(other)
+    other.release()
+    let after = call.is_cancelled()
+    call.leave()
+    updates.close()
+    checks.release()
+    assert !before && after
+}
+
+/// Client half of `stopped_during_cancel_check`: answers the first check, then triggers `stop` while the server waits on the second.
+priv fn cancel_check_caller(name: str, stopper: Stopper) -> str needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(caller) = move (try connect(name, 5_000_000_000, .None)) else { return "no connect" }
+    let got: str = "no first check"
+    let req = game.json.object([("command", game.json.of_text("app ui")), ("cancellable", game.json.of_bool(true))])
+    let _ = try write_frame(caller, req)
+    if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+        let _ = try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))
+        if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+            stopper.share().stop()
+            let _ = try std.tasks.sleep(std.time.millis(50))
+            if (try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))).is_ok() {
+                got = said_next(mut caller)
+            } else { got = "write failed" }
+        } else { got = "no second check" }
+    }
+    caller.close()
+    got
+}
+
+/// A cancellable request is held while the server asks `cancelCheck`, and `stop` arrives before the client replies.
+priv fn stopped_during_cancel_check() -> str needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("cancel check stop")?
+    let listener = Listener.bind(name)?
+    let (stopper, calls) = (listener.stopper(), std.sync.Channel.unbounded<Call>())
+    let heard = scope {
+        let client = fork { cancel_check_caller(name, stopper) }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move client)
+    }
+    calls.close_drain { move call => call.leave() }
+    stopper.close()
+    listener.close()
+    heard
+}
+
+test "a stop during cancelCheck still sends unavailable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        assert stopped_during_cancel_check()? == "\"unavailable\""
+    }
+}
+
+/// Server sends a checked progress note (`calls.blood` `.Progress` branch), then stops while waiting for the client's reply.
+priv fn stopped_during_progress_check() -> str needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("progress check stop")?
+    let listener = Listener.bind(name)?
+    let (stopper, calls) = (listener.stopper(), std.sync.Channel.unbounded<Call>())
+    let heard = scope {
+        let client = fork { cancel_check_caller(name, stopper) }
+        let worker = fork {
+            if move (try calls.recv()) is .Ok(call) {
+                call.progress(game.json.of_text("working"))
+                while !call.is_cancelled() { let _ = try std.tasks.sleep(std.time.millis(5)) }
+                call.leave()
+            }
+        }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move client)
+    }
+    calls.close_drain { move call => call.leave() }
+    stopper.close()
+    listener.close()
+    heard
+}
+
+test "a stop during checked progress still sends unavailable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        assert stopped_during_progress_check()? == "\"unavailable\""
+    }
+}
+
+/// Controlled mid-write race: client reads the 4-byte length header of a 2 MiB reply (proving writing has begun),
+/// triggers `stop` while the remaining ~2 MiB are mid-write, and must still receive the entire reply intact.
+priv fn large_reply_mid_write_beside_stop(progress: bool) -> bool needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let long: str = ""
+    for _ in 0..200_000u64 { long.push("0123456789") }
+    let name = place("large mid write $progress")?
+    let listener = Listener.bind(name)?
+    let (stopper, calls) = (listener.stopper(), std.sync.Channel.unbounded<Call>())
+    let got_full = scope {
+        let client = fork {
+            match move (try connect(name, 5_000_000_000, .None)) {
+                .Ok(caller) => {
+                    let ok = if (try write_frame(caller, question("big"))).is_ok() {
+                        let head: Vec<u8> = []
+                        if (try caller.read(mut head, 4)).is_ok() {
+                            let length = std.bytes.load_u32_le(head, 0).to_u64()
+                            // Header arrived: server is actively mid-write on the 2 MiB payload. Stop right now!
+                            stopper.share().stop()
+                            let body: Vec<u8> = []
+                            if (try caller.read(mut body, length)).is_ok() {
+                                if (try game.json.read(body)) is .Ok(reply) {
+                                    if progress {
+                                        game.json.text_at(reply, "progress") == .Some(long.clone()) && said_next(mut caller) == "\"unavailable\""
+                                    } else { reply.as_str() is .Some(text) && text == long }
+                                } else { false }
+                            } else { false }
+                        } else { false }
+                    } else { false }
+                    caller.close()
+                    ok
+                }
+                .Err(_) => false
+            }
+        }
+        let worker = fork {
+            if move (try calls.recv()) is .Ok(call) {
+                if progress { call.progress(game.json.of_text(long)); call.leave() } else { call.finish(game.json.of_text(long)) }
+            }
+        }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move client)
+    }
+    calls.close_drain { move call => call.leave() }
+    stopper.close()
+    listener.close()
+    got_full
+}
+
+test "a large finished reply stopped mid-write is written to its end while the client reads" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        assert large_reply_mid_write_beside_stop(false)?
+    }
+}
+
+test "a stop in the middle of a progress frame finishes that frame before unavailable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        assert large_reply_mid_write_beside_stop(true)?
+    }
+}
+
+/// A slow reader trickling 1 KiB every 120 ms after stop must hit ONE single deadline (`500 ms`), not renew per chunk.
+priv fn slow_reader_after_stop_ns() -> u64 needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let long: str = ""
+    for _ in 0..200_000u64 { long.push("0123456789") }
+    let name = place("slow write stop")?
+    let listener = Listener.bind(name)?
+    let (stopper, calls) = (listener.stopper(), std.sync.Channel.unbounded<Call>())
+    let stopped_at = Atomic.new(0u64)
+    let timing = RelayTiming { final_reply: 500_000_000 }
+    let elapsed = scope {
+        let client = fork {
+            if move (try connect(name, 5_000_000_000, .None)) is .Ok(caller) {
+                if (try write_frame(caller, question("big"))).is_ok() {
+                    let head: Vec<u8> = []
+                    if (try caller.read(mut head, 4)).is_ok() {
+                        stopped_at.store(std.sys.Clock.now(), .Release)
+                        stopper.share().stop()
+                        for _ in 0..12u64 {
+                            let chunk: Vec<u8> = []
+                            if (try caller.read(mut chunk, 1024)).is_err() { break }
+                            let _ = try std.tasks.sleep(std.time.millis(120))
+                        }
+                    }
+                }
+                caller.close()
+            }
+        }
+        let worker = fork {
+            if move (try calls.recv()) is .Ok(call) { call.finish(game.json.of_text(long)) }
+        }
+        let ended_at: u64 = 0
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay_with_timing(mut stream, request, timing, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                ended_at = std.sys.Clock.now()
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move client)
+        let started = stopped_at.load(.Acquire)
+        if started > 0 && ended_at >= started { ended_at - started } else { 0 }
+    }
+    calls.close_drain { move call => call.leave() }
+    stopper.close()
+    listener.close()
+    elapsed
+}
+
+test "a slow reader on a finished reply after stop hits one single deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let elapsed = slow_reader_after_stop_ns()?
+        assert elapsed >= 400_000_000 && elapsed < 1_100_000_000
+    }
+}
+
+/// After stop during `cancelCheck`, trickling one byte every 120 ms must not reset the 500 ms drain deadline.
+priv fn drain_single_deadline_ns() -> u64 needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("drain deadline")?
+    let listener = Listener.bind(name)?
+    let (stopper, calls) = (listener.stopper(), std.sync.Channel.unbounded<Call>())
+    let stopped_at = Atomic.new(0u64)
+    let elapsed = scope {
+        let client = fork {
+            if move (try connect(name, 5_000_000_000, .None)) is .Ok(caller) {
+                let req = game.json.object([("command", game.json.of_text("app ui")), ("cancellable", game.json.of_bool(true))])
+                let _ = try write_frame(caller, req)
+                if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+                    let _ = try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))
+                    if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+                        stopped_at.store(std.sys.Clock.now(), .Release)
+                        stopper.share().stop()
+                        let _ = try std.tasks.sleep(std.time.millis(50))
+                        for i in 0..10u64 {
+                            let byte: u8 = if i == 0 { 20u8 } else if i < 4 { 0u8 } else { 'a' }
+                            if (try caller.write([byte])).is_err() { break }
+                            let _ = try std.tasks.sleep(std.time.millis(120))
+                        }
+                    }
+                }
+                caller.close()
+            }
+        }
+        let ended_at: u64 = 0
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                ended_at = std.sys.Clock.now()
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move client)
+        let started = stopped_at.load(.Acquire)
+        if started > 0 && ended_at >= started { ended_at - started } else { 0 }
+    }
+    calls.close_drain { move call => call.leave() }
+    stopper.close()
+    listener.close()
+    elapsed
+}
+
+test "draining a cancelCheck reply at stop has one deadline, not one per fragment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let elapsed = drain_single_deadline_ns()?
+        assert elapsed >= 400_000_000 && elapsed < 1_100_000_000
+    }
+}
+
+/// If writing a large progress `cancelCheck` blocks because the client never reads, the write itself times out under the same deadline.
+priv fn cancel_check_write_blocked() -> (bool, u64) needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let long: str = ""
+    for _ in 0..200_000u64 { long.push("0123456789") }
+    let name = place("cancel write block")?
+    let listener = Listener.bind(name)?
+    let (calls, done) = (std.sync.Channel.unbounded<Call>(), std.sync.WaitFlag.new())
+    let timing = RelayTiming { cancel_reply: 300_000_000, progress_reply: 300_000_000 }
+    let result = scope {
+        let client = fork {
+            if move (try connect(name, 5_000_000_000, .None)) is .Ok(caller) {
+                let req = game.json.object([("command", game.json.of_text("app ui")), ("cancellable", game.json.of_bool(true))])
+                let _ = try write_frame(caller, req)
+                if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+                    let _ = try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))
+                    // Now never read the 2 MiB progress cancelCheck frame until server finishes.
+                    let _ = done.wait_timeout(5_000_000_000)
+                }
+                caller.close()
+            }
+        }
+        let worker = fork {
+            if move (try calls.recv()) is .Ok(call) {
+                call.progress(game.json.of_text(long))
+                let cancelled = call.is_cancelled()
+                call.leave()
+                cancelled
+            } else { false }
+        }
+        let elapsed: u64 = 0
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let began = std.sys.Clock.now()
+                    let _ = try relay_with_timing(mut stream, request, timing, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                    elapsed = std.sys.Clock.now() - began
+                }
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        done.notify_all()
+        let was_cancelled = std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move client)
+        (was_cancelled, elapsed)
+    }
+    calls.close_drain { move call => call.leave() }
+    done.close()
+    listener.close()
+    result
+}
+
+test "a blocked cancelCheck write times out under the same deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let (was_cancelled, elapsed) = cancel_check_write_blocked()?
+        assert was_cancelled && elapsed >= 200_000_000 && elapsed < 1_500_000_000
+    }
+}
+
+/// Today's CLI (`crates/app-runtime/src/agent.rs:1737`) may stall on stderr progress past `PROGRESS_WAIT` (2 s);
+/// when stderr resumes and the client answers `{"cancelled": false}`, it must still receive its reply.
+priv fn stalled_progress_keeps_reply() -> str needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("stalled progress")?
+    let listener = Listener.bind(name)?
+    let (calls, finished) = (std.sync.Channel.unbounded<Call>(), std.sync.WaitFlag.new())
+    let heard = scope {
+        let client = fork {
+            match move (try connect(name, 5_000_000_000, .None)) {
+                .Ok(caller) => {
+                    let got: str = "no first check"
+                    let req = game.json.object([("command", game.json.of_text("library list")), ("cancellable", game.json.of_bool(true))])
+                    let _ = try write_frame(caller, req)
+                    if (try read_frame(mut caller)) is .Ok(.Some(_)) {
+                        let _ = try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))
+                        if (try read_frame(mut caller)) is .Ok(.Some(note)) {
+                            if note.get_view("progress").is_some() {
+                                // Simulate stderr progress stall lasting until AFTER Call.progress timed out (> 2 s) and worker finished.
+                                let _ = finished.wait_timeout(5_000_000_000)
+                                if (try write_frame(caller, game.json.object([("cancelled", game.json.of_bool(false))]))).is_ok() {
+                                    got = said_next(mut caller)
+                                } else { got = "write failed" }
+                            } else { got = "no progress note" }
+                        } else { got = "no second frame" }
+                    }
+                    caller.close()
+                    got
+                }
+                .Err(_) => "no connect"
+            }
+        }
+        let worker = fork {
+            if move (try calls.recv()) is .Ok(call) {
+                call.progress(game.json.of_text("working"))
+                // Call.progress returns after PROGRESS_WAIT (2 s) with cancel set; worker finishes and signals client.
+                call.finish(game.json.of_text("still-delivered"))
+                finished.notify_all()
+            }
+        }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                if (try read_frame(mut stream)) is .Ok(.Some(request)) {
+                    let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("unavailable") })
+                }
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move client)
+    }
+    calls.close_drain { move call => call.leave() }
+    finished.close()
+    listener.close()
+    heard
+}
+
+test "a CLI whose progress output stalls past PROGRESS_WAIT still receives its reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        assert stalled_progress_keeps_reply()? == "\"still-delivered\""
+    }
+}

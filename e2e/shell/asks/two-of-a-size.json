@@ -1,0 +1,15 @@
+{
+ "about": "Two recordings of the same length and date are two campaigns, and a name for one leaves the other",
+ "from": ["acceptance.rs equal_size_and_mtime_keep_campaign_notes_separate"],
+ "recordings": {"first": "twin-one", "second": "twin-other"},
+ "steps": [
+  {"date": "$(first)", "to": 1700000000},
+  {"date": "$(second)", "to": 1700000000},
+  {"check": ["len(raw(first)) == len(raw(second)) and modified(first) == modified(second)"]},
+  {"play": [{"app": {"Load": "$(first)"}}, "settle", 1], "so": ["own = it.app.campaigns[0].recording"]},
+  {"play": [{"app": {"Load": "$(second)"}}, "settle", 1], "so": ["it.app.campaigns[0].recording != own"]},
+  {"play": [{"app": {"Load": "$(first)"}}, "settle", 1, {"app": {"Note": {"Rename": ["$(own)", "Alpha notes"]}}}, 1, {"app": {"Load": "$(second)"}}, "settle", 2],
+   "so": [
+    "sorted((each.path.endswith('first.battleplan'), each.name == 'Alpha notes') for each in it.app.campaigns) == [(False, False), (True, True)]"]}
+ ]
+}

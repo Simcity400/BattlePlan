@@ -1,0 +1,129 @@
+/// The kept picture of what a raid needs, against a reading of everything, in a game that changes.
+namespace collector.projects.raids
+
+priv const DATABASE: u64 = 0x600_0000
+priv const PRODUCTION: u64 = 0x610_0000
+priv const ROWS: u64 = 0x620_0000
+priv const KINDS: u64 = 0x630_0000
+priv const LAUNCH_LISTS: u64 = 0x640_0000
+priv const AIRS: u64 = 0x650_0000
+priv const ACES: u64 = 0x660_0000
+priv const SLOTS: u32 = 5
+/// In place of the watch of the kinds of equipment (K10).
+priv const KIND_CHANGES: collector.timing.Watch = collector.timing.Watch.of(.DesignOrganisations)
+
+priv fn production_of(slot: u32) -> u64 { PRODUCTION + slot.to_u64() * 0x4000 }
+priv fn put_stock(mut made: collector.sorties.Made, slot: u32, rows: u32) {
+    let pool = production_of(slot) + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset
+    made.header(pool + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, ROWS + slot.to_u64() * 0x1000, rows)
+}
+priv fn put_amount(mut made: collector.sorties.Made, slot: u32, row: u64, amount: i64) {
+    let at = ROWS + slot.to_u64() * 0x1000 + row * engine.equipment.AllocationEquipmentRow.STRIDE
+    made.u64(at + engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset, KINDS + row % 2 * 0x1000)
+    made.i64(at + engine.equipment.AllocationEquipmentRow.AMOUNT.offset, amount)
+}
+priv fn put_reserved(mut made: collector.sorties.Made, slot: u32, count: u32) {
+    let list = LAUNCH_LISTS + slot.to_u64() * 0x100
+    let places: Vec<u64> = [list + 0x80 + i * 8 for i in 0u64..count.to_u64()]
+    made.longs(collector.sorties.country_at(slot) + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.RESERVATIONS.offset, list, places)
+}
+/// Four countries with something in their stockpiles. The first and the third may send volunteers. Of the two kinds of equipment the first are aircraft.
+priv fn launching() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    let state = collector.sorties.GAME
+    made.zeros(state, 0x1000)
+    made.countries(SLOTS, 0x4000)
+    made.global(engine.world.RaidDatabase.SINGLETON_RVA, DATABASE)
+    made.zeros(DATABASE, 0x400)
+    made.header(state + engine.world.GameState.HUMAN_STATUS.offset, LAUNCH_LISTS + 0x8000, SLOTS)
+    made.header(state + engine.world.GameState.AUTONOMOUS_STATUS.offset, LAUNCH_LISTS + 0x8100, SLOTS)
+    made.zeros(LAUNCH_LISTS + 0x8000, 0x200)
+    made.u64(state + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, AIRS)
+    made.object(AIRS, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(AIRS + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, AIRS + 0x200, [0u64; 5])
+    for kind in 0u64..2 {
+        let at = KINDS + kind * 0x1000
+        made.object(at, 0x1000, engine.equipment.EquipmentType.VTABLE_RVA)
+        made.u64(at + engine.equipment.EquipmentType.ARCHETYPE.original, at)
+        made.u64(at + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, if kind == 0 { game.values.native.equipment_type.PLANE_MASK } else { 0 })
+    }
+    for slot in 1..SLOTS {
+        let country = collector.sorties.country_at(slot)
+        made.u64(country + engine.country.Country.PRODUCTION_STATUS.offset, production_of(slot))
+        made.u32(country + engine.country.Country.VOLUNTEER_HOSTS_COUNT.offset, slot % 2)
+        made.object(production_of(slot), 0x4000, engine.equipment.ProductionStatus.VTABLE_RVA)
+        made.u64(production_of(slot) + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+        made.u64(production_of(slot) + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset, collector.sorties.PROGRAM + engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+        made.zeros(ROWS + slot.to_u64() * 0x1000, 0x1000)
+        made.zeros(LAUNCH_LISTS + slot.to_u64() * 0x100, 0x100)
+        for row in 0u64..4 { put_amount(mut made, slot, row, 700_000) }
+        put_stock(mut made, slot, 2)
+        made.object(ACES + slot.to_u64() * 0x1000, 0x400, engine.parts.Ace.VTABLE_RVA)
+        made.longs(country + engine.country.Country.ACES.offset, ACES + slot.to_u64() * 0x1000 + 0x800, [ACES + slot.to_u64() * 0x1000])
+    }
+    made
+}
+priv fn shake(mut made: collector.sorties.Made, dice: u64) {
+    let slot = 1 + ((dice >> 8) % 4).to_u32()
+    let country = collector.sorties.country_at(slot)
+    let amount = (dice >> 16) % 5_000_000
+    match dice % 8 {
+        0 => put_amount(mut made, slot, amount % 4, amount.to_i64())
+        1 => put_stock(mut made, slot, (amount % 5).to_u32())
+        2 => put_reserved(mut made, slot, (amount % 4).to_u32())
+        3 => made.i64(country + engine.country.Country.ALLOCATED_COMMAND_POWER.offset, amount.to_i64())
+        4 => made.u8(LAUNCH_LISTS + 0x8100 + slot.to_u64(), (amount % 2).to_u8())
+        5 => made.u32(country + engine.country.Country.VOLUNTEER_HOSTS_COUNT.offset, (amount % 2).to_u32())
+        6 => made.u64(ACES + slot.to_u64() * 0x1000 + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, amount)
+        // It costs its table until it is mended.
+        _ => made.u64(production_of(slot), if amount % 4 == 0 { 1 } else { collector.sorties.PROGRAM + engine.equipment.ProductionStatus.VTABLE_RVA.at })
+    }
+}
+
+test "what the kept picture has of the countries is what a reading of everything has" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watches = [collector.observe.changes.raids.AIR_SITES, KIND_CHANGES]
+        let _ = collector.observe.changes.begin(watches)
+        let made = launching()
+        let launch = RaidLaunch.new()
+        let seed: u64 = 5
+        let (quiet, planes, broken): (u64, u64, u64) = (0, 0, 0)
+        for hour in 5i32..205 {
+            for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                shake(mut made, seed >> 20)
+            }
+            // The second kind becomes an aircraft, and the first is none any more.
+            if hour == 90 {
+                for kind in 0u64..2 { made.u64(KINDS + kind * 0x1000 + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, if kind == 1 { game.values.native.equipment_type.PLANE_MASK } else { 0 }) }
+                KIND_CHANGES.touch_also(1)
+            }
+            // A country is gone, and the countries behind it stand at other places.
+            if hour == 140 { made.u64(collector.sorties.GAME + 0x8000 + 16, 0) }
+            let at = collector.sorties.hour_of(hour)
+            at.look = collector.timing.Marking.look()
+            at.is_forced = hour == 5 || hour % 61 == 0
+            if at.is_forced { launch.forget() }
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                launch.picture.compare_by_reading()
+                let countries = engine.intel.CountryMemory.new()
+                countries.prepare(collector.sorties.GAME)
+                provide { engine.memory.Known.Countries(countries) } { launch.read(at, KIND_CHANGES) }
+                assert launch.went is .Some(.Ok(_))
+                let (kept, read) = (engine.air.RaidLaunchInputsRows {}, engine.air.RaidLaunchInputsRows {})
+                let air = engine.air.VolunteerAir.new()
+                air.prepare(.Some((1, hour.to_u64(), 0)))
+                let ends = engine.air.RaidLaunchInputs.join(launch.known, mut kept)
+                assert ends == engine.air.RaidLaunchInputs.walk(collector.sorties.GAME, { _ => false }, mut read, mut air)
+                assert kept.countries == read.countries && kept.command_power == read.command_power && kept.reservations == read.reservations && kept.archetypes == read.archetypes && kept.aces == read.aces
+                for row in kept.countries { planes += (row.volunteer_stockpile_planes ?? 0).to_u64() }
+                if ends.archetypes is .Unavailable(_) { broken += 1 }
+            }
+            if launch.picture.cost().walked == 0 { quiet += 1 }
+            launch.picture.settled()
+            launch.settled()
+        }
+        assert quiet > 8 && planes > 100 && broken > 10
+        collector.observe.changes.end(watches)
+    }
+}

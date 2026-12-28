@@ -1,0 +1,27 @@
+/// The outline of a glyph as lines and curves.
+namespace glyph.outline
+
+/// Pixels, `y` down.
+@derive(Copy, Eq)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq)
+pub enum Step {
+    Move(Point)
+    Line(Point)
+    Quad(Point, Point)
+    Cubic(Point, Point, Point)
+    Close
+}
+
+pub struct Path { pub steps: Vec<Step> }
+
+pub fn Path.new() -> Path { Path { steps: [] } }
+
+/// The pen of the font readers: pixels as `f32`, `y` up.
+@inline priv fn upright(x: f32, y: f32) -> Point { Point { x: x.to_f64(), y: -(y.to_f64()) } }
+priv fn move_to(mut path: Path, x: f32, y: f32) { path.steps.push(.Move(upright(x, y))) }
+priv fn line_to(mut path: Path, x: f32, y: f32) { path.steps.push(.Line(upright(x, y))) }
+priv fn quad_to(mut path: Path, a: f32, b: f32, x: f32, y: f32) { path.steps.push(.Quad(upright(a, b), upright(x, y))) }
+priv fn cubic_to(mut path: Path, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) { path.steps.push(.Cubic(upright(a, b), upright(c, d), upright(x, y))) }
+priv fn close(mut path: Path) { path.steps.push(.Close) }

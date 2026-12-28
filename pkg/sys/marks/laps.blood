@@ -1,0 +1,74 @@
+/// Where the work of one picture goes, part by part, in the cycles of the thread that makes it: `parts hear 41200 state 9800 ..`, one line for each picture beside its `turn`.
+///
+///     laps.begin(marks.is_on())
+///     hear()
+///     laps.lap(.Hear)                                         // what was worked since the last lap belongs to this part
+///
+/// Whoever makes a part of the picture has laps of its own and is joined by who called it, so that nobody has to be handed those of another. Off they cost a comparison for each part, on one call to the
+/// system, a third of a microsecond.
+namespace sys.marks
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Part {
+    Hear, State, Bars, Pointed, Controls, Hour, Handed, Passed, Ground, Beside, Figures, Table, Told, Card, Page, Menus, Frame, Colours, Lines, Ribbons, Texts, Lists, Names, Settle, Tie, Head
+    Sites, Between, Counters, Panes, Places, Written, Quads, Room, Sheets, Drawn, HandOver, Behind,
+}
+const PARTS: u64 = 38
+fn Part.name(part: Part) -> str {
+    match part {
+        .Hear => "hear", .State => "state", .Bars => "bars", .Pointed => "pointed", .Controls => "controls", .Hour => "hour", .Handed => "handed", .Passed => "passed", .Ground => "ground", .Beside => "beside", .Figures => "figures"
+        .Table => "table", .Told => "told", .Card => "card", .Page => "page", .Menus => "menus", .Frame => "frame", .Colours => "colours", .Lines => "lines", .Ribbons => "ribbons", .Texts => "texts", .Lists => "lists", .Names => "names"
+        .Settle => "settle", .Tie => "tie", .Head => "head", .Sites => "sites", .Between => "between", .Counters => "counters", .Panes => "panes", .Places => "places", .Written => "written", .Quads => "quads", .Room => "room"
+        .Sheets => "sheets", .Drawn => "drawn", .HandOver => "hand-over", .Behind => "behind"
+    }
+}
+
+@derive(Copy)
+pub struct Laps { priv is_on: bool = false, priv at: u64 = 0, priv spent: [u64; 38] = [0u64; 38] }
+
+/// Off, until `begin`.
+pub fn Laps.none() -> Laps { Laps {} }
+/// What this thread has worked so far: in cycles, or in nanoseconds where the system counts none for a thread. Wine counts neither (its times of a thread go in steps of 10 ms), so there it is the clock.
+priv fn worked() -> u64 needs { sys.process.Native } {
+    let cycles = sys.process.Native.thread_cycles()
+    if cycles != 0 { cycles } else if std.os.target() is .Windows { std.perf.now_ns() } else { sys.process.Native.thread_ns() }
+}
+/// From here on it counts. What was counted before is forgotten.
+pub fn Laps.begin(mut laps: Laps, is_on: bool) needs { sys.process.Native } {
+    if !is_on && !laps.is_on { return }
+    laps = Laps { is_on }
+    if is_on { laps.at = worked() }
+}
+pub fn Laps.is_on(laps: Laps) -> bool { laps.is_on }
+/// What was worked since the last lap, or the beginning, belongs to `part`.
+pub fn Laps.lap(mut laps: Laps, part: Part) needs { sys.process.Native } {
+    if !laps.is_on { return }
+    let now = worked()
+    laps.spent[std.arena.Ordinal.index(part)] += now.saturating_sub(laps.at)
+    laps.at = now
+}
+/// Takes over what somebody has counted who was called since the last lap, and goes on where he ended. He begins anew.
+pub fn Laps.join(mut laps: Laps, mut other: Laps) {
+    if !laps.is_on || !other.is_on { return }
+    for at in 0..PARTS { laps.spent[at] += other.spent[at] }
+    laps.at = std.num.max(laps.at, other.at)
+    other = Laps {}
+}
+/// The same for somebody who worked inside of what is counted here as `around` already: his work is taken out of that part.
+pub fn Laps.join_inside(mut laps: Laps, mut other: Laps, around: Part) {
+    if !laps.is_on || !other.is_on { return }
+    let whole: u64 = 0
+    for at in 0..PARTS {
+        laps.spent[at] += other.spent[at]
+        whole += other.spent[at]
+    }
+    let place = std.arena.Ordinal.index(around)
+    laps.spent[place] = laps.spent[place].saturating_sub(whole)
+    other = Laps {}
+}
+/// The parts that cost something.
+pub fn Laps.told(laps: Laps) -> str {
+    let out = "parts"
+    for at in 0..PARTS { if laps.spent[at] != 0 { out.push(" ${std.arena.Ordinal.of<Part>(at).name()} ${laps.spent[at]}") } }
+    out
+}

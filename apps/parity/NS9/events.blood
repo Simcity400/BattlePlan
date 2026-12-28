@@ -1,0 +1,256 @@
+/// Seeded random simulator event rows and invariant checks.
+namespace parity_ns9
+
+priv struct Rng { state: u64 }
+@overflow(wrap)
+priv fn Rng.next(mut rng: Rng) -> u64 {
+    let x = rng.state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    rng.state = x
+    x
+}
+priv fn Rng.below(mut rng: Rng, limit: u64) -> u64 { rng.next() % limit }
+
+priv fn design_of(name: str, hull: str) -> naval.setup.Design {
+    let design = game.json.Serde.blank<naval.setup.Design>()
+    design.name = name.clone()
+    design.hull = hull.clone()
+    design
+}
+priv fn fleet_of(tag: str, hull: str, ships: u32) -> naval.setup.Side {
+    let nation = game.json.Serde.blank<naval.setup.Nation>()
+    nation.tag = tag.clone()
+    nation.designs.push(design_of("Ship", hull))
+    nation.forces.push(naval.setup.TaskForce { name: "1", ships: [naval.setup.Group.fresh(0, ships, naval.setup.TRAINED)], ..naval.setup.TaskForce.usual() })
+    let side = naval.setup.Side.usual()
+    side.nations.push(nation)
+    side
+}
+priv fn battle_of(own: u32, enemy: u32) -> naval.setup.Setup {
+    naval.setup.Setup { sides: [fleet_of("GER", "cruiser", own), fleet_of("ENG", "cruiser", enemy)], ..naval.setup.Setup.usual() }
+}
+priv fn catalogue_of() -> naval.setup.Catalogue {
+    let cruiser = game.json.Serde.blank<naval.setup.Hull>()
+    cruiser.item.key = "cruiser"
+    cruiser.role = .Screen
+    let carrier = game.json.Serde.blank<naval.setup.Hull>()
+    carrier.item.key = "carrier"
+    carrier.role = .Carrier
+    naval.setup.Catalogue {
+        years: [1939, 1936]
+        hulls: [cruiser, carrier]
+        enemies: [("Fleet A", fleet_of("GER", "cruiser", 3)), ("Fleet B", fleet_of("ENG", "cruiser", 4))]
+        ..naval.setup.Catalogue.usual()
+    }.finish()
+}
+
+@overflow(wrap)
+priv fn fnv_push(mut hash: u64, trace: bool, text: str) needs { std.sys.Stdio } {
+    if trace { outln(game.json.to_text(text)) }
+    let bytes: [u8] = text
+    for byte in bytes { hash = (hash ^ byte.to_u64()).wrapping_mul(0x00000100000001b3) }
+}
+priv fn hex64(sum: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16 {
+        let at = (sum >> (60 - i * 4)) & 15
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+priv fn check_invariants(sim: settings.simulator.Simulator) fails { Failed } {
+    let light = sim.light()
+    if light.setup() != sim.setup() { fail Failed { message: "light.setup differs from sim.setup" } }
+    if light.editions() != sim.editions() { fail Failed { message: "light.editions differs" } }
+    if light.view() != sim.view() { fail Failed { message: "light.view differs" } }
+    if light.shelf().value() != sim.shelf().value() { fail Failed { message: "light.shelf differs" } }
+    let view = sim.view()
+    let setup = sim.setup()
+    for side: u64 in 0..2 {
+        let nations = setup.sides[side].nations.len()
+        if view.nation[side] > nations.saturating_sub(1) { fail Failed { message: "view.nation out of bounds" } }
+        let designs: u64 = if view.nation[side] < nations { setup.sides[side].nations[view.nation[side]].designs.len() } else { 0 }
+        let limit = designs.saturating_sub(1)
+        if view.design[side] > limit { fail Failed { message: "view.design out of bounds (${view.design[side]} > $limit)" } }
+    }
+}
+
+fn run_events(seed: u64, count: u64, trace: bool) needs { std.sys.Stdio } fails { Failed } {
+    let rng = Rng { state: if seed == 0 { 0x9e3779b97f4a7c15 } else { seed } }
+    let sim = settings.simulator.Simulator.new(settings.simulator.Shelf.new())
+    let pending_read: Option<settings.machine.Token> = .None
+    let pending_fight: Option<settings.machine.Token> = .None
+    let pending_search: Option<settings.machine.Token> = .None
+    let pending_list: Option<settings.machine.Token> = .None
+    let pending_sail: Vec<(settings.machine.Token, u8, bool)> = []
+    let pending_taken: Vec<(settings.machine.Token, bool, u8, bool)> = []
+    let pending_write: Option<settings.machine.Token> = .None
+    let hash: u64 = 0xcbf29ce484222325
+    let applied: u64 = 0
+    let refused: u64 = 0
+
+    let follow_effects = sim.follow(.None)
+    for eff in move follow_effects { if eff is .Read { token, .. } { pending_read = .Some(token) } }
+
+    for step in 0..count {
+        let prev_any = sim.editions().any
+        let kind = rng.below(32)
+        let event_opt: Option<settings.simulator.SimulatorEvent> = .None
+        let answer_opt: Option<settings.simulator.SimulatorAnswer> = .None
+
+        if kind == 0 && pending_read is .Some(tok) {
+            pending_read = .None
+            answer_opt = .Some(if rng.below(5) == 0 { .Read { token: tok, result: .Err("io error") } } else { .Read { token: tok, result: .Ok(catalogue_of()) } })
+        } else if kind == 1 {
+            event_opt = .Some(.Retry)
+        } else if kind == 2 {
+            event_opt = .Some(.Tab(settings.simulator.Tab.ALL[rng.below(4)]))
+        } else if kind == 3 {
+            event_opt = .Some(.Panel(if rng.below(3) == 0 { .None } else { .Some((rng.below(2).to_u8(), settings.simulator.Panel.ALL[rng.below(8)])) }))
+        } else if kind == 4 {
+            event_opt = .Some(.Nation(settings.simulator.Spot { side: rng.below(3).to_u8(), at: rng.below(4) }))
+        } else if kind == 5 {
+            event_opt = .Some(.Design(settings.simulator.Spot { side: rng.below(3).to_u8(), at: rng.below(5) }))
+        } else if kind == 6 {
+            event_opt = .Some(.Hour(if rng.below(2) == 0 { .None } else { .Some(rng.below(10)) }))
+        } else if kind == 7 || kind == 8 {
+            let own = (rng.below(12) + 1).to_u32()
+            let foe = (rng.below(12) + 1).to_u32()
+            let drag_step: Option<str> = if kind == 7 { .Some("slider") } else { .None }
+            event_opt = .Some(.Change(settings.simulator.NewSetup { setup: battle_of(own, foe), step: drag_step }))
+        } else if kind == 9 {
+            event_opt = .Some(.Undo)
+        } else if kind == 10 {
+            event_opt = .Some(.Redo)
+        } else if kind == 11 {
+            event_opt = .Some(.New)
+        } else if kind == 12 {
+            event_opt = .Some(.Country(settings.simulator.NavyAsked { side: rng.below(2).to_u8(), ally: rng.below(2) == 0, tag: "ITA", year: 1939 }))
+        } else if kind == 13 && pending_sail.len() > 0 {
+            let (tok, side, ally) = pending_sail.try_pop() ?? (settings.machine.Token { number: 0 }, 0u8, false)
+            answer_opt = .Some(.Sailed { token: tok, side, ally, result: .Ok(naval.setup.Navy { tag: "ITA", year: 1939, side: fleet_of("ITA", "cruiser", 2), admirals: [], notes: [] }) })
+        } else if kind == 14 {
+            event_opt = .Some(.Enemy(rng.below(3)))
+        } else if kind == 15 {
+            event_opt = .Some(.Run)
+        } else if kind == 16 && pending_fight is .Some(tok) {
+            if rng.below(2) == 0 {
+                let rep = game.json.Serde.blank<naval.setup.Report>()
+                rep.sides[0].cost = (rng.below(100) + 1).to_f64()
+                answer_opt = .Some(.Fought { token: tok, report: rep })
+            } else {
+                pending_fight = .None
+                answer_opt = .Some(.Ended { token: tok, failed: if rng.below(4) == 0 { .Some("stopped") } else { .None } })
+            }
+        } else if kind == 17 {
+            event_opt = .Some(.Search)
+        } else if kind == 18 && pending_search is .Some(tok) {
+            if rng.below(2) == 0 {
+                let prog = naval.setup.Progress.usual()
+                prog.best.push(naval.setup.Found { side: fleet_of("GER", "cruiser", 7), score: naval.setup.Score.usual(), against: [], changes: [], experience: 0 })
+                answer_opt = .Some(.Searched { token: tok, progress: prog })
+            } else {
+                pending_search = .None
+                answer_opt = .Some(.Ended { token: tok, failed: .None })
+            }
+        } else if kind == 19 {
+            event_opt = .Some(if rng.below(2) == 0 { .UseFound(0) } else { .Stop })
+        } else if kind == 20 {
+            let choice = rng.below(3)
+            event_opt = .Some(if choice == 0 { .Compare } else if choice == 1 { .Uncompare(0) } else { .UseCompared(0) })
+        } else if kind == 21 {
+            let names: [str; 4] = ["Alpha", "Beta", "Gamma", "  "]
+            event_opt = .Some(.Save(names[rng.below(4)].clone()))
+        } else if kind == 22 {
+            event_opt = .Some(if rng.below(2) == 0 { .Load(rng.below(3)) } else { .Delete(rng.below(3)) })
+        } else if kind == 23 {
+            if rng.below(2) == 0 {
+                let hull = if rng.below(2) == 0 { "cruiser" } else { "unknown_hull" }
+                answer_opt = .Some(.Unpacked(.Ok(.Design(design_of("Imported", hull)))))
+            } else {
+                answer_opt = .Some(.Unpacked(.Err(.Damaged { why: "bad" })))
+            }
+        } else if kind == 24 && pending_write is .Some(tok) {
+            pending_write = .None
+            event_opt = .Some(.Write(if rng.below(4) == 0 { .NotWritten(tok, "disk full") } else { .Written(tok) }))
+        } else if kind == 25 {
+            event_opt = .Some(.Write(.Retry))
+        } else if kind == 26 {
+            let sub = rng.below(4)
+            event_opt = .Some(if sub == 0 { .Import("BPN1.x") } else if sub == 1 { .ShareBattle } else if sub == 2 { .ShareFleet(rng.below(2).to_u8()) } else { .ShareDesign(settings.simulator.Spot { side: rng.below(2).to_u8(), at: rng.below(2) }) })
+        } else if kind == 27 {
+            let hunt = sim.hunt().to_owned()
+            hunt.fleets = (100 + rng.below(5) * 100).to_u32()
+            event_opt = .Some(.Hunt(hunt))
+        } else if kind == 28 {
+            let rec = settings.campaigns.RecordingId { text: if rng.below(2) == 0 { "rec-a" } else { "rec-b" } }
+            let src: Option<view settings.campaigns.RecordingId> = .Some(rec)
+            let followed = sim.follow(src)
+            for eff in move followed { if eff is .Read { token, .. } { pending_read = .Some(token) } }
+            event_opt = .Some(.List(settings.simulator.ListAsked { branch: 1, hour: (rng.below(5) + 1).to_i32() }))
+        } else if kind == 29 && pending_list is .Some(tok) {
+            pending_list = .None
+            answer_opt = .Some(.Listed { token: tok, result: .Ok(naval.setup.Recorded { branch: 1, hour: 3, ..naval.setup.Recorded.usual() }) })
+        } else if kind == 30 {
+            event_opt = .Some(if rng.below(2) == 0 { .TakeFleets(settings.simulator.FleetsAsked { side: rng.below(2).to_u8(), ally: rng.below(2) == 0, ids: [1, 2] }) } else { .TakeBattle(settings.simulator.BattleAsked { battle: 0, hour: 3 }) })
+        } else if kind == 31 && pending_taken.len() > 0 {
+            let (tok, is_battle, side, ally) = pending_taken.try_pop() ?? (settings.machine.Token { number: 0 }, false, 0u8, false)
+            let taken: settings.simulator.Taken = if is_battle { .Battle(battle_of(2, 3)) } else { .Fleets { side, ally, held: fleet_of("FRA", "cruiser", 2) } }
+            answer_opt = .Some(.Taken { token: tok, result: .Ok(taken) })
+        } else {
+            answer_opt = .Some(.NotPacked(.Damaged { why: "pack" }))
+        }
+
+        let outcome: Result<Vec<settings.simulator.SimulatorEffect>, settings.machine.Undone> = if move event_opt is .Some(ev) {
+            // Verify SimulatorEvent JSON round-trip on every event.
+            let encoded = game.json.to_text(ev)
+            let decoded = game.json.from_bytes<settings.simulator.SimulatorEvent>(encoded) catch { unread => fail Failed { message: "event json roundtrip: ${unread.text()}" } }
+            if decoded != ev { fail Failed { message: "event json mismatch at step $step" } }
+            try sim.step(ev)
+        } else if move answer_opt is .Some(ans) {
+            try sim.answer(move ans)
+        } else {
+            .Err(.Unchanged)
+        }
+
+        match move outcome {
+            .Ok(effects) => {
+                applied += 1
+                fnv_push(mut hash, trace, "ok:${effects.len()}:")
+                for eff in move effects {
+                    match move eff {
+                        .Read { token, .. } => { pending_read = .Some(token); fnv_push(mut hash, trace, "R") }
+                        .Sail { token, side, ally, .. } => { pending_sail.push((token, side, ally)); fnv_push(mut hash, trace, "S") }
+                        .List { token, .. } => { pending_list = .Some(token); fnv_push(mut hash, trace, "L") }
+                        .TakeFleets { token, side, ally, .. } => { pending_taken.push((token, false, side, ally)); fnv_push(mut hash, trace, "TF") }
+                        .TakeBattle { token, .. } => { pending_taken.push((token, true, 0, false)); fnv_push(mut hash, trace, "TB") }
+                        .Fight { token, .. } => { pending_fight = .Some(token); fnv_push(mut hash, trace, "F") }
+                        .Search { token, .. } => { pending_search = .Some(token); fnv_push(mut hash, trace, "Q") }
+                        .Stop { .. } => { fnv_push(mut hash, trace, "X") }
+                        .Unpack(_) => { fnv_push(mut hash, trace, "U") }
+                        .Pack(_) => { fnv_push(mut hash, trace, "P") }
+                        .Write(write) => {
+                            // What is written is the shelf as it stands, every word of it.
+                            if write.document != sim.shelf().value() { fail Failed { message: "step $step writes another document than the shelf holds" } }
+                            pending_write = .Some(write.token)
+                            fnv_push(mut hash, trace, "W${game.json.to_text(write.document)}")
+                        }
+                    }
+                }
+            }
+            .Err(undone) => {
+                refused += 1
+                fnv_push(mut hash, trace, match undone { .Refused { why } => "err:$why", .Stale => "stale", .NotNow => "notnow", .Unchanged => "same" })
+            }
+        }
+        if sim.editions().any < prev_any { fail Failed { message: "editions.any went backwards" } }
+        let _ = pending_list
+        let _ = pending_taken
+        check_invariants(sim)?
+    }
+    outln("EVENTS\tseed=$seed\tsteps=$count\tapplied=$applied\trefused=$refused\tdigest=${hex64(hash)}")
+}

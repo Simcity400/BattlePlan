@@ -1,0 +1,183 @@
+/// The examples of the signatures, as those who run the turn, draw the map and speak for agents write them. They are never run, because the
+/// windows need a card and a campaign: the compiler looks into a signature only once somebody calls it.
+namespace app.details
+
+/// Uses a value up that nobody made. It never comes back, as nobody ever comes here.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
+/// An answer that an example would look at. No `assert`: that is a way out on which the windows would have to be closed.
+priv fn look_at(_answer: bool) {}
+
+priv layer Letters: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { sys.missing() }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { sys.missing() }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { sys.missing() }
+}
+priv layer PlainLetters: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { sys.missing() }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { sys.missing() }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { sys.missing() }
+}
+priv layer Pictures: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { sys.missing() }
+    fn is_coming(handle: str, size: [u32; 2]) -> bool { sys.missing() }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sys.missing() }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { sys.missing() }
+    fn revision() -> u64 { sys.missing() }
+    fn invalidation_revision() -> u64 { sys.missing() }
+}
+priv layer Unheard: value.missing.Met {
+    fn met(data: str, reason: str, cause: Option<value.missing.Cause>, hour: Option<i32>) {}
+    fn subject() -> str { "" }
+}
+priv layer NoGame: facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { sys.missing() }
+    fn withheld(key: str) -> Option<str> { sys.missing() }
+    fn scripted(key: str) -> Option<str> { sys.missing() }
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { sys.missing() }
+    fn elided(key: str) -> Option<str> { sys.missing() }
+    fn holds_text(key: str) -> bool { sys.missing() }
+    fn archetype(equipment: str) -> Result<Option<str>, str> { sys.missing() }
+    fn category(equipment: str) -> Result<Option<str>, str> { sys.missing() }
+    fn design_picture(query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { sys.missing() }
+    fn declares_sprite(name: str) -> Result<bool, str> { sys.missing() }
+    fn first_hour() -> Option<i32> { sys.missing() }
+    fn define(group: str, name: str) -> Result<i32, str> { sys.missing() }
+}
+
+test "every signature of the windows can be called as its example says" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory, std.Unsafe, Letters, PlainLetters, Pictures, Unheard, NoGame } { every_example() }
+    }
+}
+
+priv fn every_example() needs { record.file.Reading, std.tasks.Tasks, wgpu.Gpu, std.Unsafe, draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, facts.kit.Content, sys.maths.C, sys.maths.C64 } {
+    let windows = DetailWindows.new()
+    let campaign: campaign.open.Campaign = sys.missing()
+    let card: wgpu.Card = sys.missing()
+    let app: settings.app.App = sys.missing()
+    let look: app.bars.Look = sys.missing()
+    let given = Given { app, room: draw.marks.Rect.of(0.0, 0.0, 1280.0, 800.0), is_shown: true, map: draw.marks.Key.of("map"), map_stand: .Here, countries: 1 }
+    a_turn(mut windows, given, campaign, look)
+    beside(mut windows, mut card)
+    let has_filled = try filled(mut windows, given, look, card)
+    look_at(has_filled is .Ok(_))
+    let drawn = try on_the_card(mut windows, given, look, card)
+    look_at(drawn is .Ok(_))
+    for_agents(mut windows, given, campaign)
+    windows.begin_anew()
+    windows.lose_card()
+    windows.close()
+    swallow(move campaign)
+    swallow(move card)
+}
+
+/// A7, one turn up to what is drawn.
+priv fn a_turn(mut windows: DetailWindows, given: Given, campaign: campaign.open.Campaign, look: app.bars.Look) needs { record.file.Reading, std.tasks.Tasks, draw.text.Measure, value.missing.Met, facts.kit.Content, sys.maths.C, sys.maths.C64 } {
+    let router = ui.route.Router.new()
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    let wishes: Vec<app.bars.Wish> = []
+    windows.put_layers(given, mut layers)
+    router.turn(layers, [], 1.0, mut told)
+    windows.hear(told, given, look, router, 1.0, mut wishes)
+    // A row of a widget was pressed.
+    let open = widget.family.Open { window: Kind.Faction.window(), subject: "faction#12" }
+    windows.open(open, OpenedFrom { placement: .Some(settings.pages.PlacementId { number: 7 }), at: .Some(draw.marks.Rect.of(10.0, 20.0, 200.0, 44.0)) }, given, mut wishes)
+    let is_rewritten = windows.read(given, campaign, 0, .None)
+    look_at(is_rewritten)
+    windows.show(given, look, router, 1.0, 0.016, mut wishes) { _, _, whom => match whom {
+        .Slot(slot) => .Some(CountryNamed { name: "Country $slot" })
+        .Tag(tag) => .Some(CountryNamed { name: tag.clone(), art: .Some("flag/1/$tag") })
+    } }
+    // The game's windows of battles.
+    for at in 0..windows.battle_count() {
+        let answer = battle_picture(windows.battle_ask(at))
+        windows.battle_answered(at, move answer)
+    }
+    look_at(windows.borrow() is .Show)
+    if windows.lend() is .Some(lend) { look_at(lend.is_at_sea && lend.sample.playing) }
+    while windows.next_sea() is .Some(ask) {
+        let still = SeaStill { size: ask.size, rgba: [] }
+        windows.sea_drawn(ask, .Ok(.Some(move still)))
+    }
+    look_at(windows.next_turn(1.0) is .Some(_) || windows.cursor(router) is .Some(_) || windows.with_keys(router) is .Some(_))
+}
+/// A7, in between the windows and M23's: here a window of the game that has just begun to read.
+priv fn battle_picture(ask: BattleAsk) -> BattleAnswer {
+    let is_pressed = ask.pointer is .Some(pointer) && !pointer.presses.is_empty()
+    match ask.combat {
+        .Land(_) => BattleAnswer { note: .Some(.Busy), closes: is_pressed }
+        .Naval(_) | .NavalResult(_) => BattleAnswer { shown: .Some((ask.hour, ask.sequence)), extent: .Some([1080.0, 709.0]) }
+    }
+}
+
+/// A7: what goes to the task beside the frames and comes back.
+priv fn beside(mut windows: DetailWindows, mut card: wgpu.Card) needs { wgpu.Gpu } {
+    while windows.next_job(.None) is .Some(job) {
+        look_at(job.needs_files())
+        let done: Done = sys.missing()
+        if windows.wants(job.question.ticket) {
+            let taken = try windows.take(move done, mut card)
+            look_at(taken is .Ok(_))
+        } else {
+            done.discard()
+        }
+    }
+}
+
+/// A7: the windows of the game that stand by themselves, between `show` and `build`.
+priv fn filled(mut windows: DetailWindows, given: Given, look: app.bars.Look, card: wgpu.Card) needs { wgpu.Gpu, facts.kit.Content, value.missing.Met, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let (router, ring, frame) = (ui.route.Router.new(), wgpu.Ring.new(), draw.Frame.new())
+    let wishes: Vec<app.bars.Wish> = []
+    let done = try windows.fill_games(given, .None, look, router, card, .Bgra8Unorm, 1.0, mut ring, mut frame, mut wishes)
+    look_at(!wishes.is_empty())
+    frame.close(mut ring)
+    ring.close()
+    done?
+}
+/// A7: the sheets and what lies between them.
+priv fn on_the_card(mut windows: DetailWindows, given: Given, look: app.bars.Look, card: wgpu.Card) needs { wgpu.Gpu, std.tasks.Tasks, draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let router = ui.route.Router.new()
+    windows.build(given, look, router)
+    let store: draw.card.Store = sys.missing()
+    let ring: wgpu.Ring = sys.missing()
+    let frame: draw.Frame = sys.missing()
+    let text: glyph.Text = sys.missing()
+    let refused = try windows.send(mut store, card, mut ring, mut frame, text)
+    look_at(refused is .Ok(_))
+    let steps: Vec<draw.card.Step> = []
+    let news: Vec<draw.card.News> = []
+    windows.steps(100, mut steps, mut news)
+    for step in steps {
+        if step is .Other { number, .. } {
+            if windows.paint(number, card, mut frame) { continue }
+            let .Some(own) = windows.pane(number) else { continue }
+            match own.pane { .Map(id) | .Battle(id) => look_at(id.number > 0 && own.area.width() > 0), .Game(_) | .Tip(_) => () }
+        }
+    }
+    let spoken = ui.spoken.Page.new()
+    windows.say(mut spoken, given, given.room, router)
+    swallow(move store)
+    swallow(move ring)
+    swallow(move frame)
+    swallow(move text)
+}
+
+/// A6 and A7: what agents, scripts and readers ask, and the card of a battle at sea.
+priv fn for_agents(mut windows: DetailWindows, given: Given, campaign: campaign.open.Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    look_at(windows.is_playing() || windows.is_moving() || windows.is_gliding() || windows.is_typing())
+    look_at(windows.opening(given) is .Some(_) || windows.take_announcement() is .Some(_) || windows.waiting_for(false).is_empty())
+    look_at(windows.bytes().0 > 0)
+    if windows.window_at(draw.marks.Point { x: 5.0, y: 5.0 }) is .Some(id) {
+        look_at(windows.place_of(id, .Fold(.Course)) is .Some(_) && windows.texts_of(id).is_empty())
+        look_at(windows.adjust(draw.acts.DetailAct.Scrub.key(id.number), 1))
+        look_at(draw.acts.DetailAct.Region(draw.acts.region_of("option:0/event_option_entry.Name")).key(id.number) == draw.marks.Key.of("window"))
+    }
+    let rows: Vec<widget.core.TipRow> = [row.clone() for row in windows.battle_lines(campaign, 0, "naval:7@12.3", 60_812_344)]
+    look_at(rows.is_empty())
+    if Kind.named("battle:land") is .Some(kind) {
+        look_at(kind.title() == "Land Battle" && kind.is_of_game() && kind.size().0 > 0.0 && kind.fit() is .Centred && kind.stops_clock() && kind.clock(.Playhead) is .Fixed)
+    }
+    look_at(withheld(false).is_empty())
+    for part in draw.acts.BattlePart.all(true) { look_at(part.saved(true) == "naval.Ships" && part.choices().is_empty() && part.is_open_at_first()) }
+}

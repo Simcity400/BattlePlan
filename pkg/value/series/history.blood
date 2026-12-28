@@ -1,0 +1,262 @@
+/// One line of a series. Hours count from the series' first one.
+namespace value.series
+
+/// From hour `at` on the line holds `reading`.
+@derive(Copy, Eq)
+pub struct Point { pub at: u32, pub reading: Reading }
+
+/// The changes of a line up to hour `filled`. Every 16, 64, 256, .. hours have their summary. The hours before the changes
+/// may stand there as summaries only: a window.
+pub struct History {
+    priv window: Option<Window>
+    /// What the line held before the first change.
+    priv enter: Option<Point>
+    priv points: Vec<Packed>
+    /// Readings that are too large for `Packed`.
+    priv wide: Vec<Reading>
+    priv filled: u64
+    /// Of the last hours, which do not make a whole step yet.
+    priv open: Summary
+    /// Of each whole step: 16 hours first, four times as many in each list after it.
+    priv steps: Vec<Vec<Summary>>
+    /// The hour at which the changes begin. Steps before it are not kept.
+    priv edge: u64
+}
+priv const STEP: u64 = 16
+priv const FAN: u64 = 4
+
+/// Sixteen bytes a change: a chart may hold a line that changes in every hour of a campaign. `head` has the kind in its
+/// lowest three bits, then five of the scale, then the reason.
+@derive(Copy)
+priv struct Packed { at: u32, head: u32, units: i64 }
+priv const WIDE: u32 = 7
+priv fn pack(mut wide: Vec<Reading>, point: Point) -> Packed {
+    match point.reading {
+        .Figure { x, bound, reason } => {
+            let kind: u32 = if bound is .Some(known) { if known is .Partial { 1 } else { 2 } } else { 0 }
+            if reason < 0x100_0000 { if (try x.units().to_i64()) is .Ok(units) { return Packed { at: point.at, head: kind | (x.scale().to_u32() << 3) | (reason << 8), units } } }
+        }
+        .Missing { gap, reason } => {
+            let kind: u32 = match gap { .Pending => 3, .NotRecorded => 4, .NotApplicable => 5 }
+            if reason < 0x100_0000 { return Packed { at: point.at, head: kind | (reason << 8), units: 0 } }
+        }
+    }
+    wide.push(point.reading)
+    Packed { at: point.at, head: WIDE, units: (wide.len() - 1).to_i64() }
+}
+priv fn unpack(wide: [Reading], packed: Packed) -> Point {
+    let reason = packed.head >> 8
+    let kind = packed.head & 7
+    if kind == WIDE { return Point { at: packed.at, reading: wide[packed.units.to_u64()] } }
+    if kind >= 3 { return Point { at: packed.at, reading: .Missing { gap: match kind { 3 => .Pending, 4 => .NotRecorded, _ => .NotApplicable }, reason } } }
+    let bound: Option<value.Bound> = match kind { 0 => .None, 1 => .Some(.Partial), _ => .Some(.AtLeast) }
+    let x = value.number.Fixed.from_i64(packed.units, ((packed.head >> 3) & 31).to_u8()) ?? value.number.Fixed.ZERO
+    Point { at: packed.at, reading: .Figure { x, bound, reason } }
+}
+
+pub fn History.new() -> History { History { window: .None, enter: .None, points: [], wide: [], filled: 0, open: Summary.EMPTY, steps: [], edge: 0 } }
+/// A line whose changes begin where `window` ends; `enter` is what it holds there.
+pub fn History.after_window(move window: Window, enter: Option<Point>) -> History {
+    let edge = window.end()
+    let held: Option<Point> = if enter is .Some(point) { if point.at.to_u64() < edge { .Some(point) } else { .None } } else { .None }
+    History { window: .Some(move window), enter: held, points: [], wide: [], filled: edge, open: Summary.EMPTY, steps: [], edge }
+}
+pub fn History.window(history: History) -> Option<view Window> { if history.window is .Some(window) { .Some(window) } else { .None } }
+/// The hours that are known.
+pub fn History.filled(history: History) -> u64 { history.filled }
+/// How many changes there are.
+pub fn History.len(history: History) -> u64 { history.points.len() }
+pub fn History.is_empty(history: History) -> bool { history.points.is_empty() }
+pub fn History.point(history: History, at: u64) -> Point { unpack(history.wide, history.points[at]) }
+/// The last change, or what the line held before the first one.
+pub fn History.last(history: History) -> Option<Point> { if history.points.is_empty() { history.enter } else { .Some(history.point(history.points.len() - 1)) } }
+
+/// Why a change was not taken: it does not come after the last one, or its hour has already been filled.
+@derive(Copy, Eq)
+pub enum PushError { OutOfOrder, Past }
+/// The hours before it hold what the line held until then.
+pub fn History.push(mut history: History, point: Point) fails { PushError } {
+    if history.last() is .Some(last) { if point.at <= last.at { fail PushError.OutOfOrder } }
+    if point.at.to_u64() < history.filled { fail PushError.Past }
+    history.fill(point.at.to_u64())
+    let packed = pack(mut history.wide, point)
+    history.points.push(packed)
+}
+/// Holds the last reading until hour `to`.
+pub fn History.fill(mut history: History, to: u64) {
+    let end = std.num.min(to, std.u32.MAX.to_u64())
+    let held = Summary.held(if history.last() is .Some(last) { .Some(last.reading) } else { .None })
+    while history.filled < end {
+        let until = std.num.min(end, (history.filled / STEP + 1) * STEP)
+        history.open = history.open.then(held)
+        history.filled = until
+        if until % STEP == 0 {
+            close_step(mut history.steps, history.open, history.edge)
+            history.open = Summary.EMPTY
+        }
+    }
+}
+/// The first step kept in a list.
+priv fn first_step(edge: u64, level: u64) -> u64 { edge / step_hours(level) }
+priv fn step_hours(level: u64) -> u64 { STEP << (2 * level) }
+priv fn close_step(mut steps: Vec<Vec<Summary>>, step: Summary, edge: u64) {
+    let (level, whole) = (0u64, step)
+    loop {
+        if steps.len() == level { steps.push([]) }
+        steps[level].push(whole)
+        let end = first_step(edge, level) + steps[level].len()
+        if end % FAN != 0 { return }
+        // The first of the longer steps may begin before the edge; it is never asked for.
+        whole = Summary.EMPTY
+        for at in steps[level].len().saturating_sub(FAN)..steps[level].len() { whole = whole.then(steps[level][at]) }
+        level += 1
+    }
+}
+
+/// How many changes come before `hour`, with it when `included`.
+priv fn changes_until(points: [Packed], hour: u64, included: bool) -> u64 {
+    let (low, high) = (0u64, points.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let at = points[middle].at.to_u64()
+        if at < hour || (included && at == hour) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// The change that holds at an hour.
+pub fn History.at(history: History, hour: u64) -> Option<Point> { if hour >= history.filled || hour < history.edge { .None } else { history.holding(hour) } }
+priv fn History.holding(history: History, hour: u64) -> Option<Point> {
+    let before = changes_until(history.points, hour, true)
+    if before == 0 { history.enter } else { .Some(history.point(before - 1)) }
+}
+/// The next change after an hour.
+pub fn History.after(history: History, hour: u64) -> Option<Point> {
+    let next = changes_until(history.points, hour, true)
+    if next < history.points.len() { .Some(history.point(next)) } else { .None }
+}
+/// The last change before an hour.
+pub fn History.before(history: History, hour: u64) -> Option<Point> {
+    let before = changes_until(history.points, hour, false)
+    if before > 0 { .Some(history.point(before - 1)) } else { .None }
+}
+
+/// Hours that hold one reading, `until` not included. Every change begins a run, also one to an equal reading.
+@derive(Copy, Eq)
+pub struct Run { pub from: u64, pub until: u64, pub reading: Option<Reading> }
+pub fn History.runs(history: History, from: u64, until: u64, each: Run -> ()) {
+    let at = std.num.max(from, history.edge)
+    let end = std.num.min(until, history.filled)
+    if at >= end { return }
+    let next = changes_until(history.points, at, true)
+    let reading: Option<Reading> = if history.holding(at) is .Some(point) { .Some(point.reading) } else { .None }
+    while next < history.points.len() && history.points[next].at.to_u64() < end {
+        let point = history.point(next)
+        each(Run { from: at, until: point.at.to_u64(), reading })
+        at = point.at.to_u64()
+        reading = .Some(point.reading)
+        next += 1
+    }
+    each(Run { from: at, until: end, reading })
+}
+
+/// What the hours from `from` to `until` come to. Those of a window count by its whole steps.
+pub fn History.range(history: History, from: u64, until: u64) -> Summary {
+    let end = std.num.min(until, history.filled)
+    if from >= end { return Summary.EMPTY }
+    let head = if history.window is .Some(window) { window.span(from, std.num.min(end, window.end())) } else { Summary.EMPTY }
+    head.then(history.changes_come_to(std.num.max(from, history.edge), end))
+}
+/// The same for step `at` of 2^`shift` hours.
+pub fn History.bucket(history: History, shift: u32, at: u64) -> Summary {
+    let hours = 1u64 << std.num.min(shift, 31).to_u64()
+    let from = at.checked_mul(hours) catch { std.Overflow {} => return Summary.EMPTY }
+    history.range(from, from.saturating_add(hours))
+}
+priv fn History.changes_come_to(history: History, from: u64, until: u64) -> Summary {
+    let sum = Summary.EMPTY
+    let at = from
+    while at < until {
+        let level = history.longest_step(at, until)
+        if level is .Some(own) {
+            sum = sum.then(history.steps[own][at / step_hours(own) - first_step(history.edge, own)])
+            at += step_hours(own)
+        } else {
+            let end = std.num.min(until, (at / STEP + 1) * STEP)
+            history.runs(at, end, { run => sum = sum.then(Summary.held(run.reading)) })
+            at = end
+        }
+    }
+    sum
+}
+/// The list with the longest whole step that begins at `at` and ends by `until`.
+priv fn History.longest_step(history: History, at: u64, until: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for level in 0..history.steps.len() {
+        let hours = step_hours(level)
+        if at % hours != 0 || at + hours > until || at / hours >= first_step(history.edge, level) + history.steps[level].len() { break }
+        best = .Some(level)
+    }
+    best
+}
+
+/// Hours that are known only as summaries of 2^`shift` hours each, from step `first` on.
+pub struct Window {
+    priv shift: u32
+    priv first: u64
+    priv sums: Vec<Summary>
+    /// Of two steps each, of four, and so on.
+    priv longer: Vec<Vec<Summary>>
+    priv exact: Option<Extents>
+}
+/// The lowest and the highest figure of each step, as they were recorded.
+@derive(Eq)
+pub struct Extents { pub scale: value.number.Scale, pub units: Vec<(i64, i64)> }
+pub fn Window.new(shift: u32, first: u64, move sums: Vec<Summary>, move exact: Option<Extents>) -> Window {
+    let longer: Vec<Vec<Summary>> = []
+    let below = sums.clone()
+    while below.len() > 1 {
+        let up: Vec<Summary> = []
+        for at in 0..(below.len() + 1) / 2 { up.push(if 2 * at + 1 < below.len() { below[2 * at].then(below[2 * at + 1]) } else { below[2 * at] }) }
+        below = up.clone()
+        longer.push(up)
+    }
+    Window { shift, first, sums, longer, exact }
+}
+pub fn Window.shift(window: Window) -> u32 { window.shift }
+pub fn Window.first(window: Window) -> u64 { window.first }
+pub fn Window.sums(window: Window) -> [Summary] { window.sums }
+pub fn Window.start(window: Window) -> u64 { window.first << window.shift.to_u64() }
+pub fn Window.end(window: Window) -> u64 { (window.first + window.sums.len()) << window.shift.to_u64() }
+/// The exact lowest and highest figure of a step that has one.
+pub fn Window.extent(window: Window, at: u64) -> Option<(value.number.Fixed, value.number.Fixed)> {
+    let .Some(exact) = window.exact else { return .None }
+    if at >= exact.units.len() || at >= window.sums.len() || !window.sums[at].has_value() { return .None }
+    let .Ok(low) = try exact.scale.fixed(exact.units[at].0) else { return .None }
+    let .Ok(high) = try exact.scale.fixed(exact.units[at].1) else { return .None }
+    .Some((low, high))
+}
+/// Steps `from` to `until` together.
+pub fn Window.fold(window: Window, from: u64, until: u64) -> Summary {
+    let sum = Summary.EMPTY
+    let at = from
+    let end = std.num.min(until, window.sums.len())
+    while at < end {
+        let level: u64 = 0
+        while level < window.longer.len() && at % (2u64 << level) == 0 && at + (2u64 << level) <= end { level += 1 }
+        sum = sum.then(if level == 0 { window.sums[at] } else { window.longer[level - 1][at >> level] })
+        at += 1u64 << level
+    }
+    sum
+}
+priv fn Window.span(window: Window, from: u64, until: u64) -> Summary {
+    let low = std.num.max(from, window.start())
+    let high = std.num.min(until, window.end())
+    if low >= high { return Summary.EMPTY }
+    let hours = 1u64 << window.shift.to_u64()
+    let (whole, end) = ((low + hours - 1) / hours, high / hours)
+    let coarse = Summary { flags: COARSE | BREAK_BEFORE | BREAK_AFTER, ..Summary.EMPTY }
+    if whole >= end { return coarse }
+    let sum = window.fold(whole - window.first, end - window.first)
+    if low % hours != 0 { sum = coarse.then(sum) }
+    if high % hours != 0 { sum.then(coarse) } else { sum }
+}

@@ -1,0 +1,8 @@
+/// Naval battles as plain data: who fights where, what came of it, and the words for both. The simulator, its state, its page and
+/// the battle window stand on it. Nothing here reads the game's files or a recording.
+Package {
+    name: "naval"
+    caps: []
+    ffi: Ffi {}                    // its tests provide codec.zstd.Library and C's maths
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

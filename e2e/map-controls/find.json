@@ -1,0 +1,20 @@
+{
+ "about": "The find window: empty, and with a name typed and its answers",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "before"},
+  ["app", "click", "Search"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "empty"},
+  ["app", "type", "Madrid"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "typed"}
+ ]
+}

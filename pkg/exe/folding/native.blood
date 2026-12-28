@@ -1,0 +1,18 @@
+/// The letters without marks of the native Linux game, whose compiler laid the table into the program's texts as it is.
+namespace exe.folding
+
+/// The same place in both known builds.
+priv const NATIVE_PAIRS: (u32, u32) = (0x3a3bcd4, 0x3a3c2a4)
+priv const NATIVE_DIGEST: str = "77b0661289e0a84df950cd6753e1d8af8ece59bb7717c73b73b89a6910001e9d"
+
+pub fn Table.decode_native(program: exe.program.Program) -> Table fails { exe.Invalid } {
+    let bytes = program.bytes_at(NATIVE_PAIRS.0, (NATIVE_PAIRS.1 - NATIVE_PAIRS.0).to_u64())?
+    exe.build.verify_digest("native diacritic folding table", bytes, NATIVE_DIGEST)?
+    native_pairs(bytes)?
+}
+/// Pairs of a code point and a letter, four bytes each.
+priv fn native_pairs(bytes: [u8]) -> Table fails { exe.Invalid } {
+    if bytes.len() % 8 != 0 { fail invalid("incomplete native character pair") }
+    let pairs: Vec<(u32, u32)> = [(std.bytes.load_u32_le(bytes, i * 8), std.bytes.load_u32_le(bytes, i * 8 + 4)) for i in 0..bytes.len() / 8]
+    Table.from_pairs(pairs)?
+}

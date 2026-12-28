@@ -1,0 +1,182 @@
+/// What a commander's and a faction's window read from the campaign, in the turn that shows it, and what stands there when it has no answer.
+///
+/// Every window has an hour of its own, so each has a board of its own (`campaign.open.Board`). As long as the hour lies in those that an answer holds for, asking is a comparison.
+namespace app.details
+
+/// The one widget on a window's board.
+priv const ASKED: u64 = 1
+priv const OUTSIDE: str = "This date is outside the shown history."
+
+/// Why there is no answer to its questions. `Waits`: something is still being made, so what the window has stays. `Failed`: it can be tried again.
+@derive(Eq)
+priv enum Unanswered { Waits, Missing(str), Failed(str) }
+priv fn unanswered(body: value.body.Body) -> Unanswered {
+    match body {
+        .Picture | .Loading { .. } | .Waiting | .UpdatingAnalytics { .. } | .Held { .. } => .Waits
+        .Failed { failure, .. } => .Failed(if failure.reason is .Some(why) { why.clone() } else { failure.detail.clone() })
+        .Refused(refusal) => .Failed(refusal.detail.clone())
+        .OutsideRecording { .. } => .Missing(OUTSIDE)
+        _ => .Missing(body.reason() ?? value.missing.BLANK)
+    }
+}
+
+/// What the career of a commander is made of, in the order in which `career_read` takes it.
+priv fn career_questions() -> facts.all.Questions {
+    facts.all.Questions {
+        rows: [facts.all.Question { dataset: .LeaderCareer }, facts.all.Question { dataset: .LeaderChoices }, facts.all.Question { dataset: .LeaderCommandNames }]
+        spans: [facts.all.SpansQuestion { dataset: .LeaderCommands }]
+    }
+}
+/// `places`: where the answers to `career_questions` stand among those of the board.
+priv fn career_read(source: campaign.open.Campaign, line: u64, mut given: facts.all.Answers, places: facts.all.Places, subject: str, hour: i32) -> Career needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let .Some(leader) = facts.land.leader_of(subject) else { return Career { state: .Missing(facts.land.INVALID_REFERENCE), dossier: [] } }
+    let (career, choices, formations, history) = (places.rows[0], places.rows[1], places.rows[2], places.spans[0])
+    let own = facts.land.dossier_rows(given.of[career].answer, leader)
+    let career_names = source.names(line, mut given, career, own)?
+    let peers = facts.land.peer_rows(given.of[choices].answer, leader)
+    let choice_names = source.names(line, mut given, choices, peers)?
+    let all: Vec<u32> = [row.to_u32() for row in 0..given.of[formations].answer.keys.len()]
+    let formation_names = source.names(line, mut given, formations, all)?
+    // The history of all commanders is long, so it is taken out of the answer and put back, and not copied.
+    let commands: Result<facts.kit.Spans, value.Reason> = if given.spans[history].missing is .Some(missing) { .Err(value.Reason.of(missing.why)) } else {
+        .Ok(std.mem.replace(mut given.spans[history].spans, facts.kit.Spans { spans: [], gaps: [], reasons: [] }))
+    }
+    let first = source.lines[line].stretches[0].first
+    let made = try facts.land.dossier(subject, hour, first, given.of[career].answer, career_names, given.of[choices].answer, choice_names, commands, given.of[formations].answer, formation_names)
+    match move commands {
+        .Ok(spans) => given.spans[history].spans = move spans
+        .Err(_) => {}
+    }
+    match move made {
+        .Ok(dossier) => Career { state: .Ready, dossier: [move dossier] }
+        .Err(refused) => Career { state: .Missing(refused.why), dossier: [] }
+    }
+}
+
+/// What a window of this kind asks the campaign. No widget of the page need bring it, so whoever holds the campaign has to want it (`Campaign.want`) for as long as the window is open: until then
+/// the window waits. A battle asks nothing of it: what its window tells is read out of its own hours (`battle_own.blood`), for the finding goes through every hour of the campaign.
+/// `subject`: an event asks only as long as not all of its texts were told.
+pub fn Kind.datasets(kind: Kind, subject: str) -> Vec<facts.all.Dataset> {
+    match kind {
+        .Sinking => {
+            let own: Vec<facts.all.Dataset> = [.Naval(.SinkingsLog)]
+            own.append_copy(facts.all.BATTLE_WINDOW.to_vec())
+            own
+        }
+        .Dossier => career_questions().datasets()
+        .Faction => faction_questions().datasets()
+        .Event => if facts.politics.awaited_log(subject) is .Some(log) { [views.politics.event_dataset(log)] } else { [] }
+        _ => []
+    }
+}
+/// Whether what it says is made in the turn, out of names that the game's files give. An event does so only until it has all of its texts.
+fn Held.is_asked_in_turn(h: Held) -> bool { h.kind is .Faction | .Dossier || (h.kind is .Event && facts.politics.awaited_log(h.subject) is .Some(_)) }
+
+// An event that was opened before all of its texts were told.
+
+/// Asks for the texts once more, for as long as the names of the recording go on coming (`DetailWindows.name_anew`). The window appears once it has all of them, or with the reasons for those that nobody can tell.
+priv fn Held.read_event(mut h: Held, source: campaign.open.Campaign, line: u64) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let .Some(event) = facts.politics.EventShown.of(h.subject) else { return false }
+    let .Some(from) = event.source else { return false }
+    if h.board.is_empty() {
+        h.board.push(campaign.open.Board.nothing())
+        h.board[0].ask([campaign.open.WidgetAsk { key: ASKED, time: .Follow, questions: views.politics.event_questions(from), leads: .Some(.Pages) }])
+    }
+    if source.turn(line, campaign.open.PageHour { hour: h.hour }, mut h.board[0]) is .Rewritten { return true }
+    let now = (h.board[0].shown(ASKED).version, h.hour)
+    if h.read_for == .Some(now) { return false }
+    let .Some(places) = h.board[0].place(ASKED) else {
+        match unanswered(h.board[0].shown(ASKED).body) {
+            .Waits => {}
+            .Missing(why) | .Failed(why) => h.event_told(event.given_up(why))
+        }
+        return false
+    }
+    h.read_for = .Some(now)
+    let rows: Vec<u32> = [row.to_u32() for row in 0..h.board[0].given.pages[places.pages[0]].page.answer.keys.len()]
+    let named = try source.page_names(line, mut h.board[0].given, places.pages[0], rows)
+    match move named {
+        .Ok(names) => h.event_told(views.politics.event_told(event, h.board[0].given.pages[places.pages[0]].page, move names))
+        .Err(refused) => h.event_told(event.given_up(refused.text()))
+    }
+    false
+}
+/// From now on the window is about the event as it is told, unless something of it still waits.
+fn Held.event_told(mut h: Held, event: facts.politics.EventShown) { if event.source is .None { h.subject = event.subject() } }
+/// Brings what the window says to its hour. True: the recorder wrote the recording anew, and the window keeps what it had.
+///
+/// Another hour: 0.1 ms for a commander and 0.2 ms for a faction, with the columns held; else a comparison.
+fn Held.read(mut h: Held, source: campaign.open.Campaign, line: u64) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    if !h.is_asked_in_turn() || line >= source.lines.len() { return false }
+    if h.kind is .Event { return h.read_event(source, line) }
+    if h.board.is_empty() {
+        h.board.push(campaign.open.Board.nothing())
+        let questions = if h.kind is .Faction { faction_questions() } else { career_questions() }
+        let asks: Vec<campaign.open.WidgetAsk> = [campaign.open.WidgetAsk { key: ASKED, time: .Follow, questions, leads: .Some(.Rows) }]
+        h.board[0].ask(asks)
+    }
+    if h.is_retried {
+        h.board[0].retry(ASKED)
+        h.is_retried = false
+        h.read_for = .None
+    }
+    let turned = source.turn(line, campaign.open.PageHour { hour: h.hour }, mut h.board[0])
+    if turned is .Rewritten { return true }
+    let now = (h.board[0].shown(ASKED).version, h.hour)
+    if h.read_for == .Some(now) { return false }
+    let .Some(places) = h.board[0].place(ASKED) else {
+        let body: view value.body.Body = h.board[0].shown(ASKED).body
+        let is_gap = body is .OutsideRecording { .. } || (body is .NotRecorded { span, .. } && span.is_some())
+        let why = unanswered(body)
+        h.waits = why is .Waits
+        if !h.waits { h.read_for = .Some(now) }
+        match why {
+            .Waits => {}
+            .Missing(own) => h.say_missing(own, is_gap)
+            .Failed(own) => h.say_failed(own)
+        }
+        return false
+    }
+    h.waits = false
+    h.read_for = .Some(now)
+    let told = try h.read_answers(source, line, places)
+    if told is .Err(refused) { h.say_failed(refused.text()) }
+    false
+}
+priv fn Held.read_answers(mut h: Held, source: campaign.open.Campaign, line: u64, places: facts.all.Places) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if h.kind is .Dossier {
+        h.career = career_read(source, line, mut h.board[0].given, places, h.subject, h.hour)?
+        h.changes += 1
+        return
+    }
+    let .Some(faction) = faction_of(h.subject) else {
+        h.say_nothing("the window's subject names no faction")
+        return
+    }
+    let read = FactionRead.of(source, line, mut h.board[0].given, places, faction, h.hour)?
+    // The members are called and painted as they are at the window's own hour.
+    if source.lines[line].place(h.hour) is .At(at) { h.world.go_to(source.recording, source.held_columns(), mut h.tables, at)? }
+    h.told = [faction_told(read, h.world)]
+    h.changes += 1
+}
+/// A gap leaves only the date in a faction window. There is no membership or manifest to list.
+fn Held.say_missing(mut h: Held, why: str, is_gap: bool) needs { value.missing.Met } {
+    if !is_gap || !(h.kind is .Faction) { return h.say_nothing(why) }
+    skip(h.kind.title(), why, .Some(h.hour))
+    h.told = [told_facts(value.missing.BLANK, h.hour, [], .None)]
+    h.changes += 1
+}
+/// There is nothing to say at this hour: a blank, and the reason goes into the report.
+fn Held.say_nothing(mut h: Held, why: str) needs { value.missing.Met } {
+    if h.kind is .Dossier { h.career = Career { state: .Missing(why.clone()), dossier: [] } } else {
+        skip(h.kind.title(), why, .Some(h.hour))
+        h.told = [told_nothing(h.kind.title(), h.hour)]
+    }
+    h.changes += 1
+}
+/// It could not be read. A commander's window says so and offers to try again; a window of facts has a blank.
+fn Held.say_failed(mut h: Held, why: str) needs { value.missing.Met } {
+    if !(h.kind is .Dossier) { return h.say_nothing(why) }
+    h.career = Career { state: .Failed(why.clone()), dossier: [] }
+    h.changes += 1
+}

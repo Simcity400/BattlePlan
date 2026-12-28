@@ -1,0 +1,13 @@
+/// What a card costs while the campaign plays, part by part, and whether it says what the same card made from nothing says (apps/parity/M2/played.blood): a program that a sandbox can build.
+Package {
+    name: "parity_card_play"
+    entry: "parity_card_play.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "parity_m2", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

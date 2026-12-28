@@ -1,0 +1,15 @@
+namespace sys.turns
+
+test "what is lent to one task at a time counts every one of them, and is closed once" {
+    provide { std.tasks.PoolTasks } {
+        let one = One.new<u64>(0)
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..8 { tasks.push_linear(fork { for _ in 0..100 { one.with { mut count => count += 1 } } }) }
+            for task in move tasks { task.join_ok() }
+        }
+        let left: Vec<u64> = []
+        one.close({ move count => left.push(count) })
+        assert left == [800]
+    }
+}

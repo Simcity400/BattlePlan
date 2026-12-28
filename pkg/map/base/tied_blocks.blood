@@ -1,0 +1,19 @@
+/// Constants for a pass whose two stages read different blocks at one register.
+namespace map.base
+
+/// Sets the constants by binding, the vertex stage's of a register before the pixel stage's: at which byte of the picture's constants each
+/// block stands, and at which byte the draw's first rows.
+pub fn Tied.set_blocks(tied: Tied, mut pass: wgpu.RenderPass, places: [u32; 6], first_rows: u32) needs { wgpu.Gpu } {
+    let offsets: [u32; 12] = [0; 12]
+    let count: u64 = 0
+    for block in tied.pass.blocks {
+        if block.stride is .Some(_) { continue }
+        offsets[count] = places[block.binding.to_u64()]
+        count += 1
+    }
+    if tied.pass.has_rows {
+        offsets[count] = first_rows
+        count += 1
+    }
+    pass.set_group(0, tied.constants[0], offsets[0..count])
+}

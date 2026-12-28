@@ -1,0 +1,231 @@
+/// `players.clock`: how long a campaign was played and how long it was paused, on the clock of the wall. `players.clock-changes`: every pause,
+/// every going on and every change of the game's speed, with who made it.
+///
+/// Both count over all runs of a line, gaps and loads included. `first`: the first hour of the line.
+namespace facts.players
+
+const NO_COMMANDS: str = "Player commands were not recorded in this recording."
+const NO_CLOCK_YET: str = "No campaign time was recorded in this history yet."
+const OVERLAP: str = "Overlapping recordings prevent a unique campaign clock total."
+const INCOMPLETE: str = "Clock coverage is incomplete. Totals include only recorded intervals in the selected history."
+const PAUSE_UNKNOWN: str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known."
+const SPEED_UNRECORDED: str = "This history was recorded before the recorder kept game speed"
+const SPEED_IN_PART: str = "Part of this history was recorded before the recorder kept game speed, so speed changes then are not counted"
+/// How the reason begins that is given for hours without speeds, by which a view knows it.
+pub const SPEED_NOT_KEPT: str = "The recorder did not yet keep game speed"
+const WATCHES: str = "The player was observing, with no country."
+
+/// What a session tells of the stretch from the first hour of the line to another. `recorded`, `playing`: in its own ticks.
+@derive(Copy)
+priv struct Region { session: u64, timeline: u32, first: i32, last: i32, from: u64, to: u64, is_complete: bool, frequency: u64, recorded: u64, playing: Option<u64>, controls: bool }
+/// A search in each session.
+priv fn Played.regions(played: Played, first: i32, hour: i32) -> Vec<Region> {
+    let regions: Vec<Region> = []
+    for own in played.sessions {
+        let from = own.hours.view_of().partition_point({ read => read.hour < first })
+        let to = own.hours.view_of().partition_point({ read => read.hour <= hour })
+        if from == to { continue }
+        let (start, end) = (own.hours[from], own.hours[to - 1])
+        let (recorded, playing, unknown): (u64, u64, u32) = if from > 0 { (own.hours[from - 1].recorded, own.hours[from - 1].playing, own.hours[from - 1].unknown) } else { (0, 0, 0) }
+        regions.push(Region {
+            session: own.session, timeline: own.timeline, first: start.hour, last: end.hour, from: std.num.min(start.covered_from, start.from), to: end.to, is_complete: start.is_complete && end.broken == start.broken
+            frequency: own.frequency, recorded: end.recorded - recorded, playing: if end.unknown == unknown { .Some(end.playing - playing) } else { .None }, controls: own.controls
+        })
+    }
+    regions
+}
+/// Whether the sessions follow each other without a gap from the first hour of the line to another. Fails when two of them tell the same time.
+priv fn is_unbroken(regions: [Region], first: i32, hour: i32) -> Result<bool, str> {
+    if regions.len() == 1 { return .Ok(regions[0].is_complete && regions[0].first <= first && regions[0].last >= hour) }
+    let own = regions.to_vec()
+    own.sort_by { a, b => a.session.cmp(b.session).then(a.from.cmp(b.from)).then(a.timeline.cmp(b.timeline)) }
+    let goes_on = true
+    for at in 1..own.len() {
+        if own[at - 1].session != own[at].session { goes_on = false; continue }
+        if own[at - 1].to > own[at].from { return .Err(OVERLAP) }
+        if own[at - 1].to != own[at].from { goes_on = false }
+    }
+    own.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)).then(a.timeline.cmp(b.timeline)) }
+    let last: i64 = own[0].first.to_i64()
+    for at in 0..own.len() {
+        // Another session still runs in more than the hour in which this one begins.
+        for before in 0..at { if own[before].session != own[at].session && own[before].last > own[at].first { return .Err(OVERLAP) } }
+        if !own[at].is_complete || (at > 0 && own[at].first.to_i64() > last + 1) { goes_on = false }
+        last = if at == 0 { own[at].last.to_i64() } else { std.num.max(last, own[at].last.to_i64()) }
+    }
+    .Ok(goes_on && own[0].first <= first && last >= hour.to_i64())
+}
+/// Seconds in millionths of ticks at several frequencies, added up exactly and then cut.
+priv fn seconds_of(ticks: [(u64, u64)]) -> Result<i64, str> {
+    if ticks.len() == 1 { return .Ok(micros(ticks[0].1, ticks[0].0)) }
+    let sum = game.model.apm.Minutes.ZERO
+    for (frequency, own) in ticks { sum.add_ticks(uint.U128.from_u64(own), frequency) catch { _ => return .Err(TOO_LONG) } }
+    let .Some(units) = sum.seconds_units(6) else { return .Err(TOO_LONG) }
+    if units.high_u64() != 0 || units.low_u64() > std.i64.MAX.to_u64() { .Err(TOO_LONG) } else { .Ok(units.low_u64().to_i64()) }
+}
+priv const TOO_LONG: str = "The exact campaign clock total exceeds the supported range."
+/// Adds ticks to those of the same frequency.
+priv fn add_ticks(mut sums: Vec<(u64, u64)>, frequency: u64, ticks: u64) { if sums.find_index({ own => own.0 == frequency }) is .Some(at) { sums[at].1 = sums[at].1.saturating_add(ticks) } else { sums.push((frequency, ticks)) } }
+priv fn recorded_in(regions: [Region]) -> Vec<(u64, u64)> {
+    let sums: Vec<(u64, u64)> = []
+    for own in regions { add_ticks(mut sums, own.frequency, own.recorded) }
+    sums
+}
+
+/// The figures of `players.clock`, in their places: seconds in millionths three times, then how often.
+pub const CLOCK_RECORDED: u64 = 0
+pub const CLOCK_PLAYING: u64 = 1
+pub const CLOCK_PAUSED: u64 = 2
+pub const CLOCK_PAUSES: u64 = 3
+pub const CLOCK_SPEED_CHANGES: u64 = 4
+priv const CLOCK_DECIMALS: [u8; 5] = [6, 6, 6, 0, 0]
+priv fn Played.clock_refusal(played: Played) -> Option<str> { if played.refused is .Some(why) { .Some(why.clone()) } else if !played.is_recorded { .Some(NO_COMMANDS) } else { .None } }
+/// One row, whose key is the first hour of the line. Its id is 1 when all of the line's time is there. In a frame: a search in each session.
+pub fn clock(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.Answer {
+    if played.reached(at.hour) is .Some(through) { return untold(at, CLOCK_DECIMALS, facts.shared.hours_after(through)) }
+    if played.clock_refusal() is .Some(why) { return untold(at, CLOCK_DECIMALS, why) }
+    let regions = played.regions(first, at.hour)
+    if regions.is_empty() { return untold(at, CLOCK_DECIMALS, NO_CLOCK_YET) }
+    let is_complete = match is_unbroken(regions, first, at.hour) { .Ok(own) => own, .Err(why) => return untold(at, CLOCK_DECIMALS, why) }
+    let (playing, resting): (Vec<(u64, u64)>, Vec<(u64, u64)>) = ([], [])
+    let is_known = true
+    for own in regions {
+        if own.playing is .Some(ticks) {
+            add_ticks(mut playing, own.frequency, ticks)
+            add_ticks(mut resting, own.frequency, own.recorded.saturating_sub(ticks))
+        } else { is_known = false }
+    }
+    let answer = facts.kit.Answer.new(at, CLOCK_DECIMALS)
+    let said: u16 = if is_complete { 0 } else { answer.say(.Partial, value.Reason.of(INCOMPLETE)) }
+    for (figure, ticks) in [(CLOCK_RECORDED, recorded_in(regions)), (CLOCK_PLAYING, playing), (CLOCK_PAUSED, resting)] {
+        if figure != CLOCK_RECORDED && !is_known { answer.push(figure, facts.kit.Figure.missing(PAUSE_UNKNOWN)); continue }
+        match seconds_of(ticks) {
+            .Ok(units) => answer.push_said(figure, units, said)
+            .Err(why) => return untold(at, CLOCK_DECIMALS, why)
+        }
+    }
+    let (from, to) = played.changes_in(first, at.hour)
+    let (pauses, speeds): (u32, u32) = if to == from { (0, 0) } else if from == 0 { (played.changes[to - 1].pauses, played.changes[to - 1].speeds) } else { (played.changes[to - 1].pauses - played.changes[from - 1].pauses, played.changes[to - 1].speeds - played.changes[from - 1].speeds) }
+    answer.push_said(CLOCK_PAUSES, pauses.to_i64(), said)
+    let (has_speeds, lacks_speeds) = (regions.any({ own => own.controls }), regions.any({ own => !own.controls }))
+    if !lacks_speeds { answer.push_said(CLOCK_SPEED_CHANGES, speeds.to_i64(), said) } else if !has_speeds { answer.push(CLOCK_SPEED_CHANGES, facts.kit.Figure.missing(SPEED_UNRECORDED)) } else { answer.push(CLOCK_SPEED_CHANGES, .Incomplete { units: speeds.to_i64(), remark: .AtLeast, why: SPEED_IN_PART }) }
+    answer.keys.push(facts.kit.RowKey { high: 0, low: first.to_u32().to_u64() })
+    answer.ids.push(.Number(if is_complete { 1 } else { 0 }))
+    answer.held = record.hour.Held.at(at.hour)
+    answer
+}
+/// `60759372`: the first hour as the game counts it.
+pub fn clock_key(key: facts.kit.RowKey) -> str { "${key.low.to_u32().to_i32()}" }
+/// The day on which the line begins, and whether all of its time is there.
+pub fn clock_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        let first = answer.keys[row.to_u64()].low.to_u32().to_i32()
+        names.texts[0].push(.Some(facts.shared.plain_text(if game.time.game_date(first) is .Some(_) { value.date.format_date_time(first) } else { "Hour $first" })))
+        let coverage: value.Value<value.Text> = facts.shared.plain_text("Complete")
+        if answer.ids[row.to_u64()] == .Number(0) && facts.shared.plain_text("Incomplete") is .Known(text) { coverage = .Part { value: text.clone(), reason: value.Reason.of(INCOMPLETE), bound: .Partial } }
+        names.texts[1].push(.Some(coverage))
+    }
+    names
+}
+
+/// The figures of `players.clock-changes`: the hour, the seconds on the campaign's clock in millionths, and the slot of the player's country.
+pub const CHANGE_DATE: u64 = 0
+pub const CHANGE_TIME: u64 = 1
+pub const CHANGE_SLOT: u64 = 2
+priv const CHANGE_DECIMALS: [u8; 3] = [0, 6, 0]
+/// The ids of a row: what the change was, a word, and who made it, a word or why nobody knows.
+priv const CHANGE_IDS: u64 = 2
+/// The changes between two hours, from place to place.
+priv fn Played.changes_in(played: Played, first: i32, last: i32) -> (u64, u64) {
+    let own = played.changes.view_of()
+    (own.partition_point({ change => change.hour < first }), own.partition_point({ change => change.hour <= last }))
+}
+/// How long the campaign had lasted when a change was made.
+priv fn Played.time_of(played: Played, change: Change, first: i32) -> (Result<i64, str>, bool) {
+    let regions = played.regions(first, change.hour)
+    if !regions.any({ own => own.timeline == change.timeline && own.last == change.hour }) { return (.Err(NO_CLOCK_YET), false) }
+    let is_complete = match is_unbroken(regions, first, change.hour) { .Ok(own) => own, .Err(why) => return (.Err(why), false) }
+    let sums = recorded_in(regions)
+    for (frequency, ticks) in change.after { if sums.find_index({ own => own.0 == frequency }) is .Some(at) { sums[at].1 = sums[at].1.saturating_sub(ticks) } }
+    (seconds_of(sums), is_complete)
+}
+/// The newest first. A row's key is the session and the clock's ticks with what was changed. It is made again only in hours in which something
+/// changed, and then with every change of the line.
+pub fn clock_changes(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.Answer {
+    if played.reached(at.hour) is .Some(through) { return untold(at, CHANGE_DECIMALS, facts.shared.hours_after(through)) }
+    if played.clock_refusal() is .Some(why) { return untold(at, CHANGE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CHANGE_DECIMALS)
+    let words: Map<str, facts.kit.NameId> = Map.new()
+    let (from, to) = played.changes_in(first, at.hour)
+    let place = to
+    while place > from {
+        place -= 1
+        let change: view Change = played.changes[place]
+        answer.keys.push(facts.kit.RowKey { high: change.session, low: (change.at << 1) | (if change.is_speed { 1 } else { 0 }) })
+        answer.push(CHANGE_DATE, .Known(change.hour.to_i64()))
+        let (time, is_complete) = played.time_of(change, first)
+        match time {
+            .Ok(units) => {
+                let said: u16 = if is_complete { 0 } else { answer.say(.Partial, value.Reason.of(INCOMPLETE)) }
+                answer.push_said(CHANGE_TIME, units, said)
+            }
+            .Err(why) => answer.push(CHANGE_TIME, facts.kit.Figure.missing(why))
+        }
+        answer.push(CHANGE_SLOT, if change.side.state == 0 { .Known(change.side.slot.to_i64()) } else if change.side.state == 1 { .None { remark: .NotApplicable, why: WATCHES } } else { facts.kit.Figure.missing(change.side.why) })
+        let word = word_once(mut answer, mut words, change.word)
+        answer.ids.push(word)
+        let player: facts.kit.NameId = match change.player {
+            .Ok(name) => {
+                let own: str = name.clone()
+                word_once(mut answer, mut words, own)
+            }
+            .Err(why) => {
+                let own: str = why.clone()
+                .Said(answer.say(.NotRecorded, value.Reason.of(own)))
+            }
+        }
+        answer.ids.push(player)
+    }
+    answer.population.refused = played.lacks(first, at.hour)
+    let next: i32 = if to < played.changes.len() { played.changes[to].hour } else { std.i32.MAX }
+    for hours in [played.missed.view_of(), played.lacking.view_of(), played.speedless.view_of()] { next = std.num.min(next, next_within(hours, at.hour)) }
+    answer.held = record.hour.Held { from: at.hour, until: next }
+    answer
+}
+priv fn word_once(mut answer: facts.kit.Answer, mut words: Map<str, facts.kit.NameId>, text: str) -> facts.kit.NameId {
+    if words.get_cloned(text) is .Some(id) { return id }
+    let id = answer.word(text)
+    words.insert(text.clone(), id)
+    id
+}
+/// What is said of hours in which changes may be missing.
+priv fn Played.lacks(played: Played, first: i32, hour: i32) -> Option<value.Reason> {
+    let warnings: Vec<str> = []
+    if hours_within(played.missed, first, hour).called() is .Some(when) { warnings.push("Pause and speed were not recorded $when, so changes then are not listed") }
+    if hours_within(played.lacking, first, hour).called() is .Some(when) { warnings.push("The recording is incomplete $when, so pause or speed changes may be missing") }
+    if hours_within(played.speedless, first, hour).called() is .Some(when) { warnings.push("$SPEED_NOT_KEPT $when, so speed changes then are not listed") }
+    if warnings.is_empty() { .None } else { .Some(value.Reason.of(std.text.join(warnings, ". "))) }
+}
+priv fn HoursOf.called(hours: HoursOf) -> Option<str> {
+    if hours.count == 0 { return .None }
+    if hours.count == 1 { return .Some("at ${value.date.format_date_time(hours.first)}") }
+    let span = value.date.format_hour_span(hours.first, hours.last)
+    .Some(if hours.last.to_i64() - hours.first.to_i64() + 1 == hours.count.to_i64() { "from $span" } else { "in some hours from $span" })
+}
+/// What the change was, and who made it.
+pub fn clock_changes_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        for text in 0..CHANGE_IDS {
+            names.texts[text].push(match answer.ids[row.to_u64() * CHANGE_IDS + text] {
+                .Word(place) => .Some(facts.shared.plain_text(answer.words[place.to_u64()]))
+                .Said(said) => .Some(facts.diplomacy.said_text(answer, said))
+                _ => .None
+            })
+        }
+    }
+    names
+}
+/// `77-1234567-pause`: the session, the clock's ticks and what was changed.
+pub fn clock_changes_key(key: facts.kit.RowKey) -> str { "${key.high}-${key.low >> 1}-${if key.low & 1 == 1 { "speed" } else { "pause" }}" }

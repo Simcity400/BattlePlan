@@ -1,0 +1,49 @@
+namespace script.texts.units
+
+/// A game in which wing 0x500000002 flies in raid 7, with these operands.
+priv fn wing_name(phase: i32, operands: [(u32, u32, i64)]) -> str {
+    let rows = script.triggers.sample_rows()
+    let raid: record.tables.domains.projects.RaidRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    raid.id = 7
+    raid.reference_type = 0
+    raid.phase = phase
+    raid.unit = 3
+    raid.air_wing = 0x5_0000_0002
+    let id = raid.id.to_u64() << 32
+    rows.raids.push(raid)
+    for at in 0..operands.len() {
+        let row: record.tables.domains.projects.RaidTooltipOperandRow = record.rows.Row.blank(uint.U128.from_u64(at))
+        row.raid = id
+        row.ordinal = at.to_u32()
+        row.kind = operands[at].0
+        row.key = operands[at].1
+        row.raw = operands[at].2
+        rows.raid_tooltip_operands.push(row)
+    }
+    match (try raid_wing_name(script.triggers.World.of(rows), 0x5_0000_0002)) { .Ok(name) => std.text.from_utf8_lossy(name), .Err(why) => "!${why.why}" }
+}
+priv const AROUND: str = "!active-raid WING 0x500000002 name (raid 0x700000000): "
+
+test "the name of a wing that only a raid has recorded" {
+    let begun: [(u32, u32, i64); 4] = [(0, 0, 3), (0, 1, 0x5_0000_0002), (24, 4096, 0), (24, 4097, 1)]
+    let named: Vec<(u32, u32, i64)> = begun.to_vec()
+    named.push((34, std.u32.MAX, 9))
+    named.push((34, 0, 0x20_7265_6769_54_2e31))
+    named.push((34, 1, 0x58))
+    assert wing_name(2, named) == "1.Tiger X"
+    assert wing_name(5, named) == "!WING 0x500000002 name outside selected active raids is not recorded"
+    let short: Vec<(u32, u32, i64)> = begun.to_vec()
+    short.push((34, std.u32.MAX, 9))
+    short.push((34, 0, 0x20_7265_6769_54_2e31))
+    assert wing_name(2, short) == "${AROUND}name byte chunks were not recorded in full"
+    short.push((34, 2, 0x58))
+    assert wing_name(2, short) == "${AROUND}name byte chunks are duplicate, extra or out of order"
+    assert wing_name(2, []) == "${AROUND}operand 0:0x0 is not recorded"
+    assert wing_name(2, [(0, 0, 3), (0, 0, 3)]) == "${AROUND}operand 0:0x0 is duplicated"
+    assert wing_name(2, [(0, 0, 4), (0, 1, 0x5_0000_0002)]) == "${AROUND}naming reference differs from recorded raid"
+    assert wing_name(2, [(33, 0, 0)]) == "${AROUND}raid operands were unreadable when recorded"
+    assert wing_name(2, [(0, 0, 3), (0, 1, 0x5_0000_0002), (24, 4096, 1)]) == "${AROUND}wing name was not selected: native Army-before-wing branch"
+    let refused: Vec<(u32, u32, i64)> = begun.to_vec()
+    refused.push((34, std.u32.MAX, -99))
+    assert wing_name(2, refused) == "${AROUND}unsupported wing-name read failure code"
+}

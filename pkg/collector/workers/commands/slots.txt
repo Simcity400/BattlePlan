@@ -1,0 +1,4 @@
+PlayerCommands what the players do, while a recording runs
+PlayerCommandsEnded whether the last of it was handed over
+PlayerCommandsHalf 1 once half of the room for what the players do is used
+PlayerCommandsAt when the last observation began

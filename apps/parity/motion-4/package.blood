@@ -1,0 +1,12 @@
+/// The floor of a play: what this computer itself drops when a program shows an empty picture at each beat.
+Package {
+    name: "motion_4"
+    entry: "motion_4.main"
+    caps: [.Clock, .Env, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "window", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

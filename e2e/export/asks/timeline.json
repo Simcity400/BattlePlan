@@ -1,0 +1,15 @@
+{
+ "about": "The timeline of an export is drawn closer until it shows single hours, and the export ends at the date it shows",
+ "from": ["acceptance.rs the_export_timeline_zooms_in_to_single_hours_and_trims_at_the_date_it_shows"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"play": [{"opened": "$(campaign)"}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20], "points": true, "so": ["line = box(it, 'Preview Date', 'Slider')"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, [{"click": "$(at(line, 0.4, 0.5))"}, 10, {"snapshot": "far_a"}], [{"click": "$(at(line, 0.6, 0.5))"}, 10, {"snapshot": "far_b"}], {"wheel": ["$(at(line, 0.5, 0.5)[0])", "$(at(line, 0.5, 0.5)[1])", 4000]}, 150, [{"click": "$(at(line, 0.4, 0.5))"}, 10, {"snapshot": "near_a"}], [{"click": "$(at(line, 0.6, 0.5))"}, 10, {"snapshot": "near_b"}], {"key": "ArrowRight"}, 10, {"snapshot": "stepped"}, {"press": "End At This Date"}, 10, {"snapshot": "trimmed"}], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "hour = lambda seen: seen.exportPreview.previewHour",
+    "1 <= hour(near_b) - hour(near_a) < hour(far_b) - hour(far_a)",
+    "hour(stepped) == hour(near_b) + 1",
+    "trimmed.exportPreview.to == hour(stepped)"]}
+ ]
+}

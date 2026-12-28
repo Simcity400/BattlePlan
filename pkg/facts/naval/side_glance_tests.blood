@@ -1,0 +1,45 @@
+namespace facts.naval
+
+priv fn hit(convoy: u8, last_hit: u8) -> record.tables.domains.land.NavalCombatHit { record.tables.domains.land.NavalCombatHit { target_slot: 4, target_name: std.bytes.of_str("HMS Hood"), convoy, damage: 1_200, denominator: 100, last_hit } }
+/// One side with something in every list that a glance passes by.
+priv fn full_side(units: Vec<u64>, hits: Vec<record.tables.domains.land.NavalCombatHit>) -> record.tables.domains.land.NavalCombatSideDetails {
+    let side: record.tables.domains.land.NavalCombatSideDetails = record.rows.Value.zero()
+    let plane: record.tables.domains.land.NavalCombatPlane = record.rows.Value.zero()
+    let air: record.tables.domains.land.NavalCombatAirHit = record.tables.domains.land.NavalCombatAirHit { variant: (7u64 << 32) | 9, count: -3, country: 12 }
+    plane.wing_types = [3, 300, 70_000]
+    plane.wings = [[(1u64 << 32) | 2], []]
+    plane.naval_hits = hits.clone()
+    plane.air_hits = [[air.clone()], [air.clone(), air]]
+    plane.kills = [record.tables.domains.land.NavalCombatAirWingKill { wing: 5, index: 1, category: 1u64 << 40, count: 2 }]
+    plane.date = 60_000_123
+    plane.flags = [1, 0]
+    let commander: record.tables.domains.land.NavalCommanderInputs = record.rows.Value.zero()
+    commander.name = std.bytes.of_str("Tovey")
+    commander.description = std.bytes.of_str("An admiral")
+    commander.country = 11
+    commander.modifiers = [record.tables.domains.land.LandCombatCommanderPortraitModifier { source: 1, id: 2, value: -5_000, metadata_flags: 0, category_mask: 1 << 31, feature_selector: 7 }]
+    commander.tooltips = [record.tables.domains.land.LandCombatCommanderPortraitTooltip { source: 0, bucket: 3, key: 9, text: std.bytes.of_str("Bold") }]
+    side.damage_history[2][3] = 77
+    side.damage_by_type = [record.tables.domains.land.NavalDamageSource { token: 8, damage: 9_999 }]
+    side.planes = [plane.clone(), plane]
+    side.summary.countries = [11, 12]
+    side.commander_inputs = .Some(commander)
+    side.units = units.clone()
+    side
+}
+test "a glance at the sides of a battle finds the task forces and the hits that a whole reading finds, and refuses what it refuses" {
+    let sides: [record.tables.domains.land.NavalCombatSideDetails; 2] = [full_side([(9u64 << 32) | 4, 6], [hit(1, 0), hit(0, 1)]), full_side([], [hit(1, 0)])]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    let bytes = out.into_vec()
+    let at: u64 = 0
+    let glance: [SideGlance; 2] = record.rows.Value.take(bytes, mut at)?
+    assert at == bytes.len() && glance[0].units == sides[0].units && glance[1].units.is_empty()
+    // One hit was on a ship on the first side, and only convoys on the other.
+    assert !glance[0].planes.is_clear && glance[1].planes.is_clear && glance[0].planes.count == 2 && glance[1].planes.count == 2 && glance[0].commander_inputs is .Some(_)
+    for end in 0..bytes.len() {
+        let place: u64 = 0
+        let cut: Result<[SideGlance; 2], record.Invalid> = try record.rows.Value.take(bytes.view_of()[..end], mut place)
+        assert cut is .Err(_)
+    }
+}

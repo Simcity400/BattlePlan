@@ -1,0 +1,46 @@
+/// Where the time goes that a table's columns take: their lists of epochs, the unpacking, and the hearing of every change in them.
+namespace parity_f2
+
+priv struct Count { opened: u64, numbers: u64 }
+impl record.file.Watcher for Count {
+    fn hears(watcher: Count) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Count, plane: record.file.Plane, hour: i32) { let _ = hour; watcher.opened += plane.len() }
+    fn number(mut watcher: Count, row: u64, hour: i32, number: i64) { let _ = (row, hour, number); watcher.numbers += 1 }
+    fn bytes(mut watcher: Count, row: u64, hour: i32, value: [u8]) { let _ = (row, hour, value.len()); watcher.numbers += 1 }
+    fn emptied(mut watcher: Count, row: u64, hour: i32, state: record.file.State, reason: i64) { let _ = (row, hour, state, reason); watcher.numbers += 1 }
+}
+
+fn list_shape(path: str, table: u16) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks, std.sys.Clock } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let (lists, unpacked, heard): (u64, u64, u64) = (0, 0, 0)
+    let (columns, epochs, parts, raw, count): (u64, u64, u64, u64, Count) = (0, 0, 0, 0, Count { opened: 0, numbers: 0 })
+    let slotted: u64 = 0
+    for run in on.runs {
+        let .Some(directory) = run.directory.table(.Recorded(table)) else { continue }
+        columns += directory.columns.len()
+        for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+            let t0 = std.sys.Clock.now()
+            let extents: Vec<record.file.Extent> = []
+            let held: Vec<record.file.EpochList> = []
+            for column in directory.columns {
+                let list = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent); parts += 1; if part.section.slot is .Some(_) { slotted += 1 } } }
+                epochs += list.entries.len()
+                held.push(move list)
+            }
+            let t1 = std.sys.Clock.now()
+            let sections = on.container.sections(move extents, mut unpacker)
+            raw += sections.raw_bytes()
+            let t2 = std.sys.Clock.now()
+            for list in held { for entry in list.entries { let _ = sections.watch(entry, list.parts_of(entry), std.i32.MAX, record.file.EVERY_CHUNK, mut count) catch { why => fail Failed { message: why.text() } } } }
+            let t3 = std.sys.Clock.now()
+            lists += t1 - t0
+            unpacked += t2 - t1
+            heard += t3 - t2
+        }
+    }
+    say("table $table: $columns columns, $epochs epochs in $parts parts, $slotted of them in packs or bundles, $raw bytes; ${count.opened} cells opened, ${count.numbers} changes; ${lists / 1000} us lists, ${unpacked / 1000} us unpacking, ${heard / 1000} us hearing")?
+}

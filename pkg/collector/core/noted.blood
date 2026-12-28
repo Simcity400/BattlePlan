@@ -1,0 +1,87 @@
+/// Callbacks that run later. A hook on the game's thread costs what it does there, and most callbacks need nothing of the game but the arguments and a few words
+/// beside them. With a NOTE line in hooks.def the game's thread only writes those down, and the reader runs the callback behind the closed gate, before it
+/// begins its look:
+///
+///     HOOK(add_assigned_member, order_membership_changes, NO_MARKS, WRITES, BEFORE, 0x10b0c10, u64, 4, (u64, u64, u64, u64))
+///     NOTE(add_assigned_member, TAKES(0, 0x8, 8))                       // eight bytes that lie 8 behind the first argument
+///     pub fn add_assigned_member_before(mut call: Call) -> bool needs { collector.core.Noted } {
+///         if call.taken(0) is .Some(group) { ORDER_MEMBERS.touch_also(group) } else { ORDER_MEMBERS.touch_every() }
+///         true
+///     }
+///
+/// `Noted` has no memory of the game, so the compiler finds a callback that needs more. That one keeps its line without NOTE, and runs on the game's thread as
+/// always. `TAKES(WORD(0), 0x10, 4)` follows a pointer that was taken before. A callback that tells events has `TELLS` in its line and `NotedTelling` in its needs.
+/// A note holds the first four arguments. The others are 0 in `call.arguments`.
+///
+/// **A tap** has no arguments, so its line names the registers that are: `NOTE(fuel_turn_begins, TELLS, FROM(Rbx), FROM(Rax), TAKES(0, 0x8, 8))`. Its callback is a `_before` like that of a function, and sees them as
+/// `call.arguments`. A tap that only looks is waited for by nobody, and the reader would empty the list under it. So one with a note counts as a writer for as long as it writes that down, and waits at the shut gate like one:
+/// take none that the frame's own work passes between two hours.
+///
+/// **READS: a look behind the gate.** With `READS` in its line and `NotedReading` in its needs a callback sees the game as the coming look sees it: the hour is over, and what the
+/// call was about may have gone on, or be gone. Two things are right to do so:
+/// - To follow what stays the same as long as the world does: which country a status, a diplomacy or a technology belongs to, and the number of a country, a state or a province.
+///   Whatever can be deleted before the hour ends (a war, a war goal, a division, a project, a character) is taken as words.
+/// - To ask whether something came out as it was. The note takes the value from before the call, and the callback compares it with the one that stands there now (`sync_research_slots`).
+///   That misses nothing as long as every writer of the value has a hook that does the same or touches: the first of them in the hour holds the value that the look before has read. If it is
+///   the same again at the end, nobody has to read it again. An AFTER isn't needed for it, so such a hook asks BEFORE alone.
+/// An event that is told so has its place among the others by the clock of the call, before those of the calls inside the function.
+///
+/// **What stays as it was.** `call` holds the hook, the caller and the arguments, and the callback answers through it as ever. `call.stack` is 0.
+/// - Touches: they count for the coming look, and a note is played before that begins.
+/// - Events: each note of a TELLS line has the processor's clock. The lists of all threads are played in its order, and the events of all hooks, played or not, get
+///   their numbers in its order too. An event keeps the thread and the world of the call.
+/// - `collector.slots.Local`: a played callback has the reader's own numbers and not those of the thread that called. So hooks that hand each other something through a
+///   Local have notes all of them or none, and an AFTER can't have one. Whoever adds NOTE lines plays a recorded day both ways (`apps/parity/quiet`).
+///
+/// **When the short way is open.** Only for a thread that is in its own command batch, and not while it waits there for a capture. Such a thread counts as inside, so nobody reads
+/// while it writes. Every other call goes through the C frame, which waits at the gate and writes the same note. A hooked function that is under way
+/// on the short way isn't counted as half done; that matters when the game's own thread is held for a capture in the middle of its batch, and then its stack is walked
+/// first (`core_within_note`). Not yet open are the game's other threads during the hourly update: they are over before it ends, as far as one recorded day shows,
+/// but that is the game's promise and not ours.
+namespace collector.core
+
+/// Behind the last argument: the first word that the same note has taken.
+pub const WORD: u32 = 4
+
+/// C hands out the notes of the hour one after the other (`native/notes.c`).
+pub shareable extern service Playing {
+    /// Finishes the last call and fills in the next. 0 when there is none, 1 for one that touches, 2 for one that tells, 3 for one that reads, 4 for one that does both.
+    priv fn next(mut call: Call) -> u32 = "core_note_next"
+}
+
+/// Plays the notes of an hour. False when a callback refuses, which ends the recording.
+pub fn play() -> bool needs { Playing, NotedReadingTelling } {
+    let call = Call.made(.Hourly, 0, [0; 8])
+    loop {
+        let goes_on = match Playing.next(mut call) {
+            0 => return true
+            1 => play_touching(call.hook, mut call)
+            2 => play_telling(call.hook, mut call)
+            3 => play_reading(call.hook, mut call)
+            _ => play_reading_and_telling(call.hook, mut call)
+        }
+        if !goes_on { return false }
+    }
+}
+
+/// What a note of this hook would hold, for a comparison that has a recorded game and no C: the words, read as the hook reads them.
+pub fn words_of(hook: u32, arguments: [u64; 8]) -> Option<Vec<Option<u64>>> needs { engine.memory.Memory } {
+    let .Some(takes) = takes_of(hook) else { return .None }
+    let words: Vec<Option<u64>> = []
+    for (base, offset, width) in takes {
+        let from = if base < WORD { arguments[base.to_u64()] } else { words[(base - WORD).to_u64()] ?? 0 }
+        words.push(if from == 0 { .None } else { engine.memory.Memory.word(from.wrapping_add(offset.to_u64()), width) })
+    }
+    .Some(move words)
+}
+/// Whether the word number `number` of the note stands at this address again or still, for a callback with READS. What couldn't be read then or can't be now counts as another one.
+pub fn Call.came_out_as_it_was(call: Call, number: u64, address: u64, width: u64) -> bool needs { engine.memory.Memory } {
+    let before = call.taken(number)
+    before.is_some() && engine.memory.Memory.word(address, width) == before
+}
+/// For a call that a test or a comparison has made: what its note would hold, out of the memory as it is now.
+pub fn Call.takes_words(mut call: Call) needs { engine.memory.Memory } {
+    let .Some(words) = words_of(call.hook, call.arguments) else { return }
+    call.with_words(words)
+    for i in WORD.to_u64()..8 { call.arguments[i] = 0 }
+}

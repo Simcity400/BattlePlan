@@ -1,0 +1,68 @@
+/// The system's own dialogs. A file dialog is asked for with `window.Ask.Pick` and answers with `window.Told.Picked`.
+namespace window.dialog
+
+@derive(Copy, Eq)
+pub enum What { File, SaveFile, Folder }
+
+/// Which files a dialog shows: a name for the person and the endings without the dot.
+@derive(Eq)
+pub struct Filter { pub name: str, pub endings: Vec<str> }
+
+pub struct Pick {
+    pub what: What
+    pub title: str
+    pub filter: Option<Filter> = .None
+    /// The folder it opens in.
+    pub start: Option<str> = .None
+    /// The name `SaveFile` proposes.
+    pub name: str = ""
+    /// The window it belongs to; that one takes no input while the dialog is open.
+    pub over: Option<window.Id> = .None
+}
+
+@derive(Eq)
+pub enum Picked { Path(str), Nothing, Failed { why: str } }
+
+/// Says that something went wrong and waits until the person closes it. Works without a window and before
+/// `window.Desk.open`.
+pub fn alert(title: str, text: str) needs { window.sdl.Sdl, window.win32.Win32 } {
+    // `MB_ICONERROR`, with nothing but "OK".
+    if std.os.target() is .Windows { let _ = window.win32.Win32.message_box(0, window.win32.wide(text), window.win32.wide(title), 0x10); return }
+    provide { std.mem.Arena } {
+        // `SDL_MESSAGEBOX_ERROR`.
+        let _ = window.sdl.Sdl.message_box(0x10, window.sdl.text(title), window.sdl.text(wrapped(text)), window.sdl.Window.none())
+    }
+}
+/// SDL's boxes on Linux break no line, and a long one would leave the screen on both sides.
+priv const LONGEST_LINE: u64 = 90
+/// The text with a new line in place of the last space before a line gets longer than that. A word that is longer stays whole.
+fn wrapped(text: str) -> str {
+    let out: Vec<u8> = []
+    // Letters of this line, and of what stands behind its last space.
+    let (line, word): (u64, u64) = (0, 0)
+    let space: Option<u64> = .None
+    for byte in std.bytes.of_str(text) {
+        if byte == '\n' {
+            out.push(byte)
+            line = 0
+            word = 0
+            space = .None
+            continue
+        }
+        if byte & 0xc0 != 0x80 {
+            line += 1
+            word += 1
+        }
+        if line > LONGEST_LINE && space is .Some(at) {
+            out[at] = '\n'
+            line = word
+            space = .None
+        }
+        if byte == ' ' {
+            space = .Some(out.len())
+            word = 0
+        }
+        out.push(byte)
+    }
+    std.text.from_utf8_lossy(out)
+}

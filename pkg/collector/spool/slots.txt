@@ -1,0 +1,4 @@
+SpoolQueue the hours that wait to be written, and what the recorder asks about them
+SpoolSaid what the writer has said to the reader and to the status
+SpoolNews 1 while the reader has something of it to hear
+SpoolWriter what the recording is written with

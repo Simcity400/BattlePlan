@@ -1,0 +1,146 @@
+/// Which divisions stand in which province, from hour to hour: only those that went somewhere, came or are gone are looked at again.
+namespace map.layers.counters
+
+/// No province, and no row.
+const NOWHERE: u32 = 0xffff_ffff
+
+struct Roster {
+    /// The hour that it is of. None before the first one, and where rows have no numbers that last.
+    at: Option<map.hour.RowsHour>
+    /// By row of Divisions its province, and the rows before it and behind it there.
+    province_of: Vec<u32>
+    before: Vec<u32>
+    next: Vec<u32>
+    /// By province the first row there.
+    first: Vec<u32>
+    /// The provinces in which somebody stands, in no order, and by province its place among them.
+    taken: Vec<u32>
+    place: Vec<u32>
+    /// The provinces that somebody came to or left when it was brought to its hour. One may stand here twice.
+    touched: Vec<u32>
+    read: map.hour.RowsRead
+    rows: Vec<u32>
+    values: Vec<i64>
+}
+
+fn Roster.nothing() -> Roster { Roster { at: .None, province_of: [], before: [], next: [], first: [], taken: [], place: [], touched: [], read: map.hour.RowsRead.nothing(), rows: [], values: [] } }
+
+/// Where a division stands at the hour. A province beyond all sense, which only a damaged recording has, is none.
+priv fn stands_in(value: i64) -> u32 { if value < 0 || value >= SMALL_NUMBERS.to_i64() { NOWHERE } else { value.to_u32() } }
+
+/// Brings it to the hour, and answers whether the changes alone did it: then only `touched` provinces have others than before. Else every row was looked at.
+fn Roster.follow(mut roster: Roster, divisions: map.hour.TableAt, now: Option<map.hour.RowsHour>, mut tally: Tally) -> bool fails { map.hour.Withheld } {
+    roster.touched.clear()
+    if roster.at is .Some(before) && now is .Some(here) {
+        if before == here { return true }
+        roster.rows.clear()
+        if divisions.rows_changed([DIVISION_PROVINCE.column], before, divisions.count, mut roster.read, mut roster.rows)? {
+            let provinces = divisions.numbers(DIVISION_PROVINCE)?
+            tally.rows += roster.rows.len()
+            for at in 0..roster.rows.len() {
+                let row = roster.rows[at]
+                roster.put(row, if divisions.holds(row.to_u64()) { stands_in(provinces.value(row.to_u64()) ?? -1) } else { NOWHERE })
+            }
+            roster.at = now
+            return true
+        }
+    }
+    roster.begin(divisions)?
+    tally.rows += divisions.count
+    roster.at = now
+    false
+}
+
+/// Nobody stands anywhere.
+fn Roster.forget(mut roster: Roster) {
+    roster.at = .None
+    for province in roster.taken { roster.first[province.to_u64()] = NOWHERE }
+    roster.taken.clear()
+    roster.province_of.clear()
+    roster.before.clear()
+    roster.next.clear()
+}
+
+priv fn Roster.begin(mut roster: Roster, divisions: map.hour.TableAt) fails { map.hour.Withheld } {
+    roster.forget()
+    map.reads.fill(mut roster.province_of, divisions.count, NOWHERE)
+    map.reads.fill(mut roster.before, divisions.count, NOWHERE)
+    map.reads.fill(mut roster.next, divisions.count, NOWHERE)
+    let rows = divisions.there(mut roster.rows).len()
+    let _ = divisions.numbers(DIVISION_PROVINCE)?.of_rows(roster.rows.view_of()[0..rows], -1, mut roster.values)
+    for at in 0..rows {
+        let (row, province) = (roster.rows[at], stands_in(roster.values[at]))
+        roster.put(row, province)
+    }
+    roster.touched.clear()
+}
+
+/// Moves a division to a province.
+priv fn Roster.put(mut roster: Roster, row: u32, province: u32) {
+    let at = row.to_u64()
+    while roster.province_of.len() <= at {
+        roster.province_of.push(NOWHERE)
+        roster.before.push(NOWHERE)
+        roster.next.push(NOWHERE)
+    }
+    let from_ = roster.province_of[at]
+    if from_ == province { return }
+    if from_ != NOWHERE {
+        let (before, next) = (roster.before[at], roster.next[at])
+        if next != NOWHERE { roster.before[next.to_u64()] = before }
+        if before != NOWHERE { roster.next[before.to_u64()] = next } else {
+            roster.first[from_.to_u64()] = next
+            if next == NOWHERE { roster.leave(from_) }
+        }
+        roster.touched.push(from_)
+    }
+    roster.province_of[at] = province
+    roster.before[at] = NOWHERE
+    roster.next[at] = NOWHERE
+    if province == NOWHERE { return }
+    while roster.first.len() <= province.to_u64() {
+        roster.first.push(NOWHERE)
+        roster.place.push(0)
+    }
+    let first = roster.first[province.to_u64()]
+    if first != NOWHERE { roster.before[first.to_u64()] = row } else {
+        roster.place[province.to_u64()] = roster.taken.len().to_u32()
+        roster.taken.push(province)
+    }
+    roster.next[at] = first
+    roster.first[province.to_u64()] = row
+    roster.touched.push(province)
+}
+
+/// Nobody stands in the province any more.
+priv fn Roster.leave(mut roster: Roster, province: u32) {
+    let (place, last) = (roster.place[province.to_u64()], roster.taken[roster.taken.len() - 1])
+    roster.taken[place.to_u64()] = last
+    roster.place[last.to_u64()] = place
+    roster.taken.truncate(roster.taken.len() - 1)
+}
+
+/// The first division in a province, and `next` has the one behind each.
+fn Roster.first_in(roster: Roster, province: u32) -> u32 { if province.to_u64() < roster.first.len() { roster.first[province.to_u64()] } else { NOWHERE } }
+
+/// The province of a row, as it was at the hour.
+fn Roster.province_at(roster: Roster, row: u32) -> u32 { if row.to_u64() < roster.province_of.len() { roster.province_of[row.to_u64()] } else { NOWHERE } }
+
+/// Whether at another hour somebody has come to a place that is in view, or left one. Whoever moves elsewhere costs a look at where he was and where he is.
+fn Roster.is_other_in(roster: Roster, hour: map.hour.Hour, shows: u32 -> bool) -> bool fails { map.hour.Withheld } {
+    let found = rows_there(hour, .Divisions)?
+    let .Some(divisions) = lent(found) else { return !roster.taken.is_empty() }
+    let (.Some(before), .Some(now)) = (roster.at, hour.rows_hour()) else { return true }
+    if !before.counts_like(now) { return true }
+    let (rows, read): (Vec<u32>, map.hour.RowsRead) = ([], roster.read.clone())
+    if !divisions.rows_changed([DIVISION_PROVINCE.column], before, divisions.count, mut read, mut rows)? {
+        rows.clear()
+        for row in 0..std.num.max(divisions.count, roster.province_of.len()) { rows.push(row.to_u32()) }
+    }
+    let provinces = divisions.numbers(DIVISION_PROVINCE)?
+    for row in rows {
+        let (was, is_) = (roster.province_at(row), if row.to_u64() < divisions.count && divisions.holds(row.to_u64()) { stands_in(provinces.value(row.to_u64()) ?? -1) } else { NOWHERE })
+        if was != is_ && (was != NOWHERE && shows(was) || is_ != NOWHERE && shows(is_)) { return true }
+    }
+    false
+}

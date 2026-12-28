@@ -1,0 +1,420 @@
+/// Four pages of the settings: the folders, how the app looks and moves, what it is and what it knows of the recording that is open.
+namespace app.pages
+
+const DETECT_FOLDERS: str = "Detect Folders"
+const TRANSPARENCY: str = "Transparency"
+const SMOOTH_NUMBERS: str = "Smooth Number Transitions"
+const FONT_SIZE: str = "Font Size"
+const INTERFACE_SCALE: str = "Interface Scale"
+const WORD_WRAP: str = "Word Wrapping"
+const FRAME_LIMIT: str = "Frame Rate Limit"
+const ENCODER: str = "Video Encoder"
+const BUILT_IN_PAGES: str = "Built-In Pages"
+const SHOW_HIDDEN: str = "Show Hidden Game Content"
+const DESIGNERS_UNLOCKED_ONLY: str = "Limit Designers To The Country\u{2019}s Unlocks"
+const RECORDING: str = "Recording"
+const SUPPORT_REPORT: str = "Support Report"
+priv const CHOOSE: str = "Choose"
+priv const IN_USE: str = "In Use This Session"
+priv const INTERFACE_NOTE: str = "For map controls, use Map › Graphics › Map Interface Scale."
+priv const MEDIA_FOUNDATION: str = "Windows Media Foundation"
+priv const FFMPEG: str = "FFmpeg"
+priv const COPY_REPORT: str = "Copy Report"
+/// The smallest text, and how many sizes there are.
+priv const LEAST_TEXT: u8 = 12
+priv const TEXT_SIZES: u64 = 9
+
+// Folders.
+
+fn folder_id(folder: app.bars.FolderWish) -> str {
+    match folder {
+        .Game => "folders.game"
+        .User => "folders.user"
+        .Recordings => "folders.recordings"
+    }
+}
+priv fn folder_field(folder: app.bars.FolderWish) -> draw.marks.Key { own_key_of("folder", folder_id(folder)) }
+priv fn path_text(path: Option<view settings.paths.Path>) -> str { if path is .Some(own) { own.text.clone() } else { "" } }
+priv fn SettingsDialog.folder_row(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, folder: app.bars.FolderWish, is_first: bool) needs { draw.text.Measure } {
+    let id = folder_id(folder)
+    let label = folder_label(folder)
+    let saved = path_text(folder_of(given.app.settings().value().folders, folder))
+    let field = folder_field(folder)
+    own.line(mut m, id, is_first, label, .None) { mut own, mut m =>
+        own.path_field(mut m, field, label, saved, "None Chosen", .Folder(folder))
+        if !saved.is_empty() { m.tip(field, app.menus.Tip { text: saved.clone() }) }
+        let choose = own_key_of("button", id)
+        own.button(mut m, id, CHOOSE, .Secondary, .None, .Do(.PickFolder(folder)))
+        m.tip(choose, app.menus.Tip { text: "Choose the ${game.text.lower(label)}" })
+    }
+    let used = if saved.is_empty() {
+        let effective = given.app.folders()
+        path_text(folder_of(effective, folder))
+    } else { path_text(folder_of(given.app.session(), folder)) }
+    if used.is_empty() { return }
+    own.line(mut m, id, false, IN_USE, .None) { mut _own, mut m =>
+        let size = draw.controls.field_size(m.kit.c, m.kit.density)
+        let style = ui.flex.Style { width: .Px(m.kit.c.settings_path_width), height: .Px(size.height), min_width: .Px(0.0), shrink: 1.0, padding: ui.flex.sides(size.pad_x, 0.0), ..ui.flex.row(0.0) }
+        let held = m.field_face(own_key_of("folder in use", id), ui.spoken.words(.Label, "$IN_USE: $used"), false, style, { mut m => m.label(used, m.kit.c.field_font, m.kit.c.overlay_ink) })
+        m.tip(held, app.menus.Tip { text: used.clone() })
+        // The room of the button above, so that both fields end at the same place.
+        let button = draw.controls.button_size(m.kit.c, m.kit.density, .Small)
+        let beside = m.width(CHOOSE, m.kit.c.button_font) + button.pad_x + button.pad_x
+        m.space_x(beside)
+    }
+}
+fn SettingsDialog.folders(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure } {
+    let used = given.app.folders()
+    let is_missing = used.game is .None || used.user is .None
+    heading(mut m, "Game", "") { mut m =>
+        m.filler()
+        own.button(mut m, "detect", DETECT_FOLDERS, if is_missing { .Primary } else { .Quiet }, .Some(.Search), .Do(.DetectFolders))
+    }
+    group(mut m) { mut m =>
+        own.folder_row(mut m, given, .Game, true)
+        own.folder_row(mut m, given, .User, false)
+    }
+    m.space(m.kit.c.settings_block_gap)
+    section(mut m, "Recordings", "", { mut m => own.folder_row(mut m, given, .Recordings, true) })
+}
+/// What was typed for a folder, unless it is the same as before.
+fn typed_folder(folder: app.bars.FolderWish, text: str, state: settings.app.App) -> Option<settings.app.AppEvent> {
+    let typed: str = game.text.trim(text).to_owned()
+    let folders = state.settings().value().folders.clone()
+    if typed == path_text(folder_of(folders, folder)) { return .None }
+    let path: Option<settings.paths.Path> = if typed.is_empty() { .None } else { .Some(settings.paths.Path.of(typed)) }
+    .Some(app.bars.with_settings(state, { mut next => next.folders = with_folder(folders, folder, path) }))
+}
+
+// Appearance.
+
+/// The words of a choice, and which of them counts.
+fn at_of<T: std.Eq>(values: [T], value: T) -> Option<u64> { values.find_index({ own => own == value }) }
+priv const MOTIONS: [settings.choices.Motion; 3] = [.System, .Full, .Reduced]
+priv const TRANSPARENCIES: [settings.choices.Transparency; 3] = [.System, .On, .Off]
+priv const CHART_MOTIONS: [settings.choices.ChartMotion; 3] = [.Snappy, .Smooth, .Cinematic]
+priv const FRAME_RATES: [settings.choices.FrameRate; 4] = [.Thirty, .Sixty, .HundredTwenty, .Uncapped]
+const ALIGNS: [settings.choices.ExpandedAlign; 2] = [.TopCentre, .TopLeft]
+const RECORDED: [settings.choices.CountryColours; 2] = [.Adjusted, .Raw]
+const SCHEMES: [settings.choices.Scheme; 3] = [.System, .Light, .Dark]
+
+/// Why the scale that was chosen isn't the one that is drawn.
+fn interface_held(chosen: u16, applied: u16, room: [u32; 2]) -> str {
+    let needs_room = settings.choices.interface_needs(chosen)
+    let (drawn, wanted, full) = (value.format.percent_text(applied), value.format.percent_text(chosen), value.format.percent_text(settings.choices.UNSCALED))
+    "Held at $drawn: the window is ${room[0]} × ${room[1]} at $full, and $wanted needs ${needs_room[0]} × ${needs_room[1]}. $wanted stays chosen and applies when the window is that large."
+}
+fn SettingsDialog.appearance(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, look: app.bars.Look, room: PageRoom) needs { draw.text.Measure, sys.maths.C64 } {
+    let s: view settings.choices.Settings = given.app.settings().value()
+    let shown: view settings.choices.Appearance = s.appearance
+    heading(mut m, "Colour Scheme", "", { mut m => {} })
+    own.cards(mut m, "appearance.scheme", { mut own, mut m => own.scheme_tiles(mut m, s, look) })
+    m.space(m.kit.c.settings_block_gap)
+    heading(mut m, "Themes", "") { mut m =>
+        m.filler()
+        own.button(mut m, "import theme", IMPORT_THEME, .Quiet, .None, .Theme(.Import))
+        own.button(mut m, "new theme", NEW_THEME, .Secondary, .Some(.Plus), .Theme(.New))
+    }
+    m.space(m.kit.space(.Sm))
+    let edges = draw.controls.row_size(m.kit.c, m.kit.density).pad_x
+    own.cards(mut m, "appearance.themes", { mut own, mut m => own.library(mut m, s, look, room.rows + edges + edges, room.is_compact) })
+    own.file_status(mut m, given)
+    m.space(m.kit.c.settings_block_gap)
+    section(mut m, "Motion", "") { mut m =>
+        own.line(mut m, "appearance.motion", true, "Interface Motion", .None, { mut own, mut m => own.choice(mut m, "motion", "Motion", ["System", "Full", "Reduced"], at_of(MOTIONS, shown.motion), .Motion) })
+        own.line(mut m, "appearance.transparency", false, TRANSPARENCY, .None, { mut own, mut m => own.choice(mut m, "transparency", TRANSPARENCY, ["System", "On", "Off"], at_of(TRANSPARENCIES, shown.transparency), .Transparency) })
+        own.line(mut m, "appearance.chart_motion", false, "Chart Motion", .None, { mut own, mut m => own.choice(mut m, "chart motion", "Chart Motion", ["Snappy", "Smooth", "Cinematic"], at_of(CHART_MOTIONS, shown.chart_motion), .ChartMotion) })
+        own.line(mut m, "appearance.smooth_numbers", false, SMOOTH_NUMBERS, .None, { mut own, mut m => own.flag(mut m, given, "smooth numbers", .SmoothNumbers, SMOOTH_NUMBERS) })
+        own.line(mut m, "appearance.frame_rate", false, "Playback Frame Rate", .None, { mut own, mut m => own.choice(mut m, "frame rate", "Playback Frame Rate", ["30", "60", "120", "Uncapped"], at_of(FRAME_RATES, shown.frame_rate), .FrameRate) })
+    }
+    section(mut m, "Text", "") { mut m =>
+        let width = m.kit.c.settings_select_width
+        own.line(mut m, "appearance.font_size", true, FONT_SIZE, .Some("Use Interface Scale for sizes outside 12–20 px.")) { mut own, mut m =>
+            let names = Vec.from_fn(TEXT_SIZES) { i => "${LEAST_TEXT.to_u64() + i} px" }
+            let size = s.typography.size
+            let chosen: Option<u64> = if size >= LEAST_TEXT { .Some((size - LEAST_TEXT).to_u64()) } else { .None }
+            own.select(mut m, "font size", app.menus.Select { label: FONT_SIZE, names, chosen, width }, .FontSize)
+        }
+        let (chosen, applied, whole) = (s.map.interface_scale, given.app.interface_scale(), given.app.room())
+        let note = if applied < chosen { "${interface_held(chosen, applied, whole)} $INTERFACE_NOTE" } else { INTERFACE_NOTE }
+        own.line(mut m, "appearance.interface_scale", false, INTERFACE_SCALE, .Some(note)) { mut own, mut m =>
+            let names = [value.format.percent_text(step) for step in settings.choices.INTERFACE_SCALES]
+            let held: Vec<(u64, str)> = []
+            for at in 0..settings.choices.INTERFACE_SCALES.len() { if !settings.choices.interface_fits(settings.choices.INTERFACE_SCALES[at], whole) { held.push((at, "Needs a larger window")) } }
+            own.select(mut m, "interface scale", app.menus.Select { label: INTERFACE_SCALE, names, chosen: at_of(settings.choices.INTERFACE_SCALES, chosen), width, shown: .Some(value.format.percent_text(chosen)), held }, .InterfaceScale)
+        }
+        own.line(mut m, "appearance.word_wrap", false, WORD_WRAP, .None, { mut own, mut m => own.flag(mut m, given, "word wrap", .WordWrap, WORD_WRAP) })
+    }
+}
+/// Cards stand as wide as the group would be, not as the rows in it.
+priv fn SettingsDialog.cards(mut own: SettingsDialog, mut m: app.menus.Menu, id: str, build: (mut SettingsDialog, mut app.menus.Menu) -> ()) {
+    let size = draw.controls.row_size(m.kit.c, m.kit.density)
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(-size.pad_x), right: .Px(-size.pad_x), top: .Px(-size.pad_y), bottom: .Px(-size.pad_y) }
+    m.boxed(ui.flex.Style { margin, ..ui.flex.column(0.0) }, { mut m => own.row(mut m, id, true, .Row, .None, { mut own, mut m => build(mut own, mut m) }) })
+}
+/// How the file stands that is read or written: a theme, or a picture for one.
+priv fn SettingsDialog.file_status(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure } {
+    match given.app.files().state() {
+        .Idle => {}
+        .Busy { .. } => own.row(mut m, "appearance.file_status", false, .Row, .None) { mut own, mut m =>
+            m.row(m.kit.c.button_gap) { mut m =>
+                quiet_text(mut m, "Working on the file…")
+                own.button(mut m, "cancel file", "Stop", .Quiet, .None, .Do(app_wish(.Files(.Cancel))))
+            }
+        }
+        .Failed { why } => own.row(mut m, "appearance.file_status", false, .Row, .None) { mut own, mut m =>
+            let title: str = "Theme Not Imported"
+            if given.app.files().job() is .Some(job) { title = match job { .ImportTheme(_) => "Theme Not Imported", .ExportTheme(_) => "Theme Not Exported", .StoreImage(_) => "Image Not Added" } }
+            own.put_status(mut m, own_key("file failed"), ui.controls.failure(title, app.bars.TRY_AGAIN, why), app_wish(.Files(.Retry)))
+            own.button(mut m, "dismiss file", app.bars.DISMISS, .Quiet, .None, .Do(app_wish(.Files(.Dismiss))))
+        }
+    }
+}
+
+// What a choice becomes.
+
+/// The event for the place that was chosen among the names of a setting; nothing for the one that counts already.
+fn picked(of: PickOf, at: u64, given: Given) -> Option<settings.app.AppEvent> {
+    let state = given.app
+    let s: view settings.choices.Settings = state.settings().value()
+    match of {
+        .Scheme => if at < SCHEMES.len() && SCHEMES[at] != s.appearance.scheme { return .Some(app.bars.with_settings(state, { mut next => next.appearance.scheme = SCHEMES[at] })) }
+        .Motion => if at < MOTIONS.len() && MOTIONS[at] != s.appearance.motion { return .Some(app.bars.with_settings(state, { mut next => next.appearance.motion = MOTIONS[at] })) }
+        .Transparency => if at < TRANSPARENCIES.len() && TRANSPARENCIES[at] != s.appearance.transparency { return .Some(app.bars.with_settings(state, { mut next => next.appearance.transparency = TRANSPARENCIES[at] })) }
+        .ChartMotion => if at < CHART_MOTIONS.len() && CHART_MOTIONS[at] != s.appearance.chart_motion { return .Some(app.bars.with_settings(state, { mut next => next.appearance.chart_motion = CHART_MOTIONS[at] })) }
+        .FrameRate => if at < FRAME_RATES.len() && FRAME_RATES[at] != s.appearance.frame_rate { return .Some(app.bars.with_settings(state, { mut next => next.appearance.frame_rate = FRAME_RATES[at] })) }
+        .Align => if at < ALIGNS.len() && ALIGNS[at] != s.appearance.expanded_align { return .Some(app.bars.with_settings(state, { mut next => next.appearance.expanded_align = ALIGNS[at] })) }
+        .Recorded => if at < RECORDED.len() && RECORDED[at] != s.appearance.country_colours { return .Some(app.bars.with_settings(state, { mut next => next.appearance.country_colours = RECORDED[at] })) }
+        .FontSize => {
+            let size = LEAST_TEXT.to_u64() + at
+            if at < TEXT_SIZES && size != s.typography.size.to_u64() { return .Some(app.bars.with_settings(state, { mut next => next.typography.size = size.to_u8() })) }
+        }
+        .InterfaceScale => if at < settings.choices.INTERFACE_SCALES.len() {
+            let scale = settings.choices.INTERFACE_SCALES[at]
+            if scale != s.map.interface_scale { return .Some(app.bars.with_settings(state, { mut next => next.map.interface_scale = scale })) }
+        }
+        .Channel => {
+            let channel: settings.choices.Channel = if at == 0 { .Stable } else { .Nightly }
+            if channel != s.channel { return .Some(app.bars.with_settings(state, { mut next => next.channel = channel })) }
+        }
+        .Encoder => {
+            if at == encoder_at(s.export_backend) { return .None }
+            let kept: Option<settings.paths.Path> = if s.export_backend is .Ffmpeg(path) { path.clone() } else { .None }
+            let backend: settings.choices.ExportBackend = match at { 0 => .Auto, 1 => .MediaFoundation, _ => .Ffmpeg(kept) }
+            return .Some(app.bars.with_settings(state, { mut next => next.export_backend = backend.clone() }))
+        }
+        .Samples => {
+            let counts = sample_choices(given)
+            let samples: Option<u8> = if at == 0 || at > counts.len() { .None } else { .Some(counts[at - 1]) }
+            if samples != s.map.choices.samples { return .Some(.MapChoice(.Samples(samples))) }
+        }
+        .Texture => {
+            let texture: Option<settings.choices.Texture> = if at == 0 || at > TEXTURES.len() { .None } else { .Some(TEXTURES[at - 1].0) }
+            if texture != s.map.choices.texture { return .Some(.MapChoice(.Texture(texture))) }
+        }
+        .Widget(key) => {
+            let values = key.info().values
+            if at < values.len() {
+                let token = values[at].0.clone()
+                if token != s.widgets.token(key) { return .Some(app.bars.with_settings(state, { mut next => next.widgets = next.widgets.with(key, .Some(token.clone())) })) }
+            }
+        }
+    }
+    .None
+}
+
+// About and data.
+
+priv fn encoder_at(backend: settings.choices.ExportBackend) -> u64 { match backend { .Auto => 0, .MediaFoundation => 1, .Ffmpeg(_) => 2 } }
+fn typed_encoder(text: str, state: settings.app.App) -> Option<settings.app.AppEvent> {
+    let typed: str = game.text.trim(text).to_owned()
+    let .Ffmpeg(held) = state.settings().value().export_backend else { return .None }
+    if typed == (if held is .Some(path) { path.text.clone() } else { "" }) { return .None }
+    let path: Option<settings.paths.Path> = if typed.is_empty() { .None } else { .Some(settings.paths.Path.of(typed)) }
+    .Some(app.bars.with_settings(state, { mut next => next.export_backend = .Ffmpeg(path.clone()) }))
+}
+/// A frame rate as it was typed: nothing for one that isn't a number, and within `Some` nothing for no limit.
+fn frame_limit(text: str) -> Option<Option<u16>> {
+    let typed: str = game.text.trim(text).to_owned()
+    if typed.is_empty() { return .Some(.None) }
+    let number: Option<f64> = try std.num.parse_f64(typed)
+    let limit = number?
+    if !limit.is_finite() { return .None }
+    .Some(.Some(limit.round().clamp(1.0, 1000.0).to_u16()))
+}
+fn typed_limit(text: str, state: settings.app.App) -> Option<settings.app.AppEvent> {
+    let limit = frame_limit(text)?
+    if limit == state.settings().value().map.frame_limit { return .None }
+    .Some(app.bars.with_settings(state, { mut next => next.map.frame_limit = limit }))
+}
+fn SettingsDialog.about(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure } {
+    let s: view settings.choices.Settings = given.app.settings().value()
+    let version = given.version.to_owned()
+    section(mut m, "Version And Channel", "") { mut m =>
+        own.line(mut m, "about.version", true, "Version", .None) { mut own, mut m =>
+            quiet_text(mut m, version)
+            if about_update(given.app.update()) is .Some(shown) {
+                let key = own_key_of("button", "update")
+                let _ = m.button(key, app.menus.Button { label: shown.0.clone(), availability: draw.controls.Availability.held_if(shown.1 is .None, "") })
+                if shown.1 is .Some(step) { own.acts.on(key, .Do(app_wish(step.event()))) }
+            } else { own.button(mut m, "update", "Downloads", .Secondary, .None, .Do(.OpenLink(RELEASES))) }
+        }
+        own.line(mut m, "about.channel", false, "Channel", .None, { mut own, mut m => own.select(mut m, "channel", app.menus.Select { label: "Channel", names: ["Stable", "Nightly"], chosen: .Some(if s.channel is .Stable { 0 } else { 1 }), width: m.kit.c.settings_select_width }, .Channel) })
+    }
+    section(mut m, "Export", "") { mut m =>
+        own.line(mut m, "export.encoder", true, ENCODER, .None) { mut own, mut m =>
+            let warn: Vec<(u64, str)> = []
+            if given.encoders is .Some(found) {
+                if found.media_foundation is .Some(why) { warn.push((1, why.clone())) }
+                if found.ffmpeg is .Some(why) { warn.push((2, why.clone())) }
+            }
+            own.select(mut m, "encoder", app.menus.Select { label: ENCODER, names: ["Automatic", MEDIA_FOUNDATION, FFMPEG], chosen: .Some(encoder_at(s.export_backend)), width: m.kit.c.settings_select_width, warn }, .Encoder)
+        }
+        if s.export_backend is .Ffmpeg(path) {
+            let saved: str = if path is .Some(held) { held.text.clone() } else { "" }
+            own.line(mut m, "export.ffmpeg", false, FFMPEG_PATH, .None) { mut own, mut m =>
+                own.path_field(mut m, own_key("ffmpeg"), FFMPEG_PATH, saved, "Found On This Computer", .Encoder)
+                own.button(mut m, "ffmpeg", CHOOSE, .Secondary, .None, .Do(.PickEncoder))
+            }
+        }
+    }
+    section(mut m, "Data", "") { mut m =>
+        own.line(mut m, "about.hidden", true, SHOW_HIDDEN, .None, { mut own, mut m => own.flag(mut m, given, "hidden", .ShowHidden, SHOW_HIDDEN) })
+        own.line(mut m, "about.designers", false, DESIGNERS_UNLOCKED_ONLY, .None, { mut own, mut m => own.flag(mut m, given, "designers", .UnlockedOnly, DESIGNERS_UNLOCKED_ONLY) })
+        own.line(mut m, "about.pages", false, BUILT_IN_PAGES, .None) { mut own, mut m => if given.app.pages().at_defaults() { quiet_text(mut m, "Default") } else { own.button(mut m, "reset pages", RESET_PAGES, .Secondary, .None, .Ask(.ResetPages)) } }
+    }
+    section(mut m, "Diagnostics", "") { mut m =>
+        if given.app.campaigns().shown() is .Some(shown) { own.recording(mut m, shown.recording, shown.branch.id) } else { own.no_recording(mut m) }
+        own.line(mut m, "diagnostics.report", false, SUPPORT_REPORT, .None) { mut own, mut m =>
+            own.button(mut m, "show report", if own.is_report_open { "Hide Report" } else { "Show Report" }, .Quiet, .None, .Report)
+            own.button(mut m, "copy report", COPY_REPORT, .Secondary, .Some(.Copy), .Do(.CopyReport))
+        }
+        if own.is_report_open && given.report is .Some(held) {
+            let text = held.to_owned()
+            own.row(mut m, "diagnostics.report_text", false, .Row, .None, { mut _own, mut m => report(mut m, own_key("report"), text, s.typography.word_wrap, .None, .None) })
+        }
+    }
+}
+
+// The recording that is open.
+
+priv fn SettingsDialog.no_recording(mut own: SettingsDialog, mut m: app.menus.Menu) needs { draw.text.Measure } {
+    own.line(mut m, "diagnostics.recording", true, RECORDING, .None, { mut _own, mut m => quiet_text(mut m, "No Campaign Open") })
+}
+
+priv const COMPLETE: str = "Complete"
+priv const STOPPED_EARLY: str = "Stopped Early"
+priv const EVENT_LOSSES: str = "Event Losses"
+priv const GAME_VERSION: str = "Game Version"
+priv const COVERAGE: str = "Coverage"
+
+priv fn damage_of(recording: settings.campaigns.Recording) -> Option<str> {
+    for notice in recording.notices { if notice is .Damaged(own) { return .Some(own.detail.clone()) } }
+    .None
+}
+priv fn partial_of(recording: settings.campaigns.Recording) -> Option<str> {
+    for notice in recording.notices { if notice is .Partial(own) { return .Some(own.detail.clone()) } }
+    .None
+}
+/// What is said of the game's version, each once: sentences of their own, such as that the installed game is another one than the recording's.
+priv fn unknown_builds(recording: settings.campaigns.Recording) -> Vec<str> {
+    let out: Vec<str> = []
+    for notice in recording.notices { if notice is .UnrecognisedBuild(own) { if !out.contains(own.version) { out.push(own.version.clone()) } } }
+    out
+}
+/// Between which hours events were lost, each stretch once.
+priv fn losses(recording: settings.campaigns.Recording) -> Vec<str> {
+    let out: Vec<str> = []
+    for notice in recording.notices {
+        if notice is .EventLoss(own) {
+            let line = "${value.date.format_date_time(own.after)} – ${value.date.format_date_time(own.hour)}"
+            if !out.contains(line) { out.push(line) }
+        }
+    }
+    out
+}
+priv fn gaps_words(count: u64) -> str { value.format.counted(count.to_i64(), "gap", "gaps") }
+/// In a word or two: `Complete`, `3 gaps`.
+fn recording_status(recording: settings.campaigns.Recording) -> str {
+    if damage_of(recording) is .Some(_) { return "Damaged" }
+    if partial_of(recording) is .Some(_) { return STOPPED_EARLY }
+    let gaps: u64 = 0
+    for branch in recording.branches { gaps += branch.gaps.len() }
+    if gaps > 0 { return gaps_words(gaps) }
+    if !losses(recording).is_empty() { return "Events Incomplete" }
+    if recording.notices.any({ note => note is .Uncertain(_) }) { app.bars.UNCERTAIN_HOURS } else { COMPLETE }
+}
+/// From its first hour to its last.
+fn recording_span(recording: settings.campaigns.Recording) -> str {
+    if recording.branches.is_empty() { return "No Recorded Time" }
+    let (first, last) = (recording.branches[0].extent.first, recording.branches[0].extent.last)
+    for branch in recording.branches {
+        first = std.num.min(first, branch.extent.first)
+        last = std.num.max(last, branch.extent.last)
+    }
+    "${value.date.format_date_time(first)} – ${value.date.format_date_time(last)}"
+}
+/// How much is missing of a history that has gaps.
+priv fn missing_words(branch: settings.campaigns.Branch, are_several: bool) -> str {
+    let hours: i64 = 0
+    for gap in branch.gaps { hours += gap.last.to_i64() - gap.first.to_i64() + 1 }
+    let words = "${value.date.missing_time(hours)} missing in ${gaps_words(branch.gaps.len())}"
+    if are_several { "$words · from ${value.date.format_date_time(branch.extent.first)}" } else { words }
+}
+priv fn words_below(mut m: app.menus.Menu, name: str, items: [str]) needs { draw.text.Measure } {
+    m.named(own_key_of("list", name), .List, name) { mut m =>
+        m.column(0.0, { mut m => for item in items { m.said(item, .Label, m.kit.c.quiet_ink, .ListItem) } })
+    }
+}
+/// A word in the colour of good or bad on a band of the same.
+priv fn put_tag(mut m: app.menus.Menu, text: str, is_good: bool) needs { draw.text.Measure } {
+    let ink = if is_good { m.kit.c.positive_ink } else { m.kit.c.warning_ink }
+    let size = draw.controls.button_size(m.kit.c, m.kit.density, .Small)
+    let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: ink, opacity: m.kit.c.notice_opacity }), radius: m.kit.tokens.radius.get(m.kit.c.chip_radius) }
+    m.marked(app.menus.centred(ui.flex.Style { height: .Px(size.height), padding: ui.flex.sides(size.pad_x, 0.0), ..ui.flex.row(m.kit.c.edit_button_gap) }), .Plate(plate)) { mut m =>
+        m.icon(if is_good { .Check } else { .Alert }, m.kit.c.popover_small_icon_size, ink)
+        m.text(text, .Label, ink)
+    }
+}
+priv fn SettingsDialog.note_row(mut own: SettingsDialog, mut m: app.menus.Menu, label: str, detail: str, items: [str], list: str) needs { draw.text.Measure } {
+    own.row(mut m, "diagnostics.recording_note", false, .Row, .None) { mut _own, mut m =>
+        m.labelled(label, .None, { mut m => m.boxed(ui.flex.Style { max_width: .Px(m.kit.c.settings_hint_max_width), min_width: .Px(0.0), shrink: 1.0, ..ui.flex.column(0.0) }, { mut m => m.wrapped(detail, .Body, m.kit.c.quiet_ink) }) })
+        if !items.is_empty() { words_below(mut m, list, items) }
+    }
+}
+fn SettingsDialog.recording(mut own: SettingsDialog, mut m: app.menus.Menu, recording: settings.campaigns.Recording, shown: u64) needs { draw.text.Measure } {
+    let title: str = if recording.path.stem() is .Some(stem) { stem.to_owned() } else { recording.name.clone() }
+    let status = recording_status(recording)
+    own.row(mut m, "diagnostics.recording", true, .Row, .None) { mut _own, mut m =>
+        m.row(m.kit.menu.gap) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(m.kit.menu.compact_pad))) { mut m =>
+                m.label(title, .BodyStrong, m.kit.c.overlay_ink)
+                m.label(recording_span(recording), .Label, m.kit.c.quiet_ink)
+            }
+            put_tag(mut m, status, status == COMPLETE)
+        }
+    }
+    if damage_of(recording) is .Some(detail) { own.note_row(mut m, "Damaged Or Modified", detail, [], "") }
+    if partial_of(recording) is .Some(detail) { own.note_row(mut m, STOPPED_EARLY, detail, [], "") }
+    let builds = unknown_builds(recording)
+    if !builds.is_empty() {
+        let none: Vec<str> = []
+        own.note_row(mut m, GAME_VERSION, builds[0], if builds.len() > 1 { builds.clone() } else { none }, "Game Version Notes")
+    }
+    let lost = losses(recording)
+    if !lost.is_empty() { own.note_row(mut m, EVENT_LOSSES, value.format.counted(lost.len().to_i64(), "interval", "intervals"), lost, EVENT_LOSSES) }
+    let marks: Vec<str> = []
+    for note in recording.notices { if note is .Uncertain(own) { marks.push(own.detail.clone()) } }
+    if !marks.is_empty() { own.note_row(mut m, app.bars.UNCERTAIN_HOURS, marks[0], marks, app.bars.UNCERTAIN_HOURS) }
+    let labels = app.bars.history_labels(recording.branches)
+    let .Some(place) = recording.branch_index(record.hour.BranchId { number: shown }) else { return }
+    let at = place.index
+    own.line(mut m, "diagnostics.history", false, "Branch Shown", .None, { mut _own, mut m => quiet_text(mut m, "${labels[at]} · ${at + 1} Of ${recording.branches.len()}") })
+    let branch: view settings.campaigns.Branch = recording.branches[at]
+    if branch.gaps.is_empty() { return }
+    own.row(mut m, "diagnostics.coverage", false, .Row, .None) { mut _own, mut m =>
+        m.labelled(COVERAGE, .None, { mut m => quiet_text(mut m, missing_words(branch, recording.branches.len() > 1)) })
+        let gaps = ["${value.missing.RECORDING_GAP} · ${value.date.format_date_time(gap.first)}–${value.date.format_date_time(gap.last)}" for gap in branch.gaps]
+        words_below(mut m, app.bars.RECORDING_GAPS, gaps)
+    }
+}

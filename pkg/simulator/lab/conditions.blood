@@ -1,0 +1,69 @@
+/// What the game's conditions come to from the files alone, and the scripts that the lab reads besides `simulator.loadout.Content`.
+namespace simulator.lab
+
+/// The files of a folder in the order in which the game reads them. What is open at the end of a file is closed there.
+fn definitions(layers: content.layers.Layers, folder: str) -> Vec<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let read = std.tasks.par_map(content.layers.script_files(layers, folder, ".txt")?) { path => try simulator.loadout.history.document(layers, path) }
+    let files: Vec<Vec<content.parser.Item>> = []
+    for file in move read { match move file { .Ok(items) => files.push(items), .Err(failure) => fail failure } }
+    files
+}
+/// The words of a list; none for a single word in its place.
+fn listed(value: content.parser.Value) -> Vec<str> { if value.items() is .Some(_) { simulator.loadout.history.words(value) } else { [] } }
+
+/// Asks conditions of the files for a country, or for nobody in particular.
+@derive(Copy)
+struct Conditions {
+    library: view simulator.loadout.history.Library
+    /// The countries that the files list, without those that the game makes up. Sorted.
+    tags: [str]
+    ideologies: [str]
+}
+fn read_tags(layers: content.layers.Layers) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let tags: Vec<str> = []
+    content.names.country_tags.read_definitions(layers)?.for_each { tag, own => if !own.dynamic { tags.push(tag.clone()) } }
+    tags
+}
+/// None when the files can't be read: they are only wanted for flags.
+fn read_ideologies(layers: content.layers.Layers) -> Vec<str> needs { content.Reading } {
+    let names: Vec<str> = []
+    for file in definitions(layers, "common/ideologies/") ?? [] {
+        for root in file {
+            if !root.keyword_is("ideologies") { continue }
+            if root.value.items() is .Some(items) { for item in items { if (try item.key_str()) is .Ok(name) { names.push(name) } } }
+        }
+    }
+    names
+}
+
+fn Conditions.owns(conditions: Conditions, dlc: str) -> bool { conditions.library.dlc.contains(dlc) }
+/// Whether all conditions of a block hold; none when nobody can say. So `!= .Some(false)` asks whether they may hold.
+fn Conditions.holds(conditions: Conditions, items: [content.parser.Item], tag: Option<str>) -> Option<bool> { conditions.library.holds(items, { item => is_country(item, tag) }) }
+priv fn is_country(item: content.parser.Item, tag: Option<str>) -> Option<bool> {
+    if !item.keyword_is("tag") && !item.keyword_is("original_tag") { return .None }
+    let .Some(wanted) = simulator.loadout.history.word(item.value) else { return .None }
+    if tag is .Some(own) { .Some(std.text.eq_ignore_ascii_case(wanted, own)) } else { .None }
+}
+/// The countries for which conditions may hold; an empty list stands for all of them. None when they hold for no country.
+fn Conditions.countries(conditions: Conditions, limit: [content.parser.Item]) -> Option<Vec<str>> { countries_of(conditions.tags, limit, { own, tag => conditions.holds(own, tag) }) }
+/// The same for the last block with this name. Without such a block they hold for all.
+fn Conditions.countries_in(conditions: Conditions, items: [content.parser.Item], name: str) -> Option<Vec<str>> {
+    if simulator.loadout.history.block_at(items, name) is .Some(limit) { conditions.countries(limit) } else { .Some([]) }
+}
+fn countries_of(tags: [str], limit: [content.parser.Item], holds: ([content.parser.Item], Option<str>) -> Option<bool>) -> Option<Vec<str>> {
+    if !names_a_country(limit) { return if holds(limit, .None) == .Some(false) { .None } else { .Some([]) } }
+    let able: Vec<str> = []
+    for tag in tags { if holds(limit, .Some(tag.clone())) != .Some(false) { able.push(tag.clone()) } }
+    if able.is_empty() { .None } else if able.len() == tags.len() { .Some([]) } else { .Some(able) }
+}
+priv fn names_a_country(items: [content.parser.Item]) -> bool {
+    for item in items {
+        if item.keyword_is("tag") || item.keyword_is("original_tag") { return true }
+        if item.value.items() is .Some(inner) && names_a_country(inner) { return true }
+    }
+    false
+}
+/// Whether the conditions in the last block with this name may hold for somebody. Without such a block they do.
+fn may_hold(items: [content.parser.Item], name: str, holds: ([content.parser.Item]) -> Option<bool>) -> bool {
+    if simulator.loadout.history.block_at(items, name) is .Some(limit) { holds(limit) != .Some(false) } else { true }
+}

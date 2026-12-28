@@ -1,0 +1,407 @@
+/// The lines of a chart, from question to question: whole steps are worked out once, in blocks that stay, and the hours after the last
+/// whole step once for all hours that lie in the same step.
+///
+/// Drawing a whole campaign goes through all of its hours, which no frame has the time for. For the task that draws somebody beside the frames
+/// does it (`Drawn.is_beside`): what is missing is noted (`LinesDue`), `draw_lines` makes it there for all charts of the page at once, and what comes
+/// back stands under the next hours. Whoever asks once has it drawn where he asks.
+namespace facts.all
+
+/// So many hours are drawn in the turn that asks: the step that runs, and the hours under a pointer. Of the charts that are drawn hour by hour
+/// all together have no more, so that a page of them is not late when all their steps end in one hour.
+const FEW_HOURS: i64 = 260
+/// A chart that is to be drawn beside the frames, at an hour of the line that the page shows. `place`: where the question stands among those of
+/// the page.
+pub struct LinesDue { pub place: u64, pub question: LinesQuestion, pub hour: i32 }
+/// Those that are drawn beside the frames. `due`: what the last questions lack. `drawn`: what came back since.
+pub struct Drawn { pub is_beside: bool = false, pub due: Vec<LinesDue> = [], pub drawn: Vec<GivenLines> = [] }
+
+/// The lines of all questions up to an hour of a line of history, each at its place. Lines that show something else than before get a
+/// new version. `brought`: for each question, by stretch, which of the entries the line has there.
+pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], of_line: LineFacts, line: record.hour.Line, questions: [LinesQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    out.charts.truncate(questions.len())
+    out.drawn.due.clear()
+    let left = FEW_HOURS
+    for place in 0..questions.len() {
+        if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, lists: [], which: .All, line: 0, lines: facts.kit.Lines.nothing(hour) }) }
+        let at = questions[place].hour ?? hour
+        let is_back = out.drawn.is_beside && out.take_drawn(place, questions[place], line.id)
+        if !is_back && out.charts[place].holds(questions[place], line.id, at) {
+            out.charts[place].lines.hour = at
+            out.charts[place].is_new = false
+            out.charts[place].is_waiting = false
+            continue
+        }
+        let ground = ChartGround { on, kept, found, entries, of_line, line }
+        let source = ChartSource.of(questions[place], brought[place])
+        let plan = ground.plan(source, at, is_back, mut out.charts[place])
+        out.charts[place].is_waiting = false
+        let is_by_hours = source.over is .Drawn(_) | .Compared(_)
+        // Temperatures are found whole already, and too many to be sent.
+        let can_wait = out.drawn.is_beside && !(source.over is .Never) && !(questions[place].dataset is .WeatherTemperature)
+        if can_wait && plan.hours > (if is_by_hours { left } else { FEW_HOURS }) {
+            out.charts[place].is_new = false
+            // Of a dataset that is not ready nothing can be drawn, and its widget waits for it anyway.
+            if brought[place].any({ entry => entry is .None }) && !questions[place].asks_lights() { continue }
+            out.charts[place].is_waiting = true
+            out.drawn.due.push(LinesDue { place, question: questions[place].clone(), hour: at })
+            continue
+        }
+        if is_by_hours { left -= plan.hours }
+        let (sources, plans): (Vec<ChartSource>, Vec<Plan>) = ([move source], [move plan])
+        let pieces = pieces_of(plans)
+        let made = ground.draw_pieces(sources, plans, pieces, record.write.Stop.new())?
+        for own in move made { let (piece, points) = move own; plans[0].take(pieces[piece], move points, mut out.charts[place].lines) }
+        plans[0].settle(at, line, mut out.charts[place])
+        out.charts[place].is_new = true
+        out.made += 1
+        out.charts[place].lines.version = out.made
+    }
+    out.drawn.drawn.clear()
+}
+/// Puts lines that somebody drew under a question, if they are of it. They may be of an earlier hour: then they are gone on from.
+priv fn Answers.take_drawn(mut out: Answers, place: u64, question: LinesQuestion, line: u64) -> bool {
+    let .Some(at) = out.drawn.drawn.find_index({ own => own.draws(question, line) && own.reach == question.reach }) else { return false }
+    let .Some(own) = out.drawn.drawn.try_remove(at) else { return false }
+    out.charts[place] = move own
+    true
+}
+/// What a question has to begin with, for whoever draws the rest beside the frames.
+pub fn Answers.lines_to_go_on(out: Answers, due: LinesDue, line: u64) -> GivenLines {
+    let given: view GivenLines = out.charts[due.place]
+    if given.draws(due.question, line) { return out.charts[due.place].clone() }
+    GivenLines { dataset: due.question.dataset, reach: due.question.reach, lists: due.question.lists.clone(), which: due.question.which.clone(), parts: due.question.parts.clone(), line, lines: facts.kit.Lines.nothing(due.hour) }
+}
+/// A chart that is there. `place`: which of the questions it answers. `left`: how many are told behind it.
+pub struct DrawnChart { pub place: u64, pub left: u64, pub lines: GivenLines }
+/// Pieces of a chart whose drawing was stopped, each with its number among those of the chart.
+pub struct HalfDrawn { pieces: Vec<(u64, facts.kit.Points)> = [] }
+pub fn HalfDrawn.count(half: HalfDrawn) -> u64 { half.pieces.len() }
+/// What is there of a chart while its pieces are drawn. `left`: how many are not.
+priv struct Desk { given: Vec<GivenLines>, points: Vec<(u64, facts.kit.Points)>, left: u64 }
+/// Draws what some charts lack, on a worker, the pieces of all of them side by side: one chart after the other left most threads idle, for a chart has as many
+/// pieces as the campaign has half years and the last of them is waited for alone. Each is `told` by whoever draws its last piece, so a small chart waits for no large one. `given`: what each of `dues` had, one for one;
+/// `found`, `entries`: those of their datasets at least; `brought`: by chart, as for `charts`. The answer is the places of those that were told: fewer than there are when somebody asked `stop` for the end meanwhile.
+/// `half`: by chart, the pieces that a drawing before this one has left behind when it was stopped, each with its number among those of its chart; empty for none. What this one leaves behind lies there afterwards. The pieces of a chart
+/// follow from its question and from what it had, so the next drawing with the same `dues` and `given` has the same ones.
+pub fn draw_lines(
+    on: record.file.Recording, found: [Found], entries: [Entry], of_line: LineFacts, line: record.hour.Line, dues: [LinesDue], brought: [Vec<Option<u64>>], move given: Vec<GivenLines>, mut half: Vec<HalfDrawn>, stop: record.write.Stop, told: std.sync.Channel<DrawnChart>,
+) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let kept = record.hour.Kept.nothing()
+    let ground = ChartGround { on, kept, found, entries, of_line, line }
+    let (sources, plans, had): (Vec<ChartSource>, Vec<Plan>, Vec<GivenLines>) = ([], [], given)
+    for at in 0..dues.len() {
+        let source = ChartSource.of(dues[at].question, brought[at])
+        plans.push(ground.plan(source, dues[at].hour, false, mut had[at]))
+        sources.push(move source)
+    }
+    let pieces = pieces_of(plans)
+    let desks: Vec<Desk> = []
+    for own in move had { desks.push(Desk { given: [own], points: [], left: 0 }) }
+    // Which of its chart each piece is, and whether it is drawn already.
+    let (numbers, is_drawn): (Vec<u64>, Vec<bool>) = ([], [])
+    for piece in pieces {
+        numbers.push(desks[piece.chart].left)
+        is_drawn.push(false)
+        desks[piece.chart].left += 1
+    }
+    for chart in 0..std.num.min(half.len(), dues.len()) {
+        for (number, points) in move std.mem.replace(mut half[chart].pieces, []) {
+            let at: u64 = 0
+            while at < pieces.len() && !(pieces[at].chart == chart && numbers[at] == number) { at += 1 }
+            if at == pieces.len() { continue }
+            desks[chart].points.push((at, move points))
+            desks[chart].left -= 1
+            is_drawn[at] = true
+        }
+    }
+    let there: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
+    // One that lacks nothing is there already.
+    for at in 0..dues.len() { if desks[at].left == 0 { finish(at, plans[at], dues[at].hour, line, pieces, std.mem.replace(mut desks[at], Desk { given: [], points: [], left: 0 }), dues.len(), there, told) } }
+    let held = std.sync.Mutex.new(desks)
+    let made = std.tasks.par_map_dynamic([at for at in 0..pieces.len() if !is_drawn[at]], 1) { at =>
+        if stop.is_asked() { return Result<bool, record.file.Refused>.Ok(false) }
+        let chart = pieces[at].chart
+        match (try ground.draw_piece(sources[chart], plans[chart], pieces[at])) {
+            .Ok(points) => {
+                if move laid(held, chart, at, move points) is .Some(desk) { finish(chart, plans[chart], dues[chart].hour, line, pieces, desk, dues.len(), there, told) }
+                .Ok(true)
+            }
+            .Err(why) => .Err(why)
+        }
+    }
+    half = []
+    for desk in move held.into_inner() {
+        let Desk { points, .. } = move desk
+        let own: Vec<(u64, facts.kit.Points)> = []
+        for (at, drawn) in move points { own.push((numbers[at], move drawn)) }
+        half.push(HalfDrawn { pieces: move own })
+    }
+    let done = there.into_inner()
+    for result in made { if result is .Err(why) { fail why.clone() } }
+    done
+}
+/// Lays a piece on the desk of its chart, and takes the desk when nothing is missing any more.
+priv fn laid(held: std.sync.Mutex<Vec<Desk>>, chart: u64, piece: u64, move points: facts.kit.Points) -> Option<Desk> {
+    let own: Vec<(u64, facts.kit.Points)> = [(piece, points)]
+    held.with { mut desks =>
+        if move (try own.pop()) is .Ok(one) { desks[chart].points.push(move one) }
+        desks[chart].left -= 1
+        if desks[chart].left == 0 { .Some(std.mem.replace(mut desks[chart], Desk { given: [], points: [], left: 0 })) } else { .None }
+    }
+}
+/// Puts the pieces together in their order and tells the chart. `there`: the places of those that were told, under whose lock it is told, so that the last one is told last.
+priv fn finish(place: u64, plan: Plan, hour: i32, line: record.hour.Line, pieces: [Piece], move desk: Desk, count: u64, there: std.sync.Mutex<Vec<u64>>, told: std.sync.Channel<DrawnChart>) {
+    let Desk { given, points, .. } = move desk
+    let (had, own) = (given, points)
+    let .Ok(whole) = move (try had.pop()) else { return }
+    own.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    for (piece, drawn) in move own { plan.take(pieces[piece], move drawn, mut whole.lines) }
+    plan.settle(hour, line, mut whole)
+    whole.lines.version = 1
+    let one: Vec<GivenLines> = [whole]
+    there.with { mut places =>
+        places.push(place)
+        if move (try one.pop()) is .Ok(lines) { let _ = told.send(DrawnChart { place, left: count - places.len(), lines: move lines }) }
+    }
+}
+/// Whether these are lines of a question, at whatever reach.
+fn GivenLines.draws(given: GivenLines, question: LinesQuestion, line: u64) -> bool { given.dataset == question.dataset && given.line == line && given.lists == question.lists && given.which == question.which && given.parts == question.parts }
+/// Whether it answers this question as well.
+fn GivenLines.holds(given: GivenLines, question: LinesQuestion, line: u64, hour: i32) -> bool {
+    given.lines.version > 0 && given.draws(question, line) && given.reach == question.reach && given.lines.held.holds(hour)
+}
+/// `OverTime` as the workers of `par_map` may see it: the columns of lines may hold functions, so each asks for them anew.
+priv enum Way { Never, Columns, Drawn(AnyDrawing), Found(Vec<u32>), Compared(AnyDrawing) }
+priv fn Way.of(move over: OverTime) -> Way {
+    match move over {
+        .Never => .Never
+        .Columns(_) => .Columns
+        .Drawn(drawing) => .Drawn(drawing)
+        .Found(hidden) => .Found(hidden)
+        .Compared(drawing) => .Compared(drawing)
+    }
+}
+/// What all charts of an hour are drawn from.
+priv struct ChartGround {
+    on: view record.file.Recording
+    kept: view record.hour.Kept
+    found: view [Found]
+    entries: view [Entry]
+    of_line: view LineFacts
+    line: view record.hour.Line
+}
+/// Where the lines of a dataset come from. `over`: how they are made; each piece draws with a drawing of its own.
+priv struct ChartSource {
+    question: LinesQuestion
+    over: Way
+    /// By stretch: the entry that the line has there, or `NONE`.
+    brought: Vec<u64>
+}
+priv const NONE: u64 = std.u64.MAX
+priv fn ChartSource.of(question: LinesQuestion, brought: [Option<u64>]) -> ChartSource needs { facts.kit.Content } {
+    ChartSource { question: question.clone(), over: Way.of(question.over_time()), brought: [entry ?? NONE for entry in brought] }
+}
+/// What a chart lacks at an hour. `opens`: the hours of the running step are to be drawn. `jobs`: whole steps. `hours`: how many hours that
+/// comes to.
+priv struct Plan { reach: facts.kit.Reach, frame: facts.kit.Frame, edge: i32, opens: bool, jobs: Vec<BlockJob>, hours: i64 }
+/// Makes a place ready for the lines of a dataset up to an hour of a line of history, and says what has to be drawn. `given`: what stood at this
+/// place before. `is_back`: it was drawn for this question just now, so nothing of it is looked for again.
+priv fn ChartGround.plan(ground: ChartGround, source: ChartSource, hour: i32, is_back: bool, mut given: GivenLines) -> Plan {
+    let line = ground.line
+    let same = given.lines.version > 0 && given.draws(source.question, line.id)
+    // What could not be read is looked for again.
+    if !same || (given.lines.lost && !is_back) { given.lines = facts.kit.Lines.nothing(hour) }
+    given.dataset = source.question.dataset
+    given.lists = source.question.lists.clone()
+    given.which = source.question.which.clone()
+    given.parts = source.question.parts.clone()
+    given.line = line.id
+    let (began, ended) = (line.stretches[0].first, line.through())
+    let frame = source.question.reach.at(began, ended, hour)
+    let edge = std.num.max(facts.kit.step_start(facts.kit.step_of(frame.last, frame.shift), frame.shift), began.to_i64()).to_i32()
+    let first = if edge > began { edge - 1 } else { edge }
+    let opens = !given.lines.open_for.holds(first) || !given.lines.open_for.holds(frame.last)
+    let jobs: Vec<BlockJob> = if edge > frame.first { blocks_lacking(line, frame, edge, mut given.lines) } else { [] }
+    let hours: i64 = 0
+    for job in jobs { let (from, last) = hours_in(line, frame.shift, job); hours += last.to_i64() - from.to_i64() + 1 }
+    if opens { let (from, last) = open_hours(line, frame.shift, edge); hours += last.to_i64() - from.to_i64() + 1 }
+    // The hours of the running step are drawn with its block if that is drawn at all.
+    let last = jobs.len()
+    if opens && last > 0 && jobs[last - 1].to == facts.kit.step_of(edge, frame.shift + facts.kit.BLOCK_STEPS) { jobs[last - 1].single = .Some(open_hours(line, frame.shift, edge).0) }
+    Plan { reach: source.question.reach, frame, edge, opens, jobs, hours }
+}
+/// Something to be drawn by one thread: some blocks of a chart, or, where there is no `job`, the hours of its running step.
+priv struct Piece { chart: u64, job: Option<BlockJob> }
+/// The pieces of all charts, one of each in turn, so that threads that take some at a time get a bit of all.
+priv fn pieces_of(plans: [Plan]) -> Vec<Piece> {
+    let (pieces, most): (Vec<Piece>, u64) = ([], 0)
+    for plan in plans { most = std.num.max(most, plan.jobs.len()) }
+    for number in 0..most { for at in 0..plans.len() { if number < plans[at].jobs.len() { pieces.push(Piece { chart: at, job: .Some(plans[at].jobs[number]) }) } } }
+    for at in 0..plans.len() { if plans[at].opens && !plans[at].jobs.any({ job => job.single is .Some(_) }) { pieces.push(Piece { chart: at, job: .None }) } }
+    pieces
+}
+/// Draws the pieces side by side; each comes back with its place among them, in their order. Behind `stop` nothing more is drawn.
+priv fn ChartGround.draw_pieces(ground: ChartGround, sources: [ChartSource], plans: [Plan], pieces: [Piece], stop: record.write.Stop) -> Vec<(u64, facts.kit.Points)> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    // The running step of one chart, in the turn that draws: it waits for no other thread.
+    if pieces.len() == 1 { return [(0u64, ground.draw_piece(sources[pieces[0].chart], plans[pieces[0].chart], pieces[0])?)] }
+    let made = std.tasks.par_map_dynamic([at for at in 0..pieces.len()], 1) { at =>
+        if stop.is_asked() { return Result<facts.kit.Points, record.file.Refused>.Ok(facts.kit.Points.new(0, 0, .None)) }
+        try ground.draw_piece(sources[pieces[at].chart], plans[pieces[at].chart], pieces[at])
+    }
+    let drawn: Vec<(u64, facts.kit.Points)> = Vec.with_capacity(pieces.len())
+    for result in move made { match move result { .Ok(points) => drawn.push((drawn.len(), move points)), .Err(why) => fail why } }
+    drawn
+}
+priv fn ChartGround.draw_piece(ground: ChartGround, source: ChartSource, plan: Plan, piece: Piece) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if piece.job is .Some(job) { return ground.blocks_of(source, plan.frame.shift, job)? }
+    let (first, last) = open_hours(ground.line, plan.frame.shift, plan.edge)
+    let points = facts.kit.Points.new(first, last, .None)
+    ground.draw(source, first, last, mut points)?
+    points
+}
+/// Takes in what was drawn of a piece.
+priv fn Plan.take(plan: Plan, piece: Piece, move points: facts.kit.Points, mut lines: facts.kit.Lines) {
+    let _ = plan.edge
+    let own = points
+    let .Some(job) = piece.job else { lines.take_open(mut own); return }
+    if job.single is .Some(_) { lines.take_open(mut own) }
+    lines.take_blocks(move own, job.from)
+}
+/// Settles the lines at the hour, once all pieces are in.
+priv fn Plan.settle(plan: Plan, hour: i32, line: record.hour.Line, mut given: GivenLines) {
+    let (frame, edge, began) = (plan.frame, plan.edge, line.stretches[0].first)
+    given.lines.keep_near(frame)
+    // Until the new steps arrive, the held picture still answers only for its old reach.
+    given.reach = plan.reach
+    given.lines.hour = hour
+    given.lines.frame = frame
+    given.lines.edge = edge
+    given.lines.began = began
+    given.lines.steps = (facts.kit.step_of(edge, frame.shift) - facts.kit.step_of(frame.first, frame.shift)).to_u64()
+    // Behind the end of a zoomed stretch nothing changes any more.
+    let settled = if plan.reach.zoom is .Some(zoom) { hour >= zoom.1 } else { false }
+    given.lines.held = if given.lines.lost { facts.kit.no_hour(hour) } else if settled { record.hour.Held { from: std.num.max(frame.last, began), until: std.i32.MAX } } else { record.hour.Held.at(hour) }
+}
+
+/// Draws a dataset through hours of a line.
+priv fn ChartGround.draw(ground: ChartGround, source: ChartSource, first: i32, last: i32, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let hours = facts.kit.told_by(ground.line, first, last)
+    if source.question.which is .Of(slots) && source.question.dataset.draws_countries() { points.look_only_at(slots) }
+    match source.over {
+        .Never => ()
+        .Columns => if source.question.columns() is .Some(lines) { facts.kit.draw_columns(ground.on, ground.kept, hours, lines, mut points)? }
+        .Drawn(drawing) => { let own = drawing.clone(); ground.draw_tables(source, hours, mut own, mut points)? }
+        .Found(hidden) => ground.draw_found(source, hours, hidden, mut points)
+        .Compared(drawing) => { let own = drawing.clone(); ground.draw_compared(source, first, last, mut own, mut points)? }
+    }
+}
+priv fn ChartGround.draw_found(ground: ChartGround, source: ChartSource, hours: [facts.kit.Hours], hidden: [u32], mut points: facts.kit.Points) {
+    for told in hours {
+        points.hour = told.first
+        match told.by {
+            .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
+            .Run(run) => ground.draw_found_run(source, run, told.first, told.last, hidden, mut points)
+        }
+    }
+}
+/// Which of the entries the line has at an hour, or `NONE`.
+priv fn entry_at(line: record.hour.Line, brought: [u64], hour: i32) -> u64 {
+    let .Some(stretch) = line.stretch_at(hour) else { return NONE }
+    if stretch < brought.len() { brought[stretch] } else { NONE }
+}
+/// The place of what was found in a run, or `NONE`.
+priv fn ChartGround.draw_found_run(ground: ChartGround, source: ChartSource, run: u32, first: i32, last: i32, hidden: [u32], mut points: facts.kit.Points) {
+    let (place, entry) = (place_of_run(ground.found, run) ?? NONE, entry_at(ground.line, source.brought, first))
+    if place == NONE || entry == NONE {
+        points.blind("${source.question.dataset.descriptor().name} was asked before the recording was made ready for it")
+        points.lost = true
+        return
+    }
+    points.light(.Lit)
+    source.question.dataset.put_found_lines(ground.found[place], ground.entries[entry], ground.of_line, hidden, first, last, mut points)
+    points.end_hour()
+}
+priv fn ChartGround.draw_tables(ground: ChartGround, source: ChartSource, hours: [facts.kit.Hours], mut drawing: AnyDrawing, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let nothing = Entry { brought: .Nothing, lost: false }
+    for told in hours {
+        points.hour = told.first
+        match told.by {
+            .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
+            .Run(run) => {
+                let (place, entry) = (place_of_run(ground.found, run) ?? NONE, entry_at(ground.line, source.brought, told.first))
+                if place != NONE && entry != NONE {
+                    facts.sweep.draw_run(ground.on, ground.kept, run, told.first, told.last, ground.found[place], ground.entries[entry], mut drawing, mut points)?
+                } else {
+                    let none = Found.nothing(run)
+                    facts.sweep.draw_run(ground.on, ground.kept, run, told.first, told.last, none, nothing, mut drawing, mut points)?
+                }
+            }
+        }
+    }
+}
+/// A running total against what it was at an earlier hour: it is drawn from the earlier hour of the first one on, over runs. Where production was last
+/// read before the first hour, its period begins earlier still, and the total is drawn once more from there.
+priv fn ChartGround.draw_compared(ground: ChartGround, source: ChartSource, first: i32, last: i32, mut drawing: AnyDrawing, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let began = ground.line.stretches[0].first
+    let from = std.num.max(std.num.min(source.question.dataset.earlier_hour(first) ?? began, first), began)
+    let again = drawing.clone()
+    let total = facts.kit.Points.new(from, last, .None)
+    ground.draw_tables(source, facts.kit.told_by(ground.line, from, last), mut drawing, mut total)?
+    let lacks = if drawing is .Produced(own) { from > began && own.view().lacks_before(from, first, last) } else { false }
+    if lacks {
+        let earlier = std.num.max(from.saturating_sub(facts.production.PRODUCED_UNREAD_REACH), began)
+        let longer = facts.kit.Points.new(earlier, last, .None)
+        ground.draw_tables(source, facts.kit.told_by(ground.line, earlier, last), mut again, mut longer)?
+        put_periods(again, mut longer, first, last, mut points)
+    } else {
+        put_periods(drawing, mut total, first, last, mut points)
+    }
+}
+priv fn put_periods(drawing: AnyDrawing, mut total: facts.kit.Points, first: i32, last: i32, mut points: facts.kit.Points) {
+    points.lost = points.lost || total.lost
+    if total.unread.is_some() { points.unread = total.unread.clone() }
+    points.is_damaged = points.is_damaged || total.is_damaged
+    if drawing is .Produced(own) { let _ = own.view().put_periods(mut total, first, last, mut points) }
+}
+
+/// How many hours are worth a job of their own: about half a year. Each job reads its tables from the beginning of what they lie in, so shorter ones cost more than more threads
+/// give: with half as many hours a chart of three years took one and a half to three times as long on eight threads.
+priv const JOB_SHIFT: u32 = 12
+/// Blocks that are drawn together. `single`: the hours from which on their changes are wanted one by one as well.
+@derive(Copy)
+priv struct BlockJob { from: i64, to: i64, single: Option<i32> }
+/// The blocks that the frame needs, that of the running step included, and that are not there. Those that come out of blocks with shorter steps are
+/// made of them here.
+priv fn blocks_lacking(line: record.hour.Line, frame: facts.kit.Frame, edge: i32, mut lines: facts.kit.Lines) -> Vec<BlockJob> {
+    let across = frame.shift + facts.kit.BLOCK_STEPS
+    let within = (line.stretches[0].first, line.through())
+    let jobs: Vec<BlockJob> = []
+    let running = facts.kit.step_of(edge, across)
+    for at in facts.kit.step_of(frame.first, across)..=running {
+        if lines.has_block(at, frame.shift) || lines.coarsen(at, frame.shift, within) { continue }
+        let last = jobs.len()
+        if last > 0 && jobs[last - 1].to + 1 == at && facts.kit.step_start(at + 1 - jobs[last - 1].from, across) <= 1i64 << JOB_SHIFT.to_i64() { jobs[last - 1].to = at } else { jobs.push(BlockJob { from: at, to: at, single: .None }) }
+    }
+    jobs
+}
+/// The first and the last hour of some blocks.
+priv fn hours_in(line: record.hour.Line, shift: u32, job: BlockJob) -> (i32, i32) {
+    let across = shift + facts.kit.BLOCK_STEPS
+    (std.num.max(facts.kit.step_start(job.from, across), line.stretches[0].first.to_i64()).to_i32(), std.num.min(facts.kit.step_start(job.to + 1, across) - 1, line.through().to_i64()).to_i32())
+}
+priv fn ChartGround.blocks_of(ground: ChartGround, source: ChartSource, shift: u32, job: BlockJob) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (first, last) = hours_in(ground.line, shift, job)
+    // The single changes begin an hour before the running steps, which may be one before the block.
+    if job.single is .Some(hour) { first = std.num.min(first, hour) }
+    let points = facts.kit.Points.new(first, last, .Some(shift))
+    if job.single is .Some(hour) { points.single_from = hour }
+    ground.draw(source, first, last, mut points)?
+    points
+}
+/// The hours that are drawn one by one for a chart whose last whole step ends before `edge`: from the hour before the running step to
+/// its end. Steps are taken together up to 64 hours, so that a chart that shows each hour is not read anew in every one.
+priv fn open_hours(line: record.hour.Line, shift: u32, edge: i32) -> (i32, i32) {
+    let across = std.num.max(shift, facts.kit.BLOCK_STEPS)
+    let step = facts.kit.step_of(edge, across)
+    (std.num.max(facts.kit.step_start(step, across) - 1, line.stretches[0].first.to_i64()).to_i32(), std.num.min(facts.kit.step_start(step + 1, across) - 1, line.through().to_i64()).to_i32())
+}

@@ -1,0 +1,352 @@
+/// What the user chose about the map beside what the game's own settings say, and the rows for it. They stand in the settings and, some of them, in the menu
+/// of the map's button.
+namespace app.pages
+
+/// The folders that something was read from.
+@derive(Eq)
+pub struct ReadFrom { pub game: settings.paths.Path, pub user: Option<settings.paths.Path> = .None }
+/// What the game's own settings say of the map. `read`: nothing as long as nobody has looked. `why`: they can't be read, and `game` holds what the game is
+/// made with. `map_scale`: the game's interface scale, 1 if it isn't known, and `map_scale_note` why.
+pub struct GameSettings { pub read: Option<ReadFrom>, pub game: content.settings.map_settings.Game, pub why: Option<str> = .None, pub map_scale: f32 = 1.0f32, pub map_scale_note: Option<str> = .None }
+/// Before anything was read.
+pub fn GameSettings.unread() -> GameSettings { GameSettings { read: .None, game: content.settings.map_settings.Game.constructed() } }
+
+/// What the settings of the map have for a switch; nothing for NATO counters that the game's settings say nothing of. For a volume from 0 to 100. Each is one
+/// `match`.
+pub fn switch_shown(graphics: content.settings.map_display.MapGraphics, switch: settings.choices.Switch) -> Option<bool> {
+    if switch is .NatoCounters { return graphics.nato_counters }
+    .Some(match switch {
+        .FullResolution => graphics.full_resolution
+        .HighGfxShaders => graphics.high_gfx_shaders
+        .WaterReflections => graphics.water_reflections
+        .Shadows => graphics.shadows
+        .DayNight => graphics.day_night
+        .Water => graphics.water
+        .Borders => graphics.borders
+        .LandBorders => graphics.land_borders
+        .SeaBorders => graphics.sea_borders
+        .DemilitarizedZones => graphics.demilitarized_zones
+        .StraitCrossings => graphics.strait_crossings
+        .Rivers => graphics.rivers
+        .Trees => graphics.trees
+        .Railways => graphics.railways
+        .Rails => graphics.rails
+        .RailwayBridges => graphics.railway_bridges
+        .SupplyTrains => graphics.supply_trains
+        .CitySprawl => graphics.city_sprawl
+        .Buildings => graphics.buildings
+        .MapTable => graphics.map_table
+        .NuclearStrikes => graphics.nuclear_strikes
+        .BombardmentExplosions => graphics.bombardment_explosions
+        .MissileExplosions => graphics.missile_explosions
+        .Weather => graphics.weather
+        .Sky => graphics.sky
+        .CountryNames => graphics.country_names
+        .CityNames => graphics.city_names
+        .MapText => graphics.map_text
+        .TextFakeDivisions => graphics.text_fake_divisions
+        .TextRailwayGuns => graphics.text_railway_guns
+        .TextBombardments => graphics.text_bombardments
+        .TextGenerals => graphics.text_generals
+        .TextParadrops => graphics.text_paradrops
+        .TextResistance => graphics.text_resistance
+        .TextBuildings => graphics.text_buildings
+        .Tooltips => graphics.tooltips
+        .Units => graphics.units
+        .UnitFigures => graphics.unit_figures
+        .Aircraft => graphics.aircraft
+        .Counters => graphics.counters
+        .LandCounters => graphics.land_counters
+        .RailwayGunCounters => graphics.railway_gun_counters
+        .NavalCounters => graphics.naval_counters
+        .PortCounters => graphics.port_counters
+        .BaseIcons => graphics.base_icons
+        .TheatrePins => graphics.theatre_pins
+        .LandCombatMarkers => graphics.land_combat_markers
+        .NavalMarkers => graphics.naval_markers
+        .RaidIcons => graphics.raid_icons
+        .NatoCounters => false
+        .MovementArrows => graphics.movement_arrows
+        .BattlePlans => graphics.battle_plans
+        .FrontLines => graphics.front_lines
+        .OffensiveLines => graphics.offensive_lines
+        .PlannedMovement => graphics.planned_movement
+        .NavalInvasions => graphics.naval_invasions
+        .Paradrops => graphics.paradrops
+        .RaidPaths => graphics.raid_paths
+        .PlanLabels => graphics.plan_labels
+        .ShowAlliedPlans => graphics.show_allied_plans
+        .AirPatrols => graphics.air_patrols
+        .AirReconnaissance => graphics.air_reconnaissance
+        .AirSupport => graphics.air_support
+        .AirBombing => graphics.air_bombing
+        .AirCombat => graphics.air_combat
+        .AirKamikaze => graphics.air_kamikaze
+        .AirSupply => graphics.air_supply
+        .AirMissiles => graphics.air_missiles
+    })
+}
+pub fn volume_shown(audio: content.settings.map_display.MapAudio, sound: settings.choices.Sound) -> f32 {
+    match sound {
+        .Master => audio.master
+        .Ambient => audio.ambient
+        .Units => audio.units
+        .Combat => audio.combat
+        .Interface => audio.interface
+        .Voice => audio.voice
+        .Music => audio.music
+    }
+}
+/// The number that the game writes for a texture quality, 0 to 2, as a choice. Anything above is low.
+pub fn texture_of(quality: u8) -> settings.choices.Texture { match quality { 0 => .High, 1 => .Medium, _ => .Low } }
+
+// What the switches are called, and how the settings group them.
+
+/// A switch with its label, and the parts below it.
+struct Layer { switch: settings.choices.Switch, label: str, parts: Vec<(settings.choices.Switch, str)> }
+struct LayerGroup { title: str, layers: Vec<Layer> }
+const QUALITY_SWITCHES: Vec<(settings.choices.Switch, str)> = [
+    (.FullResolution, "Full Map Resolution"), (.HighGfxShaders, "High-Quality Shaders"), (.WaterReflections, "Water Reflections"), (.Shadows, "Shadows"), (.DayNight, "Day/Night Cycle"),
+]
+const LAYER_GROUPS: [LayerGroup; 4] = [
+    LayerGroup { title: "World", layers: [
+        Layer { switch: .Water, label: "Water", parts: [] }
+        Layer { switch: .Borders, label: "Borders", parts: [(.LandBorders, "Land Borders"), (.SeaBorders, "Sea Borders"), (.DemilitarizedZones, "Demilitarised Zones"), (.StraitCrossings, "Strait Crossings")] }
+        Layer { switch: .Rivers, label: "Rivers", parts: [] }
+        Layer { switch: .Trees, label: "Trees", parts: [] }
+        Layer { switch: .Railways, label: "Railways", parts: [(.Rails, "Rails"), (.RailwayBridges, "Railway Bridges"), (.SupplyTrains, "Supply Trains")] }
+        Layer { switch: .CitySprawl, label: "City Sprawl", parts: [] }
+        Layer { switch: .Buildings, label: "3D Buildings", parts: [] }
+        Layer { switch: .MapTable, label: "Map Table", parts: [] }
+        Layer { switch: .NuclearStrikes, label: "Nuclear Strikes", parts: [] }
+        Layer { switch: .BombardmentExplosions, label: "Bombardment Explosions", parts: [] }
+        Layer { switch: .MissileExplosions, label: "Missile Explosions", parts: [] }
+        Layer { switch: .Weather, label: "Weather Effects", parts: [] }
+        Layer { switch: .Sky, label: "Sky", parts: [] }
+    ] }
+    LayerGroup { title: "Labels And Tooltips", layers: [
+        Layer { switch: .CountryNames, label: "Country Names", parts: [] }
+        Layer { switch: .CityNames, label: "City Names", parts: [] }
+        Layer { switch: .MapText, label: "Floating Map Text", parts: [
+            (.TextFakeDivisions, "Fake Divisions Revealed"), (.TextRailwayGuns, "Railway Guns Overrun"), (.TextBombardments, "Shore Bombardments"), (.TextGenerals, "Generals Captured"),
+            (.TextParadrops, "Paradrop Landings"), (.TextResistance, "Resistance Activity"), (.TextBuildings, "Building Damage"),
+        ] }
+        Layer { switch: .Tooltips, label: "Tooltips", parts: [] }
+    ] }
+    LayerGroup { title: "Units", layers: [
+        Layer { switch: .Units, label: "3D Units", parts: [(.UnitFigures, "Unit Figures"), (.Aircraft, "Aircraft")] }
+        Layer { switch: .Counters, label: "Counters And Icons", parts: [
+            (.LandCounters, "Division Counters"), (.RailwayGunCounters, "Railway-Gun Counters"), (.NavalCounters, "Naval Counters"), (.PortCounters, "Ships In Port"), (.BaseIcons, "Base Icons"),
+            (.TheatrePins, "Theatre Pins"), (.LandCombatMarkers, "Land Combat Markers"), (.NavalMarkers, "Naval Combat Markers"), (.RaidIcons, "Raid Icons"),
+        ] }
+        Layer { switch: .NatoCounters, label: "NATO Counters", parts: [] }
+        Layer { switch: .MovementArrows, label: "Selected Unit Arrows", parts: [] }
+    ] }
+    LayerGroup { title: "Plans", layers: [
+        Layer { switch: .BattlePlans, label: "Battle Plans", parts: [
+            (.FrontLines, "Front Lines"), (.OffensiveLines, "Offensive Lines"), (.PlannedMovement, "Planned Movement"), (.NavalInvasions, "Naval Invasions"), (.Paradrops, "Paradrops"),
+            (.RaidPaths, "Raid Paths"), (.PlanLabels, "Plan Labels"),
+        ] }
+        Layer { switch: .ShowAlliedPlans, label: "Allied Battle Plans", parts: [] }
+    ] }
+]
+/// Flights, which have no switch of their own above them.
+const AIR_MISSIONS_TITLE: str = "Aircraft Missions"
+const AIR_MISSIONS: Vec<(settings.choices.Switch, str)> = [
+    (.AirPatrols, "Patrol Flights"), (.AirReconnaissance, "Reconnaissance Flights"), (.AirSupport, "Close Air Support Flights"), (.AirBombing, "Bombing Flights"), (.AirCombat, "Air Combat"),
+    (.AirKamikaze, "Kamikaze Strikes"), (.AirSupply, "Air Supply Flights"), (.AirMissiles, "Missiles"),
+]
+const SOUNDS: Vec<(settings.choices.Sound, str)> = [
+    (.Master, "Master Volume"), (.Ambient, "Ambient Volume"), (.Units, "Unit Volume"), (.Combat, "Combat Volume"), (.Interface, "Interface Volume"), (.Voice, "Voice Volume"), (.Music, "Music Volume"),
+]
+const TEXTURES: Vec<(settings.choices.Texture, str)> = [(.High, "High"), (.Medium, "Medium"), (.Low, "Low")]
+const ANTI_ALIASING: str = "Anti-Aliasing"
+const TEXTURE_QUALITY: str = "Texture Quality"
+const VISUAL_MODS: str = "Visual Mods"
+const MATCH_GAME_SCALE: str = "Match The Game\u{2019}s Map Scale"
+const MAP_SCALE: str = "Map Interface Scale"
+const FOLLOWING_GAME: str = "Following The Game"
+priv const GAME_UNREAD: str = "Couldn\u{2019}t read your game\u{2019}s graphics settings."
+priv const NOT_SAVED: str = "Not Saved"
+
+priv fn label_among(rows: Vec<(settings.choices.Switch, str)>, switch: settings.choices.Switch) -> Option<str> {
+    for own in rows { if own.0 == switch { return .Some(own.1.clone()) } }
+    .None
+}
+fn switch_label(switch: settings.choices.Switch) -> str {
+    if label_among(QUALITY_SWITCHES, switch) is .Some(label) { return label }
+    for group in LAYER_GROUPS {
+        for layer in group.layers {
+            if layer.switch == switch { return layer.label.clone() }
+            if label_among(layer.parts, switch) is .Some(label) { return label }
+        }
+    }
+    label_among(AIR_MISSIONS, switch) ?? ""
+}
+fn sound_label(sound: settings.choices.Sound) -> str {
+    for own in SOUNDS { if own.0 == sound { return own.1.clone() } }
+    ""
+}
+fn texture_label(texture: settings.choices.Texture) -> str {
+    for own in TEXTURES { if own.0 == texture { return own.1.clone() } }
+    ""
+}
+/// Where the texture quality that was chosen stands among its names, of which the first follows the game.
+fn texture_place(chosen: Option<settings.choices.Texture>) -> u64 {
+    let .Some(own) = chosen else { return 0 }
+    for at in 0..TEXTURES.len() { if TEXTURES[at].0 == own { return at + 1 } }
+    1
+}
+priv fn choice_label(choice: settings.choices.Choice) -> str {
+    match choice {
+        .Switch(switch) => switch_label(switch)
+        .Samples => ANTI_ALIASING
+        .Texture => TEXTURE_QUALITY
+        .Volume(sound) => sound_label(sound)
+        .VisualMods => VISUAL_MODS
+    }
+}
+/// A label in the middle of a sentence: every word small that isn't written in capitals. `Railway-Gun Counters` becomes `railway-Gun counters`, as in the Rust app.
+fn sentence(label: str) -> str {
+    let out = ""
+    for word in label.split(" ") {
+        if !out.is_empty() { out.push(" ") }
+        out.push(small_word(word))
+    }
+    out
+}
+priv fn small_word(word: str) -> str {
+    if word.is_empty() { return "" }
+    let first = std.text.decode_char(word, 0)
+    if first.len >= word.len() { return word.clone() }
+    let second = std.text.decode_char(word, first.len).c
+    if !is_capital(first.c) || is_capital(second) || std.text.upper_char(second) == second { return word.clone() }
+    "${game.text.lower("${word[..first.len]}")}${word[first.len..]}"
+}
+priv fn is_capital(letter: std.text.Char) -> bool { std.text.lower_char(letter) != letter }
+
+/// What the rows are built from.
+///
+///     let chosen = MapChosen.of(app, game)
+///
+/// Compares the choices with those on the disk, so ask when the surface is built and when something was heard in it, not in a frame: 2 us. `own`: what the user chose.
+pub struct MapChosen { pub app: view settings.app.App, pub game: view GameSettings, pub write: settings.app.MapWrite, own: view settings.choices.MapChoices }
+pub fn MapChosen.of(app: settings.app.App, game: GameSettings) -> MapChosen from { app, game } {
+    let held = app.settings().value()
+    MapChosen { app, game, write: app.map_write(), own: held.map.choices }
+}
+/// Whether it is on: by the user's choice, or else as the game has it. Nothing when nobody knows.
+pub fn MapChosen.shown(chosen: MapChosen, switch: settings.choices.Switch) -> Option<bool> {
+    if chosen.own.switches.get_cloned(switch) is .Some(on) { return .Some(on) }
+    switch_shown(chosen.game.game.graphics, switch)
+}
+fn MapChosen.volume(chosen: MapChosen, sound: settings.choices.Sound) -> f32 {
+    if chosen.own.volumes.get_cloned(sound) is .Some(level) { return level.to_f32() }
+    volume_shown(chosen.game.game.audio, sound)
+}
+/// The label, and behind it that the choice could not be written.
+fn MapChosen.labelled(chosen: MapChosen, label: str, choice: settings.choices.Choice) -> str {
+    if chosen.write.status is .Failed { if chosen.write.unsaved.contains(choice) { return "$label · $NOT_SAVED" } }
+    label.clone()
+}
+/// How many of these are on, and how many there are.
+fn MapChosen.counted(chosen: MapChosen, switches: [settings.choices.Switch]) -> (u64, u64) {
+    let on: u64 = 0
+    for switch in switches { if chosen.shown(switch) == .Some(true) { on += 1 } }
+    (on, switches.len())
+}
+/// What is said while a change could not be written.
+fn not_written(write: settings.app.MapWrite) -> Option<ui.controls.Status> {
+    if !(write.status is .Failed) { return .None }
+    let labels = [sentence(choice_label(choice)) for choice in write.unsaved]
+    let reason: str = if value.format.listed(labels) is .Some(named) { "Couldn\u{2019}t save your ${if labels.len() == 1 { "change" } else { "changes" }} to $named." } else { "Couldn\u{2019}t save that change." }
+    .Some(ui.controls.Status { tone: .Error, title: "Map Settings Not Saved", action: .Some(app.bars.TRY_AGAIN), reason: .Some(reason), details: said_details(write.why) })
+}
+/// An empty text is no detail.
+priv fn said_details(why: Option<str>) -> Option<str> {
+    let .Some(own) = why else { return .None }
+    if game.text.trim(own).is_empty() { .None } else { .Some(own.clone()) }
+}
+
+/// A row about the map. `Scale`: the map's own interface scale, held while it follows the game. `MatchScale`: whether it does.
+@derive(Copy, Eq)
+pub enum MapRow { Fog, Switch(settings.choices.Switch), Scale, MatchScale }
+/// `Fog Of War`, `Day/Night Cycle`, `Map Interface Scale`: fixed text.
+pub fn MapRow.label(row: MapRow) -> str {
+    match row {
+        .Fog => app.bars.FOG_OF_WAR
+        .Switch(switch) => switch_label(switch)
+        .Scale => MAP_SCALE
+        .MatchScale => MATCH_GAME_SCALE
+    }
+}
+/// The key of the control in it, for `Menu.wants_keys`. `key` tells the rows of one surface from those of another.
+pub fn MapRow.key(row: MapRow, key: draw.marks.Key) -> draw.marks.Key {
+    match row {
+        .Fog => key.child("map fog")
+        .Switch(switch) => key.child(("map switch", switch.id()))
+        .Scale => key.child("map scale")
+        .MatchScale => key.child("map match scale")
+    }
+}
+fn reset_key(control: draw.marks.Key) -> draw.marks.Key { control.child("reset") }
+/// Builds one, with the button that lets it follow the game again and `Not Saved` behind a choice that could not be written. What is done in it is heard by
+/// `map_event`, whichever row it was:
+///
+///     for row in ROWS { map_row(mut m, KEY, row, chosen) }
+///     // after `Surfaces.hear`
+///     for one in surfaces.heard(KEY) { if map_event(KEY, one, MapChosen.of(app, game)) is .Some(event) { wishes.push(.App(Box.new(event))) } }
+///
+/// In a build 5 us each.
+pub fn map_row(mut m: app.menus.Menu, key: draw.marks.Key, row: MapRow, chosen: MapChosen) needs { draw.text.Measure } {
+    let label = row.label()
+    let shown = if row is .Switch(switch) { chosen.labelled(label, .Switch(switch)) } else { label.clone() }
+    m.setting_row(row.key(key).child("row"), app.menus.Row { label: shown }, { mut m => map_control(mut m, key, row, chosen, .None) })
+}
+/// The control of a row alone. `held`: why a switch can't be used now.
+fn map_control(mut m: app.menus.Menu, key: draw.marks.Key, row: MapRow, chosen: MapChosen, held: Option<str>) needs { draw.text.Measure } {
+    let own = row.key(key)
+    let label = row.label()
+    let (has_fog, map_scale) = (chosen.app.settings().value().map.fog, chosen.app.settings().value().map.map_scale)
+    match row {
+        .Fog => { let _ = m.switch(own, draw.controls.Toggle.from_bool(has_fog), label, .Open) }
+        .MatchScale => { let _ = m.switch(own, draw.controls.Toggle.from_bool(map_scale is .None), label, .Open) }
+        .Scale => {
+            let follows = map_scale is .None
+            let scale = map_scale ?? settings.choices.map_percent(chosen.game.map_scale)
+            let availability = draw.controls.Availability.held_if(follows, "$FOLLOWING_GAME: ${value.format.percent_text(scale)}")
+            let range = app.menus.Range { label, number: scale.to_f64(), low: settings.choices.MAP_SCALE_LEAST.to_f64(), high: settings.choices.MAP_SCALE_MOST.to_f64(), step: 1.0, availability }
+            let _ = m.range(own, range, { x => percent_words(x) })
+        }
+        .Switch(switch) => {
+            if held is .None { if chosen.own.switches.contains(switch) { reset_button(mut m, own, label) } }
+            let on = chosen.shown(switch)
+            let availability: draw.controls.Availability = if held is .Some(why) { .Held(why.clone()) } else if on is .None { .Held(GAME_UNREAD) } else { .Open }
+            let _ = m.switch(own, draw.controls.Toggle.from_option(on), label, availability)
+        }
+    }
+}
+fn reset_button(mut m: app.menus.Menu, control: draw.marks.Key, label: str) { let _ = m.icon_button(reset_key(control), app.menus.IconButton { icon: .Refresh, label: "Reset $label To Game Settings" }) }
+fn percent_words(number: f64) -> str { "${number.round().to_i64()}%" }
+/// The event for `App.step`; nothing when something else was heard. Looks through the rows: 5 us, only when something was done.
+pub fn map_event(key: draw.marks.Key, heard: app.menus.Heard, chosen: MapChosen) -> Option<settings.app.AppEvent> {
+    if heard is .Moved { key: own, number } {
+        if own != MapRow.Scale.key(key) { return .None }
+        let scale = number.round().to_u16()
+        if chosen.app.settings().value().map.map_scale == .Some(scale) { return .None }
+        return .Some(app.bars.with_settings(chosen.app, { mut next => next.map.map_scale = .Some(scale) }))
+    }
+    let .Pressed { key: own, .. } = heard else { return .None }
+    if own == MapRow.Fog.key(key) { return .Some(.MapChoice(.Fog(!chosen.app.settings().value().map.fog))) }
+    if own == MapRow.MatchScale.key(key) {
+        let follows = chosen.app.settings().value().map.map_scale is .None
+        let scale: Option<u16> = if follows { .Some(settings.choices.map_percent(chosen.game.map_scale)) } else { .None }
+        return .Some(app.bars.with_settings(chosen.app, { mut next => next.map.map_scale = scale }))
+    }
+    for switch in settings.choices.Switch.ALL {
+        let control = MapRow.Switch(switch).key(key)
+        if own == control { return .Some(.MapChoice(.Switch(switch, .Some(draw.controls.Toggle.from_option(chosen.shown(switch)).flipped())))) }
+        if own == reset_key(control) { return .Some(.MapChoice(.Switch(switch, .None))) }
+    }
+    .None
+}

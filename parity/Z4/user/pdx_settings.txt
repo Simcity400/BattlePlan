@@ -1,0 +1,24 @@
+"Graphics"={
+	"display_mode"={
+		value="windowed"
+		version=0
+	}
+	"windowed_resolution"={
+		value="1280x720"
+		version=0
+	}
+	"vsync"={
+		enabled=yes
+		version=0
+	}
+	"renderer"={
+		value="dx11"
+		version=0
+	}
+}
+"System"={
+	"language"={
+		value="l_english"
+		version=0
+	}
+}

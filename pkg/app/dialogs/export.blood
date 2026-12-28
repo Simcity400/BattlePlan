@@ -1,0 +1,753 @@
+/// The export dialog: its head with what is made and in which shape, its foot with what comes of it, and between them the preview with its line and the settings beside it, or in a
+/// narrow window one of the two. `editor.blood` has the preview, `export_line.blood` the line, `panel.blood`, `camera.blood` and `export_menus.blood` the settings, `finish.blood` what
+/// is shown once the export runs.
+///
+/// The dialog is built when something that it says is another. The hour of the preview is not among that: what hangs on it is drawn by hand, or in the stamp as yes or no.
+namespace app.dialogs
+
+const OUTPUT: str = "Output"
+const SHAPE: str = "Shape"
+const VIDEO: str = "Video"
+const LOOP: str = "Loop"
+const PICTURE: str = "Picture"
+const SETTINGS_PANE: str = "Settings"
+const PANES: str = "Show"
+const CANCEL_EXPORT: str = "Cancel Export"
+const HIDE: str = "Keep Working"
+const ANOTHER: str = "Export Another"
+const CHANGE: str = "Change Settings"
+const DETAILS: str = "Details"
+const SAVE_PARTIAL: str = "Save The Finished Part"
+const SAVING: str = "Saving The Finished Part"
+/// In the place of a figure that nobody knows yet.
+const NO_FIGURE: str = "—"
+const OVER_LIMIT: str = "Over The File Size Limit"
+const TWO_CAMPAIGNS: str = "Two Campaigns In One Export"
+const NOTHING_TO_FOLLOW: str = "The camera has nothing to keep in view yet. Choose it in the map’s settings."
+const REDO: str = "Redo"
+
+/// What a control of the dialog is there for.
+enum Deed {
+    Tell(settings.export.ExportEvent)
+    Edit(settings.export.ExportConfig)
+    Output
+    Shape
+    Pane
+    Fold
+    /// The menus that hang on a control of the dialog.
+    Open(ExportMenu)
+    Details(app.bars.FailureDetail)
+    AskFollow
+    Fill
+    Play
+    Zoom(bool)
+    Dates(app.menus.Edge)
+    Seam
+    Length
+    Speed
+    Size
+    Side(bool)
+    /// The film begins or ends at the hour of the preview.
+    EndHere(bool)
+    LoopFormat
+    LoopRate
+    Rate
+    Quality
+    TextSize
+    Notice
+    Mode
+    Target
+    Frame
+    Unframe(i32)
+    Title(settings.pages.PlacementId)
+    ToPage(settings.pages.PlacementId)
+}
+/// What opens over the dialog.
+@derive(Copy, Eq)
+enum ExportMenu { Presets, Add, Arrange, Limit, Country, Unit }
+const EXPORT_MENUS: [ExportMenu; 6] = [.Presets, .Add, .Arrange, .Limit, .Country, .Unit]
+fn ExportMenu.key(menu: ExportMenu) -> draw.marks.Key { export_key(match menu { .Presets => "presets", .Add => "add widget", .Arrange => "arrange", .Limit => "limit", .Country => "country", .Unit => "unit" }) }
+/// The control that it hangs on.
+fn ExportMenu.trigger(menu: ExportMenu) -> draw.marks.Key { menu.key().child("trigger") }
+fn export_key(name: str) -> draw.marks.Key { DialogSurface.Export.key().child(name) }
+/// The key of what is drawn by hand in the box `key`: `m.keyed(key, style, { mut m => m.add(ALL_OF_IT, .Own(stamp)) })`.
+fn drawn_in(key: draw.marks.Key) -> draw.marks.Key { key.child(0u32) }
+const ALL_OF_IT: ui.flex.Style = ui.flex.Style { grow: 1.0f32 }
+/// The calendar of the hours that are exported.
+fn range_key() -> draw.marks.Key { export_key("range") }
+
+/// What the dialog keeps while it is open.
+///
+/// `job`, `film_stamp`, `revision`: what it was built of last, and a number that counts up when something of that is another. `laid`: where everything lies in the frame, and
+/// `drawn_laid` how it lay when the preview was drawn last: if it is another one, the old picture is paler until the new one is there. Lists hold one thing or nothing.
+struct ExportHeld {
+    acts: app.menus.Acts<Deed>
+    menu_acts: app.menus.Acts<MenuDeed>
+    is_open: bool = false
+    changes: u64 = 0
+    revision: u64 = 0
+    job: Vec<settings.export.Job> = []
+    sheet: settings.export.Sheet
+    sheet_stamp: draw.marks.Stamp
+    laid: Vec<settings.export.Laid> = []
+    drawn_laid: Vec<settings.export.Laid> = []
+    crumbs: Vec<str> = []
+    extent: ui.popup.Extent
+    is_narrow: bool = false
+    shows_form: bool = false
+    is_unfolded: bool = false
+    /// Whether the calendar of the hours is open, and the field that it hangs on.
+    is_dating: bool = false
+    dated_at: draw.marks.Key = draw.marks.Key {}
+    /// The framing whose row is pointed at, by its hour.
+    pointed_framing: Option<i32> = .None
+    line: LineHeld
+    view: ViewHeld
+    tile: WidgetRows
+    /// Since when an export runs, for how long it still takes; and the text for that.
+    started: Vec<(settings.machine.Token, f64)> = []
+    left: str = ""
+    /// What was typed for the name of a preset and not saved yet.
+    preset_name: str = ""
+    /// The exact draft, including an empty or invalid value, until the app closes.
+    custom_limit: Option<str> = .None
+    /// What the lists of the menus show, kept from build to build.
+    entries: Vec<app.menus.Entry> = []
+    offers: Vec<AddOffer> = []
+    entries_stamp: draw.marks.Stamp
+    /// What is drawn by hand: a number for how it looks, and what that needs of the turn. One or none.
+    hand: draw.marks.Stamp
+    seen: Vec<ViewLook> = []
+}
+fn ExportHeld.new() -> ExportHeld {
+    ExportHeld {
+        acts: app.menus.Acts.new<Deed>(), menu_acts: app.menus.Acts.new<MenuDeed>(), sheet: settings.export.Sheet { grid: settings.pages.GridMetrics { row: 0.0, gap: 0.0, least: 0.0 }, band: 0.0 },
+        sheet_stamp: draw.marks.Stamp { bits: 0 }, extent: ui.popup.Extent { width: 0.0, height: 0.0 }, line: LineHeld.new(), view: ViewHeld.new(), tile: WidgetRows.new(), entries_stamp: draw.marks.Stamp { bits: 0 }, hand: draw.marks.Stamp { bits: 0 },
+    }
+}
+
+/// What everything in the dialog is made of: lent for one turn.
+struct Form {
+    app: view settings.app.App
+    shelf: view Shelf
+    unavailable: [(settings.pages.ViewRef, str)]
+    job: view settings.export.Job
+    film: view FilmGiven
+    widgets: Option<app.menus.widgets.Given>
+    playhead: Option<i32>
+}
+/// Nothing while no export is set up or runs.
+fn Form.of(given: Given) -> Option<Form> from { given } {
+    let .Some(film) = given.film else { return .None }
+    let .Some(job) = given.app.export().state().job() else { return .None }
+    .Some(Form { app: given.app, shelf: given.shelf, unavailable: given.unavailable, job, film, widgets: given.widgets, playhead: given.playhead })
+}
+fn Form.state(fm: Form) -> view settings.export.Exporting from { fm } { fm.app.export().state() }
+fn Form.is_set_up(fm: Form) -> bool { fm.app.export().configuring().is_some() }
+/// The picture, if it is there and has the shape of the job.
+fn Form.picture(fm: Form) -> Option<PreviewPicture> {
+    let own = fm.film.preview?
+    let (across, down) = (own.size[0].to_i64(), own.size[1].to_i64())
+    let (width, height) = (fm.job.config.width.to_i64(), fm.job.config.height.to_i64())
+    if (across * height - down * width).abs() <= std.num.max(across, width) { .Some(own) } else { .None }
+}
+/// Whether the preview is still to be drawn, and why it failed.
+fn Form.is_drawing(fm: Form) -> bool { if fm.app.export().configuring() is .Some(held) { held.preview is .Stale | .Rendering(_) } else { false } }
+fn Form.no_preview(fm: Form) -> Option<view str> from { fm } { if fm.app.export().configuring() is .Some(held) && held.preview is .Failed(why) { .Some(why) } else { .None } }
+/// The hour under the preview: that of the picture once it is drawn, else the one that is asked for.
+fn Form.shown_hour(fm: Form) -> i32 {
+    let is_shown = if fm.app.export().configuring() is .Some(held) { held.preview is .Shown } else { false }
+    if is_shown && fm.film.preview is .Some(own) { own.hour } else { fm.job.preview_hour() }
+}
+fn told(move event: settings.export.ExportEvent) -> app.bars.Wish { app.bars.app_wish(.Export(event)) }
+
+// What holds an export back.
+
+fn refusal_title(why: str) -> str {
+    if why == NO_MAP_AUDIO { return "Map Audio Unavailable" }
+    if why == NO_AUDIO_SOURCE { return "No Audio Source" }
+    "Crop Is Map Only"
+}
+/// What stands beside the button that can't be pressed, and why.
+priv struct HeldBack { title: str, reason: str }
+priv fn Form.held_back(fm: Form) -> Option<HeldBack> {
+    if fm.app.campaigns().shown_role() is .Some(shown) {
+        let role = try fm.job.source_role(shown)
+        if role is .Err(undone) { return .Some(HeldBack { title: TWO_CAMPAIGNS, reason: if undone is .Refused { why } { why.clone() } else { settings.export.MIXED_CAMPAIGNS } }) }
+    }
+    if fm.held_reason() is .Some(reason) { return .Some(HeldBack { title: OVER_LIMIT, reason }) }
+    if fm.job.shows_map() && needed(fm.job.framed.camera) is .Some(own) { return .Some(HeldBack { title: own.title, reason: NOTHING_TO_FOLLOW }) }
+    .None
+}
+
+// A turn.
+
+/// Whether both jobs look the same in the dialog but for the hour of its preview.
+priv fn is_alike(a: settings.export.Job, b: settings.export.Job) -> bool {
+    a.config == b.config && a.branch == b.branch && a.extent == b.extent && a.recording == b.recording && a.target == b.target && a.framed.place == b.framed.place && a.framed.opened == b.framed.opened
+        && a.framed.viewport == b.framed.viewport && a.framed.drill == b.framed.drill && a.framed.camera == b.framed.camera && a.framed.board == b.framed.board
+}
+/// Takes over what the dialog is shown for. Works out where everything lies when the job or the design is another one.
+fn ExportHeld.take(mut e: ExportHeld, fm: Form, look: app.bars.Look) needs { sys.maths.C64 } {
+    let is_new = !e.is_open || e.job.is_empty()
+    if is_new || e.changes != fm.app.changes() {
+        if is_new || !is_alike(e.job[0], fm.job) {
+            e.job = [fm.job.to_owned()]
+            e.revision += 1
+        }
+        let names = crumbs(fm.app.pages(), fm.job)
+        if e.crumbs != names { e.crumbs = names }
+    }
+    e.changes = fm.app.changes()
+    let config = fm.job.config
+    // Another theme is another look.
+    let stamp = draw.marks.Stamp.of((look.cx.look, (config.width, config.height), config.interface.label(), config.date_stamp))
+    if is_new || stamp != e.sheet_stamp {
+        e.sheet = sheet_of(fm.job, look.design, fm.film.theme, look.cx.drawings)
+        e.sheet_stamp = stamp
+        e.revision += 1
+    }
+    if e.view.laid_for != e.revision || e.laid.is_empty() {
+        e.laid = [laid_out(fm.job, fm.app.pages().catalogue(), e.sheet)]
+        e.view.laid_for = e.revision
+    }
+    // The places of the last picture, to say later that it shows another layout.
+    let is_drawn = if fm.app.export().configuring() is .Some(held) { held.preview is .Shown } else { true }
+    if is_drawn && (e.drawn_laid.is_empty() || e.drawn_laid[0] != e.laid[0]) { e.drawn_laid = [e.laid[0].clone()] }
+}
+fn ExportHeld.is_relaid(e: ExportHeld) -> bool { !e.drawn_laid.is_empty() && !e.laid.is_empty() && e.drawn_laid[0] != e.laid[0] }
+/// Forgets what belongs to the open dialog. As in the Rust app it opens again with the same part shown, the list unfolded as it was and the name that was typed for a preset; and an export that
+/// ran behind the window still knows since when.
+fn ExportHeld.rest(mut e: ExportHeld) {
+    if !e.is_open && e.job.is_empty() { return }
+    let (revision, ruler) = (e.revision + 1, std.mem.replace(mut e.line.ruler, app.bars.Ruler.new()))
+    let (started, preset_name) = (std.mem.replace(mut e.started, []), std.mem.replace(mut e.preset_name, ""))
+    let custom_limit = std.mem.replace(mut e.custom_limit, .None)
+    let (shows_form, is_unfolded) = (e.shows_form, e.is_unfolded)
+    e = ExportHeld { revision, shows_form, is_unfolded, custom_limit, ..ExportHeld.new() }
+    e.line.ruler = ruler
+    e.started = started
+    e.preset_name = preset_name
+}
+
+/// Keep the picture and its line for the closing frames. A fresh open always starts with a fresh editor.
+fn ExportHeld.close(mut e: ExportHeld, s: app.menus.Surfaces) {
+    if !e.is_open && e.job.is_empty() { return }
+    if s.opacity_of(DialogSurface.Export.key()) <= 0.0 { return e.rest() }
+    e.is_open = false
+    e.line.stop()
+}
+
+/// A number for all that the dialog says beside the job.
+fn ExportHeld.stamp(e: ExportHeld, fm: Form, look: app.bars.Look) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(e.revision)
+    for name in e.crumbs { d.text(name) }
+    d.u64(if fm.app.campaigns().shown_role() is .Some(role) { role.number.to_u64() + 1 } else { 0 })
+    d.u64(look.cx.look)
+    d.f32(e.extent.width)
+    d.f32(e.extent.height)
+    let exported = fm.app.export()
+    d.u64(if exported.selected() is .Some(id) { id.number.to_u64() + 1 } else { 0 })
+    for flag in [exported.can_undo(), exported.can_redo(), e.shows_form, e.is_unfolded, fm.is_drawing(), e.line.plays_since.is_some(), fm.film.are_units_pending, e.is_dating] { d.u8(if flag { 1 } else { 0 }) }
+    if e.view.open_menu is .Some(menu) { d.u64(menu.key().bits) }
+    d.u32((e.pointed_framing ?? std.i32.MIN).to_u32())
+    d.u64(e.tile.stamp(fm))
+    d.text(e.line.span_text)
+    if fm.no_preview() is .Some(why) { d.text(why) }
+    if fm.picture() is .Some(own) { d.u32(own.art.number) } else { d.u8(2) }
+    let hour = fm.job.preview_hour()
+    d.u8(if hour > fm.job.config.from && hour < fm.job.config.to { 1 } else { 0 })
+    d.u64(fm.framing_at(hour) ?? std.u64.MAX)
+    if fm.film.length is .Some(own) {
+        for number in [own.frames, own.seconds.to_bits(), own.gaps, own.missing_hours, (own.even_speed ?? 0.0).to_bits()] { d.u64(number) }
+    }
+    if fm.film.need is .Some(need) { for one in [need.h264, need.webp, need.gif] { d.u64((one ?? -1.0).to_bits()) } }
+    for own in [fm.film.no_need, fm.film.encoder] { if own is .Some(why) { d.text(why) } else { d.text("") } }
+    d.u64(fm.film.countries.len())
+    d.u64(fm.film.units.len())
+    for thumb in fm.film.thumbs { d.u32(thumb.art.number); d.u32(thumb.framing.hour.to_u32()) }
+    match fm.state() {
+        .Idle => d.u8(10)
+        .Configuring(held) => d.u8(if held.view().picking.is_some() { 11 } else { 12 })
+        .Running { progress, .. } => {
+            d.u8(13)
+            d.u32(progress.frame)
+            d.u32(progress.frames)
+            d.u8(match progress.phase { .Preparing => 0, .Rendering => 1, .Finalising => 2 })
+            d.text(e.left)
+        }
+        .Done { .. } => d.u8(14)
+        .Failed { .. } => d.u8(15)
+        .Saving { .. } => d.u8(16)
+        .Cancelled { .. } => d.u8(17)
+    }
+    d.stamp()
+}
+
+/// ` · about 3 min left` while an export runs, once a frame is done.
+priv fn ExportHeld.note_time(mut e: ExportHeld, fm: Form, now: f64) {
+    e.left = ""
+    if fm.state() is .Running { token, progress, .. } {
+        if e.started.is_empty() || e.started[0].0 != token { e.started = [(token.clone(), now)] }
+        if progress.frame == 0 || progress.frame >= progress.frames { return }
+        e.left = " · ${settings.export.time_left((now - e.started[0].1) * (progress.frames - progress.frame).to_f64() / progress.frame.to_f64())}"
+    }
+}
+
+fn ExportHeld.show(mut e: ExportHeld, mut s: app.menus.Surfaces, fm: Form, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let exported = fm.app.export()
+    if exported.is_behind() {
+        e.close(s)
+        if fm.state() is .Done { output, .. } {
+            let name: str = if output.name() is .Some(own) { own.to_owned() } else { output.text.clone() }
+            // It has a cross and goes by itself after a while; both are heard as its end, by which the export is over.
+            s.toast(DialogSurface.Exported.key(), app.menus.Toast { icon: .Check, tone: look.c().positive_ink, text: "Saved $name", action: .Some(SHOW_IN_FOLDER) })
+        }
+        return
+    }
+    let c = look.c()
+    if !e.is_open { e.rest() }
+    e.take(fm, look)
+    let most = ui.popup.Extent { width: window.width() - c.export_edge - c.export_edge, height: window.height() - c.export_edge - c.export_edge }
+    let room = s.dialog_room(most)
+    e.extent = ui.popup.Extent { width: room.width.floor(), height: room.height.floor() }
+    let pads = c.export_preview_pad + c.export_preview_pad
+    e.is_narrow = e.extent.width - c.export_form_width - c.control_stroke - pads < c.export_preview_min_width
+    e.note_time(fm, now)
+    if e.is_narrow && e.shows_form { e.line.stop() } else { e.line.show(fm, look, now, dt, !e.is_open) }
+    e.is_open = true
+    let label = "$EXPORT ${std.text.join(e.crumbs, " ")}"
+    e.is_dating = s.is_open(range_key())
+    e.view.open_menu = .None
+    for menu in EXPORT_MENUS { if s.is_open(menu.key()) { e.view.open_menu = .Some(menu) } }
+    e.pointed_framing = .None
+    if fm.job.framed.camera.mode is .Scripted { for own in fm.job.framed.camera.framings { if router.is_hovered(framing_key(own.hour)) || router.is_hovered(framing_key(own.hour).child("remove")) { e.pointed_framing = .Some(own.hour) } } }
+    let stamp = e.stamp(fm, look)
+    // Escape lets go of the chosen widget first, except when the keyboard was in a field.
+    let goes_back = fm.is_set_up() && exported.selected().is_some() && !fm.app.input().is_typing()
+    let dialog = app.menus.Dialog { label, width: e.extent.width, height: .Some(e.extent.height), radius: .Some(c.overlay_radius), goes_back }
+    s.dialog(DialogSurface.Export.key(), dialog, stamp, { mut m => e.body(mut m, fm) })
+    e.view.place(s, fm)
+    e.line.place(s, look)
+    e.view.show_tips(mut s, fm, e.laid[0], look, router)
+    e.line.show_tips(mut s, fm, look, router)
+    e.show_framing_tip(mut s, fm, router)
+    e.show_menus(mut s, fm, look)
+    e.tile.show(mut s, fm)
+    // What is drawn by hand is asked for once more when it looks different, also when nothing else does.
+    let line = e.line.stamp(look, router)
+    let picture = e.view.look_at(fm, e.laid[0], e.is_relaid(), look, router)
+    e.view.stamp = picture
+    e.seen = [e.view.view_look(fm, e.laid[0], e.is_relaid(), look, router)]
+    let hand = draw.marks.Stamp.of((line, picture.bits))
+    if hand != e.hand {
+        e.hand = hand
+        s.redraw(DialogSurface.Export.key(), line_key())
+    }
+}
+
+/// The places that lie on the preview and on its line, right after the boxes that they lie in.
+fn ExportHeld.put_places(e: ExportHeld, fm: Form, look: app.bars.Look, mut layers: Vec<ui.route.Layer>) {
+    if !e.is_open || e.laid.is_empty() || !fm.is_set_up() { return }
+    for i in 0..layers.len() {
+        if layers[i].key != DialogSurface.Export.key() { continue }
+        for is_line in [false, true] {
+            let box = if is_line { line_key() } else { frame_key() }
+            let place = layers[i].places.find_index({ own => own.key == box })
+            let .Some(at) = place else { continue }
+            let from = layers[i].places.len()
+            if is_line { e.line.put_places(fm, look, mut layers[i].places) } else { e.view.put_places(fm, e.laid[0], look, mut layers[i].places) }
+            bring_forward(mut layers[i].places, at + 1, from)
+        }
+    }
+}
+/// Puts what lies from `from` on in front of what lies from `at` on, without another list.
+fn bring_forward(mut places: Vec<ui.route.Place>, at: u64, from: u64) {
+    if from >= places.len() || at >= from { return }
+    turn_round(mut places, at, from)
+    turn_round(mut places, from, places.len())
+    turn_round(mut places, at, places.len())
+}
+priv fn turn_round(mut places: Vec<ui.route.Place>, from: u64, to: u64) {
+    let (low, high) = (from, to)
+    while low + 1 < high {
+        high -= 1
+        places.swap(low, high)
+        low += 1
+    }
+}
+/// Draws the boxes of the dialog that are drawn by hand. `false`: the room is none of them.
+fn ExportHeld.draw(mut e: ExportHeld, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) -> bool needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if room.surface != DialogSurface.Export.key() || e.seen.is_empty() || e.laid.is_empty() { return false }
+    if room.key == drawn_in(line_key()) {
+        e.line.draw(room, mut out, look)
+        return true
+    }
+    e.view.draw(room, mut out, e.seen[0], e.laid[0], look)
+}
+
+/// The height between the head and the foot.
+priv fn ExportHeld.body_height(e: ExportHeld, c: draw.style.ChromeStyle) -> f32 { (e.extent.height - c.export_head_height - c.export_foot_height - c.control_stroke - c.control_stroke).max(1.0) }
+priv fn ExportHeld.body(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    e.acts.clear()
+    let c = m.kit.c.clone()
+    e.head(mut m, fm)
+    hair(mut m, true)
+    let height = e.body_height(c)
+    if !fm.is_set_up() { e.finish_pane(mut m, fm, e.extent.width, height) } else if e.is_narrow { e.one_pane(mut m, fm, height, c) } else { e.panes(mut m, fm, height) }
+    hair(mut m, true)
+    e.foot(mut m, fm)
+}
+/// In a narrow window: the picture or the settings, and what changes between them.
+priv fn ExportHeld.one_pane(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, height: f32, c: draw.style.ChromeStyle) needs { draw.text.Measure } {
+    let pads = c.export_preview_pad + c.export_preview_pad
+    let style = ui.flex.Style { height: .Px(c.export_head_height), padding: ui.flex.sides(c.export_preview_pad, 0.0), justify: .Middle, ..ui.flex.column(0.0) }
+    let shown: u64 = if e.shows_form { 1 } else { 0 }
+    m.boxed(style, { mut m => e.acts.on(m.segments(export_key("panes"), app.menus.Segments { name: PANES, labels: [PREVIEW, SETTINGS_PANE], chosen: .Some(shown), is_full: true }), .Pane) })
+    hair(mut m, true)
+    let rest = (height - c.export_head_height - c.control_stroke).max(1.0)
+    m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.high(rest) }, { mut m => if e.shows_form { e.form(mut m, fm, .None, rest) } else { e.editor(mut m, fm, e.extent.width - pads, rest - pads) } })
+}
+/// The picture and, beside it, the settings.
+priv fn ExportHeld.panes(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, height: f32) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.high(height) }) { mut m =>
+        let (form, pads) = (m.kit.c.export_form_width, m.kit.c.export_preview_pad + m.kit.c.export_preview_pad)
+        e.editor(mut m, fm, e.extent.width - form - m.kit.c.control_stroke - pads, height - pads)
+        hair(mut m, false)
+        e.form(mut m, fm, .Some(form), height)
+    }
+}
+/// The settings, which scroll by themselves. Each widget begins at the top of its own.
+priv fn ExportHeld.form(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: Option<f32>, height: f32) needs { draw.text.Measure } {
+    let selected = fm.app.export().selected()
+    let wide: ui.flex.Length = if width is .Some(own) { .Px(own) } else { .Auto }
+    let style = ui.flex.Style { width: wide, height: .Px(height), grow: if width is .Some(_) { 0.0 } else { 1.0 }, ..ui.flex.column(0.0) }
+    let key = export_key("form").child(if selected is .Some(id) { id.number.to_u64() + 1 } else { 0u64 })
+    m.boxed(style) { mut m =>
+        m.scroll(key, height) { mut m =>
+            let pad = m.kit.c.export_group_gap
+            m.boxed(ui.flex.Style { padding: ui.flex.sides(pad, pad), ..ui.flex.column(0.0) }, { mut m => e.inspector(mut m, fm, selected) })
+        }
+    }
+}
+/// The settings are packed as closely as those of a menu.
+priv fn ExportHeld.inspector(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, selected: Option<settings.pages.PlacementId>) needs { draw.text.Measure } {
+    let (density, menu) = (m.kit.density, m.kit.menu)
+    m.kit.density = .Menu
+    m.kit.menu = draw.controls.menu_size(m.kit.c, .Menu)
+    m.boxed(ui.flex.column(m.kit.c.export_group_gap)) { mut m =>
+        let is_map = selected == .Some(settings.export.MAP_TILE) && fm.job.shows_map()
+        let is_widget = if selected is .Some(id) { fm.job.framed.board.tile(id).is_some() } else { false }
+        if is_map { e.camera_settings(mut m, fm) } else if is_widget && selected is .Some(id) { e.widget_settings(mut m, fm, id) } else { e.settings(mut m, fm) }
+        if refused(fm.job) is .Some(why) { m.status(export_key("refused"), ui.controls.Status { tone: .Error, title: refusal_title(why), reason: .Some(why) }, false) }
+    }
+    m.kit.density = density
+    m.kit.menu = menu
+}
+
+// Its parts.
+
+/// A thin line between two parts, across them or down between them.
+fn hair(mut m: app.menus.Menu, is_across: bool) {
+    let stroke: ui.flex.Length = .Px(m.kit.c.control_stroke)
+    m.add(if is_across { ui.flex.Style { height: stroke, shrink: 0.0, align_self: .Some(.Stretch) } } else { ui.flex.Style { width: stroke, shrink: 0.0, align_self: .Some(.Stretch) } }, .Rule)
+}
+priv fn group_title(mut m: app.menus.Menu, title: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.row_style(.Form).padding.left, 0.0), ..ui.flex.row(0.0) }, { mut m => m.text(title, .BodyStrong, m.kit.c.overlay_ink) })
+}
+/// A title over a plate with rows.
+fn group(mut m: app.menus.Menu, title: Option<str>, build: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.column(m.kit.c.menu_item_gap)) { mut m =>
+        if title is .Some(own) { group_title(mut m, own) }
+        app.pages.group(mut m, { mut m => build(mut m) })
+    }
+}
+fn row(mut m: app.menus.Menu, key: draw.marks.Key, title: str, controls: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } { m.setting_row(key.child("row"), app.menus.Row { label: title.clone(), height: .Form }, { mut m => controls(mut m) }) }
+/// The room around something in a plate that is no row.
+fn row_pad(m: app.menus.Menu) -> ui.flex.Edges<f32> { m.row_style(.Form).padding }
+/// A button that shows a value and opens one of the menus.
+fn ExportHeld.chip(mut e: ExportHeld, mut m: app.menus.Menu, menu: ExportMenu, text: str, spoken: str, is_open: bool, warn: Option<str>) needs { draw.text.Measure } {
+    e.acts.on(m.trigger(menu.trigger(), app.menus.Trigger { label: spoken.clone(), shown: text.clone(), is_open, warn: warn.clone() }), .Open(menu))
+}
+/// A field for a number that counts when the keyboard leaves it.
+fn ExportHeld.number(mut e: ExportHeld, mut m: app.menus.Menu, key: draw.marks.Key, name: str, shown: str, width: f32, unit: Option<str>, move deed: Deed) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { width: .Px(width), ..ui.flex.row(0.0) }, { mut m => let _ = m.field(key, app.menus.Field { name: name.clone(), saved: shown.clone(), unit: unit.clone() }) })
+    e.acts.on(key, deed)
+}
+/// A number with at most two places: `1.5`, `24`.
+fn trimmed(number: f64) -> str {
+    let out = game.text.fixed(number, 2)
+    while out.ends_with("0") { out = "${out[..out.len() - 1]}" }
+    if out.ends_with(".") { "${out[..out.len() - 1]}" } else { out }
+}
+
+const OUTPUTS: [settings.export.Output; 3] = [.Video, .Loop(.Gif), .Picture]
+const SHAPES: [settings.export.Shape; 4] = [.Wide, .Tall, .Square, .View]
+priv fn kind_of(output: settings.export.Output) -> u64 { match output { .Video => 0, .Loop(_) => 1, .Picture => 2 } }
+/// The job in another shape: the size that this has, and as much of the view as fits into it.
+fn shaped(job: settings.export.Job, shape: settings.export.Shape) -> settings.export.ExportConfig {
+    let config = job.config
+    let own = [config.width, config.height]
+    let size = if shape is .View { own } else { shape.usual_size(config.output is .Loop(_), own) }
+    settings.export.ExportConfig { shape, width: size[0], height: size[1], crop: if config.crop.is_full() { config.crop } else { settings.export.Crop.fit(job.source(), size) }, ..config }
+}
+fn ExportHeld.outputs(mut e: ExportHeld, mut m: app.menus.Menu, job: settings.export.Job, is_full: bool) needs { draw.text.Measure } {
+    e.acts.on(m.segments(export_key("output"), app.menus.Segments { name: OUTPUT, labels: [VIDEO, LOOP, PICTURE], chosen: .Some(kind_of(job.config.output)), is_full }), .Output)
+}
+fn ExportHeld.shapes(mut e: ExportHeld, mut m: app.menus.Menu, job: settings.export.Job, is_full: bool) needs { draw.text.Measure } {
+    let labels = [shape.label() for shape in SHAPES]
+    let chosen = SHAPES.find_index({ shape => shape == job.config.shape })
+    e.acts.on(m.segments(export_key("shape"), app.menus.Segments { name: SHAPE, labels, chosen, is_full }), .Shape)
+}
+priv fn ExportHeld.kinds_of_file(mut e: ExportHeld, mut m: app.menus.Menu, job: settings.export.Job) needs { draw.text.Measure } {
+    m.boxed(ui.flex.column(0.0), { mut m => e.outputs(mut m, job, false) })
+    m.boxed(ui.flex.column(0.0), { mut m => e.shapes(mut m, job, false) })
+}
+priv fn ExportHeld.head(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let gap = c.menu_item_gap + c.menu_item_gap
+    let padding = ui.flex.Edges { left: c.export_preview_pad, right: gap, top: 0.0f32, bottom: 0.0f32 }
+    let is_set_up = fm.is_set_up()
+    let is_running = fm.app.export().is_running()
+    m.boxed(ui.flex.Style { height: .Px(c.export_head_height), padding, ..ui.flex.row(gap) }) { mut m =>
+        m.text(EXPORT, .Body, c.overlay_quiet_ink)
+        for at in 0..e.crumbs.len() {
+            let is_last = at + 1 == e.crumbs.len()
+            m.icon(.ChevronRight, c.chevron_icon_size, c.overlay_quiet_ink)
+            m.text(e.crumbs[at], if is_last { .BodyStrong } else { .Body }, if is_last { c.overlay_ink } else { c.overlay_quiet_ink })
+        }
+        if is_set_up {
+            m.space_x(gap)
+            e.chip(mut m, .Presets, PRESETS, PRESETS, e.view.open_menu == .Some(.Presets), .None)
+        }
+        m.filler()
+        if is_set_up && !e.is_narrow { e.kinds_of_file(mut m, fm.job) }
+        e.acts.on(m.icon_button(export_key("close"), app.menus.IconButton { icon: .Close, label: app.menus.CLOSE }), .Tell(if is_running { .Hide } else { .Dismiss }))
+    }
+}
+fn ExportHeld.press(mut e: ExportHeld, mut m: app.menus.Menu, name: str, kind: draw.controls.Kind, label: str, move deed: Deed) needs { draw.text.Measure } {
+    e.acts.on(m.button(export_key(name), app.menus.Button { label: label.clone(), kind, size: .Regular }), deed)
+}
+priv fn ExportHeld.foot(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let style = ui.flex.Style { height: .Px(c.export_foot_height), padding: ui.flex.sides(c.export_preview_pad, 0.0), ..ui.flex.row(c.popover_gap) }
+    m.boxed(style) { mut m =>
+        match fm.state() {
+            .Idle => {}
+            .Configuring(held) => {
+                m.text(fm.summary(), .Label, c.overlay_quiet_ink)
+                m.filler()
+                let back = fm.held_back()
+                let is_ready = held.view().picking.is_none() && back.is_none()
+                if back is .Some(own) {
+                    let said = ui.spoken.words(.Label, own.title)
+                    said.description = own.reason.clone()
+                    let hit = app.menus.Hit { said, sense: ui.route.Sense { stops: true }, tip: .Some(app.menus.Tip { text: own.reason.clone(), with_keys: true }) }
+                    let _ = m.hit(export_key("held"), hit, ui.flex.row(c.menu_item_gap)) { mut m =>
+                        m.icon(.Alert, m.kit.menu.icon, c.warning_mark)
+                        m.text(own.title, .LabelStrong, c.overlay_ink)
+                    }
+                }
+                e.press(mut m, "cancel", .Secondary, app.bars.CANCEL, .Tell(.Dismiss))
+                e.acts.on(m.button(export_key("start"), app.menus.Button { label: EXPORT, kind: .Primary, size: .Regular, availability: draw.controls.Availability.held_if(!is_ready, "") }), .Tell(.Start))
+            }
+            .Running { progress, .. } => {
+                let (phase, done) = progress_text(progress)
+                m.boxed(app.menus.grow(ui.flex.column(c.menu_item_gap + c.menu_item_gap))) { mut m =>
+                    m.boxed(ui.flex.row(c.popover_gap)) { mut m =>
+                        m.text(phase, .LabelStrong, c.overlay_ink)
+                        m.label("$done${e.left}", .Label, c.overlay_quiet_ink)
+                    }
+                    let share: f32 = if progress.frames > 0 { progress.frame.to_f32() / progress.frames.to_f32() } else { 0.0 }
+                    m.boxed(ui.flex.high(c.export_progress_height)) { mut m =>
+                        m.add(ALL_OF_IT, .Span { from: 0.0, to: 1.0, height: c.export_progress_height, role: c.shell_track, is_round: true })
+                        m.add(ALL_OF_IT, .Span { from: 0.0, to: share, height: c.export_progress_height, role: c.primary_band, is_round: true })
+                    }
+                }
+                e.press(mut m, "hide", .Secondary, HIDE, .Tell(.Hide))
+                e.press(mut m, "cancel running", .Secondary, CANCEL_EXPORT, .Tell(.Cancel))
+            }
+            .Saving { .. } => m.label(SAVING, .LabelStrong, c.overlay_ink)
+            .Done { .. } => {
+                m.filler()
+                e.press(mut m, "another", .Secondary, ANOTHER, .Tell(.Another))
+                e.press(mut m, "done close", .Primary, app.menus.CLOSE, .Tell(.Dismiss))
+            }
+            .Failed { why, partial, .. } => {
+                let status = ui.controls.failure(FAILED, app.bars.TRY_AGAIN, why)
+                m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => if status.reason is .Some(reason) { m.wrapped(reason, .Label, c.overlay_ink) } })
+                if app.bars.FailureDetail.of(status) is .Some(detail) { e.press(mut m, "details button", .Quiet, DETAILS, .Details(detail)) }
+                if partial is .Some(through) { e.press(mut m, "partial", .Secondary, "$SAVE_PARTIAL (${value.date.format_date_time(through)})", .Tell(.SavePartial)) }
+                e.press(mut m, "failed change", .Secondary, CHANGE, .Tell(.Another))
+                e.press(mut m, "retry", .Primary, app.bars.TRY_AGAIN, .Tell(.Retry))
+            }
+            .Cancelled { .. } => {
+                m.filler()
+                e.press(mut m, "cancelled change", .Secondary, CHANGE, .Tell(.Another))
+                e.press(mut m, "cancelled retry", .Primary, app.bars.TRY_AGAIN, .Tell(.Retry))
+            }
+        }
+    }
+}
+
+// What was done in it.
+
+/// Other settings for the export, unless they change nothing. A press that takes the keyboard out of a field comes in one turn with the number that was typed there: that is taken first (`hear`),
+/// and what was pressed keeps it. In the Rust app only the one of the two counts that stands further down in the dialog.
+fn edit(fm: Form, next: settings.export.ExportConfig, mut wishes: Vec<app.bars.Wish>) {
+    if next == fm.job.config { return }
+    let own = next
+    for wish in wishes { if edited_by(wish) is .Some(typed) { own = keeping(typed, fm.job.config, own) } }
+    wishes.push(told(.Edit(own)))
+}
+priv fn edited_by(wish: app.bars.Wish) -> Option<settings.export.ExportConfig> { if wish is .App(event) && event.view() is .Export(own) && own is .Edit(config) { .Some(config) } else { .None } }
+/// `next`, which was made of `was`, with the numbers of `typed` where it left them alone. A side belongs to the shape that it was typed for, and one that no export can have stays out.
+fn keeping(typed: settings.export.ExportConfig, was: settings.export.ExportConfig, next: settings.export.ExportConfig) -> settings.export.ExportConfig {
+    let keeps_size = next.shape == was.shape && settings.export.size_refusal(typed.width, typed.height).is_none()
+    settings.export.ExportConfig {
+        hours_per_second: if next.hours_per_second == was.hours_per_second { typed.hours_per_second } else { next.hours_per_second },
+        cut_card_seconds: if next.cut_card_seconds == was.cut_card_seconds { typed.cut_card_seconds } else { next.cut_card_seconds },
+        width: if keeps_size && next.width == was.width { typed.width } else { next.width },
+        height: if keeps_size && next.height == was.height { typed.height } else { next.height },
+        ..next
+    }
+}
+
+fn ExportHeld.hear(mut e: ExportHeld, mut s: app.menus.Surfaces, events: [ui.route.Told], given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { draw.text.Measure, sys.maths.C64 } {
+    for one in s.heard(DialogSurface.Exported.key()) {
+        if one is .Pressed { key, .. } && key == ui.controls.action_key(DialogSurface.Exported.key()) { wishes.push(told(.Reveal)) }
+        if one is .Pressed { .. } | .Closed(_) { wishes.push(told(.Dismiss)) }
+    }
+    if !e.is_open { return }
+    let .Some(f) = Form.of(given) else { return }
+    let c = look.c()
+    let heard = s.heard(DialogSurface.Export.key())
+    if f.app.export().is_behind() { return }
+    e.tile.hear(mut s, heard, f, mut wishes)
+    // A press is told before the keyboard leaves the field that was written in. What was typed there was done first, so it counts first: `Export` takes it along.
+    for is_typed in [true, false] {
+        for one in heard {
+            if (one is .Left { .. }) != is_typed { continue }
+            if one is .Back { wishes.push(told(.Select(.None))) }
+            if one is .Dated { dates, .. } { e.hear_dates(dates, f, mut wishes) }
+            let act: Option<Deed> = if e.acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+            if act is .Some(deed) { e.do_deed(deed, one, mut s, f, c, mut wishes) }
+        }
+    }
+    for one in s.heard(range_key()) { if one is .Dated { dates, .. } { e.hear_dates(dates, f, mut wishes) } }
+    e.hear_menus(mut s, f, mut wishes)
+    if f.is_set_up() { e.hear_preview(mut s, events, f, look, router, now, mut wishes) }
+    // Dismiss remembers the config, including a trim whose drag ended on this Escape.
+    if heard.any({ one => one is .Closed(_) }) { wishes.push(told(if f.app.export().is_running() { .Hide } else { .Dismiss })) }
+}
+priv fn ExportHeld.hear_preview(mut e: ExportHeld, mut s: app.menus.Surfaces, events: [ui.route.Told], f: Form, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let is_covered = f.app.input().is_typing() || s.is_any_open(.Some(DialogSurface.Export.key()))
+    for one in events {
+        if one is .Key { key, mods, .. } && mods.ctrl && !is_covered {
+            if key is .Y || (key is .Z && mods.shift) { wishes.push(told(.Redo)) } else if key is .Z { wishes.push(told(.Undo)) }
+        }
+        if one is .Key { to, key, .. } && to is .Some(place) { f.press_framing(place, key, mut wishes) }
+        e.view.hear(one, f, e.laid[0], e.sheet, look, mut wishes)
+        e.line.hear(one, mut s, f, look, now, mut wishes)
+    }
+    e.view.turn(f, e.laid[0], e.sheet, router)
+    if e.is_narrow && e.shows_form { e.line.stop() } else { e.line.play(f, now, mut wishes) }
+}
+/// The dates of the export, or the one hour of a picture.
+priv fn ExportHeld.hear_dates(e: ExportHeld, dates: app.menus.Dates, fm: Form, mut wishes: Vec<app.bars.Wish>) {
+    match dates {
+        .One(hour) => if hour is .Some(own) { edit(fm, settings.export.ExportConfig { at: own.to_f64(), ..fm.job.config }, mut wishes) }
+        .Range { from, to, .. } => edit(fm, settings.export.ExportConfig { from, to, ..fm.job.config }, mut wishes)
+    }
+}
+/// The place of the segment or the entry that was chosen.
+priv fn chosen_in(one: app.menus.Heard) -> Option<u64> { if one is .Chose { at, .. } { .Some(at) } else { .None } }
+/// What stands in a field that was left with something new in it.
+priv fn typed_in(one: app.menus.Heard) -> Option<str> { if one is .Left { text, how, .. } { if how is .Escape { .None } else { .Some("${game.text.trim(text)}") } } else { .None } }
+priv fn ExportHeld.do_deed(mut e: ExportHeld, deed: Deed, one: app.menus.Heard, mut s: app.menus.Surfaces, fm: Form, c: draw.style.ChromeStyle, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let config = fm.job.config
+    let is_pressed = one is .Pressed { .. }
+    let (chosen, typed) = (chosen_in(one), typed_in(one))
+    match deed {
+        .Tell(event) => if is_pressed { wishes.push(told(event.clone())) }
+        .Edit(next) => if is_pressed { edit(fm, next, mut wishes) }
+        .Details(detail) => if is_pressed { wishes.push(.ShowDetail(detail.clone())) }
+        .Output => if chosen is .Some(at) { edit(fm, settings.export.ExportConfig { output: OUTPUTS[at], ..config }, mut wishes) }
+        .Shape => if chosen is .Some(at) { edit(fm, shaped(fm.job, SHAPES[at]), mut wishes) }
+        .Pane => if chosen is .Some(at) { e.shows_form = at == 1 }
+        .Fold => if is_pressed { e.is_unfolded = !e.is_unfolded }
+        .Open(menu) => if is_pressed { let _ = s.toggle(menu.key(), .Some(menu.trigger()), .Some(DialogSurface.Export.key())) }
+        .AskFollow => if is_pressed && needed(fm.job.framed.camera) is .Some(own) { s.open(own.menu.key(), .Some(own.menu.trigger()), .Some(DialogSurface.Export.key())) }
+        .Fill => if is_pressed {
+            let board = fm.job.framed.board.arranged(config.shape, .Grid)
+            board.shown = .None
+            wishes.push(told(.Board(board)))
+        }
+        .Play => if is_pressed { e.line.toggle_play(fm, mut wishes) }
+        .Zoom(is_in) => if is_pressed { e.line.step_zoom(is_in, c) }
+        .Dates(edge) => if is_pressed && one is .Pressed { key, .. } {
+            let dates: app.menus.Dates = if config.output.is_moving() { .Range { from: config.from, to: config.to, next: edge } } else { .One(.Some(config.at.floor().to_i32())) }
+            e.dated_at = key
+            s.open_calendar(range_key(), key, .Some(DialogSurface.Export.key()), dates, fm.film.bounds)
+        }
+        .Seam => if chosen is .Some(at) { edit(fm, settings.export.ExportConfig { seam: SEAMS[at], ..config }, mut wishes) }
+        .Length => if typed is .Some(text) && fm.film.length is .Some(length) && settings.export.read_clock(text) is .Some(seconds) && text != settings.export.clock(length.seconds) {
+            if speed_for(seconds, config, length) is .Some(speed) { edit(fm, settings.export.ExportConfig { hours_per_second: speed, ..config }, mut wishes) }
+        }
+        .Speed => if typed is .Some(text) {
+            let (shown, unit) = speed_text(config.hours_per_second)
+            if text != shown && settings.export.read_speed(text, unit == DAYS_A_SECOND) is .Some(speed) { edit(fm, settings.export.ExportConfig { hours_per_second: speed, ..config }, mut wishes) }
+        }
+        .Size => if chosen is .Some(at) { edit(fm, fm.with_size(at), mut wishes) }
+        .Side(is_width) => if typed is .Some(text) {
+            let number: Option<f64> = try std.num.parse_f64(text)
+            if number is .Some(own) && text != (if is_width { "${config.width}" } else { "${config.height}" }) {
+                let side = settings.export.even(own)
+                edit(fm, if is_width { settings.export.ExportConfig { width: side, ..config } } else { settings.export.ExportConfig { height: side, ..config } }, mut wishes)
+            }
+        }
+        .EndHere(is_end) => if is_pressed {
+            let hour = fm.job.preview_hour()
+            edit(fm, if is_end { settings.export.ExportConfig { to: hour, ..config } } else { settings.export.ExportConfig { from: hour, ..config } }, mut wishes)
+        }
+        .LoopFormat => if chosen is .Some(at) { edit(fm, settings.export.ExportConfig { output: .Loop(LOOP_FORMATS[at]), ..config }, mut wishes) }
+        .LoopRate => if chosen is .Some(at) { edit(fm, settings.export.ExportConfig { loop_fps: settings.export.LOOP_FPS[at], ..config }, mut wishes) }
+        .Rate => if chosen is .Some(at) {
+            // An agent may have taken the limit away since the row was built, and `Auto` with it.
+            let first: u64 = if config.size_limit.is_some() { 1 } else { 0 }
+            if at < first { edit(fm, settings.export.ExportConfig { auto_fps: true, ..config }, mut wishes) } else if at - first < settings.export.Fps.ALL.len() { edit(fm, settings.export.ExportConfig { fps: settings.export.Fps.ALL[at - first], auto_fps: false, ..config }, mut wishes) }
+        }
+        .Quality => if chosen is .Some(at) { edit(fm, settings.export.ExportConfig { quality: QUALITIES[at], ..config }, mut wishes) }
+        .TextSize => if chosen is .Some(at) {
+            let sizes = fm.text_sizes()
+            if at < sizes.len() { edit(fm, settings.export.ExportConfig { interface: sizes[at], ..config }, mut wishes) }
+        }
+        .Notice => if typed is .Some(text) && text != trimmed(config.cut_card_seconds) {
+            let plain = text
+            while plain.ends_with("s") { plain = "${plain[..plain.len() - 1]}" }
+            let number: Option<f64> = try std.num.parse_f64(game.text.trim(plain))
+            if number is .Some(own) && own.is_finite() { edit(fm, settings.export.ExportConfig { cut_card_seconds: own.clamp(settings.export.CUT_SECONDS_LEAST, settings.export.CUT_SECONDS_MOST), ..config }, mut wishes) }
+        }
+        .Mode => if chosen is .Some(at) { wishes.push(told(.Camera(settings.export.CameraSpec { mode: CAMERA_MODES[at], ..fm.job.framed.camera.clone() }))) }
+        .Target => if chosen is .Some(at) { wishes.push(told(.Camera(settings.export.CameraSpec { follow: FOLLOW_TARGETS[at], ..fm.job.framed.camera.clone() }))) }
+        .Frame => if is_pressed { fm.frame_this_hour(mut wishes) }
+        .Unframe(hour) => if is_pressed { fm.remove_framing(hour, mut wishes) }
+        .Title(id) => if typed is .Some(text) && fm.job.framed.board.tile(id) is .Some(tile) {
+            let title: Option<str> = if text.is_empty() { .None } else { .Some(text) }
+            if title != tile.placement.title { wishes.push(app.bars.app_wish(.ExportWidget(id, .Title(title)))) }
+        }
+        .ToPage(id) => if is_pressed { wishes.push(app.bars.app_wish(.ExportToPage(id))) }
+    }
+}
+
+/// Says what is drawn by hand: the picture with the widgets on it, and the line.
+fn ExportHeld.say(e: ExportHeld, mut spoken: ui.spoken.Page, fm: Form, look: app.bars.Look) {
+    if !e.is_open || e.laid.is_empty() || e.view.frame.is_empty() { return }
+    let key = export_key("spoken")
+    let stamp = draw.marks.Stamp.of((e.hand.bits, e.revision, e.view.frame, e.line.box))
+    spoken.group(key, stamp, e.view.frame.union(e.line.box), ui.spoken.holder(.Group, PREVIEW)) { mut group =>
+        e.view.say(mut group, fm, e.laid[0], look, std.text.join(e.crumbs, " "))
+        if fm.is_set_up() { e.line.say(mut group, fm, look) }
+    }
+}

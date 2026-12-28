@@ -1,0 +1,234 @@
+/// Parts of these pages that menus and dialogs of others are built with too: the colour picker, the plate around rows, and technical words that can be
+/// copied. All but `picked_colour` is called in a build, so none of it costs anything in a frame in which nothing changed. The times are what a call may
+/// cost; nobody has measured one.
+namespace app.pages
+
+const HEX: str = "HEX"
+const RGB: str = "RGB"
+priv const HUE: str = "Hue"
+priv const SATURATION: str = "Saturation"
+priv const VALUE: str = "Value"
+priv const BLACK: draw.style.Srgb8 = draw.style.Srgb8 { r: 0, g: 0, b: 0 }
+/// An arrow moves by a hundredth in the plane and by a degree on the slider.
+priv const PERCENT: f32 = 100.0f32
+priv const DEGREES: f32 = 360.0f32
+/// What takes the arrows of both directions, and of one.
+priv const PLANE_SENSE: ui.route.Sense = ui.route.Sense { clicks: true, drags: true, stops: true, keeps: ui.route.Keeps { across: true, down: true } }
+priv const VALUE_SENSE: ui.route.Sense = ui.route.Sense { stops: true, keeps: ui.route.Keeps { across: true, down: true } }
+
+/// The hue, strength and brightness that a colour was chosen with, as two numbers that a surface keeps. They hold for that colour alone.
+priv fn hue_kept(key: draw.marks.Key) -> draw.marks.Key { key.child("kept hue") }
+priv fn rest_kept(key: draw.marks.Key) -> draw.marks.Key { key.child("kept rest") }
+priv fn named_by(srgb: draw.style.Srgb8) -> u64 { 1u64 << 31 | srgb.r.to_u64() << 16 | srgb.g.to_u64() << 8 | srgb.b.to_u64() }
+fn hue_number(srgb: draw.style.Srgb8, hsv: draw.style.Hsv) -> u64 { named_by(srgb) << 32 | hsv.h.to_bits().to_u64() }
+fn rest_number(hsv: draw.style.Hsv) -> u64 { hsv.s.to_bits().to_u64() << 32 | hsv.v.to_bits().to_u64() }
+fn hsv_of(srgb: draw.style.Srgb8, hue: u64, rest: u64) -> draw.style.Hsv {
+    if hue >> 32 != named_by(srgb) { return draw.style.Hsv.of(srgb) }
+    draw.style.Hsv { h: std.f32.from_bits(hue.to_u32()), s: std.f32.from_bits((rest >> 32).to_u32()), v: std.f32.from_bits(rest.to_u32()) }
+}
+fn solid_of(colour: Option<draw.style.Colour>) -> draw.style.Colour { colour ?? draw.style.Colour.opaque(BLACK) }
+fn hex_shown(colour: Option<draw.style.Colour>) -> str { if colour is .Some(own) { settings.look.hex_of(own) } else { "" } }
+priv fn rgb_shown(colour: Option<draw.style.Colour>) -> str { if colour is .Some(own) { "${own.srgb.r}, ${own.srgb.g}, ${own.srgb.b}" } else { "" } }
+
+/// Chooses a colour: a plane with the strengths of one hue, a slider with all hues, and fields for HEX and RGB. As wide as its box. `colour`: the one that
+/// is chosen now, nothing if there is none; the opacity it has stays.
+///
+///     // in the build
+///     colour_picker(mut m, COLOUR, colour)
+///     // after `Surfaces.hear`
+///     for one in surfaces.heard(ICON) { if picked_colour(mut surfaces, ICON, COLOUR, colour, one) is .Some(next) { wishes.push(..) } }
+///
+/// The surface keeps the hue that a grey, a black or a white was chosen with, because the colour itself has lost it. A build costs about 20 us. While
+/// something in it is pulled, each frame has another colour, so the surface is built in every frame, as with any slider.
+pub fn colour_picker(mut m: app.menus.Menu, key: draw.marks.Key, colour: Option<draw.style.Colour>) needs { draw.text.Measure } {
+    let hsv = hsv_of(solid_of(colour).srgb, m.kept(hue_kept(key)), m.kept(rest_kept(key)))
+    let gap = m.kit.c.builder_picker_gap
+    let side = m.kit.space(.Xs)
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(side, gap), ..ui.flex.column(gap) }) { mut m =>
+        spectrum(mut m, key.child("plane"), hsv, false)
+        spectrum(mut m, key.child("hue"), hsv, true)
+        m.row(gap) { mut m =>
+            colour_field(mut m, key.child("hex"), HEX, hex_shown(colour))
+            colour_field(mut m, key.child("rgb"), RGB, rgb_shown(colour))
+        }
+    }
+}
+priv fn colour_field(mut m: app.menus.Menu, key: draw.marks.Key, name: str, shown: str) needs { draw.text.Measure } {
+    m.boxed(app.menus.grow(ui.flex.column(m.kit.menu.compact_pad))) { mut m =>
+        m.text(name, m.kit.c.group_font, m.kit.c.quiet_ink)
+        let _ = m.field(key, app.menus.Field { name: name.clone(), saved: shown.clone() })
+    }
+}
+/// The plane of a hue or the slider of all, with the knob where the colour lies.
+priv fn spectrum(mut m: app.menus.Menu, key: draw.marks.Key, hsv: draw.style.Hsv, is_hue: bool) {
+    let height = if is_hue { m.kit.c.builder_hue_height } else { m.kit.c.builder_picker_plane_height }
+    let said = if is_hue { channel(HUE, hsv.h, DEGREES, "°") } else { channel(SATURATION, hsv.s, PERCENT, "%") }
+    let sense = if is_hue { ui.route.Sense.SLIDER } else { PLANE_SENSE }
+    let _ = m.hit(key, app.menus.Hit { said, sense }, ui.flex.Style { position: .Holder, ..ui.flex.high(height) }) { mut m =>
+        m.add(ui.flex.Style { width: .Part(1.0), height: .Px(height) }, if is_hue { app.menus.Mark.Hues } else { app.menus.Mark.Shades { hue: hsv.h } })
+        knob(mut m, if is_hue { hsv.h } else { hsv.s }, if is_hue { 0.5f32 } else { 1.0 - hsv.v })
+        // The brightness is a stop of the keyboard of its own, over all of the plane; the pointer goes through it.
+        if !is_hue {
+            let hit = app.menus.Hit { said: channel(VALUE, hsv.v, PERCENT, "%"), sense: VALUE_SENSE }
+            let _ = m.hit(key.child("value"), hit, ui.flex.Style { position: .Loose, inset: ui.flex.NO_MARGIN }, { mut m => m.focus_ring(m.kit.c.control_radius) })
+        }
+        m.focus_ring(m.kit.c.control_radius)
+    }
+}
+priv fn channel(label: str, share: f32, high: f32, unit: str) -> window.access.Node {
+    let shown = (share.to_f64() * high.to_f64()).round()
+    ui.spoken.slider(label, window.access.Range { value: shown, least: .Some(0.0), most: .Some(high.to_f64()), step: .Some(1.0) }, "${shown.to_i64()}$unit", .Open)
+}
+/// A ring around a place of its box, both shares from 0 to 1.
+priv fn knob(mut m: app.menus.Menu, across: f32, down: f32) {
+    let size = m.kit.c.builder_picker_knob_size
+    let half = draw.marks.midpoint(size, 0.0)
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Part(across), right: .Auto, top: .Part(down), bottom: .Auto }
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(-half), right: .Px(0.0f32), top: .Px(-half), bottom: .Px(0.0f32) }
+    let line = app.menus.tint(m.kit.c.overlay_ink)
+    m.add(ui.flex.Style { position: .Loose, inset, margin, ..ui.flex.fixed(size, size) }, .Plate(app.menus.Plate { line, width: .Some(m.kit.c.focus_stroke), radius: half }))
+}
+
+/// The colour that this made of it: a press or a pull in the plane or on the slider, an arrow key there, or a text that was typed and can be read. Nothing for
+/// whatever else was heard in the surface, for a text that says no colour, and for the colour that was there before. `surface`, `key` and `colour` are those of
+/// the build. Asked for each thing that was heard, so never in a frame in which nothing was done; 1 us.
+pub fn picked_colour(mut s: app.menus.Surfaces, surface: draw.marks.Key, key: draw.marks.Key, colour: Option<draw.style.Colour>, heard: app.menus.Heard) -> Option<draw.style.Colour> {
+    let base = solid_of(colour)
+    let hsv = hsv_of(base.srgb, s.kept(surface, hue_kept(key)), s.kept(surface, rest_kept(key)))
+    let next: Option<draw.style.Colour> = .None
+    match heard {
+        .Gripped { key: own, at, .. } => {
+            let is_hue = own == key.child("hue")
+            if !is_hue && own != key.child("plane") { return .None }
+            s.focus(own)
+            let rect = s.whole_place_of(surface, own)?
+            if !(rect.width() > 0.0) { return .None }
+            let x = ((at.x - rect.x0) / rect.width()).clamp(0.0, 1.0)
+            if is_hue { hsv.h = x } else {
+                hsv.s = x
+                hsv.v = 1.0 - ((at.y - rect.y0) / rect.height().max(1.0)).clamp(0.0, 1.0)
+            }
+            next = .Some(draw.style.Colour { srgb: hsv.srgb(), alpha: base.alpha })
+        }
+        .Chord { key: own, chord } => {
+            if !turned(mut hsv, key, own, chord) { return .None }
+            next = .Some(draw.style.Colour { srgb: hsv.srgb(), alpha: base.alpha })
+        }
+        .Left { key: own, text, how } => {
+            // Escape takes back what was typed.
+            if how is .Escape { return .None }
+            if own == key.child("hex") && game.text.trim(text) != hex_shown(colour) { next = settings.look.typed_hex(text, base.alpha) }
+            if own == key.child("rgb") && text != rgb_shown(colour) { next = typed_rgb(text, base.alpha) }
+        }
+        _ => return .None
+    }
+    let chosen = next?
+    if hsv.srgb() != chosen.srgb { hsv = draw.style.Hsv.of(chosen.srgb) }
+    s.keep(surface, hue_kept(key), hue_number(chosen.srgb, hsv))
+    s.keep(surface, rest_kept(key), rest_number(hsv))
+    // A grey that is pulled to another hue is the same colour, but its knob has moved, which the surface has kept now.
+    if colour == .Some(chosen) { .None } else { .Some(chosen) }
+}
+/// An arrow key. `false`: it is none of ours.
+priv fn turned(mut hsv: draw.style.Hsv, key: draw.marks.Key, own: draw.marks.Key, chord: settings.keys.Chord) -> bool {
+    let (across, down): (f32, f32) = match chord.key {
+        .Left => (-1.0, 0.0)
+        .Right => (1.0, 0.0)
+        .Down => (0.0, -1.0)
+        .Up => (0.0, 1.0)
+        _ => return false
+    }
+    if own == key.child("hue") {
+        hsv.h = (hsv.h + across / DEGREES).clamp(0.0, 1.0)
+        return across != 0.0
+    }
+    if own == key.child("plane").child("value") {
+        hsv.v = (hsv.v + (across + down) / PERCENT).clamp(0.0, 1.0)
+        return true
+    }
+    if own != key.child("plane") { return false }
+    hsv.s = (hsv.s + across / PERCENT).clamp(0.0, 1.0)
+    hsv.v = (hsv.v + down / PERCENT).clamp(0.0, 1.0)
+    true
+}
+/// Three numbers from 0 to 255 with commas between them.
+fn typed_rgb(text: str, alpha: f32) -> Option<draw.style.Colour> {
+    let parts: Vec<u8> = []
+    for part in text.split(",") {
+        let number: Option<u8> = try std.num.parse_u8(game.text.trim(part))
+        parts.push(number?)
+    }
+    if parts.len() != 3 { return .None }
+    .Some(draw.style.Colour { srgb: draw.style.Srgb8 { r: parts[0], g: parts[1], b: parts[2] }, alpha })
+}
+
+/// A question before something is thrown away, below the right end of what asked it. `holder`: the surface that `asker` is in. What was answered is heard in the surface
+/// `key`, under `app.menus.yes_key(key)` and `no_key(key)`; whoever hears it closes the surface.
+fn show_question(mut s: app.menus.Surfaces, key: draw.marks.Key, holder: draw.marks.Key, asker: draw.marks.Key, words: app.menus.Confirm, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(rect) = s.place_of(holder, asker) else { return }
+    let popover = app.menus.Popover { label: words.title.clone(), anchor: ui.popup.Anchor { rect }, align: .End, padding: .Some(look.tokens.space.md), opener: .Some(asker), within: .Some(holder) }
+    s.menu(key, popover, draw.marks.Stamp.of((words.title.clone(), words.action.clone())), { mut m => m.confirm(key, words) })
+}
+/// Whether this answers such a question, and with yes. It closes the question.
+fn answered(mut s: app.menus.Surfaces, key: draw.marks.Key, one: app.menus.Heard) -> Option<bool> {
+    let .Pressed { key: pressed, .. } = one else { return .None }
+    let is_yes = pressed == app.menus.yes_key(key)
+    if !is_yes && pressed != app.menus.no_key(key) { return .None }
+    s.close(key)
+    .Some(is_yes)
+}
+
+/// The plate around rows that belong together, as the settings and the export dialog have it.
+///
+///     group(mut m, { mut m => m.setting_row(..); m.rule(); m.setting_row(..) })
+pub fn group(mut m: app.menus.Menu, build: (mut app.menus.Menu) -> ()) {
+    let is_light = m.kit.tokens.mode is .Light
+    let opacity = if is_light { m.kit.c.settings_group_light_opacity } else { m.kit.c.settings_group_dark_opacity }
+    let line = app.menus.tint(if is_light { m.kit.c.divider_line } else { m.kit.c.overlay_edge })
+    let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: m.kit.c.settings_group_band, opacity }), line, radius: m.kit.tokens.radius.get(m.kit.c.overlay_radius) }
+    m.marked(ui.flex.column(0.0), .Plate(plate), { mut m => build(mut m) })
+}
+/// Technical words in a box of their own, which scrolls and goes pale where there is more below. `wraps`: lines go on below, if not it scrolls sideways too:
+/// `settings.typography.word_wrap`. `room`: how high the box may be where it can't be as high as it likes; one line is always seen. `copy`: the name of a button at its right that copies them, heard as `Heard.Pressed` under `ui.controls.copy_key(key)`.
+///
+/// The words are laid out whole when the surface is built: 1 ms for a report of 500 lines. Scrolling builds nothing, so whoever shows it puts `has_more_below(surfaces, surface, key)`
+/// into the stamp: without that the pale edge neither comes nor goes.
+pub fn report(mut m: app.menus.Menu, key: draw.marks.Key, text: str, wraps: bool, room: Option<f32>, copy: Option<str>) needs { draw.text.Measure } {
+    let (pad_x, pad_y) = (m.kit.space(.Md), m.kit.space(.Sm))
+    let padding = ui.flex.Edges { left: pad_x, right: if copy is .Some(_) { pad_y } else { pad_x }, top: pad_y, bottom: pad_y }
+    let plate = app.menus.Plate { fill: app.menus.tint(m.kit.c.button_band), line: app.menus.tint(m.kit.c.divider_line), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) }
+    let most = m.kit.c.settings_report_max_height
+    if room is .Some(high) { most = most.min(high - 2.0 * (pad_y + m.kit.c.control_stroke)).max(m.kit.tokens.type_scale.get(.Label).line_height) }
+    let ink = m.kit.c.overlay_ink
+    m.marked(ui.flex.Style { padding, align: .Start, position: .Holder, ..ui.flex.row(pad_y) }, .Plate(plate)) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            if wraps { m.scroll(key, most, { mut m => report_words(mut m, key, text, ink, true) }) } else { m.scroll_both(key, most, { mut m => report_words(mut m, key, text, ink, false) }) }
+        }
+        if m.scroll_was(key) is .Some(held) {
+            let (down, height, view) = held
+            if down + view < height - 1.0 {
+                let fade = m.kit.c.settings_report_fade_height
+                let width: f32 = if m.was(key) is .Some(rect) { rect.width() } else { 0.0 }
+                let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(pad_x), right: .Auto, top: .Px(pad_y + view - fade), bottom: .Auto }
+                m.add(ui.flex.Style { position: .Loose, inset, ..ui.flex.fixed(width, fade) }, .Fade { role: m.kit.c.button_band, radius: 0.0 })
+            }
+        }
+        if copy is .Some(label) {
+            m.add(ui.flex.Style { width: .Px(m.kit.c.control_stroke), align_self: .Some(.Stretch), shrink: 0.0 }, .Plate(app.menus.Plate { fill: app.menus.tint(m.kit.c.divider_line) }))
+            let size = draw.controls.icon_button_size(m.kit.c, .Menu)
+            let _ = m.icon_button(ui.controls.copy_key(key), app.menus.IconButton { icon: .Copy, label: label.clone(), size: .Some(size) })
+        }
+    }
+}
+priv fn report_end(key: draw.marks.Key) -> draw.marks.Key { key.child("end") }
+/// The words, and a box without any height that says where they end.
+priv fn report_words(mut m: app.menus.Menu, key: draw.marks.Key, text: str, ink: draw.style.ColourRole, wraps: bool) needs { draw.text.Measure } {
+    m.lines(text, .Data, ink, .Raw { wraps }, ink)
+    m.keyed(report_end(key), ui.flex.high(0.0), { mut m => {} })
+}
+/// Whether a `report` in this surface goes on below what is seen of it, as it was laid out and scrolled last. Before its first build it doesn't.
+pub fn has_more_below(s: app.menus.Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> bool {
+    let .Some(view) = s.whole_place_of(surface, key) else { return false }
+    let .Some(end) = s.whole_place_of(surface, report_end(key)) else { return false }
+    end.y1 > view.y1 + 1.0
+}

@@ -1,0 +1,90 @@
+namespace oracle.state.relations
+
+/// An hour with these tables whole, GER as its only country, number 5, and two words.
+priv fn hour_with(hour: i32, move tables: Vec<record.derive.Held>) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(hour)
+    let germany = record.tables.domains.world.CountryRow {
+        id: 5, canonical_slot: 1, tag: b"GER".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None
+        peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .Value(.None)
+    }
+    frame.put(record.derive.Held.of_rows([germany], .Complete, .Some(hour))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 6, canonical_slot: 1 }], .Complete, .Some(hour))?)
+    let words = [record.tables.domains.politics.LexicalTokenRow { token: 40, literal: b"goal_one".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 41, literal: b"goal_two\x00x".to_vec() }]
+    frame.put(record.derive.Held.of_rows(words, .Complete, .Some(hour))?)
+    for table in move tables { frame.put(move table) }
+    oracle.Captured.of(1, move frame)
+}
+
+test "a country without a dated read counts in the hour of its turn" {
+    let without = record.derive.Held.without(.SliceReads, .Complete)
+    let report = oracle.Report.new(.None)
+    let turn = hour_with(29, [move without])?
+    assert owners_read_now(turn, .RelationOpinions, turn.countries()?, report)? is .Some(now) && now.to_vec_cloned() == [b"GER".to_vec()]
+    let read = record.tables.domains.politics.SliceReadRow { table: record.tables.Table.RelationOpinions.id().to_u32(), owner: 5, sample_hour: 8 }
+    let earlier = hour_with(29, [record.derive.Held.of_rows([read], .Complete, .Some(29))?])?
+    let current = owners_read_now(earlier, .RelationOpinions, earlier.countries()?, report)?
+    assert current is .Some(none) && none.is_empty() && !is_current(current, b"GER".to_vec())
+    note_owners(earlier, .RelationOpinions, current, mut report)
+    assert report.limitations.len() == 1
+    report.forced_full = true
+    let all = owners_read_now(earlier, .RelationOpinions, earlier.countries()?, report)?
+    assert all.is_none() && is_current(all, b"GER".to_vec())
+}
+
+test "what a country knows is joined over its numbers" {
+    let captured = hour_with(8, [])?
+    let row = record.tables.domains.intelligence.CountryIntelRow { owner_country: 5, target_index: 0, army: 1, air: 2, civilian: 3, navy: 4 }
+    let last = record.tables.domains.intelligence.CountryIntelRow { target_index: 2, ..row }
+    let known = known_by_tag([row, last], captured.countries()?)?
+    let .Some(own) = known.get_cloned(b"GER".to_vec()) else { assert false; return }
+    let same = content.save.CountryIntelRecord { civilian: 3, army: 1, navy: 4, air: 2 }
+    let nothing = content.save.CountryIntelRecord { civilian: 0, army: 0, navy: 0, air: 0 }
+    let report = oracle.Report.new(.None)
+    compare_known([row, last], own, [same, nothing, same, same], "GER", mut report)
+    assert report.differences == ["GER.intel[3]: replay \"absent\", save \"present\""] && report.compared_tables.get_cloned("CountryIntel") == .Some(3)
+    let twice = record.tables.domains.intelligence.CountryIntelRow { owner_country: 6, ..last }
+    assert (try known_by_tag([row, last, twice], captured.countries()?)) is .Err(refused) && refused.why == "duplicate resolved country intel record index"
+    let shorter = record.tables.domains.intelligence.CountryIntelRow { owner_country: 6, target_index: 1, ..row }
+    assert (try known_by_tag([row, last, shorter], captured.countries()?)) is .Err(other) && other.why == "country intel owner aliases resolve to different record counts"
+}
+
+test "colours are cut as the game cuts them" {
+    let (one, half, two, unknown) = (0x3f80_0000u32, 0x3f00_0000u32, 0x4000_0000u32, 0x7fc0_0000u32)
+    assert saved_colour([one, half, 0, one]) == [255, 127, 0]
+    assert saved_colour([one, unknown, 0x7f00_0000, two]) == [255, -2147483648, -2147483648, 510]
+}
+
+test "goals are read out of their five lists" {
+    let captured = hour_with(8, [])?
+    let report = oracle.Report.new(.None)
+    let tokens = whole_words(captured, mut report)?
+    let goal = record.tables.domains.wars.FactionGoalEntryRow { faction: 7, kind: 0, ordinal: 0, token: .Some(41), status: 1, progress_raw: 0, date: 5, slots: 0, active_sections: [] }
+    let slot = record.tables.domains.wars.FactionGoalEntryRow { kind: 3, ordinal: 0, token: .None, slots: 2, active_sections: [], ..goal }
+    let status = goals_of(.Some(40), [goal, slot], tokens)?
+    assert oracle.debugged(status.manifest) == "Some([103, 111, 97, 108, 95, 111, 110, 101])" && status.goals.len() == 1 && status.goals[0].token.view_of() == b"goal_two" && status.goals[0].status.view_of() == b"completed"
+    assert oracle.debugged(content.save.faction_goals.Status { manifest: .None, goals: [], completed: [], cancelled: [], extra_slots: status.extra_slots.clone(), term_dates: [3] }) == "Status { manifest: None, goals: [], completed: [], cancelled: [], extra_slots: {[115, 104, 111, 114, 116, 95, 116, 101, 114, 109]: 2}, term_dates: [3] }"
+    assert (try goals_of(.Some(9), [], tokens)) is .Err(refused) && refused.why == "faction goal token 9 is absent from LexicalTokens"
+}
+
+test "rows of factions are numbered without a hole" {
+    let rows: [(u64, u32); 3] = [(3, 0), (3, 1), (7, 0)]
+    let groups = by_faction(3, { at => rows[at].0 }, { at => rows[at].1 })?
+    assert groups.len() == 2 && oracle.group_of(groups, 3).len() == 2
+    assert (try by_faction(1, { _ => 3u64 }, { _ => 1u32 })) is .Err(hole) && hole.why == "noncontiguous faction companion ordinals"
+    assert (try by_faction(1, { _ => 0u64 }, { _ => 0u32 })) is .Err(nobody) && nobody.why == "null faction companion owner"
+}
+
+test "variables of one name are gathered" {
+    let amounts = gathered([(b"b".to_vec(), 2), (b"a".to_vec(), 5), (b"b".to_vec(), 1)])
+    assert oracle.debugged(amounts) == "{[97]: [5], [98]: [1, 2]}"
+    assert oracle.debugged(Given { source_country: b"GER".to_vec(), amount: 5 }) == "Manpower { source_country: [71, 69, 82], amount: 5 }"
+}
+
+test "what the reserved country knew is held against its own count" {
+    let actual = Admitted { sample_hour: 8, count: 2, rows: [record.tables.domains.intelligence.CountryIntelRow { owner_country: 0, target_index: 1, army: 1, air: 0, civilian: 0, navy: 0 }] }
+    let report = oracle.Report.new(.None)
+    let nothing = content.save.CountryIntelRecord { civilian: 0, army: 0, navy: 0, air: 0 }
+    compare_records(actual, [nothing], "x", mut report)
+    assert report.differences == ["x.count: replay 2, save 1", "x[1..2]: replay \"present\", save \"absent\""]
+    assert oracle.debugged(content.save.countries.ActualCountry.Canonical(5)) == "Canonical(5)" && oracle.debugged(content.save.countries.ActualCountry.Reserved) == "Reserved"
+}

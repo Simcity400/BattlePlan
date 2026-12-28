@@ -1,0 +1,299 @@
+{
+ "about": "Add the 16 industry and countries presets through the widget picker. Check their settings on disk and their figures against Rust before and after restarting.",
+ "from": [],
+ "recordings": {"campaign":"fixture8"},
+ "steps": [
+  {"pages":{"fixture":["factories/race"]}},
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60760385},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    1,
+    "settle",
+    2,
+    {"press":"Edit Layout"},
+    3,
+    {"press":"Add Widget"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Navy Size"},
+    4,
+    {"press":"Navy Size"},
+    4,
+    {"press":"Add Fleet By Class"},
+    4,
+    {"press":"Add Fleet By Role"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Research History"},
+    4,
+    {"press":"Research History"},
+    4,
+    {"press":"Add Research By Category"},
+    4,
+    {"press":"Add Research By Slot"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Agency Comparison"},
+    4,
+    {"press":"Agency Comparison"},
+    4,
+    {"press":"Add Counter-Intelligence"},
+    4,
+    {"press":"Add Active Operatives"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Intel Network Coverage"},
+    4,
+    {"press":"Intel Network Coverage"},
+    4,
+    {"press":"Add Controlled States Covered"},
+    4,
+    {"press":"Add Core States Covered"},
+    4,
+    {"press":"Add Intel Network Coverage: Strength"},
+    4,
+    {"press":"Add Intel Network Coverage: Strongest State"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Faction Strength"},
+    4,
+    {"press":"Faction Strength"},
+    4,
+    {"press":"Add Faction Territory"},
+    4,
+    {"press":"Add Victory Points By Faction"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Military Factory IC"},
+    4,
+    {"press":"Military Factory IC"},
+    4,
+    {"press":"Add Land Factory Spending"},
+    4,
+    {"press":"Add Land Factory Spending Over Time"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Generals"},
+    4,
+    {"press":"Generals"},
+    4,
+    {"press":"Add Admirals"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Territory"},
+    4,
+    {"press":"Territory"},
+    4,
+    {"press":"Add Foreign States Controlled"},
+    4,
+    {"press":"Done Adding"},
+    24,
+    {"press":"Done"},
+    4,
+    {"settled":"inserted"}
+   ],
+   "size": "1920x2406",
+   "so": [
+    "placements = lambda seen: seen.documents.layouts.pages[0].layouts[0].placements",
+    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') and (part.name or part.value)]",
+    "saved = read_json(config + '/pages.json').document.pages[0].layouts[0].placements",
+    "saved == placements(inserted) and len(saved) == 17",
+    "on(inserted, 'Header Country: IRE') and inserted.app.playback.hour == 60760385",
+    "observations = {}"
+   ]
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60760385},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"settled":"restarted"}
+   ],
+   "size": "1920x2406",
+   "so": [
+    "placements(restarted) == saved",
+    "on(restarted, 'Header Country: IRE') and restarted.app.playback.hour == 60760385"
+   ]
+  },
+  {
+   "for": "preset",
+   "in": [
+    {
+     "n": 2,
+     "id": "navy-size:grouping=class,view=mix",
+     "view": "navy-size/mix",
+     "title": "Fleet By Class",
+     "category": "Navy",
+     "options": {"grouping":{"Choice":"class"}}
+    },
+    {
+     "n": 3,
+     "id": "navy-size:grouping=type,view=mix",
+     "view": "navy-size/mix",
+     "title": "Fleet By Role",
+     "category": "Navy",
+     "options": {"grouping":{"Choice":"type"}}
+    },
+    {
+     "n": 4,
+     "id": "research:groupBy=category,view=summary",
+     "view": "research/summary",
+     "title": "Research By Category",
+     "category": "Research",
+     "options": {"groupBy":{"Choice":"category"}}
+    },
+    {
+     "n": 5,
+     "id": "research:groupBy=slot,view=summary",
+     "view": "research/summary",
+     "title": "Research By Slot",
+     "category": "Research",
+     "options": {"groupBy":{"Choice":"slot"}}
+    },
+    {
+     "n": 6,
+     "id": "agency-comparison:rank=defense",
+     "view": "agency-comparison/default",
+     "title": "Counter-Intelligence",
+     "category": "Intelligence",
+     "options": {"rank":{"Choice":"defense"}}
+    },
+    {
+     "n": 7,
+     "id": "agency-comparison:rank=active",
+     "view": "agency-comparison/default",
+     "title": "Active Operatives",
+     "category": "Intelligence",
+     "options": {"rank":{"Choice":"active"}}
+    },
+    {
+     "n": 8,
+     "id": "intel-network-coverage:measure=covered,basis=controlled",
+     "view": "intel-network-coverage/default",
+     "title": "Controlled States Covered",
+     "category": "Intelligence",
+     "options": {"measure":{"Choice":"covered"},"basis":{"Choice":"controlled"}}
+    },
+    {
+     "n": 9,
+     "id": "intel-network-coverage:measure=covered,basis=core",
+     "view": "intel-network-coverage/default",
+     "title": "Core States Covered",
+     "category": "Intelligence",
+     "options": {"measure":{"Choice":"covered"},"basis":{"Choice":"core"}}
+    },
+    {
+     "n": 10,
+     "id": "intel-network-coverage:measure=strength",
+     "view": "intel-network-coverage/default",
+     "title": "Intel Network Coverage: Strength",
+     "category": "Intelligence",
+     "options": {"measure":{"Choice":"strength"}}
+    },
+    {
+     "n": 11,
+     "id": "intel-network-coverage:measure=strongest",
+     "view": "intel-network-coverage/default",
+     "title": "Intel Network Coverage: Strongest State",
+     "category": "Intelligence",
+     "options": {"measure":{"Choice":"strongest"}}
+    },
+    {
+     "n": 12,
+     "id": "faction-strength:measure=territory",
+     "view": "faction-strength/race",
+     "title": "Faction Territory",
+     "category": "Diplomacy",
+     "options": {"measure":{"Choice":"territory"}}
+    },
+    {
+     "n": 13,
+     "id": "faction-strength:measure=territory,territoryMeasure=victoryPoints,rule=controlled,view=lines",
+     "view": "faction-strength/lines",
+     "title": "Victory Points By Faction",
+     "category": "Occupation",
+     "options": {
+      "measure": {"Choice":"territory"},
+      "territoryMeasure": {"Choice":"victoryPoints"},
+      "rule": {"Choice":"controlled"}
+     }
+    },
+    {
+     "n": 14,
+     "id": "military-factory-spending:scope=land",
+     "view": "military-factory-spending/parts",
+     "title": "Land Factory Spending",
+     "category": "Economy",
+     "options": {"scope":{"Choice":"land"}}
+    },
+    {
+     "n": 15,
+     "id": "military-factory-spending:scope=land,view=months",
+     "view": "military-factory-spending/months",
+     "title": "Land Factory Spending Over Time",
+     "category": "Economy",
+     "options": {"scope":{"Choice":"land"}}
+    },
+    {
+     "n": 16,
+     "id": "generals:leaders=navy",
+     "view": "generals/default",
+     "title": "Admirals",
+     "category": "Navy",
+     "options": {"leaders":{"Choice":"navy"}}
+    },
+    {
+     "n": 17,
+     "id": "territory:rule=occupied,view=lines",
+     "view": "territory/lines",
+     "title": "Foreign States Controlled",
+     "category": "Occupation",
+     "options": {"rule":{"Choice":"occupied"},"measure":{"Choice":"states"}}
+    }
+   ],
+   "do": [
+    {
+     "check": [
+      "placement = saved[preset.n - 1]",
+      "placement.id == preset.n and placement.preset == preset.id",
+      "placement.view.kind + '/' + placement.view.view == preset.view",
+      "all(placement.options[key] == value for key, value in preset.options.items())",
+      "pair = [widget(seen, preset.n) for seen in (inserted, restarted)]",
+      "all(item.title == preset.title and item.body == 'picture' and not item.hidden and not item.excluded for item in pair)",
+      "before = figures(pair[0])",
+      "figures(pair[1]) == before",
+      "any(row[2] for row in before)",
+      "observations = {**observations, preset.title: before}"
+     ]
+    }
+   ]
+  },
+  {"kept":"presets-industry-and-countries","is":"$(observations)","digest":true}
+ ]
+}

@@ -1,0 +1,49 @@
+/// Which ship became which: the refits of the navy's own dataset below the refits of Dockyard Spending. The only place in the family that
+/// names that dataset.
+namespace views.production
+
+/// `naval.refit-history`.
+fn refit_history() -> facts.all.Dataset { .Naval(.RefitHistory) }
+priv const NO_SOURCE_SHIP: str = "No ship on this refit line was read, so its source design is not recorded."
+priv const NO_TARGET_SHIP: str = "The design refitted to was not named."
+priv const NO_REFIT_IC: str = "The IC this refit line spent was not recorded."
+/// One part for each refit line of the country. A line that took ships of several designs has a row for each of them: their names stand
+/// together before the arrow.
+fn refit_moves(on: views.shared.Ground, owner: Option<u32>, ask_at: u64, mut work: views.shared.Work) -> Moves needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if refusal_of(work, ask_at) is .Some(_) { return Moves.unread() }
+    let moves = Moves.not_split()
+    let .Some(slot) = owner else { return moves }
+    let columns = work.columns(ask_at)
+    let rows: Vec<u32> = refits_of(work.answer(ask_at)?, slot)
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    let keys = views.shared.Work.keys(on, mut work, ask_at, rows)?
+    let answer = work.answer(ask_at)?
+    let (parent, from, to, spent, ships) = (columns.text("parent"), columns.text("from"), columns.text("to"), columns.figure("ic"), columns.figure("ships"))
+    // The names of the designs that a line took, by the line's key.
+    let sources: Map<str, Vec<str>> = Map.new()
+    for place in 0..rows.len() {
+        let .Some(line) = known_at(names, parent, place) else { continue }
+        let .Some(source) = known_at(names, from, place) else { continue }
+        let held = sources.remove(line) ?? []
+        held.push(source)
+        sources.insert(line, held)
+    }
+    for place in 0..rows.len() {
+        if names.texts[parent][place] is .Some(_) { continue }
+        let row = rows[place].to_u64()
+        let source: value.Value<value.Text> = if exact_at(names, from, place) is .Some(name) { words(name) } else if sources.get_view(keys[place]) is .Some(taken) { words(std.text.join(taken.to_owned(), ", ")) } else { missing_words(NO_SOURCE_SHIP) }
+        let count: Option<value.Value<value.number.Fixed>> = if answer.is_nothing(ships, row) { .None } else { .Some(answer.figure(ships, row)) }
+        moves.add(keys[place], source, views.shared.text_at(names, to, place, NO_TARGET_SHIP), views.shared.figure_at(answer, spent, row, NO_REFIT_IC), count)
+    }
+    moves
+}
+priv fn refits_of(answer: facts.kit.Answer, slot: u32) -> Vec<u32> {
+    let history = refit_history()
+    [row.to_u32() for row in 0..answer.keys.len() if history.country_of(answer, row) == .Some(slot)]
+}
+/// A text of a named row, also one that is known in part, and one that is known whole.
+priv fn known_at(names: facts.kit.Names, column: u64, place: u64) -> Option<str> { if names.texts[column][place] is .Some(own) { text_of_name(own) } else { .None } }
+priv fn exact_at(names: facts.kit.Names, column: u64, place: u64) -> Option<str> {
+    let .Some(own) = names.texts[column][place] else { return .None }
+    if own is .Known(text) { .Some(text.text().to_owned()) } else { .None }
+}

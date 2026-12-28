@@ -1,0 +1,214 @@
+/// The same questions as in oracle.rs, in the same order.
+namespace parity_s2
+
+/// Whom texts are asked about at an hour.
+struct Hour { countries: Vec<u32>, states: Vec<u32>, others: Vec<script.triggers.EventObject>, factions: Vec<u64>, turn: u64 }
+
+/// Of a list, `many` places that stand evenly apart, from the first to the last.
+priv fn spread(count: u64, many: u64) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for at in 0..many {
+        let place = if many < 2 { count / 2 } else { at * (if count == 0 { 0 } else { count - 1 }) / (many - 1) }
+        if place < count && !places.contains(place) { places.push(place) }
+    }
+    places
+}
+fn slots_of(world: script.triggers.World) -> Vec<u32> {
+    if !world.rows.is_complete(.CountryLinks) { return [] }
+    let all: Vec<u32> = [row.canonical_slot for row in world.rows.country_links]
+    all.sort()
+    all.dedup()
+    all
+}
+priv fn reference_of(id: u32, kind: u32) -> u64 { (id.to_u64() << 32) | kind.to_u64() }
+fn Hour.of(world: script.triggers.World) -> Hour {
+    let rows = world.rows
+    let slots = slots_of(world)
+    let hour = Hour { countries: [slots[at] for at in spread(slots.len(), 24)], states: [], others: [.Province(300), .Combat, .State(0), .Raid(77), .Unit(5), .Project { owner: 1, id: 2 }, .UnitLeader(1)], factions: [], turn: world.hour().unsigned_abs().to_u64() }
+    if rows.is_complete(.States) { hour.states = [rows.states[at].id for at in spread(rows.states.len(), 24)] }
+    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 5) { hour.others.push(.Character(rows.characters[at].id)) } }
+    if rows.is_complete(.UnitLeaders) {
+        for at in spread(rows.unit_leaders.len(), 3) { hour.others.push(.UnitLeader(reference_of(rows.unit_leaders[at].id, rows.unit_leaders[at].reference_type))) }
+        for at in spread(rows.unit_leaders.len(), 2) { hour.others.push(.CountryUnitLeader { country: 1, leader: reference_of(rows.unit_leaders[at].id, rows.unit_leaders[at].reference_type) }) }
+    }
+    if rows.is_complete(.IndustrialOrganisations) { for at in spread(rows.industrial_organisations.len(), 2) { hour.others.push(.IndustrialOrganisation(rows.industrial_organisations[at].organisation)) } }
+    if rows.is_complete(.Factions) { hour.factions = [row.id for row in rows.factions] }
+    hour
+}
+fn Hour.country(hour: Hour, at: u64) -> u32 { if hour.countries.is_empty() { 1 } else { hour.countries[at % hour.countries.len()] } }
+fn Hour.faction(hour: Hour, at: u64) -> Option<u64> { if hour.factions.is_empty() { .None } else { .Some(hour.factions[at % hour.factions.len()]) } }
+fn Hour.other(hour: Hour, at: u64) -> script.triggers.EventObject { hour.others[at % hour.others.len()] }
+fn Hour.state(hour: Hour, at: u64) -> u32 { if hour.states.is_empty() { 1 } else { hour.states[at % hour.states.len()] } }
+
+fn graph(this: script.triggers.EventObject, from_: script.triggers.EventObject, prev: script.triggers.EventObject) -> script.triggers.EventScopes {
+    let made = script.triggers.EventScopes.new([script.triggers.EventScope.of(this), script.triggers.EventScope.of(from_), script.triggers.EventScope.of(prev)])
+    made.scopes[0].r#from = .Scope(1)
+    made.scopes[0].prev = .Scope(2)
+    made.scopes[1].prev = .Scope(0)
+    made.scopes[2].root = .Scope(0)
+    made.scopes[2].r#from = .Unknown
+    made
+}
+
+const ASKINGS: u64 = 9
+priv fn ask(ask: Ask, mut x: script.texts.Expander, asking: u64, at: u64, raw: str, mut said: str) -> str {
+    let hour = ask.hour
+    let (a, b, s) = (hour.country(at / ASKINGS + hour.turn), hour.country(at / 7 + hour.turn / 24 + 5), hour.state(at / 5 + hour.turn))
+    said.push(" $asking $a $b $s\n")
+    let own = ask.texts.about(a)
+    match asking {
+        0 => told(mut said, try own.expand(mut x, raw))
+        1 => told(mut said, try ask.texts.about(b).seen_by(a).expand(mut x, raw))
+        2 => {
+            let scopes = graph(.Country(a), .Country(b), .State(s))
+            scopes.save_target(1, "sender", .Country(b))
+            scopes.save_target(1, "guest", .State(s))
+            told(mut said, try own.expand_in(mut x, raw, scopes))
+        }
+        3 => told(mut said, try ask.texts.about(b).expand_in(mut x, raw, graph(.State(s), .State(hour.state(at + 1)), .Country(a))))
+        4 => {
+            let other = hour.other(at + hour.turn)
+            let this: script.triggers.EventObject = if at % 3 == 0 { .CountryState { country: a, state: s } } else { other }
+            told(mut said, try own.expand_in(mut x, raw, graph(this, .Country(b), this)))
+        }
+        5 => {
+            let faction: Option<u64> = if at % 5 == 0 { .None } else { hour.faction(at + hour.turn) }
+            let session: Option<script.triggers.Session> = .None
+            told(mut said, try own.expand_description(mut x, raw, script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(a))]), 0, mut session, .Some(faction)))
+        }
+        6 => {
+            let scopes = graph(.Country(a), .Country(b), .State(s))
+            scopes.scopes[0].random_seed_refusal = .Some("the random values an event's text draws are not recorded")
+            let sender: script.triggers.ScopeName = if at % 4 == 0 { .Unproven("nobody knows who it was") } else { .Recorded([[], [], []]) }
+            scopes.occurrence = .Some([.Recorded([std.bytes.of_str("Old Name"), std.bytes.of_str("the Old Name"), std.bytes.of_str("Old")]), sender, .Hour])
+            told(mut said, try own.expand_in(mut x, raw, scopes))
+        }
+        7 => told(mut said, try own.expand_without_seed(mut x, raw, graph(.Country(a), .Country(b), .State(s)), "no seed is known here"))
+        _ => {
+            let e = script.triggers.Evaluator.new()
+            let _ = e.evaluate(ask.texts.given, [setting("made_temp", "3"), setting("made", "7.5")], script.triggers.Scopes.of(.Country(a)))
+            let mark = told(mut said, try own.expand_in_session(mut x, mut e, raw, graph(.Country(a), .Country(b), .State(s)), 0))
+            for name in ["made_temp", "made", "made_other"] {
+                let held = match e.temp_value(ask.texts.given, name) { .None => "None", .Some(.Ok(value)) => "Some(Ok($value))", .Some(.Err(why)) => "Some(Err(${game.text.quoted(why.message)}))" }
+                said.push("  $name $held\n")
+            }
+            mark
+        }
+    }
+}
+priv fn setting(name: str, value: str) -> content.parser.Item {
+    let inside = content.parser.Item { key: .Some(std.bytes.of_str(name)), key_quoted: false, operator: .Equals, value: .Scalar(std.bytes.of_str(value)), kind: .Bare }
+    content.parser.Item { key: .Some(std.bytes.of_str("set_temp_variable")), key_quoted: false, operator: .Equals, value: .Block([inside]), kind: .Open }
+}
+
+fn texts_told(own: Ask, mut keep: Keep, group: u64, first: u64, last: u64) -> str {
+    let out = ""
+    let asked = if group == 1 { ASKINGS } else { 3 }
+    for at in first..last {
+        let id = "${GROUPS[group]}$at"
+        if !wanted(own.only, id) { continue }
+        let marks = ""
+        let said = ""
+        for asking in 0..ASKINGS { if (asking + at + own.hour.turn) % ASKINGS < asked { marks.push(ask(own, mut keep.x, asking, at, own.read.texts[group][at].text, mut said)) } }
+        out.push(line(own.only, id, marks, own.read.texts[group][at].name, said))
+    }
+    out
+}
+
+const TAGS: [str; 5] = ["GER", "SOV", "XXX", "D01", "ger"]
+/// Texts for whoever shows them outside the game's windows, and keys that a condition chooses.
+fn outside_told(own: Ask, mut keep: Keep) -> str {
+    let out = ""
+    let hour = own.hour
+    let texts = own.read.texts[0].view_of()
+    for at in 0..texts.len() {
+        if (at + hour.turn) % 5 != 0 { continue }
+        let id = "o$at"
+        let place = (at / 5 + hour.turn) % 7
+        if !wanted(own.only, id) { continue }
+        let (a, b, s) = (hour.country(at / 5 + hour.turn), hour.country(at / 11), hour.state(at / 5))
+        let held = graph(.Country(a), .Country(b), .State(s))
+        if place == 5 { held.scopes[0].root = .Scope(if at % 2 == 0 { 1 } else { 2 }) }
+        held.occurrence = .Some([.Hour, if at % 3 == 0 { .Unproven("nobody knows") } else { .Hour }, .Hour])
+        let said = " $place\n"
+        let raw = texts[at].text.clone()
+        let key = texts[at].name.clone()
+        let answer = match place {
+            0 => try own.texts.plain(mut keep.x, key, raw, .Nobody)
+            1 => try own.texts.plain(mut keep.x, key, raw, .Country(a))
+            2 => try own.texts.plain(mut keep.x, key, raw, .Tag(TAGS[at / 7 % TAGS.len()]))
+            3 => try own.texts.plain(mut keep.x, key, raw, .State(s))
+            _ => if place == 4 && !hour.factions.is_empty() { try own.texts.plain(mut keep.x, key, raw, .Faction(hour.factions[at / 5 % hour.factions.len()])) } else { try own.texts.plain(mut keep.x, key, raw, .Occurrence(held)) }
+        }
+        let mark = told(mut said, answer)
+        out.push(line(own.only, id, mark, key, said))
+    }
+    let next: u64 = 0
+    own.read.localisation.for_each { key, raw =>
+        let at = next
+        next += 1
+        let id = "p$at"
+        if at % 97 == hour.turn / 24 % 97 && wanted(own.only, id) {
+            let text = if at % 3 == 0 { "$raw[" } else { "$raw" }
+            let said = ""
+            let mark = told(mut said, try own.texts.plain(mut keep.x, key, text, .Country(hour.country(at))))
+            out.push(line(own.only, id, mark, key, said))
+        }
+    }
+    let blocks = own.read.blocks.view_of()
+    for at in 1..blocks.len() {
+        let first = at - 1
+        if (first + hour.turn) % 11 != 0 { continue }
+        let id = "i$first"
+        if !wanted(own.only, id) { continue }
+        let icons = content.script.scripted_keys.ScriptedKey { cases: [content.script.scripted_keys.Case { key: "first", trigger: .Some(blocks[first].items.clone()) }, content.script.scripted_keys.Case { key: "second", trigger: .Some(blocks[at].items.clone()) }] }
+        let said = ""
+        let mark = told(mut said, try own.texts.focus_icon(mut keep.x, TAGS[first / 11 % TAGS.len()], icons))
+        out.push(line(own.only, id, mark, blocks[first].name, said))
+    }
+    let world = own.texts.given.world
+    if world.rows.is_complete(.Raids) {
+        let wings: Vec<u64> = [row.air_wing for row in world.rows.raids]
+        wings.push(0)
+        wings.push(1)
+        wings.sort()
+        wings.dedup()
+        for wing in wings {
+            let id = "nx${lower_hex(wing)}"
+            if !wanted(own.only, id) { continue }
+            let answer: Result<str, content.Refused> = match (try script.texts.units.raid_wing_name(world, wing)) { .Ok(name) => .Ok(std.text.from_utf8_lossy(name)), .Err(why) => .Err(why) }
+            let said = ""
+            let mark = told(mut said, answer)
+            out.push(line(own.only, id, mark, "", said))
+        }
+    }
+    out
+}
+fn lower_hex(value: u64) -> str { "${(exe.build.hexadecimal(value))[2..]}" }
+
+/// What a trigger's description says with the names and texts of the hour.
+fn conditions_told(own: Ask, mut keep: Keep, first: u64, last: u64) -> str {
+    let out = ""
+    for at in first..last {
+        let id = "c$at"
+        if !wanted(own.only, id) { continue }
+        let a = own.hour.country(at + own.hour.turn)
+        let teller = script.texts.Teller { texts: own.texts.about(a) }
+        let said = ""
+        let marks = ""
+        let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let items = own.read.blocks[at].items.view_of()
+        let e = script.triggers.Evaluator.new()
+        let fresh = try e.fresh_country_scope(.Some(a), .None)
+        if fresh is .Ok(scopes) {
+            marks.push(told(mut said, try e.describe_text(own.texts.given, items, teller, mut keep.x, own.read.localisation, scopes, 0, 1, mut refusals)))
+            let within = script.triggers.Evaluator.new()
+            let _ = within.bind(graph(.Country(a), .Country(own.hour.country(at)), .State(own.hour.state(at))))
+            let inside = try within.event_scopes(0)
+            if inside is .Ok(scopes) { marks.push(told(mut said, try within.describe_text(own.texts.given, items, teller, mut keep.x, own.read.localisation, scopes, 0, 1, mut refusals))) }
+        }
+        refusals.for_each { why, count => said.push("  $count $why\n") }
+        out.push(line(own.only, id, marks, own.read.blocks[at].name, said))
+    }
+    out
+}

@@ -1,0 +1,144 @@
+/// Where single units are at an hour and which way they go, straight out of its rows: a look for each unit that somebody shows, without building a layer.
+///
+/// The layers of figures and of counters are dealt out over the pictures (`Layers.pick`), so while the campaign plays they are often of different hours. This is of the hour of the
+/// picture always, so a figure and its counter stand at one place, and what a layer still says of an hour before lags alone.
+namespace map.layers.forces
+
+/// Room that stays from hour to hour.
+pub struct FollowRoom { bytes: Vec<u8>, steps: Vec<u32>, way: map.reads.routes.WayRoom }
+pub fn FollowRoom.new() -> FollowRoom { FollowRoom { bytes: [], steps: [], way: map.reads.routes.WayRoom.new() } }
+
+priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
+priv const GUN_ROLE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_role")
+priv const GUN_COMBATS: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_count")
+priv const GUN_BATTLE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_province")
+priv const GUN_TARGET: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "target")
+priv const GUN_SHIPPED: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "naval_transfer")
+priv const GUN_PATH: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "ordinary_path")
+priv const GUN_OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "alternate_path")
+
+/// What all units of an hour are looked up with.
+@derive(Copy)
+priv struct Following { hour: map.hour.Hour, now: i32, still: view map.world.World, basis: view map.world.Basis, world: Option<map.reads.routes.RouteWorld>, units: [map.base.Unit] }
+
+/// Tells `glides` where these units are at the hour. The columns are those that the layers which show them read. Units that it has looked up for this hour already cost a search, those
+/// that have the same province and way as in the hour before a look at their rows, and the others 5 us. Missing or refused rows leave the unit unknown for this hour.
+pub fn follow_units(hour: map.hour.Hour, still: map.world.World, units: [map.base.Unit], mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } {
+    let .Some(now) = hour.hour() else { return }
+    let (divisions, forces, guns) = (false, false, false)
+    for unit in units {
+        if glides.knows(unit, now) { continue }
+        match unit {
+            .Division(_) => { divisions = true }
+            .TaskForce(_) => { forces = true }
+            .RailwayGun(_) => { guns = true }
+        }
+    }
+    if !divisions && !forces && !guns { return }
+    let own = Following { hour, now, still, basis: still.basis(), world: route_world(still.basis()), units }
+    if divisions { let _ = try own.divisions(mut glides, mut room) }
+    if forces { let _ = try own.forces(mut glides, mut room) }
+    if guns { let _ = try own.guns(mut glides, mut room) }
+}
+
+priv fn Following.divisions(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let .Some(table) = rows_of(own.hour, .Divisions)? else { return }
+    let provinces = table.numbers(DIVISION_PROVINCE)?
+    let movement = rows_of(own.hour, .DivisionMovement)?
+    let ways: Option<DivisionWays> = if movement is .Some(rows) { .Some(DivisionWays.of(rows)?) } else { .None }
+    let stacks: view map.view.StackPlaces = own.basis.stacks
+    let land_ways: Option<view content.map.movement.MovementMap> = if own.world is .Some(land) { .Some(land.ways) } else { .None }
+    for unit in own.units {
+        let .Division(id) = unit else { continue }
+        if glides.knows(unit, own.now) { continue }
+        let .Some(row) = table.find(key_of(id)) else { continue }
+        let province = (provinces.value(row) ?? 0).to_u32()
+        if province == 0 { continue }
+        let way: Option<DivisionWay> = .None
+        if ways is .Some(rows) && rows.table.find(key_of(id)) is .Some(found) {
+            room.steps.clear()
+            way = .Some(rows.read(found, mut room.bytes, mut room.steps))
+        }
+        let route: Option<map.reads.routes.UnitRoute> = if way is .Some(told) { .Some(told.route(room.steps)) } else { .None }
+        if glides.goes_on(unit, own.now, province, route) { continue }
+        let kind = map.base.STANDSTILL
+        if way is .Some(told) {
+            let placing = told.route(room.steps).place(province, land_ways, { place => stacks.at(place, map.base.STANDSTILL) is .Some(_) })
+            // A way that the files could not place is not gone.
+            kind = placing.kind
+            let shown = (if placing.is_resolved && !placing.lost_way { told } else { told.staying() }).route(room.steps)
+            if own.go(unit, province, route, shown, placing.kind, mut glides, mut room.way) { continue }
+        }
+        if stacks.at(province, map.base.STANDSTILL) is .Some(stands) { glides.follow(unit, own.now, province, kind, route, stands, .None, .None, own.basis.size().x()) }
+    }
+}
+
+priv fn Following.forces(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let .Some(table) = rows_of(own.hour, .TaskForces)? else { return }
+    let .Some(motion) = whole_of(own.hour, .TaskForceMapMotion)? else { return }
+    let (provinces, ways) = (table.numbers(FORCE_PROVINCE)?, ForceWays.of(motion)?)
+    let (basis, world): (view map.world.Basis, Option<map.reads.routes.RouteWorld>) = (own.basis, own.world)
+    let counters = try own.still.counters()
+    for unit in own.units {
+        let .TaskForce(id) = unit else { continue }
+        if glides.knows(unit, own.now) { continue }
+        let (.Some(row), .Some(found)) = (table.find(key_of(id)), motion.find(key_of(id))) else { continue }
+        let province = (provinces.value(row) ?? 0).to_u32()
+        if province == 0 { continue }
+        room.steps.clear()
+        let path = put_steps(ways.path, found, mut room.bytes, mut room.steps)
+        let other_path = put_steps(ways.other_path, found, mut room.bytes, mut room.steps)
+        let route = force_route((ways.role.value(found) ?? 0).to_u8(), (ways.target.value(found) ?? 0).to_u32(), stretch(room.steps, path), stretch(room.steps, other_path))
+        // Nobody shows the counter in a port before these are there.
+        let port: Option<[f32; 3]> = if counters is .Ok(known) && known.is_land(basis, province) { known.port(province) } else { .None }
+        if glides.goes_on(unit, own.now, province, .Some(route), port) { continue }
+        let placed = map.reads.routes.place_task_force(province, route, world, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, { place, kind => basis.stacks.scale(place, kind) }, mut room.way)
+        let .Some(spot) = placed else { continue }
+        let course: Option<map.reads.routes.Course> = .None
+        if world is .Some(land) { course = route.course(province, spot.kind, spot.scales, land, { place, kind => basis.stacks.at(place, kind) }, mut room.way) }
+        glides.follow(unit, own.now, province, spot.kind, .Some(route), spot.position.at(), port, move course, basis.size().x())
+    }
+}
+
+priv fn Following.guns(own: Following, mut glides: map.reads.routes.Glides, mut room: FollowRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let .Some(table) = rows_of(own.hour, .RailwayGunCounterInputs)? else { return }
+    let (provinces, roles, combats, battles) = (table.numbers(GUN_PROVINCE)?, table.numbers(GUN_ROLE)?, table.numbers(GUN_COMBATS)?, table.numbers(GUN_BATTLE)?)
+    let (targets, shipped, paths, others) = (table.numbers(GUN_TARGET)?, table.numbers(GUN_SHIPPED)?, table.bytes(GUN_PATH)?, table.bytes(GUN_OTHER_PATH)?)
+    let stacks: view map.view.StackPlaces = own.basis.stacks
+    for unit in own.units {
+        let .RailwayGun(id) = unit else { continue }
+        if glides.knows(unit, own.now) { continue }
+        let .Some(row) = table.find(key_of(id)) else { continue }
+        let province = (provinces.value(row) ?? 0).to_u32()
+        if province == 0 { continue }
+        room.steps.clear()
+        let path = put_steps(paths, row, mut room.bytes, mut room.steps)
+        let other_path = put_steps(others, row, mut room.bytes, mut room.steps)
+        let route = map.reads.routes.UnitRoute {
+            class: .RailwayGun, combat_role: (roles.value(row) ?? 0).to_u8(), combat_count: (combats.value(row) ?? 0).to_u32(), combat_province: (battles.value(row) ?? 0).to_u32()
+            target: (targets.value(row) ?? 0).to_u32(), naval_transfer: (shipped.value(row) ?? 0) != 0
+            path_total: path.count, path: stretch(room.steps, path), alternate_total: other_path.count, alternate_path: stretch(room.steps, other_path)
+        }
+        if glides.goes_on(unit, own.now, province, .Some(route)) { continue }
+        if own.world is .Some(land) && route.stack_kind(province, land.ways, { place => stacks.at(place, map.base.STANDSTILL) is .Some(_) }) is .Some(kind) {
+            if own.go(unit, province, .Some(route), route, kind, mut glides, mut room.way) { continue }
+        }
+        // A gun whose way the files cannot place only stands.
+        let kind = map.reads.routes.stack_kind(map.reads.routes.StackKindInputs.plain(.RailwayGun, route.combat_role))
+        if route.standing(province, true, kind, { place, own_kind => stacks.at(place, own_kind) }) is .Some(stands) { glides.follow(unit, own.now, province, kind, .Some(route), stands, .None, .None, own.basis.size().x()) }
+    }
+}
+
+/// Follows a unit on land along the way that is shown of it, which can be none. No when its province has no place for it. `told` is what its row says.
+priv fn Following.go(own: Following, unit: map.base.Unit, province: u32, told: Option<map.reads.routes.UnitRoute>, shown: map.reads.routes.UnitRoute, kind: u32, mut glides: map.reads.routes.Glides, mut room: map.reads.routes.WayRoom) -> bool needs { sys.maths.C } {
+    let .Some(land) = own.world else { return false }
+    let stacks: view map.view.StackPlaces = own.basis.stacks
+    let .Some(standing) = shown.standing(province, land.is_land(province), kind, { place, own_kind => stacks.at(place, own_kind) }) else { return false }
+    let path = shown.shown_path()
+    let here = stacks.scale(province, shown.class.standstill(land.is_land(province)))
+    let next: f32 = if path.is_empty() { 1.0f32 } else { stacks.scale(path[0], shown.class.standstill(land.is_land(path[0]))) }
+    let course = shown.course(province, kind, [here, next], land, { place, own_kind => stacks.at(place, own_kind) }, mut room)
+    let stands = if course is .Some(way) { way.at_hour() ?? standing } else { standing }
+    glides.follow(unit, own.now, province, kind, told, stands, .None, move course, own.basis.size().x())
+    true
+}

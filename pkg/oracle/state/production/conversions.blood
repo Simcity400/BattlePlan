@@ -1,0 +1,137 @@
+/// Whether each line that converts equipment takes a design that the game converts from.
+namespace oracle.state.production
+
+impl oracle.Debug for record.tables.base.OutputPurpose {
+    fn debug(value: Self, mut out: str) {
+        out.push(match value {
+            .Unknown => "Unknown"
+            .New => "New"
+            .Converted => "Converted"
+            .Refit => "Refit"
+        })
+    }
+}
+
+/// The source that a line took last. `is_tied` when it took two in one hour: then nobody knows which is the current one.
+@derive(Copy)
+priv struct Latest { at: u64, is_tied: bool }
+
+fn compare_conversions(captured: oracle.Captured, save: content.save.Save, kept: Kept, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let database = oracle.required("verified equipment", equipment)?
+    let frame: view record.derive.Frame = captured.frame
+    if !oracle.daily_read(frame, .ProductionLineConversions) { return }
+    report.limitation(
+        "the game orders a line's sources by can_convert_from position refined by module matching, which the save does not keep; each source read is checked for the game's eligibility, not its rank",
+        "ProductionLineConversions"
+    )
+    let outputs = record.derive.kept(kept.outputs)?
+    let rows: Vec<record.tables.domains.economy.ProductionLineConversionRow> = frame.complete()?
+    let latest: Vec<Latest> = []
+    for at in 0..rows.len() {
+        check_output(rows[at], outputs.view_of(), frame.hour, mut report)
+        if latest.is_empty() || rows[latest[latest.len() - 1].at].line != rows[at].line {
+            latest.push(Latest { at, is_tied: false })
+            continue
+        }
+        let last = latest.len() - 1
+        let held = rows[latest[last].at].latest_hour
+        if rows[at].latest_hour > held { latest[last] = Latest { at, is_tied: false } } else if rows[at].latest_hour == held { latest[last].is_tied = true }
+    }
+    let lines: std.BTreeMap<u64, (Vec<u8>, u64)> = std.BTreeMap.new()
+    roster_of(save)?.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("saved country lacks serialized production") }
+            for line in production.lines { lines.insert(line.base.id, (tag.clone(), line.variant)) }
+        }
+    }
+    let variants = registry_of(save, "save lacks its equipment variants")?
+    let (compared, tied, ended, family) = (0u64, 0u64, 0u64, 0u64)
+    for one in latest {
+        if one.is_tied {
+            tied += 1
+            continue
+        }
+        let row = rows[one.at]
+        let .Some(owner) = lines.get_view(row.line) else {
+            ended += 1
+            continue
+        }
+        let label = "production line conversion ${row.line}:${row.ordinal}"
+        let read = try row.source()
+        if read is .Err(refused) { report.difference("$label.source", refused.why.clone(), "a source the game converts from") }
+        let source: Option<u64> = if read is .Ok(design) { design } else { .None }
+        let .Some(taken) = source else { continue }
+        compared += 1
+        let .Some(target) = variants.get_view(owner.1) else {
+            report.difference("$label.target", owner.1, "absent from saved equipment")
+            continue
+        }
+        let .Some(from) = variants.get_view(taken) else {
+            report.difference("$label.source", taken, "absent from saved equipment")
+            continue
+        }
+        match eligible(target, from, variants, database) {
+            .Yes => {}
+            .Family => family += 1
+            .No => report.difference("$label.source", std.text.from_utf8_lossy(from.definition), "a design ${std.text.from_utf8_lossy(target.definition)} converts from")
+        }
+        let is_own = oracle.lent(from.creator) is .Some(creator) && creator.view_of() == owner.0.view_of()
+        if from.obsolete != .Some(true) && is_own { report.difference("$label.source", "a current design of the converting country", "an obsolete or foreign design") }
+    }
+    if tied != 0 { report.limitation("two sources of one line were last read in the same hour, so which is current is not decided", "ProductionLineConversions: $tied lines") }
+    if ended != 0 { report.limitation("ended production lines are absent from the save, so their sources cannot be checked", "ProductionLineConversions: $ended lines") }
+    if family != 0 { report.limitation("a source of the same design lineage as a root design is eligible only by the type's conversion-family flag, which is not recorded", "ProductionLineConversions: $family lines") }
+    report.compared("ProductionLineConversions", compared)
+}
+/// Whether a source belongs to something the line made by converting, and is not from the future.
+priv fn check_output(row: record.tables.domains.economy.ProductionLineConversionRow, outputs: [record.tables.domains.economy.ProductionLineOutputRow], hour: i32, mut report: oracle.Report) {
+    let label = "production line conversion ${row.line}:${row.ordinal}"
+    let at = outputs.partition_point({ output => output.line < row.line || (output.line == row.line && output.ordinal < row.ordinal) })
+    if at < outputs.len() && outputs[at].line == row.line && outputs[at].ordinal == row.ordinal {
+        let purpose = outputs[at].output_purpose()
+        if purpose != .Converted { report.difference("$label.purpose", purpose, record.tables.base.OutputPurpose.Converted) }
+    } else { report.difference(label, "absent from ProductionLineOutput", "a converted output row") }
+    if row.latest_hour > hour { report.difference("$label.latest_hour", row.latest_hour, "at most $hour") }
+}
+
+/// Whether the game converts one design into another. `Family` when that depends on a flag of the type that nobody recorded.
+@derive(Copy, Eq)
+priv enum Eligible { Yes, Family, No }
+priv fn is_listed(database: content.names.equipment.Database, name: [u8], source: [u8]) -> bool {
+    let .Some(kind) = database.named(name) else { return false }
+    for listed in kind.can_convert_from { if oracle.is_same_word(listed, source) { return true } }
+    false
+}
+priv fn eligible(target: content.save.production.Variant, from: content.save.production.Variant, variants: std.BTreeMap<u64, content.save.production.Variant>, database: content.names.equipment.Database) -> Eligible {
+    if is_listed(database, target.definition, from.definition) { return .Yes }
+    if database.named(target.definition) is .Some(kind) && kind.archetype is .Some(at) && is_listed(database, database.equipment[at].name, from.definition) { return .Yes }
+    if target.id == from.id || root_of(target, variants) != root_of(from, variants) { return .No }
+    if target.design.parent.is_some() { .Yes } else { .Family }
+}
+/// The design that a design goes back to. A ring of parents ends after as many steps as there are designs.
+priv fn root_of(variant: content.save.production.Variant, variants: std.BTreeMap<u64, content.save.production.Variant>) -> u64 {
+    let (root, parent) = (variant.id, variant.design.parent)
+    for _ in 0..=variants.len() {
+        let .Some(id) = parent else { break }
+        let .Some(next) = variants.get_view(id) else { break }
+        root = next.id
+        parent = next.design.parent
+    }
+    root
+}
+
+test "a conversion that made nothing or comes from the future is told" {
+    let output = record.tables.domains.economy.ProductionLineOutputRow {
+        line: 5, ordinal: 1, country: 1, variant: 7, mio: 0, units: 0, mio_credit: record.rows.Retired { value: 0 }, since_hour: 0, observed_since_creation: false, ended: false, exact: true
+        spent_raw: .NotRecorded, instant_raw: .NotRecorded, purpose: .Value(1)
+    }
+    let row = record.tables.domains.economy.ProductionLineConversionRow { line: 5, ordinal: 1, source: 9, state: 0, latest_hour: 20 }
+    let report = oracle.Report.new(.None)
+    check_output(row, [output], 10, mut report)
+    check_output(record.tables.domains.economy.ProductionLineConversionRow { ordinal: 2, latest_hour: 3, ..row }, [output], 10, mut report)
+    assert report.differences == [
+        "production line conversion 5:1.purpose: replay New, save Converted"
+        "production line conversion 5:1.latest_hour: replay 20, save \"at most 10\""
+        "production line conversion 5:2: replay \"absent from ProductionLineOutput\", save \"a converted output row\""
+    ]
+}

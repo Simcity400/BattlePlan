@@ -1,0 +1,235 @@
+/// What goes wrong, and what it costs. A fault costs one feature and one notice, never the app and never a wrong picture.
+///
+/// | What | Costs | Who says it |
+/// |---|---|---|
+/// | A sheet that the card's store refuses (`send` of an owner) | that sheet keeps its last picture | a notice with its reason, once for each reason |
+/// | A widget's question that fails | that widget: its reason stands in it | H1's `Board` |
+/// | A layer, a model, a shader of the map | that one | the map's report, `App.told` |
+/// | The map can't be opened | the map: `NotCreated`, its plate with "Try Again" | the plate |
+/// | The keeper can't open the game's files | names, pictures, map: `ToldByContent`, `Shelf.refuse` | each place that lacks one, and a notice |
+/// | The recording is damaged in places | the tables that rest on them | `Campaign.damage`, a notice |
+/// | The recording was rewritten, moved, or its drive has gone | nothing: what is open stays right, and is looked for again | a notice while it is away |
+/// | A document can't be written | nothing: it stays as it is in the app, and the box with "Try Again" stands | A1's `failed_saves` |
+/// | A job fails | what it was for | its answer, `Made.Failed` |
+/// | The card is lost | some 0.4 s without a picture: another one is opened on a task of its own (`open_card`) while the app goes on hearing, saving and playing, then all is drawn anew; the state, the campaigns and the history stay | a notice |
+/// | It is lost again before one picture was shown, twice | the window: `STOPPED` | standard error and a box of the system |
+/// | A trap | the program: nothing in Blood catches it. What was saved is saved, the recorder is another program, and the next start opens the same recording | the log in the data folder |
+namespace app.turn
+
+/// What to do about a window's picture that the system did not give, or gave with a word (`wgpu.Acquired`). `Draw`: all is well. `Skip`: nothing now, the next turn tries again. `Anew`: the
+/// surface is set up again. `Reopen`: it is made again from the window. `End`: it has failed for so long that nobody would see it come back; why, without the words for the window that it is.
+@derive(Eq)
+pub enum Remedy { Draw, DrawThenAnew, Skip, Anew, Reopen, End(str) }
+/// How a window's surface has been doing. One for each window; memory only.
+pub struct SurfaceHealth { priv is_lost: bool, priv refused_since: Option<f64> }
+pub fn SurfaceHealth.new() -> SurfaceHealth { SurfaceHealth { is_lost: false, refused_since: .None } }
+/// What `Surface.acquire` gave. `now` in seconds of the program's clock.
+///
+///     match health.after(try surface.acquire(card), now) { .Draw => .., .Skip => .., .. }
+pub fn SurfaceHealth.after(mut health: SurfaceHealth, given: Result<wgpu.Acquired, wgpu.CardFault>, now: f64) -> Remedy {
+    let was_lost = health.is_lost
+    match given {
+        .Ok(.Ready { stale, .. }) => {
+            health.is_lost = false
+            if stale { .DrawThenAnew } else { .Draw }
+        }
+        .Ok(.Timeout) | .Ok(.Occluded) => .Skip
+        .Ok(.Outdated) => .Anew
+        .Ok(.Lost) => {
+            health.is_lost = true
+            if was_lost { .End("surface lost") } else { .Reopen }
+        }
+        .Err(fault) => {
+            if !fault.lost { return health.refused(fault.why, now) }
+            // The card is gone, for which the surface is not to blame: another one is opened, and this one is made from it.
+            health.is_lost = true
+            if was_lost { .End("the graphics driver failed again as soon as it was started anew") } else { .Skip }
+        }
+    }
+}
+/// How long it may be refused, in seconds.
+priv const SET_UP_WITHIN: f64 = 5.0
+/// The system refused to set it up: again, then made anew from the window, and after 5 s without a picture the end.
+pub fn SurfaceHealth.refused(mut health: SurfaceHealth, why: str, now: f64) -> Remedy {
+    let .Some(since) = health.refused_since else {
+        health.refused_since = .Some(now)
+        return .Anew
+    }
+    if now - since >= SET_UP_WITHIN { .End(why.clone()) } else { .Reopen }
+}
+/// It was set up, or its window is hidden: what was before counts no more.
+pub fn SurfaceHealth.is_well(mut health: SurfaceHealth) { health.refused_since = .None }
+
+/// Opens a card, for the start as well as after a lost one: a task of its own, because the driver takes 0.34 s, and `Made.Card` when it is there or can't be had. Without a card the app
+/// takes its turns all the same and answers `Drew.NoCard`; when none can be had any more it ends with that sentence. `window`: none in a hidden session.
+///
+/// `recalled`: what `app.start.recalled_pipelines` has read. `artwork` gets a hand of its own on the card, because the tasks that load pictures draw with it.
+pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, recalled: Vec<u8>, artwork: shade.Artwork, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
+    app.base.reached("card asked")
+    let from = inbox.marks.begin()
+    let opened = opened_card(ask, window, recalled)
+    app.base.reached("card opened")
+    inbox.marks.end(from, { => "card: opened by the driver" })
+    if opened is .Ok(both) {
+        let (about, now): (view wgpu.About, u64) = (both.card.about, std.perf.now_ns())
+        // For whoever measures: a flight is of this card and of no other.
+        inbox.marks.tell(now, now, 0, { => "drawn by: ${about.name} (${about.backend.word()}, ${about.kind.word()})" })
+        artwork.take_card(.Some(both.card.again()))
+        inbox.put_now(.CardSoon(both.card.again()))
+    }
+    from = inbox.marks.begin()
+    let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(), .Err(why) => .Err(why) }
+    inbox.marks.end(from, { => "card: programs of the window" })
+    inbox.put_now(.Card(move ready))
+}
+priv fn opened_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, recalled: [u8]) -> Result<OpenedCard, str> needs { wgpu.Gpu } {
+    let .Some(shown) = window else {
+        return match move (try wgpu.Card.open(ask)) {
+            .Ok(card) => {
+                recall(mut card, recalled)
+                .Ok(OpenedCard.alone(move card))
+            }
+            .Err(fault) => .Err(fault.told())
+        }
+    }
+    match move (try wgpu.Card.open_for(ask, shown)) {
+        .Ok(both) => {
+            let (card, surface) = move both
+            recall(mut card, recalled)
+            .Ok(OpenedCard { card, surface: .Some(move surface), kit: .None })
+        }
+        .Err(fault) => .Err(fault.told())
+    }
+}
+/// The card of a run that opens it before its tasks: a hidden session, which is none without one (`app.start`).
+pub fn hidden_card(ask: wgpu.CardAsk, recalled: [u8]) -> Result<wgpu.Card, str> needs { wgpu.Gpu } {
+    match move opened_card(ask, .None, recalled) {
+        .Ok(both) => {
+            let OpenedCard { card, surface, kit } = move both
+            if move surface is .Some(none) { none.close() }
+            if move kit is .Some(none) { drop_kit(move none) }
+            .Ok(move card)
+        }
+        .Err(why) => .Err(why)
+    }
+}
+/// What it can't use only makes the first pictures slower. A card that is lost over it says so at the first picture.
+priv fn recall(mut card: wgpu.Card, recalled: [u8]) needs { wgpu.Gpu } { let _ = try card.recall(app.start.pipelines_of(recalled, card.about)) }
+/// What the card's own task is asked. `Open`: a card for this window, or for a picture of the app's own.
+@derive(Copy, Eq)
+pub enum CardOrder { Open(Option<wgpu.Window>), Over }
+/// The card's own task, from the start of the program to its end: opens one for each order. The first comes as soon as the window is there, which is long before the app is (`first_window`).
+///
+///     fork { keep_cards(ask, recalled, artwork, cards, inbox) }
+pub fn keep_cards(ask: wgpu.CardAsk, recalled: Vec<u8>, artwork: shade.Artwork, orders: std.sync.Channel<CardOrder>, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
+    loop {
+        let order = (try orders.recv()).ok() ?? .Over
+        // The lost card, or the last one, goes before another is opened.
+        artwork.take_card(.None)
+        let .Open(window) = order else { return }
+        open_card(ask, window, recalled, artwork, inbox)
+    }
+}
+/// As if the driver had said it, for scripts (`Act.LoseCard`).
+pub fn App.lose_card(mut a: App) needs { Drawing } { if !a.own.screen.is_empty() { a.card_is_lost("a script asked for it") } }
+
+/// Everything that is to be said about this run in the support report and in `app map --report`: the versions, folders, open recordings, what could not be shown, the windows, the card. Some
+/// texts, when somebody looks at it: A3's `OwnPages.wants_report`. JSON, as in the Rust app.
+pub fn App.told(a: App) -> str {
+    let recordings: Vec<std.json.Value> = []
+    for held in a.own.held {
+        let branch: std.json.Value = .Null
+        let identity: std.json.Value = .Null
+        if a.state.campaigns().shown_in(held.role) is .Some(shown) {
+            branch = game.json.of_u64(shown.branch.id)
+            identity = game.json.of_text(shown.recording.id.text)
+        } else if a.state.campaigns().slot(held.role) is .Some(slot) && slot.open_now() is .Some(open) {
+            identity = game.json.of_text(open.recording.id.text)
+        }
+        let issues: Vec<std.json.Value> = []
+        for own in a.page.unaccounted() {
+            if own.role != held.role { continue }
+            issues.push(game.json.object([("branch", game.json.of_u64(own.branch)), ("dataset", game.json.of_text(own.dataset)), ("reason", game.json.of_text(own.reason)), ("firstHour", game.json.of_i64(own.hour.to_i64()))]))
+        }
+        let recording: Vec<(str, std.json.Value)> = [("role", game.json.of_u64(held.role.number.to_u64())), ("identity", identity), ("path", game.json.of_text(held.campaign.recording.container.path)), ("branch", branch)]
+        if held.campaign.damage() is .Some(why) { recording.push(("damage", game.json.of_text(why))) }
+        if held.campaign.uncertain() is .Some(what) { recording.push(("uncertainHours", game.json.of_text(what))) }
+        if held.no_content is .Some(why) { recording.push(("gameFiles", game.json.of_text(why))) }
+        if !issues.is_empty() { recording.push(("widgetDiagnostics", game.json.list(move issues))) }
+        if !held.unheld.is_empty() { recording.push(("notRecorded", not_recorded(held.unheld))) }
+        recordings.push(game.json.object(move recording))
+    }
+    let failures = [game.json.of_text(notice.text) for notice in a.state.notices().shown()]
+    let (cpu, gpu) = a.own.windows.bytes()
+    let keys: std.json.Value = .Null
+    if !a.asked.keys.is_empty() {
+        keys = match a.asked.keys[0] {
+            .Ok(read) => game.json.object([("notices", game.json.of_texts(read.notices))])
+            .Err(why) => game.json.object([("notRead", game.json.of_text(why))])
+        }
+    }
+    let card: std.json.Value = .Null
+    if !a.own.screen.is_empty() {
+        let about: view wgpu.About = a.own.screen[0].card.about
+        card = game.json.object([("name", game.json.of_text(about.name)), ("driver", game.json.of_text(about.driver)), ("lost", game.json.of_u64(a.lost_cards.to_u64()))])
+    }
+    let (missing, standing_in) = a.own.art.reasons()
+    let pictures: Vec<std.json.Value> = []
+    for one in missing.entries_cloned() { pictures.push(game.json.object([("reason", game.json.of_text(one.0)), ("missing", game.json.of_u64(one.1))])) }
+    for one in standing_in.entries_cloned() { pictures.push(game.json.object([("reason", game.json.of_text(one.0)), ("standsIn", game.json.of_u64(one.1))])) }
+    sys.json.pretty(game.json.object([
+        ("versions", game.json.object([("battleplan", game.json.of_text(a.version))]))
+        ("folders", game.json.object([("saved", game.json.to_value<settings.choices.Folders>(a.state.settings().value().folders)), ("session", game.json.to_value<settings.choices.Folders>(a.state.session()))]))
+        ("cache", cache_report_json(a.asked.cache))
+        ("recordings", game.json.list(move recordings)), ("failures", game.json.list(move failures))
+        ("detailWindows", game.json.object([("windows", game.json.of_u64(a.state.details().windows().len())), ("cpuBytes", game.json.of_u64(cpu)), ("gpuBytes", game.json.of_u64(gpu))])), ("gameKeys", keys), ("card", card), ("pictures", game.json.list(move pictures)),
+    ]))
+}
+/// What was asked of a recording in vain and why, a battle's window among it: the same that the menu of the recording lists.
+fn not_recorded(own: game.values.unheld.Unheld) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for group in own.groups() {
+        for one in group.data { out.push(game.json.object([("what", game.json.of_text(one.data)), ("reason", game.json.of_text(group.reason)), ("firstHour", if one.first_hour is .Some(hour) { game.json.of_i64(hour.to_i64()) } else { .Null })])) }
+    }
+    game.json.list(move out)
+}
+fn cache_report_json(cache: Option<CacheMeasure>) -> std.json.Value {
+    match cache {
+        .Some(.Measured { bytes, unreadable, visit }) => game.json.object([
+            ("bytes", game.json.of_u64(bytes)), ("complete", game.json.of_bool(unreadable.is_empty()))
+            ("unreadable", game.json.of_texts(unreadable)), ("visit", game.json.of_u64(visit))
+            ("when", game.json.of_text("measured on entering this page")),
+        ])
+        .Some(.Failed { why, visit }) => game.json.object([("failed", game.json.of_text(why)), ("visit", game.json.of_u64(visit))])
+        _ => game.json.object([("measuring", game.json.of_bool(true))])
+    }
+}
+
+/// A refusal of the system for the user: first a line for everybody, where the reason is a common one, then the system's own words. `settings.files.save`, `dash.files.write` and the
+/// themes take it as their `explain`.
+pub fn explained(refused: record.settings.Failed) -> str {
+    let cause: Option<str> = match refused.kind {
+        .Missing => .Some("The file or its folder isn\u{2019}t there.")
+        .System(code) => cause_of(if code == 0 { code_in(refused.why) ?? 0 } else { code })
+        _ => .None
+    }
+    if cause is .Some(own) { "$own\n${refused.why}" } else { refused.why.clone() }
+}
+priv fn cause_of(code: u32) -> Option<str> {
+    let is_windows = std.os.target() is .Windows
+    // Windows' numbers first, then those of Linux: denied, no room, only to be read.
+    if is_windows && (code == 32 || code == 33) { return .Some("Another program is using the file.") }
+    if code == 5 && is_windows || (code == 1 || code == 13) && !is_windows { return .Some("Windows denied access to the file.") }
+    if code == 2 || code == 3 && is_windows { return .Some("The file or its folder isn\u{2019}t there.") }
+    if (code == 39 || code == 112) && is_windows || code == 28 && !is_windows { return .Some("The drive is full.") }
+    if code == 19 && is_windows || code == 30 && !is_windows { return .Some("The drive is read-only.") }
+    .None
+}
+/// The number in `Access is denied. (os error 5)`, for a refusal whose kind says nothing.
+fn code_in(why: str) -> Option<u32> {
+    let mark = "(os error "
+    let found: Option<u64> = try why.rfind(mark)
+    let from = found? + mark.len()
+    let length: Option<u64> = try "${why[from..]}".find(")")
+    (try std.num.parse_u32("${why[from..from + length?]}")).ok()
+}

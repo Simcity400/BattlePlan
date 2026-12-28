@@ -1,0 +1,46 @@
+{
+ "about": "MCP sees the same private library, span and branch as the CLI. Renaming the only file moves its bytes intact and the new name can be reopened.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "library"]},
+  {"check": ["original = raw(campaign)"]},
+  {"tell": "mcp", "message": {"id": "library_list", "method": "tools/call", "params": {"name": "library_list", "arguments": {"folder": "$(run)"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'library_list' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'library list'",
+   "by_tool = told"]},
+  [["library", "list", "--folder", "$(run)"],
+   "reply == by_tool",
+   "len(it.recordings) == 1 and same_path(it.recordings[0].path, campaign)",
+   "it.recordings[0].bytes == len(original)"],
+  {"tell": "mcp", "message": {"id": "recording_info", "method": "tools/call", "params": {"name": "recording_info", "arguments": {"recording": "$(campaign)"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'recording_info' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'recording info'",
+   "by_tool = told"]},
+  [["recording", "info", "$(campaign)"], "reply == by_tool", "it.branches == 1 and it.bytes == len(original)", "span = it.span"],
+  {"tell": "mcp", "message": {"id": "recording_branches", "method": "tools/call", "params": {"name": "recording_branches", "arguments": {"recording": "$(campaign)"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'recording_branches' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'recording branches'",
+   "by_tool = told"]},
+  [["recording", "branches", "$(campaign)"],
+   "reply == by_tool",
+   "len(it.branches) == 1 and it.branches[0].main is True",
+   "it.branches[0].start == span.first and it.branches[0].end == span.last"],
+  {"tell": "mcp", "message": {"id": "recording_edit", "method": "tools/call", "params": {"name": "recording_edit", "arguments": {"recording": "$(campaign)", "name": "Alpine"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'recording_edit' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'recording edit'",
+   "renamed = run + '/Alpine.battleplan'",
+   "same_path(told.result.path, renamed) and told.result.name == 'Alpine'",
+   "not exists(campaign) and raw(renamed) == original"]},
+  {"close": "mcp"},
+  [["library", "list", "--folder", "$(run)"],
+   "len(it.recordings) == 1 and it.recordings[0].name == 'Alpine' and same_path(it.recordings[0].path, renamed)"],
+  [["recording", "info", "$(renamed)"], "it.span == span"]
+ ]
+}

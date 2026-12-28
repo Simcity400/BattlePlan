@@ -1,0 +1,10 @@
+phases = { main no close "quo ted" }
+zz_first = {
+	phase = main
+	display_phase = nowhere
+	trigger = { phase = close NOT = { phase = nowhere } OR = { phase = no } custom_trigger_tooltip = { tooltip = a phase = main } AND = yes }
+	base = { factor = 3 modifier = { phase = main factor = 2 AND = no } modifier = plain weird = { a = b } odd = 3 days = 2 }
+	combat_width = -0.25 attacker = 0.1 attacker = @nope attacker_movement_speed = zz defender = "@b" defender_org_damage_modifier = .5
+	active = yes
+}
+zz_third = { trigger = yes base = 4 phase = "quo ted" attacker_movement_speed = 1.5 phase = no display_phase = close }

@@ -1,0 +1,18 @@
+/// What this folder calls and others owe. Each goes as soon as its owner has it, and the call then names his.
+namespace app.simulator.host
+
+/// H2: the size of the picture of the provinces, which every shader is told, and how the player's settings let the game decode its textures. Both stand in campaign/art/pictures.blood (`map_size_in`, `decode_of`) and are
+/// private there; these two go as soon as they are not.
+fn map_size_of(layers: content.layers.Layers) -> [u32; 2] needs { campaign.content.Reading } fails { content.Failure } {
+    let path = content.map.terrain.read_default_map(layers)?.file("provinces")?
+    // The head of such a file, with its longest kind.
+    let (head, length) = layers.read_prefix(path, 138)?
+    let (width, height) = content.image.bmp_dimensions(head, length)?
+    [width, height]
+}
+/// Settings that can't be read count as those of a game that never ran, as in the Rust app.
+fn decode_of(layers: content.layers.Layers, user: str) -> content.image.Decode needs { campaign.content.Reading } {
+    let usual = content.image.Decode { force_pow2_textures: false }
+    let words = layers.words().keyword_table() catch { content.Refused { .. } => return usual }
+    match (try content.settings.read_keys(words, user)) { .Ok(keys) => keys.texture_decode(), .Err(_) => usual }
+}

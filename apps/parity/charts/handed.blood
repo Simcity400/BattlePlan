@@ -1,0 +1,147 @@
+/// What the rows of views hand to the windows that they open, and how long a page waits for the texts of scripts.
+///
+/// A window gets no names from the row that opens it: an event that is opened while its texts wait says which rows they come from and asks for them itself (`facts.politics.EventSource`). So whatever is handed on
+/// early is either what is handed on later, or becomes that when the window asks (parity/names-early.py).
+namespace parity_charts
+
+/// `asked`: the subject once the window has asked for its texts, for one that has to.
+struct HandedOn { view: str, key: str, window: str, subject: str, asked: Option<str> = .None }
+priv fn called(own: views.all.View) -> str {
+    let sheet = own.sheet()
+    std.text.join([sheet.kind.clone(), sheet.view.clone()], "/")
+}
+/// The views that ask one of these datasets.
+priv fn views_of(datasets: [facts.all.Dataset], own: campaign.open.Campaign, line: u64, hour: i32) -> Vec<views.all.View> fails { Failed } {
+    let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in datasets]
+    let out: Vec<views.all.View> = []
+    for view in views.all.every_view() {
+        let options = views.shared.Options.of(view.sheet(), std.BTreeMap.new()) catch { why => fail failed(why.detail) }
+        let questions = asked_by(view, options, own, views.shared.World.nobody(), line, hour).0
+        if questions.datasets().any({ dataset => names.contains(dataset.descriptor().name) }) { out.push(view) }
+    }
+    out
+}
+/// What every row of these views opens at an hour.
+fn handed_on(mut own: campaign.open.Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset]) -> Vec<HandedOn> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let out: Vec<HandedOn> = []
+    let all = views_of(datasets, own, line, hour)?
+    for place in 0..all.len() {
+        let name = called(all[place])
+        drawn_each(mut own, line, hour, "", all[place]) { country, picture =>
+            if picture is .Table(table) {
+                for row in table.view().rows { if row.info.detail is .Some(detail) { out.push(HandedOn { view: "$name $country", key: row.key.clone(), window: detail.window.clone(), subject: detail.subject.clone() }) } }
+            }
+        }?
+    }
+    out
+}
+/// Asks for the texts of those that wait, as their window does.
+fn ask_again(own: campaign.open.Campaign, line: u64, hour: i32, mut all: Vec<HandedOn>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    for one in mut all {
+        let .Some(event) = facts.politics.EventShown.of(one.subject) else { continue }
+        let .Some(source) = event.source else { continue }
+        let given = facts.all.Answers.nothing()
+        own.answers(line, hour, views.politics.event_questions(source), mut given) catch { why => fail failed(why.text()) }
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+        let names = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+        one.asked = .Some(views.politics.event_told(event, given.pages[0].page, move names).subject())
+    }
+}
+/// What the forty newest rows of the logs of events say, made as the app makes them before the whole log is there, and what the whole log says when it is asked for the same rows by their names.
+fn ask_the_whole(path: str, line: u64, hour: i32, datasets: [facts.all.Dataset]) -> Vec<HandedOn> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let out: Vec<HandedOn> = []
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let stop = record.write.Stop.new()
+    for (dataset, name) in [(facts.all.Dataset.FeedMoments, "politics.feed"), (facts.all.Dataset.EventChoices, "politics.event-choices")] {
+        if !datasets.any({ asked => asked.descriptor().name == name }) { continue }
+        // As the app has it: nobody asked for the whole feed, which counts its rows otherwise than its moments alone.
+        let own = campaign.open.Campaign.open(path, [dataset], mut unpacker) catch { why => fail failed(why.text()) }
+        defer own.close()
+        let held: view record.hour.Line = own.lines[line]
+        let stored: Vec<facts.all.Found> = [facts.all.held_in(own.recording, run, [.FeedMoments]) for run in own.recording.runs]
+        let made = if dataset is .FeedMoments { facts.all.newest_feed(own.recording, dataset, held, hour, stored, stop, mut unpacker) catch { why => fail failed(why.text()) } } else { facts.all.newest_choices(own.recording, held, hour, stop, mut unpacker) catch { why => fail failed(why.text()) } }
+        // Only the whole log can tell this hour.
+        let .Some(newest) = move made else { continue }
+        let lone = facts.all.Found.nothing(0)
+        lone.newest.push(move newest)
+        let ask = facts.kit.PageAsk { limit: 40 }
+        if dataset is .FeedMoments { ask.moments = .Some(facts.politics.FeedKinds.usual().bits) }
+        let (early, whole) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+        facts.all.pages(own.recording, record.hour.Kept.nothing(), [move lone], held, own.histories.loads(held), [facts.all.PageQuestion { dataset, ask: ask.clone() }], hour, mut early) catch { why => fail failed(why.text()) }
+        ask.limit = std.u32.MAX - 1
+        ask.only = [row.named() for row in early.pages[0].page.rows]
+        if ask.only.is_empty() { continue }
+        own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] }, mut whole) catch { why => fail failed(why.text()) }
+        for row in early.pages[0].page.rows {
+            let named = row.named()
+            let again = whole.pages[0].page.rows.find_index({ other => other.named() == named })
+            out.push(HandedOn { view: "$name, newest rows", key: "${row.name()}", window: "", subject: row_cells(early.pages[0].page, row), asked: .Some(if again is .Some(at) { row_cells(whole.pages[0].page, whole.pages[0].page.rows[at]) } else { "not found" }) })
+        }
+    }
+    out
+}
+priv fn row_cells(page: facts.kit.Page, row: facts.kit.PageRow) -> str {
+    let first = row.first.to_u64()
+    let lines: Vec<str> = [std.text.join(["${figures.units[at]}" for figures in page.answer.figures], " ") for at in first..first + row.count.to_u64()]
+    "${row.born} ${row.amended ?? 0}: ${std.text.join(lines, "; ")}"
+}
+fn told_as_json(all: [HandedOn]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"handed\":[")
+    for at in 0..all.len() {
+        if at > 0 { out.push_str(",\n") }
+        let one: view HandedOn = all[at]
+        out.push_str("{")
+        for (name, text) in [("view", one.view.clone()), ("key", one.key.clone()), ("window", one.window.clone()), ("subject", one.subject.clone()), ("asked", one.asked.clone() ?? "")] {
+            if name != "view" { out.push_str(",") }
+            out.push_str("\"$name\":")
+            std.json.push_str(mut out, text)
+        }
+        out.push_str("}")
+    }
+    out.push_str("]}\n")
+    out.to_str() ?? ""
+}
+
+/// Looks at each view of these datasets with nothing told before, first while the scripts themselves are not read, and says after how long its texts were there: in how many pieces, when the first of them came
+/// and when the last. The page asks as the task that draws does, the worker tells as a lane of the keeper.
+fn wait_for_views(mut own: campaign.open.Campaign, line: u64, beside: campaign.open.Campaign, files: campaign.content.Files, mut known: campaign.content.Content, countries: campaign.content.Countries, stop: content.layers.Stop, hours: [(u32, i32)], datasets: [facts.all.Dataset]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    for (_, hour) in hours {
+        let all = views_of(datasets, own, line, hour)?
+        for place in 0..all.len() {
+            let name = called(all[place])
+            let (page, lane, kept) = (campaign.content.Telling.beside(), campaign.content.Telling.new(), record.hour.Kept.nothing())
+            defer page.close()
+            defer lane.close()
+            page.stand_at(hour)
+            // Its findings and columns are made ready before: that is no wait for texts.
+            provide { campaign.content.Recorded(known, countries, lane, beside.recording, beside.lines[line], false) } { drawn_each(mut own, line, hour, "", all[place]) { _, _ => {} }? }
+            let _ = known.surprises()
+            let fresh = campaign.content.Telling.new()
+            defer fresh.close()
+            let (clock, texts, pieces, files_ms): (std.time.Timer, u64, Vec<u64>, u64) = (std.time.Timer.start(), 0, [], 0)
+            loop {
+                provide { campaign.content.Recorded(known, countries, page, beside.recording, beside.lines[line], false) } { drawn_each(mut own, line, hour, "", all[place]) { _, _ => {} }? }
+                let lacked = known.surprises()
+                if !lacked.is_empty() {
+                    let from = clock.elapsed_ms()
+                    known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+                    files_ms += clock.elapsed_ms() - from
+                    continue
+                }
+                let .Some(due) = page.due() else { break }
+                let told: Vec<campaign.content.TextsTold> = []
+                let _ = known.tell_due(fresh, beside.recording, kept, due, { => true }) { move piece =>
+                    pieces.push(clock.elapsed_ms())
+                    told.push(move piece)
+                }
+                for piece in told {
+                    texts += piece.count()
+                    let _ = page.take(piece)
+                }
+            }
+            say("$name at $hour: $texts texts, there after $pieces ms, $files_ms ms of it for the game's files; whole after ${clock.elapsed_ms()} ms")?
+        }
+    }
+}

@@ -1,0 +1,80 @@
+/// A map that moves is drawn in a smaller picture on a card that is too slow for it (decision of 26 December 2026, docs/adr/1457). Icons, names and windows are laid over it in the window's own size, and the
+/// first picture at rest is whole again. A card that keeps up never comes here, whatever it is called: only the time counts that it takes.
+///
+/// `View.go` asks once a picture. How long the card takes is not measured with clocks of its own: whoever hands over more than it can do finds the last picture still on the card when he begins the next.
+namespace map.view
+
+/// In quarters of each side: how large the world is drawn. The whole of it, and the least.
+pub const WHOLE: u32 = 4
+pub const LEAST_PART: u32 = 2
+
+/// So long, in nanoseconds, a picture may take while something moves: sixty in a second, and a tenth more for a clock that is not exact.
+const MOST: u64 = 18_400_000
+/// So many pictures in a row say that the card is too slow. One is a hitch.
+const ENOUGH: u32 = 4
+/// The first picture behind another size pays for memory that nobody has used yet, and says nothing.
+const SETTLES: u32 = 2
+/// So long after the last movement the map is at rest. A hand that pulls the map does not move it in each picture. Where the card takes longer than that for one picture the time says nothing: a movement then goes on with the next
+/// picture that the card is still too late for.
+const RESTS: u64 = 100_000_000
+/// So long a size stays until a larger one is tried again, and how long at most: each try that fails doubles it.
+const TRIES_AFTER: u64 = 20_000_000_000
+const TRIES_AT_MOST: u64 = 320_000_000_000
+
+@derive(Copy, Eq)
+struct MovingQuality {
+    /// What a picture gets while something moves.
+    part: u32 = WHOLE
+    /// How many pictures in a row were too slow, and how many still say nothing.
+    slow: u32 = 0
+    settles: u32 = 0
+    /// When the last picture was begun and when something moved last. 0: never.
+    begun: u64 = 0
+    moved: u64 = 0
+    /// When a larger size is tried again, how long that takes the next time, and whether this one is such a try.
+    tries: u64 = 0
+    pause: u64 = TRIES_AFTER
+    is_try: bool = false
+}
+
+/// Notes that a picture is begun, and answers in which size it is drawn. `moves`: whether hour or camera are others than in the last one. `is_behind` is asked only when that one took too long: whether the card still has it.
+fn MovingQuality.begin(mut own: MovingQuality, now: u64, moves: bool, is_behind: () -> bool) -> u32 {
+    let before = own.begun
+    let took = if before == 0 { 0u64 } else { now.saturating_sub(before) }
+    let is_late = own.is_moving(before) && took > MOST && is_behind()
+    own.begun = now
+    // One step by itself is no movement: whoever goes an hour on sees the whole picture at once, and not a smaller one before it.
+    let goes_on = own.is_moving(now) || is_late && own.moved == before
+    if moves { own.moved = now }
+    if !goes_on {
+        own.slow = 0
+        return WHOLE
+    }
+    if own.settles != 0 { own.settles -= 1 } else if is_late {
+        own.slow += 1
+        if own.slow >= ENOUGH { own.go_down(now, took) }
+    } else { own.slow = 0 }
+    if own.part != WHOLE && now >= own.tries {
+        own.part += 1
+        own.settles = SETTLES
+        own.is_try = true
+        own.tries = now + own.pause
+    }
+    own.part
+}
+priv fn MovingQuality.is_moving(own: MovingQuality, now: u64) -> bool { own.moved != 0 && now.saturating_sub(own.moved) < RESTS }
+
+/// The next size that is likely to be fast enough: the work of the card goes with the pixels.
+priv fn MovingQuality.go_down(mut own: MovingQuality, now: u64, took: u64) {
+    own.slow = 0
+    own.settles = SETTLES
+    own.pause = if own.is_try { std.num.min(own.pause * 2, TRIES_AT_MOST) } else { TRIES_AFTER }
+    own.is_try = false
+    own.tries = now + own.pause
+    if own.part == LEAST_PART { return }
+    let next = own.part - 1
+    while next > LEAST_PART && took * (next * next).to_u64() / (own.part * own.part).to_u64() > MOST { next -= 1 }
+    own.part = next
+}
+/// The size that somebody has to have ready, if it is not the whole one.
+fn MovingQuality.wanted(own: MovingQuality) -> Option<u32> { if own.part == WHOLE { .None } else { .Some(own.part) } }

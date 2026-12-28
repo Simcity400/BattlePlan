@@ -1,0 +1,338 @@
+/// What stands below the header of a career: the portrait with rank, country, level, skills and battles, the experience, and the sections with traits, their
+/// training and the service.
+namespace app.details
+
+priv const IN_SERVICE: str = "In Service"
+priv const COMMAND: str = "Command"
+priv const TRAITS: str = "Traits"
+priv const TRAIT_EXPERIENCE: str = "Trait Experience"
+priv const EXPERIENCE: str = "Experience"
+priv const NONE_HELD: str = "None"
+
+// Words.
+
+/// A text, and whether there is none. Why something is missing goes into the report under `about`.
+priv fn career_text(about: str, text: value.Value<value.Text>) -> (str, bool) needs { value.missing.Met } {
+    match text {
+        .Part { value: own, reason, .. } => { skip(about, reason.text(), .None); (own.text().to_owned(), false) }
+        .Absent { gap, reason } => match gap {
+            .NotRecorded => { skip(about, reason.text(), .None); (value.missing.BLANK.clone(), true) }
+            .NotApplicable => (value.missing.BLANK.clone(), true)
+            .Pending => (value.missing.BUSY.clone(), true)
+        }
+        _ => (text_known(.Some(text.clone())), false)
+    }
+}
+priv fn tell_why(about: str, figure: value.Value<value.number.Fixed>) needs { value.missing.Met } { if figure.reason() is .Some(reason) { skip(about, reason.text(), .None) } }
+fn count_words(count: Option<i64>) -> str { if count is .Some(own) { value.format.grouped_signed(own) } else { value.missing.BLANK.clone() } }
+priv fn experience_words(about: str, own: facts.land.ExperienceRead) -> (str, bool) needs { value.missing.Met } {
+    let .Some(now) = own.whole else {
+        tell_why(about, own.raw)
+        return (value.missing.BLANK.clone(), true)
+    }
+    if !own.at_max { if own.required_whole is .Some(goal) { return ("${value.format.grouped_signed(now)} / ${value.format.grouped_signed(goal)}", false) } }
+    (value.format.grouped_signed(now), false)
+}
+priv fn experience_spoken(own: facts.land.ExperienceRead, figure: str) -> str {
+    let .Some(now) = own.exact_text else { return figure.clone() }
+    if own.at_max { return "$now XP, at the highest skill level" }
+    if own.required_exact_text is .Some(goal) { "$now / $goal XP" } else { "$now XP" }
+}
+priv fn service_words(start: facts.land.ServiceStartRead) -> (str, bool) needs { value.missing.Met } {
+    match start {
+        .Since(hour) => (value.date.format_day(hour), false)
+        .Before(hour) => ("Before ${value.date.format_day(hour)}", false)
+        .Unknown(why) => { skip(IN_SERVICE, why.text(), .None); (value.missing.BLANK.clone(), true) }
+    }
+}
+priv fn led_words(own: facts.land.AssignmentEntry) -> str {
+    let start = value.date.format_day(own.start)
+    let .Some(end) = own.end else { return if own.after_gap { "first seen $start, after a gap" } else { "since $start" } }
+    if own.after_gap { "after a gap, $start – ${value.date.format_day(end)}" } else { "$start – ${value.date.format_day(end)}" }
+}
+
+// Sections.
+
+/// Where the next thing of a column goes.
+@derive(Copy)
+priv struct CareerColumn { x0: f32, x1: f32, y: f32 }
+priv fn CareerColumn.width(col: CareerColumn) -> f32 { (col.x1 - col.x0).max(0.0) }
+
+/// The heading of a section. Answers whether what belongs to it is shown.
+priv fn fold_head(mut plan: Plan, mut col: CareerColumn, part: draw.acts.DossierPart, title: str, count: Option<u64>, shut: [draw.acts.DossierPart], cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let high = c.dossier_fold_height
+    let act: draw.acts.DetailAct = .Unfold(part)
+    let key = career_key(act)
+    plan.rule(draw.marks.Key.of(("leader dossier fold rule", std.arena.Ordinal.index(part).to_u8())), col.x0, col.x1, col.y, cx)
+    let inset = half(c.dossier_icon_gap)
+    let rect = draw.marks.Rect.of(col.x0 - inset, col.y, col.x1 + inset, col.y + high)
+    let is_open = shut.find_index({ own => own == part }) is .None
+    plan.band(key, rect, act, cx)
+    let side = cx.styles.frame.chevron_size
+    let from = col.x1 - side
+    plan.icon(key.child("chevron"), draw.marks.Rect.of(from, col.y + half(high - side), col.x1, col.y + half(high + side)), if is_open { .ChevronDown } else { .ChevronRight }, .TextTertiary)
+    let counted: str = if count is .Some(own) { value.format.grouped(own) } else { "" }
+    let reserve: f32 = if counted.is_empty() { 0.0 } else { cx.width(counted, .Data) + c.dossier_icon_gap }
+    let used = plan.words(key, title, .BodyStrong, .TextPrimary, col.x0, col.y, high, .Some((from - col.x0 - reserve - c.dossier_icon_gap).max(0.0)), cx)
+    if !counted.is_empty() { let _ = plan.words(key.child("count"), counted, .Data, .TextTertiary, col.x0 + used + c.dossier_icon_gap, col.y, high, .None, cx) }
+    plan.ring(key, rect, act)
+    plan.say(act, .Button, title, .Some(if is_open { "expanded" } else { "collapsed" }), rect, true, .Some(is_open))
+    col.y += high
+    is_open
+}
+/// A single line in a section: that there is nothing, or a blank where it isn't known.
+priv fn lone_line(mut plan: Plan, mut col: CareerColumn, key: draw.marks.Key, about: str, words: str, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let high = c.dossier_fact_height
+    if !words.is_empty() { let _ = plan.words(key, words, .Label, .TextSecondary, col.x0, col.y, high, .None, cx) }
+    plan.say(.Body, .ListItem, about, .Some(words.clone()), draw.marks.Rect.of(col.x0, col.y, col.x1, col.y + high), false)
+    col.y += high + c.dossier_tile_row_gap
+}
+priv fn put_traits(mut plan: Plan, mut col: CareerColumn, dossier: facts.land.CommanderDossier, shut: [draw.acts.DossierPart], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let count: Option<u64> = if dossier.traits is .Ok(own) { .Some(own.len()) } else { .None }
+    if !fold_head(mut plan, mut col, .Traits, TRAITS, count, shut, cx) { return }
+    match dossier.traits {
+        .Err(why) => {
+            skip(TRAITS, why.text(), .None)
+            lone_line(mut plan, mut col, draw.marks.Key.of("leader dossier traits missing"), TRAITS, value.missing.BLANK, cx)
+        }
+        .Ok(traits) => {
+            if traits.is_empty() { return lone_line(mut plan, mut col, draw.marks.Key.of("leader dossier no traits"), TRAITS, NONE_HELD, cx) }
+            // As many beside each other as have room, and all of the width for them.
+            let gap = half(c.dossier_column_gap)
+            let across = std.num.max(((col.width() + gap) / (c.dossier_tile_width + gap)).floor().to_u64(), 1)
+            let tile = (col.width() - gap * (across.to_f32() - 1.0)) / across.to_f32()
+            let high = c.dossier_tile_height
+            for i in 0..traits.len() {
+                let (x, y) = (col.x0 + (tile + gap) * (i % across).to_f32(), col.y + (high + c.dossier_tile_row_gap) * (i / across).to_f32())
+                let icon = draw.marks.Rect.of(x, y, x + c.dossier_trait_icon_width, y + c.dossier_trait_icon_height)
+                plan.picture(draw.marks.Key.of(("leader dossier trait art", i)), icon, traits[i].art, cx.space(.Hair))
+                let (name, is_missing) = career_text(TRAITS, traits[i].name)
+                let from = icon.x1 + c.dossier_icon_gap
+                let _ = plan.words(draw.marks.Key.of(("leader dossier trait", i)), name, .Label, if is_missing { .TextTertiary } else { .TextSecondary }, from, y, high, .Some((x + tile - from).max(0.0)), cx)
+                plan.say(.Body, .ListItem, name, .Some(traits[i].date.detail_label()), draw.marks.Rect.of(x, y, x + tile, y + high), false)
+            }
+            let rows = ((traits.len() + across - 1) / across).to_f32()
+            col.y += rows * high + (rows - 1.0).max(0.0) * c.dossier_tile_row_gap + c.dossier_fold_pad
+        }
+    }
+}
+/// What is said of a trait in training.
+priv struct TrainingSaid { name: str, is_unnamed: bool, figure: str, is_unknown: bool }
+priv fn put_training(mut plan: Plan, mut col: CareerColumn, dossier: facts.land.CommanderDossier, shut: [draw.acts.DossierPart], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let count: Option<u64> = if dossier.training is .Ok(own) { .Some(own.len()) } else { .None }
+    if !fold_head(mut plan, mut col, .Training, TRAIT_EXPERIENCE, count, shut, cx) { return }
+    match dossier.training {
+        .Err(why) => {
+            skip(TRAIT_EXPERIENCE, why.text(), .None)
+            lone_line(mut plan, mut col, draw.marks.Key.of("leader dossier training missing"), TRAIT_EXPERIENCE, value.missing.BLANK, cx)
+        }
+        .Ok(traits) => {
+            if traits.is_empty() { return lone_line(mut plan, mut col, draw.marks.Key.of("leader dossier no training"), TRAIT_EXPERIENCE, NONE_HELD, cx) }
+            let (high, gap, side) = (c.dossier_band_height, c.dossier_icon_gap, c.dossier_trait_icon_width)
+            let said: Vec<TrainingSaid> = []
+            let figures: f32 = 0.0
+            let names: f32 = 0.0
+            for own in traits {
+                let (name, is_unnamed) = career_text(TRAIT_EXPERIENCE, own.name)
+                let (figure, is_unknown) = experience_words(name, own.experience)
+                figures = figures.max(cx.width(figure, .DataStrong))
+                names = names.max(cx.width(name, .Body))
+                said.push(TrainingSaid { name, is_unnamed, figure, is_unknown })
+            }
+            // The bars begin and end below each other.
+            let named = names.min((col.width() - side - figures - gap - gap - gap).max(0.0) * c.dossier_name_ratio)
+            for i in 0..traits.len() {
+                let y = col.y
+                let icon = draw.marks.Rect.of(col.x0, y + half(high - c.dossier_trait_icon_height), col.x0 + side, y + half(high + c.dossier_trait_icon_height))
+                plan.picture(draw.marks.Key.of(("leader dossier training art", i)), icon, traits[i].art, cx.space(.Hair))
+                let from = icon.x1 + gap
+                let _ = plan.words(draw.marks.Key.of(("leader dossier training", i)), said[i].name, .Body, if said[i].is_unnamed { .TextTertiary } else { .TextPrimary }, from, y, high, .Some(named), cx)
+                let bar = from + named + gap
+                plan.bar(draw.marks.Key.of(("leader dossier training bar", i)), draw.marks.Rect.of(bar, y + half(high - c.dossier_bar_height), (col.x1 - figures - gap).max(bar), y + half(high + c.dossier_bar_height)), traits[i].experience.progress, cx)
+                let _ = plan.words_to(draw.marks.Key.of(("leader dossier training figure", i)), said[i].figure, .DataStrong, if said[i].is_unknown { .TextTertiary } else { .TextPrimary }, col.x1, y, high, cx)
+                plan.say(.Body, .ListItem, said[i].name, .Some(experience_spoken(traits[i].experience, said[i].figure)), draw.marks.Rect.of(col.x0, y, col.x1, y + high), false)
+                col.y += high
+            }
+            col.y += half(c.dossier_fold_pad)
+        }
+    }
+}
+/// A line of the service: what it is about, what it says, and whether that is missing.
+priv struct ServiceLine { label: str, words: str, is_missing: bool = false }
+priv fn service_lines(dossier: facts.land.CommanderDossier) -> Vec<ServiceLine> needs { value.missing.Met } {
+    let (start, is_unknown) = service_words(dossier.service_start)
+    let lines: Vec<ServiceLine> = [ServiceLine { label: IN_SERVICE.clone(), words: start, is_missing: is_unknown }]
+    if dossier.assignments.current_missing is .Some(why) {
+        skip(COMMAND, why.text(), .None)
+        lines.push(ServiceLine { label: COMMAND.clone(), words: value.missing.BLANK.clone(), is_missing: true })
+    } else if dossier.assignments.current.is_empty() { lines.push(ServiceLine { label: COMMAND.clone(), words: NONE_HELD.clone() }) } else {
+        for own in dossier.assignments.current {
+            let (name, is_missing) = career_text(COMMAND, own.name)
+            lines.push(ServiceLine { label: COMMAND.clone(), words: name, is_missing })
+            lines.push(ServiceLine { label: "Commanding Since", words: value.date.format_day(own.start) })
+        }
+    }
+    for own in dossier.assignments.past {
+        let (name, is_missing) = career_text("Earlier Command", own.name)
+        lines.push(ServiceLine { label: name, words: led_words(own), is_missing })
+    }
+    lines
+}
+priv fn put_service(mut plan: Plan, mut col: CareerColumn, dossier: facts.land.CommanderDossier, shut: [draw.acts.DossierPart], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    if !fold_head(mut plan, mut col, .Service, "Service", .None, shut, cx) { return }
+    let lines = service_lines(dossier)
+    let high = c.detail_row_height
+    for i in 0..lines.len() {
+        let y = col.y
+        let wide = cx.width(lines[i].words, .Body)
+        let is_beside = wide + c.dossier_icon_gap + cx.width(lines[i].label, .Body) <= col.width()
+        let (x, top) = if is_beside { (col.x1 - wide, y) } else { (col.x0, y + high) }
+        let _ = plan.words(draw.marks.Key.of(("leader dossier fact", i)), lines[i].label, .Body, .TextSecondary, col.x0, y, high, .Some(col.width()), cx)
+        let _ = plan.words(draw.marks.Key.of(("leader dossier fact value", i)), lines[i].words, .Body, if lines[i].is_missing { .TextTertiary } else { .TextPrimary }, x, top, high, .Some(col.width()), cx)
+        col.y = top + high
+        plan.say(.Body, .ListItem, lines[i].label, .Some(lines[i].words.clone()), draw.marks.Rect.of(col.x0, y, col.x1, col.y), false)
+    }
+    col.y += c.dossier_fold_pad
+}
+
+// What is always there.
+
+/// Battles, won and lost, from the right edge. Answers where they begin.
+priv fn put_record(mut plan: Plan, combat: facts.land.CombatRecordRead, x1: f32, y: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let high = c.dossier_row_height
+    let fought = whole_of(combat.fought)
+    if fought is .None { tell_why("Battles", combat.fought) }
+    let left = x1
+    let counts: [Option<i64>; 3] = [whole_of(combat.lost), whole_of(combat.won), fought]
+    let names: [str; 3] = ["Lost", "Won", "Battles"]
+    for i in 0..counts.len() {
+        let key = draw.marks.Key.of(("leader dossier record", i))
+        let is_known = counts[i].is_some()
+        let end = left - plan.words_to(key.child("label"), names[i], .Label, .TextTertiary, left, y, high, cx) - c.dossier_word_gap
+        let shown = count_words(counts[i])
+        let from = end - plan.words_to(key, shown, .LabelStrong, if is_known { .TextPrimary } else { .TextTertiary }, end, y, high, cx)
+        plan.say(.Body, .ListItem, names[i], .Some(shown), draw.marks.Rect.of(from, y, left, y + high), false)
+        left = from - c.dossier_skill_gap
+    }
+    left
+}
+/// The four skills with their signs, from the right edge. Answers where they begin.
+priv fn put_skills(mut plan: Plan, dossier: facts.land.CommanderDossier, x1: f32, y: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let high = c.dossier_name_height
+    let left = x1
+    for back in 0..dossier.components.len() {
+        let i = dossier.components.len() - 1 - back
+        let own: view facts.land.SkillComponent = dossier.components[i]
+        let key = draw.marks.Key.of(("leader dossier skill", i))
+        let points = whole_of(own.figure)
+        if points is .None { tell_why(own.label, own.figure) }
+        let shown = count_words(points)
+        let end = left - plan.words_to(key, shown, .FigureStrong, if points.is_some() { .TextPrimary } else { .TextTertiary }, left, y, high, cx) - c.dossier_word_gap
+        let icon = draw.marks.Rect.of(end - c.dossier_skill_icon_width, y + half(high - c.dossier_skill_icon_height), end, y + half(high + c.dossier_skill_icon_height))
+        plan.picture(key.child("icon"), icon, .Some(facts.shared.sprite("GFX_trait_${std.text.ascii_lower_str(own.label)}", own.label)), cx.space(.Hair))
+        let whole = draw.marks.Rect.of(icon.x0, y, left, y + high)
+        plan.hints.push((whole, own.label.clone()))
+        plan.say(.Body, .ListItem, own.label, .Some(shown), whole, false)
+        left = icon.x0 - c.dossier_skill_gap
+    }
+    left
+}
+/// The commander himself. Answers where it ends.
+priv fn put_hero(mut plan: Plan, dossier: facts.land.CommanderDossier, country: Option<str>, x0: f32, x1: f32, top: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let portrait = draw.marks.Rect.of(x0, top, x0 + c.dossier_portrait_width, top + c.dossier_portrait_height)
+    plan.picture(draw.marks.Key.of("leader dossier portrait"), portrait, dossier.portrait, cx.radius(c.control_radius))
+    let pictured: Option<str> = .None
+    if dossier.portrait_missing is .None { if dossier.portrait is .Some(art) { pictured = .Some(art.short.clone()) } }
+    plan.say(.Body, .Image, "Portrait", pictured, portrait, false)
+
+    let (gap, high, name_high) = (c.dossier_skill_gap, c.dossier_row_height, c.dossier_name_height)
+    // In a narrow window the figures stand below the portrait.
+    let stats = if x1 - x0 < (c.dossier_tile_width + c.dossier_portrait_width + gap) * 2.0 { portrait.y1 + c.dossier_word_gap } else { top }
+    let skills = stats + half(c.dossier_portrait_height - name_high - high)
+    let record_from = put_record(mut plan, dossier.combat, x1, skills + name_high, cx)
+    let skills_from = put_skills(mut plan, dossier, x1, skills, cx)
+    let right = x1.min(skills_from.min(record_from) + gap)
+    if whole_of(dossier.skill) is .Some(skill) {
+        let level = draw.marks.Rect.of(right - gap - c.dossier_level_width, stats, right - gap, stats + c.dossier_level_height)
+        plan.picture(draw.marks.Key.of("leader dossier level"), level, .Some(facts.shared.sprite("GFX_land_battle_leader_skill_bg", "")), cx.space(.Hair))
+        plan.words_amid(draw.marks.Key.of("leader dossier level value"), "$skill", .FigureStrong, .FillInkLight, level.with_y(level.y0, level.y0 + level.height() * c.dossier_level_face_ratio), cx)
+        let spoken: str = if whole_of(dossier.max_skill) is .Some(most) { "$skill / $most" } else { "$skill" }
+        plan.hints.push((level, "Skill · $spoken"))
+        plan.say(.Body, .ListItem, "Skill", .Some(spoken), level, false)
+        right = level.x0
+    } else { tell_why("Skill", dossier.skill) }
+
+    let from = portrait.x1 + gap
+    let wide = ((if stats > top { x1 } else { right - gap }) - from).max(0.0)
+    let y = if dossier.status is .Some(_) { top } else { skills - stats + top }
+    let (rank, has_no_rank) = career_text("Rank", dossier.rank)
+    let (name, _) = career_text("Commander", dossier.name)
+    plan.say(.Body, .ListItem, "Commander", .Some(name), portrait, false)
+    let _ = plan.words(draw.marks.Key.of("leader dossier rank"), rank, .BodyStrong, if has_no_rank { .Missing } else { .TextPrimary }, from, y, name_high, .Some(wide), cx)
+    plan.say(.Body, .ListItem, "Rank", .Some(rank), draw.marks.Rect.of(from, y, from + wide, y + name_high), false)
+    y += name_high
+    let (land, is_nowhere): (str, bool) = if country is .Some(own) { (own.clone(), false) } else { career_text("Country", dossier.country) }
+    let x = from
+    if dossier.flag is .Some(flag) {
+        let at = y + half(high - c.dossier_flag_height)
+        plan.picture(draw.marks.Key.of("leader dossier flag"), draw.marks.Rect.of(x, at, x + c.dossier_flag_width, at + c.dossier_flag_height), .Some(flag.clone()), cx.space(.Hair))
+        x += c.dossier_flag_width + c.dossier_word_gap
+    }
+    let _ = plan.words(draw.marks.Key.of("leader dossier country"), land, .Body, if is_nowhere { .Missing } else { .TextSecondary }, x, y, high, .Some((from + wide - x).max(0.0)), cx)
+    plan.say(.Body, .ListItem, "Country", .Some(land), draw.marks.Rect.of(from, y, from + wide, y + high), false)
+    y += high
+    if dossier.status is .Some(status) {
+        let dot = cx.styles.frame.live_dot_size
+        let at = y + half(high - dot)
+        plan.box(draw.marks.Key.of("leader dossier status dot"), draw.marks.Rect.of(from, at, from + dot, at + dot), cx.ink(.Accent), half(dot))
+        let offset = dot + c.dossier_word_gap
+        let _ = plan.words(draw.marks.Key.of("leader dossier status"), status, .Label, .TextSecondary, from + offset, y, high, .Some((wide - offset).max(0.0)), cx)
+        plan.say(.Body, .Label, "Status", .Some(status.clone()), draw.marks.Rect.of(from, y, from + wide, y + high), false)
+        y += high
+    }
+    y.max(portrait.y1).max(stats + c.dossier_level_height)
+}
+priv fn put_experience(mut plan: Plan, own: facts.land.ExperienceRead, x0: f32, x1: f32, y: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let high = c.dossier_band_height
+    plan.rule(draw.marks.Key.of("leader dossier experience rule"), x0, x1, y, cx)
+    let key = draw.marks.Key.of("leader dossier experience")
+    let word = plan.words(key.child("label"), EXPERIENCE, .Label, .TextSecondary, x0, y, high, .None, cx)
+    let (figure, is_missing) = experience_words(EXPERIENCE, own)
+    let wide = plan.words_to(key, figure, .DataStrong, if is_missing { .TextTertiary } else { .TextPrimary }, x1, y, high, cx)
+    let gap = half(c.dossier_column_gap)
+    let from = x0 + word + gap
+    plan.bar(key.child("bar"), draw.marks.Rect.of(from, y + half(high - c.dossier_bar_height), (x1 - wide - gap).max(from), y + half(high + c.dossier_bar_height)), own.progress, cx)
+    plan.say(.Body, .ListItem, EXPERIENCE, .Some(experience_spoken(own, figure)), draw.marks.Rect.of(x0, y, x1, y + high), false)
+    y + high
+}
+
+/// A whole career from `y` on. Answers where it ends.
+fn put_career(mut plan: Plan, dossier: facts.land.CommanderDossier, country: Option<str>, shut: [draw.acts.DossierPart], columns: settings.choices.DossierColumns, x0: f32, x1: f32, y: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let under = put_hero(mut plan, dossier, country, x0, x1, y, cx) + c.dossier_pad_top
+    let start = put_experience(mut plan, dossier.experience, x0, x1, under, cx)
+    if columns is .One {
+        let col = CareerColumn { x0, x1, y: start }
+        put_traits(mut plan, mut col, dossier, shut, cx)
+        put_training(mut plan, mut col, dossier, shut, cx)
+        put_service(mut plan, mut col, dossier, shut, cx)
+        return col.y
+    }
+    let (middle, gap) = (half(x0 + x1), half(c.dossier_column_gap))
+    let left = CareerColumn { x0, x1: middle - gap, y: start }
+    let right = CareerColumn { x0: middle + gap, x1, y: start }
+    put_traits(mut plan, mut left, dossier, shut, cx)
+    put_training(mut plan, mut right, dossier, shut, cx)
+    // The service goes below the shorter one.
+    if left.y < right.y { put_service(mut plan, mut left, dossier, shut, cx) } else { put_service(mut plan, mut right, dossier, shut, cx) }
+    left.y.max(right.y)
+}

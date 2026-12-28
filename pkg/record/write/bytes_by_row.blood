@@ -1,0 +1,289 @@
+/// Changes of a bytes column by row: as edits, as numbers of a dictionary, as xors or as patches, whichever comes out shortest.
+/// All but the edits need the snapshot that the run stands behind.
+namespace record.write
+
+const BYTES_EDITS: u8 = 0
+const BYTES_DICTIONARY: u8 = 1
+const BYTES_XORS: u8 = 2
+const BYTES_PATCHES: u8 = 3
+
+/// The fewest changes that are worth it.
+const SORTED_BYTES: u64 = 16
+/// The most memory that patches, or the different values, may take while the forms are compared.
+const MOST_KEPT: u64 = 33_554_432
+/// How many values are looked at before a dictionary may be given up.
+const DICTIONARY_TRIAL: u64 = 256
+
+/// The new value that an edit makes of the one before.
+fn apply_edit(before: [u8], edit: [u8], mut out: Vec<u8>) {
+    let at: u64 = 0
+    let front = own_varint(edit, mut at)
+    let back = own_varint(edit, mut at)
+    let length = own_varint(edit, mut at)
+    out.clear()
+    out.push_bytes(before[..front])
+    out.push_bytes(edit[at..at + length])
+    out.push_bytes(before[before.len() - back..])
+}
+
+/// The edit of every change, by its place in the run. A change without a value has none.
+priv fn ChangeRun.edit_pieces(run: ChangeRun) -> Vec<Piece> {
+    let pieces: Vec<Piece> = Vec.with_capacity(run.rows.len())
+    let from: u64 = 0
+    for at in 0..run.rows.len() {
+        let piece = if run.state(at) == .Value { edit_at(run.edits, from) } else { Piece { from, length: 0 } }
+        pieces.push(piece)
+        from += piece.length
+    }
+    pieces
+}
+
+/// A run by row together with its edits and with the cells it starts from.
+struct BytesByRow {
+    sorted: ByRow
+    /// In the order of the rows, like the lists of `sorted`.
+    edits: Vec<Piece>
+    heap: std.bytes.Bytes
+    opening: Option<record.file.Plane>
+}
+
+priv fn BytesByRow.edit(run: BytesByRow, at: u64) -> [u8] from { run } { run.edits[at].of(run.heap) }
+
+/// The bytes that a row held before its first change.
+priv fn BytesByRow.start(run: BytesByRow, row: u32, mut value: Vec<u8>) {
+    value.clear()
+    if run.opening is .Some(plane) { value.push_bytes(plane.bytes(row.to_u64())) }
+}
+
+/// Goes through every new value of some rows, together with the one before and the edit between them.
+@inline
+priv fn BytesByRow.each_value(run: BytesByRow, rows: [RowRun], visit: ([u8], [u8], [u8]) -> ()) {
+    let (before, next): (Vec<u8>, Vec<u8>) = ([], [])
+    for row in rows {
+        run.start(row.row, mut before)
+        for at in row.from..row.from + row.count {
+            if run.sorted.states[at] != .Value {
+                before.clear()
+                continue
+            }
+            apply_edit(before, run.edit(at), mut next)
+            visit(before, next, run.edit(at))
+            std.mem.swap(mut before, mut next)
+        }
+    }
+}
+
+/// Counts of all new values, from which the shortest form is reckoned.
+struct Trial {
+    values: u64
+    edit_bytes: u64
+    /// Values as long as the one before that a xor may stand for.
+    xors: u64
+    xor_bytes: u64
+    xor_changed: u64
+    patch_bytes: u64
+    /// Every patch, as long as they take little memory.
+    patches: Vec<Piece>
+    patch_heap: std.bytes.Bytes
+    keeps_patches: bool
+    /// Every different value, as long as there are few.
+    distinct: Distinct
+    value_heap: std.bytes.Bytes
+    numbers: Vec<u32>
+    keeps_values: bool
+}
+
+priv fn Trial.of(run: BytesByRow) -> Trial {
+    let trial = Trial {
+        values: 0, edit_bytes: 0, xors: 0, xor_bytes: 0, xor_changed: 0, patch_bytes: 0, patches: [], patch_heap: std.bytes.Bytes.new(), keeps_patches: true
+        distinct: Distinct.new(), value_heap: std.bytes.Bytes.new(), numbers: [], keeps_values: true
+    }
+    let patcher = Patcher.new()
+    run.each_value(run.sorted.runs) { before, next, edit => trial.count(before, next, edit, mut patcher) }
+    trial
+}
+
+priv fn Trial.count(mut trial: Trial, before: [u8], next: [u8], edit: [u8], mut patcher: Patcher) {
+    trial.values += 1
+    trial.edit_bytes += edit.len()
+    if fits_xor(before, next) {
+        trial.xors += 1
+        trial.xor_bytes += next.len()
+        for i in 0..next.len() {
+            if before[i] != next[i] { trial.xor_changed += 1 }
+        }
+    }
+    let from = trial.patch_heap.len()
+    patcher.push(before, next, edit, mut trial.patch_heap)
+    let length = trial.patch_heap.len() - from
+    trial.patch_bytes += length
+    if trial.keeps_patches && trial.patch_heap.len() <= MOST_KEPT {
+        trial.patches.push(Piece { from, length })
+    } else {
+        trial.keeps_patches = false
+        trial.patches.clear()
+        trial.patch_heap = std.bytes.Bytes.new()
+    }
+    if trial.keeps_values { trial.keep(next) }
+}
+
+/// Numbers a value. Gives the numbers up when most values are new ones, or when they take much memory.
+priv fn Trial.keep(mut trial: Trial, next: [u8]) {
+    let from = trial.value_heap.len()
+    trial.value_heap.push_bytes(next)
+    let known = trial.distinct.len()
+    let number = trial.distinct.add(trial.value_heap, Piece { from, length: next.len() })
+    if trial.distinct.len() == known { trial.value_heap.truncate(from) }
+    trial.numbers.push(number)
+    let bytes = trial.value_heap.len() + 2 * trial.distinct.len()
+    if (trial.values >= DICTIONARY_TRIAL && trial.distinct.len() * 2 > trial.values) || bytes > MOST_KEPT {
+        trial.keeps_values = false
+        trial.distinct = Distinct.new()
+        trial.value_heap = std.bytes.Bytes.new()
+        trial.numbers.clear()
+    }
+}
+
+@inline
+priv fn fits_xor(before: [u8], next: [u8]) -> bool { before.len() == next.len() && next.len() >= 1 && next.len() <= record.file.MAX_XOR_LENGTH }
+
+/// The shortest form, and the dictionary when it is that.
+priv fn Trial.best(trial: Trial) -> (u8, Option<Sorted>) {
+    if trial.values < FEW { return (BYTES_EDITS, .None) }
+    let least = trial.edit_bytes * 92 / 100
+    let none = std.u64.MAX
+    let many = trial.values >= SORTED_BYTES
+    let pays = many && trial.xors * 10 >= trial.values * 8 && trial.xor_bytes > 0 && trial.xor_changed * 100 <= trial.xor_bytes * 35
+    let xors = if pays { trial.xor_changed + trial.values * 2 } else { none }
+    let dictionary = none
+    let sorted: Option<Sorted> = .None
+    if many && trial.keeps_values && trial.distinct.len() * 2 < trial.values {
+        let entries = trial.distinct.sorted(trial.value_heap)
+        let size = entries.size(trial.value_heap) + trial.values * std.num.min(varint_size(entries.pieces.len()), 2)
+        if size < least {
+            dictionary = size
+            sorted = .Some(move entries)
+        }
+    }
+    let patches = if trial.patch_bytes < least { trial.patch_bytes } else { none }
+    let best = std.num.min(xors, std.num.min(dictionary, patches))
+    if best == none { return (BYTES_EDITS, .None) }
+    if dictionary == best { return (BYTES_DICTIONARY, move sorted) }
+    (if xors == best { BYTES_XORS } else { BYTES_PATCHES }, .None)
+}
+
+/// Writes a bytes column's changes by row, or nothing when they are few or far apart.
+fn ChangeRun.push_bytes_by_row(run: ChangeRun, move opening: Option<record.file.Plane>, mut out: std.bytes.Bytes) -> bool {
+    let count = run.rows.len()
+    if count < SORTED_BYTES { return false }
+    let sorted = run.by_row()
+    let rows = sorted.runs.len()
+    if (opening is .None && count < rows * 2) || sorted.is_scattered() { return false }
+    let pieces = run.edit_pieces()
+    let by_row = BytesByRow { edits: [pieces[place.to_u64()] for place in sorted.places], sorted, heap: run.edits.clone(), opening }
+    let trial: Option<Trial> = if by_row.opening is .Some(_) { .Some(Trial.of(by_row)) } else { .None }
+    let (form, entries): (u8, Option<Sorted>) = if trial is .Some(held) { held.best() } else { (BYTES_EDITS, .None) }
+    if form == BYTES_EDITS && count < rows * 2 { return false }
+    out.push_byte(BY_ROW_BYTES)
+    out.push_byte(form)
+    if entries is .Some(held) {
+        if trial is .Some(kept) { held.push(mut out, kept.value_heap) }
+    }
+    let bodies: Vec<ChunkBody> = Vec.with_capacity(by_row.sorted.chunks())
+    let next: u64 = 0
+    // How many values the chunks before held.
+    let value: u64 = 0
+    for chunk in 0..by_row.sorted.chunks() {
+        let runs = by_row.sorted.runs_in(chunk, mut next)
+        let body = std.bytes.Bytes.new()
+        if !runs.is_empty() {
+            by_row.push_head(mut body, runs, chunk, run.after)
+            match form {
+                BYTES_EDITS => by_row.push_edits(mut body, runs)
+                BYTES_XORS => by_row.push_xors(mut body, runs)
+                _ => if trial is .Some(held) {
+                    if form == BYTES_PATCHES { by_row.push_patches(mut body, runs, held, mut value) } else if entries is .Some(places) { by_row.push_numbers(mut body, runs, held, places, mut value) }
+                }
+            }
+        }
+        bodies.push(ChunkBody { changes: count_of(runs), bytes: body.into_vec() })
+    }
+    push_bodies(mut out, bodies)
+    true
+}
+
+/// Writes the rows, states and hours of a chunk.
+priv fn BytesByRow.push_head(run: BytesByRow, mut out: std.bytes.Bytes, runs: [RowRun], chunk: u64, after: i32) {
+    push_row_runs(mut out, runs, chunk)
+    let states = run.sorted.states_of(runs)
+    push_flagged_marks(mut out, states)
+    for i in 0..states.len() {
+        if states[i] == .Missing { record.codec.push_zigzag(mut out, run.sorted.steps[runs[0].from + i]) }
+    }
+    push_row_hours(mut out, runs, run.sorted.hours, after)
+}
+
+priv fn BytesByRow.push_edits(run: BytesByRow, mut out: std.bytes.Bytes, runs: [RowRun]) {
+    for row in runs {
+        for at in row.from..row.from + row.count { out.push_bytes(run.edit(at)) }
+    }
+}
+
+/// Writes the number of each value in the dictionary, as the step from the row's number before.
+priv fn BytesByRow.push_numbers(run: BytesByRow, mut out: std.bytes.Bytes, runs: [RowRun], trial: Trial, entries: Sorted, mut value: u64) {
+    for row in runs {
+        let before: i64 = 0
+        for at in row.from..row.from + row.count {
+            if run.sorted.states[at] != .Value { continue }
+            let number = entries.places[trial.numbers[value].to_u64()].to_i64()
+            record.codec.push_zigzag(mut out, number - before)
+            before = number
+            value += 1
+        }
+    }
+}
+
+priv fn BytesByRow.push_patches(run: BytesByRow, mut out: std.bytes.Bytes, runs: [RowRun], trial: Trial, mut value: u64) {
+    if !trial.keeps_patches {
+        let patcher = Patcher.new()
+        return run.each_value(runs) { before, next, edit => patcher.push(before, next, edit, mut out) }
+    }
+    for row in runs {
+        for at in row.from..row.from + row.count {
+            if run.sorted.states[at] != .Value { continue }
+            out.push_bytes(trial.patches[value].of(trial.patch_heap))
+            value += 1
+        }
+    }
+}
+
+/// Writes what each value changes of the one before, byte by byte: values of one length together, first their first bytes. Values
+/// of another length than the one before are written whole.
+priv fn BytesByRow.push_xors(run: BytesByRow, mut out: std.bytes.Bytes, runs: [RowRun]) {
+    let lengths: Vec<u64> = []
+    let whole = std.bytes.Bytes.new()
+    let by_length: Vec<Vec<u8>> = []
+    run.each_value(runs) { before, next, _edit =>
+        if fits_xor(before, next) {
+            out.push_byte(0)
+            lengths.push(next.len())
+            while by_length.len() <= next.len() { by_length.push([]) }
+            for i in 0..next.len() { by_length[next.len()].push(before[i] ^ next[i]) }
+        } else {
+            out.push_byte(1)
+            push_blob(mut whole, next)
+        }
+    }
+    for length in lengths { record.codec.push_varint_u64(mut out, length) }
+    for length in 1..by_length.len() {
+        let bytes = by_length[length]
+        for lane in 0..length {
+            let at = lane
+            while at < bytes.len() {
+                out.push_byte(bytes[at])
+                at += length
+            }
+        }
+    }
+    out.push_bytes(whole)
+}

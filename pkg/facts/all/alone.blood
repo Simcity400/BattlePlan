@@ -1,0 +1,238 @@
+/// One battle out of its own rows and hours. The findings about battles go through every row of every run, 80 s for three years that nobody has treated yet, and a window that somebody opens asks for one of them.
+///
+/// A load begins a run, and each run dates a battle that it finds going on by its own first hour, so one that was on at a load has another key behind it. In which runs it was fought is seen by the number of its
+/// combat in the few hours around each load (`battle_edge.blood`), from whichever key somebody has. Whether two runs saw the same battle is not decided here but where the lists have it from: `Dataset.join_log`.
+namespace facts.all
+
+/// The findings of the runs that have a part in a battle, by the places of the runs in the recording, and the line from the first of these runs on: what `pages` and `page_names` are given. Only the rows of
+/// this battle are those of the whole finding; of others the page must not be asked. `hours`: how many had to be gone through. `parts`: in how many runs it may have been fought. More than one have to be put
+/// together before a page is asked.
+pub struct BattleAlone { pub found: Vec<Found>, pub line: record.hour.Line, pub hours: u64, pub parts: u64 }
+/// The battle that is asked for.
+@derive(Copy)
+pub enum BattleKey { Land(game.model.battle_link.LandBattleKey), Naval(game.model.battle_link.NavalBattleKey) }
+/// Its combat and the hour in which it began, or nothing for one that is known from its result alone: nobody saw it fought.
+fn BattleKey.fought(key: BattleKey) -> Option<(u64, i32)> {
+    match key {
+        .Land(own) => if own.result_only_hour is .None { .Some((own.combat, own.start_hour)) } else { .None }
+        .Naval(.Live { combat, first_hour }) => .Some((combat, first_hour))
+        .Naval(.Result { .. }) => .None
+    }
+}
+/// The key that it has in a run that dates it by this hour.
+fn BattleKey.dated(key: BattleKey, start: i32) -> BattleKey {
+    match key {
+        .Land(own) => .Land(game.model.battle_link.LandBattleKey { start_hour: start, ..own })
+        .Naval(.Live { combat, .. }) => .Naval(.Live { combat, first_hour: start })
+        .Naval(own) => .Naval(own)
+    }
+}
+/// The runs of a line that somebody asks at an hour.
+struct RunsAsked { on: view record.file.Recording, runs: view Vec<facts.kit.RunHours>, hour: i32 }
+fn RunsAsked.run(asked: RunsAsked, at: u64) -> Option<view record.file.Run> from { asked } { asked.on.run(asked.runs[at].run) }
+/// From the first hour of a run to the last one that the line has of it.
+fn RunsAsked.hours(asked: RunsAsked, run: record.file.Run, at: u64) -> (i32, i32) { (run.directory.first, std.num.max(std.num.min(asked.runs[at].last, asked.hour), asked.runs[at].from)) }
+
+/// What a run told of the battle. `begins`: the hour from which on it was gone through. `is_found_on`: the run found it going on, so that the one before may have it too. `goes_on`: the next one may. `is_over`: no
+/// later hour says more of it.
+@derive(Copy)
+priv struct Fought { begins: i32, is_found_on: bool, goes_on: bool, is_over: bool }
+/// A run in which it was fought. `told`: the first hour in which the run can tell of battles, for one that found it going on.
+@derive(Copy)
+priv struct BattlePart { at: u64, start: i32, told: i32 }
+
+/// A glance goes ahead over the few rows of the battle and says when something was said of it, and only there everything that it tells is gone through, for its own rows. Hours in which something is damaged are told as
+/// far as they can be read, and say so, as in the whole finding.
+///
+/// The findings that a recording holds are not looked at: they tell the same, but to unpack those of 22 years takes 3 s, and the battle's own hours 0.2.
+///
+/// Nothing when the history has no hour up to this one.
+pub fn battle_alone(on: record.file.Recording, key: BattleKey, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<BattleAlone> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    // Any log that has all runs of the line.
+    let runs = runs_of(.LandBattleDetails, line, hour)
+    if runs.is_empty() { return .None }
+    let asked = RunsAsked { on, runs, hour }
+    let out = BattleAlone { found: [Found.nothing(run.directory.run) for run in on.runs], line: line.clone(), hours: 0, parts: 1 }
+    let (first, last, is_over) = if key.fought() is .Some((combat, start)) { out.take_fought(asked, key, combat, start, stop, mut unpacker)? } else { out.take_result(asked, key, stop, mut unpacker)? }
+    for at in first..runs.len() {
+        let place = place_of_run(out.found, runs[at].run)?
+        if !out.found[place].tells(key) { out.take_quiet(asked, at, key.dated(last), is_over, stop, mut unpacker)? }
+    }
+    out.line = record.hour.Line { stretches: [stretch for stretch in line.stretches if runs[first..].any({ own => own.run == stretch.run })], ..line.clone() }
+    .Some(out)
+}
+/// Whether the rows of the battle are there, or that there are none.
+priv fn Found.tells(found: Found, key: BattleKey) -> bool { if key is .Land(_) { found.has(.LandBattles) && found.has(.BattleCourses) } else { found.has(.NavalBattleLinks) && found.has(.NavalBattleDetails) } }
+/// One that somebody saw: from the run that the key names back over the loads to the one that saw it begin, and on to the one in which it was over. Returns the place of the first of them, by which hour the last one
+/// dates it, and whether it is over.
+priv fn BattleAlone.take_fought(mut out: BattleAlone, asked: RunsAsked, key: BattleKey, combat: u64, start: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> (u64, i32, bool) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let is_land = key is .Land(_)
+    let runs: view Vec<facts.kit.RunHours> = asked.runs
+    let home = runs.find_index({ own => std.num.max(own.last, own.from) >= start }) ?? runs.len() - 1
+    // The hour of a load may lie in two runs, and the key says only the hour.
+    if home + 1 < runs.len() && runs[home + 1].from <= start && !(asked.edge(home, combat, is_land, true, stop, mut unpacker)? is .Some(own) && own.start == .Some(start)) {
+        if asked.edge(home + 1, combat, is_land, false, stop, mut unpacker)? is .Some(own) && own.start == .Some(start) { home += 1 }
+    }
+    let told = out.take(asked, home, key, false, stop, mut unpacker)?
+    let parts: Vec<BattlePart> = [BattlePart { at: home, start, told: start }]
+    let own = told
+    while own.is_found_on {
+        let known = parts[0]
+        // A run in which nobody can tell of battles does not say that it was gone.
+        let (at, before): (u64, Option<CombatEdge>) = (known.at, .None)
+        while at > 0 && before is .None { at -= 1; before = asked.edge(at, combat, is_land, true, stop, mut unpacker)? }
+        let .Some(edge) = before else { break }
+        let .Some(since) = edge.start else { break }
+        // The run behind a load tells its battles from its first hour on, also where that is dark.
+        if own.begins > asked.first_of(known.at) { let _ = out.take(asked, known.at, key.dated(known.start), true, stop, mut unpacker)? }
+        own = out.take(asked, at, key.dated(since), false, stop, mut unpacker)?
+        let earlier: Vec<BattlePart> = [BattlePart { at, start: since, told: since }]
+        earlier.append_copy(parts)
+        parts = earlier
+    }
+    own = told
+    while own.goes_on {
+        let (at, next): (u64, Option<CombatEdge>) = (parts[parts.len() - 1].at + 1, .None)
+        while at < runs.len() && next is .None { next = asked.edge(at, combat, is_land, false, stop, mut unpacker)?; at += 1 }
+        let .Some(edge) = next else { break }
+        let .Some(since) = edge.start else { break }
+        own = out.take(asked, at - 1, key.dated(since), true, stop, mut unpacker)?
+        parts.push(BattlePart { at: at - 1, start: since, told: edge.hour })
+    }
+    if !is_land && parts.len() > 1 { for at in 0..parts.len() { out.take_crews(asked, parts, at, combat, stop, mut unpacker)? } }
+    out.parts = parts.len()
+    (parts[0].at, parts[parts.len() - 1].start, own.is_over)
+}
+/// One that is known from its result alone. A battle at sea doesn't say when that was, and stands in every run that lists its result.
+priv fn BattleAlone.take_result(mut out: BattleAlone, asked: RunsAsked, key: BattleKey, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> (u64, i32, bool) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let runs: view Vec<facts.kit.RunHours> = asked.runs
+    let (first, start, until): (u64, i32, i32) = match key {
+        .Land(own) => (runs.find_index({ run => std.num.max(run.last, run.from) >= own.start_hour }) ?? runs.len() - 1, own.start_hour, own.result_only_hour ?? own.start_hour)
+        .Naval(_) => (0, std.i32.MIN, std.i32.MAX)
+    }
+    for at in first..runs.len() { if at == first || runs[at].from <= until { let _ = out.take(asked, at, key, false, stop, mut unpacker)? } }
+    (first, start, false)
+}
+fn RunsAsked.first_of(asked: RunsAsked, at: u64) -> i32 { if asked.run(at) is .Some(run) { run.directory.first } else { asked.runs[at].from } }
+/// What one run has of it. `is_whole`: from the run's first hour on.
+priv fn BattleAlone.take(mut out: BattleAlone, asked: RunsAsked, at: u64, key: BattleKey, is_whole: bool, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Fought needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let nothing = Fought { begins: std.i32.MIN, is_found_on: false, goes_on: false, is_over: false }
+    let (.Some(run), .Some(place)) = (asked.run(at), place_of_run(out.found, asked.runs[at].run)) else { return nothing }
+    let (first, last) = asked.hours(run, at)
+    // From the hour before it began, so that it is seen to begin. The first hours of a run are told with those before them.
+    let earliest = std.num.max(asked.runs[at].from, first)
+    let began: i32 = match key { .Land(own) => own.start_hour, .Naval(.Live { first_hour, .. }) => first_hour, .Naval(.Result { .. }) => std.i32.MIN }
+    let begins = if !is_whole && began.saturating_sub(1) > earliest { began - 1 } else { first }
+    match key {
+        .Land(own) => out.take_land(asked.on, run, place, own, (begins, last), stop, mut unpacker)?
+        .Naval(own) => out.take_naval(asked.on, run, place, own, (begins, last), earliest, stop, mut unpacker)?
+    }
+}
+priv fn BattleAlone.take_land(mut out: BattleAlone, on: record.file.Recording, run: record.file.Run, place: u64, key: game.model.battle_link.LandBattleKey, hours: (i32, i32), stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Fought needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    // Most battles are over in some days, however late somebody looks.
+    let (ahead, is_whole, reach): (Vec<facts.land.BattleGlance>, bool, i32) = ([], true, FIRST_REACH)
+    loop {
+        ahead = [facts.land.BattleGlance.of(key)]
+        let until = std.num.min(hours.0.saturating_add(reach), hours.1)
+        is_whole = gone_through(on, run, (hours.0, until), mut ahead, stop, mut unpacker)?
+        if until == hours.1 { break }
+        if ahead[0].is_over() {
+            // The page is asked at the last hour, which may be one that nobody can tell.
+            let last: Vec<facts.land.BattleGlance> = [facts.land.BattleGlance.of(key, true)]
+            let _ = gone_through(on, run, (hours.1, hours.1), mut last, stop, mut unpacker)?
+            ahead[0].go_on_with(last[0])
+            break
+        }
+        reach = reach.saturating_mul(8)
+    }
+    let told = Fought { begins: hours.0, is_found_on: ahead[0].is_found_on(), goes_on: ahead[0].goes_on(hours.1), is_over: ahead[0].is_over() }
+    let about = ahead[0].about(is_whole)
+    let sweeps: Vec<AnySweep> = [.LandBattles(Box.new(facts.land.BattleSweep.about(run.directory.run, about))), .BattleCourses(Box.new(facts.land.CourseSweep.about(run.directory.run, about)))]
+    if ahead[0].last_hour() is .Some(over) {
+        out.hours += (over - hours.0).to_u64() + 1
+        let _ = gone_through(on, run, (hours.0, over), mut sweeps, stop, mut unpacker)?
+    }
+    for sweep in move sweeps { out.found[place].take_swept(move sweep) }
+    out.found[place].darken_land(ahead[0])
+    told
+}
+priv fn Found.darken_land(mut found: Found, glance: facts.land.BattleGlance) {
+    match (std.mem.replace(mut found.land_battles, .None), std.mem.replace(mut found.battle_courses, .None)) {
+        (.Some(land), .Some(course)) => {
+            let (own, other) = (move land, move course)
+            glance.darken(mut own, mut other)
+            found.land_battles = .Some(move own)
+            found.battle_courses = .Some(move other)
+        }
+        _ => ()
+    }
+}
+/// `earliest`: the hour up to which the run goes with those before it. What is said of it years later is a stretch of its own: the hours between are not gone through.
+priv fn BattleAlone.take_naval(mut out: BattleAlone, on: record.file.Recording, run: record.file.Run, place: u64, key: game.model.battle_link.NavalBattleKey, hours: (i32, i32), earliest: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Fought needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let ahead: Vec<facts.naval.BattleGlance> = [facts.naval.BattleGlance.of(key)]
+    let _ = gone_through(on, run, hours, mut ahead, stop, mut unpacker)?
+    let told = Fought { begins: hours.0, is_found_on: ahead[0].is_found_on(), goes_on: ahead[0].goes_on(hours.1), is_over: false }
+    let sweeps: Vec<facts.naval.BattleSweep> = [facts.naval.BattleSweep.about(run.directory.run, ahead[0].combats(), facts.naval.TOLD_BATTLES)]
+    // Its result may have come from a battle that began before.
+    let stretches: Vec<(i32, i32)> = [(if own.0.saturating_sub(1) > earliest { own.0 - 1 } else { run.directory.first }, own.1) for own in ahead[0].stretches()]
+    out.go_through(on, run, stretches, mut sweeps, stop, mut unpacker)?
+    for sweep in move sweeps { out.found[place].take_swept(.NavalBattles(Box.new(move sweep))) }
+    match std.mem.replace(mut out.found[place].naval_battles, .None) {
+        .Some(held) => {
+            let own = move held
+            ahead[0].darken(mut own)
+            out.found[place].naval_battles = .Some(move own)
+        }
+        .None => ()
+    }
+    told
+}
+/// Goes through stretches of a run in their order.
+priv fn BattleAlone.go_through(mut out: BattleAlone, on: record.file.Recording, run: record.file.Run, stretches: [(i32, i32)], mut sweeps: Vec<facts.naval.BattleSweep>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    for at in 0..stretches.len() {
+        out.hours += (stretches[at].1 - stretches[at].0).to_u64() + 1
+        for sweep in mut sweeps { sweep.begin_stretch(at + 1 < stretches.len()) }
+        let _ = gone_through(on, run, stretches[at], mut sweeps, stop, mut unpacker)?
+    }
+}
+/// By which ships a battle at sea is known again behind a load: what `naval.battles-log` rests on, for the hours in which the line leaves one of its runs and comes into the next. The list of all ships moves nearly every hour,
+/// so no other hour is gone through for it.
+priv fn BattleAlone.take_crews(mut out: BattleAlone, asked: RunsAsked, parts: [BattlePart], part: u64, combat: u64, stop: record.write.Stop, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let at = parts[part].at
+    let (.Some(run), .Some(place)) = (asked.run(at), place_of_run(out.found, asked.runs[at].run)) else { return }
+    let (first, last) = asked.hours(run, at)
+    let stretches: Vec<(i32, i32)> = []
+    if part > 0 { stretches.push((first, std.num.min(parts[part].told, last))) }
+    if part + 1 < parts.len() {
+        let from = std.num.max(last.saturating_sub(1), first)
+        if !stretches.is_empty() && from <= stretches[0].1.saturating_add(1) { stretches[0].1 = last } else { stretches.push((from, last)) }
+    }
+    let sweeps: Vec<facts.naval.BattleSweep> = [facts.naval.BattleSweep.about(run.directory.run, [combat], facts.naval.BattleParts { log: true })]
+    out.go_through(asked.on, run, stretches, mut sweeps, stop, mut unpacker)?
+    let whole = Found.nothing(run.directory.run)
+    for sweep in move sweeps { whole.take_swept(.NavalBattles(Box.new(move sweep))) }
+    whole.take_in(std.mem.replace(mut out.found[place], Found.nothing(run.directory.run)))
+    out.found[place] = move whole
+}
+/// A run that no hour of the battle lies in. At sea its result may be told in one, or a ship that sank in it. On land it says only in which hours nobody can tell of battles: in all of them for one that never was seen to
+/// end, for its hours are offered up to the last one, else in the one that is asked.
+priv fn BattleAlone.take_quiet(mut out: BattleAlone, asked: RunsAsked, at: u64, key: BattleKey, is_over: bool, stop: record.write.Stop, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let .Land(own) = key else { let _ = out.take(asked, at, key, false, stop, mut unpacker)?; return }
+    let (.Some(run), .Some(place)) = (asked.run(at), place_of_run(out.found, asked.runs[at].run)) else { return }
+    let (first, last) = asked.hours(run, at)
+    let glances: Vec<facts.land.BattleGlance> = [facts.land.BattleGlance.of(own, true)]
+    if !is_over || at + 1 == asked.runs.len() { let _ = gone_through(asked.on, run, (if is_over { last } else { first }, last), mut glances, stop, mut unpacker)? }
+    let about = facts.land.BattleAbout { combat: own.combat, divisions: .Some([]), is_result: false }
+    let sweeps: Vec<AnySweep> = [.LandBattles(Box.new(facts.land.BattleSweep.about(run.directory.run, about))), .BattleCourses(Box.new(facts.land.CourseSweep.about(run.directory.run, about)))]
+    for sweep in move sweeps { out.found[place].take_swept(move sweep) }
+    out.found[place].darken_land(glances[0])
+}
+/// So many hours are looked at first, and then eight times as many.
+priv const FIRST_REACH: i32 = 240
+/// Some hours of a run, and whether all that was looked at in them could be read.
+fn gone_through<S: facts.sweep.Sweep + std.Storable + std.Portable>(on: record.file.Recording, run: record.file.Run, hours: (i32, i32), mut sweeps: Vec<S>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    // A run that holds its epochs is large, and a copy of it takes longer than most battles.
+    if on.is_holding_epochs() { return facts.sweep.sweep_between(on, run, hours, mut sweeps, stop, mut unpacker)? }
+    let narrow = facts.sweep.narrowed(on.container, run, sweeps, hours, mut unpacker)
+    facts.sweep.sweep_between(on, narrow, hours, mut sweeps, stop, mut unpacker)?
+}

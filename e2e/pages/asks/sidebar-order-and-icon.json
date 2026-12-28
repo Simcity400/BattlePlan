@@ -1,0 +1,76 @@
+{
+ "about": "Move a page in both directions from its own sidebar menu. Pick an icon and a custom colour there and reopen the same two pages.",
+ "from": [],
+ "recordings": {"campaign":"fixture8"},
+ "steps": [
+  {"pages":{"alpha":["factories/race"],"beta":["army-size/race"]}},
+  {
+   "play": [
+    {"opened":"$(campaign)"},
+    {"press":"Alpha"},
+    3,
+    {"key":"shift+F10"},
+    4,
+    {"snapshot":"menu"},
+    {"press":"Move Page Down"},
+    24,
+    {"snapshot":"moved"},
+    {"press":"Alpha"},
+    3,
+    {"key":"shift+F10"},
+    4,
+    {"press":"Move Page Up"},
+    24,
+    {"snapshot":"back"},
+    {"press":"Alpha"},
+    3,
+    {"key":"shift+F10"},
+    4,
+    {"press":"Change Icon"},
+    4,
+    {"snapshot":"icons"},
+    {"press":"Search Icons"},
+    1,
+    {"text":"anchor"},
+    4,
+    {"press":"Anchor"},
+    24,
+    {"snapshot":"chosen"},
+    {"press":"Alpha"},
+    3,
+    {"key":"shift+F10"},
+    4,
+    {"press":"Change Icon Colour"},
+    4,
+    {"snapshot":"colour"},
+    {"fill":["HEX","ff8800"]},
+    4,
+    {"key":"Escape"},
+    4,
+    "settle",
+    2
+   ],
+   "size": "1920x1900",
+   "so": [
+    "order = lambda seen: [page.id for page in seen.app.pages]",
+    "order(menu) == ['alpha', 'beta'] and order(moved) == ['beta', 'alpha'] and order(back) == order(menu)",
+    "on(menu, 'Move Page Down') and on(menu, 'Change Icon') and on(menu, 'Change Icon Colour')",
+    "on(icons, 'Search Icons') and on(colour, 'HEX')",
+    "style = {'icon': {'Named': 'anchor'}, 'colour': '#ff8800'}",
+    "chosen.documents.settings.sidebar_icons['page:alpha'].icon == style['icon']",
+    "it.documents.settings.sidebar_icons == {'page:alpha': style}",
+    "read_json(config + '/settings.json').document.sidebar_icons == {'page:alpha': style}",
+    "[page.id for page in read_json(config + '/pages.json').document.pages] == order(back)"
+   ]
+  },
+  {
+   "play": [{"opened":"$(campaign)"},{"settled":"reopened"}],
+   "so": [
+    "order(reopened) == ['alpha', 'beta']",
+    "reopened.documents.settings.sidebar_icons == {'page:alpha': style}",
+    "reopened.documents.layouts.shown == 'alpha' and entry(reopened, 1).kind == 'factories'",
+    "('USA', '82') in values(reopened, 1)"
+   ]
+  }
+ ]
+}

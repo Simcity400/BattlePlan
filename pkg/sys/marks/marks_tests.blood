@@ -1,0 +1,50 @@
+namespace sys.marks
+
+test "a mark that is off costs no text and leaves nothing" {
+    provide { sys.process.Native } {
+        let marks = Marks.new(false)
+        let made: u64 = 0
+        marks.end(marks.begin(), { =>
+            made += 1
+            "never"
+        })
+        assert made == 0
+        assert marks.list.len() == 0
+        marks.close()
+    }
+}
+test "a mark says who worked, from when to when" {
+    provide { sys.process.Native } {
+        let marks = Marks.new(true)
+        let from = marks.begin()
+        marks.end(from, { => "job x" })
+        let .Ok(own) = marks.list.try_recv() else { assert false; return }
+        assert own.what == "job x"
+        assert own.to >= own.from && own.from == from.at
+        let line = own.line()
+        assert line.starts_with("mark ${from.at} ")
+        marks.close()
+    }
+}
+test "the parts of a picture are told by name, with those of whoever was called, and nothing while they are off" {
+    provide { sys.process.Native } {
+        let (whole, inner): (Laps, Laps) = (Laps {}, Laps {})
+        whole.begin(false)
+        whole.lap(.Hear)
+        assert whole.told() == "parts"
+        whole.begin(true)
+        inner.begin(whole.is_on())
+        let sum: u64 = 0
+        for at in 0u64..200_000 { sum = sum ^ at * 31 }
+        inner.lap(.Figures)
+        whole.join(mut inner)
+        whole.lap(.Behind)
+        assert sum != 1
+        let told = whole.told()
+        assert told.starts_with("parts figures ") && told.contains(" behind ")
+        assert whole.spent[std.arena.Ordinal.index(Part.Figures)] > whole.spent[std.arena.Ordinal.index(Part.Behind)]
+        assert !inner.is_on()
+        whole.begin(true)
+        assert whole.told() == "parts"
+    }
+}

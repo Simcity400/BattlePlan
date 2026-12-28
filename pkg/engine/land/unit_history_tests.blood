@@ -1,0 +1,31 @@
+namespace engine.land
+
+test "an entry without a medal is an entry" {
+    let made = engine.ship.MadeGame.new(0x3000)
+    made.put_u64(0x200, engine.parts.UnitHistory.ENTRY_VTABLE_RVA.at)
+    made.put_text(0x200 + ENTRY_NAME, "Tobruk")
+    made.put_text(0x200 + ENTRY_CUSTOM_NAME, "")
+    made.put_u64(0x200 + ENTRY_DATE, engine.parts.GameDate.VTABLE_RVA.at)
+    made.put_u64(0x200 + ENTRY_DATE_PERSISTENT, engine.parts.GameDate.PERSISTENT_VTABLE_RVA.at)
+    made.put_u64(0x200 + ENTRY_MEDAL, 0x2000)
+    made.put_u64(0x2000, engine.parts.UnitHistory.NULL_MEDAL_VTABLE_RVA.at)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let entry = UnitHistory.entry(0x200)?
+        assert entry.medal == .Some((0, 0)) && entry.medal_enabled == 0 && entry.name.view_of() == std.bytes.of_str("Tobruk") && entry.custom_name.len() == 0 && entry.sunk_ship.is_none()
+        assert UnitHistory.province_count(0x200)? == 0
+    }
+}
+
+test "a division's officer and its casualties keep their signs" {
+    let made = engine.ship.MadeGame.new(0x2000)
+    let officer = 0x200 + engine.parts.UnitHistory.OFFICER.offset
+    made.put_u64(officer, OFFICER_VTABLE_RVA.at)
+    made.put_i64(officer + OFFICER_EXPERIENCE, std.i64.MIN)
+    made.put_i32(0x200 + engine.parts.UnitHistory.CAREER_COUNTER.offset, std.i32.MIN)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert UnitHistory.officer_experience(0x200)? == std.i64.MIN && UnitHistory.career_counter(0x200)? == std.i32.MIN
+        assert UnitHistory.batch_officer_and_career([0x200]).view_of() == [(try UnitHistory.officer_experience(0x200), try UnitHistory.career_counter(0x200))][..]
+    }
+    made.put_u64(officer, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert (try UnitHistory.officer_experience(0x200)).is_err() }
+}

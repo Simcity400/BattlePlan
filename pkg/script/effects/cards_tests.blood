@@ -1,0 +1,98 @@
+/// What unlocks a tactic, on a game of a few small files that an update changes.
+namespace script.effects
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${path[..path.rfind("/") ?? 0]}")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv const DOCTRINES: str = "common/doctrines/subdoctrines/made.txt"
+priv const TRACKS: str = "common/doctrines/tracks/made.txt"
+/// The files of the game: a doctrine for each way to a tactic, in a file of its own.
+priv const FILES: [(str, str); 8] = [
+    ("hoi4.exe", "exe"), ("dlc/readme.txt", ""), (TRACKS, "made_track = { name = TRACK }"), (DOCTRINES, "made_sub = { name = CHANGED track = made_track enable_tactic = made_tactic }")
+    ("common/doctrines/subdoctrines/other.txt", "kept_sub = { name = KEPT track = made_track rewards = { made_reward = { mastery = 5 enable_tactic = made_tactic } } }")
+    ("common/special_projects/projects/made.txt", "made_project = { narrative = { name = P } }"), ("common/decisions/made.txt", "made_group = { made_decision = { name = D } }")
+    ("common/characters/made.txt", "characters = { made_person = { name = N advisor = { idea_token = made_advisor } } }")
+]
+/// The recording that a player would have made with these files, and what the recorder keeps of their names.
+priv fn remembered(root: str) -> (content.layers.Identity, Vec<u8>) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", dlc_order: .None })?
+    mount.remember_names("english", content.layers.Stop.new())
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+    let written = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+    let _ = mount.close()
+    (identity, written?)
+}
+priv fn asked(telling: Telling) fails { content.Refused } { let _ = telling.project_called("made_project")? }
+/// What unlocks the tactic with today's files, the lines and why some are missing, and whether a project may be told.
+priv fn sources_of(root: str, identity: content.layers.Identity, packed: Vec<u8>) -> (Result<Vec<str>, str>, Vec<str>, str, Vec<str>) needs { content.Reading } fails { content.Failure, content.Refused } {
+    let pack = content.layers.Pack.open(.Held(packed.clone()), packed.len())?
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache" })?
+    defer { let _ = mount.close() }
+    mount.words = script.triggers.sample_words()
+    let (layers, keys) = (mount.layers(), content.script.key_names.KeyNames.default())
+    let own = Content.nothing()
+    let withheld = Withheld.read(layers)
+    // Whom effects ask before they tell a decision, a character or what an advisor does.
+    let asked_for: Vec<str> = []
+    for (kind, name) in [("decision names", "made_decision"), ("characters", "made_person"), ("characters", "made_advisor")] { if (try withheld.key(kind, std.bytes.of_str(name))) is .Err(_) { asked_for.push(name.clone()) } }
+    own.withheld = .Some(withheld)
+    own.doctrines = .Some(script.triggers.Part.of_value(content.military.doctrines.read(layers, keys, content.names.equipment.Database.new())?))
+    let projects = content.military.special_projects.Catalog.read(layers, keys)?
+    projects.vouch(layers)
+    let facts = script.triggers.sample_facts()
+    facts.projects = script.triggers.DearPart.of(.Projects, script.triggers.Part.of_value(projects))
+    let world = script.triggers.World.of(script.triggers.sample_rows())
+    let (words, code, names, operands) = (script.triggers.sample_words(), script.triggers.Code.new(.Caller), script.texts.Names.nothing(), Operands.nothing())
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DOCTRINE_EFFECT_SOURCE_SUBDOCTRINE", r"$SUBDOCTRINE$ in $TRACK$"), ("DOCTRINE_EFFECT_SOURCE_REWARD", r"$SUBDOCTRINE$ in $TRACK$ by its reward"), ("CHANGED", "Changed"), ("KEPT", "Kept"), ("TRACK", "Track")
+    ])?
+    let products = content.names.key_name_products.KeyNameProducts { names: keys, buildings: .None, equipment: content.names.equipment.Database.new() }
+    let text_content = script.texts.Content.empty("english", 10)
+    let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country: script.triggers.GER, viewer: .None }
+    let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", script.triggers.GER)
+    let (d, x) = (Describer.new(), script.texts.Expander.new())
+    let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let told = try telling.tactic_sources(mut d, mut x, script.triggers.GER, 5, { name => .Ok(if name == b"made_tactic" { 5 } else { 6 }) }, mut missing)
+    let lines: Result<Vec<str>, str> = match move told { .Ok(lines) => .Ok(lines), .Err(lost) => .Err(lost.why) }
+    let project = match (try asked(telling)) { .Ok(_) => "", .Err(lost) => lost.why.clone() }
+    (lines, [why.clone() for (why, _) in missing.entries_cloned()], project, asked_for)
+}
+
+/// The same; what can't be opened says why in place of the lines.
+priv fn sources_told(root: str, identity: content.layers.Identity, packed: Vec<u8>) -> (Result<Vec<str>, str>, Vec<str>, str, Vec<str>) needs { content.Reading } {
+    sources_of(root, identity, packed) catch {
+        content.Failure { why, .. } => (.Err("the files: $why"), [], "", [])
+        content.Refused { why } => (.Err("refused: $why"), [], "", [])
+    }
+}
+
+test "a doctrine or a track that an update changed is no source of a tactic, and the line says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sources")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for (path, text) in FILES { put("$root/game/$path", text)? }
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let begun: Result<(content.layers.Identity, Vec<u8>), content.Failure> = try remembered(root)
+        if begun is .Err(failure) { std.r#test.fail_msg("the installation: ${failure.why}") }
+        let .Ok((identity, packed)) = move begun else { return }
+        let before = sources_told(root, identity, packed)
+        assert before.0 == .Ok(["Changed in Track", "Kept in Track by its reward"]) && before.1.is_empty() && before.2 == "" && before.3.is_empty()
+        // The update gives the tactic to nobody in the one file; the other still gives it.
+        put("$root/game/$DOCTRINES", "made_sub = { name = RENAMED track = made_track }")?
+        put("$root/game/common/special_projects/projects/made.txt", "made_project = { narrative = { name = LATER } }")?
+        put("$root/game/common/decisions/made.txt", "made_group = { made_decision = { name = LATER } }")?
+        put("$root/game/common/characters/made.txt", "characters = { made_person = { name = LATER advisor = { idea_token = made_advisor } } }")?
+        let after = sources_told(root, identity, packed)
+        assert after.0 == .Ok(["Kept in Track by its reward"]) && after.1.len() == 1 && after.1[0].starts_with("Doctrine tactic source sub inventory: subdoctrines: ") && after.1[0].contains("made.txt defined it, and ")
+        assert after.2.starts_with("made_project is withheld: common/special_projects/projects/made.txt defined it, and ")
+        assert after.3 == ["made_decision", "made_person", "made_advisor"]
+        // Without its track nobody can say where the other one stands.
+        put("$root/game/$TRACKS", "made_track = { name = CHANGED }")?
+        let none = sources_told(root, identity, packed)
+        assert none.0 is .Err(why) && why.contains("doctrine tracks: made_track is withheld: ")
+    }
+}

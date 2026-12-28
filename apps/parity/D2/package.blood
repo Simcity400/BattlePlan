@@ -1,0 +1,8 @@
+/// D2's comparison: plays what the Rust renderer was told, frame by frame, and compares every picture with the one it drew.
+Package {
+    name: "parity_d2"
+    entry: "parity_d2.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "wgpu", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

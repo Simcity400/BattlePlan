@@ -1,0 +1,201 @@
+/// `economy.trade`: what one country delivers to another in a day of each resource, and how much industry the other gives up for it.
+///
+/// A row's key is the slot of the exporter and that of the importer. Each country has a row of its own as well, with `NO_SLOT` for the
+/// importer: it says that its trade was read.
+namespace facts.economy
+
+const DELIVERED: facts.kit.Field = facts.kit.TRADE_FLOWS.field("delivered")
+const DEAL_FACTORIES: facts.kit.Field = facts.kit.TRADE_FLOWS.field("factories")
+const POWER: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("power_raw")
+const MODIFIER_TREES: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("trees")
+const CANONICAL_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+
+/// The places of the figures that every answer has. The last two are hundred-thousandths a day.
+pub const TRADE_FROM: u64 = 0
+pub const TRADE_TO: u64 = 1
+pub const TRADE_DELIVERED: u64 = 2
+pub const TRADE_PAID: u64 = 3
+priv const TRADE_DECIMALS: [u8; 4] = [0, 0, 5, 5]
+/// The columns of the descriptor that stand for one figure for each resource: units delivered and industry paid. Their keys go on with the
+/// resource's word, `part:steel` and `ic:steel`. `Answer.parts` has first all of the one and then all of the other.
+pub const TRADE_UNIT_PARTS: u64 = 4
+pub const TRADE_PAID_PARTS: u64 = 5
+const UNIT_PREFIX: str = "part:"
+const PAID_PREFIX: str = "ic:"
+
+const DELIVERY_UNREAD: str = "A deal's daily delivery was not recorded at this hour"
+const FACTORIES_UNREAD: str = "A deal's civilian factories were not recorded at this hour"
+const TRADE_OUT_OF_RANGE: str = "The recorded trade amount is out of range"
+const PLACE_SHARED: str = "The importer's civilian factory output is not known at this hour because two countries share its place"
+const NO_MODIFIERS: str = "The importer's civilian factory output was not recorded at this hour"
+
+/// What the industry of a country is reckoned from (`facts.shared`).
+const OUTPUT_READS: [facts.kit.Field; 2] = [POWER, MODIFIER_TREES]
+pub fn trade_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [DELIVERED, DEAL_FACTORIES, CANONICAL_SLOT]
+    for field in OUTPUT_READS { fields.push(field) }
+    for field in resource_list_reads() { fields.push(field) }
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// All that one country buys of another in one resource, as the recorder has put it together. `buyer`: the importer's number in the game.
+@derive(Copy)
+struct Flow { pair: u64, resource: u32, buyer: u32, row: u32 }
+const NOBODY_THERE: u32 = std.u32.MAX
+/// A place of a country in the key of a flow, of 24 bits.
+priv fn field_at(key: u64, shift: u64) -> u32 { let own = ((key >> shift) & 0xff_ffff).to_u32(); if own == 0xff_ffff { NOBODY_THERE } else { own } }
+/// The flows between two countries, by the pair, then by the resource, then as the table has them. `unplaced`: those of which one country
+/// stands nowhere.
+fn flows_in(table: facts.kit.TableAt) -> (Vec<Flow>, u32) {
+    let flows: Vec<Flow> = []
+    let unplaced: u32 = 0
+    for row in table.rows() {
+        let key = table.key(row)
+        let (from, to) = (field_at(key.high, 40), field_at((key.high << 32) | (key.low >> 32), 24))
+        if from == NOBODY_THERE || to == NOBODY_THERE { unplaced = unplaced.saturating_add(1); continue }
+        if from != to { flows.push(Flow { pair: (from.to_u64() << 32) | to.to_u64(), resource: key.low.to_u32(), buyer: field_at(key.low, 32), row }) }
+    }
+    flows.sort_by { a, b => a.pair.cmp(b.pair).then(a.resource.cmp(b.resource)) }
+    (flows, unplaced)
+}
+
+/// What a civilian factory of each country puts out at the hour, worked out for those that are asked for, each once.
+struct Outputs { speed: Result<facts.shared.CivilianSpeed, str>, who: str, refused: Option<str>, known: Map<u32, Result<i64, str>>, by_slot: Map<u32, Option<Result<i64, str>>> }
+/// `who`: "importer".
+fn Outputs.at(tables: facts.kit.Tables, who: str) -> Outputs needs { facts.kit.Content } {
+    let refused: Option<str> = .None
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_PRODUCTION_MODIFIERS] { if !tables.at(table).complete() { refused = .Some(tables.at(table).refusal().why) } }
+    Outputs { speed: facts.shared.CivilianSpeed.read(), who: who.clone(), refused, known: Map.new(), by_slot: Map.new() }
+}
+/// The output of the country with this number, or of the one that stands in the slot where the recording has nothing under the number.
+fn Outputs.of(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, slot: u32) -> Result<i64, str> {
+    if outputs.speed is .Ok(speed) { if speed.same_for_all() is .Some(same) { return .Ok(same) } }
+    if outputs.refused is .Some(why) { return .Err(why.clone()) }
+    if tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).find(0, country.to_u64()) is .Some(row) { return outputs.read(tables, country, row) }
+    if !outputs.by_slot.contains(slot) {
+        let found = outputs.in_slot(tables, slot)
+        outputs.by_slot.insert(slot, found)
+    }
+    if (outputs.by_slot.get_cloned(slot) ?? .None) is .Some(own) { own } else { .Err(NO_MODIFIERS) }
+}
+fn Outputs.read(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, row: u32) -> Result<i64, str> {
+    if outputs.known.get_cloned(country) is .Some(own) { return own }
+    let own: Result<i64, str> = match outputs.speed {
+        .Ok(speed) => speed.output(tables, row, outputs.who)
+        .Err(why) => .Err(why.clone())
+    }
+    outputs.known.insert(country, own.clone())
+    own
+}
+/// Of every country that the links lead to the slot, or nothing when there is none.
+priv fn Outputs.in_slot(mut outputs: Outputs, tables: facts.kit.Tables, slot: u32) -> Option<Result<i64, str>> {
+    let modifiers: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    let found: Option<Result<i64, str>> = .None
+    for row in modifiers.rows() {
+        let country = modifiers.key(row).low.to_u32()
+        if facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) != .Some(slot) { continue }
+        let own = outputs.read(tables, country, row)
+        found = if found is .Some(earlier) && earlier != own { .Some(.Err(PLACE_SHARED)) } else { .Some(own) }
+    }
+    found
+}
+
+/// Units and industry while they are added up, or why one of them is not known.
+@derive(Eq)
+struct Traded { units: Option<game.number.Wide>, paid: Result<game.number.Wide, str> }
+fn Traded.nothing() -> Traded { Traded { units: .Some(game.number.Wide.ZERO), paid: .Ok(game.number.Wide.ZERO) } }
+fn Traded.and(traded: Traded, more: Traded) -> Traded {
+    let units: Option<game.number.Wide> = if traded.units is .Some(sum) && more.units is .Some(own) { .Some(sum.wrapping_add(own)) } else { .None }
+    let paid: Result<game.number.Wide, str> = match traded.paid {
+        .Err(why) => .Err(why.clone())
+        .Ok(sum) => match more.paid { .Ok(own) => .Ok(sum.wrapping_add(own)), .Err(why) => .Err(why.clone()) }
+    }
+    Traded { units, paid }
+}
+fn Traded.units_figure(traded: Traded) -> facts.kit.Figure { if traded.units is .Some(own) { facts.kit.Figure.of(own) } else { facts.kit.Figure.missing(DELIVERY_UNREAD) } }
+fn Traded.paid_figure(traded: Traded) -> facts.kit.Figure { match traded.paid { .Ok(own) => facts.kit.Figure.of(own), .Err(why) => facts.kit.Figure.missing(why) } }
+
+/// Needs the game's files for what a civilian factory puts out. In a frame: nothing while its tables stand still; else a pass over the flows
+/// and one tree of modifiers for each importer.
+pub fn trade(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, TRADE_DECIMALS, why.clone()) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TRADE_FLOWS)
+    if !table.complete() { return facts.kit.Answer.refused(at, TRADE_DECIMALS, table.stand.refused("Trade flows are")) }
+    let answer = facts.kit.Answer.new(at, TRADE_DECIMALS)
+    let (flows, unplaced) = flows_in(table)
+    let resources: Vec<u32> = [flow.resource for flow in flows]
+    resources.sort()
+    resources.dedup()
+    for (column, prefix) in [(TRADE_UNIT_PARTS, UNIT_PREFIX), (TRADE_PAID_PARTS, PAID_PREFIX)] {
+        for id in resources { let _ = answer.add_part(column, resource_of(desk, id).column_key(prefix), .Number(id.to_u64()), .Decimal(5)) }
+    }
+    let outputs = Outputs.at(tables, "importer")
+    let next: u64 = 0
+    for slot in holding.slots() {
+        while next < flows.len() && flows[next].pair < (slot.to_u64() + 1) << 32 { next = push_pair(mut answer, mut outputs, tables, flows, next, resources) }
+        if !facts.diplomacy.stands(holding, desk.vacant(), slot) { continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: NO_SLOT })
+        answer.push(TRADE_FROM, .Known(slot.to_i64()))
+        answer.push(TRADE_TO, .Nothing)
+        answer.push(TRADE_DELIVERED, .Known(0))
+        answer.push(TRADE_PAID, .Known(0))
+        for part in 0..2 * resources.len() { answer.push(TRADE_PAID + 1 + part, .Nothing) }
+    }
+    while next < flows.len() { next = push_pair(mut answer, mut outputs, tables, flows, next, resources) }
+    let why: Option<str> = if unplaced == 1 { .Some("1 trade deal name a country the recording cannot link at this hour, so it is withheld") } else if unplaced > 1 { .Some("$unplaced trade deals name a country the recording cannot link at this hour, so they are withheld") } else { holding.unplaced() }
+    answer.population = value.missing.Population { refused: if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }, unplaced, breakdown: .None }
+    answer
+}
+/// Puts in the row of the pair whose first flow stands at a place, and returns the place behind its last. `resources`: those that have
+/// columns.
+priv fn push_pair(mut answer: facts.kit.Answer, mut outputs: Outputs, tables: facts.kit.Tables, flows: [Flow], from: u64, resources: [u32]) -> u64 {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TRADE_FLOWS)
+    let pair = flows[from].pair
+    let traded: Vec<Traded> = [Traded.nothing() for _ in resources]
+    let end = from
+    while end < flows.len() && flows[end].pair == pair {
+        let flow = flows[end]
+        let units: Option<game.number.Wide> = if table.number(DELIVERED, flow.row) is .Some(own) { .Some(game.number.Wide.from_i64(own)) } else { .None }
+        let paid: Result<game.number.Wide, str> = if table.number(DEAL_FACTORIES, flow.row) is .Some(factories) {
+            // Without factories nobody has to know what one puts out.
+            if factories == 0 { .Ok(game.number.Wide.ZERO) } else {
+                match outputs.of(tables, flow.buyer, (pair & 0xffff_ffff).to_u32()) {
+                    .Ok(output) => .Ok(game.number.Wide.from_i64(factories).wrapping_mul(game.number.Wide.from_i64(output)))
+                    .Err(why) => .Err(why)
+                }
+            }
+        } else { .Err(FACTORIES_UNREAD) }
+        let place = resources.partition_point({ id => id < flow.resource })
+        let sum = traded[place].and(Traded { units, paid })
+        traded[place] = sum
+        end += 1
+    }
+    let all = Traded.nothing()
+    for own in traded { let sum = all.and(own); all = sum }
+    answer.keys.push(facts.kit.RowKey { high: pair >> 32, low: pair & 0xffff_ffff })
+    answer.push(TRADE_FROM, .Known((pair >> 32).to_i64()))
+    answer.push(TRADE_TO, .Known((pair & 0xffff_ffff).to_i64()))
+    answer.push(TRADE_DELIVERED, all.units_figure())
+    answer.push(TRADE_PAID, all.paid_figure())
+    for part in 0..resources.len() {
+        answer.push(TRADE_PAID + 1 + part, traded[part].units_figure())
+        answer.push(TRADE_PAID + 1 + resources.len() + part, traded[part].paid_figure())
+    }
+    end
+}
+/// The names and colours of the resource columns, for `economy.trade-totals` too.
+pub fn trade_part_names(desk: facts.shared.Desk, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: desk.held([.Resources]) }
+    for part in answer.parts {
+        let resource = resource_of(desk, if part.id is .Number(id) { id.to_u32() } else { 0 })
+        names.labels.push(value.text_or(.Some(resource.column_label()), value.Reason.of(part.key)))
+        names.paints.push(.Some(.Series(resource.series())))
+        names.arts.push(.None)
+    }
+    names
+}
+/// `5>12`, or `5` for a country's own row.
+pub fn trade_key(key: facts.kit.RowKey) -> str { if key.low == NO_SLOT { "${key.high}" } else { "${key.high}>${key.low}" } }

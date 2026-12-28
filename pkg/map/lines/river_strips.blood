@@ -1,0 +1,253 @@
+/// The strips of the rivers: each point has a vertex to either side, with the way of the water and how much of the river shows there.
+namespace map.lines
+
+/// Over which length a river fades out at its end, and how much of it shows no more at all.
+@derive(Copy, Eq)
+struct RiverRules { fade_from: f32, fade_to: f32 }
+
+fn RiverRules.read(rules: content.defines_values.Defines) -> RiverRules fails { content.Failure } {
+    let fade_from = rules.fixed5("NGraphics", "RIVER_FADE_FROM")?.to_f32() / 100000.0f32
+    let fade_to = rules.fixed5("NGraphics", "RIVER_FADE_TO")?.to_f32() / 100000.0f32
+    if !(fade_from.is_finite() && fade_to.is_finite()) || fade_from <= fade_to {
+        let (first, second) = ("", "")
+        game.text.push_display_f32(mut first, fade_from)
+        game.text.push_display_f32(mut second, fade_to)
+        fail content.Failure.invalid("NDefines.NGraphics.RIVER_FADE_FROM ($first) must exceed NDefines.NGraphics.RIVER_FADE_TO ($second)")
+    }
+    RiverRules { fade_from, fade_to }
+}
+
+/// Triangles that lie one behind the other and flow the same way: 1 or -1.
+@derive(Copy, Eq)
+struct RiverRun { first: u32, end: u32, direction: f32 }
+
+/// The strips as the card reads them: thirty-two bytes a vertex, four a number of a triangle.
+struct RiverStrips {
+    vertices: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// With all points, and with those that stay when the rivers are seen from high above.
+    fine: std.bytes.Bytes = std.bytes.Bytes.new()
+    coarse: std.bytes.Bytes = std.bytes.Bytes.new()
+    runs: Vec<RiverRun> = []
+    coarse_runs: Vec<RiverRun> = []
+    ribbons: u64 = 0
+}
+
+const RIVER_VERTEX_BYTES: u64 = 32
+/// How much more or less of a river may show where a point is left out.
+priv const FADE_TOLERANCE: f32 = 0.03125f32
+/// Where more than this share of the points stays, all do.
+priv const WORTHWHILE: f32 = 0.8f32
+
+/// How wide a river of an index is, as the game works it out.
+fn river_width(index: u8) -> f32 { (index.to_f64() * (0.17 / 2.0) + (0.60f32 / 2.0f32).to_f64()).to_f32() * 2.0f32 }
+
+/// How high a river lies: the land's own height, not that of the water.
+priv fn river_height(heights: map.base.HeightField, x_: f32, z_: f32) -> f32 {
+    let (x, z) = ((x_ + 0.5f32) - 0.5f32, (z_ + 0.5f32) - 0.5f32)
+    let column = std.num.clamp(x.to_i32(), 0, heights.width.saturating_sub(2).to_i32())
+    let bottom = std.num.clamp(z.to_i32(), 0, heights.height.saturating_sub(2).to_i32())
+    let (fx, fz) = (x - column.to_f32(), z - bottom.to_f32())
+    let (a, b) = (heights.byte_at(column, bottom), heights.byte_at(column, bottom + 1))
+    let low = (heights.byte_at(column + 1, bottom) - a) * fx + a
+    let high = (heights.byte_at(column + 1, bottom + 1) - b) * fx + b
+    ((high - low) * fz + low) * 0.1f32
+}
+
+/// The byte of the height map at a column and a row from the south, held inside the map.
+priv fn map.base.HeightField.byte_at(heights: map.base.HeightField, column: i32, bottom: i32) -> f32 {
+    let x = std.num.min(column, heights.width.to_i32() - 1).to_u64()
+    let row = std.num.clamp(heights.height.to_i32() - 1 - bottom, 0, heights.height.to_i32() - 1).to_u64()
+    heights.values[row * heights.width.to_u64() + x].to_f32()
+}
+
+/// Each point becomes the middle of five, of which the first two are smoothed already.
+fn smooth_river(mut points: Vec<[f32; 2]>) {
+    for at in 2..std.num.max(points.len().saturating_sub(2), 2) {
+        let (a, b, c, d, e) = (points[at - 2], points[at - 1], points[at], points[at + 1], points[at + 2])
+        points[at] = [(a[0] + b[0] + c[0] + d[0] + e[0]) / 5.0f32, (a[1] + b[1] + c[1] + d[1] + e[1]) / 5.0f32]
+    }
+}
+
+@inline
+priv fn distance_of(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1])
+    (dx * dx + dz * dz).sqrt()
+}
+
+@inline
+priv fn aside(point: [f32; 2], offset: [f32; 2], side: f32) -> [f32; 2] { [point[0] + offset[0] * side, point[1] + offset[1] * side] }
+
+/// Which way the water flows at a point, and how far its right bank lies from it.
+@derive(Copy)
+priv struct Course { tangent: [f32; 2], offset: [f32; 2] }
+
+/// The courses at the points that stay. The last one has that of the point before it.
+priv fn courses_of(points: [[f32; 2]], halves: [f32], kept: [u64]) -> Vec<Course> {
+    let out: Vec<Course> = Vec.with_capacity(kept.len())
+    let tangent: [f32; 2] = [0.0f32, 0.0f32]
+    for at in 0..kept.len() {
+        if at + 1 < kept.len() {
+            let before = points[kept[at.saturating_sub(1)]]
+            let after = points[kept[at + 1]]
+            let length = distance_of(before, after)
+            tangent = if length > 0.0f32 { [(after[0] - before[0]) / length, (after[1] - before[1]) / length] } else { [0.0f32, 0.0f32] }
+        }
+        let half = halves[kept[at]]
+        out.push(Course { tangent, offset: [tangent[1] * half, -tangent[0] * half] })
+    }
+    out
+}
+
+/// Adds the two vertices of each point that stays.
+priv fn RiverStrips.put_banks(mut strips: RiverStrips, points: [[f32; 2]], kept: [u64], courses: [Course], alphas: [f32], heights: map.base.HeightField) {
+    for at in 0..kept.len() {
+        let course = courses[at]
+        let place = kept[at]
+        for (side, sign) in [(0.0f32, 1.0f32), (1.0f32, -1.0f32)] {
+            let bank = aside(points[place], course.offset, sign)
+            for value in [bank[0], river_height(heights, bank[0], bank[1]), bank[1], alphas[place], side, place.to_f32(), course.tangent[0], course.tangent[1]] { strips.vertices.push_u32_le(value.to_bits()) }
+        }
+    }
+}
+
+/// Adds the triangles between `count` points whose vertices begin at `base`.
+priv fn put_triangles_of(mut indices: std.bytes.Bytes, mut runs: Vec<RiverRun>, base: u64, count: u64, direction: f32) {
+    let first = (indices.len() / 4).to_u32()
+    for segment in 0..count - 1 {
+        let own = (base + segment * 2).to_u32()
+        for corner in [own, own + 2, own + 1, own + 2, own + 3, own + 1] { indices.push_u32_le(corner) }
+    }
+    put_run(mut runs, RiverRun { first, end: (indices.len() / 4).to_u32(), direction })
+}
+
+/// Rivers that flow the same way one after the other are one draw.
+priv fn put_run(mut runs: Vec<RiverRun>, run: RiverRun) {
+    if !runs.is_empty() && runs[runs.len() - 1].direction == run.direction { runs[runs.len() - 1].end = run.end } else { runs.push(run) }
+}
+
+/// The strips of all rivers, in the order in which they were found.
+fn RiverStrips.of(traced: TracedRivers, heights: map.base.HeightField, rules: RiverRules) -> RiverStrips needs { std.tasks.Tasks } {
+    let parts = std.tasks.par_map_dynamic(traced.rivers, 16) { river =>
+        let own = RiverStrips {}
+        own.add(river, heights, rules)
+        own
+    }
+    let strips = RiverStrips {}
+    for part in parts {
+        let base = (strips.vertices.len() / RIVER_VERTEX_BYTES).to_u32()
+        put_behind(mut strips.fine, mut strips.runs, part.fine.view_of(), part.runs, base)
+        put_behind(mut strips.coarse, mut strips.coarse_runs, part.coarse.view_of(), part.coarse_runs, base)
+        strips.vertices.push_bytes(part.vertices.view_of())
+        strips.ribbons += part.ribbons
+    }
+    strips
+}
+
+/// Adds the triangles of a river whose vertices begin at `base`.
+priv fn put_behind(mut indices: std.bytes.Bytes, mut runs: Vec<RiverRun>, more: [u8], more_runs: [RiverRun], base: u32) {
+    let first = (indices.len() / 4).to_u32()
+    for at in 0..more.len() / 4 { indices.push_u32_le(std.bytes.load_u32_le(more, at * 4) + base) }
+    for run in more_runs { put_run(mut runs, RiverRun { first: first + run.first, end: first + run.end, direction: run.direction }) }
+}
+
+priv fn RiverStrips.add(mut strips: RiverStrips, river: River, heights: map.base.HeightField, rules: RiverRules) {
+    let points = river.points.clone()
+    smooth_river(mut points)
+    let count = points.len()
+    if count < 2 { return }
+    let is_joined = river.mark != 0
+    let lengths: Vec<f32> = Vec.with_capacity(count - 1)
+    let halves: Vec<f32> = Vec.with_capacity(count)
+    let total: f64 = 0.0
+    for at in 0..count - 1 {
+        // The length around a point: from the one before it to the one behind it.
+        let length = distance_of(points[at.saturating_sub(1)], points[at + 1])
+        let from_end = if is_joined { count - 2 - at } else { at }
+        halves.push((river_width(river.widths[at]) * 0.5f32).min(from_end.to_f32() * 0.05f32))
+        lengths.push(length)
+        total += length.to_f64()
+    }
+    let last_half = halves[count - 2]
+    halves.push(last_half)
+    let unfaded = (total - rules.fade_from.to_f64()).max(0.0)
+    let along: f64 = 0.0
+    let alphas: Vec<f32> = Vec.with_capacity(count)
+    for length in lengths {
+        along += length.to_f64()
+        let distance = if is_joined { along } else { total - along }
+        let alpha = 1.0 - (distance - unfaded) / (rules.fade_from - rules.fade_to).to_f64()
+        alphas.push(alpha.to_f32().clamp(0.0f32, 1.0f32))
+    }
+    alphas.push(if is_joined { 0.0f32 } else { 1.0f32 })
+    let direction = if river.mark & 1 != 0 { 1.0f32 } else { -1.0f32 }
+    let every = Vec.from_fn(count) { at => at }
+    let fine = courses_of(points, halves, every)
+    let base = strips.vertices.len() / RIVER_VERTEX_BYTES
+    strips.put_banks(points, every, fine, alphas, heights)
+    put_triangles_of(mut strips.fine, mut strips.runs, base, count, direction)
+    let kept = fewer_river_points(points, halves, alphas, fine, heights)
+    if kept.len().to_f32() > count.to_f32() * WORTHWHILE {
+        put_triangles_of(mut strips.coarse, mut strips.coarse_runs, base, count, direction)
+    } else {
+        let coarse_base = strips.vertices.len() / RIVER_VERTEX_BYTES
+        strips.put_banks(points, kept, courses_of(points, halves, kept), alphas, heights)
+        put_triangles_of(mut strips.coarse, mut strips.coarse_runs, coarse_base, kept.len(), direction)
+    }
+    strips.ribbons += 1
+}
+
+/// The points that stay when the rivers are seen from high above: so many that neither bank moves by more than the tolerance, nor its
+/// height nor how much of it shows.
+priv fn fewer_river_points(points: [[f32; 2]], halves: [f32], alphas: [f32], fine: [Course], heights: map.base.HeightField) -> Vec<u64> {
+    let middle = [river_height(heights, point[0], point[1]) for point in points]
+    let kept = simplify(points.len(), [], { a, b, at => river_deviation(points, halves, alphas, middle, a, b, at) })
+    let more: Vec<u64> = []
+    loop {
+        let courses = courses_of(points, halves, kept)
+        more.clear()
+        for at in 0..kept.len() {
+            let place = kept[at]
+            if distance_of(courses[at].offset, fine[place].offset) > TOLERANCE {
+                if at > 0 && kept[at - 1] + 1 < place { more.push(place - 1) }
+                if at + 1 < kept.len() && kept[at + 1] > place + 1 { more.push(place + 1) }
+            }
+            if at + 1 >= kept.len() { continue }
+            let next = kept[at + 1]
+            let (most, by_number) = (1.0f32, place)
+            let (farthest, by_bank) = (TOLERANCE, place)
+            for dropped in place + 1..next {
+                let off = river_deviation(points, halves, alphas, middle, place, next, dropped)
+                if off > most {
+                    most = off
+                    by_number = dropped
+                }
+                for sign in [1.0f32, -1.0f32] {
+                    let (away, share) = beside(aside(points[place], courses[at].offset, sign), aside(points[next], courses[at + 1].offset, sign), aside(points[dropped], fine[dropped].offset, sign))
+                    if away > farthest {
+                        farthest = away
+                        by_bank = dropped
+                    }
+                    let fade = (alphas[dropped] - between(alphas[place], alphas[next], share)).abs() / FADE_TOLERANCE
+                    if fade > most {
+                        most = fade
+                        by_number = dropped
+                    }
+                }
+            }
+            if by_bank != place { more.push(by_bank) }
+            if by_number != place { more.push(by_number) }
+        }
+        if more.is_empty() { return kept }
+        for place in more { kept.push(place) }
+        kept.sort()
+        kept.dedup()
+    }
+}
+
+priv fn river_deviation(points: [[f32; 2]], halves: [f32], alphas: [f32], middle: [f32], a: u64, b: u64, at: u64) -> f32 {
+    let (off, share) = beside(points[a], points[b], points[at])
+    let widened = (halves[at] - between(halves[a], halves[b], share)).abs()
+    let rise = (middle[at] - between(middle[a], middle[b], share)).abs()
+    let fade = (alphas[at] - between(alphas[a], alphas[b], share)).abs()
+    ((off + widened) / TOLERANCE).max(rise / HEIGHT_TOLERANCE).max(fade / FADE_TOLERANCE)
+}

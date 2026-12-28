@@ -1,0 +1,138 @@
+/// What the collector has written of the test's game (`parity/Z4/written.py`): the journal and the spool of a session by our own readers, and the recording that today's app has made of them. One line for each hour, in the same words, so that all three can
+/// be held against each other and against what the game had:
+///
+///     hour CAPTURE BRANCH HOUR SIGNAL | NUMBER POWER COMMAND | ..
+namespace parity_z4
+
+priv const COUNTRIES: record.tables.Table = .Countries
+
+priv fn word_of(how: record.records.Lateness) -> str { if how == .Newer { "newer" } else { "half" } }
+priv fn wrong(refused: record.Invalid) -> Problem { Problem { why: refused.why.clone() } }
+
+/// The places of the two columns that hold the made-up game's numbers.
+priv fn places_of_powers() -> (u64, u64) fails { Problem } {
+    let columns = COUNTRIES.columns()
+    let political = columns.find_index({ column => column.name == "political_power_raw" })
+    let command = columns.find_index({ column => column.name == "command_power_raw" })
+    if political is .Some(one) && command is .Some(other) { return (one, other) }
+    fail Problem { why: "the table of countries has other columns" }
+}
+
+/// Every hour that the journals of `folder` hold.
+priv fn journals(folder: str) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } fails { Problem, std.sys.IoError } {
+    let captures = record.journal.captures(folder)?
+    for capture in captures {
+        let journal = record.journal.Journal.open(folder, capture, true)
+        let why = ""
+        journal_hours(mut journal, capture) catch {
+            Problem { why: own } => why = own
+            std.sys.IoError { .. } => why = "a file could not be read or written"
+        }
+        journal.close()
+        if why != "" { fail Problem { why } }
+    }
+}
+priv fn journal_hours(mut journal: record.journal.Journal, capture: u32) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } fails { Problem, std.sys.IoError } {
+    let shapes = record.journal.store_shapes([])
+    let columns: Vec<u64> = [shape.kinds.len() for shape in shapes]
+    let store = record.columnar.store.Store.new(shapes)
+    let intake = record.columnar.store.Intake.new(store.tables.len(), [])
+    let (political, command) = places_of_powers()?
+    let at = COUNTRIES.id().to_u64()
+    loop {
+        let found = journal.record() catch { why => fail Problem { why: why.text() } }
+        let .Some(next) = found else { break }
+        let line = ""
+        match next {
+            .Begin { .. } => line = "begin $capture"
+            .Run { branch, why, first_hour } => {
+                store.begin_run(first_hour)
+                line = "run $capture $branch $first_hour $why"
+            }
+            .Hour { witness, manifest } => {
+                let told = record.columnar.section.Manifest.read(manifest, columns) catch { refused => fail wrong(refused) }
+                let signal: i64 = if witness is .Some(seen) { seen.load_signal ?? -1 } else { -1 }
+                line = "hour $capture ${told.branch} ${told.hour} $signal"
+                intake.begin_hour(mut store, told) catch { refused => fail wrong(refused) }
+                for section in told.sections {
+                    let bytes = journal.section(section.bytes) catch { why => fail Problem { why: why.text() } }
+                    intake.take(mut store, section, bytes) catch { refused => fail wrong(refused) }
+                }
+                intake.finish_sections(mut store) catch { refused => fail wrong(refused) }
+                let rows = store.rows(at)
+                for slot in rows.slots_by_key() {
+                    let place = slot.to_u64()
+                    line.push(" | ${record.columnar.table.key_text(rows.key(place))} ${rows.columns[political].number(place)} ${rows.columns[command].number(place)}")
+                }
+                store.end_hour() catch { refused => fail wrong(refused) }
+            }
+            .Controls(controls) => {
+                line = "controls $capture ${controls.len()}"
+                for bytes in controls {
+                    if (try record.spool.SpoolRecord.decode(bytes)) is .Ok(.Control(.Late { branch, hour, how, .. })) { line.push("\nlate $capture $branch $hour ${word_of(how)}") }
+                }
+            }
+            .Next => line = "next $capture"
+            .Finish { stop } => line = if stop is .Some(own) { "stopped $capture ${own.reason}" } else { "finish $capture" }
+        }
+        journal.advance()
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    let damage = journal.damage() catch { why => fail Problem { why: why.text() } }
+    if damage is .Some((segment, good)) { std.sys.Stdio.write_out("damage $capture $segment $good\n")? }
+}
+
+/// Every hour that the spool of `folder` holds, and what it says besides.
+priv fn spools(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let segments = record.spool.recover_folder(folder) catch { why => fail Problem { why: why.text() } }
+    let decoder = record.frame.FrameDecoder.new(.Some([.Clock, COUNTRIES]))
+    for (number, recovery) in segments {
+        let bytes = std.sys.Fs.read(std.path.join(folder, record.spool.segment_name(number)))?
+        for found in recovery.found {
+            let line = ""
+            match found {
+                .Frame(frame) => {
+                    let from = frame.place.offset + record.spool.HEADER_BYTES
+                    decoder.advance(bytes[from + 1..from + frame.place.length]) catch { refused => fail wrong(refused) }
+                    line = "hour $number ${frame.head.branch} ${frame.head.hour} ${frame.load_signal ?? -1}"
+                    if decoder.view(COUNTRIES) is .Rows(.Countries(rows)) { for row in rows { line.push(" | ${row.id} ${row.political_power_raw ?? 0} ${row.command_power_raw}") } }
+                }
+                .Record(held) => {
+                    if held is .SessionStart(_) | .BranchStart(_) { decoder.clear() }
+                    line = match held {
+                        .SessionStart(session) => "session $number ${session.id}"
+                        .BranchStart(start) => "branch $number ${start.id}"
+                        .Gap(gap) => "gap $number ${gap.branch} ${gap.first_hour} ${gap.last_hour} ${gap.reason}"
+                        .Control(.ClockWitness { .. }) => ""
+                        .Control(.Detach { last_hour, .. }) => "detach $number ${last_hour ?? -1}"
+                        .Control(.Late { branch, hour, how, .. }) => "late $number $branch $hour ${word_of(how)}"
+                        .Control(.GapSummary { dropped_frames, .. }) => "unknown $number $dropped_frames"
+                        _ => "else $number"
+                    }
+                }
+            }
+            if line != "" { std.sys.Stdio.write_out("$line\n")? }
+        }
+        if recovery.damage is .Some(why) { std.sys.Stdio.write_out("damage $number $why\n")? }
+    }
+}
+
+/// Every hour of a recording, run by run.
+priv fn recorded_hours(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
+    defer recording.close()
+    for run in recording.runs {
+        let branch = if run.directory.start.branch is .Some(own) { "$own" } else { "-" }
+        std.sys.Stdio.write_out("run ${run.directory.run} $branch ${run.directory.first} ${run.directory.through}\n")?
+        for hour in run.directory.first..run.directory.through + 1 {
+            let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Clock, COUNTRIES], hour)
+            let clocks = typed<record.tables.domains.world.ClockRow>(read[0], hour)?
+            if clocks.len() != 1 || clocks[0].hour != hour { fail Problem { why: "the recording has another clock at hour $hour" } }
+            let line = "hour ${run.directory.run} $branch $hour ${clocks[0].play_session_started_at}"
+            for row in typed<record.tables.domains.world.CountryRow>(read[1], hour)? { line.push(" | ${row.id} ${row.political_power_raw ?? 0} ${row.command_power_raw}") }
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}

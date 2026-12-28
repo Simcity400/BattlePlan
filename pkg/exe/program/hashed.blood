@@ -1,0 +1,49 @@
+/// The game's own names, known only by length and hash, so that none of its text stands in our program.
+namespace exe.program
+
+@derive(Copy, Eq)
+pub struct Hashed { pub len: u64, pub fnv: u64 }
+
+@overflow(wrap)
+pub fn fnv1a(bytes: [u8]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x100000001b3 }
+    hash
+}
+pub fn Hashed.matches(text: Hashed, bytes: [u8]) -> bool { bytes.len() == text.len && fnv1a(bytes) == text.fnv }
+pub fn Hashed.is_prefix_of(text: Hashed, bytes: [u8]) -> bool { bytes.len() >= text.len && fnv1a(bytes[..text.len]) == text.fnv }
+/// Whether exactly this text stands in read-only data at `rva`.
+pub fn Hashed.is_at(text: Hashed, program: Program, rva: u32) -> bool {
+    if program.whole_text_at(rva, text.len) is .Some(bytes) { fnv1a(bytes) == text.fnv } else { false }
+}
+
+/// A text that leads to something, and what that is, for a refusal.
+@derive(Copy)
+pub struct Anchor { pub what: view str, pub text: Hashed }
+
+/// Where each of these texts begins in the data sections.
+pub fn Program.find_hashed_texts(program: Program, texts: [Hashed]) -> Vec<Vec<u32>> {
+    let found: Vec<Vec<u32>> = [[] for _ in texts]
+    for i in 0..program.sections().len() {
+        let section = program.sections()[i]
+        if section.is_executable { continue }
+        let data = program.section_data(i)
+        let start: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(data, start, data.len(), 0)
+            for t in 0..texts.len() {
+                if end - start == texts[t].len && fnv1a(data[start..end]) == texts[t].fnv { found[t].push(section.rva + start.to_u32()) }
+            }
+            if end == data.len() { break }
+            start = end + 1
+        }
+    }
+    found
+}
+
+pub fn Program.classes_named(program: Program, name: Hashed) -> Vec<RttiClass> {
+    [class for class in program.classes() if is_named(program, class.descriptor, name)]
+}
+priv fn is_named(program: Program, descriptor: u32, name: Hashed) -> bool {
+    if (try program.type_name(descriptor)) is .Ok(bytes) { name.matches(bytes) } else { false }
+}

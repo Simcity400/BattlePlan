@@ -1,0 +1,61 @@
+/// The parts a division template's shown name is put together from.
+namespace record.tables.domains.presentation
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateDisplayName {
+    pub sample_hour: record.tables.base.PacketHour
+    pub value: TemplateNameValue
+}
+
+/// The name of a division template as the game shows it: as `DivisionTemplates` has it, or changed since. A fallback key is
+/// there exactly when the text is empty.
+@derive(Eq)
+pub enum TemplateNameValue { SameAsDivisionTemplates, Changed(Vec<u8>, Option<Vec<u8>>) }
+
+impl record.rows.Value for TemplateNameValue {
+    fn zero() -> TemplateNameValue { .SameAsDivisionTemplates }
+    fn put(x: TemplateNameValue, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .SameAsDivisionTemplates => out.push_byte(0)
+            .Changed(literal, fallback_key) => {
+                if literal.is_empty() != fallback_key.is_some() { fail record.Invalid { why: "template display fallback demand is noncanonical" } }
+                out.push_byte(1)
+                record.rows.Value.put(literal, mut out)?
+                record.rows.Value.put(fallback_key, mut out)?
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemplateNameValue fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .SameAsDivisionTemplates
+            1 => {
+                let literal: Vec<u8> = record.rows.Value.take(bytes, mut at)?
+                let fallback_key: Option<Vec<u8>> = record.rows.Value.take(bytes, mut at)?
+                if literal.is_empty() != fallback_key.is_some() { fail record.Invalid { why: "template display fallback demand is noncanonical" } }
+                .Changed(literal, fallback_key)
+            }
+            _ => fail record.Invalid { why: "template display value tag is not 0 or 1" }
+        }
+    }
+}
+
+/// The text of a name, and the key to look up when it is empty.
+@derive(Eq)
+pub struct TemplateDisplayNameParts { pub literal: Vec<u8>, pub fallback_key: Option<Vec<u8>> }
+
+/// A template's name at `hour`. `daily` is its row of `DivisionTemplates` at the same hour, if there is one.
+pub fn DivisionTemplateIconRow.display_name_inputs(row: DivisionTemplateIconRow, hour: i32, daily: Option<record.tables.base.DivisionTemplateRow>) -> TemplateDisplayNameParts fails { game.Refused } {
+    let .Value(read) = row.display_name else { fail game.Refused { why: "DivisionTemplateIcons.display_name not recorded" } }
+    let .Some(inputs) = read else { fail game.Refused { why: "DivisionTemplateIcons.display_name guarded read or name arena refusal" } }
+    if !inputs.sample_hour.fresh_at(hour) { fail game.Refused { why: "DivisionTemplateIcons.display_name sample is not current" } }
+    if inputs.value is .Changed(literal, fallback_key) {
+        if literal.is_empty() != fallback_key.is_some() { fail game.Refused { why: "DivisionTemplateIcons.display_name fallback demand is noncanonical" } }
+        return TemplateDisplayNameParts { literal: literal.clone(), fallback_key: fallback_key.clone() }
+    }
+    if daily is .Some(own) && own.template == row.template {
+        if !own.name.is_empty() { return TemplateDisplayNameParts { literal: own.name.clone(), fallback_key: .None } }
+        let .Value(key) = own.name_key else { fail game.Refused { why: "DivisionTemplates.name_key not recorded for display-name equality certificate" } }
+        return TemplateDisplayNameParts { literal: [], fallback_key: .Some(key.clone()) }
+    }
+    fail game.Refused { why: "DivisionTemplateIcons.display_name equality certificate has no same-frame DivisionTemplates row" }
+}

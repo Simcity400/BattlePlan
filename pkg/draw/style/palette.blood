@@ -1,0 +1,88 @@
+/// The colours of data: a palette of slots for series, and ramps for amounts.
+namespace draw.style
+
+@derive(Copy, Eq, Hash)
+pub enum RampKind { Sequential, Diverging }
+/// Whose eyes a colour difference is measured for.
+@derive(Copy, Eq, Hash)
+pub enum Vision { Normal, Protan, Deutan }
+
+priv const PROTAN: [[f64; 3]; 3] = [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]
+priv const DEUTAN: [[f64; 3]; 3] = [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]
+
+priv fn seen_lab(srgb: Srgb8, vision: Vision) -> Oklab needs { sys.maths.C64 } {
+    let linear = srgb.linear64()
+    let m = match vision {
+        .Normal => return Oklab.from_linear(linear)
+        .Protan => PROTAN
+        .Deutan => DEUTAN
+    }
+    Oklab.from_linear(each({ i => (m[i][0] * linear[0] + m[i][1] * linear[1] + m[i][2] * linear[2]).clamp(0.0, 1.0) }))
+}
+/// How far two colours look apart, in hundredths of Oklab.
+pub fn distance(a: Srgb8, b: Srgb8, vision: Vision) -> f64 needs { sys.maths.C64 } { 100.0 * seen_lab(a, vision).distance(seen_lab(b, vision)) }
+pub fn delta_e(a: Srgb8, b: Srgb8, vision: Vision) -> f32 needs { sys.maths.C64 } { distance(a, b, vision).to_f32() }
+
+/// A colour ready to be compared with many others.
+@derive(Copy, Eq)
+pub struct Seen { priv lab: Oklab }
+pub fn Seen.of(srgb: Srgb8) -> Seen needs { sys.maths.C64 } { Seen { lab: seen_lab(srgb, .Normal) } }
+/// Whether two series in these colours can be told apart.
+pub fn Seen.apart(seen: Seen, other: Seen) -> bool needs { sys.maths.C64 } { 100.0 * seen.lab.distance(other.lab) >= GATE.series_apart }
+
+pub struct Palette { priv slots: Vec<Colour>, priv seen: Vec<Seen>, priv apart: Vec<bool> }
+pub fn Palette.from_slots(move slots: Vec<Colour>) -> Palette needs { sys.maths.C64 } {
+    let seen = [Seen.of(slot.srgb) for slot in slots]
+    let apart: Vec<bool> = []
+    for a in seen { for b in seen { apart.push(a.apart(b)) } }
+    Palette { slots: move slots, seen: move seen, apart: move apart }
+}
+/// The design's series colours with some slots replaced; a slot past the last is ignored.
+pub fn Palette.of(design: Design, mode: Mode, own: [(u64, Srgb8)]) -> Palette needs { sys.maths.C64 } {
+    let slots = [Colour.opaque(srgb) for srgb in design.series[mode.index()]]
+    for item in own { if item.0 < slots.len() { slots[item.0] = Colour.opaque(item.1) } }
+    Palette.from_slots(move slots)
+}
+impl Eq for Palette { fn eq(a: Palette, b: Palette) -> bool { a.slots == b.slots } }
+pub fn Palette.saturated(palette: Palette, scale: f32) -> Palette needs { sys.maths.C64 } {
+    Palette.from_slots([Colour { srgb: slot.srgb.with_chroma(scale), ..slot } for slot in palette.slots])
+}
+pub fn Palette.len(palette: Palette) -> u64 { palette.slots.len() }
+pub fn Palette.is_empty(palette: Palette) -> bool { palette.slots.is_empty() }
+pub fn Palette.slot(palette: Palette, index: u64) -> Option<Colour> { if index < palette.slots.len() { .Some(palette.slots[index]) } else { .None } }
+pub fn Palette.colours(palette: Palette) -> [Colour] { palette.slots }
+/// A slot past the last is ignored.
+pub fn Palette.set_slot(mut palette: Palette, index: u64, colour: Colour) needs { sys.maths.C64 } {
+    if index >= palette.slots.len() { return }
+    palette.slots[index] = colour
+    palette = Palette.from_slots(std.mem.take(mut palette.slots))
+}
+pub fn Palette.distance(palette: Palette, i: u64, j: u64, vision: Vision) -> f64 needs { sys.maths.C64 } { draw.style.distance(palette.slots[i].srgb, palette.slots[j].srgb, vision) }
+pub fn Palette.delta_e(palette: Palette, i: u64, j: u64, vision: Vision) -> f32 needs { sys.maths.C64 } { palette.distance(i, j, vision).to_f32() }
+pub fn Palette.apart(palette: Palette, i: u64, j: u64) -> bool { palette.apart[i * palette.slots.len() + j] }
+pub fn Palette.apart_from(palette: Palette, i: u64, colour: Seen) -> bool needs { sys.maths.C64 } { palette.seen[i].apart(colour) }
+/// Whether people who cannot tell red from green can tell neighbouring slots apart.
+pub fn Palette.is_colour_blind_safe(palette: Palette) -> bool needs { sys.maths.C64 } {
+    (try neighbours_apart(palette.slots, GATE.cvd_target, GATE.normal_floor)).is_ok()
+}
+
+@derive(Eq)
+pub struct Ramp { priv steps: Vec<Colour>, priv lab: Vec<Oklab> }
+/// A ramp has at least two steps.
+pub fn Ramp.from_steps(steps: [Srgb8]) -> Ramp needs { sys.maths.C64 } {
+    assert steps.len() >= 2
+    Ramp { steps: [Colour.opaque(step) for step in steps], lab: [step.oklab() for step in steps] }
+}
+pub fn Ramp.saturated(ramp: Ramp, scale: f32) -> Ramp needs { sys.maths.C64 } {
+    let steps = [step.srgb.with_chroma(scale) for step in ramp.steps]
+    Ramp.from_steps(steps)
+}
+pub fn Ramp.steps(ramp: Ramp) -> [Colour] { ramp.steps }
+/// The colour `t` of the way along, from 0 to 1.
+pub fn Ramp.at(ramp: Ramp, t: f32) -> Colour needs { sys.maths.C64 } {
+    let last = ramp.steps.len() - 1
+    let within: f32 = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
+    let x = within.to_f64() * last.to_f64()
+    let i = std.num.min(x.floor().to_u64(), last - 1)
+    Colour.from_oklab(ramp.lab[i].mix(ramp.lab[i + 1], x - i.to_f64()), 1.0)
+}

@@ -1,0 +1,19 @@
+/// What the game's scripts say about a moment of a campaign: whether a trigger holds, and how the game words it.
+/// Units: S1 triggers, S2 texts, S3 effects.
+Package {
+    name: "script"
+    // The tests make a small game, and that needs what only the system can do.
+    ffi: Ffi {}
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Fs, .Env, .Scheduler]
+    deps: [
+        Dep { name: "uint", source: .Blood }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

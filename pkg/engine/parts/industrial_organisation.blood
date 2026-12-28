@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct IndustrialOrganisation {}
+
+pub const IndustrialOrganisation.OWNER: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x120 }
+pub const IndustrialOrganisation.PRODUCTION_LINES: engine.memory.Field<IndustrialOrganisation, engine.memory.List> = engine.memory.Field { offset: 0xd8 }
+pub const IndustrialOrganisation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e4568 }

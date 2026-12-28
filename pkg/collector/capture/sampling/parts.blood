@@ -1,0 +1,328 @@
+/// The state of all units, from hour to hour. There is one of it, in the DLL's own `Root`, and only the reader's thread touches it: it reads, tells and settles one hour after the other.
+///
+/// Each group is what one unit gives. The groups share nothing. What isn't recorded in a map recording is there all the same, empty, and nobody calls it.
+///
+/// **Telling on several threads.** A group is moved to the other thread and put back when it is done, and meanwhile an empty one stands in its place, which nobody may ask:
+///
+///     let world = std.mem.replace(mut parts.world, World.vacant())
+///     ..
+///     parts.world = move world
+///
+/// A `vacant` is made of the `new` of its parts, a few dozen empty lists; for `Air`, `Intel` and `Words` that is their own `new`. A thread that traps with a group has lost it, and the recording ends as with every trap.
+///
+/// **What Rust keeps in `Shared`** (its stores, slices, homes and carries) lies in the units, each in its own. Here is only what several of them share: the checked list of the countries.
+namespace collector.capture.sampling
+
+pub struct Parts {
+    /// The tables that belong to nobody else.
+    pub countries: Countries
+    pub provinces: Provinces
+    pub factions: Factions
+    pub army: Army
+    pub people: People
+    pub intel: collector.intel.Intel
+    pub production: Production
+    pub government: Government
+    pub designs: Designs
+    pub air: collector.air.Air
+    pub naval: Naval
+    pub sorties: Sorties
+    pub projects: Projects
+    pub world: World
+    pub combat: Combat
+    pub economy: Economy
+    pub events: Events
+    pub words: collector.workers.words.Words
+    /// The countries of the hour, each looked up and checked once, for all readers (Rust: `country_cache`). Made anew at every hour; it stays here for its room.
+    priv known: engine.intel.CountryMemory
+    /// Not a map recording.
+    priv is_full: bool
+    /// The hour's comparison of all kept pictures (comparing.blood).
+    pass: collector.raw.Pass
+    /// How long it took to bring the list up to date behind the hour before.
+    upkeep_ns: u64
+}
+
+/// K5, and what K2 reads of divisions and battles.
+pub struct Army {
+    pub census: collector.divisions.CensusReader
+    pub divisions: collector.divisions.Divisions
+    pub models: collector.divisions.models.Models
+    pub panels: collector.divisions.panels.Panels
+    pub provinces: collector.divisions.provinces.ProvinceUnits
+    pub speeds: collector.divisions.speeds.Speeds
+    pub battles: collector.workers.battles.Battles
+    /// The look in which the battles were read last, 0 for none: what of the modifiers was touched since then is read again.
+    pub battles_looked: u32
+    pub new_divisions: collector.workers.divisions.NewDivisions
+}
+/// K6.
+pub struct People {
+    pub characters: collector.characters.Characters
+    pub advisors: collector.characters.advisors.Advisors
+    pub abilities: collector.characters.abilities.Abilities
+    pub headquarters: collector.characters.headquarters.Headquarters
+}
+/// K8.
+pub struct Production {
+    pub designs: collector.production.designs.Designs
+    pub equipment: collector.production.equipment.Equipment
+    pub industry: collector.production.industry.Industry
+    pub modifiers: collector.production.modifiers.Modifiers
+    pub orders: collector.production.orders.Orders
+    pub organisations: collector.production.organisations.Organisations
+}
+/// K9.
+pub struct Government {
+    pub factions: collector.governance.factions.Factions
+    pub politics: collector.governance.politics.Politics
+    pub power: collector.governance.power.Power
+    pub research: collector.governance.research.Research
+}
+/// K10.
+pub struct Designs {
+    pub groups: collector.designs.groups.Groups
+    pub losses: collector.designs.losses.Losses
+    pub ships: collector.designs.ships.Ships
+    pub subunits: collector.designs.subunits.Subunits
+    pub templates: collector.designs.templates.Templates
+}
+/// K12.
+pub struct Naval {
+    pub battles: collector.naval.battles.Battles
+    pub counters: collector.naval.counters.Counters
+    pub history: collector.naval.history.History
+    pub missions: collector.naval.missions.Missions
+    pub rails: collector.naval.rails.Rails
+    pub fleets: collector.naval.repairs.FleetRepairs
+    pub ports: collector.naval.repairs.PortRepairs
+    pub theatres: collector.naval.theatres.Theatres
+}
+/// K13, those that aren't in `Air`.
+pub struct Sorties {
+    pub combats: collector.sorties.combats.Combats
+    pub partners: collector.sorties.partners.Partners
+    pub patrols: collector.sorties.patrols.Patrols
+}
+/// K13.
+pub struct Projects {
+    pub programs: collector.projects.Programs
+    pub scientists: collector.projects.Scientists
+    pub arsenal: collector.projects.Arsenal
+    pub projects: collector.projects.Projects
+    pub guns: collector.projects.guns.Guns
+    pub forces: collector.projects.raids.RaidForces
+    pub sights: collector.projects.raids.RaidSights
+    pub paths: collector.projects.raids.RaidPaths
+    pub intel: collector.projects.raids.RaidIntel
+    pub launch: collector.projects.raids.RaidLaunch
+    pub raids: collector.projects.raids.Raids
+    pub states: collector.projects.resources.States
+    pub trade: collector.projects.resources.Trade
+    pub supply: collector.projects.supply.Supply
+}
+/// K14.
+pub struct World {
+    pub definitions: collector.world.definitions.Definitions
+    pub doctrines: collector.world.doctrines.Doctrines
+    pub events: collector.world.events.MapEvents
+    pub factories: collector.world.factories.Factories
+    pub ledgers: collector.world.ledgers.Ledgers
+    pub combats: collector.world.map.Combats
+    pub forces: collector.world.map.Forces
+    pub players: collector.world.map.Players
+    pub icons: collector.world.map.Icons
+    pub army_orders: collector.world.map.ArmyOrders
+    pub places: collector.world.places.Places
+    pub states: collector.world.states.States
+    pub theatres: collector.world.theatres.Theatres
+    pub visibility: collector.world.visibility.Visibility
+    pub wars: collector.world.wars.Wars
+    pub weather: collector.world.weather.Weather
+}
+/// K15.
+pub struct Combat {
+    pub countries: collector.combat.countries.Countries
+    pub land: collector.combat.land.LandEvents
+    pub log: collector.combat.log.CombatLog
+    pub lines: collector.combat.output.Lines
+    pub construction: collector.combat.output.Construction
+    pub progress: collector.combat.progress.Progress
+}
+/// K16.
+pub struct Economy {
+    pub buildings: collector.economy.buildings.Buildings
+    pub construction: collector.economy.construction.Construction
+    pub experience: collector.economy.experience.Experience
+    pub fuel: collector.economy.fuel.Fuel
+    pub peace: collector.economy.peace.Peace
+    pub names: collector.economy.place_names.PlaceNames
+    pub plans: collector.economy.plans.Plans
+    pub resources: collector.economy.resources.Resources
+    pub stability: collector.economy.stability.Stability
+    pub supply: collector.economy.supply.Supply
+    pub tension: collector.economy.tension.Tension
+    pub wars: collector.economy.wars.Wars
+}
+/// K3.
+pub struct Events {
+    pub feed: collector.observe.events.feed.Feed
+    pub market: collector.observe.events.market.Market
+}
+
+/// The parts as a recording begins with them. `last`: the highest numbers that the recordings of this folder have, for whoever numbers what it tells. Refused when one of these has none left.
+pub fn Parts.new(mode: record.file.CaptureMode, config: collector.core.Config, last: collector.spool.LastNumbers) -> Parts fails { engine.memory.Refused } {
+    // What the mods' own map modes ask for. Nothing when the recorder says nothing.
+    let maps = if config.scripted_maps is .Some(given) { given.clone() } else { collector.core.ScriptedMaps.none() }
+    Parts {
+        countries: Countries.new(), provinces: Provinces.new(), factions: Factions.new(), army: Army.vacant(), people: people_in(mode), intel: collector.intel.Intel.new(last.completions, mode)?, production: Production.vacant()
+        government: government_in(mode, last.power_epoch, maps.sharing_roster)?, designs: designs_in(mode), air: collector.air.Air.new(mode, config.game_score), naval: naval_in(mode, last.naval_results)?, sorties: Sorties.vacant(), projects: Projects.vacant()
+        world: world_of(maps, last)?, combat: Combat.vacant(), economy: Economy.vacant(), events: events_after(last)?, words: collector.workers.words.Words.new(), known: engine.intel.CountryMemory.new(), is_full: mode == .Full, pass: collector.raw.Pass.new(), upkeep_ns: 0
+    }
+}
+
+pub fn Army.vacant() -> Army {
+    Army {
+        census: collector.divisions.CensusReader.new(), divisions: collector.divisions.Divisions.new(), models: collector.divisions.models.Models.new(), panels: collector.divisions.panels.Panels.new()
+        provinces: collector.divisions.provinces.ProvinceUnits.new(), speeds: collector.divisions.speeds.Speeds.new(), battles: collector.workers.battles.Battles.new(), battles_looked: 0, new_divisions: collector.workers.divisions.NewDivisions.new()
+    }
+}
+priv fn people_in(mode: record.file.CaptureMode) -> People {
+    People {
+        characters: collector.characters.Characters.new(mode), advisors: collector.characters.advisors.Advisors.new(mode), abilities: collector.characters.abilities.Abilities.new(), headquarters: collector.characters.headquarters.Headquarters.new()
+    }
+}
+pub fn People.vacant() -> People { people_in(.Map) }
+pub fn Production.vacant() -> Production {
+    Production {
+        designs: collector.production.designs.Designs.new(), equipment: collector.production.equipment.Equipment.new(), industry: collector.production.industry.Industry.new(), modifiers: collector.production.modifiers.Modifiers.new()
+        orders: collector.production.orders.Orders.new(), organisations: collector.production.organisations.Organisations.new()
+    }
+}
+/// `lists_sharing`: a map mode of a mod asks for the groups that share research.
+priv fn government_in(mode: record.file.CaptureMode, epoch: u64, lists_sharing: bool) -> Government fails { engine.memory.Refused } {
+    Government {
+        factions: collector.governance.factions.Factions.new(), politics: collector.governance.politics.Politics.new(mode), power: collector.governance.power.Power.new(epoch)?, research: collector.governance.research.Research.new(lists_sharing)
+    }
+}
+// Whoever numbers his rows refuses only when the last number there is was given, and a group that stands in for another begins with none.
+pub fn Government.vacant() -> Government { government_in(.Map, 0, false) catch { engine.memory.Refused { .. } => { assert false; Government.vacant() } } }
+priv fn designs_in(mode: record.file.CaptureMode) -> Designs {
+    Designs {
+        groups: collector.designs.groups.Groups.new(), losses: collector.designs.losses.Losses.new(), ships: collector.designs.ships.Ships.new(), subunits: collector.designs.subunits.Subunits.new(mode), templates: collector.designs.templates.Templates.new()
+    }
+}
+pub fn Designs.vacant() -> Designs { designs_in(.Map) }
+priv fn naval_in(mode: record.file.CaptureMode, last: Option<u64>) -> Naval fails { engine.memory.Refused } {
+    Naval {
+        battles: collector.naval.battles.Battles.new(), counters: collector.naval.counters.Counters.new(), history: collector.naval.history.History.new(last, mode)?, missions: collector.naval.missions.Missions.new(mode)
+        rails: collector.naval.rails.Rails.new(mode), fleets: collector.naval.repairs.FleetRepairs.new(mode), ports: collector.naval.repairs.PortRepairs.new(), theatres: collector.naval.theatres.Theatres.new(mode)
+    }
+}
+pub fn Naval.vacant() -> Naval { naval_in(.Map, .None) catch { engine.memory.Refused { .. } => { assert false; Naval.vacant() } } }
+pub fn Sorties.vacant() -> Sorties { Sorties { combats: collector.sorties.combats.Combats.new(), partners: collector.sorties.partners.Partners.new(), patrols: collector.sorties.patrols.Patrols.new() } }
+pub fn Projects.vacant() -> Projects {
+    Projects {
+        programs: collector.projects.Programs.new(), scientists: collector.projects.Scientists.new(), arsenal: collector.projects.Arsenal.new(), projects: collector.projects.Projects.new(), guns: collector.projects.guns.Guns.new()
+        forces: collector.projects.raids.RaidForces.new(), sights: collector.projects.raids.RaidSights.new(), paths: collector.projects.raids.RaidPaths.new(), intel: collector.projects.raids.RaidIntel.new()
+        launch: collector.projects.raids.RaidLaunch.new(), raids: collector.projects.raids.Raids.new(), states: collector.projects.resources.States.new(), trade: collector.projects.resources.Trade.new(), supply: collector.projects.supply.Supply.new()
+    }
+}
+priv fn world_of(maps: collector.core.ScriptedMaps, last: collector.spool.LastNumbers) -> World fails { engine.memory.Refused } {
+    let numbers = collector.world.ledgers.Numbers { air_losses: last.air_losses, bombing: last.bombing, strikes: last.strikes }
+    World {
+        definitions: collector.world.definitions.Definitions.new(), doctrines: collector.world.doctrines.Doctrines.new(), events: collector.world.events.MapEvents.new(last.map_events.0, last.map_events.1)?
+        factories: collector.world.factories.Factories.new(), ledgers: collector.world.ledgers.Ledgers.new(numbers)?, combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), players: collector.world.map.Players.new()
+        icons: collector.world.map.Icons.new(), army_orders: collector.world.map.ArmyOrders.new(), places: collector.world.places.Places.new(), states: collector.world.states.States.new(maps), theatres: collector.world.theatres.Theatres.new()
+        visibility: collector.world.visibility.Visibility.new(), wars: collector.world.wars.Wars.new(), weather: collector.world.weather.Weather.new()
+    }
+}
+/// Of a folder without a recording.
+fn no_numbers() -> collector.spool.LastNumbers {
+    collector.spool.LastNumbers {
+        feed: .None, feed_counts: record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }, market: .None, air_losses: .None, bombing: .None, strikes: .None, naval_results: .None, completions: .None, map_events: (0, 0), power_epoch: 0, first_world: 1
+    }
+}
+pub fn World.vacant() -> World { world_of(collector.core.ScriptedMaps.none(), no_numbers()) catch { engine.memory.Refused { .. } => { assert false; World.vacant() } } }
+pub fn Combat.vacant() -> Combat {
+    Combat {
+        countries: collector.combat.countries.Countries.new(), land: collector.combat.land.LandEvents.new(), log: collector.combat.log.CombatLog.new(), lines: collector.combat.output.Lines.new(), construction: collector.combat.output.Construction.new()
+        progress: collector.combat.progress.Progress.new()
+    }
+}
+pub fn Economy.vacant() -> Economy {
+    Economy {
+        buildings: collector.economy.buildings.Buildings.new(), construction: collector.economy.construction.Construction.new(), experience: collector.economy.experience.Experience.new(), fuel: collector.economy.fuel.Fuel.new()
+        peace: collector.economy.peace.Peace.new(), names: collector.economy.place_names.PlaceNames.new(), plans: collector.economy.plans.Plans.new(), resources: collector.economy.resources.Resources.new()
+        stability: collector.economy.stability.Stability.new(), supply: collector.economy.supply.Supply.new(), tension: collector.economy.tension.Tension.new(), wars: collector.economy.wars.Wars.new()
+    }
+}
+priv fn events_after(last: collector.spool.LastNumbers) -> Events fails { engine.memory.Refused } {
+    Events { feed: collector.observe.events.feed.Feed.new(last.feed, last.feed_counts)?, market: collector.observe.events.market.Market.new(last.market)? }
+}
+pub fn Events.vacant() -> Events { events_after(no_numbers()) catch { engine.memory.Refused { .. } => { assert false; Events.vacant() } } }
+
+/// The hour was handed over: what each part has read and told is what the recording has. Calls `settled` on everybody who has one; those who have played events let go of their texts there. After the telling,
+/// so nobody waits: some 60 calls that store a few numbers each, and what the hour has found goes into the kept pictures. What belongs to a group stands in its folder (group.blood).
+pub fn Parts.settled(mut parts: Parts) needs { collector.memory.Keeping, collector.raw.Comparing, std.sys.Clock } {
+    parts.settle_pictures()
+    parts.countries.settled()
+    parts.provinces.settled()
+    parts.factions.settled()
+    collector.characters.settle_group(mut parts.people)
+    parts.intel.settled()
+    collector.production.settle_group(mut parts.production)
+    collector.governance.settle_group(mut parts.government, parts.is_full)
+    collector.designs.settle_group(mut parts.designs)
+    parts.air.settled()
+    collector.naval.settle_group(mut parts.naval)
+    collector.sorties.settle_group(mut parts.sorties)
+    collector.projects.settle_group(mut parts.projects)
+    collector.world.settle_group(mut parts.world)
+    collector.combat.settle_group(mut parts.combat, parts.is_full)
+    collector.economy.settle_group(mut parts.economy, parts.is_full)
+    if parts.is_full { collector.observe.events.settle_group(mut parts.events) }
+}
+/// The recording lacks what was told of the table last. Whoever reads only a part of it at each hour reads all of it the next time; the others do so in any case, or hold its rows. Behind `settled` and before the next `read`. `parity_collector play .. refused`
+/// refuses every table in turn over a recorded day, and tells of one that wasn't whole in the hour after.
+pub fn Parts.refused(mut parts: Parts, table: record.tables.Table) {
+    match table {
+        .RelationOpinions | .RelationTuples => parts.intel.refused()
+        .ResearchInputs | .ResearchAppliedBonuses | .ResearchModifiers | .ResearchTechnologies => parts.government.research.refused(table)
+        .CombatLogEquipment => parts.combat.log.refused()
+        .CountryStabilityInputs | .CountryStabilityLines => parts.economy.stability.forget()
+        .DoctrineCountries | .DoctrineFolders | .DoctrineTracks | .DoctrineLeaderMastery | .DoctrineCostReductions | .DoctrineMasteryGrants | .DoctrineEquipmentBonuses => parts.world.doctrines.refused()
+        .StateResistance => parts.world.states.refused()
+        .StateResourceInputs | .StateResources | .StateDynamicModifiers | .StateCores | .CountryBuildingResources => parts.projects.states.refused(table)
+        .TradeRoutes => parts.projects.trade.refused()
+        .RaidAirSites => parts.projects.launch.refused()
+        .SupplyNodes | .TrainInventory => parts.projects.supply.refused()
+        _ => {}
+    }
+}
+
+/// Nothing that was kept stands. The next hour is read and told whole.
+///
+/// - `is_other_world`: a save was loaded, or another campaign. Everybody forgets.
+/// - Without it a frame was lost, or the capture was given up. What the hooks have collected of the losses of equipment stays then, for nobody can read it again (`Losses`). `Feed`, `Market`, `Power` and the
+///   parts of `Combat` have no `forget`: they see by the missing `settled` that an hour is gone.
+pub fn Parts.forget(mut parts: Parts, is_other_world: bool) {
+    parts.each_picture() { _, mut picture => picture.forget() }
+    parts.countries.forget()
+    parts.provinces.forget()
+    parts.factions.forget()
+    collector.divisions.forget_group(mut parts.army)
+    collector.characters.forget_group(mut parts.people)
+    parts.intel.forget()
+    collector.production.forget_group(mut parts.production)
+    collector.governance.forget_group(mut parts.government)
+    collector.designs.forget_group(mut parts.designs)
+    if is_other_world { parts.designs.losses.forget() }
+    parts.air.forget()
+    collector.naval.forget_group(mut parts.naval)
+    collector.sorties.forget_group(mut parts.sorties)
+    collector.projects.forget_group(mut parts.projects)
+    collector.world.forget_group(mut parts.world)
+    collector.economy.forget_group(mut parts.economy)
+    parts.words.forget()
+}

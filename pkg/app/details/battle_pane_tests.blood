@@ -1,0 +1,245 @@
+/// The pane of a battle's window: its sections and charts, what is laid out again and what stays, and the cards. Letters are six pixels wide (`facts_tests.blood`).
+namespace app.details
+
+priv const NO_SHARES: [f32; 12] = [0.0; 12]
+priv const ALL_OUT: [f32; 12] = [1.0; 12]
+priv fn hours_from(first: i32, last: i32) -> game.model.battle_link.HourSpan { game.model.battle_link.HourSpan { first, last } }
+priv fn lost(variant: u64, name: str, amount: i64, ic: Option<i64>) -> game.model.land_battle.EquipmentEntry { game.model.land_battle.EquipmentEntry { variant, name: .Some(name.clone()), name_missing: .None, amount_raw: amount, ic_fixed5: ic } }
+priv fn read_at(hour: i32, men: i64, terminal: bool) -> game.model.land_battle.LossRead {
+    let guns: Vec<game.model.land_battle.EquipmentEntry> = [lost(1, "Rifle", 5_000_000, .Some(2_000_000)), lost(2, "Gun", 100_000, .Some(6_000_000)), lost(3, "Truck", 200_000, .None), lost(4, "Tank", 100_000, .Some(1_000_000))]
+    game.model.land_battle.LossRead { hour, terminal, manpower: [.Ok(men), .Ok(men * 3)], ic_fixed5: [.Ok(9_000_000), .Err("not read")], equipment: [.Ok(guns), .Err("not read")] }
+}
+/// Four days of a battle that the attacker wins.
+priv fn a_course() -> game.model.land_battle.LandBattleCourse {
+    game.model.land_battle.LandBattleCourse {
+        key: game.model.battle_link.LandBattleKey { combat: 7, start_hour: 100, result_only_hour: .None }, start_hour: 100, start_exact: true, end_hour: .Some(196), end_seen: true, end_missing: .None, province: .Some(3), place: .Some("Sedan"), place_missing: .None, terrain: .Some("Hills")
+        terrain_missing: .None, result: .AttackerWon, result_missing: .None, final_countries: [[1], [2, 3]], final_countries_unknown: [false, false], peak_divisions: [.Some(4), .Some(3)], men_missing: .None, ic_missing: .None
+        runs: [game.model.land_battle.CourseRun { first_hour: 100, last_hour: 195, divisions: [.Some(4), .Some(3)], men: [.Ok(40_000), .Ok(30_000)], countries: [[1], [2, 3]], countries_unknown: [false, false] }]
+        reads: [read_at(110, 100, false), read_at(150, 400, false), read_at(196, 1_000, true)], progress: [], gaps: []
+    }
+}
+priv fn told_of_land() -> Vec<BattleTold> { [BattleTold { course: [a_course()] }] }
+priv fn no_hours() -> Vec<BattleHours> { [] }
+/// The game's texts are not there, so every word stands for itself.
+priv layer Wordless: facts.kit.Content {}
+/// The game's line for light guns (combat_l_english.yml). It has two numbers in it, and without them the line can't be told.
+priv layer Lines: facts.kit.Content {
+    fn text_filled(key: str, fills: [facts.rules.Fill]) -> facts.kit.Looked {
+        if key != "damage_dealt_light_guns" { return .Absent }
+        if fills.any({ fill => fill.name == "NUM" }) && fills.any({ fill => fill.name == "RATIO" }) { .Text("  By light guns: 0 (0%)\n") } else { .Failed("NUM is not filled") }
+    }
+}
+priv fn two_sides() -> BattleSides { BattleSides { asked: [[1], [2, 3]], named: [[CountryNamed { name: "German Reich", art: .Some("flag/1/GER") }], [CountryNamed { name: "France", art: .Some("flag/1/FRA") }, CountryNamed { name: "Belgium" }]] } }
+priv fn land_left() -> PaneLeft { PaneLeft.of(settings.choices.BattleView.new(), false) }
+priv fn section_of(pane: BattlePane, part: draw.acts.BattlePart) -> u64 { pane.sections.find_index({ own => own.part == .Some(part) }) ?? 0 }
+/// Lays the pane out at an hour, all in one, for a battle on land without its hours.
+priv fn lay_land(mut pane: BattlePane, left: PaneLeft, hour: i32, shares: [f32; 12], cx: widget.core.Cx) -> bool needs { draw.text.Measure, sys.maths.C64 } {
+    let (told, hours, sides) = (told_of_land(), no_hours(), two_sides())
+    let state: HoursState = .Coming
+    pane.lay(PaneGiven { is_at_sea: false, told, hours, state, left, sides, hour, as_of: 400, span: .Some(hours_from(100, 196)) }, shares, 600.0, 1000.0, 1, cx)
+}
+
+test "a line of a chart ends at the hour, and its figures are found by hours" {
+    let points: Vec<(i32, Option<f64>)> = [(100, .Some(1.0)), (110, .Some(5.0)), (120, .None), (130, .Some(5.0))]
+    assert figure_at(points, 99) is .None && figure_at(points, 100) == .Some(1.0) && figure_at(points, 115) == .Some(5.0) && figure_at(points, 125) is .None && figure_at(points, 900) == .Some(5.0)
+    let ink = draw.marks.Rgba.of(1, 2, 3, 255)
+    assert only_in([Series { ink, points: points.clone() }]) is .None && only_in([Series { ink, points: [(1, .Some(4.0)), (2, .None), (9, .Some(4.0))] }]) == .Some(4.0) && only_in([]) is .None
+    assert most_in([Series { ink, points }]) == 5.0
+    let plot = Plot { part: .Course, title: "Men", area: draw.marks.Rect { x0: 100.0, y0: 0.0, x1: 200.0, y1: 50.0 }, start: 0, end: 100, most: 10.0, is_share: false, upto: 60 }
+    assert plot.x(50.0) == 150.0 && plot.x(-5.0) == 100.0 && plot.y(10.0) == 0.0 && plot.y(5.0) == 25.0 && plot.y(99.0) == 0.0
+    assert plot.hour_at(draw.marks.Point { x: 130.0, y: 10.0 }) == .Some(30) && plot.hour_at(draw.marks.Point { x: 161.0, y: 10.0 }) is .None && plot.hour_at(draw.marks.Point { x: 130.0, y: 60.0 }) is .None
+}
+test "an axis says its ends and its middle, or the one figure that there is" {
+    let labels = value_labels(1_500.0, false, .None)
+    assert labels.len() == 3 && labels[0].0 == 0.0 && labels[1].0 == 0.5 && labels[2].0 == 1.0
+    assert value_labels(4.0, false, .Some(3.0)).len() == 1 && value_labels(4.0, false, .Some(3.0))[0] == (0.75, "3")
+    assert value_labels(100.0, true, .None)[2].1 == value.format.percent_text(100i64)
+}
+test "a section that is folded keeps its heading, with the name of what was chosen in it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let c = cx.styles.chrome
+            let pane = BattlePane {}
+            let left = land_left()
+            left.chosen[0] = 2
+            assert lay_land(mut pane, left, 150, ALL_OUT, cx)
+            let whole = pane.content
+            let course = section_of(pane, .Course)
+            assert pane.sections[course].plots.len() == 1 && pane.sections[course].plots[0].title == "Men" && pane.sections[course].height > c.battle_plot_height
+            left.open[0] = false
+            let shares = ALL_OUT
+            shares[0] = 0.0
+            assert lay_land(mut pane, left, 150, shares, cx)
+            assert pane.sections[course].plots.is_empty() && pane.sections[course].head_height == c.battle_fold_height && pane.content < whole
+            let spots: Vec<Spot> = []
+            pane.put_spots(draw.marks.Rect.of(600.0, 40.0, 1000.0, 700.0), cx, mut spots)
+            assert act_of(spots, .Fold(.Course)) is .Some(at) && spots[at].name == "Men" && spots[at].value == .Some("Closed") && spots[at].scrolls
+            assert act_of(spots, .Choice { part: .Course, at: 0 }) is .None
+        }
+    }
+}
+test "another hour lays out again what has figures, and nothing that is folded" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let pane = BattlePane {}
+            let left = land_left()
+            let shares = NO_SHARES
+            shares[0] = 1.0
+            assert lay_land(mut pane, left, 120, shares, cx) && !lay_land(mut pane, left, 120, shares, cx)
+            let before: Vec<u64> = [own.revision for own in pane.sections]
+            assert lay_land(mut pane, left, 150, shares, cx)
+            let (course, tactics) = (section_of(pane, .Course), section_of(pane, .Tactics))
+            assert pane.sections[0].revision != before[0] && pane.sections[course].revision != before[course] && pane.sections[tactics].revision == before[tactics]
+            // Half folded away it stands higher, and nothing is laid out for that.
+            let (height, revisions) = (pane.content, pane.revisions)
+            shares[0] = 0.5
+            assert lay_land(mut pane, left, 150, shares, cx) && pane.revisions == revisions && pane.content < height
+        }
+    }
+}
+test "choices that have no room go into a menu, which has the one that is chosen on its button" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let left = land_left()
+            left.chosen[0] = 4
+            left.menu = .Some(.Course)
+            let (told, hours, sides) = (told_of_land(), no_hours(), two_sides())
+            let state: HoursState = .Coming
+            let pane = BattlePane {}
+            let _ = pane.lay(PaneGiven { is_at_sea: false, told, hours, state, left, sides, hour: 150, as_of: 400, span: .Some(hours_from(100, 196)) }, ALL_OUT, 600.0, 840.0, 1, cx)
+            let course: view PaneSection = pane.sections[section_of(pane, .Course)]
+            assert course.menu.len() == 1 && course.menu[0].rows.len() + course.choices.len() == 6 && course.menu[0].chosen == 4
+            assert act_of(course.head.spots, .Overflow(.Course)) is .Some(at) && course.head.spots[at].name == "Progress" && course.head.spots[at].value == .Some("expanded")
+            let rect = draw.marks.Rect.of(600.0, 40.0, 840.0, 400.0)
+            let .Some(menu) = pane.menu_at(rect, 0.0, cx) else { assert false; return }
+            assert menu.0.x0 >= rect.x0 && menu.0.x1 <= rect.x1 && menu.0.y1 <= rect.y1
+            let spots: Vec<Spot> = []
+            pane.put_menu_spots(menu, cx, mut spots)
+            assert spots.len() == course.menu[0].rows.len() && spots[spots.len() - 1].act == draw.acts.DetailAct.Choice { part: .Course, at: 4 } && spots[spots.len() - 1].is_on == .Some(true)
+        }
+    }
+}
+test "lost designs stand by their work, the rest of them behind a button" {
+    provide { Ruled, sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        with_cx { cx =>
+            let pane = BattlePane {}
+            let left = land_left()
+            assert lay_land(mut pane, left, 150, ALL_OUT, cx)
+            let at = section_of(pane, .Equipment)
+            assert [own.name.clone() for own in pane.sections[at].losses] == ["Gun", "Rifle", "Tank"]
+            assert act_of(pane.sections[at].body.spots, .More { part: .Equipment, side: 0 }) is .Some(more) && pane.sections[at].body.spots[more].name == "+1 More"
+            left.more.push((.Equipment, 0))
+            assert lay_land(mut pane, left, 150, ALL_OUT, cx) && pane.sections[at].losses.len() == 4 && pane.sections[at].losses[3].share is .None
+        }
+    }
+}
+test "the pointer finds the hour of a chart and what a side is made of, and its card stays in the pane" {
+    provide { Ruled, sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        with_cx { cx =>
+            let (told, hours, sides, left) = (told_of_land(), no_hours(), two_sides(), land_left())
+            let state: HoursState = .Coming
+            let given = PaneGiven { is_at_sea: false, told, hours, state, left, sides, hour: 150, as_of: 400, span: .Some(hours_from(100, 196)) }
+            let pane = BattlePane {}
+            let _ = pane.lay(given, ALL_OUT, 600.0, 1000.0, 1, cx)
+            let rect = draw.marks.Rect.of(600.0, 40.0, 1000.0, 700.0)
+            // Beside the sides, in the margin of the pane, there is nothing.
+            assert pane.over(draw.marks.Point { x: 990.0, y: rect.y0 + cx.styles.chrome.battle_pane_pad_top + 2.0 }, rect, 0.0, cx) is .None
+            let .Some(side) = pane.over(draw.marks.Point { x: 980.0, y: rect.y0 + cx.styles.chrome.battle_pane_pad_top + 2.0 }, rect, 0.0, cx) else { assert false; return }
+            assert side.of == CardOf.Side(1) && pane.card(given, side, cx).lines.len() == 2
+            let course: view PaneSection = pane.sections[section_of(pane, .Course)]
+            let plot: view Plot = course.plots[0]
+            let y = rect.y0 + cx.styles.chrome.battle_pane_pad_top + course.y + course.head_height + plot.area.y0 + 5.0
+            let .Some(chart) = pane.over(draw.marks.Point { x: plot.x(120.0), y }, rect, 0.0, cx) else { assert false; return }
+            assert chart.of is .Chart && chart.hour == .Some(120)
+            let card = pane.card(given, chart, cx)
+            assert card.lines.len() == 2 && card.lines[0] is .Side { figure, .. } && figure == "100"
+            // What is still to come has none.
+            assert pane.over(draw.marks.Point { x: plot.x(180.0), y }, rect, 0.0, cx) is .None
+            let (wide, high, head) = card.size(rect.width(), cx)
+            assert wide <= rect.width() && high > head && head == cx.styles.chrome.battle_row_height
+        }
+    }
+}
+test "tactics are named once, and an hour that was not read keeps its reason" {
+    let hours = BattleHours.nothing()
+    let side = facts.land.SideHour { committed: [5], reserves: [], organisation: .Ok(3_000_000), strength: .Ok(9_000_000), tactic: .Some("tactic_blitz") }
+    let first = facts.land.ForcesHour { hour: 100, sides: .Ok([side.clone(), side]), members: .Ok([[5], [6]]), progress: .Ok(50_000) }
+    hours.take(HoursPiece { forces: [first], weather: [(100, .Ok(.Snow))] })
+    assert hours.nameless == ["tactic_blitz"] && !hours.is_whole && hours.tactic("tactic_blitz") == "tactic_blitz"
+    provide { Wordless } { assert hours.name_words(false) && !hours.name_words(false) && hours.nameless.is_empty() }
+    hours.take(HoursPiece { forces: [facts.land.ForcesHour { hour: 101, sides: .Err("gone"), members: .Err("gone"), progress: .Err("gone") }], weather: [(101, .Err("gone"))], is_last: true })
+    assert hours.is_whole && hours.nameless.is_empty() && hours.forces.upto(101).len() == 2 && hours.forces.tactic_shares(101, 0).len() == 1 && hours.weather.days(101).len() == 1
+}
+test "the kinds of damage at sea have the game's names, also when these come after the window" {
+    let hours = BattleHours.nothing()
+    provide { Wordless } { assert !hours.name_words(true) }
+    assert hours.lane(0) == "damage_dealt_light_guns"
+    provide { Lines } { assert hours.name_words(true) && !hours.name_words(true) }
+    assert hours.lane(0) == "Light Guns" && hours.lane(1) == "damage_dealt_heavy_guns"
+}
+test "a still of the sea is cut into pieces that fill it" {
+    let pieces = sea_pieces([1_500, 30])
+    assert pieces.len() == 2 && pieces[0].size[0] + pieces[1].size[0] == 1_500 && pieces[1].at == [pieces[0].size[0], 0]
+    let still = SeaStill { size: [3, 2], rgba: [i.to_u8() for i in 0..24u64] }
+    assert still.cut(SeaPiece { at: [1, 1], size: [2, 1] }) == [16u8, 17, 18, 19, 20, 21, 22, 23]
+    assert sea_pieces([0, 5]).is_empty()
+}
+
+// The state of a battle.
+
+priv fn a_link(first: i32, last: i32) -> game.model.battle_link.BattleSelection {
+    let own = selection(.Land, hours_from(first, last), [hours_from(first, last - 1)])
+    seen_to_end(own)
+}
+priv fn seen_to_end(own: game.model.battle_link.BattleSelection) -> game.model.battle_link.BattleSelection { game.model.battle_link.BattleSelection { link: game.model.battle_link.BattleLink { end_seen: true, ..own.link.clone() }, ..own.clone() } }
+
+test "a battle asks for its picture once its hours are known, and closes the hour of its end over the one before" {
+    let b = BattleHeld.of(.LandBattle, settings.choices.BattleView.new())
+    assert b.game_note() is .Some(.Busy) && !b.is_alone() && b.shown_hour() is .None && !b.press(.Play)
+    b.take_told(BattleTold { link: [a_link(100, 196)], course: [a_course()] })
+    assert b.shown_hour() == .Some(100) && b.state is .Wanted
+    b.seek(196.0)
+    // Its last hour holds no battle any more.
+    assert b.hour(0) == 196 && b.shown_hour() == .Some(195)
+    b.arranged = .Some(arrange(false, (400.0, 300.0), (1280.0, 800.0), 1.0, BattleSizes { header: 40.0, transport: 40.0, land_pane: 360.0, naval_pane: 360.0, narrow_at: 700.0, narrow_scale: 0.75, margin: 8.0 }))
+    b.fill_ask(settings.details.DetailId { number: 3 }, 1.0)
+    assert b.asks.len() == 1 && b.asks[0].hour == 195 && b.asks[0].combat == game.model.battle_link.CombatSelection.Land(12) && b.asks[0].size == [400, 300] && b.asks[0].jumps == 1
+    // A key that was held with a press counts for that press only.
+    b.pointer.mods = window.input.Mods { shift: true }
+    b.fill_ask(settings.details.DetailId { number: 3 }, 1.0)
+    assert b.asks[0].pointer is .Some(pointer) && pointer.mods.shift && !b.pointer.mods.shift
+    let sequence = b.asks[0].sequence
+    b.answered(195, BattleAnswer { shown: .Some((195, sequence)), extent: .Some([500.0, 300.0]), next_turn: .None })
+    assert b.shows_game() && b.has_news && b.extent == .Some([500.0, 300.0])
+    b.answered(195, BattleAnswer { shown: .Some((195, sequence)), note: .Some(.Said("why")) })
+    assert !b.shows_game() && b.game_note() is .Some(.Said(why)) && why == "why"
+}
+test "what is pressed in a battle is kept as the settings name it" {
+    let b = BattleHeld.of(.NavalBattle, settings.choices.BattleView.new())
+    let before = settings.choices.BattleView.new()
+    assert b.press(.ShowMap) && !b.press(.ShowMap) && b.saved(.ShowMap, before).naval is .Map && b.saved(.ShowMap, before).land is .Details
+    assert b.press(.Panel) && b.saved(.Panel, before).collapsed
+    assert b.press(.Fold(.Damage)) && b.saved(.Fold(.Damage), before).folds.get_cloned("naval.Damage") == .Some(false)
+    assert !b.press(.Overflow(.Ships)) && b.left.menu == .Some(.Ships) && b.press(.Choice { part: .Ships, at: 1 }) && b.left.menu is .None
+    assert b.saved(.Choice { part: .Ships, at: 1 }, before).choices.get_cloned("naval.Ships") == .Some(1) && !b.press(.Choice { part: .Ships, at: 1 })
+    assert !b.press(.More { part: .Sunk, side: 1 }) && b.left.shows_all(.Sunk, 1) && !b.press(.More { part: .Sunk, side: 1 }) && !b.left.shows_all(.Sunk, 1)
+}
+test "a battle without hours to read says so and does not wait for ever" {
+    let b = BattleHeld.of(.NavalBattle, settings.choices.BattleView.new())
+    b.take_told(BattleTold { unlinked: .Some(NotTold { why: "gone", can_retry: true }) })
+    assert b.state is .Never && b.can_retry_told() && !b.is_busy() && !b.is_alone()
+    let sunk = BattleHeld.of(.Sinking, settings.choices.BattleView.new())
+    assert sunk.is_alone() && sunk.is_at_sea
+}
+test "only the still that was asked for is shown, and its numbers serve the next one" {
+    let b = BattleHeld.of(.NavalBattle, settings.choices.BattleView.new())
+    let ask = SeaAsk { window: settings.details.DetailId { number: 1 }, province: 5, branch: 1, hour: 10, size: [2, 1], height: 80.0, jumps: 0, wants: 1 }
+    b.sea_drawn(ask, .Ok(.Some(SeaStill { size: [2, 1], rgba: [0u8; 8].to_vec(), arts: [draw.marks.ArtId { number: 9 }] })))
+    assert b.sea.shown is .None && b.sea.free.len() == 1
+    b.sea.asked = .Some(ask)
+    b.sea_drawn(ask, .Ok(.Some(SeaStill { size: [2, 1], rgba: [0u8; 8].to_vec() })))
+    assert b.sea.shown == .Some(ask) && b.sea.tiles.len() == 1 && b.sea.tiles[0].1.number == 9 && b.sea.free.is_empty() && b.sea.came.len() == 1
+    b.sea.asked = .Some(ask)
+    b.sea_drawn(ask, .Ok(.None))
+    assert b.sea.asked is .None
+}

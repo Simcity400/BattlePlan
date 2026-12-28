@@ -1,0 +1,74 @@
+namespace record.derive.modifiers
+
+priv fn definition(index: u32, token: u32, flags: u32, selector: u32) -> record.tables.domains.politics.ModifierDefinitionRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.ModifierDefinitionRow = record.rows.blank_row(uint.U128.from_u64(index.to_u64()))?
+    row.token = token
+    row.flags = flags
+    row.feature_selector = selector
+    row.eligibility = if selector == 0 { 0 } else { 1 }
+    row
+}
+priv fn word(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
+const NIGHT: u32 = game.values.modifier_keys.LAND_NIGHT_ATTACK
+priv fn world(dlc_mask: u32) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, READS)
+    frame.put(record.derive.Held.of_rows([definition(5, 7, game.values.modifiers.CLAMP_MAXIMUM, 0)?, definition(6, 8, 0, 2)?, definition(NIGHT, 9, 0, 0)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([word(7, "Speed_Factor"), word(8, "Dlc_Factor"), word(9, "land_night_attack")], .Complete, .None)?)
+    let features: record.tables.domains.presentation.SimulationFeatureRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    features.dlc_mask = dlc_mask
+    frame.put(record.derive.Held.of_rows([features], .Complete, .None)?)
+    frame
+}
+priv fn refusal<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+
+test "a modifier is held in its range, and counts only with its DLC" {
+    let registry = Registry.read(world(3)?)?
+    let speed = registry.named("SPEED_factor")?
+    assert speed.index == 5 && registry.effective(speed, 250_000)? == 100_000 && registry.effective(speed, -5)? == 0 && registry.effective(speed, 70_000)? == 70_000
+    let gated = registry.indexed(6)?
+    assert registry.eligible(gated)? && registry.effective(gated, 250_000)? == 250_000
+    let without = Registry.read(world(1)?)?
+    assert !without.eligible(without.indexed(6)?)? && without.effective(without.indexed(6)?, 9)? == 0
+    assert refusal(try registry.named("nobody")) == "modifier nobody has no recorded definition"
+    // The same rules for one definition at hand.
+    let (own, one) = (definition(6, 8, 0, 2)?, definition(5, 7, game.values.modifiers.CLAMP_MAXIMUM, 0)?)
+    assert effective(one, .None, .Some(250_000))? == 100_000 && effective(own, .None, .None)? == 0 && effective(own, .Some(2), .Some(9))? == 9
+    assert refusal(try effective(own, .None, .Some(9))) == "a feature-gated modifier needs the recorded DLC feature mask"
+}
+
+test "DLCs that nobody read are unknown, not none" {
+    let frame = world(3)?
+    assert features_of(frame) == .Some(3)
+    let row: record.tables.domains.presentation.SimulationFeatureRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    let held = record.derive.Held.of_rows([row], .Complete, .None)?
+    held.mask = record.derive.mask_of(record.derive.Reads { table: .SimulationFeatures, columns: "human_ai" })
+    frame.put(move held)
+    assert features_of(frame) is .None && refusal(try Registry.read(frame)) == "hour 100 SimulationFeatures is unavailable: its column dlc_mask was not selected"
+}
+
+priv fn names(night: str) -> ModifierNames { ModifierNames { held: .Some([if number == NIGHT.to_u64() { night.clone() } else { "" } for number in 0..NIGHT.to_u64() + 1]) } }
+priv fn checked(frame: record.derive.Frame, names: ModifierNames) -> bool fails { record.Invalid } {
+    check_recording(frame, SELECTED_ATTACK_NIGHT, names)?
+    true
+}
+test "a recording that means another modifier by a number is refused" {
+    let frame = world(0)?
+    assert checked(frame, names("land_night_attack"))?
+    assert refusal(try checked(frame, names("other"))) == "selected attack night refused: other (0x103): definition token spells a different script name"
+    assert refusal(try checked(frame, ModifierNames { held: .None })) == "selected attack night refused: executable metadata unavailable; choose the game folder"
+    assert (try recorded_fixed(frame, .MaximumSpeed)) is .Err(_)
+}
+
+test "the balance of power lists what counts, and every auxiliary source" {
+    let registry = Registry.read(world(1)?)?
+    let speed = PowerSource { name: std.bytes.of_str("a"), auxiliary: false, values: [NamedValue { name: "speed_factor", raw: 300_000 }] }
+    let gated = PowerSource { name: std.bytes.of_str("b"), auxiliary: false, values: [NamedValue { name: "dlc_factor", raw: 9 }] }
+    let other = PowerSource { name: std.bytes.of_str("c"), auxiliary: true, values: [] }
+    let tree = power_balance_tree(5, [speed, gated, other], registry)?
+    assert tree.len() == 3 && tree[0].children == 2 && tree[1].value == 100_000 && tree[2].value == 0 && tree[2].name == std.bytes.of_str("c")
+    let sum = tree.clone()
+    sum[0].value = 9
+    assert witness_matches(sum, tree)
+    sum[1].value = 9
+    assert !witness_matches(sum, tree) && !witness_matches([], tree)
+}

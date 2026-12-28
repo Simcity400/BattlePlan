@@ -1,0 +1,23 @@
+/// Pictures that the user has put on his pages himself, as icons of widgets. They lie in the app's folder and not among the game's files, so `campaign.art.Pictures` doesn't know them.
+namespace app.film
+
+/// Answers the orders for such pictures, and hands back all others, for whoever has the game's files. `data`: the folder that the app keeps them in (`app.pages.read_image`). One that is larger than
+/// its place is made smaller, as in the Rust app (`load_stored` in app-content/src/art.rs).
+///
+/// ```blood
+/// let (stored, orders) = stored_pictures(data, film.orders())
+/// film.take_pictures(move stored)
+/// ```
+///
+/// Reads a file for each, 1 to 10 ms: beside the frames. Without any it only copies the orders.
+pub fn stored_pictures(data: str, orders: [campaign.art.Want]) -> (Vec<campaign.art.Loaded>, Vec<campaign.art.Want>) needs { std.sys.Fs, sys.files.Native, sys.maths.C } {
+    let (loaded, others): (Vec<campaign.art.Loaded>, Vec<campaign.art.Want>) = ([], [])
+    for want in orders {
+        if campaign.art.stored_name(want.handle) is .Some(name) { loaded.push(campaign.art.Loaded { want: want.clone(), image: stored_picture(data, name, want.size) }) } else { others.push(want.clone()) }
+    }
+    (loaded, others)
+}
+priv fn stored_picture(data: str, name: str, room: [u32; 2]) -> Result<campaign.art.Image, campaign.art.Unavailable> needs { std.sys.Fs, sys.files.Native, sys.maths.C } {
+    let (size, rgba) = app.pages.read_image(data, name, MOST_EDGE) catch { app.pages.NotDone { why } => return .Err(campaign.art.Unavailable { reason: why }) }
+    .Ok(campaign.art.Image { name: name.clone(), pixels: content.image.Rgba { width: size[0], height: size[1], pixels: rgba } }.within(room))
+}

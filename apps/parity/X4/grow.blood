@@ -1,0 +1,33 @@
+/// What one store holds after the same map was loaded again and again, when whoever loaded it releases its effects.
+namespace parity_x4
+
+/// One load: every file with one more set of defines, and all techniques of both. Answers how many there were.
+priv fn one_load(store: shade.Store, layers: content.layers.Layers, files: Vec<str>) -> u64 needs { All } {
+    let (made, effects): (u64, Vec<shade.Effect>) = (0, [])
+    for file in files {
+        let read = try store.effect(layers, file, shade.map_defines([5632, 2048], false), [])
+        let .Ok(effect) = read else { continue }
+        for caller in [Vec<str>.new(), ["ANIMATED", "NUM_ANIMATIONS_1"].to_vec()] {
+            let own = store.variant(effect, layers, caller)
+            for technique in own.program.techniques { if (try store.compiled(own, technique.name)) is .Ok(_) { made += 1 } }
+        }
+        effects.push(effect.clone())
+    }
+    for effect in effects { store.release(effect) }
+    made
+}
+
+fn grow(layers: content.layers.Layers, work: str, library: str) -> bool needs { All, sys.process.Native } fails { Broken } {
+    let (files, held): (Vec<str>, Vec<u64>) = (files_of(work)?, [])
+    let store = shade.Store.open(library, .Some("$work/cost-shaders"))
+    for turn in 0u64..10 {
+        let made = one_load(store, layers, files)
+        held.push(sys.process.memory().private / 1024)
+        std.sys.Stdio.eprintln("load $turn: $made techniques, ${held[turn]} KB private")
+    }
+    shade.Store.close(move store)
+    // What the system's own heap keeps moves by a few megabytes.
+    let good = held[9] < held[1] + 8192
+    std.sys.Stdio.eprintln("${if good { "PASS" } else { "FAIL" }} ten loads: ${held[1]} KB after the second, ${held[9]} KB after the last")
+    good
+}

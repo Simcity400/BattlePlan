@@ -1,0 +1,60 @@
+/// Which hours of a reading were read late, for its warnings. Only those that it tells, of its own history, and only when a table of the dataset was looked at in them (`Campaign.hour_mark`).
+/// Who holds a slot is not asked: that comes from the whole history (`world.holders`).
+namespace app.data
+
+const UNCERTAIN: str = "recording.uncertainHours"
+struct MarkedHour { hour: i32, mark: campaign.open.HourMark }
+
+/// Whether a reading tells of every hour from the first to the last, and not only of those that `--every` names: it counts what happened in them.
+priv fn Prepared.is_of_all_hours(all: Prepared) -> bool { all.dataset.descriptor.shape is .Log | .History }
+/// The marked ones of the hours that are asked for, in their order.
+fn marked_hours(own: campaign.open.Campaign, line: u64, all: Prepared) -> Vec<MarkedHour> {
+    let marked: Vec<MarkedHour> = []
+    if own.lines[line].doubts.is_empty() || all.dataset.refused is .Some(_) { return marked }
+    let hours: Vec<i32> = if all.dataset.descriptor.shape == .History { before(own.lines[line].doubts, all.ask.from_) } else { [] }
+    if all.is_of_all_hours() { for hour in all.ask.from_..=all.ask.to { hours.push(hour) } } else { hours = all.ask.hours() }
+    for hour in hours { if own.hour_mark(line, hour, [all.dataset.dataset]) is .Some(mark) { marked.push(MarkedHour { hour, mark }) } }
+    marked
+}
+/// The marked hours before the first that is asked for, in their order. A run of a history that lasts into the asked hours is told with the hour in which it began.
+fn before(doubts: [record.records.Doubt], first: i32) -> Vec<i32> {
+    let hours: std.BTreeSet<i32> = std.BTreeSet.new()
+    for doubt in doubts { for hour in doubt.first..std.num.min(doubt.last.saturating_add(1), first) { let _ = hours.insert(hour) } }
+    hours.to_vec_cloned()
+}
+/// The hours up to `last` that the reply tells, in their order. `first`: the first hour that is marked. A table's `--limit` can leave out the later ones and `--after` the earlier ones; how many rows an hour has shows only when it is read.
+fn told_through(all: Prepared, first: i32, last: i32, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Vec<i32> fails { agent.Failure } {
+    if last < first { return [] }
+    if all.is_of_all_hours() {
+        let hours: Vec<i32> = if first < all.ask.from_ { begun_before(all, read)? } else { [] }
+        for hour in all.ask.from_..=last { hours.push(hour) }
+        return hours
+    }
+    let (paging, found, told): (Paging, Vec<bool>, Vec<i32>) = (Paging.of(all.ask), [], [])
+    for hour in all.ask.hours() {
+        if hour > last || paging.is_cut { break }
+        let is_told = all.ask.limit == 0 && all.ask.after == 0
+        if !is_told {
+            let sheet = table_at(all, hour, read)?
+            is_told = paging.rows(rows_kept(all.ask, sheet, mut found).len()) is .Some(_)
+        }
+        if is_told { told.push(hour) }
+    }
+    told
+}
+/// One warning for each way of being late: which hours, what that means, and the tables it concerns.
+fn mark_warnings(marked: [MarkedHour]) -> Vec<agent.Warning> {
+    let warnings: Vec<agent.Warning> = []
+    for how in [record.records.Lateness.Newer, .HalfDone] {
+        let (hours, tables): (Vec<i32>, Vec<str>) = ([], [])
+        for own in marked {
+            if own.mark.how != how { continue }
+            hours.push(own.hour)
+            for table in own.mark.tables { if !tables.contains(table) { tables.push(table.clone()) } }
+        }
+        if hours.is_empty() { continue }
+        let when = if hours.len() == 1 { "Hour ${dated(hours[0])}" } else { "${hours.len()} of the hours from ${dated(hours[0])} to ${dated(hours[hours.len() - 1])}" }
+        warnings.push(agent.Warning { code: UNCERTAIN, message: "$when · ${campaign.open.HourMark { how, tables }.text()}" })
+    }
+    warnings
+}

@@ -1,0 +1,19 @@
+{
+ "about": "Numbers of 32 bits are told in as few digits as they have, the list of nodes begins with what is in the window, and the snapshot tells of the look and of the map all that the Rust program tells",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "session": "numbers",
+ "drawn": true,
+ "steps": [
+  [["session", "start", "numbers", "--size", "1500x950", "--scale", "0.9"], "it.scale == 0.9"],
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "show", "page:overview"]],
+  [["app", "ui", "--all", "--limit", "0"], "it.size == [1851.8519, 1172.8396]", "all(edge == round(edge, 1) for node in it.nodes for edge in node.box)", "not [node for node in it.nodes if node.role == 'window']"],
+  [["app", "state", "--fields", "page"], "titles = [drawn.title for drawn in it.page.widgets]"],
+  [["app", "ui", "--all", "--limit", "0", "--role", "group"], "all([node for node in it.nodes if node.name == title] for title in titles)"],
+  {"play": [{"opened": "$(campaign)"}], "so": [
+   "sorted(it.appearanceInUse.opacity) == ['dialogs', 'hovers', 'menus', 'popups'] and all(0 <= it.appearanceInUse.opacity[part] <= 100 for part in it.appearanceInUse.opacity)",
+   "it.appearanceInUse.chromeGlass == round(it.appearanceInUse.chromeGlass, 4)",
+   "it.map.landBattles is None and it.map.waits is None and it.map.layersRefused is None"]}
+ ]
+}

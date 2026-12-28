@@ -1,0 +1,222 @@
+/// A window of a battle in the turn: when the recording is asked, where everything in it can be reached, and what presses, drags, keys and the wheel do to it. What is kept for it
+/// and how it is laid out stands in `battle_held.blood`.
+namespace app.details
+
+// The recording.
+
+/// Brings what is known of the battle up to date. True: the recorder wrote the recording anew.
+///
+/// Asked once when the window opens, a battle beside the frames and a sinking in some pages of logs in one turn; then a comparison, and names for the tactics of hours that have come.
+fn Held.read_battle(mut h: Held, source: campaign.open.Campaign, line: u64) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    if h.battles.is_empty() || line >= source.lines.len() { return false }
+    if h.is_retried {
+        h.is_retried = false
+        if h.battles[0].can_retry_told() { h.read_for = .None } else if h.battles[0].state is .Failed(_) {
+            h.battles[0].state = .Wanted
+            h.battles[0].version += 1
+        }
+    }
+    if h.read_for is .None && h.kind is .LandBattle | .NavalBattle {
+        let at_hand: Option<BattleTold> = if h.ticket == 0 { h.read_at_hand(source, line) } else { .None }
+        if at_hand is .Some(told) {
+            h.battle_asked = []
+            h.take_battle(told, false)
+            return false
+        }
+        // Beside the frames, once: `Held.take_battle` brings the answer.
+        h.waits = true
+        if h.ticket == 0 && h.battle_asked.is_empty() { h.battle_asked = [BattleAsked { line: source.lines[line].clone(), loads: source.histories.loads(source.lines[line]), scope: game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch } }] }
+    } else if h.read_for is .None {
+        if h.board.is_empty() { h.board.push(campaign.open.Board.nothing()) }
+        let scope = game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }
+        match battle_read(source, line, mut h.board[0], h.subject, h.hour, scope) {
+            .Rewritten => return true
+            .Later => h.waits = true
+            .Told(told) => {
+                h.battles[0].take_told(told)
+                h.read_for = .Some((0, h.hour))
+                h.waits = false
+                h.changes += 1
+                // Everything it says is in there now.
+                h.board = []
+            }
+        }
+    }
+    if h.battles[0].state is .Wanted && h.ticket == 0 && h.read_for is .Some(_) { h.ask_hours(source, line) }
+    if !h.battles[0].hours.is_empty() {
+        let is_at_sea = h.battles[0].is_at_sea
+        if h.battles[0].hours[0].name_words(is_at_sea) { h.battles[0].version += 1 }
+    }
+    false
+}
+/// A battle whose log somebody has had made already, for a page or a script: its rows lie in memory.
+priv fn Held.read_at_hand(h: Held, source: campaign.open.Campaign, line: u64) -> Option<BattleTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    if !source.has_rows(line, listed_battle_datasets(h.kind)) { return .None }
+    let board = campaign.open.Board.nothing()
+    if logged_battle(source, line, mut board, h.kind, h.subject, h.hour, game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }) is .Told(told) { .Some(told) } else { .None }
+}
+priv fn Held.ask_hours(mut h: Held, source: campaign.open.Campaign, line: u64) needs { facts.kit.Content } {
+    let asked = if h.battles[0].told.is_empty() { [] } else { hours_asked(h.battles[0].told[0], h.battles[0].is_at_sea, source.lines[line]) }
+    h.battles[0].state = if asked.is_empty() { .Never } else { .Coming }
+    h.walk = move asked
+}
+/// The hours of a battle that can be played, one or none.
+fn hours_asked(told: BattleTold, is_at_sea: bool, line: record.hour.Line) -> Vec<HoursAsked> needs { facts.kit.Content } {
+    let .Some(own) = told.linked() else { return [] }
+    let (.Some(combat), .Some(span)) = (own.link.combat, own.playback_span) else { return [] }
+    let area: Option<u32> = if own.link.province is .Some(province) { if facts.kit.Content.province_area(province) is .Ok(.Some(own)) { .Some(own) } else { .None } } else { .None }
+    [HoursAsked.of(combat, is_at_sea, area, line, span)]
+}
+
+// Laying out.
+
+/// Its turn: time and folds go on, and what is another is laid out. Answers the size and the place that it needs, in points, or nothing when it has them.
+fn Held.follow_battle(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, map_note: MapNote, dt: f32, now: f64, countries: (i32, u32) -> Option<CountryNamed>) -> Option<settings.details.Area> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let scale = look.scale
+    let whole = pixels_of(window.rect, scale)
+    let room = draw.marks.Rect.of(given.room.x0 * scale, given.room.y0 * scale, given.room.x1 * scale, given.room.y1 * scale).rounded()
+    let own = BattleGiven { window, rect: whole, room, scale, cx: look.cx, is_reduced: look.is_reduced, is_clock_held: given.is_clock_held, dt, now, map_note, countries: given.countries }
+    let wanted = h.battles[0].follow(own, { hour, slot => countries(hour, slot) })
+    h.rect = whole
+    h.room = whole.height()
+    let out: Option<settings.details.Area> = .None
+    if wanted is .Some(rect) {
+        let area = given.app.details().fits(settings.details.Area { x: rect.x0 / scale, y: rect.y0 / scale, w: rect.width() / scale, h: rect.height() / scale })
+        if is_off(area.x, window.rect.x) || is_off(area.y, window.rect.y) || is_off(area.w, window.rect.w) || is_off(area.h, window.rect.h) { out = .Some(area) }
+    }
+    h.is_resizing = out is .Some(_)
+    h.battles[0].settle(window, h.is_resizing)
+    h.battles[0].report()
+    let stamp = draw.marks.Stamp.of(((h.battles[0].revision, h.battles[0].is_playing(), h.battles[0].is_game_busy()), h.battles[0].is_map_shown(), note_words(h.battles[0].game_note())))
+    if h.laid_for != .Some(stamp) {
+        h.laid_for = .Some(stamp)
+        h.revision += 1
+        h.list_battle_spots(look.cx)
+    }
+    h.scroll.hold(h.most())
+    out
+}
+priv fn is_off(a: f32, b: f32) -> bool { (a - b).abs() > 0.5 }
+priv fn Held.list_battle_spots(mut h: Held, cx: widget.core.Cx) {
+    h.spots.clear()
+    h.battles[0].put_spots(cx, mut h.spots)
+    h.menu_from = h.spots.len()
+    h.key_spots()
+}
+
+// What is where.
+
+/// Where the keyboard stops, one after the other. It goes to none of the sections, as in the Rust app: the arrows scroll them.
+priv const BATTLE_STOPS: [draw.acts.DetailAct; 7] = [draw.acts.DetailAct.ShowDetails, draw.acts.DetailAct.ShowMap, draw.acts.DetailAct.Panel, draw.acts.DetailAct.Close, draw.acts.DetailAct.Play, draw.acts.DetailAct.Scrub, draw.acts.DetailAct.Retry]
+priv const BATTLE_KEYS: ui.route.Keeps = ui.route.Keeps { across: true, down: true, escape: true }
+priv fn battle_sense(spot: Spot) -> Option<ui.route.Sense> {
+    match spot.act {
+        .Title => .Some(ui.route.Sense.HANDLE)
+        // A press in the game's window goes there, wherever it ends.
+        .Game => .Some(ui.route.Sense.HANDLE)
+        .Item { .. } | .Result => .Some(ui.route.Sense.HOVER)
+        .Scrub => .Some(ui.route.Sense { clicks: spot.can_press, drags: spot.can_press, stops: true, keeps: BATTLE_KEYS })
+        .Play | .ShowDetails | .ShowMap | .Panel | .Close | .Retry => .Some(ui.route.Sense { clicks: spot.can_press, stops: spot.can_press || spot.act is .Play, keeps: BATTLE_KEYS })
+        _ => if spot.can_press { .Some(ui.route.Sense { clicks: true }) } else { .None }
+    }
+}
+/// `within`: where windows may be seen, in points. `map`: the key of the campaign's map when it lies in this window's pane.
+fn Held.place_battle(mut h: Held, within: draw.marks.Rect, map: Option<draw.marks.Key>, look: app.bars.Look) {
+    let now = draw.marks.Stamp.of(((h.revision, map is .Some(_)), (h.rect, within), (h.scroll.at, look.scale)))
+    if h.placed_for == .Some(now) { return }
+    h.placed_for = .Some(now)
+    h.layer.clear()
+    h.menu.clear()
+    let (scale, number) = (look.scale, h.id.number)
+    let whole = points_of(h.rect, scale)
+    h.layer.cover = .Some(whole.clipped(.Some(within)))
+    h.layer.places.push(ui.route.Place { exact: true, key: draw.acts.DetailAct.Body.key(number), rect: whole, clip: .Some(within), sense: ui.route.Sense { clicks: true, stops: true, keeps: BATTLE_KEYS } })
+    let pane = points_of(h.body().moved(h.rect.x0, h.rect.y0), scale).clipped(.Some(within))
+    // The places of the menu move with what is scrolled, so they are listed here.
+    h.spots.truncate(h.menu_from)
+    h.keys.truncate(h.menu_from)
+    for act in BATTLE_STOPS { for at in 0..h.menu_from { if h.spots[at].act == act { h.put_battle_place(at, within, pane, scale) } } }
+    for at in 0..h.menu_from { if BATTLE_STOPS.find_index({ act => act == h.spots[at].act }) is .None { h.put_battle_place(at, within, pane, scale) } }
+    if map is .Some(key) { h.layer.places.push(ui.route.Place { key, rect: points_of(h.body().moved(h.rect.x0, h.rect.y0), scale), clip: .Some(within), sense: ui.route.Sense.INNER }) }
+    if h.rail(look.cx) is .Some(rail) {
+        let rect = points_of(rail.hit(look.cx.styles.frame.rail_gap).moved(h.rect.x0, h.rect.y0), scale)
+        h.layer.places.push(ui.route.Place { exact: true, key: draw.acts.DetailAct.Rail.key(number), rect, clip: .Some(within), sense: ui.route.Sense.HANDLE })
+    }
+    h.menu.cover = .None
+    if h.battles[0].is_map_shown() || h.battles[0].is_alone() { return }
+    let .Some(menu) = h.battles[0].pane.menu_at(h.body(), h.scroll.at, look.cx) else { return }
+    h.battles[0].pane.put_menu_spots(menu, look.cx, mut h.spots)
+    h.menu.cover = .Some(points_of(menu.0.moved(h.rect.x0, h.rect.y0), scale).clipped(.Some(pane)))
+    for at in h.menu_from..h.spots.len() {
+        let key = h.spots[at].act.key(number)
+        h.keys.push(key)
+        h.menu.places.push(ui.route.Place { exact: true, key, rect: points_of(h.spots[at].rect.moved(h.rect.x0, h.rect.y0), scale), clip: .Some(pane), sense: ui.route.Sense { clicks: true } })
+    }
+}
+priv fn Held.put_battle_place(mut h: Held, at: u64, within: draw.marks.Rect, pane: draw.marks.Rect, scale: f32) {
+    let .Some(sense) = battle_sense(h.spots[at]) else { return }
+    let rect = points_of(h.spots[at].at(h.scroll.at).moved(h.rect.x0, h.rect.y0), scale)
+    h.layer.places.push(ui.route.Place { exact: true, key: h.keys[at], rect, clip: .Some(if h.spots[at].scrolls { pane } else { within }), sense })
+}
+
+// Drawing.
+
+/// Builds what looks different. The parts of the sheet know that themselves.
+fn Held.draw_battle(mut h: Held, pointed: Pointed, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let art = draw.icons.Atlas.invalidation_revision()
+    if h.art != art {
+        h.sheet.out.forget()
+        h.art = art
+    }
+    let at: (f32, f32) = if pointed.at is .Some(own) { (own.x, own.y) } else { (-1.0, -1.0) }
+    let (over, ring): (Option<draw.marks.Key>, Option<draw.marks.Key>) = (if pointed.over is .Some(act) { .Some(act.key(0)) } else { .None }, if pointed.ring is .Some(act) { .Some(act.key(0)) } else { .None })
+    let position: f64 = if h.battles[0].time is .Some(own) { own.position } else { 0.0 }
+    let now = draw.marks.Stamp.of(((h.revision, cx.look, draw.icons.Atlas.revision()), (h.scroll.at, at, h.battles[0].phase), (over, ring), (position.to_bits(), h.battles[0].shows_game(), h.battles[0].sea.revision)))
+    if h.drawn_for == .Some(now) { return }
+    h.drawn_for = .Some(now)
+    h.battles[0].draw(mut h.sheet.out, h.scroll.at, h.hour, pointed, cx)
+    h.sheet.settle(draw.marks.Fades.NONE)
+}
+
+// Pointer, wheel and keys.
+
+fn Held.battle_asked(h: Held) -> view BattleAsk from { h } { h.battles[0].asked() }
+
+/// Tells the game's window where the pointer is over it. While a button is held there it goes on hearing of the pointer, wherever that is.
+fn Held.point_at_game(mut h: Held, router: ui.route.Router, scale: f32) {
+    let key = draw.acts.DetailAct.Game.key(h.id.number)
+    let is_held = router.is_held(key)
+    let at: Option<draw.marks.Point> = if router.pointer() is .Some(own) { .Some(h.inside(own, scale)) } else { .None }
+    let mods = h.battles[0].pointer.mods
+    if h.battles[0].pointer.is_held && !is_held {
+        let last: Option<draw.marks.Point> = if at is .Some(_) { at } else { .Some(draw.marks.Point { x: -1.0, y: -1.0 }) }
+        h.battles[0].point(last, .Some(false), 0.0, mods)
+    }
+    h.battles[0].point(if is_held || router.is_hovered(key) { at } else { .None }, .None, 0.0, mods)
+}
+/// A notch of a wheel glides, what a touchpad says is followed. Over the game's window it is for that.
+fn Held.wheel_battle(mut h: Held, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, router: ui.route.Router, look: app.bars.Look) {
+    if router.is_hovered(draw.acts.DetailAct.Game.key(h.id.number)) {
+        if router.pointer() is .Some(at) { h.battles[0].point(.Some(h.inside(at, look.scale)), .None, by.y, mods) }
+        return
+    }
+    let most = h.most()
+    match unit {
+        .Points => h.scroll.move_by(-by.y * look.scale, most)
+        .Lines => h.scroll.glide_by(-by.y * look.cx.styles.chrome.battle_scroll_step, most)
+    }
+}
+/// `is_play`: the key is that of "Play Or Pause".
+fn Held.key_battle(mut h: Held, on: draw.acts.DetailAct, key: window.input.Key, mods: window.input.Mods, is_play: bool) {
+    // The router presses what has the keyboard.
+    if key is .Enter | .Space && on is .ShowDetails | .ShowMap | .Panel | .Close | .Play | .Retry { return }
+    let (body, most) = (h.body(), h.most())
+    let page: f32 = if body.width() > 0.0 { body.height().max(40.0) } else { 240.0 }
+    match key {
+        .Up => h.scroll.move_by(-page.min(40.0), most)
+        .Down => h.scroll.move_by(page.min(40.0), most)
+        .PageUp => h.scroll.move_by(-page, most)
+        .PageDown => h.scroll.move_by(page, most)
+        _ => if is_play { let _ = h.battles[0].press(.Play) } else { let _ = h.battles[0].time_key(key, mods.shift) }
+    }
+}

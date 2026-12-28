@@ -1,0 +1,174 @@
+/// Reading ships and the task forces that they belong to, behind the closed gate. Whatever a job reads it reads for itself, and one job has whole task forces.
+namespace collector.designs.ships
+
+/// A ship as far as it is looked at in every hour.
+@derive(Copy)
+struct Vessel {
+    pointer: u64
+    id: u64
+    /// The handle of its task force.
+    force: u64
+    ordinal: u32
+    /// Where its `Body` lies in `Ships.shelf`. `.None` until it was read.
+    place: Option<u32> = .None
+    /// Where its medals and the base on its deck lie, and the designs that it is built from. 0 for none.
+    medals: u64 = 0
+    base: u64 = 0
+    designs: [u64; 4] = [0; 4]
+    has_more_designs: bool = false
+    /// Whether it may be kept until somebody touches it. One that lacks a number is read again at every hour.
+    is_whole: bool = false
+    is_changed: bool = false
+    /// Which of the modifiers that count for it the game lets count (`OrganisationOperands.modifier_guard`).
+    guard: u16 = 0
+    /// The look at which its organisation was worked out last.
+    look: u32 = 0
+}
+/// The rest of a ship: its bytes, its row, and what it brings into its own organisation.
+struct Body { ship: engine.ship.HeldShip, row: engine.ship.ModelRow, own: Option<engine.ship.OrganisationOperands> }
+priv fn no_row() -> engine.ship.ModelRow { engine.ship.ModelRow { ship: 0, fallback_sprite: [], model_number: 0, formation_flags: 0, roster_ordinal: 0, definition_valid: 0, maximum_strength: 0, anti_air_base: 0, positive_equipment_flags: 0 } }
+fn Body.nothing() -> Body { Body { ship: engine.ship.ShipFields.new().held(), row: no_row(), own: .None } }
+
+fn Vessel.of(pointer: u64, row: engine.ship.ShipRow) -> Vessel { Vessel { pointer, id: row.id, force: row.task_force, ordinal: row.roster_ordinal } }
+fn Vessel.is_of(vessel: Vessel, pointer: u64, row: engine.ship.ShipRow) -> bool { vessel.pointer == pointer && vessel.id == row.id && vessel.force == row.task_force }
+/// Notes whom to ask about a ship that was just read.
+fn Vessel.learn(mut vessel: Vessel, body: Body) {
+    vessel.medals = body.ship.medal_store()
+    vessel.base = body.ship.carrier_air_base()
+    vessel.designs = [0; 4]
+    vessel.has_more_designs = false
+    let count: u64 = 0
+    for design in body.ship.variants() {
+        if design.pointer() == 0 { continue }
+        if count < 4 { vessel.designs[count] = design.pointer() } else { vessel.has_more_designs = true }
+        count += 1
+    }
+    vessel.guard = if body.own is .Some(own) { own.modifier_guard() } else { 0 }
+    vessel.is_whole = body.own.is_some() && is_complete(body.row) && body.ship.revalidation_complete() && body.ship.variants_complete()
+}
+/// Whether somebody touched it, or one of its designs is another one now.
+fn Vessel.is_touched(vessel: Vessel, touched: Touched, stale: Touched) -> bool {
+    if touched.has(vessel.pointer) || touched.has(vessel.medals) || touched.has(vessel.base) { return true }
+    if stale.keys.is_empty() { return false }
+    if vessel.has_more_designs { return true }
+    for design in vessel.designs { if stale.has(design) { return true } }
+    false
+}
+/// Whether nothing of the model is missing. Only such a one is kept.
+fn is_complete(row: engine.ship.ModelRow) -> bool {
+    if row.subunit_index.is_none() { return false }
+    if row.variant == 0 { return row.hull_variant.is_none() }
+    let .Some(hull) = row.hull_variant else { return false }
+    hull.definition_index.is_some() && hull.module_count.is_some() && hull.upgrade_level_sum.is_some() && hull.module_priority_sum.is_some() && hull.version.is_some() && hull.organisation_marker.is_some()
+}
+
+/// What is wanted of a ship: only its organisation, from what is known of it, or all. `may_keep`: its model stands if the ship and its designs have the bytes that they had.
+enum Wanted { Sum(engine.ship.OrganisationOperands), Read { known: Option<Body>, may_keep: bool } }
+struct Ask { vessel: u64, pointer: u64, id: u64, class_id: i32, ordinal: u32, wanted: Wanted }
+/// A task force with those of its ships that want something. `place` is its own in `Ships.forces`.
+struct Duty { place: u64, force: Force, stands: Stands, asks: Vec<Ask> }
+struct Errand { world: u64, duties: Vec<Duty> }
+
+enum Found { Sum(i64, Option<engine.ship.OrganisationOperands>), Read(Body, bool) }
+struct Answer { vessel: u64, found: Found }
+/// `force` is `.None` when nothing of it was read, and `is_new` when each of its ships has to be worked out anew.
+struct DutyDone { place: u64, force: Option<Force>, is_new: bool, answers: Vec<Answer> }
+struct Done { refused: Option<str>, duties: Vec<DutyDone>, withheld: collector.memory.Withheld }
+
+/// How long a duty takes, in units of about a quarter of a microsecond.
+fn Duty.work(duty: Duty) -> u64 {
+    let work: u64 = if duty.stands.is_whole { 1 } else { 16 }
+    for ask in duty.asks { work += if ask.wanted is .Sum(_) { 1 } else { 10 } }
+    work
+}
+
+/// What ships of a job share. All of it is right for this one hour.
+struct Readers { memo: engine.ship.OrganisationMemo, models: engine.ship.ModelMemo, power: engine.ship.NavalPowerCache, fields: engine.ship.ShipFields }
+fn Readers.new(world: u64) -> Readers {
+    let power = engine.ship.NavalPowerCache.new()
+    let _ = power.prepare(.Some((world, 0, 0)))
+    let fields = engine.ship.ShipFields.new()
+    fields.enable_naval_power()
+    Readers { memo: engine.ship.OrganisationMemo.new(), models: engine.ship.ModelMemo.new(), power: move power, fields: move fields }
+}
+
+fn read_part(move errand: Errand) -> Done needs { engine.memory.Game } {
+    let Errand { world, duties } = move errand
+    let own = collector.memory.Withheld.nothing()
+    let readers = Readers.new(world)
+    let given = move duties
+    let read = try own.reading(.ShipModels, { => readers.do_duties(std.mem.replace(mut given, []))? })
+    match move read {
+        .Ok(finished) => Done { refused: .None, duties: move finished, withheld: move own }
+        .Err(refused) => Done { refused: .Some(refused.why.clone()), duties: [], withheld: move own }
+    }
+}
+priv fn Readers.do_duties(mut readers: Readers, move duties: Vec<Duty>) -> Vec<DutyDone> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let all: Vec<DutyDone> = []
+    for duty in move duties {
+        let Duty { place, force, stands, asks } = move duty
+        let now = force
+        let is_new = now.refresh(stands, mut readers.memo)?
+        let done = DutyDone { place, force: if stands.is_whole { .None } else { .Some(now) }, is_new, answers: Vec.with_capacity(asks.len()) }
+        let .Some(terms) = now.terms else { fail engine.memory.Refused { why: "ship model task force differs from census" } }
+        for ask in move asks {
+            let vessel = ask.vessel
+            done.answers.push(Answer { vessel, found: readers.answer(move ask, now.fields.handle, terms)? })
+        }
+        all.push(move done)
+    }
+    all
+}
+priv fn Readers.answer(mut readers: Readers, move ask: Ask, force: u64, terms: engine.ship.TaskTerms) -> Found needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let Ask { pointer, id, class_id, ordinal, wanted, .. } = move ask
+    match move wanted {
+        .Sum(own) => {
+            let sum = engine.ship.Ship.read_maximum_organisation_from_terms(pointer, own, terms, mut readers.memo)?
+            // A ship that was read where there is no weather lacks what it needs in one.
+            let value = if sum is .Some(known) { known } else { engine.ship.Ship.read_maximum_organisation_memo(pointer, mut readers.memo)? }
+            .Sum(value, readers.memo.organisation_operands(pointer))
+        }
+        .Read { known, may_keep } => {
+            let source = engine.ship.ShipRow { id, task_force: force, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id, roster_ordinal: ordinal }
+            let (body, is_changed) = readers.read_ship(pointer, source, move known, may_keep)?
+            .Read(move body, is_changed)
+        }
+    }
+}
+/// A ship, and whether its row is another one than before.
+priv fn Readers.read_ship(mut readers: Readers, pointer: u64, source: engine.ship.ShipRow, move known: Option<Body>, may_keep: bool) -> (Body, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    readers.fields.visit(pointer)
+    let ship = readers.fields.held()
+    let before = Body.nothing()
+    let is_known = known.is_some()
+    if move known is .Some(body) { before = move body }
+    let is_kept = is_known && may_keep && is_complete(before.row) && ship.same_model(before.ship, source.class_id) && readers.fields.same_variants(before.ship)
+    let numbers = (before.row.roster_ordinal, before.row.maximum_organisation, before.row.has_criticals, before.row.air_capacity_kind)
+    let row = if is_kept { std.mem.replace(mut before.row, no_row()) } else { readers.read_model(pointer, source)? }
+    row.roster_ordinal = source.roster_ordinal
+    row.maximum_organisation = engine.ship.Ship.read_maximum_organisation_memo(pointer, mut readers.memo)?
+    let own = readers.memo.organisation_operands(pointer)
+    row.has_criticals = if own is .Some(brought) { .Some(if brought.has_criticals() { 1 } else { 0 }) } else { .None }
+    // The greatest carriers need no number, for their flags say it.
+    row.air_capacity_kind = .None
+    if row.carrier_air_base != 0 && row.formation_flags & 0x80 == 0 { row.air_capacity_kind = (try engine.ship.ShipAirCapacity.air_capacity_kind(pointer, row.formation_flags)).ok() }
+    let is_changed = if is_kept { numbers != (row.roster_ordinal, row.maximum_organisation, row.has_criticals, row.air_capacity_kind) } else { !is_known || row != before.row }
+    (Body { ship: move ship, row: move row, own }, is_changed)
+}
+priv fn Readers.read_model(mut readers: Readers, pointer: u64, source: engine.ship.ShipRow) -> engine.ship.ModelRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (row, selected) = engine.ship.Ship.read_model_with_selection(pointer, source, mut readers.models)?
+    row.subunit_index = (try engine.ship.Ship.read_model_subunit_index(pointer, source)).ok()
+    if selected is .Some(design) {
+        row.naval_power = engine.ship.ShipNavalPower.read_naval_power(design, mut readers.power)
+        row.hull_variant = engine.ship.ShipHullVariant.read_hull_variant(design, mut readers.models)
+    }
+    row
+}
+
+/// The door for the crew's threads. Each finds the sites for itself.
+@c_fn("collector_ships_part")
+fn read_errand(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Errand, Done>(job, { move errand => read_part(move errand) }) } } ?? 0
+    }
+}

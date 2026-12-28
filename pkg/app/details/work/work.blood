@@ -1,0 +1,129 @@
+/// The half of the windows with details that reads whole tables and the game's files, beside the frames. `app.details` hands the work out as `Job` and takes `Done` back; its
+/// head has the turn.
+///
+/// The times are what a call may cost on 4 cores; nobody has measured one.
+namespace app.details.work
+
+/// What a task keeps from job to job, so that nothing is read twice: the tables of the last hour and who the countries were then, and what scripts are told with. One for a
+/// campaign, with the task that holds its files, which closes it before it ends.
+pub linear struct Bench {
+    tables: facts.kit.Tables
+    seen: facts.kit.Tables
+    world: views.shared.World
+    scripts: Scripts
+    voice: Voice
+    /// Nothing or one: what the choices of the project that was shown last have brought.
+    choices: Vec<KeptChoices> = []
+    /// Under which conditions scientists show, by the file in which they are defined.
+    templates: Map<str, Vec<content.names.characters.ScientistVisibilityTemplate>>
+    /// One, as soon as a window of the game has been asked for.
+    stage: Vec<BenchStage>
+}
+pub fn Bench.new() -> Bench { Bench { tables: facts.kit.Tables.none(), seen: facts.kit.Tables.none(), world: views.shared.World.nobody(), scripts: Scripts.new(), voice: Voice.new(), templates: Map.new(), stage: Vec.new_linear<BenchStage>() } }
+pub fn Bench.close(move bench: Bench) needs { wgpu.Gpu } {
+    let Bench { stage, .. } = move bench
+    stage.drain_with { move one => one.close() }
+}
+
+/// What the task has at hand. All of it is lent: copy it freely.
+///
+/// `recording`: that of a `campaign.open.Hand`, opened at the state which the campaign has. `kept`: columns that this task holds, or `Kept.nothing()`. `line`: the history that is shown, the one
+/// that the layer of `facts.kit.Content` was made with. `files`: the mounted files of the game. `stop`: asked between two files; set it when `DetailWindows.wants` says no. `shaders`: the map's store.
+/// The worker reads the map dimensions once from these files and gets the map's pipelines together with the card they belong to.
+@derive(Copy)
+pub struct WorkGiven {
+    pub recording: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub line: view record.hour.Line
+    pub files: view campaign.content.Files
+    pub stop: view content.layers.Stop
+    pub recording_stop: view record.write.Stop
+    pub shaders: view shade.Store
+}
+
+/// Does the next piece of a job; nothing when all of it is done or `stop` was asked. It never fails: why something is not there, stands in the window or in the report.
+///
+///     while run(mut bench, mut job, given, mut own) is .Some(done) { made.send(move done) }
+///
+/// Never in a frame. What each job may cost, once its files are read: a country's navy 5 ms, a thing that a text names 1 ms, a technology 20 ms, a project 20 ms and as much
+/// again for each of its choices, those only when the window opens. For the game's windows: what the files say, once a campaign, tens of milliseconds; their host about a second of all threads,
+/// until the interface files are kept with the content; an hour some milliseconds; pictures milliseconds, a large drawn model 5 to 30.
+///
+/// `own` is read into. Send a share of it on when it holds more parts than before, for the windows of divisions ask through the layer of `facts.kit.Content`.
+pub fn run(mut bench: Bench, mut job: app.details.Job, given: WorkGiven, mut own: campaign.content.Content) -> Option<app.details.Done> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading, map.world.Loading } {
+    if job.is_done || given.stop.requested() { return .None }
+    if !job.battle.is_empty() { return job.read_battle(given.recording, given.kept, given.recording_stop) }
+    if !job.wants_files { return run_hours(mut job, given.recording, given.kept, given.stop) }
+    job.is_done = true
+    if !job.game.is_empty() {
+        let ask = job.game.pop() catch { std.NotFound {} => return .None }
+        return if move bench.work_for_games(move ask, given, mut own) is .Some(done) { .Some(app.details.Done.of_game(job.question, move done)) } else { .None }
+    }
+    let told = match job.kind {
+        .Navy => bench.navy(job.subject, job.question.hour, given)
+        .Project => bench.project(job.subject, job.question.hour, given, mut own)
+        .Technology => bench.technology(job.subject, job.question.hour, given, mut own)
+        .Entity => entity_told(job.subject, job.question.hour, given, mut own)
+        // `Kind.is_told_beside` names no others.
+        _ => return .None
+    }
+    // Asked to stop meanwhile, it may have read only half of it.
+    if given.stop.requested() { return .None }
+    .Some(app.details.Done.of(job.question, move told))
+}
+
+/// The same for a job that does not need the game's files (`Job.needs_files`), for any task with a hand on the recording. That is the hours of a battle: its divisions
+/// or ships, tactics and weather, some days at a time, so that the window fills up while it is open.
+///
+/// Never in a frame. 0.1 ms an hour of a large battle.
+pub fn run_hours(mut job: app.details.Job, recording: record.file.Recording, kept: record.hour.Kept, stop: content.layers.Stop) -> Option<app.details.Done> needs { record.file.Reading, std.tasks.Tasks } { job.read_hours(recording, kept, { => stop.requested() }) }
+
+/// A country's navy at an hour, with the names and colours that the widgets about navies have for its classes.
+priv fn Bench.navy(mut bench: Bench, subject: str, hour: i32, given: WorkGiven) -> app.details.Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    let title = app.details.Kind.Navy.title()
+    let at = given.at(hour) catch { lost => return nothing(title, why_none(lost), hour) }
+    let read = try bench.read_navy(subject, at, given)
+    match move read {
+        .Ok(told) => told
+        .Err(refused) => {
+            bench.tables = facts.kit.Tables.none()
+            nothing(title, refused.text(), hour)
+        }
+    }
+}
+/// The run that answers for an hour, or why none does.
+fn WorkGiven.at(given: WorkGiven, hour: i32) -> record.file.RunHour fails { campaign.content.NoFrame } {
+    match given.line.place(hour) {
+        .At(own) => own
+        .Gap(gap) => fail .Gap(gap.reason.clone())
+        .Outside { first, last } => fail .Refused("outside the recorded hours $first to $last")
+        .Beyond { through } => fail .Refused("hours after $through are not recorded yet")
+    }
+}
+priv fn why_none(lost: campaign.content.NoFrame) -> str { match lost { .Gap(why) | .Refused(why) => why.clone(), .Rewritten => "the recorder has written the recording anew" } }
+/// A blank, and the reason goes into the report.
+priv fn nothing(title: str, why: str, hour: i32) -> app.details.Told needs { value.missing.Met } {
+    app.details.skip(title, why, .Some(hour))
+    app.details.told_nothing(title, hour)
+}
+priv fn Bench.read_navy(mut bench: Bench, subject: str, at: record.file.RunHour, given: WorkGiven) -> app.details.Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let title = app.details.Kind.Navy.title()
+    // Who holds which tag comes first: a subject may name only that.
+    bench.world.go_to(given.recording, given.kept, mut bench.seen, at)?
+    let .Some(slot) = app.details.navy_slot(subject, { tag => bench.world.slots(tag) }) else { return nothing(title, app.details.NO_COUNTRY, at.hour) }
+    let fields = facts.naval.navy_orders_reads()
+    for field in facts.world.navy_classes_reads() { if !fields.contains(field) { fields.push(field) } }
+    bench.tables.bring(given.recording, given.kept, facts.kit.wanted(fields), at)?
+    let desk = facts.shared.Desk.of(bench.tables, facts.naval.navy_orders_desk(), at)
+    let asked = try facts.naval.navy_orders(bench.tables, desk, slot)
+    let orders: facts.naval.NavyOrders = match move asked {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return nothing(title, app.details.NO_NAVY, at.hour)
+        .Err(missing) => return nothing(title, missing.why, at.hour)
+    }
+    // Without these totals each class is called as the ships' own table has it.
+    let counted = facts.world.navy_classes(bench.tables, desk, at, .Ships, .Roster, .Class)
+    let looks: Vec<app.details.NavyLook> = if counted.missing is .Some(_) { [] } else { app.details.navy_looks(counted, facts.world.navy_part_names(counted)) }
+    let who = bench.world.who(slot)
+    app.details.navy_told(orders, (app.details.text_known(.Some(who.name)), who.art), move looks, at.hour)
+}

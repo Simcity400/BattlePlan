@@ -1,0 +1,343 @@
+/// What countries, admirals and attached officers add to the missions, and the tree behind what a country adds to its escorts (Rust: `scan`, `witness`, `read_country` and `read_commanders` in `naval_mission_inputs.rs`, `naval_escort_trees.rs`).
+///
+/// **What vouches.** A country isn't read again as long as `leaders.MODIFIER_TREES` has heard nothing of it or of the admirals of its task forces, and these are the same as before: its task forces with their admirals and officers, where each
+/// admiral lies, each officer's four sources, its supply hubs, and whether anybody escorts its convoys. As in Rust, no hook tells of an officer's sources.
+///
+/// **Kept besides:** where an admiral lies, by reference; and all rows, for an hour that can't be told as a change of the last one.
+namespace collector.naval.missions
+
+struct Family {
+    /// Who is read in this hour.
+    selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    priv stamps: collector.workers.owners.Stamps
+    /// The look up to which the watch was asked for all that is kept here. 0: for nothing.
+    priv looked: u32
+    priv world: u64
+    /// For each country the look in which it or one of its admirals was found touched.
+    priv touched: Map<u32, u32>
+    /// Where each admiral lies, by reference, rising.
+    priv leaders: Vec<(u64, u64)>
+    /// The countries of this hour, and what was read of some of them.
+    priv met: Vec<Met>
+    priv hubs: Vec<u32>
+    priv found_countries: Vec<ReadCountry>
+    priv trees: engine.naval.RawTrees
+    priv definitions: Option<engine.naval.NavalModifierTreesDefinitions>
+    /// Whose officers were read, and how many of `found_commanders` are his.
+    priv commanded: Vec<(u32, u64)>
+    priv found_commanders: Vec<ReadCommander>
+    priv countries_why: Option<str>
+    priv commanders_why: Option<str>
+    priv countries: collector.naval.repairs.Book<record.tables.domains.naval.NavalMissionCountryRow>
+    priv commanders: collector.naval.repairs.Book<record.tables.domains.naval.NavalMissionCommanderRow>
+    /// The keys that each country has in `commanders`, rising.
+    priv kept: Map<u32, Vec<uint.U128>>
+}
+/// A country with its task forces, which are a part of `Census.by_slot`, and its hubs, a part of `hubs`. These are missing when they couldn't be read.
+@derive(Copy)
+priv struct Met { country: engine.memory.Country, forces: [u64; 2], hubs: Option<[u64; 2]> }
+/// `tree` is missing when nobody asked for it or it was refused.
+@derive(Copy)
+priv struct ReadCountry { country: u32, hubs: [u64; 2], tree: Option<[u64; 2]>, values: [engine.memory.ModifierValue; 12] }
+@derive(Copy)
+priv struct ReadCommander { country: u32, reference: u64, source: u8, values: [engine.memory.ModifierValue; 9] }
+
+fn Family.new() -> Family {
+    Family {
+        selection: collector.workers.owners.Selection.hooked(0, false), prints: collector.workers.owners.Prints.new(), stamps: collector.workers.owners.Stamps.new(), looked: 0, world: 0, touched: Map.new(), leaders: [], met: [], hubs: []
+        found_countries: [], trees: engine.naval.RawTrees {}, definitions: .None, commanded: [], found_commanders: [], countries_why: .None, commanders_why: .None, countries: collector.naval.repairs.Book.new()
+        commanders: collector.naval.repairs.Book.new(), kept: Map.new()
+    }
+}
+fn Family.forget(mut family: Family) {
+    family.clear()
+    family.selection = collector.workers.owners.Selection.hooked(0, false)
+    family.prints.forget()
+    family.stamps.forget()
+    family.looked = 0
+    family.touched.clear()
+    family.leaders.clear()
+    family.countries.forget()
+    family.commanders.forget()
+    family.kept.clear()
+}
+/// What was read of one hour never counts for another.
+priv fn Family.clear(mut family: Family) {
+    family.met.clear()
+    family.hubs.clear()
+    family.found_countries.clear()
+    family.trees.nodes.clear()
+    family.trees.values.clear()
+    family.trees.text.clear()
+    family.definitions = .None
+    family.commanded.clear()
+    family.found_commanders.clear()
+    family.countries_why = .None
+    family.commanders_why = .None
+}
+/// There is no hour, or nobody knows the task forces. Then everybody is read as soon as there are some.
+fn Family.skip(mut family: Family, at: collector.projection.At) {
+    family.clear()
+    family.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced)
+    family.prints.forget()
+}
+
+/// Looks at every country that the task forces have named, and reads those that aren't as they were.
+fn Family.read_countries(mut family: Family, at: collector.projection.At, census: Census, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
+    family.clear()
+    if family.world != at.world { family.looked = 0 }
+    let forces = census.by_slot()
+    family.look_around(at, census, forces, navies)
+    family.world = at.world
+    family.looked = at.look
+    for i in 0..family.met.len() {
+        let met = family.met[i]
+        if !family.selection.contains(met.country.id) { continue }
+        let read = try family.read_country(at.game, census, navies, met)
+        if read is .Err(refusal) {
+            family.countries_why = .Some(refusal.why.clone())
+            break
+        }
+    }
+    // Whoever has rows that nobody gets is read again.
+    if family.countries_why.is_some() { family.prints.forget() }
+}
+/// The admirals and officers of the same countries.
+fn Family.read_commanders(mut family: Family, census: Census) needs { engine.memory.Game } {
+    if !family.met.any({ one => family.selection.contains(one.country.id) }) { return }
+    let resolver = engine.equipment.ScopedResolver.new()
+    let forces = census.by_slot()
+    for i in 0..family.met.len() {
+        let met = family.met[i]
+        if !family.selection.contains(met.country.id) { continue }
+        let first = family.found_commanders.len()
+        let read = try family.read_commanders_of(met.country.id, census, forces[met.forces[0]..met.forces[1]], mut resolver)
+        if read is .Err(refusal) {
+            family.found_commanders.truncate(first)
+            family.commanders_why = .Some(refusal.why.clone())
+            family.prints.forget()
+            return
+        }
+        family.commanded.push((met.country.id, family.found_commanders.len() - first))
+    }
+}
+
+/// Who there is, and whether his part may have changed.
+priv fn Family.look_around(mut family: Family, at: collector.projection.At, census: Census, forces: [(u32, u64, u64)], navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
+    let selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced)
+    let before = std.mem.take(mut family.leaders)
+    let around = Around { resolver: engine.equipment.ScopedResolver.new(), officers: Map.new(), last: (0, 0) }
+    let numbers: Vec<u64> = []
+    // The task forces and the countries both rise by the country's place.
+    let next: u64 = 0
+    for country in census.countries() {
+        while next < forces.len() && forces[next].0 < country.canonical_slot { next += 1 }
+        let first = next
+        while next < forces.len() && forces[next].0 == country.canonical_slot { next += 1 }
+        let start = family.hubs.len()
+        let has_hubs = (try push_hubs(at.game, country, navies, mut family.hubs)).is_ok()
+        if !has_hubs { family.hubs.truncate(start) }
+        let hubs: Option<[u64; 2]> = if has_hubs { .Some([start, family.hubs.len() - start]) } else { .None }
+        family.met.push(Met { country, forces: [first, next], hubs })
+        numbers.clear()
+        let print: Option<u64> = .None
+        if has_hubs {
+            numbers.push(family.hubs.len() - start)
+            for i in start..family.hubs.len() { numbers.push(family.hubs[i].to_u64()) }
+            numbers.push(if is_in_rising(census.escorted, country.id) { 1 } else { 0 })
+            let seen = try family.look_at(at.look, country, census, forces[first..next], before, mut around, mut numbers)
+            if seen is .Ok(_) { print = .Some(family.stamps.stamp(country.id, numbers)) }
+        }
+        // Without a print he is read, and so he is in the next hour.
+        selection.scan_marking(mut family.prints, country.id, print)
+    }
+    family.stamps.finish()
+    selection.finish(mut family.prints, true)
+    family.touched.retain { id, _look => selection.is_there(id) }
+    family.selection = move selection
+    family.leaders.sort()
+    family.leaders.dedup()
+}
+/// What the walk over the countries has found on its way. `last` is the admiral that was asked for last, and where he lies: the task forces of a fleet follow each other.
+priv struct Around { resolver: engine.equipment.ScopedResolver, officers: Map<u64, Option<(u64, [u64; 4])>>, last: (u64, u64) }
+/// Pushes everything that a country's part depends on. `before` are the admirals of the hour before.
+priv fn Family.look_at(mut family: Family, look: u32, country: engine.memory.Country, census: Census, forces: [(u32, u64, u64)], before: [(u64, u64)], mut around: Around, mut numbers: Vec<u64>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let is_touched = !family.is_quiet(country.pointer)
+    numbers.push(country.pointer)
+    numbers.push(forces.len())
+    around.last = (0, 0)
+    for (_, _, place) in forces {
+        let force: view Force = census.forces[place]
+        let leader = force.row.leader
+        numbers.push(leader)
+        if leader != 0 && around.last.0 != leader {
+            let known = place_of_leader(before, leader)
+            let pointer = known
+            if known == 0 || !family.is_quiet(known) {
+                pointer = engine.naval.NavalMissionInputs.fleet_leader(leader, { handle => around.resolver.resolve(handle)? })? ?? 0
+                if known != 0 && pointer == known { is_touched = true }
+            }
+            if pointer != 0 { family.leaders.push((leader, pointer)) }
+            around.last = (leader, pointer)
+        }
+        numbers.push(if leader == 0 { 0 } else { around.last.1 })
+        numbers.push(force.row.headquarters)
+        for officer in census.officers_of(force) {
+            numbers.push(officer)
+            if officer == 0 { continue }
+            if !around.officers.contains(officer) {
+                let found = engine.naval.NavalMissionInputs.headquarters_sources(officer, { handle => around.resolver.resolve(handle)? })?
+                let _ = around.officers.insert(officer, found)
+            }
+            if (around.officers.lookup(officer) ?? .None) is .Some(admiral) {
+                numbers.push(admiral.0)
+                for source in admiral.1 { numbers.push(source) }
+            } else { numbers.push(0) }
+        }
+    }
+    if is_touched { let _ = family.touched.insert(country.id, look) }
+    numbers.push((family.touched.lookup(country.id) ?? 0).to_u64())
+}
+priv fn Family.is_quiet(family: Family, object: u64) -> bool needs { collector.timing.Marking } { family.looked != 0 && collector.observe.changes.leaders.MODIFIER_TREES.is_same(object, family.looked) }
+/// Where the admiral lay an hour ago, 0 for one who wasn't there.
+priv fn place_of_leader(before: [(u64, u64)], leader: u64) -> u64 {
+    let at = std.slice.partition_point(before) { one => one.0 < leader }
+    if at < before.len() && before[at].0 == leader { before[at].1 } else { 0 }
+}
+priv fn is_in_rising(owners: [u32], id: u32) -> bool {
+    let at = std.slice.partition_point(owners) { one => one < id }
+    at < owners.len() && owners[at] == id
+}
+/// The supply hubs of a country's navy. `navies` are empty when one of them couldn't be read.
+priv fn push_hubs(game: u64, country: engine.memory.Country, navies: [Navy], mut hubs: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = std.slice.partition_point(navies) { one => one.slot < country.canonical_slot }
+    if at < navies.len() && navies[at].slot == country.canonical_slot {
+        if navies[at].hubs is .Some(listed) { return engine.naval.NavalMissionInputs.navy_hubs_array_buffer(listed, mut hubs)? }
+        return engine.naval.NavalMissionInputs.navy_hubs_buffer(navies[at].pointer, mut hubs)?
+    }
+    engine.naval.NavalMissionInputs.navy_hubs_buffer(engine.ship.StrategicNavyManager.navy(game, country)?, mut hubs)?
+}
+
+priv const NO_VALUE: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
+priv const ESCORT_KEYS: [u32; 1] = [game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY]
+priv fn Family.read_country(mut family: Family, state: u64, census: Census, navies: [Navy], met: Met) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hubs: [u64; 2] = [family.hubs.len(), 0]
+    if met.hubs is .Some(known) { hubs = known } else {
+        // Once more, for the reason.
+        push_hubs(state, met.country, navies, mut family.hubs)?
+        hubs[1] = family.hubs.len() - hubs[0]
+    }
+    let tree: Option<[u64; 2]> = .None
+    if is_in_rising(census.escorted, met.country.id) {
+        let read = try family.read_tree(met.country.pointer)
+        // A tree that was refused is tried again in the next hour. No stamp is 0.
+        if read is .Ok(nodes) { tree = .Some(nodes) } else { family.prints.set(met.country.id, 0) }
+    }
+    let values = [NO_VALUE; 12]
+    engine.world.ModifierAccumulator.lookup_many(met.country.pointer, game.values.native.naval_missions.COUNTRY_KEYS, mut values)?
+    family.found_countries.push(ReadCountry { country: met.country.id, hubs, tree, values })
+}
+/// The tree of what a country adds to its escorts. No node when it adds nothing.
+priv fn Family.read_tree(mut family: Family, country: u64) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if family.definitions.is_none() { family.definitions = .Some(engine.naval.NavalModifierTreesDefinitions.requested(ESCORT_KEYS.to_vec())?) }
+    let (first, values, letters) = (family.trees.nodes.len(), family.trees.values.len(), family.trees.text.len())
+    if family.definitions is .Some(definitions) {
+        let read = try engine.naval.NavalModifierTrees.capture_nonzero_tree(country + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset, definitions, mut family.trees)
+        if read is .Err(refusal) {
+            family.trees.nodes.truncate(first)
+            family.trees.values.truncate(values)
+            family.trees.text.truncate(letters)
+            return refused(refusal.why)?
+        }
+    }
+    [first, family.trees.nodes.len() - first]
+}
+priv fn Family.read_commanders_of(mut family: Family, country: u32, census: Census, forces: [(u32, u64, u64)], mut resolver: engine.equipment.ScopedResolver) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let leaders: Vec<u64> = []
+    let officers: Vec<u64> = []
+    for (_, _, place) in forces {
+        let force: view Force = census.forces[place]
+        if force.row.leader != 0 { leaders.push(force.row.leader) }
+        for officer in census.officers_of(force) { if officer != 0 { officers.push(officer) } }
+    }
+    leaders.sort()
+    leaders.dedup()
+    officers.sort()
+    officers.dedup()
+    for leader in leaders {
+        let values = [NO_VALUE; 9]
+        engine.naval.NavalMissionInputs.leader_modifiers(leader, { handle => resolver.resolve(handle)? }, mut values)?
+        family.found_commanders.push(ReadCommander { country, reference: leader, source: 0, values })
+    }
+    for officer in officers {
+        let sources = [[NO_VALUE; 9]; 4]
+        engine.naval.NavalMissionInputs.headquarters_modifiers(officer, { handle => resolver.resolve(handle)? }, mut sources)?
+        for i in 0u64..4 { family.found_commanders.push(ReadCommander { country, reference: officer, source: (i + 1).to_u8(), values: sources[i] }) }
+    }
+}
+
+/// Takes what was read among the rows, and out of them whoever is gone.
+fn Family.take_over(mut family: Family) {
+    for i in 0..family.found_countries.len() {
+        let row = family.country_row(family.found_countries[i])
+        if !family.kept.contains(row.country) { let _ = family.kept.insert(row.country, []) }
+        family.countries.put(row)
+    }
+    let next: u64 = 0
+    for i in 0..family.commanded.len() {
+        let (country, count) = family.commanded[i]
+        let keys: Vec<uint.U128> = []
+        for one in next..next + count {
+            let row = commander_row(family.found_commanders[one])
+            keys.push(record.rows.Row.key(row))
+            family.commanders.put(row)
+        }
+        next += count
+        keys.sort_by { a, b => a.cmp(b) }
+        let before = family.kept.lookup(country) ?? []
+        for key in before { if !holds(keys, key) { family.commanders.take_out(key) } }
+        let _ = family.kept.insert(country, move keys)
+    }
+    let all = family.kept.keys()
+    for country in all {
+        if family.selection.is_there(country) { continue }
+        family.countries.take_out(uint.U128.from_u64(country.to_u64()))
+        let keys = family.kept.lookup(country) ?? []
+        for key in keys { family.commanders.take_out(key) }
+        let _ = family.kept.remove(country)
+    }
+}
+priv fn holds(keys: [uint.U128], key: uint.U128) -> bool {
+    let at = std.slice.partition_point(keys) { one => one.lt(key) }
+    at < keys.len() && keys[at] == key
+}
+/// `why`: nobody could be asked in this hour.
+fn Family.tell_countries(mut family: Family, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow> { family.countries.tell(.NavalMissionCountries, stretch, at, if why.is_some() { why } else { family.countries_why }) }
+fn Family.tell_commanders(mut family: Family, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow> { family.commanders.tell(.NavalMissionCommanders, stretch, at, if why.is_some() { why } else { family.commanders_why }) }
+
+fn shown(value: engine.memory.ModifierValue) -> Option<i64> { if value.present { .Some(value.raw) } else { .None } }
+/// The numbers stand in the order of `COUNTRY_KEYS`.
+priv fn Family.country_row(family: Family, one: ReadCountry) -> record.tables.domains.naval.NavalMissionCountryRow {
+    record.tables.domains.naval.NavalMissionCountryRow {
+        country: one.country, coordination: shown(one.values[0]), speed: .Value(shown(one.values[1])), detection: .Value(shown(one.values[2])), spotting: .Value(shown(one.values[3])), range: shown(one.values[4]), range_factor: shown(one.values[5])
+        raiding: shown(one.values[6]), night_spotting: .Value(shown(one.values[7])), escort: shown(one.values[8]), visibility: .Value(shown(one.values[9])), weather_reduction: shown(one.values[10]), underway: shown(one.values[11])
+        hubs: family.hubs[one.hubs[0]..one.hubs[0] + one.hubs[1]].to_vec(), escort_tree: .Value(family.printed(one.tree))
+    }
+}
+/// What the game would print of a tree, nothing for one that adds nothing.
+priv fn Family.printed(family: Family, tree: Option<[u64; 2]>) -> Option<Vec<game.values.modifier_breakdown.Node>> {
+    let .Some(nodes) = tree else { return .None }
+    if nodes[1] == 0 { return .Some([]) }
+    let printed = try collector.naval.printed_trees(family.trees, nodes, ESCORT_KEYS)
+    match printed {
+        .Ok(trees) => if trees.is_empty() { .Some([]) } else { .Some(trees[0].nodes.clone()) }
+        .Err(_) => .None
+    }
+}
+priv fn commander_row(one: ReadCommander) -> record.tables.domains.naval.NavalMissionCommanderRow {
+    record.tables.domains.naval.NavalMissionCommanderRow {
+        country: one.country, reference: one.reference, source: one.source, coordination: shown(one.values[0]), speed: .Value(shown(one.values[1])), detection: .Value(shown(one.values[2])), spotting: .Value(shown(one.values[3]))
+        range: shown(one.values[4]), range_factor: shown(one.values[5]), raiding: shown(one.values[6]), night_spotting: .Value(shown(one.values[7])), visibility: .Value(shown(one.values[8]))
+    }
+}

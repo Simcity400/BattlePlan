@@ -1,0 +1,33 @@
+/// The last epochs of every column that the short sweep of the feed reads.
+namespace parity_f2
+
+fn list_ends(path: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    for run in on.runs {
+        let directory: view record.file.RunDirectory = run.directory
+        say("run ${directory.run} ${directory.first}..${directory.through}")?
+        for wanted in facts.kit.wanted(facts.all.reads_of(.FeedMoments)) {
+            let .Some(table) = directory.table(.Recorded(wanted.table)) else { continue }
+            let (epochs, least, most, raw, first): (u64, i32, i32, u64, i32) = (0, std.i32.MAX, std.i32.MIN, 0, std.i32.MAX)
+            let all: Vec<record.file.Extent> = []
+            for column in table.columns {
+                for year in 0..=record.file.year_of(directory.first, directory.through) {
+                    let list = on.container.epochs_of_year(column, directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                    epochs += list.entries.len()
+                    for entry in list.entries { for part in list.parts_of(entry) { all.push(part.section.extent) } }
+                    if list.entries.is_empty() { continue }
+                    let last = list.entries[list.entries.len() - 1]
+                    first = last.first
+                    raw = 0
+                    for part in list.parts_of(last) { raw += part.section.extent.raw.to_u64() }
+                }
+                least = std.num.min(least, first)
+                most = std.num.max(most, first)
+            }
+            say("  table ${wanted.table} class ${table.columns[0].class}: ${table.keys} keys, ${table.columns.len()} columns, $epochs epochs of ${record.file.raw_bytes_of(move all)} bytes; the last ones begin at $least to $most, $raw bytes")?
+        }
+    }
+}

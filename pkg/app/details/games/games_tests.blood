@@ -1,0 +1,127 @@
+/// What clicks, keys and the wheel make of one of the game's windows, on windows that are made up here.
+namespace app.details.games
+
+priv const SAVE: str = "{\"f\":{\"gun\":\"big_gun\"}}"
+priv fn kept(branch: u64, source: str, hour: i32, edit: str, name: Option<str>) -> settings.choices.CustomDesign { settings.choices.CustomDesign { recording: "r", branch, source: source.clone(), hour, edit: edit.clone(), name: name.clone() } }
+priv fn button(path: str, act: map.windows.host.Act) -> map.windows.host.Region { map.windows.host.Region { path: path.clone(), rect: [0.0, 0.0, 10.0, 10.0], press: .Some(map.windows.host.Press { act: act.clone() }) } }
+priv fn part(path: str, part_: map.windows.host.ScrollPart, at: f32, rect: [f32; 4]) -> map.windows.host.Region {
+    map.windows.host.Region { path: path.clone(), rect, scroll: .Some(map.windows.host.Scroll { list: "list", is_vertical: true, at, range: 300.0, step: 20.0, page: 4.0, part: part_ }) }
+}
+priv const PLAIN: map.windows.host.Modifiers = map.windows.host.Modifiers {}
+/// Presses with keys, while the last window is shown, at hour 50.
+priv fn press(mut s: State, regions: [map.windows.host.Region], place: u64) -> Pressed { s.press(.Region(place), .None, PLAIN, regions, true, false, 50) }
+
+test "a designer shows the recorded design or one of the copies made of it" {
+    let designs = [kept(1, "design:17", 60, SAVE, .None), kept(2, "design:17", 61, SAVE, .None), kept(1, "design:18", 62, SAVE, .None), kept(1, "design:17", 63, "{}", .Some("Second"))]
+    let .Some(v) = Versions.of(.Designer, "design:17", "r", 1, designs) else { assert false; return }
+    assert [own.hour for own in v.copies] == [60, 63] && v.shown() is .None && v.follow(designs) is .None
+    v.step(false)
+    assert v.selected == 2 && v.shown() is .Some(last) && last.hour == 63
+    // Another name leaves the copy where it is, though it is told that something of it is another.
+    let named = [designs[0].clone(), designs[1].clone(), designs[2].clone(), kept(1, "design:17", 63, "{}", .Some("Third"))]
+    assert v.follow(named) == .Some(true) && v.selected == 2
+    // The first one goes: the shown one keeps its place in the round.
+    assert v.follow(named[1..]) == .Some(false) && v.selected == 1 && v.shown() is .Some(own) && own.name == .Some("Third")
+    assert v.follow([]) == .Some(true) && v.selected == 0
+    v.step(true)
+    assert v.selected == 0
+    assert Versions.of(.Event, "x", "r", 1, designs) is .None && Versions.of(.Division, "design:17", "r", 1, designs) is .None
+    // A division is named by its template, whatever stands behind it.
+    assert Versions.of(.Division, "template:7\u{1f}50", "r", 1, []) is .Some(division) && division.source == "template:7"
+    let draft = map.windows.host.WindowView { is_draft: true, sub_view: .Some(SAVE), design_name: .Some("  Tiger ") }
+    assert v.save(draft, 70) == .Some(kept(1, "design:17", 70, SAVE, .Some("Tiger"))) && v.save(map.windows.host.WindowView {}, 70) is .None
+    assert v.save(map.windows.host.WindowView { is_draft: true, design_name: .Some(" ") }, 70) == .Some(kept(1, "design:17", 70, "{}", .None))
+}
+
+test "a copy is begun, named, saved and taken back" {
+    let s = State.of(.Designer, "design:17", 50, true)
+    assert s.follow("design:17", "r", 1, [], 50, true) == false && s.hour == 50 && s.version() == .Some((0u64, 0u64))
+    let regions = [button("name", .Rename), button("copy", .Duplicate), button("save", .Save), button("gun", .Show(SAVE)), button("reset", .Reset), button("other", .OpenTemplate(9))]
+    // Without a draft there is no name to write.
+    assert press(mut s, regions, 0) == .Nothing && press(mut s, regions, 2) == .Nothing
+    assert s.press(.Region(1), .None, PLAIN, regions, false, false, 50) == .Nothing && press(mut s, regions, 1) == .Changed && s.seen.is_draft
+    assert press(mut s, regions, 0) == .Changed && s.is_typing() && s.seen.design_name == .Some("")
+    assert s.type_text("Pan\nzér") && s.seen.design_name == .Some("Panzér") && s.seen.name_caret == .Some(6)
+    assert s.name_key(.Left, window.input.Mods {}) && s.name_key(.Backspace, window.input.Mods {}) && s.seen.design_name == .Some("Panzr") && s.seen.name_caret == .Some(4)
+    assert s.name_key(.Delete, window.input.Mods {}) && s.name_key(.Home, window.input.Mods {}) && s.type_text("é") && s.seen.design_name == .Some("éPanz") && s.seen.name_caret == .Some(1)
+    // Any other key is taken as well, so that no shortcut counts.
+    let changes = s.changes
+    assert s.name_key(.F5, window.input.Mods {}) && s.changes == changes && s.name_key(.Enter, window.input.Mods {}) && !s.is_typing() && s.seen.design_name == .Some("éPanz") && !s.name_key(.Enter, window.input.Mods {})
+    // Escape brings the name back, and so does a name of blanks.
+    assert press(mut s, regions, 0) == .Changed && s.type_text("x") && s.name_key(.Escape, window.input.Mods {}) && s.seen.design_name == .Some("éPanz")
+    assert press(mut s, regions, 0) == .Changed && s.name_key(.Backspace, window.input.Mods { ctrl: true }) && s.seen.design_name == .Some("") && press(mut s, regions, 5) == .Nothing && s.seen.design_name == .Some("éPanz")
+    // A module is chosen; until its window is there a draft can't be saved.
+    assert press(mut s, regions, 3) == .Changed && press(mut s, regions, 3) == .Nothing && s.is_committing && press(mut s, regions, 2) == .Nothing
+    s.settle()
+    let saved = kept(1, "design:17", 50, SAVE, .Some("éPanz"))
+    assert press(mut s, regions, 2) == .Save(saved.clone())
+    s.saved(saved.clone(), true)
+    assert !s.seen.is_draft && s.version() == .Some((1u64, 1u64)) && s.seen.sub_view == .Some(SAVE) && s.seen.saved_edit == .Some(SAVE) && s.origin(false) == "Custom 1" && s.origin(true) == "Custom 1 · Edited"
+    // The settings then hold it too, which changes nothing.
+    assert !s.follow("design:17", "r", 1, [saved.clone()], 90, true) && s.hour == 50
+    let _ = s.press(.NextDesign, .None, PLAIN, regions, true, false, 50)
+    assert s.version() == .Some((0u64, 1u64)) && s.seen.sub_view is .None && s.origin(false) == "Recorded" && s.follow("design:17", "r", 1, [saved.clone()], 90, true) && s.hour == 90
+    // Another history has none of the copies.
+    assert s.follow("design:17", "r", 2, [saved.clone()], 90, false) && s.version() == .Some((0u64, 0u64)) && !s.seen.unlocked_only
+    s.settle()
+    assert press(mut s, regions, 5) is .Retarget(subject) && app.details.template_of(subject) == .Some(9)
+}
+
+test "lists follow the wheel, the keys and their thumb" {
+    let s = State.of(.Organisation, "mio:3", 50, false)
+    let regions = [part("list", .List, 100.0, [0.0, 0.0, 90.0, 80.0]), part("up", .Step(-1), 100.0, [90.0, 0.0, 10.0, 10.0]), part("track", .Track, 100.0, [90.0, 10.0, 10.0, 60.0]), part("thumb", .Thumb { travel: 60, thumb: 20 }, 100.0, [90.0, 30.0, 10.0, 20.0])]
+    assert s.wheel(regions, .Some(0), 2.5) && s.seen.scroll == [("list", 80.0f32)] && s.wheel(regions, .Some(0), -0.5) && s.position("list") == 120.0
+    assert !s.wheel(regions, .Some(1), 1.0) && !s.wheel(regions, .None, 1.0) && !s.wheel(regions, .Some(0), 0.0)
+    assert s.key(regions, .Some(0), .PageDown) && s.position("list") == 180.0 && s.key(regions, .Some(0), .End) && s.position("list") == 300.0 && !s.key(regions, .Some(0), .End) && s.key(regions, .Some(0), .Home) && s.position("list") == 0.0
+    assert !s.key(regions, .Some(0), .A) && !s.key(regions, .Some(3), .Down)
+    assert press(mut s, regions, 1) == .Changed && s.position("list") == 80.0
+    // A press on the track goes a page towards the pointer.
+    assert s.press(.Region(2), .Some([95.0, 15.0]), PLAIN, regions, true, false, 50) == .Changed && s.position("list") == 20.0
+    assert s.press(.Region(2), .Some([95.0, 65.0]), PLAIN, regions, true, false, 50) == .Changed && s.position("list") == 180.0
+    // The thumb has 40 pixels of room for a range of 300.
+    assert s.press(.Region(3), .Some([95.0, 40.0]), PLAIN, regions, true, false, 50) == .Nothing && s.pull([95.0, 48.0], regions) && s.position("list") == 160.0
+    assert s.pull([95.0, 900.0], regions) && s.position("list") == 300.0
+    s.let_go()
+    assert !s.pull([95.0, 40.0], regions) && [own is .Region(1) for own in s.stops(regions, true, false)] == [false, false, true] && can_drag(regions[0]) == false
+}
+
+test "what rests under the pointer is tried out until something is chosen" {
+    let s = State.of(.Designer, "design:17", 50, true)
+    let tried = map.windows.host.Region { press: .Some(map.windows.host.Press { act: .Show("b"), modified: [(map.windows.host.Modifiers { shift: true }, .Show("c"))] }), preview: .Some("tried"), ..button("module", .Close) }
+    let silent = button("plain", .Show("d"))
+    let regions = [tried, silent.clone(), button("close", .Close), map.windows.host.Region { is_disabled: true, ..silent }]
+    assert s.look_at(regions, .Some(0), .None) && s.asked_view(1.5) == map.windows.host.WindowView { scale: 1.5, sub_view: .Some("tried"), unlocked_only: true } && !s.look_at(regions, .Some(0), .None)
+    // Nothing to try under the pointer: then the keyboard's.
+    assert !s.look_at(regions, .Some(1), .Some(0)) && s.look_at(regions, .None, .None) && s.asked_view(1.0).sub_view is .None
+    assert s.press(.Region(0), .None, map.windows.host.Modifiers { shift: true }, regions, true, false, 50) == .Changed && s.seen.sub_view == .Some("c") && !s.look_at(regions, .Some(0), .None)
+    s.settle()
+    assert s.look_at(regions, .Some(0), .None) && press(mut s, regions, 2) == .Close && press(mut s, regions, 3) == .Nothing && press(mut s, regions, 99) == .Nothing
+    assert s.back(map.windows.host.Told { back: .Some(.Show("before")) }) && s.seen.sub_view == .Some("before") && !s.back(map.windows.host.Told {})
+    // The app's own button for a copy is there only where the installed window lacks one.
+    s.settle()
+    let _ = s.follow("design:17", "r", 1, [], 50, true)
+    assert s.press(.DesignButton, .None, PLAIN, regions, true, false, 50) == .Nothing && s.press(.DesignButton, .None, PLAIN, regions, true, true, 50) == .Changed && s.origin(false) == "Custom · Draft"
+    assert s.stops(regions, true, true) == [Hit.Close, .DesignButton, .Region(0), .Region(1)] && s.stops(regions, false, false) == [Hit.Region(0), .Region(1), .Region(2)]
+}
+
+test "a control says what it is" {
+    let hover = map.windows.host.Hover { title: "\u{11}HGun\u{11}!", body: .Some("Attack \u{12}icon 5"), detail: .Some(" ") }
+    let gun = map.windows.host.Region { hover: .Some(hover), is_disabled: true, ..button("slot", .Show("x")) }
+    assert region_name(gun, "Designer") == "Gun" && region_role(gun) == .Button && !can_act(gun) && can_drag(gun)
+    assert region_value(gun) is .Some(words) && words.starts_with("unavailable, Attack ")
+    assert region_name(button("x", .Close), "Designer") == "Close Designer" && region_name(button("x", .Save), "Designer") == "designer:save" && region_name(map.windows.host.Region { label: .Some("Save"), ..button("x", .Save) }, "") == "Save"
+    let list = part("list", .List, 99.6, [0.0, 0.0, 9.0, 9.0])
+    assert region_name(list, "") == "List" && region_value(list) == .Some("100 of 300") && region_role(part("t", .Track, 0.0, [0.0, 0.0, 1.0, 1.0])) == .GenericContainer
+    assert control_of(map.windows.host.Region { path: "nothing", rect: [0.0, 0.0, 1.0, 1.0] }) is .None
+}
+
+test "the app's window takes the size of the game's" {
+    let rect = settings.details.Area { x: 100.0, y: 50.0, w: 960.0, h: 720.0 }
+    assert snug([800, 600], rect, .None) == .Some(settings.details.Area { x: 180.0, y: 110.0, w: 800.0, h: 600.0 }) && snug([960, 720], rect, .None) is .None
+    // It gets smaller where there is no room, and keeps its shape.
+    assert snug([800, 600], rect, .Some(settings.details.Area { x: 0.0, y: 0.0, w: 400.0, h: 900.0 })) == .Some(settings.details.Area { x: 380.0, y: 260.0, w: 400.0, h: 300.0 })
+    assert scale_in([800, 600], settings.details.Area { w: 400.0, h: 300.0, ..rect }, 1.5) == 0.75 && scale_in([800, 600], rect, 1.5) == 1.5
+    let body = draw.marks.Rect.of(0.0, 4.4, 1000.0, 700.0)
+    let spread = Spread { corner: corner_in(body, [800, 600], 0.5), scale: 0.5 }
+    assert spread.corner == draw.marks.Point { x: 300.0, y: 4.0 } && spread.rect([10.0, 20.0, 30.0, 40.0]) == draw.marks.Rect.of(305.0, 14.0, 320.0, 34.0) && spread.inside(draw.marks.Point { x: 305.0, y: 14.0 }) == [10.0f32, 20.0]
+}

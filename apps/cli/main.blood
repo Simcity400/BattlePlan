@@ -1,0 +1,50 @@
+/// The console front end. The app answers ordinary commands and runs the MCP server. A recorder tool streams through the same console, including when an MCP call launches us.
+namespace battleplan_cli
+
+/// Why a command has no answer, for the person who gave it.
+struct Failed { message: str }
+
+@derive(Copy)
+priv enum Command { Inspect, Sizes }
+
+priv fn Command.words(command: Command) -> str {
+    match command {
+        .Inspect => "dev inspect"
+        .Sizes => "dev sizes"
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Clock } {
+    let args = std.os.args()
+    provide { Console, std.sys.ProcSys, agent.channel.System, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, record.drives.Callbacks } {
+        // The recording may lie on a share or a stick.
+        provide { record.drives.Patient(sys.files.WAIT_NS, sys.files.NAMED_WAIT_NS) } {
+            if !args.is_empty() && args[0] == "dev" { return dev(args) }
+            hand_over(args)
+        }
+    }
+}
+
+/// The two offline readers also work in a build without the tray application.
+fn offline(command: Command, options: Vec<str>) -> u8 needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    let (out, status) = try { (run(command, options)?, 0u8) } catch { Failed { message } => (failure_line(command, message), 1u8) }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(command: Command, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let out = match command {
+        .Inspect => inspect(options)?
+        .Sizes => sizes(options)?
+    }
+    out.push_str("{\"command\":\"${command.words()}\",\"ok\":true,\"result\":{\"exitCode\":0},\"schemaVersion\":3,\"unstable\":true}\n")
+    out
+}
+
+priv fn failure_line(command: Command, message: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"command\":\"${command.words()}\",\"error\":{\"class\":\"failed\",\"code\":\"dev.failed\",\"details\":{\"exitCode\":1},\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("},\"ok\":false,\"schemaVersion\":3,\"unstable\":true}\n")
+    out
+}

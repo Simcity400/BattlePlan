@@ -1,0 +1,13 @@
+{
+ "about": "Every widget of the Country Overview follows the country of the header",
+ "from": ["acceptance.rs country_overview_follows_the_header_and_compares_equipment_losses_in_ic"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": [
+    "page_of = lambda id: one(defaults.layouts.pages, id=id).layouts[0].placements",
+    "all(tile.options['count'] == {'Choice': 'ic'} for sheet in defaults.layouts.pages for tile in sheet.layouts[0].placements if tile.view.kind == 'equipment-losses')"]},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1680, 3100]}, {"seek": 24}, 2, {"press": "Country Overview"}, 2, "settle", 2, {"press": "Header Country: Choose Country"}, 2, {"press": "Zedland (ZZA)"}, 2, "settle", 2, {"snapshot": "zedland"}, [{"press": "Header Country: Zedland (ZZA)"}, 2, {"press": "Bexmark (ZZB)"}, 2, "settle", 2]],
+   "so": [
+    "all(seen.app.page.id == 'country-overview' and all(widget(seen, tile.id).resolved.country == {'Country': tag} for tile in page_of('country-overview')) for seen, tag in ((zedland, 'ZZA'), (it, 'ZZB')))"]}
+ ]
+}

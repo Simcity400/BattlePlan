@@ -1,0 +1,38 @@
+/// The map of a country's regions as the native Linux game builds it, with the names of `country_map_tests.blood`, and what
+/// holds only for that game.
+namespace engine.raids
+
+/// Builds the map of `LAND`: at most two regions with their objects, in nodes at `NODE_A` and `NODE_B`.
+priv fn put_regions(mut made: engine.naval.Made, regions: [(u64, u64)]) {
+    let map = LAND + COUNTRY_AREA_MAP.offset
+    let nodes = [NODE_A, NODE_B]
+    for (at, word) in engine.memory.made_hashed(map, 0, nodes[..regions.len()]) { made.u64(at, word) }
+    for i in 0..regions.len() {
+        made.u64(nodes[i] + engine.memory.HashedMap.PAYLOAD, regions[i].0)
+        made.u64(nodes[i] + engine.memory.HashedMap.PAYLOAD + 8, regions[i].1)
+    }
+}
+
+test "a region without an object has nothing, and one that stands twice is refused" {
+    let made = held(123)
+    let other = PLACE + 0x100
+    made_area(mut made, other)
+    put_regions(mut made, [(PLACE, 0), (other, HELD_AREA)])
+    assert read_held(made, PLACE)?.is_none() && read_held(made, other)?.is_some()
+    assert regions_of(made)? == [other]
+    put_regions(mut made, [(PLACE, HELD_AREA), (PLACE, HELD_AREA)])
+    assert engine.naval.why(try read_held(made, PLACE)) == "air modifier region key duplicated"
+}
+test "a map whose nodes do not fit its count is refused" {
+    let made = held(123)
+    let count = engine.memory.made_hashed_count(LAND + COUNTRY_AREA_MAP.offset)
+    for (size, reason) in [(0u64, "air modifier map header invalid"), (2, ENDED)] {
+        made.u64(count, size)
+        assert engine.naval.why(try read_held(made, PLACE)) == reason
+    }
+    made.u64(NODE_A, NODE_A)
+    for size in [1u64, 1 << 40] {
+        made.u64(count, size)
+        assert engine.naval.why(try read_held(made, PLACE)) == TOO_LONG
+    }
+}

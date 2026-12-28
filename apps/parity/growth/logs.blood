@@ -1,0 +1,62 @@
+/// Every log at an hour, with nothing kept from the one before: what its first page costs and what all of its rows cost.
+///
+///     LOG|name|rows|ready ms|clock ms|reads|bytes read|page ms|changes ms|every ms|digest
+///
+/// `ready`: what is made of the recording before the first page, of which `reads` and `bytes read` tell. `page`: its first forty rows. `changes`: the same rows with the hour of their last change.
+/// With `window` among the names the links of battles are made as for a window that opens one, with the log that knows which battles go on over a load.
+/// `every`: all rows with it. `digest`: of all rows by their place, hour, number, last change, figures and what their texts are made from, and of the gaps, to be held against another program's. In milliseconds of all processors; `clock` by the clock.
+namespace parity_growth
+
+priv fn mixed(state: u64, number: u64) -> u64 { (state ^ number).wrapping_mul(0x100_0000_01b3) }
+priv fn digest_of(page: facts.kit.Page) -> u64 {
+    let state: u64 = 0xcbf2_9ce4_8422_2325
+    for row in page.rows { for number in [row.position, row.born.to_i64().to_u64(), row.id, row.count.to_u64(), if row.amended is .Some(hour) { hour.to_i64().to_u64() } else { 1 }] { state = mixed(state, number) } }
+    let answer: view facts.kit.Answer = page.answer
+    for key in answer.keys { state = mixed(mixed(state, key.high), key.low) }
+    for column in answer.figures {
+        for units in column.units { state = mixed(state, units.to_u64()) }
+        for said in column.said { state = mixed(state, said.to_u64()) }
+        for large in column.large { state = mixed(state, large.row.to_u64()) }
+    }
+    for id in answer.ids { state = match id { .Nothing => mixed(state, 1), .Number(number) => mixed(mixed(state, 2), number), .Word(place) => mixed_text(mixed(state, 3), answer.words[place.to_u64()]), .Said(place) => mixed(mixed(state, 4), place.to_u64()) } }
+    for saying in answer.sayings { state = mixed_text(state, saying.reason.text()) }
+    for gap in page.gaps { state = mixed(mixed(state, gap.first.to_i64().to_u64()), gap.last.to_i64().to_u64()) }
+    state
+}
+priv fn mixed_text(state: u64, text: str) -> u64 {
+    let own = state
+    for byte in std.bytes.of_str(text) { own = mixed(own, byte.to_u64()) }
+    mixed(own, text.len())
+}
+priv struct Turned { total: u64, digest: u64, spent: u64 }
+/// One page, asked with nothing left of another.
+priv fn turned(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, ask: facts.kit.PageAsk) -> Turned needs { Reads } fails { Failed } {
+    let out = facts.all.Answers.nothing()
+    let began = sys.process.process_ns()
+    if (try own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: ask.clone() }] }, mut out)) is .Err(why) { fail failed(why.text()) }
+    Turned { total: out.pages[0].page.total, digest: digest_of(out.pages[0].page), spent: sys.process.process_ns() - began }
+}
+fn logs_told(path: str, at: str, names: [str], read: Shared<Mutex<Read>>) needs { Reads, std.sys.Clock } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    let last = own.lines[line].through()
+    let hour = if at == "-" { last } else { number_of(at)?.to_i32() }
+    say("OPEN|${last - own.lines[line].stretches[0].first + 1} hours|asked at $hour")?
+    let is_window = std.slice.any(names, { wanted => wanted == "window" })
+    for dataset in facts.all.every_dataset() {
+        let name = dataset.descriptor().name.clone()
+        if dataset.descriptor().shape != .Log || !(names.is_empty() || std.slice.any(names, { wanted => wanted == name })) { continue }
+        own.release(false)
+        let (before, began, clock) = (read_so_far(read), sys.process.process_ns(), std.sys.Clock.now())
+        let shown: Vec<facts.all.Dataset> = if !is_window { [dataset] } else if dataset is .LandBattleLinks { facts.all.LAND_BATTLE_WINDOW.to_vec() } else if dataset is .Naval(.BattleLinks) { facts.all.BATTLE_WINDOW.to_vec() } else { [dataset] }
+        own.show(shown) catch { why => fail failed(why.text()) }
+        let (ready, waited, after) = (sys.process.process_ns() - began, std.sys.Clock.now() - clock, read_so_far(read))
+        // The feed counts moments where somebody says which.
+        let moments: Option<u32> = if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None }
+        let page = turned(own, line, hour, dataset, facts.kit.PageAsk { limit: 40, moments })?
+        let changes = turned(own, line, hour, dataset, facts.kit.PageAsk { limit: 40, moments, tells_changes: true })?
+        let every = turned(own, line, hour, dataset, facts.kit.PageAsk { limit: std.u32.MAX, moments, tells_changes: true })?
+        say("LOG|$name|${every.total}|${ms(ready)}|${ms(waited)}|${after.count - before.count}|${after.bytes - before.bytes}|${ms(page.spent)}|${ms(changes.spent)}|${ms(every.spent)}|${every.digest}")?
+    }
+}

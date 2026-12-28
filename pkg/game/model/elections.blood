@@ -1,0 +1,64 @@
+/// When a country votes next, in the game's own steps. Its sums wrap.
+namespace game.model.elections
+
+/// The game writes 1 January of year 1 for "never", and of year -1 to have it worked out anew.
+priv const NULL_ELECTION_HOUR: i32 = game.time.HOUR_EPOCH + 8_760
+pub const RESET_LAST_ELECTION: i32 = game.time.HOUR_EPOCH - 8_760
+
+pub fn needs_election_cache(last: i32) -> bool { last == NULL_ELECTION_HOUR || last == RESET_LAST_ELECTION }
+pub fn last_election(last: i32) -> Option<i32> { if needs_election_cache(last) { .None } else { .Some(last) } }
+
+/// `interval` counts months. Without a usable last election the game's own `cache` answers.
+pub fn next_election(last: i32, interval: Option<i32>, cache: Option<i32>) -> Option<i32> {
+    if needs_election_cache(last) { return cache }
+    .Some(election_date(last, interval?))
+}
+
+/// Days since the epoch, the month from 0, and the days of the year before it.
+@derive(Copy)
+priv struct Day { days: i32, month: i32, before: i32 }
+@overflow(wrap)
+priv fn day_of(hour: i32) -> Day {
+    let days = (hour - game.time.HOUR_EPOCH) / game.time.HOURS_PER_DAY
+    let ordinal = days % game.time.DAYS_PER_YEAR
+    let (month, before): (u64, i32) = (0, 0)
+    while month < 11 && ordinal >= before + game.time.MONTH_LENGTHS[month] {
+        before += game.time.MONTH_LENGTHS[month]
+        month += 1
+    }
+    Day { days, month: month.to_i32(), before }
+}
+/// The same hour of the day on another day of another year.
+@overflow(wrap)
+priv fn moved(hour: i32, days: i32, year: i32, ordinal: i32) -> i32 {
+    let size = if year < 0 { - year } else { year }
+    let absolute = size * game.time.DAYS_PER_YEAR + ordinal
+    hour + ((if year < 0 { - absolute } else { absolute }) - days) * game.time.HOURS_PER_DAY
+}
+@overflow(wrap)
+priv fn election_date(last: i32, interval: i32) -> i32 {
+    let start = day_of(last)
+    let year = start.days / game.time.DAYS_PER_YEAR
+    let ordinal = start.days % game.time.DAYS_PER_YEAR
+    let combined = start.month + interval
+    let years = combined / 12
+    let hour = last
+    let month = combined
+    if years == 0 {
+        if combined < 0 {
+            hour = moved(last, start.days, year - 1, ordinal)
+            month += 12
+        }
+    } else {
+        hour = moved(last, start.days, year + years, ordinal)
+        if combined < 0 {
+            month += 12
+            years = month / 12
+        }
+        month -= years * 12
+    }
+    let there = day_of(hour)
+    let before: i32 = 0
+    for at in 0..std.num.max(month, 0).to_u64() { before += game.time.MONTH_LENGTHS[at] }
+    moved(hour, there.days, there.days / game.time.DAYS_PER_YEAR, there.days % game.time.DAYS_PER_YEAR - there.before + before)
+}

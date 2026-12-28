@@ -1,0 +1,67 @@
+/// What these pages are told by whoever runs the turn, and what they ask him about the picture.
+namespace app.pages
+
+/// A country of the campaign for the page where it gets another colour. `entry`: as `app.menus.Entry.country` makes it. `holder`: `dash.countries.Country.holder_key()`, under
+/// which the colour is kept. `colour`: the recorded one.
+pub struct ColouredCountry { pub entry: app.menus.Entry, pub title: str, pub holder: str, pub colour: Option<draw.style.Srgb8> = .None }
+/// The mods that are installed. `Unread`: the folders aren't set. `Failed`: why they can't be read.
+pub enum Mods { Unread, Reading, Read(view Vec<content.layers.visual.InstalledMod>), Failed(view str) }
+/// Why a film can't be made with it, nothing for one that is there.
+@derive(Eq)
+pub struct Encoders { pub media_foundation: Option<str> = .None, pub ffmpeg: Option<str> = .None }
+
+/// What they are shown for, beside the state of the app. All of it is lent, so filling it takes no memory. A list that is lent can't have a default: say `[]` where there
+/// is nothing.
+///
+/// `version`: that of the app, as it is printed. `kinds`: the views that there are, for the words of the widgets that differ from a default. `is_welcome`: `plate_of` says
+/// `.Welcome`. `brand`: the app's own picture, for that page. `game`: the game's own settings. `mods` and `mod_notes`: the installed mods, and what the map says of those it doesn't show. `countries`: those of the campaign that is shown, while
+/// `is_countries_pending` still being read, and `countries_failed` why they can't be. `encoders`: nothing until they were tried. `report`: the support report, asked for with `OwnPages.wants_report`. `samples`: how many samples the
+/// card can smooth edges with, nothing while nobody knows. `fonts`: the families of this
+/// computer, empty until they are listed (`glyph.Text.installed_families`). `uses` and `inspected`: the answers to `OwnPages.usage_ask` and `inspect_ask`. `aircraft`: nothing unless
+/// the map on the page can fly.
+pub struct Given {
+    pub app: view settings.app.App
+    pub bars: view app.bars.Bars
+    pub version: view str
+    pub game: view GameSettings
+    pub kinds: view dash.kinds.Kinds
+    pub is_welcome: bool = false
+    pub brand: Option<draw.marks.ArtId> = .None
+    pub mods: Mods = .Unread
+    pub mod_notes: [str]
+    pub countries: [ColouredCountry]
+    pub is_countries_pending: bool = false
+    pub countries_failed: Option<view str> = .None
+    pub encoders: Option<view Encoders> = .None
+    pub report: Option<view str> = .None
+    pub samples: Option<view Vec<u32>> = .None
+    pub fonts: [glyph.InstalledFamily]
+    pub aircraft: Option<view AircraftList> = .None
+    pub uses: [Use]
+    pub inspected: Option<Inspected> = .None
+}
+
+/// A place in the window where a colour is used, in points, with the radius of its corners.
+@derive(Copy, Eq)
+pub struct Use { pub rect: draw.marks.Rect, pub radius: f32 }
+/// Which places are drawn in one of these colours. `roles` and `series` are what `draw.style.Tokens.probing` takes. A place that lies wholly in one of `skip` is left out:
+/// the theme editor itself.
+@derive(Eq)
+pub struct UsageAsk { pub roles: Vec<draw.style.ColourRole>, pub series: Vec<u64>, pub skip: Vec<draw.marks.Rect> }
+/// Which colour is drawn at a point of the window, unless that lies in one of `skip`; and the answer, for the same point.
+@derive(Eq)
+pub struct InspectAsk { pub at: draw.marks.Point, pub skip: Vec<draw.marks.Rect> }
+@derive(Copy, Eq)
+pub struct Inspected { pub at: draw.marks.Point, pub found: Option<(draw.style.ColourRole, Use)> = .None }
+/// Each place once: those that are equal on whole points count as one, and the first stays. In the order in which they came.
+///
+///     let uses = once([Use { rect, radius } for (rect, radius) in bars.probed(given, probe, look, router)])
+pub fn once(uses: [Use]) -> Vec<Use> {
+    let out: Vec<Use> = []
+    let seen = std.BTreeSet.new<u64>()
+    for own in uses {
+        let r = own.rect.rounded()
+        if seen.insert(draw.marks.Stamp.of((r.x0.to_i64(), r.y0.to_i64(), r.x1.to_i64(), r.y1.to_i64())).bits) { out.push(own) }
+    }
+    out
+}

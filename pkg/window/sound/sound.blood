@@ -1,0 +1,447 @@
+/// The sound device that the person chose as the default, through the system's own interface (`native/sound_os.c`): WASAPI on Windows, ALSA on Linux. SDL has no part in it, because it wants
+/// its sound begun and ended on the main thread, which would then wait for a driver that hangs.
+///
+/// A driver may keep any call for as long as it likes. So each device lives on a thread of its own, which alone talks to the driver, and whoever plays waits for that thread no longer than he
+/// says. A thread that was left behind plays nothing more: when the driver lets it go at last, it gives back what it had opened and ends. Whether it was left is looked at before every step, in one
+/// loop for the system's device and for the made ones of tests.
+///
+/// Samples go out exactly as they come in: they are to have the device's own rate, channels and format. When the person chooses another device, this one is lost, as with the Rust app's library.
+namespace window.sound
+
+@derive(Copy, Eq)
+pub enum Format { F32, S16 }
+
+@derive(Eq)
+pub struct Device { pub name: str, pub rate: u32, pub channels: u32, pub format: Format }
+
+pub struct Failed { pub why: str }
+
+/// The step at which a made driver hangs. `Playing`: it takes everything and plays none of it.
+@derive(Copy, Eq)
+pub enum HangsAt { Open, Put, Close, Playing }
+
+/// Why an open device was lost.
+@derive(Copy, Eq)
+pub enum Lost {
+    /// Disconnected or no longer available.
+    Unavailable
+    /// Another device became the system default.
+    Invalidated
+}
+pub fn Lost.why(lost: Lost) -> str {
+    match lost {
+        .Unavailable => "The requested audio device is not available. It may have been disconnected."
+        .Invalidated => "The stream configuration is no longer valid and must be rebuilt."
+    }
+}
+
+/// A made device, for tests and for runs that nobody is to hear.
+pub struct StandIn {
+    pub name: str = "dummy"
+    pub rate: u32 = 44100
+    pub channels: u32 = 2
+    pub format: Format = Format.F32
+    /// What it plays is written here, little-endian.
+    pub path: Option<str> = Option.None
+    /// Whether it plays as fast as a real one, or everything at once.
+    pub is_paced: bool = true
+    /// It goes away after so many frames, if not 0.
+    pub leaves_after: u64 = 0
+    /// Which loss reason a made device reports when `leaves_after` is reached.
+    pub lost_kind: Lost = Lost.Unavailable
+    /// Why it can't be opened.
+    pub refuses: Option<str> = Option.None
+    pub hangs: Option<HangsAt> = Option.None
+    /// For how long it hangs, in nanoseconds; 0 for ever.
+    pub hangs_for: u64 = 0
+    /// Every step it was asked for is written here, each as it begins; how far it is and whether it went away only once it has hung.
+    pub asked: Option<str> = Option.None
+}
+
+pub enum Driver {
+    /// The system's default device.
+    System
+    StandIn(StandIn)
+    /// The first made device for the first opening, the next one for the next; the last one stays.
+    Turns(Vec<StandIn>)
+}
+/// The driver for the opening of this number, from 0 on.
+pub fn Driver.at(driver: Driver, number: u64) -> Driver {
+    match driver {
+        .Turns(list) => .StandIn(list[std.num.min(number, list.len() - 1)].clone())
+        other => other.clone()
+    }
+}
+/// What the variable SDL_AUDIO_DRIVER asks for, by which programs were silenced when SDL still played: "dummy" plays for nobody, "hung" never opens, "leaving" goes away after a second of sound,
+/// "none" is a device that does not exist. Without a word it is the system's, and with any other one too: `pipewire` or `wasapi` name a way of SDL's to the same device, and whoever has set one for all
+/// his programs wants to hear them.
+pub fn Driver.named(name: Option<str>) -> Driver {
+    match name ?? "" {
+        "dummy" => .StandIn(StandIn {})
+        "hung" => .StandIn(StandIn { hangs: .Some(.Open) })
+        "leaving" => .StandIn(StandIn { leaves_after: 44100 })
+        "none" => .StandIn(StandIn { refuses: .Some("Audio target 'none' not available") })
+        _ => .System
+    }
+}
+
+/// The system's sound, and where C finds the thread's function.
+pub shareable extern service Native {
+    @c_symbol("window_sound_thread") fn thread() -> std.ffi.CFn<fn(u64) -> u32>
+    fn begin(mut rate: u32, mut channels: u32, mut is_s16: u32, @ptr mut why: [u8]) -> u64 = "window_sound_begin"
+    fn start(at: u64, mut is_s16: u32, @ptr mut why: [u8]) -> bool = "window_sound_start"
+    fn name(at: u64, @ptr mut name: [u8]) = "window_sound_name"
+    fn write(at: u64, @ptr samples: [f32], frames: u64, @ptr mut why: [u8]) -> i64 = "window_sound_write"
+    fn waiting(at: u64) -> u64 = "window_sound_waiting"
+    fn lost(at: u64) -> bool = "window_sound_lost"
+    fn lost_kind(at: u64) -> u32 = "window_sound_lost_kind"
+    fn close(at: u64) = "window_sound_close"
+}
+
+priv const NO_ANSWER: str = "The audio driver does not answer"
+/// So often the thread looks how far the device is, in nanoseconds.
+priv const LOOK: u64 = 5_000_000
+
+priv enum Command { Put(Vec<f32>), Close }
+priv enum Reply { Opened(Result<Device, str>), Put(Result<(), str>, Vec<f32>), Closed }
+
+/// What both ends see without a word.
+priv linear struct Marks { waiting: std.sync.Shared<std.sync.Atomic<u64>>, lost: std.sync.Shared<std.sync.Atomic<u64>>, left: std.sync.Shared<std.sync.Atomic<bool>> }
+priv fn Marks.new() -> Marks { Marks { waiting: std.sync.Shared.new_atomic(0u64), lost: std.sync.Shared.new_atomic(0u64), left: std.sync.Shared.new_atomic(false) } }
+priv fn Marks.share(marks: Marks) -> Marks { Marks { waiting: marks.waiting.share(), lost: marks.lost.share(), left: marks.left.share() } }
+priv fn Marks.release(move marks: Marks) {
+    let Marks { waiting, lost, left } = move marks
+    waiting.release_atomic()
+    lost.release_atomic()
+    left.release_atomic()
+}
+priv fn Marks.leave(marks: Marks) { marks.left.with { atom => atom.store(true, .Release) } }
+priv fn Marks.is_left(marks: Marks) -> bool { marks.left.with { atom => atom.load(.Acquire) } }
+
+/// A device that is being opened.
+pub linear struct Opening { priv output: Output }
+pub enum Step { Pending(Opening), Ready(Output), Failed(str) }
+
+pub linear struct Output {
+    priv commands: std.sync.Sink<Command>
+    priv replies: sys.threads.Heard<Reply>
+    priv marks: Marks
+    /// The list of the last piece, which came back.
+    priv room: Vec<f32>
+    pub device: Device
+}
+
+priv linear struct Job { driver: Driver, commands: std.sync.Channel<Command>, replies: sys.threads.Teller<Reply>, marks: Marks }
+
+/// Begins to open a device and doesn't wait for it.
+pub fn Output.start(driver: Driver) -> Opening needs { Native, sys.threads.Native } fails { Failed } {
+    let commands: std.sync.Channel<Command> = std.sync.Channel.unbounded()
+    let sink = commands.sink()
+    let (replies, teller) = sys.threads.line<Reply>(0)
+    let marks = Marks.new()
+    let job = Job { driver: driver.at(0), commands: move commands, replies: move teller, marks: marks.share() }
+    let output = Output { commands: move sink, replies: move replies, marks: move marks, room: [], device: Device { name: "", rate: 0, channels: 0, format: .F32 } }
+    if move sys.threads.alone(Native.thread(), move job) is .Some(back) {
+        back.close()
+        output.let_go()
+        fail Failed { why: "The system gives no thread for audio" }
+    }
+    Opening { output: move output }
+}
+/// Whether it is open by now. Waits for so many nanoseconds at most.
+pub fn Opening.step(move opening: Opening, within: u64) -> Step {
+    let Opening { output } = move opening
+    match move output.replies.next_within(.None, .Some(within)) {
+        .Said(.Opened(.Ok(device))) => {
+            output.device = device
+            .Ready(move output)
+        }
+        .Said(.Opened(.Err(why))) => {
+            output.let_go()
+            .Failed(why)
+        }
+        .Quiet => .Pending(Opening { output: move output })
+        _ => {
+            output.let_go()
+            .Failed(NO_ANSWER)
+        }
+    }
+}
+/// Nobody wants it any more.
+pub fn Opening.leave(move opening: Opening) {
+    let Opening { output } = move opening
+    output.let_go()
+}
+/// Opens a device, or leaves it after so many nanoseconds.
+pub fn Output.open(driver: Driver, within: u64) -> Output needs { Native, sys.threads.Native } fails { Failed } {
+    match move Output.start(driver)?.step(within) {
+        .Ready(output) => move output
+        .Failed(why) => fail Failed { why }
+        .Pending(opening) => {
+            opening.leave()
+            fail Failed { why: NO_ANSWER }
+        }
+    }
+}
+
+/// Adds whole frames: one sample for each channel. For `Format.S16` they become whole numbers as in Rust, cut towards zero. After so many nanoseconds without an answer the device is left, and
+/// everything else that is asked of it fails at once.
+pub fn Output.put(mut output: Output, samples: [f32], within: u64) fails { Failed } {
+    if samples.len() % output.device.channels.to_u64() != 0 { fail Failed { why: "a frame is not whole" } }
+    if samples.len() == 0 { return }
+    if output.marks.is_left() { fail Failed { why: NO_ANSWER } }
+    let room = std.mem.replace(mut output.room, [])
+    room.clear()
+    room.reserve(samples.len())
+    for sample in samples { room.push(sample) }
+    let _ = output.commands.send(.Put(move room))
+    match move output.replies.next_within(.None, .Some(within)) {
+        .Said(.Put(.Ok(_), back)) => output.room = move back
+        .Said(.Put(.Err(why), back)) => {
+            output.room = move back
+            fail Failed { why }
+        }
+        _ => {
+            output.marks.leave()
+            fail Failed { why: NO_ANSWER }
+        }
+    }
+}
+
+/// How many frames wait to be played. While this stays the same although it is not 0, the device has stopped taking them.
+pub fn Output.waiting(output: Output) -> u64 { output.marks.waiting.with { atom => atom.load(.Acquire) } }
+
+/// Whether the device went away or is not the default any more. Then close this and open the one that is the default now.
+pub fn Output.lost(output: Output) -> bool { output.lost_kind() is .Some(_) }
+
+/// Why the device went away, if so.
+pub fn Output.lost_kind(output: Output) -> Option<Lost> {
+    let kind = output.marks.lost.with { atom => atom.load(.Acquire) }
+    match kind {
+        1 => .Some(.Unavailable)
+        2 => .Some(.Invalidated)
+        _ => .None
+    }
+}
+
+/// Gives the device back; a driver that keeps it longer than so many nanoseconds is left.
+pub fn Output.close(move output: Output, within: u64) {
+    if !output.marks.is_left() {
+        let _ = output.commands.send(.Close)
+        let _ = output.replies.next_within(.None, .Some(within))
+    }
+    output.let_go()
+}
+/// Leaves the thread to itself.
+priv fn Output.let_go(move output: Output) {
+    let Output { commands, replies, marks, .. } = move output
+    marks.leave()
+    marks.release()
+    commands.release()
+    replies.close()
+}
+
+priv fn Job.close(move job: Job) {
+    let Job { commands, replies, marks, .. } = move job
+    commands.release()
+    replies.close()
+    marks.release()
+}
+
+/// The thread of one device, from its opening to its end.
+@c_fn("window_sound_thread")
+pub fn run_thread(key: u64) -> u32 {
+    let job = std.hot.box_into_inner<Job>(key)
+    provide { std.sys.Host, Native } { job.run() }
+    job.close()
+    0
+}
+priv fn Job.run(job: Job) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if job.marks.is_left() { return }
+    match move Card.begin(job.driver) {
+        .Err(why) => { let _ = job.replies.tell(.Opened(.Err(why))) }
+        .Ok(card) => {
+            let started = if job.marks.is_left() { Result<(), str>.Err(NO_ANSWER) } else { card.start() }
+            if started is .Ok(_) && !job.marks.is_left() { card.ask_name() }
+            if !job.marks.is_left() {
+                let told: Result<Device, str> = match started { .Ok(_) => .Ok(card.device.clone()), .Err(why) => .Err(why.clone()) }
+                let _ = job.replies.tell(.Opened(told))
+                if started is .Ok(_) { job.feed(mut card) }
+            }
+            card.close()
+            let _ = job.replies.tell(.Closed)
+        }
+    }
+}
+/// Hands on what is put in, until the other end closes or leaves.
+priv fn Job.feed(job: Job, mut card: Card) needs { Native, std.sys.Fs, std.sys.Clock } {
+    loop {
+        let next = job.commands.recv_timeout(LOOK)
+        if job.marks.is_left() { return }
+        match move next {
+            .Ok(.Put(samples)) => {
+                let wrote = job.write(mut card, samples)
+                job.look(mut card)
+                if job.marks.is_left() { return }
+                let _ = job.replies.tell(.Put(move wrote, move samples))
+            }
+            .Ok(.Close) | .Err(.Closed) => return
+            .Err(.Timeout) => job.look(mut card)
+        }
+    }
+}
+priv fn Job.write(job: Job, mut card: Card, samples: [f32]) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let channels = card.device.channels.to_u64()
+    let from: u64 = 0
+    while from < samples.len() {
+        if job.marks.is_left() { return .Err(NO_ANSWER) }
+        match card.write(samples[from..]) {
+            .Ok(0) => std.sys.Clock.sleep(std.time.millis(2))
+            .Ok(frames) => from += frames * channels
+            .Err(why) => return .Err(why.clone())
+        }
+    }
+    .Ok(())
+}
+priv fn Job.look(job: Job, mut card: Card) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if job.marks.is_left() { return }
+    let waiting = card.waiting()
+    if job.marks.is_left() { return }
+    let lost = card.lost_kind()
+    job.marks.waiting.with { atom => atom.store(waiting, .Release) }
+    job.marks.lost.with { atom => atom.store(lost.to_u64(), .Release) }
+}
+
+/// A device as its thread has it: the system's, or a made one.
+priv linear struct Card {
+    /// The system's device, 0 for a made one.
+    at: u64
+    device: Device
+    made: StandIn
+    file: Option<std.os.Fd>
+    /// What a made one was asked for, how many frames it got, and since when it plays how many of them.
+    asked: str
+    has_hung: bool
+    frames: u64
+    since: u64
+    begun: u64
+}
+priv fn Card.new(at: u64, device: Device, made: StandIn) -> Card { Card { at, device: device.clone(), made: made.clone(), file: .None, asked: "", has_hung: false, frames: 0, since: 0, begun: 0 } }
+
+priv fn text_of(bytes: [u8]) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(bytes[..end])
+}
+
+priv fn Card.begin(driver: Driver) -> Result<Card, str> needs { Native, std.sys.Fs, std.sys.Clock } {
+    match driver {
+        .System => {
+            let (rate, channels, is_s16): (u32, u32, u32) = (0, 0, 0)
+            let why: [u8; 256] = [0; 256]
+            let at = Native.begin(mut rate, mut channels, mut is_s16, mut why)
+            if at == 0 { return .Err(text_of(why)) }
+            .Ok(Card.new(at, Device { name: "", rate, channels, format: if is_s16 != 0 { .S16 } else { .F32 } }, StandIn {}))
+        }
+        .StandIn(made) => {
+            let card = Card.new(0, Device { name: made.name.clone(), rate: made.rate, channels: made.channels, format: made.format }, made)
+            card.hear("open", .Some(.Open))
+            let refused = made.refuses.clone()
+            if made.path is .Some(path) {
+                match move (try std.sys.Fs.open(path, .Truncate)) {
+                    .Ok(file) => if std.mem.replace(mut card.file, .Some(move file)) is .Some(old) { std.sys.Fs.close_quiet(move old) }
+                    .Err(_) => refused = .Some("$path can't be written")
+                }
+            }
+            if refused is .Some(why) {
+                card.close()
+                return .Err(why)
+            }
+            .Ok(move card)
+        }
+        .Turns(_) => .Err("no single device")
+    }
+}
+/// A made device was asked for a step: it notes that, and hangs if this is the step.
+priv fn Card.hear(mut card: Card, step: str, at: Option<HangsAt>) needs { std.sys.Fs, std.sys.Clock } {
+    if card.made.asked is .Some(path) {
+        card.asked = if card.asked.is_empty() { step.clone() } else { "${card.asked} $step" }
+        let _ = try std.sys.Fs.write(path, std.bytes.of_str(card.asked))
+    }
+    if at is .None || card.made.hangs != at { return }
+    card.has_hung = true
+    if card.made.hangs_for > 0 {
+        std.sys.Clock.sleep(std.time.millis((card.made.hangs_for / 1_000_000).to_i64()))
+        return
+    }
+    let never: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let _ = try never.recv()
+    never.release()
+}
+
+priv fn Card.start(mut card: Card) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
+    if card.at == 0 {
+        card.hear("start", .None)
+        return .Ok(())
+    }
+    let is_s16: u32 = 0
+    let why: [u8; 256] = [0; 256]
+    if !Native.start(card.at, mut is_s16, mut why) { return .Err(text_of(why)) }
+    card.device.format = if is_s16 != 0 { .S16 } else { .F32 }
+    .Ok(())
+}
+priv fn Card.ask_name(mut card: Card) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if card.at == 0 { return card.hear("name", .None) }
+    let name: [u8; 256] = [0; 256]
+    Native.name(card.at, mut name)
+    card.device.name = text_of(name)
+}
+/// How many frames the device took.
+priv fn Card.write(mut card: Card, samples: [f32]) -> Result<u64, str> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let frames = samples.len() / card.device.channels.to_u64()
+    if card.at != 0 {
+        let why: [u8; 256] = [0; 256]
+        let took = Native.write(card.at, samples, frames, mut why)
+        return if took < 0 { .Err(text_of(why)) } else { .Ok(took.to_u64()) }
+    }
+    card.hear("put", .Some(.Put))
+    if card.file is .Some(file) {
+        let bytes = std.bytes.Bytes.new()
+        for sample in samples { if card.device.format is .F32 { bytes.push_u32_le(sample.to_bits()) } else { bytes.push_u16_le((sample * 32768.0f32).to_i16().to_u16()) } }
+        if (try std.sys.Fs.write_all(file, bytes.view_of())) is .Err(_) { return .Err("the device's file can't be written") }
+    }
+    // What came too late begins anew: in between the device was silent.
+    let before = card.left()
+    if before == 0 {
+        card.since = std.sys.Clock.now()
+        card.begun = card.frames
+    }
+    card.frames += frames
+    .Ok(frames)
+}
+/// How many frames a made device still has to play.
+priv fn Card.left(card: Card) -> u64 needs { std.sys.Clock } {
+    if card.made.hangs == .Some(.Playing) { return card.frames }
+    if !card.made.is_paced { return 0 }
+    let played = std.sys.Clock.now().saturating_sub(card.since) / 1000 * card.device.rate.to_u64() / 1_000_000
+    (card.frames - card.begun).saturating_sub(played)
+}
+priv fn Card.waiting(mut card: Card) -> u64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    if card.at != 0 { return Native.waiting(card.at) }
+    if card.has_hung { card.hear("waiting", .None) }
+    card.left()
+}
+priv fn Card.lost_kind(mut card: Card) -> u32 needs { Native, std.sys.Fs, std.sys.Clock } {
+    if card.at != 0 { return Native.lost_kind(card.at) }
+    if card.has_hung { card.hear("lost", .None) }
+    if card.made.leaves_after > 0 && card.frames >= card.made.leaves_after {
+        if card.made.lost_kind == .Invalidated { 2u32 } else { 1u32 }
+    } else {
+        0u32
+    }
+}
+priv fn Card.close(move card: Card) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if card.at != 0 { Native.close(card.at) } else { card.hear("close", .Some(.Close)) }
+    let Card { file, .. } = move card
+    if move file is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}

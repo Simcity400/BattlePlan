@@ -1,0 +1,18 @@
+
+[made]
+decades = "192,960 hours in one run, 1,771,896,982 bytes; 55 hours read back: 313,748,866 cells of 52,555,966 rows, 0 wrong, 0 missing"
+decades_found = "the same with our findings, 1,888,941,634 bytes, made in 312 s with 3.6 GB; both programs answer fifteen commands on it, its cells were not read back again"
+decades_loads = "192,960 hours in 8 runs, 1,776,718,232 bytes; 55 hours read back: 315,068,882 cells of 52,832,189 rows, 0 wrong, 0 missing"
+decades_loads_found = "the same with our findings, 1,916,788,675 bytes, made in 183 s; 55 other hours read back: 313,680,076 cells of 52,565,849 rows, 0 wrong, 0 missing"
+not_compared = "rows of logs; 63 shapes of hand-written values keep the first lap's dates and numbers"
+in_parts = "1,200 hours made in three parts and in one go: the same bytes"
+fault_found_by_the_read_back = "totals below zero in EquipmentLossTotals.total: 99 of 136,030,427 cells wrong before the mend"
+
+[writer]
+commit_ms = { behind_17136_hours = "210 (164 to 234)", behind_122136_hours = "317 (272 to 330)" }
+compaction_ms = { behind_17136_hours = "1,549 (1,508 to 1,815)", behind_122136_hours = "2,942 (2,892 to 3,848)" }
+taking_up_ms = { behind_17136_hours = "1,016 (988 to 1,193)", behind_122136_hours = "3,459 (3,407 to 6,138)" }
+held_bytes_when_taken_up = { behind_17136_hours = 23_820_398, behind_122136_hours = 65_289_807 }
+
+[play]
+standin = "the four cases of play.py pass (27 December, 04:03); this unit never played the real game"

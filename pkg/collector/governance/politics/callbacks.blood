@@ -1,0 +1,42 @@
+/// The hooks of hooks.def: a party gets a name or is made (Rust: `party_changes.rs`), and its list of leaders changes (`party_leader_changes.rs`). Each touches the party by its address, before
+/// the game's function. Who leads a party also tells on its country's stability and looks.
+namespace collector.governance.politics
+
+pub fn name_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { named(mut call) }
+pub fn construct_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { named(mut call) }
+priv fn named(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let party = call.arguments[0]
+    PARTY_NAMES.touch(mut call, party)
+    true
+}
+
+pub fn insert_leader_front_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn append_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn remove_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn promote_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn retire_first_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn kill_first_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn clear_leaders_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn validate_leaders_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+pub fn destroy_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { led(mut call) }
+/// Leaders go from one party to another.
+pub fn transfer_leaders_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let other = call.arguments[1]
+    PARTY_LEADERS.touch_also(other)
+    collector.observe.changes.countries.party_leaders_changed(other)
+    led(mut call)
+}
+/// A save is read into the list itself, which lies in the party.
+pub fn read_leaders_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let party = call.arguments[2].wrapping_sub(engine.events.PartyLeaderMutations.VECTOR.offset)
+    leaders_changed(mut call, party)
+}
+priv fn led(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let party = call.arguments[0]
+    leaders_changed(mut call, party)
+}
+priv fn leaders_changed(mut call: collector.core.Call, party: u64) -> bool needs { collector.core.Hooked } {
+    PARTY_LEADERS.touch(mut call, party)
+    collector.observe.changes.countries.party_leaders_changed(party)
+    true
+}

@@ -1,0 +1,413 @@
+/// One row laid out: which columns there is room for, and where in them its marks are. Cards draw meters with this too.
+namespace widget.meter
+
+/// Which columns a list of meters needs at all.
+@derive(Copy, Eq)
+pub struct Presence { pub media: bool = false, pub pair: bool = false, pub sub: bool = false, pub note: bool = false }
+pub fn Presence.of(rows: [Row]) -> Presence {
+    let own = Presence {}
+    for row in rows {
+        if row.who.art is .Some(_) { own.media = true }
+        if row.pair is .Some(pair) { if pair.art is .Some(_) { own.media = true } }
+        if row.of is .Chip { .. } { continue }
+        if row.pair is .Some(_) { own.pair = true }
+        if row.sub is .Some(_) { own.sub = true }
+        if row.note is .Some(_) { own.note = true }
+    }
+    own
+}
+/// How wide each column is. `is_short`: notes are written short. `is_joined`: the note stands behind the figure. `is_open`: the
+/// widget is expanded and its tracks are thicker.
+@derive(Copy, Eq)
+pub struct Columns {
+    pub media: (f32, f32)
+    pub pair: f32
+    pub owner: f32
+    pub name: f32
+    pub figure: f32
+    pub note: f32
+    pub height: f32
+    pub has_sub: bool
+    pub is_short: bool = false
+    pub is_joined: bool
+    pub names: widget.core.FlagSet = .Named
+    pub chip_names: widget.core.FlagSet = .Named
+    pub is_open: bool = false
+}
+/// What the widest text of each column needs. `least`: what names beside flags need so that they can be told apart.
+@derive(Copy, Eq)
+pub struct Widths { figure: f32 = 0.0f32, name: f32 = 0.0f32, least: f32 = 0.0f32, owner: f32 = 0.0f32, owner_least: f32 = 0.0f32, sub: f32 = 0.0f32, joined: f32 = 0.0f32, note: f32 = 0.0f32, flags: bool = false }
+
+priv const JOIN: str = " · "
+priv const PAIRED: str = "→"
+/// The name in the column of names, if its flag stands before it.
+pub fn flagged_name(row: Row) -> Option<value.Value<value.Text>> {
+    let art = if row.pair is .Some(own) { own.art.clone() } else { row.who.art.clone() }
+    if !(art is .Some(own) && own.is_flag()) { return .None }
+    .Some(if row.pair is .Some(own) { own.name.clone() } else { row.who.name.clone() })
+}
+priv fn column_name(row: Row) -> str needs { value.missing.Met } { widget.family.name_text(if row.pair is .Some(own) { own.name } else { row.who.name }).drawn }
+pub fn figure_width(facts: Facts, row: Row, spec: Spec, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let text = facts.figure.text
+    if text.look.is_missing() { cx.width(text.drawn, cx.styles.missing.not_applicable_font) } else { cx.width(meter_printed(facts, row, spec).drawn, cx.styles.meter.figure_font) }
+}
+/// What the texts of one row need.
+@derive(Copy)
+priv struct RowWidths { figure: f32, name: f32, sub: f32 = 0.0f32, joined: f32 = 0.0f32, note: f32 = 0.0f32 }
+priv fn row_widths(row: Row, known: Facts, spec: Spec, cx: widget.core.Cx) -> RowWidths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let own = RowWidths { figure: figure_width(known, row, spec, cx), name: cx.width(column_name(row), st.name_font) }
+    if row.sub is .Some(text) { own.sub = cx.width(said_of(text, "Detail").drawn, st.sub_font) }
+    if row.note is .Some(note) {
+        own.note = cx.width(said_of(note, spec.note_label).drawn, st.note_font)
+        if known.short_note is .Some(short) { if !known.figure.text.look.is_missing() { own.joined = own.figure + cx.width("$JOIN${said_of(short, spec.note_label).drawn}", st.note_font) } }
+    }
+    own
+}
+/// `at`: the rows that count, none of them a heading or a chip. `facts`: of all rows.
+pub fn Widths.of(rows: [Row], facts: [Option<Facts>], at: [u64], spec: Spec, cx: widget.core.Cx) -> Widths needs { draw.text.Measure, value.missing.Met } {
+    let each: Vec<Option<RowWidths>> = Vec.filled(rows.len(), .None)
+    for i in at { if facts[i] is .Some(known) { each[i] = .Some(row_widths(rows[i], known, spec, cx)) } }
+    widest_of(rows, each, at, .None, cx)
+}
+/// `each`: what the rows need. `named`: what the names of these very rows needed before.
+priv fn widest_of(rows: [Row], each: [Option<RowWidths>], at: [u64], named: Option<Widths>, cx: widget.core.Cx) -> Widths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let own = Widths { flags: !at.is_empty() }
+    let flagged: Vec<str> = []
+    let owners: Vec<str> = []
+    for i in at {
+        let row = rows[i]
+        let .Some(needs_) = each[i] else { continue }
+        own.figure = own.figure.max(needs_.figure)
+        own.name = own.name.max(needs_.name)
+        own.sub = own.sub.max(needs_.sub)
+        own.note = own.note.max(needs_.note)
+        own.joined = own.joined.max(needs_.joined)
+        if named is .Some(_) { continue }
+        if flagged_name(row) is .Some(_) { flagged.push(column_name(row)) } else { own.flags = false }
+        if row.pair is .Some(_) { if row.who.art is .Some(art) { if art.is_flag() { owners.push(widget.family.name_text(row.who.name).drawn.clone()) } } }
+    }
+    if named is .Some(before) { return Widths { flags: before.flags, least: before.least, owner: before.owner, owner_least: before.owner_least, ..own } }
+    own.least = cx.least_widest(flagged, st.name_font)
+    own.owner = draw.text.Measure.widest(owners, cx.letters(st.name_font)).max(0.0)
+    own.owner_least = cx.least_widest(owners, st.name_font)
+    own
+}
+/// What a track beside names keeps for itself.
+priv fn least_track(room: f32, cx: widget.core.Cx) -> f32 {
+    let f = cx.styles.frame
+    f.named_plot_least.min((room * f.plot_least_ratio).floor()).max(f.plot_least)
+}
+pub fn Widths.name_column(own: Widths, room: f32, cx: widget.core.Cx) -> f32 {
+    let keep = least_track(room, cx)
+    let is_named = !own.flags || cx.names && own.least.ceil() <= room - keep
+    widget.core.label_beside(room, if is_named { own.name.max(own.sub) } else { own.sub }, if own.flags { keep } else { cx.styles.frame.plot_least })
+}
+priv fn Widths.owner_column(own: Widths, room: f32, name: f32, cx: widget.core.Cx) -> f32 {
+    let keep = least_track(room, cx)
+    let left = room - name - cx.styles.meter.media_gap
+    if !cx.names || own.owner <= 0.0 || own.owner_least.ceil() > left - keep { 0.0 } else { widget.core.label_beside(left, own.owner, keep) }
+}
+pub fn Columns.fit(presence: Presence, widths: Widths, width: f32, spec: Spec, cx: widget.core.Cx) -> Columns needs { draw.text.Measure } {
+    let st = cx.styles.meter
+    let media: (f32, f32) = if !presence.media { (0.0, 0.0) } else if spec.media is .Flag { (st.flag_w, st.flag_h) } else { (st.art_size, st.art_size) }
+    let pair: f32 = if presence.pair { st.pair_gap + cx.width(PAIRED, st.name_font) + st.pair_gap + media.0 } else { 0.0 }
+    let note: f32 = 0.0
+    if presence.note && width >= st.note_min_width { note = if widths.note > 0.0 { st.note_width.min(widths.note.ceil()) } else { st.note_width } }
+    let figure = st.figure_width.max(widths.figure.ceil())
+    let is_joined = presence.note && note <= 0.0 && widths.joined > 0.0 && widths.joined <= figure + st.note_width
+    if is_joined { figure = figure.max(widths.joined.ceil()) }
+    let media_room: f32 = if media.0 > 0.0 { media.0 + st.media_gap } else { 0.0 }
+    let note_room: f32 = if note > 0.0 { note + st.note_gap } else { 0.0 }
+    let room = (width - st.pad_x - st.pad_x).max(0.0) - media_room - pair - st.name_gap - st.figure_gap - figure - note_room
+    let name = widths.name_column(room, cx)
+    let has_sub = presence.sub && spec.height is .Regular
+    Columns { media, pair, owner: if presence.pair { widths.owner_column(room, name, cx) } else { 0.0 }, name, figure, note, height: if spec.height is .Compact { st.compact_row_height } else if has_sub { st.sub_row_height } else { st.row_height }, has_sub, is_joined }
+}
+
+pub enum Mark {
+    Track { rect: draw.marks.Rect, radius: f32, ink: draw.marks.Rgba }
+    Fill { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
+    Rule { x: draw.marks.Tween<f32>, y0: f32, y1: f32, width: f32, ink: draw.marks.Rgba }
+    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    Picture { rect: draw.marks.Rect, art: value.Art, radius: f32, is_alone: bool }
+    Sign { rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba }
+}
+/// A row's marks and the facts they show, each with its number among all of them, and what is said of it.
+pub struct Laid { pub marks: Vec<(u64, Mark)> = [], pub shows: Vec<(u64, str, widget.family.Shown)> = [], pub seen: widget.core.Seen, pub name: str = "", pub printed: str = "", pub spoken: str = "" }
+/// Whether some of its words are cut or left out.
+pub fn Laid.is_cut(own: Laid) -> bool { for mark in own.marks { if mark.1 is .Words { line, .. } { if line.truncated || line.glyphs.is_empty() { return true } } }; false }
+
+/// The track of a row, for something that writes its figure itself.
+pub fn Laid.track_only(own: Laid) -> Laid { own.kept({ mark => mark is .Track { .. } | .Fill { .. } | .Rule { .. } }, { fact => fact == FACT_FILL || fact.starts_with(FACT_TICK) }) }
+/// The row without names and pictures, for something that has them already.
+pub fn Laid.without_name(own: Laid) -> Laid { own.kept({ mark => !(mark is .Words { line, .. } && line.glyphs.is_empty()) }, { fact => !(fact == "name" || fact == "pair" || fact == "sub" || fact == "art" || fact == "pair art") }) }
+/// Only some of its marks and facts, numbered anew.
+priv fn Laid.kept(own: Laid, keeps: Mark -> bool, tells: str -> bool) -> Laid {
+    let out = Laid { seen: widget.core.Seen.new(), name: own.name.clone(), printed: own.printed.clone(), spoken: own.spoken.clone() }
+    out.seen.extend(own.seen)
+    let (m, s, n) = (0u64, 0u64, 0u64)
+    while m < own.marks.len() || s < own.shows.len() {
+        if s >= own.shows.len() || m < own.marks.len() && own.marks[m].0 < own.shows[s].0 {
+            if keeps(own.marks[m].1) { out.marks.push((n, own.marks[m].1.clone())); n += 1 }
+            m += 1
+        } else {
+            if tells(own.shows[s].1) { out.shows.push((n, own.shows[s].1.clone(), own.shows[s].2)); n += 1 }
+            s += 1
+        }
+    }
+    out
+}
+
+/// A row on its way.
+priv struct MeterPen { row: Laid, height: f32, names: widget.core.FlagSet, count: u64 = 0 }
+priv fn MeterPen.new(height: f32, names: widget.core.FlagSet) -> MeterPen { MeterPen { row: Laid { seen: widget.core.Seen.new() }, height, names } }
+priv fn MeterPen.push(mut pen: MeterPen, move mark: Mark) {
+    pen.row.marks.push((pen.count, mark))
+    pen.count += 1
+}
+priv fn MeterPen.shows(mut pen: MeterPen, fact: str, shown: widget.family.Shown) {
+    pen.row.shows.push((pen.count, fact.clone(), shown))
+    pen.count += 1
+}
+priv fn MeterPen.text(mut pen: MeterPen, x: f32, dy: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
+    let y = widget.core.baseline(0.0, pen.height, line) + dy
+    pen.push(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink })
+}
+priv fn MeterPen.picture(mut pen: MeterPen, x: f32, is_alone: bool, size: (f32, f32), art: value.Art, radius: f32, fact: str) needs { draw.icons.Atlas } {
+    pen.push(.Picture { rect: draw.marks.Rect.from_size(x, draw.marks.midpoint(pen.height, -size.1).round(), size.0, size.1), art: art.clone(), radius, is_alone })
+    if widget.core.unshown(art) is .Some(_) { pen.shows(fact, .Missing) }
+}
+/// How words are written: the fact they are, in which letters, and whether a flag stands before them that says the same.
+priv struct Wording { of: widget.core.Of, fact: str, font: draw.style.TypeRole, ink: draw.marks.Rgba, has_flag: bool }
+/// Writes words into their room. Answers where they end.
+priv fn MeterPen.words(mut pen: MeterPen, x: f32, room: f32, dy: f32, text: value.format.Formatted, how: Wording, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let line = cx.fit_beside(text.drawn, how.font, room.max(0.0), how.has_flag, pen.names) ?? cx.shape("", how.font, .Some(0.0))
+    if !line.truncated && !line.glyphs.is_empty() { pen.row.seen.shows(how.of, text.drawn) }
+    let end = x + line.width
+    pen.text(x, dy, line, if text.look.is_missing() { cx.ink(cx.styles.meter.missing_ink) } else { how.ink })
+    pen.shows(how.fact, widget.family.Shown.of(text.look))
+    end
+}
+priv fn of_fact(fact: str) -> widget.core.Of { if fact == "name" { widget.core.Of.name() } else if fact == "sub" { widget.core.Of.sub() } else { widget.core.Of.field(fact) } }
+priv fn has_flag(art: Option<value.Art>) -> bool { if art is .Some(own) { own.is_flag() } else { false } }
+priv fn art_radius(spec: Spec, cx: widget.core.Cx) -> f32 { if spec.media is .Picture { cx.styles.meter.art_radius } else { cx.flag_radius() } }
+priv fn unclamped(place: value.Value<value.number.Ratio>) -> Option<f64> { if place.figure() is .Some(x) { .Some(x.to_f64()) } else { .None } }
+priv fn filled_to(fill: value.Value<value.number.Ratio>) -> Option<f64> { if unclamped(fill) is .Some(x) { .Some(x.clamp(0.0, 1.0)) } else { .None } }
+
+/// Lays out a row with a track between `span`. `next`: the same row at the next hour.
+pub fn place_meter(row: Row, facts: Facts, next: Option<Facts>, span: (f32, f32), columns: Columns, spec: Spec, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.meter
+    let height = columns.height
+    let mid = draw.marks.midpoint(height, 0.0)
+    let pen = MeterPen.new(height, columns.names)
+    let (x, x1) = span
+    let radius = art_radius(spec, cx)
+    let name_ink = cx.ink(st.name_ink)
+    if columns.media.0 > 0.0 {
+        if row.who.art is .Some(art) { pen.picture(x, row.pair is .Some(_) && columns.owner <= 0.0, columns.media, art, radius, "art") }
+        x += columns.media.0 + st.media_gap
+    }
+    if columns.owner > 0.0 {
+        if row.pair is .Some(_) { let _ = pen.words(x, columns.owner, 0.0, widget.family.name_text(row.who.name), Wording { of: of_fact("name"), fact: "name", font: st.name_font, ink: name_ink, has_flag: has_flag(row.who.art) }, cx) }
+        x += columns.owner + st.media_gap
+    }
+    if columns.pair > 0.0 {
+        if row.pair is .Some(pair) {
+            pen.text(x, 0.0, cx.shape(PAIRED, st.name_font, .None), cx.ink(st.sub_ink))
+            if pair.art is .Some(art) { pen.picture(x + columns.pair - columns.media.0, false, columns.media, art, radius, "pair art") }
+        }
+        x += columns.pair + st.media_gap
+    }
+    let has_sub = columns.has_sub && row.sub is .Some(_)
+    let is_bare = flagged_name(row) is .Some(_) && !(columns.names is .Named && cx.names)
+    let (name_dy, sub_dy): (f32, f32) = if has_sub && !is_bare { (-st.name_rise, st.sub_drop) } else { (0.0, 0.0) }
+    if row.pair is .Some(pair) { let _ = pen.words(x, columns.name, name_dy, widget.family.name_text(pair.name), Wording { of: of_fact("pair"), fact: "pair", font: st.name_font, ink: name_ink, has_flag: has_flag(pair.art) }, cx) } else { let _ = pen.words(x, columns.name, name_dy, widget.family.name_text(row.who.name), Wording { of: of_fact("name"), fact: "name", font: st.name_font, ink: name_ink, has_flag: has_flag(row.who.art) }, cx) }
+    if has_sub { if row.sub is .Some(text) { let _ = pen.words(x, columns.name, sub_dy, said_of(text, "Detail"), Wording { of: of_fact("sub"), fact: "sub", font: st.sub_font, ink: cx.ink(st.sub_ink), has_flag: false }, cx) } }
+
+    let figure_x1 = if columns.note > 0.0 { x1 - columns.note - st.note_gap } else { x1 }
+    let figure_x0 = figure_x1 - columns.figure
+    let from = x + columns.name + st.name_gap
+    let to = (figure_x0 - st.figure_gap).max(from)
+    let thick = if columns.is_open { st.track_open_height } else { st.track_height }
+    let y = (mid - draw.marks.midpoint(thick, 0.0)).round()
+    let track = draw.marks.Rect.of(from, y, to, y + thick)
+    let round = st.track_radius.min(draw.marks.midpoint(thick, 0.0))
+    let width = track.width()
+
+    let printed = meter_printed(facts, row, spec)
+    let text = facts.figure.text
+    let alone = note_alone(facts, row)
+    if alone is .None && text.look.is_missing() {
+        pen.text(figure_x0, 0.0, cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some((figure_x1 - figure_x0).max(0.0))), cx.ink(cx.styles.missing.not_applicable_ink))
+        if !(text.look is .NotApplicable) && width > 0.0 {
+            pen.push(.Track { rect: track, radius: round, ink: cx.ink(if text.look is .NotRecorded { cx.styles.missing.hatch_ground } else { st.track }) })
+            pen.shows(FACT_FILL, .Missing)
+        }
+    } else if alone is .None {
+        let line = cx.shape(printed.drawn, st.figure_font, .None)
+        let end = figure_x0 + line.width
+        pen.row.seen.shows(widget.core.Of.field(FACT_VALUE), printed.drawn)
+        pen.text(figure_x0, 0.0, line, cx.ink(st.figure_ink))
+        if columns.is_joined && row.note is .Some(_) { if facts.short_note is .Some(short) {
+            let note = said_of(short, spec.note_label)
+            pen.row.seen.shows(widget.core.Of.field(FACT_NOTE), note.drawn)
+            pen.text(end, 0.0, cx.shape("$JOIN${note.drawn}", st.note_font, .None), cx.ink(st.note_ink))
+            pen.shows(FACT_NOTE, widget.family.Shown.of(note.look))
+        } }
+        if width > 0.0 { pen.track(facts, next, track, round, mid, cx) }
+        if spec.has_ends { for at in [from, to] { pen.push(.Rule { x: draw.marks.still(at.round()), y0: y - st.end_overhang, y1: y + thick + st.end_overhang, width: st.threshold_tick_width, ink: cx.ink(st.end_rule) }) } }
+    }
+    pen.shows(FACT_VALUE, widget.family.Shown.of(text.look))
+    let room = if alone is .Some(_) { x1 - from } else { columns.note }
+    if room > 0.0 { if row.note is .Some(note) {
+        let whole = said_of(note, spec.note_label)
+        let first = whole.drawn.clone()
+        let second: Option<str> = .None
+        if facts.short_note is .Some(short) {
+            second = .Some(said_of(short, spec.note_label).drawn)
+            if columns.is_short { if second is .Some(own) { first = own.clone(); second = .Some(whole.drawn.clone()) } }
+        }
+        let said = first.clone()
+        let line = cx.fit_entire(first, st.note_font, room)
+        if line is .None { if second is .Some(own) { said = own.clone(); line = cx.fit_entire(own, st.note_font, room) } }
+        if line is .Some(own) {
+            pen.row.seen.shows(widget.core.Of.field(FACT_NOTE), said)
+            pen.text(x1 - room, 0.0, own, cx.ink(if whole.look.is_missing() { st.missing_ink } else { st.note_ink }))
+            pen.shows(FACT_NOTE, widget.family.Shown.of(whole.look))
+        }
+    } }
+    pen.row.name = meter_identity(row)
+    pen.row.printed = printed.drawn
+    pen.row.spoken = meter_speech(facts, row, spec)
+    pen.row
+}
+priv fn along(track: draw.marks.Rect, share: f64) -> f32 { track.x0 + track.width() * share.to_f32() }
+/// The track, how full it is now and at the next hour, and its thresholds.
+priv fn MeterPen.track(mut pen: MeterPen, facts: Facts, next: Option<Facts>, track: draw.marks.Rect, round: f32, mid: f32, cx: widget.core.Cx) {
+    let st = cx.styles.meter
+    let shown = shown_ratio(facts.fill)
+    let .Some(now) = filled_to(facts.fill) else {
+        pen.push(.Track { rect: track, radius: round, ink: cx.ink(if shown is .Missing { cx.styles.missing.hatch_ground } else { st.track }) })
+        pen.shows(FACT_FILL, shown)
+        return
+    }
+    let then = now
+    let is_moving = false
+    if next is .Some(own) { if shown_ratio(own.fill) == shown { is_moving = true; then = filled_to(own.fill) ?? now } }
+    pen.push(.Track { rect: track, radius: round, ink: cx.ink(st.track) })
+    pen.push(.Fill { rect: draw.marks.Tween { from: track.with_x(track.x0, along(track, now)), to: track.with_x(track.x0, along(track, then)) }, radius: round, ink: cx.ink(st.fill) })
+    pen.shows(FACT_FILL, shown)
+    let half = draw.marks.midpoint(st.threshold_tick_height, 0.0)
+    for tick in facts.ticks {
+        let .Some(place) = unclamped(tick.place) else { continue }
+        if place <= 0.0 || place >= 1.0 { continue }
+        let later = place
+        if is_moving { if next is .Some(own) { for other in own.ticks { if other.k == tick.k && shown_ratio(other.place) is .Exact { later = filled_to(other.place) ?? place } } } }
+        pen.push(.Rule { x: draw.marks.Tween { from: along(track, place).round(), to: along(track, later).round() }, y0: mid - half, y1: mid + half, width: st.threshold_tick_width, ink: cx.ink(st.threshold_tick) })
+        pen.shows("threshold ${tick.k}", .Exact)
+        if tick_row(tick).figure() is .Some(figure) { pen.row.seen.shows(tick_of(tick.k), figure) }
+    }
+}
+
+/// Where a chip is on its line. `is_first`: the picture of the line stands before it. `is_last`: a line follows below it.
+@derive(Copy, Eq)
+priv struct ChipSpot { x0: f32, x1: f32, is_first: bool, is_last: bool, look: ChipLook }
+/// What there is room for: the name of the line, those of the chips, and their words.
+@derive(Copy, Eq)
+priv struct ChipLook { owner: bool, names: bool, words: bool }
+priv fn chip_look(room: f32, cx: widget.core.Cx) -> ChipLook {
+    let st = cx.styles.meter
+    ChipLook { owner: room >= st.chip_owner_min_width, names: room >= st.chip_names_min_width, words: room >= st.chip_date_min_width }
+}
+priv fn chip_width(row: Row, words: value.Value<value.Text>, spec: Spec, look: ChipLook, media: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let name: f32 = 0.0
+    if look.names { if row.pair is .Some(pair) { name = st.media_gap + cx.width(widget.family.name_text(pair.name).drawn, st.name_font) } }
+    let said: f32 = if look.words { st.name_gap + cx.width(said_of(words, spec.chip_label).drawn, st.sub_font) } else { 0.0 }
+    (media + name + said).ceil()
+}
+/// `owner`: the room for the picture and the name of the line.
+priv fn place_chip(row: Row, facts: Facts, spot: ChipSpot, owner: (f32, f32), columns: Columns, spec: Spec, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.meter
+    let pen = MeterPen.new(columns.height, columns.chip_names)
+    let radius = art_radius(spec, cx)
+    let media = columns.media.0
+    if spot.is_first {
+        if media > 0.0 { if row.who.art is .Some(art) { pen.picture(owner.0, !spot.look.owner, columns.media, art, radius, "art") } }
+        if spot.look.owner {
+            let at = owner.0 + if media > 0.0 { media + st.media_gap } else { 0.0 }
+            let _ = pen.words(at, owner.1 - at, 0.0, widget.family.name_text(row.who.name), Wording { of: of_fact("name"), fact: "name", font: st.name_font, ink: cx.ink(st.name_ink), has_flag: has_flag(row.who.art) }, cx)
+        }
+    }
+    let x = spot.x0
+    if row.pair is .Some(pair) { if media > 0.0 { if pair.art is .Some(art) { pen.picture(x, !spot.look.names, columns.media, art, radius, "pair art") } } }
+    if media > 0.0 { x += media }
+    if spot.look.names { if row.pair is .Some(pair) { let at = x + st.media_gap; x = pen.words(at, spot.x1 - at, 0.0, widget.family.name_text(pair.name), Wording { of: of_fact("pair"), fact: "pair", font: st.name_font, ink: cx.ink(st.name_ink), has_flag: has_flag(pair.art) }, cx) } }
+    if spot.look.words { if facts.chip is .Some(words) { let at = x + st.name_gap; let _ = pen.words(at, spot.x1 - at, 0.0, said_of(words, spec.chip_label), Wording { of: of_fact("chip"), fact: "chip", font: st.sub_font, ink: cx.ink(st.sub_ink), has_flag: false }, cx) } }
+    pen.row.name = meter_identity(row)
+    pen.row.printed = meter_printed(facts, row, spec).drawn
+    pen.row.spoken = meter_speech(facts, row, spec)
+    pen.row
+}
+/// `folded`: whether the rows below it are folded, where a click can do that.
+priv fn place_heading(row: Row, span: (f32, f32), height: f32, folded: Option<bool>, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let pen = MeterPen.new(height, .Named)
+    let (x, right) = span
+    let dy = draw.marks.midpoint((height - st.section_height - st.section_after).max(0.0), -st.section_after)
+    let sign_room: f32 = if folded is .Some(_) { st.fold_gap + st.chevron_size } else { 0.0 }
+    if row.of is .Heading { caption: .Some(caption), .. } {
+        let text = said_of(caption, "Caption")
+        let line = cx.fit_whole(text.drawn, st.caption_font, (right - x - sign_room).max(0.0))
+        right -= line.width
+        pen.text(right, dy, line, cx.ink(if text.look.is_missing() { st.missing_ink } else { st.caption_ink }))
+        pen.shows("caption", widget.family.Shown.of(text.look))
+        right -= st.name_gap
+    }
+    right -= sign_room
+    x = pen.words(x, right - x, dy, said_of(row.who.name, "Title"), Wording { of: of_fact("title"), fact: "title", font: st.section_font, ink: cx.ink(st.section_ink), has_flag: false }, cx)
+    if row.of is .Heading { count: .Some(count), .. } { x = pen.words(x + st.name_gap, (right - x - st.name_gap).max(0.0), dy, said_of(count, "Count"), Wording { of: of_fact("count"), fact: "count", font: st.caption_font, ink: cx.ink(st.caption_ink), has_flag: false }, cx) }
+    if folded is .Some(is_shut) {
+        let y = (draw.marks.midpoint(height, 0.0) + dy - draw.marks.midpoint(st.chevron_size, 0.0)).round()
+        pen.push(.Sign { rect: draw.marks.Rect.from_size(x + st.fold_gap, y, st.chevron_size, st.chevron_size), icon: if is_shut { .ChevronRight } else { .ChevronDown }, ink: cx.ink(st.chevron_ink) })
+    }
+    pen.row.name = widget.family.name_text(row.who.name).spoken
+    pen.row.spoken = heading_speech(row)
+    pen.row
+}
+
+/// Draws a row. `within`: the slot of the row, on which its track fills by itself.
+pub fn draw_meter_row(row: Laid, key: draw.marks.Key, within: Option<draw.marks.Key>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    for own in row.marks {
+        let k = key.child(own.0)
+        match own.1 {
+            .Track { rect, radius, ink } => out.rect(k, rect, draw.marks.RectStyle.filled(ink).with_radius(radius).with_corners(.RoundRight))
+            .Fill { rect, radius, ink } => {
+                if within is .Some(slot) { let _ = moves.ease(mut out, widget.core.Eased.rect(k.child("eased"), slot, rect)) }
+                out.moving_rect(k, rect, draw.marks.RectStyle.filled(ink).with_radius(radius).with_corners(.RoundRight))
+                if within is .Some(slot) { let _ = out.select_slot(slot) }
+            }
+            .Rule { x, y0, y1, width, ink } => out.moving_line(k, draw.marks.Tween { from: (draw.marks.Point { x: x.from, y: y0 }, draw.marks.Point { x: x.from, y: y1 }), to: (draw.marks.Point { x: x.to, y: y0 }, draw.marks.Point { x: x.to, y: y1 }) }, width, ink)
+            .Words { at, line, ink } => out.text(k, at, line, ink)
+            .Picture { rect, art, radius, is_alone } => if is_alone { widget.core.draw_art_alone(mut out, k, rect, art, radius, cx) } else { widget.core.draw_art(mut out, k, rect, art, widget.core.ArtStyle { radius }, cx) }
+            .Sign { rect, icon, ink } => widget.core.draw_icon(mut out, k, rect, icon, ink, cx)
+        }
+    }
+}
+/// All that can be seen of a row, for the stamp of the part that draws it.
+pub fn feed_meter_row(row: Laid, mut d: draw.marks.Digest) {
+    for own in row.marks {
+        d.u64(own.0)
+        match own.1 {
+            .Track { rect, radius, ink } => draw.marks.Keyed.feed((rect, radius, ink), mut d)
+            .Fill { rect, radius, ink } => draw.marks.Keyed.feed((rect.from, rect.to, radius, ink), mut d)
+            .Rule { x, y0, y1, width, ink } => { draw.marks.Keyed.feed((x.from, x.to, y0, y1), mut d); draw.marks.Keyed.feed((width, ink), mut d) }
+            .Words { at, line, ink } => { draw.marks.Keyed.feed((at.x, at.y, ink), mut d); widget.family.feed_line(line, mut d) }
+            .Picture { rect, art, radius, is_alone } => draw.marks.Keyed.feed((rect, art.handle.clone(), radius, is_alone), mut d)
+            .Sign { rect, icon, ink } => draw.marks.Keyed.feed((rect, icon.at(), ink), mut d)
+        }
+    }
+    draw.marks.Keyed.feed((row.name.clone(), row.printed.clone(), row.spoken.clone()), mut d)
+}

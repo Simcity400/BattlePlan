@@ -1,0 +1,75 @@
+/// The job of the army: K5's divisions, and the battles on land that K2 has read.
+namespace collector.capture.extended
+
+struct ArmyWork { army: collector.capture.sampling.Army, transports: Result<Vec<engine.land.UnitRow>, engine.memory.Refused> }
+struct ArmySaid {
+    divisions: collector.divisions.DivisionsTold
+    models: collector.projection.Told<record.tables.domains.land.DivisionModelInputRow>
+    provinces: collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow>
+    speeds: collector.divisions.speeds.SpeedsTold
+    panels: collector.divisions.panels.PanelsTold
+    battles: collector.workers.battles.TablesTold
+}
+
+fn ArmyWork.tell(mut work: ArmyWork, hour: Common, mut took: Took) -> ArmySaid needs { std.sys.Clock } {
+    let divisions = took.telling(.Army) { mut _times => work.army.divisions.tell(hour.at, hour.stretch) }
+    let models = took.telling(.Army) { mut _times => work.army.models.tell(hour.at, hour.stretch) }
+    let provinces = took.telling(.Army) { mut _times => work.army.provinces.tell(hour.at, hour.stretch) }
+    let speeds = took.telling(.Army) { mut _times => work.army.speeds.tell(hour.at, hour.stretch) }
+    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }
+    let battles = took.telling(.Workers) { mut _times => tell_land_battles(mut work.army.battles, work.army.panels, hour) }
+    ArmySaid { divisions: move divisions, models: move models, provinces: move provinces, speeds: move speeds, panels: move panels, battles: move battles }
+}
+/// Without the transports only their columns are missing.
+priv fn tell_panels(mut panels: collector.divisions.panels.Panels, speeds: collector.divisions.speeds.Speeds, transports: Result<Vec<engine.land.UnitRow>, engine.memory.Refused>, hour: Common) -> collector.divisions.panels.PanelsTold {
+    match transports {
+        .Ok(rows) => panels.tell(hour.at, hour.stretch, speeds, .Some(rows))
+        .Err(_) => panels.tell(hour.at, hour.stretch, speeds, .None)
+    }
+}
+/// What the row of a division has said already, its battle leaves out.
+priv fn tell_land_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, hour: Common) -> collector.workers.battles.TablesTold {
+    battles.tell(hour.stretch, hour.at.hour) { member => panels.tells(member) }
+}
+
+fn hand_army(move said: ArmySaid, mut hour: collector.spool.Hour) {
+    let ArmySaid { divisions, models, provinces, speeds, panels, battles } = move said
+    hour.tell(.DivisionModelInputs, move models, { move rows => .DivisionModelInputs(rows) })
+    hour.tell(.ProvinceUnitOrder, move provinces, { move rows => .ProvinceUnitOrder(rows) })
+    hand_divisions(move divisions, mut hour)
+    hand_speeds(move speeds, mut hour)
+    hand_panels(move panels, mut hour)
+    hand_land_battles(move battles, mut hour)
+}
+priv fn hand_divisions(move told: collector.divisions.DivisionsTold, mut hour: collector.spool.Hour) {
+    let collector.divisions.DivisionsTold { divisions, counts } = move told
+    hour.tell(.Divisions, move divisions, { move rows => .Divisions(rows) })
+    hour.tell(.DivisionCensus, move counts, { move rows => .DivisionCensus(rows) })
+}
+priv fn hand_speeds(move told: collector.divisions.speeds.SpeedsTold, mut hour: collector.spool.Hour) {
+    let collector.divisions.speeds.SpeedsTold { states, access, entries, rivers, transports } = move told
+    hour.tell(.MovementStateTerms, move states, { move rows => .MovementStateTerms(rows) })
+    hour.tell(.CoreSupplyAccess, move access, { move rows => .CoreSupplyAccess(rows) })
+    hour.tell(.CountryUnitSpeedEntries, move entries, { move rows => .CountryUnitSpeedEntries(rows) })
+    hour.tell(.RiverRelations, move rivers, { move rows => .RiverRelations(rows) })
+    hour.tell(.DivisionTransportSpeeds, move transports, { move rows => .DivisionTransportSpeeds(rows) })
+}
+priv fn hand_panels(move told: collector.divisions.panels.PanelsTold, mut hour: collector.spool.Hour) {
+    let collector.divisions.panels.PanelsTold { movement, status, stats, retreat_bans, land_inputs, history, sources } = move told
+    hour.tell(.DivisionMovement, move movement, { move rows => .DivisionMovement(rows) })
+    hour.tell(.DivisionStatus, move status, { move rows => .DivisionStatus(rows) })
+    hour.tell(.DivisionPanelStats, move stats, { move rows => .DivisionPanelStats(rows) })
+    hour.tell(.DivisionRetreatBans, move retreat_bans, { move rows => .DivisionRetreatBans(rows) })
+    hour.tell(.DivisionLandInputs, move land_inputs, { move rows => .DivisionLandInputs(rows) })
+    hour.tell(.DivisionHistory, move history, { move rows => .DivisionHistory(rows) })
+    hour.tell(.DivisionPanelSources, move sources, { move rows => .DivisionPanelSources(rows) })
+}
+priv fn hand_land_battles(move told: collector.workers.battles.TablesTold, mut hour: collector.spool.Hour) {
+    let collector.workers.battles.TablesTold { details, divisions, modifiers, sides, division_modifiers, trees } = move told
+    hour.tell(.LandCombatDetails, move details, { move rows => .LandCombatDetails(rows) })
+    hour.tell(.LandCombatDivisions, move divisions, { move rows => .LandCombatDivisions(rows) })
+    hour.tell(.LandCombatModifiers, move modifiers, { move rows => .LandCombatModifiers(rows) })
+    hour.tell(.LandCombatSides, move sides, { move rows => .LandCombatSides(rows) })
+    hour.tell(.LandCombatDivisionModifiers, move division_modifiers, { move rows => .LandCombatDivisionModifiers(rows) })
+    hour.tell(.ReserveModifierTrees, move trees, { move rows => .ReserveModifierTrees(rows) })
+}

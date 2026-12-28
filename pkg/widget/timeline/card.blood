@@ -1,0 +1,130 @@
+/// The hover cards of a timeline.
+namespace widget.timeline
+
+priv const ONGOING_SINCE: str = "Ongoing since"
+
+/// What the names beside the plot say already.
+priv fn seen_of(own: LanePlace) -> widget.core.Seen {
+    let seen = widget.core.Seen.new()
+    if own.head.is_titled { seen.shows(widget.core.Of.name(), own.head.title) }
+    if own.head.is_sub_whole { seen.shows(widget.core.Of.field("detail"), own.head.printed) }
+    seen
+}
+priv fn placed_lane(l: TimelineLayout, lane: u64) -> Option<u64> { l.placed.find_index({ own => own.lane == lane }) }
+priv fn lane_box(l: TimelineLayout, line: LaneLine) -> draw.marks.Rect {
+    let y = l.plan.geo.rows_top + line.top - l.scroll
+    draw.marks.Rect.of(l.body.x0, y, l.body.x1, y + line.height)
+}
+/// The part of a lane between two hours, as far as it is seen.
+priv fn hours_box(l: TimelineLayout, band: draw.marks.Rect, from: i32, until: i32) -> draw.marks.Rect {
+    let plot = l.plan.geo.plot
+    draw.marks.Rect.of(l.x_of(from).max(plot.0), band.y0, l.x_of(until).min(plot.1).max(l.x_of(from)), band.y1)
+}
+priv fn card_with(title: str, move sub: Option<str>, move rows: Vec<widget.core.TipRow>, anchor: draw.marks.Rect) -> widget.core.Tooltip { widget.core.Tooltip { title: title.clone(), hour: .None, sub, rows, anchor } }
+priv fn first_art(a: Option<value.Art>, b: Option<value.Art>) -> Option<value.Art> { if a is .Some(_) { a.clone() } else { b.clone() } }
+
+/// The card of a place, if it says more than is drawn or a click does something. `at`: where that is now, by `Widget.place_of`.
+/// `click`: by `timeline_click`; nothing for a place that the keyboard has reached.
+pub fn timeline_card(given: TimelineGiven, l: TimelineLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, click: Option<widget.core.Click>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C64 } {
+    let .Some(place) = l.rows(given).find(key) else { return .None }
+    let .Some(tip) = card_of(given, l, place) else { return .None }
+    if at is .Some(rect) && place is .Run(_) | .Gap(_, _) | .Blank(_, _) { tip.anchor = tip.anchor.with_x(rect.x0, rect.x1) }
+    if click is .Some(_) { tip.click = click }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn card_of(given: TimelineGiven, l: TimelineLayout, place: TimelinePlace) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C64 } {
+    let t = given.now
+    if place is .Legend(id) {
+        for i in 0..l.legend_places.len() { if l.plan.entries[i].id == .Some(id.clone()) { return widget.core.legend_tip(l.plan.entries, id, l.legend_places[i]) } }
+        return .None
+    }
+    let .Some(i) = t.lane_of(place) else { return .None }
+    let .Some(line_at) = l.plan.line_of[i] else { return .None }
+    let lane = t.lanes[i]
+    let band = lane_box(l, l.plan.lines[line_at])
+    let art = first_art(lane.flag, lane.icon)
+    match place {
+        .Toggle(_) | .Legend(_) => .None
+        .Blank(_, first) => {
+            let .Some(own) = blank_at(t, i, first) else { return .None }
+            let .Some(status) = lane.blank else { return .None }
+            .Some(widget.core.Tooltip { art, pair_art: lane.pair_flag.clone(), ..card_with(lane_title(lane), .Some(blank_words(status, own, t.hour)), [], hours_box(l, band, own.0, own.1)) })
+        }
+        .Gap(_, first) => {
+            for gap in 0..t.spec.gaps.len() {
+                if !t.spec.gaps[gap].kind.is_gap() || t.spec.gaps[gap].first != first { continue }
+                return .Some(widget.core.Tooltip { art, pair_art: lane.pair_flag.clone(), ..card_with(lane_title(lane), .None, [gap_row(t, gap)], hours_box(l, band, first, gap_end(t, gap).saturating_add(1))) })
+            }
+            .None
+        }
+        .Run(run) => .Some(run_card(given, l, i, run, band))
+        .Lane(_) => .Some(lane_card(given, l, i, band))
+    }
+}
+priv fn run_card(given: TimelineGiven, l: TimelineLayout, lane_at: u64, at: u64, band: draw.marks.Rect) -> widget.core.Tooltip needs { value.missing.Met, sys.maths.C64 } {
+    let t = given.now
+    let lane = t.lanes[lane_at]
+    let run = t.runs[at]
+    let (title, is_named) = run_title(run, lane)
+    let rows = run_rows(t, run, lane, is_named)
+    // The words that a colour of the legend stands for are marked with it.
+    if run.paint is .Some(paint) { for word in t.spec.legend { if word.paint == .Some(paint) {
+        if word.label.measured() is .Some(text) {
+            for i in 0..rows.len() { if rows[i].tip is .Text(own) { if own == "${text.text()}" {
+                if dealt_paint(l.plan.series, .Some(paint)) is .Some(drawn) { rows[i].swatch = .Some(.Paint(drawn, paint_pattern(.Some(drawn), l.plan.alike))) }
+                break
+            } } }
+        }
+        break
+    } } }
+    let tip = card_with(title, .Some(run_span(run)), rows, hours_box(l, band, run.start, (run.end ?? t.hour).saturating_add(1)))
+    if is_named {
+        tip.art = first_art(first_art(lane.flag, run.icon), lane.icon)
+        tip.pair_art = lane.pair_flag.clone()
+    } else { tip.art = run.icon.clone() }
+    let .Some(k) = placed_lane(l, lane_at) else { return tip }
+    let seen = seen_of(l.placed[k])
+    if !is_named && run.label is .Some(_) && run.label == lane.sub_name && l.placed[k].head.is_sub_whole { seen.shows(widget.core.Of.name(), tip.title) }
+    tip.beyond(seen)
+}
+priv fn lane_card(given: TimelineGiven, l: TimelineLayout, at: u64, band: draw.marks.Rect) -> widget.core.Tooltip needs { value.missing.Met } {
+    let t = given.now
+    let lane = t.lanes[at]
+    let title = lane_title(lane)
+    let rows: Vec<widget.core.TipRow> = []
+    for row in lane_rows(lane) {
+        let is_title = match row.tip { .Text(own) => own == title, .Figure(own) => own == title, _ => false }
+        if !(row.label == DETAIL && is_title) { rows.push(row.clone()) }
+    }
+    let runs = t.lane_runs[at]
+    let (first, last, is_open): (Option<i32>, Option<i32>, bool) = (.None, .None, false)
+    for i in runs {
+        let run = t.runs[i]
+        first = .Some(std.num.min(first ?? run.start, run.start))
+        if run.end is .Some(end) { last = .Some(std.num.max(last ?? end, end)) } else { is_open = true }
+    }
+    if is_open { last = .None }
+    if runs.len() == 1 { for row in run_rows(t, t.runs[runs[0]], lane, true) { if row.label == DURATION { rows.push(row.clone()) } } }
+    for i in runs {
+        let run = t.runs[i]
+        if run.end is .Some(_) { continue }
+        let name: Option<str> = .None
+        if run.label is .Some(label) { let own = said(label, LABEL).drawn; if !own.is_empty() && own != title && run.label != lane.sub_name { name = .Some(own) } }
+        let tip = widget.core.TipValue.of(said(run_began(run), STARTED))
+        if tip is .Figure(day) {
+            if lane.sub is .Some(_) && names_day(lane, run.start) { continue }
+            if name is .Some(_) { tip = .Text("$ONGOING_SINCE $day") }
+        }
+        rows.push(widget.core.TipRow { label: name ?? ONGOING_SINCE.clone(), tip })
+    }
+    let placed = placed_lane(l, at)
+    let is_sub_whole = if placed is .Some(k) { l.placed[k].head.is_sub_whole } else { false }
+    let sub: Option<str> = .None
+    if first is .Some(start) && (runs.len() > 1 || last is .Some(_)) {
+        let is_last_named = if last is .Some(end) { names_day(lane, end) } else { true }
+        if !(is_sub_whole && names_day(lane, start) && is_last_named) { sub = .Some(span_words(start, last)) }
+    }
+    let tip = widget.core.Tooltip { art: first_art(lane.flag, lane.icon), pair_art: lane.pair_flag.clone(), ..card_with(title, sub, rows, band) }
+    if placed is .Some(k) { tip.beyond(seen_of(l.placed[k])) } else { tip }
+}

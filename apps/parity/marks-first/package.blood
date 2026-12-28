@@ -1,0 +1,12 @@
+/// What the map works out over many hours: what it costs, and whether an hour that is asked for alone says the same as the walk from the first one.
+Package {
+    name: "parity_marks_first"
+    entry: "parity_marks_first.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

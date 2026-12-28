@@ -1,0 +1,154 @@
+/// Reads an agreement, a contract or a country's market out of the game into the row that the recording has of it. Behind the closed gate, so that
+/// nothing changes meanwhile.
+namespace collector.observe.events.market
+
+/// The method table of a request for a contract.
+priv const REQUEST_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa1c88 }
+
+fn agreement_key(country: u32, id: u64) -> uint.U128 { uint.U128.from_halves(country.to_u64(), id) }
+fn contract_key(country: u32, id: u64, kind: u8) -> uint.U128 { uint.U128.from_halves(country.to_u64() << 8 | id >> 56, id << 8 | kind.to_u64()) }
+fn country_key(country: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64()) }
+
+fn pool_of(pool: engine.production.MarketLedgerPool) -> record.tables.domains.economy.MarketPool {
+    record.tables.domains.economy.MarketPool { allow_zero: pool.allow_zero, items: [record.tables.domains.economy.MarketEquipment { variant: one.variant, amount_raw: one.amount_raw } for one in pool.equipment] }
+}
+fn levels_of(levels: [engine.production.PriceLevel]) -> Vec<record.tables.domains.economy.MarketPriceLevel> { [record.tables.domains.economy.MarketPriceLevel { variant: one.variant, level: one.level } for one in levels] }
+fn subsidies_of(subsidies: [engine.production.MarketLedgerSubsidy]) -> Vec<record.tables.domains.economy.MarketSubsidy> {
+    [record.tables.domains.economy.MarketSubsidy { cic_raw: one.cic_raw, archetype: one.archetype, kind: one.kind, targets: one.targets.clone(), trigger: one.trigger.clone() } for one in subsidies]
+}
+fn read_pool(address: u64) -> record.tables.domains.economy.MarketPool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = engine.production.MarketLedgerPool.default()
+    engine.production.MarketLedger.pool(address, mut pool)?
+    pool_of(pool)
+}
+
+fn read_agreement(exchange: u64) -> record.tables.domains.economy.LendLeaseAgreementRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = engine.production.LendLeaseExchange.identity(exchange)?
+    let terms = engine.production.LendLeaseExchange.terms(exchange, known)?
+    record.tables.domains.economy.LendLeaseAgreementRow {
+        country: known.giver
+        id: known.id
+        receiver: known.receiver
+        revision: 0
+        active_since: terms.active_since
+        last_delivery: field(exchange, engine.production.LendLeaseExchange.LAST_DELIVERY_DATE)?
+        monthly: pool_of(terms.monthly)
+        percentage: pool_of(terms.percentage)
+        once: pool_of(terms.once)
+        delivered: read_pool(exchange.wrapping_add(engine.production.LendLeaseExchange.DELIVERED.offset))?
+        sunk: read_pool(exchange.wrapping_add(engine.production.LendLeaseExchange.SUNK.offset))?
+        fuel_daily_raw: terms.fuel_daily_raw
+        fuel_percentage_raw: terms.fuel_percentage_raw
+        fuel_sent_raw: field(exchange, engine.production.LendLeaseExchange.FUEL_SENT)?
+        fuel_sunk_raw: field(exchange, engine.production.LendLeaseExchange.FUEL_SUNK)?
+        last_fuel_delivered_raw: field(exchange, engine.production.LendLeaseExchange.LAST_FUEL_DELIVERED)?
+    }
+}
+/// An agreement of which nothing is known but who made it.
+fn blank_agreement(root: Root) -> record.tables.domains.economy.LendLeaseAgreementRow {
+    let none = record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
+    record.tables.domains.economy.LendLeaseAgreementRow {
+        country: root.country, id: root.id, receiver: root.partner, revision: 0, active_since: 0, last_delivery: 0
+        monthly: none.clone(), percentage: none.clone(), once: none.clone(), delivered: none.clone(), sunk: none
+        fuel_daily_raw: 0, fuel_percentage_raw: 0, fuel_sent_raw: 0, fuel_sunk_raw: 0, last_fuel_delivered_raw: 0
+    }
+}
+
+@inline
+priv fn piece<T: engine.memory.Raw>(contract: u64, place: engine.memory.Field<engine.production.MarketLedger, engine.memory.Place>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value(contract, place.offset)? }
+
+/// What a contract does from day to day: its route, the convoys it needs and what it has worked off. The equipment on the route stays as it is.
+fn read_runtime(contract: u64, mut row: record.tables.domains.economy.MarketContractTermsRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.runtime_route_length = field(contract, engine.production.MarketLedger.CONTRACT_ROUTE_LENGTH)?
+    row.runtime_route_type = piece(contract, engine.production.MarketLedger.CONTRACT_ROUTE_TYPE)?
+    row.runtime_route_request = piece(contract, engine.production.MarketLedger.CONTRACT_ROUTE_REQUEST)?
+    row.runtime_route_sunk_convoys_raw = piece(contract, engine.production.MarketLedger.CONTRACT_ROUTE_LOSSES)?
+    row.runtime_period_days = piece(contract, engine.production.MarketLedger.CONTRACT_PERIOD_DAYS)?
+    row.runtime_meta_cic_raw = piece(contract, engine.production.MarketLedger.CONTRACT_META_CIC)?
+    row.runtime_meta_convoys_raw = piece(contract, engine.production.MarketLedger.CONTRACT_META_CONVOYS)?
+    row.runtime_meta_efficiency_raw = piece(contract, engine.production.MarketLedger.CONTRACT_META_EFFICIENCY)?
+    row.runtime_history_factory_raw = piece(contract, engine.production.MarketLedger.CONTRACT_HISTORY_FACTORY)?
+    row.runtime_history_equipment_raw = piece(contract, engine.production.MarketLedger.CONTRACT_HISTORY_EQUIPMENT)?
+    row.runtime_history_collected_raw = piece(contract, engine.production.MarketLedger.CONTRACT_HISTORY_COLLECTED)?
+}
+fn read_route(contract: u64) -> record.tables.domains.economy.MarketPool needs { engine.memory.Game } fails { engine.memory.Refused } { read_pool(contract.wrapping_add(engine.production.MarketLedger.CONTRACT_ROUTE_POOL.offset))? }
+
+/// The variables that scripts have set in a contract, by their names.
+fn read_variables(store: u64) -> Vec<record.tables.domains.economy.MarketVariable> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.equipment.VariablesRow> = []
+    let names: Vec<u8> = []
+    let walk = engine.equipment.Variables.walk(store, mut rows, mut names)
+    if walk.outcome is .Rows(_) {} else { return refused("market contract variables unavailable")? }
+    let variables: Vec<record.tables.domains.economy.MarketVariable> = []
+    for row in rows { variables.push(record.tables.domains.economy.MarketVariable { name: names[row.name_start.to_u64()..row.name_start.to_u64() + row.name_len.to_u64()].to_vec(), amount_raw: row.value_raw }) }
+    variables.sort_by { a, b => a.name.cmp(b.name) }
+    variables
+}
+fn variables_at(contract: u64) -> u64 { contract.wrapping_add(engine.production.MarketLedger.CONTRACT_VARIABLES.offset) }
+
+/// The terms of a contract, or of a request for one (kind 0).
+fn read_contract(contract: u64, kind: u8) -> record.tables.domains.economy.MarketContractTermsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_request = kind == 0
+    let .Some(table) = exe.sites.at(if is_request { REQUEST_VTABLE_RVA } else { engine.production.PurchaseContract.VTABLE_RVA }) else { return refused("market terms holder vtable mismatch")? }
+    if engine.memory.read<u64>(contract) != .Some(table) { return refused("market terms holder vtable mismatch")? }
+    let id = field(contract, engine.production.PurchaseContract.ID_TYPE)?
+    let terms = engine.production.MarketLedgerDraft.default()
+    let prices = engine.production.MarketLedgerPool.default()
+    if is_request {
+        let draft = contract.wrapping_add(engine.production.MarketLedger.DRAFT.offset)
+        engine.production.MarketLedger.draft(draft, mut terms)?
+        engine.production.MarketLedger.pool(draft, mut prices)?
+    } else { engine.production.MarketLedger.contract_terms(contract, id, mut terms, mut prices)? }
+    let row = record.tables.domains.economy.MarketContractTermsRow {
+        country: field(contract, engine.production.PurchaseContract.SELLER)?
+        id
+        kind
+        buyer: field(contract, engine.production.PurchaseContract.BUYER)?
+        speed: field(contract, engine.production.PurchaseContract.SPEED)?
+        equipment: pool_of(terms.equipment)
+        prices: pool_of(prices)
+        price_levels: levels_of(terms.price_levels)
+        subsidies: subsidies_of(terms.subsidies)
+        runtime_route_equipment: record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
+        runtime_route_length: 0, runtime_route_type: 0, runtime_route_request: 0, runtime_route_sunk_convoys_raw: 0, runtime_period_days: 0
+        runtime_meta_cic_raw: 0, runtime_meta_convoys_raw: 0, runtime_meta_efficiency_raw: 0
+        runtime_history_factory_raw: 0, runtime_history_equipment_raw: 0, runtime_history_collected_raw: 0
+        variables: []
+        variable_state: 0
+    }
+    if !is_request {
+        row.runtime_route_equipment = read_route(contract)?
+        read_runtime(contract, mut row)?
+        row.variables = read_variables(variables_at(contract))?
+        row.variable_state = read_seed(contract)?
+    }
+    row
+}
+/// The number that the store counts its changes with.
+fn read_seed(contract: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { value<u64>(variables_at(contract), engine.equipment.Variables.SEED.offset)? }
+
+/// Refuses unless the country still lies there.
+fn check_country(country: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = exe.sites.at(engine.country.Country.VTABLE_RVA) else { return refused("market country vtable address overflow")? }
+    let is_there = engine.memory.read<u64>(country.pointer) == .Some(table)
+    if !is_there || field(country.pointer, engine.country.Country.ID)? != country.id { return refused("market country holder identity mismatch")? }
+}
+/// The parts of a country's market that are wanted, in place of what the row says.
+fn read_market(country: engine.memory.Country, manager: u64, demand: engine.production.MarketLedgerDemand, mut row: record.tables.domains.economy.CountryMarketRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_country(country)?
+    let market = engine.production.MarketLedgerCountry.default()
+    engine.production.MarketLedger.country(country, manager, demand, mut market)?
+    if demand.stockpile { row.inventory = pool_of(market.stockpile) }
+    if demand.price_levels { row.prices = levels_of(market.price_levels) }
+    if demand.subsidies {
+        row.subsidies = subsidies_of(market.subsidies)
+        row.subsidy_total_raw = market.subsidy_total_raw
+    }
+    if demand.automation { row.auto_send_market_access = market.auto_send_market_access }
+}
+fn blank_market(country: u32) -> record.tables.domains.economy.CountryMarketRow {
+    record.tables.domains.economy.CountryMarketRow {
+        country, inventory: record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }, prices: [], subsidies: [], subsidy_total_raw: 0
+        auto_accept_market_access: record.rows.Retired { value: false }, auto_send_market_access: false, auto_accept_purchase: record.rows.Retired { value: false }
+    }
+}

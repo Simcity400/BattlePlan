@@ -1,0 +1,63 @@
+{
+ "about": "A search keeps to its limits of production, experience, admirals and fleets, changes only what it may, and its best fleet is no worse than the one it began with",
+ "from": ["#2060 naval_simulator.rs the_search_keeps_to_its_limits_and_its_best_fleet_is_no_worse_than_the_start"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "admiral = lambda name, level: {'name': name, 'level': level, 'attack': level, 'defence': level, 'maneuvering': level, 'coordination': level}",
+    "start = versus({'Anvil': 2, 'Picket': 2}, {'Anvil': 2, 'Picket': 8})",
+    "line = start['sides'][0]['nations'][0]['forces'][0]"]},
+  {"write": "$(run)/battles/start.json", "json": "$(start)"},
+  [["simulator", "run", "$(run)/battles/start.json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "it.report.problems == []",
+    "before = it.report.wins[0]"],
+  [["simulator", "setup", "$(run)/battles/start.json"], "began = it.held.Battle.sides[0].nations[0]",
+    "[group.count for group in began.forces[0].ships] == [2, 2]"],
+
+  [["simulator", "search", "$(run)/battles/start.json", "--change", "numbers", "--goal", "win-chance", "--most", "production=13000", "--most", "experience=0", "--fleets", "150", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "best = it.best",
+    "len(best) > 0",
+    "[won.score.cost for won in best if won.score.cost > 13000 or won.experience != 0] == []"],
+  {"for": "won", "in": "$(best)", "do": [
+    [["simulator", "setup", "$(won.code)"],
+      "nation = it.held.Battle.sides[0].nations[0]",
+      "[part for part in ('designs', 'technologies', 'doctrine', 'ideas', 'planes') if nation[part] != began[part]] == []",
+      "[force.name for force, was in zip(nation.forces, began.forces) if [force.mission, force.risk, force.stance] != [was.mission, was.risk, was.stance]] == []"]]},
+  [["simulator", "run", "$(best[0].code)", "--recording", "$(navy)", "--data", "$(run)/profile"], "it.report.wins[0] + 0.02 >= before"],
+
+  [["simulator", "search", "$(run)/battles/start.json", "--change", "numbers", "--fleets", "2", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "it.tried == 2",
+    "it.battles >= 400 + 2 * 40"],
+
+  {"write": "$(run)/battles/led.json", "json": "$(altered(start, {'sides.0.commander': admiral('Aldo Marsk', 5), 'sides.0.admirals': [admiral('Aldo Marsk', 5), admiral('Junior', 1)], 'sides.0.nations.0.forces': [line, {**line, 'admiral': admiral('Falke', 4)}]}))"},
+  [["simulator", "search", "$(run)/battles/led.json", "--change", "admiral,numbers", "--goal", "cheapest-win", "--most", "admiral=2", "--fleets", "100", "--recording", "$(navy)", "--data", "$(run)/profile"], "best = it.best",
+    "len(best) > 0 and all(won.code.startswith('BPN1.') for won in best)"],
+  {"for": "won", "in": "$(best)", "do": [
+    [["simulator", "setup", "$(won.code)"],
+      "side = it.held.Battle.sides[0]",
+      "side.commander.level <= 2 and side.nations[0].forces[1].admiral.level <= 2"]]},
+
+  [["simulator", "search", "$(run)/battles/start.json", "--change", "designs", "--most", "experience=7", "--fleets", "150", "--recording", "$(navy)", "--data", "$(run)/profile"], "best = it.best",
+    "len(best) > 0 and all(won.code.startswith('BPN1.') for won in best)"],
+  {"for": "won", "in": "$(best)", "do": [
+    [["simulator", "setup", "$(won.code)"],
+      "won.experience <= 700000",
+      "nation = it.held.Battle.sides[0].nations[0]",
+      "fitted = [(now.modules, was.modules) for now, was in zip(nation.designs, began.designs) if now.name in ('Anvil', 'Picket')]",
+      "added = len([slot for now, was in fitted for slot in now if slot not in was])",
+      "removed = len([slot for now, was in fitted for slot in was if slot not in now])",
+      "swapped = len([slot for now, was in fitted for slot in now if slot in was and was[slot] != now[slot]])",
+      "won.experience == (added * 4 + swapped * 3 + removed) * 100000",
+      "[group.count for group in nation.forces[0].ships] == [group.count for group in began.forces[0].ships]"]]}
+ ]
+}

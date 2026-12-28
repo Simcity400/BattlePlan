@@ -1,0 +1,144 @@
+/// The conditions under which a pool of pictures or models counts. The game asks them of nobody in particular, so only
+/// the DLC can be asked for.
+namespace content.graphics.equipment_graphics
+
+priv enum Condition {
+    Dlc(str)
+    All
+    Any
+    Not
+    /// In the words of a refusal.
+    Unsupported(str)
+}
+
+priv fn key_of(item: content.parser.Item) -> str fails { content.Failure } {
+    let .Some(key) = item.key else { fail content.Failure.content("unnamed equipment graphics entry") }
+    std.text.from_utf8_slice(key) catch { std.Malformed {} => fail content.Failure.content("equipment graphics key is not UTF-8") }
+}
+priv fn condition(item: content.parser.Item) -> Condition fails { content.Failure } {
+    let name = key_of(item)?
+    if item.operator != .Equals { return .Unsupported("$name ${item.operator.text()}") }
+    if item.keyword_is("has_dlc") {
+        if item.value.scalar_str() is .Some(dlc) && !dlc.starts_with("@") { return .Dlc(dlc) } else {}
+        let what = "has_dlc "
+        push_debug_value(mut what, item.value)
+        return .Unsupported(what)
+    }
+    if item.value is .Block(_) {
+        if item.keyword_is("and") { return .All }
+        if item.keyword_is("or") { return .Any }
+        if item.keyword_is("not") { return .Not }
+    }
+    if item.keyword() is .None && item.key_quoted { return .Unsupported("quoted ${game.text.quoted(name)} (no built-in token)") }
+    .Unsupported(name)
+}
+
+/// Whether all of the conditions hold; why not known, if a DLC is unknown or a condition is none of these.
+pub fn dlc_limit(items: [content.parser.Item], has_dlc: (str) -> Option<bool>) -> Result<bool, str> {
+    .Ok(all_hold(items, has_dlc) catch { content.Failure { why, .. } => return .Err(why) })
+}
+priv fn all_hold(items: [content.parser.Item], has_dlc: (str) -> Option<bool>) -> bool fails { content.Failure } {
+    for item in items { if !holds(item, has_dlc)? { return false } }
+    true
+}
+priv fn any_holds(items: [content.parser.Item], has_dlc: (str) -> Option<bool>) -> bool fails { content.Failure } {
+    for item in items { if holds(item, has_dlc)? { return true } }
+    false
+}
+/// The conditions of a block. `condition` says All, Any or Not only of one that has them.
+priv fn inside(item: content.parser.Item) -> [content.parser.Item] from { item } fails { content.Failure } {
+    let .Block(items) = item.value else { fail content.Failure.content("equipment graphics value is not an ordinary block") }
+    items
+}
+priv fn holds(item: content.parser.Item, has_dlc: (str) -> Option<bool>) -> bool fails { content.Failure } {
+    match condition(item)? {
+        .Dlc(name) => {
+            let .Some(owned) = has_dlc(name) else { fail content.Failure.content("DLC availability is unknown for $name") }
+            owned
+        }
+        .All => all_hold(inside(item)?, has_dlc)?
+        .Any => any_holds(inside(item)?, has_dlc)?
+        .Not => !any_holds(inside(item)?, has_dlc)?
+        .Unsupported(what) => fail content.Failure.content("unsupported empty-scope predicate $what")
+    }
+}
+
+/// Every condition that is not understood: what it is, and where it stands among the others.
+priv fn unsupported_in(items: [content.parser.Item], path: str, mut out: Vec<(str, str)>) fails { content.Failure } {
+    for at in 0..items.len() {
+        let place = at + 1
+        match condition(items[at])? {
+            .Dlc(_) => ()
+            .All => unsupported_in(inside(items[at])?, "${path}AND[$place] > ", mut out)?
+            .Any => unsupported_in(inside(items[at])?, "${path}OR[$place] > ", mut out)?
+            .Not => unsupported_in(inside(items[at])?, "${path}NOT[$place] > ", mut out)?
+            .Unsupported(what) => out.push((what, "$path$what[$place]"))
+        }
+    }
+}
+
+/// `{:?}` of a script value, which the refusals of today's app show.
+priv fn push_debug_value(mut out: str, value: content.parser.Value) {
+    match value {
+        .Scalar(bytes) => {
+            out.push("Scalar(")
+            push_debug_bytes(mut out, bytes)
+            out.push(")")
+        }
+        .Block(items) => {
+            out.push("Block(")
+            push_debug_items(mut out, items)
+            out.push(")")
+        }
+        .Tagged { tag, items } => {
+            out.push("Tagged { tag: ")
+            push_debug_bytes(mut out, tag)
+            out.push(", items: ")
+            push_debug_items(mut out, items)
+            out.push(" }")
+        }
+    }
+}
+priv fn push_debug_bytes(mut out: str, bytes: [u8]) {
+    out.push("[")
+    for at in 0..bytes.len() {
+        if at > 0 { out.push(", ") }
+        out.push_u64(bytes[at].to_u64())
+    }
+    out.push("]")
+}
+priv fn push_debug_items(mut out: str, items: [content.parser.Item]) {
+    out.push("[")
+    for at in 0..items.len() {
+        let item: view content.parser.Item = items[at]
+        if at > 0 { out.push(", ") }
+        out.push("Item { key: ")
+        if item.key is .Some(key) {
+            out.push("Some(")
+            push_debug_bytes(mut out, key)
+            out.push(")")
+        } else {
+            out.push("None")
+        }
+        out.push(", key_quoted: ${item.key_quoted}, operator: ")
+        out.push(match item.operator { .Equals => "Equals", .Less => "Less", .Greater => "Greater" })
+        out.push(", value: ")
+        push_debug_value(mut out, item.value)
+        out.push(", kind: ")
+        out.push(match item.kind {
+            .Bare => "Bare"
+            .Quoted => "Quoted"
+            .Equals => "Equals"
+            .Less => "Less"
+            .Greater => "Greater"
+            .Open => "Open"
+            .Close => "Close"
+            .Other => "Other"
+            .End => "End"
+            .Comment => "Comment"
+            .Code => "Code"
+        })
+        out.push(" }")
+    }
+    out.push("]")
+}

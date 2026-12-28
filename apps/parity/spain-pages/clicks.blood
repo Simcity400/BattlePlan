@@ -1,0 +1,146 @@
+/// What a click in a page costs that stands: from the click to the picture in which every widget shows what was asked.
+///
+///     RECORDING GAME USER CACHE HOUR clicks [PAGE ..]
+///
+///     CLICK|page|what|widget|ms of the first turn|ms until all of it stands|turns|charts drawn beside|the longest turn, ms
+///
+/// `hour`: another hour with the page open, one and 24 later and half a year before. `country`: another country in the header, and back. `sort`: each of two other columns of a table. `end`: a table scrolled
+/// to its end. `option`: each choice of a widget's options in turn, one at a time, a word in its search, and its last 90 days alone. Everything beside the frames is done right behind the turn that asks for it. It ends with 1 where a turn takes more than 4 ms.
+namespace parity_spain_pages
+
+priv const TOO_DEAR: u64 = 4_000
+priv struct Clicker { page: dash.page.Page, tally: Tally, shown_as: str, dearest: u64 = 0 }
+
+fn clicked_through(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter() }
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
+    let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let ticket: u64 = 0
+    let is_dear = false
+    for own_page in given.catalogue.pages {
+        let name = own_page.id.text.clone()
+        if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
+        let placements: Vec<settings.pages.Placement> = own_page.placements.clone()
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of((at % 2).to_f32() * 720.0, (at / 2).to_f32() * 420.0, (at % 2).to_f32() * 720.0 + 700.0, (at / 2).to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+        let height = (placements.len() / 2 + 1).to_f32() * 420.0
+        let place = settings.pages.ShownPage { page: own_page.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+        let area = draw.marks.Rect.of(0.0, 0.0, 1440.0, height)
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, placements, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        own.want(datasets, [])
+        let c = Clicker { page: dash.page.Page.new(), tally: Tally { name: name.clone(), ticket }, shown_as: name.clone() }
+        c.tally.sent = [own.missing()]
+        c.page.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area, height, icons, around, previews: [] }, cx)
+        let _ = c.stand(mut own, mut known, beside, .Player, hour, cx, design)?
+        for by in [1i32, 24, -HALF_A_YEAR] {
+            let clock = std.time.Timer.start()
+            c.tell(mut own, mut known, beside, .Player, std.num.max(hour + by - 24, given.branch.extent.first), clock, "hour $by", "", cx, design)?
+            let _ = c.stand(mut own, mut known, beside, .Player, hour - 24, cx, design)?
+        }
+        let _ = c.stand(mut own, mut known, beside, .Player, hour, cx, design)?
+        for tag in ["GER", "ENG", "SOV"] {
+            let .Some(other) = listed.by_tag(tag, hour) else { continue }
+            if given.branch.player_slot == .Some(other.slot) { continue }
+            let clock = std.time.Timer.start()
+            c.tell(mut own, mut known, beside, .Country(settings.campaigns.Pick { tag: other.tag.clone(), slot: other.slot }), hour, clock, "country $tag", "", cx, design)?
+            clock = std.time.Timer.start()
+            c.tell(mut own, mut known, beside, .Player, hour, clock, "country back from $tag", "", cx, design)?
+        }
+        for at in 0..c.page.widgets().len() { c.click_table(mut own, mut known, beside, at, hour, cx, design)? }
+        for at in 0..placements.len() {
+            let .Some(view) = given.kinds.at(placements[at].view) else { continue }
+            let title = c.page.widgets()[at].title.clone()
+            for change in changes_of(given.kinds.sheet(view), placements[at], hour) {
+                let changed = placements.clone()
+                changed[at] = change.1.clone()
+                let clock = std.time.Timer.start()
+                c.page.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements: changed, rects, area, height, icons, around, previews: [] }, cx)
+                c.tell(mut own, mut known, beside, .Player, hour, clock, "option ${change.0}", title, cx, design)?
+                c.page.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area, height, icons, around, previews: [] }, cx)
+                let _ = c.stand(mut own, mut known, beside, .Player, hour, cx, design)?
+            }
+        }
+        ticket = c.tally.ticket
+        if c.dearest > TOO_DEAR { is_dear = true }
+    }
+    if is_dear { fail failed("a turn behind a click takes more than 4 ms") }
+}
+/// The same widget with one of its options, or its time, chosen otherwise.
+priv fn changes_of(sheet: views.shared.Sheet, placement: settings.pages.Placement, hour: i32) -> Vec<(str, settings.pages.Placement)> {
+    let out: Vec<(str, settings.pages.Placement)> = []
+    for offer in sheet.offers {
+        let values: Vec<(str, settings.widgets.OptionValue)> = match offer.kind {
+            .Measure { choices, default } | .Choice { choices, default } => [(choice.0.clone(), settings.widgets.OptionValue.Choice(choice.0.clone())) for choice in choices if choice.0 != default]
+            .Toggle { default } => [("${!default}", settings.widgets.OptionValue.Toggle(!default))]
+            .Text { .. } => [("in", settings.widgets.OptionValue.Text("in"))]
+            _ => []
+        }
+        for value in values {
+            let own = placement.clone()
+            own.options.insert(offer.name.clone(), value.1.clone())
+            out.push(("${offer.name}=${value.0}", own))
+        }
+    }
+    let ranged = placement.clone()
+    ranged.time = .Range(settings.pages.Hours { from: hour - 90 * 24, to: hour })
+    out.push(("time=90 days", ranged))
+    out
+}
+/// Turns until nobody has anything to do: the first turn, all of it, how many turns, and the longest.
+priv struct Stood { first: u64, all: u64, turns: u64, charts: u64, longest: u64 }
+priv fn Clicker.stand(mut c: Clicker, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, follow: dash.countries.Follow, hour: i32, cx: widget.core.Cx, design: draw.style.Design) -> Stood needs { Reads } fails { Failed } {
+    let (clock, stood) = (std.time.Timer.start(), Stood { first: 0, all: 0, turns: 0, charts: c.tally.charts, longest: 0 })
+    // Time passes, so that what glides comes to its end; it is not waited for, because the content stands before that.
+    let moment = dash.page.Moment { position: hour.to_f64(), dt: 0.016666667f32 }
+    loop {
+        let turn = std.time.Timer.start()
+        let _ = turn_for(mut c.page, own, known, beside, mut c.tally, moment, follow, "a click")?
+        let did = build_page(mut c.page, moment, cx, design)
+        let took = turn.elapsed_ns() / 1_000
+        stood.turns += 1
+        stood.longest = std.num.max(stood.longest, took)
+        if stood.turns == 1 { stood.first = took }
+        if did.built > 0 || stood.turns == 1 { stood.all = clock.elapsed_ns() / 1_000 }
+        let is_working = work_of(mut c.page, mut own, mut known, beside, mut c.tally)?
+        if !is_working && !c.page.is_making() { break }
+    }
+    stood.charts = c.tally.charts - stood.charts
+    stood
+}
+/// `clock`: since the click.
+priv fn Clicker.tell(mut c: Clicker, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, follow: dash.countries.Follow, hour: i32, clock: std.time.Timer, what: str, title: str, cx: widget.core.Cx, design: draw.style.Design) needs { Reads } fails { Failed } {
+    let before = clock.elapsed_ns() / 1_000
+    let stood = c.stand(mut own, mut known, beside, follow, hour, cx, design)?
+    c.dearest = std.num.max(c.dearest, stood.longest)
+    say("CLICK|${c.shown_as}|$what|$title|${told(before + stood.first)}|${told(before + stood.all)}|${stood.turns}|${stood.charts}|${told(stood.longest)}")?
+}
+priv fn Clicker.click_table(mut c: Clicker, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, at: u64, hour: i32, cx: widget.core.Cx, design: draw.style.Design) needs { Reads } fails { Failed } {
+    let title = c.page.widgets()[at].title.clone()
+    let facts = provide { value.missing.Met.Nowhere } { c.page.facts(beside.given.kinds, at) }
+    let .Some(menu) = facts.table else { return }
+    let clicked: u64 = 0
+    for column in menu.columns {
+        if !column.is_shown || clicked == 2 { continue }
+        let clock = std.time.Timer.start()
+        let done = provide { value.missing.Met.Nowhere } { c.page.activate(at, widget.table.Target.Head(column.key.clone()).key(), cx) }
+        if !done.is_used { continue }
+        clicked += 1
+        c.tell(mut own, mut known, beside, .Player, hour, clock, "sort ${column.key}", title, cx, design)?
+    }
+    let box = c.page.widgets()[at].rect
+    let clock = std.time.Timer.start()
+    provide { value.missing.Met.Nowhere } {
+        let _ = c.page.input(at, .Moved(box.centre()), 0, cx)
+        let _ = c.page.input(at, .Wheel { at: box.centre(), by: draw.marks.Point { x: 0.0, y: -1.0e7 }, unit: .Points, mods: window.input.Mods {} }, 0, cx)
+    }
+    c.tell(mut own, mut known, beside, .Player, hour, clock, "end", title, cx, design)?
+}

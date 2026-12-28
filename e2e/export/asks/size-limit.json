@@ -1,0 +1,9 @@
+{
+ "about": "An export that was made smaller to keep to a limit reports the size that the file has",
+ "from": ["agent_cli.rs a_size_limited_export_reports_the_dimensions_encoded_in_the_file"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  [["export", "$(campaign)", "--target", "page:overview", "--from", "20", "--to", "21", "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", "$(run)/result.gif", "--data", "$(run)/data"], "gif = raw(run + '/result.gif')", "it.size == [gif[6] + 256 * gif[7], gif[8] + 256 * gif[9]]", "it.fps == 15"]
+ ]
+}

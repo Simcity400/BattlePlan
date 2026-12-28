@@ -1,0 +1,12 @@
+{
+ "about": "A national focus costs the days it ran and the days that were saved for it, less what the game gives back when it is dropped",
+ "from": ["agent_cli.rs a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back"],
+ "recordings": {"campaign": "focus-power"},
+ "steps": [
+  {"for": "case", "in": [[77, [7, 4, 3, 1, 8, 8]], [78, [0, 0, 0, 1, 1, 8]], [149, [13, 4, 9, 2.5, 15.5, 20]]], "do": [
+    [["data", "read", "$(campaign)", "politics.power-spending", "--hour", "$(case[0])", "--columns", "value,gained"],
+      "it_rows = it.readings[0].rows",
+      "value = lambda name: ([row[2] for row in it_rows if row[1] == name] or [None])[0]",
+      "[*[value(name) for name in ('National Focus', 'While Running', 'Saved Days', 'Daily Costs')], it_rows[0][2], [row[3] for row in it_rows if '/' not in row[0] and row[3] is not None][0]] == case[1]"]]}
+ ]
+}

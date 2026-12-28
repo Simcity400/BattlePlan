@@ -1,0 +1,148 @@
+namespace collector.air.supply
+
+/// Two countries with four consumers each: two divisions, a gun and something else, of which each stands in a province of its own. Regions 1 and 2 have the provinces in turn.
+priv const ROOT: u64 = 0x600_0000
+priv const COMPANIONS: u64 = 0x610_0000
+priv const TABLES: u64 = 0x620_0000
+priv const PROVINCES: u64 = 0x630_0000
+priv const KIND: u64 = 7
+priv fn consumer_at(i: u64) -> u64 { 0x640_0000 + i * 0x1000 }
+priv fn province_at(i: u64) -> u64 { PROVINCES + 0x1000 + i * 0x1000 }
+priv fn region_at(i: u64) -> u64 { 0x650_0000 + i * 0x1000 }
+priv fn handle_of(i: u64) -> u64 { (i + 1) << 32 | KIND }
+priv fn put_members(mut made: collector.sorties.Made, slot: u64, members: [u64]) {
+    let list = COMPANIONS + slot * engine.parts.SupplyCompanion.STRIDE + 0x1b8
+    made.header(list, TABLES + 0x8000 + slot * 0x100, members.len().to_u32())
+    for i in 0..members.len() {
+        made.u64(TABLES + 0x8000 + slot * 0x100 + i * 16, handle_of(members[i]))
+        made.u64(TABLES + 0x8008 + slot * 0x100 + i * 16, 0)
+    }
+}
+/// The game's table of these references. Each stands at the place of its hash or behind it.
+priv fn put_references(mut made: collector.sorties.Made) {
+    let entries = TABLES + 0x100
+    let places: u64 = 64
+    let stride = engine.parts.ReferenceBucket.STRIDE
+    made.zeros(TABLES, 0x100)
+    made.zeros(entries, (places + 9) * stride)
+    made.u8(entries + (places + 8) * stride + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    let taken: [bool; 76] = [false; 76]
+    for i in 0u64..8 {
+        let handle = handle_of(i)
+        let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let at = ((hash >> 32) ^ hash) & (places - 1)
+        // With so much room nobody is in another's way.
+        assert !taken[at]
+        taken[at] = true
+        made.u8(entries + at * stride + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        made.u64(entries + at * stride + engine.parts.ReferenceBucket.TYPE.offset, handle)
+        made.u64(entries + at * stride + engine.parts.ReferenceBucket.OBJECT.offset, consumer_at(i))
+    }
+    made.u64(collector.sorties.PROGRAM + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + KIND * 8, TABLES)
+    made.u64(TABLES + engine.equipment.ReferenceRegistry.ENTRIES, entries)
+    made.u32(TABLES + engine.equipment.ReferenceRegistry.COUNT.offset, 8)
+    made.u32(TABLES + engine.equipment.ReferenceRegistry.MASK.offset, places.to_u32() - 1)
+    made.u8(TABLES + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 8)
+}
+priv fn owner_field(i: u64) -> u64 { consumer_at(i) + (if i % 4 < 2 { 0x1d0u64 } else if i % 4 == 2 { 0x1c8 } else { 0xa8 }) }
+priv fn front() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    let game = collector.sorties.GAME
+    made.countries(3, 0x1500)
+    made.global(exe.Rva { at: 0x33e34c0 }, 30_000)
+    made.global(exe.Rva { at: 0x33e35c0 }, 60_000)
+    made.u64(game + engine.world.GameState.SUPPLY_SYSTEM.offset, ROOT)
+    made.object(ROOT, 0x200, engine.world.CountrySupplySystemWorld.VTABLE_RVA)
+    made.u64(ROOT + 8, collector.sorties.PROGRAM + engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.longs(ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, ROOT + 0x400, [0, ROOT + 0x2000, ROOT + 0x4000])
+    made.header(ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, COMPANIONS, 3)
+    made.zeros(COMPANIONS, 3 * engine.parts.SupplyCompanion.STRIDE)
+    for slot in 1u64..3 {
+        let system = ROOT + slot * 0x2000
+        made.object(system, engine.world.CountrySupplySystem.SIZE, engine.world.CountrySupplySystem.VTABLE_RVA)
+        made.u64(system + 8, collector.sorties.PROGRAM + engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
+        made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset, ROOT)
+        made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset + 8, collector.sorties.country_at(slot.to_u32()))
+        made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset + 16, COMPANIONS + slot * engine.parts.SupplyCompanion.STRIDE)
+        put_members(mut made, slot, [slot * 4 - 4, slot * 4 - 3, slot * 4 - 2, slot * 4 - 1])
+    }
+    put_references(mut made)
+    made.longs(game + engine.world.GameState.PROVINCES.offset, PROVINCES, [0, province_at(1), province_at(2), province_at(3), province_at(4)])
+    for i in 1u64..5 {
+        made.object(province_at(i), 0x400, engine.world.Province.VTABLE_RVA)
+        made.u64(province_at(i) + engine.world.Province.STRATEGIC_REGION.offset, region_at(i % 2 + 1))
+    }
+    for i in 1u64..3 {
+        made.object(region_at(i), 0x200, engine.world.StrategicRegion.VTABLE_RVA)
+        made.u64(region_at(i) + engine.world.StrategicRegion.SECONDARY.offset, collector.sorties.PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+        made.u32(region_at(i) + engine.world.StrategicRegion.ID.offset, i.to_u32())
+    }
+    for i in 0u64..8 {
+        made.zeros(consumer_at(i), 0x300)
+        made.u32(consumer_at(i) + 0x18, (i % 4 + 1).to_u32())
+        made.u8(consumer_at(i) + 0x1c, if i % 4 < 2 { 0 } else if i % 4 == 2 { 1 } else { 4 })
+        made.i64(consumer_at(i) + 0x28, 1_000 * (i + 1).to_i64())
+        made.i64(consumer_at(i) + 0x30, 50_000)
+        made.header(consumer_at(i) + 0x50, consumer_at(i) + 0x400, 1)
+        made.zeros(consumer_at(i) + 0x400, 0x90)
+        made.u32(owner_field(i), (i / 4 + 1).to_u32())
+    }
+    made
+}
+test "what is kept of the supply is what a walk through the game finds, hour by hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let made = front()
+        let supply = Supply.new()
+        let seed: u64 = 13
+        let (quiet, walked, copied): (u64, u64, u64) = (0, 0, 0)
+        for hour in 0i32..240 {
+            for _ in 0i32..hour % 3 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (i, value) = ((seed >> 34) % 8, (seed >> 50).to_i64())
+                let own = consumer_at(i)
+                match (seed >> 44) % 9 {
+                    0 => made.i64(own + 0x28, value % 3 * 1_000)
+                    1 => made.i64(own + 0x30, value * 7)
+                    2 => made.i64(own + 0x48, value)
+                    3 => made.i64(own + 0x400 + 0x18, value % 2 * 1_000)
+                    4 => made.i64(own + 0x68, value)
+                    5 => made.u32(own + 0x18, (value % 5).to_u32())
+                    6 => made.header(own + 0x50, own + 0x400, (value % 4).to_u32())
+                    7 => made.u32(owner_field(i), (value % 3).to_u32())
+                    _ => put_members(mut made, 1, if value % 2 == 0 { [0, 1, 2, 3] } else { [3, 1, 5, 0] })
+                }
+            }
+            // For two hours one of them has its sources nowhere: its country has no rows.
+            if hour / 2 == 50 { made.header(consumer_at(6) + 0x50, 0x7f00_0000, 1) }
+            if hour == 102 { made.header(consumer_at(6) + 0x50, consumer_at(6) + 0x400, 1) }
+            // Objects of this type come and go in every hour, and that is nobody's business here.
+            made.u32(TABLES + engine.equipment.ReferenceRegistry.COUNT.offset, 8 + (hour % 4).to_u32())
+            if hour == 150 { made.global(exe.Rva { at: 0x33e35c0 }, 70_000) }
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                supply.picture.compare_by_reading()
+                supply.read(collector.sorties.GAME)
+                let rows = engine.raids.MapAirSupply.read(collector.sorties.GAME)?
+                supply.lay_rows()
+                assert supply.rows() is .Some(own) && own == rows.view_of()
+                if hour / 2 == 50 { assert !rows.any({ row => row.country == 2 }) } else { assert rows.any({ row => row.country == 2 && row.area == std.u32.MAX }) }
+                for row in rows { if row.area != std.u32.MAX { assert supply.pairs.contains((row.country_pointer, row.region_pointer)) } }
+            }
+            let cost = supply.picture.cost()
+            if hour > 0 && hour != 121 && hour != 150 {
+                walked += cost.walked
+                copied += cost.copied
+            }
+            if cost.walked + cost.copied == 0 { quiet += 1 }
+            // A frame is lost.
+            if hour != 120 { supply.picture.settled() }
+        }
+        assert quiet > 60 && copied > 40 && walked < 260
+        // Without the game's supply there are no rows, and the next hour begins with nothing.
+        provide { engine.memory.Memory.Recorded(collector.sorties.Made.new().image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            supply.picture.compare_by_reading()
+            supply.read(collector.sorties.GAME)
+        }
+        supply.lay_rows()
+        assert supply.rows() is .None && supply.pairs.is_empty() && supply.picture.len() == 0
+    }
+}

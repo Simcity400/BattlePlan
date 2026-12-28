@@ -1,0 +1,13 @@
+/// The commands of the app that need no window, in a small program: what `data read` costs is timed with it.
+Package {
+    name: "parity_data_read"
+    entry: "parity_data_read.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "settings", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "app", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+    ]
+}

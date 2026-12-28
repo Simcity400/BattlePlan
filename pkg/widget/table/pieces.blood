@@ -1,0 +1,118 @@
+/// What a line of a table is drawn from. It is worked out once and put on the sheet, looked up for hover cards and told to
+/// scripts from then on.
+namespace widget.table
+
+/// `Patch`: a hatch without round corners. `Trimmed`: a picture without its empty edge. A picture that is `alone` has no name
+/// beside it.
+pub enum Piece {
+    Fill { rect: draw.marks.Tween<draw.marks.Rect>, colour: draw.marks.Rgba, radius: f32, is_bar: bool }
+    Ring { rect: draw.marks.Rect, colour: draw.marks.Rgba, width: f32, radius: f32 }
+    Focus(draw.marks.Rect)
+    Rule { rect: draw.marks.Rect, role: draw.style.ColourRole }
+    Hatch(draw.marks.Rect)
+    Patch(draw.marks.Rect)
+    Art { rect: draw.marks.Rect, art: value.Art, radius: f32, is_alone: bool }
+    Trimmed { rect: draw.marks.Rect, art: value.Art }
+    Line { from: draw.marks.Point, to: draw.marks.Point, width: f32, colour: draw.marks.Rgba }
+    Sector { centre: draw.marks.Point, radius: f32, angles: (f32, f32), colour: draw.marks.Rgba }
+    Text { origin: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    Icon { rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba }
+}
+pub fn Piece.is_text(piece: Piece) -> bool { piece is .Text { .. } }
+/// A part of its key.
+pub fn Piece.name(piece: Piece) -> str {
+    match piece { .Fill { .. } => "fill", .Ring { .. } => "ring", .Focus(_) => "focus", .Rule { .. } => "rule", .Hatch(_) => "hatch", .Patch(_) => "patch", .Art { .. } | .Trimmed { .. } => "art", .Line { .. } => "line", .Sector { .. } => "sector", .Text { .. } => "text", .Icon { .. } => "icon" }
+}
+priv fn plain_fill(rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32) -> Piece { .Fill { rect: draw.marks.still(rect), colour, radius, is_bar: false } }
+/// A text in the middle of a line from `top` on.
+priv fn text_piece(x: f32, top: f32, height: f32, move line: draw.text.Line, ink: draw.marks.Rgba) -> Piece { .Text { origin: draw.marks.Point { x: x.round(), y: widget.core.baseline(top, height, line) }, line, ink } }
+
+/// Puts it on the sheet. `within`: the slot of its line, which is selected again afterwards.
+pub fn Piece.put(piece: Piece, mut out: draw.marks.Out, mut moves: widget.core.Moves, key: draw.marks.Key, within: draw.marks.Key, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    match piece {
+        .Fill { rect, colour, radius, is_bar } => {
+            if is_bar { let _ = moves.ease(mut out, widget.core.Eased.rect(key.child("eased"), within, rect)) }
+            out.moving_rect(key, rect, draw.marks.RectStyle.filled(colour).with_radius(radius))
+            if is_bar { let _ = out.select_slot(within) }
+        }
+        .Ring { rect, colour, width, radius } => out.rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(width, colour))
+        .Focus(rect) => widget.core.draw_focus(mut out, key, rect, cx)
+        .Rule { rect, role } => out.rect(key, rect, draw.marks.RectStyle.filled(cx.ink(role)))
+        .Hatch(rect) => out.hatch(key, rect, cx.missing_hatch(cx.radius(.Mark)))
+        .Patch(rect) => out.hatch(key, rect, cx.missing_hatch(0.0))
+        .Art { rect, art, radius, is_alone } => if art.handle.is_empty() { widget.core.draw_unrecorded(mut out, key, rect, cx) } else if is_alone { widget.core.draw_art_alone(mut out, key, rect, art, radius, cx) } else { widget.core.draw_art(mut out, key, rect, art, widget.core.ArtStyle { radius }, cx) }
+        .Trimmed { rect, art } => put_trimmed(mut out, key, rect, art, cx)
+        .Line { from, to, width, colour } => out.line(key, from, to, width, colour)
+        .Sector { centre, radius, angles, colour } => out.sector(key, centre, (0.0, radius), angles, 0.0, colour)
+        .Text { origin, line, ink } => out.text(key, origin, line, ink)
+        .Icon { rect, icon, ink } => widget.core.draw_icon(mut out, key, rect, icon, ink, cx)
+    }
+}
+priv fn put_trimmed(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C64 } {
+    if widget.core.draw_trimmed(mut out, key, rect, art, 1.0, cx) { return }
+    if art.why_missing() is .Some(_) { widget.core.draw_unrecorded(mut out, key, rect, cx) } else { widget.core.draw_stand_in(mut out, key, rect, cx) }
+}
+
+/// Whose pieces these are, as part of their keys: those of the row itself, of its focused cell, the line beside a row that is
+/// held in sight, the rank, and else the number of a column.
+priv const ROW: u16 = 65535
+priv const CELL: u16 = 65534
+priv const GAP: u16 = 65533
+/// Numbers the pieces of a line. The count begins anew whenever the owner changes.
+priv struct PieceKeys { base: draw.marks.Key, last: u16, count: u32 }
+priv fn PieceKeys.next(mut keys: PieceKeys, tag: u16, piece: Piece) -> draw.marks.Key {
+    if tag != keys.last { keys.last = tag; keys.count = 0 }
+    keys.count += 1
+    keys.base.child((tag, piece.name(), keys.count))
+}
+
+/// A place that can be hit, on the slot of its line.
+@derive(Eq)
+pub struct Spot { pub key: draw.marks.Key, pub target: Target, pub rect: draw.marks.Rect }
+pub fn Spot.of(move target: Target, rect: draw.marks.Rect) -> Spot { Spot { key: target.key(), target, rect } }
+/// What a screen reader is told of a cell.
+@derive(Eq)
+pub struct CellWords { pub label: str, pub printed: str, pub spoken: str }
+/// A cell as it is drawn. `shown`: what of it is there, for scripts. `unshown`: pictures that cannot be shown. `is_partial`:
+/// something of it is not on the screen; `is_sub_whole`: the line under its name is there whole.
+pub struct CellDrawing { pub column: u64, pub is_pinned: bool, pub rect: draw.marks.Rect, pub pieces: Vec<Piece>, pub spots: Vec<Spot>, pub words: Option<CellWords>, pub shown: Vec<(Field, widget.family.Shown)>, pub unshown: Vec<(Field, str)>, pub is_partial: bool, pub is_sub_whole: bool }
+/// A line as it is drawn. `fixed` stays while the columns scroll, `scrolled` goes along. `collect`: its button and whether the row
+/// is on the list. `seen`: what of the row can be read, for its hover card. `rank`: its number, which changes places with nobody.
+pub struct LineDrawing {
+    pub fixed: Vec<(u16, Piece)> = []
+    pub scrolled: Vec<(u16, Piece)> = []
+    pub spots: Vec<Spot> = []
+    pub cells: Vec<CellDrawing> = []
+    pub name: str = ""
+    pub collect: Option<(draw.marks.Rect, bool)> = .None
+    pub seen: widget.core.Seen = widget.core.Seen.new()
+    pub shown: Vec<(Field, widget.family.Shown)> = []
+    pub rank: Option<Piece> = .None
+}
+/// Puts a line on the sheet, first shapes and then words, and makes its places ones that can be hit. `fixed` and `moving`: what is
+/// cut off beside the columns that stay and beside the others.
+pub fn LineDrawing.put(line: LineDrawing, mut out: draw.marks.Out, mut moves: widget.core.Moves, base: draw.marks.Key, gap: Option<Piece>, fixed: draw.marks.Rect, moving: draw.marks.Rect, is_ghost: bool, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let clip = out.clip(fixed)
+    let scrolled = out.clip(moving)
+    let keys = PieceKeys { base, last: ROW, count: 0 }
+    for is_text in [false, true] {
+        for is_pinned in [true, false] {
+            out.set_clip(if is_pinned { clip } else { scrolled })
+            for own in if is_pinned { line.fixed } else { line.scrolled } { if own.1.is_text() == is_text { let key = keys.next(own.0, own.1); own.1.put(mut out, mut moves, key, base, cx) } }
+            if is_pinned && !is_text { if gap is .Some(piece) { let key = keys.next(GAP, piece); piece.put(mut out, mut moves, key, base, cx) } }
+            for cell in line.cells {
+                if cell.is_pinned != is_pinned { continue }
+                for piece in cell.pieces { if piece.is_text() == is_text { let key = keys.next((cell.column + 1).to_u16(), piece); piece.put(mut out, mut moves, key, base, cx) } }
+            }
+        }
+    }
+    out.set_clip(clip)
+    if is_ghost { return }
+    for spot in line.spots { if !(spot.target is .Collect(_)) { out.hit(spot.key, spot.rect, .Named) } }
+    for cell in line.cells {
+        out.set_clip(if cell.is_pinned { clip } else { scrolled })
+        for spot in cell.spots { out.hit(spot.key, spot.rect, .Named) }
+    }
+    out.set_clip(clip)
+    for spot in line.spots { if spot.target is .Collect(_) { out.hit(spot.key, spot.rect, .Named) } }
+}

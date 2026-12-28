@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ModifierEntry {}
+
+pub const ModifierEntry.KEY: engine.memory.Field<ModifierEntry, u32> = engine.memory.Field { offset: 0x0 }
+pub const ModifierEntry.STRIDE: u64 = 0x10
+pub const ModifierEntry.VALUE: engine.memory.Field<ModifierEntry, i64> = engine.memory.Field { offset: 0x8 }

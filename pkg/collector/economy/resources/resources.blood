@@ -1,0 +1,201 @@
+/// Steel, oil and the like: which there are, what each country has and uses of them, and who sells to whom; and the equipment that is bought (Rust: the resources and purchases of `economy.rs`). The rest of
+/// the equipment market is told by `collector.observe.events.market`.
+///
+/// **What vouches for them:** nobody. The first three are looked at every hour, the purchases once a day, at 17 o'clock. When the resources themselves can't be read, the two tables that go by them can't either.
+///
+/// **Three kept pictures:** the resources, all trades, and what each country has (amounts.blood). The last two hold only for the same resources and the same countries.
+namespace collector.economy.resources
+
+pub const TABLES: [record.tables.Table; 4] = [.ResourceDefinitions, .CountryResources, .ResourceExchanges, .PurchaseContracts]
+pub struct ResourceTables {
+    pub definitions: collector.projection.Told<record.tables.domains.economy.ResourceDefinitionRow>
+    pub countries: collector.projection.Told<record.tables.domains.economy.CountryResourceRow>
+    pub exchanges: collector.projection.Told<record.tables.domains.economy.ResourceExchangeRow>
+    pub purchases: collector.projection.Told<record.tables.domains.economy.PurchaseContractRow>
+}
+
+pub struct Resources {
+    priv definitions: collector.economy.Found<engine.production.StrategicResourceRow>
+    priv countries: collector.economy.Found<engine.production.CountryResourcesRow>
+    priv exchanges: collector.economy.Found<engine.production.ResourceExchangeRow>
+    priv purchases: collector.economy.Found<engine.production.PurchaseContractRow>
+    priv held_definitions: collector.projection.Rows<record.tables.domains.economy.ResourceDefinitionRow>
+    priv held_countries: collector.projection.Rows<record.tables.domains.economy.CountryResourceRow>
+    priv held_exchanges: collector.projection.Rows<record.tables.domains.economy.ResourceExchangeRow>
+    priv held_purchases: collector.projection.Rows<record.tables.domains.economy.PurchaseContractRow>
+    priv kinds: collector.raw.Picture
+    priv amounts: Amounts
+    priv trades: collector.raw.Picture
+    /// Where the copy of each trade begins among the bytes of its picture, by the rows of `exchanges`, and whether these bytes are other ones than when the rows were made.
+    priv trade_places: Vec<u64>
+    priv are_trades_fresh: bool
+    priv roster: collector.economy.Roster
+    pub withheld: collector.memory.Withheld
+}
+pub fn Resources.each_picture(mut resources: Resources, visit: (mut collector.raw.Picture) -> ()) {
+    visit(mut resources.kinds)
+    visit(mut resources.amounts.picture)
+    visit(mut resources.trades)
+}
+/// The only piece of `kinds` and of `trades`, and the bit of each picture in a log.
+priv const ALL: u64 = 0
+const HERE: u32 = 1
+
+pub fn Resources.new() -> Resources {
+    Resources {
+        definitions: collector.economy.Found.nothing(), countries: collector.economy.Found.nothing(), exchanges: collector.economy.Found.nothing(), purchases: collector.economy.Found.nothing()
+        held_definitions: collector.projection.Rows.new(), held_countries: collector.projection.Rows.new(), held_exchanges: collector.projection.Rows.new(), held_purchases: collector.projection.Rows.new()
+        kinds: collector.raw.Picture.new("ResourceDefinitions"), amounts: Amounts.new(), trades: collector.raw.Picture.new("ResourceExchanges"), trade_places: [], are_trades_fresh: false, roster: collector.economy.Roster.nobody(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+const NO_DEFINITIONS: str = "resource descriptor census incomplete or inconsistent"
+
+/// Behind the closed gate. **Every hour** the resources, those of each country, and all exchanges are looked at. **At 17 o'clock** the contracts of the market besides.
+///
+/// Rust's walk over the countries also hands each to the observer of the market. Here `Market.look` reads the countries it needs itself.
+pub fn Resources.read(mut resources: Resources, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let game = at.game
+    if record.tables.Table.CountryResources.should_walk(at.hour, at.is_forced) {
+        let is_same = look_at_definitions(mut resources.kinds, mut resources.definitions, mut times, mut resources.withheld)
+        if !resources.roster.goes_on(game) || !is_same {
+            resources.amounts.forget()
+            resources.trades.forget()
+        }
+        if resources.definitions.end is .Rows(_) {
+            look_at_countries(mut resources.amounts, mut resources.countries, resources.definitions.rows, game, mut times, mut resources.withheld)
+            resources.are_trades_fresh = look_at_exchanges(mut resources.trades, mut resources.trade_places, mut resources.exchanges, resources.definitions.rows, resources.amounts.has_trades(), game, mut times, mut resources.withheld)
+        } else {
+            resources.amounts.forget()
+            resources.countries.refuse(NO_DEFINITIONS)
+            resources.exchanges.refuse(NO_DEFINITIONS)
+        }
+    }
+    if record.tables.Table.PurchaseContracts.should_walk(at.hour, at.is_forced) { read_purchases(mut resources.purchases, game, mut times, mut resources.withheld) }
+}
+/// Whether they are those of the hour before.
+priv fn look_at_definitions(mut picture: collector.raw.Picture, mut found: collector.economy.Found<engine.production.StrategicResourceRow>, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading } {
+    let before = found.rows.clone()
+    let seen = times.timed(.ResourceDefinitions) { mut _inner => picture.piece(ALL) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            found.rows.clear()
+            withheld.reading(.ResourceDefinitions, { => let read = try engine.production.StrategicResource.walk(mut found.rows); found.ends(read) })
+            log.add(collector.raw.Noted.taken())
+            if found.end is .Unavailable(_) { log.fail_tables(HERE) }
+        }
+    } }
+    seen == .Same || found.rows == before
+}
+priv fn read_purchases(mut found: collector.economy.Found<engine.production.PurchaseContractRow>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.PurchaseContracts) { mut _inner => withheld.reading(.PurchaseContracts, { => let read = try engine.production.PurchaseContract.walk(game, mut found.rows); found.ends(read) }) }
+}
+priv fn look_at_countries(mut amounts: Amounts, mut found: collector.economy.Found<engine.production.CountryResourcesRow>, definitions: [engine.production.StrategicResourceRow], game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let went = times.timed(.CountryResources) { mut _inner => withheld.reading(.CountryResources, { => try amounts.look(game, definitions.len()) }) }
+    if went is .Ok(_) { return }
+    // The reader itself says what is wrong, and whether it is.
+    amounts.forget()
+    read_countries(mut found, definitions, game, mut times, mut withheld)
+}
+priv fn read_countries(mut found: collector.economy.Found<engine.production.CountryResourcesRow>, definitions: [engine.production.StrategicResourceRow], game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.CountryResources) { mut _inner => withheld.reading(.CountryResources, { => let read = try engine.production.CountryResources.walk(game, definitions, mut found.rows); found.ends(read) }) }
+}
+/// All trades are one piece: who buys what from whom is looked at, and how much of it arrives is only taken. Where nobody buys, and that is known, there is nothing to look at. True when only bytes have changed that go into the rows, which `bring_trades`
+/// sees to once the gate is open.
+priv fn look_at_exchanges(
+    mut picture: collector.raw.Picture, mut places: Vec<u64>, mut found: collector.economy.Found<engine.production.ResourceExchangeRow>, definitions: [engine.production.StrategicResourceRow], has_trades: bool, game: u64, mut times: collector.timing.TableTimes
+    mut withheld: collector.memory.Withheld
+) -> bool needs { collector.core.Reading } {
+    if !has_trades {
+        found.rows.clear()
+        found.end = .Rows(0)
+        return false
+    }
+    let seen = picture.piece(ALL) { mut log =>
+        let noted = provide { engine.memory.Memory.Noting() } {
+            read_exchanges(mut found, definitions, game, mut times, mut withheld)
+            collector.raw.Noted.taken()
+        }
+        keep_trades(mut log, noted, mut places)
+        if found.end != .Rows(places.len()) { log.fail_tables(HERE) }
+    }
+    seen == .Fresh
+}
+/// Keeps what the reader has read, and of each trade as looked at only what leads on.
+priv fn keep_trades(mut log: collector.raw.Log, noted: collector.raw.Log, mut places: Vec<u64>) needs { engine.memory.Memory, exe.sites.Sites } {
+    places.clear()
+    let bytes = noted.bytes()
+    for span in noted.spans() {
+        let read = bytes[span.start.to_u64()..(span.start + span.length).to_u64()]
+        if !engine.production.ResourceExchange.is_one(read) {
+            log.keep(span.address, read)
+            continue
+        }
+        places.push(log.take(span.address, engine.production.ResourceExchange.BYTES, HERE) ?? 0)
+        let _ = engine.production.ResourceExchange.look_at(span.address) { address, width => match width {
+            8 => log.read<u64>(address, HERE).is_some()
+            4 => log.read<u32>(address, HERE).is_some()
+            _ => log.read<u8>(address, HERE).is_some()
+        } }
+    }
+}
+/// The gate is open: brings the rows of the trades to the hour.
+fn Resources.bring_trades(mut resources: Resources) {
+    if !std.mem.replace(mut resources.are_trades_fresh, false) || !(resources.exchanges.end is .Rows(_)) { return }
+    let went = try resources.renew_trades()
+    if went is .Err(refused) {
+        resources.trades.forget()
+        resources.exchanges.refuse(refused.why)
+    }
+}
+priv fn Resources.renew_trades(mut resources: Resources) fails { engine.memory.Refused } {
+    let bytes = resources.trades.bytes(ALL)?
+    for i in 0..resources.trade_places.len() { resources.exchanges.rows[i].renew(bytes[resources.trade_places[i]..resources.trade_places[i] + engine.production.ResourceExchange.BYTES]) }
+}
+priv fn read_exchanges(mut found: collector.economy.Found<engine.production.ResourceExchangeRow>, definitions: [engine.production.StrategicResourceRow], game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.ResourceExchanges) { mut _inner => withheld.reading(.ResourceExchanges, { => let read = try engine.production.ResourceExchange.walk(game, definitions, mut found.rows); found.ends(read) }) }
+}
+
+pub fn Resources.tell(mut resources: Resources, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ResourceTables needs { collector.core.Afterwards } {
+    let tables = ResourceTables { definitions: .NotRead, countries: .NotRead, exchanges: .NotRead, purchases: .NotRead }
+    if record.tables.Table.CountryResources.should_walk(at.hour, at.is_forced) {
+        tables.definitions = collector.economy.tell_found(mut resources.held_definitions, stretch.at(.ResourceDefinitions, at.hour), resources.definitions) { one =>
+            record.tables.domains.economy.ResourceDefinitionRow { id: one.id, token: one.token, active: one.active, factory_cost: one.factory_cost }
+        }
+        resources.amounts.bring(mut resources.countries, resources.definitions.rows)
+        tables.countries = collector.economy.tell_found(mut resources.held_countries, stretch.at(.CountryResources, at.hour), resources.countries) { one =>
+            record.tables.domains.economy.CountryResourceRow {
+                country: one.country, resource: one.resource, produced: one.produced, adjustment: one.adjustment, imported: one.imported, used: one.used, special_total: one.special_total
+                production_demand: one.production_demand, to_export: one.to_export, base_export: one.base_export, exported: one.exported
+            }
+        }
+        resources.bring_trades()
+        tables.exchanges = collector.economy.tell_found(mut resources.held_exchanges, stretch.at(.ResourceExchanges, at.hour), resources.exchanges) { one =>
+            record.tables.domains.economy.ResourceExchangeRow {
+                id: one.id, exporter: one.exporter, importer: one.importer, resource: one.resource, import_ordinal: one.import_ordinal, export_ordinal: one.export_ordinal
+                convoys_assigned: one.convoys_assigned, convoys_required: one.convoys_required, efficiency_a: one.efficiency_a, efficiency_b: one.efficiency_b, delivered: one.delivered
+                required_factories: one.required_factories, assigned_factories: one.assigned_factories, no_trade_influence: one.no_trade_influence, no_resources: one.no_resources
+            }
+        }
+    }
+    if record.tables.Table.PurchaseContracts.should_walk(at.hour, at.is_forced) {
+        tables.purchases = collector.economy.tell_found(mut resources.held_purchases, stretch.at(.PurchaseContracts, at.hour), resources.purchases) { one =>
+            record.tables.domains.economy.PurchaseContractRow {
+                id: one.id, seller: one.seller, buyer: one.buyer, speed: one.speed, convoys_assigned: one.convoys_assigned, convoys_total: one.convoys_total, route_efficiency_sum_raw: one.route_efficiency_sum_raw
+                route_days: one.route_days, factory_cic_progress_raw: one.factory_cic_progress_raw, equipment_transfer_progress_raw: one.equipment_transfer_progress_raw, collected_raw: one.collected_raw
+                completed_deliveries: one.completed_deliveries
+            }
+        }
+    }
+    tables
+}
+pub fn Resources.settled(mut resources: Resources) { }
+pub fn Resources.forget(mut resources: Resources) {
+    resources.amounts.forget()
+    resources.held_definitions.forget()
+    resources.held_countries.forget()
+    resources.held_exchanges.forget()
+    resources.held_purchases.forget()
+}

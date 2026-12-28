@@ -1,0 +1,576 @@
+/// Eras that no picture is near lie packed, in a third of the memory. An hour needs its era open, so whoever holds many opens those around a drag beside
+/// the pictures (`map.hour.History.open_near`). Who jumps to an hour of one opens the stretch that has it, some thousand changes out of a hundred thousand
+/// (`Era.opened_at`).
+///
+/// What follows from the rest is left out, and what is left is told as differences: a full state is the one before it with the changes in between; a
+/// row's next cell mostly has the next code, for the cells of an epoch are numbered row by row; and the value of a code is near that of the one before.
+/// The bytes of such numbers lie sorted, all lowest ones first, so that the many that are 0 stand together.
+namespace record.held
+
+/// How many items each list has while the era lies open.
+@derive(Copy)
+priv struct Sizes {
+    narrow: u64 = 0
+    wide: u64 = 0
+    moves: u64 = 0
+    from: u64 = 0
+    steps: u64 = 0
+    hours: u64 = 0
+    states: u64 = 0
+    small: u64 = 0
+    large: u64 = 0
+    ends: u64 = 0
+    heap: u64 = 0
+}
+
+/// Some blocks one behind the other that open without the others: from this one on, and where they end among the packed bytes.
+@derive(Copy)
+priv struct Stretch {
+    block: u32
+    end: u32
+    groups: u32
+    changes: u32
+}
+
+/// A stretch ends with the block that brings it to so many changes. One of them opens in some 0.1 ms, and shorter ones take more memory.
+pub const STRETCH_CHANGES: u64 = 16_384
+
+/// An era as it lies packed: what is told by the hour, and the book. Both are empty when it was never packed.
+pub struct Packed {
+    /// Row by row it is one piece without a stretch.
+    priv cells: Vec<u8> = []
+    priv stretches: Vec<Stretch> = []
+    priv book: Vec<u8> = []
+    priv sizes: Sizes = Sizes {}
+    /// Whether it was tried in vain, because a damaged file told the era in another way than we do. Nobody tries again.
+    priv stays_open: bool = false
+}
+
+fn Packed.memory(packed: Packed) -> u64 { packed.cells.len() + 16 * packed.stretches.len() + packed.book.len() }
+
+/// Smaller ones stay open: there are thousands of them, and all together they take less than what tells of them.
+pub const LEAST_PACKED: u64 = 2_048
+
+/// Packs eras, and keeps its room from one to the next.
+pub linear struct Folder {
+    packer: codec.zstd.Packer
+    least: u64
+    stretch: u64
+    priv raw: Vec<u8>
+    priv now: Vec<u16>
+    priv first: Vec<u32>
+    priv gaps: Vec<u32>
+    priv codes: Vec<u32>
+    priv hours: Vec<u32>
+    priv counts: Vec<u32>
+}
+
+/// `least`: eras that take fewer bytes stay open (`LEAST_PACKED`). `stretch`: how many changes a stretch has at least (`STRETCH_CHANGES`).
+pub fn Folder.open(least: u64, stretch: u64) -> Folder needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    Folder { packer: codec.zstd.Packer.new(.Light), least, stretch, raw: [], now: [], first: [], gaps: [], codes: [], hours: [], counts: [] }
+}
+
+pub fn Folder.close(move folder: Folder) needs { codec.zstd.Library } {
+    let Folder { .. } = move folder
+}
+
+/// Opens eras, and keeps its room from one to the next.
+pub linear struct Unfolder {
+    unpacker: codec.zstd.Unpacker
+    priv raw: Vec<u8>
+    priv now: Vec<u16>
+}
+
+pub fn Unfolder.open() -> Unfolder needs { codec.zstd.Library } { Unfolder { unpacker: codec.zstd.Unpacker.new(), raw: [], now: [] } }
+
+pub fn Unfolder.close(move unfolder: Unfolder) needs { codec.zstd.Library } {
+    let Unfolder { .. } = move unfolder
+}
+
+pub fn Era.is_open(era: Era) -> bool { !era.is_closed }
+
+/// Whether it lies packed as well, so that `close` gives its memory back.
+pub fn Era.is_packed(era: Era) -> bool { !era.packed.cells.is_empty() }
+
+/// Whether an open era has to be packed before it can be closed: it is large enough for that (`LEAST_PACKED`), and nobody has done it yet.
+pub fn Era.is_unpacked(era: Era, least: u64) -> bool { !era.is_closed && !era.is_packed() && !era.packed.stays_open && era.open_memory() >= least }
+
+/// How many bytes opening a closed era takes in memory. 0 when it is already open.
+pub fn Era.open_bytes(era: Era) -> u64 {
+    if era.is_open() { return 0 }
+    let sizes = era.packed.sizes
+    16 * era.blocks.len() + sizes.narrow + 2 * sizes.wide + 2 * sizes.moves + 4 * sizes.from + sizes.steps + 4 * sizes.hours + sizes.book_bytes()
+}
+
+/// How many bytes packing an open era takes besides what it already holds. 0 when it is already packed or closed.
+pub fn Era.pack_bytes(era: Era) -> u64 {
+    if !era.is_open() || era.is_packed() || era.packed.stays_open { return 0 }
+    era.open_memory()
+}
+
+/// Packs an open era, which stays open. One that is small, or that a damaged file told in another way than we do, is not packed.
+pub fn Era.pack(mut era: Era, mut folder: Folder) needs { codec.zstd.Library } fails { codec.zstd.Refused } { if era.is_unpacked(folder.least) { era.packed = era.packing(mut folder)? } }
+
+/// The packed form of an open era, for `Era.take_packed`: beside the pictures that read it.
+pub fn Era.packing(era: Era, mut folder: Folder) -> Packed needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let (cells, stretches): (Vec<u8>, Vec<Stretch>) = ([], [])
+    if era.is_by_row() {
+        folder.raw.clear()
+        put_steps(mut folder.raw, era.by_row.from)
+        folder.raw.append_copy(era.by_row.steps)
+        put_numbers(mut folder.raw, era.by_row.hours)
+        folder.packer.pack(folder.raw, mut cells)?
+    } else if !folder.pack_stretches(era, mut cells, mut stretches)? { return Packed { stays_open: true } }
+    let sizes = Sizes {
+        narrow: era.narrow.len(), wide: era.wide.len(), moves: era.moves.len()
+        from: era.by_row.from.len(), steps: era.by_row.steps.len(), hours: era.by_row.hours.len()
+        states: era.book.states.len(), small: era.book.small.len(), large: era.book.large.len(), ends: era.book.values.ends.len(), heap: era.book.values.heap.len()
+    }
+    folder.raw.clear()
+    era.book.put_down(mut folder.raw)
+    let book: Vec<u8> = []
+    folder.packer.pack(folder.raw, mut book)?
+    Packed { cells: exactly(cells), stretches: exactly(stretches), book: exactly(book), sizes }
+}
+pub fn Era.take_packed(mut era: Era, move packed: Packed) { era.packed = packed }
+
+/// Lets go of what lies packed as well, and gives it back, for it takes a while to drop.
+pub fn Era.closed(mut era: Era) -> Era {
+    let gone = era.empty()
+    if era.is_open() && era.is_packed() { era.take_open(mut gone) }
+    gone
+}
+
+/// The same era without anything in it.
+priv fn Era.empty(era: Era) -> Era {
+    Era { first: era.first, last: era.last, rows: era.rows, changes: era.changes, book: Book.nothing(), origin: era.origin, shape: era.shape, blocks: [], narrow: [], wide: [], moves: [], by_row: RowSteps { from: [], steps: [], hours: [] }, is_closed: true }
+}
+
+/// The same era, open. It has no packed form.
+pub fn Era.opened(era: Era, mut unfolder: Unfolder) -> Era needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let out = era.empty()
+    out.blocks = era.blocks.clone()
+    out.is_closed = false
+    if era.is_open() {
+        out.narrow = era.narrow.clone()
+        out.wide = era.wide.clone()
+        out.moves = era.moves.clone()
+        out.by_row = era.by_row.clone()
+        out.book = era.book.clone()
+        return out
+    }
+    let sizes = era.packed.sizes
+    if era.is_by_row() { out.by_row = era.open_rows(mut unfolder)? } else {
+        out.narrow = Vec.filled(sizes.narrow, 0u8)
+        out.wide = Vec.filled(sizes.wide, 0u16)
+        out.moves = Vec.filled(sizes.moves, 0u16)
+        for at in 0..era.packed.stretches.len() { era.open_stretch(at, mut out, mut unfolder)? }
+    }
+    out.book = era.open_book(mut unfolder)?
+    out
+}
+
+/// The hours that `opened_at` opens for this one.
+pub fn Era.stretch_at(era: Era, hour: i32) -> (i32, i32) {
+    let count = era.packed.stretches.len()
+    if era.is_open() || count == 0 { return (era.first, era.last) }
+    let at = era.stretch_of(hour)
+    (if at == 0 { era.first } else { era.blocks[era.packed.stretches[at].block.to_u64()].first }, if at + 1 == count { era.last } else { era.blocks[era.packed.stretches[at + 1].block.to_u64()].first - 1 })
+}
+priv fn Era.stretch_of(era: Era, hour: i32) -> u64 {
+    let at: u64 = 0
+    while at + 1 < era.packed.stretches.len() && era.blocks[era.packed.stretches[at + 1].block.to_u64()].first <= hour { at += 1 }
+    at
+}
+
+/// The same era, open for the hours of `stretch_at` alone, with the whole book. Its blocks have the numbers that they have in the era. `known` is what the caller has open of this
+/// era already, or nothing.
+pub fn Era.opened_at(era: Era, hour: i32, mut known: Vec<Era>, mut unfolder: Unfolder) -> Era needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    if era.is_open() || era.is_by_row() { return era.opened(mut unfolder)? }
+    let at = era.stretch_of(hour)
+    let out = era.empty()
+    out.blocks = era.blocks.clone()
+    out.is_closed = false
+    let (from, until) = (era.packed.stretches[at].block.to_u64(), if at + 1 < era.packed.stretches.len() { era.packed.stretches[at + 1].block.to_u64() } else { era.blocks.len() })
+    let (state, moves) = (era.blocks[from].state, era.blocks[from].from)
+    let sizes = era.packed.sizes
+    let (states, ends) = if until < era.blocks.len() { (era.blocks[until].state, era.blocks[until].from) } else { ((sizes.narrow + sizes.wide).to_u32(), sizes.moves.to_u32()) }
+    for block in from..until {
+        out.blocks[block].state -= state
+        out.blocks[block].from -= moves
+    }
+    // Where the last of them ends.
+    if until < era.blocks.len() { out.blocks[until].from = ends - moves }
+    if sizes.wide == 0 { out.narrow = Vec.filled((states - state).to_u64(), 0u8) } else { out.wide = Vec.filled((states - state).to_u64(), 0u16) }
+    out.moves = Vec.filled((ends - moves).to_u64(), 0u16)
+    era.open_stretch(at, mut out, mut unfolder)?
+    if known.is_empty() { out.book = era.open_book(mut unfolder)? } else { std.mem.swap(mut out.book, mut known[0].book) }
+    out
+}
+
+priv fn Era.open_rows(era: Era, mut unfolder: Unfolder) -> RowSteps needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let sizes = era.packed.sizes
+    unfolder.unpack(era.packed.cells, 4 * sizes.from + sizes.steps + 4 * sizes.hours)?
+    let (raw, at) = (unfolder.raw.view_of(), 0u64)
+    let from = take_steps(raw, mut at, sizes.from)
+    let steps = exactly(raw[at..at + sizes.steps])
+    at += sizes.steps
+    RowSteps { from, steps, hours: take_numbers(raw, mut at, sizes.hours) }
+}
+
+priv fn Era.open_book(era: Era, mut unfolder: Unfolder) -> Book needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    unfolder.unpack(era.packed.book, era.packed.sizes.book_bytes())?
+    Book.taken_from(unfolder.raw, era.packed.sizes)
+}
+
+/// Takes over what another one of the same era has open. That one gets what was open here.
+pub fn Era.take_open(mut era: Era, mut open: Era) {
+    std.mem.swap(mut era.narrow, mut open.narrow)
+    std.mem.swap(mut era.wide, mut open.wide)
+    std.mem.swap(mut era.moves, mut open.moves)
+    std.mem.swap(mut era.by_row, mut open.by_row)
+    std.mem.swap(mut era.book, mut open.book)
+    std.mem.swap(mut era.is_closed, mut open.is_closed)
+}
+
+priv fn Unfolder.unpack(mut unfolder: Unfolder, stored: [u8], bytes: u64) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    if unfolder.raw.len() < bytes { unfolder.raw = Vec.filled(bytes, 0u8) }
+    if unfolder.unpacker.unpack(stored, mut unfolder.raw.slice_mut(0, bytes))? != bytes { fail codec.zstd.Refused { why: "an era has another length than it was packed with" } }
+}
+
+/// How many bytes the row of a change takes.
+priv fn gap_bytes(shape: Shape) -> u64 { if shape is .Triples { 4 } else { 2 } }
+
+priv fn Sizes.book_bytes(sizes: Sizes) -> u64 { sizes.states + 4 * sizes.small + 8 * sizes.large + 4 * sizes.ends + sizes.heap }
+
+/// How far a code is from the one that is expected behind `before`, small in both directions.
+@inline
+@overflow(wrap)
+priv fn code_step(before: u16, code: u16) -> u16 {
+    let step = code - before - 1
+    step << 1 ^ (if step >= 0x8000 { 0xffff } else { 0 })
+}
+@inline
+@overflow(wrap)
+priv fn code_after(before: u16, told: u16) -> u16 { before + 1 + (told >> 1 ^ (0 - (told & 1))) }
+
+/// The code of a row at the beginning of a block.
+@inline
+priv fn Era.state_code(era: Era, at: u64) -> u16 { if era.wide.is_empty() { era.narrow[at].to_u16() } else { era.wide[at] } }
+
+/// Packs an era block by block, some of them at a time. False when a full state is another one than the changes lead to, or a row stands before the last one of its
+/// group: then it could not be told back.
+priv fn Folder.pack_stretches(mut folder: Folder, era: Era, mut cells: Vec<u8>, mut stretches: Vec<Stretch>) -> bool needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    folder.now = Vec.filled(era.rows.to_u64(), 0u16)
+    let begins: u64 = 0
+    for at in 0..era.blocks.len() {
+        let block = era.blocks[at]
+        let (state, rows) = (block.state.to_u64(), block.rows.to_u64())
+        for row in 0..rows {
+            let code = era.state_code(state + row)
+            if at == 0 { folder.now[row] = code } else if folder.now[row] != code { return false }
+        }
+        for row in rows..folder.now.len() { if folder.now[row] != 0 { return false } }
+        if at == begins { folder.begin_stretch(rows) }
+        let until = if at + 1 < era.blocks.len() { era.blocks[at + 1].from.to_u64() } else { era.moves.len() }
+        if !folder.tell_block(era.shape, era.moves.view_of()[block.from.to_u64()..until]) { return false }
+        if folder.codes.len() < folder.stretch && at + 1 < era.blocks.len() { continue }
+        folder.raw.clear()
+        put_planes(mut folder.raw, folder.first, 2)
+        put_planes(mut folder.raw, folder.hours, 2)
+        put_planes(mut folder.raw, folder.counts, 2)
+        put_planes(mut folder.raw, folder.gaps, gap_bytes(era.shape))
+        put_planes(mut folder.raw, folder.codes, 2)
+        folder.packer.pack(folder.raw, mut cells)?
+        stretches.push(Stretch { block: begins.to_u32(), end: cells.len().to_u32(), groups: folder.hours.len().to_u32(), changes: folder.codes.len().to_u32() })
+        begins = at + 1
+    }
+    true
+}
+
+/// Notes the full state that a stretch begins with.
+priv fn Folder.begin_stretch(mut folder: Folder, rows: u64) {
+    folder.first.clear()
+    folder.gaps.clear()
+    folder.codes.clear()
+    folder.hours.clear()
+    folder.counts.clear()
+    let before: u16 = 0
+    for row in 0..rows {
+        folder.first.push(code_step(before, folder.now[row]).to_u32())
+        before = folder.now[row]
+    }
+}
+
+priv fn Folder.tell_block(mut folder: Folder, shape: Shape, moves: [u16]) -> bool {
+    let (at, hour): (u64, u16) = (0, 0)
+    let bits: u32 = if shape is .Packed { bits } { bits.to_u32() } else { 0 }
+    let (mask, far): (u32, u32) = ((1u32 << bits) - 1, 0xffffu32 >> bits)
+    while at < moves.len() {
+        folder.hours.push((moves[at] - hour).to_u32())
+        hour = moves[at]
+        let count = moves[at + 1].to_u64()
+        folder.counts.push(count.to_u32())
+        at += 2
+        let next: u32 = 0
+        for _ in 0..count {
+            let (row, code): (u32, u16) = (0, 0)
+            match shape {
+                .Packed { .. } => {
+                    let word = moves[at].to_u32()
+                    at += 1
+                    code = (word & mask).to_u16()
+                    if word >> bits == far {
+                        row = moves[at].to_u32()
+                        at += 1
+                    } else { row = next + (word >> bits) }
+                }
+                .Pairs => {
+                    row = moves[at].to_u32()
+                    code = moves[at + 1]
+                    at += 2
+                }
+                .Triples => {
+                    row = moves[at].to_u32() | moves[at + 1].to_u32() << 16
+                    code = moves[at + 2]
+                    at += 3
+                }
+                .ByRow => return false
+            }
+            if row < next { return false }
+            folder.gaps.push(row - next)
+            next = row + 1
+            folder.codes.push(code_step(folder.now[row.to_u64()], code).to_u32())
+            folder.now[row.to_u64()] = code
+        }
+    }
+    true
+}
+
+/// Writes the states and changes of a stretch into `out`, whose blocks say where.
+priv fn Era.open_stretch(era: Era, number: u64, mut out: Era, mut unfolder: Unfolder) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let own = era.packed.stretches[number]
+    let begins = if number == 0 { 0u64 } else { era.packed.stretches[number - 1].end.to_u64() }
+    let until = if number + 1 < era.packed.stretches.len() { era.packed.stretches[number + 1].block.to_u64() } else { era.blocks.len() }
+    let (first, groups, count, width) = (era.blocks[own.block.to_u64()].rows.to_u64(), own.groups.to_u64(), own.changes.to_u64(), gap_bytes(era.shape))
+    unfolder.unpack(era.packed.cells.view_of()[begins..own.end.to_u64()], 2 * first + 4 * groups + (width + 2) * count)?
+    let raw = unfolder.raw.view_of()
+    if unfolder.now.len() < era.rows.to_u64() { unfolder.now = Vec.filled(era.rows.to_u64(), 0u16) }
+    let now = unfolder.now.slice_mut(0, era.rows.to_u64())
+    let before: u16 = 0
+    for row in 0..first {
+        before = code_after(before, raw[row].to_u16() | raw[first + row].to_u16() << 8)
+        now[row] = before
+    }
+    for row in first..now.len() { now[row] = 0 }
+    let from = 2 * first
+    let changes = from + 4 * groups
+    let told = Told {
+        hours: (raw[from..from + groups], raw[from + groups..from + 2 * groups]), counts: (raw[from + 2 * groups..from + 3 * groups], raw[from + 3 * groups..changes])
+        gaps: raw[changes..changes + width * count], codes: raw[changes + width * count..changes + (width + 2) * count], count
+    }
+    let (group, change): (u64, u64) = (0, 0)
+    for at in own.block.to_u64()..until {
+        let block = out.blocks[at]
+        out.put_state(block, now)
+        let end = if at + 1 < out.blocks.len() { out.blocks[at + 1].from.to_u64() } else { out.moves.len() }
+        let moves = out.moves.slice_mut(block.from.to_u64(), end)
+        let (place, hour): (u64, u16) = (0, 0)
+        while place < moves.len() {
+            hour += told.hours.0[group].to_u16() | told.hours.1[group].to_u16() << 8
+            let many = told.counts.0[group].to_u16() | told.counts.1[group].to_u16() << 8
+            moves[place] = hour
+            moves[place + 1] = many
+            place += 2
+            match era.shape {
+                .Packed { bits } => { place = told.put_packed(change, many.to_u64(), bits.to_u32(), place, mut moves, mut now) }
+                .Pairs => { place = told.put_pairs(change, many.to_u64(), place, mut moves, mut now) }
+                .Triples => { place = told.put_triples(change, many.to_u64(), place, mut moves, mut now) }
+                .ByRow => ()
+            }
+            change += many.to_u64()
+            group += 1
+        }
+    }
+}
+
+/// The full state of a block, as the cells stand when it begins.
+priv fn Era.put_state(mut era: Era, block: Block, now: [u16]) {
+    let (from, rows) = (block.state.to_u64(), block.rows.to_u64())
+    if era.wide.is_empty() {
+        let out = era.narrow.slice_mut(from, from + rows)
+        for row in 0..rows { out[row] = now[row].to_u8() }
+    } else {
+        let out = era.wide.slice_mut(from, from + rows)
+        for row in 0..rows { out[row] = now[row] }
+    }
+}
+
+/// The groups and changes of an era as steps, the bytes of each kind sorted.
+@derive(Copy)
+priv struct Told {
+    hours: ([u8], [u8])
+    counts: ([u8], [u8])
+    gaps: [u8]
+    codes: [u8]
+    count: u64
+}
+
+priv fn Told.put_packed(told: Told, first: u64, count: u64, bits: u32, place: u64, mut moves: [u16], mut now: [u16]) -> u64 {
+    let far = 0xffffu32 >> bits
+    let (low, high) = (told.gaps[first..first + count], told.gaps[told.count + first..told.count + first + count])
+    let (least, most) = (told.codes[first..first + count], told.codes[told.count + first..told.count + first + count])
+    let (at, next): (u64, u32) = (place, 0)
+    for i in 0..count {
+        let gap = low[i].to_u32() | high[i].to_u32() << 8
+        let row = next + gap
+        next = row + 1
+        let code = code_after(now[row.to_u64()], least[i].to_u16() | most[i].to_u16() << 8)
+        now[row.to_u64()] = code
+        if gap < far {
+            moves[at] = (gap << bits | code.to_u32()).to_u16()
+            at += 1
+        } else {
+            moves[at] = (far << bits | code.to_u32()).to_u16()
+            moves[at + 1] = row.to_u16()
+            at += 2
+        }
+    }
+    at
+}
+
+priv fn Told.put_pairs(told: Told, first: u64, count: u64, place: u64, mut moves: [u16], mut now: [u16]) -> u64 {
+    let (low, high) = (told.gaps[first..first + count], told.gaps[told.count + first..told.count + first + count])
+    let (least, most) = (told.codes[first..first + count], told.codes[told.count + first..told.count + first + count])
+    let next: u32 = 0
+    for i in 0..count {
+        let row = next + (low[i].to_u32() | high[i].to_u32() << 8)
+        next = row + 1
+        let code = code_after(now[row.to_u64()], least[i].to_u16() | most[i].to_u16() << 8)
+        now[row.to_u64()] = code
+        moves[place + 2 * i] = row.to_u16()
+        moves[place + 2 * i + 1] = code
+    }
+    place + 2 * count
+}
+
+priv fn Told.put_triples(told: Told, first: u64, count: u64, place: u64, mut moves: [u16], mut now: [u16]) -> u64 {
+    let (at, next): (u64, u32) = (place, 0)
+    for i in first..first + count {
+        let row = next + number_at(told.gaps, told.count, i)
+        next = row + 1
+        let code = code_after(now[row.to_u64()], told.codes[i].to_u16() | told.codes[told.count + i].to_u16() << 8)
+        now[row.to_u64()] = code
+        moves[at] = (row & 0xffff).to_u16()
+        moves[at + 1] = (row >> 16).to_u16()
+        moves[at + 2] = code
+        at += 3
+    }
+    at
+}
+
+/// A number of four bytes whose bytes lie `count` apart.
+@inline
+priv fn number_at(bytes: [u8], count: u64, at: u64) -> u32 { bytes[at].to_u32() | bytes[count + at].to_u32() << 8 | bytes[2 * count + at].to_u32() << 16 | bytes[3 * count + at].to_u32() << 24 }
+
+/// The lowest bytes of all numbers, then the next ones, so many of each.
+priv fn put_planes(mut out: Vec<u8>, numbers: [u32], bytes: u64) {
+    let (from, count) = (out.len(), numbers.len())
+    out.resize_u8(from + bytes * count, 0)
+    for part in 0..bytes {
+        let plane = out.slice_mut(from + part * count, from + (part + 1) * count)
+        let shift = 8 * part.to_u32()
+        for at in 0..count { plane[at] = (numbers[at] >> shift & 0xff).to_u8() }
+    }
+}
+
+/// Numbers that never fall, as the steps between them.
+priv fn put_steps(mut out: Vec<u8>, numbers: [u32]) {
+    let (steps, before): (Vec<u32>, u32) = (Vec.with_capacity(numbers.len()), 0)
+    for number in numbers {
+        steps.push(number - before)
+        before = number
+    }
+    put_planes(mut out, steps, 4)
+}
+priv fn take_steps(raw: [u8], mut at: u64, count: u64) -> Vec<u32> {
+    let bytes = raw[at..at + 4 * count]
+    at += 4 * count
+    let (out, sum) = (Vec.filled(count, 0u32), 0u32)
+    for i in 0..count {
+        sum += number_at(bytes, count, i)
+        out[i] = sum
+    }
+    out
+}
+
+/// Numbers that go up and down, as steps that are small in both directions.
+@overflow(wrap)
+priv fn put_numbers(mut out: Vec<u8>, numbers: [i32]) {
+    let (steps, before): (Vec<u32>, u32) = (Vec.with_capacity(numbers.len()), 0)
+    for number in numbers {
+        let step = number.to_u32() - before
+        steps.push(step << 1 ^ (if step >= 0x8000_0000 { 0xffff_ffff } else { 0 }))
+        before = number.to_u32()
+    }
+    put_planes(mut out, steps, 4)
+}
+@overflow(wrap)
+priv fn take_numbers(raw: [u8], mut at: u64, count: u64) -> Vec<i32> {
+    let bytes = raw[at..at + 4 * count]
+    at += 4 * count
+    let (out, sum) = (Vec.filled(count, 0i32), 0u32)
+    let (one, two, three, four) = (bytes[0..count], bytes[count..2 * count], bytes[2 * count..3 * count], bytes[3 * count..4 * count])
+    for i in 0..count {
+        let told = one[i].to_u32() | two[i].to_u32() << 8 | three[i].to_u32() << 16 | four[i].to_u32() << 24
+        sum = sum + (told >> 1 ^ (0 - (told & 1)))
+        out[i] = sum.to_i32()
+    }
+    out
+}
+
+/// The same for those that need eight bytes.
+@overflow(wrap)
+priv fn put_large(mut out: Vec<u8>, numbers: [i64]) {
+    let (low, high, before): (Vec<u32>, Vec<u32>, u64) = (Vec.with_capacity(numbers.len()), Vec.with_capacity(numbers.len()), 0)
+    for number in numbers {
+        let step = number.to_u64() - before
+        let told = step << 1 ^ (if step >= 0x8000_0000_0000_0000 { 0xffff_ffff_ffff_ffff } else { 0 })
+        low.push((told & 0xffff_ffff).to_u32())
+        high.push((told >> 32).to_u32())
+        before = number.to_u64()
+    }
+    put_planes(mut out, low, 4)
+    put_planes(mut out, high, 4)
+}
+@overflow(wrap)
+priv fn take_large(raw: [u8], mut at: u64, count: u64) -> Vec<i64> {
+    let (low, high) = (raw[at..at + 4 * count], raw[at + 4 * count..at + 8 * count])
+    at += 8 * count
+    let (out, sum) = (Vec.filled(count, 0i64), 0u64)
+    for i in 0..count {
+        let told = number_at(low, count, i).to_u64() | number_at(high, count, i).to_u64() << 32
+        sum = sum + (told >> 1 ^ (0 - (told & 1)))
+        out[i] = sum.to_i64()
+    }
+    out
+}
+
+/// Appends all that a book holds.
+priv fn Book.put_down(book: Book, mut out: Vec<u8>) {
+    for state in book.states { out.push(match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 }) }
+    put_numbers(mut out, book.small)
+    put_large(mut out, book.large)
+    put_steps(mut out, book.values.ends)
+    out.append_copy(book.values.heap)
+}
+priv const STATES: [record.file.State; 4] = [record.file.State.Value, record.file.State.Missing, record.file.State.Unrecorded, record.file.State.Absent]
+priv fn Book.taken_from(raw: [u8], sizes: Sizes) -> Book {
+    let states = Vec.filled(sizes.states, record.file.State.Value)
+    for at in 0..sizes.states { if raw[at] != 0 { states[at] = STATES[raw[at].to_u64()] } }
+    let at = sizes.states
+    let small = take_numbers(raw, mut at, sizes.small)
+    let large = take_large(raw, mut at, sizes.large)
+    let ends = take_steps(raw, mut at, sizes.ends)
+    Book { states, small, large, values: Versions { ends, heap: exactly(raw[at..at + sizes.heap]) } }
+}

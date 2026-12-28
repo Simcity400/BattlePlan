@@ -1,0 +1,3 @@
+technology_sharing_group = { id = zz_group name = zz_name desc = d picture = p research_sharing_per_country_bonus = 0.1 available = { always = yes } available = { always = no } categories = { a } }
+other = { }
+technology_sharing_group = { id = ZZ_GROUP name = again }

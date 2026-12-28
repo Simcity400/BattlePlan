@@ -1,0 +1,190 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index da6a2ee..b9e7076 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,6 +37,7 @@ mod awake;
+ pub mod conv;
+ pub mod logging;
+ mod places;
++mod standing;
+ pub mod unimplemented;
+ pub mod utils;
+ 
+@@ -1143,6 +1144,7 @@ pub unsafe extern "C" fn wgpuBindGroupAddRef(bind_group: native::WGPUBindGroup)
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBindGroupRelease(bind_group: native::WGPUBindGroup) {
++    let _high = standing::as_high();
+     bind_group.release();
+ }
+ 
+@@ -1253,6 +1255,7 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+     size: usize,
+     callback_info: native::WGPUBufferMapCallbackInfo,
+ ) -> native::WGPUFuture {
++    let _high = standing::as_high();
+     let (buffer_id, context, error_sink, map_state) = {
+         let buffer = buffer.as_ref().expect("invalid buffer");
+         (
+@@ -1329,6 +1332,7 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBufferUnmap(buffer: native::WGPUBuffer) {
++    let _high = standing::as_high();
+     let buffer = buffer.as_ref().expect("invalid buffer");
+ 
+     match buffer.context.buffer_unmap(buffer.id) {
+@@ -1347,6 +1351,7 @@ pub unsafe extern "C" fn wgpuBufferAddRef(buffer: native::WGPUBuffer) {
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuBufferRelease(buffer: native::WGPUBuffer) {
++    let _high = standing::as_high();
+     buffer.release();
+ }
+ 
+@@ -1745,6 +1750,7 @@ pub unsafe extern "C" fn wgpuCommandEncoderFinish(
+     command_encoder: native::WGPUCommandEncoder,
+     descriptor: Option<&native::WGPUCommandBufferDescriptor>,
+ ) -> native::WGPUCommandBuffer {
++    let _high = standing::as_high();
+     let command_encoder = command_encoder.as_ref().expect("invalid command encoder");
+     let (command_encoder_id, context, error_sink) = (
+         command_encoder.id,
+@@ -2157,6 +2163,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
+     device: native::WGPUDevice,
+     descriptor: Option<&native::WGPUBindGroupDescriptor>,
+ ) -> native::WGPUBindGroup {
++    let _high = standing::as_high();
+     let (device_id, context, error_sink) = {
+         let device = device.as_ref().expect("invalid device");
+         (device.id, &device.context, &device.error_sink)
+@@ -2239,6 +2246,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
+     device: native::WGPUDevice,
+     descriptor: Option<&native::WGPUBufferDescriptor>,
+ ) -> native::WGPUBuffer {
++    let _high = standing::as_high();
+     let (device_id, context, error_sink) = {
+         let device = device.as_ref().expect("invalid device");
+         (device.id, &device.context, &device.error_sink)
+@@ -3494,6 +3502,7 @@ pub unsafe extern "C" fn wgpuSurfaceKeepAwake(
+ ) -> native::WGPUBool {
+     let surface = surface.as_ref().expect("invalid surface");
+     let device = device.as_ref().expect("invalid device");
++    standing::keep(on != 0);
+     awake::set(&device.context, surface.id, device.id, on != 0).into()
+ }
+ 
+@@ -4876,6 +4885,7 @@ pub unsafe extern "C" fn wgpuTextureCreateView(
+     texture: native::WGPUTexture,
+     descriptor: Option<&native::WGPUTextureViewDescriptor>,
+ ) -> native::WGPUTextureView {
++    let _high = standing::as_high();
+     let (texture_id, context, error_sink) = {
+         let texture = texture.as_ref().expect("invalid texture");
+         (texture.id, &texture.context, &texture.error_sink)
+@@ -5009,6 +5019,7 @@ pub unsafe extern "C" fn wgpuTextureAddRef(texture: native::WGPUTexture) {
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureRelease(texture: native::WGPUTexture) {
++    let _high = standing::as_high();
+     texture.release();
+ }
+ 
+@@ -5020,6 +5031,7 @@ pub unsafe extern "C" fn wgpuTextureViewAddRef(texture_view: native::WGPUTexture
+ }
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuTextureViewRelease(texture_view: native::WGPUTextureView) {
++    let _high = standing::as_high();
+     texture_view.release();
+ }
+ 
+@@ -5041,6 +5053,7 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+     command_count: usize,
+     commands: *const native::WGPUCommandBuffer,
+ ) -> native::WGPUSubmissionIndex {
++    let _high = standing::as_high();
+     let (queue_id, context, error_sink) = {
+         let queue = queue.as_ref().expect("invalid queue");
+         (queue.queue.id, &queue.queue.context, &queue.error_sink)
+@@ -5112,6 +5125,7 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+     if wait {
+         wait_unlocked(device, submission_index.copied());
+     }
++    let _high = standing::as_high();
+ 
+     let maintain = match wait {
+         true => match submission_index {
+@@ -5154,6 +5168,7 @@ pub unsafe extern "C" fn wgpuDeviceHasFinished(
+     device: native::WGPUDevice,
+     submission_index: native::WGPUSubmissionIndex,
+ ) -> native::WGPUBool {
++    let _high = standing::as_high();
+     let device = device.as_ref().expect("invalid device");
+     // Never a wait, not even one of no time: wgpu-core reads the fence and then looks whether work is left, and it ends the
+     // program when another thread has cleared the last of it in between. The fence is asked before the poll, because the poll
+diff --git a/src/standing.rs b/src/standing.rs
+new file mode 100644
+index 0000000..81ef2bd
+--- /dev/null
++++ b/src/standing.rs
+@@ -0,0 +1,60 @@
++//! While a window is kept awake, whoever is in a call that takes a lock of the device stands as high as the thread that
++//! hands the window's pictures over. That one needs the same locks, and on a full computer a thread at the usual level is
++//! stopped with a lock in its hand for as long as others compute: tens of milliseconds for work of some microseconds.
++use std::sync::atomic::{AtomicI32, Ordering};
++
++/// The level of the thread that asked for the window to be kept awake, 0 while none is.
++static LEVEL: AtomicI32 = AtomicI32::new(0);
++
++/// Gives the level back that the thread had.
++pub(crate) struct Lifted(Option<i32>);
++impl Drop for Lifted {
++    fn drop(&mut self) {
++        if let Some(had) = self.0 {
++            system::set(had);
++        }
++    }
++}
++
++pub(crate) fn keep(on: bool) {
++    LEVEL.store(if on { system::get() } else { 0 }, Ordering::Release);
++}
++
++pub(crate) fn as_high() -> Lifted {
++    let level = LEVEL.load(Ordering::Acquire);
++    if level <= 0 {
++        return Lifted(None);
++    }
++    let had = system::get();
++    Lifted((had < level && system::set(level)).then_some(had))
++}
++
++#[cfg(windows)]
++mod system {
++    use std::ffi::c_void;
++
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn GetCurrentThread() -> *mut c_void;
++        fn GetThreadPriority(thread: *mut c_void) -> i32;
++        fn SetThreadPriority(thread: *mut c_void, level: i32) -> i32;
++    }
++
++    pub fn get() -> i32 {
++        unsafe { GetThreadPriority(GetCurrentThread()) }
++    }
++    pub fn set(level: i32) -> bool {
++        unsafe { SetThreadPriority(GetCurrentThread(), level) != 0 }
++    }
++}
++
++/// Elsewhere a program may not raise a thread of its own.
++#[cfg(not(windows))]
++mod system {
++    pub fn get() -> i32 {
++        0
++    }
++    pub fn set(_: i32) -> bool {
++        false
++    }
++}

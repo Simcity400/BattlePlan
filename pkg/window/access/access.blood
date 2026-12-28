@@ -1,0 +1,90 @@
+/// What a screen reader is told of a window, and what it asks. The tree is the program's own; only its delivery is here.
+namespace window.access
+
+/// Names a node for as long as it is shown. The program picks the numbers.
+@repr(C) @derive(Copy, Eq, Hash)
+pub struct NodeId { pub number: u64 }
+
+/// AccessKit's roles, as many as our interface has. A new one is a line here and in `Role.code`.
+@derive(Copy, Eq, Hash)
+pub enum Role {
+    Unknown, Window, Dialog, AlertDialog, Alert, Group, Pane, Label, Heading, Paragraph, Image, Button, CheckBox, RadioButton
+    RadioGroup, Switch, Slider, SpinButton, ProgressIndicator, Link, TextInput, MultilineTextInput, PasswordInput, ComboBox
+    ListBox, ListBoxOption, List, ListItem, Menu, MenuItem, MenuItemCheckBox, MenuItemRadio, Tab, TabList, TabPanel, Table, Row
+    Cell, ColumnHeader, RowHeader, Toolbar, Tooltip, Status, Canvas, Splitter, ScrollView, ColorWell, GenericContainer, TextRun
+    Figure, Region, Grid, GridCell, ScrollBar
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Action { Click, Focus, Blur, Collapse, Expand, Decrement, Increment, ScrollDown, ScrollLeft, ScrollRight, ScrollUp, ScrollIntoView, SetValue, SetTextSelection, ShowContextMenu }
+
+@derive(Copy, Eq)
+pub enum Toggled { Off, On, Mixed }
+@derive(Copy, Eq)
+pub enum Live { Off, Polite, Assertive }
+@derive(Copy, Eq, Hash)
+pub enum TextDirection { LeftToRight, RightToLeft, TopToBottom, BottomToTop }
+
+/// In the pixels of the window.
+@repr(C) @derive(Copy, Eq)
+pub struct Box { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
+
+/// A place in a `TextRun` node, counting characters before it.
+@repr(C) @derive(Copy, Eq)
+pub struct TextPosition { pub node: NodeId, pub character_index: u64 }
+
+/// What is selected in a text control: from `anchor` to `focus` (the caret).
+@repr(C) @derive(Copy, Eq)
+pub struct TextSelection { pub anchor: TextPosition, pub focus: TextPosition }
+
+@derive(Copy, Eq)
+pub struct Range { pub value: f64, pub least: Option<f64> = .None, pub most: Option<f64> = .None, pub step: Option<f64> = .None }
+
+@derive(Eq)
+pub struct Node {
+    pub id: NodeId
+    pub role: Role
+    pub children: Vec<NodeId> = []
+    pub bounds: Option<Box> = .None
+    pub label: str = ""
+    pub value: Option<str> = .None
+    pub placeholder: str = ""
+    pub description: str = ""
+    pub keyboard_shortcut: str = ""
+    pub actions: Vec<Action> = []
+    pub toggled: Option<Toggled> = .None
+    pub selected: Option<bool> = .None
+    pub expanded: Option<bool> = .None
+    pub range: Option<Range> = .None
+    /// Its place among its like, from 0. How many there are stands on what holds them: a reader looks for it there.
+    pub position: Option<u64> = .None
+    /// On a list, a bar of tabs, a group of choices: how many it has, also those that are not shown.
+    pub entries: Option<u64> = .None
+    pub text_direction: Option<TextDirection> = .None
+    pub text_selection: Option<TextSelection> = .None
+    /// For `TextRun`: UTF-8 byte length of each character, its left edge and width in pixels, and character offsets where words begin.
+    pub character_lengths: Vec<u8> = []
+    pub character_positions: Vec<f32> = []
+    pub character_widths: Vec<f32> = []
+    pub word_starts: Vec<u8> = []
+    pub previous_on_line: Option<NodeId> = .None
+    pub next_on_line: Option<NodeId> = .None
+    pub live: Live = .Off
+    pub disabled: bool = false
+    pub hidden: bool = false
+    pub modal: bool = false
+}
+
+/// Nodes that are new or changed; those that nothing names as a child any more are forgotten. The first tree a reader gets
+/// holds every node.
+pub struct Tree {
+    pub root: NodeId
+    pub focus: NodeId
+    pub nodes: Vec<Node>
+}
+
+@derive(Eq)
+pub struct Request { pub node: NodeId, pub action: Action, pub given: Given }
+
+@derive(Eq)
+pub enum Given { Nothing, Text(str), Number(f64), TextSelection(TextSelection) }

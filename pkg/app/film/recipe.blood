@@ -1,0 +1,287 @@
+/// What pictures and films are made of, and who lends it. Rust: `Inputs`, `Chosen`, `freeze` in app-render/src/export.rs, app-render/src/export/admission.rs.
+///
+/// Three things draw here. All of them use the same page (`dash.page.Page`), the same sheets and the same map (`map.input.LiveMap`) as the window, so that a film shows what the window would:
+///
+/// - `Studio` (studio.blood): the preview of the export dialog, drawn in the turn that asks for it, and all else that the dialog shows beside its job.
+/// - `Film` with its `Reel` (film.blood): a file. The film draws picture after picture wherever the still map can be lent to it; the reel encodes and saves them on a task of its own.
+/// - `Stills` (stills.blood): single pictures of the map that lie in a window: framings, the map in Add Widgets, the sea below a battle.
+///
+/// None of them reads a file of the game or waits for anything. What takes longer than a picture goes out as a job, as everywhere: `next_job`, `wants`, `take`.
+namespace app.film
+
+/// What drawing takes from outside: that of a turn, and what a map makes its passes with.
+pub bundle Painting = { PaintingLent, std.sys.Env }
+/// What of it may be lent to a task: all but the variables of the environment, which whoever draws there provides as they were at the start of the program.
+pub bundle PaintingLent = {
+    map.input.MapTurning, map.world.Loading, record.file.Reading, std.tasks.Tasks, wgpu.Gpu, value.missing.Met, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz,
+    glyph.fonts.Folders, std.sys.Clock, std.sys.Fs
+}
+
+/// The same for a command, which reads the still map itself.
+pub bundle PaintingAlone = { app.turn.Outside, Painting, map.world.PartReader }
+
+/// What there is once in a program and never changes.
+@derive(Copy)
+pub struct Tools { pub kinds: view dash.kinds.Kinds, pub design: view draw.style.Design, pub drawings: view draw.icons.Drawings }
+/// The app as it stands in this turn. `grounds`: the pictures behind its pages; `settings`: of the map, the game's with the user's choices over them (`app.base.map_settings`).
+@derive(Copy)
+pub struct AppLent {
+    pub app: view settings.app.App
+    pub tools: Tools
+    pub system: view app.pages.SystemLook
+    pub grounds: [app.pages.GroundPicture]
+    pub settings: view content.settings.map_display.ResolvedMapSettings
+    pub keymap: view settings.keys.Keymap
+}
+/// The still map with what is held of the recording's hours. A film reads the recording by its own hand and takes only `held` from here, which has to be of the same recording for as long as it
+/// draws.
+///
+/// `are_scripts_coming`: nobody has read yet what the campaign's files say to scripts, but somebody will, and until then nobody knows of raids. What `held` lacks of an hour (`Held.lacks_shown`) the map
+/// says nothing of by itself, so a picture without it would pass for a whole one: `Film.looks`, `Studio.looks` and `Stills.looks` name the hours for which it is wanted.
+@derive(Copy)
+pub struct MapLent { pub given: map.view.MapGiven, pub held: view map.view.Held, pub are_scripts_coming: bool = false }
+
+/// Where the file goes. `protection`: what must not be written to, with the folders of this program.
+pub struct Writes { pub overwrite: dash.files.Overwrite, pub protection: dash.files.Protection }
+
+/// Everything that decides about the pixels of an export, copied when it begins: the job, its widgets with their options, theme and ground, whom the page follows, the user's colours and icons, the
+/// settings of the map. What the user changes afterwards changes no film. It borrows nothing.
+pub struct Recipe {
+    pub job: settings.export.Job
+    pub by: AskedBy
+    /// The hours, the rate and the speed of the film; of a picture they count for nothing.
+    asks: ScheduleAsk
+    /// Only samples are made, and no file comes of it.
+    is_measure: bool
+    /// What lies where in a picture of the job's size.
+    sheet: Arranged
+    catalogue: settings.pages.Catalogue
+    place: settings.pages.ShownPage
+    theme: draw.style.Theme
+    families: glyph.Families
+    is_reduced: bool
+    allowed: app.film.encoder.Allowed
+    whom: Whom
+    writes: Writes
+    /// Of the map in a picture of this size, and what the user has chosen for it.
+    settings: content.settings.map_display.ResolvedMapSettings
+    graphics: content.settings.map_display.MapGraphics
+    keymap: settings.keys.Keymap
+    /// Whether the content that the game hides is told as well.
+    shows_hidden: bool
+    /// The user's theme, for the ground of the page, and that ground's picture if it was read by now.
+    look: settings.look.Theme
+    appearance: settings.choices.Appearance
+    mode: draw.style.Mode
+    grounds: Vec<app.pages.GroundPicture>
+    icons: std.BTreeMap<str, settings.look.IconStyle>
+    colours: Option<std.BTreeMap<str, [u8; 3]>>
+}
+/// Whom a page is about: its campaign, the country that it follows, the player's slot, and what the campaign is called where it is another one than the app shows.
+struct Whom { role: Option<settings.campaigns.Role>, follow: dash.countries.Follow, player: Option<u32> = .None, name: Option<str> = .None }
+/// A recording outside the session has one track for widgets following the recording, but owns no session slot.
+fn Whom.track(whom: Whom) -> settings.campaigns.Role { whom.role ?? settings.campaigns.Role { number: 0 } }
+fn Whom.shows_map(whom: Whom, tile: settings.pages.Placement) -> bool { dash.kinds.is_map(tile.view) && tile.reads.other_role(whom.role) is .None }
+/// `placements`: the widgets that have room, those further up first, each with its box. `map`: the box of a map that lies beside or behind them, or none when the job shows only widgets.
+struct Arranged { size: [u32; 2], placements: Vec<settings.pages.Placement>, rects: Vec<draw.marks.Rect>, scale: f32, map: Option<draw.marks.Rect>, stamp_left: bool }
+
+/// Whose recording is gone, as the dialog says it.
+const NOT_OPEN: str = "The recording to export is no longer open"
+priv const NO_DESTINATION: str = "The export has no destination"
+priv fn refused(why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { why: why.clone() } }
+/// A picture's letters, dates and glass are drawn for a scale from which the smallest theme can be made.
+priv const NO_SCALE: str = "The export's scale is not usable"
+
+/// Refuses by name what the Rust app refuses before a film begins: no destination, sound, a crop of something that is no map, a size, widgets of several campaigns, a recording that is no longer
+/// open, more memory than an export may take. `NotFilmed.why` is what the user reads.
+///
+/// ```blood
+/// // the effect `.Start { token, job }`
+/// let recipe = Recipe.of(job, lent, .Dialog, Writes { overwrite: .Confirmed, protection }) catch { app.agent.NotFilmed { why, .. } => return not_finished(token, why) }
+/// ```
+///
+/// 0.1 ms, in the turn: it copies the catalogue's changes, the theme and the placements. A page whose ground is a picture 1 to 10 ms more, for that is copied too.
+pub fn Recipe.of(job: settings.export.Job, lent: AppLent, by: AskedBy, move writes: Writes) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    if job.destination is .None { fail refused(NO_DESTINATION) }
+    let recipe = Recipe.frozen(job, lent, by, move writes, whom_in(lent.app, job)?)?
+    recipe.check_room()?
+    recipe
+}
+/// The same for a picture in the dialog, for which no place and no memory is asked.
+fn Recipe.shown(job: settings.export.Job, lent: AppLent) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } { Recipe.frozen(job, lent, .Dialog, nowhere(), whom_in(lent.app, job)?)? }
+fn nowhere() -> Writes { Writes { overwrite: .CreateOnly, protection: dash.files.Protection {} } }
+priv fn followed_in(own: settings.app.App, role: settings.campaigns.Role) -> dash.countries.Follow { if own.followed(role).selection() is .Some(pick) { .Country(pick.to_owned()) } else { .Player } }
+/// The campaign of a job as the app has it now.
+priv fn whom_in(own: settings.app.App, job: settings.export.Job) -> Whom fails { app.agent.NotFilmed } {
+    let campaigns = own.campaigns()
+    let .Some(role) = job.bound_role(campaigns) else { fail refused(NOT_OPEN) }
+    let .Some(shown) = campaigns.shown_role() else { fail refused(NOT_OPEN) }
+    let source = job.source_role(shown) catch {
+        settings.machine.Undone.Refused { why } => fail refused(why)
+        _ => fail refused(NOT_OPEN)
+    }
+    if source != role { fail refused(NOT_OPEN) }
+    let whom = Whom { role: .Some(role), follow: followed_in(own, role) }
+    if campaigns.slot(role) is .Some(slot) {
+        if slot.open_now() is .Some(open) {
+            if open.recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.player = branch.player_slot }
+            if role != shown { whom.name = .Some(own.notes().value().name_of(open.recording).to_owned()) }
+        }
+    }
+    whom
+}
+/// The recipe itself, for a campaign that somebody else has found out.
+fn Recipe.frozen(given: settings.export.Job, lent: AppLent, by: AskedBy, move writes: Writes, move whom: Whom) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let job = given.clone()
+    let config = job.config
+    if settings.export.size_refusal(config.width, config.height) is .Some(why) { fail refused(why) }
+    if app.dialogs.refused(job) is .Some(why) { fail refused(why) }
+    // The map of a command looks at the world as the page does.
+    if by is .Command && job.framed.map.country is .None && job.framed.map.country_slot is .None && !job.framed.map.country_pinned {
+        match whom.follow {
+            .Player => job.framed.map.country_slot = whom.player
+            .Country(pick) => {
+                job.framed.map.country = .Some(pick.tag.clone())
+                job.framed.map.country_slot = .Some(pick.slot)
+            }
+        }
+    }
+    let own: view settings.choices.Settings = lent.app.settings().value()
+    let mode = app.pages.mode_of(own, lent.system)
+    let theme = app.pages.DrawnTheme.of(own, lent.tools.design, mode).theme
+    let catalogue = lent.app.pages().catalogue().to_owned()
+    // A picture has the foot of each widget, also for whoever hides it in the window; what of it stays out the job says.
+    catalogue.widgets.footers = .Some(true)
+    let look = own.theme().clone()
+    let page = match job.target {
+        .Page(page) => page.clone()
+        .Widget(page, _) => page.clone()
+        .Map => settings.pages.PageId { text: "" }
+    }
+    let colours: Option<std.BTreeMap<str, [u8; 3]>> = if lent.app.notes().value().country_colours(job.recording) is .Some(held) { .Some(held.to_owned()) } else { .None }
+    let map_settings = lent.settings.to_owned()
+    map_settings.graphics = map_graphics(job.size(), lent.settings.graphics)
+    let sheet = arranged(job, catalogue, theme, lent.tools)
+    // Some MB, so only where a page is drawn: a map by itself covers it.
+    let grounds: Vec<app.pages.GroundPicture> = []
+    if !sheet.placements.is_empty() && settings.look.main_ground(look).backdrop is .Image(name) { for held in lent.grounds { if held.name == name { grounds.push(app.pages.GroundPicture { name: held.name.clone(), size: held.size, rgba: held.rgba.clone() }) } } }
+    Recipe {
+        asks: ScheduleAsk.of(config, by), by, is_measure: false, sheet, place: settings.pages.ShownPage { page, layout: settings.pages.LayoutId { number: 0 }, era: 0 }, catalogue, theme, families: app.pages.families_of(look)
+        is_reduced: app.pages.is_reduced(own, app.pages.SystemLook { is_dark: lent.system.is_dark, is_reduced: false, has_glass: lent.system.has_glass }), allowed: app.film.encoder.backends_of(own.export_backend), whom, writes, settings: map_settings, graphics: lent.settings.graphics, keymap: lent.keymap.to_owned(), shows_hidden: own.show_hidden, look, appearance: own.appearance.clone(), mode, grounds, icons: own.widget_icons.clone(), colours, job
+    }
+}
+/// Whether the app still has the theme, the ground, the choices of the map, the icons, the colours and the country with which it was made: what a hand at the preview never changes.
+fn Recipe.fits(recipe: Recipe, lent: AppLent) -> bool {
+    let own: view settings.choices.Settings = lent.app.settings().value()
+    recipe.appearance == own.appearance && recipe.mode == app.pages.mode_of(own, lent.system) && recipe.graphics == lent.settings.graphics && recipe.shows_hidden == own.show_hidden && recipe.icons == own.widget_icons && recipe.look == own.theme() && recipe.settings.visual_mods == lent.settings.visual_mods
+        && recipe.whom.role is .Some(role) && recipe.whom.follow == followed_in(lent.app, role) && same_colours(colours_of(recipe), lent.app.notes().value().country_colours(recipe.job.recording)) && !recipe.lacks_ground(lent)
+}
+priv fn same_colours(a: Option<view std.BTreeMap<str, [u8; 3]>>, b: Option<view std.BTreeMap<str, [u8; 3]>>) -> bool {
+    let .Some(own) = a else { return b is .None }
+    let .Some(other) = b else { return false }
+    own == other
+}
+/// The picture behind the pages is read beside the frames: whether it has come since this was made without it.
+fn Recipe.lacks_ground(recipe: Recipe, lent: AppLent) -> bool {
+    if recipe.sheet.placements.is_empty() || !recipe.grounds.is_empty() { return false }
+    let .Image(name) = settings.look.main_ground(recipe.look).backdrop else { return false }
+    lent.grounds.any({ held => held.name == name })
+}
+/// Whether the same painter can go on with it: pictures of the same size and look with the date in the same letters, of the same history. Its page and its map see by themselves what else is another.
+fn Recipe.draws_like(recipe: Recipe, next: Recipe) -> bool {
+    recipe.sheet.size == next.sheet.size && recipe.sheet.scale.to_bits() == next.sheet.scale.to_bits() && recipe.sheet.stamp_left == next.sheet.stamp_left && recipe.sheet.map.is_some() == next.sheet.map.is_some() && recipe.job.config.interface == next.job.config.interface
+        && recipe.appearance == next.appearance && recipe.mode == next.mode && recipe.look == next.look && recipe.job.branch == next.job.branch && recipe.job.recording == next.job.recording && recipe.whom.role == next.whom.role && recipe.graphics == next.graphics && recipe.grounds.len() == next.grounds.len()
+        && follows_same(recipe.job.framed.camera, next.job.framed.camera) && recipe.shows_map() == next.shows_map()
+}
+/// Whether the maps of a painter for this one serve the other as well, whatever its size and look: they were opened over the same history with the same passes, and know where they stand. Rust: `PreviewKey.loads_same_map`, for the film's own map alone.
+fn Recipe.loads_same_maps(recipe: Recipe, next: Recipe) -> bool {
+    recipe.job.recording == next.job.recording && recipe.job.branch == next.job.branch && recipe.whom.role == next.whom.role && recipe.settings.graphics == next.settings.graphics && recipe.settings.visual_mods == next.settings.visual_mods
+        && recipe.shows_map() && next.shows_map() && (recipe.job.framed.place is .None || next.job.framed.place is .Some(_))
+}
+/// Whether a widget in it shows the map.
+priv fn Recipe.has_tiles(recipe: Recipe) -> bool { recipe.sheet.placements.any({ own => recipe.whom.shows_map(own) }) }
+/// Where everything lies in a picture of the job's size.
+priv fn arranged(job: settings.export.Job, catalogue: settings.pages.Catalogue, theme: draw.style.Theme, tools: Tools) -> Arranged needs { sys.maths.C64 } {
+    let laid = app.dialogs.laid_out(job, catalogue, app.dialogs.sheet_of(job, tools.design, theme, tools.drawings))
+    let out = Arranged { size: job.size(), placements: [], rects: [], scale: laid.scale, map: .None, stamp_left: false }
+    let drawn = job.drawn()
+    for (id, at) in laid.widgets {
+        for tile in drawn {
+            let own: view settings.pages.Placement = job.framed.board.tiles[tile].placement
+            if own.id != id { continue }
+            let placement = own.to_owned()
+            if job.config.follow_pinned && placement.time is .Pin(_) { placement.time = .Follow }
+            out.placements.push(placement)
+            out.rects.push(rect_of(at))
+            break
+        }
+    }
+    if !job.shows_map() { return out }
+    let whole = draw.marks.Rect.of(0.0, 0.0, job.config.width.to_f32(), job.config.height.to_f32())
+    if out.placements.is_empty() { out.map = .Some(whole) } else {
+        out.map = if laid.map is .Some(own) { .Some(rect_of(own)) } else { .Some(whole) }
+        out.stamp_left = laid.stamp_left
+    }
+    out
+}
+priv fn rect_of(at: settings.pages.Rect) -> draw.marks.Rect { draw.marks.Rect.of(at.x, at.y, at.x + at.w, at.y + at.h) }
+/// The same export in another size or with another rate, as a limit of its size wants it.
+fn Recipe.sized(mut recipe: Recipe, size: [u32; 2], fps: u32, tools: Tools) needs { sys.maths.C64 } {
+    recipe.asks.fps = fps
+    if recipe.job.size() == size { return }
+    recipe.job.config.width = size[0]
+    recipe.job.config.height = size[1]
+    recipe.settings.graphics = map_graphics(size, recipe.graphics)
+    recipe.sheet = arranged(recipe.job, recipe.catalogue, recipe.theme, tools)
+}
+
+/// The same job as samples of 2 s from three places, to measure how many bits it needs (`FilmEnd.Measured`): in one size and at one rate, whatever the user chose. No file comes of it.
+pub fn Recipe.measuring(job: settings.export.Job, lent: AppLent) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let sample = job.clone()
+    let size = app.dialogs.probe_size(job.config)
+    sample.config.width = size[0]
+    sample.config.height = size[1]
+    let recipe = Recipe.shown(sample, lent)?
+    recipe.asks.fps = app.dialogs.probe_fps(job.config)
+    recipe.is_measure = true
+    recipe
+}
+/// The questions of its widgets, for `campaign.open.Campaign.want` of whoever opens a recording for it alone. Some us.
+pub fn Recipe.datasets(recipe: Recipe, tools: Tools) -> Vec<facts.all.Dataset> {
+    if recipe.whom.role is .Some(role) { return dash.page.datasets_of(tools.kinds, recipe.catalogue, recipe.sheet.placements, role, role) }
+    let shown = [own.clone() for own in recipe.sheet.placements if own.reads is .Shown]
+    let track = recipe.whom.track()
+    dash.page.datasets_of(tools.kinds, recipe.catalogue, shown, track, track)
+}
+/// Whether it needs the still map: a job with the map, or a widget that shows it.
+pub fn Recipe.shows_map(recipe: Recipe) -> bool { recipe.sheet.map is .Some(_) || recipe.has_tiles() }
+
+/// What the export takes of memory.
+fn Recipe.memory(recipe: Recipe) -> MemoryAsk {
+    let size = recipe.sheet.size
+    let taken: Vec<Taken> = match recipe.job.config.output {
+        .Picture => [Taken.Picture]
+        .Loop(_) => [Taken.Loop]
+        .Video => [Taken.Video(own) for own in recipe.allowed.backends]
+    }
+    let maps: Vec<[u32; 2]> = []
+    if recipe.sheet.map is .Some(rect) { maps.push(edges_of(rect, size)) }
+    for at in 0..recipe.sheet.placements.len() { if recipe.whom.shows_map(recipe.sheet.placements[at]) { maps.push(edges_of(recipe.sheet.rects[at], size)) } }
+    let listed: Vec<[u32; 2]> = []
+    for (_, own) in recipe.job.config.shape.sizes() { if own[0].to_u64() * size[1].to_u64() == own[1].to_u64() * size[0].to_u64() { listed.push(own) } }
+    if listed.is_empty() { listed = smaller(size) }
+    let painters: u64 = if recipe.sheet.map is .Some(_) && !recipe.sheet.placements.is_empty() { 3 } else { 2 }
+    MemoryAsk { size, taken, painters, maps, graphics: recipe.graphics, sizes: listed }
+}
+priv fn edges_of(rect: draw.marks.Rect, size: [u32; 2]) -> [u32; 2] { [std.num.min(rect.width().round().to_u32(), size[0]), std.num.min(rect.height().round().to_u32(), size[1])] }
+/// A size that the user has chosen himself must have room as it is.
+fn Recipe.check_room(recipe: Recipe) fails { app.agent.NotFilmed } { if !recipe.job.config.auto_size { let _ = admit(recipe.memory())? } }
+
+/// The colours, sizes and letters of the page in the picture. The user's size of texts counts for windows only, as in the Rust app.
+struct Styled { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles }
+fn Styled.of(theme: draw.style.Theme, design: draw.style.Design, scale: f32) -> Styled needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let own = draw.style.Scale.from_factor(scale) catch { draw.style.NotAScale { .. } => fail refused(NO_SCALE) }
+    let tokens = draw.style.Tokens.resolved(design, theme, own)
+    let styles = tokens.styles(design)
+    Styled { tokens, styles }
+}

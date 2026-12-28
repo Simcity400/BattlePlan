@@ -1,0 +1,49 @@
+namespace record.tables.derived
+
+priv fn key_of<T: record.rows.Row>(row: T) -> uint.U128 { record.rows.Row.key(row) }
+priv fn blank<T: record.rows.Row>(key: uint.U128) -> T { record.rows.Row.blank(key) }
+
+test "keys made without a row are those of the rows" {
+    let raid: RaidEndRow = blank(RaidEndRow.key_of(-3, uint.U128.from_halves(9, 77)))
+    assert key_of(raid) == RaidEndRow.key_of(-3, uint.U128.from_u64(77))
+    let line: ConstructionLineEndRow = blank(ConstructionLineEndRow.key_of(-1, 5))
+    assert line.hour == -1 && line.line == 5
+    let lost: AirLossTotalRow = blank(AirLossTotalRow.key_of(1, 2, 3, 4))
+    assert key_of(lost) == AirLossTotalRow.key_of(1, 2, 3, 4)
+    let bombed: BombingTotalRow = blank(BombingTotalRow.key_of(1, 2, 3))
+    assert key_of(bombed) == BombingTotalRow.key_of(1, 2, 3)
+    let sunk: NavalLossTotalRow = blank(NavalLossTotalRow.run_key(1))
+    assert sunk.slot == NavalLossTotalRow.RUN && sunk.country == NavalLossTotalRow.RUN && sunk.attribution == NavalLossTotalRow.LOST && sunk.kind == 1
+    let held: GarrisonStrengthRow = blank(GarrisonStrengthRow.key_of(6, 7))
+    assert key_of(held) == GarrisonStrengthRow.key_of(6, 7)
+    let value: ProducedValueRow = blank(ProducedValueRow.clock())
+    assert value.country == ProducedValueRow.CLOCK
+    let shared: TerritoryRegionTotalRow = blank(TerritoryRegionTotalRow.key_of(8, 9))
+    assert key_of(shared) == TerritoryRegionTotalRow.key_of(8, 9)
+}
+
+test "small sums of rows" {
+    let designs: Vec<u64> = [5, std.u64.MAX]
+    let wing: AirForceWingSignatureRow = blank(uint.U128.ONE)
+    wing.variants = AirForceWingSignatureRow.encode(designs)
+    assert wing.designs()? == designs
+    wing.variants.push(1)
+    assert (try wing.designs()) is .Err(_)
+    let totals: [i32; 18] = [0; 18]
+    totals[1] = -5
+    AirMissionCountRow.count(mut totals, 0b110, 7)
+    AirMissionCountRow.count(mut totals, 0x8000_0000, 7)
+    assert totals[0] == 0 && totals[1] == 7 && totals[2] == 7
+    assert EquipmentLossTotalRow.variant_id((9u64 << 32) | 70) == .Some(9) && EquipmentLossTotalRow.variant_id(9) is .None
+    assert FeedEventRow.incomplete_of(3, 2) == 0x203
+    assert key_field(TagHolderRow.NONE) == uint.U128.from_u64(0xff_ffff) && field_of_key(key_field(TagHolderRow.NONE), 0) == TagHolderRow.NONE && !fits_key_field(0xff_ffff)
+}
+
+test "a construction line leaves what it had done" {
+    let project: ConstructionProjectRow = blank(uint.U128.from_u64(12))
+    project.country = 3
+    project.repair_levels = .Value(2)
+    project.output_since = .Some(4)
+    let end = ConstructionLineEndRow.of(50, project)
+    assert end.hour == 50 && end.line == 12 && end.country == 3 && !end.new_work && end.repair_work && end.before_observation && end.had_output
+}

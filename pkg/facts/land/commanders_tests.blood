@@ -1,0 +1,337 @@
+/// Commanders of a made-up campaign. Germany stands in slot 5. One commander serves all the time, the other comes, leaves and comes back.
+namespace facts.land
+
+priv const OLD_HAND: u64 = 4_294_967_301
+priv const NEWCOMER: u64 = 4_294_967_302
+
+/// How things stand from an hour on.
+@derive(Copy)
+struct ServiceScene { hour: i32, old_hand: bool = true, newcomer: bool = false, readable: bool = true, fought: i64 = 0 }
+
+priv fn cell_of_number(own: i64) -> facts.kit.Made { .Number(own) }
+/// The cells of a commander in the order of `LEADER_READS`: a general of country 1.
+priv fn general(character: i64) -> Vec<facts.kit.Made> {
+    [
+        cell_of_number(1), cell_of_number(1), cell_of_number(1), cell_of_number(0), cell_of_number(character), cell_of_number(1), cell_of_number(4)
+        cell_of_number(3), cell_of_number(2), cell_of_number(1), cell_of_number(1), .Missing, cell_of_number(0)
+    ]
+}
+priv fn service_tables(scene: ServiceScene) -> Vec<facts.kit.TableAt> {
+    let leaders = facts.kit.made_table(LEADER_READS, if scene.readable { .Complete } else { .Unavailable }, [(facts.kit.key(0, OLD_HAND), general(7)), (facts.kit.key(0, NEWCOMER), general(8))])
+    if !scene.newcomer { leaders = facts.kit.without(move leaders, 1) }
+    if !scene.old_hand { leaders = facts.kit.without(move leaders, 0) }
+    let made: Vec<facts.kit.TableAt> = [move leaders]
+    made.push(facts.kit.made_table([PERSON_NAME, PERSON_TOKEN], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("Old Hand"), facts.kit.text("")]), (facts.kit.key(0, 8), [facts.kit.text(""), facts.kit.text("NEW_ONE")])]))
+    made.push(facts.kit.made_table(BATTLE_READS, .Complete, [(facts.kit.key(0, OLD_HAND), [cell_of_number(scene.fought), cell_of_number(1), cell_of_number(0)])]))
+    made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])]))
+    let fields = facts.sweep.Sweep.reads(CommanderSweep.new())
+    for field in facts.sweep.Sweep.reads_first(CommanderSweep.new()) { fields.push(field) }
+    for field in TRAIT_READS { fields.push(field) }
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+priv fn commanders_in(scenes: [ServiceScene]) -> Commanders {
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(service_tables(scenes[0]))
+    let sweep = CommanderSweep.new()
+    for scene in scenes {
+        past.becomes(scene.hour, first, service_tables(scene))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    CommanderSweep.found(move sweep)
+}
+/// The line leaves the run at an hour, and the next run reads that hour again.
+priv fn leaving(hour: i32, joined: bool) -> facts.kit.Handover {
+    facts.kit.Handover { at: record.file.RunHour { run: 0, hour }, counted_from: hour + 1, whole: true, joined, seam: .Some(facts.kit.Seam { last: hour, first: hour, handed: hour }) }
+}
+priv fn tables_when(scene: ServiceScene) -> facts.kit.Tables { facts.kit.Tables { hour: scene.hour, held: service_tables(scene) } }
+
+test "a commander serves since the hour he came, and anew when he came back" {
+    let found = commanders_in([ServiceScene { hour: 1000 }, ServiceScene { hour: 1010, newcomer: true }, ServiceScene { hour: 1020 }, ServiceScene { hour: 1030, newcomer: true }])
+    let entry = CommanderEntry.first()
+    assert entry.start_of(found, OLD_HAND, 1040) == .Some(.Before { hour: 1000 })
+    assert entry.start_of(found, NEWCOMER, 1015) == .Some(.Since { hour: 1010 })
+    assert entry.start_of(found, NEWCOMER, 1040) == .Some(.Since { hour: 1030 })
+    assert found.last.len() == 1 && found.last[0].leader == NEWCOMER && found.last[0].hour == 1020 && found.last[0].components == 7
+    assert found.is_sound(1000, 1040) && !found.is_sound(1000, 1025)
+}
+
+test "hours that nobody could read leave open since when somebody serves" {
+    let found = commanders_in([ServiceScene { hour: 1000 }, ServiceScene { hour: 1010, readable: false }, ServiceScene { hour: 1020, newcomer: true }])
+    let entry = CommanderEntry.first()
+    assert entry.start_of(found, OLD_HAND, 1005) == .Some(.Before { hour: 1000 })
+    assert entry.start_of(found, OLD_HAND, 1025) == .Some(game.model.leader_career.classify_service_start(1020, .Unavailable))
+    // What was known when it went dark is kept, because somebody may be gone when it is light again.
+    assert found.last.len() == 1 && found.last[0].leader == OLD_HAND && found.last[0].hour == 1010
+}
+
+test "a finding is the same when it comes out of its bytes" {
+    let found = commanders_in([ServiceScene { hour: 1000, newcomer: true }, ServiceScene { hour: 1010, fought: 3 }])
+    let .Ok(bytes) = try facts.sweep.bytes_of(found) else { assert false; return }
+    let back: Option<Commanders> = facts.sweep.from_bytes(bytes, 1000, 1010)
+    assert back == .Some(found)
+}
+
+test "a line takes along who served, what is known last and how many battles were led" {
+    let scenes = [ServiceScene { hour: 1000, newcomer: true, fought: 2 }, ServiceScene { hour: 1010, fought: 5 }]
+    let found = commanders_in(scenes)
+    let chosen = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, false)
+    let .Some(gone) = chosen.last.get_cloned(NEWCOMER) else { assert false; return }
+    assert gone.name == .Token(std.bytes.of_str("NEW_ONE")) && gone.tag == .Ok("GER") && gone.slot == .Some(5) && gone.character == 8
+    let .Some(here) = chosen.last.get_cloned(OLD_HAND) else { assert false; return }
+    assert here.name == .Stored(std.bytes.of_str("Old Hand")) && here.fought is .Known(own) && own == 5
+    assert chosen.battles.before(OLD_HAND, 0) == 5 && chosen.battles.before(OLD_HAND, 1) == 1
+
+    let next = commanders_in([ServiceScene { hour: 1010 }, ServiceScene { hour: 1015, newcomer: true }])
+    let career = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, true)
+    assert career.start_of(next, OLD_HAND, 1020) == .Some(.Before { hour: 1000 }) && career.start_of(next, NEWCOMER, 1020) == .Some(.Since { hour: 1015 })
+    assert career.count(next, OLD_HAND, 0, 4) is .Known(all) && all == 9
+    // After hours that nobody recorded nobody knows whether he served in between.
+    let after_gap = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, false), found, true)
+    assert after_gap.start_of(next, OLD_HAND, 1020) is .Some(.Unknown { .. })
+}
+
+test "battles that were on in the first hour count for the line that begins there" {
+    let found = Commanders { services: [], arrivals: [], led: [FoundLed { leader: OLD_HAND, combats: 2 }], last: [], battles: [], trait_dates: [], texts: [] }
+    let entry = CommanderEntry.first()
+    assert entry.count(found, OLD_HAND, 0, 3) is .Known(fought) && fought == 5
+    assert entry.count(found, OLD_HAND, 1, 3) is .Known(won) && won == 3
+    assert entry.count(found, NEWCOMER, 0, 3) is .Known(other) && other == 3
+}
+
+test "the date of a trait is the gain, and else the first hour in which anybody saw it" {
+    let entry = CommanderEntry.first()
+    entry.dates.insert(OLD_HAND, [TraitGain { token: std.bytes.of_str("brave"), hour: 20, class: game.model.leader_career.GAIN_HELD_BEFORE }])
+    assert entry.date_of(OLD_HAND, "brave", .Some((50, game.model.leader_career.GAIN_FIRST_OBSERVED))) == .Some((20, game.model.leader_career.GAIN_HELD_BEFORE))
+    assert entry.date_of(OLD_HAND, "brave", .Some((50, game.model.leader_career.GAIN_GAINED))) == .Some((50, game.model.leader_career.GAIN_GAINED))
+    assert entry.date_of(OLD_HAND, "calm", .None) == .None
+}
+
+priv fn portrait_cell(is_set: u8) -> facts.kit.Made {
+    let list: Vec<record.tables.domains.presentation.CharacterPortrait> = [record.tables.domains.presentation.CharacterPortrait {
+        category: game.model.leader_career.portrait_category(1), size: record.tables.domains.presentation.PORTRAIT_LARGE, is_set, kind: 1, identity: std.bytes.of_str("GFX_old")
+    }]
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(list, mut bytes) catch { _ => assert false }
+    .Bytes(bytes.into_vec())
+}
+priv fn custom_commander_tables(hour: i32, has_portrait: bool, battles_stand: facts.kit.Stand, fought: i64, won: i64, dates_stand: facts.kit.Stand) -> Vec<facts.kit.TableAt> {
+    let leader_fields: Vec<facts.kit.Field> = [field for field in LEADER_READS]
+    leader_fields.push(LEADER_LEARNED)
+    let row_cells = general(7)
+    row_cells.push(cell_of_number(0))
+    let leaders = facts.kit.made_table(leader_fields, .Complete, [(facts.kit.key(0, OLD_HAND), row_cells)])
+    let chars = facts.kit.made_table([PERSON_NAME, PERSON_TOKEN], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("Old Hand"), facts.kit.text("")])])
+    let portraits = facts.kit.made_table([PORTRAITS], .Complete, [(facts.kit.key(0, 7), [portrait_cell(if has_portrait { 1 } else { 0 })])])
+    let battles = facts.kit.made_table(BATTLE_READS, battles_stand, [(facts.kit.key(0, OLD_HAND), [cell_of_number(fought), cell_of_number(won), cell_of_number(0)])])
+    let traits = facts.kit.made_table([TRAIT_WORD], .Complete, [(facts.kit.key(OLD_HAND >> 32, OLD_HAND << 32), [facts.kit.text("brave")])])
+    let dates = facts.kit.made_table([TRAIT_FIRST, TRAIT_CLASS, TRAIT_GAINED, TRAIT_SPELLING], dates_stand, [
+        (facts.kit.key(OLD_HAND >> 32, OLD_HAND << 32), [cell_of_number(1000), cell_of_number(game.model.leader_career.GAIN_GAINED.to_i64()), cell_of_number(1000), facts.kit.text("brave")])
+    ])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])])
+    let fields = career_reads()
+    for field in facts.sweep.Sweep.reads(CommanderSweep.new()) { fields.push(field) }
+    for field in facts.sweep.Sweep.reads_first(CommanderSweep.new()) { fields.push(field) }
+    for field in PERSON_READS { fields.push(field) }
+    facts.kit.standing(hour, fields, [leaders, chars, portraits, battles, traits, dates, holders]).held.clone()
+}
+
+test "point 107: portrait taken away while serving keeps last portrait" {
+    let t1000 = custom_commander_tables(1000, true, .Complete, 0, 0, .Complete)
+    let t1010 = custom_commander_tables(1010, false, .Complete, 0, 0, .Complete)
+    let past = facts.sweep.Past.starting(t1000.clone())
+    let sweep = CommanderSweep.new()
+    past.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(1010, 1000, t1010.clone())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    let found = CommanderSweep.found(move sweep)
+    let tables = facts.kit.Tables { hour: 1010, held: t1010 }
+    let at = record.file.RunHour { run: 0, hour: 1010 }
+    let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
+    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first())
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = leader_choices_names(answer, [0u32])
+        assert names.arts[0][0] is .Some(_)
+    }
+}
+
+test "point 107: incomplete LeaderBattleTotals at load hour keeps earlier counts and marks missed" {
+    let t1000 = custom_commander_tables(1000, true, .Complete, 5, 2, .Complete)
+    let t1010 = custom_commander_tables(1010, true, .Unavailable, 0, 0, .Complete)
+    let past = facts.sweep.Past.starting(t1000.clone())
+    let sweep = CommanderSweep.new()
+    past.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(1010, 1000, t1010.clone())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    let found = CommanderSweep.found(move sweep)
+    let tables = facts.kit.Tables { hour: 1010, held: t1010 }
+    let handed = CommanderEntry.first().handed_on(tables, leaving(1010, true), found, true)
+    assert handed.battles.before(OLD_HAND, 0) == 5 && handed.battles.before(OLD_HAND, 1) == 2 && handed.battles.missed
+    // The new run has counted two more battles and one victory. It has no new portrait.
+    let choices = CommanderEntry.first().handed_on(tables, leaving(1010, true), found, false)
+    let next = commanders_in([ServiceScene { hour: 1010 }, ServiceScene { hour: 1011, fought: 2 }])
+    let now = facts.kit.Tables { hour: 1011, held: custom_commander_tables(1011, false, .Complete, 2, 1, .Complete) }
+    let at = record.file.RunHour { run: 1, hour: 1011 }
+    let desk = facts.shared.Desk.of(now, LEADER_DESK, at)
+    let answer = leader_choices(now, desk, at, next, choices)
+    for (column, count) in [(CHOICE_FOUGHT, 7i64), (CHOICE_WON, 3)] {
+        assert answer.figure(column, 0) is .Part { value, reason, bound: .AtLeast } && value.trunc() == game.number.Wide.from_i64(count) && reason.text().starts_with("An hour on ")
+    }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert leader_choices_names(answer, [0u32]).arts[0][0] is .Some(_)
+    }
+}
+
+test "point 107: service dates at and after re-read load hour match Rust step_starts" {
+    // Hand-traced against crates/native-land/src/leader_career.rs:601-633, 1018, 1053:
+    // Run 0 (1000..=1010): OLD_HAND present -> Before(1000); NEWCOMER absent.
+    // Run 1a (re-reads 1010 with whole=true, prior=Complete):
+    //   1010: OLD_HAND present -> Before(1000); NEWCOMER first read at 1010 -> Since(1010).
+    //   1020: OLD_HAND -> Before(1000), NEWCOMER -> Since(1010).
+    // Run 1b (re-reads 1010 without OLD_HAND; OLD_HAND returns at 1011):
+    //   1010: OLD_HAND absent -> removed from service_starts; NEWCOMER present -> Since(1010).
+    //   1011: OLD_HAND returns -> Since(1011) (NOT Before(1000)).
+    //   1020: OLD_HAND -> Since(1011), NEWCOMER -> Since(1010).
+    let run0 = commanders_in([ServiceScene { hour: 1000 }, ServiceScene { hour: 1010 }])
+    let career_entry = CommanderEntry.first().handed_on(tables_when(ServiceScene { hour: 1010 }), leaving(1010, true), run0, true)
+    let run1a = commanders_in([ServiceScene { hour: 1010, newcomer: true }, ServiceScene { hour: 1020, newcomer: true }])
+    assert career_entry.start_of(run1a, OLD_HAND, 1020) == .Some(.Before { hour: 1000 })
+    assert career_entry.start_of(run1a, NEWCOMER, 1020) == .Some(.Since { hour: 1010 })
+    let run1b = commanders_in([ServiceScene { hour: 1010, old_hand: false, newcomer: true }, ServiceScene { hour: 1011, old_hand: true, newcomer: true }, ServiceScene { hour: 1020, old_hand: true, newcomer: true }])
+    assert career_entry.start_of(run1b, OLD_HAND, 1020) == .Some(.Since { hour: 1011 })
+    assert career_entry.start_of(run1b, NEWCOMER, 1020) == .Some(.Since { hour: 1010 })
+}
+
+test "point 107: portrait gained and lost while Characters is unavailable is still kept" {
+    // Hand-traced against crates/native-land/src/leader_choices.rs:399-415:
+    //   1000: CHARACTERS unavailable, CHARACTER_PORTRAITS complete with portrait GFX_old -> portrait remembered.
+    //   1010: CHARACTERS unavailable, CHARACTER_PORTRAITS complete without portrait -> keeps GFX_old.
+    let base1000 = custom_commander_tables(1000, true, .Complete, 0, 0, .Complete)
+    let base1010 = custom_commander_tables(1010, false, .Complete, 0, 0, .Complete)
+    let no_chars = facts.kit.made_table([PERSON_NAME, PERSON_TOKEN], .Unavailable, [(facts.kit.key(0, 7), [facts.kit.text("Old Hand"), facts.kit.text("")])])
+    let t1000: Vec<facts.kit.TableAt> = [if tbl.table == facts.kit.CHARACTERS.id { no_chars.clone() } else { tbl.clone() } for tbl in base1000]
+    let t1010: Vec<facts.kit.TableAt> = [if tbl.table == facts.kit.CHARACTERS.id { no_chars.clone() } else { tbl.clone() } for tbl in base1010]
+    let past = facts.sweep.Past.starting(t1000.clone())
+    let sweep = CommanderSweep.new()
+    past.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(1010, 1000, t1010.clone())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    let found = CommanderSweep.found(move sweep)
+    let tables = facts.kit.Tables { hour: 1010, held: t1010 }
+    let at = record.file.RunHour { run: 0, hour: 1010 }
+    let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
+    let answer = leader_choices(tables, desk, at, found, CommanderEntry.first())
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = leader_choices_names(answer, [0u32])
+        assert names.arts[0][0] is .Some(_)
+    }
+}
+
+test "point 107: LeaderTraitDates gathered earlier in run survives incomplete hour" {
+    let t1000 = custom_commander_tables(1000, true, .Complete, 0, 0, .Complete)
+    let t1010 = custom_commander_tables(1010, true, .Complete, 0, 0, .Unavailable)
+    let past = facts.sweep.Past.starting(t1000.clone())
+    let sweep = CommanderSweep.new()
+    past.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(1010, 1000, t1010.clone())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    let found = CommanderSweep.found(move sweep)
+    let tables = facts.kit.Tables { hour: 1010, held: t1010 }
+    let at = record.file.RunHour { run: 0, hour: 1010 }
+    let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = career(tables, desk, at, found, CommanderEntry.first(), .All)
+        assert answer.keys.len() == 2 && answer.figure(CAREER_DATE, 1).exact() is .Some(d) && d.trunc() == game.number.Wide.from_i64(1000)
+    }
+    let handed = CommanderEntry.first().handed_on(tables, leaving(1010, true), found, true)
+    assert handed.date_of(OLD_HAND, "brave", .Some((1011, game.model.leader_career.GAIN_FIRST_OBSERVED))) == .Some((1000, game.model.leader_career.GAIN_GAINED))
+}
+
+priv fn command_tables(hour: i32, leader: u64, first_hour: i32) -> Vec<facts.kit.TableAt> {
+    let spans = facts.kit.made_table([SPAN_LEADER, SPAN_FIRST, SPAN_KIND, SPAN_NAME], .Complete, [
+        (facts.kit.key(0, 50), [cell_of_number(leader.to_i64()), cell_of_number(first_hour.to_i64()), cell_of_number(1), .Missing])
+    ])
+    let fields: Vec<facts.kit.Field> = [field for field in COMMAND_READS]
+    facts.kit.standing(hour, fields, [spans]).held.clone()
+}
+priv fn commands_run(first: i32, through: i32, leader: u64, first_hour: i32) -> LeaderCommands {
+    let t = command_tables(first, leader, first_hour)
+    let past = facts.sweep.Past.starting(t.clone())
+    let sweep = CommandSweep.new()
+    past.becomes(first, first, t)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, through)
+    CommandSweep.found(move sweep)
+}
+
+test "point 107: command changed at load is not held_before" {
+    let found0 = commands_run(1000, 1010, OLD_HAND, 900)
+    let found1 = commands_run(1010, 1020, NEWCOMER, 1010)
+    let known = KnownTraits.nothing().with(found0, 1009)
+    let joined = facts.kit.Spans.over([
+        facts.kit.SpanStretch { first: 1000, last: 1009, rows: found0.span_rows(KnownTraits.nothing()) }
+        facts.kit.SpanStretch { first: 1010, last: 1020, rows: found1.span_rows(known) }
+    ])
+    assert joined.spans.len() == 2 && joined.spans[1].start == 1010 && joined.spans[1].lane == NEWCOMER && !joined.spans[1].held_before
+}
+/// A command as a test makes it up: the formation, who leads it (nobody with 0), and since when, if that is told.
+@derive(Copy)
+struct MadeCommand { formation: u64, leader: i64, first: Option<i64> = .Some(900), kind: i64 = 0 }
+priv fn made_command_tables(commands: [MadeCommand], readable: bool) -> Vec<facts.kit.TableAt> {
+    // Every formation that the test ever has keeps its row.
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for formation in 1u64..=6 {
+        let own = MadeCommand { formation, leader: 0 }
+        for held in commands { if held.formation == formation { own = held } }
+        let first: facts.kit.Made = if own.first is .Some(hour) { cell_of_number(hour) } else { .Unrecorded }
+        // Formation 6 has the number of formation 5 in another place, and with the same kind both are drawn as one.
+        rows.push((if formation == 6 { facts.kit.key(2, (1u64 << 60) | (5 ^ (0x9e37_79b9_7f4a_7c15 & ((1u64 << 60) - 1)))) } else { facts.kit.key(0, formation) }, [cell_of_number(own.leader), first, cell_of_number(own.kind), .Unrecorded]))
+    }
+    let made: Vec<facts.kit.TableAt> = [facts.kit.made_table([SPAN_LEADER, SPAN_FIRST, SPAN_KIND, SPAN_NAME], if readable { .Complete } else { .Unavailable }, rows)]
+    let there: Vec<u64> = [held.formation for held in commands]
+    for at in 0u64..6 { if !there.contains(at + 1) { made[0] = facts.kit.without(made[0].clone(), at) } }
+    facts.kit.standing(1000, facts.sweep.Sweep.reads(CommandSweep.new()), move made).held.clone()
+}
+/// `is_whole`: each hour is told out of the whole table, as the first one is.
+priv fn commands_found(hours: [(i32, Vec<MadeCommand>, bool)], is_whole: bool) -> LeaderCommands {
+    let sweep = CommandSweep.new()
+    let past = facts.sweep.Past.starting(made_command_tables(hours[0].1, hours[0].2))
+    for (hour, commands, readable) in hours {
+        past.becomes(hour, hours[0].0, made_command_tables(commands, readable))
+        if is_whole { sweep.is_placed = false }
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, 1200)
+    CommandSweep.found(move sweep)
+}
+test "what moved in an hour tells the same commands as the whole table" {
+    let one = MadeCommand { formation: 1, leader: 71 }
+    let two = MadeCommand { formation: 2, leader: 72 }
+    let hours: Vec<(i32, Vec<MadeCommand>, bool)> = [
+        (1000, [one, two], true)
+        (1001, [one, two, MadeCommand { formation: 3, leader: 73, first: .Some(1001) }], true)
+        // Another leader, one who leads nobody, another kind.
+        (1003, [MadeCommand { leader: 75, ..one }, MadeCommand { leader: 0, ..two }, MadeCommand { formation: 3, leader: 73, first: .Some(1001), kind: 1 }], true)
+        (1004, [one, MadeCommand { formation: 3, leader: 73, first: .Some(1001) }], true)
+        // One that does not say since when, twice, and then it does.
+        (1006, [one, MadeCommand { formation: 4, leader: 74, first: .None }], true)
+        (1007, [one, two, MadeCommand { formation: 4, leader: 74, first: .None }], true)
+        (1009, [one, two, MadeCommand { formation: 4, leader: 74 }], true)
+        (1010, [one, two], false)
+        (1012, [one, two], true)
+        (1013, [two], true)
+        // Two that are drawn together cannot be told apart.
+        (1015, [two, MadeCommand { formation: 5, leader: 76 }], true)
+        (1016, [two, MadeCommand { formation: 5, leader: 76 }, MadeCommand { formation: 6, leader: 77 }], true)
+        (1018, [two, MadeCommand { formation: 6, leader: 77 }], true)
+        (1019, [one, MadeCommand { formation: 6, leader: 77 }], true)
+    ]
+    let found = commands_found(hours, false)
+    assert found == commands_found(hours, true) && facts.sweep.Lasting.is_sound(found, 1000, 1200)
+    assert [(span.first, span.last) for span in found.spans.spans if span.lane == 74] == [(1006i32, 1006i32), (1007, 1008), (1009, 1009)]
+    assert found.spans.dark.len() == 2 && found.spans.dark[1].first == 1016 && found.spans.dark[1].last == 1017
+}

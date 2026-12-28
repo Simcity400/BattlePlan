@@ -1,0 +1,83 @@
+namespace app.data
+
+priv fn score_at(readings: OpenRecordings, path: str, hour: i32, stop: Option<view agent.channel.Cancel> = .None) -> str needs { app.agent.Outside } {
+    let .Some(command) = agent.registry.find("data read") else { return "no command" }
+    let args = game.json.object([("recording", game.json.of_text(path)), ("dataset", game.json.of_text("world.score")), ("hour", game.json.of_text("$hour"))])
+    let reply = run(agent.request.Request.new(command, args), app.agent.Asker { readings: .Some(readings), stop })
+    match reply.result { .Ok(_) => "ok", .Err(refused) => refused.code.clone() }
+}
+
+test "the first reader asks outside the recording and the next reader sees a replacement under the same name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("data-replaced")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("campaign.battleplan")?
+        let file = std.sys.Fs.read("pkg/record/vectors/saved.recording")?
+        std.sys.Fs.write(path, file)?
+        let readings = OpenRecordings.new()
+        defer readings.close()
+        let opens = readings.opens()
+        defer Shared.release_atomic(move opens)
+        assert score_at(readings, path, 1_000) == "hour.outside"
+        assert opens.with({ count => count.load(.Acquire) }) == 1
+        assert score_at(readings, path, 40) == "ok"
+        assert opens.with({ count => count.load(.Acquire) }) == 1
+        // The first save ends earlier. Returning the old answer would make hour 40 readable.
+        std.sys.Fs.write(path, file.slice(0, 661))?
+        assert score_at(readings, path, 40) == "hour.outside"
+        assert opens.with({ count => count.load(.Acquire) }) == 2
+        std.sys.Fs.write(path, file)?
+        assert score_at(readings, path, 40) == "ok"
+        assert opens.with({ count => count.load(.Acquire) }) == 3
+    }
+}
+
+/// Only the first reader's open fails. Any waiter opening again in its place would succeed.
+priv layer RefusedOnce(began: std.sync.WaitFlag, finish: std.sync.WaitFlag): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with("refused.battleplan") {
+            began.notify_all()
+            let _ = finish.wait_timeout(10_000_000_000)
+            fail std.sys.io(.Denied, "blocked opening")
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+priv fn blocked_score(readings: OpenRecordings, path: str, began: std.sync.WaitFlag, finish: std.sync.WaitFlag) -> str needs { app.agent.Outside } {
+    provide { RefusedOnce(began, finish) } { score_at(readings, path, 20) }
+}
+
+test "readers waiting on a failed opening hear its refusal or their own cancellation, and a later read retries" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("readers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("refused.battleplan")?
+        std.sys.Fs.write(path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        for cancel in [false, true] {
+            let readings = OpenRecordings.new()
+            defer readings.close()
+            let (began, finish, stop) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new(), agent.channel.Cancel.new())
+            let (waited, before, after) = scope {
+                let first = fork { blocked_score(readings, path, began, finish) }
+                let started = began.wait_timeout(10_000_000_000)
+                let next = fork { score_at(readings, path, 40, .Some(stop)) }
+                let end = std.sys.Clock.now() + 5_000_000_000
+                while readings.waiting() == 0 && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(1)) }
+                let waited = started && readings.waiting() == 1
+                if cancel { stop.set() } else {
+                    // A large damaged file keeps the first reader busy across several cancellation checks.
+                    std.sys.Clock.sleep(std.time.millis(150))
+                    finish.notify_all()
+                }
+                let after = std.tasks.Task.join_ok(move next)
+                finish.notify_all()
+                (waited, std.tasks.Task.join_ok(move first), after)
+            }
+            assert waited && before == "recording.unreadable"
+            assert after == (if cancel { "request.cancelled" } else { before })
+            assert score_at(readings, path, 40) == "ok"
+        }
+    }
+}

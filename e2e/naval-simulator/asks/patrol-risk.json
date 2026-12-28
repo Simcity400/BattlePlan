@@ -1,0 +1,25 @@
+{
+ "about": "A weak patrol on low risk finds the battleships and declines, and told to always engage it attacks them",
+ "from": ["#2060 naval_simulator.rs a_weak_patrol_on_low_risk_declines_and_on_always_engage_fights"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "meetings = {}"]},
+  {"for": "risk", "in": ["Low", "AlwaysEngage"], "do": [
+    {"write": "$(run)/battles/$(risk).json", "json": "$(battle(fleet('ZZA', 'Patrol', risk, {'Picket': 1}), fleet('ZZB', 'ConvoyEscort', 'AlwaysEngage', {'Anvil': 3, 'Picket': 6}), 'Hunting'))"},
+    [["simulator", "run", "$(run)/battles/$(risk).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "meetings = {**meetings, risk: it.report.meeting}"]]},
+  {"check": [
+    "meetings['Low'].met == 0 and meetings['Low'].declined[0] > 0.9",
+    "meetings['AlwaysEngage'].met > 0.9 and meetings['AlwaysEngage'].attacked[0] > 0.9"]}
+ ]
+}

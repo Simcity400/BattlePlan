@@ -1,0 +1,70 @@
+/// Which rows changed since an hour that somebody has looked at. It is told by the changes alone: no row is looked at that has none, so whoever keeps something of every row pays for those that moved.
+namespace map.hour
+
+/// An hour, and where the rows have the numbers that they have there: in another chapter they have others.
+@derive(Copy, Eq)
+pub struct RowsHour { recording: u64, run: u32, chapter: u64, pub hour: i32 }
+
+/// None where the rows have no numbers that last: in a gap, and as long as the view has to read the run for itself.
+pub fn Hour.rows_hour(hour: Hour) -> Option<RowsHour> {
+    let .Some(moment) = hour.columns.moment() else { return .None }
+    let chapter = hour.chapter_id()
+    if chapter == 0 || !hour.columns.is_of(hour.history) { return .None }
+    .Some(RowsHour { recording: hour.recording(), run: moment.at.run, chapter, hour: moment.at.hour })
+}
+
+/// Whether a row has the same number at both hours.
+pub fn RowsHour.counts_like(one: RowsHour, other: RowsHour) -> bool { one.recording == other.recording && one.run == other.run && one.chapter == other.chapter }
+
+/// How far somebody has gone through the changes of some columns of a table. It only saves him the way: with a new one the answers are the same.
+pub struct RowsRead { priv lanes: Vec<Option<LaneRead>> }
+@derive(Copy)
+priv struct LaneRead { made_for: u64, era: EraKey, at: record.held.ChangesRead }
+
+pub fn RowsRead.nothing() -> RowsRead { RowsRead { lanes: [] } }
+
+/// Adds the rows of the table of which something is another than at the hour `since`, before this one or behind it: whether they are there, or a cell of these columns. A row may come several times, and one that is the
+/// same again may come as well. False when nobody can say it row by row, or when one column alone has more to tell than `most` rows (`table.count` where the other way is a look at every row): then any row may be another one. `since` has to
+/// count the rows as this hour does.
+pub fn TableAt.rows_changed(table: TableAt, columns: [record.file.Column], since: RowsHour, most: u64, mut read: RowsRead, mut rows: Vec<u32>) -> bool fails { Withheld } {
+    let hour = table.hour
+    let .Some(now) = hour.rows_hour() else { return false }
+    let own: view TableHour = hour.columns.tables[table.place]
+    if !now.counts_like(since) || own.is_own || own.is_log || !own.has_rows || !hour.stood_so(own, since.hour, now.hour) { return false }
+    while read.lanes.len() < columns.len() + 2 { read.lanes.push(.None) }
+    if !hour.lane_changed(own.from, since.hour, now.hour, most, mut read.lanes[0], mut rows) { return false }
+    if table.read is .Some(_) && !hour.lane_changed(own.from + 1, since.hour, now.hour, most, mut read.lanes[1], mut rows) { return false }
+    for at in 0..columns.len() { if !hour.lane_changed(table.place_of(columns[at])?, since.hour, now.hour, most, mut read.lanes[at + 2], mut rows) { return false } }
+    true
+}
+
+/// Whether the table stood at one hour as it stands at the other, and in between.
+priv fn Hour.stood_so(hour: Hour, table: TableHour, since: i32, now: i32) -> bool {
+    if since <= now { return table.stands_from <= since || table.stands_from == std.i32.MIN }
+    let .Some((run, place, standing)) = table.told else { return false }
+    // The seed names its tables from the other end.
+    if run >= hour.history.runs.len() || place >= hour.history.runs[run].tables.len() { return false }
+    let stands = hour.history.runs[run].tables[place].stands.view_of()
+    standing + 1 >= stands.len() || stands[standing + 1].from > since
+}
+
+/// So few are gone through sooner than anything else is found out.
+priv const FEW_WORDS: u64 = 64
+
+/// The rows of one column that changed between two hours, one of which is the shown one.
+priv fn Hour.lane_changed(hour: Hour, at: u64, since: i32, now: i32, most: u64, mut read: Option<LaneRead>, mut rows: Vec<u32>) -> bool {
+    let held: view ColumnHour = hour.columns.columns[at]
+    if held.form == .Undeclared || (since <= now && held.since <= since) { return true }
+    let .Codes { chapter, lane, era } = held.form else { return false }
+    // The seed counts the rows of the whole run.
+    if chapter == SEED { return false }
+    let (after, until) = (std.num.min(since, now), std.num.max(since, now))
+    let own = hour.era_of(at, chapter, lane, era)
+    if !held.own.is_empty() && (after < held.own_hours[0] || held.own_hours[1] < until) { return false }
+    let key = EraKey { chapter, lane, era }
+    let mark: Option<record.held.ChangesRead> = .None
+    if read is .Some(before) && before.made_for == hour.columns.made_for && before.era == key { mark = .Some(before.at) }
+    let is_told = own.rows_changed(after, until, std.num.max(most, FEW_WORDS), mut mark, mut rows)
+    if mark is .Some(gone) { read = .Some(LaneRead { made_for: hour.columns.made_for, era: key, at: gone }) }
+    is_told
+}

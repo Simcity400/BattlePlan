@@ -1,0 +1,116 @@
+unit = "collector-day"
+note = """One comparison for the whole collector between the closed gate and the writer (apps/parity/collector): its hooks, `Parts.read` with the order of all units (K17), `Telling.tell_alone` (K18), and what `spool.Hour` then holds.
+Rust's side is what today's recorder really wrote on Z6's recorded day (England, August 1939, 26 hours), read by the app's own reader and written out by its own row codec (`recorded.rs`, laid in by `reference.py`). Ours has the game's
+memory of that day at the addresses that it had and gets every call of a hook with its registers, on its thread's numbers. What a recording would hold after each hour is compared byte by byte with Rust's rows, word by word with its
+reason, and by the hour in which each table was read. Of the event feed's entries the order among countries and the numbers of decisions may be others, one for one (inside.blood, as K3 has it).
+What may differ stands in allowed.tsv, by columns, and for each recorded day by hours and number of rows: `compare.py OUT --day peace|war|month` takes the counts of that day alone and refuses an OUT of other hours. Each entry
+names what it claims of the rows that differ, and the player looks whether it is so (claims.blood): that they are the app's own of its next hour, or that other rows of the app say the same. `wrong.py excuses OUT DAY` shows that nothing more passes.
+A byte that today's app never reads holds 238, one that it reads later what it finds there then.
+**No battle at sea, no raid, no operation, no peace and no month's end lies in this day:** 111 of the 416 tables have no row in it, so of them only the empty table is compared. `python compare.py OUT --tables` lists them.
+Not in it: the crew (the readers' jobs run on the reading thread), the gate, the spool."""
+folders = ["pkg/collector/divisions", "pkg/collector/characters", "pkg/collector/intel", "pkg/collector/production", "pkg/collector/governance", "pkg/collector/designs", "pkg/collector/air", "pkg/collector/naval", "pkg/collector/sorties", "pkg/collector/projects", "pkg/collector/world", "pkg/collector/combat", "pkg/collector/economy"]
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe, day.trace of Z6 and the recording of the same run"
+what = "a full recording: 416 tables at 26 hours"
+rust = "recorded RECORDING ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 26 later 2 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the same"
+what = "a map recording: its 146 tables, held against the same tables of the full recording, for no map recording of that day exists. DivisionModelInputs stands only in map recordings, so nothing proves it"
+rust = "the same ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS map 26 later 2 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the first two"
+what = "both recordings once more with seven threads of the readers' crew, which take jobs of every reading and every telling (compare.py --crew): 2,500 and 207 jobs of the full recording's 26 hours, 1,879 and 220 of the map recording's. Every table as before, and every line of the output the same as from one thread. The judge refuses a run in which the crew has taken none"
+rust = "the same ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full|map 26 later 2 OUT crew"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe, a day of war with 67 battles on land and 10 at sea (1942, 26 hours), and the recording of the same run"
+what = "the provinces with the areas of their controllers, full and map: equal at all hours. An area whose neighbour went into another one far from it lost its neighbours in 25 hours until its contacts were followed."
+rust = "recorded RECORDING ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full|map 26 later 3 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the same day"
+what = "the writer refuses every table in turn, some at each hour (hourly ones each fifth hour, the others at every other telling): each has to be whole again in the next hour, as in the app, which reads everything then (`compare.py OUT --refused`)"
+rust = "none: the app's writer refuses nothing on that day; its rule is `validation_refused` in spooling.rs:3829"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 26 later 1 OUT refused"
+
+[[case]]
+kind = "controls"
+what = "seven mistakes in the order of the hour, all in one build (wrong.py plant, wrong.py judge); before them ten in ten units, with the comparison of K5 to K16"
+
+[[case]]
+kind = "controls"
+what = "each table that may differ, once with another column, with more rows and in one hour more: none passes (wrong.py excuses)"
+
+[[case]]
+kind = "cost"
+what = "lines of 64 bytes read behind the gate, by table (wrong.py count, wrong.py lines)"
+
+[[case]]
+kind = "trace"
+inputs = "the same day of war"
+what = "all of it: 416 tables in a full recording and 146 in a map recording, none differs but what allowed.tsv names; 74 of the 111 tables that were empty in 1939 have rows, battles, raids and the combat log among them"
+rust = "the same ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full|map 26 later 3 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the same day of war"
+what = "its eighth hour is read and never handed over: no table stands on the lost hour. The values behind it aren't judged, for the trace lacks what today's app didn't read again"
+rust = "none"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 26 later 3 OUT lost"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe, 30 June 1942 from 1 o'clock and 31 hours on, over a month's end in the war, and the recording of the same run"
+what = "all of it, full and map: none differs but what allowed.tsv names. 17 hooks are called for the first time, among them the decay that touches both ledgers of every war, and three tables have rows for the first time"
+rust = "recorded RECORDING ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full|map 31 later 3 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the same day, `looked`"
+what = "which call makes a watch blind (V), and which bytes a hook reads before today's app has read them, and whether that one finds them in the same hour (U)"
+rust = "none"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 23 later 3 OUT looked"
+
+[[case]]
+kind = "tests"
+what = "two calls that overlap, for every value that all threads of the collector share between a call's beginning and its end: buildings hit by bombers and by nuclear bombs, a country's turn of fuel, divisions that leave a battle, what taps find for the function around them (observe/changes, economy/fuel, combat/land, observe/events/feed)"
+
+[[allowed]]
+where = "EventFeedHistory: a decision can be taken again (allowed.tsv)"
+why = "bugs-found.md, LX7: today's app doesn't say so when the waiting time was the last in its country's list. Seen in the game on 30 June 1942, 5 o'clock. Ours has that entry; without it, and with each later number one lower, the feed is the app's at all 31 hours."
+
+[[allowed]]
+where = "SliceReads: the hour in which the part of an owner was read (allowed.tsv)"
+why = "Ours needn't read again in the second hour what the app reads twice because its hooks vouch for nothing yet. At midnight it reads the air sites of 90 countries once more, where the app sees that the room of every air base stays what it was. Both say when they read, and the rows of all these tables are equal at every hour."
+agreed = "2026-12-26"
+
+[[allowed]]
+where = "a table that is due once a day and couldn't be read at all"
+why = """The app waits for its next turn, up to a day (`retry_table_with` in spooling.rs asks again only for one that was read in part, and `intel_retry_blocked` not even then for the operatives' assignments). Ours asks after 1, 2, 4, 8 and 16 hours. Nothing is
+missing that the app has; the unit test "a daily table that couldn't be read at all is asked for after one hour, two, four and eight" holds the hours."""
+agreed = "2026-12-26"
+
+[[allowed]]
+where = "contents that count as the same when a number of 64 bits is the same: what a pool holds before and after a fight, the lists of a headquarters, the rows of a country's battalions, a template's settings, names and icon"
+why = """The app compares the bytes. The chance that two different contents have the same number is 1 in 18 quintillion for each comparison: among 250,000 neighbouring contents of a pool, half of each number agreed 7 to 10 times where chance alone gives 7.3, so neither mix is
+worse than chance. With a million changed contents in every hour of twenty years (175,000 hours) that is one wrong row in some hundred million campaigns. If it happens, one change is told an hour or more late."""
+agreed = "2026-12-26"
+
+[[allowed]]
+where = "status.json: of `combat_log_prune` the numbers of its ring, its spills and its times"
+why = "They describe buffers that ours hasn't got. `reading` says what every unit and table costs, `hook_timing` what the hook costs. No script below tools/ reads them. `hour_stages`, which tools/bench_analyze.py prints, is there: a stage is a unit's reading behind the closed gate."
+agreed = "2026-12-26"

@@ -1,0 +1,71 @@
+/// How the task that draws sends something out: a job, an order for the installed game, something to be thrown away, a wish to the desktop. None of it waits.
+///
+/// The app holds none of the lists itself. Whoever runs its turns provides them, so a test needs neither tasks nor a window and looks at what was sent.
+namespace app.turn
+
+pub service Errands {
+    /// 0.3 us and the job's own box.
+    fn send(move work: Work)
+    fn order(move work: InstalledWork)
+    /// For a film: its reel, or what is left of one (`FilmJob`).
+    fn film(move job: FilmJob)
+    /// A part of the full screen's controls, back from the card (apart.blood).
+    fn read(move part: ControlsRead)
+    /// The pictures of a page that plays (played.blood).
+    fn play(move task: PlayTask)
+    fn throw_away(move old: Old)
+    /// Without a window it counts for nothing.
+    fn ask(move ask: window.Ask)
+    /// The card was lost: a task of its own opens another one for this window (`keep_cards`), or for none.
+    fn open_card(window: Option<wgpu.Window>)
+    /// From here on this folder is watched and no other one (`keep_watch`).
+    fn watch(folder: Option<str>, ticket: u64)
+    /// How many jobs run or wait, and how many of them closing waits for.
+    fn running() -> (u64, u64)
+    /// For scripts: nothing new begins while it is held.
+    fn hold(saves: bool, on: bool)
+    /// Tells a dispatched file job that nobody waits for its answer any more, so it stops before writing.
+    fn cancel_file(request: str, token: settings.machine.Token)
+    /// Windows is told what to show while the session waits for this program.
+    fn say_saving(is_saving: bool)
+}
+
+/// Of a hidden session and of a script.
+///
+///     provide { Hidden(beside, installed, closing, cards, folders) } { .. app.act(event) .. }
+pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { beside.send(move work) }
+    fn order(move work: InstalledWork) { let _ = installed.send(move work) }
+    fn film(move job: FilmJob) { beside.film(move job) }
+    fn read(move part: ControlsRead) { beside.read(move part) }
+    fn play(move task: PlayTask) { beside.play(move task) }
+    fn throw_away(move old: Old) { beside.throw_away(move old) }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(window: Option<wgpu.Window>) { let _ = cards.send(.Open(window)) }
+    fn watch(folder: Option<str>, ticket: u64) { let _ = folders.send(.Folder(folder.clone(), ticket)) }
+    fn running() -> (u64, u64) { beside.running() }
+    fn hold(saves: bool, on: bool) { beside.hold(saves, on) }
+    fn cancel_file(request: str, token: settings.machine.Token) { beside.cancel_file(request, token) }
+    fn say_saving(is_saving: bool) { closing.say_saving(is_saving) }
+}
+/// Of a window, whose desktop runs on the main thread.
+pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>, asks: view std.sync.Channel<window.Ask>, bell: window.Bell): Errands needs { std.sys.Fs, wgpu.Gpu, window.System, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    fn send(move work: Work) { beside.send(move work) }
+    fn order(move work: InstalledWork) { let _ = installed.send(move work) }
+    fn film(move job: FilmJob) { beside.film(move job) }
+    fn read(move part: ControlsRead) { beside.read(move part) }
+    fn play(move task: PlayTask) { beside.play(move task) }
+    fn throw_away(move old: Old) { beside.throw_away(move old) }
+    fn ask(move ask: window.Ask) {
+        if ask is .Lay { shows, .. } && shows { app.base.reached("first picture painted") }
+        if ask is .Show(whose) && whose == MAIN { app.base.reached("first picture sent") }
+        if ask is .Hide(whose) && whose == MAIN { app.base.reached("hidden") }
+        bell.ask(asks, move ask)
+    }
+    fn open_card(window: Option<wgpu.Window>) { let _ = cards.send(.Open(window)) }
+    fn watch(folder: Option<str>, ticket: u64) { let _ = folders.send(.Folder(folder.clone(), ticket)) }
+    fn running() -> (u64, u64) { beside.running() }
+    fn hold(saves: bool, on: bool) { beside.hold(saves, on) }
+    fn cancel_file(request: str, token: settings.machine.Token) { beside.cancel_file(request, token) }
+    fn say_saving(is_saving: bool) { closing.say_saving(is_saving) }
+}

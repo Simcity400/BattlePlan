@@ -10,7 +10,7 @@ Retain signed fixed-point temperature and snow words at full width, including a 
 
 Read the manager's clock and display arrays in physical province slot order. Join them only when the authenticated arrays agree with the province count. A clock record commits both words only after the whole exact record copies. Province static modifiers retain list order, raw remaining days and authenticated definition names. A nonpositive days value denotes a non-expiring entry. A failed list copy drops the partial list. The typed and owned-copy paths share exact decoding, keeping original field-failure order. Fixed batches avoid allocating on the game thread.
 
-[Province weather](../../crates/engine-native/src/cweather_manager/province_weather.rs) · [Region weather](../../crates/engine-native/src/cweather_manager/region_weather.rs)
+[Province weather](../../pkg/engine/world/weather_manager_province_weather.blood) · [Region weather](../../pkg/engine/world/weather_manager_region_weather.blood) · [Display grid](../../pkg/engine/world/weather_manager_display_grid.blood)
 
 ## Carry observed weather and mark incomplete grid cells
 
@@ -20,8 +20,6 @@ The grid uses complete four-pixel cells and includes provenance from defined pro
 
 Winter factors retain content volume order and use bitwise identity, including signed zero. Their parser finishes an unclosed block at end of file as the game does. Raster bounds convert to world coordinates before outward rounding to even pixels. The calculation retains epsilon and NaN-to-zero behavior for a degenerate band, and counts each province once per region. Values present with the wrong shape are refused.
 
-[Weather product](../../crates/map-display-data/src/lib.rs) · [Snow rasterizer](../../crates/map-snow/src/lib.rs) · [Winter factors](../../crates/map-snow/src/winter.rs) · [Hatch rendering](0005-viewer-shader-interfaces.md)
-
 ## Test weather against the saved writer and recorded weather content
 
 The weather writer preserves fixed-point values and projects flag bytes to truth. Region writers inspect full scalar words before applying zero omission. Temperature is always emitted and absence is incomplete evidence. The manager emits every array slot in native order, so reject gaps and repeated slots without collapsing them. Temperature may be reconstructed from a recorded anchor and pass operands. Refused derivation withholds the temperature comparison. Weather clock words depend on the recorded update and lack an independent save counterpart.
@@ -30,4 +28,4 @@ Use the recorded mod stack’s weather and static modifier definitions. Compare 
 
 The save’s current temperature and snow determine the load rebuild, but a live accumulator may hold its earlier mud, thermal, and snow contributions. Reconstruct candidate states from content intervals. Merge identical contributions and require an identifiable fit before certifying the saved list’s part. An impossible or distinct ambiguous fit remains visible. A stale runtime modifier whose days have ended can still remain in the captured accumulator until a rebuild, while the save no longer names it. Compare missing, additional, and different entries against the relevant rebuild by definition name where known.
 
-[Weather comparison](../../crates/recorder-oracle-weather/src/weather.rs)
+[Weather](../../pkg/map/ground/weather.blood) · [Snow](../../pkg/map/ground/snow.blood) · [Winter](../../pkg/map/ground/winter.blood)

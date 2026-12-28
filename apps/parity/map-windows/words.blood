@@ -1,0 +1,49 @@
+/// The lines that both sides write: words with a space between them, floats as their bits, names with `%xx` for unusual bytes.
+namespace parity_map_windows
+
+priv const DIGITS: str = "0123456789abcdef"
+
+pub fn word(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte is '_' | '.' | '/' | ':' | '-' | ',' | '=' { out.push_byte(byte) } else {
+            out.push_byte('%')
+            put_hex(mut out, byte)
+        }
+    }
+    if bytes.is_empty() { "%" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+priv fn put_hex(mut out: std.bytes.Bytes, byte: u8) {
+    out.push_byte(DIGITS.byte((byte >> 4).to_u64()))
+    out.push_byte(DIGITS.byte((byte & 15).to_u64()))
+}
+
+/// One line in the making.
+struct Line { bytes: std.bytes.Bytes }
+fn Line.new(what: str) -> Line {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(what)
+    Line { bytes }
+}
+fn Line.raw(mut line: Line, text: str) {
+    line.bytes.push_byte(' ')
+    line.bytes.push_str(text)
+}
+fn Line.w(mut line: Line, bytes: [u8]) { line.raw(word(bytes)) }
+fn Line.s(mut line: Line, text: str) { line.raw(word(std.bytes.of_str(text))) }
+fn Line.n(mut line: Line, value: u64) { line.raw("$value") }
+fn Line.i(mut line: Line, values: [i32]) { for value in values { line.raw("$value") } }
+fn Line.b(mut line: Line, value: bool) { line.raw(if value { "1" } else { "0" }) }
+fn Line.f(mut line: Line, values: [f32]) {
+    for value in values {
+        line.bytes.push_byte(' ')
+        let bits = if value.is_nan() { 0x7fc0_0000u32 } else { value.to_bits() }
+        for at in [24u32, 16u32, 8u32, 0u32] { put_hex(mut line.bytes, (bits >> at).to_u8()) }
+    }
+}
+fn Line.hex(mut line: Line, bytes: [u8]) {
+    line.bytes.push_byte(' ')
+    if bytes.is_empty() { line.bytes.push_byte('-') }
+    for byte in bytes { put_hex(mut line.bytes, byte) }
+}
+fn Line.done(line: Line) -> str { std.text.from_utf8_lossy(line.bytes.view_of()) }

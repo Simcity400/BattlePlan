@@ -1,0 +1,157 @@
+/// Models of the game on the map: figures of units and ships, buildings, trains, aircraft, the table around the map.
+///
+/// A `Library` holds what the files say of some entities, `Art` the same on the card. A layer says once an hour which figures stand where
+/// (`Placed`). Each view has a `Crowd` for them: who plays which movement since when. `ModelsView` draws the crowds of a picture.
+namespace map.models
+
+/// The name of a state, as `Library.state` gives it. Only names of one library can be compared.
+@derive(Copy, Eq, Ord, Hash)
+pub struct StateId { at: u32 }
+
+/// The states that figures are put into by what they do. Every library holds these names first.
+priv const FIXED: [str; 8] = ["idle", "move", "attack", "defend", "retreat", "support_attack", "training", "damaged"]
+const IDLE: StateId = StateId { at: 0 }
+
+/// What a figure does.
+@derive(Copy, Eq)
+pub enum Play {
+    Idle
+    Move
+    Attack
+    Defend
+    Retreat
+    Support
+    Training
+    Train
+    BuildingIdle
+    BuildingDamaged
+    AmbientIdle
+    /// It stands as its model is built.
+    Stopped
+    /// What the entity itself begins with.
+    Default
+    /// A state by its name, which follows on `intro` when the entity has that one.
+    Stage { state: StateId, intro: Option<StateId> }
+    /// A state that begins at once, as an event asks for it.
+    Direct(StateId)
+}
+
+/// The name of the state that it asks an entity for.
+fn Play.state(play: Play) -> StateId {
+    match play {
+        .Move => StateId { at: 1 }
+        .Attack => StateId { at: 2 }
+        .Defend => StateId { at: 3 }
+        .Retreat => StateId { at: 4 }
+        .Support => StateId { at: 5 }
+        .Training => StateId { at: 6 }
+        .BuildingDamaged => StateId { at: 7 }
+        .Stage { state, .. } => state
+        .Direct(state) => state
+        _ => IDLE
+    }
+}
+fn Play.is_direct(play: Play) -> bool { play is .Direct(_) }
+/// Whether a name was given instead of one of the fixed deeds.
+fn Play.is_named(play: Play) -> bool { play is .Stage { .. } | .Direct(_) }
+fn Play.is_place(play: Play) -> bool { play is .BuildingIdle | .BuildingDamaged | .AmbientIdle }
+
+/// One figure as it stands now.
+@derive(Copy, Eq)
+pub struct Instance {
+    pub position: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    pub rotation: f32 = 0.0f32
+    pub scale: f32 = 0.0f32
+    pub pitch: f32 = 0.0f32
+    pub roll: f32 = 0.0f32
+    /// Where a supply train comes out of a tunnel or a town, for its shader.
+    pub clip: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub play: Play = .Idle
+    /// Tells it from others of its model, together with `identity`, or with `epoch` when that is 0.
+    pub seed: u32 = 0
+    pub identity: u32 = 0
+    pub epoch: u32 = 0
+    /// How far into its movement it is when it appears.
+    pub phase: f32 = 0.0f32
+    /// Whether `phase` is how far at most, and chance says how far.
+    pub phase_is_range: bool = false
+    /// Whether the model's picture has several looks, and whether they follow one another.
+    pub has_looks: bool = false
+    pub looks_move: bool = false
+    /// Its three axes, when they are given instead of the turns.
+    pub basis: Option<[[f32; 3]; 3]> = .None
+}
+
+/// A figure: its model's place in the library, and how it stands.
+@derive(Copy, Eq)
+pub struct Placed {
+    pub model: u32
+    pub instance: Instance
+}
+
+/// Tells a figure from all others of its crowd.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ActorKey {
+    pub model: u32
+    pub seed: u32
+    pub identity: u32
+}
+
+pub fn Placed.key(placed: Placed) -> ActorKey { actor_key(placed.model, placed.instance) }
+fn actor_key(model: u32, instance: Instance) -> ActorKey { ActorKey { model, seed: instance.seed, identity: if instance.identity != 0 { instance.identity } else { instance.epoch } } }
+
+/// Where a figure stands and how it is turned.
+pub fn Instance.transform(instance: Instance) -> content.map.mesh.Transform needs { sys.maths.C } {
+    if instance.basis is .Some(own) {
+        let axes = own
+        for axis in 0u64..3 { for at in 0u64..3 { axes[axis][at] = own[axis][at] * instance.scale } }
+        return content.map.mesh.Transform { basis: axes, translation: instance.position }
+    }
+    let (s, c) = (sys.maths.C.sin(instance.rotation), sys.maths.C.cos(instance.rotation))
+    let (sp, cp) = (sys.maths.C.sin(instance.pitch), sys.maths.C.cos(instance.pitch))
+    let turned = content.map.mesh.Transform { basis: [[c, 0.0f32, s], [-s * sp, cp, c * sp], [-s * cp, -sp, c * cp]], translation: instance.position }
+    turned.compose(content.map.mesh.Transform.from_trs([0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], instance.scale))
+}
+
+/// A number between 0 and 1 that looks like chance and is the same every time.
+pub fn hash01(index: u32) -> f32 {
+    let x = index.wrapping_mul(0x9e3779b1)
+    x ^= x >> 16
+    x = x.wrapping_mul(0x85ebca6b)
+    x ^= x >> 13
+    x = x.wrapping_mul(0xc2b2ae35)
+    x ^= x >> 16
+    (x >> 8).to_f32() / 16777216.0f32
+}
+/// A turn that looks like chance.
+pub fn hash_rotation(index: u32) -> f32 { hash01(index) * 6.2831855f32 }
+
+/// The game's own numbers of chance.
+@derive(Copy, Eq)
+pub struct Random { pub seed: u32, pub index: u32 = 0 }
+
+pub fn Random.new(seed: u32) -> Random { Random { seed } }
+
+priv fn mixed(counter: u32, factor: u32, add: u32, multiply: u32) -> u32 {
+    let value = counter.wrapping_mul(factor)
+    value = (value >> 8 ^ value).wrapping_add(add)
+    value = (value << 8 ^ value).wrapping_mul(multiply)
+    value >> 8 ^ value
+}
+/// As the game makes one from the time of its clock.
+pub fn Random.from_counter(nanoseconds: u32) -> Random {
+    Random { seed: mixed(nanoseconds, 0x7eb8da44, 0x10d8365e, 0x6d22f31b), index: mixed(nanoseconds, 0x205ad647, 0xb4f3c315, 0x387a9f3a) }
+}
+pub fn Random.next_word(mut random: Random) -> u32 {
+    let x = random.seed.wrapping_add(random.index.wrapping_mul(0xb5297a4d))
+    random.index = random.index.wrapping_add(1)
+    x = (x ^ x >> 8).wrapping_add(0x68e31da4)
+    x = (x ^ x << 8).wrapping_mul(0x1b56c4e9)
+    x = (x ^ x >> 8).wrapping_mul(0x92d68ca2)
+    (x ^ x >> 8) & 0x7fffffff
+}
+/// Between 0 and 1.
+pub fn Random.fraction(mut random: Random) -> f32 {
+    let word = random.next_word()
+    word.to_f32() / 2147483648.0f32
+}

@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct StrategicOperativeManager {}
+
+pub const StrategicOperativeManager.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xf268a0 }
+pub const StrategicOperativeManager.OPERATIVES_DATA: engine.memory.Field<StrategicOperativeManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const StrategicOperativeManager.OPERATIVE_STRIDE: u64 = 8
+pub const StrategicOperativeManager.SIZE: u64 = 0x68

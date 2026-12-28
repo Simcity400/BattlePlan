@@ -16,7 +16,7 @@ class CaptureGuard(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             inside = str(Path(work) / "captures")
-            dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
+            dev.capture_guard(["python", "tools/e2e/outputs.py", "--help"], Path(work))
             dev.capture_guard(["battleplan-cli.exe", "dev", "record", "--out", inside], Path(work))
             dev.capture_guard(["battleplan-cli.exe", "data", "datasets"], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
@@ -32,137 +32,62 @@ class CaptureGuard(unittest.TestCase):
 
 
 class AppLoop(unittest.TestCase):
-    def test_a_save_under_crates_rebuilds_and_a_design_save_only_restyles(self):
+    def test_a_save_of_our_source_rebuilds_and_a_design_save_only_restyles(self):
         decide = dev.app_loop.decide
-        self.assertEqual(decide(["crates/widget-core/src/frame.rs"]), "rebuild")
+        self.assertEqual(decide(["pkg/widget/core/frame.blood"]), "rebuild")
         self.assertEqual(decide(["design/tokens.json"]), "restyle", "the running app reads the design files itself")
-        self.assertEqual(decide(["design/family-styles.json", "crates/app-shell/src/chrome.rs"]), "rebuild")
-        self.assertEqual(decide(["Cargo.lock"]), "rebuild")
-        self.assertEqual(decide(["crates/app-shell/src/.chrome.rs.swp", "crates/app-shell/src/chrome.rs~", "crates/scene-style/4913"]), None,
+        self.assertEqual(decide(["design/family-styles.json", "apps/battleplan/main.blood"]), "rebuild")
+        self.assertEqual(decide(["package.lock"]), "rebuild")
+        self.assertEqual(decide(["pkg/app/.bars.blood.swp", "pkg/app/bars.blood~", "pkg/draw/4913"]), None,
                          "editor leftovers are not source")
-        self.assertEqual(decide(["design/README.md", "docs/adr/1416-live-design-styles.md"]), None)
+        self.assertEqual(decide(["pkg/collector/native/hooks.def", "pkg/shipped/made.blood", "design/README.md", "docs/adr/1416-live-design-styles.md", "apps/recorder/main.blood"]), None,
+                         "what the build itself writes is not a save")
 
     def test_the_sources_snapshot_names_what_changed_and_when_it_was_saved(self):
         import os
         import tempfile
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            (root / "crates" / "a" / "src").mkdir(parents=True)
-            (root / "crates" / "a" / "target").mkdir()
+            (root / "pkg" / "a" / ".kept").mkdir(parents=True)
             (root / "design").mkdir()
-            source, design = root / "crates" / "a" / "src" / "lib.rs", root / "design" / "tokens.json"
+            source, design = root / "pkg" / "a" / "a.blood", root / "design" / "tokens.json"
             source.write_text("fn a() {}")
             design.write_text("{}")
-            (root / "crates" / "a" / "target" / "out.rs").write_text("")
+            (root / "pkg" / "a" / ".kept" / "out.blood").write_text("")
             before = dev.app_loop.sources(root)
-            self.assertEqual(sorted(before), ["crates/a/src/lib.rs", "design/tokens.json"])
+            self.assertEqual(sorted(before), ["design/tokens.json", "pkg/a/a.blood"])
             source.write_text("fn a() { b() }")
             os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
             after = dev.app_loop.sources(root)
             diff = dev.app_loop.changed(before, after)
-            self.assertEqual((diff, dev.app_loop.decide(diff)), (["crates/a/src/lib.rs"], "rebuild"))
+            self.assertEqual((diff, dev.app_loop.decide(diff)), (["pkg/a/a.blood"], "rebuild"))
             self.assertEqual(dev.app_loop.saved_at(after, diff), 1_700_000_000.0)
             design.unlink()
             self.assertEqual(dev.app_loop.changed(after, dev.app_loop.sources(root)), ["design/tokens.json"], "a removed file is a change")
 
-    def test_dev_build_uses_dev_app_profile_and_stages_dev_dylibs(self):
-        import os
+    def test_a_copy_of_the_app_has_every_library_it_is_linked_with(self):
         import tempfile
-        cmd = dev.app_loop.build_command()
-        self.assertIn("--profile", cmd)
-        self.assertIn("dev-app", cmd)
-        self.assertIn("app-dev", cmd)
-        self.assertIn("battleplan-dev", cmd)
-        self.assertNotIn("--offline", cmd)
-        self.assertNotIn("--local", cmd, "a dev build may overflow to Boat")
-        offline_cmd = dev.app_loop.build_command(offline=True)
-        self.assertIn("--offline", offline_cmd)
+        from unittest.mock import patch
+        loop = dev.app_loop
+        self.assertEqual(loop.build_command()[-3:], ["build", "battleplan", "--dev"])
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            profile = root / "target" / "dev-app"
-            sysroot = root / "sysroot"
-            dest = root / "run"
-            profile.mkdir(parents=True)
-            sysroot.mkdir()
-            dest.mkdir()
-            exe = profile / dev.app_loop.EXE
-            exe.write_bytes(b"exe")
-            prefix, ext = ("", ".dll") if os.name == "nt" else ("lib", ".so")
-            for stem in dev.app_loop.DEV_DYLIBS:
-                (profile / f"{prefix}{stem}{ext}").write_bytes(b"dll")
-            (sysroot / f"{prefix}std-test{ext}").write_bytes(b"std")
-            (sysroot / f"{prefix}std-both{ext}").write_bytes(b"local std")
-            (profile / f"{prefix}std-both{ext}").write_bytes(b"std the build brought")
-            (profile / f"{prefix}std-boat{ext}").write_bytes(b"remote std")
-            dev.app_loop.stage_dev_libs(exe, dest, sysroot)
-            for stem in dev.app_loop.DEV_DYLIBS:
-                self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
-            self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
-            self.assertEqual((dest / f"{prefix}std-boat{ext}").read_bytes(), b"remote std")
-            self.assertEqual((dest / f"{prefix}std-both{ext}").read_bytes(), b"std the build brought")
-
-    def test_app_loop_builds_through_the_scheduler_and_fails_on_a_dylib_near_the_export_limit(self):
-        import os
-        from unittest.mock import Mock, patch
-        cargo_tool = Mock()
-        cargo_tool.main.side_effect = lambda args: self.assertEqual(os.getcwd(), str(dev.app_loop.ROOT)) or 0
-        with patch.object(dev.app_loop.dev_exports, "check", return_value=True) as exports:
-            ok, _ = dev.app_loop.build(scheduler=(cargo_tool, Path("slots")), offline=True)
-        self.assertTrue(ok)
-        exports.assert_called_once_with(dev.app_loop.built().parent)
-        cargo_tool.main.assert_called_once_with(dev.app_loop.cargo_args(offline=True))
-        with patch.object(dev.app_loop.dev_exports, "check", return_value=False):
-            self.assertFalse(dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))[0], "a dylib near the export limit fails the build")
+            exe = root / "build" / "dev" / loop.EXE
+            for path in (exe, *(root / library for library in loop.LIBRARIES)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.name.encode())
+            with patch.object(loop, "ROOT", root), patch.object(loop, "stage_compiler") as compiler:
+                self.assertEqual(loop.built(), exe)
+                for _ in range(2):
+                    self.assertEqual(loop.stage(exe, root / "run"), root / "run" / loop.EXE)
+                    (root / "run" / "dxcompiler.dll").touch()
+            self.assertEqual({path.name for path in (root / "run").iterdir()}, {loop.EXE, "dxcompiler.dll", *(Path(library).name for library in loop.LIBRARIES)})
+            compiler.assert_called_once()
+        with patch.object(loop.subprocess, "call", return_value=1):
+            self.assertFalse(loop.build()[0])
 
 
 class Shot(unittest.TestCase):
-    def test_benchmark_reports_failure_for_over_budget_shot_or_missing_picture(self):
-        import contextlib
-        import io
-        import tempfile
-        from unittest.mock import Mock, patch
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "repo"
-            adr = root / "docs/adr/1416-live-design-styles.md"
-            adr.parent.mkdir(parents=True)
-            adr.write_text((ROOT / adr.relative_to(root)).read_text(encoding="utf-8"), encoding="utf-8")
-            leaf = root / "crates/widget-frame/src/lib.rs"
-            leaf.parent.mkdir(parents=True)
-            original = br'format!("{READING} \u{b7} ")'
-            leaf.write_bytes(original)
-            cargo = Mock()
-            cargo.is_heavy_build.return_value = True
-            cargo.admission.return_value = contextlib.nullcontext(None)
-            cargo.run_local.return_value = 0
-            for duration, picture, result in [(1, True, 0), (100, True, 1), (1, False, 1)]:
-                def shot(args, build):
-                    out = Path(args.out)
-                    self.assertEqual(leaf.read_bytes() == original, out.name == "no-op")
-                    out.mkdir()
-                    if picture:
-                        (out / "end.png").write_bytes(b"png")
-                    return 0
-                with patch.object(dev, "ROOT", root), patch.object(dev, "shot_task", shot), \
-                        patch.object(dev.app_loop, "load_cargo_scheduler", return_value=(cargo, None)), \
-                        patch.object(dev.app_loop.dev_exports, "check", return_value=True), \
-                        patch.object(dev.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 2 + duration]), \
-                        contextlib.redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(dev.bench_task(dev.parse(["bench", "--scratch", temp])), result)
-                self.assertIn(("PASS" if result == 0 else "FAIL") + " leaf-edit", output.getvalue())
-                self.assertEqual(leaf.read_bytes(), original)
-
-    def test_benchmark_undoes_only_its_own_edit_even_after_a_failed_shot(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "lib.rs"
-            original = br'format!("{READING} \u{b7} ", date)' + b"\r\n"
-            path.write_bytes(original)
-            with self.assertRaises(InterruptedError), dev.bench_edit(path):
-                self.assertNotEqual(path.read_bytes(), original)
-                path.write_bytes(path.read_bytes() + b"another edit\r\n")
-                raise InterruptedError()
-            self.assertEqual(path.read_bytes(), original + b"another edit\r\n")
-
     def test_pictures_and_settings_stay_inside_scratch_and_every_run_has_its_own_folder(self):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
@@ -210,8 +135,8 @@ class Arguments(unittest.TestCase):
             dev.parse(["shot", "--scheme", "system"])
 
     def test_run_takes_the_command_after_the_separator(self):
-        args = dev.parse(["run", "--label", "golden", "--", "python", "tools/map_golden.py", "--help"])
-        self.assertEqual(args.command, ["--", "python", "tools/map_golden.py", "--help"])
+        args = dev.parse(["run", "--label", "outputs", "--", "python", "tools/e2e/outputs.py", "--help"])
+        self.assertEqual(args.command, ["--", "python", "tools/e2e/outputs.py", "--help"])
         nested = dev.parse(["run", "--", "cargo", "run", "-p", "x", "--", "--flag"]).command
         self.assertEqual(nested[1:] if nested[:1] == ["--"] else nested, ["cargo", "run", "-p", "x", "--", "--flag"])
 

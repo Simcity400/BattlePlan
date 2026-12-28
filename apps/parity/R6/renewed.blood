@@ -1,0 +1,115 @@
+/// Two runs of the same recorded hours: one that the files take whole, and one of which they refuse some hours, so that it tells the last one whole out of what it holds (`RunWriter.renew`). Both have to hold the same rows, every table of them.
+namespace parity_r6
+
+/// Every so many hours the second run is renewed.
+priv const EVERY: i32 = 3
+/// A table that isn't due at every hour is read once in so many.
+priv const PERIOD: i64 = 4
+
+/// Every table of a recorded hour as a collector tells it. Logs stay out, and what is worked out behind the game, which no collector tells. `is_first`: everything is read.
+priv fn recorded_hour(on: record.file.Recording, run: record.file.Run, hour: i32, is_first: bool) -> record.frame.HourGiven needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let due: Vec<record.tables.Table> = []
+    let given = record.frame.HourGiven { branch: 1, hour, tables: [], metrics: record.frame.Metrics.none() }
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        given.tables.push(.NotRead)
+        if !record.frame.is_stored(table, .Full) || table.is_derived() || (!is_first && table.is_staggered() && (hour.to_i64() + id.to_i64()) % PERIOD != 0) { continue }
+        due.push(table)
+    }
+    let read = record.hour.rows(on, record.hour.Kept.nothing(), run, due, hour)
+    let cells = record.rows.Cells.new()
+    for i in 0..due.len() {
+        let at = std.arena.Ordinal.index(due[i])
+        given.metrics.table_ns[at] = 1
+        if read[i] is .Ok(found) {
+            let rows = record.tables.TableRows.empty(due[i])
+            for place in found.rows {
+                let own = place.to_u64()
+                cells.clear()
+                for column in found.columns { cells.push_from(column, own) }
+                rows = record.tables.TableRows.push_from_cells(move rows, uint.U128.from_halves(found.keys[own].high, found.keys[own].low), std.u64.MAX, cells)?
+            }
+            given.tables[at] = .Whole(move rows)
+        } else { given.tables[at] = .Unavailable { reason: "the recording does not have it" } }
+    }
+    given
+}
+
+/// A run and the frames that go with it.
+priv struct Side { run: record.journal.RunWriter, frames: record.frame.FrameWriter }
+priv fn frames() -> record.frame.FrameWriter { record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true)) }
+priv fn Side.new() -> Side { Side { run: record.journal.RunWriter.new(), frames: frames() } }
+
+/// Takes the hour over. The frame is what the files would get.
+priv fn Side.take(mut side: Side, move given: record.frame.HourGiven) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let refused = side.run.admit(mut given)?
+    if !refused.is_empty() { fail record.Invalid { why: "${refused[0].0.name()}: ${refused[0].1}" } }
+    let made = side.run.frame(mut side.frames, move given)?
+    let ready = side.run.prepare(made)?
+    side.frames.commit(made)?
+    side.run.commit(ready)?
+}
+priv fn Side.renew(mut side: Side, metrics: record.frame.Metrics) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    side.frames = frames()
+    let record.journal.Renewed { run, made, ready, not_taken } = side.run.renew(mut side.frames, metrics)?
+    if !not_taken.is_empty() { fail record.Invalid { why: "${not_taken[0].0.name()} is not told once more: ${not_taken[0].1}" } }
+    side.frames.commit(made)?
+    side.run = move run
+    side.run.commit(ready)?
+}
+
+/// The rows of a table, or nothing when the run doesn't hold it whole.
+priv fn bytes_of(table: record.tables.Table, run: record.journal.RunWriter) -> Option<(u64, Vec<u8>)> needs { codec.zstd.Library } fails { record.Invalid } {
+    let .Some(rows) = run.rows(table)? else { return .None }
+    let out = std.bytes.Bytes.new()
+    rows.put(mut out)?
+    .Some((rows.len(), out.view_of().to_vec()))
+}
+
+fn compare_renewed(recording: str, count: str) -> str needs { record.file.Reading, std.sys.Clock, codec.zstd.Library, std.tasks.Tasks, sys.process.Native } fails { Differs } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = record.file.Recording.open_newest(recording, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    defer opened.close()
+    play_both(opened, std.num.parse_u64(count) ?? 9) catch {
+        Differs { why } => fail Differs { why }
+        record.Invalid { why } => fail Differs { why }
+        record.frame.Refused { why } => fail Differs { why }
+    }
+}
+priv fn play_both(on: record.file.Recording, count: u64) -> str needs { record.file.Reading, std.sys.Clock, codec.zstd.Library, std.tasks.Tasks, sys.process.Native } fails { Differs, record.Invalid, record.frame.Refused } {
+    let longest: u64 = 0
+    for at in 0..on.runs.len() { if on.runs[at].directory.through - on.runs[at].directory.first > on.runs[longest].directory.through - on.runs[longest].directory.first { longest = at } }
+    let run = on.runs[longest]
+    let from = run.directory.first
+    let hours = std.num.min(count.to_i64(), run.directory.through.to_i64() - from.to_i64() + 1).to_i32()
+    let (whole, lossy) = (Side.new(), Side.new())
+    let (first, renewed) = (Spent.none(), Spent.none())
+    let rows: u64 = 0
+    for i in 0..hours {
+        let metrics = record.frame.Metrics.none()
+        let is_first = i == 0
+        whole.take(recorded_hour(on, run, from + i, is_first)?)?
+        lossy.take(recorded_hour(on, run, from + i, is_first)?)?
+        if i % EVERY != EVERY - 1 { continue }
+        // What the first hour of a run costs, for the same hour.
+        let anew = recorded_hour(on, run, from + i, true)?
+        let watch = Watch.start()
+        let fresh = Side.new()
+        fresh.take(move anew)?
+        watch.stop(mut first)
+        first.times += 1
+        watch = Watch.start()
+        lossy.renew(metrics)?
+        watch.stop(mut renewed)
+        renewed.times += 1
+        for id in 0..record.tables.TABLE_COUNT {
+            let table: record.tables.Table = std.arena.Ordinal.of(id)
+            let ours = bytes_of(table, lossy.run)?
+            if ours != bytes_of(table, whole.run)? || lossy.run.told_at(table) != whole.run.told_at(table) { fail Differs { why: "${table.name()} at hour ${from + i}, behind hours that no file has" } }
+            if ours is .Some(held) { rows += held.0 }
+        }
+    }
+    if renewed.times == 0 || rows == 0 { fail differs("nothing was told once more") }
+    "$hours hours, ${renewed.times} told once more, $rows rows held against the run without a loss, time: ${first.times} first hours ${first.text()}, ${renewed.times} renewals ${renewed.text()}"
+}

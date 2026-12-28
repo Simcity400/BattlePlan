@@ -1,0 +1,135 @@
+namespace collector.spool
+
+/// How a campaign begins, in words.
+priv fn beginning(mut history: History, campaign: str, own: record.records.Session) -> str needs { record.file.Reading, sys.files.Native } {
+    let begun = try history.begin(campaign, own)
+    match move begun {
+        .Ok(start) => {
+            let Start { tracker, world, lease } = move start
+            let_go(move lease)
+            "world ${world ?? 0}, last ${if tracker.last_seen() is .Some((branch, hour)) { "$branch at ${hour - FIRST}" } else { "none" }}"
+        }
+        .Err(.Refused(refused)) => "${refused.campaign}: ${refused.reason} (${if refused.new_file { "new file" } else { "again" }})"
+        .Err(.Never { why }) => "never: $why"
+        .Err(.Failed { why }) => "failed: $why"
+    }
+}
+
+/// What a recording would say of a campaign that this process wrote before the recorder was started again.
+priv fn a_prior(own: record.records.Session) -> Prior fails { record.Invalid } {
+    let tracker = record.records.BranchTracker.new()
+    tracker.seed(record.records.BranchStart { id: 4, session: own.id, loaded_hour: .None, first_hour: FIRST, parent: .Unknown, reason: .SessionStart }, [FIRST, FIRST + 1])?
+    tracker.resume(own.id, 4, FIRST + 1, .Some(5), .Recorded)?
+    Prior { campaign: std.bytes.of_str(CAMPAIGN), identity: own.identity.clone(), sessions: [own.clone()], tracker, world: .Some(3) }
+}
+
+test "a campaign goes on where its recording ends, and only with the same session and content" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let history = History.of(REPLAYS, a_session(), [], { _ => true })?
+        defer history.close()
+        assert history.campaigns.is_empty() && history.last == LastNumbers.none()
+        // Nothing is recorded of it yet.
+        assert beginning(mut history, OTHER, a_session()) == "world 0, last none"
+        history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [a_prior(a_session())?], lease: .None })
+        let changed = a_session()
+        changed.identity.language = "l_german"
+        assert beginning(mut history, CAMPAIGN, changed) == "$CAMPAIGN: existing campaign replay has different content (new file)"
+        let conflicting = a_session()
+        conflicting.process_id = 5
+        assert beginning(mut history, CAMPAIGN, conflicting) == "$CAMPAIGN: same process session has conflicting collector or content metadata (new file)"
+        assert beginning(mut history, CAMPAIGN, a_session()) == "world 3, last 4 at 1"
+        history.refuse(CAMPAIGN, "a reason", true)
+        assert beginning(mut history, CAMPAIGN, a_session()) == "$CAMPAIGN: a reason (new file)" && beginning(mut history, CAMPAIGN, a_session()) == "$CAMPAIGN: a reason (new file)"
+        history.without.push(CAMPAIGN.clone())
+        assert beginning(mut history, CAMPAIGN, a_session()) == "world 0, last none"
+    }
+}
+
+test "the first hour behind a recorder that was started again says from when on nobody watched" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let proven = a_session()
+        proven.identity.verification = a_proof()
+        let writer = a_writer()?
+        defer writer.close()
+        writer.history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [a_prior(proven)?], lease: .None })
+        // The game stood still meanwhile, so the last recorded hour is read once more. It is there already, and begins no branch.
+        let again = a_head(FIRST + 1, 1)
+        again.world = 3
+        assert !hand_campaign(mut writer, again, .None)?
+        // The hour behind it, in the same world and after the same load. It may end before anybody has heard of that, and stands on the one that isn't written.
+        let next = a_head(FIRST + 2, 1)
+        next.world = 3
+        assert hand_campaign(mut writer, next, .Some(FIRST + 1))? && knows_campaign(writer) && writer.lost == 0
+        let news = writer.take_news()
+        assert !news.begins_anew && news.tables.is_empty()
+        let segments = record.spool.recover_folder(std.path.join(ROOT, CAMPAIGN))?
+        let losses: Vec<(i32, i32)> = []
+        for found in segments[0].1.found { if found is .Record(.Control(.EventLoss { branch, after_hour, hour, .. })) && branch == 4 { losses.push((after_hour - FIRST, hour - FIRST)) } }
+        assert losses == [(1, 2)]
+        assert writer.progress.first_hour == .Some(FIRST)
+        assert writer.finish([], [], [], 0, 3) && journal_words(CAMPAIGN, 0)? == "begin controls 2 | run 4/0 from 2 hour 20 controls 1 finished"
+    }
+}
+
+test "a native recorder restarted while paused carries a partial clock into the next hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let proven = a_session()
+        proven.identity.verification = a_proof()
+        let writer = a_writer()?
+        defer writer.close()
+        writer.history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [a_prior(proven)?], lease: .None })
+        for number in FIRST + 1..FIRST + 3 {
+            let head = a_head(number, 1)
+            head.world = 3
+            let hour = an_hour(head)?
+            // Clock and Campaign in the original unrecognised-build inventory.
+            hour.given.withheld = Vec.filled(record.tables.TABLE_COUNT, 0)
+            hour.given.withheld[0] = 0xd801b
+            hour.given.withheld[1] = 3
+            let written = hand(mut writer, move hour, [])
+            assert written == (number == FIRST + 2) && writer.lost == 0
+        }
+        assert writer.finish([], [], [], 0, 3) && journal_words(CAMPAIGN, 0)? == "begin controls 2 | run 4/0 from 2 hour 20 controls 1 finished"
+    }
+}
+
+test "hours behind the one that the recording has already are missing by their clocks, though nobody read another" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let proven = a_session()
+        proven.identity.verification = a_proof()
+        let writer = a_writer()?
+        defer writer.close()
+        let prior = a_prior(proven)?
+        // Its last session said nothing of the game's worlds.
+        prior.world = .None
+        writer.history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [move prior], lease: .None })
+        let again = a_head(FIRST + 1, 1)
+        again.world = 3
+        assert !hand_campaign(mut writer, again, .None)?
+        assert writer.finish([], [], [lost_in(3, FIRST + 2, FIRST + 3)], 2, 3) && writer.lost == 2 && writer.unknown == 0
+        let words = spool_words(CAMPAIGN)
+        assert words.len() == 1 && words[0].starts_with("0: session branch 4 gap 2..3 ($OVERFLOW)")
+    }
+}
+
+test "of two recordings the higher numbers count" {
+    let (one, other) = (LastNumbers.none(), LastNumbers.none())
+    one.feed = .Some(4)
+    one.map_events = (3, 90)
+    one.feed_counts.settled = 7
+    other.feed = .Some(9)
+    other.market = .Some(1)
+    other.map_events = (5, 20)
+    other.first_world = 6
+    let both = one.and(other)
+    assert both.feed == .Some(9) && both.market == .Some(1) && both.strikes.is_none() && both.map_events == (5, 90) && both.feed_counts.settled == 7 && both.first_world == 6
+    let numbers = Numbers { last: LastNumbers.none(), world: .None }
+    numbers.see_world(0)
+    assert numbers.world == .Some(0) && numbers.last.first_world == 1
+}
+
+test "a file that couldn't be read just now needs no new one" {
+    assert !unread(.CutShort).is_new_file && !unread(.NoRevision).is_new_file && !unread(.Unopened { detail: "busy" }).is_new_file
+    assert unread(.Unopened { detail: "busy" }).may_retry && !unread(.CutShort).may_retry
+    assert unread(.NotARecording).is_new_file && unread(.Damaged { what: "a run", detail: "is short" }).is_new_file
+}

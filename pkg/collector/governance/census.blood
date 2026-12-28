@@ -1,0 +1,51 @@
+/// The countries as everybody is told them in an hour (`engine.memory.Known`). What a walk asks there stands in no log, so whoever keeps a picture rests on them besides: as long as they are the same, the answers are too.
+namespace collector.governance
+
+@derive(Eq)
+pub struct Census {
+    priv game: u64
+    priv lists: Option<engine.memory.CountryLists>
+    /// What stands in each slot, also where the slot belongs to another country.
+    priv slots: Vec<Option<engine.memory.Country>>
+    priv reserved: Option<engine.memory.ReservedCountry>
+}
+pub fn Census.nothing() -> Census { Census { game: 0, lists: .None, slots: [], reserved: .None } }
+/// It reads nothing of the game: two questions, and one for each slot.
+pub fn Census.now(game: u64) -> Census needs { engine.memory.Known } {
+    let lists = engine.memory.Known.countries(game)
+    let slots: Vec<Option<engine.memory.Country>> = []
+    if lists is .Some(known) { for slot in 0..known.slots { slots.push(engine.memory.Known.country_in(slot)) } }
+    Census { game, lists, slots: move slots, reserved: engine.memory.Known.reserved_country(game) }
+}
+/// Whether the hour knows its countries. If not, each reader looks for itself and finds the fault.
+pub fn Census.is_known(census: Census) -> bool {
+    for slot in 1..std.num.max(census.slots.len(), 1) { if census.country(slot).is_some() { return true } }
+    false
+}
+pub fn Census.len(census: Census) -> u64 { census.slots.len() }
+/// The country whose own slot this is, as `CountryReader.at` gives it.
+pub fn Census.country(census: Census, slot: u64) -> Option<engine.memory.Country> {
+    if slot == 0 || slot >= census.slots.len() { return .None }
+    let country = census.slots[slot]?
+    if country.canonical_slot.to_u64() == slot { .Some(country) } else { .None }
+}
+
+/// The census of the last hour that anybody looked, with a number that goes up whenever it is another one.
+pub struct Grounds { pub census: Census, pub number: u64 }
+pub fn Grounds.new() -> Grounds { Grounds { census: Census.nothing(), number: 0 } }
+/// True: it is another one.
+pub fn Grounds.look(mut grounds: Grounds, game: u64) -> bool needs { engine.memory.Known } {
+    let now = Census.now(game)
+    if grounds.number != 0 && now == grounds.census { return false }
+    grounds.census = move now
+    grounds.number += 1
+    true
+}
+
+/// Answers the readers of another thread as the reader's own is answered.
+pub layer engine.memory.Known.Census(census: view Census): engine.memory.Known needs { engine.memory.Known } {
+    fn countries(state: u64) -> Option<engine.memory.CountryLists> { if state == census.game { census.lists } else { .None } }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { if slot.to_u64() < census.slots.len() { census.slots[slot.to_u64()] } else { .None } }
+    fn reserved_country(state: u64) -> Option<engine.memory.ReservedCountry> { if state == census.game { census.reserved.clone() } else { .None } }
+    ..
+}

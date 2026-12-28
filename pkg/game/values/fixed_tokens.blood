@@ -1,0 +1,251 @@
+/// Words of the game's own word list that our code relies on by their number. A build of the game may number them
+/// otherwise, so each is checked against a digest of its spelling before it is used.
+namespace game.values.fixed_tokens
+
+/// In the order of the numbers.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum FixedToken {
+    OperativeName
+    OperativeTarget
+    MarketNormalPrice
+    NullDefinition
+    Fixed15Formatter
+    OperativeAssignment
+    ConditionalEffect
+    NavalBlockadeRelation
+    HasResourcesInCollectionTrigger
+    CanBuildRailwayTrigger
+    AirBaseAccessRelation
+    OfferAirBaseAccessRelation
+    GuaranteeRelation
+    MilitaryAccessRelation
+    HasRailwayConnectionTrigger
+    IdleResearch
+    ImproveRelationsRelation
+    NetworkRecordStates
+    MaximumSpeed
+    StateInfrastructureBuilding
+    NonAggressionPactRelation
+    OfferMilitaryAccessRelation
+    PatrolRadarCache
+    PoliticalPartyEffect
+    PatrolAirCache
+    SubjectRelation
+    BoostPartyPopularityRelation
+    LendLeaseRelation
+    HasResourcesRightsTrigger
+    CountInCollectionTrigger
+    EmbargoRelation
+    HasAvailableIdeaWithTraitsTrigger
+    OperativeCapturedAssignment
+    EquipmentPurchaseRelation
+    NukeSerialType
+    MarketAccessRightsRelation
+    ElseEffect
+    HasLicenseTrigger
+    AnyProvinceBuildingLevelTrigger
+    AmountTakenIdeasTrigger
+    WarRelation
+    AttacheRelation
+    ElseIfEffect
+    OperativeMissionAssignment
+    NumPlanesStationedInRegionsTrigger
+    ArmyManpowerInStateTrigger
+    DivisionsInBorderStateTrigger
+    DockingRightsRelation
+    OfferDockingRightsRelation
+    PatrolTarget
+    NavalMissionSpotting
+    PatrolSpottingChance
+    NonDamagedBuildingLevelTrigger
+    NavalStrengthComparisonTrigger
+    RaidingRegion
+    IsPowerBalanceInRangeTrigger
+    HasPowerBalanceTrigger
+    PowerBalanceValueTrigger
+    PowerBalanceDailyChangeTrigger
+    IsPowerBalanceSideActiveTrigger
+    HasPowerBalanceModifierTrigger
+    OperativeNationalities
+    OperativeBuildNetwork
+    OperativeCounterIntelligence
+    NetworkRecordGainFactor
+    PowerBalanceWeeklyChangeTrigger
+    CareerProfileCheckRatioTrigger
+    CareerProfileCheckPlaythroughRatioTrigger
+    DependentOptionTooltip
+    CollectionContainsTrigger
+    AnyStateOfTrigger
+    AnyCollectionElementTrigger
+    AllCollectionElementsTrigger
+    AllCountryOfTrigger
+    AnyCountryOfTrigger
+    AnyCountryWithOriginalTagOfTrigger
+    AnyOtherCountryOfTrigger
+    AnyOtherCountryWithOriginalTagOfTrigger
+    OperativeOperationAssignment
+    OperativeIdleAssignment
+    OperativeTrainingAssignment
+    OperativeHidingAssignment
+    OperativeBoostIdeology
+    OperativeControlTrade
+    OperativeDiplomaticPressure
+    OperativePropaganda
+    OperativeQuietNetwork
+    OperativeRootOutResistance
+    OperativeRecruitmentPool
+    OperativeRecruitable
+    OperativeRecruitableWithoutSpyMaster
+    NetworkRecordDetectionFactor
+    NetworkRecordDetection
+    LicenceProductionAccessRelation
+    MarketLowPrice
+    MarketHighPrice
+    NuclearBomb
+    ThermonuclearBomb
+    NetworkRecordWorth
+    Unselected
+    CollectionSizeTrigger
+    HasAllowedIdeaWithTraitsTrigger
+    RailwayBuildingTemplate
+    NumDivisionsInStatesTrigger
+    NumBattalionsInStatesTrigger
+}
+
+/// The word's number, what we call it, and SHA-256 of the number and the spelling.
+priv struct Row { id: u32, label: str, digest: str }
+priv const ROWS: [Row; 105] = [
+    Row { id: 0x001b, label: "operative name", digest: "3eee0a71e2f0b202b2c581670f022c81dee645e1e5e5732fb1e6183a8994ecc9" }
+    Row { id: 0x006b, label: "operative target", digest: "8d6d420fe1606994377f06b78c9e003bbd84f76632c6fca346a8a1cf8f796246" }
+    Row { id: 0x0077, label: "market normal price", digest: "aa889d84c27a8709c95cb750d9135527006fac84b19d3434a9b929877d5536b6" }
+    Row { id: 0x0165, label: "null definition", digest: "6b8e9067486e2e4beecb35e55d3ff8f345f1f0921df5ca65ab46cdcedc691860" }
+    Row { id: 0x0167, label: "fixed15 formatter", digest: "d1bf12dc8f436f6c07eff6ef09445e73e23e395ebc9868780915ccd3d2daff18" }
+    Row { id: 0x01b7, label: "operative assignment", digest: "864b68b60da5e578437fdaf188fb56a58499e9d6a220ef2f18f6ee59717323f3" }
+    Row { id: 0x27c3, label: "conditional effect", digest: "efd82583fcae598c0195cab8fed3b586dccdaa3f295df676f424ce2bcf09b9c9" }
+    Row { id: 0x27f8, label: "naval blockade relation", digest: "34d45f5d5746a762a888c3c85d971e167027ba22e3366bbfbc02540cee5bbe86" }
+    Row { id: 0x27fa, label: "resources-in-collection trigger", digest: "ba488b9ec3b877d506d6b0a0387cac285c6ba7832e41476ad57d1e7c10802858" }
+    Row { id: 0x2828, label: "railway-building trigger", digest: "9664a16cc20fa89bc6c89cfc1a4472f72595fabc735b0fe24be53716c2dfa259" }
+    Row { id: 0x283a, label: "air base access relation", digest: "870c7468cff3e0e0b0fe3e317ac575920771e15159e92558bf413d1b4b1705fc" }
+    Row { id: 0x2855, label: "offered air base access relation", digest: "81a81f385f69ecc75e335dce091dba1330bd6404dc9f446f7a9a74ff726ec16a" }
+    Row { id: 0x28da, label: "guarantee relation", digest: "9f8fc1ccdf18bd7fd0615c19bad6abfdbde6192aa57a18901e3fecef606a8a55" }
+    Row { id: 0x2934, label: "military access relation", digest: "b049307e45a44b9acf7f9f56da26945edae2876231e6e192c6b14048b40a0eaa" }
+    Row { id: 0x2938, label: "railway-connection trigger", digest: "66c152484aaf3bde96f0d6197b0a3591e64bc6301e1a6e0e0f57e785dd17d51c" }
+    Row { id: 0x2a4e, label: "idle research", digest: "63a6ead5e4363ee34c75c59e8b974adf7ffa718744f7e51aa9fc646e3c12f38b" }
+    Row { id: 0x2cd7, label: "improve relations relation", digest: "d456ba4e8765c1bcc964971dabf6d61c4ad229c66e5f30e21477d6a40fea7638" }
+    Row { id: 0x2e3b, label: "network record state count", digest: "4315fc088b4af34ccaac15777c48e776dfe919f368b96b7ef74aac71090246de" }
+    Row { id: 0x2eb2, label: "maximum speed", digest: "4ae59fa1b06d96b3528c8abbbaefdbd0f29d54514db1becbe09630e4dcab1b13" }
+    Row { id: 0x2fab, label: "state infrastructure building", digest: "2dd3f08600ffb276a2f84fa6d1e00c16b8d5a0e28910fed38104fc7bbf8bc1e3" }
+    Row { id: 0x2fbc, label: "non-aggression pact relation", digest: "a6c0347692fd194cac1402da8acb1a7b51b0bfab88c462d43bad815db8b96737" }
+    Row { id: 0x2fc8, label: "offered military access relation", digest: "4bbf4b0c2ee67ddfb5dd49b022dc050b7108fc731864df5a8b7e507970ca854b" }
+    Row { id: 0x2fcd, label: "patrol radar cache", digest: "dfbd7923c61820b3a61c906bab7d264e139236f859a19f4d36b4e5a3a9e2edb3" }
+    Row { id: 0x3009, label: "political party effect", digest: "a408b0f72f1cb3590bf6ab8f39e88812ef0d51b575900ba83e2d2f5a1ae25118" }
+    Row { id: 0x302f, label: "patrol air cache", digest: "9ce5b198a3886df980c892ade0d3ae697e9c2cad073e654a9eea2a50db94cca0" }
+    Row { id: 0x30d1, label: "subject relation", digest: "1b24722eb06bc52025de1702ba7b7ee48dd0ad7bcbc5e301f1fe1c01fe48881d" }
+    Row { id: 0x30ed, label: "boost party popularity relation", digest: "ba5985ee39ead81da2d1f46129e10f785ffa275a36dbe4ac462ebb28da779ade" }
+    Row { id: 0x314a, label: "lend-lease relation", digest: "8916596b788d67280185877c9257ced2c6723078dc79bdd18ad5952f834242aa" }
+    Row { id: 0x3164, label: "resource-rights trigger", digest: "17ecc3c41b87e2a08e8d0d8e19643eee3ecba49803f5ddaa8b76368aa3b989b9" }
+    Row { id: 0x31c7, label: "count-in-collection trigger", digest: "cee7d43ed6c63d1b563beba48cdbbeacea8168557e7e7f7f95d2577a4e2e6173" }
+    Row { id: 0x3274, label: "embargo relation", digest: "123cfc777a02b68182935b7b798de6e5668310264922a2171fc8daed9da12bfa" }
+    Row { id: 0x3366, label: "available-idea-with-traits trigger", digest: "d13b123a56a034244a0c85256714cf5f4722941be898ab257f72e45280aa3c39" }
+    Row { id: 0x336c, label: "operative captured assignment literal", digest: "6b099f53021c0ab02d8a6f74c8a35cfa2091b5fda85298a7996ae6342e1aabbf" }
+    Row { id: 0x33e8, label: "equipment purchase relation", digest: "d3024cfec4dabe4373f0bd3267e783e1016239be97d2a3bdd60ba294df5cd498" }
+    Row { id: 0x34cd, label: "nuke serial type", digest: "cf4d13d92bcdcde8f845809da3e7de492e9175cd8f9d80e22166ffe8d14ae46e" }
+    Row { id: 0x3580, label: "market access rights relation", digest: "7e8017526f13c859f9544554a1c396de9a5f73b5752ae6c2ce50fe94e07b56de" }
+    Row { id: 0x36d3, label: "else effect", digest: "1911d009c18ceed05346e462d91db8bc4d6370380b83932264b6f5242ef8dd97" }
+    Row { id: 0x37b9, label: "licence trigger", digest: "0be3380f68fb9e10cd5fab0231779471fea087d39fe645f5b820a26fa12e3a35" }
+    Row { id: 0x37dc, label: "province-building-level trigger", digest: "42a0b701cf29e2cfe13b68bf57f98722c15cac5d849515763f500c84f8724d0e" }
+    Row { id: 0x37f7, label: "taken-ideas trigger", digest: "5662908460434518f0d69659d633c6644d244370c78d498d3d0ba0db3f03f876" }
+    Row { id: 0x380a, label: "war relation", digest: "2a87209301a56edf36a37cdf15e561b9dad93cf6efab44860772d4e4cdb95c9f" }
+    Row { id: 0x38d9, label: "attaché relation", digest: "05357c3add310474d22ad09347bae9fad8c9e88bc50278769d424983ba1a4503" }
+    Row { id: 0x38ed, label: "else-if effect", digest: "96b5e3d17a5f260b51ca27c9615239b112b06fef2970252a8a9572b959364931" }
+    Row { id: 0x394c, label: "operative mission assignment literal", digest: "eaab337254d7995fa72d2ad1a80552b251170a78ec7f25bf76b06e441aec3ffe" }
+    Row { id: 0x39ce, label: "planes-in-regions trigger", digest: "85171660b19d796fa53f4bffba62709f7d3c78162a407559ca896f9960ddf61d" }
+    Row { id: 0x39e7, label: "army-manpower-in-state trigger", digest: "68c5e5648dc21da62f6b1269cba1c2ef52e690031651fd10fd730bd3a41eaa4f" }
+    Row { id: 0x3a2b, label: "divisions-in-border-state trigger", digest: "c95adfc85558c6876e54a4504e6141e60a0f5802b58c9f7076756f9c4a623b26" }
+    Row { id: 0x3afa, label: "docking rights relation", digest: "899a0703e052e45d0027955628728e8bef0c0a546a9da0025cb3b9a814dffa56" }
+    Row { id: 0x3afb, label: "offered docking rights relation", digest: "0ed68c3188f046ee91fdc0b246e894621a04e1f3fb626c4043ebf9bd5332448e" }
+    Row { id: 0x3bad, label: "patrol target", digest: "7e28778f7472f0c233f7a798204a1bcf32f022a78359f4744dc44039025ef00a" }
+    Row { id: 0x3bb0, label: "naval mission spotting", digest: "45a2264a0e326d1f7b2abaae0719314cff001b7dfe47b82fc488b478e61b7559" }
+    Row { id: 0x3bc4, label: "patrol spotting chance", digest: "1580413121a2cbd43a6ee2ead91f5247ea8bec3a8df416a73ca127b64134ef93" }
+    Row { id: 0x3be4, label: "undamaged-building-level trigger", digest: "913ae671ffe66830d2cd56f44a92605882ca440772c43d60c5e5f25ccd5fb36d" }
+    Row { id: 0x3c75, label: "naval-strength-comparison trigger", digest: "417be1d5d1d3d1178998b14243155ed35358489a42dce4b97f7cde847d9c8de0" }
+    Row { id: 0x3c83, label: "raiding region", digest: "314526effa4d49f880cf4b8d388a478ad7a28b1aaa494af5f5d9b87e3d49469b" }
+    Row { id: 0x3cbd, label: "power-balance-range trigger", digest: "fc27dd951ae5e8e0777a47faebf74d108a4872447a265c54354c0bb4d52c11b3" }
+    Row { id: 0x3cbe, label: "power-balance trigger", digest: "d05a3a448b5bf9b4ffb81e9ab87ce27e15805be84055a50cc17c51f78537d34c" }
+    Row { id: 0x3cc0, label: "power-balance-value trigger", digest: "a3be52c133a8c17f367b313e143d322843fb4fe9ad44fdec1b56dac9073b6ac9" }
+    Row { id: 0x3cc1, label: "power-balance-daily-change trigger", digest: "0c67e58e510f715f9be6f9dc516dd5f28fdf89dab23adadeb1ddde47d990771d" }
+    Row { id: 0x3cce, label: "power-balance-side trigger", digest: "bb36cb828b6840c8f9f4f28f4b457639cdac961ca22a2ae8d14ab0a6dd6e8f06" }
+    Row { id: 0x3ccf, label: "power-balance-modifier trigger", digest: "e54f5ed5853228bc64e39d27f9f485ff1152e8028a7caefd8794c2914b04b6eb" }
+    Row { id: 0x3d12, label: "operative nationalities", digest: "c3372fbd9f11d1fd51d52346b4fa9790bc8d65632d973a8f151aba694966e6b9" }
+    Row { id: 0x3d1a, label: "operative build network", digest: "cdebdcb6064cc7507a933f3392c0b0c7f14936d1ed60730c0bc00ade5a2cbecc" }
+    Row { id: 0x3d1b, label: "operative counter-intelligence", digest: "a1015d4515fcdbfdee41b5548453bf82bc0a195b5a7c1efc7a3a683c2b6187a7" }
+    Row { id: 0x3d2b, label: "network record gain factor", digest: "06ab3c9b18a6e43da80e27fc06402fbff03c01a4730fd9290eb448b7cc4c6d34" }
+    Row { id: 0x3e53, label: "power-balance-weekly-change trigger", digest: "0f56226a767d0e3bf3eaa0b222565316590e94d41e1e1681699a35a0e0d039b7" }
+    Row { id: 0x3e81, label: "career-profile-ratio trigger", digest: "e961a55c1eacc50d5cfaef0306ccbd1cd19c32d192e3d185d4e5901b79670aa1" }
+    Row { id: 0x3f14, label: "career-profile-playthrough-ratio trigger", digest: "681f4ad7bf6117a7f57c264e30092adf6e4a2164c073cd93dbdf1c3fb2a493a9" }
+    Row { id: 0x3ff4, label: "dependent option tooltip", digest: "ebb19205a52fd527813ce11585904f8809f5ce000885c7a1cc23ee3069f7eaba" }
+    Row { id: 0x40df, label: "collection-contains trigger", digest: "55d71c780fa36313f4d01114eafcf99fc0bc036bd94e6b627f30a130ef316f9e" }
+    Row { id: 0x4363, label: "any-state-of trigger", digest: "5efe8ada04c93aabb53a55dd94c0b91af025d3ad1b31bb42c32146bc31a4a850" }
+    Row { id: 0x474b, label: "any-collection-element trigger", digest: "bd1dd1d57134bb26938b942823b463a687d2c894945fb1efe42fc115e755ba7d" }
+    Row { id: 0x474c, label: "all-collection-elements trigger", digest: "0bddb7dfc03b8653f4c8cb1dc528dc340b9db52dd044cd862aee54d41c171337" }
+    Row { id: 0x47b9, label: "all-country-of trigger", digest: "2a16770634829ccaab27f3f2b99b346dbaae0faebb6e5a05ff32f21c2a12d614" }
+    Row { id: 0x4967, label: "any-country-of trigger", digest: "b27b58206f06d4660ca52a2b550bbc1a900c2989a66d1b178493d4b47ddeafc3" }
+    Row { id: 0x49da, label: "any-country-with-original-tag-of trigger", digest: "ac7009c96442909ce95808a517cc0a6c8f2ffd51a7072a9b4f047cd92b563f41" }
+    Row { id: 0x49db, label: "any-other-country-of trigger", digest: "45a1889eddd2c755ca68d0d7e2996db90cb452e5a7681697fda0976324ea8d9b" }
+    Row { id: 0x49dc, label: "any-other-country-with-original-tag-of trigger", digest: "f880d709102315517244ac916838703923dd03bc99b246ef2383c57859252847" }
+    Row { id: 0x4a50, label: "operative operation assignment literal", digest: "ea80f6217db3baff3ef9325a636e89dcdd8b04c96a1bfdef84581a330f850e54" }
+    Row { id: 0x4a51, label: "operative idle assignment literal", digest: "13703ab8f4707dcd2125380fab24db320e92b0cff263c8d59084e68684674d6b" }
+    Row { id: 0x4a52, label: "operative training assignment literal", digest: "7b152b7100319b1e92502b8a85574f12d9134ba13f20396b759ad33b0b3f3456" }
+    Row { id: 0x4a53, label: "operative hiding assignment literal", digest: "7ef786873ac67e82285208b8b60afa1bb196907914618a3df902ff6a907e0d25" }
+    Row { id: 0x4b1c, label: "operative boost ideology", digest: "e89683a5bd5a5e3e9981a48801426c3b80a41d2e60315e8a0e2610b9df5800ab" }
+    Row { id: 0x4b1d, label: "operative control trade", digest: "73875d886b3a0ca924c06370e416832aa9f7a3d5b01bb021c4d93398a9952eb5" }
+    Row { id: 0x4b1e, label: "operative diplomatic pressure", digest: "da5d65676129bb9b0c8b4b347a2be5f1645807af1dd41e355d46b1df6cd5660f" }
+    Row { id: 0x4b1f, label: "operative propaganda", digest: "90fdfd25b83a2be7c872b6bc8cbdb321e3b4c0d7769e8b0a88478e9a994b756b" }
+    Row { id: 0x4b20, label: "operative quiet network", digest: "3e8656606e6986d297328f59f35a1a393a124f925eef5fb3919511316197f79d" }
+    Row { id: 0x4b21, label: "operative root out resistance", digest: "7b25148c8d91d1b34657fb5b214082a969b3659c3dfd483ad79766a8ce812e04" }
+    Row { id: 0x4b44, label: "operative recruitment pool", digest: "a46faaba69f6f49a00deac7344cf569958fc0ff7477c709278feeeae8388f263" }
+    Row { id: 0x4b45, label: "operative recruitable list", digest: "04dc86ac11a84ad3eae68ecd1508e7edf83384430a526a5fdd48490addd49c3c" }
+    Row { id: 0x4b54, label: "operative recruitable list without spy master", digest: "885517dd3399dbb882f3a7a0637256f78fe2dcd177b23a72eb47320269e348ee" }
+    Row { id: 0x4b56, label: "network record detection factor", digest: "dc033fc75cf8ab4a9ef11e83e86d6b9745a47ba36920edb64481de5715bc1159" }
+    Row { id: 0x4b58, label: "network record detection", digest: "e0390e209e9dbb8fae46697ad6e4aff68f4116a7051a63a4f8208b18c41ce951" }
+    Row { id: 0x4b83, label: "licence production access relation", digest: "cc06d2a50689af46e16094838f8f1f4ebb60de115600b6f3a46579004a04ecb3" }
+    Row { id: 0x4ba5, label: "market low price", digest: "5b2038d78b4e33687c4d4390eec6d318c62f46b318b5e774fe8fa963e11b5d70" }
+    Row { id: 0x4ba7, label: "market high price", digest: "479d14effc2aa0ababbd9a7bef7c4e384c3c507602fafed9abccdfd6cbb015e0" }
+    Row { id: 0x4bf0, label: "nuclear bomb", digest: "a344766c5c5af760cf43505eeb1b87d694001ffc05a50134b0be2e897fd4be96" }
+    Row { id: 0x4bf1, label: "thermonuclear bomb", digest: "410570ee0e68abca9e47a1b29df0a95ad9bec279380cf28b9552b6300a501ad1" }
+    Row { id: 0x4bfe, label: "network record worth", digest: "30df195177efe0eddade2d02a59624f3c8eb4bc092519a8c3d102cf86d32b960" }
+    Row { id: 0x4c17, label: "unselected sentinel", digest: "2784a1c30be9bb788e195baf2a4205c546f673af0d44c45d477a1f0911a01453" }
+    Row { id: 0x4c9d, label: "collection-size trigger", digest: "a1389d967a6362d38cde26c0c1d13ed15f758ffa92c910f9272220f55383bc52" }
+    Row { id: 0x4cbb, label: "allowed-idea-with-traits trigger", digest: "e5213b8b91d3a1dc23300d45962d8d477d8f1ec8ed8862a9535b8c6ad72503e4" }
+    Row { id: 0x4cc1, label: "railway building template", digest: "d36e13bb9cbd0f95f8b1b04a428c3cc355eb19bd10fff219163460785e7b8323" }
+    Row { id: 0x4d7e, label: "divisions-in-states trigger", digest: "f8736cc5229ba1dd22252c05bad2607b66db1065e75dcf290e9d015d4e034fb8" }
+    Row { id: 0x4d7f, label: "battalions-in-states trigger", digest: "12020bfb5c139ba65e07e85cfc0c6ba87ca0891364ca67b3cdc75e896e423d43" }
+]
+pub const FixedToken.COUNT: u64 = 105
+
+pub fn FixedToken.id(token: FixedToken) -> u32 { ROWS[std.arena.Ordinal.index(token)].id }
+pub fn FixedToken.label(token: FixedToken) -> str { ROWS[std.arena.Ordinal.index(token)].label.clone() }
+/// By its place in the list, from 0 to `COUNT`.
+pub fn FixedToken.at(place: u64) -> FixedToken { std.arena.Ordinal.of(place) }
+pub fn FixedToken.of_id(id: u32) -> Option<FixedToken> {
+    let (low, high) = (0u64, FixedToken.COUNT)
+    while low < high {
+        let middle = (low + high) / 2
+        if ROWS[middle].id < id { low = middle + 1 } else { high = middle }
+    }
+    if low < FixedToken.COUNT && ROWS[low].id == id { .Some(FixedToken.at(low)) } else { .None }
+}
+
+pub fn FixedToken.mismatch(token: FixedToken) -> str { "fixed keyword withheld: ${token.label()} does not spell its reference word on this build" }
+pub fn FixedToken.unproven(token: FixedToken) -> str { "fixed keyword withheld: ${token.label()} is unproven without its recorded spelling" }
+
+/// Whether the game's build gives this number to the word we mean.
+pub fn FixedToken.spells(token: FixedToken, spelling: [u8]) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(token.id())
+    bytes.push_bytes(spelling)
+    std.text.to_hex(std.crypto.sha256(bytes).to_vec()) == ROWS[std.arena.Ordinal.index(token)].digest
+}
+pub fn FixedToken.verify(token: FixedToken, spelling: [u8]) fails { game.Refused } {
+    if !token.spells(spelling) { fail game.Refused { why: token.mismatch() } }
+}

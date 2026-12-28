@@ -1,0 +1,176 @@
+/// A frame that goes on from hour to hour with whoever shows the hour, such as an open window while time passes.
+namespace record.derive
+
+/// At another hour only the columns are read of which something may be another there, in most hours those of a few tables. An hour carried on
+/// has the very same tables as one read alone (`read_frame`).
+///
+///     let hour = Carried.nothing()
+///     hour.bring(on, kept, gathered(READS), at)       // for each hour that is shown; hour.frame has it then
+pub struct Carried {
+    pub frame: Frame
+    /// The run, and what its directory looked like: no two runs of any recording share that. Nothing: nothing was read.
+    pub source: Option<(u32, record.file.Extent)>
+    priv tables: Vec<CarriedTable>
+    /// How often something was read.
+    pub readings: u64
+}
+priv struct CarriedTable {
+    wanted: Wanted
+    /// What came of reading it, without the columns: those lie in the frame.
+    planes: record.hour.Planes
+    /// The keys of all rows that the run ever has, once they were read.
+    keys: Option<Vec<record.file.Key>>
+    /// The number of the reading that it is from, 0 for none.
+    read_in: u64
+}
+pub fn Carried.nothing() -> Carried { Carried { frame: Frame.empty(0), source: .None, tables: [], readings: 0 } }
+
+/// Takes the frame to an hour, of this run or another. Afterwards it has these tables with these columns and no others.
+pub fn Carried.bring(mut own: Carried, on: record.file.Recording, kept: record.hour.Kept, tables: [Wanted], at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let source = source_of(on, at.run)
+    if source is .None || source != own.source { own = Carried { source, readings: own.readings, ..Carried.nothing() } }
+    own.frame.hour = at.hour
+    own.want(tables)
+    let due: Vec<u64> = [place for place in 0..own.tables.len() if own.tables[place].read_in == 0 || !own.tables[place].planes.held.holds(at.hour)]
+    if due.is_empty() { return }
+    own.readings += 1
+    let wishes: Vec<record.hour.Wish> = [own.tables[place].wanted.wish() for place in due]
+    let (planes, before): (Vec<record.hour.Planes>, Vec<Before>) = (Vec.with_capacity(due.len()), Vec.with_capacity(due.len()))
+    for place in due {
+        let (one, old) = own.take_planes(place, at.hour)
+        planes.push(one)
+        before.push(old)
+    }
+    record.hour.read_again(on, kept, wishes, at, mut planes)
+    let next: u64 = 0
+    for one in move planes {
+        own.put_planes(on, kept, due[next], before[next], move one)
+        next += 1
+    }
+}
+/// What a table was before it was read again, to tell whether it is another one now: an epoch ends and the next begins with the same cells, and whoever made something of the table keeps it then.
+priv struct Before {
+    /// Nothing: there was no table with rows.
+    stand: Option<Stand>
+    marks_reads: bool
+    keys: Vec<record.file.Key>
+    places: Vec<u32>
+    /// By the order of the wanted columns. Nothing: this one stays as it is.
+    columns: Vec<Option<record.file.Plane>>
+}
+priv fn Before.nothing() -> Before { Before { stand: .None, marks_reads: false, keys: [], places: [], columns: [] } }
+/// Whether the table that was made now has the same rows and cells.
+priv fn Before.is_same(before: Before, wanted: Wanted, now: Held, marks_reads: bool) -> bool {
+    if before.stand != .Some(now.stand.clone()) || before.marks_reads != marks_reads || before.places != now.places || before.keys != now.keys { return false }
+    let column: u64 = 0
+    for old in before.columns {
+        while wanted.mask >> column & 1 == 0 { column += 1 }
+        if old is .Some(plane) {
+            let new: view record.file.Plane = now.columns[column]
+            if plane.kind != new.kind { return false }
+            for place in now.places { if !plane.same_cell(place.to_u64(), new, place.to_u64()) { return false } }
+        }
+        column += 1
+    }
+    true
+}
+/// The state in which a recording has a run. Nothing: it does not have it, or can't say.
+priv fn source_of(on: record.file.Recording, run: u32) -> Option<(u32, record.file.Extent)> {
+    let place = on.container.runs.find_index({ own => own.run == run })?
+    if on.container.runs[place].directory is .Some(directory) { .Some((run, directory)) } else { .None }
+}
+/// Lets go of tables that nobody wants any more and makes room for new ones. One of which other columns are wanted now is a new one.
+priv fn Carried.want(mut own: Carried, tables: [Wanted]) {
+    own.tables.retain { held => tables.any({ wanted => wanted.table == held.wanted.table && wanted.mask == held.wanted.mask }) }
+    for wanted in tables {
+        if own.tables.any({ held => held.wanted.table == wanted.table }) { continue }
+        own.tables.push(CarriedTable { wanted, planes: record.hour.Planes.nothing(), keys: .None, read_in: 0 })
+    }
+    own.frame.held.retain { held => tables.any({ wanted => wanted.table == held.table }) }
+}
+/// Gives the columns in which nothing changes back to what they came with, so that the next reading leaves them as they are, and puts the others aside.
+priv fn Carried.take_planes(mut own: Carried, place: u64, hour: i32) -> (record.hour.Planes, Before) {
+    let wanted = own.tables[place].wanted
+    let planes = std.mem.replace(mut own.tables[place].planes, record.hour.Planes.nothing())
+    let at = own.frame.place(wanted.table)
+    if at == own.frame.held.len() || own.frame.held[at].table != wanted.table { return (planes, Before.nothing()) }
+    let old = std.mem.replace(mut own.frame.held[at], Held.without(wanted.table, .Complete))
+    let Held { stand, keys, places, columns, .. } = move old
+    // The table was refused when it was put into the frame, or nobody wants a column: it is read as a whole.
+    if columns.is_empty() { return (record.hour.Planes.nothing(), Before.nothing()) }
+    let before = Before { stand: if stand.has_rows() { .Some(stand) } else { .None }, marks_reads: planes.read.is_some(), keys, places, columns: [] }
+    let next: u64 = 0
+    for plane in move columns {
+        if wanted.mask >> next & 1 == 1 {
+            if plane.since <= hour && hour < plane.until {
+                planes.columns.push(move plane)
+                before.columns.push(.None)
+            } else {
+                // One that holds in no hour is read.
+                let none = record.file.Plane.with_capacity(.Number, 0)
+                none.since = std.i32.MAX
+                none.until = std.i32.MIN
+                planes.columns.push(none)
+                before.columns.push(.Some(plane))
+            }
+        }
+        next += 1
+    }
+    (planes, before)
+}
+/// The same table as `held_of` makes.
+priv fn Carried.put_planes(mut own: Carried, on: record.file.Recording, kept: record.hour.Kept, place: u64, before: Before, move planes: record.hour.Planes) needs { record.file.Reading, std.tasks.Tasks } {
+    let read = planes
+    let wanted = own.tables[place].wanted
+    let stand = stand_of(wanted.table, read.standing, read.at.hour)
+    let columns = std.mem.replace(mut read.columns, [])
+    let marks_reads = read.read.is_some()
+    let shown: Vec<bool> = [read.shows(row) for row in 0..read.len()]
+    let run = read.at.run
+    let read_in = own.tables[place].read_in
+    own.tables[place].planes = move read
+    own.tables[place].read_in = own.readings
+    if !stand.has_rows() {
+        own.frame.put(Held.without(wanted.table, stand))
+        return
+    }
+    if own.tables[place].keys is .None {
+        let keys = table_keys(on, kept, wanted, run) catch { record.Invalid { why } => {
+            // It may be read the next time.
+            own.tables[place].read_in = 0
+            own.frame.put(Held.without(wanted.table, .Unavailable { reason: why }))
+            return
+        } }
+        own.tables[place].keys = .Some(keys)
+    }
+    let made: Held = if own.tables[place].keys is .Some(keys) { held_shown(wanted, move stand, keys, shown, move columns) } else { Held.without(wanted.table, stand) }
+    if made.stand.has_rows() && before.is_same(wanted, made, marks_reads) { own.tables[place].read_in = read_in }
+    own.frame.put(move made)
+}
+priv fn held_shown(wanted: Wanted, move stand: Stand, keys: [record.file.Key], shown: [bool], move columns: Vec<record.file.Plane>) -> Held {
+    let places: Vec<u32> = Vec.with_capacity(keys.len())
+    let sorted = true
+    for row in 0..std.num.min(shown.len(), keys.len()) {
+        if !shown[row] { continue }
+        if !places.is_empty() && keys[row] < keys[places[places.len() - 1].to_u64()] { sorted = false }
+        places.push(row.to_u32())
+    }
+    held_from(wanted.table, move stand, wanted.table.columns(), wanted.mask, keys, move places, sorted, move columns)
+}
+
+/// The hours in which nothing changes in any of its tables.
+pub fn Carried.hours(own: Carried) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for table in own.tables { held = held.and(table.planes.held) }
+    held
+}
+/// The hours in which nothing changes in this one, which it has.
+pub fn Carried.hours_of(own: Carried, table: record.tables.Table) -> record.hour.Held {
+    for held in own.tables { if held.wanted.table == table { return held.planes.held } }
+    record.hour.Held.NEVER
+}
+/// The number of the reading since which the table has had the same rows and cells, for whoever makes something of it. 0: it does not have the table, or not for long.
+pub fn Carried.read_in(own: Carried, table: record.tables.Table) -> u64 {
+    for held in own.tables { if held.wanted.table == table { return held.read_in } }
+    0
+}

@@ -1,0 +1,288 @@
+/// `Serde` for what types are made of: numbers, texts, lists, maps, pairs and arrays.
+namespace game.json
+
+priv fn begins_number(mark: u8) -> bool { mark == '-' || (mark >= '0' && mark <= '9') }
+priv const NO_NUMBER: str = "invalid value: expected key to be a number in quotes"
+
+/// A whole number that may be below 0.
+pub fn Reader.signed(mut r: Reader, bytes: [u8], wanted: str, least: i64, most: i64) -> i64 fails { Unread } {
+    if !begins_number(r.begin(bytes)?) { fail r.unexpected(bytes, wanted) }
+    let ahead = r.clone()
+    let text = ahead.digits(bytes)?
+    let number: Option<i64> = try std.num.parse_i64(text)
+    if number is .Some(value) && (text != "-0" || r.is_value) {
+        r = ahead
+        if value >= least && value <= most { return value }
+        fail r.refusal(bytes, if r.is_value { "invalid number" } else { "invalid value: integer `$text`, expected $wanted" })
+    }
+    // Nothing fits here any more. `whole` has the words.
+    let _ = r.whole(bytes, wanted, 0)?
+    fail r.refusal(bytes, "invalid number")
+}
+/// The text of a number with a fraction.
+priv fn Reader.fraction(mut r: Reader, bytes: [u8], wanted: str) -> str fails { Unread } {
+    if !begins_number(r.begin(bytes)?) { fail r.unexpected(bytes, wanted) }
+    let text = r.digits(bytes)?
+    let number: f64 = std.num.parse_f64(text) ?? std.f64.INFINITY
+    if !r.is_value && !number.is_finite() { fail r.refusal(bytes, "number out of range") }
+    text
+}
+priv fn natural(text: str) -> Option<u64> { let number: Option<u64> = try std.num.parse_u64(text); number }
+priv fn below_zero(text: str) -> Option<i64> {
+    if text == "-0" { return .None }
+    let number: Option<i64> = try std.num.parse_i64(text)
+    number
+}
+
+impl Serde for bool {
+    fn read(mut r: Reader, bytes: [u8]) -> bool fails { Unread } { r.flag(bytes)? }
+    fn write(x: bool, mut out: str) { out.push(if x { "true" } else { "false" }) }
+    fn blank() -> bool { false }
+    fn is_empty(x: bool) -> bool { !x }
+}
+impl Serde for u8 {
+    fn read(mut r: Reader, bytes: [u8]) -> u8 fails { Unread } { r.whole(bytes, "u8", 0xff)?.to_u8() }
+    fn write(x: u8, mut out: str) { out.push("$x") }
+    fn blank() -> u8 { 0 }
+}
+impl Serde for u16 {
+    fn read(mut r: Reader, bytes: [u8]) -> u16 fails { Unread } { r.whole(bytes, "u16", 0xffff)?.to_u16() }
+    fn write(x: u16, mut out: str) { out.push("$x") }
+    fn blank() -> u16 { 0 }
+}
+impl Serde for u32 {
+    fn read(mut r: Reader, bytes: [u8]) -> u32 fails { Unread } { r.whole(bytes, "u32", 0xffff_ffff)?.to_u32() }
+    fn write(x: u32, mut out: str) { out.push("$x") }
+    fn blank() -> u32 { 0 }
+}
+impl Serde for u64 {
+    fn read(mut r: Reader, bytes: [u8]) -> u64 fails { Unread } { r.whole(bytes, "u64", std.u64.MAX)? }
+    fn write(x: u64, mut out: str) { out.push("$x") }
+    fn blank() -> u64 { 0 }
+}
+impl Serde for i32 {
+    fn read(mut r: Reader, bytes: [u8]) -> i32 fails { Unread } { r.signed(bytes, "i32", std.i32.MIN.to_i64(), std.i32.MAX.to_i64())?.to_i32() }
+    fn write(x: i32, mut out: str) { out.push("$x") }
+    fn blank() -> i32 { 0 }
+}
+impl Serde for i64 {
+    fn read(mut r: Reader, bytes: [u8]) -> i64 fails { Unread } { r.signed(bytes, "i64", std.i64.MIN, std.i64.MAX)? }
+    fn write(x: i64, mut out: str) { out.push("$x") }
+    fn blank() -> i64 { 0 }
+}
+impl Serde for f64 {
+    fn read(mut r: Reader, bytes: [u8]) -> f64 fails { Unread } {
+        let text = r.fraction(bytes, "f64")?
+        if natural(text) is .Some(whole) { return whole.to_f64() }
+        if below_zero(text) is .Some(whole) { return whole.to_f64() }
+        std.num.parse_f64(text) ?? 0.0
+    }
+    fn write(x: f64, mut out: str) { out.push(if x.is_finite() { std.json.encode(x) } else { "null" }) }
+    fn blank() -> f64 { 0.0 }
+}
+impl Serde for f32 {
+    fn read(mut r: Reader, bytes: [u8]) -> f32 fails { Unread } {
+        let text = r.fraction(bytes, "f32")?
+        if r.is_value { return std.num.parse_f32(text) ?? 0.0f32 }
+        if natural(text) is .Some(whole) { return whole.to_f32() }
+        if below_zero(text) is .Some(whole) { return whole.to_f32() }
+        let wide: f64 = std.num.parse_f64(text) ?? 0.0
+        wide.to_f32()
+    }
+    fn write(x: f32, mut out: str) { out.push(if x.is_finite() { std.json.encode(x) } else { "null" }) }
+    fn blank() -> f32 { 0.0f32 }
+}
+impl Serde for str {
+    fn read(mut r: Reader, bytes: [u8]) -> str fails { Unread } { r.text(bytes)? }
+    fn write(x: str, mut out: str) { out.push(std.json.encode(x)) }
+    fn blank() -> str { "" }
+    fn is_empty(x: str) -> bool { x.len() == 0 }
+}
+impl Key for str {
+    fn read_key(mut r: Reader, bytes: [u8]) -> str fails { Unread } { r.quoted(bytes)? }
+    fn write_key(x: str, mut out: str) { out.push(std.json.encode(x)) }
+}
+/// A whole number between quotes, as the key of an object.
+pub fn Reader.whole_key(mut r: Reader, bytes: [u8], wanted: str, most: u64) -> u64 fails { Unread } {
+    if r.is_value {
+        let text = r.quoted(bytes)?
+        let inner: [u8] = text
+        let own = Reader.new()
+        if !begins_number(own.here(inner)) { fail Unread { why: NO_NUMBER } }
+        let number = own.whole(inner, wanted, most)?
+        if own.at < inner.len() { fail Unread { why: NO_NUMBER } }
+        return number
+    }
+    r.at += 1
+    if !begins_number(r.here(bytes)) { fail r.refusal(bytes, NO_NUMBER) }
+    let number = r.whole(bytes, wanted, most)?
+    if r.here(bytes) != '"' { fail r.refusal_at_next(bytes, "expected `\"`") }
+    r.at += 1
+    number
+}
+/// Rust's `usize`.
+impl Key for u64 {
+    fn read_key(mut r: Reader, bytes: [u8]) -> u64 fails { Unread } { r.whole_key(bytes, "usize", std.u64.MAX)? }
+    fn write_key(x: u64, mut out: str) { out.push("\"$x\"") }
+}
+
+impl<T: Serde> Serde for Option<T> {
+    fn read(mut r: Reader, bytes: [u8]) -> Option<T> fails { Unread } { if r.null(bytes)? { .None } else { .Some(Serde.read<T>(mut r, bytes)?) } }
+    fn write(x: Option<T>, mut out: str) { if x is .Some(held) { Serde.write<T>(held, mut out) } else { out.push("null") } }
+    fn blank() -> Option<T> { .None }
+    fn is_nullable() -> bool { true }
+    fn is_empty(x: Option<T>) -> bool { x.is_none() }
+}
+impl<T: Serde> Serde for Vec<T> {
+    fn read(mut r: Reader, bytes: [u8]) -> Vec<T> fails { Unread } {
+        if r.begin(bytes)? != '[' { fail r.unexpected(bytes, "a sequence") }
+        r.enter(bytes)?
+        let items: Vec<T> = []
+        let first = true
+        while r.another(bytes, mut first)? {
+            let item: T = Serde.read<T>(mut r, bytes) catch { unread => fail r.place_in_list(bytes, unread) }
+            items.push(move item)
+        }
+        r.leave()
+        items
+    }
+    fn write(x: Vec<T>, mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> Vec<T> { [] }
+    fn is_empty(x: Vec<T>) -> bool { x.len() == 0 }
+}
+impl<T: Serde + std.Ord> Serde for std.BTreeSet<T> {
+    fn read(mut r: Reader, bytes: [u8]) -> std.BTreeSet<T> fails { Unread } {
+        if r.begin(bytes)? != '[' { fail r.unexpected(bytes, "a sequence") }
+        r.enter(bytes)?
+        let set = std.BTreeSet.new<T>()
+        let first = true
+        while r.another(bytes, mut first)? {
+            let item: T = Serde.read<T>(mut r, bytes) catch { unread => fail r.place_in_list(bytes, unread) }
+            let _ = set.insert(move item)
+        }
+        r.leave()
+        set
+    }
+    fn write(x: std.BTreeSet<T>, mut out: str) {
+        out.push("[")
+        x.for_each { item =>
+            if !out.ends_with("[") { out.push(",") }
+            Serde.write<T>(item, mut out)
+        }
+        out.push("]")
+    }
+    fn blank() -> std.BTreeSet<T> { std.BTreeSet.new<T>() }
+    fn is_empty(x: std.BTreeSet<T>) -> bool { x.is_empty() }
+}
+impl<K: Key + std.Ord, V: Serde> Serde for std.BTreeMap<K, V> {
+    fn read(mut r: Reader, bytes: [u8]) -> std.BTreeMap<K, V> fails { Unread } {
+        if r.begin(bytes)? != '{' { fail r.unexpected(bytes, "a map") }
+        r.enter(bytes)?
+        let map = std.BTreeMap.new<K, V>()
+        let first = true
+        while r.before_key(bytes, mut first)? {
+            let key: K = Key.read_key<K>(mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
+            r.colon(bytes)?
+            let value: V = Serde.read<V>(mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
+            map.insert(move key, move value)
+        }
+        r.leave()
+        map
+    }
+    fn write(x: std.BTreeMap<K, V>, mut out: str) {
+        out.push("{")
+        x.for_each { key, value =>
+            if !out.ends_with("{") { out.push(",") }
+            Key.write_key<K>(key, mut out)
+            out.push(":")
+            Serde.write<V>(value, mut out)
+        }
+        out.push("}")
+    }
+    fn blank() -> std.BTreeMap<K, V> { std.BTreeMap.new<K, V>() }
+    fn is_empty(x: std.BTreeMap<K, V>) -> bool { x.is_empty() }
+}
+impl<A: Serde, B: Serde> Serde for (A, B) {
+    fn read(mut r: Reader, bytes: [u8]) -> (A, B) fails { Unread } {
+        open_items(ALONE, mut r, bytes, PAIR)?
+        let a: A = read_item<A>(mut r, bytes, 0, PAIR)?
+        let b: B = read_item<B>(mut r, bytes, 1, PAIR)?
+        close_items(ALONE, mut r, bytes, 2)?
+        (move a, move b)
+    }
+    fn write(x: (A, B), mut out: str) {
+        out.push("[")
+        Serde.write<A>(x.0, mut out)
+        out.push(",")
+        Serde.write<B>(x.1, mut out)
+        out.push("]")
+    }
+    fn blank() -> (A, B) { (Serde.blank<A>(), Serde.blank<B>()) }
+}
+priv const PAIR: str = "a tuple of size 2"
+
+/// The items of an array or of a tuple of one type.
+pub fn read_items<T: Serde>(mut r: Reader, bytes: [u8], count: u64, what: str) -> Vec<T> fails { Unread } {
+    open_items(ALONE, mut r, bytes, what)?
+    let items: Vec<T> = []
+    for i in 0..count { items.push(read_item<T>(mut r, bytes, i, what)?) }
+    close_items(ALONE, mut r, bytes, count)?
+    items
+}
+pub fn write_items<T: Serde>(x: [T], mut out: str) {
+    out.push("[")
+    for i in 0..x.len() {
+        if i > 0 { out.push(",") }
+        Serde.write<T>(x[i], mut out)
+    }
+    out.push("]")
+}
+impl Serde for [u8; 3] {
+    fn read(mut r: Reader, bytes: [u8]) -> [u8; 3] fails { Unread } {
+        let x: Vec<u8> = read_items<u8>(mut r, bytes, 3, "an array of length 3")?
+        [x[0], x[1], x[2]]
+    }
+    fn write(x: [u8; 3], mut out: str) { write_items<u8>(x, mut out) }
+    fn blank() -> [u8; 3] { [0, 0, 0] }
+}
+impl<T: Serde> Serde for [T; 2] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 2] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_2)?
+        let x: [T; 2] = [read_item<T>(mut r, bytes, 0, ARRAY_2)?, read_item<T>(mut r, bytes, 1, ARRAY_2)?]
+        close_items(ALONE, mut r, bytes, 2)?
+        x
+    }
+    fn write(x: [T; 2], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 2] { [Serde.blank<T>(), Serde.blank<T>()] }
+}
+priv const ARRAY_2: str = "an array of length 2"
+impl<T: Serde> Serde for [T; 4] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 4] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_4)?
+        let x: [T; 4] = [read_item<T>(mut r, bytes, 0, ARRAY_4)?, read_item<T>(mut r, bytes, 1, ARRAY_4)?, read_item<T>(mut r, bytes, 2, ARRAY_4)?, read_item<T>(mut r, bytes, 3, ARRAY_4)?]
+        close_items(ALONE, mut r, bytes, 4)?
+        x
+    }
+    fn write(x: [T; 4], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 4] { [Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>()] }
+}
+priv const ARRAY_4: str = "an array of length 4"
+impl<T: Serde> Serde for [T; 6] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 6] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_6)?
+        let x: [T; 6] = [read_item<T>(mut r, bytes, 0, ARRAY_6)?, read_item<T>(mut r, bytes, 1, ARRAY_6)?, read_item<T>(mut r, bytes, 2, ARRAY_6)?, read_item<T>(mut r, bytes, 3, ARRAY_6)?, read_item<T>(mut r, bytes, 4, ARRAY_6)?, read_item<T>(mut r, bytes, 5, ARRAY_6)?]
+        close_items(ALONE, mut r, bytes, 6)?
+        x
+    }
+    fn write(x: [T; 6], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 6] { [Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>()] }
+}
+priv const ARRAY_6: str = "an array of length 6"
+impl Serde for [f64; 5] {
+    fn read(mut r: Reader, bytes: [u8]) -> [f64; 5] fails { Unread } {
+        let x: Vec<f64> = read_items<f64>(mut r, bytes, 5, "an array of length 5")?
+        [x[0], x[1], x[2], x[3], x[4]]
+    }
+    fn write(x: [f64; 5], mut out: str) { write_items<f64>(x, mut out) }
+    fn blank() -> [f64; 5] { [0.0, 0.0, 0.0, 0.0, 0.0] }
+}

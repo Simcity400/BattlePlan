@@ -1,0 +1,298 @@
+/// The live map as the app's loop opens it: the parts of `map.world.before_picture`, then those that the camera shows besides, then all others. Three pictures are read back from the card, and each
+/// has to have its ground: the one with which the cover goes, the first one of a second map that passes for whole (opened without a pass, as a film, a preview and a small picture of the map do it),
+/// and the one of a map that was put away and is shown again. Behind each late part it says what the dearest picture cost the thread that draws.
+///
+/// The map is painted over a colour that no ground has, so a map without its ground is seen by what is left of it, and by how little the picture is like the whole one.
+namespace parity_map_windows
+
+fn first_picture(bench: Bench, on: record.file.Recording, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let parts = map.world.Parts.nothing()
+    let ring = wgpu.Ring.new()
+    let (passes, events, stop, hand) = (shade.Passes.open(), content.events.LazyEvents.new(), content.layers.Stop.new(), card.again())
+    let done = try opened_in_pieces(bench, on, Lent { passes, events, stop, hand, scripts: .Err("not read") }, mut parts, mut card, mut ring)
+    parts.release()
+    ring.close()
+    passes.close()
+    events.close()
+    hand.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+@derive(Copy)
+struct Lent { passes: view shade.Passes, events: view content.events.LazyEvents, stop: view content.layers.Stop, hand: view wgpu.Card, scripts: Result<map.cards.CardScripts, view str>, state: Option<view record.hour.StateShelf> = .None }
+
+/// What every picture of the scenario has in common.
+@derive(Copy)
+struct Scene {
+    bench: Bench
+    on: view record.file.Recording
+    line: view record.hour.Line
+    kept: view record.hour.Kept
+    rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    lent: Lent
+    place: settings.map.Place
+    quality: map.ground.Quality
+    now: map.input.MapNow
+    wants: map.input.MapWants
+}
+fn Scene.files(of: Scene, held: map.view.Held) -> map.input.MapFiles from { of, held } {
+    map.input.MapFiles {
+        source: map.view.Source { on: of.on, held, line: of.line }, kept: of.kept, load: map.world.LoadGiven { basis: of.bench.basis, card: of.lent.hand, shaders: of.bench.shaders, ask: of.bench.ask }, passes: of.lent.passes, rules: of.rules, scripts: of.lent.scripts
+        events: of.lent.events, program: .None, cursors: .Err("not read"), folding: .Err("not read"), stop: of.lent.stop, state: of.lent.state
+    }
+}
+
+/// The map paints itself when its step comes. A service, as in `app.film.Painter`: the compiler refuses a closure over a live map beside others.
+priv service Painting { fn paint(card: wgpu.Card, mut frame: draw.Frame) }
+priv layer Painted(live: view map.input.LiveMap, given: map.view.MapGiven, area: draw.Area): Painting needs { wgpu.Gpu } { fn paint(card: wgpu.Card, mut frame: draw.Frame) { live.paint(given, card, mut frame, area) } }
+
+/// The picture that the map is painted into, as in a window, and the clock of what glides.
+/// `spent`: what the last picture took of the thread that draws, by `meter`: working it out, laying it out, sending it.
+linear struct Eye { store: draw.card.Store, frame: draw.Frame, picture: draw.card.Picture, drawing: draw.card.Drawing, area: draw.Area, clock: f64 = 0.0, meter: sys.process.Meter, spent: [u64; 3] = [0, 0, 0] }
+/// Red and blue, and no green.
+const BARE: u32 = 0xff00ff
+priv const MAP_STEP: u32 = 1
+fn Eye.open(card: wgpu.Card, size: [u32; 2]) -> Eye needs { All } fails { wgpu.CardFault } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    let made = try draw.card.Picture.open(card, store, size[0], size[1])
+    let picture = match move made {
+        .Ok(own) => own
+        .Err(fault) => {
+            draw.card.Store.close(move store)
+            fail fault
+        }
+    }
+    Eye { store: move store, frame: draw.Frame.new(), picture: move picture, drawing: draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(BARE)), glass: false, clock: 0.0 }, area: draw.Area.of(0, 0, size[0], size[1]), meter: sys.process.Anchor.now().meter() }
+}
+fn Eye.close(move eye: Eye, mut ring: wgpu.Ring) needs { All } {
+    let Eye { store, frame, picture, .. } = move eye
+    draw.Frame.close(move frame, mut ring)
+    draw.card.Picture.close(move picture)
+    draw.card.Store.close(move store)
+}
+priv fn draw_map(mut picture: draw.card.Picture, drawing: draw.card.Drawing, area: draw.Area, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { All, Painting } fails { wgpu.CardFault } {
+    let _ = picture.draw(card, mut ring, mut frame, mut store, drawing, [draw.card.Step.Other { number: MAP_STEP, area }], [draw.card.News { number: MAP_STEP, area }]) { _number, own, mut _ring, mut into => Painting.paint(own, mut into) }?
+}
+/// Sends the picture that was laid out last, as a window does.
+fn Eye.show(mut eye: Eye, mut live: map.input.LiveMap, given: map.view.MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let sent = try eye.shown(mut live, given, mut card, mut ring)
+    match sent {
+        .Ok(.Some(own)) => live.sent(own)
+        .Ok(.None) => {}
+        .Err(fault) => fail Broken { why: fault.why.clone() }
+    }
+}
+fn Eye.shown(mut eye: Eye, mut live: map.input.LiveMap, given: map.view.MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<wgpu.Sent> needs { All } fails { wgpu.CardFault } {
+    live.send(card, mut ring, mut eye.frame)?
+    provide { Painted(live, given, eye.area) } { draw_map(mut eye.picture, eye.drawing, eye.area, mut eye.store, card, mut ring, mut eye.frame)? }
+    eye.frame.send(mut card, mut ring)?
+}
+/// The same, and reads it back: blue, green, red, alpha.
+fn Eye.look(mut eye: Eye, mut live: map.input.LiveMap, given: map.view.MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<u8> needs { All } fails { Broken } {
+    eye.show(mut live, given, mut card, mut ring)?
+    card.read_texture(eye.picture.target().texture, .Bgra8Unorm, eye.area.x1, eye.area.y1) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+/// How many texels nobody has painted, and how many of a thousand look about as in the whole picture.
+priv fn compared(texels: [u8], whole: [u8]) -> (u64, u64) {
+    let (bare, alike): (u64, u64) = (0, 0)
+    let count = std.num.min(texels.len(), whole.len()) / 4
+    for at in 0..count {
+        let (blue, green, red) = (texels[at * 4], texels[at * 4 + 1], texels[at * 4 + 2])
+        if blue >= 250 && green <= 5 && red >= 250 { bare += 1 }
+        let is_near = true
+        for part in at * 4..at * 4 + 3 { if texels[part].to_i32() - whole[part].to_i32() > 24 || whole[part].to_i32() - texels[part].to_i32() > 24 { is_near = false } }
+        if is_near { alike += 1 }
+    }
+    (bare, alike * 1000 / std.num.max(count, 1))
+}
+/// What is wrong with a picture that passed for one with its ground.
+priv fn judge(name: str, texels: Vec<u8>, whole: Vec<u8>, mut wrong: Vec<str>) needs { All } {
+    if texels.is_empty() {
+        wrong.push("$name never came")
+        return
+    }
+    let (bare, alike) = compared(texels, whole)
+    std.sys.Stdio.eprintln("$name: $bare of ${texels.len() / 4} texels without a map, $alike of 1000 as in the whole picture")
+    if bare > 0 || alike < 990 { wrong.push("$name has no ground") }
+}
+
+priv fn opened_in_pieces(bench: Bench, on: record.file.Recording, lent: Lent, mut parts: map.world.Parts, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let (viewer, camera, keymap, kept) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual(), record.hour.Kept.nothing())
+    let shown_with = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
+    let options = map.input.options_of(viewer, shown_with, .Full, true, false)
+    let place = map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer, bench.screen, map.input.window_projection(1.0f32))
+    if bench.args.len() > 10 && number_of(bench.args[10]) is .Some(height) { place = settings.map.Place { x: place.x, z: place.z, height: height.to_f32() } }
+    let heights = map.layers.run.Heights { height: place.height, target: .None }
+    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let (held, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own_reads, moment)
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = .Err(content.Refused { why: "not read" })
+    let sample = game.time.Sample { branch: line.id, position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0 }
+    let of = Scene {
+        bench, on, line, kept, rules, lent, place, quality: map.ground.Quality { samples: options.graphics.samples, high_shaders: options.graphics.high_gfx_shaders, reflections: options.graphics.water_reflections }
+        now: map.input.MapNow { at: .Page, sample, seconds: 0.0, size: bench.screen, scale: 1.0f32 }, wants: map.input.MapWants { options: viewer, settings: shown_with, camera, keymap, interface_scale: 1.0f32, is_muted: true }
+    }
+
+    let wanted = map.world.needed(bench.basis, options, heights, true)
+    let first = map.world.before_picture(wanted)
+    let late: Vec<map.world.Step> = [step for step in wanted if !first.contains(step)]
+    for step in map.world.later([step for step in wanted]) { late.push(step) }
+    let began = std.perf.now_ns()
+    if read_into(bench, first, mut parts, mut card) is .Some(why) { fail Broken { why } }
+    std.sys.Stdio.eprintln("height ${place.height}: ${first.len()} parts for the first picture after ${millis_since(began)}")
+    let eye = Eye.open(card, bench.screen) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = try seen_from_the_start(of, late, began, move start, mut held, mut parts, mut eye, mut card, mut ring)
+    eye.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// Without a pass, as the app opens every map: they come as jobs. `now`: on a page, or a step of a film.
+fn opened(of: Scene, files: map.input.MapFiles, given: map.view.MapGiven, now: map.input.MapNow, move first: Vec<map.view.FirstHour>, card: wgpu.Card) -> map.input.LiveMap needs { All } fails { Broken } {
+    let passes = map.view.PassSet.open(given.world, map.ground.Opening { card: of.lent.hand, passes: of.lent.passes, shaders: of.bench.shaders, basis: of.bench.basis, quality: of.quality }, .Bgra8Unorm, []) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let begins = settings.map.Kept { place: .Some(of.place), projection_scale: .None, options: .None }
+    map.input.LiveMap.open(card, given, files.source, map.input.MapBegins { kept: begins, opening: of.place, format: .Bgra8Unorm, capture: .Full }, now, of.wants, move passes, move first) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+priv fn seen_from_the_start(of: Scene, late: [map.world.Step], began: u64, move start: map.view.FirstHour, mut held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let live = opened(of, of.files(held), of.files(held).map(parts), of.now, [start], card)?
+    let jobs = map.input.MapBench.new()
+    let wrong: Vec<str> = []
+    let done = try watched(of, late, began, mut live, mut held, mut parts, mut jobs, mut eye, mut card, mut ring, mut wrong)
+    live.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    if !wrong.is_empty() { fail Broken { why: std.text.join(wrong, "; ") } }
+    std.sys.Stdio.eprintln("every picture that passed for one with its ground has it")
+}
+priv fn watched(
+    of: Scene, late: [map.world.Step], began: u64, mut live: map.input.LiveMap, mut held: map.view.Held, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: Vec<str>,
+) needs { All } fails { Broken } {
+    let first = turns(of.files(held), of.now, of.wants, mut live, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    let missing = live.loading(of.files(held).map(parts)).len()
+    std.sys.Stdio.eprintln("cover ${if live.stands().is_loading { "still there" } else { "gone" }} after ${millis_since(began)}, $missing parts to come")
+    if first.uncovered.is_empty() { wrong.push("the cover waited for more than the first picture needs") }
+    if !first.whole.is_empty() && missing != 0 { wrong.push("the picture counted as whole although parts were missing") }
+    // The hours come beside the parts in the app. Here they are there before, so that each late part finds every layer ready to be built once more: more than that no picture has to do.
+    while held.next() is .Some(step) {
+        let news = held.read(of.on, step)
+        if held.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    let longest = late_parts(of, late, of.files(held), mut live, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    std.sys.Stdio.eprintln("the longest picture behind a late part: ${tenths(longest)} of the thread that draws")
+    settle_now(of, of.files(held), mut live, mut parts, mut jobs, mut card, mut ring)?
+    std.sys.Stdio.eprintln("everything after ${millis_since(began)}")
+    if live.stands().is_loading || !live.stands().is_whole { wrong.push("with everything read the picture is not whole: ${std.text.join(live.waits(of.files(held).map(parts)), "; ")}") }
+    let whole = eye.look(mut live, of.files(held).map(parts), mut card, mut ring)?
+    judge("the picture with which the cover goes", first.uncovered, whole, mut wrong)
+
+    // Everything that a picture shows is there now, but for what each view has for itself.
+    let film = map.input.MapNow { at: .Film(map.input.FilmStep { hours_per_second: 1.0, starts: true }), ..of.now }
+    let second = opened(of, of.files(held), of.files(held).map(parts), film, [], card)?
+    let filmed = try turns(of.files(held), film, of.wants, mut second, mut parts, mut jobs, mut eye, mut card, mut ring)
+    let seen: Result<Vec<u8>, Broken> = if filmed is .Ok(_) { try eye.look(mut second, of.files(held).map(parts), mut card, mut ring) } else { .Ok([]) }
+    second.close(mut ring)
+    match (filmed, seen) {
+        (.Ok(own), .Ok(last)) => judge("the first picture of a second map that passed for whole", own.whole, last, mut wrong)
+        (.Err(broken), _) => fail Broken { why: broken.why.clone() }
+        (_, .Err(broken)) => fail Broken { why: broken.why.clone() }
+    }
+
+    // Put away, something changes meanwhile, and seen again.
+    live.leave()
+    if live.stands().is_whole { wrong.push("a map that is put away counted as whole") }
+    live.place(of.place)
+    let again = turns(of.files(held), of.now, of.wants, mut live, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    judge("the first whole picture of a map that was put away", again.whole, whole, mut wrong)
+}
+
+/// The first picture without the cover, and the first one that passed for whole. Empty: there was none.
+priv struct Passed { uncovered: Vec<u8> = [], whole: Vec<u8> = [] }
+/// So many pictures without a job end it: layers that wait come one by one.
+const IDLE: u64 = 60
+/// As the app's turns do it: a picture, then a job. The one that was asked for last is done first, so that the passes, which are asked for before all others, come last: whoever takes a picture for one
+/// with its ground without asking for them is seen. In the app nothing says in which order answers come.
+priv fn turns(files: map.input.MapFiles, now: map.input.MapNow, wants: map.input.MapWants, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Passed needs { All } fails { Broken } {
+    let passed = Passed {}
+    let idle: u64 = 0
+    let is_covered = live.stands().is_loading
+    let waiting: Vec<map.input.MapJob> = []
+    while idle < IDLE {
+        let _ = drawn(files, now, wants, mut live, parts, mut eye, mut card, mut ring)?
+        let stands = live.stands()
+        if is_covered && !stands.is_loading && passed.uncovered.is_empty() { passed.uncovered = eye.look(mut live, files.map(parts), mut card, mut ring)? }
+        if stands.is_whole && passed.whole.is_empty() { passed.whole = eye.look(mut live, files.map(parts), mut card, mut ring)? }
+        while move live.next_job(files.map(parts), files.source) is .Some(job) { waiting.push(move job) }
+        let last = try waiting.pop()
+        if move last is .Ok(job) {
+            done_here(files, move job, mut live, mut parts, mut jobs, mut card)?
+            idle = 0
+        } else if stands.is_whole { break } else { idle += 1 }
+    }
+    passed
+}
+/// One picture as in a turn: worked out, laid out and sent. False: it is the one that is there.
+priv fn drawn(files: map.input.MapFiles, now: map.input.MapNow, wants: map.input.MapWants, mut live: map.input.LiveMap, parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> bool needs { All } fails { Broken } {
+    eye.clock += 1.0 / 60.0
+    let begun = eye.meter.thread_ns()
+    let gone = live.go(files.map(parts), files.source, map.input.MapNow { seconds: eye.clock, ..now }, wants, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let went = eye.meter.thread_ns()
+    eye.spent = [went - begun, 0, 0]
+    if gone == .Same { return false }
+    live.draw(files.map(parts), files.source, card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let laid = eye.meter.thread_ns()
+    eye.show(mut live, files.map(parts), mut card, mut ring)?
+    eye.spent = [went - begun, laid - went, eye.meter.thread_ns() - laid]
+    true
+}
+/// Does the next job of the map here. False: there is none.
+fn one_job(files: map.input.MapFiles, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) -> bool needs { All } fails { Broken } {
+    let next = live.next_job(files.map(parts), files.source)
+    let .Some(job) = move next else { return false }
+    done_here(files, move job, mut live, mut parts, mut jobs, mut card)?
+    true
+}
+fn done_here(files: map.input.MapFiles, move job: map.input.MapJob, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let done = job.run(mut jobs, files.map(parts), files)
+    if done.is_for_still {
+        let ticket = done.ticket
+        let notes: Vec<str> = []
+        done.arrive(mut parts, mut card, mut notes) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+        live.has_arrived(ticket)
+    } else { live.take(files.map(parts), move done, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+}
+
+priv fn tenths(nanoseconds: u64) -> str { "${nanoseconds / 1_000_000}.${nanoseconds / 100_000 % 10} ms" }
+/// Puts one part after the other into a map that is seen, and draws until nothing moves on: the longest picture, by what the thread that draws really worked.
+priv fn late_parts(of: Scene, late: [map.world.Step], files: map.input.MapFiles, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> u64 needs { All } fails { Broken } {
+    // What the hours have brought is built before.
+    for _ in 0..IDLE { let _ = drawn(files, of.now, of.wants, mut live, parts, mut eye, mut card, mut ring)? }
+    let longest: u64 = 0
+    for step in late {
+        if read_into(of.bench, [step], mut parts, mut card) is .Some(why) { fail Broken { why } }
+        let (idle, pictures, over, most, first): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let (at, parted): (u64, [u64; 3]) = (0, [0, 0, 0])
+        while idle < IDLE {
+            if drawn(files, of.now, of.wants, mut live, parts, mut eye, mut card, mut ring)? { pictures += 1 }
+            let took = eye.spent[0] + eye.spent[1] + eye.spent[2]
+            if pictures == 1 { first = took }
+            if took > 8_000_000 { over += 1 }
+            if took > most {
+                most = took
+                at = pictures
+                parted = eye.spent
+            }
+            if one_job(files, mut live, mut parts, mut jobs, mut card)? { idle = 0 } else { idle += 1 }
+        }
+        std.sys.Stdio.eprintln("  behind ${step.name()}: the first ${tenths(first)}, the longest ${tenths(most)} (picture $at: ${tenths(parted[0])} worked out, ${tenths(parted[1])} laid out, ${tenths(parted[2])} sent), $over of $pictures over 8 ms")
+        longest = std.num.max(longest, most)
+    }
+    longest
+}
+priv fn settle_now(of: Scene, files: map.input.MapFiles, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let lacks = live.settle(mut parts, files, of.now, of.wants, mut jobs, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    for line in lacks { std.sys.Stdio.eprintln("not drawn: $line") }
+}

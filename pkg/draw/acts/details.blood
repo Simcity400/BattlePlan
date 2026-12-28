@@ -1,0 +1,147 @@
+/// The controls of the windows with details: what each place in one of them is for. Several windows of one kind can be open at once, so the key of a
+/// place is made of its window as well. A script, a screen reader and the router find it by `DetailAct.key`.
+namespace draw.acts
+
+/// A section in the pane of a battle's window. `Course` to `Tactics` are those of a battle on land, `Ships` to `Fleet` those of one at sea; `Weather`
+/// is in both.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum BattlePart { Course, Equipment, Forces, Reinforcements, Tactics, Ships, Damage, Sources, Sunk, Damaged, Fleet, Weather }
+/// The sections of a battle, from the upper one to the lowest. Makes a list, so a window asks once.
+pub fn BattlePart.all(is_at_sea: bool) -> Vec<BattlePart> {
+    if is_at_sea { [.Ships, .Damage, .Sources, .Sunk, .Damaged, .Fleet, .Weather] } else { [.Course, .Equipment, .Forces, .Reinforcements, .Tactics, .Weather] }
+}
+/// Its name in the settings, and for agents behind `windows.battle.folds.` and `windows.battle.choices.`:
+///
+///     BattlePart.Course.saved(false)      // land.Course
+///     BattlePart.Weather.saved(true)      // naval.Weather
+pub fn BattlePart.saved(part: BattlePart, is_at_sea: bool) -> str { "${if is_at_sea { "naval" } else { "land" }}.${part.name()}" }
+priv fn BattlePart.name(part: BattlePart) -> str {
+    match part {
+        .Course => "Course"
+        .Equipment => "Equipment"
+        .Forces => "Forces"
+        .Reinforcements => "Reinforcements"
+        .Tactics => "Tactics"
+        .Ships => "Ships"
+        .Damage => "Damage"
+        .Sources => "Sources"
+        .Sunk => "Sunk"
+        .Damaged => "Damaged"
+        .Fleet => "Fleet"
+        .Weather => "Weather"
+    }
+}
+/// What can be chosen in it, in the words of agents. The place of a word is the number that the settings keep: for `Course` `Casualties, PerDay, Men,
+/// Divisions, Progress`. Empty where there is nothing to choose.
+pub fn BattlePart.choices(part: BattlePart) -> Vec<str> {
+    match part {
+        .Course => ["Casualties", "PerDay", "Men", "Divisions", "Progress"]
+        .Forces | .Fleet => ["Organisation", "Strength"]
+        .Ships => ["Engaged", "Sunk"]
+        .Damage => ["ToAttacker", "ToDefender"]
+        .Equipment | .Reinforcements | .Tactics | .Sources | .Sunk | .Damaged | .Weather => []
+    }
+}
+/// Whether it is unfolded as long as nobody has folded it.
+pub fn BattlePart.is_open_at_first(part: BattlePart) -> bool { part is .Course | .Forces | .Damage | .Fleet }
+
+/// A section of the window with a commander that can be folded.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum DossierPart { Traits, Training, Service }
+
+/// `Title`: the window is pulled by it. `Body`: everything that is no control. `Rail`: the bar by which its content is scrolled. `Retry`: the button in
+/// its own message. `Row`: a line of a window of facts, by its place; one that names something opens that.
+///
+/// Of a battle: `Result` is the word for who won, `ShowDetails` and `ShowMap` choose what the pane shows, `Panel` takes the pane away, `Scrub` is its line
+/// of time, `Game` the game's own window in it and `Map` the map in its pane. `Choice` is one of a section's segments and `Overflow` the menu with those that
+/// have no room; `More` shows the rest of a list, for the attacker (0) or the defender (1); `Item` is a line that has a card.
+///
+/// Of a commander: `Pin` puts the career onto the page, `Gear` opens the menu with the columns.
+///
+/// Of the game's windows: `DesignButton` is Duplicate or Reset where the installed window lacks them, `Region` a control of the game's own, by `region_of`.
+@derive(Copy, Eq, Hash)
+pub enum DetailAct {
+    Title
+    Body
+    Close
+    Rail
+    Retry
+    Row(u32)
+    // The window of a battle.
+    Result
+    ShowDetails
+    ShowMap
+    Panel
+    Play
+    Scrub
+    Game
+    Map
+    Fold(BattlePart)
+    Choice { part: BattlePart, at: u8 }
+    Overflow(BattlePart)
+    More { part: BattlePart, side: u8 }
+    Item { part: BattlePart, at: u16 }
+    // The window with a commander.
+    Previous
+    Next
+    Pin
+    Gear
+    OneColumn
+    TwoColumns
+    Unfold(DossierPart)
+    // The windows of the game.
+    PreviousDesign
+    NextDesign
+    DesignButton
+    Region(draw.marks.Key)
+}
+/// The key of its place, the same in every frame. `window`: the number of `settings.details.DetailId`. A digest of a few bytes: under 0.1 us.
+///
+///     windows.place_of(id, .Close)                                 // where it is, for a click of a script
+///     DetailAct.Fold(.Course).key(id.number)                       // what `Router.focused` holds while the keyboard is on that heading
+pub fn DetailAct.key(act: DetailAct, window: u64) -> draw.marks.Key {
+    let (number, at) = act.numbers()
+    draw.marks.Key.of(("detail", window, number, at))
+}
+/// Its number among all and, where there are several of a kind, which of them it is.
+priv fn DetailAct.numbers(act: DetailAct) -> (u8, u64) {
+    match act {
+        .Title => (0, 0)
+        .Body => (1, 0)
+        .Close => (2, 0)
+        .Rail => (3, 0)
+        .Retry => (4, 0)
+        .Row(at) => (5, at.to_u64())
+        .Result => (6, 0)
+        .ShowDetails => (7, 0)
+        .ShowMap => (8, 0)
+        .Panel => (9, 0)
+        .Play => (10, 0)
+        .Scrub => (11, 0)
+        .Game => (12, 0)
+        .Map => (13, 0)
+        .Fold(part) => (14, in_part(part, 0))
+        .Choice { part, at } => (15, in_part(part, at.to_u64()))
+        .Overflow(part) => (16, in_part(part, 0))
+        .More { part, side } => (17, in_part(part, side.to_u64()))
+        .Item { part, at } => (18, in_part(part, at.to_u64()))
+        .Previous => (19, 0)
+        .Next => (20, 0)
+        .Pin => (21, 0)
+        .Gear => (22, 0)
+        .OneColumn => (23, 0)
+        .TwoColumns => (24, 0)
+        .Unfold(part) => (25, std.arena.Ordinal.index(part))
+        .PreviousDesign => (26, 0)
+        .NextDesign => (27, 0)
+        .DesignButton => (28, 0)
+        .Region(key) => (29, key.bits)
+    }
+}
+/// One number out of a section and a place in it, which is less than 65,536.
+priv fn in_part(part: BattlePart, at: u64) -> u64 { std.arena.Ordinal.index(part) * 65536 + at }
+/// A control of one of the game's windows by the path of its element. It stays the same when the window shows another hour or tab, which its place in the
+/// list of regions does not.
+///
+///     DetailAct.Region(region_of("option:0/event_option_entry.Name"))
+pub fn region_of(path: str) -> draw.marks.Key { draw.marks.Key.of("game region").child(path) }

@@ -1,0 +1,83 @@
+/// The JSON of every type, worked out from the Rust types and serde. Parity NS3 compares it with the Rust app's own.
+namespace naval.setup
+
+priv const NOBODY: str = r#"{"token":null,"name":"","portrait":null,"level":0,"experience":0,"attack":0,"defence":0,"maneuvering":0,"coordination":0,"traits":[]}"#
+priv fn empty_side() -> str { "{\"nations\":[],\"commander\":$NOBODY,\"radar\":0,\"mines\":0,\"air_superiority\":0,\"admirals\":[]}" }
+priv fn empty_setup() -> str {
+    "{\"name\":\"\",\"sides\":[${empty_side()},${empty_side()}],\"conditions\":${OPEN_SEA},\"edits\":[]}"
+}
+priv const OPEN_SEA: str = r#"{"terrain":"ocean","region":null,"weather":"Clear","arctic_water":false,"year":1936,"month":5,"day":24,"start_hour":5,"sunrise":5,"sunset":21,"decryption":0,"dominance":50000,"search_days":30,"opening":"InBattle","attacker":"Either"}"#
+
+/// What comes of a text that is read and written again, or why it is refused.
+priv fn told<T: game.json.Serde>(text: str) -> str {
+    match (try game.json.from_bytes<T>(text)) {
+        .Ok(x) => game.json.to_text(x)
+        .Err(unread) => unread.text()
+    }
+}
+
+test "a battle that nobody has filled in" {
+    assert game.json.to_text(Setup.usual()) == empty_setup()
+    assert told<Setup>(empty_setup()) == empty_setup()
+    assert told<Setup>("{\"name\":\"\",\"sides\":[{\"nations\":[]},{\"nations\":[]}],\"conditions\":{\"terrain\":\"ocean\",\"month\":5,\"day\":24,\"start_hour\":5,\"sunrise\":5,\"sunset\":21}}") == empty_setup()
+}
+test "a battle has two sides" {
+    assert told<Setup>("{\"name\":\"\",\"sides\":[{\"nations\":[]}]}") == "invalid length 1, expected an array of length 2 at line 1 column 35"
+}
+test "ships and planes leave out what is whole" {
+    let group = Group.fresh(0, 3, TRAINED)
+    let whole = r#"{"design":0,"count":3,"strength":100000,"organisation":100000,"experience":20000,"names":[],"damage":{},"pride":false}"#
+    assert game.json.to_text(group) == whole && told<Group>(whole) == whole && told<Group>(r#"{"design":0,"count":3}"#) == whole
+    group.crew = 99999
+    assert game.json.to_text(group) == whole.replace("\"experience\"", "\"crew\":99999,\"experience\"")
+    let wing = r#"{"name":"CV","planes":10,"fighter":true,"carrier":true,"patrol":false,"surface_detection":0,"submarine_detection":0,"equipment":null,"strike_attack":1,"strike_targeting":2,"air_attack":3,"air_defence":4,"agility":5,"speed":6,"night_penalty":0"#
+    assert told<AirGroup>("$wing}") == "$wing}" && told<AirGroup>("$wing,\"getting_through\":100000}") == "$wing}"
+    assert told<AirGroup>("$wing,\"getting_through\":0,\"idle\":[[3,7]]}") == "$wing,\"getting_through\":0,\"idle\":[[3,7]]}"
+}
+test "a task force and a country with everything" {
+    let force = "{\"name\":\"1\",\"mission\":\"StrikeForce\",\"risk\":\"High\",\"stance\":4,\"fuel\":1,\"supply\":2,\"arrives\":-3,\"lines_up\":4,\"repair\":\"Never\",\"efficiency\":5,\"admiral\":$NOBODY,\"leaving\":true,\"ordered_out\":6,\"identity\":7,\"ships\":[]}"
+    assert told<TaskForce>(force) == force
+    assert told<TaskForce>(r#"{"name":"1","ships":[]}"#) == r#"{"name":"1","mission":"Patrol","risk":"Medium","stance":2,"fuel":100000,"supply":100000,"arrives":0,"repair":"Low","efficiency":100000,"ships":[]}"#
+    let nation = r#"{"tag":"GER","technologies":["a","b"],"doctrine":{"grand":"g","tracks":{"t":{"subdoctrine":"s","rewards":2}}},"other_doctrines":[{"grand":null,"tracks":{}}],"ideas":["i"],"bonuses":{"own_bonuses":{"naval_morale":5}},"targets":{"i":"ENG"},"designs":[{"name":"D","hull":"h","modules":{"m":"n"},"upgrades":{"u":3},"maker":{"organisation":"o","traits":["x"]},"built_as":"b","apart":{"p":-1}}],"forces":[],"planes":[],"headquarters":[{"attack":1,"defence":2,"maneuvering":3,"coordination":4}],"convoys":[{"count":5,"arrives":0},{"count":6,"arrives":1,"cargo":"Troops"}]}"#
+    assert told<Nation>(nation) == nation
+}
+test "changed rules" {
+    let edits = r#"[{"Setting":{"section":"NNavy","key":"K","values":[1,2]}},{"Factor":{"reach":"Everyone","name":"f","value":3}},{"Stat":{"reach":{"Design":[1,"GER","D"]},"name":"s","value":-4}},{"Factor":{"reach":{"Side":0},"name":"f","value":0}}]"#
+    assert told<Vec<Edit>>(edits) == edits
+}
+test "a catalogue, a navy and a list of recorded battles" {
+    let named = r#"{"key":"k","name":"n","detail":[{"label":"l","value":"v","good":null}],"icon":null}"#
+    let design = r#"{"name":"D","hull":"h","modules":{},"upgrades":{},"maker":null}"#
+    let hull = "{\"item\":$named,\"role\":\"Screen\",\"year\":1936,\"technology\":null,\"slots\":[],\"upgrades\":[],\"default\":$design,\"crew\":1,\"archetype\":null,\"parts\":[],\"classes\":[]}"
+    let catalogue = "{\"content\":\"c\",\"years\":[1936],\"countries\":[],\"hulls\":[$hull],\"modules\":{\"m\":{\"item\":$named,\"category\":\"c\",\"year\":null,\"technology\":null,\"parts\":[]}},\"upgrades\":{\"u\":{\"item\":$named,\"most\":5}},\"designers\":[],\"planes\":[],\"technologies\":[],\"grandDoctrines\":[],\"tracks\":[],\"subdoctrines\":[],\"spirits\":[],\"traits\":[],\"terrains\":[],\"parts\":[],\"medals\":[],\"aces\":[],\"labels\":{},\"enemies\":[[\"e\",${empty_side()}]],\"notes\":[],\"bonuses\":[]}"
+    assert told<Catalogue>(catalogue) == catalogue
+    let navy = "{\"tag\":\"GER\",\"year\":1936,\"side\":${empty_side()},\"admirals\":[$NOBODY],\"notes\":[]}"
+    assert told<Navy>(navy) == navy
+    let recorded = r#"{"branch":1,"hour":2,"fleets":[{"id":3,"tag":"GER","country":"Germany","name":"n","mission":null,"ships":4,"region":null}],"battles":[{"startHour":5,"endHour":6,"region":"r","sides":[["GER"],["ENG","FRA"]],"ships":[7,8],"sunk":[0,1],"convoys":false}],"fleetGaps":[],"battleGaps":["g"]}"#
+    assert told<Recorded>(recorded) == recorded
+}
+test "a report" {
+    let term = r#"{"key":"k","value":1,"sources":[["grandDoctrine","g",1]],"edited":false}"#
+    let class = "{\"nation\":0,\"design\":1,\"name\":\"n\",\"sprite\":\"s\",\"role\":\"Capital\",\"count\":2,\"cost\":3.5,\"meanSunk\":0.25,\"dealt\":[0.0,1.0,2.0,3.0,4.0,5.0],\"received\":[0.0,0.0,0.0,0.0,0.0,0.0],\"stats\":[],\"terms\":[$term]}"
+    let side = "{\"cost\":1.0,\"meanLost\":2.0,\"lostRange\":[1.0,3.0],\"meanPlanesLost\":0.0,\"meanSunk\":0.0,\"meanConvoysSunk\":0.0,\"classes\":[$class],\"dealt\":[0.0,0.0,0.0,0.0,0.0,0.0],\"command\":[],\"positioning\":[[\"base\",1.0]],\"leastScreening\":1.0,\"firstPositioning\":0.5,\"wings\":[{\"name\":\"w\",\"nation\":0,\"icons\":[]}],\"convoy\":\"c\"}"
+    let hour = r#"{"positioning":1.0,"screening":1.0,"rearScreening":0.0,"firepower":{"lightGuns":1.0,"heavyGuns":2.0,"torpedoes":3.0,"depthCharges":4.0,"antiAir":5.0},"planes":[{"now":1,"full":2,"grounded":false}],"crowded":false,"skills":[1,2,3,4],"tokens":[{"class":null,"count":1,"standing":"engaged","hidden":false,"damaged":true,"pride":false,"strength":0.5,"organisation":0.5,"escape":0.0}]}"#
+    let reasons = r#"[{"mainWeapon":{"side":0,"cause":"heavyGuns","share":1}},{"thinScreens":{"side":1,"least":2}},{"positioning":{"better":0,"share":[3,4],"part":"base"}},{"cannotPierce":{"side":0,"piercing":5,"armour":6}},{"heaviestLoss":{"side":1,"class":7,"sunk":8,"of":9}},{"planesLost":{"side":0,"planes":10}},{"gotAway":{"side":1,"share":11}},{"declined":{"side":0,"share":12}}]"#
+    let meeting = r#"{"met":0.5,"meanHours":12.0,"attacked":[0.25,0.75],"declined":[0.0,0.0],"spotting":[[["base",0.5]],[]]}"#
+    let report = "{\"battles\":256,\"wins\":[0.5,0.25],\"draws\":0.25,\"margin\":0.0625,\"meanHours\":9.5,\"meeting\":$meeting,\"losses\":[[1.5,0.0]],\"sides\":[$side,$side],\"hours\":[{\"hour\":0,\"clock\":5,\"night\":false,\"balance\":0.0,\"sides\":[$hour,$hour]}],\"sinkings\":[{\"hour\":3,\"side\":1,\"ship\":\"s\",\"class\":0,\"cause\":\"damage\",\"by\":null,\"rescued\":true}],\"reasons\":$reasons,\"settings\":[{\"section\":\"NNavy\",\"key\":\"K\",\"values\":[1]}],\"problems\":[],\"finished\":true}"
+    assert told<Report>(report) == report
+}
+test "a search and what it found" {
+    let score = r#"{"cost":1.0,"lost":2.0,"enemyLost":3.0,"win":0.5,"capitalsSunk":0.0,"convoysSunk":4.0}"#
+    let request = "{\"setup\":${empty_setup()},\"side\":0,\"goal\":\"CheapestWin\",\"free\":{\"numbers\":true,\"designs\":true,\"orders\":true,\"doctrine\":false,\"research\":false,\"admiral\":false,\"spirits\":false},\"limits\":{\"production\":1,\"year\":1936,\"navy_experience\":2,\"rewards\":3,\"admiral_level\":4},\"enemies\":[],\"admirals\":[],\"fleets\":100}"
+    assert told<Request>(request) == request
+    let progress = "{\"tried\":1,\"planned\":2,\"battles\":3,\"yours\":$score,\"points\":[{\"lost\":0.0,\"enemyLost\":1.0,\"win\":0.5,\"best\":true}],\"best\":[{\"side\":${empty_side()},\"score\":$score,\"against\":[[\"e\",$score]],\"changes\":[{\"what\":\"w\",\"before\":\"b\",\"after\":\"a\"}],\"experience\":5}],\"done\":true,\"problems\":[]}"
+    assert told<Progress>(progress) == progress
+}
+test "what a code holds" {
+    let design = r#"{"Design":{"name":"D","hull":"h","modules":{},"upgrades":{},"maker":null}}"#
+    assert told<Shared>(design) == design
+    let fleet = "{\"Fleet\":${empty_side()}}"
+    assert told<Shared>(fleet) == fleet
+    let battle = "{\"Battle\":${empty_setup()}}"
+    assert told<Shared>(battle) == battle
+}

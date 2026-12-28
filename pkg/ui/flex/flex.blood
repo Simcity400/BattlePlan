@@ -1,0 +1,223 @@
+namespace ui.flex
+
+/// Boxes that are laid out together. Boxes are added from the outside in, `lay_out` places them, and the lists stay for the next
+/// time, so that laying out the same number of boxes again takes no memory.
+///
+/// A box without boxes in it may have content of its own, a text above all. How large that is, `measure` says: it gets the
+/// number of the box, the sides that are settled already, and the room there is without the box's padding.
+pub struct Flex {
+    priv nodes: Vec<Node>
+    /// The boxes that are not part of a row or column, in the order they were added.
+    priv loose: Vec<u32>
+    /// What was worked out for a box already. Without it every level of boxes would double the work.
+    priv kept: Vec<Kept>
+    /// The rows and columns that are being worked out at the moment, those further in behind those further out.
+    priv items: Vec<Item>
+    priv lines: Vec<Line>
+}
+pub fn Flex.new() -> Flex { Flex { nodes: [], loose: [], kept: [], items: [], lines: [] } }
+
+priv const NOTHING: u32 = 0xffff_ffff
+/// `at` is where the box lies in the one it is placed in, `place` the same on whole pixels, `from` its corner on the page.
+@derive(Copy)
+priv struct Node {
+    style: Style, has_content: bool
+    parent: u32 = NOTHING, holder: u32 = NOTHING, first: u32 = NOTHING, last: u32 = NOTHING, next: u32 = NOTHING
+    at: Point = Point {}, size: Size = Size {}
+    corner: Point = Point {}, place: draw.marks.Rect = draw.marks.Rect {}
+    /// Where a loose box would stand if it had been placed like its neighbours: the inside of its parent, and which end of it.
+    room_x: Stand = Stand {}, room_y: Stand = Stand {}
+}
+@derive(Copy)
+priv struct Point { x: f32 = 0.0f32, y: f32 = 0.0f32 }
+
+pub fn Flex.clear(mut flex: Flex) {
+    flex.nodes.clear()
+    flex.loose.clear()
+}
+pub fn Flex.len(flex: Flex) -> u64 { flex.nodes.len() }
+/// Puts a box into another, behind those that are in it. The first one is the root and has no parent.
+pub fn Flex.add(mut flex: Flex, parent: Option<u32>, style: Style, has_content: bool) -> u32 {
+    let i = flex.nodes.len().to_u32()
+    let node = Node { style, has_content }
+    if parent is .Some(up) {
+        let p = up.to_u64()
+        node.parent = up
+        node.holder = if flex.nodes[p].style.position is .Flowing && flex.nodes[p].holder != NOTHING { flex.nodes[p].holder } else { up }
+        if flex.nodes[p].last == NOTHING { flex.nodes[p].first = i } else {
+            let before = flex.nodes[p].last.to_u64()
+            flex.nodes[before].next = i
+        }
+        flex.nodes[p].last = i
+        if style.position is .Loose { flex.loose.push(i) }
+    } else { assert i == 0 }
+    flex.nodes.push(node)
+    i
+}
+pub fn Flex.style(flex: Flex, node: u32) -> Style { flex.nodes[node.to_u64()].style }
+/// Changes a box before the next `lay_out`. Whether it is loose stays as it was.
+pub fn Flex.set_style(mut flex: Flex, node: u32, style: Style) { flex.nodes[node.to_u64()].style = Style { position: flex.nodes[node.to_u64()].style.position, ..style } }
+/// Where a box lies in the box it was put into; for a loose one, in its holder. On whole pixels, however the boxes around it lie.
+pub fn Flex.place(flex: Flex, node: u32) -> draw.marks.Rect { flex.nodes[node.to_u64()].place }
+
+/// Places all boxes. `room` is what there is for the root.
+pub fn Flex.lay_out(mut flex: Flex, room: Room, measure: (u64, Known, Room) -> Size) {
+    if flex.nodes.is_empty() { return }
+    flex.kept.clear()
+    for _ in 0..flex.nodes.len() { flex.kept.push(Kept {}) }
+    flex.items.clear()
+    flex.lines.clear()
+    let style = flex.nodes[0].style
+    let whole = Known { width: room.width.known(), height: room.height.known() }
+    let margin = resolved(style.margin, whole.width)
+    let inside = Room { width: room.width.less(margin.left + margin.right), height: room.height.less(margin.top + margin.bottom) }
+    let out = flex.compute(0, Asked { runs: true, is_root: true, side: .Both, known: Known {}, is_high: true, parent: whole, room: inside }, measure)
+    let shift = shift_of(style, whole)
+    flex.nodes[0].at = Point { x: margin.left + shift.width, y: margin.top + shift.height }
+    flex.nodes[0].size = out.size
+    // What nobody holds lies in the room there is, or in the root where that has no end.
+    if !flex.loose.is_empty() && style.position is .Flowing {
+        let (at, size) = (flex.nodes[0].at, out.size)
+        let (width, x) = if whole.width is .Some(w) { (w.max(0.0), -at.x) } else { (size.width, 0.0f32) }
+        let (height, y) = if whole.height is .Some(h) { (h.max(0.0), -at.y) } else { (size.height, 0.0f32) }
+        flex.place_loose(0, Size { width, height }, Point { x, y }, measure)
+    }
+    flex.round()
+}
+/// Every edge goes to the nearest whole pixel of the page, so that no gaps open between neighbours.
+priv fn Flex.round(mut flex: Flex) {
+    for i in 0..flex.nodes.len() {
+        let node = flex.nodes[i]
+        let up = if node.style.position is .Loose { node.holder } else { node.parent }
+        let from = if up == NOTHING { Point {} } else { flex.nodes[up.to_u64()].corner }
+        let to = Point { x: from.x + node.at.x, y: from.y + node.at.y }
+        let (x, y) = (whole(to.x) - whole(from.x), whole(to.y) - whole(from.y))
+        let (width, height) = (whole(to.x + node.size.width) - whole(to.x), whole(to.y + node.size.height) - whole(to.y))
+        flex.nodes[i].corner = to
+        flex.nodes[i].place = draw.marks.Rect.from_size(x, y, width, height)
+    }
+}
+/// Halves go up, also below 0.
+priv fn whole(v: f32) -> f32 { (v + 0.5).floor() }
+
+/// Which sides of a box somebody wants to know.
+@derive(Copy, Eq)
+priv enum Side { Width, Height, Both }
+priv fn along(axis: Axis) -> Side { if axis is .Row { .Width } else { .Height } }
+priv fn across(axis: Axis) -> Side { if axis is .Row { .Height } else { .Width } }
+
+/// What somebody wants to know of a box. `runs`: it is placed for good, and everything in it. Otherwise only its size counts.
+/// `is_root`: only the root looks at the size its style names; for all others whoever placed them has done so. `is_high`: the
+/// height in `known` does not come from what is in the box, so shares of it count.
+@derive(Copy)
+priv struct Asked { runs: bool, is_root: bool = false, side: Side, known: Known, is_high: bool, parent: Known, room: Room }
+/// `baseline`: how far below its upper edge the first line of its text stands, if it has one.
+@derive(Copy)
+priv struct Answer { size: Size, baseline: Option<f32> = .None }
+
+priv const KEPT: u64 = 9
+@derive(Copy)
+priv struct Kept { sizes: [KeptSize; 9] = [KeptSize {}; 9], filled: u32 = 0, used: u32 = 0, next: u32 = 0, placed: Option<(Question, Answer)> = .None }
+@derive(Copy)
+priv struct KeptSize { question: Question = Question {}, size: Size = Size {} }
+/// A question by its bits: the known side or the room, for both axes; the parent's; which sides were asked for.
+@derive(Copy, Eq)
+priv struct Question { width: u32 = 0, height: u32 = 0, parent_width: u32 = 0, parent_height: u32 = 0, side: Side = .Both, is_high: bool = true }
+priv fn Question.of(asked: Asked) -> Question {
+    Question { width: side_bits(asked.known.width, asked.room.width), height: side_bits(asked.known.height, asked.room.height), parent_width: known_bits(asked.parent.width), parent_height: known_bits(asked.parent.height), side: asked.side, is_high: asked.is_high || asked.known.height is .None }
+}
+priv fn known_bits(v: Option<f32>) -> u32 { if v is .Some(x) { x.to_bits() } else { std.f32.INFINITY.to_bits() } }
+priv fn side_bits(known: Option<f32>, room: Space) -> u32 {
+    if known is .Some(v) { return v.to_bits() }
+    match room {
+        .Room(v) => (-v).to_bits()
+        .Least => std.f32.NEG_INFINITY.to_bits()
+        .Most => std.f32.INFINITY.to_bits()
+    }
+}
+priv fn Flex.answered(mut flex: Flex, node: u64, asked: Asked, question: Question) -> Option<Answer> {
+    if asked.runs {
+        if flex.kept[node].placed is .Some(own) { if own.0 == question { return .Some(own.1) } }
+        return .None
+    }
+    for i in 0..KEPT {
+        if flex.kept[node].filled >> i.to_u32() & 1 == 0 { continue }
+        let own = flex.kept[node].sizes[i].question
+        // The parent's height is left out, as in taffy.
+        if own.width != question.width || own.height != question.height || own.is_high != question.is_high || own.parent_width != question.parent_width { continue }
+        if !(own.side is .Both) && own.side != question.side { continue }
+        flex.kept[node].used |= 1u32 << i.to_u32()
+        return .Some(Answer { size: flex.kept[node].sizes[i].size })
+    }
+    .None
+}
+/// Keeps an answer. When there is no room the one goes that was not needed for the longest time.
+priv fn Flex.keep(mut flex: Flex, node: u64, asked: Asked, question: Question, answer: Answer) {
+    if asked.runs {
+        flex.kept[node].placed = .Some((question, answer))
+        return
+    }
+    for i in 0..KEPT {
+        if flex.kept[node].filled >> i.to_u32() & 1 == 0 || flex.kept[node].sizes[i].question != question { continue }
+        flex.kept[node].sizes[i].size = answer.size
+        flex.kept[node].used |= 1u32 << i.to_u32()
+        return
+    }
+    let last = KEPT.to_u32() - 1
+    let at = flex.kept[node].next
+    while flex.kept[node].used >> at & 1 != 0 {
+        flex.kept[node].used &= ~(1u32 << at)
+        at = if at == last { 0 } else { at + 1 }
+    }
+    flex.kept[node].sizes[at.to_u64()] = KeptSize { question, size: answer.size }
+    flex.kept[node].filled |= 1u32 << at
+    flex.kept[node].used |= 1u32 << at
+    flex.kept[node].next = if at == last { 0 } else { at + 1 }
+}
+
+fn Flex.compute(mut flex: Flex, node: u64, asked: Asked, measure: (u64, Known, Room) -> Size) -> Answer {
+    let question = Question.of(asked)
+    if flex.answered(node, asked, question) is .Some(known) { return known }
+    let is_leaf = flex.nodes[node].first == NOTHING
+    let answer = if is_leaf { flex.leaf(node, asked, measure) } else { flex.container(node, asked, measure) }
+    if asked.runs && !is_leaf && !(flex.nodes[node].style.position is .Flowing) { flex.place_loose(node, answer.size, Point {}, measure) }
+    flex.keep(node, asked, question, answer)
+    answer
+}
+/// One side of a box that is not placed yet.
+fn Flex.side_of(mut flex: Flex, node: u64, axis: Axis, known: Known, parent: Known, room: Room, measure: (u64, Known, Room) -> Size) -> f32 {
+    flex.compute(node, Asked { runs: false, side: along(axis), known, is_high: true, parent, room }, measure).size.long(axis)
+}
+/// A box that no boxes lie in.
+priv fn Flex.leaf(flex: Flex, node: u64, asked: Asked, measure: (u64, Known, Room) -> Size) -> Answer {
+    let style = flex.nodes[node].style
+    let (px, py) = (style.padding.left + style.padding.right, style.padding.top + style.padding.bottom)
+    let (own, least, most) = (asked.known, Known {}, Known {})
+    if asked.is_root {
+        own = asked.known.or(Known { width: style.width.in(asked.parent.width), height: style.height.in(asked.parent.height) })
+        least = least_of(style, asked.parent)
+        most = most_of(style, asked.parent)
+    }
+    if !asked.runs { if own.width is .Some(w) { if own.height is .Some(h) { return Answer { size: Size { width: within(w, least.width, most.width).max(px), height: within(h, least.height, most.height).max(py) } } } } }
+    let size = Size {}
+    if flex.nodes[node].has_content {
+        let room = Room { width: inner_space(own.width, asked.room.width, least.width, most.width, px), height: inner_space(own.height, asked.room.height, least.height, most.height, py) }
+        size = measure(node, if asked.runs { Known {} } else { asked.known }, room)
+    }
+    Answer { size: Size { width: within(own.width ?? size.width + px, least.width, most.width).max(px), height: within(own.height ?? size.height + py, least.height, most.height).max(py) } }
+}
+priv fn inner_space(own: Option<f32>, room: Space, least: Option<f32>, most: Option<f32>, padding: f32) -> Space {
+    let v: f32 = 0.0
+    if own is .Some(x) { v = x } else { if room is .Room(x) { v = x } else { return room } }
+    .Room(within(v, least, most) - padding)
+}
+priv fn least_of(style: Style, whole: Known) -> Known { Known { width: style.min_width.in(whole.width), height: style.min_height.in(whole.height) } }
+priv fn most_of(style: Style, whole: Known) -> Known { Known { width: style.max_width.in(whole.width), height: style.max_height.in(whole.height) } }
+/// Margins as numbers; those that take what is left over count as 0 at first.
+priv fn resolved(e: Edges<Length>, whole: Option<f32>) -> Edges<f32> { Edges { left: e.left.or_zero(whole), right: e.right.or_zero(whole), top: e.top.or_zero(whole), bottom: e.bottom.or_zero(whole) } }
+/// How far a holder is moved from where it would lie.
+priv fn shift_of(style: Style, whole: Known) -> Size {
+    if !(style.position is .Holder) { return Size {} }
+    Size { width: shift_along(style.inset.left.in(whole.width), style.inset.right.in(whole.width)), height: shift_along(style.inset.top.in(whole.height), style.inset.bottom.in(whole.height)) }
+}
+priv fn shift_along(start: Option<f32>, end: Option<f32>) -> f32 { if start is .Some(v) { v } else { if end is .Some(v) { -v } else { 0.0 } } }

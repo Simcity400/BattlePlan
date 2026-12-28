@@ -1,0 +1,190 @@
+/// What lies between the reader, the writer and the recorder: the hours that wait to be written, and what the recorder has asked for. Nobody holds it longer than a list
+/// takes, and never while a file is written.
+namespace collector.spool
+
+priv const QUEUE: collector.slots.Root<Queue> = collector.slots.Root.at(.SpoolQueue)
+
+struct Queue {
+    identity: collector.core.Identity
+    /// What the game had loaded, or that nobody can say it. Without this word nothing is recorded, for it stands in the head of the file.
+    verification: Option<record.identity.Verification>
+    /// The number of the next hour that is handed over.
+    next: u64
+    /// Oldest first.
+    hours: Vec<Waiting>
+    /// Worlds whose clock was read and whose hour was not, for the first hour that is handed over behind that.
+    unread: Vec<OnlyClock>
+    seen: Option<Seen>
+    safe: Option<Safe>
+    questions: Vec<Question>
+}
+struct Waiting { number: u64, head: Head, hour: Parked }
+/// `next`: the hour that names what was lost there.
+struct OnlyClock { next: u64, whose: Whose }
+
+/// The hour that the writer saw last, and the first one before it from which on nothing is in the spool.
+@derive(Copy, Eq)
+struct Seen { campaign: [u8; 36], world: u64, load_signal: i64, branch: u64, first: i32, hour: i32, is_safe: bool }
+/// How far the spool of a campaign is written.
+@derive(Copy, Eq)
+struct Safe { campaign: [u8; 36], segment: u32, bytes: u64 }
+
+/// What the recorder has asked for, until it has heard the answer.
+struct Question {
+    token: str
+    campaign: str
+    asked: Asked
+    /// Whatever was read before the question belongs before the answer. So this capture has to be over, and then the hours that wait by that time have to be written: all below this
+    /// number.
+    capture: u64
+    hours: Option<u64>
+    answer: Option<Answered>
+}
+
+fn Queue.new(identity: collector.core.Identity) -> Queue { Queue { identity, verification: .None, next: 0, hours: [], unread: [], seen: .None, safe: .None, questions: [] } }
+
+fn Queue.verify(mut queue: Queue, verification: record.identity.Verification) -> bool {
+    if verification is .Unchecked || queue.next != 0 || queue.verification.is_some() { return false }
+    queue.verification = .Some(verification.clone())
+    true
+}
+
+/// Answers the hour's number, or nothing when it can't be recorded.
+fn Queue.push(mut queue: Queue, mut given: Option<Hour>) -> Option<u64> {
+    if queue.verification.is_none() { return .None }
+    let .Some(hour) = std.mem.replace(mut given, .None) else { return .None }
+    let head = hour.head.clone()
+    let .Some(parked) = Hour.park(move hour) else { return .None }
+    let number = queue.next
+    queue.next += 1
+    queue.hours.push(Waiting { number, head: move head, hour: parked })
+    .Some(number)
+}
+/// Takes back the hour that was pushed last.
+fn Queue.take_back(mut queue: Queue, number: u64) {
+    for waiting in queue.hours { if waiting.number == number { let _ = waiting.hour.take() } }
+    queue.hours.retain { waiting => waiting.number != number }
+}
+
+/// An hour couldn't be read, but the clock of its world was. Once for each world: it says the same at every hour.
+fn Queue.name_world(mut queue: Queue, move whose: Whose) { if !queue.unread.any({ one => one.whose.world == whose.world }) { queue.unread.push(OnlyClock { next: queue.next, whose: move whose }) } }
+/// Those that an hour with this number is the first to follow.
+priv fn Queue.take_worlds(mut queue: Queue, number: u64) -> Vec<Whose> {
+    if queue.unread.is_empty() { return [] }
+    let worlds: Vec<Whose> = [one.whose.clone() for one in queue.unread if one.next <= number]
+    queue.unread.retain { one => one.next > number }
+    worlds
+}
+
+/// An hour for the writer, and whose the lost ones before it are: those that the core has thrown away, and the worlds of which only the clock was read. The first one brings the proof along.
+struct Taken { head: Head, hour: Parked, near: Vec<Whose>, verification: Option<record.identity.Verification> }
+
+fn Queue.take(mut queue: Queue, number: u64) -> Option<Taken> {
+    let near = queue.take_worlds(number)
+    let verification: Option<record.identity.Verification> = if queue.seen.is_none() { queue.verification.clone() } else { .None }
+    while !queue.hours.is_empty() && queue.hours[0].number <= number {
+        let .Some(Waiting { number: own, head, hour }) = queue.hours.try_remove(0) else { return .None }
+        if own == number { return .Some(Taken { head, hour, near, verification }) }
+        let _ = hour.take()
+        near.push(head.whose())
+    }
+    .None
+}
+
+/// The world of the hour that is written next.
+fn Queue.next_world(queue: Queue) -> Option<u64> { if queue.hours.is_empty() { .None } else { .Some(queue.hours[0].head.world) } }
+
+/// The worlds that no hour was handed over behind.
+fn Queue.last_worlds(mut queue: Queue) -> Vec<Whose> { queue.take_worlds(std.u64.MAX) }
+/// What nobody will write any more.
+fn Queue.take_rest(mut queue: Queue) -> Vec<Head> {
+    let hours = std.mem.take(mut queue.hours)
+    let heads: Vec<Head> = []
+    for waiting in move hours {
+        let Waiting { head, hour, .. } = move waiting
+        let _ = hour.take()
+        heads.push(head)
+    }
+    heads
+}
+
+/// Whether the hour goes on from another one without a gap.
+priv fn Head.follows(head: Head, campaign: [u8], world: u64, load_signal: i64, hour: i32) -> bool {
+    head.campaign.view_of() == campaign && head.world == world && head.load_signal == load_signal && head.lost_before == 0 && head.hour.to_i64() == hour.to_i64() + 1
+}
+
+/// What the recorder finds when memory runs out now: how far the spool is, and which hours were read and aren't there. Those that wait are named as long as they go on from the
+/// writer's own; of others nobody knows the branch yet, and only their campaign is told.
+fn Queue.witness(queue: Queue) -> record.witness.TerminalWitness {
+    let witness = queue.identity.witness()
+    if queue.safe is .Some(safe) {
+        witness.committed_campaign = .Some(safe.campaign)
+        witness.committed_segment = .Some(safe.segment)
+        witness.committed_bytes = safe.bytes
+    }
+    if queue.seen is .Some(seen) {
+        let (first, last) = (if seen.is_safe { seen.hour.saturating_add(1) } else { seen.first }, seen.hour)
+        let count: u64 = 0
+        while count < queue.hours.len() && queue.hours[count].head.follows(seen.campaign, seen.world, seen.load_signal, last) {
+            last = queue.hours[count].head.hour
+            count += 1
+        }
+        if !(seen.is_safe && count == 0 && !queue.hours.is_empty()) {
+            witness.campaign = .Some(seen.campaign)
+            witness.branch = .Some(seen.branch)
+            witness.load_signal = .Some(seen.load_signal)
+            if !seen.is_safe || count > 0 { witness.uncommitted = .Some(record.witness.UncommittedRange { campaign: seen.campaign, branch: seen.branch, load_signal: .Some(seen.load_signal), first_hour: first, last_hour: last }) }
+            return witness
+        }
+    }
+    if !queue.hours.is_empty() {
+        witness.campaign = collector.core.campaign_of(queue.hours[0].head.campaign)
+        witness.load_signal = .Some(queue.hours[0].head.load_signal)
+    }
+    witness
+}
+
+/// The writer has begun an hour. As long as the one before it isn't in the spool and this one goes on from it, both are missing there.
+fn Queue.see(mut queue: Queue, seen: Seen) {
+    let first = seen.first
+    if queue.seen is .Some(before) {
+        let is_next = before.campaign == seen.campaign && before.branch == seen.branch && before.load_signal == seen.load_signal && before.hour.to_i64() + 1 == seen.first.to_i64()
+        if is_next && !before.is_safe { first = before.first }
+    }
+    queue.seen = .Some(Seen { first, ..seen })
+}
+/// What became of it.
+fn Queue.settle(mut queue: Queue, is_safe: bool, safe: Option<Safe>) {
+    if queue.seen is .Some(seen) && is_safe { queue.seen = .Some(Seen { is_safe: true, ..seen }) }
+    if safe.is_some() { queue.safe = safe }
+}
+
+// Questions
+
+/// `capture` is the last capture that has begun.
+fn Queue.ask(mut queue: Queue, token: str, campaign: str, asked: Asked, capture: u64) -> Answered {
+    let place = queue.questions.find_index({ one => one.token == token })
+    let .Some(at) = place else {
+        queue.questions.push(Question { token: token.clone(), campaign: campaign.clone(), asked, capture, hours: .None, answer: .None })
+        return .Waits
+    }
+    let answer = queue.questions[at].answer.clone() ?? .Waits
+    if answer != .Waits { let _ = queue.questions.try_remove(at) }
+    answer
+}
+
+/// The questions that can be answered now, oldest first: those whose captures are over and whose hours are written. To let go of a file, or to hold it again, needs neither.
+fn Queue.due(mut queue: Queue, captures_over: u64) -> Vec<Question> {
+    let next = queue.next
+    let oldest = if queue.hours.is_empty() { next } else { queue.hours[0].number }
+    let due: Vec<Question> = []
+    for one in mut queue.questions {
+        if one.answer.is_some() { continue }
+        if one.hours.is_none() && captures_over >= one.capture { one.hours = .Some(next) }
+        let is_free = one.asked is .Lend | .TakeBack
+        if is_free || (one.hours is .Some(end) && oldest >= end) { due.push(one.clone()) }
+    }
+    due
+}
+
+fn Queue.answer(mut queue: Queue, token: str, answer: Answered) { for one in mut queue.questions { if one.token == token { one.answer = .Some(answer.clone()) } } }

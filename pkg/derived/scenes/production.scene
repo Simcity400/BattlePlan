@@ -1,0 +1,60 @@
+# Totals by country, design and kind: refits, lines that go, nobody's lines, spending that is not known, a design that changes its
+# kind, and a recorder that counts anew.
+writers Production
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+LexicalTokens 31 literal="infantry_equipment_1"
+LexicalTokens 41 literal="infantry_equipment"
+LexicalTokens 42 literal="support_equipment"
+VariantDefinitions 71 equipment_token=31 archetype_token=41
+VariantDefinitions 72 equipment_token=32 archetype_token=42
+ProductionLineOutput 1@32+0 country=9 variant=71 units=5 since_hour=100 exact=1 ended=0 spent_raw=50 purpose=1
+ProductionLineOutput 2@32+0 country=9 variant=71 units=2 since_hour=100 exact=1 ended=0 spent_raw=20 purpose=3
+ProductionLineOutput 3@32+0 country=8 variant=72 units=0 since_hour=100 exact=1 ended=0 spent_raw=0 purpose=1
+ProductionLineOutput 4@32+0 country=77 variant=72 units=0 since_hour=100 exact=1 ended=0 spent_raw=0 purpose=1
+hour
+ProductionLineOutput 1@32+0 country=9 variant=71 units=9 since_hour=100 exact=1 ended=0 spent_raw=90 purpose=1
+ProductionLineOutput 3@32+0 country=8 variant=72 units=4 since_hour=100 exact=1 ended=0 spent_raw=- purpose=1
+hour  # line 4 has made something, and nobody knows for whom
+ProductionLineOutput 4@32+0 country=77 variant=72 units=1 since_hour=100 exact=1 ended=0 spent_raw=10 purpose=1
+hour  # a line goes without an end, one with an end
+ProductionLineOutput 1@32+0 gone
+hour
+ProductionLineOutput 2@32+0 country=9 variant=71 units=3 since_hour=100 exact=1 ended=1 spent_raw=30 purpose=3
+hour
+ProductionLineOutput 2@32+0 gone
+hour  # the design belongs to another kind now
+VariantDefinitions 71 archetype_token=42
+ProductionLineOutput 5@32+0 country=9 variant=71 units=7 since_hour=100 exact=1 ended=0 spent_raw=70 purpose=1
+hour  # a recording without spending, a line whose purpose nobody knows, one that is not exact
+ProductionLineOutput 6@32+0 country=9 variant=72 units=3 since_hour=100 exact=1 ended=0 spent_raw=? purpose=1
+ProductionLineOutput 7@32+0 country=8 variant=72 units=3 since_hour=100 exact=1 ended=0 spent_raw=-40 purpose=0
+ProductionLineOutput 8@32+0 country=8 variant=71 units=3 since_hour=100 exact=0 ended=0 spent_raw=30 purpose=1
+hour  # a line without output of a country that is not known yet, which it is an hour later
+ProductionLineOutput 9@32+0 country=12 variant=71 units=0 since_hour=100 exact=1 ended=0 spent_raw=0 purpose=1
+hour
+Countries 12 canonical_slot=7 tag="ITA"
+CountryLinks 12 canonical_slot=7
+hour
+ProductionLineOutput 9@32+0 country=12 variant=71 units=4 since_hour=100 exact=1 ended=0 spent_raw=40 purpose=1
+resume
+hour  # its number leads elsewhere; the line still counts for the same country
+CountryLinks 12 canonical_slot=5
+hour
+ProductionLineOutput 9@32+0 country=12 variant=71 units=6 since_hour=100 exact=1 ended=0 spent_raw=60 purpose=1
+hour 116  # hours are missing
+ProductionLineOutput 9@32+0 country=12 variant=71 units=7 since_hour=100 exact=1 ended=0 spent_raw=70 purpose=1
+ProductionLineOutput 8@32+0 gone
+hour  # the recorder has begun to count anew
+ProductionLineOutput 3@32+0 country=8 variant=72 units=1 since_hour=117 exact=1 ended=0 spent_raw=10 purpose=1
+ProductionLineOutput 9@32+0 country=12 variant=71 units=1 since_hour=117 exact=1 ended=0 spent_raw=10 purpose=1
+hour
+ProductionLineOutput 3@32+0 country=8 variant=72 units=2 since_hour=117 exact=1 ended=0 spent_raw=20 purpose=1
+hour  # past the largest number
+ProductionLineOutput 3@32+0 country=8 variant=72 units=9223372036854775807 since_hour=117 exact=1 ended=0 spent_raw=0 purpose=1
+hour
+ProductionLineOutput 5@32+0 country=8 variant=72 units=5 since_hour=117 exact=1 ended=0 spent_raw=0 purpose=1

@@ -1,0 +1,485 @@
+/// Reads what was asked for hour by hour, or page by page of a log, and writes it as JSON or as CSV. What a reply looks like is an agent's to rely on: fields, their order and every text are
+/// those of the Rust app.
+namespace app.data
+
+/// What is asked of an open recording. The one of the program answers in `opened.blood`, a test by itself. It is a closure and no service: a dataset is read by many tasks at once,
+/// and the layer of a service that such work goes through may not lend the campaign.
+enum ReadAsk {
+    /// A dataset at an hour with all of its names. The rows of a series and of tables that only know slots are called by their numbers.
+    Sheet { dataset: view Chosen, hour: i32 }
+    /// `limit` rows of a log as it stood at an hour, behind the newest `offset`. `is_bare`: only how many there are and what is not known.
+    Page { dataset: view Chosen, hour: i32, offset: u64, limit: u32, is_bare: bool }
+    Spans { dataset: view Chosen, hour: i32 }
+}
+/// The answer to the ask of the same name.
+enum ReadAnswer { Sheet(Sheet), Page(LogPage), Spans(facts.kit.Spans) }
+/// Who hears how many hours are read already.
+service Heard { fn progress(done: u64, of_: u64) }
+priv fn no_answer() -> agent.Failure { unreadable("the recording answered something else") }
+priv fn sheet_at(dataset: Chosen, hour: i32, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Sheet fails { agent.Failure } {
+    match move read(.Sheet { dataset, hour }) { .Ok(.Sheet(sheet)) => sheet, .Ok(_) => fail no_answer(), .Err(refused) => fail refused.clone() }
+}
+priv fn page_at(dataset: Chosen, hour: i32, offset: u64, limit: u32, is_bare: bool, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> LogPage fails { agent.Failure } {
+    match move read(.Page { dataset, hour, offset, limit, is_bare }) { .Ok(.Page(page)) => page, .Ok(_) => fail no_answer(), .Err(refused) => fail refused.clone() }
+}
+priv fn spans_at(dataset: Chosen, hour: i32, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> facts.kit.Spans fails { agent.Failure } {
+    match move read(.Spans { dataset, hour }) { .Ok(.Spans(spans)) => spans, .Ok(_) => fail no_answer(), .Err(refused) => fail refused.clone() }
+}
+/// `total`: how many rows there are up to the hour. `rows`: in any order.
+struct LogPage { total: u64, gaps: Vec<LogGap>, rows: Vec<Occurrence> }
+/// Hours that a log doesn't know. `is_gap`: nobody read them; otherwise somebody did and couldn't tell.
+struct LogGap { first: i32, last: i32, is_gap: bool, why: str }
+/// `position`: its place among all rows, the oldest 0. `cells`: one for each column of the dataset. `below`: the rows below it, each with its hour.
+struct Occurrence { position: u64, born: i32, id: u64, amended: Option<i32>, cells: Vec<Cell>, below: Vec<Below> }
+struct Below { hour: i32, cells: Vec<Cell> }
+
+/// Writes all that was asked for. Nothing has gone out when the first reading fails (`Out.has_begun`). The caller ends `out`.
+fn tell(all: Prepared, head: Head, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Heard, Taking } fails { agent.Failure } {
+    match all.dataset.descriptor.shape {
+        .Table | .Countries { .. } | .Series => if all.is_csv { tables_csv(all, mut out, read)? } else { tables_json(all, head, mut out, read)? }
+        .Log => if all.is_csv { log_csv(all, mut out, read)? } else { log_json(all, head, mut out, read)? }
+        .History => if all.is_csv { history_csv(all, mut out, read)? } else { history_json(all, head, mut out, read)? }
+    }
+}
+
+/// The table at an hour, its rows called by who holds their slots.
+fn table_at(all: Prepared, hour: i32, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Sheet fails { agent.Failure } {
+    if all.dataset.refused is .Some(why) { return Sheet.untold(why) }
+    let descriptor: view facts.all.Descriptor = all.dataset.descriptor
+    let sheet = sheet_at(all.dataset, hour, read)?
+    if sheet.missing is .Some(_) || (descriptor.shape != .Series && !is_unnamed(descriptor, sheet)) { return sheet }
+    let is_factions = descriptor.name == FACTION_STRENGTH
+    let names = if all.names.is_empty() { Sheet.untold("This BattlePlan has no dataset ${if is_factions { FACTION_NAMES } else { HOLDERS }}.") } else { sheet_at(all.names[0], hour, read)? }
+    if is_factions { name_factions(move sheet, names) } else { who_holds(descriptor, move sheet, Holders.of(names)) }
+}
+
+/// A column of the reply: its key and what is said of it.
+priv struct ToldColumn { key: str, told: std.json.Value }
+/// The columns of the reply. Those that stand for parts depend on the hour, so all hours are looked through for them before the first is told, or as many as fill the reply.
+priv fn columns_over(all: Prepared, hours: [i32], first: Sheet, mut found: Vec<bool>, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Vec<ToldColumn> fails { agent.Failure } {
+    let columns: Vec<ToldColumn> = []
+    let descriptor: view facts.all.Descriptor = all.dataset.descriptor
+    for column in told_columns(descriptor) { if !column.is_family && all.ask.keeps_column(column.key) { columns.push(ToldColumn { key: column.key.clone(), told: column_json(column, column.key, column.label) }) } }
+    if !descriptor.columns.any({ column => column.is_family && (all.ask.columns.is_empty() || all.ask.columns.any({ key => key.starts_with(column.key) })) }) { return columns }
+    add_families(all, first, mut columns)
+    let seen = if all.ask.limit > 0 { rows_kept(all.ask, first, mut found).len() } else { 0 }
+    for at in 1..hours.len() {
+        if all.ask.limit > 0 && seen >= all.ask.end() { break }
+        let later = table_at(all, hours[at], read)?
+        add_families(all, later, mut columns)
+        if all.ask.limit > 0 { seen += rows_kept(all.ask, later, mut found).len() }
+    }
+    columns
+}
+priv fn add_families(all: Prepared, sheet: Sheet, mut columns: Vec<ToldColumn>) {
+    for family in sheet.families {
+        let column: view facts.all.Column = all.dataset.descriptor.columns[family.column]
+        if !all.ask.keeps_column(column.key) && !all.ask.keeps_column(family.key) { continue }
+        if !columns.any({ held => held.key == family.key }) { columns.push(ToldColumn { key: family.key.clone(), told: column_json(column, family.key, family.label) }) }
+    }
+}
+/// The places of the rows that are wanted, in the order of the sheet.
+fn rows_kept(ask: Ask, sheet: Sheet, mut found: Vec<bool>) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for row in 0..sheet.rows.len() { if ask.keeps_key(sheet.rows[row].key, mut found) { rows.push(row) } }
+    rows
+}
+/// The same in the order of `--sort`. Of equal rows the one that stands first stays first.
+priv fn in_asked_order(ask: Ask, sheet: Sheet, move rows: Vec<u64>) -> Vec<u64> {
+    let .Some(sort) = ask.sort else { return rows }
+    let place = sheet.place(sort)
+    let keys: Vec<SortKey> = [sort_key(sheet.cell(row, place)) for row in rows]
+    let order: Vec<u64> = [at for at in 0..rows.len()]
+    order.sort_by { a, b => keys[a].compare(keys[b], ask.descending).then(a.cmp(b)) }
+    [rows[at] for at in order]
+}
+/// The name of a row. A dataset without names says so.
+priv fn name_of(sheet: Sheet, row: u64, name: Option<u64>) -> Cell { if name is .Some(_) { sheet.cell(row, name) } else { .Text(value.not_applicable(value.Reason.of(NO_NAMES))) } }
+const NO_NAMES: str = "This dataset holds no name column, so its rows are named by their key only."
+const SERIES_ROW: str = "A series row holds one measure; its other measure columns are null."
+
+/// A count since a load is a partial branch total. Keep the rows and their names, and use the
+/// existing partial reading in the wire schema. A whole-hour refusal stands on its own without the
+/// carry note (matching Rust `recorder-forms/src/back.rs`).
+fn missing_for_reply(sheet: Sheet) -> Option<value.missing.Missing> {
+    let .Some(carry) = sheet.carry else { return sheet.missing.clone() }
+    if sheet.missing is .Some(other) {
+        if !other.in_part { return .Some(other.clone()) }
+        if other.why == carry { return .Some(other.clone()) }
+        let end = if other.why.ends_with(".") { " " } else { ". " }
+        return .Some(value.missing.Missing { why: "${other.why}$end$carry", in_part: true })
+    }
+    .Some(value.missing.Missing.part(carry))
+}
+priv fn notes_json(sheet: Sheet, mut reasons: agent.Reasons) -> Vec<(str, std.json.Value)> {
+    let notes: Vec<(str, std.json.Value)> = []
+    if missing_for_reply(sheet) is .Some(missing) {
+        let place = reasons.index(missing.why)
+        notes.push(("missing", if missing.in_part { agent.cell(.Partial, .Some(.Null), place) } else { agent.cell(.NotRecorded, .None, place) }))
+    }
+    if sheet.population.refused is .Some(why) {
+        let place = reasons.index(why.text().to_owned())
+        notes.push(("refused", agent.cell(.NotRecorded, .None, place)))
+    }
+    if sheet.population.unplaced > 0 { notes.push(("unplaced", game.json.of_u64(sheet.population.unplaced.to_u64()))) }
+    if sheet.population.breakdown is .Some(why) {
+        let place = reasons.index(why.text().to_owned())
+        notes.push(("breakdown", agent.cell(.NotRecorded, .None, place)))
+    }
+    notes
+}
+priv fn notes_csv(sheet: Sheet) -> Vec<(str, Written)> {
+    let notes: Vec<(str, Written)> = []
+    let untold: agent.State = .NotRecorded
+    if sheet.population.breakdown is .Some(why) { notes.push(("breakdown", Written { shown: untold.name().clone(), state: "${untold.name()}: ${why.text()}" })) }
+    if missing_for_reply(sheet) is .Some(missing) { notes.push(("missing", if missing.in_part { Written { shown: "", state: "partial: ${missing.why}" } } else { Written { shown: untold.name().clone(), state: "${untold.name()}: ${missing.why}" } })) }
+    if sheet.population.refused is .Some(why) { notes.push(("refused", Written { shown: untold.name().clone(), state: "${untold.name()}: ${why.text()}" })) }
+    if sheet.population.unplaced > 0 { notes.push(("unplaced", Written { shown: "${sheet.population.unplaced}", state: RECORDED.clone() })) }
+    notes
+}
+
+/// The fields that every reading begins with.
+priv fn begin(all: Prepared, head: Head, mut out: Out) needs { Taking } fails { agent.Failure } {
+    let descriptor: view facts.all.Descriptor = all.dataset.descriptor
+    out.push("{")?
+    out.field("branch", game.json.of_u64(head.branch))?
+    out.field("dataset", game.json.of_text(descriptor.name))?
+    out.field("from", time(all.ask.from_))?
+    out.field("instance", game.json.of_text(all.dataset.instance))?
+    out.field("kind", game.json.of_text(kind_name(descriptor.shape)))?
+    out.field("recording", game.json.of_text(head.recording))?
+    out.field("to", time(all.ask.to))?
+    out.field("version", game.json.of_u64(descriptor.version.to_u64()))?
+}
+/// And those that it ends with.
+priv fn finish(all: Prepared, reasons: agent.Reasons, unmatched: [str], is_cut: bool, mut out: Out) needs { Taking } fails { agent.Failure } {
+    if !unmatched.is_empty() { out.field("unmatchedKeys", game.json.of_texts(unmatched))? }
+    out.field("reasons", reasons.to_json())?
+    out.field("truncated", game.json.of_bool(is_cut))?
+    if is_cut { out.field("next", game.json.of_text("r${all.ask.end()}"))? }
+    out.push("}")?
+}
+
+priv fn tables_json(all: Prepared, head: Head, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Heard, Taking } fails { agent.Failure } {
+    let hours = all.ask.hours()
+    Heard.progress(0, hours.len())
+    let next = table_at(all, hours[0], read)?
+    let found: Vec<bool> = []
+    let columns = columns_over(all, hours, next, mut found, read)?
+    begin(all, head, mut out)?
+    out.begin_list("readings")?
+    let (paging, reasons, summary) = (Paging.of(all.ask), agent.Reasons.new(), Summary {})
+    for at in 0..hours.len() {
+        if at > 0 {
+            Heard.progress(at, hours.len())
+            next = table_at(all, hours[at], read)?
+        }
+        let rows = rows_kept(all.ask, next, mut found)
+        if paging.rows(rows.len()) is .Some((from_, until)) {
+            let ordered = in_asked_order(all.ask, next, move rows)
+            out.item(reading_json(hours[at], next, columns, ordered.slice(from_, until), mut reasons))?
+            summary.readings += 1
+            summary.rows += until - from_
+        }
+        if paging.is_cut { break }
+    }
+    out.end_list()?
+    if all.dataset.descriptor.shape == .Series && all.dataset.descriptor.columns.len() > 1 { out.field("note", game.json.of_text(SERIES_ROW))? }
+    let told: Vec<std.json.Value> = [column.told.clone() for column in columns]
+    out.field("columns", game.json.list(move told))?
+    summary.unmatched = all.ask.unmatched(found, paging.is_cut)
+    finish(all, reasons, summary.unmatched, paging.is_cut, mut out)?
+    summary
+}
+priv fn reading_json(hour: i32, sheet: Sheet, columns: [ToldColumn], rows: [u64], mut reasons: agent.Reasons) -> std.json.Value {
+    let name = sheet.place(NAME)
+    let places: Vec<Option<u64>> = [sheet.place(column.key) for column in columns]
+    let told: Vec<std.json.Value> = []
+    for row in rows {
+        let cells: Vec<std.json.Value> = [game.json.of_text(sheet.rows[row].key)]
+        cells.push(cell_json(name_of(sheet, row, name), mut reasons))
+        for place in places { cells.push(cell_json(sheet.cell(row, place), mut reasons)) }
+        told.push(game.json.list(move cells))
+    }
+    // An hour is always told whole: what is shown is of that very hour.
+    let members: Vec<(str, std.json.Value)> = [("date", date_json(hour)), ("hour", game.json.of_i64(hour.to_i64()))]
+    let notes = notes_json(sheet, mut reasons)
+    if !notes.is_empty() { members.push(("notes", game.json.object(move notes))) }
+    members.push(("quality", game.json.of_text("exact")))
+    members.push(("rows", game.json.list(move told)))
+    members.push(("shownDate", shown_date(hour)))
+    members.push(("shows", game.json.of_i64(hour.to_i64())))
+    game.json.object(move members)
+}
+
+/// A date for CSV, which has no null.
+priv fn date_text(hour: i32) -> str { date(hour) ?? "not a date" }
+priv fn tables_csv(all: Prepared, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Heard, Taking } fails { agent.Failure } {
+    let hours = all.ask.hours()
+    Heard.progress(0, hours.len())
+    let next = table_at(all, hours[0], read)?
+    let found: Vec<bool> = []
+    let columns = columns_over(all, hours, next, mut found, read)?
+    out.push("hour,date,shows,key,name,column,value,state\n")?
+    let (paging, summary) = (Paging.of(all.ask), Summary {})
+    for at in 0..hours.len() {
+        if at > 0 {
+            Heard.progress(at, hours.len())
+            next = table_at(all, hours[at], read)?
+        }
+        let rows = rows_kept(all.ask, next, mut found)
+        if paging.rows(rows.len()) is .Some((from_, until)) {
+            let ordered = in_asked_order(all.ask, next, move rows)
+            let lead = "${hours[at]},${csv_field(date_text(hours[at]))},${hours[at]}"
+            for (note, said) in notes_csv(next) { out.push("$lead,*,*,$note,${csv_field(said.shown)},${csv_field(said.state)}\n")? }
+            rows_csv(lead, next, columns, ordered.slice(from_, until), mut out)?
+            summary.readings += 1
+            summary.rows += until - from_
+        }
+        if paging.is_cut { break }
+    }
+    summary.unmatched = all.ask.unmatched(found, paging.is_cut)
+    summary
+}
+priv fn rows_csv(lead: str, sheet: Sheet, columns: [ToldColumn], rows: [u64], mut out: Out) needs { Taking } fails { agent.Failure } {
+    let name = sheet.place(NAME)
+    let places: Vec<Option<u64>> = [sheet.place(column.key) for column in columns]
+    for row in rows {
+        let named = cell_csv(name_of(sheet, row, name))
+        let shown = csv_field(named.shown)
+        let prefix = "$lead,${csv_field(sheet.rows[row].key)},$shown"
+        // Why there is no name stands in a line of its own.
+        if named.state != RECORDED { out.push("$prefix,name,$shown,${csv_field(named.state)}\n")? }
+        for at in 0..columns.len() {
+            let own = cell_csv(sheet.cell(row, places[at]))
+            out.push("$prefix,${csv_field(columns[at].key)},${csv_field(own.shown)},${csv_field(own.state)}\n")?
+        }
+    }
+}
+
+/// Which rows of a log the reply has: from place to place among `total`, of which the first `before` are older than the asked hours. `gaps`: those that touch the asked hours, by hour.
+priv struct LogBounds { before: u64, total: u64, from_: u64, until: u64, gaps: Vec<LogGap> }
+priv fn log_bounds(all: Prepared, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> LogBounds fails { agent.Failure } {
+    let (first, last) = (all.ask.from_, all.ask.to)
+    let earlier = page_at(all.dataset, first.saturating_sub(1), 0, 1, true, read)?
+    let newest = page_at(all.dataset, last, 0, 1, true, read)?
+    let total = newest.total
+    let before = std.num.min(earlier.total, total)
+    let from_ = std.num.min(before.saturating_add(all.ask.after), total)
+    let until = if all.ask.limit == 0 { total } else { std.num.min(from_.saturating_add(all.ask.limit), total) }
+    // The oldest row brings all of the gaps.
+    let whole = if total == 0 { newest } else { page_at(all.dataset, last, total - 1, 1, true, read)? }
+    let gaps: Vec<LogGap> = [gap.clone() for gap in merge_log_gaps(whole.gaps) if gap.last >= first && gap.first <= last]
+    LogBounds { before, total, from_, until, gaps }
+}
+/// Merges adjacent or overlapping log gaps with the same kind and reason across run seams before
+/// filtering to the asked hour range, matching Rust's log gap view.
+fn merge_log_gaps(gaps: [LogGap]) -> Vec<LogGap> {
+    let sorted: Vec<LogGap> = [gap.clone() for gap in gaps]
+    sorted.sort_by_key { gap => (gap.first, gap.last) }
+    let merged: Vec<LogGap> = []
+    for gap in sorted {
+        if !merged.is_empty() {
+            let last = merged.len() - 1
+            if merged[last].is_gap == gap.is_gap && merged[last].why == gap.why && gap.first.to_i64() <= merged[last].last.to_i64() + 1 {
+                if gap.last > merged[last].last { merged[last].last = gap.last }
+                continue
+            }
+        }
+        merged.push(gap.clone())
+    }
+    merged
+}
+/// So many rows are read at once.
+const LOG_ROWS: u64 = 256
+/// The rows from one place to another, the oldest first.
+priv fn rows_between(all: Prepared, total: u64, from_: u64, until: u64, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Vec<Occurrence> fails { agent.Failure } {
+    let page = page_at(all.dataset, all.ask.to, total - until, (until - from_).to_u32(), false, read)?
+    let LogPage { rows, .. } = move page
+    rows.retain { row => row.position >= from_ && row.position < until }
+    rows.sort_by_key { row => row.position }
+    rows
+}
+const HELD_BACK: str = "The game never shows these to a player, so they are left out unless hidden content is asked for"
+const IN_PART: str = "Some hours asked were only partly recorded, so occurrences born in them may be missing"
+const NOT_READ: str = "Some hours asked were not recorded, so occurrences born in them are not known"
+/// Why there may be more than were counted, if there may.
+priv fn why_more(gaps: [LogGap]) -> Option<str> { if gaps.is_empty() { .None } else if gaps.all({ gap => !gap.is_gap }) { .Some(IN_PART.clone()) } else { .Some(NOT_READ.clone()) } }
+/// The places of the columns that are wanted.
+priv fn log_columns(all: Prepared) -> Vec<u64> { [at for at in 0..all.dataset.descriptor.columns.len() if all.ask.keeps_column(all.dataset.descriptor.columns[at].key)] }
+
+priv fn log_json(all: Prepared, head: Head, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Taking } fails { agent.Failure } {
+    let bounds = log_bounds(all, read)?
+    let columns = log_columns(all)
+    begin(all, head, mut out)?
+    let told: Vec<std.json.Value> = []
+    for at in columns { told.push(column_json(all.dataset.descriptor.columns[at], all.dataset.descriptor.columns[at].key, all.dataset.descriptor.columns[at].label)) }
+    out.field("columns", game.json.list(move told))?
+    out.field("asOf", time(all.ask.to))?
+    out.begin_list("occurrences")?
+    let (reasons, summary, hidden) = (agent.Reasons.new(), Summary {}, 0u64)
+    let at = bounds.from_
+    while at < bounds.until {
+        let end = std.num.min(at.saturating_add(LOG_ROWS), bounds.until)
+        let rows = rows_between(all, bounds.total, at, end, read)?
+        hidden += (end - at).saturating_sub(rows.len())
+        for row in rows { out.item(occurrence_json(row, columns, mut reasons))? }
+        summary.rows += rows.len()
+        at = end
+    }
+    out.end_list()?
+    let count = game.json.of_u64(bounds.total - bounds.before)
+    if why_more(bounds.gaps) is .Some(why) {
+        let place = reasons.index(why)
+        count = agent.cell(.AtLeast, .Some(count.clone()), place)
+    }
+    let gaps: Vec<std.json.Value> = []
+    for gap in bounds.gaps {
+        let place = reasons.index(gap.why)
+        gaps.push(game.json.object([("first", time(gap.first)), ("kind", game.json.of_text(if gap.is_gap { "gap" } else { "blind" })), ("last", time(gap.last)), ("reason", game.json.of_u64(place))]))
+    }
+    out.field("gaps", game.json.list(move gaps))?
+    out.field("count", count)?
+    if hidden > 0 {
+        let place = reasons.index(HELD_BACK)
+        out.field("hidden", game.json.object([("count", game.json.of_u64(hidden)), ("reason", game.json.of_u64(place))]))?
+    }
+    let is_cut = bounds.until < bounds.total
+    finish(all, reasons, [], is_cut, mut out)?
+    summary
+}
+priv fn occurrence_json(row: Occurrence, columns: [u64], mut reasons: agent.Reasons) -> std.json.Value {
+    // The rows below are looked at first, as in the Rust app: that is how the reasons are numbered.
+    let below: Vec<std.json.Value> = []
+    for own in row.below {
+        let cells = cells_json(own.cells, columns, mut reasons)
+        below.push(game.json.object([("cells", cells), ("date", date_json(own.hour)), ("hour", game.json.of_i64(own.hour.to_i64()))]))
+    }
+    let cells = cells_json(row.cells, columns, mut reasons)
+    game.json.object([
+        ("amended", if row.amended is .Some(hour) { game.json.of_i64(hour.to_i64()) } else { .Null }), ("born", game.json.of_i64(row.born.to_i64())), ("cells", cells), ("children", game.json.list(move below))
+        ("date", date_json(row.born)), ("id", game.json.of_u64(row.id)), ("position", game.json.of_u64(row.position)),
+    ])
+}
+priv fn cells_json(cells: [Cell], columns: [u64], mut reasons: agent.Reasons) -> std.json.Value {
+    let told: Vec<std.json.Value> = []
+    for at in columns { told.push(if at < cells.len() { cell_json(cells[at], mut reasons) } else { .Null }) }
+    game.json.list(move told)
+}
+priv fn log_csv(all: Prepared, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Taking } fails { agent.Failure } {
+    let bounds = log_bounds(all, read)?
+    let columns = log_columns(all)
+    out.push("record,position,born,id,hour,date,column,value,state\n")?
+    let (summary, hidden) = (Summary {}, 0u64)
+    let at = bounds.from_
+    while at < bounds.until {
+        let end = std.num.min(at.saturating_add(LOG_ROWS), bounds.until)
+        let rows = rows_between(all, bounds.total, at, end, read)?
+        hidden += (end - at).saturating_sub(rows.len())
+        for row in rows {
+            occurrence_csv("occurrence", row, row.born, row.cells, all.dataset.descriptor, columns, mut out)?
+            for own in row.below { occurrence_csv("child", row, own.hour, own.cells, all.dataset.descriptor, columns, mut out)? }
+        }
+        summary.rows += rows.len()
+        at = end
+    }
+    for gap in bounds.gaps { out.push("${if gap.is_gap { "gap" } else { "blind" }},*,*,*,${gap.first},${csv_field(date_text(gap.first))},until,${gap.last},${csv_field("notRecorded: ${gap.why}")}\n")? }
+    let state: str = if why_more(bounds.gaps) is .Some(why) { "atLeast: $why" } else { RECORDED.clone() }
+    let last = "*,*,*,${all.ask.to},${csv_field(date_text(all.ask.to))}"
+    out.push("count,$last,occurrences,${bounds.total - bounds.before},${csv_field(state)}\n")?
+    if hidden > 0 { out.push("hidden,$last,occurrences,$hidden,${csv_field("notShown: $HELD_BACK")}\n")? }
+    summary
+}
+priv fn occurrence_csv(record: str, row: Occurrence, hour: i32, cells: [Cell], descriptor: facts.all.Descriptor, columns: [u64], mut out: Out) needs { Taking } fails { agent.Failure } {
+    let lead = "$record,${row.position},${row.born},${row.id},$hour,${csv_field(date_text(hour))}"
+    for at in columns {
+        let own = if at < cells.len() { cell_csv(cells[at]) } else { cell_csv(.Empty) }
+        out.push("$lead,${csv_field(descriptor.columns[at].key)},${csv_field(own.shown)},${csv_field(own.state)}\n")?
+    }
+}
+
+/// The spans of a history that touch the asked hours, and the hours that are not known.
+priv struct Past { spans: Vec<facts.kit.Span>, gaps: Vec<PastGap> }
+/// `last`: nothing while it lasts.
+priv struct PastGap { first: i32, last: Option<i32>, kind: str, why: str }
+priv fn past_of(all: Prepared, mut found: Vec<bool>, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Past fails { agent.Failure } {
+    let (first, last) = (all.ask.from_, all.ask.to)
+    let own = spans_at(all.dataset, last, read)?
+    let past = Past { spans: [], gaps: [] }
+    for span in own.spans { if span.start <= last && (span.end ?? std.i32.MAX) >= first && all.ask.keeps_key("${span.key}", mut found) { past.spans.push(span) } }
+    for gap in own.gaps {
+        if gap.first > last || (gap.last ?? std.i32.MAX) < first { continue }
+        let (kind, why): (str, str) = match gap.light {
+            .Gap(why) => ("gap", own.reasons[why.to_u64()].clone())
+            .Blind(why) => ("blind", own.reasons[why.to_u64()].clone())
+            .Lit => continue
+        }
+        past.gaps.push(PastGap { first: gap.first, last: gap.last, kind, why })
+    }
+    past
+}
+/// The hours before the first asked one in which a run began that the reply tells, in their order.
+fn begun_before(all: Prepared, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Vec<i32> fails { agent.Failure } {
+    let found: Vec<bool> = []
+    let past = past_of(all, mut found, read)?
+    let total = past.spans.len()
+    let hours: std.BTreeSet<i32> = std.BTreeSet.new()
+    for at in std.num.min(all.ask.after, total)..std.num.min(all.ask.end(), total) {
+        let start = past.spans[at].start
+        if start < all.ask.from_ { let _ = hours.insert(start) }
+    }
+    hours.to_vec_cloned()
+}
+priv fn history_json(all: Prepared, head: Head, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Taking } fails { agent.Failure } {
+    let found: Vec<bool> = []
+    let past = past_of(all, mut found, read)?
+    let total = past.spans.len()
+    let (from_, until) = (std.num.min(all.ask.after, total), std.num.min(all.ask.end(), total))
+    let shown = past.spans.slice(from_, std.num.max(from_, until))
+    begin(all, head, mut out)?
+    out.field("asOf", time(all.ask.to))?
+    out.field("runFields", game.json.of_texts(["key", "lane", "id", "start", "end", "heldBefore", "unseen"]))?
+    out.begin_list("runs")?
+    for span in shown {
+        let ended: std.json.Value = if span.end is .Some(end) { game.json.of_i64(end.to_i64()) } else { .Null }
+        out.item(game.json.list([game.json.of_u64(span.key), game.json.of_u64(span.lane), game.json.of_i64(span.id), game.json.of_i64(span.start.to_i64()), ended, game.json.of_bool(span.held_before), game.json.of_bool(span.unseen)]))?
+    }
+    out.end_list()?
+    out.begin_list("runDates")?
+    for span in shown {
+        let ended: std.json.Value = if span.end is .Some(end) { date_json(end) } else { .Null }
+        out.item(game.json.list([date_json(span.start), ended]))?
+    }
+    out.end_list()?
+    let reasons = agent.Reasons.new()
+    let gaps: Vec<std.json.Value> = []
+    for gap in past.gaps {
+        let place = reasons.index(gap.why)
+        gaps.push(game.json.object([("first", time(gap.first)), ("kind", game.json.of_text(gap.kind)), ("last", if gap.last is .Some(hour) { time(hour) } else { .Null }), ("reason", game.json.of_u64(place))]))
+    }
+    out.field("gaps", game.json.list(move gaps))?
+    out.field("count", game.json.of_u64(total))?
+    let is_cut = until < total
+    let summary = Summary { rows: shown.len(), unmatched: all.ask.unmatched(found, is_cut) }
+    finish(all, reasons, summary.unmatched, is_cut, mut out)?
+    summary
+}
+priv fn history_csv(all: Prepared, mut out: Out, read: (ReadAsk) -> Result<ReadAnswer, agent.Failure>) -> Summary needs { Taking } fails { agent.Failure } {
+    let found: Vec<bool> = []
+    let past = past_of(all, mut found, read)?
+    let total = past.spans.len()
+    let (from_, until) = (std.num.min(all.ask.after, total), std.num.min(all.ask.end(), total))
+    let shown = past.spans.slice(from_, std.num.max(from_, until))
+    out.push("record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state\n")?
+    for span in shown {
+        let (end, end_date) = open_end(span.end)
+        out.push("run,${span.key},${span.lane},${span.id},${span.start},${csv_field(date_text(span.start))},$end,${csv_field(end_date)},${span.held_before},${span.unseen},recorded\n")?
+    }
+    for gap in past.gaps {
+        let (last, last_date) = open_end(gap.last)
+        out.push("${gap.kind},*,*,*,${gap.first},${csv_field(date_text(gap.first))},$last,${csv_field(last_date)},*,*,${csv_field("notRecorded: ${gap.why}")}\n")?
+    }
+    Summary { rows: shown.len(), unmatched: all.ask.unmatched(found, until < total) }
+}
+/// The last hour and its date, or that it goes on.
+priv fn open_end(hour: Option<i32>) -> (str, str) { if hour is .Some(last) { ("$last", date(last) ?? "open") } else { ("open", "open") } }

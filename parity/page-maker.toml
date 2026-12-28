@@ -1,0 +1,15 @@
+folders = ["pkg/campaign/making", "pkg/campaign/open", "pkg/app/turn", "pkg/facts/kit", "pkg/facts/all", "pkg/facts/production", "apps/parity/spain-pages"]
+
+
+[[cost]]
+what = "first look of a page until the last widget stands, ms by the clock, nothing kept, optimised builds, before (fall0: one maker, the new sweep) and after (fall2), in turn on one sandbox of 8 threads with a load of 12 to 20, two rounds. Not flown beside Rust"
+ours = "uk8 Campaign Overview 7,399 and 4,176 to 1,743 and 1,579; uk8 Country Overview 9,693 and 6,086 to 2,828 and 3,270; long8 Economy 8,147 and 14,014 to 4,060 and 4,053; long8 Country Overview 17,138 and 24,224 to 13,729 and 15,491"
+[[cost]]
+what = "of long8 Country Overview after: what the page still waited for"
+ours = "the parts of the game's files 7.2 to 8.7 s beside the sweeps; histories of lines that nobody looks at 2.1 and 5.0 s in one piece, which held up the last two charts. Those go one line at a time since (4 to 200 ms each in a sampled flight); this page was not flown again behind that"
+[[cost]]
+what = "histories put together (LineHistory.of), samples of a flight of long8 Country Overview, all nine lines"
+ours = "2,050 before, 268 after, of about 2 ms each"
+[[cost]]
+what = "most memory (VmHWM under Wine), MB, before and after, one round each"
+ours = "words of all pages: uk8 2,056 and 1,998; Spain at two hours 2,166 and 2,354, which is 9 percent MORE"

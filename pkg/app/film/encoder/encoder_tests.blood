@@ -1,0 +1,365 @@
+/// What encoders are told and what they say, without starting one; loops; and an MP4 file of a few hundred bytes that is made here.
+namespace app.film.encoder
+
+priv const PLAIN: VideoAsk = VideoAsk { size: [1920, 1080], fps: 60, rate: .Good { crf: 18, bps: 18_000_000 } }
+priv fn said_by(ask: VideoAsk, encoder: str) -> str {
+    let words = try rate_words(ask, encoder)
+    match words {
+        .Ok(said) => std.text.join(said, " ")
+        .Err(refused) => refused.why.clone()
+    }
+}
+test "x264 is told a quality and keeps its threads and what it looks ahead small" {
+    assert said_by(PLAIN, "libx264") == "-crf 18 -preset medium -profile:v high -pix_fmt yuv420p -threads 8 -rc-lookahead 5"
+    assert said_by(VideoAsk { size: [3840, 2160], ..PLAIN }, "libx264").contains("-threads 2 ")
+}
+test "a capped film gets its rate, its maximum and a buffer of a second, as far as the encoder knows them" {
+    let capped = VideoAsk { rate: .Capped(4_000_000), ..PLAIN }
+    assert said_by(capped, "libx264").starts_with("-b:v 4000000 -maxrate 4000000 -bufsize 4000000 -preset")
+    assert said_by(capped, "h264_nvenc") == "-rc cbr -b:v 4000000 -maxrate 4000000 -bufsize 4000000 -profile:v high"
+    assert said_by(capped, "libopenh264") == "-b:v 4000000 -maxrate 4000000 -pix_fmt yuv420p"
+    assert said_by(PLAIN, "h264_amf") == "-b:v 18000000 -profile:v high"
+    assert said_by(VideoAsk { rate: .Even { bps: 1 }, ..PLAIN }, "h264_qsv") == NO_EVEN_QUALITY
+}
+test "an encoder counts only with the letters of what it can do before its name" {
+    let listed = "Encoders:\n V..... = Video\n ------\n V....D libx264              libx264 H.264\n V....D libx264rgb           other\n A....D aac                  AAC\n"
+    assert lists(listed, "libx264") && lists(listed, "aac") && !lists(listed, "h264_nvenc") && !lists(listed, "------")
+}
+test "sizes and rates that no encoder takes are refused by name" {
+    assert (try VideoAsk { size: [1921, 1080], ..PLAIN }.check()) is .Err(odd) && odd.why == "H.264 video requires even dimensions, got 1921x1080"
+    assert (try VideoAsk { fps: 241, ..PLAIN }.check()) is .Err(fast) && fast.why == "Unsupported video frame rate: 241 fps"
+    assert (try PLAIN.check()).is_ok()
+}
+test "several encoders that won't do are told one after the other, one alone for itself" {
+    assert NoEncoder { tried: [(.Ffmpeg, "gone")] }.text() == "gone"
+    assert NoEncoder { tried: [(.MediaFoundation, "a"), (.Ffmpeg, "b")] }.text() == "No working MP4 encoder is available. Windows Media Foundation: a FFmpeg: b"
+    assert Chosen { backend: .Ffmpeg, label: "FFmpeg (libx264)", skipped: [(.MediaFoundation, "a")] }.report() == "Encoding with FFmpeg (libx264); Windows Media Foundation was not used: a"
+}
+
+test "what the other program is to make arrives as it was sent" {
+    for ask in [PLAIN, VideoAsk { rate: .Capped(7), is_software: true, ..PLAIN }, VideoAsk { rate: .Even { bps: 9 }, ..PLAIN }] {
+        let (own, path) = opened_with(opening(ask, "C:/Filme/Übersicht.mp4"))?
+        assert own == ask && path == "C:/Filme/Übersicht.mp4"
+    }
+    assert (try opened_with([1, 2, 3])) is .Err(_)
+}
+test "messages are found behind what a driver prints, and only whole ones" {
+    let bytes = std.bytes.of_str("driver says hello\n$MAGIC")
+    assert greeting_in(bytes) == (bytes.len(), true)
+    let (kept, is_there) = greeting_in(std.bytes.of_str("driver says"))
+    assert !is_there && kept == 4
+    let words = message(READY, std.bytes.of_str("one"))
+    words.append_copy(message(FAULT, std.bytes.of_str("two")))
+    let at: u64 = 0
+    assert word_at(words, mut at) is .Some(.Ready(first)) && first == "one" && at == 8
+    assert word_at(words[..15], mut at) is .None
+    assert word_at(words, mut at) is .Some(.Fault(second)) && second == "two" && at == words.len()
+}
+test "of a program's troubles the last lines are kept" {
+    assert last_lines("  one \r\n\n two\n") == "  one\n two"
+    let long = "é".repeat(4000)
+    assert last_lines(long).len() == 4096
+}
+
+test "a loop that goes back shows its pictures there and back" {
+    assert loop_order(6, true) == [0, 1, 2, 3, 2, 1] && drawn_for(6, true) == 4
+    assert loop_order(5, true) == [0, 1, 2, 1, 0] && drawn_for(5, true) == 3
+    assert loop_order(3, false) == [0, 1, 2]
+}
+test "pictures of a loop are never late by a whole unit" {
+    let gif: u32 = 0
+    for index in 0..15u32 { gif += stands(index, 15, 100) }
+    assert gif == 100 && stands(0, 15, 100) == 7 && stands(1, 15, 100) == 7 && stands(2, 15, 100) == 6
+    assert stands(0, 15, 1000) == 67 && stands(2, 15, 1000) == 66
+}
+test "a smaller picture has the means of what it covers" {
+    let four: Vec<u8> = [0, 0, 0, 255, 10, 20, 30, 255, 20, 40, 60, 255, 11, 21, 31, 255]
+    assert shrunk(four, [2, 2], [1, 1]) == [10, 20, 30, 255]
+    assert shrunk(four, [4, 1], [3, 1]).len() == 12
+}
+test "only blocks in which something changed are taken over" {
+    let own = Watched { rgba: [], width: 16, similar: 5 }
+    let black: Vec<u8> = [if at % 4 == 3 { 255u8 } else { 0u8 } for at in 0..512u64]
+    own.show(black)
+    let next = black.clone()
+    // A pixel in the second block changes a lot, another one in the first hardly.
+    next[(3 * 16 + 9) * 4] = 200
+    next[(3 * 16 + 10) * 4] = 4
+    next[(2 * 16 + 1) * 4] = 5
+    own.show(next)
+    assert own.rgba[(3 * 16 + 9) * 4] == 200
+    assert own.rgba[(3 * 16 + 10) * 4] == 0 && own.rgba[(2 * 16 + 1) * 4] == 0
+}
+test "a GIF of two colours has them both, also where it is dithered" {
+    let pixels: Vec<u8> = []
+    for at in 0..64u32 { pixels.push_bytes(if at % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }) }
+    for dithers in [false, true] {
+        let (palette, indices) = in_colours(pixels, 8, 32, dithers)
+        assert indices.len() == 64 && palette.len() == 96
+        assert indices[0] != indices[1]
+    }
+}
+
+/// Bits one behind the other, as an encoder writes them.
+priv struct Written { bits: Vec<u8> }
+priv fn Written.put(mut own: Written, value: u32, count: u32) { for at in 0..count { own.bits.push((value >> (count - 1 - at) & 1).to_u8()) } }
+priv fn Written.code(mut own: Written, value: u32) {
+    let length = 32 - (value + 1).leading_zeros()
+    own.put(0, length - 1)
+    own.put(value + 1, length)
+}
+priv fn Written.bytes(own: Written) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((own.bits.len() + 7) / 8, 0u8)
+    for at in 0..own.bits.len() { out[at / 8] = out[at / 8] | own.bits[at] << (7 - at % 8).to_u8() }
+    out
+}
+/// A sequence parameter set for 1920 by 1088 pixels, which names its colours if there are any.
+priv fn parameters(colours: Option<u32>) -> Vec<u8> {
+    let own = Written { bits: [] }
+    own.put(0x67, 8)
+    own.put(77, 8)
+    own.put(0, 8)
+    own.put(40, 8)
+    for value in [0u32, 0, 2, 1] { own.code(value) }
+    own.put(0, 1)
+    own.code(119)
+    own.code(67)
+    // Whole frames, direct prediction, no crop, and more to say.
+    own.put(0b1101, 4)
+    // No aspect, no overscan, a signal: format 5, not full.
+    own.put(0b00_1_101_0, 7)
+    if colours is .Some(code) {
+        own.put(1, 1)
+        for _ in 0..3 { own.put(code, 8) }
+    } else { own.put(0, 1) }
+    own.bytes()
+}
+test "a stream says in which colours it is" {
+    assert colours_in(parameters(.Some(1)))? == .Some(TELEVISION)
+    assert colours_in(parameters(.None))? == .Some(Colours { primaries: 2, transfer: 2, matrix: 2, is_full: false })
+    assert (try colours_in([0x67, 77])) is .Err(_)
+}
+
+priv fn part(name: str, holds: Vec<Vec<u8>>) -> Vec<u8> {
+    let inside: Vec<u8> = []
+    for one in holds { inside.push_bytes(one) }
+    let out: Vec<u8> = []
+    out.push_u32_be(inside.len().to_u32() + 8)
+    out.push_bytes(std.bytes.of_str(name))
+    out.push_bytes(inside)
+    out
+}
+priv fn words(list: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in list { out.push_u32_be(word) }
+    out
+}
+/// A film of three pictures of ten bytes each at 30 a second, whose index lies behind them. `frames` stand in its times.
+priv fn film(frames: u32, colours: u32) -> Vec<u8> {
+    let out = part("ftyp", [words([0x6973_6f6d, 0])])
+    let begins = out.len().to_u32() + 8
+    out.push_bytes(part("mdat", [Vec.filled(30, 7u8)]))
+    let own = parameters(.Some(colours))
+    let config: Vec<u8> = [1, 77, 0, 40, 0xff, 0xe1, 0, own.len().to_u8()]
+    config.push_bytes(own)
+    let entry: Vec<u8> = Vec.filled(78, 0u8)
+    entry[24] = 7
+    entry[25] = 0x80
+    entry[26] = 4
+    entry[27] = 0x38
+    let described = part("stsd", [words([0, 1]), part("avc1", [entry, part("avcC", [config])])])
+    let tables = part("stbl", [described, part("stts", [words([0, 1, frames, 1000])]), part("stsz", [words([0, 10, 3])]), part("stsc", [words([0, 1, 1, 3, 1])]), part("stco", [words([0, 1, begins])])])
+    let media = part("mdia", [part("mdhd", [words([0, 0, 0, 30_000, 3000, 0])]), part("hdlr", [words([0, 0, 0x7669_6465, 0, 0])]), part("minf", [tables])])
+    out.push_bytes(part("moov", [part("trak", [media])]))
+    out
+}
+test "a film is right only with its pictures, its rate, its colours and its index in front" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("film")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("one.mp4")?
+        std.sys.Fs.write(path, film(3, 1))?
+        let wanted = Wanted { frames: 3, fps: 30, size: [1920, 1080] }
+        let behind = check_video(path, wanted)
+        bring_index_forward(path)?
+        let (right, again) = (check_video(path, wanted), std.sys.Fs.read(path)?)
+        bring_index_forward(path)?
+        let kept = std.sys.Fs.read(path)?
+        let (fewer, smaller, bytes) = (check_video(path, Wanted { frames: 4, ..wanted }), check_video(path, Wanted { size: [1280, 720], ..wanted }), picture_bytes(path)?)
+        std.sys.Fs.write(path, film(2, 1))?
+        let uncounted = check_video(path, wanted)
+        std.sys.Fs.write(path, film(3, 6))?
+        bring_index_forward(path)?
+        let coloured = check_video(path, wanted)
+        std.sys.Fs.write(path, film(3, 1)[..100].to_vec())?
+        let cut = check_video(path, wanted)
+        assert behind is .Some(first) && first.ends_with("is not fast-start: its index follows the media data")
+        assert right is .None && again == kept && bytes == 38
+        assert fewer is .Some(second) && second.ends_with("holds 3 video frames; 4 were scheduled and accepted")
+        assert smaller is .Some(third) && third.ends_with("is 1920x1080, not 1280x720")
+        assert uncounted is .Some(fourth) && fourth.contains("counts 3 samples but its timing table counts 2")
+        assert coloured is .Some(fifth) && fifth.contains("signals primaries BT.601, transfer BT.601, matrix BT.601, limited range; expected primaries BT.709")
+        assert cut is .Some(last) && last.contains("could not be read back")
+    }
+}
+priv fn whole(move packer: LoopPacker, pictures: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { EncoderFault } {
+    for picture in pictures {
+        let added = try packer.add(picture.clone())
+        if added is .Err(refused) {
+            packer.close()
+            fail refused
+        }
+    }
+    packer.finish()?
+}
+test "a loop that is packed alone is a whole file, and one without a place is only counted" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("loop")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("one.gif")?
+        let picture: Vec<u8> = [if at % 4 == 3 { 255u8 } else { (at % 251).to_u8() } for at in 0..1024u64]
+        let (gifs, gifs_done) = (std.sync.Channel.unbounded<GifJob>(), std.sync.Channel.unbounded<GifJob>())
+        let (webps, webps_done, stop) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Atomic.new(false))
+        defer std.sync.Channel.release(move gifs)
+        defer std.sync.Channel.release(move gifs_done)
+        defer std.sync.Channel.release(move webps)
+        defer std.sync.Channel.release(move webps_done)
+        let crew = LoopCrew { threads: 1, gifs, gifs_done, webp: codec.webp.Crew { threads: 1, jobs: webps, done: webps_done, stop }, stop }
+        let packer = LoopPacker.open([16, 16], 15, .Gif { colours: 32 }, .Some(path.clone()), crew)?
+        let bytes = whole(move packer, [picture.clone(), picture.clone(), picture.clone()])?
+        let file = std.sys.Fs.read(path)?
+        let counter = LoopPacker.open([16, 16], 15, .WebP { quality: 75.0f32, frame_bytes: .None }, .None, crew)?
+        let counted = whole(move counter, [picture.clone()])?
+        let wrong = LoopPacker.open([16, 16], 15, .Gif { colours: 32 }, .None, crew)?
+        let refused = try wrong.add([1, 2, 3])
+        wrong.close()
+        assert file.len() == bytes && file[..6] == std.bytes.of_str("GIF89a").view_of() && file[file.len() - 1] == 0x3b
+        assert counted > 12
+        assert refused is .Err(why) && why.why == "A GIF frame of 16 × 16 takes 1024 bytes of RGBA, not 3"
+    }
+}
+
+/// A disk with room for so many bytes more.
+priv layer FullDisk(left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let count = bytes.len().to_i64()
+        if std.sync.Shared.with(left, { own => own.fetch_sub(count, .AcqRel) }) < count { fail std.sys.io(.Other { code: std.os.ENOSPC }, "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+test "a loop for which the disk has no room is refused with that reason, also when only its end finds none" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("full")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("one.loop")?
+        let picture: Vec<u8> = [if at % 4 == 3 { 255u8 } else { (at * 37 % 251).to_u8() } for at in 0..1024u64]
+        let (gifs, gifs_done) = (std.sync.Channel.unbounded<GifJob>(), std.sync.Channel.unbounded<GifJob>())
+        let (webps, webps_done, stop) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Atomic.new(false))
+        defer std.sync.Channel.release(move gifs)
+        defer std.sync.Channel.release(move gifs_done)
+        defer std.sync.Channel.release(move webps)
+        defer std.sync.Channel.release(move webps_done)
+        let crew = LoopCrew { threads: 1, gifs, gifs_done, webp: codec.webp.Crew { threads: 1, jobs: webps, done: webps_done, stop }, stop }
+        let said: Vec<str> = []
+        for kind in [LoopKind.Gif { colours: 32 }, .WebP { quality: 75.0f32, frame_bytes: .None }] {
+            let whole_file = whole(LoopPacker.open([16, 16], 15, kind, .Some(path.clone()), crew)?, [picture.clone(), picture.clone()])?
+            for room in [0i64, whole_file.to_i64() - 1, whole_file.to_i64()] {
+                let left = std.sync.Shared.new(std.sync.Atomic.new(room))
+                let made: Result<u64, EncoderFault> = provide { FullDisk(left) } { try packed_to(path, kind, crew, picture) }
+                left.release()
+                said.push(match made { .Ok(_) => "whole", .Err(refused) => refused.why.clone() })
+            }
+        }
+        let full = "No space left on device"
+        assert std.text.join(said, ", ") == "$full, $full, whole, $full, $full, whole"
+    }
+}
+priv fn packed_to(path: str, kind: LoopKind, crew: LoopCrew, picture: Vec<u8>) -> u64 needs { std.sys.Fs } fails { EncoderFault } { whole(LoopPacker.open([16, 16], 15, kind, .Some(path.clone()), crew)?, [picture.clone(), picture.clone()])? }
+
+test "the encoder refuses even dimensions that overflow a whole NV12 frame" {
+    let ask = VideoAsk { size: [0xffff_fffe, 0xffff_fffe], ..PLAIN }
+    assert (try ask.check()) is .Err(bad) && bad.why.contains("NV12")
+    assert (try PLAIN.check()).is_ok()
+}
+
+test "an encoder cannot nest a movie inside its own index" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("movie")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("index.mp4")?
+        let bytes = part("mdat", [b"x"])
+        bytes.push_bytes(part("moov", [part("moov", [])]))
+        std.sys.Fs.write(path, bytes)?
+        assert (try bring_index_forward(path)) is .Err(_)
+        assert std.sys.Fs.read(path)? == bytes
+    }
+}
+
+priv layer Heard(said: std.sync.Channel<Vec<u8>>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { let _ = said.send(bytes.to_vec()) }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+// It holds the whole worker in a program for Linux: every function of it that calls Windows has to be cut there.
+@target(os: "linux")
+test "the Media Foundation worker is part of a program for Linux and says there that it is for Windows" {
+    let said = std.sync.Channel.unbounded<Vec<u8>>()
+    let code = provide { std.sys.Host, std.Unsafe } { provide { wgpu.Memory, Media, Heard(said) } { serve() } }
+    let (first, second) = (said.try_recv().ok() ?? [], said.try_recv().ok() ?? [])
+    said.release()
+    assert code == 1 && first == std.bytes.of_str(MAGIC) && second == message(FAULT, std.bytes.of_str(NOT_WINDOWS))
+}
+
+@target(os: "linux")
+test "a probe that closes stdout and keeps running still has its original deadline" {
+    provide { std.sys.Host, sys.process.Native } {
+        let stop = Stop.new()
+        let result = try output_of("/bin/sh", ["-c", "exec 1>&-; exec sleep 1"], 100_000_000, stop)
+        stop.close()
+        assert result is .Err(refused) && refused.why == "FFmpeg probe timed out"
+    }
+}
+
+@target(os: "linux")
+test "an encoder that leaves its input full is retired and the next one can run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.process.Native } {
+        let stop = Stop.new()
+        defer Stop.close(move stop)
+        let fed = Fed.start("/bin/sh", ["-c", "exec sleep 20"], stop)?
+        let retired = scope {
+            let guard = fork { stop.guard() }
+            let written = fed.write_within(stop, Vec.zeroed_u8(2_000_000), 500_000_000)
+            stop.over()
+            guard.join_ok()
+            !written && stop.is_stuck()
+        }
+        fed.close(stop)
+        let next = try output_of("/bin/echo", ["done"], STALLS, stop)
+        assert retired && next is .Ok(text) && text == b"done\n"
+    }
+}
+
+@target(os: "linux")
+test "an encoder that is slow to take a picture and slow to end is waited for as long as it is at work" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.process.Native } {
+        let stop = Stop.new()
+        defer Stop.close(move stop)
+        // It computes for longer than it may stand still, then takes everything, computes again and ends well.
+        let works: str = r#"i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done"#
+        let fed = Fed.start("/bin/sh", ["-c", "$works; cat > /dev/null; $works"], stop)?
+        let taken = scope {
+            let guard = fork { stop.guard() }
+            let written = fed.write_within(stop, Vec.zeroed_u8(2_000_000), 300_000_000)
+            stop.over()
+            guard.join_ok()
+            written && !stop.is_stuck()
+        }
+        let exited = fed.ended(stop, false)
+        fed.close(stop)
+        assert taken && exited.is_good()
+    }
+}

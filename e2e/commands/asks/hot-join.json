@@ -1,0 +1,15 @@
+{
+ "about": "The commands of a player who joins later are listed and counted for nobody",
+ "from": ["agent_cli.rs dev_commands_reports_hotjoin_evidence_without_changing_player_rates"],
+ "recordings": {"campaign": "hotjoin"},
+ "only": "windows",
+ "steps": [
+  [["dev", "commands", "$(campaign)"],
+    "told_report = parsed(out.splitlines()[0])",
+    "analysis = told_report.analysis",
+    "[each.command for each in analysis.hotjoin_commands] == ['CPostHotJoinCommand', 'CReadyAfterHotJoinCommand', 'CReadyAfterHotJoinCommand']",
+    "analysis.hotjoin_commands[2] == {'session': 1, 'capture': 5, 'world': 7, 'branch': told_report.branch, 'hour': 1, 'qpc': 600000011, 'paused': False, 'command': 'CReadyAfterHotJoinCommand', 'player_key': 9, 'sequence': 4}",
+    "analysis.unattributed_commands == 0 and len(analysis.clock) == 2",
+    "analysis.players[0].commands == 1 and analysis.players[0].paused_orders == 0 and analysis.players[0].apm == 0.5"]
+ ]
+}

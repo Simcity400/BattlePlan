@@ -1,0 +1,268 @@
+/// Texts in boxes: how wide and how high they are, and where their lines end.
+namespace ui.form
+
+/// `Wrapped`: at most so many lines, the last of which takes the rest. `Counted`: the same, but a number with "×" before it stays
+/// with the word it counts. `Path`: a path that may end a line after a slash, or anywhere where even one name is too long.
+/// `Raw`: every line as it was written, spaces at its start included; if `wraps`, lines that are too long go on below.
+@derive(Copy, Eq)
+pub enum Lines { One, Wrapped(u32), Counted(u32), Path, Raw { wraps: bool } }
+
+/// As wide as in the box it is drawn in: widths are always rounded up.
+pub fn width_of(text: str, style: glyph.TypeStyle) -> f32 needs { draw.text.Measure } { draw.text.Measure.width(text, style).ceil() }
+
+priv fn is_running(lines: Lines) -> bool {
+    match lines {
+        .Wrapped(_) => true
+        .Counted(most) => most > 1
+        .One | .Path | .Raw { .. } => false
+    }
+}
+/// What was asked of a text while its form is laid out: where its words stand among those of the form, and the last answers.
+@derive(Copy)
+struct Learnt { from: u32 = 0, to: u32 = 0, is_split: bool = false, full: Option<f32> = .None, least: Option<f32> = .None, lines: Option<(u32, u32)> = .None }
+/// How large a text is. `wrap_at`: where one that runs over several lines is broken when nobody says how much room there is.
+fn size_of(text: str, style: glyph.TypeStyle, lines: Lines, wrap_at: f32, known: ui.flex.Known, room: ui.flex.Room, mut learnt: Learnt, mut words: Vec<Stretch>) -> ui.flex.Size needs { draw.text.Measure } {
+    if lines is .Raw { wraps } { return raw_size(text, style, wraps, known, room) }
+    if is_running(lines) && !learnt.is_split {
+        learnt.is_split = true
+        learnt.from = words.len().to_u32()
+        split_words(text, mut words)
+        learnt.to = words.len().to_u32()
+    }
+    let own = words[learnt.from.to_u64()..learnt.to.to_u64()]
+    let width: f32 = 0.0
+    if known.width is .Some(w) { width = w } else {
+        let full = learnt.full ?? width_of(text, style)
+        learnt.full = .Some(full)
+        let there = full
+        match room.width {
+            .Room(w) => there = w
+            .Least => {
+                if lines is .Path { there = 0.0 } else { if is_running(lines) {
+                    let least: f32 = 0.0
+                    if learnt.least is .Some(l) { least = l } else { for word in own { if word.from < word.to { least = least.max(word.width(text, style)) } } }
+                    learnt.least = .Some(least)
+                    there = least
+                } }
+            }
+            .Most => if is_running(lines) && wrap_at > 0.0 { there = full.min(wrap_at) }
+        }
+        width = full.min(there.max(0.0))
+    }
+    if known.height is .Some(height) { return ui.flex.Size { width, height } }
+    let at = width.max(1.0)
+    if learnt.lines is .Some(last) { if last.0 == at.to_bits() { return ui.flex.Size { width, height: last.1.to_f32() * style.line_height } } }
+    let count: u64 = match lines {
+        .One | .Raw { .. } => 1
+        .Counted(most) if most <= 1 => 1
+        .Path => path_lines(text, style, at).len()
+        .Wrapped(most) => count_lines(own, text, style, at, most, false)
+        .Counted(most) => count_lines(own, text, style, at, most, true)
+    }
+    learnt.lines = .Some((at.to_bits(), count.to_u32()))
+    ui.flex.Size { width, height: count.to_f32() * style.line_height }
+}
+priv fn raw_size(text: str, style: glyph.TypeStyle, wraps: bool, known: ui.flex.Known, room: ui.flex.Room) -> ui.flex.Size needs { draw.text.Measure } {
+    let widest: f32 = 0.0
+    for line in text.split("\n") { widest = widest.max(width_of(line, style)) }
+    let width = widest
+    if known.width is .Some(w) { width = w } else { if wraps {
+        width = widest.min(match room.width { .Room(w) => w.max(0.0), .Least => 0.0, .Most => widest.max(0.0) })
+    } }
+    ui.flex.Size { width, height: known.height ?? std.num.max(raw_lines(text, style, wraps, width.max(1.0)).len(), 1).to_f32() * style.line_height }
+}
+
+/// The text in lines no wider than `room`, unless a single word is. Every line break begins a new one, all other space counts as
+/// one blank. When there are more than `most`, the last one holds all the rest.
+pub fn wrap(text: str, style: glyph.TypeStyle, room: f32, most: u32, keeps_counts: bool) -> Vec<str> needs { draw.text.Measure } {
+    let (out, words): (Vec<str>, Vec<Stretch>) = ([], [])
+    split_words(text, mut words)
+    break_words(words, text, style, room, keeps_counts) { line => out.push(line.words(text)) }
+    if out.len() > most.to_u64() {
+        let from = std.num.max(most, 1).to_u64() - 1
+        let rest = std.text.join(out.slice(from, out.len()), " ")
+        out.truncate(from)
+        out.push(rest)
+    }
+    out
+}
+/// How many lines that are.
+priv fn count_lines(words: [Stretch], text: str, style: glyph.TypeStyle, room: f32, most: u32, keeps_counts: bool) -> u64 needs { draw.text.Measure } {
+    let count: u64 = 0
+    break_words(words, text, style, room, keeps_counts) { _ => count += 1 }
+    std.num.min(count, std.num.max(most, 1).to_u64())
+}
+/// Some words of a text, by its bytes. `is_plain`: they stand there with one blank between them, as they are shown. `is_first`: a line
+/// of the text begins with them; one without words is a stretch of nothing.
+@derive(Copy)
+struct Stretch { from: u64, to: u64, is_plain: bool = true, is_first: bool = false }
+/// Both and what is between them.
+priv fn Stretch.with(s: Stretch, next: Stretch, text: str) -> Stretch { Stretch { to: next.to, is_plain: s.is_plain && next.is_plain && next.from == s.to + 1 && text.byte(s.to) == ' ', ..s } }
+priv fn Stretch.width(s: Stretch, text: str, style: glyph.TypeStyle) -> f32 needs { draw.text.Measure } { if s.is_plain { width_of(text[s.from..s.to], style) } else { width_of(s.words(text), style) } }
+/// As they are shown.
+priv fn Stretch.words(s: Stretch, text: str) -> str {
+    if s.is_plain { return "${text[s.from..s.to]}" }
+    let out = ""
+    let words: Vec<Stretch> = []
+    split_words(text[s.from..s.to], mut words)
+    for word in words {
+        if !out.is_empty() { out.push(" ") }
+        out.push(text[s.from + word.from..s.from + word.to])
+    }
+    out
+}
+/// Whether white space stands at a place, and how many bytes the character there has.
+@inline fn blank_at(text: str, at: u64) -> (bool, u64) {
+    let byte = text.byte(at)
+    if byte < 0x80 { return (byte == ' ' || byte >= '\t' && byte <= '\r', 1) }
+    let c = std.text.decode_char(text, at)
+    (std.text.is_whitespace(c.c), c.len)
+}
+/// Lists every word, and a stretch of nothing for each line of the text without one.
+priv fn split_words(text: str, mut words: Vec<Stretch>) {
+    let (at, from): (u64, u64) = (0, 0)
+    let is_first = true
+    while at < text.len() {
+        let (is_blank, length) = blank_at(text, at)
+        if is_blank {
+            if from < at {
+                words.push(Stretch { from, to: at, is_first })
+                is_first = false
+            }
+            if text.byte(at) == '\n' {
+                if is_first { words.push(Stretch { from: at, to: at, is_first }) }
+                is_first = true
+            }
+            from = at + length
+        }
+        at += length
+    }
+    if from < at || is_first { words.push(Stretch { from, to: at, is_first }) }
+}
+/// Says each line, the first first.
+priv fn break_words(words: [Stretch], text: str, style: glyph.TypeStyle, room: f32, keeps_counts: bool, each: (Stretch) -> ()) needs { draw.text.Measure } {
+    let i: u64 = 0
+    while i < words.len() {
+        let end = i + 1
+        while end < words.len() && !words[end].is_first { end += 1 }
+        // Most texts fit as they are: then only all of it is measured.
+        if end > i + 2 {
+            let all = words[i]
+            for next in words[i + 1..end] { all = all.with(next, text) }
+            if all.width(text, style) <= room {
+                each(all)
+                i = end
+                continue
+            }
+        }
+        let line: Option<Stretch> = .None
+        while i < end {
+            let word = words[i]
+            i += 1
+            if keeps_counts && i < end { if text[words[i].from..words[i].to].starts_with("×") {
+                word = word.with(words[i], text)
+                i += 1
+            } }
+            let .Some(own) = line else {
+                line = .Some(word)
+                continue
+            }
+            let longer = own.with(word, text)
+            if longer.width(text, style) > room {
+                each(own)
+                line = .Some(word)
+            } else { line = .Some(longer) }
+        }
+        if line is .Some(own) { each(own) }
+    }
+}
+
+/// Where the lines of a path end: each as a stretch of its bytes.
+pub fn path_lines(path: str, style: glyph.TypeStyle, room: f32) -> Vec<(u64, u64)> needs { draw.text.Measure } {
+    let out: Vec<(u64, u64)> = []
+    let (start, end): (u64, u64) = (0, 0)
+    while end < path.len() {
+        // The next name with the slash behind it.
+        let next = end
+        while next < path.len() && path.byte(next) != '/' && path.byte(next) != '\\' { next += 1 }
+        if next < path.len() { next += 1 }
+        if start < end && width_of(path[start..next], style) > room {
+            out.push((start, end))
+            start = end
+        }
+        if width_of(path[end..next], style) > room {
+            let at = end
+            while at < next {
+                let behind = at + std.text.decode_char(path, at).len
+                if at > start && width_of(path[start..behind], style) > room {
+                    out.push((start, at))
+                    start = at
+                }
+                at = behind
+            }
+        }
+        end = next
+    }
+    out.push((start, path.len()))
+    out
+}
+
+/// The lines of a text that is shown as it was written. One that goes on below keeps the space at its start.
+pub fn raw_lines(text: str, style: glyph.TypeStyle, wraps: bool, room: f32) -> Vec<str> needs { draw.text.Measure } {
+    if !wraps { return text.split("\n") }
+    let out: Vec<str> = []
+    for paragraph in text.split("\n") {
+        let inner = game.text.trim_start(paragraph)
+        let indent: str = "${paragraph[0..paragraph.len() - inner.len()]}"
+        let line = ""
+        for word in game.text.words(paragraph) {
+            let longer = if line.is_empty() { "$indent$word" } else { "$line $word" }
+            if width_of(longer, style) <= room {
+                line = longer
+                continue
+            }
+            if !line.is_empty() { out.push(line) }
+            let pieces = word_pieces(word, style, room - width_of(indent, style))
+            for i in 0..pieces.len() - 1 { out.push("$indent${word[pieces[i].0..pieces[i].1]}") }
+            let last = pieces[pieces.len() - 1]
+            line = "$indent${word[last.0..last.1]}"
+        }
+        out.push(line)
+    }
+    out
+}
+/// Cuts a word that is wider than a line, behind a sign if there is one that fits.
+priv fn word_pieces(word: str, style: glyph.TypeStyle, room: f32) -> Vec<(u64, u64)> needs { draw.text.Measure } {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while width_of(word[from..word.len()], style) > room {
+        let fits = from
+        let at = from
+        while at < word.len() {
+            let behind = at + std.text.decode_char(word, at).len
+            if width_of(word[from..behind], style) > room {
+                // At least one letter, or this would never end.
+                if fits == from { fits = behind }
+                break
+            }
+            fits = behind
+            at = behind
+        }
+        if fits == from { fits = word.len() }
+        let cut = fits
+        let back = fits
+        while back > from + 1 {
+            back -= 1
+            let c = word.byte(back)
+            if c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' {
+                cut = back + 1
+                break
+            }
+        }
+        if cut >= word.len() { break }
+        out.push((from, cut))
+        from = cut
+    }
+    out.push((from, word.len()))
+    out
+}

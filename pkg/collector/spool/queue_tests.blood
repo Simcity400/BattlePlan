@@ -1,0 +1,112 @@
+namespace collector.spool
+
+fn a_proof() -> record.identity.Verification { .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() } }
+
+priv fn a_queue() -> Queue {
+    let queue = Queue.new(collector.core.Identity { session: 11, process_start: 9 })
+    assert queue.verify(a_proof())
+    queue
+}
+
+priv fn push_hour(mut queue: Queue, head: Head) -> Option<u64> fails { record.Invalid } {
+    let given: Option<Hour> = .Some(an_hour(head)?)
+    queue.push(mut given)
+}
+
+test "nothing is taken before the content is proven, and nothing is proven afterwards" {
+    let queue = Queue.new(collector.core.Identity { session: 11, process_start: 9 })
+    assert push_hour(mut queue, a_head(FIRST, 1))?.is_none()
+    // Nobody can say what the game has loaded: its hours are recorded all the same, and the file says so.
+    let doubted = Queue.new(collector.core.Identity { session: 11, process_start: 9 })
+    assert !queue.verify(.Unchecked) && doubted.verify(.Unverified { reason: "x", launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() })
+    assert queue.verify(a_proof()) && !queue.verify(a_proof())
+    assert push_hour(mut queue, a_head(FIRST, 1))? == .Some(0) && !queue.verify(a_proof())
+    assert push_hour(mut doubted, a_head(FIRST, 1))? == .Some(0)
+    let taken = doubted.take(0)
+    assert taken is .Some(own) && own.verification is .Some(.Unverified { reason, .. }) && reason == "x"
+}
+
+test "an hour is taken by its number, and those that the core threw away are named" {
+    let queue = a_queue()
+    for i in 0..4i32 { let _ = push_hour(mut queue, a_head(FIRST + i, 1))? }
+    queue.take_back(3)
+    let taken = queue.take(2)
+    assert taken is .Some(own) && own.head.hour == FIRST + 2 && own.hour.take() is .Some(_) && own.hour.take() is .None && own.near.len() == 2 && own.verification.is_some()
+    assert queue.take(3).is_none() && queue.hours.is_empty()
+    assert push_hour(mut queue, a_head(FIRST + 3, 1))? == .Some(4) && queue.take(3).is_none() && queue.hours.len() == 1
+    assert queue.take_rest().len() == 1 && queue.hours.is_empty()
+}
+
+test "a world of which only the clock was read goes with the first hour behind it" {
+    let queue = a_queue()
+    let _ = push_hour(mut queue, a_head(FIRST, 1))?
+    for _ in 0..3 { queue.name_world(Whose { world: 2, campaign: std.bytes.of_str(CAMPAIGN), load_signal: 6 }) }
+    let _ = push_hour(mut queue, a_head(FIRST + 1, 2))?
+    queue.name_world(Whose { world: 3, campaign: std.bytes.of_str(CAMPAIGN), load_signal: 7 })
+    // The hour before it was handed over earlier and knows nothing of that world.
+    assert queue.take(0) is .Some(before) && before.near.is_empty()
+    assert queue.take(1) is .Some(behind) && behind.near.len() == 1 && behind.near[0].world == 2 && behind.near[0].load_signal == 6
+    let left = queue.last_worlds()
+    assert left.len() == 1 && left[0].world == 3 && queue.last_worlds().is_empty()
+}
+
+priv fn seen_at(hour: i32, first: i32) -> Seen { Seen { campaign: collector.core.campaign_of(std.bytes.of_str(CAMPAIGN)) ?? [0u8; 36], world: 1, load_signal: 5, branch: 4, first, hour, is_safe: false } }
+priv fn missing_in(queue: Queue) -> Option<(i32, i32)> { if queue.witness().uncommitted is .Some(range) { .Some((range.first_hour, range.last_hour)) } else { .None } }
+
+test "the witness names the hours that aren't in the spool" {
+    let queue = a_queue()
+    assert queue.witness().campaign.is_none() && missing_in(queue).is_none()
+    // Nobody knows the branch yet.
+    let _ = push_hour(mut queue, a_head(FIRST, 1))?
+    assert queue.witness().campaign.is_some() && queue.witness().branch.is_none() && queue.witness().load_signal == .Some(5) && missing_in(queue).is_none()
+    let _ = queue.take(0)
+    queue.see(seen_at(FIRST, FIRST))
+    let _ = push_hour(mut queue, a_head(FIRST + 1, 1))?
+    assert queue.witness().branch == .Some(4) && missing_in(queue) == .Some((FIRST, FIRST + 1))
+    let safe = Safe { campaign: seen_at(FIRST, FIRST).campaign, segment: 2, bytes: 77 }
+    queue.settle(true, .Some(safe))
+    assert missing_in(queue) == .Some((FIRST + 1, FIRST + 1)) && queue.witness().committed_segment == .Some(2) && queue.witness().committed_bytes == 77
+    // An hour that wasn't written stays missing with the ones behind it.
+    let _ = queue.take(1)
+    queue.see(seen_at(FIRST + 1, FIRST + 1))
+    queue.settle(false, .None)
+    queue.see(seen_at(FIRST + 2, FIRST + 2))
+    assert missing_in(queue) == .Some((FIRST + 1, FIRST + 2)) && queue.witness().committed_bytes == 77
+    queue.settle(true, .None)
+    assert missing_in(queue).is_none() && queue.witness().branch == .Some(4)
+    // One that doesn't go on from it has no branch yet.
+    let _ = push_hour(mut queue, a_head(FIRST + 9, 1))?
+    assert queue.witness().branch.is_none() && missing_in(queue).is_none()
+}
+
+test "a question waits for the captures and hours before it, and is answered once" {
+    let queue = a_queue()
+    let _ = push_hour(mut queue, a_head(FIRST, 1))?
+    assert queue.ask("a", CAMPAIGN, .Release, 7) == .Waits && queue.ask("b", CAMPAIGN, .Lend, 7) == .Waits
+    // The capture is still under way. Letting go of the file has no need of it.
+    let early = queue.due(6)
+    assert early.len() == 1 && early[0].token == "b"
+    queue.answer("b", .Done)
+    let _ = push_hour(mut queue, a_head(FIRST + 1, 1))?
+    assert queue.due(7).is_empty()
+    let _ = queue.take(0)
+    let _ = push_hour(mut queue, a_head(FIRST + 2, 1))?
+    assert queue.due(8).is_empty()
+    let _ = queue.take(1)
+    assert queue.due(8).len() == 1 && queue.ask("a", CAMPAIGN, .Release, 9) == .Waits
+    queue.answer("a", .Refused("the campaign is recording"))
+    assert queue.due(8).is_empty()
+    assert queue.ask("a", CAMPAIGN, .Release, 9) == .Refused("the campaign is recording") && queue.ask("b", CAMPAIGN, .Lend, 9) == .Done
+    assert queue.questions.is_empty()
+}
+
+/// `check` can't tell whether a value fits behind a slot: the compiler looks at the code that locks it only when a program is built, and gives up on a type with too many others in it.
+test "the hours that wait lie behind a slot of the DLL" {
+    provide { collector.slots.Native } {
+        assert QUEUE.open(a_queue())
+        assert QUEUE.with({ mut queue => (try push_hour(mut queue, a_head(FIRST, 1))) is .Ok(.Some(_)) }) == .Some(true)
+        assert QUEUE.with({ mut queue => queue.hours.len() }) == .Some(1)
+        QUEUE.close()
+        assert QUEUE.with({ mut queue => queue.hours.len() }).is_none()
+    }
+}

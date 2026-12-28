@@ -1,0 +1,1179 @@
+namespace app.turn
+
+/// The reply of a simulator job run alone. Only this namespace can unpack Made.
+fn Inbox.next_simulated(inbox: Inbox) -> Option<app.simulator.host.News> needs { std.sys.Fs, wgpu.Gpu } {
+    let .Some(made) = move inbox.next_made() else { return .None }
+    match move made {
+        .Simulated(news) => .Some(move news)
+        other => { other.discard(); .None }
+    }
+}
+
+/// Takes a piece out and throws it away. Whether there was one.
+priv fn is_thrown_away(move made: Option<Made>) -> bool needs { std.sys.Fs, wgpu.Gpu } {
+    if move made is .Some(own) {
+        own.discard()
+        return true
+    }
+    false
+}
+
+test "who has something wakes the task once, and nothing is left lying" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let inbox = Inbox.new()
+        let (is_empty, is_over) = (!inbox.has_news(), !inbox.wait(.Some(0.0)))
+        inbox.put(.Changed { folder: "one" })
+        inbox.put_now(.Changed { folder: "two" })
+        // Two pieces, one word.
+        let (words, waiting, came) = (inbox.told.len(), inbox.waiting(), inbox.wait(.None))
+        let is_only_a_word = inbox.next_told() is .None
+        let is_first = is_thrown_away(inbox.next_for_now())
+        let is_second = !is_thrown_away(inbox.next_for_now()) && is_thrown_away(inbox.next_made()) && !is_thrown_away(inbox.next_made())
+        // After the word was taken the next one wakes again.
+        inbox.wake()
+        inbox.wake()
+        let again = inbox.told.len()
+        let is_done = inbox.next_told() is .None && !inbox.has_news()
+        inbox.close()
+        assert is_empty && is_over && words == 1 && waiting == 2 && came
+        assert is_only_a_word && is_first && is_second && again == 1 && is_done
+    }
+}
+
+/// Those who bring the turn something, by how it hears of them: the desktop by a word of its own; a task by a piece for the very next turn or one that can wait; a round of the map, an update and a
+/// close by a mark that is read behind the picture; the desk of the agents, that of a script and the door by a bell, looked at only before the turn.
+priv const OWNERS: u64 = 5
+priv fn lay(list: std.sync.Channel<Made>, move folder: str) needs { std.sys.Fs, wgpu.Gpu } { match move list.send(.Changed { folder }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
+/// What each of them does in two steps, so something else can happen between them.
+priv fn bring(inbox: Inbox, owner: u64, half: u64, mut marks: Vec<bool>) needs { std.sys.Fs, wgpu.Gpu } {
+    match (owner, half) {
+        (0, 0) => { let _ = inbox.told.send(.Redraw(MAIN)) }
+        (0, _) => {}
+        (1, 0) => lay(inbox.now, "now")
+        (2, 0) => lay(inbox.made, "made")
+        (_, 0) => { marks[owner] = true }
+        (4, _) => inbox.ring()
+        (_, _) => inbox.wake()
+    }
+}
+/// One of the steps in which `App.turns` looks round, in its order.
+priv const LOOKS: u64 = 6
+priv fn look(inbox: Inbox, at: u64, mut marks: Vec<bool>, mut heard: Vec<u64>, mut is_at_once: bool) needs { std.sys.Fs, wgpu.Gpu } {
+    match at {
+        0 => { let _ = inbox.hear_bell() }
+        1 => if marks[4] { marks[4] = false; heard[4] += 1 }
+        2 => while inbox.next_told() is .Some(_) { heard[0] += 1 }
+        3 => {
+            while is_thrown_away(inbox.next_for_now()) { heard[1] += 1 }
+            while is_thrown_away(inbox.next_made()) { heard[2] += 1 }
+        }
+        4 => if marks[3] { marks[3] = false; heard[3] += 1 }
+        _ => { is_at_once = inbox.has_bell() }
+    }
+}
+test "whoever brings something, alone or with another, and at whatever moment of a turn, is heard before the task sleeps" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let (orders, lost): (u64, Vec<str>) = (0, [])
+        for one in 0..OWNERS {
+            for other in 0..OWNERS {
+                // Before which look each half falls.
+                for due in 0..(LOOKS + 1) * (LOOKS + 1) * (LOOKS + 1) * (LOOKS + 1) {
+                    let base = LOOKS + 1
+                    let (a, b, c, d) = (due % base, due / base % base, due / (base * base) % base, due / (base * base * base))
+                    if b < a || d < c { continue }
+                    let inbox = Inbox.new()
+                    let (marks, heard): (Vec<bool>, Vec<u64>) = ([false, false, false, false, false], [0, 0, 0, 0, 0])
+                    let is_at_once = false
+                    for at in 0..LOOKS + 1 {
+                        if a == at { bring(inbox, one, 0, mut marks) }
+                        if c == at { bring(inbox, other, 0, mut marks) }
+                        if b == at { bring(inbox, one, 1, mut marks) }
+                        if d == at { bring(inbox, other, 1, mut marks) }
+                        if at < LOOKS { look(inbox, at, mut marks, mut heard, mut is_at_once) }
+                    }
+                    // From here on nobody brings anything: the task takes turns until it would sleep.
+                    let turns: u64 = 0
+                    while turns < 9 && (is_at_once || inbox.wait(.Some(0.0))) {
+                        turns += 1
+                        for at in 0..LOOKS { look(inbox, at, mut marks, mut heard, mut is_at_once) }
+                    }
+                    orders += 1
+                    // Of the words and the pieces each one is heard; a mark that is set twice before a look is one.
+                    let least: u64 = if one == other && one < 3 { 2 } else { 1 }
+                    if heard[one] < least || heard[other] < least || marks.any({ is_left => is_left }) || turns == 9 { lost.push("$one $other: $a $b $c $d") }
+                    inbox.close()
+                }
+            }
+        }
+        assert orders == 19_600
+        assert lost.is_empty()
+    }
+}
+
+test "a request and a close still wake the next turn when this turn drained their bell" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let inbox = Inbox.new()
+        let bell = std.sync.Channel.unbounded<bool>()
+        let desk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: agent.sessions.WINDOW, out: "out" })
+        desk.wake_with(bell.sink())
+        let _ = inbox.hear_bell()
+        assert desk.next(0) is .None
+        // Publish after the check. Supply the reply up front to force this order.
+        desk.answer(.Rested)
+        provide { app.agent.Through(desk) } { assert (try app.agent.Frames.rest(1)) is .Ok(_) }
+        if bell.try_recv() is .Ok(true) { inbox.ring() }
+        assert inbox.next_told() is .None && inbox.has_bell()
+        let _ = inbox.hear_bell()
+        assert !inbox.has_bell() && desk.next(0) is .Some(.Rest { within }) && within == 1
+        desk.shut()
+        if bell.try_recv() is .Ok(true) { inbox.ring() }
+        assert inbox.next_told() is .None && inbox.has_bell()
+        let _ = inbox.hear_bell()
+        assert !inbox.has_bell() && desk.next(0) is .None
+        desk.close()
+        bell.release()
+        inbox.close()
+    }
+}
+
+test "a word of the desktop comes behind the one that woke the task, and in its order" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let inbox = Inbox.new()
+        let _ = inbox.told().send(.CloseAsked(MAIN))
+        let _ = inbox.told().send(.Closed(POPOUT))
+        let came = inbox.wait(.None)
+        inbox.wake()
+        let is_first = inbox.next_told() is .Some(.CloseAsked(own)) && own == MAIN
+        let is_second = inbox.next_told() is .Some(.Closed(own)) && own == POPOUT
+        let is_done = inbox.next_told() is .None
+        inbox.close()
+        assert came && is_first && is_second && is_done
+    }
+}
+
+test "how long somebody sleeps is a time that the clock has" { assert nanoseconds(-1.0) == 0 && nanoseconds(std.f64.NAN) == 0 && nanoseconds(0.5) == 500_000_000 && nanoseconds(1e300) == 86_400_000_000_000 }
+
+priv fn a_fault(lost: bool) -> Result<wgpu.Acquired, wgpu.CardFault> { .Err(wgpu.CardFault { why: "no", lost }) }
+test "a window that is refused is set up again, then made anew, and ends after five seconds" {
+    let health = SurfaceHealth.new()
+    assert health.after(a_fault(false), 1.0) is .Anew && health.after(a_fault(false), 2.0) is .Reopen && health.after(a_fault(false), 6.0) == .End("no")
+    health.is_well()
+    assert health.after(a_fault(false), 7.0) is .Anew
+}
+
+test "a surface or a card may be lost once, and once more only behind a picture" {
+    let health = SurfaceHealth.new()
+    assert health.after(.Ok(.Lost), 1.0) is .Reopen && health.after(.Ok(.Occluded), 1.0) is .Skip && health.after(.Ok(.Lost), 1.0) == .End("surface lost")
+    let other = SurfaceHealth.new()
+    assert other.after(a_fault(true), 1.0) is .Skip && other.after(.Ok(.Outdated), 1.0) is .Anew && other.after(a_fault(true), 1.0) is .End(_)
+}
+
+test "a refusal of the system begins with a line for everybody" {
+    let numbered = record.settings.Failed { kind: .System(0), why: "Nope. (os error ${if std.os.target() is .Windows { 112u32 } else { 28u32 }})" }
+    assert explained(numbered) == "The drive is full.\n${numbered.why}"
+    assert explained(record.settings.Failed { kind: .Missing, why: "x" }) == "The file or its folder isn\u{2019}t there.\nx"
+    assert explained(record.settings.Failed { kind: .Invalid, why: "as it is" }) == "as it is"
+    assert code_in("a (os error 5) b") == .Some(5) && code_in("(os error x)") is .None && code_in("(os error 5") is .None
+}
+
+test "what is hidden or a link isn't listed, what a cloud drive keeps is" {
+    assert is_left_out(0x22, 0) && is_left_out(0x410, 0xa000_0003) && is_left_out(0x400, 0xa000_000c)
+    assert !is_left_out(0x20, 0) && !is_left_out(0x410, 0x9000_101a)
+    assert since_1970(116_444_736_000_000_010) == .Some(1_000) && since_1970(5) is .None
+    assert since_1970(std.u64.MAX) is .None
+}
+
+test "a campaign is named by its letters and by their numbers" {
+    let own = "3f2c-A"
+    assert recording_named(own).text == "336632632d41" && campaign_named(recording_named(own)) == .Some(own)
+    for text in ["", "3", "zz", "ff"] { assert campaign_named(settings.campaigns.RecordingId { text: "$text" }) is .None }
+}
+
+test "a stop comes before everything, then what is on the screen" {
+    let ranks: Vec<u32> = [KeeperWork.Stop.rank(), KeeperWork.Lacked(campaign.content.Lacked {}).rank(), KeeperWork.Release([]).rank()]
+    for at in 1..ranks.len() { assert ranks[at - 1] < ranks[at] }
+}
+
+test "closing says in Rust's words what is still written, and is bound for good" {
+    let closing = Closing.new()
+    let is_open = !closing.takes_no_more() && !closing.is_committed() && closing.busy() is .None && closing.finishing() is .None
+    let is_told = false
+    if move (try closing.exit().admit(.Change)) is .Ok(receipt) {
+        is_told = closing.busy() == .Some(record.settings.BUSY) && closing.finishing() == .Some(FINISHING_SAVE)
+        closing.exit().finish(move receipt)
+    }
+    closing.leave()
+    let is_left = closing.takes_no_more() && !closing.is_committed()
+    closing.bind()
+    let is_bound = closing.is_committed() && closing.exit().is_sealed()
+    closing.close()
+    assert is_open && is_told && is_left && is_bound
+}
+
+// The app itself, without a window and without a card.
+
+/// Does nothing with what the app sends out: no job answers, so whatever waits for one goes on waiting.
+priv layer Unheard: Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = move work }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+priv fn a_start(catalogue: settings.pages.Catalogue) -> settings.app.Start {
+    settings.app.Start {
+        catalogue: catalogue.clone(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .Some("off"), content_ready: false, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    }
+}
+fn an_app(folder: str) -> App needs { Drawing } { an_app_of(folder, settings.pages.Catalogue.new()) }
+/// One that comes with the pages of `catalogue`.
+fn an_app_of(folder: str, catalogue: settings.pages.Catalogue) -> App needs { Drawing } {
+    an_app_finding(folder, catalogue, .None)
+}
+priv fn an_app_finding(folder: str, catalogue: settings.pages.Catalogue, move found_user: Option<settings.paths.Path>) -> App needs { Drawing } {
+    let places = app.base.Places {
+        config: folder.clone(), lasting: folder.clone(), data: folder.clone(), content_cache: folder.clone(), documents: settings.files.Documents.under(folder), roots: [folder.clone()], is_own_data: true, recorder: "$folder/recorder.json"
+        shared: record.settings.FolderStore { path: "$folder/folders.json", recorder: "$folder/recorder.json", default_recordings: "$folder/recordings" }
+    }
+    let ready = Ready.of(
+        a_start(catalogue), move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
+        Beginning { size: window.Size { width: 1500, height: 950 }, scale: 1.0, version: "1.0.0", shared: SharedNow { stamp: .None, folders: .None }, found_user },
+    )
+    App.open(move ready, false)
+}
+
+test "an app without a card hears, goes on and closes, and says that it has none" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let first = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            let went = own.act(.Go(.Settings(.Appearance)))
+            let second = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none())
+            let is_there = own.state.location() == .Settings(.Appearance)
+            let is_refused = own.act(.Show(settings.campaigns.Role { number: 7 }))
+            let left = own.turn(Turn { events: [.Leave(.Close)] }, MapStill.none())
+            own.close()
+            assert first.drew == .NoCard && second.drew == .NoCard && first.stamp is .None
+            assert went == .Done && is_there && !(is_refused is .Done) && left.exits
+        } }
+        host.close()
+    }
+}
+
+test "only a file dropped on the main window opens a campaign" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            own.hear_early([.Dropped { window: POPOUT, path: "C:/map.battleplan" }, .Dropped { window: CONTROLS, path: "C:/controls.battleplan" }])
+            let stayed = own.state.campaigns().roles().is_empty()
+            own.hear_early([.Dropped { window: MAIN, path: "C:/main.battleplan" }])
+            let chosen = own.state.campaigns().shown_slot() is .Some(slot) && slot.path() is .Some(path) && path.text == "C:/main.battleplan"
+            own.close()
+            assert stayed
+            assert chosen
+        } }
+        host.close()
+    }
+}
+
+test "what is announced is still there as a status for a script that asks turns later" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            own.announce("Moved to 1/4 across, row 1")
+            for _ in 0..2 {
+                own.tell_reader()
+                let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            }
+            let is_said = own.spoken().whole().nodes.any({ node => node.role is .Status && node.live is .Polite && node.label == "Moved to 1/4 across, row 1" && node.value is .None })
+            own.hear_early([.ReaderCame(MAIN)])
+            let is_old = own.ui.announcement is .None
+            own.close()
+            assert is_said
+            assert is_old
+        } }
+        host.close()
+    }
+}
+test "a wait for rest that runs out of time says so, and one that ends says nothing" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let inbox = Inbox.new()
+            // The first list of the library waits for a watch that never begins.
+            let folders = settings.choices.Folders.none()
+            folders.recordings = .Some(settings.paths.Path.of("C:/campaigns"))
+            let _ = own.act(.FoldersShared(folders))
+            let waits_for_list = own.books.first_list is .Some(_)
+            own.clock.settle_until = .Some(0)
+            let late = own.settle_round(inbox, MapStill.none())
+            let is_over = own.clock.settle_until is .None
+            own.books.first_list = .None
+            let ended = own.settle_round(inbox, MapStill.none())
+            inbox.close()
+            own.close()
+            assert late is .Late(why) && why.starts_with("BattlePlan was still at work after 120 seconds")
+            assert waits_for_list && is_over && ended is .Rests
+            assert still_busy(2, 1, true).contains("(tasks that still run: 2, saves that are not finished: 1, widgets without their figures)")
+        } }
+        host.close()
+    }
+}
+test "the keyboard goes where the state has given it, although no input came" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            // As when a command expands a widget. This one isn't there, so the turn takes the keyboard back; without a round nobody would have looked.
+            let _ = try own.state.step(.Input(.Focus(.Widget(settings.pages.PlacementId { number: 1 }))))
+            let is_due = own.is_heard_by_itself()
+            let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            let (now, told) = (own.state.input().focus(), own.ui.focus_told)
+            own.close()
+            assert is_due && now is .Chrome && told is .Chrome
+        } }
+        host.close()
+    }
+}
+/// A command that takes turn after turn, as one does that waits for the map: until it is told to end, and three seconds at most.
+priv fn asks_on(desk: app.agent.Desk, is_over: std.sync.Atomic<bool>) needs { std.sys.Clock } {
+    if !desk.begin(.Command, "tester") { return }
+    let end = std.sys.Clock.now() + 3_000_000_000
+    provide { app.agent.Through(desk) } { while !is_over.load(.Acquire) && std.sys.Clock.now() < end { if (try app.agent.Frames.turn(app.agent.Turn {})) is .Err(_) { break } } }
+    desk.finish(std.sys.Clock.now())
+}
+/// Whether the turns that wait for a load that has read end while the command still asks.
+priv fn ends_while_asked(mut own: App, around: Around, desk: app.agent.Desk, signs: MapSigns, is_over: std.sync.Atomic<bool>) -> bool needs { Drawing } {
+    let still_asks = false
+    scope {
+        let asking = fork { asks_on(desk, is_over) }
+        while !desk.is_held() { let _ = try std.tasks.sleep(std.time.millis(1)) }
+        let _ = own.turns(around, MapStill { signs: .Some(signs), until: .Some(.Read) })
+        still_asks = desk.is_held()
+        is_over.store(true, .Release)
+        while desk.is_held() { if move desk.next(app.agent.FRAME) is .Some(want) { own.serve(around, move want, MapStill.none()) } }
+        asking.join_ok()
+    }
+    still_asks
+}
+test "what was loaded for the map is taken over while an agent waits for it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (inbox, desk, closing, bell) = (Inbox.new(), app.agent.Desk.new(app.agent.Place { kind: .Window, session: "", out: "out" }), Closing.new(), std.sync.Channel.unbounded<bool>())
+            let (door, signs, is_over) = (app.agent.instance.Door.new(bell.sink()), MapSigns.new(0), Atomic.new(false))
+            // The load has read. Whoever waits for that goes on in `App.turns_until`, but only once the turns end.
+            signs.is_read.store(true, .Release)
+            let around = Around { inbox, desk, door, closing }
+            let goes_on = ends_while_asked(mut own, around, desk, signs, is_over)
+            signs.close()
+            door.close()
+            bell.release()
+            closing.close()
+            desk.shut()
+            desk.close()
+            inbox.close()
+            own.close()
+            assert goes_on
+        } }
+        host.close()
+    }
+}
+
+test "raids that are found are shown while the marks of the hour are still being worked out, and before the round ends" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (signs, found) = (MapSigns.new(0), std.sync.Channel.unbounded<map.view.HeldPast>())
+            // A step is at work, so the round can't end.
+            signs.begin_reading()
+            let still = MapStill { signs: .Some(signs), found: .Some(found) }
+            let waits = !own.leaves_round(still)
+            let _ = found.send(map.view.HeldPast.new())
+            let leaves = own.leaves_round(still)
+            let is_taken = still.take_found() is .Some(_) && still.take_found() is .None && !own.leaves_round(still)
+            found.release()
+            signs.close()
+            own.close()
+            assert waits && leaves && is_taken
+        } }
+        host.close()
+    }
+}
+
+test "a run whose script is over begins no round of the map, and gives back what it had for one" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (inbox, desk, closing, bell) = (Inbox.new(), app.agent.Desk.new(app.agent.Place { kind: .Script, session: "", out: "out" }), Closing.new(), std.sync.Channel.unbounded<bool>())
+            let (door, is_over) = (app.agent.instance.Door.new(bell.sink()), Atomic.new(true))
+            let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(.None))
+            own.run_with_maps(Around { inbox, desk, door, closing, is_over: .Some(is_over) }, Shades { store, artwork })
+            let (turns, has_left, is_mapped) = (own.clock.turns, own.has_left(), !own.own.maps.live.is_empty())
+            artwork.close()
+            store.close()
+            door.close()
+            bell.release()
+            closing.close()
+            desk.shut()
+            desk.close()
+            inbox.close()
+            own.close()
+            assert turns == 0 && !has_left && !is_mapped
+        } }
+        host.close()
+    }
+}
+
+test "an agent waits for a recording that is being opened, and for nothing before" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let inbox = Inbox.new()
+            let before = own.see(app.agent.Look {}, inbox, MapStill.none())
+            let _ = own.act(.Open(settings.paths.Path.of("C:/nowhere/a.battleplan")))
+            let seen = own.see(app.agent.Look {}, inbox, MapStill.none())
+            inbox.close()
+            own.close()
+            assert before.awaited.is_empty() && seen.awaited.any({ one => one.title == "Recording" }) && !seen.is_pictured()
+        } }
+        host.close()
+    }
+}
+
+/// A country with one ship, for a battle in the simulator.
+priv fn a_side(tag: str) -> naval.setup.Side {
+    let (side, nation, design) = (game.json.Serde.blank<naval.setup.Side>(), game.json.Serde.blank<naval.setup.Nation>(), game.json.Serde.blank<naval.setup.Design>())
+    design.name = "Z1"
+    design.hull = "light"
+    nation.tag = tag.clone()
+    nation.designs = [design]
+    nation.forces = [naval.setup.TaskForce { ships: [naval.setup.Group.fresh(0, 1, 30000)], ..naval.setup.TaskForce.usual() }]
+    side.nations = [nation]
+    side
+}
+test "a simulated battle plays on although nobody touches anything" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            // The ships were read and the battles are fought: the first question has the number 1, the battles 2.
+            let _ = try own.state.step(.Go(.Simulator))
+            let _ = try own.state.step(.Simulator(.Change(settings.simulator.NewSetup { setup: naval.setup.Setup { sides: [a_side("DEN"), a_side("ENG")], ..naval.setup.Setup.usual() }, step: .None })))
+            let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
+            let report = game.json.Serde.blank<naval.setup.Report>()
+            report.battles = 4
+            for hour: i32 in 0..3 {
+                let one = game.json.Serde.blank<naval.setup.Hour>()
+                one.hour = hour
+                report.hours.push(one)
+            }
+            let _ = try own.state.simulated(.Fought { token: settings.machine.Token { number: 2 }, report })
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
+            let play = app.simulator.SimulatorSurface.Page.key().child("play")
+            // A turn in which nothing happens lists no places.
+            own.list_places()
+            let is_pressed = own.ui.router.asked(own.ui.layers, play, .Click, mut own.ui.told)
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.001 }, MapStill.none()) }
+            let is_playing = own.ui.simulator.is_playing()
+            let hours: Vec<Option<u64>> = [own.state.simulator().view().hour]
+            for _ in 0..3 {
+                let _ = own.turn(Turn { seconds: 5.0 }, MapStill.none())
+                hours.push(own.state.simulator().view().hour)
+            }
+            let is_over = !own.ui.simulator.is_playing()
+            own.close()
+            assert is_pressed && is_playing
+            assert hours == [.None, .Some(1), .Some(2), .Some(2)]
+            assert is_over
+        } }
+        host.close()
+    }
+}
+
+test "a click opens its menu while the app rests, also when the pointer comes with it, and pointing at a control is drawn" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = try own.state.step(.Go(.Simulator))
+            let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
+            let menu = app.simulator.SimulatorSurface.Share
+            let place = own.ui.surfaces.place_of(app.simulator.SimulatorSurface.Page.key(), menu.trigger()) ?? draw.marks.Rect {}
+            // The surface gives interface points. Turn takes window points, as in App.serve.
+            let zoom = settings.choices.interface_zoom(own.state.interface_scale())
+            let at = window.input.Point { x: (place.x0 + place.x1) / 2.0, y: (place.y0 + place.y1) / 2.0 }
+            let mods = window.input.Mods {}
+            // Nothing is under way, so only what is done here brings a picture.
+            own.clock.is_due = false
+            own.clock.due_at = .None
+            let _ = own.turn(Turn { input: [.Moved(window.input.Point { x: -5.0, y: -5.0 })] }, MapStill.none())
+            own.clock.is_due = false
+            let before = own.counted.frames
+            let _ = own.turn(Turn { input: [as_the_window(.Moved(at), zoom)] }, MapStill.none())
+            let is_pointing_drawn = own.counted.frames == before + 1
+            // Why a button shows nothing of the pointer: each reason has a line of its own below.
+            own.list_places()
+            let point = draw.marks.Point { x: at.x, y: at.y }
+            let (is_there, is_covered) = (false, false)
+            for layer in own.ui.layers {
+                let has_it = layer.places.any({ one => one.key == menu.trigger() && one.rect.contains(point) })
+                if has_it { is_there = true; is_covered = false } else if is_there && layer.cover is .Some(own_cover) && own_cover.contains(point) { is_covered = true }
+            }
+            let is_at_button = own.ui.router.pointer() is .Some(p) && place.contains(p)
+            let (is_hovered, is_inner, is_seen) = (own.ui.router.is_hovered(menu.trigger()), own.ui.router.inner is .Some(_), own.shell.is_told_seen)
+            let _ = own.turn(Turn { input: [.Left] }, MapStill.none())
+            let is_leaving_drawn = own.counted.frames == before + 2
+            own.clock.is_due = false
+            for event: window.input.Event in [window.input.Event.Button { at, button: .Primary, pressed: true, mods }, .Button { at, button: .Primary, pressed: false, mods }] { let _ = own.turn(Turn { input: [as_the_window(event, zoom)] }, MapStill.none()) }
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none()) }
+            let is_shown = own.ui.surfaces.place_of(menu.key(), menu.key().child("code")) is .Some(_)
+            // It still fades in, and a script that waits for work alone does not wait for that.
+            let is_fading = own.ui.surfaces.is_moving()
+            let inbox = Inbox.new()
+            let began = std.sys.Clock.now()
+            own.settle(inbox, MapStill.none())
+            let waited = (std.sys.Clock.now() - began).to_f64() / 1e9
+            inbox.close()
+            own.close()
+            assert !place.is_empty()
+            assert is_seen
+            assert is_there
+            assert !is_covered
+            assert is_at_button
+            assert is_hovered
+            assert !is_inner
+            assert is_pointing_drawn
+            assert is_leaving_drawn
+            assert is_shown
+            assert is_fading
+            assert waited < SETTLE_WITHIN / 2.0
+        } }
+        host.close()
+    }
+}
+
+/// Keeps what the first picture sends out, in its order.
+priv layer AtFirstPicture(sent: view std.sync.Channel<str>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = sent.send(if work is .ClearOldFiles { "clear" } else { "job" }) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = sent.send(if ask is .Show(_) { "show" } else { "ask" }) }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+test "the previous app's caches are cleared once, behind the window's first picture, and never by a hidden session" {
+    let sent = std.sync.Channel.unbounded<str>()
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { AtFirstPicture(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let told: Vec<Vec<str>> = []
+            for is_windowed in [false, true] {
+                let own = an_app("C:/nowhere")
+                own.is_windowed = is_windowed
+                let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+                let early: Vec<str> = []
+                while sent.try_recv() is .Ok(word) { if word == "clear" || word == "show" { early.push(word) } }
+                told.push(early)
+                own.show_window()
+                own.show_window()
+                let words: Vec<str> = []
+                while sent.try_recv() is .Ok(word) { words.push(word) }
+                told.push(words)
+                own.close()
+            }
+            assert told == [[], [], [], ["show", "clear"]]
+        } }
+        host.close()
+    }
+    sent.release()
+}
+
+test "freed memory goes back once a second, and not while a button is down" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let answers: Vec<bool> = []
+            let steps: Vec<(f64, bool)> = [(0.6, false), (0.6, false), (0.6, false), (1.0, true), (1.0, true), (0.1, false), (0.1, false)]
+            for step in steps {
+                let _ = own.turn(Turn { seconds: step.0 }, MapStill.none())
+                own.shell.is_down = step.1
+                answers.push(own.gives_back())
+            }
+            own.close()
+            assert answers == [false, true, false, false, false, true, false]
+        } }
+        host.close()
+    }
+}
+
+test "a control is free for an agent again when the menu over it has closed, although no input came since" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            for _ in 0..2 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
+            // As the turn listed it whose click has closed the menu.
+            own.ui.layers.push(ui.route.Layer { key: draw.marks.Key.of("closed menu"), cover: .Some(draw.marks.Rect.of(0.0, 0.0, 1500.0, 950.0)), is_popup: true })
+            for _ in 0..24 { let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none()) }
+            let inbox = Inbox.new()
+            let seen = own.see(app.agent.Look { labelled: .Some("Settings") }, inbox, MapStill.none())
+            inbox.close()
+            own.close()
+            assert seen.labelled is .Some(found) && found.at is .Some(_) && found.cover is .None
+        } }
+        host.close()
+    }
+}
+
+test "a save that failed is sent again after two seconds, also unseen, and against the file that the worker saw" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-turn")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, name, seen) = (settings.files.Documents.under(folder.path()).settings, settings.machine.Document.name<settings.choices.Settings>(), settings.files.Sources.new())
+        let earlier = folder.join("settings.previous-12ab34cd.json")?
+        std.sys.Fs.write_atomic(path, settings.machine.written(settings.choices.Settings.new()))?
+        let _ = seen.open<settings.choices.Settings>(path)
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let found = settings.paths.Path.of("C:/detected")
+            let own = an_app_finding("C:/nowhere", settings.pages.Catalogue.new(), .Some(found.clone()))
+            let queue: Vec<settings.app.AppEvent> = []
+            let changed = own.state.settings().value().to_owned()
+            changed.show_hidden = !changed.show_hidden
+            let _ = own.step(.Settings(changed), mut queue)
+            let first = own.state.settings().awaited()
+            let about: settings.machine.About = .Fact("earlier $name")
+            let held = SavedFile { revision: seen.revision(name), kept: .Some(earlier.clone()) }
+            own.is_saved(name, first ?? settings.machine.Token { number: 0 }, .Err("locked"), .None, held, mut queue)
+            let named = own.state.notices().about(about) is .Some(notice) && notice.text.contains(earlier)
+            let _ = own.act(.Notice(.Dismiss(about.clone())))
+            let is_known = own.books.sources.revision(name) == seen.revision(name) && seen.revision(name) != settings.files.Revision.none()
+            let is_due = own.next_unseen() is .Some(left) && left <= 2.0
+            own.pass_time(1.0)
+            let is_early = own.state.settings().awaited().is_some()
+            own.pass_time(1.1)
+            let second = own.state.settings().awaited()
+            own.is_saved(name, second ?? settings.machine.Token { number: 0 }, .Err("locked"), .None, held, mut queue)
+            let repeated = own.state.notices().about(about).is_some()
+            // A folder found at startup is in use, but no edit of folders.json is waiting for this retry.
+            let detected = own.state.folders().user == .Some(found) && own.state.settings().value().folders.user.is_none()
+            let chosen = settings.choices.Folders.none()
+            chosen.user = .Some(settings.paths.Path.of("C:/from-recorder"))
+            own.follow_shared()
+            let received = own.shared_read(SharedNow { stamp: .None, folders: .Some(chosen.clone()) }, mut queue)
+            own.drain(move queue)
+            let adopted = own.state.folders().user == chosen.user
+            own.close()
+            assert first.is_some() && is_known && is_due && !is_early && second.is_some() && second != first
+            assert named && !repeated
+            assert detected && received && adopted
+        } }
+        host.close()
+    }
+}
+
+test "what a refused save has written all the same is known, and taking the edit back is sent" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let queue: Vec<settings.app.AppEvent> = []
+            let before = own.state.settings().value().to_owned()
+            let (name, moved, changed) = (settings.machine.Document.name<settings.choices.Settings>(), "C:/moved", before.clone())
+            changed.show_hidden = !changed.show_hidden
+            let _ = own.step(.Settings(changed), mut queue)
+            let first = own.state.settings().awaited()
+            own.is_saved(name, first ?? settings.machine.Token { number: 0 }, .Err("locked"), .Some(settings.files.Sharing { recordings: .Some(moved.clone()) }), SavedFile { revision: settings.files.Revision.none(), is_partly: true }, mut queue)
+            let is_failed = own.state.settings().status() is .Failed && own.state.settings().is_mixed()
+            let is_told = own.books.common.recordings == .Some(settings.paths.Path.of(moved))
+            let _ = own.step(.Settings(before), mut queue)
+            let second = own.state.settings().awaited()
+            own.close()
+            assert first.is_some() && is_failed && is_told && second.is_some() && second != first
+        } }
+        host.close()
+    }
+}
+
+test "a watch lost while the saved folder is being listed waits for a new refresh" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let folders = settings.choices.Folders.none()
+            folders.recordings = .Some(settings.paths.Path.of("C:/campaigns"))
+            let _ = own.act(.FoldersShared(folders))
+            own.follow_folder()
+            let queue: Vec<settings.app.AppEvent> = []
+            let first = own.state.library().awaited()
+            own.books.unwatched = std.mem.replace(mut own.books.watched, .None)
+            if first is .Some(token) { own.take_listing(.Listed { token, shelf: settings.library.Shelf.empty(), spare: [], reading: [] }, mut queue) }
+            own.follow_folder()
+            let repeated = own.watched_folder().is_some()
+            let _ = own.act(.Library(.Refresh))
+            let next = own.state.library().awaited()
+            if next is .Some(token) { own.take_listing(.Listed { token, shelf: settings.library.Shelf.empty(), spare: [], reading: [] }, mut queue) }
+            own.follow_folder()
+            let recovered = own.watched_folder().is_some()
+            // Made anew behind the watch's back: a list that a change has asked for keeps the watch, one that the user asks for begins another.
+            own.books.first_list = .None
+            let ticket = own.books.watch_ticket
+            let _ = own.step(.Library(.Refresh), mut queue)
+            let is_kept = own.books.watch_ticket == ticket
+            if own.state.library().awaited() is .Some(token) { own.take_listing(.Listed { token, shelf: settings.library.Shelf.empty(), spare: [], reading: [] }, mut queue) }
+            let _ = own.act(.Library(.Refresh))
+            own.follow_folder()
+            let is_anew = own.books.watch_ticket == ticket + 1 && own.watched_folder().is_some()
+            own.close()
+            assert first.is_some() && next != first && !repeated && recovered
+            assert is_kept && is_anew
+        } }
+        host.close()
+    }
+}
+
+test "what is due by itself comes nearer while the app rests, and a look at the shared folders that finds nothing new is over" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
+            own.clock.is_due = false
+            own.clock.due_at = .Some(own.clock.now + 0.3)
+            own.clock.now += 0.1
+            let is_nearer = own.next_due() is .Some(left) && left < 0.21
+            own.clock.now += 0.25
+            let is_now = own.next_due() == .Some(0.0)
+            // Hidden, nothing on the screen is due, and only what goes on without it is waited for.
+            own.shell.is_told_seen = false
+            let rests = own.next_due() == own.next_unseen() && own.next_due() != .Some(0.0)
+            own.shell.is_told_seen = true
+            // The first turn has sent the look, and nobody here answers it.
+            let is_asked = own.books.common.is_asked
+            let queue: Vec<settings.app.AppEvent> = []
+            let is_new = own.shared_read(SharedNow { stamp: .None, folders: .None }, mut queue)
+            let is_over = !own.books.common.is_asked && queue.is_empty()
+            own.close()
+            assert is_nearer && is_now && rests && is_asked && !is_new && is_over
+        } }
+        host.close()
+    }
+}
+
+test "what lies outside of a picture is left out when a part of it is cut" {
+    let image = content.image.Rgba { width: 3, height: 2, pixels: [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6] }
+    let part = cut(image, [1, 1, 9, 9])
+    assert part.width == 2 && part.height == 1 && part.pixels == [5, 5, 5, 5, 6, 6, 6, 6]
+    assert cut(image, [5, 0, 1, 1]).pixels.is_empty()
+}
+
+test "of two waits the shorter one counts, and none is no wait" {
+    assert sooner(.Some(2.0), .Some(1.0)) == .Some(1.0) && sooner(.None, .Some(1.0)) == .Some(1.0) && sooner(.Some(2.0), .None) == .Some(2.0) && sooner(.None, .None) is .None
+}
+
+test "a tag that two countries share says whose it is only behind the number sign" { assert bare("GER#5") == "GER" && bare("GER") == "GER" && bare("") == "" }
+
+test "a button in the place of a picture sets only what its option can hold" {
+    assert held_as(.Every, .Rows { unset: .Every }) == .Some(.Rows([])) && held_as(.Every, .Row { unset: .Follow }) == .Some(.Row(.None)) && held_as(.Every, .Country) == .Some(.NoCountry)
+    assert held_as(.Choice("a"), .Row { unset: .Follow }) == .Some(.Row(.Some("a"))) && held_as(.Choice("a"), .Toggle { default: true }) is .None && held_as(.Toggle(true), .Country) is .None
+}
+
+test "the countries of a menu are those of the hour at which its widget stands" {
+    let catalogue = dash.kinds.Kinds.new().built()
+    let (state, _) = settings.app.App.new(settings.app.Start { content_ready: true, ..a_start(catalogue) })
+    let path = settings.paths.Path.of("C:/r/shown.battleplan")
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .Some(7), extent: game.time.Extent { first: 5_000, last: 9_000 }, gaps: [], fork: .None, joins: [], main: true, doubts: [] }
+    let recording = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "shown" }, origin: "o", revision: "v1", path: path.clone(), name: "shown", branches: [branch], notices: [], map_levels: .Unread }
+    let role = settings.campaigns.Role { number: 0 }
+    let _ = state.step(.Load(path))?
+    let _ = state.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token: settings.machine.Token { number: 1 }, recording })))?
+    let _ = state.step(.Go(.Analytics))?
+    let id = state.pages().placements()[0].id
+    let _ = state.step(.Frames(.Open(id, .Countries)))?
+    // The header stands for the same campaign and the same hour.
+    assert chooser_at(state) is .None
+    let _ = state.step(.Frames(.Set(id, .Time(.Pin(5_100)))))?
+    assert chooser_at(state) == .Some((id, role, 5_100))
+    let _ = state.step(.Frames(.Open(id, .Settings)))?
+    assert chooser_at(state) is .None
+}
+test "a further view of a stack is its owner's" {
+    let own = settings.pages.PlacementId { number: 4 }
+    assert owner_of(own) == own
+}
+
+test "a page stands a gap below the header and leaves the edge of the window free" {
+    // A window of 1500 x 950 with 0.9 pixels for a point, as the Rust app lays it out.
+    let main = draw.marks.Rect.of(232.0, 126.0, 1666.0, 1055.0)
+    assert page_view(main, 10.0, 6.0) == draw.marks.Rect.of(232.0, 136.0, 1660.0, 1045.0)
+    // Rounded to whole points (matching Rust chrome_host.rs) at 81%, 100%, and 112.5%, leaving room for the scrollbar with no clipped right edge.
+    assert page_width(draw.marks.Rect.of(0.0, 0.0, 4.0, 5.0), 10.0) == 0
+    let metrics = settings.pages.GridMetrics { row: 24.0, gap: 10.0, least: 260.0 }
+    let third = settings.pages.Share.new(1, 3)
+    let cols: Vec<settings.pages.Placement> = [
+        settings.pages.Placement { id: settings.pages.PlacementId { number: (i + 1).to_u32() }, view: settings.pages.ViewRef { kind: "k", view: "v" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new(), cell: settings.pages.Cell { x: settings.pages.Share.new(i.to_u32(), 3), y: 0, w: third, h: 4 }, title: .None, preset: .None, zoom: 100, countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: [] }
+        for i in 0u64..3
+    ]
+    let cases: [(f32, f32, u32, f32, f32)] = [
+        (0.81, 1500.0, 1594, 1487.0, 1495.0),
+        (1.0, 1500.0, 1242, 1484.0, 1494.0),
+        (1.125, 1500.0, 1075, 1482.0, 1493.0),
+        (1.125, 1920.0, 1449, 1902.0, 1913.0),
+    ]
+    for own in cases {
+        let (scale, win_w, want_w, want_col_x1, want_area_x1) = (own.0, own.1, own.2, own.3, own.4)
+        let view_ = page_view(draw.marks.Rect.of(232.0, 126.0, win_w / scale, 950.0 / scale), 10.0, 6.0)
+        let width = page_width(view_, 10.0)
+        assert width == want_w
+        let area = grown(view_, scale).rounded()
+        assert area.x1 == want_area_x1
+        let arr = settings.pages.arranged(cols, width, metrics, { _ => 4u16 })
+        let rects = dash.page.boxes(arr, draw.marks.Point { x: area.x0 + 10.0 * scale, y: area.y0 }, scale)
+        assert rects[2].x1 == want_col_x1 && rects[2].x1 <= area.x1 - 8.0
+    }
+    // What opens over the page stays inside the same gaps, and over the map it has all of the room.
+    assert windows_room(true, page_view(main, 10.0, 6.0), main) == page_view(main, 10.0, 6.0) && windows_room(false, page_view(main, 10.0, 6.0), main) == main && windows_room(true, draw.marks.Rect {}, main) == main
+    // A window that is folded away has no room, and none below nothing.
+    let none = page_view(draw.marks.Rect.of(0.0, 0.0, 4.0, 5.0), 10.0, 6.0)
+    assert none.width() == 0.0 && none.height() == 0.0
+}
+
+test "an agent's click lands on the place that it was told, whatever the scale of the interface" {
+    // The button of the simulator in a window of 1500 x 950, whose interface has 0.9 of its size: 195 points down, 175.5 of the window.
+    let told = as_the_window(.Moved(window.input.Point { x: 116.0, y: 195.0 }), 0.9)
+    assert told is .Moved(at) && (at.y - 175.5).abs() < 0.01
+    assert unzoomed(told, 0.9) is .Moved(heard) && (heard.x - 116.0).abs() < 0.01 && (heard.y - 195.0).abs() < 0.01
+}
+
+test "signing out lets a queued document follow a current save and refuses a late update" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.errors.Native, sys.places.Native, sys.files.Native, wgpu.Calls, wgpu.Memory } {
+        let (closing, inbox) = (Closing.new(), Inbox.new())
+        let told = std.sync.Channel.unbounded<update.session.Told>()
+        let guard = Mutex.new<bool>(false)
+        let link = closing.link()
+        let right = scope {
+            let answers = fork { closing.serve(inbox) }
+            closing.say_saving(true)
+            let waits = link.begin(guard) == .Some(record.settings.BUSY)
+            let _ = told.send(.Drafts { query: 1 })
+            let _ = told.send(.Retired)
+            told.close()
+            closing.follow_session(told, inbox)
+            let stays = !closing.is_committed()
+            let ends = std.sync.Channel.unbounded<update.session.Told>()
+            let _ = ends.send(.Ends)
+            ends.close()
+            let queued = false
+            if move (try closing.exit().admit(.Change)) is .Ok(first) {
+                closing.follow_session(ends, inbox)
+                closing.exit().finish(move first)
+                if move (try closing.exit().admit(.Change)) is .Ok(second) {
+                    queued = closing.is_committed() && closing.takes_no_more()
+                    closing.exit().finish(move second)
+                }
+            }
+            ends.release()
+            closing.say_saving(false)
+            let refused = link.begin(guard) == .Some(record.settings.CLOSED)
+            closing.stop()
+            answers.join_ok()
+            waits && stays && queued && refused
+        }
+        let _ = Mutex.into_inner(move guard)
+        told.release()
+        closing.close()
+        inbox.close()
+        assert right
+    }
+}
+
+test "a drive that is slow to answer is told of once and its answer still counts, and a stop ends the wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (answers, stop, told) = (std.sync.Channel.unbounded<str>(), record.write.Stop.new(), std.sync.Atomic.new(0u64))
+        let came = scope {
+            let drive = fork { std.sys.Clock.sleep(std.time.millis(700)); let _ = answers.send("there") }
+            let came = answer_of<str>(answers, stop, 200_000_000, { => { let _ = told.fetch_add(1, std.sync.Ordering.AcqRel) } })
+            drive.join_ok()
+            came
+        }
+        let quick = answers.send("at once").is_ok() && answer_of<str>(answers, stop, 200_000_000, { => { let _ = told.fetch_add(1, std.sync.Ordering.AcqRel) } }) == .Some("at once")
+        stop.ask()
+        let left = answer_of<str>(answers, stop, 200_000_000, { => {} })
+        answers.release()
+        assert came == .Some("there") && told.load(std.sync.Ordering.Acquire) == 1 && quick && left is .None
+    }
+}
+
+test "flags snapshot reports placeholders and reasons without a game folder, and no shield, for the header shows the plain flag" {
+    let shelf = campaign.art.Shelf.new()
+    let _ = shelf.show(.Some(campaign.art.Source { recording: "a.battleplan", game: .None, user: .None }), false)
+    let flags = flags_snapshot_of(shelf)
+    shelf.close()
+    assert game.json.u64_at(flags, "loaded") == .Some(0) && game.json.u64_at(flags, "placeholders") == .Some(1)
+    assert game.json.u64_at(game.json.copy_at(flags, "reasons"), campaign.art.NO_GAME_FOLDER) == .Some(1)
+    assert game.json.text_at(game.json.copy_at(flags, "headerShield"), "state") == .Some("none")
+}
+
+test "the theme inspector picks the topmost drawn layer across menus, floating sidebar, docked bars and pages" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.act(.Go(.Settings(.Appearance)))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
+            let .Some(settings_btn) = own.ui.bars.place_of(.Settings) else { own.close(); host.close(); assert false; return }
+            let docked_pt = settings_btn.centre()
+            let docked_hit = own.ink_at(docked_pt)
+            let docked_role = own.inspected_at(app.pages.InspectAsk { at: docked_pt, skip: [] })
+            // Collapse the docked sidebar so Settings (.Page) spans x = 0..window, then open the floating sidebar (.Above) over it.
+            let _ = own.act(app.bars.with_settings(own.state, { mut s => s.sidebar.shown = false }))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none()) }
+            let wishes: Vec<app.bars.Wish> = []
+            own.ui.bars.toggle_sidebar(mut wishes)
+            own.carry_out(mut wishes)
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none()) }
+            let overlap: Option<draw.marks.Point> = .None
+            for xi in 1u64..12 {
+                if overlap is .Some(_) { break }
+                for yi in 3u64..30 {
+                    let pt = draw.marks.Point { x: (xi * 20).to_f32(), y: (yi * 20).to_f32() }
+                    let px = draw.marks.Point { x: pt.x * own.dress.scale, y: pt.y * own.dress.scale }
+                    if own.ui.surfaces.ink_at(px) is .Some(_) && own.ui.bars.ink_at(px) is .Some(_) {
+                        overlap = .Some(pt)
+                        break
+                    }
+                }
+            }
+            let over_hit: Option<(Marked, app.bars.InkAt)> = if overlap is .Some(pt) { own.ink_at(pt) } else { .None }
+            let over_role: Option<(draw.style.ColourRole, app.pages.Use)> = if overlap is .Some(pt) { own.inspected_at(app.pages.InspectAsk { at: pt, skip: [] }) } else { .None }
+            // A menu (.Over) above a page (.Page) beats everything underneath.
+            let _ = own.act(.Go(.Simulator))
+            let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none()) }
+            let share = app.simulator.SimulatorSurface.Share
+            let .Some(trigger) = own.ui.surfaces.place_of(app.simulator.SimulatorSurface.Page.key(), share.trigger()) else { own.close(); host.close(); assert false; return }
+            let zoom = settings.choices.interface_zoom(own.state.interface_scale())
+            let at = window.input.Point { x: trigger.centre().x, y: trigger.centre().y }
+            let mods = window.input.Mods {}
+            let _ = own.turn(Turn { seconds: 0.01, input: [as_the_window(.Moved(at), zoom), as_the_window(.Button { at, button: .Primary, pressed: true, mods }, zoom), as_the_window(.Button { at, button: .Primary, pressed: false, mods }, zoom)], is_asked: true }, MapStill.none())
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none()) }
+            let .Some(menu_rect) = own.ui.surfaces.rect_of(share.key()) else { own.close(); host.close(); assert false; return }
+            let menu_pt = menu_rect.centre()
+            let menu_hit = own.ink_at(menu_pt)
+            let menu_role = own.inspected_at(app.pages.InspectAsk { at: menu_pt, skip: [] })
+            own.close()
+            assert docked_hit is .Some((.Bar(_), _)) && docked_role is .Some(_)
+            assert overlap is .Some(_)
+            assert over_hit is .Some((.Bar(_), _)) && over_role is .Some(_)
+            assert menu_hit is .Some((.Surface(surf), _)) && surf == share.key() && menu_role is .Some(_)
+        } }
+        host.close()
+    }
+}
+
+priv fn spoken_by_label(tree: window.access.Tree, label: str) -> Option<window.access.Node> {
+    for node in tree.nodes { if node.label == label { return .Some(node.clone()) } }
+    .None
+}
+
+priv fn spoken_sel(tree: window.access.Tree, label: str) -> Option<window.access.TextSelection> {
+    let .Some(node) = spoken_by_label(tree, label) else { return .None }
+    node.text_selection
+}
+
+priv fn spoken_val(tree: window.access.Tree, label: str) -> Option<str> {
+    let .Some(node) = spoken_by_label(tree, label) else { return .None }
+    node.value
+}
+
+priv fn selection_of(node: window.access.Node, from: u64, to: u64) -> Option<window.access.TextSelection> {
+    if node.children.is_empty() { return .None }
+    let run = node.children[0]
+    .Some(window.access.TextSelection { anchor: window.access.TextPosition { node: run, character_index: from }, focus: window.access.TextPosition { node: run, character_index: to } })
+}
+
+test "E274: reader SetTextSelection on unfocused Find A Campaign and folder fields focuses immediately and replaces the slice" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.act(.Go(.Settings(.Folders)))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            // Unfold Archive so Find A Campaign is visible in the docked sidebar alongside Settings -> Folders.
+            let tree0 = own.spoken().whole()
+            let .Some(archive) = spoken_by_label(tree0, app.bars.LIBRARY) else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: archive.id, action: .Expand, given: .Nothing }], is_asked: true }, MapStill.none())
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            // Put "east west" into Find A Campaign, then populate and focus Game Folder + Recordings Folder so Find A Campaign is unfocused.
+            let _ = own.turn(Turn { seconds: 0.1, input: [.Text("east west")], is_asked: true }, MapStill.none())
+            let tree1 = own.spoken().whole()
+            let .Some(game_n) = spoken_by_label(tree1, "Game Folder") else { own.close(); host.close(); assert false; return }
+            let .Some(rec_n) = spoken_by_label(tree1, "Recordings Folder") else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: game_n.id, action: .SetValue, given: .Text("C:/Steam/hoi4") }, window.access.Request { node: rec_n.id, action: .SetValue, given: .Text("C:/Tests/replays") }], is_asked: true }, MapStill.none())
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: game_n.id, action: .Focus, given: .Nothing }], is_asked: true }, MapStill.none())
+            let focus_on_game = own.state.input().focus()
+            // Now send SetTextSelection [1..5] ("ast ") to unfocused Find A Campaign from Settings.
+            let tree2 = own.spoken().whole()
+            let .Some(search_n) = spoken_by_label(tree2, "Find A Campaign") else { own.close(); host.close(); assert false; return }
+            let .Some(want_search) = selection_of(search_n, 1, 5) else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: search_n.id, action: .SetTextSelection, given: .TextSelection(want_search) }], is_asked: true }, MapStill.none())
+            let focus_after_search = own.state.input().focus()
+            let tree3 = own.spoken().whole()
+            let search_sel = spoken_sel(tree3, "Find A Campaign")
+            let game_sel_after = spoken_sel(tree3, "Game Folder")
+            // Typing replaces the selected slice "ast " -> "eXwest".
+            let _ = own.turn(Turn { seconds: 0.1, input: [.Text("X")], is_asked: true }, MapStill.none())
+            let tree4 = own.spoken().whole()
+            let search_val = spoken_val(tree4, "Find A Campaign")
+            // Now send SetTextSelection [1..5] to unfocused Game Folder while Find A Campaign is focused.
+            let .Some(game_n2) = spoken_by_label(tree4, "Game Folder") else { own.close(); host.close(); assert false; return }
+            let .Some(want_game) = selection_of(game_n2, 1, 5) else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: game_n2.id, action: .SetTextSelection, given: .TextSelection(want_game) }], is_asked: true }, MapStill.none())
+            let focus_after_game = own.state.input().focus()
+            let tree5 = own.spoken().whole()
+            let game_sel = spoken_sel(tree5, "Game Folder")
+            let search_sel_after = spoken_sel(tree5, "Find A Campaign")
+            let _ = own.turn(Turn { seconds: 0.1, input: [.Text("Y")], is_asked: true }, MapStill.none())
+            let tree6 = own.spoken().whole()
+            let game_val = spoken_val(tree6, "Game Folder")
+            // And to unfocused Recordings Folder.
+            let .Some(rec_n2) = spoken_by_label(tree6, "Recordings Folder") else { own.close(); host.close(); assert false; return }
+            let .Some(want_rec) = selection_of(rec_n2, 1, 5) else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: rec_n2.id, action: .SetTextSelection, given: .TextSelection(want_rec) }], is_asked: true }, MapStill.none())
+            let focus_after_rec = own.state.input().focus()
+            let tree7 = own.spoken().whole()
+            let rec_sel = spoken_sel(tree7, "Recordings Folder")
+            let _ = own.turn(Turn { seconds: 0.1, input: [.Text("Z")], is_asked: true }, MapStill.none())
+            let tree8 = own.spoken().whole()
+            let rec_val = spoken_val(tree8, "Recordings Folder")
+            own.close()
+            assert focus_on_game == .Text(.Other(0))
+            assert focus_after_search == .Text(.Search)
+            assert search_sel == .Some(want_search) && game_sel_after is .None
+            assert search_val == .Some("eXwest")
+            assert focus_after_game == .Text(.Other(0))
+            assert game_sel == .Some(want_game) && search_sel_after is .None
+            assert game_val == .Some("CYeam/hoi4")
+            assert focus_after_rec == .Text(.Other(0))
+            assert rec_sel == .Some(want_rec)
+            assert rec_val == .Some("CZsts/replays")
+        } }
+        host.close()
+    }
+}
+
+test "switching settings sections by command clears focus on a field that left the screen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.act(.Go(.Settings(.KeyBindings)))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            let tree0 = own.spoken().whole()
+            let .Some(find_n) = spoken_by_label(tree0, "Find An Action Or Key") else { own.close(); host.close(); assert false; return }
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: find_n.id, action: .Focus, given: .Nothing }], is_asked: true }, MapStill.none())
+            let was_focused = own.ui.router.focused is .Some(_)
+            // Switching sections by command sends no pointer or key input; focus on a control that left must clear.
+            let _ = own.act(.Go(.Settings(.About)))
+            let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none())
+            let cleared_on_about = own.ui.router.focused is .None
+            let _ = own.act(.Go(.Settings(.KeyBindings)))
+            let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none())
+            let stays_clear_back = own.ui.router.focused is .None
+            own.close()
+            assert was_focused && cleared_on_about && stays_clear_back
+        } }
+        host.close()
+    }
+}
+
+priv fn given_file(path: str) -> GivenFile { GivenFile { path: .Some(path.clone()), refusal: .None, is_asked: true } }
+priv fn is_refused(told: app.agent.FileUse, why: str) -> bool { !told.is_busy && told.refused is .Some(own) && own.code == AGENT_FILE_REFUSED && own.message == why }
+test "a file that an agent gives is worked with until its job is over, and says why it was not taken" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            own.books.given = [given_file("C:/bad.json")]
+            own.has_picked(.Theme, .Path("C:/bad.json"))
+            let works = own.file_use().is_busy
+            if own.state.files().awaited() is .Some(token) { let _ = own.act(.Files(.NotDone(settings.campaigns.Failed { token, why: "This is no theme." }))) }
+            let is_no_theme = is_refused(own.file_use(), "This is no theme.")
+            // One that is read is no longer worked with.
+            let _ = own.act(.Files(.Dismiss))
+            own.books.given = [given_file("C:/good.json")]
+            own.has_picked(.Theme, .Path("C:/good.json"))
+            let works_again = own.file_use().is_busy
+            let _ = own.act(.Files(.Cancel))
+            let is_over = own.file_use() == app.agent.FileUse { is_asked: true }
+            // Whether the game is in a folder is only known behind a job.
+            own.books.given = [given_file("C:/empty")]
+            own.has_picked(.Folder(.Game), .Path("C:/empty"))
+            let looks = own.file_use().is_busy
+            own.game_looked_for("C:/empty", false)
+            let is_no_game = is_refused(own.file_use(), missing_game())
+            let failed_path = "C:/unavailable.battleplan"
+            let role = settings.campaigns.Role { number: 0 }
+            let _ = own.act(.Load(settings.paths.Path.of(failed_path)))
+            if own.state.campaigns().slot(role) is .Some(slot) && slot.awaited() is .Some(token) {
+                let reply = settings.campaigns.NotOpened { token, why: "Unreadable", gone: false }
+                let _ = own.act(.Campaign(role, .NotOpened(reply)))
+            }
+            own.books.given = [given_file(failed_path)]
+            let asked = is_refused(own.file_use(), "Unreadable")
+            own.books.given[0].is_asked = false
+            let unused = own.file_use() == app.agent.FileUse {}
+            own.close()
+            assert asked && unused
+            assert works && is_no_theme && works_again && is_over && looks && is_no_game
+        } }
+        host.close()
+    }
+}
+
+test "the release of a click is still told when another turn came between" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let at = window.input.Point { x: 5.0f32, y: 6.0f32 }
+            own.hear([.Button { at, button: .Primary, pressed: true, mods: window.input.Mods {} }], [])
+            let held = own.shell.released
+            own.hear([.Button { at, button: .Primary, pressed: false, mods: window.input.Mods {} }], [])
+            own.hear([], [])
+            let told = own.shell.released
+            own.close()
+            assert held is .None && told == .Some(at)
+        } }
+        host.close()
+    }
+}

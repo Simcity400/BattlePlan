@@ -1,0 +1,197 @@
+/// What allowed.tsv claims of a column that may differ, held row by row against the rows that prove it. A row that only differs and doesn't bear out the claim is a wrong one.
+namespace parity_collector
+
+/// The hours that `SliceReads` tells. Ours reads less often than today's app, so its hours may be others, but not any.
+struct Slices {
+    /// What ours holds of an owner in a table, and the hour in which that last became another. (That the rows are the app's too is what the table's own line says. The app's are no measure here: in the first hour it leaves out what its hooks don't vouch for.)
+    content: Map<u64, (u32, i32)>
+    /// What ours told in the hour before.
+    told: Map<u64, i32>
+    /// The rows of this hour that differ: table and owner, and our hour.
+    open: Vec<(u64, i32)>
+}
+fn Slices.new() -> Slices { Slices { content: Map.new(), told: Map.new(), open: [] } }
+/// The tables whose hours of reading may differ. For the others no claim is good.
+priv const SLICED: [record.tables.Table; 10] = [.RelationOpinions, .RelationTuples, .RaidAirSites, .StateResourceInputs, .StateResources, .StateDynamicModifiers, .CountryBuildingResources, .StateCores, .TradeRoutes, .AirNavalPatrolHistories]
+fn is_sliced(table: record.tables.Table) -> bool { SLICED.any({ one => one == table }) }
+/// Notes whose rows are others than an hour ago. The owner stands in the highest 32 bits of a key.
+fn Slices.note(mut slices: Slices, table: record.tables.Table, rows: [Flat], hour: i32) {
+    let bits = table.key_bits()
+    let first: u64 = 0
+    while first < rows.len() {
+        let owner = rows[first].key.shr(bits - 32).low_u64().to_u32()
+        let bytes: Vec<u8> = []
+        let next = first
+        while next < rows.len() && rows[next].key.shr(bits - 32).low_u64().to_u32() == owner {
+            bytes.push_u64_le(rows[next].key.low_u64())
+            bytes.push_bytes(rows[next].bytes)
+            next += 1
+        }
+        let key = std.arena.Ordinal.index(table) << 32 | owner.to_u64()
+        let sum = std.hash.crc32(bytes)
+        let is_other = if slices.content.lookup(key) is .Some(before) { before.0 != sum } else { true }
+        if is_other { let _ = slices.content.insert(key, (sum, hour)) }
+        first = next
+    }
+}
+/// Behind all tables of an hour. An hour that ours tells for the first time has to be this one, and the table one that it has read in it; one that it told before may stand as long as nothing of that owner has become another since.
+fn Judge.claim_slices(mut judge: Judge, hour: collector.spool.Hour) {
+    let good: u64 = 0
+    let open = std.mem.replace(mut judge.slices.open, [])
+    for (key, ours) in open {
+        let table: record.tables.Table = std.arena.Ordinal.of(key >> 32)
+        if !is_sliced(table) { continue }
+        let is_new = judge.slices.told.lookup(key) != .Some(ours)
+        if is_new && (ours != judge.hour || !hour.is_read(table)) { continue }
+        if judge.slices.content.lookup(key) is .Some(last) { if ours < last.1 { continue } }
+        good += 1
+    }
+    if !open.is_empty() { judge.text.push("C ${judge.hour} SliceReads $good of ${open.len()}\n") }
+    let at = std.arena.Ordinal.index<record.tables.Table>(.SliceReads)
+    judge.slices.told.clear()
+    for row in judge.held[at].rows { let _ = judge.slices.told.insert(row.key.low_u64(), hour_in(row).to_i32()) }
+}
+
+/// The rows of one table that today's app has at this hour.
+priv fn Recorded.rows_of(recorded: Recorded, table: record.tables.Table) -> record.tables.TableRows fails { record.Invalid } {
+    let standing = recorded.tables[std.arena.Ordinal.index(table)]
+    let at: u64 = 0
+    record.tables.TableRows.take(table, standing.rows, recorded.bytes.view_of()[standing.from..standing.to], mut at)?
+}
+priv fn typed(table: record.tables.Table, row: Flat) -> record.tables.TableRows fails { record.Invalid } {
+    let key = std.bytes.Bytes.new()
+    record.codec.push_varint(mut key, row.key)
+    let bytes = key.into_vec()
+    bytes.push_bytes(row.bytes)
+    let at: u64 = 0
+    record.tables.TableRows.take(table, 1, bytes, mut at)?
+}
+/// How many of the rows that differ bear out what allowed.tsv says of this table. `.None` for a table without a rule.
+fn Judge.claimed(mut judge: Judge, at: u64, table: record.tables.Table, found: Differences, rust: [Flat]) -> Option<u64> fails { record.Invalid } {
+    match table {
+        .DivisionMovement => .Some(judge.own_speeds(at, found, rust)?)
+        .LandCombatDivisions => .Some(judge.own_values(at, found, rust)?)
+        .ResearchTechnologies => .Some(judge.progress(at, found)?)
+        .Clock => .Some(judge.no_samples(at, found, table))
+        .EventFeedHistory => if found.changed.len() == 1 {
+            let (ours, theirs) = (feed_row(judge.held[at].rows[0])?, feed_row(rust[0])?)
+            .Some(if judge.are_forgotten(ours, theirs) { 1 } else { 0 })
+        } else { .Some(0) }
+        _ => .None
+    }
+}
+/// bugs-found.md, LX7: a decision whose waiting time was the last in the country's list can be taken again, and today's app doesn't say so. Ours has those entries more and nothing else: without them it is the app's row, and each number that
+/// ours gives is higher by as many as came before it. Each of them is named (line G), and compare.py asks that they are the ones that allowed.tsv names, each as often as there: one that ours tells twice would fit here as well.
+priv fn Judge.are_forgotten(mut judge: Judge, ours: record.tables.domains.events.EventFeedHistoryRow, rust: record.tables.domains.events.EventFeedHistoryRow) -> bool {
+    let there: Map<str, u64> = Map.new()
+    for event in rust.events.list {
+        if event.source != .DecisionReenabled { continue }
+        let name = name_of(rust, event)
+        let count = there.lookup(name) ?? 0
+        let _ = there.insert(name.clone(), count + 1)
+    }
+    let more: Vec<u64> = []
+    let rest: Vec<record.tables.domains.events.EventFeedEvent> = []
+    for event in ours.events.list {
+        if event.source == .DecisionReenabled {
+            let name = name_of(ours, event)
+            let count = there.lookup(name) ?? 0
+            if count == 0 {
+                more.push(event.sequence)
+                judge.behind.push("G ${judge.hour} $name\n")
+                continue
+            }
+            let _ = there.insert(name.clone(), count - 1)
+        }
+        rest.push(event)
+    }
+    let before = judge.forgotten
+    judge.forgotten += more.len()
+    if rest.len() != rust.events.list.len() || ours.events.read != rust.events.read { return false }
+    for i in 0..rest.len() { if rest[i].sequence != rust.events.list[i].sequence + higher(before, more, rest[i].sequence) { return false } }
+    let own = ours.clone()
+    own.events = record.tables.domains.events.EventFeedBatch { list: move rest, read: ours.events.read }
+    let (first, second) = (by_country(own), by_country(rust))
+    for i in 0..first.len() { if !is_alike(own, own.events.list[first[i]], rust, rust.events.list[second[i]], mut judge.labels) { return false } }
+    let .Some(counts) = ours.counts else { return false }
+    let .Some(theirs) = rust.counts else { return false }
+    if counts.acquired != theirs.acquired + judge.forgotten || counts.settled != theirs.settled + judge.forgotten || counts.failed != theirs.failed || counts.rejected != theirs.rejected { return false }
+    let windows = ours.windows.clone()
+    if windows is .Value(seen) && seen.verdicts is .Ok(verdicts) {
+        let lower = [record.tables.base.VerdictEntry { sequence: one.sequence - higher(before, more, one.sequence), verdict: one.verdict } for one in verdicts]
+        windows = .Value(record.tables.base.EventWindows { verdicts: .Ok(move lower), presentations: seen.presentations.clone(), presentations_unrecorded: seen.presentations_unrecorded.clone() })
+    }
+    windows == rust.windows && ours.generation == rust.generation && ours.read_hour == rust.read_hour && ours.coverage == rust.coverage && ours.outstanding == rust.outstanding && ours.failure == rust.failure && ours.script_refusals == rust.script_refusals
+}
+/// How many of the entries that only ours has came before this number.
+priv fn higher(before: u64, more: [u64], sequence: u64) -> u64 { before + [one for one in more if one < sequence].len() }
+priv fn name_of(row: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent) -> str {
+    let token = if event.script is .Some(script) { std.text.from_utf8_lossy(row.token(script)) } else { "" }
+    "${event.actor.id} $token"
+}
+priv fn panels_of(recorded: Recorded) -> Map<u64, record.tables.domains.land.DivisionPanelStatsRow> fails { record.Invalid } {
+    let all: Map<u64, record.tables.domains.land.DivisionPanelStatsRow> = Map.new()
+    if recorded.rows_of(.DivisionPanelStats)? is .DivisionPanelStats(rows) { for row in rows { let _ = all.insert(row.division, row.clone()) } }
+    all
+}
+priv fn movements_of(recorded: Recorded) -> Map<u64, record.tables.domains.land.DivisionMovementRow> fails { record.Invalid } {
+    let all: Map<u64, record.tables.domains.land.DivisionMovementRow> = Map.new()
+    if recorded.rows_of(.DivisionMovement)? is .DivisionMovement(rows) { for row in rows { let _ = all.insert(row.division, row.clone()) } }
+    all
+}
+/// A full recording leaves out a speed that the division's panel says. A map recording has no panels, so there it is the very number that the panel says.
+priv fn Judge.own_speeds(judge: Judge, at: u64, found: Differences, rust: [Flat]) -> u64 fails { record.Invalid } {
+    let panels = panels_of(judge.recorded)?
+    let good: u64 = 0
+    for (a, b) in found.changed {
+        let (ours, theirs) = (typed(.DivisionMovement, judge.held[at].rows[a])?, typed(.DivisionMovement, rust[b])?)
+        let .DivisionMovement(own) = ours else { continue }
+        let .DivisionMovement(their) = theirs else { continue }
+        if their[0].own_base_speed.is_some() { continue }
+        let said = their[0].base_speed(panels.get_cloned(their[0].division))
+        if own[0].own_base_speed == .Some(said) { good += 1 }
+    }
+    good
+}
+/// The same for a division in battle: what its rows in three other tables say of it.
+priv fn Judge.own_values(judge: Judge, at: u64, found: Differences, rust: [Flat]) -> u64 fails { record.Invalid } {
+    let (panels, movements) = (panels_of(judge.recorded)?, movements_of(judge.recorded)?)
+    let statuses: Map<u64, record.tables.domains.land.DivisionStatusRow> = Map.new()
+    if judge.recorded.rows_of(.DivisionStatus)? is .DivisionStatus(rows) { for row in rows { let _ = statuses.insert(row.division, row.clone()) } }
+    let good: u64 = 0
+    for (a, b) in found.changed {
+        let (ours, theirs) = (typed(.LandCombatDivisions, judge.held[at].rows[a])?, typed(.LandCombatDivisions, rust[b])?)
+        let .LandCombatDivisions(own) = ours else { continue }
+        let .LandCombatDivisions(their) = theirs else { continue }
+        if their[0].own.is_some() { continue }
+        let division = their[0].division
+        let .Some(panel) = panels.get_cloned(division) else { continue }
+        let .Some(status) = statuses.get_cloned(division) else { continue }
+        let .Some(movement) = movements.get_cloned(division) else { continue }
+        let said = record.tables.domains.land.LandCombatMemberValues.joined(panel, status, movement)
+        if said.is_some() && own[0].own == said { good += 1 }
+    }
+    good
+}
+/// bugs-found.md 51: the progress that ours tells is the one that today's app has at the same hour in its other table of the same technologies.
+priv fn Judge.progress(judge: Judge, at: u64, found: Differences) -> u64 fails { record.Invalid } {
+    let known: Map<(u32, u32), i64> = Map.new()
+    if judge.recorded.rows_of(.ResearchInputs)? is .ResearchInputs(rows) { for row in rows { if row.technology_present != 0 { let _ = known.insert((row.country, row.technology_handle), row.progress_raw) } } }
+    let good: u64 = 0
+    for (a, _) in found.changed {
+        let .ResearchTechnologies(own) = typed(.ResearchTechnologies, judge.held[at].rows[a])? else { continue }
+        if known.lookup((own[0].country, own[0].technology_handle)) == .Some(own[0].progress_raw) { good += 1 }
+    }
+    good
+}
+/// A map recording has no output of lines and constructions, so no hour in which it was read.
+priv fn Judge.no_samples(judge: Judge, at: u64, found: Differences, table: record.tables.Table) -> u64 {
+    let columns = table.columns()
+    let good: u64 = 0
+    for (a, _) in found.changed {
+        let is_none = true
+        for i in 0..columns.len() { if (columns[i].name == "production_sample" || columns[i].name == "construction_sample") && shown(columns[i].kind, judge.held[at].rows[a].column(i)) != "none" { is_none = false } }
+        if is_none { good += 1 }
+    }
+    good
+}

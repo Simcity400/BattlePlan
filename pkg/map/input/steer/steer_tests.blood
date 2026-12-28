@@ -1,0 +1,191 @@
+/// Walking, flying and choosing where they begin, over a land of a few squares.
+namespace map.input.steer
+
+priv const NO_FIELD_RULES: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const CAMERA_RULES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [900.0f32, 500.0f32, 300.0f32], moon: [800.0f32, 250.0f32], second_latitude: [600.0f32, 700.0f32]
+    gradient_borders: [1.0f32, 2.0f32, 3.0f32, 4.0f32], shadows: [400.0f32, 100.0f32], fog: [1000.0f32, 200.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.1f32, 0.0f32, 0.0f32], [0.2f32, 0.0f32, 0.0f32], [0.3f32, 0.0f32, 0.0f32], [0.4f32, 0.0f32, 0.0f32], [0.5f32, 0.0f32, 0.0f32], [0.6f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [1.0f32, 1.0f32, 1.0f32, 2.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 3.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 5.0f32, cubemap: 6.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD_RULES, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+
+/// Even ground, 20 high, 16 on 16.
+priv fn level() -> Vec<u8> { Vec.filled(256, 200u8) }
+priv fn even(heights: [u8]) -> Footing { Footing { field: map.base.HeightField { width: 16, height: 16, values: heights }, map: [16.0f32, 16.0f32], ceiling: 100.0f32 } }
+priv fn down(key: window.input.Key) -> window.input.Event { .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} } }
+priv fn up(key: window.input.Key) -> window.input.Event { .Key { key, physical: .None, pad: false, pressed: false, repeat: false, mods: window.input.Mods {} } }
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001f32 }
+
+test "keys are known as shortcuts are kept" {
+    assert key_of(.W, false) == .Char('w') && key_of(.Num0, false) == .Char('0') && key_of(.Space, false) == .Char(' ') && key_of(.F12, false) == .F(12)
+    assert key_of(.Equals, false) == .Char('+') && key_of(.Plus, true) == .NumPlus && key_of(.Minus, true) == .NumMinus && key_of(.Comma, false) == .Char(',')
+}
+
+test "a key that goes down twice within a third of a second counts twice, one that is held does not" {
+    let (keys, by) = (settings.keys.Keymap.usual(), Steering {})
+    by.hear([down(.Space)], 1.0)
+    by.begin(1.0, true)
+    assert by.holds(keys, .WalkJump) && by.has_pressed(keys, .WalkJump) && !by.has_pressed_twice(keys, .WalkJump)
+    by.done()
+    by.hear([up(.Space), down(.Space)], 1.2)
+    by.begin(1.2, true)
+    assert by.has_pressed_twice(keys, .WalkJump)
+    by.done()
+    by.hear([up(.Space), down(.Space)], 2.0)
+    by.begin(2.0, true)
+    assert !by.has_pressed_twice(keys, .WalkJump) && by.passed == 0.1f32
+}
+
+test "whoever loses the keyboard lets go of everything" {
+    let (keys, by) = (settings.keys.Keymap.usual(), Steering {})
+    by.capture()
+    by.hear([down(.W), .Pulled(window.input.Point { x: 3.0f32, y: 1.0f32 })], 1.0)
+    assert by.is_captured() && by.is_active() && by.look[0] == 3.0f32
+    by.begin(1.0, false)
+    assert !by.is_captured() && !by.is_active() && !by.holds(keys, .WalkForward) && by.look[0] == 0.0f32
+}
+
+test "walking north for a second goes a height, and stops" {
+    provide { sys.maths.C } {
+        let (keys, by, heights) = (settings.keys.Keymap.usual(), Steering {}, level())
+        let on = even(heights)
+        let walker = Walker.standing([8.0f32, 4.0f32], 0.0f32, 1.0f32, on)
+        by.hear([down(.W)], 0.0)
+        by.begin(0.0, true)
+        by.done()
+        for step in 1..=20 {
+            by.begin(step.to_f64() * 0.1, true)
+            walker.update(by, keys, 0.0f32, 1.0f32, on)
+            by.done()
+        }
+        assert walker.walks(1.0f32) && walker.feet[1] == 20.0f32 && near(walker.feet[0], 8.0f32) && walker.feet[2] > 5.7f32 && walker.feet[2] < 6.0f32
+        by.hear([up(.W)], 2.0)
+        for step in 21..=40 {
+            by.begin(step.to_f64() * 0.1, true)
+            walker.update(by, keys, 0.0f32, 1.0f32, on)
+            by.done()
+        }
+        assert !walker.walks(1.0f32)
+    }
+}
+
+test "a jump comes down again, and the head stays below the ceiling" {
+    provide { sys.maths.C } {
+        let (keys, by, heights) = (settings.keys.Keymap.usual(), Steering {}, level())
+        let on = even(heights)
+        let walker = Walker.standing([8.0f32, 4.0f32], 0.0f32, 1.0f32, on)
+        by.hear([down(.Space)], 0.0)
+        by.begin(0.0, true)
+        walker.update(by, keys, 0.0f32, 1.0f32, on)
+        by.done()
+        assert walker.gait == .Falling
+        by.hear([up(.Space)], 0.0)
+        let highest_seen = 0.0f32
+        for step in 1..=20 {
+            by.begin(step.to_f64() * 0.05, true)
+            walker.update(by, keys, 0.0f32, 1.0f32, on)
+            highest_seen = highest_seen.max(walker.feet[1])
+            by.done()
+        }
+        assert walker.gait == .Ground && walker.feet[1] == 20.0f32 && highest_seen > 20.4f32 && highest_seen < 20.65f32
+        // It can't grow beyond the ceiling.
+        walker.scale = 1000.0f32
+        by.begin(1.1, true)
+        walker.update(by, keys, 0.0f32, 1.0f32, on)
+        assert near(walker.scale, 80.0f32) && walker.at_limit(1.0f32, 20.0f32, 100.0f32) == .Some(true)
+    }
+}
+
+test "a plane flies ahead, and one that meets the ground is gone at once where it has no explosion" {
+    provide { sys.maths.C } {
+        let (keys, by, heights, footprints) = (settings.keys.Keymap.usual(), Steering {}, level(), Footprints {})
+        let on = even(heights)
+        let flight = Flight.new([8.0f32, 50.0f32, 2.0f32], 0.0f32, 0.0f32, 0.0f32)
+        by.begin(0.0, true)
+        flight.update(by, keys, on, NO_AIRFRAME, .Unknown, mut footprints)
+        by.begin(0.1, true)
+        flight.update(by, keys, on, NO_AIRFRAME, .Unknown, mut footprints)
+        assert flight.phase == .Flying && near(flight.position[2], 2.0f32 + 19.2f32 * 0.1f32) && near(flight.position[1], 50.0f32)
+        flight.position[1] = 20.5f32
+        flight.pitch = -1.2f32
+        flight.aim[1] = -1.2f32
+        by.begin(0.2, true)
+        flight.update(by, keys, on, NO_AIRFRAME, .Unknown, mut footprints)
+        assert flight.phase is .Crashed { is_gone, .. } && is_gone
+        for step in 1..=26 {
+            by.begin(0.2 + step.to_f64() * 0.1, true)
+            flight.update(by, keys, on, NO_AIRFRAME, .Unknown, mut footprints)
+        }
+        assert flight.phase == .Flying && flight.crashes == 1 && near(flight.position[1], 26.0f32)
+    }
+}
+
+test "the nearest place with room is found round the edge of the map" {
+    let (heights, footprints) = (level(), Footprints {})
+    let on = even(heights)
+    footprints.ensure(on, 0.0f32)
+    assert footprints.nearest([15.8f32, 3.0f32], [0.0f32, 1.0f32], 30.0f32) == .Some([0.0f32, 20.0f32, 3.0f32])
+    assert footprints.nearest([15.8f32, 3.0f32], [0.0f32, 1.0f32], 10.0f32) is .None
+}
+
+test "a ray meets even ground where it should, and the sky never" {
+    let heights = level()
+    let on = even(heights)
+    let met = first_meeting([8.0f32, 24.0f32, 4.0f32], [0.0f32, -1.0f32, 1.0f32], 100.0f32, on) ?? [0.0f32, 0.0f32, 0.0f32]
+    assert near(met[0], 8.0f32) && near(met[1], 20.0f32) && near(met[2], 8.0f32)
+    assert first_meeting([8.0f32, 24.0f32, 4.0f32], [0.0f32, 1.0f32, 1.0f32], 100.0f32, on) is .None
+    assert first_meeting([8.0f32, 10.0f32, 4.0f32], [0.0f32, -1.0f32, 1.0f32], 100.0f32, on) is .None
+}
+
+test "the camera goes from one place to another by the shorter way round, and arrives" {
+    provide { sys.maths.C } {
+        let whole = map.base.MapSize { width: 100, height: 50 }
+        let (from_, to) = (map.base.Placement.over([95.0f32, 20.0f32], 40.0f32).on(whole, CAMERA_RULES), map.base.Placement.over([5.0f32, 20.0f32], 20.0f32).on(whole, CAMERA_RULES))
+        let passage = Passage {}
+        assert passage.step(to, [800, 600], 0.0, false, false) == to && !passage.is_going()
+        passage.leave_from(from_)
+        assert passage.step(to, [800, 600], 1.0, false, false) == from_ && passage.is_going()
+        let half = to
+        for at in 1..=16 { half = passage.step(to, [800, 600], 1.0 + at.to_f64() * 0.03, false, false) }
+        assert half.is_free() && half.center[0] > 95.0f32 && half.center[0] < 105.0f32 && half.height < 40.0f32 && half.height > 20.0f32
+        for at in 17..=36 { half = passage.step(to, [800, 600], 1.0 + at.to_f64() * 0.03, false, false) }
+        assert half == to && !passage.is_going()
+    }
+}
+
+test "whoever flies without a plane keeps his pace for the next time" {
+    provide { sys.maths.C } {
+        let (keys, by, heights) = (settings.keys.Keymap.usual(), Steering {}, level())
+        let on = even(heights)
+        let camera = map.base.Placement.over([8.0f32, 8.0f32], 60.0f32).on(map.base.MapSize { width: 16, height: 16 }, CAMERA_RULES)
+        let flying = Flying {}
+        by.begin(0.0, true)
+        let given = FlyingGiven { from_map: camera, at: .Some([4.0f32, 4.0f32]), on, plane: Plane {}, wheel: 0.0f32 }
+        let seen = flying.step(by, keys, given)
+        assert seen.is_free() && flying.above() is .Some(_) && flying.free.len() == 1 && !flying.moves()
+        let faster = flying.step(by, keys, FlyingGiven { wheel: 300.0f32, ..given })
+        assert faster.is_free()
+        let pace = flying.free[0].scale
+        flying.leave(.None)
+        let _ = flying.step(by, keys, given)
+        assert flying.free[0].scale == pace && flying.line(.None) is .Some(line) && line.starts_with("Flight: free camera at 4.000,")
+        // With a plane it begins where the camera was.
+        let _ = flying.step(by, keys, FlyingGiven { plane: Plane { is_coming: true }, ..given })
+        assert flying.free.is_empty() && flying.flight.len() == 1 && flying.shown is .None
+    }
+}
+
+test "the card tells how to walk, and goes after three seconds" {
+    provide { sys.maths.C } {
+        let hint = Hint {}
+        assert hint.left(1.0) is .None
+        hint.open()
+        assert hint.left(1.0) == .Some(3.0) && hint.left(4.5) is .None && hint.left(4.6) is .None
+        let card = HintOf.Walking { view_: .Third, gait: .Flying, scale: 0.02f32, limit: .Some(false), lacks_figure: true }.card(true, KeyCaps {})
+        assert card.subtitle == "· Third Person · Figure Not Drawn · Flying" && card.metric == .Some("Size ×0.020 · Smallest") && card.is_warning && card.rows.len() == 11
+        assert times(12.4f32) == "×12" && times(1.25f32) == "×1.2" && times(0.0f32) == "×1.0"
+        assert plane_title("spitfire_mk2_entity") == "Spitfire mk2" && plane_title("_mesh") == "Aircraft" && plane_title("b-17.g_mesh") == "B 17 g"
+    }
+}

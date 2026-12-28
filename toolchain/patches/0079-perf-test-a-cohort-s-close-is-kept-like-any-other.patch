@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:48:31 +1100
+Subject: [PATCH 79/85] perf(test): a cohort's close is kept like any other
+
+---
+ compiler/query/close/cohort_link_tests.blood | 8 ++++----
+ compiler/query/session/release_tests.blood   | 2 +-
+ compiler/query/session/snapshot_io.blood     | 8 ++++----
+ 3 files changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/compiler/query/close/cohort_link_tests.blood b/compiler/query/close/cohort_link_tests.blood
+index 62e8aa48..d00a2d1b 100644
+--- a/compiler/query/close/cohort_link_tests.blood
++++ b/compiler/query/close/cohort_link_tests.blood
+@@ -528,14 +528,14 @@ test "cohort link: a whole cohort closes from what was kept and only the changed
+             let kept = real_check(first, req.clone())?
+             let kept_batch = kept.selected_test_batch(prod, [id_a, id_b])?
+             let _ = kept.closed_test_batch(kept_batch)?
+-            let all = kept.ledger().work.close_reads
+-            assert all != 0
++            assert cdl_list_prefix("/cache/close-cache", "m-").len() == 1
+
+             let warm = real_check(second, req.clone())?
+             let warm_batch = warm.selected_test_batch(prod, [id_a, id_b])?
++            let before = warm.ledger().work.blobs_read
+             let got = warm.closed_test_batch(warm_batch)?
+-            let again = warm.ledger().work.close_reads
+-            assert again * 2 < all
++            // Of fifteen functions and two tests, `shared` alone is read.
++            assert warm.ledger().work.blobs_read - before <= 2
+
+             std.sys.Fs.make_dir_all("/cache-other")?
+             let empty = QuerySession.check(blood.store_v2.recover_tip("/store")?, QueryRequest { cache_dir: "/cache-other", ..req })?
+diff --git a/compiler/query/session/release_tests.blood b/compiler/query/session/release_tests.blood
+index d2c5cd21..677abf6d 100644
+--- a/compiler/query/session/release_tests.blood
++++ b/compiler/query/session/release_tests.blood
+@@ -774,7 +774,7 @@ test "close_snapshot_eligible needs every snapshot precondition, and admit_close
+             assert close_snapshot_eligible("/cache", cs.reader.cache, cs.reader.wave, root)
+             assert !close_snapshot_eligible("", cs.reader.cache, cs.reader.wave, root)
+             let group = blood_core.Product { subject: .Group(blood_core.digest("test.close-eligible", b"group")), phase: .Link }
+-            assert !close_snapshot_eligible("/cache", cs.reader.cache, cs.reader.wave, group)
++            assert close_snapshot_eligible("/cache", cs.reader.cache, cs.reader.wave, group)
+             cs.reader.cache.parent = .None
+             assert !close_snapshot_eligible("/cache", cs.reader.cache, cs.reader.wave, root)
+             cs.reader.cache.parent = .Some(QueryIndex { opened: BanFence { state: .Banned, ..good.opened }, ..good })
+diff --git a/compiler/query/session/snapshot_io.blood b/compiler/query/session/snapshot_io.blood
+index 7e02900a..1b420a93 100644
+--- a/compiler/query/session/snapshot_io.blood
++++ b/compiler/query/session/snapshot_io.blood
+@@ -169,7 +169,7 @@ priv struct DeltaSnapshotHeader {
+ /// unit metadata in `prior_units` on a non-corrupt miss so a fallback full close can carry forward
+ /// verified `content_digest` values for units whose `.CheckedUnit` digest is unchanged.
+ priv fn close_try_delta_snapshot_with_prior(mut owner: blood.store_v2.Session, mut cache: Cache, mut wave: Wave, inputs: LinkInputs, env: DeltaSnapshotEnv, mut saw_corrupt: bool, mut prior_units: Vec<CloseUnitMeta>) -> Option<(ClosedBundle, Option<PendingCloseWrite>)> needs { std.sys.Fs } {
+-    if env.disk_dir == "" || env.link.subject is .Group(_) || cache.seed is .Some(_) { return .None }
++    if env.disk_dir == "" || cache.seed is .Some(_) { return .None }
+     let .Some(cur_seal) = cache.parent else { return .None }
+     if cur_seal.domains != wave.domains || !(cur_seal.opened.state is .Clean) { return .None }
+     let cdir = "${env.disk_dir}/close-cache"
+@@ -240,11 +240,11 @@ priv fn close_try_delta_snapshot_with_prior(mut owner: blood.store_v2.Session, m
+     move res
+ }
+
+-/// Whether a close of `link` could save a snapshot at all, before it walks: a cache directory, a
+-/// non-group link, and a clean, root-verified parent seal on this wave's domains. A close does not
++/// Whether a close of `link` could save a snapshot at all, before it walks: a cache directory and
++/// a clean, root-verified parent seal on this wave's domains. A close does not
+ /// change any of these, so one that fails here skips recording the reads only a snapshot keeps.
+ priv fn close_snapshot_eligible(disk_dir: str, cache: Cache, wave: Wave, link: blood_core.Product) -> bool {
+-    if disk_dir == "" || link.subject is .Group(_) { return false }
++    if disk_dir == "" { return false }
+     let .Some(cur_seal) = cache.parent else { return false }
+     cur_seal.domains == wave.domains && cur_seal.opened.state is .Clean && !cur_seal.unverified_roots
+ }
+--
+2.52.0.windows.1

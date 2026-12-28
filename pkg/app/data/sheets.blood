@@ -1,0 +1,242 @@
+/// A dataset at an hour as a table with names and keys, as commands tell it. The app never makes one: its widgets take their figures from the answers themselves.
+namespace app.data
+
+/// `columns`: their keys, that of the name among them if the dataset has names. A row has a cell for each.
+struct Sheet {
+    missing: Option<value.missing.Missing> = .None
+    population: value.missing.Population = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+    carry: Option<str> = .None
+    columns: Vec<str> = []
+    families: Vec<Family> = []
+    rows: Vec<Row> = []
+}
+struct Row { key: str, cells: Vec<Cell> }
+/// A column that stands for one part of the rows, such as one kind of aircraft. `column`: which column of the dataset has it among its parts, by its place there.
+struct Family { key: str, label: str, column: u64 }
+/// An hour of which nothing is known.
+fn Sheet.untold(why: str) -> Sheet { Sheet { missing: .Some(value.missing.Missing.whole(why)) } }
+fn Sheet.place(sheet: Sheet, key: str) -> Option<u64> { sheet.columns.find_index({ own => own == key }) }
+/// The cell of a row in a column, if the sheet has that column.
+fn Sheet.cell(sheet: Sheet, row: u64, place: Option<u64>) -> Cell { if place is .Some(at) { sheet.rows[row].cells[at].clone() } else { .Empty } }
+
+/// What the columns of a dataset are among the figures, texts, pictures, colours and lists of its answers. `At.Family`: it has no cells of its own.
+@derive(Copy, Eq)
+enum At { Figure(u64), Text(u64), Art(u64), Paint(u64), List { list: u64, optional: bool }, ModelPayload, Family }
+fn places_of(descriptor: facts.all.Descriptor) -> Vec<At> {
+    let (figures, texts, arts, paints, lists) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    let places: Vec<At> = []
+    for column in descriptor.columns {
+        if column.is_family { places.push(.Family); continue }
+        places.push(match column.kind {
+            .Figure => { figures += 1; .Figure(figures - 1) }
+            .Text => {
+                texts += 1
+                if descriptor.name == "production.produced-models" && column.key == "payload" { .ModelPayload } else { .Text(texts - 1) }
+            }
+            .Art => { arts += 1; .Art(arts - 1) }
+            .Paint => { paints += 1; .Paint(paints - 1) }
+            .List => { lists += 1; .List { list: lists - 1, optional: descriptor.name == "wars.faction-rules" && column.key == "subtitle" } }
+        })
+    }
+    places
+}
+/// The cells of a row in the columns of its dataset, without the parts. `named`: the row's place among those that names were asked for.
+fn cells_of(places: [At], answer: facts.kit.Answer, row: u64, names: facts.kit.Names, named: u64) -> Vec<Cell> {
+    let cells: Vec<Cell> = []
+    for at in 0..places.len() {
+        if places[at] is .Family { continue }
+        let cell: Cell = match places[at] {
+            .Figure(own) => if answer.is_nothing(own, row) { .Empty } else { .Figure(answer.figure(own, row)) }
+            .Text(own) => text_cell(names, own, named)
+            .Art(own) => if own < names.arts.len() && names.arts[own][named] is .Some(art) { .Word(art.handle.clone()) } else { .Empty }
+            .Paint(own) => if own < names.paints.len() && names.paints[own][named] is .Some(paint) { .Word(colour(paint)) } else { .Empty }
+            .List { list, optional } => {
+                if list >= names.lists.len() || (optional && names.lists[list][named].is_empty()) { .Empty } else { .List(names.lists[list][named].clone()) }
+            }
+            // The row's coverage and counts can change while its cached name stays the same.
+            .ModelPayload => .Word(facts.production.model_payload(answer, row))
+            .Family => .Empty
+        }
+        if answer.loose.is_empty() { cells.push(cell); continue }
+        // Rows below another one have cells of another kind than their column. They stand by row.
+        let place = answer.loose.view_of().partition_point({ own => own.row.to_u64() < row })
+        while place < answer.loose.len() && answer.loose[place].row.to_u64() == row {
+            if answer.loose[place].column.to_u64() == at {
+                cell = match answer.loose[place].holds {
+                    .Figure(number) => .Whole(number)
+                    .Text(text) => text_cell(names, text.to_u64(), named)
+                    .Said(said) => said_cell(answer.sayings[said.to_u64() - 1])
+                }
+            }
+            place += 1
+        }
+        cells.push(cell)
+    }
+    cells
+}
+/// Why a cell of such a row has no figure.
+priv fn said_cell(saying: facts.kit.Saying) -> Cell {
+    match saying.remark {
+        .NotRecorded => .Text(value.not_recorded(saying.reason))
+        .NotApplicable => .Text(value.not_applicable(saying.reason))
+        .Pending => .Text(value.pending(saying.reason))
+        .Partial | .AtLeast => .Word(saying.reason.text().to_owned())
+    }
+}
+priv fn text_cell(names: facts.kit.Names, text: u64, named: u64) -> Cell { if text < names.texts.len() && names.texts[text][named] is .Some(own) { .Text(own.clone()) } else { .Empty } }
+
+/// An answer with the names of all of its rows. `keys`: how the rows are called, `labels`: how the parts are.
+fn sheet_of(descriptor: facts.all.Descriptor, answer: facts.kit.Answer, rows: [u32], names: facts.kit.Names, keys: [str], parts: facts.kit.PartNames) -> Sheet {
+    let places = places_of(descriptor)
+    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone(), carry: answer.note.clone() }
+    for column in descriptor.columns { if !column.is_family { sheet.columns.push(column.key.clone()) } }
+    for at in 0..answer.parts.len() {
+        let part: view facts.kit.PartColumn = answer.parts[at]
+        let label: str = if at < parts.labels.len() && parts.labels[at].measured() is .Some(own) { own.text().to_owned() } else { "" }
+        sheet.columns.push(part.key.clone())
+        sheet.families.push(Family { key: part.key.clone(), label, column: part.column })
+    }
+    for named in 0..rows.len() {
+        let row = rows[named].to_u64()
+        let cells = cells_of(places, answer, row, names, named)
+        for part in answer.parts { cells.push(if answer.is_nothing(part.figures, row) { .Empty } else { .Figure(answer.figure(part.figures, row)) }) }
+        sheet.rows.push(Row { key: keys[named].clone(), cells })
+    }
+    sheet
+}
+
+/// What a value of the whole world stands under: the slot that no country has.
+const WORLD: u64 = 0
+const NOT_NAMED: str = "This chart reads no country names (world.countries), so its lines are not named."
+/// The lines of a series at an hour, a row for each, called by their numbers: `#5`, or `#5:army` where each has several measures or parts. `who_holds` names them.
+fn series_sheet(descriptor: facts.all.Descriptor, answer: facts.kit.Answer) -> Sheet {
+    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone(), carry: answer.note.clone(), columns: [NAME.clone(), PAINT.clone(), ART.clone()] }
+    for column in descriptor.columns { sheet.columns.push(column.key.clone()) }
+    for key in [SLOT, PART, KEY] { sheet.columns.push(key.clone()) }
+    if sheet.missing is .Some(_) { return sheet }
+    let is_factions = descriptor.name == FACTION_STRENGTH
+    let lines: Vec<(u64, u64)> = [(line_of(answer, row), row) for row in 0..answer.keys.len()]
+    lines.sort()
+    let measures = descriptor.columns.len()
+    let has_parts = !is_factions && (measures > 1 || lines.any({ line => line.0 >> 32 != 0 }))
+    for (line, row) in lines {
+        let (slot, part) = if has_parts { (line >> 32, line & 0xffff_ffffu64) } else { (line, 0u64) }
+        // Where a line has several measures its part is one of them, and the figure stands in that column.
+        let measure = if measures > 1 && part < measures { part } else { 0 }
+        let cells: Vec<Cell> = [.Empty for _ in sheet.columns]
+        cells[0] = .Text(if slot == WORLD { text_or(descriptor.columns[measure].label, descriptor.columns[measure].key) } else { value.not_recorded(value.Reason.of(NOT_NAMED)) })
+        cells[3 + measure] = figure_of(answer, row)
+        if !is_factions { cells[3 + measures] = .Whole(slot.to_i64()) }
+        if has_parts { cells[4 + measures] = .Whole(part.to_i64()) }
+        cells[5 + measures] = .Whole(line.to_i64())
+        sheet.rows.push(Row { key: if is_factions { "faction#$line" } else { "#$slot${if has_parts { part_text(descriptor, part) } else { "" }}" }, cells })
+    }
+    sheet
+}
+/// The number of a row's line. A row whose id is nothing is called by its slot alone.
+priv fn line_of(answer: facts.kit.Answer, row: u64) -> u64 { if answer.ids[row] is .Nothing { answer.keys[row].high } else { (answer.keys[row].high << 32) | (answer.keys[row].low & 0xffff_ffff) } }
+/// The one figure of a row, whichever column has it.
+priv fn figure_of(answer: facts.kit.Answer, row: u64) -> Cell {
+    for column in 0..answer.figures.len() { if !answer.is_nothing(column, row) { return .Figure(answer.figure(column, row)) } }
+    .Empty
+}
+priv fn text_or(text: str, other: str) -> value.Value<value.Text> { value.text_or(.Some(if text.is_empty() { other.clone() } else { text.clone() }), value.Reason.of(NOT_NAMED)) }
+/// `:army` for a part that is a measure, `:7` for any other.
+priv fn part_text(descriptor: facts.all.Descriptor, part: u64) -> str { if descriptor.shape == .Series && descriptor.columns.len() > 1 && part < descriptor.columns.len() { ":${descriptor.columns[part].key}" } else { ":$part" } }
+
+/// Whether the rows of a table are called by nothing but slots, so that `world.holders` has to say who they are.
+fn is_unnamed(descriptor: facts.all.Descriptor, sheet: Sheet) -> bool {
+    if sheet.rows.is_empty() || !descriptor.columns.any({ column => column.key == SLOT && column.kind == .Figure }) { return false }
+    let .Some(name) = sheet.place(NAME) else { return false }
+    sheet.rows.all({ row => row.cells[name] is .Empty && row.key.starts_with("#") })
+}
+
+/// A country in a slot, from when until when: a row of `world.holders`. `last`: nothing while it is there.
+struct Stay { slot: u64, tag: str, first: i64, last: Option<i64>, name: Cell, paint: Cell, art: Cell }
+/// Who held which slot. `why`: why nobody knows.
+struct Holders { stays: Vec<Stay>, why: Option<str> }
+const NO_REASON: str = "The recording gives no reason."
+const NO_NAME: str = "This recording does not hold this name."
+fn Holders.of(sheet: Sheet) -> Holders {
+    if sheet.missing is .Some(missing) { return Holders { stays: [], why: .Some(if game.text.trim(missing.why).is_empty() { NO_REASON.clone() } else { missing.why.clone() }) } }
+    let (name, paint, art) = (sheet.place(NAME), sheet.place(PAINT), sheet.place(ART))
+    let (tag, slot, first, last) = (sheet.place("tag"), sheet.place(SLOT), sheet.place("first"), sheet.place("last"))
+    let holders = Holders { stays: [], why: .None }
+    for row in 0..sheet.rows.len() {
+        let (.Some(own), .Some(from_)) = (sheet.cell(row, slot).whole(), sheet.cell(row, first).whole()) else { continue }
+        let named = sheet.cell(row, name)
+        holders.stays.push(Stay {
+            slot: own.to_u64(), tag: tag_of(sheet.cell(row, tag), sheet.rows[row].key), first: from_, last: sheet.cell(row, last).whole()
+            name: if named is .Text(_) { named } else { missing_name(NO_NAME) }, paint: sheet.cell(row, paint), art: sheet.cell(row, art)
+        })
+    }
+    holders
+}
+/// `GER` out of a cell, or out of `GER#1@43800`.
+priv fn tag_of(cell: Cell, key: str) -> str {
+    if cell is .Text(text) && text.measured() is .Some(own) { return own.text().to_owned() }
+    "${key[..std.bytes.find_byte(key, 0, key.len(), '#')]}"
+}
+priv fn missing_name(why: str) -> Cell { .Text(value.not_recorded(value.Reason.of(why))) }
+
+const TWO_NOW: str = "Two countries share this place at this hour, so its name and colour cannot be given to one of them"
+const TWO_THEN: str = "More than one country held this on that date, so it is not given to one of them."
+/// Who has a slot, or had it last: the first part of the row's key, and the name, the colour and the flag. Nothing for a slot that nobody ever had.
+struct Known { key: str, name: Cell, paint: Cell, art: Cell }
+fn Holders.known(holders: Holders, slot: u64) -> Option<Known> {
+    if holders.why is .Some(why) { return .Some(Known { key: "#$slot", name: missing_name(why), paint: .Empty, art: .Empty }) }
+    let now: Vec<u64> = [at for at in 0..holders.stays.len() if holders.stays[at].slot == slot && holders.stays[at].last is .None]
+    if now.len() == 1 { return .Some(holders.stays[now[0]].known()) }
+    if now.len() > 1 { return .Some(Known { key: "#$slot", name: missing_name(TWO_NOW), paint: .Empty, art: .Empty }) }
+    let latest: Option<i64> = .None
+    for stay in holders.stays { if stay.slot == slot && stay.last is .Some(last) { latest = .Some(std.num.max(latest ?? last, last)) } }
+    let hour = latest?
+    let then: Vec<u64> = [at for at in 0..holders.stays.len() if holders.stays[at].slot == slot && holders.stays[at].first <= hour && hour <= (holders.stays[at].last ?? std.i64.MAX)]
+    if then.is_empty() { return .None }
+    .Some(if then.len() == 1 { holders.stays[then[0]].known() } else { Known { key: "#$slot", name: missing_name(TWO_THEN), paint: .Empty, art: .Empty } })
+}
+priv fn Stay.known(stay: Stay) -> Known { Known { key: "${stay.tag}#${stay.slot}", name: stay.name.clone(), paint: stay.paint.clone(), art: stay.art.clone() } }
+
+/// Calls the rows by whoever holds their slots, `GER#1:army`. A row of a slot that nobody ever had goes, but for that of the world.
+fn who_holds(descriptor: facts.all.Descriptor, move sheet: Sheet, holders: Holders) -> Sheet {
+    let .Some(slot) = sheet.place(SLOT) else { return sheet }
+    let (name, paint, art, part) = (sheet.place(NAME), sheet.place(PAINT), sheet.place(ART), sheet.place(PART))
+    let rows = std.mem.replace(mut sheet.rows, [])
+    // The rows of a slot stand together, so it is looked up once for all of them. One or none.
+    let (looked_up, held): (i64, Vec<Known>) = (-1, [])
+    for own in move rows {
+        let row = move own
+        let .Some(number) = row.cells[slot].whole() else { continue }
+        if number < 0 { continue }
+        if number != looked_up {
+            looked_up = number
+            held.clear()
+            if holders.known(number.to_u64()) is .Some(known) { held.push(known) }
+        }
+        if held.is_empty() {
+            if number.to_u64() == WORLD { sheet.rows.push(row) }
+            continue
+        }
+        let own_part: Option<i64> = if part is .Some(at) { row.cells[at].whole() } else { .None }
+        row.key = if own_part is .Some(of) { "${held[0].key}${part_text(descriptor, of.to_u64())}" } else { held[0].key.clone() }
+        if name is .Some(at) { row.cells[at] = held[0].name.clone() }
+        if paint is .Some(at) { row.cells[at] = held[0].paint.clone() }
+        if art is .Some(at) { row.cells[at] = held[0].art.clone() }
+        sheet.rows.push(row)
+    }
+    sheet
+}
+/// Calls the rows of factions by the names that `wars.faction-names` has for them.
+fn name_factions(move sheet: Sheet, names: Sheet) -> Sheet {
+    let (.Some(name), .Some(key), of) = (sheet.place(NAME), sheet.place(KEY), names.place(NAME)) else { return sheet }
+    let why: str = if names.missing is .Some(missing) { if game.text.trim(missing.why).is_empty() { NO_REASON.clone() } else { missing.why.clone() } } else { "$FACTION_NAMES holds no name for this line at this hour." }
+    for row in mut sheet.rows {
+        let .Some(number) = row.cells[key].whole() else { continue }
+        let line = number.to_u64()
+        let own = names.rows.find_index({ held => held.key == "faction#$line" })
+        let named: Cell = if names.missing is .None && own is .Some(at) { names.cell(at, of) } else { missing_name(why) }
+        row.cells[name] = if named is .Text(_) { named } else { missing_name(NO_NAME) }
+        row.cells[key] = .Figure(.Known(value.number.Fixed.count(line)))
+    }
+    sheet
+}

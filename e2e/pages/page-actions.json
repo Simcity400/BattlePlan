@@ -1,0 +1,22 @@
+{
+ "about": "The menu of the first page in the sidebar and renaming in place",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "Mine", "--no-settle"],
+  ["app", "page", "Mine", "--add", "factories/race", "--timeout", "120"],
+  {"keep": "page"},
+  ["app", "click", "Mine", "--role", "button", "--button", "secondary"],
+  {"keep": "own-page"},
+  ["app", "click", "Rename Page"],
+  {"keep": "renaming"},
+  ["app", "key", "Escape"],
+  ["app", "click", "Campaign Overview", "--role", "button", "--button", "secondary"],
+  {"keep": "first-page"},
+  ["app", "key", "Escape"],
+  ["app", "page", "--new", "Empty", "--no-settle"],
+  {"keep": "empty-page"}
+ ]
+}

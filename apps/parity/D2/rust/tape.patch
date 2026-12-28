@@ -1,0 +1,551 @@
+diff --git a/crates/app-kit/src/draw_pass.rs b/crates/app-kit/src/draw_pass.rs
+index ff3d9a05f7..c87693f497 100644
+--- a/crates/app-kit/src/draw_pass.rs
++++ b/crates/app-kit/src/draw_pass.rs
+@@ -381,7 +381,9 @@ pub fn encode_frame(
+                 for renderer in &mut renderers {
+                     renderer.mark_external_dirty(dirty);
+                 }
+-                pass.render(device, queue, encoder, &view, size, Some(clip));
++                if !scene_render::tape::is_on() {
++                    pass.render(device, queue, encoder, &view, size, Some(clip));
++                }
+                 drawn.push(Drawn::Map(clip));
+             }
+             Layer::Sprite { pass, .. } => {
+@@ -389,12 +391,16 @@ pub fn encode_frame(
+                 for renderer in &mut renderers {
+                     renderer.mark_external_dirty(dirty);
+                 }
+-                pass.render(device, queue, encoder, &view, size, Some(clip));
++                if !scene_render::tape::is_on() {
++                    pass.render(device, queue, encoder, &view, size, Some(clip));
++                }
+                 drawn.push(Drawn::Sprite(clip));
+             }
+             Layer::ChromeBase => {
+                 if let Some(Layer::Chrome(pass)) = &mut chrome {
+-                    pass.render_base(encoder, &view);
++                    if !scene_render::tape::is_on() {
++                        pass.render_base(encoder, &view);
++                    }
+                     drawn.push(Drawn::ChromeBase);
+                 }
+             }
+@@ -404,13 +410,41 @@ pub fn encode_frame(
+     if let Some(Layer::Chrome(pass)) = chrome
+         && let Some(clip) = PixelClip::full(size)
+     {
+-        pass.render(device, queue, encoder, &view, size, Some(clip));
++        if !scene_render::tape::is_on() {
++            pass.render(device, queue, encoder, &view, size, Some(clip));
++        }
+         drawn.push(Drawn::Chrome);
+     }
+ 
++    tell(size, canvas_clear.filter(|_| !base_clears), &drawn, &renderers, base_clears);
+     Ok(EncodedDraw { frame: target.frame, size, layout: target.layout, extra_buffers, drawn, map_passes_drawn, map_passes_clipped_out })
+ }
+ 
++fn tell(size: [u32; 2], clear: Option<scene_style::Colour>, drawn: &[Drawn], renderers: &[&mut scene_render::Renderer], backdrop: bool) {
++    use scene_render::tape::Step;
++    if !scene_render::tape::is_on() {
++        return;
++    }
++    let area = |clip: &PixelClip| [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height];
++    let id = |renderer: &usize| renderers[*renderer].tape_id();
++    let steps: Vec<Step<'_>> = drawn
++        .iter()
++        .enumerate()
++        .map(|(at, step)| match step {
++            Drawn::Backdrop { renderer } => Step::Backdrop(id(renderer)),
++            Drawn::Page { renderer, clip } => Step::Page(id(renderer), area(clip)),
++            Drawn::Above { renderer } => Step::Above(id(renderer)),
++            Drawn::Overlay { renderer } => Step::Overlay(id(renderer)),
++            Drawn::Scene { renderer, widgets: None, .. } => Step::Scene(id(renderer), backdrop && at == 0),
++            Drawn::Scene { renderer, widgets: Some(widgets), clip } => Step::Widgets(id(renderer), area(clip), widgets),
++            Drawn::Map(clip) | Drawn::Sprite(clip) => Step::Foreign(area(clip), 0),
++            Drawn::ChromeBase | Drawn::Chrome => Step::Foreign([0, 0, size[0], size[1]], 0),
++        })
++        .collect();
++    let clear = clear.map(|colour| if colour.alpha <= 0.0 { [0; 4] } else { [colour.srgb.r, colour.srgb.g, colour.srgb.b, 255] });
++    scene_render::tape::frame(size, clear, &steps);
++}
++
+ pub struct GpuFrameTimer {
+     set: wgpu::QuerySet,
+     resolve: wgpu::Buffer,
+@@ -518,6 +552,7 @@ pub fn draw_frame_timed(
+         t.end(&mut encoder);
+     }
+     let submission = queue.submit(start_cmd.into_iter().chain(encoded.extra_buffers).chain([encoder.finish()]));
++    scene_render::tape::pixels(device, queue, target.texture);
+     Ok(DrawReceipt {
+         frame: encoded.frame,
+         size: encoded.size,
+@@ -541,6 +576,7 @@ pub fn draw_and_submit_readback(
+     let prepared = slot.encode_texture_copy(&mut encoder, target.texture)?;
+     let submission = queue.submit(encoded.extra_buffers.into_iter().chain([encoder.finish()]));
+     let token = slot.begin_map_after_submit(prepared, Some(submission.clone()), encoded.frame)?;
++    scene_render::tape::pixels(device, queue, target.texture);
+     let receipt = DrawReceipt {
+         frame: encoded.frame,
+         size: encoded.size,
+diff --git a/crates/scene-render/src/backdrop.rs b/crates/scene-render/src/backdrop.rs
+index b2edef1759..063d0f5c96 100644
+--- a/crates/scene-render/src/backdrop.rs
++++ b/crates/scene-render/src/backdrop.rs
+@@ -119,6 +119,10 @@ impl BlurShape {
+         BlurShape { sigma: s, octaves: octaves.min(MAX_OCTAVES) }
+     }
+ 
++    pub fn reference_passes(self) -> Vec<u32> {
++        bytemuck::cast_slice(&self.passes()).to_vec()
++    }
++
+     fn passes(self) -> [PassGpu; 2] {
+         let step = (1u32 << self.octaves) as f32;
+         let chain = if self.octaves == 0 { 0.0 } else { 0.6 * step };
+diff --git a/crates/scene-render/src/lib.rs b/crates/scene-render/src/lib.rs
+index 2e945c6e72..a6ef359ee0 100644
+--- a/crates/scene-render/src/lib.rs
++++ b/crates/scene-render/src/lib.rs
+@@ -4,6 +4,7 @@ mod backdrop;
+ mod gpu;
+ mod lens;
+ mod plates;
++pub mod tape;
+ 
+ pub use apply::Buffer;
+ pub(crate) use apply::PatchError;
+@@ -641,10 +642,12 @@ impl Renderer {
+                 mapped_at_creation: false,
+             })
+         };
++        let id = NEXT_RENDERER.fetch_add(1, Ordering::Relaxed);
++        tape::write(b"rend", tape::Line::default().u32(id));
+         let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: Vec::new() });
+         let page_uniform = band_uniform();
+         Ok(Renderer {
+-            id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
++            id,
+             limits,
+             lens: [0; 4],
+             glyph_layers,
+@@ -707,6 +710,10 @@ impl Renderer {
+         })
+     }
+ 
++    pub fn tape_id(&self) -> u32 {
++        self.id
++    }
++
+     pub fn format(&self) -> wgpu::TextureFormat {
+         self.format
+     }
+@@ -753,7 +760,9 @@ impl Renderer {
+         if placement.layer == Layer::Page {
+             self.mark_page_dirty(placement.rect);
+         }
+-        Ok(WidgetId { renderer: self.id, index: index as u32, generation: self.widgets[index].generation })
++        let id = WidgetId { renderer: self.id, index: index as u32, generation: self.widgets[index].generation };
++        tape::placed(b"addw", id, &placement);
++        Ok(id)
+     }
+ 
+     fn live(&self, id: WidgetId) -> Result<usize, RenderError> {
+@@ -768,6 +777,7 @@ impl Renderer {
+ 
+     pub fn raise(&mut self, id: WidgetId) -> Result<(), RenderError> {
+         let i = self.live(id)?;
++        tape::write(b"rais", tape::Line::default().widget(id));
+         if let Some(k) = self.paint.iter().position(|&p| p == id.index) {
+             self.paint.remove(k);
+             self.paint.push(id.index);
+@@ -793,6 +803,7 @@ impl Renderer {
+             return;
+         }
+         self.clock = seconds;
++        tape::write(b"cloc", tape::Line::default().u32(self.id).f64(seconds));
+         for (generation, waves) in self.gens.iter_mut().zip(self.waves) {
+             if waves > 0 {
+                 *generation += 1;
+@@ -812,6 +823,7 @@ impl Renderer {
+         let i = self.live(id)?;
+         let old = self.widgets[i].widget.as_ref().expect("live widget").placement;
+         if old != placement {
++            tape::placed(b"plac", id, &placement);
+             let w = self.widgets[i].widget.as_mut().expect("live widget");
+             self.gens[old.layer.band()] += 1;
+             self.gens[placement.layer.band()] += 1;
+@@ -835,6 +847,7 @@ impl Renderer {
+         let changed = {
+             let w = self.widgets[i].widget.as_mut().expect("live widget");
+             if w.fade.to_bits() != fade.to_bits() {
++                tape::write(b"fade", tape::Line::default().widget(id).f32(fade));
+                 w.fade = fade;
+                 self.table_dirty = true;
+                 self.gens[w.placement.layer.band()] += 1;
+@@ -858,6 +871,7 @@ impl Renderer {
+             return Ok(());
+         }
+         w.clip = clip;
++        tape::write(b"clip", tape::Line::default().widget(id).u32(u32::from(clip.is_some())).rect(clip.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))));
+         self.table_dirty = true;
+         let placement = w.placement;
+         self.gens[placement.layer.band()] += 1;
+@@ -869,6 +883,7 @@ impl Renderer {
+ 
+     pub fn remove_widget(&mut self, id: WidgetId) -> Result<(), RenderError> {
+         let i = self.live(id)?;
++        tape::write(b"remv", tape::Line::default().widget(id));
+         let e = &mut self.widgets[i];
+         let w = e.widget.take().expect("live widget");
+         match e.generation.checked_add(1) {
+@@ -895,6 +910,7 @@ impl Renderer {
+     pub fn set_tier(&mut self, tier: GlassTier) {
+         if self.tier != tier {
+             self.tier = tier;
++            tape::write(b"tier", tape::Line::default().u32(self.id).u32(tier as u32));
+             self.backdrop_gen += 1;
+         }
+     }
+@@ -911,6 +927,9 @@ impl Renderer {
+     }
+ 
+     pub fn set_backdrop(&mut self, spec: BackdropSpec) {
++        if tape::is_on() {
++            tape::backdrop(self.id, &spec);
++        }
+         if self.backdrop.set(spec) {
+             self.backdrop_gen += 1;
+         }
+@@ -925,6 +944,12 @@ impl Renderer {
+             let lab = c.oklab();
+             self.ramp_data[base + 1 + i] = [lab[0], lab[1], lab[2], 1.0];
+         }
++        let mut line = tape::Line::default();
++        line.u32(self.id).u32(u32::from(id.0)).u32(n as u32);
++        for c in &steps[..n] {
++            line.u32(u32::from_le_bytes([c.srgb.r, c.srgb.g, c.srgb.b, 0])).f32(c.alpha);
++        }
++        tape::write(b"ramp", &line);
+         self.ramps_dirty = true;
+         self.ramps_known[usize::from(id.0)] = true;
+         self.backdrop_gen += 1;
+@@ -954,6 +979,9 @@ impl Renderer {
+             return Err(ArtError::IdBeyondTable { id: id.0, limit });
+         }
+         self.backdrop_gen += 1;
++        if tape::is_on() {
++            tape::write(b"artw", tape::Line::default().u32(self.id).u32(id.0).u32(width).u32(height).bytes(name.as_bytes()).bytes(rgba));
++        }
+         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
+     }
+ 
+@@ -970,6 +998,12 @@ impl Renderer {
+             self.art.release(id.0);
+         }
+         if !released.is_empty() {
++            let mut line = tape::Line::default();
++            line.u32(self.id).u32(released.len() as u32);
++            for id in &released {
++                line.u32(id.0);
++            }
++            tape::write(b"arto", &line);
+             self.backdrop_gen += 1;
+         }
+         released
+@@ -1039,6 +1073,10 @@ impl Renderer {
+             let known = Known { glyphs: &glyphs, glyph_limit: self.limits.storage(size_of::<GlyphGpu>() as u64) / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known, lenses: &self.lenses_known };
+             apply::validate(&w.mirror, patch, &known)?;
+         }
++        if tape::is_on() {
++            tape::glyphs(&self.text);
++            tape::patch(id, patch);
++        }
+         for k in 0..4 {
+             self.lens[k] = self.lens[k] - before[k] + after[k];
+         }
+@@ -1917,6 +1955,16 @@ impl Renderer {
+     }
+ }
+ 
++pub fn reference_regions(rects: Vec<(Rect, f32)>, size: (u32, u32)) -> Vec<([u32; 4], [f32; 2])> {
++    regions(rects, size).into_iter().map(|region| (region.rect, region.sigma)).collect()
++}
++
++pub fn reference_blur(sigma: f32, texel: f32) -> Vec<u32> {
++    let shape = BlurShape::of(sigma, texel, false);
++    let passes = shape.reference_passes();
++    [shape.sigma.to_bits(), shape.octaves].into_iter().chain(passes).collect()
++}
++
+ fn rect_to_px(r: Rect) -> Option<[u32; 4]> {
+     if !r.x0.is_finite() || !r.y0.is_finite() || !r.x1.is_finite() || !r.y1.is_finite() {
+         return None;
+diff --git a/crates/scene-render/src/tape.rs b/crates/scene-render/src/tape.rs
+new file mode 100644
+index 0000000000..04809b2e71
+--- /dev/null
++++ b/crates/scene-render/src/tape.rs
+@@ -0,0 +1,241 @@
++use crate::backdrop::{BackdropImage, BackdropSpec};
++use crate::{Placement, WidgetId};
++use scene_marks::{Color, Patch, Rect, Run};
++use std::fs::File;
++use std::io::{BufWriter, Write};
++use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
++
++pub struct Tape {
++    out: BufWriter<File>,
++    glyphs: u32,
++    last: Vec<u8>,
++}
++
++pub const ENVIRONMENT: &str = "BATTLEPLAN_REFERENCE_CARD";
++
++fn held() -> Option<&'static Mutex<Tape>> {
++    static TAPE: OnceLock<Option<Mutex<Tape>>> = OnceLock::new();
++    TAPE.get_or_init(|| {
++        let path = std::env::var_os(ENVIRONMENT).filter(|path| !path.is_empty())?;
++        let file = File::options().append(true).create(true).open(path).expect("the tape can be written");
++        Some(Mutex::new(Tape { out: BufWriter::with_capacity(1 << 20, file), glyphs: 0, last: Vec::new() }))
++    })
++    .as_ref()
++}
++
++fn lock() -> Option<MutexGuard<'static, Tape>> {
++    held().map(|tape| tape.lock().unwrap_or_else(PoisonError::into_inner))
++}
++
++pub fn is_on() -> bool {
++    held().is_some()
++}
++
++#[derive(Default)]
++pub struct Line(Vec<u8>);
++
++impl Line {
++    pub fn u32(&mut self, value: u32) -> &mut Self {
++        self.0.extend(value.to_le_bytes());
++        self
++    }
++    pub fn f32(&mut self, value: f32) -> &mut Self {
++        self.u32(value.to_bits())
++    }
++    pub fn f64(&mut self, value: f64) -> &mut Self {
++        self.0.extend(value.to_le_bytes());
++        self
++    }
++    pub fn floats(&mut self, values: &[f32]) -> &mut Self {
++        for value in values {
++            self.f32(*value);
++        }
++        self
++    }
++    pub fn rect(&mut self, r: Rect) -> &mut Self {
++        self.floats(&[r.x0, r.y0, r.x1, r.y1])
++    }
++    pub fn colour(&mut self, c: Color) -> &mut Self {
++        self.u32(c.0)
++    }
++    pub fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
++        self.u32(bytes.len() as u32);
++        self.0.extend(bytes);
++        self
++    }
++    pub fn maybe(&mut self, value: Option<u32>) -> &mut Self {
++        self.u32(u32::from(value.is_some())).u32(value.unwrap_or(0))
++    }
++    pub fn widget(&mut self, id: WidgetId) -> &mut Self {
++        self.u32(id.renderer).u32(id.index)
++    }
++    fn runs(&mut self, runs: &[Run], values: &[u8]) -> &mut Self {
++        self.u32(runs.len() as u32);
++        for run in runs {
++            self.u32(run.first).u32(run.count);
++        }
++        self.bytes(values)
++    }
++    fn image(&mut self, image: Option<&BackdropImage>) -> &mut Self {
++        self.u32(u32::from(image.is_some()));
++        if let Some(image) = image {
++            self.bytes(image.name.as_bytes()).u32(image.size[0]).u32(image.size[1]).f32(image.dim).f32(image.blur).bytes(&image.rgba);
++        }
++        self
++    }
++}
++
++pub fn write(name: &[u8; 4], line: &Line) {
++    if let Some(mut tape) = lock() {
++        put(&mut tape, name, &line.0);
++    }
++}
++
++fn put(tape: &mut Tape, name: &[u8; 4], bytes: &[u8]) {
++    tape.out.write_all(name).and_then(|()| tape.out.write_all(&(bytes.len() as u32).to_le_bytes())).and_then(|()| tape.out.write_all(bytes)).expect("the tape can be written");
++}
++
++pub fn placed(name: &[u8; 4], id: WidgetId, placement: &Placement) {
++    if is_on() {
++        let mut line = Line::default();
++        line.widget(id).rect(placement.rect).u32(placement.layer.band() as u32);
++        write(name, &line);
++    }
++}
++
++pub fn glyphs(text: &scene_text::TextSystem) {
++    if let Some(mut tape) = lock() {
++        let keys = text.keys_from(tape.glyphs);
++        let Some(last) = keys.last() else { return };
++        let mut line = Line::default();
++        line.u32(keys.len() as u32);
++        for key in &keys {
++            for value in key {
++                line.u32(*value);
++            }
++        }
++        tape.glyphs = last[0] + 1;
++        put(&mut tape, b"glyf", &line.0);
++    }
++}
++
++pub fn backdrop(renderer: u32, spec: &BackdropSpec) {
++    let mut line = Line::default();
++    line.u32(renderer).colour(spec.canvas).u32(spec.lights.len() as u32);
++    for light in &spec.lights {
++        line.floats(&light.rect).colour(light.color);
++    }
++    line.u32(u32::from(spec.lit)).f32(spec.light_blur).f32(spec.saturation).u32(u32::from(spec.pattern.is_some()));
++    if let Some(pattern) = &spec.pattern {
++        line.u32(pattern.kind as u32).colour(pattern.ink).f32(pattern.scale);
++    }
++    line.image(spec.image.as_ref()).u32(u32::from(spec.main.is_some()));
++    if let Some(main) = &spec.main {
++        line.floats(&main.rect).u32(u32::from(main.lit)).image(main.image.as_ref());
++    }
++    write(b"grnd", &line);
++}
++
++pub fn patch(id: WidgetId, patch: &Patch) {
++    let mut line = Line::default();
++    line.widget(id).maybe(patch.pool_len).runs(&patch.record_runs, bytemuck::cast_slice(&patch.records));
++    line.maybe(patch.order_len).runs(&patch.order_runs, bytemuck::cast_slice(&patch.order));
++    line.maybe(patch.slot_len).runs(&patch.slot_runs, bytemuck::cast_slice(&patch.slots));
++    line.u32(u32::from(patch.clips.is_some()));
++    if let Some(clips) = &patch.clips {
++        line.u32(clips.len() as u32);
++        for clip in clips {
++            line.rect(*clip);
++        }
++    }
++    line.u32(u32::from(patch.widget.is_some()));
++    if let Some(widget) = &patch.widget {
++        line.f32(widget.fraction).f32(widget.opacity);
++    }
++    write(b"ptch", &line);
++}
++
++#[derive(Clone, Copy)]
++pub enum Step<'a> {
++    Backdrop(u32),
++    Page(u32, [u32; 4]),
++    Above(u32),
++    Overlay(u32),
++    Scene(u32, bool),
++    Widgets(u32, [u32; 4], &'a [WidgetId]),
++    Foreign([u32; 4], u32),
++}
++
++pub fn frame(size: [u32; 2], clear: Option<[u8; 4]>, steps: &[Step<'_>]) {
++    let mut line = Line::default();
++    line.u32(size[0]).u32(size[1]).u32(u32::from(clear.is_some())).u32(u32::from_le_bytes(clear.unwrap_or_default())).u32(steps.len() as u32);
++    for step in steps {
++        let (kind, renderer, area, widgets): (u32, u32, [u32; 4], &[WidgetId]) = match *step {
++            Step::Backdrop(renderer) => (0, renderer, [0; 4], &[]),
++            Step::Page(renderer, area) => (1, renderer, area, &[]),
++            Step::Above(renderer) => (2, renderer, [0; 4], &[]),
++            Step::Overlay(renderer) => (3, renderer, [0; 4], &[]),
++            Step::Scene(renderer, false) => (4, renderer, [0; 4], &[]),
++            Step::Scene(renderer, true) => (5, renderer, [0; 4], &[]),
++            Step::Widgets(renderer, area, widgets) => (6, renderer, area, widgets),
++            Step::Foreign(area, colour) => (7, colour, area, &[]),
++        };
++        line.u32(kind).u32(renderer);
++        for edge in area {
++            line.u32(edge);
++        }
++        line.u32(widgets.len() as u32);
++        for widget in widgets {
++            line.u32(widget.index);
++        }
++    }
++    write(b"fram", &line);
++}
++
++pub fn pixels(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
++    if !is_on() {
++        return;
++    }
++    let (width, height) = (texture.width(), texture.height());
++    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
++    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row) * u64::from(height), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
++    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
++    encoder.copy_texture_to_buffer(
++        texture.as_image_copy(),
++        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
++        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
++    );
++    queue.submit([encoder.finish()]);
++    let (told, heard) = std::sync::mpsc::channel();
++    buffer.slice(..).map_async(wgpu::MapMode::Read, move |done| told.send(done).expect("somebody listens"));
++    device.poll(wgpu::PollType::wait_indefinitely()).expect("the card finishes");
++    heard.recv().expect("an answer").expect("the picture can be read");
++    let view = buffer.slice(..).get_mapped_range().expect("the picture is there");
++    let now: Vec<u8> = view.chunks(row as usize).flat_map(|line| &line[..width as usize * 4]).copied().collect();
++    drop(view);
++    let Some(mut tape) = lock() else { return };
++    if tape.last.len() != now.len() {
++        tape.last = vec![0; now.len()];
++    }
++    let mut line = Line::default();
++    line.u32(width).u32(height).u32(u32::from(texture.format() == wgpu::TextureFormat::Bgra8Unorm));
++    let last = std::mem::take(&mut tape.last);
++    let same = |at: usize| last[at * 4..at * 4 + 4] == now[at * 4..at * 4 + 4];
++    let count = now.len() / 4;
++    let mut at = 0;
++    while at < count {
++        let from = at;
++        while at < count && same(at) {
++            at += 1;
++        }
++        let changed = at;
++        while at < count && !same(at) {
++            at += 1;
++        }
++        line.u32((changed - from) as u32).u32((at - changed) as u32);
++        line.0.extend(&now[changed * 4..at * 4]);
++    }
++    tape.last = now;
++    put(&mut tape, b"pixl", &line.0);
++    tape.out.flush().expect("the tape can be written");
++}
+diff --git a/crates/scene-text/src/lib.rs b/crates/scene-text/src/lib.rs
+index 06d8307b72..daac6dfefa 100644
+--- a/crates/scene-text/src/lib.rs
++++ b/crates/scene-text/src/lib.rs
+@@ -274,6 +274,13 @@ impl TextSystem {
+         self.read().keys.len()
+     }
+ 
++    pub fn keys_from(&self, first: u32) -> Vec<[u32; 5]> {
++        let inner = self.read();
++        let mut keys: Vec<[u32; 5]> = inner.keys.iter().filter(|(id, _)| **id >= first).map(|(id, key)| [*id, u32::from(key.face), key.glyph, key.size_q, u32::from(key.weight_q)]).collect();
++        keys.sort_unstable();
++        keys
++    }
++
+     pub fn glyphs(&self) -> GlyphIds<'_> {
+         GlyphIds(self.read())
+     }

@@ -1,0 +1,455 @@
+/// The page of the naval simulator: its toolbar, both sides, the conditions, the board with the battle, the eight editors, the search for a better fleet, battles beside each other and every number.
+/// Unit NS11 writes it, after pull request #2060. What it shows is the state of `settings.simulator`; what the user does goes back there as wishes. The game's window of the battle lies in a room that the page
+/// leaves for it (`stage_place`), and `map.windows.simulated` draws it.
+///
+/// One `SimulatorPage` for the main window. Its turn, in the order of `app.turn`:
+///
+///     surfaces.hear(told, layers, mut router, now); surfaces.overhear(events, router)
+///     page.hear(mut surfaces, given, look, now, mut wishes)                 // carry the wishes out before `show`
+///     surfaces.begin(look, window, now, dt)
+///     page.show(mut surfaces, given, look, bars.page_area())
+///     surfaces.finish(layers, mut router, mut told)
+///     let place = stage_place(surfaces, router, look.scale)                 // for `Theatre.point`
+///     surfaces.build(..); surfaces.send(..)?
+///     surfaces.steps(.Page, mut steps); ..the battle window, `Theatre.paint`..; surfaces.steps(.Over, mut steps); ..its tooltip, `Theatre.paint_tip`..
+///
+/// `hear` and `show` are called in every turn, also while another page is open: they look at `App.page` themselves. The page is a surface of `app.menus`: it is built and laid out only when its stamp is another
+/// one, and nothing of it is built in a frame in which nothing changed. The times are what a call may cost on 4 cores; nobody has measured one.
+///
+/// `acts` has what its controls do, `parts` what it is put together from; each tab and each editor has a file of its own.
+namespace app.simulator
+
+/// What the page is shown for, beside the state of the app. All of it is lent, so filling it takes no memory.
+///
+/// `stage`, `stage_version`: what stands where the game's window belongs, `theatre.stage()` and `theatre.version()`. `is_on_order`: a click there now orders the user's side out, `theatre.disengages()`. Without a
+/// theatre, as in a test, the three stay as they are and a wheel turns in the window's place.
+///
+///     let given = app.simulator.Given { app: state, stage: theatre.stage(), stage_version: theatre.version(), is_on_order: theatre.disengages() }
+///
+/// Make it anew for `show`: the wishes of `hear` have changed the state.
+pub struct Given {
+    pub app: view settings.app.App
+    pub stage: map.windows.simulated.Stage = .Setting
+    pub stage_version: u64 = 0
+    pub is_on_order: bool = false
+}
+
+/// How much the layout before says of the next one: the height of the bar with the conditions, below which the columns begin, and the width of the track with the hours, on which ships that sank are pinned.
+@derive(Copy, Eq)
+struct Measured { bar: f32 = 0.0f32, track: f32 = 0.0f32 }
+/// How often the page is laid out in one turn until these two hold still. Another height of the bar changes neither of them, so the second time is the last.
+priv const PASSES: u64 = 3
+
+/// What the page remembers beside the state, for as long as the app runs, also while another page is open: the battle that is being played, what is unfolded, the class and the kind of numbers under Advanced, the start
+/// year and the task forces that are being chosen, what is typed in a name, a code or a search. None of it is saved.
+pub struct SimulatorPage {
+    /// What the controls of the page do, and those of the menu that is open.
+    acts: app.menus.Acts<Act>
+    menu_acts: app.menus.Acts<Act>
+    /// A menu is being built, not the page.
+    is_in_menu: bool = false
+    /// Rises when a control was used, so that the build reads anew what is remembered here.
+    touched: u64 = 0
+    /// Since when the hour is shown of a battle that is played, how long one is shown, and whether it can be seen now.
+    playing: Option<f64> = .None
+    pace: f64 = 0.0f64
+    is_watched: bool = false
+    /// What is unfolded other than at first.
+    folded: Vec<draw.marks.Key> = []
+    /// What is looked for in each search. A surface forgets it when it closes, so these are put into it when it comes back: `refills`, each with its surface.
+    texts: Vec<(draw.marks.Key, str)> = []
+    refills: Vec<(draw.marks.Key, draw.marks.Key)> = []
+    /// The field that is being written in, with what stands in it.
+    typing: Option<(draw.marks.Key, str)> = .None
+    battle_name: Option<str> = .None
+    code: str = ""
+    has_every_battle: bool = false
+    fleets: [FleetChoice; 2]
+    numbers: Numbers = .Ships
+    class: Option<(u64, u64)> = .None
+    measured: Measured = Measured {}
+    is_settling: bool = false
+    // Worked out from the state, and which editions it was worked out from.
+    sides: Vec<SideSums> = []
+    sides_of: Option<(u64, u64, [u64; 2])> = .None
+    differences: Vec<naval.setup.Difference> = []
+    differences_of: Option<(u64, u64)> = .None
+}
+pub fn SimulatorPage.new() -> SimulatorPage { SimulatorPage { acts: app.menus.Acts.new<Act>(), menu_acts: app.menus.Acts.new<Act>(), fleets: [FleetChoice {}, FleetChoice {}] } }
+
+/// The state of the page, lent for a build. `playhead`: the branch and the hour of the recording that is open. `names`: those of both sides.
+struct Desk { sim: view settings.simulator.Simulator, catalogue: view naval.setup.Catalogue, setup: view naval.setup.Setup, names: [str; 2], playhead: Option<(u64, i32)>, stage: map.windows.simulated.Stage, scale: f32 }
+/// Nothing as long as the game's ships are not read.
+fn Desk.of(given: Given, scale: f32) -> Option<Desk> from { given } {
+    let sim = given.app.simulator()
+    let known = sim.catalogue()
+    let .Some(catalogue) = known else { return .None }
+    let setup = sim.setup()
+    let names = [naval.setup.wording.side_name(setup.sides[0], known), naval.setup.wording.side_name(setup.sides[1], known)]
+    .Some(Desk { sim, catalogue, setup, names, playhead: playhead_of(given), stage: given.stage, scale })
+}
+priv fn playhead_of(given: Given) -> Option<(u64, i32)> { if given.app.sample() is .Some(sample) { .Some((sample.branch, sample.hour())) } else { .None } }
+/// The name of a country, empty for one that the game does not have.
+fn Desk.country(desk: Desk, tag: str) -> str {
+    for own in desk.catalogue.countries { if own.tag == tag { return own.name.clone() } }
+    ""
+}
+
+// What the page remembers.
+
+fn SimulatorPage.is_unfolded(page: SimulatorPage, key: draw.marks.Key, at_first: bool) -> bool { page.folded.contains(key) != at_first }
+priv fn SimulatorPage.text_of(page: SimulatorPage, key: draw.marks.Key) -> str {
+    for own in page.texts { if own.0 == key { return own.1.clone() } }
+    ""
+}
+priv fn SimulatorPage.keep_text(mut page: SimulatorPage, key: draw.marks.Key, text: str) {
+    if page.texts.find_index({ own => own.0 == key }) is .Some(at) { page.texts[at].1 = text.clone() } else { page.texts.push((key, text.clone())) }
+}
+/// What is looked for in a search, as names are compared with it.
+fn SimulatorPage.wanted_in(page: SimulatorPage, key: draw.marks.Key) -> str { game.text.lower(game.text.trim(page.text_of(key)).to_owned()) }
+/// A search of the page or of a menu, `of` being the surface that it stands in. Answers what is looked for.
+fn SimulatorPage.search(mut page: SimulatorPage, mut m: app.menus.Menu, of: SimulatorSurface, key: draw.marks.Key, label: str) -> str {
+    let written = m.text_in(key)
+    // An empty one that was not empty before is one that has just come back.
+    if !written.is_empty() { page.keep_text(key, written) } else if !page.text_of(key).is_empty() { page.refills.push((of.key(), key)) }
+    let _ = m.search(key, app.menus.Search { name: label.clone(), placeholder: label.clone() })
+    page.wanted_in(key)
+}
+/// Puts what was looked for back into the searches of a surface. Answers whether it has to be built again.
+priv fn SimulatorPage.refill(mut page: SimulatorPage, mut s: app.menus.Surfaces, surface: draw.marks.Key) -> bool {
+    let is_any = false
+    for own in page.refills {
+        if own.0 != surface { continue }
+        s.set_text(surface, own.1, page.text_of(own.1))
+        is_any = true
+    }
+    page.refills.retain { own => own.0 != surface }
+    is_any
+}
+/// A field for a number with five digits after the point. As long as it can't be read as one it is marked.
+fn SimulatorPage.typed(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, number: i64) needs { draw.text.Measure } {
+    let shown = naval.setup.wording.fixed(number)
+    let written = shown.clone()
+    if page.typing is .Some(own) { if own.0 == key { written = own.1.clone() } }
+    let refused: Option<str> = if naval.setup.wording.parsed(written) is .None { .Some("") } else { .None }
+    m.boxed(ui.flex.Style { width: .Px(m.kit.c.simulator_field_width), ..ui.flex.row(0.0) }, { mut m => { let _ = m.field(key, app.menus.Field { name: label.clone(), saved: shown.clone(), refused: refused.clone() }) } })
+}
+
+// What was done.
+
+priv fn is_here(state: settings.app.App) -> bool { state.page() is .Simulator }
+/// Takes what was done on the page and in its menus, after `Surfaces.hear`, and says in `wishes` what follows, as `.App(.Simulator(event))`; `.App(.Go(.Settings(.Folders)))` and `.ShowDetail` where something
+/// failed. Also what comes by itself: the next hour of a battle that is played, and `List` when a menu with recorded fleets or battles is open and its list is that of another hour.
+///
+/// Another page is open: some ns. Nothing was done: 0.5 us, no memory. A change of the battle copies the setup once, as in Rust, and a slider that is pulled says one in every frame; what the state does with it stands in
+/// `settings.simulator`.
+pub fn SimulatorPage.hear(mut page: SimulatorPage, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    if !is_here(given.app) {
+        page.is_watched = false
+        page.typing = .None
+        return
+    }
+    page.pace = look.tokens.motion.overlay_in.seconds().to_f64().max(std.f64.EPSILON)
+    let said = Said {}
+    page.play_on(given, now, mut said)
+    let heard = s.heard(SimulatorSurface.Page.key())
+    for at in 0..heard.len() { page.heard(heard[at], false, mut s, given, now, at + 1 == heard.len(), mut said) }
+    for menu in MENUS { for one in s.heard(menu.key()) { page.heard(one, true, mut s, given, now, true, mut said) } }
+    page.ask_for_list(s, given, mut said)
+    for wish in move said.wishes { wishes.push(wish) }
+}
+/// Something that was heard on the page, or in a menu of it.
+priv fn SimulatorPage.heard(mut page: SimulatorPage, one: app.menus.Heard, is_in_menu: bool, mut s: app.menus.Surfaces, given: Given, now: f64, is_last: bool, mut said: Said) {
+    if one is .Wrote { key, text } {
+        page.typing = .Some((key, text.clone()))
+        if page.texts.any({ own => own.0 == key }) { page.keep_text(key, text) }
+    }
+    if one is .Left { .. } { page.typing = .None }
+    let found = if is_in_menu { page.menu_acts.of(one) } else { page.acts.of(one) }
+    let .Some(own) = found else { return }
+    let act = own.to_owned()
+    page.touched += 1
+    page.take(act, one, mut s, given, now, is_last, mut said)
+}
+/// The next hour of a battle that is played, when the last one was shown long enough. It goes on only while it can be seen.
+priv fn SimulatorPage.play_on(mut page: SimulatorPage, given: Given, now: f64, mut said: Said) {
+    let sim = given.app.simulator()
+    let count: u64 = if watched(sim) is .Some(report) { report.hours.len() } else { 0 }
+    page.is_watched = count > 0
+    let .Some(since) = page.playing else { return }
+    if count == 0 || now - since < page.pace { return }
+    let shown = hour_shown(sim, count)
+    if shown + 1 >= count {
+        page.playing = .None
+        page.touched += 1
+        return
+    }
+    page.playing = .Some(now)
+    said.event(.Hour(.Some(shown + 1)))
+}
+/// Asks for the fleets and battles of the hour that is shown while a menu lists them.
+priv fn SimulatorPage.ask_for_list(page: SimulatorPage, s: app.menus.Surfaces, given: Given, mut said: Said) {
+    let is_listed = s.is_open(SimulatorSurface.Battles.key())
+    for side: u64 in 0..2 { if !page.fleets[side].is_from_game && s.is_open(SimulatorSurface.Fleet(side.to_u8()).key()) { is_listed = true } }
+    if !is_listed { return }
+    let sim = given.app.simulator()
+    let .Some(playhead) = playhead_of(given) else { return }
+    if sim.catalogue() is .None || sim.is_listing() { return }
+    if sim.recorded() is .Some(held) { if (held.branch, held.hour) == playhead { return } }
+    said.event(.List(settings.simulator.ListAsked { branch: playhead.0, hour: playhead.1 }))
+}
+
+// What it shows.
+
+priv fn measured_in(s: app.menus.Surfaces) -> Measured {
+    let key = SimulatorSurface.Page.key()
+    let thumb = if s.menu_kit() is .Some(kit) { draw.controls.slider_size(kit.c, kit.density).thumb } else { 0.0 }
+    Measured {
+        bar: if s.whole_place_of(key, conditions_bar()) is .Some(rect) { rect.height() } else { 0.0 }
+        track: if s.whole_place_of(key, hour_track()) is .Some(rect) { (rect.width() - thumb).max(0.0) } else { 0.0 }
+    }
+}
+/// Works out anew what stands on another state than before.
+priv fn SimulatorPage.follow(mut page: SimulatorPage, sim: settings.simulator.Simulator) {
+    let .Some(catalogue) = sim.catalogue() else { return }
+    let (editions, shown) = (sim.editions(), sim.view())
+    let sides_of = (editions.setup, editions.catalogue, shown.nation)
+    if page.sides_of != .Some(sides_of) {
+        let setup = sim.setup()
+        page.sides = [SideSums.of(setup.sides[0], shown.nation[0], catalogue), SideSums.of(setup.sides[1], shown.nation[1], catalogue)]
+        page.sides_of = .Some(sides_of)
+    }
+    let differences_of = (editions.compared, editions.catalogue)
+    if shown.tab is .Compare && page.differences_of != .Some(differences_of) {
+        page.differences = if sim.compared().len() > 1 { differences_in(sim) } else { [] }
+        page.differences_of = .Some(differences_of)
+    }
+}
+/// Everything that the page reads, but for what its surface keeps itself. `any` moves with every change of the state, so also with each round of battles, whose number stands in the toolbar of every tab.
+fn SimulatorPage.stamp(page: SimulatorPage, given: Given, area: draw.marks.Rect) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.simulator().editions().any)
+    d.u64(page.touched)
+    draw.marks.Keyed.feed(area, mut d)
+    d.f32(page.measured.bar)
+    d.f32(page.measured.track)
+    d.u8(if given.app.sample() is .Some(_) { 1 } else { 0 })
+    if page.is_watched {
+        match given.stage {
+            .Setting => d.u8(0)
+            .Failed(why) => {
+                d.u8(1)
+                d.text(why)
+            }
+            .Shown(shown) => {
+                d.u8(2)
+                d.f32(shown.size[0])
+                d.f32(shown.size[1])
+                d.text(shown.said)
+            }
+        }
+    }
+    d.stamp()
+}
+/// Says the page and those of its menus that are open, between `Surfaces.begin` and `finish`. `area`: where it lies, `bars.page_area()`. Nothing while another page is open or the area is empty.
+///
+/// Another page is open: some ns. Nothing has changed: 1 us, and 0.3 us for each open menu, no memory. Built anew: the board 1.2 ms, an editor with 200 cards 2.5 ms, the settings of the game 0.4 ms because only the
+/// rows in sight are made. That happens when what this tab shows is another: the setup, a report, the search, the hour of the battle, an editor, the area, a search that is typed. So once for each hour that is played, and
+/// in every frame in which a slider is pulled or an edge of the window. Rust builds and lays out all of it in every frame.
+pub fn SimulatorPage.show(mut page: SimulatorPage, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, area: draw.marks.Rect) needs { draw.text.Measure, sys.maths.C64 } {
+    page.is_settling = false
+    page.is_watched = is_here(given.app) && watched(given.app.simulator()) is .Some(_)
+    let key = SimulatorSurface.Page.key()
+    if !is_here(given.app) || area.is_empty() {
+        s.rest(key)
+        return
+    }
+    page.follow(given.app.simulator())
+    page.is_settling = true
+    for _ in 0..PASSES {
+        page.measured = measured_in(s)
+        s.page(key, area, page.stamp(given, area), { mut m => page.build(mut m, given, look.scale, area.width(), area.height()) })
+        let is_refilled = page.refill(mut s, key)
+        if !is_refilled && measured_in(s) == page.measured {
+            page.is_settling = false
+            break
+        }
+    }
+    if page.is_watched && given.stage is .Shown(shown) {
+        let tip: Option<str> = if shown.tip is .Some(own) { .Some(own.to_owned()) } else { .None }
+        s.tell(key, stage_key(), tip)
+    }
+    for menu in MENUS { if s.is_open(menu.key()) { page.show_menu(mut s, given, look, menu) } }
+}
+/// A menu, which hangs on its button. One whose button is gone closes.
+priv fn SimulatorPage.show_menu(mut page: SimulatorPage, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, menu: SimulatorSurface) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(desk) = Desk.of(given, look.scale) else { return }
+    let .Some(rect) = s.place_of(SimulatorSurface.Page.key(), menu.trigger()) else { return }
+    let (label, width): (str, f32) = match menu {
+        .Battles => (RECORDED_BATTLES, look.c().simulator_battles_width)
+        .Saved => (SAVED, look.c().simulator_side_width)
+        .Share => (SHARE, look.c().simulator_side_width)
+        .Fleet(_) => (CHANGE_FLEET, look.c().simulator_side_width)
+        .Page => return
+    }
+    let popover = app.menus.Popover { label, anchor: ui.popup.Anchor { rect }, align: .End, width: .Some(width), opener: .Some(menu.trigger()) }
+    let stamp = draw.marks.Stamp.of((given.app.simulator().editions().any, page.touched, desk.playhead is .Some(_)))
+    for _ in 0..PASSES {
+        s.menu(menu.key(), popover, stamp, { mut m => page.build_menu(mut m, desk, menu) })
+        if !page.refill(mut s, menu.key()) { return }
+    }
+}
+priv fn SimulatorPage.build_menu(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, menu: SimulatorSurface) needs { draw.text.Measure } {
+    page.menu_acts.clear()
+    page.is_in_menu = true
+    m.column(m.kit.c.menu_item_gap) { mut m =>
+        match menu {
+            .Battles => page.battles_menu(mut m, desk)
+            .Saved => page.saved_menu(mut m, desk)
+            .Share => page.share_menu(mut m, desk)
+            .Fleet(side) => page.fleet_menu(mut m, desk, if side == 0 { 0 } else { 1 })
+            .Page => {}
+        }
+    }
+    page.is_in_menu = false
+}
+priv fn SimulatorPage.build(mut page: SimulatorPage, mut m: app.menus.Menu, given: Given, scale: f32, width: f32, height: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    page.acts.clear()
+    page.is_in_menu = false
+    if Desk.of(given, scale) is .Some(desk) { return page.body(mut m, desk, width, height) }
+    // In the middle of the page: that the ships are being read, or why they are not there.
+    let why: Option<str> = if given.app.simulator().why_unread() is .Some(own) { .Some(own.to_owned()) } else { .None }
+    m.boxed(ui.flex.Style { align: .Middle, justify: .Middle, ..app.menus.grow(ui.flex.column(m.kit.space(.Md))) }) { mut m =>
+        if why is .Some(own) { page.unread(mut m, own) } else {
+            spinner(mut m)
+            m.text(READING, .Body, m.kit.c.quiet_ink)
+            quiet(mut m, READING_FIRST)
+        }
+    }
+}
+priv fn SimulatorPage.unread(mut page: SimulatorPage, mut m: app.menus.Menu, why: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { max_width: .Px(m.kit.c.settings_path_width), ..ui.flex.column(0.0) }, { mut m => page.failure(mut m, page_part("unread"), COULD_NOT_READ, why, .Retry) })
+    page.on(small_button(mut m, page_part("folders"), app.bars.OPEN_FOLDER_SETTINGS, .Secondary, .None, true), .Say(Box.new(settings.app.AppEvent.Go(.Settings(.Folders)))))
+}
+priv fn SimulatorPage.body(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let pad = m.kit.c.simulator_page_pad
+    page.toolbar(mut m, desk, width >= m.kit.c.simulator_narrow_below)
+    line_across(mut m)
+    let tall = (height - m.kit.c.simulator_toolbar_height - m.kit.tokens.stroke.hairline - pad - pad).max(0.0)
+    let wide = (width - pad - pad).max(0.0)
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(pad, pad), height: .Px(tall + pad + pad), ..ui.flex.column(0.0) }) { mut m =>
+        match desk.sim.view().tab {
+            .Battle => page.battle_tab(mut m, desk, wide, tall)
+            .Search => page.search_tab(mut m, desk, wide, tall)
+            .Compare => page.compare_tab(mut m, desk, wide, tall)
+            .Advanced => page.advanced_tab(mut m, desk, wide, tall)
+        }
+    }
+}
+/// The conditions above, the sides at the left and right, and the battle or an editor between them. In a narrow window both sides stand below each other.
+priv fn SimulatorPage.battle_tab(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure } {
+    let (gap, side) = (m.kit.c.simulator_gap, m.kit.c.simulator_side_width)
+    let is_narrow = width < m.kit.c.simulator_narrow_below
+    let beside: f32 = if is_narrow { 1.0 } else { 2.0 }
+    let middle = (width - (side + between(m)) * beside - rail_of(m)).max(0.0)
+    let tall = (height - (page.measured.bar + gap)).max(0.0)
+    let panel = desk.sim.view().panel
+    m.keyed(conditions_bar(), ui.flex.column(0.0), { mut m => page.conditions(mut m, desk) })
+    m.space(gap)
+    columns(mut m) { mut m =>
+        railed_column(mut m, page_part("own side"), side, tall) { mut m =>
+            page.side_plate(mut m, desk, 0)
+            if is_narrow {
+                m.space(gap)
+                page.side_plate(mut m, desk, 1)
+            }
+        }
+        // Each editor is scrolled by itself.
+        let shown = if panel is .Some(open) { page_part("middle").child((open.0, open.1.name())) } else { page_part("middle") }
+        railed_column(mut m, shown, middle, tall, { mut m => if panel is .Some(open) { page.editor(mut m, desk, if open.0 == 0 { 0 } else { 1 }, open.1, middle) } else { page.overview(mut m, desk, middle, tall) } })
+        if !is_narrow { railed_column(mut m, page_part("enemy side"), side, tall, { mut m => page.side_plate(mut m, desk, 1) }) }
+    }
+}
+priv fn SimulatorPage.editor(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, panel: settings.simulator.Panel, width: f32) needs { draw.text.Measure } {
+    page.score(mut m, desk)
+    m.space(m.kit.c.simulator_gap)
+    let back = page_part("editor close")
+    framed(mut m, panel_icon(panel), "${desk.names[side]} \u{b7} ${panel.name()}", { mut m => { let _ = small_button(mut m, back, BACK, .Secondary, .Some(.ChevronLeft), true) } }, { mut m =>
+        match panel {
+            .Forces => page.forces(mut m, desk, side, width)
+            .Designs => page.designs(mut m, desk, side, width)
+            .Research => page.research(mut m, desk, side, width)
+            .Doctrine => page.doctrine(mut m, desk, side, width)
+            .Spirits => page.spirits(mut m, desk, side, width)
+            .Admiral => page.commander(mut m, desk, side, width)
+            .Planes => page.planes(mut m, desk, side)
+            .Situation => page.situation(mut m, desk, side)
+        }
+    })
+    page.says(back, .Panel(.None))
+}
+
+// Time.
+
+/// In how many seconds it changes by itself, beside what `Surfaces.next_turn` knows: at once while its boxes have still to settle, and when the next hour of a battle is due that is played. Some ns.
+pub fn SimulatorPage.next_turn(page: SimulatorPage, now: f64) -> Option<f32> {
+    if page.is_settling { return .Some(0.0) }
+    let .Some(since) = page.playing else { return .None }
+    if page.is_watched { .Some((since + page.pace - now).max(0.0).to_f32()) } else { .None }
+}
+/// Whether a battle is being played, hour after hour, for whoever waits until all is still. Some ns.
+pub fn SimulatorPage.is_playing(page: SimulatorPage) -> bool { page.playing is .Some(_) }
+
+/// Where the page has left room for the game's window, in pixels, for `Theatre.point`. After `Surfaces.finish`. Nothing while there is no window to show, another tab or an editor takes its place, or another page is
+/// open; nothing also when it is scrolled out of sight.
+///
+///     let is_moved = theatre.point(host, given, stage_place(surfaces, router, look.scale), screen, now)
+///
+/// `pointer` is nothing while a menu lies over the window. 0.3 us, no memory.
+pub fn stage_place(s: app.menus.Surfaces, router: ui.route.Router, scale: f32) -> Option<map.windows.simulated.StagePlace> {
+    let (surface, key) = (SimulatorSurface.Page.key(), stage_key())
+    let (.Some(whole), .Some(seen)) = (s.whole_place_of(surface, key), s.place_of(surface, key)) else { return .None }
+    if seen.is_empty() { return .None }
+    let pointer: Option<[f32; 2]> = .None
+    if router.is_hovered(key) { if router.pointer() is .Some(at) { pointer = .Some([at.x * scale, at.y * scale]) } }
+    .Some(map.windows.simulated.StagePlace { corner: [whole.x0 * scale, whole.y0 * scale], width: whole.width() * scale, seen: pixels_of(seen, scale), pointer, is_down: router.is_held(key) })
+}
+/// Every pixel that a box touches, as left, top, width and height.
+fn pixels_of(rect: draw.marks.Rect, scale: f32) -> [u32; 4] {
+    let (x0, y0) = ((rect.x0 * scale).floor().max(0.0), (rect.y0 * scale).floor().max(0.0))
+    let (x1, y1) = ((rect.x1 * scale).ceil().max(x0), (rect.y1 * scale).ceil().max(y0))
+    [x0.to_u32(), y0.to_u32(), (x1 - x0).to_u32(), (y1 - y0).to_u32()]
+}
+/// The key of that room in the surface `.Page`: a script clicks there on what the game's window shows.
+pub fn stage_key() -> draw.marks.Key { page_part("battle window") }
+
+/// The surfaces of the page: itself and the menus that hang on its toolbar and on the names of the fleets. For a script, for `Surfaces.place_of` and for `Surfaces.is_any_open`. A side is 0 for the user's own, every other
+/// number means the enemy.
+@derive(Copy, Eq)
+pub enum SimulatorSurface { Page, Battles, Saved, Share, Fleet(u8) }
+const MENUS: [SimulatorSurface; 5] = [.Battles, .Saved, .Share, .Fleet(0), .Fleet(1)]
+/// The same in every frame and in every run. A digest of a few bytes: under 0.1 us.
+///
+///     let at = surfaces.place_of(SimulatorSurface.Page.key(), stage_key())
+pub fn SimulatorSurface.key(surface: SimulatorSurface) -> draw.marks.Key {
+    let number: u8 = match surface {
+        .Page => 0
+        .Battles => 1
+        .Saved => 2
+        .Share => 3
+        .Fleet(side) => if side == 0 { 4 } else { 5 }
+    }
+    draw.marks.Key.of(("simulator", number))
+}
+/// The button on the page that opens a menu.
+fn SimulatorSurface.trigger(surface: SimulatorSurface) -> draw.marks.Key {
+    match surface {
+        .Page => surface.key()
+        .Battles => page_part("battles")
+        .Saved => page_part("saved")
+        .Share => page_part("share")
+        .Fleet(side) => fleet_trigger(if side == 0 { 0 } else { 1 })
+    }
+}
+/// A control of the page by what it is called here.
+fn page_part(name: str) -> draw.marks.Key { SimulatorSurface.Page.key().child(name) }

@@ -1,0 +1,644 @@
+/// Literals for quick.blood: the same code as huff.blood builds, reached with work that grows with
+/// the number of symbols present and not with the alphabet.
+namespace codec.zstd.pack
+
+/// Counts the `len` literals at `lit` into the first table at `Q_HIST`.
+@overflow(wrap) @inline(never)
+priv fn quick_count(mut m: [u8], lit: u64, len: u64) {
+    if m.len < Q_T { return }
+    let z: simd<u8, 32> = std.simd.u8x32.splat(0)
+    let end: u64 = lit + len
+    let i: u64 = lit
+    if len < 200 {
+        for k: u64 in 0..32u64 { std.simd.u8x32.store(z, mut m, Q_HIST + k * 32) }
+    } else {
+        // Four tables keep a run of one symbol from waiting for its own counter.
+        for k: u64 in 0..128u64 { std.simd.u8x32.store(z, mut m, Q_HIST + k * 32) }
+        while i + 8 <= end {
+            let w: u64 = r64(m, i)
+            quick_tick(mut m, Q_HIST + (w & 255) * 4)
+            quick_tick(mut m, Q_HIST + 1024 + ((w >> 8) & 255) * 4)
+            quick_tick(mut m, Q_HIST + 2048 + ((w >> 16) & 255) * 4)
+            quick_tick(mut m, Q_HIST + 3072 + ((w >> 24) & 255) * 4)
+            quick_tick(mut m, Q_HIST + ((w >> 32) & 255) * 4)
+            quick_tick(mut m, Q_HIST + 1024 + ((w >> 40) & 255) * 4)
+            quick_tick(mut m, Q_HIST + 2048 + ((w >> 48) & 255) * 4)
+            quick_tick(mut m, Q_HIST + 3072 + (w >> 56) * 4)
+            i = i + 8
+        }
+        for k: u64 in 0..32u64 {
+            let o: u64 = Q_HIST + k * 32
+            let s: simd<u32, 8> = std.simd.u32x8.load(m, o) + std.simd.u32x8.load(m, o + 1024) + std.simd.u32x8.load(m, o + 2048) + std.simd.u32x8.load(m, o + 3072)
+            std.simd.u32x8.store(s, mut m, o)
+        }
+    }
+    while i < end {
+        quick_tick(mut m, Q_HIST + r8(m, i) * 4)
+        i = i + 1
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn quick_tick(mut m: [u8], a: u64) { w32(mut m, a, r32(m, a) + 1) }
+
+/// Bit `i` says the `i`-th of the `groups * 8` counters at `at` is not zero.
+@inline(always) @overflow(wrap)
+priv fn quick_present(m: [u8], at: u64, groups: u64) -> u64 {
+    let set: u64 = 0
+    for g: u64 in 0..groups { set = set | ((std.simd.u32x8.load(m, at + g * 32) != std.simd.u32x8.splat(0)).bitmask().to_u64() << (g * 8)) }
+    set
+}
+
+/// Sorts `n` keys by the six count bits above `shift`.
+@inline(always) @overflow(wrap)
+priv fn quick_radix(mut m: [u8], n: u64, shift: u64, from: u64, to: u64) {
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    for i: u64 in 0..8u64 { std.simd.u8x32.store(zero, mut m, Q_NODE + i * 32) }
+    for i: u64 in 0..n {
+        if i > 255 { break }
+        quick_tick(mut m, Q_NODE + ((r32(m, from + i * 4) >> (shift & 31)) & 63) * 4)
+    }
+    let sum: u64 = 0
+    for i: u64 in 0..64u64 {
+        let c: u64 = r32(m, Q_NODE + i * 4)
+        w32(mut m, Q_NODE + i * 4, sum)
+        sum = sum + c
+    }
+    for i: u64 in 0..n {
+        if i > 255 { break }
+        let v: u64 = r32(m, from + i * 4)
+        let a: u64 = Q_NODE + ((v >> (shift & 31)) & 63) * 4
+        let q: u64 = r32(m, a)
+        w32(mut m, a, q + 1)
+        w32(mut m, to + (q & 255) * 4, v)
+    }
+}
+
+/// Builds a length-limited code for the counts at `Q_HIST`: lengths at `Q_NEW`, how many symbols have
+/// each length at `Q_NUM + 64`, present symbols in order at `Q_SYMS`. Returns the bits the literals
+/// take, the longest length, the last symbol and the number of symbols; no bits when there are under
+/// two symbols or no symbol stands out. Codes may have `wide` bits instead of `limit` where many symbols share
+/// what one very common one leaves.
+@overflow(wrap) @inline(never)
+priv fn quick_tree(mut m: [u8], len: u64, limit: u64, wide: u64) -> (u64, u64, u64, u64) {
+    if m.len < Q_T || wide > 11 || limit < 5 || limit > wide { return (0, 0, 0, 0) }
+    let n: u64 = 0
+    let all: u64 = 0
+    let last: u64 = 0
+    for g: u64 in 0..4u64 {
+        let set: u64 = quick_present(m, Q_HIST + g * 256, 8)
+        while set != 0 {
+            last = g * 64 + set.trailing_zeros()
+            set = set & (set - 1)
+            let c: u64 = r32(m, Q_HIST + (last & 255) * 4)
+            w32(mut m, Q_KEYA + (n & 255) * 4, (c << 8) | last)
+            w8(mut m, Q_SYMS + (n & 255), last)
+            all = all | c
+            n = n + 1
+        }
+    }
+    if n < 2 { return (0, 0, 0, 0) }
+    let keys: u64 = Q_KEYB
+    quick_radix(mut m, n, 8, Q_KEYA, Q_KEYB)
+    if all >= 64 { quick_radix(mut m, n, 14, Q_KEYB, Q_KEYC); keys = Q_KEYC }
+    if all >= 4096 { quick_radix(mut m, n, 20, Q_KEYC, Q_KEYB); keys = Q_KEYB }
+    let most: u64 = r32(m, keys + ((n - 1) & 255) * 4) >> 8
+    if most <= (len >> 7) + 4 { return (0, 0, 0, 0) }
+    let cap: u64 = if n > 128 && most > len >> 2 { wide } else { limit }
+    let (bits, deepest): (u64, u64) = if keys == Q_KEYB { quick_lengths(mut m, n, cap, Q_KEYB) } else { quick_lengths(mut m, n, cap, Q_KEYC) }
+    (bits, deepest, last, n)
+}
+
+/// The same answer as `quick_tree` for runs under 4096, close to the best code but found without
+/// sorting: every length is the symbol's ideal one rounded, with one threshold for rounding down
+/// chosen so that the code almost fills up; then the symbols that gain most take what is left.
+/// Symbols of one count are treated as one class, for most symbols share a few small counts. No bits
+/// and a longest length of 1 say that this did not work out.
+@overflow(wrap) @inline(never)
+priv fn quick_round(mut m: [u8], len: u64, limit: u64, wide: u64) -> (u64, u64, u64, u64) {
+    if m.len < Q_T || wide > 11 || limit < 8 || limit > wide || len >= 4096 { return (0, 0, 0, 0) }
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    // How many symbols each class has: classes 1 to 63 by count, then one for each larger count.
+    let size: u64 = Q_NODE
+    for q: u64 in 0..4u64 { std.simd.u8x32.store(zero, mut m, size + q * 32) }
+    let n: u64 = 0
+    let last: u64 = 0
+    let most: u64 = 0
+    let big: u64 = 64
+    let small: u64 = 0
+    for g: u64 in 0..4u64 {
+        let set: u64 = quick_present(m, Q_HIST + g * 256, 8)
+        while set != 0 {
+            last = g * 64 + set.trailing_zeros()
+            set = set & (set - 1)
+            let c: u64 = r32(m, Q_HIST + (last & 255) * 4)
+            let k: u64 = if c < 64 { c } else { big }
+            big = if c < 64 { big } else { big + 1 }
+            small = small | bit(c < 64) << (c & 63)
+            most = umax(most, c)
+            w8(mut m, Q_SYMS + (n & 255), last)
+            w8(mut m, Q_KEYA + (n & 255), k)
+            w8(mut m, size + (k & 127), r8(m, size + (k & 127)) + 1)
+            w32(mut m, Q_KEYB + (k & 127) * 4, c)
+            n = n + 1
+        }
+    }
+    if n < 2 || most <= (len >> 7) + 4 { return (0, 0, 0, n) }
+    let cap: u64 = if n > 128 && most > len >> 2 { wide } else { limit }
+    let full: u64 = 1u64 << cap
+    let whole: u64 = lg(len)
+    let bins: u64 = Q_PAR
+    std.simd.u8x32.store(zero, mut m, bins)
+    std.simd.u8x32.store(zero, mut m, bins + 32)
+    // Room taken with every length rounded up; each bin holds what its classes add when rounded down.
+    let used: u64 = 0
+    let kinds: u64 = 0
+    let left: u64 = small
+    let k: u64 = 63
+    loop {
+        if left != 0 { k = left.trailing_zeros(); left = left & (left - 1) } else { k = umax(k + 1, 64) }
+        if k >= big && k >= 64 { break }
+        let x: u64 = whole - lg(r32(m, Q_KEYB + (k & 127) * 4))
+        // Under one bit or past the cap there is nothing to round.
+        let up: u64 = umin((x >> 8) + 1, cap)
+        let free: u64 = bit(x >= 256 && x < (cap << 8))
+        let take: u64 = (full >> (up & 15)) * r8(m, size + (k & 127))
+        w32(mut m, Q_KEYC + (kinds & 127) * 4, k | (up << 8) | (((x >> 4) & 15) << 16) | (free << 20))
+        kinds = kinds + 1
+        used = used + take
+        let a: u64 = bins + ((x >> 4) & 15) * 4
+        w32(mut m, a, r32(m, a) + take * free)
+    }
+    if used > full { return (0, 1, 0, n) }
+    let cut: u64 = 0
+    while cut < 15 && used + r32(m, bins + cut * 4) <= full {
+        used = used + r32(m, bins + cut * 4)
+        cut = cut + 1
+    }
+    let num: u64 = Q_NUM + 64
+    std.simd.u8x32.store(zero, mut m, num)
+    std.simd.u8x32.store(zero, mut m, num + 32)
+    let bits: u64 = 0
+    // Each class: how many of its symbols are rounded down. Of the bin that does not fit whole, as
+    // many as do.
+    for i: u64 in 0..kinds {
+        if i > 127 { break }
+        let v: u64 = r32(m, Q_KEYC + i * 4)
+        let k: u64 = v & 127
+        let up: u64 = (v >> 8) & 15
+        let have: u64 = r8(m, size + k)
+        let bin: u64 = (v >> 16) & 15
+        let fits: u64 = if bin == cut && (v >> 20) != 0 { umin(have, (full - used) >> (cap - up)) } else { 0 }
+        used = used + (fits << (cap - up))
+        let down: u64 = if bin < cut && (v >> 20) != 0 { have } else { fits }
+        w16(mut m, Q_SPREAD + k * 2, down | (up << 8))
+        bits = bits + r32(m, Q_KEYB + k * 4) * (up * have - down)
+        w32(mut m, num + up * 4, r32(m, num + up * 4) + have - down)
+        w32(mut m, num + (up - 1) * 4, r32(m, num + (up - 1) * 4) + down)
+    }
+    // What is left is a multiple of the smallest share.
+    while used < full {
+        let room: u64 = full - used
+        let best: u64 = 0
+        let who: u64 = 0
+        for i: u64 in 0..kinds {
+            if i > 127 { break }
+            let v: u64 = r32(m, Q_KEYC + i * 4)
+            let k: u64 = v & 127
+            let up: u64 = (v >> 8) & 15
+            let fine: bool = (r16(m, Q_SPREAD + k * 2) & 255) < r8(m, size + k) && (full >> up) <= room && up > 1
+            let gain: u64 = if fine { r32(m, Q_KEYB + k * 4) << up } else { 0 }
+            who = if gain > best { k | (up << 8) } else { who }
+            best = umax(best, gain)
+        }
+        if best == 0 { return (0, 1, 0, n) }
+        let k: u64 = who & 127
+        let up: u64 = (who >> 8) & 15
+        let old: u64 = r16(m, Q_SPREAD + k * 2)
+        let more: u64 = umin(r8(m, size + k) - (old & 255), room >> (cap - up))
+        w16(mut m, Q_SPREAD + k * 2, old + more)
+        used = used + (more << (cap - up))
+        bits = bits - r32(m, Q_KEYB + k * 4) * more
+        w32(mut m, num + up * 4, r32(m, num + up * 4) - more)
+        w32(mut m, num + (up - 1) * 4, r32(m, num + (up - 1) * 4) + more)
+    }
+    for q: u64 in 0..8u64 { std.simd.u8x32.store(zero, mut m, Q_NEW + q * 32) }
+    for i: u64 in 0..n {
+        if i > 255 { break }
+        // The first symbols of a class are the ones rounded down.
+        let a: u64 = Q_SPREAD + (r8(m, Q_KEYA + i) & 127) * 2
+        let v: u64 = r16(m, a)
+        let less: u64 = bit((v & 255) != 0)
+        w16(mut m, a, v - less)
+        w8(mut m, Q_NEW + r8(m, Q_SYMS + i), (v >> 8) - less)
+    }
+    let deepest: u64 = cap
+    while deepest > 1 && r32(m, num + (deepest & 15) * 4) == 0 { deepest = deepest - 1 }
+    (bits, deepest, last, n)
+}
+
+/// The two-queue construction over keys in rising order of count, then lengths for the symbols.
+@overflow(wrap) @inline(always)
+priv fn quick_lengths(mut m: [u8], n: u64, limit: u64, keys: u64) -> (u64, u64) {
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    w32(mut m, keys + (n & 511) * 4, 0xffff_ffff)
+    for i: u64 in 0..((n + 9) >> 3) { std.simd.u32x8.store(std.simd.u32x8.splat(0x00ff_ffffu32), mut m, Q_NODE + (i & 63) * 32) }
+    let i: u64 = 0
+    let j: u64 = 0
+    let t: u64 = 0
+    while t + 1 < n {
+        if t > 255 { break }
+        let l0: u64 = r32(m, keys + (i & 511) * 4) >> 8
+        let n0: u64 = r32(m, Q_NODE + (j & 255) * 4)
+        let c0: bool = l0 <= n0
+        let w0: u64 = if c0 { l0 } else { n0 }
+        let q0: u64 = if c0 { i } else { 256 + j }
+        w16(mut m, Q_PAR + (q0 & 511) * 2, t)
+        i = if c0 { i + 1 } else { i }
+        j = if c0 { j } else { j + 1 }
+        let l1: u64 = r32(m, keys + (i & 511) * 4) >> 8
+        let n1: u64 = r32(m, Q_NODE + (j & 255) * 4)
+        let c1: bool = l1 <= n1
+        let w1: u64 = if c1 { l1 } else { n1 }
+        let q1: u64 = if c1 { i } else { 256 + j }
+        w16(mut m, Q_PAR + (q1 & 511) * 2, t)
+        i = if c1 { i + 1 } else { i }
+        j = if c1 { j } else { j + 1 }
+        w32(mut m, Q_NODE + (t & 255) * 4, w0 + w1)
+        t = t + 1
+    }
+    let num: u64 = Q_NUM + 64
+    for k: u64 in 0..4u64 { std.simd.u8x32.store(zero, mut m, num + k * 32) }
+    // `t` internal nodes; the last is the root.
+    w8(mut m, Q_DEP + ((t - 1) & 255), 0)
+    let k: u64 = t - 1
+    while k > 0 {
+        k = k - 1
+        let q: u64 = r16(m, Q_PAR + 512 + (k & 255) * 2)
+        w8(mut m, Q_DEP + (k & 255), r8(m, Q_DEP + (q & 255)) + 1)
+    }
+    let deepest: u64 = 0
+    for q: u64 in 0..n {
+        if q > 255 { break }
+        let d: u64 = r8(m, Q_DEP + (r16(m, Q_PAR + q * 2) & 255)) + 1
+        deepest = umax(deepest, d)
+        let a: u64 = num + (umin(d, limit) & 15) * 4
+        w32(mut m, a, r32(m, a) + 1)
+    }
+    if deepest > limit {
+        let total: u64 = 0
+        for l: u64 in 1..(limit + 1) { total = total + (r32(m, num + (l & 15) * 4) << ((limit - l) & 63)) }
+        let full: u64 = 1u64 << limit
+        while total > full {
+            w32(mut m, num + limit * 4, r32(m, num + limit * 4) - 1)
+            let l: u64 = limit - 1
+            while l > 0 {
+                let c: u64 = r32(m, num + (l & 15) * 4)
+                if c != 0 {
+                    w32(mut m, num + (l & 15) * 4, c - 1)
+                    w32(mut m, num + (l & 15) * 4 + 4, r32(m, num + (l & 15) * 4 + 4) + 2)
+                    break
+                }
+                l = l - 1
+            }
+            total = total - 1
+        }
+        deepest = limit
+    }
+    for q: u64 in 0..8u64 { std.simd.u8x32.store(zero, mut m, Q_NEW + q * 32) }
+    let bits: u64 = 0
+    let q: u64 = 0
+    let l: u64 = deepest
+    while l > 0 {
+        let e: u64 = q + r32(m, num + (l & 15) * 4)
+        while q < e {
+            if q > 255 { break }
+            let v: u64 = r32(m, keys + q * 4)
+            w8(mut m, Q_NEW + (v & 255), l)
+            bits = bits + (v >> 8) * l
+            q = q + 1
+        }
+        l = l - 1
+    }
+    (bits, deepest)
+}
+
+/// Makes the lengths at `Q_NEW` the ones in use: writes the codes of the `n` present symbols. The
+/// longest codes start at zero.
+@overflow(wrap) @inline(never)
+priv fn quick_tree_use(mut m: [u8], n: u64, deepest: u64) {
+    if m.len < Q_T { return }
+    let num: u64 = Q_NUM + 64
+    let start: u64 = 0
+    let l: u64 = deepest & 15
+    while l > 0 {
+        let c: u64 = r32(m, num + l * 4)
+        w32(mut m, num + 64 + l * 4, start)
+        start = (start + c) >> 1
+        l = l - 1
+    }
+    for q: u64 in 0..8u64 { std.simd.u8x32.store(std.simd.u8x32.load(m, Q_NEW + q * 32), mut m, Q_LENS + q * 32) }
+    for i: u64 in 0..n {
+        if i > 255 { break }
+        let s: u64 = r8(m, Q_SYMS + i)
+        let z: u64 = r8(m, Q_NEW + s) & 15
+        let a: u64 = num + 64 + z * 4
+        let v: u64 = r32(m, a)
+        w32(mut m, a, v + 1)
+        w64(mut m, Q_CODES + s * 8, (v << ((64 - z) & 63)) | z)
+    }
+}
+
+/// Bits the literals would take with the tree in use, or `NEVER` when a present symbol has no code.
+@overflow(wrap) @inline(never)
+priv fn quick_tree_cost(m: [u8]) -> u64 {
+    if m.len < Q_T { return NEVER }
+    let bits: u64 = 0
+    let bad: u64 = 0
+    for s: u64 in 0..256u64 {
+        let c: u64 = r32(m, Q_HIST + s * 4)
+        let l: u64 = r8(m, Q_LENS + s)
+        bits = bits + c * l
+        bad = bad | (if c != 0 && l == 0 { 1u64 } else { 0u64 })
+    }
+    if bad != 0 { NEVER } else { bits }
+}
+
+/// Writes the description of the tree at `Q_NEW` at `pos` and returns its end, or 0.
+@overflow(wrap) @inline(never)
+priv fn quick_tree_put(mut m: [u8], deepest: u64, last: u64, n: u64, mut out: [u8], pos: u64) -> u64 {
+    if m.len < Q_T || last > 255 || last == 0 { return 0 }
+    // A weight is `deepest + 1 - length`, or 0 for an absent symbol. The last one stays unsaid.
+    let top: simd<u8, 32> = std.simd.u8x32.splat((deepest + 1).to_u8())
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    for q: u64 in 0..((last >> 5) + 1) {
+        let l: simd<u8, 32> = std.simd.u8x32.load(m, Q_NEW + (q & 7) * 32)
+        std.simd.u8x32.store(std.simd.u8x32.select(l == zero, zero, top - l), mut m, Q_WTS + (q & 7) * 32)
+    }
+    let size: u64 = quick_weights(mut m, deepest, last, n, mut out, pos + 1)
+    let direct: u64 = if last <= 128 { (last + 1) >> 1 } else { 1000 }
+    if size != 0 && size < 128 && size < direct {
+        out8(mut out, pos, size)
+        return pos + 1 + size
+    }
+    if last > 128 { return 0 }
+    out8(mut out, pos, 127 + last)
+    w8(mut m, Q_WTS + last, 0)
+    let i: u64 = 0
+    while i < last {
+        if i > 254 { break }
+        out8(mut out, pos + 1 + (i >> 1), (r8(m, Q_WTS + i) << 4) | r8(m, Q_WTS + i + 1))
+        i = i + 2
+    }
+    pos + 1 + direct
+}
+
+/// FSE-codes the `n` weights with two alternating states; returns the size, or 0.
+@overflow(wrap) @inline(never)
+priv fn quick_weights(mut m: [u8], deepest: u64, n: u64, live: u64, mut out: [u8], pos: u64) -> u64 {
+    if m.len < Q_T || n < 2 || n > 255 { return 0 }
+    // How often each weight occurs follows from the lengths; the unsaid last symbol is taken off.
+    let hist: u64 = Q_NUM + 192
+    let most: u64 = n + 1 - live
+    w32(mut m, hist, most)
+    let gone: u64 = r8(m, Q_WTS + n)
+    let set: u64 = 1
+    for w: u64 in 1..(deepest + 1) {
+        let c: u64 = r32(m, Q_NUM + 64 + ((deepest + 1 - w) & 15) * 4) - bit(w == gone)
+        w32(mut m, hist + (w & 15) * 4, c)
+        most = umax(most, c)
+        set = set | (bit(c != 0) << (w & 15))
+    }
+    if most == n || most <= 1 { return 0 }
+    if live == n + 1 { set = set & ~1u64 }
+    let log: u64 = umin(6, umax(5, hb(n - 1) - 1))
+    quick_norm(mut m, hist, set, n, log, Q_NORM + 384)
+    let at: u64 = quick_header(m, Q_NORM + 384, set, log, mut out, pos)
+    if log == 5 { quick_table(mut m, Q_NORM + 384, set, 5, Q_WTAB, Q_WTT) } else { quick_table(mut m, Q_NORM + 384, set, 6, Q_WTAB, Q_WTT) }
+    let acc: u64 = 0
+    let used: u64 = 0
+    let i: u64 = n
+    // The higher of the first two goes to the state of its place.
+    let sa: u64 = 0
+    let sb: u64 = 0
+    if (n & 1) == 1 {
+        sa = quick_first(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + n - 1) & 15)
+        sb = quick_first(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + n - 2) & 15)
+        i = n - 2
+        if i > 0 {
+            i = i - 1
+            sa = quick_next(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + i) & 15, sa, mut acc, mut used)
+        }
+    } else {
+        sb = quick_first(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + n - 1) & 15)
+        sa = quick_first(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + n - 2) & 15)
+        i = n - 2
+    }
+    // An even number is left, and four take at most 24 bits.
+    if (i & 2) != 0 {
+        i = i - 2
+        sb = quick_next(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + ((i + 1) & 255)) & 15, sb, mut acc, mut used)
+        sa = quick_next(m, Q_WTAB, Q_WTT, r8(m, Q_WTS + (i & 255)) & 15, sa, mut acc, mut used)
+    }
+    while i >= 4 {
+        i = i - 4
+        let w: u64 = r32(m, Q_WTS + (i & 255))
+        sb = quick_next(m, Q_WTAB, Q_WTT, w >> 24, sb, mut acc, mut used)
+        sa = quick_next(m, Q_WTAB, Q_WTT, (w >> 16) & 15, sa, mut acc, mut used)
+        sb = quick_next(m, Q_WTAB, Q_WTT, (w >> 8) & 15, sb, mut acc, mut used)
+        sa = quick_next(m, Q_WTAB, Q_WTT, w & 15, sa, mut acc, mut used)
+        if used >= 32 {
+            if at > pos + 128 { return 0 }
+            out64(mut out, at, acc)
+            at = at + 4
+            acc = acc >> 32
+            used = used - 32
+        }
+    }
+    let mask: u64 = (1u64 << (log & 63)) - 1
+    // The first symbol's state is read first, so it is written last.
+    acc = acc | ((sb & mask) << (used & 63))
+    used = used + log
+    acc = acc | ((sa & mask) << (used & 63))
+    used = used + log
+    acc = acc | (1u64 << (used & 63))
+    used = used + 1
+    if at > pos + 128 { return 0 }
+    out64(mut out, at, acc)
+    at + ((used + 7) >> 3) - pos
+}
+
+/// Four literals into a stream whose pending bits sit at the top of `c`.
+@overflow(wrap) @inline(always)
+priv fn quick_word(m: [u8], w: u64, mut o: [u8], mut c: u64, mut b: u64, mut p: u64) {
+    let e3: u64 = r64(m, Q_CODES + ((w >> 24) & 255) * 8)
+    let e2: u64 = r64(m, Q_CODES + ((w >> 16) & 255) * 8)
+    let e1: u64 = r64(m, Q_CODES + ((w >> 8) & 255) * 8)
+    let e0: u64 = r64(m, Q_CODES + (w & 255) * 8)
+    c = (((((((c >> (e3 & 63)) | e3) >> (e2 & 63)) | e2) >> (e1 & 63)) | e1) >> (e0 & 63)) | e0
+    b = (b + e3 + e2 + e1 + e0) & 255
+    out64(mut o, p, c >> ((0 - b) & 63))
+    p = p + (b >> 3)
+    b = b & 7
+}
+@overflow(wrap) @inline(always)
+priv fn quick_tail(m: [u8], src: u64, left: u64, mut o: [u8], mut c: u64, mut b: u64, mut p: u64) {
+    let i: u64 = left
+    while i > 0 {
+        i = i - 1
+        let e: u64 = r64(m, Q_CODES + r8(m, src + i) * 8)
+        c = (c >> (e & 63)) | e
+        b = (b + e) & 255
+    }
+    if b != 0 { out64(mut o, p, c >> ((64 - b) & 63)) }
+    p = p + (b >> 3)
+    b = b & 7
+}
+@overflow(wrap) @inline(always)
+priv fn quick_seal(mut o: [u8], c: u64, b: u64, p: u64) -> u64 {
+    let v: u64 = if b == 0 { 0 } else { c >> ((64 - b) & 63) }
+    out8(mut o, p, v | (1u64 << (b & 63)))
+    p + 1
+}
+
+/// Encodes the `len` literals at `s` as one stream at `at`; returns its end.
+@overflow(wrap) @inline(never)
+priv fn quick_stream(m: [u8], s: u64, len: u64, mut out: [u8], at: u64) -> u64 {
+    if m.len < Q_T { return 0 }
+    let c: u64 = 0
+    let b: u64 = 0
+    let p: u64 = at
+    let i: u64 = len & ~3u64
+    quick_tail(m, s + i, len - i, mut out, mut c, mut b, mut p)
+    while i >= 4 {
+        i = i - 4
+        quick_word(m, r32(m, s + i), mut out, mut c, mut b, mut p)
+    }
+    quick_seal(mut out, c, b, p)
+}
+
+/// Encodes two runs side by side: `la` literals at `sa` to `at` in `out`, and `lb`, at most three
+/// fewer, at `sb` to `side` in the work memory. Returns both sizes.
+@overflow(wrap) @inline(never)
+priv fn quick_pair(mut m: [u8], sa: u64, la: u64, sb: u64, lb: u64, mut out: [u8], at: u64, side: u64) -> (u64, u64) {
+    if m.len < Q_T || lb > la || la - lb > 3 { return (0, 0) }
+    let ca: u64 = 0
+    let cb: u64 = 0
+    let ba: u64 = 0
+    let bb: u64 = 0
+    let pa: u64 = at
+    let pb: u64 = side
+    let i: u64 = lb & ~7u64
+    let ta: u64 = la
+    // At most ten and seven literals stand past the common multiple of eight.
+    while ta > i {
+        let step: u64 = umin(ta - i, 4)
+        ta = ta - step
+        quick_tail(m, sa + ta, step, mut out, mut ca, mut ba, mut pa)
+    }
+    let tb: u64 = lb
+    while tb > i {
+        let step: u64 = umin(tb - i, 4)
+        tb = tb - step
+        huff_tail(m, Q_CODES, sb + tb, step, mut cb, mut bb)
+        huff_flush(mut m, cb, mut bb, mut pb)
+    }
+    while i != 0 {
+        i = i - 8
+        let wa: u64 = r64(m, sa + i)
+        let wb: u64 = r64(m, sb + i)
+        quick_word(m, wa >> 32, mut out, mut ca, mut ba, mut pa)
+        huff_word(mut m, Q_CODES, wb >> 32, mut cb, mut bb, mut pb)
+        quick_word(m, wa, mut out, mut ca, mut ba, mut pa)
+        huff_word(mut m, Q_CODES, wb, mut cb, mut bb, mut pb)
+    }
+    (quick_seal(mut out, ca, ba, pa) - at, huff_end(mut m, cb, bb, pb) - side)
+}
+
+/// Plain literals, or one byte `len` times, written at `pos`, where there is room for them.
+@overflow(wrap)
+priv fn quick_plain(m: [u8], lit: u64, len: u64, same: bool, mut out: [u8], pos: u64) -> u64 {
+    let kind: u64 = bit(same)
+    let at: u64 = pos
+    if len < 32 { out8(mut out, at, (len << 3) | kind); at = at + 1 }
+    else {
+        let v: u64 = if len < 4096 { (len << 4) | 4 | kind } else { (len << 4) | 12 | kind }
+        out8(mut out, at, v)
+        out8(mut out, at + 1, v >> 8)
+        if len >= 4096 { out8(mut out, at + 2, v >> 16); at = at + 1 }
+        at = at + 2
+    }
+    if same { out8(mut out, at, r8(m, lit)); return at + 1 }
+    sys.bytes.copy(mut out[at..(at + len)], m[lit..(lit + len)])
+    at + len
+}
+
+/// Writes the literals section of the `len` literals at `p.lit` at `pos`; returns its end, or 0 when
+/// it would leave the block no shorter than `raw`.
+@overflow(wrap)
+priv fn quick_lits(mut m: [u8], p: Quick, effort: u64, len: u64, raw: u64, mut out: [u8], pos: u64) -> u64 {
+    let lit: u64 = p.lit
+    let known: bool = r64(m, H_ENT) != 0
+    let plain: bool = len + 6 < raw
+    // Among few literals in a long block, a tree would save a few bytes and cost a reader more than the rest.
+    let least: u64 = if effort < 2 { Q_LEAST } else if known { 16 } else if effort == 4 { P_LEAST } else if effort == 2 && len * 8 < raw { 192 } else { 64 }
+    if p.plain || len < least { return if plain { quick_plain(m, lit, len, false, mut out, pos) } else { 0 } }
+    quick_count(mut m, lit, len)
+    if r32(m, Q_HIST + r8(m, lit) * 4) == len { return quick_plain(m, lit, len, true, mut out, pos) }
+    let old: u64 = if known { quick_tree_cost(m) } else { NEVER }
+    let limit: u64 = umin(11, umax(8, hb(len) - 1))
+    // Eight bits are too few for half of all bytes to have codes beside one very common byte.
+    let wide: u64 = if effort == 3 { limit } else { umax(limit, 9) }
+    let (bits, deepest, last, n): (u64, u64, u64, u64) = if len < Q_ROUND { quick_round(mut m, len, limit, wide) } else { (0, 1, 0, 0) }
+    if bits == 0 && deepest == 1 {
+        let (b, d, l, k): (u64, u64, u64, u64) = quick_tree(mut m, len, limit, wide)
+        bits = b; deepest = d; last = l; n = k
+    }
+    let head: u64 = if len < 1024 { 3 } else if len < 16384 { 4 } else { 5 }
+    let start: u64 = pos + head
+    // Each stream ends with a byte that is not full; four of them come with a table of sizes.
+    let four: u64 = if len < (if effort == 4 { P_FOURS } else { 1024 }) { 0 } else { 6 }
+    let extra: u64 = head + (if four == 0 { 1u64 } else { 10 })
+    let most: u64 = umin(len + 2 - (len >> 7), raw) - (if effort == 4 { P_EASE } else { 0 })
+    let own: u64 = NEVER
+    let at: u64 = start
+    if bits != 0 && (bits >> 3) + extra + 10 < most {
+        at = quick_tree_put(mut m, deepest, last, n, mut out, start)
+        if at != 0 { own = bits + (at - start) * 8 }
+    }
+    let kind: u64 = 2
+    if old <= own { own = old; at = start; kind = 3 }
+    if own == NEVER || (own >> 3) + extra >= most + (if effort == 4 && kind == 3 { P_EASE } else { 0 }) { return if plain { quick_plain(m, lit, len, false, mut out, pos) } else { 0 } }
+    if kind == 2 { quick_tree_use(mut m, n, deepest) }
+    if four == 0 { at = quick_stream(m, lit, len, mut out, at) }
+    else {
+        let each: u64 = (len + 3) >> 2
+        let table: u64 = at
+        let (z0, z1): (u64, u64) = quick_pair(mut m, lit, each, lit + each, each, mut out, at + 6, p.slot)
+        at = at + 6 + z0
+        sys.bytes.copy(mut out[at..(at + z1)], m[p.slot..(p.slot + z1)])
+        at = at + z1
+        let (z2, z3): (u64, u64) = quick_pair(mut m, lit + each * 2, each, lit + each * 3, len - each * 3, mut out, at, p.slot)
+        at = at + z2
+        sys.bytes.copy(mut out[at..(at + z3)], m[p.slot..(p.slot + z3)])
+        at = at + z3
+        out8(mut out, table, z0)
+        out8(mut out, table + 1, z0 >> 8)
+        out8(mut out, table + 2, z1)
+        out8(mut out, table + 3, z1 >> 8)
+        out8(mut out, table + 4, z2)
+        out8(mut out, table + 5, z2 >> 8)
+    }
+    let size: u64 = at - start
+    let v: u64 = if head == 3 { kind | (if four != 0 { 4u64 } else { 0 }) | (len << 4) | (size << 14) } else if head == 4 { kind | 8 | (len << 4) | (size << 18) } else { kind | 12 | (len << 4) | (size << 22) }
+    for i: u64 in 0..head { out8(mut out, pos + i, v >> (i * 8)) }
+    w64(mut m, H_ENT, 1)
+    at
+}
+priv const Q_LEAST: u64 = 160
+/// Runs this long get the best code, shorter ones a rounded one.
+priv const Q_ROUND: u64 = 4096
+/// At effort 4: the fewest literals worth a tree, those worth four streams, which are read side by side, and
+/// the bytes a tree has to save, for building it again costs a reader as much as the rest of a small block.
+priv const P_LEAST: u64 = 128
+priv const P_FOURS: u64 = 256
+priv const P_EASE: u64 = 12

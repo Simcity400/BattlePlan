@@ -1,0 +1,26 @@
+/// The operating system, C's maths and the few things only C can do.
+Package {
+    name: "sys"
+    test_caps: [.Env, .Fs, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "sys_*", "FormatMessageW", "GetLastError", "WaitForMultipleObjects", "RegisterWaitForSingleObject", "UnregisterWaitEx",
+            "ConnectNamedPipe", "DisconnectNamedPipe", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx", "CreateEventW", "SetEvent", "ResetEvent", "CloseHandle",
+            "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "VirtualAlloc", "VirtualFree", "mmap", "munmap", "memcpy", "CreateFileW",
+            "GetFileInformationByHandleEx", "SetFileInformationByHandle", "GetFinalPathNameByHandleW", "FindFirstFileW", "FindClose",
+            "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f", "expf", "exp2f", "logf", "log2f", "log10f", "powf",
+            "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "hypot",
+        ]
+        windows: Link {
+            libs: ["ntdll"]
+            c_sources: ["native/windows/files.c", "native/windows/heap.c", "native/windows/opened.c", "native/windows/places.c", "native/windows/maths.c", "native/windows/process.c", "native/windows/reads.c", "native/windows/threads.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+        linux: Link {
+            c_sources: ["native/linux/files.c", "native/linux/opened.c", "native/linux/places.c", "native/linux/maths.c", "native/linux/process.c", "native/linux/reads.c", "native/linux/threads.c"]
+            include_dirs: ["native/glibc"]
+            lib_dirs: ["native/glibc-2.34", "native/libgcc", "native/libstdcpp"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+}

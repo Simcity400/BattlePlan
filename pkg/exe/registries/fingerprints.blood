@@ -1,0 +1,220 @@
+/// Recognising a function of the reference build in another one: by its instructions, without what only says where
+/// things lie.
+namespace exe.registries
+
+/// One instruction with its addresses taken out.
+priv struct Masked {
+    at: u32
+    bytes: [u8; 15]
+    len: u64
+    /// A function it calls or jumps to.
+    outside: Option<u32>
+    /// The branches of a jump table, from the function's start.
+    cases: Vec<u32>
+    /// The constant or text it names.
+    data: Vec<u8>
+}
+
+priv fn masked_body(program: exe.program.Program, start: u32, with_data: bool) -> Vec<Masked> fails { exe.Invalid } {
+    let (low, high) = extent(program, start)?
+    let bytes = program.bytes_at(low, (high - low).to_u64())?
+    let seen: Set<u32> = Set.new()
+    let decoded: Vec<Masked> = []
+    let pending: Vec<u32> = [start]
+    while !pending.is_empty() {
+        let at = pending.pop() catch { NotFound {} => break }
+        while at >= low && at < high && seen.insert(at) {
+            let from = (at - low).to_u64()
+            let instruction = x86.decode(bytes[from..], program.address_of(at))
+            if instruction.is_invalid() { fail invalid("fingerprinted function has an invalid instruction") }
+            let len = instruction.len()
+            let masked = Masked { at, bytes: [0u8; 15], len, outside: .None, cases: [], data: [] }
+            sys.bytes.copy(mut masked.bytes[..len], bytes[from..from + len])
+            mask_displacement(program, instruction, low, high, with_data, mut masked, mut pending)?
+            let next: Option<u32> = .Some(at + len.to_u32())
+            let flow = instruction.flow_control()
+            let offsets = instruction.constant_offsets()
+            if instruction.op0_kind() == .NearBranch64 {
+                let target = program.rva_of(instruction.near_branch_target())?
+                if target >= low && target < high {
+                    if flow == .UnconditionalBranch { next = .Some(target) }
+                    if flow == .ConditionalBranch { pending.push(target) }
+                } else {
+                    clear(mut masked, offsets.immediate_offset, offsets.immediate_size)
+                    masked.outside = .Some(target)
+                    if flow == .UnconditionalBranch { next = .None }
+                }
+            } else if offsets.immediate_size == 8 && instruction.immediate64() >= program.base && is_in_image(program, instruction.immediate64() - program.base) {
+                clear(mut masked, offsets.immediate_offset, 8)
+            }
+            if flow is .Return | .Interrupt | .Exception | .IndirectBranch { next = .None }
+            decoded.push(move masked)
+            let .Some(after) = next else { break }
+            at = after
+        }
+    }
+    decoded.sort_by { a, b => a.at.cmp(b.at) }
+    decoded
+}
+priv fn clear(mut masked: Masked, from: u64, count: u64) { for i in from..from + count { masked.bytes[i] = 0 } }
+priv fn is_in_image(program: exe.program.Program, value: u64) -> bool {
+    value >= 0x1000 && value <= std.u32.MAX.to_u64() && (try program.rva_of(program.base + value)).is_ok()
+}
+
+priv fn mask_displacement(program: exe.program.Program, instruction: x86.Instruction, low: u32, high: u32, with_data: bool, mut masked: Masked, mut pending: Vec<u32>) fails { exe.Invalid } {
+    let offsets = instruction.constant_offsets()
+    if offsets.displacement_size == 0 { return }
+    let from = offsets.displacement_offset
+    let size = if offsets.displacement_size == 8 && !instruction.code().is_moffs() { 4 } else { offsets.displacement_size }
+    let displacement = instruction.memory_displacement64()
+    if instruction.is_ip_rel_memory_operand() || size == 8 {
+        clear(mut masked, from, size)
+        if with_data && instruction.is_ip_rel_memory_operand() { masked.data = referenced_data(program, instruction)? }
+        return
+    }
+    if size != 4 || displacement > std.u32.MAX.to_u64() { return }
+    let place = displacement.to_u32()
+    if place >= low && place < high {
+        std.bytes.store_u32_le_slice(mut masked.bytes, from, place - low)
+        if instruction.memory_index() == .None || instruction.memory_index_scale() != 4 { return }
+        let entry = place.to_u64()
+        while entry + 4 <= high.to_u64() {
+            let target = program.u32_at(entry.to_u32())?
+            if target < low || target >= high { break }
+            pending.push(target)
+            masked.cases.push(target - low)
+            entry += 4
+        }
+    } else if is_in_image(program, displacement) { clear(mut masked, from, 4) }
+}
+
+/// The text or constant that an instruction names, if it never changes.
+priv fn referenced_data(program: exe.program.Program, instruction: x86.Instruction) -> Vec<u8> fails { exe.Invalid } {
+    let target = program.rva_of(instruction.ip_rel_memory_address())?
+    if instruction.mnemonic() == .Lea {
+        let .Ok(text) = try program.text_bytes(target) else { return [] }
+        for byte in text { if byte < 0x20 || byte > 0x7e { return [] } }
+        return if !text.is_empty() && program.is_read_only(target, text.len() + 1) { text.to_vec() } else { [] }
+    }
+    let size = instruction.memory_size().size()
+    if size == 0 || size > 16 || !program.is_read_only(target, size) { return [] }
+    let bytes = program.bytes_at(target, size)?
+    if size == 8 && (try program.rva_of(std.bytes.load_u64_le(bytes, 0))).is_ok() { return [] }
+    bytes.to_vec()
+}
+
+priv struct Fingerprints { memo: Map<(u32, bool), Option<u64>> }
+
+/// The fingerprint of a function, with those of what it calls if `with_callees`, or nothing if it cannot be read.
+priv fn fingerprint(program: exe.program.Program, mut code: Fingerprints, start: u32, with_callees: bool) -> Option<u64> {
+    if code.memo.lookup((start, with_callees)) is .Some(found) { return found }
+    let found: Option<u64> = .None
+    if (try masked_body(program, start, with_callees)) is .Ok(body) {
+        let hash = std.crypto.Sha256.new()
+        for instruction in body {
+            hash.update([instruction.len.to_u8()])
+            hash.update(instruction.bytes[..instruction.len])
+            push_u32(mut hash, instruction.data.len().to_u32())
+            hash.update(instruction.data)
+            push_u32(mut hash, instruction.cases.len().to_u32())
+            for case in instruction.cases { push_u32(mut hash, case) }
+            if with_callees && instruction.outside is .Some(target) { push_u64(mut hash, fingerprint(program, mut code, target, false) ?? std.u64.MAX) }
+        }
+        found = .Some(truncated(hash.finish()))
+    }
+    code.memo.insert((start, with_callees), found)
+    found
+}
+priv fn push_u32(mut hash: std.crypto.Sha256, value: u32) {
+    let bytes = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, value)
+    hash.update(bytes)
+}
+priv fn push_u64(mut hash: std.crypto.Sha256, value: u64) {
+    push_u32(mut hash, value.to_u32())
+    push_u32(mut hash, (value >> 32).to_u32())
+}
+
+/// The fingerprint of all methods of a class.
+priv fn layout(program: exe.program.Program, mut code: Fingerprints, vtable: u32) -> u64 fails { exe.Invalid } {
+    let hash = std.crypto.Sha256.new()
+    let slots: u32 = 0
+    loop {
+        let .Ok(slot) = try vtable.checked_add(slots * 8) else { break }
+        let .Ok(address) = try program.u64_at(slot) else { break }
+        let .Ok(rva) = try program.rva_of(address) else { break }
+        if !program.is_code(rva) { break }
+        let method = fingerprint(program, mut code, rva, true) ?? std.u64.MAX
+        push_u64(mut hash, method)
+        slots += 1
+    }
+    if slots == 0 { fail invalid("registry base class has no virtual functions") }
+    push_u32(mut hash, slots)
+    truncated(hash.finish())
+}
+
+/// Readers that build 1.20 compiled otherwise, and which reader of the reference build each is. By fingerprint.
+priv const READER_ALIASES_1_20: [(u64, u64); 22] = [
+    (0x069e617354fca662, 0xc01ec718f3228de3)
+    (0x0ef7a0e6c5311eab, 0x22cc3c185549789a)
+    (0x197bbf300fe888a1, 0x2cb9f370008190b7)
+    (0x34300805ae666ae2, 0x4a85a147bfddd18e)
+    (0x479aa0b1765c8df6, 0x65a2bf574c12bd05)
+    (0x633c175ab83514fd, 0xc3a878868db890bf)
+    (0x74c7629b145c6e45, 0xea7c2f5efd51af60)
+    (0x752cc185bf223c48, 0x9e9b428d555a9ee6)
+    (0x753c236794e4072a, 0xb6458d80666097ff)
+    (0x863c4b1a470af8b8, 0xa0e5970d8732a9c4)
+    (0x98cdad59cb91f0cd, 0xff4d45ba988843af)
+    (0x9a3675a0cecca0ea, 0x9778d336c6cc9585)
+    (0x9f160f696c7ff380, 0xb6458d80666097ff)
+    (0xad6223beea45b1f2, 0x9778d336c6cc9585)
+    (0xbe7e2e653d0c044d, 0x48596db77a657146)
+    (0xcdeec962cde80d39, 0x2348a27c7e0315c9)
+    (0xcf8c32307af11c85, 0x2cb9f370008190b7)
+    (0xd0ceaaaa57bb0840, 0x22cc3c185549789a)
+    (0xd9e809bb3ee09801, 0x93b01519449470dc)
+    (0xdb2999276b03a028, 0x1c653606797952a4)
+    (0xe193724b5bae0295, 0x2348a27c7e0315c9)
+    (0xfb930b648d6d1b7c, 0x1c653606797952a4)
+]
+priv const WAR_PARTICIPATION_READER: u64 = 0x47c45ccd73f9190f
+priv const WAR_PARTICIPATION_CLASS: u64 = 0x7972427e25788ea3
+
+priv struct Identities { code: Fingerprints, ambiguous: Set<u64>, unmatched: std.BTreeMap<u64, u64>, is_1_20: bool }
+
+/// Where a reader lies in the reference build.
+priv fn function_identity(program: exe.program.Program, mut identities: Identities, class: str, slot: u32, rva: u32) -> u64 {
+    let found = fingerprint(program, mut identities.code, rva, true)
+    if found is .Some(print) && counterpart(identities, class, slot, print) is .Some(address) { return address }
+    let identity = UNMATCHED_IDENTITY | rva.to_u64()
+    identities.unmatched.insert(identity, found ?? (name_hash(class) ^ slot.to_u64()))
+    identity
+}
+priv fn counterpart(identities: Identities, class: str, slot: u32, own_print: u64) -> Option<u64> {
+    let print = own_print
+    if identities.is_1_20 {
+        if slot == TRIGGER_VALUE_READER && print == WAR_PARTICIPATION_READER && name_hash(class) == WAR_PARTICIPATION_CLASS
+            && !identities.ambiguous.contains(WAR_PARTICIPATION_CLASS) { return .Some(WAR_PARTICIPATION_READER) }
+        for (actual, reference) in READER_ALIASES_1_20 {
+            if actual != print { continue }
+            print = reference
+            break
+        }
+    }
+    let candidates: Vec<u64> = []
+    for (known, address) in FUNCTIONS { if known == print { candidates.push(address) } }
+    if candidates.len() < 2 { return if candidates.is_empty() { .None } else { .Some(candidates[0]) } }
+    let hash = name_hash(class)
+    if identities.ambiguous.contains(hash) { return .None }
+    for (known, place, address) in COLLIDING { if known == hash && place == slot && candidates.contains(address) { return .Some(address) } }
+    .None
+}
+/// Where the method table of an effect's class lies in the reference build.
+priv fn class_identity(mut identities: Identities, decorated: str, vtable: u32) -> u64 {
+    let hash = name_hash(decorated)
+    if !identities.ambiguous.contains(hash) { for (known, address) in CLASSES { if known == hash { return address } } }
+    let identity = UNMATCHED_IDENTITY | vtable.to_u64()
+    identities.unmatched.insert(identity, hash)
+    identity
+}

@@ -1,0 +1,28 @@
+/// What only the program itself says. Words that stand on something drawn are with whoever draws it; `app.bars.words` and `app.bars.ABOUT_..` have those of the notices.
+namespace app.base
+
+/// Why the window ended by itself.
+pub const STOPPED: str = "BattlePlan stopped unexpectedly, so it closed"
+pub const NOT_DRAWN: str = "The window can\u{2019}t be drawn any more"
+/// The notice after a lost card; the reason stands in the brackets: "The graphics device was lost (..); the window was rebuilt."
+pub fn card_lost(why: str) -> str { "The graphics device was lost ($why); the window was rebuilt." }
+
+/// At the end, on standard error.
+pub const NOT_SETTLED: str = "BattlePlan could not finish saving before it closed"
+pub const NOT_SAVED: str = "BattlePlan closed, but its last save failed"
+pub const UNFINISHED: str = "BattlePlan stopped waiting at its closing deadline for"
+
+/// While a second launch waits for the first to close.
+pub const WAITING: str = "waiting for the BattlePlan already running on this data folder"
+
+/// The search for the game's folders found nothing.
+pub const FOLDERS_NOT_FOUND: str = "BattlePlan couldn\u{2019}t find the game or Paradox user folder automatically. Choose them below."
+/// Why the game's keys can't be shown.
+pub const CHOOSE_FOLDERS: str = "Choose The Game And Paradox User Folders To Read The Game\u{2019}s Keys"
+/// A screen reader pressed something that is no longer there.
+pub const STALE: str = "That item belonged to a page that has changed since, so it wasn\u{2019}t activated. Try again."
+/// The title of the map's own window, and why it can't be moved.
+pub const POPOUT_TITLE: str = "BattlePlan Map"
+pub const POPOUT_STOPPED: str = "The pop-out window stopped"
+pub const ONE_MONITOR: str = "Only one monitor is connected."
+pub const NO_PLACING: str = "This desktop doesn\u{2019}t let BattlePlan move windows between monitors."

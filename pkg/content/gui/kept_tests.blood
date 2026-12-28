@@ -1,0 +1,89 @@
+/// What the readers of the interface keep between two openings, and what a stop leaves of them.
+namespace content.gui.native
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv fn small_game(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+}
+/// Opens the game anew, reads one window or all of them, and keeps what was made. The names of that.
+priv fn made_for(root: str, window: str) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = content.gui.sample_words()
+    mount.words.identity = [7u8; 32]
+    mount.keep_in("$root/cache", "test")
+    let read = if window == "" { try read_layers(mount.layers()) } else { try read_window_layers(mount.layers(), window) }
+    let made = mount.made()
+    let faults = mount.keep_made()
+    let _ = mount.close()
+    let _ = read?
+    if !faults.is_empty() { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    made.sort()
+    made
+}
+test "whoever reads one window leaves the parts of all others there, those with counted elements too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-one-window")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        small_game(root)?
+        // An element without a name in each: those of the later files are counted on from the earlier ones.
+        for (file, window) in [("a", "alone"), ("b", "both"), ("c", "both")] { put("$root/game/interface/$file.gui", "guiTypes = { containerWindowType = { name = $window iconType = { spriteType = GFX_$file } } }")? }
+        assert made_for(root, "")? == ["numbered-windows 1 interface/b.gui", "numbered-windows 2 interface/c.gui", "windows interface/a.gui", "windows interface/b.gui", "windows interface/c.gui"]
+        // Counted through two files alone the third is another one.
+        assert made_for(root, "both")? == ["numbered-windows 1 interface/c.gui", "window-both"]
+        assert made_for(root, "")?.is_empty()
+        put("$root/game/interface/a.gui", "guiTypes = { containerWindowType = { name = alone iconType = { spriteType = GFX_other } } }")?
+        assert made_for(root, "alone")? == ["window-alone", "windows interface/a.gui"]
+        assert made_for(root, "")?.is_empty()
+    }
+}
+test "the interface's sprites come out of the registry with the objects beside the models as out of their own files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-without-objects")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        small_game(root)?
+        put("$root/game/interface/own.gfx", "spriteTypes = { spriteType = { name = GFX_own textureFile = own.dds } spriteType = { name = GFX_both textureFile = interface.dds } }")?
+        put("$root/game/interface/core_bare_minimum.gfx", "spriteTypes = { spriteType = { name = GFX_first textureFile = first.dds } }")?
+        put("$root/game/gfx/entities/more.gfx", "spriteTypes = { spriteType = { name = GFX_beside textureFile = beside.dds } spriteType = { name = GFX_both textureFile = model.dds } }")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        mount.words = content.gui.sample_words()
+        let (all, alone) = (content.gui.native.resources.Registry.load_with_objects(mount.layers())?, content.gui.native.resources.Registry.load(mount.layers())?)
+        let own = all.without_objects()
+        assert all.sprite(b"GFX_beside") is .Some(_) && own.sprite(b"GFX_beside") is .None && own.files.len() == 2 && own.files == alone.files
+        // The last declaration counts, and that is another one without the files beside the models.
+        assert all.sprite(b"GFX_both") is .Some(beside) && own.sprite(b"GFX_both") is .Some(kept) && alone.sprite(b"GFX_both") is .Some(read) && kept == read && beside != kept
+        assert own.sprite(b"GFX_first") is .Some(_) && own.sprite(b"GFX_own") is .Some(_)
+    }
+}
+test "a stop while a visual mod's broken sprites are mended is told, and not taken for a broken recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-mended")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        small_game(root)?
+        let path = b"interface/own.gfx"
+        put("$root/game/interface/own.gfx", "spriteTypes = { spriteType = { name = GFX_own textureFile = own.dds } }")?
+        put("$root/user/mod/look.mod", "name=\"look\"\npath=\"$root/look\"\n")?
+        put("$root/look/interface/own.gfx", "spriteTypes = { corneredTileSpriteType = { name = GFX_own textureFile = look.dds size = { x = wide y = 2 } } }")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        mount.words = content.gui.sample_words()
+        let stop = content.layers.Stop.new()
+        let _ = content.layers.visual.apply(mut mount, content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }, [content.layers.visual.Choice { id: "mod/look.mod", name: "look" }], [], stop)?
+        let shown = mount.layers().presentation().stopped_by(stop)
+        let none = std.BTreeSet.new<Vec<u8>>()
+        let broken = content.gui.native.sprites.read(shown.grammar(), shown.read(path)?, none)
+        assert !broken.all_refusals().is_empty()
+        let whole = content.gui.native.sprites.mended(shown, path, broken.clone(), none)?
+        assert whole.overlay_fallback is .Some(_) && whole.all_refusals().is_empty()
+        stop.request()
+        assert (try content.gui.native.sprites.mended(shown, path, broken, none)) is .Err(failure) && failure.cause == .Stopped
+    }
+}

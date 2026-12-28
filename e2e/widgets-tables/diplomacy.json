@@ -1,0 +1,18 @@
+{
+ "about": "The tables about diplomacy, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "peace-deals default", "--no-settle"],
+  ["app", "page", "peace-deals default", "--add", "peace-deals/default", "--timeout", "120"],
+  {"keep": "peace-deals-default-tile"},
+  ["app", "widget", "Peace Deals", "--expand", "--timeout", "120"],
+  {"keep": "peace-deals-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "peace-deals-default-later"},
+  ["app", "widget", "Peace Deals", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

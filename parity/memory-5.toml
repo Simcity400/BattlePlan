@@ -1,0 +1,24 @@
+folders = ["pkg/record/file", "pkg/campaign/open", "pkg/facts/kit", "pkg/facts/research", "pkg/facts/production", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/intelligence", "pkg/facts/all", "pkg/map/hour", "apps/parity/memory-4", "apps/parity/map-memory-held"]
+
+
+[[cost]]
+what = "four more hands on an open campaign, ms of processors, before and after, three and two rounds"
+ours = "22 years 710 to 820, now 70 to 100; uk8 110 to 130, now 30 to 40"
+[[cost]]
+what = "most private MB when every dataset was asked for, before and after"
+ours = "22 years 2,868 to 2,536; uk8 551 to 486; fixture8 98 to 98"
+[[cost]]
+what = "findings and histories in MB, before and after"
+ours = "22 years 2,532 to 2,282 and 130 to 37 (research 100 to 27, land battles 155 to 67, construction 82 to 30); uk8 342 to 306 and 21 to 5"
+[[cost]]
+what = "rows of every dataset at five hours, ms by the clock, before and after, one round"
+ours = "22 years 6,147 to 4,300; uk8 7,481 to 6,338"
+[[cost]]
+what = "second round: most private MB when every dataset was asked for, before and after"
+ours = "22 years 2,489 to 2,312; uk8 491 to 468; fixture8 101 to 93"
+[[cost]]
+what = "second round: findings in MB, before and after"
+ours = "22 years 2,289 to 2,183 (feed 54 to 36, service records 36 to 27, event choices 34 to 15, construction 30 to 20, raids 22 to 2); uk8 313 to 292"
+[[cost]]
+what = "second round: rows of every dataset at five hours, ms by the clock, before and after, one round"
+ours = "22 years 3,172 to 3,174; uk8 1,964 to 2,043; fixture8 646 to 721"

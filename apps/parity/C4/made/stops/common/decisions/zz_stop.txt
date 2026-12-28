@@ -1,0 +1,2 @@
+zz_category = { zz_a = { modifier = { zz_unknown { a = b } } } zz_b = { icon = a } }
+zz_category = { "zzé" = { name = "é" icon = "é" } zz_c = { icon = { key = "é" } } }

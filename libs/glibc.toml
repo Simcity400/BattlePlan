@@ -1,0 +1,12 @@
+version = "2.34"
+address = "https://old-releases.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.34-0ubuntu3_amd64.deb"
+sha256 = "27e68efbb5d27b777a466bfa60f5adbe403131a55ddf74fc7244bcee1755b1b5"
+into = "pkg/sys/native/glibc-2.34"
+
+[sysroot]
+"./lib/x86_64-linux-gnu/libc.so.6" = "libc.so.6"
+"./lib/x86_64-linux-gnu/libm.so.6" = "libm.so"
+"./lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" = "ld-linux-x86-64.so.2"
+"./lib/x86_64-linux-gnu/libdl.so.2" = "libdl.so.2"
+"./lib/x86_64-linux-gnu/libpthread.so.0" = "libpthread.so.0"
+"./lib/x86_64-linux-gnu/librt.so.1" = "librt.so.1"

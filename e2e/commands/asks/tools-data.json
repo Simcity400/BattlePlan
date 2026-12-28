@@ -1,0 +1,49 @@
+{
+ "about": "The schema and complete Factories rows agree across transports. The CSV on disk contains every row from the independent CLI read.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "schema,data"]},
+  {"tell": "mcp", "message": {"id": "schema", "method": "tools/call", "params": {"name": "schema", "arguments": {"command": ["data", "read"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'schema' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'schema'",
+   "by_tool = told"]},
+  [["schema", "data", "read"], "reply == by_tool", "reply.schemaVersion == 3"],
+  {"tell": "mcp", "message": {"id": "data_datasets", "method": "tools/call", "params": {"name": "data_datasets", "arguments": {"match": "factories"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'data_datasets' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'data datasets'",
+   "by_tool = told"]},
+  [["data", "datasets", "--match", "factories"], "reply == by_tool", "has(it.datasets, name='world.factories')"],
+  {"tell": "mcp", "message": {"id": "data_describe", "method": "tools/call", "params": {"name": "data_describe", "arguments": {"dataset": "world.factories"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'data_describe' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'data describe'",
+   "by_tool = told"]},
+  [["data", "describe", "world.factories"], "reply == by_tool", "has(it.columns, key='military.built')"],
+  {"tell": "mcp", "message": {"id": "data_read", "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "hour": 30, "limit": 0}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'data_read' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'data read'",
+   "by_tool = told"]},
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "0"],
+   "reply == by_tool",
+   "rows = it.readings[0].rows",
+   "built = [c.key for c in it.columns].index('military.built') + 2",
+   "len(rows) > 1 and [r[built] for r in rows if r[1] == 'Zedland'] == [6]"],
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--format", "csv"],
+   "expected = it.csv.encode('utf-8')",
+   "any(',Zedland,military.built,6,recorded' in line for line in it.csv.splitlines())"],
+  {"tell": "mcp", "message": {"id": "data_export", "method": "tools/call", "params": {"name": "data_export", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "hour": 30, "out": "$(run)/factories.csv"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'data_export' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'data export'",
+   "dest = run + '/factories.csv'",
+   "same_path(told.result.path, dest) and told.result.bytes == len(expected)",
+   "told.result.rows == len(rows) and raw(dest) == expected"]},
+  {"close": "mcp"}
+ ]
+}

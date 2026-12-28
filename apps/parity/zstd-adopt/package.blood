@@ -1,0 +1,16 @@
+/// Holds the zstd of `codec.zstd` against the C library, which packed everything before, on what the recorder really packs and on made bytes.
+Package {
+    name: "parity_zstd"
+    entry: "parity_zstd.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    ffi: Ffi {
+        symbols: ["ZSTD_*"]
+        common: Link {
+            c_sources: ["native/zstd.c"]
+            include_dirs: ["native/zstd"]
+            // zstd's loops are laid out by hand: what clang 22 makes of them from -O2 on unpacks 5 to 12 percent slower, and packs no faster.
+            c_flags: ["-std=c17", "-O1", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
+        }
+    }
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -1,0 +1,209 @@
+/// All armies of the world, their orders, what each order plans and how each army is drawn, walked once an hour for everybody who needs them: K14 tells `ArmyOrders` from it, K16 joins the plans and tells `ArmyOrderPlans`, the
+/// groups and the fronts, and K6, K11 and K12 take the armies. Rust: `collector-orders`.
+///
+///     orders.read_groups()                                          // behind the closed gate, first: others can work with `groups()` meanwhile
+///     orders.read()                                                 // the orders and their plans
+///     plans.read(at, orders.walked(), orders.plan_parts(), ..)      // K16
+///     .. orders.rows(), orders.geometry() ..                        // K14, once the gate is open: a row's path is geometry[row.path_start..][..row.path_len]
+///
+/// Nothing is told here, so there is no `Held` and no `tell`: whoever tells a table holds its rows. What is read counts until the next `read_groups`.
+///
+/// **Two kept pictures.** One has a single piece, the game's own table of armies. In the other each army is a piece, by the address of its object, with its handle, its country and everything that its orders lead to; it is walked as if there were no
+/// other, so it stands whoever comes and goes beside it. Only an army of which anything has changed is walked, and only then the parts of all are joined again, which `walked().stamp` says: as long as it is the same, everything that was worked out from the orders alone stands.
+/// Rust walks all of them every hour, in up to 8 parts at once.
+namespace collector.production.orders
+
+pub struct Orders {
+    /// The tables that this build of the game withholds something from: `ArmyOrders`, `ArmyOrderPlans` and `OrdersGroupPlans`.
+    pub withheld: collector.memory.Withheld
+    priv walked: engine.land.OrderExecutionOrders
+    /// Of each army, by its place in `walked.roots`, as `walked.drawn` is. Where there is no army, these two have one part with nothing in it.
+    priv census: Vec<engine.equipment.CensusPart>
+    priv plans: Vec<engine.equipment.PlanPart>
+    /// Whether `walked` is made from the parts that are there now, and how often it was made.
+    priv is_joined: bool
+    priv joins: u64
+    /// These aren't the armies that the picture has.
+    priv is_other: bool
+    priv listed: collector.raw.Picture
+    priv armies: collector.raw.Picture
+}
+pub fn Orders.new() -> Orders {
+    let walked = engine.land.OrderExecutionOrders { roots: [], root_source: .Unavailable(NOT_WALKED), visits: [], rows: [], source: .Unavailable(NOT_WALKED), geometry: [], lists: engine.equipment.SuccessorLists {} }
+    Orders { withheld: collector.memory.Withheld.nothing(), walked: move walked, census: [], plans: [], is_joined: false, joins: 0, is_other: true, listed: collector.raw.Picture.new("OrdersGroups"), armies: collector.raw.Picture.new("ArmyOrders") }
+}
+priv const NOT_WALKED: str = "army order census not acquired"
+pub fn Orders.each_picture(mut orders: Orders, visit: (mut collector.raw.Picture) -> ()) {
+    visit(mut orders.listed)
+    visit(mut orders.armies)
+}
+
+/// The only piece of `listed`, and the bits of both pictures in a log.
+priv const LIST: u64 = 0
+priv const ARMIES: u32 = 1
+priv const ORDERS: u32 = 1
+
+/// Behind the closed gate: every army and army group.
+pub fn Orders.read_groups(mut orders: Orders) needs { collector.core.Reading } {
+    let looked = look_at_list(mut orders.listed, mut orders.withheld)
+    // The same bytes as before.
+    let .Some(Listed { roots, outcome }) = move looked else { return }
+    if orders.walked.root_source == outcome && orders.walked.roots == roots { return }
+    orders.take_places(roots)
+    orders.walked.source = .Unavailable(NOT_WALKED)
+    orders.walked.roots = move roots
+    orders.walked.root_source = move outcome
+}
+priv struct Listed { roots: Vec<engine.army.OrdersGroupRoot>, outcome: engine.memory.Outcome }
+priv fn look_at_list(mut picture: collector.raw.Picture, mut withheld: collector.memory.Withheld) -> Option<Listed> needs { collector.core.Reading } {
+    let read: Vec<Listed> = []
+    let seen = picture.piece(LIST) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let roots: Vec<engine.army.OrdersGroupRoot> = []
+            let went = withheld.reading(.ArmyOrders, { => try engine.army.OrdersGroup.walk_roots(mut roots) })
+            log.add(collector.raw.Noted.taken())
+            if went is .Err(_) { log.fail_tables(ARMIES) }
+            let outcome = engine.memory.Outcome.of(went, mut roots, 0)
+            read.push(Listed { roots: move roots, outcome: move outcome })
+        }
+    }
+    if seen == .Same { .None } else { read.try_pop() }
+}
+/// Other armies: whoever was there before keeps his parts. Both lists rise by the handles.
+priv fn Orders.take_places(mut orders: Orders, roots: [engine.army.OrdersGroupRoot]) {
+    let census = std.mem.take(mut orders.census)
+    let plans = std.mem.take(mut orders.plans)
+    let drawn = std.mem.take(mut orders.walked.drawn)
+    let has_parts = census.len() == orders.walked.roots.len() && plans.len() == census.len() && drawn.len() == census.len()
+    let old: u64 = 0
+    for root in roots {
+        while old < orders.walked.roots.len() && orders.walked.roots[old].handle < root.handle { old += 1 }
+        orders.push_missing()
+        if !has_parts || old == orders.walked.roots.len() || orders.walked.roots[old] != root { continue }
+        let last = orders.census.len() - 1
+        std.mem.swap(mut orders.census[last], mut census[old])
+        std.mem.swap(mut orders.plans[last], mut plans[old])
+        std.mem.swap(mut orders.walked.drawn[last], mut drawn[old])
+    }
+    orders.is_joined = false
+    orders.is_other = true
+}
+/// Room for the parts of one more army. Until it is walked they refuse.
+priv fn Orders.push_missing(mut orders: Orders) {
+    orders.census.push(engine.equipment.CensusPart.missing(NOT_WALKED))
+    orders.plans.push(engine.equipment.PlanPart {
+        walk: engine.equipment.PlanWalk { outcome: .Unavailable(NOT_WALKED), assigned: 0, links: 0, names: 0 }, rows: [], assigned: [], links: [], names: [], order: engine.equipment.PlanOrder {}, hosts: .None, orders: []
+    })
+    orders.walked.drawn.push(engine.army.GroupPlans.missing(NOT_WALKED))
+}
+/// None of the parts stands any more.
+priv fn Orders.drop_parts(mut orders: Orders) {
+    orders.armies.forget()
+    orders.census.clear()
+    orders.plans.clear()
+    orders.walked.drawn.clear()
+    orders.walked.rows.clear()
+    orders.walked.geometry.clear()
+    orders.is_joined = false
+    orders.is_other = true
+}
+
+/// Behind the closed gate, after `read_groups`: the orders of all armies with everything that follows from them, and their plans.
+pub fn Orders.read(mut orders: Orders) needs { collector.core.Reading } {
+    if engine.equipment.OrderInstance.refuse_census(orders.walked.root_source, mut orders.walked.lists) is .Some(refused) {
+        orders.drop_parts()
+        orders.walked.source = refused.outcome.clone()
+        return
+    }
+    if orders.census.is_empty() {
+        orders.push_missing()
+        // It is nobody's, and nobody is drawn.
+        orders.walked.drawn.clear()
+    }
+    let is_other = std.mem.replace(mut orders.is_other, false)
+    if look_at_armies(mut orders.armies, orders.walked.roots, is_other, mut orders.census, mut orders.plans, mut orders.walked.drawn, mut orders.withheld) { orders.is_joined = false }
+    if !orders.is_joined { orders.join() }
+}
+/// Whether any part is another one than before. `is_other`: not all of these armies are in the picture, or some are that are gone.
+priv fn look_at_armies(
+    mut picture: collector.raw.Picture, roots: [engine.army.OrdersGroupRoot], is_other: bool, mut census: Vec<engine.equipment.CensusPart>, mut plans: Vec<engine.equipment.PlanPart>, mut drawn: Vec<engine.army.GroupPlans>
+    mut withheld: collector.memory.Withheld
+) -> bool needs { collector.core.Reading } {
+    if !is_other {
+        let differing = picture.again() { army, mut log => for place in 0..census.len() { if address_at(roots, place) == army { walk_army(mut log, roots, place, mut census, mut plans, mut drawn, mut withheld) } } }
+        if differing is .Some(others) { return !others.is_empty() }
+    }
+    let has_changed = false
+    for place in 0..census.len() {
+        let seen = picture.piece(address_at(roots, place)) { mut log => walk_army(mut log, roots, place, mut census, mut plans, mut drawn, mut withheld) }
+        if seen != .Same { has_changed = true }
+    }
+    has_changed
+}
+/// The key of the army that stands there, 0 for nobody.
+priv fn address_at(roots: [engine.army.OrdersGroupRoot], place: u64) -> u64 { if place < roots.len() { roots[place].pointer } else { 0 } }
+/// It goes by the address of the army and what it reads: `plan_of` holds the army's handle and country against those of the list. No country is asked for, so nothing comes from what the capture knows already.
+priv fn walk_army(
+    mut log: collector.raw.Log, roots: [engine.army.OrdersGroupRoot], place: u64, mut census: Vec<engine.equipment.CensusPart>, mut plans: Vec<engine.equipment.PlanPart>, mut drawn: Vec<engine.army.GroupPlans>, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    let own = roots[std.num.min(place, roots.len())..std.num.min(place + 1, roots.len())]
+    provide { engine.memory.Memory.Noting() } {
+        let (part, plan) = read_army(own, mut withheld)
+        let is_whole = part.walk.walk.outcome is .Rows(_) && plan.walk.outcome is .Rows(_)
+        if own.len() == 1 {
+            drawn[place] = withheld.reading(.OrdersGroupPlans, { => engine.army.OrdersGroup.plan_of(own[0], 0, part.visits) })
+            if drawn[place].read is .Err(_) { is_whole = false }
+        }
+        log.add(collector.raw.Noted.taken())
+        if !is_whole { log.fail_tables(ORDERS) }
+        census[place] = move part
+        plans[place] = move plan
+    }
+}
+/// The orders of one army and their plans, as if there were no other, or of none.
+priv fn read_army(roots: [engine.army.OrdersGroupRoot], mut withheld: collector.memory.Withheld) -> (engine.equipment.CensusPart, engine.equipment.PlanPart) needs { engine.memory.Game } {
+    let (rows, geometry): (Vec<engine.equipment.OrderInstanceRow>, Vec<u32>) = ([], [])
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = withheld.reading(.ArmyOrders, { => engine.equipment.OrderInstance.walk_listing_successors_part(mut rows, mut geometry, roots, .Rows(roots.len()), 0, roots.len(), mut visits, mut lists) })
+    engine.equipment.OrderInstance.sort_part(mut rows)
+    let (plans, assigned): (Vec<engine.equipment.PlanRow>, Vec<u64>) = ([], [])
+    let (links, names): (Vec<u32>, Vec<u8>) = ([], [])
+    let order = engine.equipment.PlanOrder {}
+    let hosts: Option<engine.equipment.AssignedSources> = .Some(engine.equipment.AssignedSources {})
+    let planned = withheld.reading(.ArmyOrderPlans, { => engine.equipment.OrderInstance.walk_plans_ordered_with_sources(roots, visits, lists, walk.walk.outcome, mut plans, mut assigned, mut links, mut names, mut order, mut hosts) })
+    let plan = engine.equipment.PlanPart { walk: move planned, rows: move plans, assigned: move assigned, links: move links, names: move names, order: move order, hosts: move hosts, orders: rows.clone() }
+    (engine.equipment.CensusPart { walk: move walk, rows: move rows, geometry: move geometry, visits: move visits }, move plan)
+}
+priv fn Orders.join(mut orders: Orders) {
+    orders.walked.rows.clear()
+    orders.walked.geometry.clear()
+    for place in 0..orders.census.len() { orders.census[place].shift = place }
+    let walk = engine.equipment.OrderInstance.stitch_census(orders.census, mut orders.walked.rows, mut orders.walked.geometry, mut orders.walked.visits, mut orders.walked.lists)
+    orders.walked.source = walk.outcome.clone()
+    orders.is_joined = true
+    orders.joins += 1
+    orders.walked.stamp = orders.joins
+}
+/// In place of both when the capture couldn't begin: all outcomes give this reason.
+pub fn Orders.missed(mut orders: Orders, why: str) {
+    orders.drop_parts()
+    orders.listed.forget()
+    orders.walked.roots.clear()
+    orders.walked.root_source = .Unavailable(why.clone())
+    orders.walked.source = .Unavailable(why.clone())
+}
+
+/// All that the walk of this hour has found, as `OrderExecutionPrepared` and `OrderInstanceChildFronts` want it. Costs nothing.
+pub fn Orders.walked(orders: Orders) -> view engine.land.OrderExecutionOrders from { orders } { orders.walked }
+/// The plans of the same walk, army by army and not joined yet. Costs nothing.
+pub fn Orders.plan_parts(orders: Orders) -> [engine.equipment.PlanPart] from { orders } { orders.plans.view_of() }
+
+/// The groups by their handles, and how reading them went. Without them there are no orders either.
+pub fn Orders.groups(orders: Orders) -> [engine.army.OrdersGroupRoot] from { orders } { orders.walked.roots.view_of() }
+pub fn Orders.groups_outcome(orders: Orders) -> engine.memory.Outcome { orders.walked.root_source.clone() }
+/// The orders by group and number. When the outcome isn't `.Rows` they don't count, and the list is empty.
+pub fn Orders.rows(orders: Orders) -> [engine.equipment.OrderInstanceRow] from { orders } { orders.walked.rows.view_of() }
+pub fn Orders.outcome(orders: Orders) -> engine.memory.Outcome { orders.walked.source.clone() }
+/// The provinces of all paths and the states of all targets, one behind the other.
+pub fn Orders.geometry(orders: Orders) -> [u32] from { orders } { orders.walked.geometry.view_of() }

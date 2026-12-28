@@ -1,0 +1,134 @@
+/// What sessions are started with, what they take from other processes, and what is said when the recorder or a session doesn't answer. Processes themselves are the acceptance tests' business.
+namespace app.agent
+
+priv fn requested(words: [str]) -> agent.request.Request fails { agent.Failure } {
+    match move (try agent.request.parse(words, "C:/here")) {
+        .Ok(.Run(request)) => request
+        .Ok(_) => fail agent.Failure.internal("no request")
+        .Err(refused) => fail refused.failure.clone()
+    }
+}
+
+/// A folder that this system takes for one from the root on.
+priv fn agents() -> str { if std.os.target() is .Windows { "C:/agents" } else { "/agents" } }
+test "a session is started with what was asked and reads the same from it" {
+    let words = session_words(agents(), "one", requested(["session", "start", "one", "--size", "640x480", "--scale", "1.5", "--scheme", "light", "--idle", "0", "--keep"])?)
+    assert words == ["session-host", "--id", "one", "--agent-dir", agents(), "--size", "640x480", "--scale", "1.5", "--scheme", "light", "--idle", "0", "--keep"]
+    let read: Option<Hosting> = Hosting.read(words)?
+    let own = read ?? Hosting {}
+    let expected = Hosting { id: "one", agent: agents(), size: agent.sessions.Size { width: 640, height: 480 }, scale: 1.5, scheme: .Some(.Light), idle_minutes: 0, keeps: true }
+    assert own == expected
+    assert session_words(agents(), "default", requested(["session", "start"])?) == ["session-host", "--id", "default", "--agent-dir", agents(), "--idle", "15"]
+}
+priv fn misread(words: [str]) -> str { match (try Hosting.read(words)) { .Ok(.None) => "none", .Ok(.Some(own)) => own.id.clone(), .Err(refused) => "${refused.exit} ${refused.why}" } }
+test "a program that isn't started as a session, or is started wrongly" {
+    assert misread([]) == "none" && misread(["session", "list"]) == "none" && misread(["session-host", "--agent-dir", agents()]) == "default"
+    assert misread(["session-host"]) == "2 session-host needs a valid --id and an absolute --agent-dir" && misread(["session-host", "--agent-dir", "a"]).starts_with("2 session-host needs")
+    assert misread(["session-host", "--id", "window", "--agent-dir", agents()]).starts_with("2 session-host needs")
+    assert misread(["session-host", "--what"]) == "2 session-host has no option --what" && misread(["session-host", "--id"]) == "2 --id needs a value"
+    assert misread(["session-host", "--size", "640"]) == "2 --size takes WxH" && misread(["session-host", "--size", "axb"]) == "2 --size takes WxH"
+    assert misread(["session-host", "--idle", "-1"]) == "2 --idle takes minutes" && misread(["session-host", "--run", "x"]) == "2 --run takes a run number" && misread(["session-host", "--scale", "x"]) == "2 --scale takes a number"
+}
+
+priv fn heard(wire: std.json.Value, waited: u64, is_taken_back: bool) -> str { match (try asked_of(wire, waited, is_taken_back)) { .Ok(request) => request.command.name(), .Err(refused) => refused.code.clone() } }
+test "a request that lay too long, was taken back or belongs elsewhere isn't run" {
+    let wire = requested(["app", "wait", "--seconds", "1"])?.wire()
+    assert heard(wire, WAIT, false) == "app wait" && heard(wire, WAIT + 1, false) == "session.busy" && heard(wire, 0, true) == "request.cancelled"
+    // Who says how long he waits is held to it.
+    let _ = game.json.put(mut wire, "wait", game.json.of_u64(1))
+    assert heard(wire, SECOND, false) == "app wait" && heard(wire, 2 * SECOND, false) == "session.busy"
+    let elsewhere = requested(["session", "list"])?.wire()
+    assert heard(elsewhere, 0, false) == "args.invalid" && heard(game.json.object([("command", game.json.of_text("app fly"))]), 0, false) == "command.unknown"
+}
+test "how long somebody waits for an answer" {
+    let named: Vec<Vec<str>> = [["record", "status"], ["record", "stop"], ["app", "open", "a.battleplan"]]
+    let seconds: Vec<u64> = []
+    for words in named { seconds.push((reply_within(requested(words)?) ?? 0) / SECOND) }
+    // An app's own time, then its turn, then the way back.
+    assert seconds == [30u64, 90, 210]
+    assert reply_within(requested(["data", "read", "a.battleplan", "world.score", "--hour", "1"])?) is .None
+}
+test "an answer that is none, and one of a session" {
+    let none = reply_from(.Null, "one")
+    assert none.session == .Some("one") && none.result is .Err(refused) && refused.code == "internal"
+    let own = reply_from(agent.Reply.ok(game.json.of_u64(5)).envelope("app state"), "one")
+    assert own.session == .Some("one") && own.result is .Ok(five) && five.as_u64() == .Some(5)
+}
+
+priv fn output(stdout: str, code: u8) -> std.sys.Output { std.sys.Output { status: .Code { code }, stdout: stdout.clone(), stderr: "" } }
+test "the last line of a developer tool is its answer, and what stands before it is its output" {
+    let envelope = sys.json.text(agent.Reply.failed(agent.Failure.failed("dev.failed", "torn")).envelope("dev inspect"))
+    let failed = tool_reply(output("one\ntwo\n$envelope\n", 1), .None)
+    assert failed.result is .Err(refused) && refused.message == "torn" && sys.json.text(refused.details ?? .Null) == "{\"exitCode\":1,\"output\":\"one\\ntwo\",\"stderr\":\"\"}"
+    let plain = tool_reply(output("one\n", 0), .None)
+    assert plain.result is .Ok(told) && sys.json.text(told) == "{\"exitCode\":0,\"output\":\"one\",\"stderr\":\"\"}"
+    let crash = tool_reply(output("", 5), .Some(0xc000_0005))
+    assert crash.result is .Ok(details) && sys.json.text(details) == "{\"exitCode\":-1073741819,\"output\":\"\",\"stderr\":\"\"}"
+}
+
+priv fn status(phase: str) -> std.json.Value { game.json.object([("phase", game.json.of_text(phase)), ("recording", game.json.object([("campaign", game.json.of_text("Spain"))]))]) }
+test "what the recorder is recording" {
+    assert recorded_now(status("recording")) == .Some("Spain") && recorded_now(status("saving")) == .Some("Spain") && recorded_now(status("idle")) is .None && recorded_now(.Null) is .None
+    assert recorded_now(game.json.object([("phase", game.json.of_text("connecting"))])) == .Some("a campaign")
+}
+priv fn unstarted(words: [str]) -> str fails { agent.Failure } {
+    let told = not_running(requested(words)?)
+    let .Some(reply) = told else { return "starts it" }
+    match reply.result { .Ok(own) => sys.json.text(own), .Err(refused) => refused.code.clone() }
+}
+test "only a change starts the recorder" {
+    assert unstarted(["record", "status"])? == "{\"recorder\":\"notRunning\"}" && unstarted(["record", "settings"])? == "recorder.notRunning" && unstarted(["record", "stop"])? == "recorder.notRunning"
+    assert unstarted(["record", "start"])? == "starts it" && unstarted(["record", "settings", "--set", "autoSave=on"])? == "starts it" && unstarted(["record", "stop", "--waiting", "x"])? == "starts it"
+}
+test "a recorder that doesn't answer" {
+    let late = Unanswered { kind: .TimedOut, why: "no answer" }
+    assert unheard_recorder(late, true).code == "recorder.unreachable" && unheard_recorder(late, false).code == "timeout"
+    let back = Unanswered { kind: .TakenBack, why: "" }
+    assert unheard_recorder(back, true).hint is .None && (unheard_recorder(back, false).hint ?? "").contains("record status")
+}
+test "a request as words for another program" {
+    assert flags_of(requested(["record", "stop", "--timeout", "1.5", "--discard", "--waiting", "x"])?) == ["--waiting", "x", "--discard", "--timeout", "1.5"]
+    assert flags_of(requested(["record", "settings", "--set", "autoSave=on", "--set", "folder=C:/a"])?) == ["--set", "autoSave=on", "--set", "folder=C:/a"]
+}
+test "numbers of Windows are written as Windows writes them" { assert hex(0xc000_0005) == "0xc0000005" && hex(3) == "0x3" }
+
+test "the packaged Linux developer tool enters the same CLI as the link in bin" {
+    if !(std.os.target() is .Linux) { return }
+    let path = "/usr/lib/battleplan/battleplan"
+    let command = provide { Taken(std.sys.EnvMap.from([("LANG", "C")])?) } { developer_command(path) }
+    assert command.program == path
+    assert command.env is .Some(vars) && vars.contains("BATTLEPLAN_CLI_SHIM=1") && vars.contains("LANG=C")
+}
+test "a command line that gives a developer tool back is refused, so two versions side by side don't start each other without end" {
+    // What the app was started with by an agent, and what the command line beside it gets from it and hands on.
+    let handed = provide { Taken(std.sys.EnvMap.from([("LANG", "C"), (CLI_SHIM, "1")])?) } {
+        assert handed_back("dev finalize") is .None
+        marked(DEV_HANDED)
+    }
+    assert handed == ["BATTLEPLAN_DEV_HANDED=1", "LANG=C"]
+    provide { Taken(std.sys.EnvMap.from([("LANG", "C"), (CLI_SHIM, "1"), (DEV_HANDED, "1")])?) } {
+        assert handed_back("dev finalize") is .Some(why) && why.code == "dev.failed" && why.message == "battleplan-cli.exe beside BattlePlan belongs to another version: it gave `dev finalize` back to the app."
+        assert marked(CLI_SHIM) == ["BATTLEPLAN_CLI_SHIM=1", "LANG=C"]
+    }
+}
+test "a developer tool whose command line doesn't lie beside the app says so by name" {
+    if !(std.os.target() is .Windows) { return }
+    let request = requested(["dev", "features"])?
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        // Nothing lies beside the program of the tests.
+        let told = developer_tool(request, Asker {})
+        assert told.result is .Err(why) && why.code == "dev.failed" && why.message.starts_with("battleplan-cli.exe was not found in ")
+    }
+}
+test "Windows developer tools forward to battleplan-cli while dev widgets and JSON schema stay here" {
+    assert forwards_dev_to_cli(["dev"])
+    assert forwards_dev_to_cli(["dev", "--help"]) && forwards_dev_to_cli(["dev", "-h"])
+    assert !forwards_dev_to_cli(["dev", "--help", "--json"])
+    assert forwards_dev_to_cli(["dev", "features"])
+    assert forwards_dev_to_cli(["dev", "inspect", "a.battleplan", "--coverage"])
+    assert forwards_dev_to_cli(["dev", "sizes", "a.battleplan", "--json"])
+    assert forwards_dev_to_cli(["dev", "metrics", "a.battleplan", "1", "0", "24"])
+    assert !forwards_dev_to_cli(["dev", "widgets"]) && !forwards_dev_to_cli(["dev", "widgets", "--help"])
+    assert !forwards_dev_to_cli(["dev", "features", "--help", "--json"])
+    assert !forwards_dev_to_cli(["dev", "bogus"]) && !forwards_dev_to_cli(["data", "datasets"])
+}

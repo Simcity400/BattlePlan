@@ -1,0 +1,148 @@
+/// Where the processor's time goes when a history is filled: reading and unpacking, decoding and laying out, on one thread, by column. And what the looks
+/// of an hour and of a stretch cost, by look.
+namespace parity_looks_over
+
+priv struct ColumnCost { column: record.file.Column, epochs: u64, keys: u64, changes: u64, cells: u64, walk: u64, lay: u64, bytes: u64 }
+
+fn cost(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    on.hold_epochs()
+    let wanted = columns_of(columns)?
+    let out = std.bytes.Bytes.new()
+    let costs: Vec<ColumnCost> = []
+    let (places, owners): (Vec<record.file.EpochPlace>, Vec<u64>) = ([], [])
+    for table in wanted.tables {
+        let fields: Vec<record.file.Field> = [.Alive, .Read]
+        for field in table.fields { fields.push(field) }
+        for field in fields {
+            let column = record.file.Column { table: table.table, field }
+            if record.looks.Look.of(column) is .Some(_) { continue }
+            costs.push(ColumnCost { column, epochs: 0, keys: 0, changes: 0, cells: 0, walk: 0, lay: 0, bytes: 0 })
+            for run in on.runs {
+                let .Some(held) = run.directory.table(table.table) else { continue }
+                if held.shape != .State { continue }
+                let .Some(own) = held.column(field) else { continue }
+                for place in on.container.every_epoch(own, mut unpacker) catch { refused => fail Failed { message: refused.text() } } {
+                    places.push(place.clone())
+                    owners.push(costs.len() - 1)
+                }
+            }
+        }
+    }
+    let jobs = record.file.by_section(places)
+    let (unpack, raw, stored, based, later, shared): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let order: Vec<u64> = Vec.from_fn(jobs.len()) { at => at }
+    order.sort_by { a, b => places[jobs[a][0].to_u64()].parts[0].section.extent.offset.cmp(places[jobs[b][0].to_u64()].parts[0].section.extent.offset) }
+    let room: Vec<u8> = []
+    // The bytes of the packs, of the slots in them that are wanted, and up to the last of these; and about the same of the bundles.
+    let (packs, bundles): ((u64, u64, u64), (u64, u64, u64)) = ((0, 0, 0), (0, 0, 0))
+    let walker = on.container.walker()
+    defer walker.close()
+    let press = record.held.Press.new()
+    for job in order {
+        let extent = places[jobs[job][0].to_u64()].parts[0].section.extent
+        let t0 = std.perf.now_ns()
+        on.container.section_into(extent, mut unpacker, mut room) catch { refused => fail Failed { message: refused.text() } }
+        let t1 = std.perf.now_ns()
+        unpack += t1 - t0
+        raw += extent.raw.to_u64()
+        stored += extent.stored.to_u64()
+        if extent.codec == .ZstdOn { based += 1 }
+        if jobs[job].len() > 1 { shared += 1 }
+        if places[jobs[job][0].to_u64()].parts[0].section.slot is .Some(_) {
+            let weights = record.file.slot_weights(room.view_of()[..extent.raw.to_u64()]) catch { refused => fail Failed { message: refused.text() } }
+            let is_pack = room[0] == 15
+            let (sum, own, end): (u64, u64, u64) = (0, 0, 0)
+            for slot in 0..weights.len() {
+                sum += weights[slot]
+                if jobs[job].any({ at => places[at.to_u64()].parts[0].section.slot == .Some(slot.to_u16()) }) {
+                    own += weights[slot]
+                    end = sum
+                }
+            }
+            if is_pack {
+                packs.0 += extent.raw.to_u64()
+                packs.1 += own
+                packs.2 += end
+            } else {
+                bundles.0 += extent.raw.to_u64()
+                bundles.1 += extent.raw.to_u64() * own / std.num.max(sum, 1)
+                bundles.2 += extent.raw.to_u64() * end / std.num.max(sum, 1)
+            }
+        }
+        walker.replace(extent, true, room.view_of()[..extent.raw.to_u64()].to_vec())
+        for at in jobs[job] {
+            let (place, owner) = (places[at.to_u64()].clone(), owners[at.to_u64()])
+            if place.parts.len() > 1 { later += place.parts.len() - 1 }
+            let t2 = std.perf.now_ns()
+            walker.walk(on.container, place, record.file.Chunks.for_rows(place.entry.keys.to_u64() + 1_000_000)) catch { refused => fail Failed { message: refused.text() } }
+            let t3 = std.perf.now_ns()
+            let eras = press.eras(walker.trace, record.held.Origin.of(place), share)
+            let t4 = std.perf.now_ns()
+            costs[owner].epochs += 1
+            costs[owner].keys += place.entry.keys.to_u64()
+            costs[owner].changes += place.entry.changes.to_u64()
+            costs[owner].cells += walker.trace.cells.len()
+            costs[owner].walk += t3 - t2
+            costs[owner].lay += t4 - t3
+            for era in eras { costs[owner].bytes += era.memory() }
+        }
+    }
+    let (walk, lay, changes, epochs): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for one in costs {
+        walk += one.walk
+        lay += one.lay
+        changes += one.changes
+        epochs += one.epochs
+    }
+    out.push_str("${jobs.len()} sections ($shared shared, $based on another, $later later parts), ${stored / 1_000_000} MB stored, ${raw / 1_000_000} MB raw, unpacked in ${unpack / 1_000_000} ms; $epochs epochs with $changes changes walked in ${walk / 1_000_000} ms and laid out in ${lay / 1_000_000} ms\npacks ${packs.0 / 1_000} KB, wanted ${packs.1 / 1_000}, up to the last ${packs.2 / 1_000}; bundles ${bundles.0 / 1_000} KB, wanted ${bundles.1 / 1_000}, up to the last ${bundles.2 / 1_000}\n")
+    costs.sort_by { a, b => (b.walk + b.lay).cmp(a.walk + a.lay) }
+    for one in costs.view_of()[..std.num.min(costs.len(), 45)] { out.push_str("${label_of(one.column)}: ${one.epochs} epochs, ${one.keys} keys, ${one.changes} changes, ${one.cells} cells, walk ${one.walk / 1_000} us, lay ${one.lay / 1_000} us, ${one.bytes / 1_024} KB\n") }
+    let (run, moment) = begins_at(on)
+    let hour = moment.at.hour
+    for look in record.looks.LOOKS {
+        let times: Vec<u64> = []
+        let worked = sys.process.process_ns()
+        for step in 0..8i32 {
+            let t0 = std.perf.now_ns()
+            let _ = record.looks.at_hour(on, run, hour + step, [look], RULES)
+            times.push(std.perf.now_ns() - t0)
+        }
+        let work = (sys.process.process_ns() - worked) / 8
+        times.sort()
+        out.push_str("${look.name()}: an hour in ${times[4] / 1_000} us with ${work / 1_000} us of all threads\n")
+    }
+    let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+    let looks = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+    out.push_str("the run's looks, hours ${looks.first} to ${looks.through}, in ${(std.perf.now_ns() - t0) / 1_000_000} ms with ${(sys.process.process_ns() - c0) / 1_000_000} ms of all threads\n")
+    out
+}
+
+fn first(path: str, columns: str, times: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    on.hold_epochs()
+    let wanted = columns_of(columns)?
+    let (run, moment) = begins_at(on)
+    let out = std.bytes.Bytes.new()
+    for (name, what) in [("the first exact hour", 0u64), ("the looks of the run", 1), ("the looks of one hour", 2)] {
+        let took: Vec<u64> = []
+        let worked = sys.process.process_ns()
+        for _ in 0..std.num.max(times, 1) {
+            let from = std.perf.now_ns()
+            match what {
+                0 => { let _ = map.hour.History.at_first(on, wanted, moment) }
+                1 => { let _ = try record.looks.work_out(on, run, RULES, record.write.Stop.new()) }
+                _ => { let _ = record.looks.at_hour(on, run, moment.at.hour, record.looks.LOOKS, RULES) }
+            }
+            took.push(std.perf.now_ns() - from)
+        }
+        let work = (sys.process.process_ns() - worked) / took.len()
+        took.sort()
+        out.push_str("$name: ${took[0] / 1_000} us at best, ${took[took.len() / 2] / 1_000} in the middle, ${work / 1_000} us of all threads\n")
+    }
+    out
+}

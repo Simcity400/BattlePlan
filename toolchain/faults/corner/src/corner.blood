@@ -1,0 +1,83 @@
+/// Places reached twice, literals that take the wrong width, results nobody reads.
+namespace corner
+
+@derive(Copy, Eq, Show)
+struct Four { x: u64, y: u64, z: u64, w: u64 }
+struct Row { n: u64, log: Vec<u64> }
+struct Bad { n: u64 }
+struct Log { of: Vec<u64> }
+priv fn four(x: u64) -> Four { Four { x, y: 2, z: 3, w: 4 } }
+priv fn note(mut l: Log, n: u64) { l.of.push(n) }
+priv fn digits(l: Log) -> u64 { let t: u64 = 0; for d in l.of { t = t * 10 + d }; t }
+priv fn grow(mut v: Vec<u64>) -> u64 { for i in 0..1000u64 { v.push(i) }; 5 }
+priv fn grow_rows(mut v: Vec<Row>) -> u64 { for i in 0..1000u64 { v.push(Row { n: i, log: [] }) }; 5 }
+priv fn empty(mut v: Vec<u64>) -> u64 { v.clear(); 5 }
+priv fn add_both(mut a: u64, mut b: u64) { a += 1; b += 10 }
+priv fn add_both_four(mut a: Four, mut b: Four) { a.x += 1; b.x += 10; a.x += 100 }
+
+// The place on the left moves while the right side runs.
+pub fn a_store_after_grow() -> u64 { let v: Vec<u64> = [1]; v[0] = grow(mut v); v[0] * 10000 + v.len() }
+pub fn a_store_field_after_grow() -> u64 { let v: Vec<Row> = [Row { n: 1, log: [] }]; v[0].n = grow_rows(mut v); v[0].n * 10000 + v.len() }
+pub fn a_add_after_grow() -> u64 { let v: Vec<u64> = [1]; v[0] += grow(mut v); v[0] * 10000 + v.len() }
+pub fn a_push_arg_grows_owner() -> u64 { let v: Vec<Row> = [Row { n: 1, log: [] }]; v[0].log.push(grow_rows(mut v)); v[0].log.len() * 10000 + v.len() }
+pub fn a_nested_push() -> u64 { let v: Vec<u64> = [1]; v.push(grow(mut v)); v[v.len() - 1] * 10000 + v.len() }
+pub fn a_insert_len() -> u64 { let v: Vec<u64> = [1, 2]; let _ = v.insert(v.len(), v.len()) ?? (); v[2] * 10 + v.len() }
+pub fn a_field_from_whole() -> u64 { let r = Row { n: 1, log: [1, 2] }; r.n = { r = Row { n: 7, log: [] }; 5 }; r.n * 10 + r.log.len() }
+pub fn a_option_replaced() -> u64 { let o: Option<Row> = .Some(Row { n: 1, log: [1] }); if o is .Some(r) { let k = r.n; o = .None; k + (if o is .None { 10 } else { 0 }) } else { 0 } }
+
+// Two arguments that may name one element.
+pub fn b_two_elements(i: u64, j: u64) -> u64 { let v: Vec<u64> = [1, 2]; add_both(mut v[i], mut v[j]); v[0] * 1000 + v[1] }
+pub fn b_two_fields() -> u64 { let f = four(1); add_both(mut f.x, mut f.y); f.x * 1000 + f.y }
+pub fn b_same_field() -> u64 { let f = four(1); add_both(mut f.x, mut f.x); f.x }
+pub fn b_two_rows(i: u64, j: u64) -> u64 { let v: Vec<Four> = [four(1), four(2)]; add_both_four(mut v[i], mut v[j]); v[0].x * 1000 + v[1].x }
+pub fn b_mut_slice_then_push() -> u64 { let v: Vec<u64> = [1, 2]; let s = v.slice_mut(0, 2); v.push(3); s[0] = 5; v[0] }
+pub fn b_two_slices() -> u64 { let v: Vec<u64> = [1, 2, 3]; let s = v.slice_mut(0, 2); let t = v.slice_mut(1, 3); s[1] = 5; t[0] = 7; s[1] }
+pub fn b_view_and_closure() -> u64 { let v: Vec<u64> = [1, 2, 3]; reads(v.view_of(), { => v.push(1) }) }
+priv fn reads(s: [u64], f: () -> ()) -> u64 { f(); s[0] }
+pub fn b_box_view() -> u64 { let b = Box.new(Row { n: 1, log: [1] }); let r = b.view(); b.set(Row { n: 9, log: [] }); r.n }
+pub fn b_for_range_shadow() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for i in 0..v.len() { let v: Vec<u64> = [i * 10]; t += v[0] }; t }
+
+// Widths and literals.
+pub fn c_shift_literal(p: u8, x: u64) -> bool { (200 << p) > x }
+pub fn c_shift_literal_1() -> bool { c_shift_literal(1, 300) }
+pub fn c_shift_literal_let() -> u64 { let p: u8 = 4; let x: u64 = 1000; if x < (100 << p) { 1 } else { 0 } }
+pub fn c_mul_then_widen() -> u64 { let a: u32 = 3; (a * 2).to_u64() + 1 }
+pub fn c_compare_mixed() -> bool { let a: u8 = 200; let b: u64 = 456; a < b }
+pub fn c_compare_literal() -> bool { let a: u8 = 200; a.to_u64() + 100 > 255 }
+pub fn c_i8_shift() -> i64 { let a: i8 = -128; (a >> 7).to_i64() }
+pub fn c_neg_zero_key() -> u64 { let m: Map<f64, u64> = Map.new(); m.insert(0.0, 1); let z = 0.0 * (0.0 - 1.0); m.insert(z, 2); m.len() }
+pub fn c_nan_key() -> u64 { let m: Map<f64, u64> = Map.new(); let z: f64 = std.f64.NAN; m.insert(z, 1); m.insert(z, 2); m.len() }
+pub fn c_nan_equal() -> bool { let z: f64 = std.f64.NAN; z == z }
+pub fn c_vec_nan_equal() -> bool { let z: Vec<f64> = [std.f64.NAN]; z == z.clone() }
+pub fn c_float_text() -> str { let a: f32 = 1101.0; let b: f64 = 1e21; let c: f64 = 0.1; "$a $b $c" }
+
+// Unit, results nobody reads, services.
+priv fn nothing() {}
+pub fn d_unit_equal() -> bool { nothing() == () }
+pub fn d_unit_equal_let() -> bool { let r = nothing(); r == () }
+pub fn d_result_dropped() -> u64 { let ch: std.sync.Channel<u64> = std.sync.Channel.new(1); ch.try_send(1); ch.try_send(2); ch.try_send(3); let n: u64 = 0; while ch.try_recv() is .Ok(_) { n += 1 }; std.sync.Channel.release(move ch); n }
+service A { fn a() -> u64 }
+service B { fn b() -> u64 }
+layer Both: A, B { fn a() -> u64 { 1 } fn b() -> u64 { 2 } }
+layer OnlyB: B { fn b() -> u64 { 3 } }
+priv fn use_b() -> u64 needs { B } { B.b() }
+pub fn d_provide_one() -> u64 { provide { OnlyB } { provide { A = Both } { use_b() + A.a() * 10 } } }
+
+// A value that must be given back, lost when a later operand fails.
+linear struct Handle { id: u64 }
+priv fn open(mut l: Log, id: u64) -> Handle fails { Bad } { if id == 2 { fail Bad { n: id } }; note(mut l, id); Handle { id } }
+priv fn close(mut l: Log, move h: Handle) { let Handle { id } = move h; note(mut l, id + 5) }
+struct Pair { a: Handle, b: Handle }
+priv fn pair(mut l: Log) -> Pair fails { Bad } { Pair { a: open(mut l, 1)?, b: open(mut l, 2)? } }
+pub fn e_handle_lost() -> u64 { let l = Log { of: [] }; let r = try { let Pair { a, b } = pair(mut l)?; close(mut l, move a); close(mut l, move b); 0u64 } catch { Bad { n } => n }; digits(l) * 10 + r }
+priv fn pair_call(mut l: Log) -> u64 fails { Bad } { let n = both(open(mut l, 1)?, open(mut l, 2)?); n }
+priv fn both(move a: Handle, move b: Handle) -> u64 { let Handle { id: x } = move a; let Handle { id: y } = move b; x + y }
+pub fn e_handle_lost_call() -> u64 { let l = Log { of: [] }; let r = try { pair_call(mut l)? } catch { Bad { n } => n }; digits(l) * 10 + r }
+
+// An address kept past the last use of its owner.
+extern service C {
+    fn find(@ptr xs: [u8], c: i32, n: u64) -> u64 = "memchr"
+    fn copy(@ptr mut to: [u8], source: u64, n: u64) -> u64 = "memcpy"
+}
+pub fn f_address_late() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() }
+pub fn f_address_kept() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() + v.len() - 4096 }

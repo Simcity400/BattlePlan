@@ -1,0 +1,53 @@
+namespace engine.events
+
+priv const SCOPES_FROM: u64 = 0x1000
+priv const SCOPE_SPAN: u64 = 0xb0
+priv const SCOPE_HERE: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1000_0000 }
+
+/// So many scopes one behind the other, each of which leads to itself.
+priv fn scopes(count: u64) -> engine.country.Made {
+    let made = engine.country.Made.new(SCOPES_FROM, count * SCOPE_SPAN)
+    for i in 0..count {
+        made.put_64(scope_at(i), SCOPE_HERE.base + EventScope.VTABLE_RVA.at)
+        for link in [0x18u64, 0x20, 0x28] { made.put_64(scope_at(i) + link, scope_at(i)) }
+    }
+    made
+}
+priv fn scope_at(i: u64) -> u64 { SCOPES_FROM + i * SCOPE_SPAN }
+priv fn graph_of(made: engine.country.Made) -> (str, Vec<EventScopeOperands>) {
+    let rows: Vec<EventScopeOperands> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SCOPE_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try EventScope.copy_graph(SCOPES_FROM, mut rows)) }
+    (why, rows)
+}
+
+test "scopes that lead to each other come once each, with whole references" {
+    let made = scopes(3)
+    made.put_64(scope_at(0) + 0x20, scope_at(1))
+    made.put_64(scope_at(0) + 0x28, scope_at(1))
+    made.put_64(scope_at(1) + 0x18, scope_at(0))
+    made.put_64(scope_at(1) + 0x20, scope_at(2))
+    made.put_64(scope_at(2) + 0x50, 0xabcd_0123_7654_3210)
+    let (why, rows) = graph_of(made)
+    assert why == "" && rows.len() == 3
+    assert rows[0].bindings == [0u32, 1, 1] && rows[1].bindings == [0u32, 2, 1] && rows[2].bindings == [2u32, 2, 2]
+    assert rows[2].references[0] == 0xabcd_0123_7654_3210 && rows[0].country == 0
+}
+
+test "a chain of thousands of scopes is read to its end" {
+    let made = scopes(5000)
+    for i in 0u64..4999 { made.put_64(scope_at(i) + 0x20, scope_at(i + 1)) }
+    let (why, rows) = graph_of(made)
+    assert why == "" && rows.len() == 5000
+    assert rows[4999].bindings == [4999u32, 4999, 4999]
+}
+
+test "a scope that can't be read refuses the graph, and what isn't recorded is marked" {
+    let made = scopes(2)
+    made.put_64(scope_at(0) + 0x20, scope_at(1))
+    assert graph_of(made.without(scope_at(1) + 0xa8, 1)).0 == "event scope state unreadable"
+    made.put_64(scope_at(1) + 0xa0, 0x1234)
+    made.put_64(scope_at(1) + 0x60, 0x5678)
+    let (why, rows) = graph_of(made)
+    assert why == "" && rows[1].target_storage_unrecorded && rows[1].combat_context_unrecorded && !rows[0].combat_context_unrecorded
+}

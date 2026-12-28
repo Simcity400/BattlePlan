@@ -1,0 +1,134 @@
+/// `parity_g3 PICTURES PLANES WIDTH HEIGHT FPS OUT [FFMPEG]`: writes one film with each encoder that this computer has. PICTURES: RGBA, picture after picture; PLANES: the same as NV12.
+/// A line for each: what was asked for, the file or `refused`, what has made it or why it didn't, and how many milliseconds it took.
+/// films.py makes the pictures, plays the films back and holds each picture against the one that was drawn.
+///
+/// `parity_g3 render ..` and `parity_g3 export ..` are the app's own commands (`app.agent.cli`), without its window and all that belongs to it: stills.py asks it for pictures.
+///
+/// Started with `--video-encoder-worker` it is the program that encodes for Windows Media Foundation, as the app itself is.
+namespace parity_g3
+
+priv struct Failure { why: str }
+priv struct Films { pictures: Vec<u8>, planes: Vec<u8>, size: [u32; 2], fps: u32, out: str }
+priv fn Films.count(films: Films) -> u64 { films.pictures.len() / (films.size[0].to_u64() * films.size[1].to_u64() * 4) }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.start.Foreign, value.missing.Met.Gathering, app.start.Own } {
+        let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
+        provide { std.sys.Env.Fixed(variables.clone()), app.agent.Taken(variables), shade.Com, app.film.encoder.Media } {
+            if words.len() > 0 && words[words.len() - 1] == app.film.encoder.WORKER_WORD { return app.film.encoder.serve() }
+            if words.len() > 0 && (words[0] == "render" || words[0] == "export") { return provide { map.world.PartReader.Own } { provide { app.film.Filming("0.0.0") } { app.agent.cli(words, "0.0.0") } } }
+            write_films(words)
+        }
+    }
+}
+priv fn write_films(words: Vec<str>) -> u8 needs { app.film.encoder.Encoding, std.sys.Stdio } {
+    if words.len() < 6 {
+        std.sys.Stdio.eprintln("parity_g3 PICTURES PLANES WIDTH HEIGHT FPS OUT [FFMPEG]")
+        return 2
+    }
+    let done = try write_all(words)
+    if done is .Err(failure) {
+        std.sys.Stdio.eprintln(failure.why)
+        return 1
+    }
+    0
+}
+priv fn number(text: str) -> u32 { (std.num.parse_u64(text) ?? 0).to_u32() }
+priv fn write_all(words: Vec<str>) needs { app.film.encoder.Encoding, std.sys.Stdio } fails { Failure } {
+    let pictures = std.sys.Fs.read(words[0]) catch { _ => fail Failure { why: "cannot read ${words[0]}" } }
+    let planes = std.sys.Fs.read(words[1]) catch { _ => fail Failure { why: "cannot read ${words[1]}" } }
+    let films = Films { pictures, planes, size: [number(words[2]), number(words[3])], fps: number(words[4]), out: words[5].clone() }
+    let ffmpeg: Option<str> = if words.len() > 6 { .Some(words[6].clone()) } else { .None }
+    let program = std.sys.Process.self_path() catch { _ => fail Failure { why: "this program doesn't know where it lies" } }
+    let worker = app.film.encoder.Worker.this_program(program)
+    let (good, capped) = (app.film.encoder.Rate.Good { crf: 18, bps: 12_000_000 }, app.film.encoder.Rate.Capped(8_000_000))
+    for ask in [("media-card", false, good), ("media-software", true, good), ("media-capped", false, capped)] { told(ask.0, films.video(worker, "${ask.0}.mp4", .MediaFoundation, .None, ask.1, ask.2)) }
+    for ask in [("ffmpeg", good), ("ffmpeg-capped", capped)] { told(ask.0, films.video(worker, "${ask.0}.mp4", .Ffmpeg, ffmpeg, false, ask.1)) }
+    told("gif", films.packed("gif.gif", .Gif { colours: 256 }))
+    told("webp", films.packed("webp.webp", .WebP { quality: 90.0f32, frame_bytes: .None }))
+}
+priv struct Written { file: str, label: str, ms: u64 }
+priv fn told(name: str, written: Result<Written, str>) needs { std.sys.Stdio } {
+    let line = match written {
+        .Ok(own) => "$name\t${own.file}\t${own.label}\t${own.ms}\n"
+        .Err(why) => "$name\trefused\t$why\t0\n"
+    }
+    let _ = try std.sys.Stdio.write_out(line)
+}
+
+priv fn Films.video(films: Films, worker: app.film.encoder.Worker, file: str, backend: app.film.encoder.Backend, ffmpeg: Option<str>, is_software: bool, rate: app.film.encoder.Rate) -> Result<Written, str> needs { app.film.encoder.Encoding } {
+    let stop = app.film.encoder.Stop.new()
+    let made = scope {
+        let watching = fork { stop.guard() }
+        let written = try films.video_with(worker, "${films.out}/$file", app.film.encoder.VideoAsk { size: films.size, fps: films.fps, rate, is_software }, app.film.encoder.Allowed { backends: [backend], ffmpeg: ffmpeg.clone() }, stop)
+        stop.over()
+        watching.join_ok()
+        written
+    }
+    (move stop).close()
+    match made {
+        .Ok(done) => .Ok(Written { file: file.clone(), label: done.label, ms: done.ms })
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn Films.video_with(films: Films, worker: app.film.encoder.Worker, path: str, ask: app.film.encoder.VideoAsk, allowed: app.film.encoder.Allowed, stop: app.film.encoder.Stop) -> Written needs { app.film.encoder.Encoding } fails { app.film.encoder.EncoderFault } {
+    let _ = try std.sys.Fs.remove(path)
+    let chosen = app.film.encoder.choose(ask, allowed, worker, "$path.probe.mp4", stop) catch { app.film.encoder.NoEncoder { tried } => fail app.film.encoder.EncoderFault { why: app.film.encoder.NoEncoder { tried }.text() } }
+    let from = std.sys.Clock.now()
+    let encoder = app.film.encoder.Encoder.open(ask, chosen, worker, path, stop)?
+    let bytes = films.size[0].to_u64() * films.size[1].to_u64() * 3 / 2
+    for at in 0..films.count() {
+        let added = try encoder.add(app.film.encoder.Planes { size: films.size, row: films.size[0], bytes: films.planes[at * bytes..(at + 1) * bytes] })
+        if added is .Err(refused) {
+            encoder.abort()
+            fail refused
+        }
+    }
+    let label = encoder.finish()?
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    // What the app itself looks at before it gives the file its name.
+    if app.film.encoder.check_video(path, app.film.encoder.Wanted { frames: films.count(), fps: films.fps, size: films.size }) is .Some(why) { fail app.film.encoder.EncoderFault { why } }
+    Written { file: "", label, ms }
+}
+
+/// Packs a loop on four threads, this one among them.
+priv fn Films.packed(films: Films, file: str, kind: app.film.encoder.LoopKind) -> Result<Written, str> needs { app.film.encoder.Encoding } {
+    let stop = app.film.encoder.Stop.new()
+    let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
+    let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
+    let crew = app.film.encoder.LoopCrew { threads: 4, gifs, gifs_done, webp: codec.webp.Crew { threads: 4, jobs: webps, done: webps_done, stop: stop.flag() }, stop: stop.flag() }
+    let from = std.sys.Clock.now()
+    let made = scope {
+        let first = fork { crew.help(kind) }
+        let second = fork { crew.help(kind) }
+        let third = fork { crew.help(kind) }
+        let written = try films.packed_with("${films.out}/$file", kind, crew)
+        crew.dismiss()
+        first.join_ok()
+        second.join_ok()
+        third.join_ok()
+        written
+    }
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    gifs.release()
+    gifs_done.release()
+    webps.release()
+    webps_done.release()
+    (move stop).close()
+    match made {
+        .Ok(bytes) => .Ok(Written { file: file.clone(), label: "$bytes bytes", ms })
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn Films.packed_with(films: Films, path: str, kind: app.film.encoder.LoopKind, crew: app.film.encoder.LoopCrew) -> u64 needs { std.sys.Fs } fails { app.film.encoder.EncoderFault } {
+    let packer = app.film.encoder.LoopPacker.open(films.size, films.fps, kind, .Some(path.clone()), crew)?
+    let bytes = films.size[0].to_u64() * films.size[1].to_u64() * 4
+    for at in 0..films.count() {
+        let added = try packer.add(films.pictures[at * bytes..(at + 1) * bytes].to_vec())
+        if added is .Err(refused) {
+            packer.close()
+            fail refused
+        }
+    }
+    packer.finish()?
+}

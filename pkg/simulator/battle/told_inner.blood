@@ -1,0 +1,206 @@
+/// What the pull request's engine works with beside the battle itself, for the second hash of `navy hours`: who still comes, the sums of
+/// bonuses, the stats behind broken parts, how each ship looks as a target.
+///
+/// The engine here adds up only the bonuses that count for a ship (`Bonuses`), and those are told as they stand in it. The other thirty are
+/// reckoned here from the operation, in the pull request's way, so that both sides write the same numbers.
+namespace simulator.battle
+
+/// What is gone again when an hour is told: the sums as the survey made them, and the targets before the hour's cost at sea.
+struct Inner { aid: Vec<Factors>, now: Vec<Factors>, own: Vec<Factors>, hits: Vec<u32>, targets: Vec<[i64; 4]> }
+fn Inner.new() -> Inner { Inner { aid: [], now: [], own: [], hits: [], targets: [] } }
+
+/// Right after a survey.
+fn Inner.surveys(mut inner: Inner, trial: Trial, operation: Operation, battle: Battle) {
+    inner.aid.clear()
+    inner.now.clear()
+    inner.own.clear()
+    inner.hits = battle.hits.clone()
+    for who in 0..trial.ships.len() {
+        let side = trial.ships[who].side
+        let aid = all_help(trial, operation, battle, who)
+        inner.now.push(all_under(trial, operation, battle, who, aid, heeded(trial, battle, side, battle.sides[side].commander)))
+        inner.own.push(all_under(trial, operation, battle, who, aid, heeded(trial, battle, side, trial.ships[who].admiral)))
+        inner.aid.push(aid)
+    }
+    inner.aims(trial, battle)
+}
+/// After the rounds, before `ends`: parts that have broken since the survey count at once, one after the other.
+@overflow(wrap)
+fn Inner.clashed(mut inner: Inner, trial: Trial, operation: Operation, battle: Battle) {
+    for who in 0..trial.ships.len() {
+        let ship = trial.ships[who]
+        let parts: view Vec<Part> = operation.plan.sides[ship.side].builds[sailor(trial, operation, who).build].parts
+        for at in 0..parts.len() {
+            for _ in inner.hits[ship.hits + at]..battle.hits[ship.hits + at] {
+                let share = SCALE + inner.now[who].of(.CriticalEffect)
+                inner.now[who].add_scaled(parts[at].factors, share)
+                let own_share = SCALE + inner.own[who].of(.CriticalEffect)
+                inner.own[who].add_scaled(parts[at].factors, own_share)
+            }
+        }
+    }
+    inner.aims(trial, battle)
+}
+priv fn Inner.aims(mut inner: Inner, trial: Trial, battle: Battle) {
+    inner.targets.clear()
+    for who in 0..trial.ships.len() {
+        let member = battle.members[who]
+        let role = trial.ships[who].role
+        let activity: i64 = match member.phase { .Engaged => 0, .Waiting => 1, .Escaping => 2, _ => -1 }
+        let hidden: i64 = if role == .Submarine && member.revealed == 0 { 1 } else { 0 }
+        inner.targets.push(if activity < 0 { [-1; 4] } else { [std.arena.Ordinal.index(role).to_i64(), activity, strength_ratio(member), hidden] })
+    }
+}
+
+priv fn sailor(trial: Trial, operation: Operation, who: u64) -> view Ship from { operation } {
+    let side = trial.ships[who].side
+    operation.plan.sides[side].ships[who - trial.first[side]]
+}
+/// Her bonuses without any admiral, with what her crew has learned since the battle began.
+@overflow(wrap)
+priv fn all_unled(trial: Trial, operation: Operation, battle: Battle, who: u64) -> Factors {
+    let ship = sailor(trial, operation, who)
+    let sum = ship.factors
+    let leads: view Vec<Lead> = operation.plan.sides[trial.ships[who].side].builds[ship.build].leads
+    if ship.admiral is .Some(own) && own < leads.len() && leads[own].rests == 0 { sum.add_scaled(leads[own].factors, -SCALE) }
+    let (before, level) = (trial.fresh.members[who].level, battle.members[who].level)
+    if level != before {
+        sum.add_scaled(trial.crews.bonus(trial.rules, before, ship.role), -SCALE)
+        sum.add(trial.crews.bonus(trial.rules, level, ship.role))
+    }
+    sum
+}
+@overflow(wrap)
+priv fn all_harm(trial: Trial, operation: Operation, hits: [u32], who: u64) -> Factors {
+    let sum = Factors.default()
+    let parts: view Vec<Part> = operation.plan.sides[trial.ships[who].side].builds[sailor(trial, operation, who).build].parts
+    for at in 0..parts.len() { sum.add_scaled(parts[at].factors, hits[trial.ships[who].hits + at].to_i64() * SCALE) }
+    sum
+}
+/// What the support ships of her squad give, from the ships that have not sunk.
+@overflow(wrap)
+priv fn all_help(trial: Trial, operation: Operation, battle: Battle, who: u64) -> Factors {
+    let sum = Factors.default()
+    let own = trial.ships[who]
+    let supports: view Vec<Support> = operation.plan.sides[own.side].supports
+    if own.role == .Convoy { return sum }
+    let need: i64 = 0
+    let given: Vec<i64> = Vec.filled(supports.len(), 0)
+    for other in trial.first[own.side]..trial.first[own.side + 1] {
+        if trial.ships[other].squad != own.squad || battle.members[other].phase is .Sunk { continue }
+        need += trial.ships[other].support_need
+        for (kind, amount) in trial.ships[other].supports { given[kind] += amount }
+    }
+    if need == 0 { return sum }
+    for kind in 0..supports.len() {
+        let held = given[kind] * supports[kind].growth
+        if held > 0 { sum.add_scaled(supports[kind].effect, within(ratio(held, need * SCALE), 0, SCALE)) }
+    }
+    sum
+}
+@overflow(wrap)
+priv fn all_under(trial: Trial, operation: Operation, battle: Battle, who: u64, aid: Factors, admiral: u64) -> Factors {
+    let ship = sailor(trial, operation, who)
+    let side = trial.ships[who].side
+    let sum = all_unled(trial, operation, battle, who)
+    sum.add(aid)
+    if admiral != NOBODY {
+        let leads: view Vec<Lead> = operation.plan.sides[side].builds[ship.build].leads
+        if admiral < leads.len() { sum.add(leads[admiral].factors) }
+        sum.add(battle.sides[side].officers[admiral].gained)
+    }
+    let share = SCALE + sum.of(.CriticalEffect)
+    sum.add_scaled(all_harm(trial, operation, battle.hits, who), share)
+    if battle.weather < trial.weather.len() { sum.add_scaled(trial.weather[battle.weather].change, ship.exposure) }
+    if ship.role != .Convoy { sum.add_scaled(operation.plan.night, battle.darkness) }
+    sum
+}
+/// The bonuses that the engine keeps, before those that it doesn't.
+priv fn joined(kept: Bonuses, all: Factors) -> Factors {
+    let sum = all
+    for i in 0u64..58 { sum.values[i] = kept.values[i] }
+    sum
+}
+
+/// Everything in the order of `inner` in hours.rs.
+fn tell_inner(trial: Trial, operation: Operation, battle: Battle, inner: Inner, mut row: Row) {
+    row.put("start", battle.start.to_i64())
+    row.put("searched", battle.searched.to_i64())
+    row.all("escort", battle.escort)
+    row.put("strike_phase", battle.sky.phase.to_i64())
+    row.put("strike_hours", battle.sky.hours.to_i64())
+    row.put("darkness", battle.sky.darkness)
+    row.put("traffic_change", battle.sky.traffic_change)
+    row.put("strike_change", battle.sky.strike_change)
+    row.all("fight_change", battle.sky.fight_change)
+    for at in 0..battle.arrivals.len() {
+        let arrival = battle.arrivals[at]
+        row.at("arrival $at ")
+        row.put("hour", arrival.hour.to_i64())
+        row.put("side", arrival.side.to_i64())
+        row.put("journey", match arrival.journey { .Hunting => 0, .Coming => 1, .Seen => 2 })
+        let ships: Vec<i64> = [(arrival.ships.end - arrival.ships.start).to_i64()]
+        for place in arrival.ships.start..arrival.ships.end {
+            ships.push((battle.comers[place].ship - trial.first[arrival.side]).to_i64())
+            ships.push(battle.comers[place].wait.to_i64())
+        }
+        row.all("ships", ships)
+    }
+    for side in 0u64..2 {
+        row.at("$side ")
+        let forces: Vec<i64> = []
+        for (admiral, squad) in battle.sides[side].forces {
+            forces.push(admiral.to_i64() - 1)
+            forces.push(squad.to_i64())
+        }
+        row.all("forces", forces)
+        for at in 0..battle.sides[side].officers.len() {
+            row.at("$side admiral $at ")
+            row.factors("effect", battle.sides[side].officers[at].effect)
+            row.factors("gained", battle.sides[side].officers[at].gained)
+        }
+        for who in trial.first[side]..trial.first[side + 1] {
+            row.at("$side ship ${who - trial.first[side]} ")
+            row.all("candidate", inner.targets[who])
+            tell_stats(battle.stats[who], mut row)
+            let aid = joined(battle.aid[who], inner.aid[who])
+            aid.set(.Rescue, battle.rescue[who])
+            row.factors("base", joined(battle.base[who], all_unled(trial, operation, battle, who)))
+            row.factors("harm", joined(battle.harm[who], all_harm(trial, operation, battle.hits, who)))
+            row.factors("aid", aid)
+            row.factors("now", joined(battle.now[who], inner.now[who]))
+            row.factors("own", if battle.members[who].apart { joined(battle.own[who], inner.own[who]) } else { joined(battle.now[who], inner.now[who]) })
+        }
+    }
+}
+priv fn tell_stats(stats: Stats, mut row: Row) {
+    row.put("stats.strength", stats.strength)
+    row.put("stats.organisation", stats.organisation)
+    row.put("stats.morale", stats.morale)
+    row.put("stats.reliability", stats.reliability)
+    row.put("stats.light_attack", stats.light_attack)
+    row.put("stats.heavy_attack", stats.heavy_attack)
+    row.put("stats.torpedo_attack", stats.torpedo_attack)
+    row.put("stats.depth_charges", stats.depth_charges)
+    row.put("stats.anti_air", stats.anti_air)
+    row.put("stats.light_piercing", stats.light_piercing)
+    row.put("stats.heavy_piercing", stats.heavy_piercing)
+    row.put("stats.armour", stats.armour)
+    row.put("stats.speed", stats.speed)
+    row.put("stats.surface_detection", stats.surface_detection)
+    row.put("stats.submarine_detection", stats.submarine_detection)
+    row.put("stats.surface_visibility", stats.surface_visibility)
+    row.put("stats.submarine_visibility", stats.submarine_visibility)
+    row.put("stats.profile_factor", stats.profile_factor)
+    row.put("stats.light_hit_chance", stats.light_hit_chance)
+    row.put("stats.heavy_hit_chance", stats.heavy_hit_chance)
+    row.put("stats.torpedo_hit_chance", stats.torpedo_hit_chance)
+    row.put("stats.torpedo_reduction", stats.torpedo_reduction)
+    row.put("stats.torpedo_critical", stats.torpedo_critical)
+    row.put("stats.carrier_size", stats.carrier_size)
+    row.put("stats.carrier_surface_detection", stats.carrier_surface_detection)
+    row.put("stats.carrier_submarine_detection", stats.carrier_submarine_detection)
+    row.put("stats.mine_sweeping", stats.mine_sweeping)
+    row.put("stats.crew", stats.crew.to_i64())
+    row.put("stats.cost", stats.cost)
+}

@@ -1,0 +1,22 @@
+{
+ "about": "Hours that were not recorded are cards with their date in a film, also without the date in the corner; with cuts one card stands for a second and names the stretch; behind it the figures go on. That a map shows the same card is the comparison of G3",
+ "from": ["export_job.rs a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes"],
+ "recordings": {"campaign": "gap-of-two-hours"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}], "beta": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 8]}]}},
+  {"check": ["same = lambda one_, other: bool((one_ == other).all())", "at_time = lambda frames, ms: [texels for end, texels in frames if end > ms][0]"]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "12", "--to", "16", "--fps", "15", "--speed", "15", "--linear", "--date-stamp", "off", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/linear.gif"], "it.frames == 5"],
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "12", "--to", "16", "--fps", "15", "--speed", "15", "--date-stamp", "off", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/cut.gif"], "it.frames == 18"],
+  {"check": [
+    "linear = film(run + '/linear.gif')",
+    "hours = [at_time(linear, 1000 * at / 15 + 30) for at in range(5)]",
+    "not same(hours[1], hours[2]) and not any(same(hours[at], hours[at + 1]) for at in (0, 2))",
+    "cut = film(run + '/cut.gif')",
+    "cards = [at_time(cut, 1000 * at / 15 + 30) for at in range(18)]",
+    "all(same(cards[1], card) for card in cards[1:16])",
+    "same(cards[0], hours[0]) and not same(cards[1], hours[1]) and not same(cards[1], hours[2])",
+    "same(cards[16], hours[3]) and same(cards[17], hours[4])"]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "12", "--to", "16", "--fps", "30", "--speed", "30", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/cut.mp4"], "it.frames == 33"]
+ ]
+}

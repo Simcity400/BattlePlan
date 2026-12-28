@@ -1,0 +1,97 @@
+/// The hour's capture: which unit reads when, behind the closed gate, and what its reading leaves for the telling (Rust: `collector-capture`, sampling and the acquisition jobs).
+///
+/// **The border.** Here is everything until the gate opens. `collector.capture.extended` has everything that is told after that, and `collector.spool` writes it.
+/// `collector.capture` around the three is the core's: it opens and closes them, and one hour goes through it like this:
+///
+///     let read = parts.read(at, stretch, move given, standing, mut costs)          // here. `.None`: give the capture up
+///     collector.core.reading_is_over()                                             // the game goes on
+///     telling.tell(mut parts, move read, stretch, standing, mut costs, mut hour)   // `extended`: every part tells
+///     if collector.spool.hand_over(move hour) { parts.settled() } else { parts.forget(false); telling.forget() }
+///
+/// **The order behind the gate** (reading.blood). An arrow is an order that has to be kept, for the later one uses what the earlier one has read. All others ask nothing of each other.
+///
+///     texts, clock, `before_look`, look, images
+///     the list of all countries, each checked once and lent to every reader
+///     countries -> factions and members -> the parts of the factions
+///     roots of the armies -> headquarters, groups, theatres at sea · orders -> plans -> transports
+///     census -> divisions, provinces with units, models, viewers of the air, speeds -> panels · equipment, new divisions, icons
+///     states and provinces -> who fights in a border war -> panels
+///     fleets -> ships, repairs of fleets · bases -> repairs in ports · battles on land along with their progress
+///     everybody else
+///
+/// **What waits for the game to go on.** Everything that only sorts, joins, compares or makes rows. A `read` reads and does nothing else.
+///
+/// **No table is asked for twice.** The list of the countries, the roots of the armies, the census and the fleets are read once and lent to whoever needs them. For the countries that is `engine.memory.Known.Countries`, as Rust's
+/// `country_memory`: each reader of `pkg/engine` that goes from a number to a country asks it, and not the game. Each job of the round has a copy of it. The doors of the units' own rounds have none, so whoever reads through one looks for himself.
+///
+/// **On several threads** (dealt.blood). The game waits only for what is left of the reading when its next batch comes, and in 144 hours of June 1942 on four threads that was 12 ms of 26. The units are dealt out as whole jobs: that costs no more processors than
+/// one thread would take, and it is over sooner. Whoever reads whole tables of his own may have a round of his own besides.
+namespace collector.capture.sampling
+
+/// What the core and the clock say about an hour before anybody reads. `collector.capture` fills it.
+pub struct HourGiven {
+    pub clock: engine.world.GameStateClock<Vec<u8>>
+    pub counters: engine.army.AllocationCounters
+    /// The number of the shut gate, `collector.core.reading_now()`, asked right before the reading. With 0 it is open, and the pass over the kept pictures stops the recording.
+    pub closing: u32
+    /// All that wait, oldest first. Whoever plays them passes over those that he has played already.
+    pub events: Vec<collector.core.Event>
+    /// What `collector.spool.Again` has asked for in the hour before, and what the recording's writer has refused since. The parts of these tables read everything.
+    pub owed: Owed = Owed.nothing()
+    /// Why pictures of people can't be told in this hour, though the hooks stand (`collector.characters.portraits.begin_images`).
+    pub no_portraits: Option<str> = .None
+}
+
+/// What the reading of an hour leaves for its telling, besides what each part keeps for itself. Nothing in it lies in the game: behind `reading_is_over` nobody may look there. Whoever tells takes it apart, so no row is copied.
+pub struct HourRead {
+    /// For all parts but those of `DailyPart`, which are told with `HourRead.at_of`.
+    pub at: collector.projection.At
+    pub owed: Owed
+    pub clock: engine.world.GameStateClock<Vec<u8>>
+    pub counters: engine.army.AllocationCounters
+    pub events: Vec<collector.core.Event>
+    /// `Neighbours.launch_bases` of the countries.
+    pub launch: record.tables.domains.presentation.LaunchNavalBases
+    /// For the panels of the divisions, which take a refusal as `.None`.
+    pub transports: Result<Vec<engine.land.UnitRow>, engine.memory.Refused>
+    /// The table NewDivisionEquipment, told already. Without rows in the hour of the day in which the production's `Equipment` tells that of all divisions.
+    pub new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
+    /// These two read and tell in one. Empty in a map recording, else one of each.
+    pub market: Vec<collector.observe.events.market.Tables>
+    pub feed: Vec<record.tables.domains.events.EventFeedHistoryRow>
+}
+/// The hour as this part was read in it. **A part is told with the hour with which it was read,** or a table that was read before its time would be passed over as not due, and asked for in every hour from then on.
+///
+///     parts.production.industry.tell(stretch, read.at_of(.Industry))
+pub fn HourRead.at_of(read: HourRead, part: DailyPart) -> collector.projection.At { hour_of_part(read.at, read.owed, part) }
+
+/// The clock's row, whole in every hour, for the row names the hour. The samples are `Lines.sample` and `Construction.sample`, so the outputs are told first; by then the rows of `HourRead` may have moved on, so this takes only what it
+/// needs of it. Nothing is read.
+pub fn tell_clock(clock: engine.world.GameStateClock<Vec<u8>>, counters: engine.army.AllocationCounters, production: Option<i32>, construction: Option<i32>) -> collector.projection.Told<record.tables.domains.world.ClockRow> {
+    collector.projection.whole(.Rows(1), [record.tables.domains.world.ClockRow {
+        hour: clock.hour
+        play_time: clock.play_time
+        play_session_started_at: clock.play_session_started_at
+        seed: clock.seed
+        speed: clock.speed
+        debug_current_ref_id: counters.debug_current_ref_id
+        unit: counters.unit
+        order_index: counters.order_index
+        front_index: counters.front_index
+        theatre_index: counters.theatre_index
+        theater_group_index: counters.theater_group_index
+        military_deployment_line_index: counters.military_deployment_line_index
+        military_deployment_conveyor_index: counters.military_deployment_conveyor_index
+        equipment_variant_index: counters.equipment_variant_index
+        country_leader_index: counters.country_leader_index
+        navy_id: counters.navy_id
+        land_combat_id: counters.land_combat_id
+        multiplayer_random_count: counters.multiplayer_random_count
+        production_sample: .Value(production)
+        construction_sample: .Value(construction)
+    }])
+}
+/// The campaign's name and the hour in which it began, whole in every hour as in Rust.
+pub fn tell_campaign(clock: engine.world.GameStateClock<Vec<u8>>) -> collector.projection.Told<record.tables.domains.world.CampaignRow> {
+    collector.projection.whole(.Rows(1), [record.tables.domains.world.CampaignRow { id: clock.campaign_id.clone(), start: .Value(clock.start) }])
+}

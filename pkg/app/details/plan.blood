@@ -1,0 +1,198 @@
+/// A drawing that is worked out once and put on the sheet as often as needed: scrolled, pointed at, with the ring of the keyboard. Its texts are shaped when it is made, and
+/// what is out of sight is left out when it is drawn. The careers and the panes of battles are drawn so.
+namespace app.details
+
+/// When a piece is there: always, while the pointer is on a control or while it is not, or while the keyboard is.
+@derive(Copy, Eq)
+enum When { Always, Over(draw.acts.DetailAct), Away(draw.acts.DetailAct), Ring(draw.acts.DetailAct) }
+/// Which part of a text stands at the `x` that it is given.
+@derive(Copy, Eq)
+enum Align { Start, Middle, End }
+/// `Words`: a line in the middle of its box, from the left edge. `Box`: with round corners of a radius. `Picture`: of the game, with the radius of its corners.
+/// `Sprite`: one without an edge or a plate; `true`: painted in the colour of texts. `Shade`: a box whose colour is so far along a ramp, from 0 to 1.
+/// `Ring`: around what has the keyboard. `Press`: the button with its word that tries again.
+@derive(Copy, Eq)
+enum Form { Words(draw.style.ColourRole), Box { ink: draw.marks.Rgba, radius: f32, corners: draw.marks.Corners }, Framed { ink: draw.marks.Rgba, radius: f32, stroke: f32, line: draw.marks.Rgba }, Icon(draw.icons.Icon, draw.style.ColourRole), Picture(f32), Sprite(bool), Shade { ramp: draw.marks.RampId, at: f32, radius: f32 }, Hatch(draw.marks.Rgba, f32), Ring, Press }
+/// `line`, `art`: one or none.
+struct Item { key: draw.marks.Key, rect: draw.marks.Rect, form: Form, when: When = .Always, line: Vec<draw.text.Line> = [], art: Vec<value.Art> = [] }
+/// `hints`: where a tip says more, with its words: names of buttons, and texts that were cut. `has_pictures`: it looks different when a picture has come.
+struct Plan { items: Vec<Item> = [], spots: Vec<Spot> = [], hints: Vec<(draw.marks.Rect, str)> = [], has_pictures: bool = false }
+
+/// Answers how wide the text is. One that is cut says all of it in a tip.
+fn Plan.words(mut plan: Plan, key: draw.marks.Key, words: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, x: f32, y: f32, height: f32, room: Option<f32>, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let line = cx.shape(words, role, room)
+    let width = line.width
+    if line.truncated { plan.hints.push((draw.marks.Rect.from_size(x, y, room ?? width, height), words.clone())) }
+    plan.items.push(Item { key, rect: draw.marks.Rect.from_size(x, y, width, height), form: .Words(ink), line: [move line] })
+    width
+}
+/// The same with its right edge at `x1`.
+fn Plan.words_to(mut plan: Plan, key: draw.marks.Key, words: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, x1: f32, y: f32, height: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let line = cx.shape(words, role, .None)
+    let width = line.width
+    plan.items.push(Item { key, rect: draw.marks.Rect.from_size(x1 - width, y, width, height), form: .Words(ink), line: [move line] })
+    width
+}
+fn Plan.words_amid(mut plan: Plan, key: draw.marks.Key, words: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let line = cx.shape(words, role, .None)
+    let x = rect.x0 + half(rect.width() - line.width)
+    plan.items.push(Item { key, rect: draw.marks.Rect.from_size(x, rect.y0, line.width, rect.height()), form: .Words(ink), line: [move line] })
+}
+/// A text with its start, its middle or its end at `x`, for places where one that is cut says nothing more. Answers how wide it is.
+fn Plan.put(mut plan: Plan, key: draw.marks.Key, words: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, x: f32, y: f32, height: f32, align: Align, room: Option<f32>, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let line = cx.shape(words, role, room)
+    let width = line.width
+    let from = match align { .Start => x, .Middle => x - half(width), .End => x - width }
+    plan.items.push(Item { key, rect: draw.marks.Rect.from_size(from, y, width, height), form: .Words(ink), line: [move line] })
+    width
+}
+fn Plan.box(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, ink: draw.marks.Rgba, radius: f32) { plan.items.push(Item { key, rect, form: .Box { ink, radius, corners: .Round } }) }
+/// The same with a line around it.
+fn Plan.framed(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, ink: draw.marks.Rgba, radius: f32, stroke: f32, line: draw.marks.Rgba) { plan.items.push(Item { key, rect, form: .Framed { ink, radius, stroke, line } }) }
+fn Plan.box_with(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, ink: draw.marks.Rgba, radius: f32, corners: draw.marks.Corners) { plan.items.push(Item { key, rect, form: .Box { ink, radius, corners } }) }
+fn Plan.icon(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.style.ColourRole) { plan.items.push(Item { key, rect, form: .Icon(icon, ink) }) }
+/// A band behind a control while it is pointed at, and the ring around it. Put them in before and behind what it says.
+fn Plan.band(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, act: draw.acts.DetailAct, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    plan.items.push(Item { key: key.child("band"), rect, form: .Box { ink: cx.ink(c.row_hover_band), radius: cx.radius(c.control_radius), corners: .Round }, when: .Over(act) })
+}
+fn Plan.ring(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, act: draw.acts.DetailAct) { plan.items.push(Item { key, rect, form: .Ring, when: .Ring(act) }) }
+fn Plan.rule(mut plan: Plan, key: draw.marks.Key, x0: f32, x1: f32, y: f32, cx: widget.core.Cx) { plan.box(key, draw.marks.Rect.of(x0, y, x1, y + cx.space(.Hair)), cx.ink(.Hairline), 0.0) }
+/// A bar that is full to a share from 0 to 1, or only its ground.
+fn Plan.bar(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, share: Option<f64>, cx: widget.core.Cx) {
+    let radius = half(rect.height())
+    plan.box(key.child("track"), rect, cx.ink(.BarTrack), radius)
+    let filled: f32 = if share is .Some(own) { (rect.width() * own.to_f32()).clamp(0.0, rect.width().max(0.0)) } else { 0.0 }
+    if filled > 0.0 { plan.box(key.child("fill"), rect.with_x(rect.x0, rect.x0 + filled), cx.ink(.Accent), radius) }
+}
+fn Plan.press(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, words: str, cx: widget.core.Cx) needs { draw.text.Measure } {
+    plan.items.push(Item { key, rect, form: .Press, line: [cx.shape(words, cx.styles.chrome.button_font, .Some(rect.width()))] })
+    plan.say(.Retry, .Button, words, .None, rect, true)
+}
+/// A picture of the game. Where there is none its place is hatched.
+fn Plan.picture(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, art: Option<value.Art>, radius: f32) {
+    plan.has_pictures = true
+    plan.items.push(Item { key, rect, form: .Picture(radius), art: [if art is .Some(own) { own.clone() } else { value.Art.missing("", "It is not shown") }] })
+}
+/// The same without an edge or a plate, for signs and flags in small lines.
+fn Plan.sprite(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, is_tinted: bool) {
+    plan.has_pictures = true
+    plan.items.push(Item { key, rect, form: .Sprite(is_tinted), art: [art.clone()] })
+}
+/// Another plan behind this one.
+fn Plan.join(mut plan: Plan, move more: Plan) {
+    plan.items.append_move(move more.items)
+    plan.spots.append_move(move more.spots)
+    plan.hints.append_move(move more.hints)
+    plan.has_pictures = plan.has_pictures || more.has_pictures
+}
+/// Something that is only read out or can be pressed as well.
+fn Plan.say(mut plan: Plan, act: draw.acts.DetailAct, role: window.access.Role, name: str, value: Option<str>, rect: draw.marks.Rect, can_press: bool, expanded: Option<bool> = .None) { plan.spots.push(Spot { act, rect, role, name: name.clone(), value: value.clone(), can_press, expanded }) }
+
+/// Puts it on the sheet, `dy` lower than it was made. `seen`: what of the window can be seen of it.
+fn Plan.draw(plan: Plan, mut out: draw.marks.Out, dy: f32, seen: draw.marks.Rect, pointed: Pointed, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    for item in plan.items {
+        match item.when {
+            .Always => {}
+            .Over(act) => if pointed.over != .Some(act) { continue }
+            .Away(act) => if pointed.over == .Some(act) { continue }
+            .Ring(act) => if pointed.ring != .Some(act) { continue }
+        }
+        let rect = item.rect.moved(0.0, dy)
+        if rect.y1 < seen.y0 || rect.y0 > seen.y1 { continue }
+        match item.form {
+            .Words(ink) => out.text(item.key, draw.marks.Point { x: rect.x0, y: widget.core.baseline(rect.y0, rect.height(), item.line[0]) }, item.line[0], cx.ink(ink))
+            .Box { ink, radius, corners } => out.rect(item.key, rect, draw.marks.RectStyle.filled(ink).with_radius(radius).with_corners(corners))
+            .Framed { ink, radius, stroke, line } => out.rect(item.key, rect, draw.marks.RectStyle.filled(ink).with_radius(radius).with_stroke(stroke, line))
+            .Icon(icon, ink) => widget.core.draw_icon(mut out, item.key, rect, icon, cx.ink(ink), cx)
+            .Picture(radius) => widget.core.draw_art(mut out, item.key, rect, item.art[0], widget.core.ArtStyle { radius }, cx)
+            .Sprite(is_tinted) => draw_sprite(mut out, item.key, rect, item.art[0], is_tinted, cx)
+            .Shade { ramp, at, radius } => out.rect(item.key, rect, draw.marks.RectStyle.painted(.Ramp { ramp, t: draw.marks.still(at), alpha: 1.0 }).with_radius(radius))
+            .Hatch(ink, radius) => out.hatch(item.key, rect, cx.hatch(ink, radius))
+            .Ring => draw_ring(mut out, item.key, rect, cx)
+            .Press => {
+                draw.controls.button(mut out, paint_of(cx), item.key.child("face"), rect, .Secondary, draw.controls.Live { ring: pointed.ring == .Some(draw.acts.DetailAct.Retry) })
+                out.text(item.key, draw.marks.Point { x: rect.x0 + half(rect.width() - item.line[0].width).max(0.0), y: widget.core.baseline(rect.y0, rect.height(), item.line[0]) }, item.line[0], cx.ink(draw.controls.ink(cx.styles.chrome, .Secondary)))
+            }
+        }
+    }
+}
+/// A picture of the game as it is, or as a shape in the colour of texts. Until it has come there is nothing.
+fn draw_sprite(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, is_tinted: bool, cx: widget.core.Cx) needs { draw.icons.Atlas } {
+    let tint = if is_tinted { cx.ink(.TextPrimary) } else { draw.marks.Rgba.of(255, 255, 255, 255) }
+    let size = draw.icons.pixels(rect)
+    widget.core.wait_for(mut out, art, size)
+    if draw.icons.Atlas.sprite(art.handle, size) is .Some(id) { out.art(key, draw.icons.snapped(rect), id, 0.0, tint, 0.0, 0.0) }
+}
+/// The tip for where the pointer is, or none. Those of the header stand still, the others move with what is scrolled.
+fn Plan.hint_at(plan: Plan, at: draw.marks.Point, dy: f32) -> Option<u64> { plan.hints.find_index({ hint => hint.0.moved(0.0, dy).contains(at) }) }
+
+/// Which of these places is pointed at and which has the ring, for the stamp of the part that they are drawn in: 0 for none.
+fn pointed_in(pointed: Pointed, spots: [Spot]) -> (u64, u64) {
+    let over: u64 = 0
+    let ring: u64 = 0
+    for at in 0..spots.len() {
+        if !spots[at].can_press { continue }
+        if pointed.over == .Some(spots[at].act) { over = at + 1 }
+        if pointed.ring == .Some(spots[at].act) { ring = at + 1 }
+    }
+    (over, ring)
+}
+
+// Tips.
+
+/// A tip in a window, in as many lines as it needs: below what it is about, or above that where there is no room.
+struct Tip { rect: draw.marks.Rect, lines: Vec<draw.text.Line>, line: f32 }
+fn Tip.of(words: str, about: draw.marks.Rect, room: draw.marks.Rect, cx: widget.core.Cx) -> Tip needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let inset = cx.space(.Sm)
+    let widest = c.tooltip_max_width.min(room.width() - (inset + c.tooltip_pad_x) * 2.0).max(0.0)
+    let lines: Vec<draw.text.Line> = []
+    for paragraph in game.text.lines(words) {
+        let parts = broken(paragraph, { line => cx.width(line, c.tooltip_font) <= widest })
+        for own in parts { lines.push(cx.shape(own, c.tooltip_font, .Some(widest))) }
+    }
+    let line: f32 = if lines.is_empty() { 0.0 } else { lines[0].ascent + lines[0].descent }
+    let width: f32 = 0.0
+    for own in lines { width = width.max(own.width) }
+    let (w, h) = (width + c.tooltip_pad_x * 2.0, line * lines.len().to_f32() + c.tooltip_pad_y * 2.0)
+    let x = (about.x0 + half(about.width() - w)).clamp(room.x0 + inset, (room.x1 - inset - w).max(room.x0 + inset))
+    let below = about.y1 + c.tooltip_offset
+    let y = if below + h <= room.y1 - inset { below } else { (about.y0 - c.tooltip_offset - h).max(room.y0 + inset) }
+    Tip { rect: draw.marks.Rect.from_size(x, y, w, h), lines, line }
+}
+fn Tip.draw(tip: Tip, mut out: draw.marks.Out, key: draw.marks.Key, is_raised: bool, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    draw_plate(mut out, key.child("plate"), tip.rect, .Hover, cx.radius(c.tooltip_radius), is_raised, cx)
+    for at in 0..tip.lines.len() { out.text(key.child(("line", at)), draw.marks.Point { x: tip.rect.x0 + c.tooltip_pad_x, y: tip.rect.y0 + c.tooltip_pad_y + tip.line * at.to_f32() + tip.lines[at].ascent }, tip.lines[at], cx.ink(c.overlay_ink)) }
+}
+/// Breaks a text at its spaces, or inside a word that is too long by itself. A letter alone always fits.
+fn broken(words: str, fits: str -> bool) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    let space: Option<u64> = .None
+    let at: u64 = 0
+    while at < words.len() {
+        let next = std.text.decode_char(words, at)
+        if std.text.is_whitespace(next.c) { space = .Some(line.len()) }
+        line.push(words[at..at + next.len])
+        at += next.len
+        while holds_two(line) && !fits(game.text.trim_end(line)) {
+            let cut = space ?? 0
+            space = .None
+            if cut > 0 {
+                let rest = "${game.text.trim_start(line[cut..])}"
+                lines.push("${game.text.trim_end(line[..cut])}")
+                line = rest
+            } else {
+                let last = std.text.char_start_before(line, line.len())
+                let rest = "${line[last..]}"
+                lines.push("${line[..last]}")
+                line = rest
+            }
+        }
+    }
+    lines.push(line)
+    lines
+}
+priv fn holds_two(text: str) -> bool { !text.is_empty() && std.text.decode_char(text, 0).len < text.len() }

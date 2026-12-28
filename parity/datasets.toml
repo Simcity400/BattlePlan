@@ -1,0 +1,121 @@
+folders = ["pkg/app/data", "pkg/facts/all", "apps/parity/datasets"]
+
+
+[[allowed]]
+where = "land.losses-month-totals and land.equipment-losses-months on long8 branch 7, including s1/m23271/"
+ours = "A month read continuously through a load can have a known zero. Keep the last log of each month and the reason for any genuinely missed hours."
+rust = "The default read skips some changes and treats a repeated load hour as a gap. Some zeroes are missing and known losses have a lower bound."
+why = "The Rust fold fed every hour, taking up the repeated hour, agrees on all 31196 and 31619 completed rows at 60811158 and all 37590 and 39026 rows at 60820082, including refusal text. See the monthly checks in charts.toml."
+approved = true
+
+[[allowed]]
+where = "politics.feed on long8 and damaged-long8, branch 7, first hour after the load at 60820081, position 17667"
+ours = "The recorded event window includes its visibility, description and option. Their empty fields say Not applicable to an event's detail."
+rust = "The same parent has no children. Both replies give the same blind hour and lower bound of one event."
+why = "native-politics/src/feed.rs builds children from the presentation. recorder-forms/src/windows.rs looks up children by the parent's birth hour, which belongs to the previous stretch here. The new run has the event with all three details. Both files give the same answer in each program."
+approved = true
+
+[[allowed]]
+where = "economy.trade-totals, since and banked:ic for a constant rate, including the individual resource columns"
+ours = "The hour the rate began and the balance then. On long8 branch 7 at 60811158, 8>29 starts at 60773578 and 78>61 at 60779225, both at zero."
+rust = "An intermediate hour and the balance then. At 60784882 the same pairs have banked 5652000000 for aluminium and 2828500000 for steel."
+why = "The balances represent the same totals. Both economy.trade rows pay 5 IC. Adding 500000 per elapsed hour gives 18790000000 and 15966500000 in either reply. datasets.py sum_at_hour compares every balance at the requested hour and keeps the rates in the comparison."
+approved = true
+
+[[allowed]]
+where = "economy.trade-totals, label of the columns of single resources"
+ours = "the resource, as economy.trade has it: Aluminum, Chromium, Oil"
+rust = "Resource for each of them, so eleven columns have one heading"
+why = "crates/dataset/src/totals.rs:219 gives each part the label of the whole family, so the headings of a CSV say nothing; only the key (`ic:aluminium`) tells them apart. No widget shows these headings, an agent and a table made from the reply do. To do as the app does, `trade_part_names` would have to answer the family's label for the totals."
+approved = true
+
+[[allowed]]
+where = "research.slots, equipment shown as the technology being researched"
+ours = "the researching country's name for the single equipment unlock when defined, such as M3 Scout Car for USA armored_car2"
+rust = "the generic equipment name Basic Armored Car"
+why = "The paused game on 15 June 1942 shows M3 Scout Car with 45 days left. The recording has the owner, technology and localisation. See bugs-found.md, 27 December."
+approved = false
+
+[[allowed]]
+where = "naval.losses and naval.sunk-classes by month, in the month of a load, for whoever lost or sank a ship in it before the load (long8, history 7, 60820082: Italy 1, Denmark 1, the USA 2)"
+ours = "the number: 1, 1 and 2"
+rust = "at least 0: Losses this month before the last load are not counted"
+why = "The entry of charts.toml for this fault speaks of the 0 alone. The app's own running totals say the same as ours: Italy 277 at 60819935 and 278 at 60820080, Denmark 15 and 16, sunk by the USA 917 and 919."
+approved = true
+
+[[allowed]]
+where = "production.produced-models, column payload, a design that an earlier session of the history had and never built (long8: D01 and D03, 2 of some 3,000 rows)"
+ours = "the parts that hold something: 1:1370:0:68529042:0"
+rust = "a part of nothing before it: 1:0:0:0:0;1:1370:0:68529042:0"
+why = "The packed text is a list of sums, and its reader adds them up: the same amounts."
+approved = true
+
+[[allowed]]
+where = "land.battles-log behind a load whose hour was read again, when a battle began in that hour before the save (long8, history 7, from 60820081 on: Normandy, combat 29725468655678)"
+ours = "the battle is one row, number 187 of its place, and goes on behind the load to its end; every row has a number of its own: 9,549 rows"
+rust = "the battle is listed twice, once as going on for ever (187) and once with its end (189), and its key 60820081-6948 is given again to a battle at Kalinin: 9,550 rows, and Land Battles shows an error in place of its table"
+why = "crates/native-land/src/battles_log.rs hands its next number and the battles it knows over as they stood one hour before the load, while the list also shows what the session before saw begin in the hour of the load. Behind it the numbers of rows are the same in both, the places of rows and later battles of Normandy are one lower in ours. `fought_through` in datasets.py takes this out."
+approved = true
+
+[[allowed]]
+where = "land.service-record in the first hour behind that load (long8, history 7, 60820082): the 21 divisions that were in the same battle of Normandy on both sides of it"
+ours = "each division's history tells the battle once"
+rust = "twice: once in the hour of the load, once in the hour behind it"
+why = "crates/native-land/src/service_record.rs hands over what it had told as of one hour before the load. The other rows of the hour are the same and counted on without a gap. `told_once` in datasets.py takes this out."
+approved = true
+
+[[allowed]]
+where = "land.battles-log and land.service-record behind a load, for a battle that was on at it (long8, history 7: 41 battles at seven loads)"
+ours = "one row, with the key, the number and the hour that it began with, which goes on behind the load and ends as its last session saw it; the most divisions of a side are those of the whole battle (16 sides), and a side whose countries the last session could not read has those that it had before (2 battles); a division's history tells it once, under that key; every key that a session gave it opens its window with all of its hours, on land and at sea"
+rust = "two rows: the first `ended without a recorded result`, without its number, and a new battle from the hour of the load; the history of every division in it tells it again; a window shows the part of one session"
+why = "The later session dates what it finds going on by its own first hour, and the app takes combat and date together for another battle. The game's own count of the losses goes on over the save (land:9040906158142 on long8: 68.11 IC at the load, 72.11 in the hour behind it), so nothing is added up. It is one battle where the number is the same and neither the province nor all countries of a side are others; otherwise it stays two. `fought_through`, `seen_more_before` and `told_once` in datasets.py. The lead, 27 December, 05:03."
+approved = true
+
+[[allowed]]
+where = "Land Battles table selection when the complete log replaces its early page"
+ours = "The table keeps the encoded battle key across pages. The window receives the occurrence in the current page."
+rust = "A row is identified by its birth hour and occurrence number."
+why = "A page made from the last run can number the same battle 0 before the joined log gives it 6948. The selection follows the battle. This changes only the table key, outside the dataset replies."
+approved = false
+
+[[allowed]]
+where = "politics.decisions, selection cost when the recorded decision definition is withheld"
+ours = "Missing with the reason returned by the content reader"
+rust = "No selection cost"
+why = "crates/native-politics/src/feed_logs.rs price_cell discards the error from definitions.decision. A changed definition leaves the price unknown. Only a known decision without a price can establish that the choice is free."
+approved = false
+
+[[allowed]]
+where = "the lists Land Battles and Naval Battles with a country chosen, for a battle that the country came into behind its first hour (long8, history 7, Germany: Normandy 29334626631742, Picardy 29454885716030, Normandy 29609504538686)"
+ours = "every battle in which the country fought, from the hour in which it came in, with a load in between or without one"
+rust = "only battles that it was in from their first hour; one that was on at a load begins anew there and is listed for all who stand in it then"
+why = "crates/native-land/src/battles_log.rs files a battle under its countries at its birth and amends it with an empty index, and native-naval/src/battles_log.rs does the same (`known at birth`), though crates/dataset/src/log.rs can add a country later. Germany defended in the three battles, with up to 31,043 dead. No command asks for a list by country; battle-keys.py holds every pair of country and battle against the sides that the app names. The lead, 27 December, 11:06."
+approved = true
+
+[[allowed]]
+where = "air.aces behind an unconfirmed load join where counts cannot carry across the session boundary (loads8, branch 2, hour 60790775)"
+ours = "notes.missing.reason states that Aces counts from the start of this session because the previous session was not known for certain when it began; all 6 aces show since = 60790276 (the load hour) instead of 60787215"
+rust = "refuses loads8 outright (recording.unreadable: session has multiple process-start branches); on confirmed loads (long8 branch 7, 60820082..60822765) both emit 115 and 126 rows with no warning"
+why = "All 6 aces restarted their since hour at 60790276 because the join across the load is unconfirmed, so the NOT_CARRIED note in facts/all/answers.blood:425 honestly reports that counts start at the session boundary."
+approved = true
+
+[[allowed]]
+where = "politics.advisor-modifiers, 3 rows out of 18,800 whose vanilla localisation ends with an unfilled $VALUE$ reference (fixture8 and long8: MODIFIER_FEMALE_ARMY_LEADER_CHANCE on IA_emma_goldman, MODIFIER_CIVILIAN_INTEL_DECRYPTION_BONUS and MODIFIER_ARMY_INTEL_DECRYPTION_BONUS on AUS_maximilian_ronge)"
+ours = "keeps the same displayed label ('Added Female Army Leader Chance:', 'Decrypted Civilian Cipher Bonus:', 'Decrypted Army Cipher Bonus:') marked partial with 'name unavailable from MODIFIER_...: localisation VALUE is missing; the reference is omitted'"
+rust = "emits the same string as Known with no partial mark or reason"
+why = "crates/recording-facts/src/names.rs:78 calls localised_with and silently drops any missing $REF$ placeholder; Blood (2f404c4886, campaign/content/texts.blood:49 complete_name) reports omitted references as partial. The other 8 named datasets in later/data-read.md (politics.event-choices, politics.feed, production.organisations, land.templates, land.leader-trait-values, plus fixture8 politics.power-spending, and generic_skip_one_line_tt) have 0 diffs against Rust 5cab099c3a; politics.idea-names differs only on Rust bug #28 and is_country_look (both approved in charts.toml)."
+approved = true
+
+[[allowed]]
+where = "players.apm, players.player-apm and their lines, in hours of which the recording has the clock alone: no player is named in the session and no stretch of the hour is whole"
+ours = "Player orders were not recorded in this campaign."
+rust = "0 actions, as if somebody had looked and nobody had given an order"
+why = "Rust 5cab099c3a asks the recording's flag alone (crates/native-players/src/apm.rs step_into). Pull request #1949 (6b8980a4d9) asks each hour instead, Commands::orders_recorded in crates/dataset/src/commands.rs, for the native game on Linux tells the clock and no orders; this is its rule. Asked for by the lead, 28 December. The case: pkg/facts/players/played_tests.blood, `a clock only stretch with no players`."
+approved = false
+
+[[allowed]]
+where = "every name whose text today's files can't vouch for: a mod of the campaign that was updated or removed since, in names of equipment, ideas, characters, parties, places and all others that go through facts.kit.text_of"
+ours = "the key that the recording holds, marked as known in part, with the reason: `GER_gun` and `a_l_english.yml is unavailable ..`"
+rust = "`not recorded` with the reason, without the key (crates/dataset/src/names.rs:425 withheld_text)"
+why = "With the key somebody can look for the name; without it a row of a table or a part of a ring stands there without any word (`No Category · ` in Land Factory Spending). Without any game folder both apps give the key. The lead, 28 December 2026, 12:45: key and reason both, everywhere."
+approved = true

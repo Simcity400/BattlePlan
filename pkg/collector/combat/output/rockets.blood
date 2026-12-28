@@ -1,0 +1,104 @@
+/// The sums of `RocketProductionOutput`: a row for the world, one for each country and one for each of its designs. The row of the world says whether anybody's country was unknown, that of a country whether
+/// something of its own was; only the rows of designs have amounts.
+namespace collector.combat.output
+
+/// What a rocket line has spent, with whether that could be read, or what it has delivered, with whether everything about it fits.
+@derive(Copy)
+enum Launch { Spent(i64, i64, bool), Delivered(Option<i32>, bool) }
+
+struct Rockets {
+    /// Why nothing is added up any more in this branch.
+    why: Option<str>
+    since_hour: i32
+    /// The first is that of the world.
+    rows: Vec<record.tables.domains.economy.RocketProductionOutputRow>
+    places: Map<(u32, u64), u64>
+}
+fn Rockets.new() -> Rockets { Rockets { why: .Some("no rocket frame observed yet"), since_hour: 0, rows: [], places: Map.new() } }
+/// A branch begins, and all sums at zero.
+fn Rockets.begin(mut rockets: Rockets, hour: i32) {
+    rockets.why = .None
+    rockets.since_hour = hour
+    rockets.rows.clear()
+    rockets.places.clear()
+    let _ = rockets.place(0, 0)
+}
+fn Rockets.withhold(mut rockets: Rockets, why: str) { if rockets.why.is_none() { rockets.why = .Some(why.clone()) } }
+
+fn Rockets.place(mut rockets: Rockets, country: u32, variant: u64) -> u64 {
+    if rockets.places.lookup((country, variant)) is .Some(at) { return at }
+    let at = rockets.rows.len()
+    let _ = rockets.places.insert((country, variant), at)
+    rockets.rows.push(record.tables.domains.economy.RocketProductionOutputRow {
+        country, variant, spent_raw: 0, instant_raw: 0, since_hour: rockets.since_hour, exact: true, ticks: 0, inexact_ticks: 0, unknown_design_ticks: 0, unknown_country_ticks: 0
+        units: 0, units_exact: true, deliveries: 0, inexact_deliveries: 0
+    })
+    at
+}
+
+/// Adds one event up. A count that no longer fits ends the sums of the branch; an amount that doesn't is one that nobody knows.
+fn Rockets.hear(mut rockets: Rockets, launch: Launch, country: u32, variant: u64) {
+    if rockets.why.is_some() { return }
+    if (try rockets.add(launch, country, variant)) is .Err(refused) { rockets.withhold(refused.why) }
+}
+fn Rockets.add(mut rockets: Rockets, launch: Launch, country: u32, variant: u64) fails { engine.memory.Refused } {
+    count(mut rockets.rows[0], launch, country, variant)?
+    if country == 0 { doubt(mut rockets.rows[0], launch) }
+    if country != 0 {
+        let own = rockets.place(country, 0)
+        count(mut rockets.rows[own], launch, country, variant)?
+        if !is_whole(launch) || variant == 0 { doubt(mut rockets.rows[own], launch) }
+    }
+    if variant == 0 { return }
+    let design = rockets.place(country, variant)
+    count(mut rockets.rows[design], launch, country, variant)?
+    sum_up(mut rockets.rows[design], launch)
+    if country == 0 { doubt(mut rockets.rows[design], launch) }
+    if country != 0 && !is_certain(rockets.rows[design], launch) {
+        let own = rockets.place(country, 0)
+        doubt(mut rockets.rows[own], launch)
+    }
+}
+/// Whether the event says all that belongs to it.
+fn is_whole(launch: Launch) -> bool {
+    match launch {
+        .Spent(_, _, is_known) => is_known
+        .Delivered(units, is_coherent) => is_coherent && units.is_some()
+    }
+}
+fn doubt(mut row: record.tables.domains.economy.RocketProductionOutputRow, launch: Launch) { if launch is .Spent(_, _, _) { row.exact = false } else { row.units_exact = false } }
+fn is_certain(row: record.tables.domains.economy.RocketProductionOutputRow, launch: Launch) -> bool { if launch is .Spent(_, _, _) { row.exact } else { row.units_exact } }
+
+fn sum_up(mut row: record.tables.domains.economy.RocketProductionOutputRow, launch: Launch) {
+    match launch {
+        .Spent(spent, instant, is_known) => {
+            if (try row.spent_raw.checked_add(spent)) is .Ok(sum) { row.spent_raw = sum } else { row.exact = false }
+            if (try row.instant_raw.checked_add(instant)) is .Ok(sum) { row.instant_raw = sum } else { row.exact = false }
+            if !is_known { row.exact = false }
+        }
+        .Delivered(units, is_coherent) => {
+            if !is_coherent { row.units_exact = false }
+            let more = (units ?? 0).to_i64()
+            if units.is_none() { row.units_exact = false }
+            else if (try row.units.checked_add(more)) is .Ok(sum) { row.units = sum }
+            else { row.units_exact = false }
+        }
+    }
+}
+fn count(mut row: record.tables.domains.economy.RocketProductionOutputRow, launch: Launch, country: u32, variant: u64) fails { engine.memory.Refused } {
+    let is_inexact = !is_whole(launch) || country == 0 || variant == 0
+    if launch is .Delivered(_, _) {
+        row.deliveries = one_more(row.deliveries, true, "rocket delivery counter overflow")?
+        row.inexact_deliveries = one_more(row.inexact_deliveries, is_inexact, "rocket inexact delivery counter overflow")?
+        return
+    }
+    let why = "rocket spending counter overflow"
+    row.ticks = one_more(row.ticks, true, why)?
+    row.inexact_ticks = one_more(row.inexact_ticks, is_inexact, why)?
+    row.unknown_design_ticks = one_more(row.unknown_design_ticks, variant == 0, why)?
+    row.unknown_country_ticks = one_more(row.unknown_country_ticks, country == 0, why)?
+}
+fn one_more(total: u64, counts: bool, why: str) -> u64 fails { engine.memory.Refused } {
+    if !counts { return total }
+    total.checked_add(1) catch { std.Overflow {} => fail engine.memory.Refused { why: why.clone() } }
+}

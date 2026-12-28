@@ -1,0 +1,11 @@
+{
+ "about": "A theme that cannot be read gives way to the built-in one, and a notice names it and what is wrong",
+ "from": ["acceptance.rs a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why"],
+ "steps": [
+  {"check": [
+    "damaged = {'id': 'damaged', 'name': 'Damaged', 'dark': {'canvas': '#10182', 'accent': '#9aaef0', 'glow': '#9aaef0'}, 'light': {'canvas': '#fcfcfc', 'accent': '#3a55b8', 'glow': '#3a55b8'}}"]},
+  {"play": [1, {"app": {"Settings": "$(changed(changed(defaults.settings, 'themes', [damaged]), 'appearance.theme', 'damaged'))"}}, 3],
+   "so": [
+    "any('Damaged' in text and '#10182' in text for text in notices(it))"]}
+ ]
+}

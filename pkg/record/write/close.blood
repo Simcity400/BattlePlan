@@ -1,0 +1,56 @@
+/// When an epoch ends and the next one opens with a full state: once its changes cost more to read than the state does.
+namespace record.write
+
+/// For columns of one class.
+@derive(Copy, Eq)
+pub struct CloseRule {
+    /// How many times the bytes of a state its changes may take.
+    pub times: u64
+    /// The fewest hours of an epoch, and the most of one with changes.
+    pub least_hours: i32
+    pub most_hours: i32
+}
+
+/// The rules by `ColumnDirectory.class`: hourly, daily and rare.
+@derive(Copy, Eq)
+pub struct CloseRules {
+    pub hourly: CloseRule
+    pub daily: CloseRule
+    pub rare: CloseRule
+}
+
+/// The rules of the Rust app.
+pub const LIVE_RULES: CloseRules = CloseRules {
+    hourly: CloseRule { times: 4, least_hours: 168, most_hours: 2_160 }
+    daily: CloseRule { times: 6, least_hours: 360, most_hours: 4_380 }
+    rare: CloseRule { times: 8, least_hours: 720, most_hours: 175_200 }
+}
+
+pub fn CloseRules.of(rules: CloseRules, class: u8) -> CloseRule {
+    match class {
+        0 => rules.hourly
+        1 => rules.daily
+        _ => rules.rare
+    }
+}
+
+/// A state counts as many bytes as this many numbers, or more.
+const LEAST_STATE: u64 = 1_024
+
+/// The most bytes of changes before the epoch ends, when a state takes `held` bytes.
+priv fn CloseRule.limit(rule: CloseRule, held: u64) -> u64 { rule.times.saturating_mul(std.num.max(held, LEAST_STATE * VALUE_BYTES)) }
+
+/// Whether an epoch from `first` on ends at `hour`, with `changes` bytes of changes to a state of `held` bytes.
+pub fn CloseRule.closes(rule: CloseRule, first: i32, hour: i32, changes: u64, held: u64) -> bool {
+    let hours = hour.to_i64() - first.to_i64() + 1
+    hours >= std.num.max(rule.least_hours, 1).to_i64() && ((hours >= rule.most_hours.to_i64() && changes > 0) || changes >= rule.limit(held))
+}
+
+/// The first hour at which the epoch could end if nothing changes any more.
+pub fn CloseRule.next(rule: CloseRule, first: i32, changes: u64, held: u64) -> i32 {
+    let least = std.num.max(rule.least_hours, 1)
+    let soonest = std.num.max(first.saturating_add(least - 1), first.saturating_add(1))
+    if changes >= rule.limit(held) { return soonest }
+    if changes == 0 { return std.i32.MAX }
+    std.num.max(first.saturating_add(std.num.max(rule.most_hours, least) - 1), soonest)
+}

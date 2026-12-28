@@ -1,0 +1,595 @@
+/// The menus of a widget: its settings, its countries, its time, its view, what it measures; the same as rows of the export dialog; and the tips of its header.
+///
+/// A turn of the page goes:
+///
+///     widget_menus.hear(mut surfaces, given, mut wishes)                      // after `Surfaces.hear`
+///     ..carry the wishes out..
+///     if app.frames().state() is .Open { placement, popover } {               // read when the menu opens, and when the hour leaves what they hold for
+///         for option in wanted_lists(kinds, catalogue, placement, popover) { lists.listed.push(..page.offers(at, option, hour, track, campaign)..) }
+///         if wants_factions(kinds, catalogue, placement, popover) { lists.factions = .. }
+///     }
+///     widget_menus.show(mut surfaces, given)                                  // between `Surfaces.begin` and `finish`
+///     widget_menus.tips(mut surfaces, given, pointer, is_covered, has_card, now, name_of)
+///
+/// `widgets.blood`: what they are told, what they remember, a turn. `options.blood`: the settings and the rows of options. `table_rows.blood`: those of a table.
+/// `countries.blood`, `time.blood`, `views.blood`: the other menus. `tile.blood`: the export dialog. `tips.blood`: the tips. `words.blood`: words, and what is wanted.
+namespace app.menus.widgets
+
+/// What the rows of one option are read into: those that can be chosen at the hour, or why there are none. `within`: only these can be chosen now, though the others
+/// are there.
+pub struct Listed { pub option: str, pub rows: Result<Vec<dash.kinds.Offered>, str>, pub within: Option<Vec<str>> = .None }
+/// What the menus of one widget choose from. An option that is not in `listed` is still being read. `factions`: those of `dash.groups.factions`, nothing while they are read. `hour`: the one that all of
+/// it is true for. `version`: another number whenever anything in it is another at the same hour, as while the recording still grows: the menus look at these two and
+/// at how many rows there are, not at the rows.
+pub struct Lists { pub placement: settings.pages.PlacementId, pub hour: i32, pub version: u64 = 0, pub listed: Vec<Listed> = [], pub factions: Option<Result<Vec<dash.groups.Faction>, str>> = .None }
+pub fn Lists.new(placement: settings.pages.PlacementId, hour: i32) -> Lists { Lists { placement, hour } }
+
+/// The countries that can be chosen at the hour: `dash.countries.Listed.countries`. `shown`: the tag that a widget follows when nothing is chosen.
+@derive(Copy)
+pub struct Chooser { pub countries: [dash.countries.Country], pub shown: Option<view str> = .None, pub is_pending: bool = false, pub failed: Option<view str> = .None }
+/// What the menus of the page's widgets are shown for. Copied, a handful of addresses.
+@derive(Copy)
+pub struct Given {
+    pub app: view settings.app.App
+    pub kinds: view dash.kinds.Kinds
+    pub page: view dash.page.Page
+    pub chooser: Chooser
+    pub lists: Option<view Lists> = .None
+}
+
+// What is lent out of these without a copy: a pattern on a field copies all that is in it.
+
+fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(held) { .Some(held) } else { .None } }
+fn Listed.offers(listed: Listed) -> Option<view Vec<dash.kinds.Offered>> from { listed } { if listed.rows is .Ok(rows) { .Some(rows) } else { .None } }
+fn Listed.why(listed: Listed) -> Option<view str> from { listed } { if listed.rows is .Err(why) { .Some(why) } else { .None } }
+fn Listed.count(listed: Listed) -> u64 { if listed.offers() is .Some(rows) { rows.len() } else { 0 } }
+fn Lists.of_factions(lists: Lists) -> Option<view Result<Vec<dash.groups.Faction>, str>> from { lists } { lent(lists.factions) }
+fn factions_in(read: Result<Vec<dash.groups.Faction>, str>) -> Option<view Vec<dash.groups.Faction>> from { read } { if read is .Ok(all) { .Some(all) } else { .None } }
+fn table_in(facts: dash.page.WidgetFacts) -> Option<view widget.table.Menu> from { facts } { lent(facts.table) }
+
+/// Which menu was opened from a row of these. `Offer`: one that the header of a widget has, for a widget of the export dialog.
+@derive(Eq)
+enum SubOf { Choice(str), Rows(str), Campaign, Offer(settings.app.Popover) }
+fn number_of(popover: settings.app.Popover) -> u8 { match popover { .Settings => 0, .Countries => 1, .Time => 2, .View => 3, .Measure => 4 } }
+fn SubOf.key(what: SubOf, root: draw.marks.Key) -> draw.marks.Key {
+    match what {
+        .Choice(option) => root.child(("choice menu", option.clone()))
+        .Rows(option) => root.child(("rows menu", option.clone()))
+        .Campaign => root.child("campaign menu")
+        .Offer(popover) => root.child(("offer", number_of(popover)))
+    }
+}
+/// The button of the row that it hangs on.
+fn SubOf.button(what: SubOf, root: draw.marks.Key) -> draw.marks.Key { what.key(root).child("button") }
+struct Sub { key: draw.marks.Key, what: SubOf }
+
+/// How the rows of a picker change an option.
+@derive(Eq)
+enum PickOf { Rows { option: str, is_multi: bool }, Country(str), Countries(str), Follow(str), War }
+/// What a control of these menus is there for. `Set`: a press makes these changes, perhaps none. `Each`: the one of several that is chosen makes the change in its place.
+/// `Column` and `View`: grips, by the place of what they hold. `Unfold`: a group of options by its caption. `Group`: another group of countries, with the change that it is.
+enum Act {
+    Set { changes: Vec<settings.pages.Change>, closes: bool }
+    Each(Vec<settings.pages.Change>)
+    Count(str)
+    Number { option: str, least: i64, most: i64 }
+    Text { option: str, most: u16 }
+    Title
+    Zoom
+    Open(settings.app.Popover)
+    AddCountry
+    Expand
+    Unfold(str)
+    Sub(SubOf)
+    Head(app.menus.HeadingButton)
+    Column(u64)
+    View(u64)
+    Kind(settings.pages.TimeKind)
+    Window(str)
+    PinNow
+    End(app.menus.Edge)
+    Pick(PickOf)
+    Mode
+    Adding
+    Follow
+    Group(Vec<settings.pages.Change>)
+    War
+    Assign(settings.paths.Path)
+    Detail(app.bars.FailureDetail)
+}
+/// What comes of it, in the order in which it was done. `Over`: the menu of the page closes.
+enum Deed { Change(settings.pages.Change), Wish(app.bars.Wish), Over }
+fn do_event(mut deeds: Vec<Deed>, move event: settings.app.AppEvent) { deeds.push(.Wish(app.bars.app_wish(move event))) }
+
+/// By what somebody chooses several countries.
+@derive(Copy, Eq)
+enum Mode { Top, Choose, Groups }
+/// A row is pulled to another place of a list: there is a line, so far below the upper edge of the list.
+@derive(Copy, Eq)
+struct Lifted { list: draw.marks.Key, line: f32 }
+/// The entries of a picker, kept as long as what they are made of: a letter typed in its search builds the menu anew.
+struct KeptEntries { key: draw.marks.Key, stamp: u64, entries: Vec<app.menus.Entry> }
+@derive(Copy, Eq)
+struct OpenMenu { key: draw.marks.Key, placement: settings.pages.PlacementId, popover: settings.app.Popover }
+/// The keyboard has come to a widget. `turn`: the last one in which its reading was looked at, nothing before the first; `pointer`: where the pointer was then. `has_landed`: the app
+/// has heard of it since. `left`: for how many seconds it is still said.
+@derive(Copy)
+struct Arrival { placement: settings.pages.PlacementId, since: f64, turn: Option<u64> = .None, pointer: Option<draw.marks.Point> = .None, has_landed: bool = false, left: f32 = 0.0f32 }
+
+/// What the menus of widgets remember while they are open. One for each window, and one for the export dialog.
+///
+/// `acts` belong to the menu itself, or to the rows in the dialog, `inner` to the menu that was opened from one of them; `level`: which of the two is being built.
+/// `revision` rises when something of its own is another. `facts`: none, or those of the last turn. `follows`: the widgets whose choice of a country to follow is
+/// unfolded, also when their menu was closed meanwhile. `groups`: the group of options that is unfolded, one for a widget. `reveals`: a widget whose columns are to be
+/// seen when its settings open. `adds_country`: the countries are opened to add one. `refused`: why the present hour can't be pinned. `has_dates`: the calendar hangs on this menu.
+pub struct WidgetMenus {
+    priv open: Option<OpenMenu>
+    priv level: u64
+    priv acts: app.menus.Acts<Act>
+    priv inner: app.menus.Acts<Act>
+    priv sub: Option<Sub>
+    priv revision: u64
+    priv facts: Vec<dash.page.WidgetFacts>
+    priv folded: Vec<settings.app.Popover>
+    priv expand: Option<widget.core.Expand>
+    priv entries: Vec<KeptEntries>
+    priv mode: Option<Mode>
+    priv is_adding: bool
+    priv adds_country: bool
+    priv is_choosing_war: bool
+    priv grows: bool
+    priv follows: Vec<settings.pages.PlacementId>
+    priv groups: Vec<(settings.pages.PlacementId, str)>
+    priv reveals: Option<settings.pages.PlacementId>
+    priv refused: Option<str>
+    priv has_dates: bool
+    priv date_end: app.menus.Edge
+    priv lifted: Option<Lifted>
+    priv arrival: Option<Arrival>
+}
+pub fn WidgetMenus.new() -> WidgetMenus {
+    WidgetMenus {
+        open: .None, level: 0, acts: app.menus.Acts.new<Act>(), inner: app.menus.Acts.new<Act>(), sub: .None, revision: 0, facts: [], folded: [], expand: .None, entries: [], mode: .None, is_adding: false, adds_country: false
+        is_choosing_war: false, grows: false, follows: [], groups: [], reveals: .None, refused: .None, has_dates: false, date_end: .From, lifted: .None, arrival: .None
+    }
+}
+/// The menu of a widget among the popups.
+fn menu_key(placement: settings.pages.PlacementId, popover: settings.app.Popover) -> draw.marks.Key { draw.marks.Key.of(("widget popover", placement.number, number_of(popover))) }
+fn heading_key(root: draw.marks.Key) -> draw.marks.Key { root.child("heading") }
+/// The button that takes the widget off its page, in its settings while the page is laid out: `Surfaces.focus` brings the keyboard there.
+pub fn remove_key(placement: settings.pages.PlacementId) -> draw.marks.Key { app.menus.HeadingButton.Delete.key(heading_key(menu_key(placement, .Settings))) }
+/// The next time the settings of this table open its columns are unfolded and in sight: for `widget.family.Intent.ChooseColumns`, before `.Frames(.Open(placement, .Settings))`.
+pub fn WidgetMenus.reveal_columns(mut w: WidgetMenus, placement: settings.pages.PlacementId) { w.reveals = .Some(placement) }
+
+/// Whose menu is being built or heard. `key`: below it lie the keys of its controls. `is_tile`: a widget of the export dialog, and `hour` that of its picture. `stamp`: of all that its
+/// build reads.
+struct Of { key: draw.marks.Key, id: settings.pages.PlacementId, placement: view settings.pages.Placement, facts: view dash.page.WidgetFacts, lists: Option<view Lists>, is_tile: bool = false, hour: Option<i32> = .None, stamp: u64 = 0 }
+/// What the rows of an option are; nothing while they are read.
+fn Of.listed(of: Of, option: str) -> Option<view Listed> from { of } {
+    let .Some(lists) = of.lists else { return .None }
+    if lists.placement != of.id { return .None }
+    let at = lists.listed.find_index({ own => own.option == option })?
+    .Some(lists.listed[at])
+}
+fn Of.factions(of: Of) -> Option<view Result<Vec<dash.groups.Faction>, str>> from { of } { if of.lists is .Some(lists) { lists.of_factions() } else { .None } }
+fn Of.table(of: Of) -> Option<view widget.table.Menu> from { of } { table_in(of.facts) }
+fn WidgetMenus.on(mut w: WidgetMenus, key: draw.marks.Key, move act: Act) { if w.level == 0 { w.acts.on(key, move act) } else { w.inner.on(key, move act) } }
+fn WidgetMenus.is_open_sub(w: WidgetMenus, key: draw.marks.Key) -> bool { if w.sub is .Some(own) { own.key == key } else { false } }
+/// Another menu, so nothing is left of what was unfolded, typed or refused in the last one.
+priv fn WidgetMenus.begin(mut w: WidgetMenus) {
+    let adds = std.mem.replace(mut w.adds_country, false)
+    w.sub = .None
+    w.entries.clear()
+    w.mode = if adds { .Some(.Choose) } else { .None }
+    w.is_adding = adds
+    w.is_choosing_war = false
+    w.grows = false
+    w.groups.clear()
+    w.refused = .None
+    w.lifted = .None
+    w.revision += 1
+}
+priv fn WidgetMenus.forget(mut w: WidgetMenus) {
+    if w.open is .None { return }
+    w.open = .None
+    w.sub = .None
+    w.entries.clear()
+    w.facts.clear()
+    w.folded.clear()
+}
+/// Whether the page is laid out anew.
+fn is_editing(state: settings.app.App) -> bool { state.pages().draft(state.pages().shown()) is .Some(_) }
+
+// Stamps: what a menu was built from, compared in every turn.
+
+fn feed_facts(facts: dash.page.WidgetFacts, mut d: draw.marks.Digest) {
+    if table_in(facts) is .Some(menu) {
+        d.u64(menu.columns.len())
+        for own in menu.columns {
+            d.text(own.key)
+            d.text(own.label)
+            for flag in [own.is_shown, own.is_locked, own.is_cramped, own.is_none, own.is_unrecorded, own.names is .Some(_), own.names == .Some(true)] { draw.marks.Keyed.feed(flag, mut d) }
+        }
+        for flag in [menu.rank, menu.defaults.2, menu.is_ranked, menu.has_head, menu.offers_bars, menu.has_widths, menu.changes_order] { draw.marks.Keyed.feed(flag, mut d) }
+        for density in [menu.density, menu.defaults.0] { d.u8(match density { .Compact => 0, .Normal => 1, .Comfortable => 2 }) }
+        for bars in [menu.bars, menu.defaults.1] { d.u8(match bars { .All => 0, .Sorted => 1, .Off => 2 }) }
+        for own in menu.counts { d.text(own.0); d.u64(own.1) }
+    }
+    for own in facts.held { d.text(own.option); d.text(own.why) }
+    for own in facts.refused { d.text(own) }
+    draw.marks.Keyed.feed(facts.drawn.view, mut d)
+    draw.marks.Keyed.feed(facts.drawn.shown, mut d)
+    draw.marks.Keyed.feed(facts.names_countries, mut d)
+    if lent(facts.drilled) is .Some(way) { for step in way.0 { d.text(step) }; d.text(way.1) }
+}
+fn feed_lists(lists: Option<view Lists>, mut d: draw.marks.Digest) {
+    let .Some(own) = lists else { return d.u8(0) }
+    d.u32(own.placement.number)
+    d.u32(own.hour.to_u32())
+    d.u64(own.version)
+    for listed in own.listed {
+        d.text(listed.option)
+        d.u64(if listed.offers() is .Some(rows) { rows.len() + 1 } else { 0 })
+        if lent(listed.within) is .Some(keys) { d.u64(keys.len()) }
+    }
+    if own.of_factions() is .Some(read) { d.u64(if factions_in(read) is .Some(all) { all.len() + 1 } else { 0 }) } else { d.u8(1) }
+}
+fn feed_chooser(chooser: Chooser, mut d: draw.marks.Digest) {
+    for own in chooser.countries {
+        d.text(own.tag)
+        d.text(own.name ?? "")
+        d.text(own.art ?? "")
+        draw.marks.Keyed.feed(own.is_selectable, mut d)
+    }
+    d.text(if chooser.shown is .Some(tag) { tag.to_owned() } else { "" })
+    d.text(if chooser.failed is .Some(why) { why.to_owned() } else { "" })
+    draw.marks.Keyed.feed(chooser.is_pending, mut d)
+}
+/// What of its own a menu is built from. The clock counts for nothing in `App.changes`.
+fn WidgetMenus.feed_own(w: WidgetMenus, state: settings.app.App, mut d: draw.marks.Digest) {
+    d.u64(state.changes())
+    d.u64(w.revision)
+    d.u64(if w.sub is .Some(own) { own.key.bits } else { 0 })
+    draw.marks.Keyed.feed(w.has_dates, mut d)
+}
+
+// A turn.
+
+/// Takes what was done in them, after `Surfaces.hear`. Next to nothing when none is open.
+pub fn WidgetMenus.hear(mut w: WidgetMenus, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(open) = w.open else { return }
+    let deeds: Vec<Deed> = []
+    let facts = std.mem.replace(mut w.facts, [])
+    if given.app.pages().placement(open.placement) is .Some(placement) && !facts.is_empty() {
+        let of = Of { key: open.key, id: open.placement, placement, facts: facts[0], lists: given.lists }
+        w.hear_inner(mut s, of, given, mut deeds)
+        for one in s.heard(open.key) {
+            if one is .Closed(_) { deeds.push(.Over) } else if one is .Asked { .. } {
+                // Shift+F10 leads from every other menu of a widget to its settings.
+                if s.asked_by_keys() && !(open.popover is .Settings) { do_event(mut deeds, .Frames(.Open(open.placement, .Settings))) }
+            } else { w.take(mut s, open.key, one, of, given, mut deeds) }
+        }
+    }
+    w.facts = facts
+    for deed in move deeds {
+        match move deed {
+            .Change(change) => wishes.push(app.bars.app_wish(.Frames(.Set(open.placement, change))))
+            .Wish(wish) => wishes.push(wish)
+            .Over => wishes.push(app.bars.app_wish(.Frames(.Close)))
+        }
+    }
+}
+/// What was done in the menu that was opened from a row, and in the calendar.
+fn WidgetMenus.hear_inner(mut w: WidgetMenus, mut s: app.menus.Surfaces, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    hear_calendar(mut s, of, mut deeds)
+    let .Some(sub) = w.sub.clone() else { return }
+    let is_offer = sub.what is .Offer(_)
+    let inside = Of { key: if is_offer { sub.key } else { of.key }, ..of }
+    if is_offer { hear_calendar(mut s, inside, mut deeds) }
+    w.level = 1
+    for one in s.heard(sub.key) { if !(one is .Closed(_)) { w.take(mut s, sub.key, one, inside, given, mut deeds) } }
+    w.level = 0
+}
+priv fn act_of(acts: app.menus.Acts<Act>, one: app.menus.Heard) -> Option<Act> { if acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None } }
+/// The menu in which something was done has served its turn. The rows of the export dialog stay.
+fn WidgetMenus.end(w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, of: Of, mut deeds: Vec<Deed>) { if w.level > 0 { s.close(surface) } else if !of.is_tile { deeds.push(.Over) } }
+/// Does what one thing that was heard means. `surface`: where it was heard.
+fn WidgetMenus.take(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, one: app.menus.Heard, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    let found = if w.level == 0 { act_of(w.acts, one) } else { act_of(w.inner, one) }
+    let .Some(act) = found else { return }
+    let is_pressed = one is .Pressed { .. }
+    match act {
+        .Set { changes, closes } => if is_pressed {
+            for change in changes { deeds.push(.Change(change.clone())) }
+            if closes { w.end(mut s, surface, of, mut deeds) }
+        }
+        .Each(changes) => if one is .Chose { at, .. } { if at < changes.len() { deeds.push(.Change(changes[at].clone())) } }
+        .Count(option) => if one is .Moved { number, .. } { deeds.push(.Change(.Option(option, .Count(.Some(number.round().to_u32()))))) }
+        .Zoom => if one is .Moved { number, .. } { if number.round().to_u16() != of.placement.zoom { deeds.push(.Change(.Zoom(number.round().to_u16()))) } }
+        .Number { option, least, most } => if one is .Left { text, .. } {
+            if typed_number(text, least, most) is .Some(next) { take_value(of, option, .Number(next), mut deeds) }
+        }
+        .Text { option, most } => if one is .Wrote { key, text } {
+            // What is longer than the option holds is cut away again.
+            let cut = cut_to(text, most)
+            if cut != text { s.set_text(surface, key, cut) }
+            take_value(of, option, .Text(cut), mut deeds)
+        }
+        // As in the Rust app a name counts however the keyboard left it, also by Escape.
+        .Title => if one is .Left { text, .. } { if given_name(text) != of.placement.title { deeds.push(.Change(.Title(given_name(text)))) } }
+        .Open(popover) => if is_pressed { do_event(mut deeds, .Frames(.Open(of.id, popover))) }
+        .AddCountry => if is_pressed {
+            w.adds_country = true
+            do_event(mut deeds, .Frames(.Open(of.id, .Countries)))
+        }
+        .Expand => if is_pressed {
+            do_event(mut deeds, .Expand(.Toggle(of.id)))
+            w.end(mut s, surface, of, mut deeds)
+        }
+        .Unfold(caption) => if is_pressed { w.unfold(of.id, caption) }
+        .Sub(what) => if is_pressed { if one.key() is .Some(button) { w.toggle_sub(mut s, surface, button, what, of.key) } }
+        .Head(button) => if is_pressed { w.press_heading(mut s, surface, button, of, given, mut deeds) }
+        .Column(at) => w.pull_column(mut s, surface, at, one, of, mut deeds)
+        .View(at) => w.pull_view(mut s, surface, at, one, of, mut deeds)
+        .Kind(kind) => if is_pressed { w.choose_kind(mut s, surface, kind, of, given, mut deeds) }
+        .Window(window) => if is_pressed { w.choose_window(mut s, surface, window, of, given, mut deeds) }
+        .PinNow => if is_pressed { w.pin_now(of, given, mut deeds) }
+        .End(edge) => if is_pressed { if one.key() is .Some(button) { w.open_dates(mut s, surface, button, edge, of, given) } }
+        .Pick(how) => if one is .Picked { what, .. } { w.pick(mut s, surface, how, what, of, mut deeds) }
+        .Mode => if one is .Chose { at, .. } { w.choose_mode(at, of, mut deeds) }
+        .Adding => if is_pressed {
+            w.is_adding = true
+            w.revision += 1
+        }
+        .Follow => if is_pressed { w.unfold_follow(of.id) }
+        .Group(changes) => if is_pressed {
+            w.is_choosing_war = false
+            w.revision += 1
+            for change in changes { deeds.push(.Change(change.clone())) }
+        }
+        .War => if is_pressed { w.press_war(of, given, mut deeds) }
+        .Assign(path) => if is_pressed {
+            do_event(mut deeds, .Assign(of.id, path))
+            w.end(mut s, surface, of, mut deeds)
+        }
+        .Detail(detail) => if is_pressed { deeds.push(.Wish(.ShowDetail(detail))) }
+    }
+}
+/// Another number or text for an option, unless it holds that already. A widget that was saved without the option holds no number, or no text.
+priv fn take_value(of: Of, option: str, move next: settings.widgets.OptionValue, mut deeds: Vec<Deed>) {
+    let is_same = if of.placement.options.get_cloned(option) is .Some(held) { held == next } else { next == .Number(.None) || next == .Text("") }
+    if !is_same { deeds.push(.Change(set_option(option, next))) }
+}
+fn WidgetMenus.toggle_sub(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, button: draw.marks.Key, what: SubOf, root: draw.marks.Key) {
+    let key = what.key(root)
+    let is_open = s.toggle(key, .Some(button), .Some(surface))
+    w.sub = if is_open { .Some(Sub { key, what: what.clone() }) } else { .None }
+    w.entries.clear()
+    // One of the export dialog begins anew, as the menus of the page do.
+    if is_open && what is .Offer(_) {
+        w.mode = .None
+        w.is_adding = false
+        w.is_choosing_war = false
+        w.refused = .None
+        w.lifted = .None
+        w.grows = false
+    }
+}
+fn WidgetMenus.press_heading(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, button: app.menus.HeadingButton, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    let drilled = lent(of.facts.drilled)
+    match button {
+        .Add => {
+            let .Some(way) = drilled else { return }
+            if lent(of.facts.sibling) is .Some(drawn) { do_event(mut deeds, .Pages(.AddDrawn(drawn.to_owned()))) } else { do_event(mut deeds, .Pages(.AddRooted(settings.pages.Rooted { source: of.id, root: way.0.clone() }))) }
+        }
+        .Export => {
+            do_event(mut deeds, .ExportOf(.Widget(given.app.pages().shown().to_owned(), of.id)))
+            if drilled is .Some(way) {
+                let drawn: Option<settings.pages.Placement> = if lent(of.facts.sibling) is .Some(own) { .Some(own.to_owned()) } else { .None }
+                do_event(mut deeds, .Export(.Drilled(.Some(settings.export.Drill { path: way.0.clone(), title: way.1.clone(), drawn }))))
+            }
+        }
+        .Reset => return do_event(mut deeds, .ResetWidget(of.id))
+        .Delete => do_event(mut deeds, .Pages(.Remove(of.id)))
+        .Close => {}
+    }
+    w.end(mut s, surface, of, mut deeds)
+}
+
+/// Says the menu that `App.frames` has open, and those opened from it, at the control of the widget's header that they belong to.
+///
+/// 0.2 us when none is open. The settings of a table with 20 columns 0.5 ms when they open, and some 5 us in a turn in which nothing of them changed, the countries 10 us: what the page
+/// tells of the table and who is there is asked in each, as in the Rust app, and compared.
+pub fn WidgetMenus.show(mut w: WidgetMenus, mut s: app.menus.Surfaces, given: Given) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let .Open { placement: id, popover } = given.app.frames().state() else { return w.forget() }
+    if !(given.app.page() is .Analytics) { return w.forget() }
+    let .Some(at) = given.page.at(id) else { return w.forget() }
+    let .Some(placement) = given.app.pages().placement(id) else { return w.forget() }
+    let .Some(shape) = shape_of(s, given, at, placement, popover) else { return }
+    let open = OpenMenu { key: menu_key(id, popover), placement: id, popover }
+    if w.open != .Some(open) {
+        w.open = .Some(open)
+        w.begin()
+    }
+    let facts = if popover is .Settings | .View | .Countries { given.page.facts(given.kinds, at) } else { dash.page.WidgetFacts {} }
+    w.fold(given, at, placement, popover is .Settings)
+    let reveals = popover is .Settings && w.unfolds_columns(given, placement, facts)
+    if w.sub is .Some(sub) { if !s.is_open(sub.key) { w.sub = .None } }
+    w.has_dates = s.is_open(range_key(open.key))
+    let d = draw.marks.Digest.new()
+    w.feed_own(given.app, mut d)
+    feed_facts(facts, mut d)
+    feed_lists(given.lists, mut d)
+    if popover is .Countries { feed_chooser(given.chooser, mut d) }
+    if popover is .Time { draw.marks.Keyed.feed(hour_now(given.app, placement.reads, .None) is .Some(_), mut d) }
+    for own in w.folded { d.u8(number_of(own)) }
+    d.u8(if w.expand is .Some(expand) { if expand is .Expand { 1 } else { 2 } } else { 0 })
+    let of = Of { key: open.key, id, placement, facts, lists: given.lists, stamp: d.finish() }
+    shape.grows = popover is .Settings || w.grows
+    s.menu(open.key, shape, draw.marks.Stamp { bits: of.stamp }, { mut m => w.body(mut m, of, given, popover) })
+    if reveals { s.reveal(open.key, group_key(open.key, COLUMNS), .Top) }
+    w.show_inner(mut s, open.key, of, given)
+    w.facts = [facts]
+}
+/// Where a menu of a widget hangs, and how wide it is.
+priv fn shape_of(s: app.menus.Surfaces, given: Given, at: u64, placement: settings.pages.Placement, popover: settings.app.Popover) -> Option<app.menus.Popover> {
+    let kit = s.menu_kit()?
+    let c: view draw.style.ChromeStyle = kit.c
+    let own: view dash.page.WidgetAt = given.page.widgets()[at]
+    let spot = s.in_points(own.rect)
+    let control: widget.core.Control = match popover { .Settings => .Menu, .Countries => .Country, .Time => .Time, .View => .ViewMenu, .Measure => .Measure }
+    let place = given.page.place_of(at, control)
+    if place is .None { place = given.page.place_of(at, .Menu) }
+    // Without a header it hangs where the button of the settings would be.
+    let action = draw.controls.icon_button_size(c, .Regular).hit
+    let (x, y) = (spot.x1 - action - c.popover_gap, spot.y0 + draw.marks.midpoint(kit.frame.header_height - action, 0.0))
+    let rect = if place is .Some(own_place) { s.in_points(own_place) } else { draw.marks.Rect { x0: x, y0: y, x1: x + action, y1: y + action } }
+    let entry = given.app.pages().catalogue().entry(placement.view)
+    let kind = control_name(given.kinds, placement.view, popover)
+    if popover is .Countries && entry is .Some(known) { if country_options(given.kinds, known, placement).any({ i => known.options[i].kind is .Row { .. } | .Rows { .. } }) { kind = CHOICES } }
+    let out = app.menus.Popover { label: "${own.name} · $kind", anchor: ui.popup.Anchor { rect }, align: .End, padding: .Some(c.widget_menu_pad), least_width: .Some(c.widget_menu_min_width) }
+    match popover {
+        .Settings => out.least_width = .Some(c.widget_settings_width)
+        .View => {}
+        .Countries => {
+            out.width = .Some(c.country_menu_width)
+            out.origin = .Some(draw.marks.Point { x: spot.x1, y: spot.y0 })
+        }
+        .Time => if placement.time is .Range(_) && entry is .Some(known) { if known.times_for(placement.options).contains(settings.pages.TimeKind.Range) { out.width = .Some(c.time_popover_width) } }
+        .Measure => out.width = rows_width(c, given.kinds, placement.view)
+    }
+    .Some(out)
+}
+/// How wide a menu is that lists the rows of the header; nothing for one of measures.
+fn rows_width(c: draw.style.ChromeStyle, kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef) -> Option<f32> {
+    if kinds.measure(view_ref) is .Some(_) { return .None }
+    let rows = kinds.header_rows(view_ref)?
+    let choices = choices_in(kinds, view_ref, rows.option)?
+    .Some(choices_width(c, choices))
+}
+fn choices_width(c: draw.style.ChromeStyle, choices: views.shared.Choices) -> f32 { if choices.art is .Some(_) || choices.group is .Some(_) { c.country_menu_width } else { c.widget_countries_width } }
+/// The menu itself.
+priv fn WidgetMenus.body(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, popover: settings.app.Popover) needs { draw.text.Measure } {
+    w.level = 0
+    w.acts.clear()
+    w.grows = false
+    let .Some(entry) = given.app.pages().catalogue().entry(of.placement.view) else {
+        let head = heading_key(of.key)
+        m.heading(head, app.menus.Heading { title: popover_name(popover), delete: if is_editing(given.app) { .Some(app.menus.REMOVE_WIDGET) } else { .None }, close: CLOSE_SETTINGS })
+        for button in [app.menus.HeadingButton.Delete, .Close] { w.on(button.key(head), .Head(button)) }
+        return m.note(settings.pages.not_installed(of.placement.view.kind))
+    }
+    match popover {
+        .Settings => w.settings(mut m, of, given, entry)
+        .Countries => w.countries(mut m, of, given, entry)
+        .Time => w.time(mut m, of, given, entry)
+        .View => w.view_menu(mut m, of, given)
+        .Measure => w.measure(mut m, of, given, entry)
+    }
+}
+/// Unfolds the columns of a table where somebody asked for them, and answers whether they are to be scrolled to. While the table is not drawn yet it waits.
+priv fn WidgetMenus.unfolds_columns(mut w: WidgetMenus, given: Given, placement: settings.pages.Placement, facts: dash.page.WidgetFacts) -> bool {
+    if w.reveals != .Some(placement.id) { return false }
+    let has_head = false
+    if table_in(facts) is .Some(menu) { has_head = menu.has_head } else if family_of(given.kinds, placement.view) == .Some(.Table) { return false }
+    w.reveals = .None
+    if !has_head { return false }
+    w.groups = [(placement.id, COLUMNS.clone())]
+    w.revision += 1
+    true
+}
+/// The rows of the header, or the measures.
+fn WidgetMenus.measure(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } { if given.kinds.measure(of.placement.view) is .Some(option) { w.measure_menu(mut m, of, given, entry, option) } else { w.header_rows_menu(mut m, of, given, entry) } }
+/// The menu that was opened from a row, at the button of that row, and the calendar of a stretch.
+fn WidgetMenus.show_inner(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, of: Of, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    w.show_calendar(mut s, surface, of, given)
+    let .Some(sub) = w.sub.clone() else { return }
+    // Another widget of the export dialog was chosen meanwhile.
+    if sub.what.key(of.key) != sub.key { return s.close(sub.key) }
+    let button = sub.key.child("button")
+    let .Some(anchor) = s.place_of(surface, button) else { return }
+    let .Some(shape) = w.inner_shape(s, sub.what, of, given) else { return }
+    shape.anchor = ui.popup.Anchor { rect: anchor }
+    shape.opener = .Some(button)
+    shape.within = .Some(surface)
+    let is_offer = sub.what is .Offer(_)
+    let inside = Of { key: if is_offer { sub.key } else { of.key }, ..of }
+    w.show_body(mut s, sub, shape, inside, given)
+    if is_offer { w.show_calendar(mut s, sub.key, inside, given) }
+}
+/// Apart, because the compiler lets nobody use `of` again behind a closure that had it.
+priv fn WidgetMenus.show_body(mut w: WidgetMenus, mut s: app.menus.Surfaces, sub: Sub, shape: app.menus.Popover, of: Of, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    s.menu(sub.key, shape, draw.marks.Stamp { bits: of.stamp }, { mut m => w.inner_body(mut m, sub.what, of, given) })
+}
+priv fn WidgetMenus.inner_shape(w: WidgetMenus, s: app.menus.Surfaces, what: SubOf, of: Of, given: Given) -> Option<app.menus.Popover> {
+    let kit = s.menu_kit()?
+    let c: view draw.style.ChromeStyle = kit.c
+    let view_ref: view settings.pages.ViewRef = of.placement.view
+    let out = app.menus.Popover { label: "", anchor: ui.popup.Anchor { rect: draw.marks.Rect {} }, align: .End, padding: .Some(c.widget_menu_pad), least_width: .Some(c.widget_menu_min_width) }
+    match what {
+        .Choice(option) => out.label = label_in(given, view_ref, option)
+        .Rows(option) => {
+            out.label = label_in(given, view_ref, option)
+            if choices_in(given.kinds, view_ref, option) is .Some(choices) { out.width = .Some(choices_width(c, choices)) }
+        }
+        .Campaign => {
+            out.label = CHOOSE_CAMPAIGN
+            out.align = .Start
+            out.most_height = .Some(c.sub_popover_max_height)
+        }
+        .Offer(popover) => {
+            out.label = control_name(given.kinds, view_ref, popover)
+            out.grows = w.grows
+            match popover {
+                .Countries => out.width = .Some(c.country_menu_width)
+                .Time => if of.placement.time is .Range(_) { out.width = .Some(c.time_popover_width) }
+                .Measure => out.width = rows_width(c, given.kinds, view_ref)
+                .View | .Settings => {}
+            }
+        }
+    }
+    .Some(out)
+}
+/// The label of an option as the settings list it: also of those about looks, which no sheet has.
+fn label_in(given: Given, view_ref: settings.pages.ViewRef, option: str) -> str {
+    if given.app.pages().catalogue().entry(view_ref) is .Some(entry) { for own in entry.options { if own.name == option { return own.label.clone() } } }
+    option.clone()
+}
+priv fn WidgetMenus.inner_body(mut w: WidgetMenus, mut m: app.menus.Menu, what: SubOf, of: Of, given: Given) needs { draw.text.Measure } {
+    w.level = 1
+    w.inner.clear()
+    if given.app.pages().catalogue().entry(of.placement.view) is .Some(entry) {
+        match what {
+            .Choice(option) => w.choice_menu(mut m, of, given, entry, option)
+            .Rows(option) => w.rows_menu(mut m, of, given, entry, option)
+            .Campaign => w.campaign_menu(mut m, of, given)
+            .Offer(popover) => {
+                w.grows = false
+                match popover {
+                    .Countries => w.countries(mut m, of, given, entry)
+                    .Measure => w.measure(mut m, of, given, entry)
+                    .View => w.view_menu(mut m, of, given)
+                    .Time => w.time(mut m, of, given, entry)
+                    .Settings => {}
+                }
+            }
+        }
+    }
+    w.level = 0
+}
+
+/// Puts a box with the padding of a row of a menu around something that is no row.
+fn padded(mut m: app.menus.Menu, build: (mut app.menus.Menu) -> ()) { m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.column(m.kit.c.menu_item_gap) }, { mut m => build(mut m) }) }
+/// The entries of a picker as they were made for this stamp, or new ones: a letter typed in its search builds the menu anew, and not them. Answers their place in `entries`.
+fn WidgetMenus.kept_entries(mut w: WidgetMenus, key: draw.marks.Key, stamp: u64, make: (mut Vec<app.menus.Entry>) -> ()) -> u64 {
+    let known = w.entries.find_index({ own => own.key == key })
+    if known is .Some(at) { if w.entries[at].stamp == stamp { return at } }
+    let entries: Vec<app.menus.Entry> = []
+    make(mut entries)
+    if known is .Some(at) {
+        w.entries[at] = KeptEntries { key, stamp, entries }
+        return at
+    }
+    w.entries.push(KeptEntries { key, stamp, entries })
+    w.entries.len() - 1
+}

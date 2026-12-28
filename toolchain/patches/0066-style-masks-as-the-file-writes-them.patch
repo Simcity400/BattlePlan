@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:17:35 +1100
+Subject: [PATCH 66/85] style: masks as the file writes them
+
+---
+ compiler/cfg/reg_plan.blood | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/cfg/reg_plan.blood b/compiler/cfg/reg_plan.blood
+index f134e389..b7e8ce70 100644
+--- a/compiler/cfg/reg_plan.blood
++++ b/compiler/cfg/reg_plan.blood
+@@ -445,7 +445,7 @@ priv fn temp_kills_csr(csr: TempCsr, si: u64, tracked: Vec<bool>, mut after: Vec
+             after[i / 64] = after[i / 64] | (1u64 << (i % 64))
+         }
+     }
+-    for id in row.dead_uses { let i = blood.Ordinal.index(id); after[i / 64] = after[i / 64] & ~(1u64 << (i % 64)) }
++    for id in row.dead_uses { let i = blood.Ordinal.index(id); after[i / 64] = after[i / 64] & (std.u64.MAX ^ (1u64 << (i % 64))) }
+     let next: u64 = 0
+     for ri in rlo..rhi {
+         let i = csr.read_ids[ri].to_u64()
+--
+2.52.0.windows.1

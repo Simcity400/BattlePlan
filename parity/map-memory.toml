@@ -1,0 +1,136 @@
+unit = "map-memory"
+folders = ["pkg/map/base", "pkg/map/world", "pkg/map/gui/sprites", "pkg/content/map", "pkg/record/held", "pkg/map/hour", "libs/wgpu-native"]
+build = "python tools/blood.py build parity_map_memory.main --final (what is held, by owner; whether the card may be asked beside loading threads; still pictures) and apps/parity/M12 --final (flags, portraits)"
+rust = "viewer.exe --dump of f9dbc16b06, watched from outside; its still pictures as map-stills made them; the example m12 of M12.toml"
+blood = "parity_map_memory memory GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. [TURNS], parity_map_memory shots .. as parity_m2, and parity_map_memory asked SECONDS"
+compare = "the still pictures of ours and of the Rust app, texel for texel; the memory of both from outside; compare.py: everything that both put on the card, counted by one Vulkan layer (card_layer.c) in either program"
+inputs = "long8, hour 60805091, over 2816,1400 at heights 1500, 600, 300 and 130, and over 2745,1270 and 3000,1250 near the ground"
+
+[state]
+is = "partly done: the same picture takes 300 MB less than in the Rust app and as much of a processor, and no picture of the flight takes 8 ms. In a window with the campaign open our first program took far more than the Rust app; that was measured before this branch was in it."
+
+[the_old_figure]
+what = """
+459 MB against Rust's 230 (M9.toml) were two different things. Rust's program there holds the mount, the rules, the camera's numbers, the bitmaps and
+five shaders (`Read` in apps/parity/M9/reference/main.rs); ours the whole basis, which has the provinces, the interface, the texts, the models, the
+states, the regions and the ways of units as well."""
+
+[whole]
+how = "the whole program at the still over 2816,1400 from 130, hour 60805091 of long8, stack campaign; most private memory and most on the card, MB. Windows counts what lies on the card in the private memory too, so what goes from the card goes from both"
+before = "2,763 and 1,116 (three runs 2,763 to 2,766): the state of 26 December, 06:35"
+now = "joined with map-smooth and map-under-4 (9386d4d707): 1,794 to 1,828 and 586 to 590 behind the pictures with all hours of the campaign held and the kept pieces of the game's files there, 2,006 to 2,075 at most in twenty and eighty turns; with empty caches 1,961 to 2,032, and 2,175 at most"
+alone = "1,438 to 1,446 and 586 to 606 for the picture alone, `shots .. first`, which reads what `viewer --dump` reads (three rounds in turn with the Rust app, which took 1,737 to 1,750 and 568)"
+rust = "1,732 to 1,779 and 568 (nine runs, every layer shown)"
+turns = "eighty turns there and back between two hours go up and down between 1,820 and 2,014 MB (1,851 at the 2nd, 2,014 at the 20th, 1,829 at the 40th, 1,820 at the 80th); Windows' heap stands at 928 to 933. What comes and goes is the driver's own"
+
+[in_a_window]
+how = "both whole apps in a hidden window of 1280 x 720 with long8 open, one after the other, one run each: private memory and the card, MB. Ours is the first program of the app (42e070aceb), which had none of what this unit did on 26 December behind f92032f8f7"
+campaign_open = "ours 2,278 to 2,369 and 700 to 772, the Rust app 2,053 to 2,154 and 600"
+near = "ours 3,102 to 4,103 and 818 to 1,539, the Rust app 2,013 to 2,037 and 688"
+behind_jumps = "six jumps of ten days: ours 3,551 (3,742 at most) and 1,176, the Rust app 1,842 (2,131 at most) and 688"
+
+[on_the_card]
+how = "compare.py: images and buffers when they were the most, MB"
+before = "1,008 in 1,695 pieces: 346 were the pictures and vertices of all planes of the game, which a view asked for near the ground 'so that a drag finds them'"
+now = "501 in 478 pieces. 23 of them are what sent the still's own lists, which goes as soon as the card has read it, and 14 are the fonts of the map's names, which a map that opens from afar needs in both apps. By what went before that: planes 346, pictures of buildings and trains that nobody sees 78, the picture of stripes without a mode that has any 46, buffers for sending that were kept 22, room of railways 5"
+rust = "472 in 610 pieces"
+left = "nothing that a user meets has more than in the Rust app at this still; in a window it is not measured with this state"
+pipelines = "88 for drawing and 15 for computing; the Rust app 61 and 18"
+
+[held]
+how = "megabytes that a copy of each list takes, counted by the thread that makes it"
+before = "227.8 in all: interface 50.7, provinces 46.6, bitmaps 38.5, models 25.6, texts 20.5, layers of the mount 21.3, geometry 6.9, ways 5.3, places of stacks 4.8, names 3.1, the rest under 2 each"
+now = "165.7 in all: provinces 3.9, bitmaps 19.1, everything else as before"
+
+[behind_the_basis]
+how = "the program's private regions at the mark `basis and card` (VirtualQueryEx), and what Windows' heap says of itself (HeapSummary; in a program whose blocks each carry 16 bytes more), one run each"
+private = "424 MB: Windows' heap 215, blocks of a MB and more 97, the chunks for blocks of 32 and 64 bytes 98 (90 of them), the rest small"
+heap = "Windows' heap has 231 MB from the system and only 115 of them hold something. So the 150 MB that no list had are free room between blocks, not lists. With the whole map 588 of 701 hold something, behind the recording 189 of 555, and when everything was given back 9 of 293, although sys.heap.return_freed was called each time"
+
+[[case]]
+kind = "asked"
+what = "one thread sends work and asks until it is done while four others load: 20 s with the library as it was ended the program in two of two runs (submissions 307 and 16), with this one 20 s each on Vulkan (twice) and Direct3D 12 pass, 2.2 million, 1.4 million and 30,180 questions that were answered with no"
+
+[[case]]
+kind = "stills"
+what = "six pictures with every icon, name, flag and a leader's portrait, beside the Rust app's: 0 texels differ. `winter` is left out (M2.toml)"
+
+[[case]]
+kind = "modes with stripes"
+what = "resistance and strategic_air from 1500 and 130, before and now: 0 texels differ"
+
+[[case]]
+kind = "turns"
+what = "eight turns there and back, two of them in resistance, whose stripes' picture was made and given back twice (card_layer.c saw it): both pictures behind them are the first ones, texel for texel"
+
+[[case]]
+kind = "card"
+what = "compare.py ends with 1 as long as ours has more than the Rust app: 1,008, 647 and 510 before, 501 now against 472"
+
+[[case]]
+kind = "flags"
+what = "M12's case on the plain game and the large mod, beside the Rust app, with the texels of every page: 0 differ, 3,656 lines of the mod. On the card M12's case `load`: flags, sprites and portraits that arrive later, nothing wrong"
+
+[[case]]
+kind = "unit tests"
+what = "26 December, 08:28: 216 of 216 in map/view, map/base, map/models, map/units, wgpu, map/lines, map/buildings, map/aircraft and map/world. New: a view asks for the pictures of what stands on its map once and for nothing else, room above 4 MB grows by sixteenths, lists above 4 MB go when they are cleared, a buffer for something rare has the size that was asked for. Before: flags that are read beside each other get cells of their own. That an arrival waits for nothing is held by its signature: `Sprites.arrive` is given no card"
+
+[[case]]
+kind = "flight"
+what = "map-smooth's course (flight.py), thread time of the thread that draws, longest picture and 95 of 100 in ms, cold / warm / playing: long8 60805091 7.5, 2.2 / 5.2, 3.2 / 5.2, 3.6; long8 60820000 over the densest front 6.5, 3.7 / 5.7, 3.9 / 5.3, 2.9; uk8 60816500 6.6, 3.0 / 5.2, 3.0 / 7.7, 4.0. No fault in any, 0 texels differ at rest"
+found = "0922882b1d sent all railways, 12 MB, at each descent, 31 to 36 ms a picture (its reader). They stay on the card now and go there a MB at a time"
+
+[[case]]
+kind = "bytes of a picture"
+what = "flight.py refuses a picture that sends 4 MB, which holds on a busy computer as well: 1.8 MB at most in the three courses"
+found = "a flight of before the railways stayed (map-smooth's f1): 12,087,328 bytes at 353, and 11,910,324 warm"
+
+[[case]]
+kind = "houses that arrive while everything stands"
+what = "the rest at 110 of the flight: a place where nobody has been, without planes, units, trains, plans and the frame. 0 texels differ from the picture that a view draws by itself. Not tried with `cast_held.lost()` taken out of `View.receive`, so nobody has seen it fail"
+
+[time]
+first_picture = "the still from 130 alone, three rounds in turn, whole programs: processor ours 13.0, 12.9, 12.4 s and Rust 13.2, 12.8, 12.7 (0.98 to 1.01); by the clock 19.6, 24.4, 28.5 against 44.1, 61.8, 35.4 on a very busy computer. The round before had 1.14 to 1.25 for the processor: nothing here was done for it, so take the two together"
+stages = "of ours: scripts 3.0, unit models 1.7, basis 1.2, land counters 1.1, buildings 0.9, weather effects 0.8, pictures of the terrain 0.8, tooltips 0.7"
+planes = "the first picture near the ground 1.7 s of processor before, 0.1 now"
+season = "not timed"
+
+[packed]
+how = "parity_map_memory_held weigh, jump, drag, fill, check and first, all columns that the map names near the ground, 16 threads unless said. Built with --final, compiler of 26 December"
+history = "long8: 360 MB with every era open, 138 packed, 186 to 192 at most with the hours around a drag open, also while a plan fills it. uk8: 348, 139 and 173 to 183. In the whole program (a copy of the list): 358 before and 160 now"
+biggest = "Divisions.organisation 29.6 to 17.5, WeatherProvinces.snow 38.1 to 9.1 (told as differences), LexicalTokens.literal 35.8 to 8.8 (13 of 17 books hold the same texts once more: one book for all of them would save 6 more), DivisionEquipment.amount_raw 21.7 to 6.0, ProvinceUnitOrder.mixed 15.7 to 6.3"
+filling = "6.0 s of all threads with every era open, 7.4 with packing, beside the pictures; as a view fills it (parity_looks_over drag, long8, 359 columns) 4.2 and 3.8 s before, 6.3 and 5.8 now, and full after 3.5 and 3.6 s instead of 2.9 and 1.7. One run each on a busy computer"
+opening = "what lies around an hour (240 hours behind, 1,440 before): 6.5 ms and 27 ms of all threads, once in 720 hours; a drag over all of long8 at a day a picture (2,717 pictures) spends 0.5 s on it and 1.0 s with its pictures. Taken in within 0.2 ms, 0.4 at the 95th: more than the 0.1 that Held.take promises, for some 600 eras change hands"
+hour = "of a drag where all lies open: 0.62 ms in the middle and 1.7 at the 95th on one thread, 0.64 and 1.8 in a history without packed eras; at a day a picture 0.03 ms"
+jump = "into hours that lie packed, when the view has to open them for itself: 18 ms on one thread, 3.3 on 16 and 7.7 on four. The goal of 1 ms is not reached there, so the live map does not do it: its picture stays with the hour before for 30 ms at most while Held opens the eras beside it (HourSlot.hold_back). A hand that goes on farther than 1,440 hours with every picture sees such a picture every 30 ms"
+cells = "check: 72 hours of long8 and uk8 out of packed, open and closed eras, 107,521,000 cells; fill: 28 hours in the middle of a plan and behind it, 44,711,906 cells. 0 differ from the file"
+
+wrong_values = "six, planted in two runs, each found by a test of its own: a row of a large table told without its upper half, a stretch believed one hour longer than it is, a closing that nobody is told of, a picture that goes on waiting, a full state that is not held to the changes before it, rows that stay the view's own behind the first picture. The second and the last were not seen at first: open_tests has a case for each since"
+
+[first_hour]
+how = "looks-over-work/pairs.py with parity_looks_over of this state and Rust's m3rust.exe in turn: open to the first exact hour of the 359 columns of the Rust app near the ground, ms of time passed (all threads), middle of the pairs"
+long8 = "16 threads, seven pairs: 21 (109) against 37 (47), ours sooner in all seven; four threads: 32 (125) against 36 (62), ours sooner in six. The state before: 43 against 23 and 67 against 36"
+uk8 = "three pairs: 75 (203) against 155 (281) and 99 (171) against 135 (172)"
+left = "the processor of all threads is still about twice Rust's on long8"
+drag = "a drag that begins with that very picture: the epochs are there some 60 ms later, and until then two to four hours come out of the file in this comparison. The live map waits for them instead (HourSlot.go_whole)"
+what = "the first picture reads its one hour out of the file, as the Rust app does; the epochs around it, for a drag, are laid out as the first step beside the picture (History.look_ahead with HOURS_BESIDE[0]). Before, both came together: 40 ms and 158 of all threads, now 15 and 76"
+
+[flight]
+how = "map-smooth's judge (M2/flight.py), before (its j2.exe) and now (parity_map_smooth of this state) in turn: longest picture / 95 of 100, ms of the thread that draws; cold, warm, playing"
+long8 = "60805091, 2816,1400 and 2745,1270, three rounds: before 7.2 / 3.2, 7.4 / 3.6, 7.0 / 3.8 cold, 4.8 to 6.4 / 2.9 to 3.7 warm, 4.4 to 4.8 / 3.1 to 3.5 playing; now 7.6 / 4.4, 5.4 / 2.8, 7.0 / 3.5 cold, 5.6 to 6.1 / 2.9 to 3.8 warm, 4.2 to 5.2 / 3.0 to 3.2 playing"
+uk8 = "60816500, one round: before 7.5 / 3.7, 8.4 / 4.2, 8.7 / 6.0; now 7.4 / 3.4, 5.4 / 2.8, 6.5 / 4.0"
+drag = "from the first picture on at 1,440 hours a second, long8: before 8.5 / 5.1, now 10.4 / 3.9, 7.6 / 3.8, 8.3 / 3.8. The 10.4 has 0.65 ms of taking in the last columns of the plan and 4.6 in the installations"
+rest = "at rest at six heights no texel differs, in all flights"
+
+[in_the_map_alone]
+how = "parity_map_memory memory .. 20 --warm, long8, both states in turn on 26 December; private memory and the card, MB. The steps are those of window.py, for the map without the app around it"
+all_held = "before 1,340, now 1,119"
+near = "before 1,796 and 588, now 1,574 to 1,602 and 584 to 588"
+turn_20 = "before 1,997 and 634, now 1,659 and 632"
+six_jumps = "now 1,647 to 1,703 and 586 to 596"
+most = "before 2,015, now 1,771; with empty caches 1,854"
+rust = "the whole app, dashboards and all: 1,716 to 1,750 near the ground, 1,884 at most over six jumps, 2,113 to 2,127 with the campaign open, the card 687 (the reader's run)"
+owners = "near the ground, 1,600: the card 588; Windows' heap 693, of which the held history 160, the basis 172, the scripts 67, parts, view and pictures some 160, and free room between blocks 110 to 130; the runtime's chunks 95; the driver and the program itself some 225"
+
+[not_run]
+what = "the comparisons of parity_m3 (walk, cells) and of M1, C3, M5 and M6 against Rust, the change of a season, this state in the whole app in a window (the fourth program leaked on 26 December, and it does not hold this branch)"

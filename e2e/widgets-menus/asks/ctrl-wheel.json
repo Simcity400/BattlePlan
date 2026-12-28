@@ -1,0 +1,20 @@
+{
+ "about": "Ctrl with the wheel zooms the widget under the pointer, or elsewhere the whole interface, and both are kept; Ctrl+0 puts the interface back",
+ "from": ["acceptance.rs ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]],
+   "so": [
+    "zooms = lambda seen: [*[each.zoom for each in seen.documents.layouts.pages[0].layouts[0].placements[:2]], seen.app.settings.map.interface_scale]",
+    "zooms(it) == [100, 100, 100]",
+    "tile = box(it, widget(it, 1).name)",
+    "spot = middle(tile)"]},
+  {"play": [{"opened": "$(campaign)"}, 2, {"wheel": {"x": "$(spot[0])", "y": "$(spot[1])", "dy": 2.0, "ctrl": true, "unit": "line"}}, 3, {"snapshot": "by_body"}, {"wheel": {"x": "$(spot[0])", "y": "$(tile[1] + 10)", "dy": -1.0, "ctrl": true, "unit": "line"}}, 3, {"snapshot": "by_header"}, {"app": {"Pages": "Edit"}}, 3, {"wheel": {"x": "$(spot[0])", "y": "$(spot[1])", "dy": 27.77777777777778, "ctrl": true}}, 1, {"wheel": {"x": "$(spot[0])", "y": "$(spot[1])", "dy": 27.77777777777778, "ctrl": true}}, 2, {"app": {"Pages": "Done"}}, 3, {"snapshot": "saved"}, {"wheel": {"x": 40.0, "y": 80.0, "dy": 1.0, "ctrl": true, "unit": "line"}}, 3, {"snapshot": "by_sidebar"}, {"wheel": {"x": 40.0, "y": 80.0, "dy": -2.0, "ctrl": true, "unit": "line"}}, 3, "settle"],
+   "so": [
+    "zooms(by_body) == [110, 100, 100] and zooms(by_header) == [105, 100, 100]",
+    "zooms(saved) == [110, 100, 100] and zooms(by_sidebar) == [110, 100, 110] and zooms(it) == [110, 100, 90]"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["zooms(it) == [110, 100, 90]"]},
+  {"play": [{"opened": "$(campaign)"}, {"key": "ctrl+0"}, 3, "settle"], "so": ["zooms(it) == [110, 100, 100]"]}
+ ]
+}

@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: tools/linux-setup.sh [--build | --packages | --release | --pack | --cross]
-Prepares a fresh Ubuntu 24.04 to build, link and test the Linux side of BattlePlan.
---build: only what compiling and linting need (CI's rust-linux-clippy job).
---packages: only what the build and its tests need (CI's rust-linux job), lavapipe and the
-virtual display the virtual-display tests run on included.
---release: those, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
---pack: build and pack the Linux release on a runner without the display tests.
---cross: cross-compile the Windows release and CI's Windows tests on Ubuntu.
-With no option: those, the libraries and fonts the windowed apps load, Vulkan tools, the pinned
-toolchain and cargo-nextest."
+usage="usage: tools/linux-setup.sh [--build | --test | --pack]
+Prepares a fresh Ubuntu 24.04 to build, test and pack the Linux side of BattlePlan with tools/blood.py.
+--build: only what building needs, SDL's own sources included.
+--test: that, a software graphics card and the virtual display that windows are tested on.
+--pack: what building needs, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
+With no option: what testing needs, and the libraries and fonts the windowed app loads.
+Then follow README's steps for a Python environment and the pinned compiler archive."
 
-BUILD_ONLY=(
-  build-essential pkg-config libasound2-dev mold
+BUILD=(
+  ca-certificates git python3 python3-venv clang lld llvm build-essential cmake ninja-build patch pkg-config
+  libasound2-dev libdbus-1-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev
+  libwayland-dev wayland-protocols libdecor-0-dev libxkbcommon-dev
+  libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
 )
-BUILD_AND_TEST=(
-  "${BUILD_ONLY[@]}"
+TEST=(
+  "${BUILD[@]}"
   libvulkan1 mesa-vulkan-drivers
-  xvfb libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+  xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
 )
 DESKTOP=(
   curl ca-certificates git python3 vulkan-tools
@@ -26,15 +26,12 @@ DESKTOP=(
   fonts-dejavu-core fonts-noto-core fonts-noto-cjk
   libdbus-1-3 xdg-desktop-portal xdg-desktop-portal-gtk dbus-bin xdg-utils
 )
-RELEASE=(dpkg-dev squashfs-tools)
 
 case "${1:-}" in
-  --build) PACKAGES=("${BUILD_ONLY[@]}") ;;
-  --packages) PACKAGES=("${BUILD_AND_TEST[@]}") ;;
-  --release) PACKAGES=("${BUILD_AND_TEST[@]}" "${RELEASE[@]}") ;;
-  --pack) PACKAGES=("${BUILD_ONLY[@]}" "${RELEASE[@]}") ;;
-  --cross) PACKAGES=(clang-19 lld-19 llvm-19 cmake ninja-build pkg-config) ;;
-  "") PACKAGES=("${BUILD_AND_TEST[@]}" "${DESKTOP[@]}") ;;
+  --build) PACKAGES=("${BUILD[@]}") ;;
+  --test) PACKAGES=("${TEST[@]}") ;;
+  --pack) PACKAGES=("${BUILD[@]}" dpkg-dev squashfs-tools bubblewrap desktop-file-utils shared-mime-info libglib2.0-bin debian-archive-keyring x11-utils xvfb xauth) ;;
+  "") PACKAGES=("${TEST[@]}" "${DESKTOP[@]}") ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 
@@ -57,13 +54,3 @@ fi
 $fetched || sudo_if_needed "${apt[@]}" update
 sudo_if_needed "${apt[@]}" install --fix-broken --no-install-recommends -y
 sudo_if_needed "${apt[@]}" install --no-install-recommends --no-upgrade -y "${PACKAGES[@]}"
-
-if [[ -n ${1:-} ]]; then exit 0; fi
-
-if ! command -v rustup >/dev/null; then
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-fi
-. "$HOME/.cargo/env"
-root="$(cd "$(dirname "$0")/.." && pwd)"
-(cd "$root" && rustup toolchain install)
-command -v cargo-nextest >/dev/null || cargo install --locked cargo-nextest

@@ -1,0 +1,179 @@
+/// What is asked of the core once and then stays as it is while a recording runs: which hooks stand, and what this build of the game withholds.
+namespace collector.capture.sampling
+
+/// Asked before the first hour is read, when every hook stands that ever will. So no hour asks the core for any of it, in Rust and in the plans of the units it was once an hour. The words are those of `failed_hook_families`.
+///
+/// Two things may still change. The core may withdraw a family while the recording runs: `still_holds` says so at every hour, and then all of it is asked anew. And the numbers of the modifiers may be unreadable at first: `check_numbers` looks again until it has seen them.
+pub struct Standing {
+    /// For the reading.
+    ///
+    /// The family `building_changes`: buildings, map edits, the trade ways.
+    pub sees_buildings: bool
+    /// Why pictures of people that change while we read can't be told apart.
+    pub no_portraits: Option<str>
+    pub sees_elections: bool
+    pub sees_research: bool
+    /// Also `Forces.has_crews`.
+    pub sees_crews: bool
+    pub sees_manpower: bool
+    /// Why nobody tells how a design changed.
+    pub no_design_changes: Option<str>
+    pub follows_repairs: bool
+    pub hears_doctrines: bool
+    /// `HourOfEvents.is_hooked` of the five that play their events behind the gate.
+    pub hears_naval_results: bool
+    pub hears_fuel: bool
+    pub hears_experience: bool
+    pub hears_peace: bool
+    pub hears_wars: bool
+    pub air: collector.air.Hooks
+    pub intel: collector.intel.Hooks
+    pub factions: collector.governance.factions.Hooks
+    pub combat_log: collector.combat.log.Hooks
+    pub market: collector.observe.events.market.Hooks
+    pub feed: collector.observe.events.feed.Hooks
+    /// Why the arrival of a fleet that has just set out can't be worked out.
+    pub no_arrivals: Option<str>
+
+    /// For the telling. Each is the parameter of that name in the `tell` of its part, or its `Hooks`.
+    ///
+    /// `Power.tell`: why.
+    pub no_politics: Option<str>
+    pub land: collector.combat.land.Hooks
+    /// `Lines.tell` and `Construction.tell`: their hook, or the caller that this build withholds.
+    pub no_line_output: Option<str>
+    pub no_construction_output: Option<str>
+    pub losses: collector.designs.losses.Hooks
+    pub ledgers: collector.world.ledgers.Hooks
+    /// `MapEvents.tell`: by the order of `collector.world.events.families()`.
+    pub map_events: [bool; 8]
+    /// Tables that nobody can tell on this build or without these hooks, whatever their readers find, each with the reason (`doubtful_tables` and `lost_tables` of `collector.workers.content`). For `Hour.withhold`, in every hour.
+    ///
+    /// The numbers of the modifiers are checked in the first hour in which they can be read. Until then every table that rests on them stands here.
+    pub withheld: Vec<(record.tables.Table, str)>
+    /// For `status.json`: what became of that check.
+    pub layout: collector.workers.content.FixedStatus
+
+    /// How many families were out when this was asked.
+    priv refusals: u32
+    /// The first part of `withheld`: what is lost with the families that don't stand.
+    priv lost: Vec<(record.tables.Table, str)>
+    /// The numbers of the modifiers were read, whatever they said.
+    priv has_checked: bool
+}
+
+/// Asks for all of it but the numbers of the modifiers. Some 130 questions of the core, a lock for each family that is missing, once in a recording and behind the gate of the first hour.
+/// It stands on the core, so only the DLL can call it. A comparison fills a `Standing` itself: `Standing.all()`.
+pub fn Standing.ask() -> Standing needs { collector.core.Core, collector.slots.Native, engine.memory.Game } {
+    let standing = Standing.all()
+    standing.refusals = collector.core.refusals()
+    standing.lost = lost_tables()
+    standing.withheld = standing.lost.clone()
+    standing.has_checked = false
+    standing.no_arrivals = collector.workers.content.eta_refusal(.None)
+    standing.layout = collector.workers.content.fixed_status(.None)
+    standing.ask_for_reading()
+    standing.ask_for_events()
+    standing.ask_for_telling()
+    standing
+}
+priv fn is_there(family: collector.timing.Family) -> bool needs { collector.core.Core, collector.slots.Native } { collector.core.why_missing(family).is_none() }
+/// What is lost with the families that don't stand.
+priv fn lost_tables() -> Vec<(record.tables.Table, str)> needs { collector.core.Core, collector.slots.Native } {
+    let lost: Vec<(record.tables.Table, str)> = []
+    for family in all_families() {
+        let .Some(why) = collector.core.why_missing(family) else { continue }
+        for table in collector.workers.content.lost_tables(collector.core.family_name(std.arena.Ordinal.index(family).to_u32())) { lost.push((table, why.clone())) }
+    }
+    lost
+}
+priv fn Standing.ask_for_reading(mut standing: Standing) needs { collector.core.Core, collector.slots.Native } {
+    standing.sees_buildings = is_there(.BuildingChanges)
+    standing.no_portraits = collector.core.why_missing(.PortraitChanges)
+    standing.sees_elections = collector.core.is_watched(.PoliticsStructure) && collector.core.is_watched(.PartyNames) && collector.core.is_watched(.PartyLeaders)
+    standing.sees_research = collector.core.is_watched(.CountryResearch)
+    standing.sees_crews = collector.core.is_watched(.Crews)
+    standing.sees_manpower = collector.core.is_watched(.CountryStability)
+    standing.no_design_changes = collector.core.why_missing(.DesignChanges)
+    if standing.no_design_changes.is_none() && !collector.core.is_watched(.Designs) { standing.no_design_changes = .Some("a family that touches designs isn't there") }
+    standing.follows_repairs = is_there(.NavalManagementChanges)
+    standing.air = collector.air.Hooks { places: collector.core.is_watched(.WingPlaces), preferences: collector.core.is_watched(.WingPreferences), crews: collector.core.is_watched(.Crews) }
+}
+priv fn Standing.ask_for_events(mut standing: Standing) needs { collector.core.Core, collector.slots.Native } {
+    standing.hears_doctrines = is_there(.DoctrineChanges)
+    standing.hears_naval_results = is_there(.NavalResultSources)
+    standing.hears_fuel = is_there(.FuelAwards)
+    standing.hears_experience = is_there(.ExperienceGains)
+    standing.hears_peace = is_there(.PeaceSettlements)
+    standing.hears_wars = is_there(.WarParticipation)
+    standing.intel = collector.intel.Hooks {
+        operation_outcomes: is_there(.OperationOutcomes), propaganda_changes: is_there(.PropagandaChanges), intel_sources: is_there(.IntelSources), network_auxiliary: is_there(.NetworkAuxiliary)
+    }
+    standing.factions = collector.governance.factions.Hooks { goals: collector.core.why_missing(.FactionGoals), companions: collector.core.why_missing(.FactionCompanions) }
+    standing.combat_log = collector.combat.log.Hooks { prune: collector.core.why_missing(.CombatLogPrune), writers: collector.core.why_missing(.CombatLogHistory) }
+    standing.market = collector.observe.events.market.Hooks { market: collector.core.why_missing(.MarketChanges), resets: is_there(.PoliticsChanges), variables: is_there(.VariableChanges) }
+    standing.feed = collector.observe.events.feed.Hooks {
+        feed: collector.core.why_missing(.EventFeed), others: is_there(.EventCauses) && is_there(.PoliticsChanges) && is_there(.TerritoryChanges), verdicts: collector.core.why_missing(.EventVerdicts)
+        windows: collector.core.why_missing(.EventWindows)
+    }
+}
+priv fn Standing.ask_for_telling(mut standing: Standing) needs { collector.core.Core, collector.slots.Native, exe.sites.Sites } {
+    standing.no_politics = collector.core.why_missing(.PoliticsChanges)
+    let events = first_of(collector.core.why_missing(.LandEvents), collector.combat.land.withheld_caller())
+    standing.land = collector.combat.land.Hooks { events, edges: collector.core.why_missing(.LandCombatEdges), damage: collector.core.why_missing(.DivisionDamage) }
+    standing.no_line_output = first_of(collector.core.why_missing(.LineOutput), collector.combat.output.Lines.withheld_caller())
+    standing.no_construction_output = first_of(collector.core.why_missing(.ConstructionIc), collector.combat.output.Construction.withheld_caller())
+    let has_losses = is_there(.EquipmentDestruction) && (try engine.events.EquipmentDestruction.classification_sites()).is_ok()
+    standing.losses = collector.designs.losses.Hooks { has_losses, no_deletions: collector.core.why_missing(.DivisionDeletions) }
+    standing.ledgers = collector.world.ledgers.Hooks {
+        air_losses: is_there(.AirLosses), bombing: is_there(.BuildingBombing), strikes: is_there(.NuclearStrikes), engagements: is_there(.CombatEngagementRefreshes)
+        others: collector.observe.changes.strikes.OtherFamilies { war_support: is_there(.CountryInputChanges), buildings: is_there(.BuildingChanges), equipment: has_losses }
+    }
+    let kinds = collector.world.events.families()
+    for i in 0u64..8 { standing.map_events[i] = is_there(kinds[i]) }
+}
+priv fn first_of(one: Option<str>, other: Option<str>) -> Option<str> { if one.is_some() { one.clone() } else { other.clone() } }
+
+/// Whether every family that stood still does. One look at a number, at every hour, before anybody reads. The watches of a family that is withdrawn go blind by themselves; what only its hooks could tell is known here alone.
+pub fn Standing.still_holds(standing: Standing) -> bool needs { collector.core.Core } { collector.core.refusals() == standing.refusals }
+
+/// Compares the game's table of modifiers and its words with those of its own program, once they can be read: each of the modifiers and its name, once in a recording as in Rust. Until then every table that rests on them is withheld. Behind the gate.
+pub fn Standing.check_numbers(mut standing: Standing) needs { collector.slots.Native, engine.memory.Game } {
+    if standing.has_checked { return }
+    let layout = collector.core.LOCATED.look { found => try engine.equipment.Fixed.check(found.keywords) }
+    standing.take_numbers(move layout)
+}
+/// `.None`: nobody could look.
+fn Standing.take_numbers(mut standing: Standing, move layout: Option<Result<engine.equipment.FixedReport, engine.memory.Refused>>) {
+    standing.no_arrivals = collector.workers.content.eta_refusal(layout)
+    standing.layout = collector.workers.content.fixed_status(layout)
+    standing.has_checked = if layout is .Some(checked) { checked.is_ok() } else { false }
+    standing.withheld = standing.lost.clone()
+    let doubtful = match layout {
+        .Some(checked) => collector.workers.content.doubtful_tables(checked)
+        .None => collector.workers.content.doubtful_tables(.Err(engine.memory.Refused { why: "the executable has not been located yet" }))
+    }
+    standing.withheld.append_move(move doubtful)
+}
+
+/// Every hook stands and nothing is withheld.
+pub fn Standing.all() -> Standing {
+    Standing {
+        sees_buildings: true, no_portraits: .None, sees_elections: true, sees_research: true, sees_crews: true, sees_manpower: true, no_design_changes: .None, follows_repairs: true, hears_doctrines: true
+        hears_naval_results: true, hears_fuel: true, hears_experience: true, hears_peace: true, hears_wars: true
+        air: collector.air.Hooks { places: true, preferences: true, crews: true }
+        intel: collector.intel.Hooks { operation_outcomes: true, propaganda_changes: true, intel_sources: true, network_auxiliary: true }
+        factions: collector.governance.factions.Hooks { goals: .None, companions: .None }
+        combat_log: collector.combat.log.Hooks { prune: .None, writers: .None }
+        market: collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }
+        feed: collector.observe.events.feed.Hooks { feed: .None, others: true, verdicts: .None, windows: .None }
+        no_arrivals: .None, no_politics: .None
+        land: collector.combat.land.Hooks { events: .None, edges: .None, damage: .None }
+        no_line_output: .None, no_construction_output: .None
+        losses: collector.designs.losses.Hooks { has_losses: true, no_deletions: .None }
+        ledgers: collector.world.ledgers.Hooks {
+            air_losses: true, bombing: true, strikes: true, engagements: true, others: collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: true, equipment: true }
+        }
+        map_events: [true; 8], withheld: [], layout: collector.workers.content.fixed_status(.None), refusals: 0, lost: [], has_checked: true
+    }
+}

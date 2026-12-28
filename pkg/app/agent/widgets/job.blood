@@ -1,0 +1,484 @@
+/// `dev widgets-job`: one page of a run, pictured by the hidden session that the run has started. Written from top to bottom over `app.agent.Operator`, as the commands of `app ..` are.
+///
+/// While a session waits it draws nothing and time stands; it is drawn for a picture alone (`Frames.shoot`). The pictures are packed on tasks beside it while the next ones are taken.
+namespace app.agent.widgets
+
+// How many seconds something may take: a recording to open, a page to have its pictures, everything on it to stand still, the header its countries, and a hover card to come.
+priv const OPEN: f64 = 180.0
+priv const SETTLE: f64 = 30.0
+priv const STILL: f64 = 5.0
+priv const LIST: f64 = 30.0
+priv const TIP: f64 = 2.0
+/// So many turns something may move that no task works on.
+priv const STILL_TURNS: u32 = 300
+priv const CARD_TURNS: u32 = 2
+priv const FRAME: f64 = 1.0 / 60.0
+/// Points around a widget that go into its picture, and below the last widget of a page.
+priv const PAD: f32 = 6.0f32
+priv const MARGIN: f32 = 16.0f32
+
+/// A picture on its way to the disk.
+priv struct Shot { path: str, image: content.image.Rgba }
+/// Packs and writes pictures until the channel is closed: all that lie there at once, on as many threads as the computer has. `lost`: those that couldn't be written, and why.
+priv fn write_pictures(shots: std.sync.Channel<Shot>, lost: Mutex<Vec<(str, str)>>) needs { std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        let .Some(first) = (try shots.recv()).ok() else { return }
+        let batch: Vec<Shot> = [first]
+        loop { match move shots.try_recv() { .Ok(next) => batch.push(next), .Err(_) => { break } } }
+        let told = std.tasks.par_map(batch) { shot => write_picture(shot) }
+        for at in 0..batch.len() { if told[at] is .Some(why) { lost.with { mut all => all.push((batch[at].path.clone(), why.clone())) } } }
+    }
+}
+/// Why it could not be written. A picture is looked at once, so it is packed quickly rather than small.
+priv fn write_picture(shot: Shot) -> Option<str> needs { std.sys.Fs } {
+    let file = app.agent.png_of(shot.image) catch { refused => return .Some(refused.message.clone()) }
+    std.sys.Fs.write_atomic(shot.path, file) catch { refused => return .Some(app.agent.at_path(shot.path, refused)) }
+    .None
+}
+
+priv fn plan_of(request: agent.request.Request) -> Plan fails { agent.Failure } {
+    let text: str = if request.get("plan") is .Some(given) { given.as_str() ?? sys.json.text(given) } else { "null" }
+    game.json.from_bytes<Plan>(std.bytes.of_str(text)) catch { unread => fail invalid("The job plan isn't readable: ${unread.text()}") }
+}
+/// Answers it with `Pictured`. One that breaks off after some pictures hands them over in the details of its refusal.
+fn run_job(mut op: app.agent.Operator, request: agent.request.Request, asker: app.agent.Asker) -> std.json.Value needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    if op.place.kind != .Session { fail agent.Failure.refused("widgets.window", "A `dev widgets` job runs only in the headless session `dev widgets` started for it.") }
+    let plan = plan_of(request)?
+    let out = game.text.join_path(game.text.join_path(op.place.out, "widgets"), "${plan.job}")
+    std.sys.Fs.make_dir_all(out) catch { refused => fail app.agent.not_written(app.agent.at_path(out, refused)) }
+    let shots = std.sync.Channel.unbounded<Shot>()
+    let lost: Mutex<Vec<(str, str)>> = Mutex.new<Vec<(str, str)>>([])
+    let own = Shooting { plan, out }
+    op.hold_clock(true)
+    let done = scope {
+        let writing = fork { write_pictures(shots, lost) }
+        let done = try own.whole(mut op, asker, shots)
+        std.sync.Channel.close(shots)
+        std.tasks.Task.join_ok(move writing)
+        done
+    }
+    op.hold_clock(false)
+    shots.release()
+    let gone = Mutex.into_inner(move lost)
+    own.forget(gone)
+    let told = game.json.to_value<Pictured>(Pictured { country: own.country.clone(), widgets: own.widgets.clone(), files: own.files.clone() })
+    let .Err(refused) = done else { return told }
+    fail if own.files.is_empty() { refused.clone() } else { refused.clone().with_details(told) }
+}
+
+/// A widget with its box in points, as it was before anything was done to the page.
+priv struct Boxed { name: Named, rect: [f32; 4] }
+/// A job at work. `widgets`: those that are pictured. `country`: whom the page is about at the plan's hour. `is_moving`: something still moved when the last wait was over. `is_in_time`: the page
+/// had its pictures in time; when not, nothing is waited for as long any more.
+priv struct Shooting { plan: Plan, out: str, files: Vec<Picture> = [], widgets: Vec<Named> = [], country: Option<str> = .None, is_moving: bool = false, is_in_time: bool = true }
+
+priv const OF_THE_PAGE: app.agent.Look = app.agent.Look { is_page_wanted: true }
+priv fn with_events(move events: Vec<settings.app.AppEvent>) -> app.agent.Turn { app.agent.Turn { events: move events } }
+priv fn a_frame() -> app.agent.Turn { app.agent.Turn { seconds: FRAME } }
+
+/// Forgets the pictures that could not be written.
+priv fn Shooting.forget(mut own: Shooting, lost: [(str, str)]) {
+    for (path, why) in lost {
+        let .Some(at) = own.files.find_index({ file => file.path is .Some(held) && held == path }) else { continue }
+        own.files[at].path = .None
+        own.files[at].size = .None
+        own.files[at].reason = .Some(unwritten(why))
+    }
+}
+priv fn Shooting.whole(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    own.prepare(mut op, asker)?
+    own.shoot(mut op, asker, shots)?
+}
+
+// Bringing the page into the state that is pictured.
+
+priv fn Shooting.prepare(own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let plan: view Plan = own.plan
+    let size = agent.sessions.Size { width: plan.size[0], height: plan.size[1] }
+    if op.seen.size != size || op.seen.scale != plan.scale {
+        app.agent.Frames.resize(size, .Some(plan.scale))?
+        op.turn(asker, app.agent.Turn {})?
+    }
+    own.open(mut op, asker)?
+    let now = op.app()?
+    let scheme: settings.choices.Scheme = if plan.scheme == .Light { .Light } else { .Dark }
+    let page = settings.pages.PageId { text: plan.page.clone() }
+    if now.pages().document().page(page) is .None { fail agent.Failure.usage("page.unknown", "The session has no page ${game.text.quoted(plan.page)}.") }
+    if now.settings().value().appearance.scheme != scheme {
+        let chosen = now.settings().value().to_owned()
+        chosen.appearance.scheme = scheme
+        op.turn(asker, with_events([.Settings(chosen)]))?
+    }
+    let events: Vec<settings.app.AppEvent> = []
+    if !(now.location() is .Analytics) || now.pages().shown() != page {
+        events.push(.Go(.Analytics))
+        events.push(.Pages(.Show(page.clone())))
+    }
+    let sample = now.sample()
+    if sample is .Some(at) && at.playing { events.push(.Playback(.Pause)) }
+    let is_there = sample is .Some(at) && at.hour() == plan.hour
+    if !is_there { events.push(.Playback(.Seek(plan.hour))) }
+    if !events.is_empty() { op.turn(asker, with_events(move events))? }
+    own.choose_country(mut op, asker)?
+    own.lay_out(mut op, asker, page)?
+}
+priv fn Shooting.open(own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let plan: view Plan = own.plan
+    let path = settings.paths.Path.of(plan.recording)
+    let now = op.app()?
+    if now.campaigns().shown() is .Some(shown) && shown.recording.path == path && shown.branch.id == plan.branch { return }
+    op.acts.push(.GuardOpen { path: plan.recording.clone() })
+    op.turn(asker, with_events([.Launch(settings.app.Launch { recording: path, joins: std.BTreeMap.new<str, str>(), branch: .Some(plan.branch), hour: .Some(plan.hour), camera: .None })]))?
+    op.wait_open(asker, plan.recording, app.agent.until(OPEN))?
+    now = op.app()?
+    let is_there = now.campaigns().shown() is .Some(shown) && shown.branch.id == plan.branch
+    if !is_there { fail agent.Failure.usage("branch.unknown", "The recording holds no history ${plan.branch}.") }
+}
+/// Puts the country of the plan into the header, or the player's.
+priv fn Shooting.choose_country(own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let now = op.app()?
+    let .Some(role) = now.campaigns().shown_role() else { fail agent.Failure.internal("no recording is shown") }
+    let .Some(wanted) = own.plan.country.clone() else {
+        if !(now.followed(role) is .Player) { op.turn(asker, with_events([.Header(role, .Follow)]))? }
+        return
+    }
+    if now.followed(role) is .Country(held) && std.text.eq_ignore_ascii_case(held.tag, wanted) { return }
+    let date = app.data.date(own.plan.hour) ?? "${own.plan.hour}"
+    let end = app.agent.until(LIST)
+    loop {
+        op.look(app.agent.Look { country: .Some(wanted.clone()) })?
+        if !(op.seen.asked_country is .Unread) { break }
+        if app.agent.is_past(end) { fail agent.Failure.timeout("The header's country list for $date didn't load within ${agent.registry.shown(LIST)} s.") }
+        op.turn(asker, a_frame())?
+        op.breathe()?
+    }
+    let .Held(pick) = op.seen.asked_country.clone() else { fail agent.Failure.usage("country.unknown", "$wanted isn't among the header's countries at $date.") }
+    op.turn(asker, with_events([.Header(role, .Pick(pick.clone()))]))?
+    end = app.agent.until(LIST)
+    loop {
+        now = op.app()?
+        if !now.is_choosing_header(role) || app.agent.is_past(end) { break }
+        op.turn(asker, a_frame())?
+        op.breathe()?
+    }
+    let is_taken = now.followed(role) is .Country(held) && held.tag == pick.tag
+    if !is_taken { fail agent.Failure.failed("country.notChosen", "The header didn't take ${pick.tag} at $date.") }
+}
+/// Lays the widgets where the app puts them by itself, or each at its least size.
+priv fn Shooting.lay_out(own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, page: settings.pages.PageId) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let is_least = own.plan.is_least
+    let now = op.app()?
+    let held = placements_in(now, page)
+    let target = if is_least { least_layout(held, now.page_room().across(), { placed => now.pages().catalogue().least_rows(placed.view) }) } else { now.pages().catalogue().defaults(page) }
+    if same_cells(held, target) { return }
+    op.turn(asker, with_events(if is_least { arranging(target) } else { [.Pages(.Edit), .Pages(.Reset), .Pages(.Done)] }))?
+    now = op.app()?
+    let after = placements_in(now, page)
+    if is_least && now.pages().fitted(now.page_room()) is .Some(fitted) { after = fitted.clone() }
+    if !same_cells(after, target) { fail agent.Failure.failed("widgets.layout", "Page ${page.text} didn't take ${if is_least { "every widget at its least size" } else { "its default layout" }}.") }
+}
+priv fn placements_in(now: settings.app.App, page: settings.pages.PageId) -> Vec<settings.pages.Placement> { if now.pages().placements_of(page) is .Some(all) { all.to_vec() } else { [] } }
+/// Whether the same widgets lie in the same places, in whatever order.
+fn same_cells(one: [settings.pages.Placement], other: [settings.pages.Placement]) -> bool { one.len() == other.len() && one.all({ own => other.any({ against => against.id == own.id && against.cell == own.cell }) }) }
+/// Every widget one column wide and as low as its view can be, each below the shortest column, in the order in which they are read.
+fn least_layout(placements: [settings.pages.Placement], across: u32, least_rows: settings.pages.Placement -> u16) -> Vec<settings.pages.Placement> {
+    let columns = std.num.max(across, 1)
+    let order: Vec<u64> = [at for at in 0..placements.len()]
+    order.sort_by_key { at => reading_order(placements[at]) }
+    let heights: Vec<u16> = Vec.filled(columns.to_u64(), 0u16)
+    let laid: Vec<settings.pages.Placement> = []
+    for at in order {
+        let shortest: u64 = 0
+        for column in 1..heights.len() { if heights[column] < heights[shortest] { shortest = column } }
+        let (top, rows) = (heights[shortest], std.num.max(least_rows(placements[at]), 1))
+        heights[shortest] = top.saturating_add(rows)
+        let cell = settings.pages.Cell { x: settings.pages.Share.new(shortest.to_u32(), columns), y: top, w: settings.pages.Share.new(1, columns), h: rows }
+        laid.push(settings.pages.Placement { cell, ..placements[at].clone() })
+    }
+    laid
+}
+priv fn reading_order(placed: settings.pages.Placement) -> (u16, settings.pages.Share, u32) { (placed.cell.y, placed.cell.x, placed.id.number) }
+/// Edits the page until the widgets lie so: first all their sizes, then all their places.
+fn arranging(target: [settings.pages.Placement]) -> Vec<settings.app.AppEvent> {
+    let events: Vec<settings.app.AppEvent> = [.Pages(.Edit)]
+    for placed in target { events.push(.Pages(.Resize(placed.id, placed.cell.w, placed.cell.h))) }
+    for placed in target { events.push(.Pages(.Move(placed.id, placed.cell.x, placed.cell.y))) }
+    events.push(.Pages(.Done))
+    events
+}
+
+// Waiting.
+
+/// Makes the frame so high that the whole page is on it, but no lower than the plan has it. Whether it was changed.
+priv fn Shooting.fit(own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) -> bool needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.acts.push(.ScrollTo(0.0f32))
+    let is_changed = false
+    for _ in 0..4 {
+        op.turn(asker, app.agent.Turn { look: OF_THE_PAGE.clone() })?
+        let height = height_for(op.seen, own.plan.size[1])
+        if height == op.seen.size.height { break }
+        app.agent.Frames.resize(agent.sessions.Size { width: op.seen.size.width, height }, .None)?
+        is_changed = true
+    }
+    is_changed
+}
+/// The height in pixels with which the last widget lies on the frame with a margin below it.
+fn height_for(seen: app.agent.Seen, least: u32) -> u32 {
+    let bottom = seen.page[1]
+    for widget in seen.widgets { if !widget.is_excluded { bottom = std.num.max(bottom, widget.rect[3]) } }
+    let wanted = (seen.size.height.to_f32() + (bottom + MARGIN - seen.page[3]) * seen.pixels_per_point).ceil().to_u32()
+    std.num.min(std.num.max(wanted, least), seen.longest_edge)
+}
+/// Waits until everything on the page shows the hour, and then until it stands still. Whether it does show it.
+priv fn Shooting.wait_pictured(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) -> bool needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.turn(asker, app.agent.Turn {})?
+    let end = app.agent.until(own.patience())
+    while !op.seen.is_pictured() && !app.agent.is_past(end) {
+        op.turn(asker, a_frame())?
+        op.breathe()?
+    }
+    let is_there = op.seen.is_pictured()
+    own.wait_still(mut op, asker)?
+    is_there
+}
+priv fn Shooting.patience(own: Shooting) -> f64 { if own.is_in_time { SETTLE } else { STILL } }
+/// Waits until nothing moves: a while for what a task works on, and so many turns for what moves by itself.
+priv fn Shooting.wait_still(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let end = app.agent.until(STILL)
+    let turns: u32 = 0
+    while !op.seen.is_still {
+        let is_worked_on = own.is_in_time && op.seen.is_working
+        if app.agent.is_past(end) || (!is_worked_on && turns >= STILL_TURNS) {
+            own.is_moving = true
+            return
+        }
+        op.turn(asker, a_frame())?
+        if is_worked_on { op.breathe()? } else { turns += 1 }
+    }
+    own.is_moving = false
+}
+/// Waits until one widget shows the hour, with the further views in it, and until it has grown to the whole page.
+priv fn Shooting.wait_widget(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, number: u32, is_expanded: bool) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.turn(asker, app.agent.Turn { look: OF_THE_PAGE.clone() })?
+    let end = app.agent.until(own.patience())
+    let turns: u32 = 0
+    loop {
+        let is_growing = is_expanded && !op.seen.is_still && turns < 30 && !op.seen.is_working
+        if (shows_whole(op.seen.widgets, number) && !is_growing) || app.agent.is_past(end) { break }
+        op.turn(asker, app.agent.Turn { look: OF_THE_PAGE.clone(), ..a_frame() })?
+        if is_growing { turns += 1 } else { op.breathe()? }
+    }
+    own.wait_still(mut op, asker)?
+}
+fn shows_whole(widgets: [app.agent.WidgetSeen], number: u32) -> bool {
+    let is_there = widgets.any({ own => own.number == number && !own.is_hidden && own.standing.is_settled() })
+    is_there && !widgets.any({ own => own.owner == number && !own.is_hidden && !own.standing.is_settled() })
+}
+/// Lets the pointer leave the window.
+priv fn leave(mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.turn(asker, app.agent.Turn { input: [.Moved(window.input.Point { x: 0.0f32, y: 0.0f32 }), .Left] })?
+}
+priv fn Shooting.restore(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    if op.app()?.expanded() is .None { return }
+    op.turn(asker, with_events([.Expand(.Restore)]))?
+    own.wait_still(mut op, asker)?
+}
+
+// The pictures.
+
+priv fn Shooting.shoot(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let states = own.plan.states.clone()
+    let is_tall = states.any({ state => state != .Expanded })
+    own.restore(mut op, asker)?
+    own.settle_page(mut op, asker, is_tall)?
+    // A list of countries that is still read would tell whom the page is about.
+    let end = app.agent.until(TIP)
+    while op.seen.is_country_late && !app.agent.is_past(end) {
+        op.turn(asker, a_frame())?
+        op.breathe()?
+    }
+    own.country = op.seen.country.clone()
+    let boxes = own.boxes(mut op)?
+    own.widgets = [boxed.name.clone() for boxed in boxes]
+    if states.contains(.Default) || states.contains(.Compact) { own.shoot_page(mut op, asker, boxes, if own.plan.is_least { .Compact } else { .Default }, .None, shots)? }
+    if states.contains(.Hover) { own.shoot_hovers(mut op, asker, boxes, shots)? }
+    if states.contains(.Expanded) { own.shoot_expanded(mut op, asker, boxes, shots)? }
+    if !states.contains(.Playing) { return }
+    if states.contains(.Expanded) {
+        own.wait_still(mut op, asker)?
+        own.settle_page(mut op, asker, true)?
+        boxes = own.boxes(mut op)?
+    }
+    own.shoot_playing(mut op, asker, boxes, shots)?
+}
+/// Waits for the page, on a frame that is high enough for it if that is wanted: what comes in can make the page longer.
+priv fn Shooting.settle_page(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, is_tall: bool) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    if is_tall { let _ = own.fit(mut op, asker)? }
+    let is_there = own.wait_pictured(mut op, asker)?
+    if is_tall && own.fit(mut op, asker)? { is_there = own.wait_pictured(mut op, asker)? }
+    if !is_there { own.is_in_time = false }
+}
+/// The widgets that are to be pictured, as they lie now.
+priv fn Shooting.boxes(own: Shooting, mut op: app.agent.Operator) -> Vec<Boxed> needs { app.agent.Frames } fails { agent.Failure } {
+    let now = op.app()?
+    op.look(OF_THE_PAGE.clone())?
+    let boxes: Vec<Boxed> = []
+    for widget in op.seen.widgets {
+        if widget.is_excluded || (!own.plan.placements.is_empty() && !own.plan.placements.contains(widget.number)) { continue }
+        let name = Named { placement: widget.number, title: widget.title.clone(), kind: "", view: widget.view.clone() }
+        if now.pages().placement(settings.pages.PlacementId { number: widget.number }) is .Some(placed) {
+            name.kind = placed.view.kind.clone()
+            name.view = placed.view.view.clone()
+        }
+        boxes.push(Boxed { name, rect: widget.rect })
+    }
+    boxes
+}
+/// Cuts all widgets out of one picture of the page.
+priv fn Shooting.shoot_page(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], state: State, frame: Option<str>, shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    app.agent.check_wanted(asker)?
+    op.look(OF_THE_PAGE.clone())?
+    let (image, _) = app.agent.Frames.shoot(app.agent.Shoot {})?
+    for boxed in boxes {
+        let part = around(boxed.rect, op.seen)
+        let cut: Option<content.image.Rgba> = if is_empty(part.inside) { .None } else { .Some(app.agent.cut(image, app.agent.crop_of(image.width, image.height, part.inside, op.seen.pixels_per_point)?)) }
+        own.keep(op.seen, boxed.name, state, frame, move cut, part.is_off, .None, shots)
+    }
+}
+/// Rests the pointer in each widget and cuts it out with the card that comes.
+priv fn Shooting.shoot_hovers(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let with_card = app.agent.Look { is_page_wanted: true, is_card_wanted: true }
+    for boxed in boxes {
+        for at in 0..std.num.min(own.plan.hovers, HOVER_POINTS.len()) {
+            let rect = boxed.rect
+            let point = window.input.Point { x: rect[0] + (rect[2] - rect[0]) * HOVER_POINTS[at].1, y: rect[1] + (rect[3] - rect[1]) * HOVER_POINTS[at].2 }
+            op.turn(asker, app.agent.Turn { input: [.Moved(point)], look: with_card.clone() })?
+            let end = app.agent.until(TIP)
+            while own.is_in_time && !has_card(op.seen, boxed.name.placement) && op.seen.is_working && !app.agent.is_past(end) {
+                op.turn(asker, app.agent.Turn { look: with_card.clone(), ..a_frame() })?
+                op.breathe()?
+            }
+            if has_card(op.seen, boxed.name.placement) {
+                // What stands in it may still come in, and it fades in.
+                end = app.agent.until(TIP)
+                while own.is_in_time && op.seen.is_working && !app.agent.is_past(end) {
+                    op.turn(asker, a_frame())?
+                    op.breathe()?
+                }
+                for _ in 0..CARD_TURNS { op.turn(asker, app.agent.Turn { seconds: 2.0 * FRAME })? }
+            }
+            own.wait_still(mut op, asker)?
+            op.look(with_card.clone())?
+            let card: Option<[f32; 4]> = if op.seen.card.is_empty() { .None } else { op.seen.card[0].rect }
+            let part = around(if card is .Some(beside) { hull(rect, beside) } else { rect }, op.seen)
+            let cut: Option<content.image.Rgba> = .None
+            if !is_empty(part.inside) {
+                let clip = app.agent.crop_of(op.seen.size.width, op.seen.size.height, part.inside, op.seen.pixels_per_point)?
+                let (image, _) = app.agent.Frames.shoot(app.agent.Shoot { clip: .Some(clip) })?
+                cut = .Some(image)
+            }
+            own.keep(op.seen, boxed.name, .Hover, .Some(HOVER_POINTS[at].0.clone()), move cut, part.is_off, .Some(card.is_some()), shots)
+        }
+    }
+    leave(mut op, asker)?
+    op.turn(asker, a_frame())?
+    own.wait_still(mut op, asker)?
+}
+/// Whether a card of this widget is there: one that says nothing isn't.
+priv fn has_card(seen: app.agent.Seen, number: u32) -> bool { seen.card.any({ card => !card.is_of_map && card.widget == number }) }
+/// Lets time play and shoots the page twice.
+priv fn Shooting.shoot_playing(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.is_clock_held = false
+    let played = try own.play(mut op, asker, boxes, shots)
+    op.is_clock_held = true
+    played?
+    // The next job goes to its hour itself.
+    op.turn(asker, with_events([.Playback(.Pause)]))?
+}
+priv fn Shooting.play(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    op.turn(asker, with_events([.Playback(.Play)]))?
+    for (frame, seconds) in PLAYING_AT {
+        let last = std.sys.Clock.now()
+        let end = last.saturating_add(app.agent.nanoseconds(seconds))
+        while std.sys.Clock.now() < end {
+            op.breathe()?
+            let now = std.sys.Clock.now()
+            op.turn(asker, app.agent.Turn { seconds: now.saturating_sub(last).to_f64() / 1e9 })?
+            last = now
+        }
+        own.shoot_page(mut op, asker, boxes, .Playing, .Some(frame.clone()), shots)?
+    }
+}
+/// Expands one widget after the other and shoots the whole frame. The page is as it was afterwards, whatever happens.
+priv fn Shooting.shoot_expanded(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    let size = agent.sessions.Size { width: own.plan.size[0], height: own.plan.size[1] }
+    if op.seen.size != size { app.agent.Frames.resize(size, .None)? }
+    leave(mut op, asker)?
+    let shot = try own.expand_each(mut op, asker, boxes, shots)
+    let restored = try own.restore(mut op, asker)
+    shot?
+    restored?
+    own.wait_still(mut op, asker)?
+}
+priv fn Shooting.expand_each(mut own: Shooting, mut op: app.agent.Operator, asker: app.agent.Asker, boxes: [Boxed], shots: std.sync.Channel<Shot>) needs { app.agent.Outside, app.agent.Frames } fails { agent.Failure } {
+    for boxed in boxes {
+        let id = settings.pages.PlacementId { number: boxed.name.placement }
+        op.turn(asker, with_events([.Expand(.Toggle(id))]))?
+        let is_expanded = op.app()?.expanded() == .Some(id)
+        own.wait_widget(mut op, asker, id.number, is_expanded)?
+        app.agent.check_wanted(asker)?
+        op.look(OF_THE_PAGE.clone())?
+        let (image, _) = app.agent.Frames.shoot(app.agent.Shoot {})?
+        own.keep(op.seen, boxed.name, .Expanded, .None, .Some(image), false, .None, shots)
+        if is_expanded { op.turn(asker, with_events([.Expand(.Restore)]))? } else {
+            // What the picture shows is the page.
+            let last = own.files.len() - 1
+            own.files[last].body = ABSENT
+            own.files[last].reason = .Some("it didn't expand")
+        }
+    }
+}
+
+priv const ABSENT: str = "absent"
+/// Notes a picture and hands it to whoever writes it. `is_off`: a part of the widget lay outside the frame. `card`: whether there was one, where one was looked for.
+priv fn Shooting.keep(mut own: Shooting, seen: app.agent.Seen, name: Named, state: State, frame: Option<str>, move image: Option<content.image.Rgba>, is_off: bool, card: Option<bool>, shots: std.sync.Channel<Shot>) {
+    let is_still = state != .Playing
+    let (body, reason): (str, Option<str>) = (ABSENT, .Some("it wasn't on the page when pictured"))
+    if seen.widgets.find_index({ widget => widget.number == name.placement && !widget.is_hidden }) is .Some(at) {
+        let widget: view app.agent.WidgetSeen = seen.widgets[at]
+        body = widget.body.clone()
+        reason = unpictured(widget.standing, widget.failure, is_still)
+    }
+    if is_off { reason = .Some("part of it lay outside the ${seen.size.width}x${seen.size.height} frame") }
+    if reason is .None && is_still && own.is_moving { reason = .Some("the page was still moving ${agent.registry.shown(STILL)} s later") }
+    let hour: Option<i32> = if is_still { .None } else if seen.sample is .Some(sample) { .Some(sample.hour()) } else { .None }
+    let picture = Picture { placement: name.placement, state, frame: frame.clone(), path: .None, size: .None, body, reason, card, hour, country: if is_still { own.country.clone() } else { seen.country.clone() } }
+    if move image is .Some(pixels) {
+        let path = game.text.join_path(own.out, "${name.placement}-${state.name()}${if frame is .Some(part) { "-$part" } else { "" }}.png")
+        picture.path = .Some(path.clone())
+        picture.size = .Some([pixels.width, pixels.height])
+        let _ = shots.send(Shot { path, image: pixels })
+    }
+    own.files.push(picture)
+}
+/// Why a picture doesn't show what it should. While time plays a widget may be an hour behind.
+fn unpictured(standing: app.agent.Standing, failure: Option<str>, is_still: bool) -> Option<str> {
+    if failure is .Some(why) { return .Some("it failed: $why") }
+    let .Pending(name) = standing else { return .None }
+    if is_still { return .Some("it still showed `$name` when pictured") }
+    if name == "other-hour" || name == "unverified" { .None } else { .Some("it showed `$name` when pictured") }
+}
+
+/// A box with some points around it, as far as it lies on the frame. `is_off`: the box itself doesn't lie on it whole.
+@derive(Copy, Eq)
+struct Part { inside: [f32; 4], is_off: bool }
+fn around(rect: [f32; 4], seen: app.agent.Seen) -> Part {
+    let whole = seen.points()
+    Part {
+        inside: [std.num.max(rect[0] - PAD, 0.0f32), std.num.max(rect[1] - PAD, 0.0f32), std.num.min(rect[2] + PAD, whole[0]), std.num.min(rect[3] + PAD, whole[1])]
+        is_off: rect[0] < 0.0f32 || rect[1] < 0.0f32 || rect[2] > whole[0] || rect[3] > whole[1]
+    }
+}
+priv fn is_empty(rect: [f32; 4]) -> bool { rect[2] <= rect[0] || rect[3] <= rect[1] }
+/// The smallest box around both.
+priv fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] { [std.num.min(a[0], b[0]), std.num.min(a[1], b[1]), std.num.max(a[2], b[2]), std.num.max(a[3], b[3])] }

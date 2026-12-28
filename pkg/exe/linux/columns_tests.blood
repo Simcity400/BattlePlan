@@ -1,0 +1,194 @@
+namespace exe.linux
+
+test "input sets keep a run starting at zero and count from the last member of each run" {
+    let bytes = std.bytes.of_str("0712<514")
+    let at: u64 = 0
+    assert input_set(bytes, mut at).is_empty()
+    assert input_set(bytes, mut at) == [0, 1, 2, 8, 10, 11, 13]
+    assert at == bytes.len()
+}
+
+test "a changed comparison against memory or a loaded register challenges the consuming enumeration" {
+    let empty: Set<u32> = Set.new()
+    let known = made_of(0x1000, 0x5010, [
+        [0x83, 0xbb, 0x74, 3, 0, 0, 4],
+        [0x8b, 0x47, 0x20, 0x83, 0xf8, 3]
+    ])?
+    let update = made_of(0x1100, 0x5030, [
+        [0x83, 0xbb, 0x74, 3, 0, 0, 3],
+        [0x8b, 0x47, 0x20, 0x83, 0xf8, 4]
+    ])?
+    let (cls, shp) = record_all(known, empty)
+    let facts = no_evidence()
+    let objects = compare_objects(update, empty, classes_in(cls), shapes_in(shp), mut facts)
+    assert facts.comparisons.contains(Access { offset: 0x374, width: 4 })
+    assert facts.comparisons.contains(Access { offset: 0x20, width: 4 })
+    assert !facts.comparisons.contains(Access { offset: 0x374, width: 8 })
+    let located = exe.sites.Located.of_native(update, exe.sites.NativeSites { places: [], missing: [], merged: [], objects }, [9u8; 32], 0)
+    let lost = lost_columns(update, located, facts, empty_proofs())
+    for name in ["TaskForces.mission", "TaskForceCounterInputs.repair_last_mission"] {
+        assert lost.any({ loss => loss.name == name && loss.reason.contains("enumeration") })
+    }
+}
+
+test "an unproved key loses all values by name and a sibling table carries on" {
+    let columns = [
+        ReaderColumn { table: 1, number: 0, name: "A.id", needs_inputs: [0] },
+        ReaderColumn { table: 1, number: 1, name: "A.value", needs_inputs: [1] },
+        ReaderColumn { table: 2, number: 1, name: "B.value", needs_inputs: [1] },
+        ReaderColumn { table: 2, number: 2, name: "B.other", needs_inputs: [0] }
+    ]
+    let changed: Set<u64> = Set.new()
+    let losses = select_losses(columns, [.Some("missing"), .None], changed)
+    assert losses.len() == 3
+    assert losses[0].name == "A.id" && losses[1].reason == "row key A.id: missing"
+    assert losses[2].name == "B.other"
+}
+
+/// What is lost when nothing proves the inputs whose names begin so, and everything else stands.
+priv fn lost_without(families: [str]) -> Vec<exe.sites.MissingColumn> fails { exe.Invalid } {
+    let (inputs, columns) = inventory(std.bytes.of_str(READERS))
+    let (file, _) = class_file("5CTest", 0x1000, 0x5010, [[0xc3]])?
+    let located = exe.sites.Located.of_native(file, exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }, [9u8; 32], 0)
+    let changed: Set<u64> = Set.new()
+    let reasons: Vec<Option<str>> = []
+    for input in inputs {
+        let is_gone = families.any({ family => input.name.starts_with(family) })
+        reasons.push(if is_gone { check_input(input, file, located, no_evidence(), changed, empty_proofs()) } else { .None })
+    }
+    select_losses(columns, reasons, changed)
+}
+test "terrain and scientists that nothing proves cost their own readers, each by name, and nobody else's" {
+    let terrain: Vec<str> = ["parts.TerrainType.", "world.TerrainDatabase."]
+    let scientists: Vec<str> = ["equipment.Scientist.", "equipment.ScientistTemplate.", "parts.ScientistSkillEntry."]
+    let without_terrain = lost_without(terrain)?
+    let without_scientists = lost_without(scientists)?
+    for loss in without_terrain { assert terrain.any({ family => loss.reason.contains(family) }) }
+    for loss in without_scientists { assert scientists.any({ family => loss.reason.contains(family) }) }
+    let cases: [(str, bool, bool); 10] = [
+        ("LandCombatDivisions.combat", true, false), ("ShipModels.variant", true, false), ("NavalCombatShips.live_ship", true, false)
+        ("Scientists.ordinal", false, true), ("ScientistSkills.level", false, true), ("States.infrastructure", false, true)
+        ("States.id", false, false), ("States.owner", false, false), ("Countries.tag", false, false), ("LandCombats.id", false, false)
+    ]
+    for (name, of_terrain, of_scientists) in cases {
+        assert without_terrain.any({ loss => loss.name == name }) == of_terrain
+        assert without_scientists.any({ loss => loss.name == name }) == of_scientists
+    }
+    terrain.append_move(scientists)
+    assert lost_without(terrain)?.len() == without_terrain.len() + without_scientists.len()
+}
+test "a method table that belongs to the base class now proves nothing for the class that had it" {
+    let field = Access { offset: 16, width: 4 }
+    let input = Requirement { name: "army.Army.FIELD", owner: "army.Army", access: field, site: 0, table: 0x777, enumeration: 0 }
+    let facts = no_evidence()
+    facts.users.insert((class_hash("5CArmy"), field), 3)
+    let changed: Set<u64> = Set.new()
+    let sites = exe.sites.NativeSites { places: [exe.sites.NativePlace { key: 0x777, at: 0x4110, start: 0, end: 0 }], missing: [], merged: [], objects: .Known }
+    let told: Vec<Option<str>> = []
+    for class in ["5CArmy", "5CUnit"] {
+        let (file, _) = class_file(class, 0x1000, 0x5010, [[0xc3]])?
+        told.push(check_input(input, file, exe.sites.Located.of_native(file, sites.clone(), [9u8; 32], 0), facts, changed, empty_proofs()))
+    }
+    assert told[0].is_none() && told[1] == .Some("army.Army.FIELD: no own method verifies the offset and width")
+}
+
+/// mov rax/eax/ax/al, [rdi+disp32] (or the corresponding store).
+priv fn access_code(field: Access, store: bool) -> Vec<u8> {
+    let body: Vec<u8> = []
+    if field.width == 8 { body.push(0x48) }
+    if field.width == 2 { body.push(0x66) }
+    body.push(if field.width == 1 { if store { 0x88 } else { 0x8a } } else if store { 0x89 } else { 0x8b })
+    body.push(0x87)
+    let bytes: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, field.offset)
+    for byte in bytes { body.push(byte) }
+    body
+}
+
+/// A positive control for each typed reader member, even for
+/// members for which the actual game has no pair of known methods.
+priv fn moved_in_example(input: Requirement) -> Option<str> fails { exe.Invalid } {
+    let field = input.access
+    let moved = Access { offset: field.offset ^ 0x4000_0000, width: field.width }
+    let (known, tracked) = class_file("5CTest", 0x1000, 0x5010, [access_code(field, false), access_code(field, true)])?
+    let (cls, shp) = record_all(known, tracked)
+    let same = no_evidence()
+    let _ = compare_objects(known, tracked, classes_in(cls), shapes_in(shp), mut same)
+    let id = class_hash("5CTest")
+    assert member_loss("field", "CTest", id, field, same).is_none()
+    let (update, live) = class_file("5CTest", 0x1100, 0x5030, [access_code(moved, false), access_code(moved, true)])?
+    let facts = no_evidence()
+    let _ = compare_objects(update, live, classes_in(cls), shapes_in(shp), mut facts)
+    assert facts.disputed.contains((id, field)) && facts.moved.contains(id)
+    member_loss(input.name, input.owner, id, field, facts)
+}
+
+test "move every native reader member in turn and withhold each column which reads it" {
+    let (inputs, columns) = inventory(std.bytes.of_str(READERS))
+    let dependents: Vec<Vec<u64>> = Vec.from_fn(inputs.len()) { _ => [] }
+    for j in 0..columns.len() {
+        assert !columns[j].needs_inputs.is_empty()
+        for i in columns[j].needs_inputs { dependents[i].push(j) }
+    }
+    let reasons: Vec<Option<str>> = Vec.filled(inputs.len(), .None)
+    let changed: Set<u64> = Set.new()
+    let empty = no_evidence()
+    let (file, _) = class_file("5CTest", 0x1000, 0x5010, [[0xc3]])?
+    let sites = exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }
+    let located = exe.sites.Located.of_native(file, sites, [9u8; 32], 0)
+    let proofs = empty_proofs()
+    let controls: Vec<u64> = [j for j in 0..columns.len() if columns[j].name == "GameScoreMultipliers.army_raw" || columns[j].name == "GameScoreMultipliers.navy_raw"]
+    assert controls.len() == 2
+    for i in 0..inputs.len() {
+        let input = inputs[i]
+        reasons[i] = if input.site != 0 || input.owner.is_empty() || input.access.width == 0 {
+            check_input(input, file, located, empty, changed, proofs)
+        } else { moved_in_example(input)? }
+        assert reasons[i].is_some()
+        // Apply that single loss to the real dependency lists. All the
+        // other requirements are satisfied, including any row keys.
+        let relevant: Vec<ReaderColumn> = []
+        for j in dependents[i] { relevant.push(columns[j].clone()) }
+        assert !relevant.is_empty()
+        // Each global depends only on its own site. Pick the other one
+        // when the input under test is the first control's global.
+        let control = if columns[controls[0]].needs_inputs.contains(i) { controls[1] } else { controls[0] }
+        relevant.push(columns[control].clone())
+        let losses = select_losses(relevant, reasons, changed)
+        assert losses.len() + 1 == relevant.len()
+        for j in 0..losses.len() { assert losses[j].name == relevant[j].name }
+        reasons[i] = .None
+    }
+    assert select_losses(columns, reasons, changed).is_empty()
+}
+
+test "allocation counters follow their owners and refuse an unexplained alias" {
+    let proofs = empty_proofs()
+    let theater: u32 = 0x453cd08
+    let equipment: u32 = 0x453cd00
+    assert counter_place(proofs, theater) is .Err(.Changed)
+    proofs.counters.insert(theater, equipment)
+    proofs.counters.insert(equipment, theater)
+    assert counter_place(proofs, theater) is .Ok(place) && place.at == equipment
+    assert counter_place(proofs, equipment) is .Ok(place) && place.at == theater
+    proofs.counters.insert(equipment, equipment)
+    assert counter_place(proofs, theater) is .Err(.Ambiguous)
+    assert counter_place(proofs, equipment) is .Err(.Ambiguous)
+    proofs.counters.insert(theater, SESSION_START + 4)
+    proofs.counters.insert(SESSION_START, SESSION_START)
+    assert counter_place(proofs, theater) is .Err(.Ambiguous)
+    assert counter_place(proofs, SESSION_START) is .Err(.Ambiguous)
+    assert counter_place(proofs, equipment) is .Ok(place) && place.at == equipment
+}
+
+test "renumbering a save token disputes the field without reporting an enum comparison" {
+    // Load the member, then the token.
+    let (known, before) = class_file("5CTest", 0x1000, 0x5010, [[0x8b, 0x47, 0x10, 0xbe, 3, 0, 0, 0]])?
+    let (live, after) = class_file("5CTest", 0x1100, 0x5030, [[0x8b, 0x47, 0x10, 0xbe, 4, 0, 0, 0]])?
+    let (cls, shp) = record_all(known, before)
+    let facts = no_evidence()
+    let _ = compare_objects(live, after, classes_in(cls), shapes_in(shp), mut facts)
+    let field = Access { offset: 16, width: 4 }
+    assert facts.disputed.contains((class_hash("5CTest"), field))
+    assert !facts.comparisons.contains(field)
+}

@@ -1,0 +1,227 @@
+/// Ways over the map as the game counts them: 100,000 to a pixel, to the east and to the north (crates/viewer-gpu/src/ribbon_fixed.rs).
+/// The sums are the game's own, with divisions that cut towards nothing, so that a way bends as it does there.
+///
+/// All of it costs some nanoseconds a point. No memory is taken but by points that come to a list.
+namespace map.view.ribbons
+
+pub const SCALE: i64 = 100000
+
+/// What the game's fixed numbers hold where a sum has no answer.
+priv const NO_ANSWER: i64 = 0xffff_ffff
+
+/// How strongly and how often a way is smoothed, as `ORDER_MOVE_SMOOTHNESS` with `ORDER_MOVE_SMOOTHEN_PASSES`.
+@derive(Copy, Eq)
+pub struct Smoothing { pub smoothness: i64, pub passes: u32 }
+
+/// Whether the game takes it for a number: all but the largest one and the two smallest.
+fn is_number(value: i64) -> bool { value != std.i64.MAX && value != std.i64.MIN && value != std.i64.MIN + 1 }
+
+/// `a / b` where the one quotient that does not fit wraps, so that no number of a recording ends the program.
+@overflow(wrap)
+fn quotient(a: i64, b: i64) -> i64 { if b == -1 { -a } else { a / b } }
+
+/// The way of length one in the same direction. A way without a length stays one; what is too long gives the game's own odd number.
+@overflow(wrap)
+pub fn unit_way(way: [i64; 2]) -> [i64; 2] {
+    let (x, z) = (way[0], way[1])
+    if x == 0 && z == 0 { return [0, 0] }
+    let length = root_of(z * z + x * x).to_i32().to_i64()
+    if length == 0 { return [NO_ANSWER, NO_ANSWER] }
+    [if is_number(x) { quotient(x * SCALE, length) } else { NO_ANSWER }, if is_number(z) { quotient(z * SCALE, length) } else { NO_ANSWER }]
+}
+
+/// The whole root. What is no square of a length stays as it is, also below nothing.
+fn root_of(squared: i64) -> i64 { if squared > 1 { squared.to_u64().isqrt().to_i64() } else { squared } }
+
+/// A way in so many equal parts.
+@overflow(wrap)
+pub fn divided(way: [i64; 2], count: i64) -> [i64; 2] {
+    let parts = count * SCALE
+    if parts == 0 { return [NO_ANSWER, NO_ANSWER] }
+    [way[0] * SCALE / parts, way[1] * SCALE / parts]
+}
+
+/// Above 0 when `b` lies to the left of `a`.
+@overflow(wrap)
+pub fn cross_y(a: [i64; 2], b: [i64; 2]) -> i64 { a[1] * b[0] / SCALE - a[0] * b[1] / SCALE }
+
+/// The way turned by a quarter, with the game's own sine.
+@overflow(wrap)
+pub fn quarter_turn(way: [i64; 2]) -> [i64; 2] {
+    let (x, z) = (way[0], way[1])
+    [x * COSINE / SCALE - z * SINE / SCALE, z * COSINE / SCALE + x * SINE / SCALE]
+}
+
+/// The game's sine of half and of a whole turn by 180 degrees: a sum of three terms, so neither is 1 and 0.
+priv const SINE: i64 = fixed_sine(157080)
+priv const COSINE: i64 = fixed_sine(314160)
+
+priv fn fixed_sine(radians: i64) -> i64 {
+    let phase = game.number.rem_euclid(radians, 628319)
+    let x = if phase > 314159 { phase - 314159 } else { phase }
+    if x > 157080 { x = 314160 - x }
+    let cube = x * x / SCALE * x / SCALE
+    let fifth = cube * x / SCALE * x / SCALE
+    let sine = x - cube / 6 + fifth / 120
+    if phase > 314159 { -sine } else { sine }
+}
+
+/// The whole pixels that are nearest.
+@overflow(wrap)
+pub fn rounded(value: i64) -> i64 { (value + (if value < 0 { -50000i64 } else { 50000i64 })) / SCALE }
+
+/// Smooths the points from place `first` on, each between its neighbours as they were. The two ends stay.
+@overflow(wrap)
+pub fn smooth(mut points: Vec<[i64; 2]>, first: u64, smoothness: i64) {
+    if points.len() < first + 3 { return }
+    let before = points[first]
+    for at in first + 1..points.len() - 1 {
+        let own = points[at]
+        points[at] = between(before, own, points[at + 1], smoothness)
+        before = own
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn between(before: [i64; 2], own: [i64; 2], after: [i64; 2], smoothness: i64) -> [i64; 2] {
+    let (x, z) = ((before[0] + after[0]) * 50000 / SCALE, (before[1] + after[1]) * 50000 / SCALE)
+    [(SCALE - smoothness) * own[0] / SCALE + x * smoothness / SCALE, (SCALE - smoothness) * own[1] / SCALE + z * smoothness / SCALE]
+}
+
+/// Puts a point between every two from place `first` on.
+@overflow(wrap)
+pub fn subdivide(mut points: Vec<[i64; 2]>, first: u64) {
+    if points.len() < first + 2 { return }
+    let count = points.len() - first
+    for _ in 1..count { points.push([0, 0]) }
+    // From the end on: what is read lies no farther than what is written.
+    let at = count - 1
+    while at > 0 {
+        let (before, own) = (points[first + at - 1], points[first + at])
+        points[first + at * 2] = own
+        points[first + at * 2 - 1] = [before[0] + (own[0] - before[0]) * 50000 / SCALE, before[1] + (own[1] - before[1]) * 50000 / SCALE]
+        at -= 1
+    }
+}
+
+/// Smooths the way that begins at place `first` and ends with the list, as an order of the game asks for it.
+///
+/// ```blood
+/// let first = ribbons.points.len()
+/// for province in path { ribbons.points.push(map.view.ribbons.from_pixel(center_of(province))) }
+/// map.view.ribbons.curve(mut ribbons.points, first, arrows.orders.order_move, true)
+/// ```
+pub fn curve(mut points: Vec<[i64; 2]>, first: u64, smoothing: Smoothing, subdivided: bool) {
+    smooth(mut points, first, smoothing.smoothness)
+    for _ in 0..smoothing.passes {
+        if subdivided { subdivide(mut points, first) }
+        smooth(mut points, first, smoothing.smoothness)
+    }
+}
+
+pub fn from_pixel(at: [i32; 2]) -> [i64; 2] { [at[0].to_i64() * SCALE, at[1].to_i64() * SCALE] }
+
+/// The nearest point of a place in pixels: its first and third number (Rust: `unit_pose::fixed`).
+pub fn from_place(at: [f32; 3]) -> [i64; 2] { [nearest(at[0]), nearest(at[2])] }
+
+priv fn nearest(value: f32) -> i64 { ((if 0.0f32 <= value { 1.0f32 } else { 0.0f32 }) + value * 100000.0f32 - 0.5f32).to_i64() }
+
+/// The place in pixels: to the east and to the north.
+pub fn to_world(point: [i64; 2]) -> [f32; 2] { [point[0].to_f32() / 100000.0f32, point[1].to_f32() / 100000.0f32] }
+
+/// How far apart two places of the map are.
+pub fn span(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (x, z) = (b[0] - a[0], b[1] - a[1])
+    (x * x + z * z).sqrt()
+}
+
+/// Draws the corners of a way in and out where it turns sharply, as the game does for arrows of moving units and of raids over land.
+pub fn smooth_sharp_turns(mut points: Vec<[f32; 3]>, amount: f32) {
+    let index: u64 = 2
+    while index + 1 < points.len() {
+        let (before, own, after) = (points[index - 1], points[index], points[index + 1])
+        let incoming = map.base.subtract(before, own)
+        let outgoing = map.base.subtract(after, own)
+        let (a, b) = (direction_of(incoming), direction_of(outgoing))
+        if b[0] * a[0] + b[1] * a[1] + b[2] * a[2] <= 0.5f32 {
+            part_where_met_again(mut points, index, direction_of(outgoing), amount)
+        } else {
+            let turned = 0.0f32 < b[0] * a[2] - b[2] * a[0]
+            let near = beside_corner(a, length_of(incoming) * 0.5f32, own)
+            let far = beside_corner(b, length_of(outgoing) * 0.5f32, own)
+            let first = pushed(near, map.base.subtract(near, before), turned, amount)
+            let second = pushed(far, map.base.subtract(after, far), turned, amount)
+            let _ = try points.insert(index, first)
+            index += 2
+            let _ = try points.insert(index, second)
+        }
+        index += 1
+    }
+}
+
+/// A quarter of the way from a corner along one of its two sides.
+priv fn beside_corner(direction: [f32; 3], half: f32, corner: [f32; 3]) -> [f32; 3] { [direction[0] * half * 0.5f32 + corner[0], direction[1] * half * 0.5f32 + corner[1], direction[2] * half * 0.5f32 + corner[2]] }
+
+/// The place moved to the outside of the turn.
+priv fn pushed(place: [f32; 3], along: [f32; 3], turned: bool, amount: f32) -> [f32; 3] {
+    let push = side_of(direction_of(if turned { [-along[0], -along[1], -along[2]] } else { along }))
+    [push[0] * amount * 3.0f32 + place[0], push[1] * amount * 3.0f32 + place[1], push[2] * amount * 3.0f32 + place[2]]
+}
+
+/// Where the way comes back to the same point later on, both visits are drawn apart. `outgoing` leads on from the first.
+priv fn part_where_met_again(mut points: Vec<[f32; 3]>, index: u64, outgoing: [f32; 3], amount: f32) {
+    let own = points[index]
+    let count = points.len()
+    for later in index + 1..count - 1 {
+        if !same_place(points[later], own) { continue }
+        let is_last = later == count - 2
+        points[index] = moved_by_side(points[index], side_of(outgoing), if is_last { amount + amount } else { amount })
+        if !is_last { points[later] = moved_by_side(points[later], side_of(direction_of(map.base.subtract(points[later + 1], own))), amount) }
+        return
+    }
+}
+
+priv fn same_place(a: [f32; 3], b: [f32; 3]) -> bool { a[0] == b[0] && a[1] == b[1] && a[2] == b[2] }
+priv fn moved_by_side(place: [f32; 3], push: [f32; 3], reach: f32) -> [f32; 3] { [place[0] + push[0] * reach, place[1] + push[1] * reach, place[2] + push[2] * reach] }
+priv fn side_of(way: [f32; 3]) -> [f32; 3] { [-way[2], way[1], way[0]] }
+/// The game adds the height first here, and the way to the east first in `direction_of`.
+fn length_of(way: [f32; 3]) -> f32 { (way[1] * way[1] + way[0] * way[0] + way[2] * way[2]).sqrt() }
+fn direction_of(way: [f32; 3]) -> [f32; 3] {
+    let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt()
+    if length != 0.0f32 { [way[0] / length, way[1] / length, way[2] / length] } else { way }
+}
+
+/// A way straight from one place to another, over the map's seam where that is shorter: in pieces of at most `length`, and at most so many of
+/// them (Rust: `unit_pose::straight_controls`). It comes to the list.
+pub fn straight_way(from_: [f32; 3], to: [f32; 3], width: f32, pieces: Option<(f32, i32)>, mut points: Vec<[i64; 2]>) {
+    let (a, b) = (from_, to)
+    if width * 0.5f32 < (b[0] - a[0]).abs() { if b[0] <= a[0] { b[0] = b[0] + width } else { a[0] = a[0] + width } }
+    let way = map.base.subtract(b, a)
+    let count: i32 = 1
+    if pieces is .Some((length, most)) {
+        count = most
+        if 0.0f32 < length {
+            let wanted = (length_of(way) / length).ceil().to_i32()
+            count = if wanted <= most { std.num.max(wanted, 1) } else { most }
+        }
+    }
+    points.push(from_place(a))
+    for step in 1..count {
+        let share = step.to_f32() / count.to_f32()
+        points.push(from_place([way[0] * share + a[0], way[1] * share + a[1], way[2] * share + a[2]]))
+    }
+    points.push(from_place(b))
+}
+
+/// The copy of `x` that lies nearest to `reference` on a map of this width.
+pub fn beside(x: f32, reference: f32, width: f32) -> f32 {
+    let own = x
+    while width * 0.5f32 < (reference - own).abs() {
+        let next = own + (if reference - own < 0.0f32 { -width } else { width })
+        // Without a width, or so far out that a width changes nothing, no copy is nearer.
+        if next == own { return own }
+        own = next
+    }
+    own
+}

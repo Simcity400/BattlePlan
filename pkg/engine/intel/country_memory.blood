@@ -1,0 +1,129 @@
+/// The countries of an hour, each looked up and checked once. The readers that come after ask here instead of the game.
+namespace engine.intel
+
+/// Whether the countries can be asked for. Without them each reader looks for itself and finds the fault.
+@derive(Eq)
+pub enum SeedStatus { Ready, Unavailable { reason: str } }
+
+pub struct CountryMemory {
+    priv game_state: u64
+    /// The country in each slot of the game's table, also where the slot belongs to another one.
+    priv slots: Vec<Option<engine.memory.Country>>
+    priv arrays: [engine.memory.List; 2]
+    priv reserved: Option<engine.memory.ReservedCountry>
+    priv status: SeedStatus
+    /// The bytes by which `slots` were found, and who stood for nobody then. Empty when they were read one by one.
+    priv raw: Vec<u8>
+    priv raw_reserved: u64
+}
+pub fn CountryMemory.new() -> CountryMemory { CountryMemory { game_state: 0, slots: [], arrays: [engine.memory.List {}; 2], reserved: .None, status: .Unavailable { reason: "country census not taken" }, raw: [], raw_reserved: 0 } }
+pub fn CountryMemory.seed_status(memory: CountryMemory) -> SeedStatus { memory.status.clone() }
+
+/// Looks up all countries of an hour. What was known of another hour is gone.
+pub fn CountryMemory.prepare(mut memory: CountryMemory, game_state: u64) needs { engine.memory.Game } {
+    memory.game_state = game_state
+    memory.reserved = .None
+    memory.status = .Ready
+    if (try take_census(mut memory)) is .Err(refusal) {
+        memory.slots.clear()
+        memory.status = .Unavailable { reason: refusal.why.clone() }
+    }
+}
+priv fn take_census(mut memory: CountryMemory) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = object<engine.world.GameState>(memory.game_state)
+    let no_list = "country array unreadable or invalid"
+    let list = state.list(engine.world.GameState.COUNTRIES, 8)
+    let reserved = if engine.country.Country.cached_reserved_observation(memory.game_state) is .Some(known) { known }
+        else if list is .Some(list) { engine.country.Country.observe_reserved_from_array(list) }
+        else { engine.memory.ReservedCountry.of(.Err(engine.memory.Refused { why: no_list.clone() })) }
+    memory.reserved = .Some(reserved.clone())
+    let countries_list = need(list, no_list)?
+    memory.arrays = [countries_list, need(state.list(engine.world.GameState.COUNTRY_LINKS, 4), "country links unreadable or invalid")?]
+    if memory.take_at_once(reserved) { return }
+    memory.slots.clear()
+    memory.raw.clear()
+    provide { engine.memory.Known.ReservedOnly(memory.game_state, reserved) } {
+        let countries = engine.country.CountryReader.from_arrays(memory.game_state, memory.arrays)?
+        memory.slots.push((try reserved.country()).ok())
+        for slot in 1..countries.count() { memory.slots.push(countries.read_physical_at(slot)?) }
+    }
+}
+
+priv const IDENTITY: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, engine.country.Country.ID.part()])
+
+/// All countries in three copies: the two lists, and the head of each country. It asks what `CountryReader.read_physical_at` asks for each slot, with seven reads for each. When all bytes are those of the last time, so are the countries. False when anything
+/// isn't as it should be: then that one goes, and says what is wrong.
+fn CountryMemory.take_at_once(mut memory: CountryMemory, reserved: engine.memory.ReservedCountry) -> bool needs { engine.memory.Game } {
+    let nobody = try reserved.country()
+    let .Ok(known) = nobody else { return false }
+    let .Some(raw) = census_bytes(memory.arrays, known.pointer) else { return false }
+    if !memory.slots.is_empty() && memory.raw_reserved == known.pointer && memory.raw == raw { return true }
+    let .Some(slots) = slots_of(memory.arrays, known, raw) else { return false }
+    memory.slots = move slots
+    memory.raw = move raw
+    memory.raw_reserved = known.pointer
+    true
+}
+/// Both lists with where they lie, and then the method table and the number of each country in the order of the slots.
+priv fn census_bytes(arrays: [engine.memory.List; 2], nobody: u64) -> Option<Vec<u8>> needs { engine.memory.Game } {
+    let count = arrays[0].count.to_u64()
+    if count < 2 || arrays[1].count == 0 { return .None }
+    let raw: Vec<u8> = []
+    for list in arrays {
+        raw.push_u64_le(list.data)
+        raw.push_u64_le(list.count.to_u64())
+    }
+    (try engine.memory.push_bytes(arrays[0].data, count * 8, mut raw, "")).ok()?
+    (try engine.memory.push_bytes(arrays[1].data, arrays[1].count.to_u64() * 4, mut raw, "")).ok()?
+    let objects: Vec<u64> = []
+    for slot in 1..count {
+        let pointer = std.bytes.load_u64_le(raw, HEAD + slot * 8)
+        if pointer != 0 && pointer != nobody { objects.push(pointer) }
+    }
+    let at = raw.len()
+    let length = objects.len() * IDENTITY.stride()
+    raw.resize_u8(at + length, 0)
+    if engine.memory.Memory.rows(objects, IDENTITY.parts(), IDENTITY.stride(), mut raw[at..]) != objects.len() { return .None }
+    .Some(move raw)
+}
+/// Where both lists lie, and their lengths.
+priv const HEAD: u64 = 32
+priv fn slots_of(arrays: [engine.memory.List; 2], nobody: engine.memory.Country, raw: [u8]) -> Option<Vec<Option<engine.memory.Country>>> needs { engine.memory.Game } {
+    let table = exe.sites.at(engine.country.Country.VTABLE_RVA)?
+    let count = arrays[0].count.to_u64()
+    let places: [u8] = raw[HEAD..HEAD + count * 8]
+    let links: [u8] = raw[HEAD + count * 8..HEAD + count * 8 + arrays[1].count.to_u64() * 4]
+    let row = HEAD + places.len() + links.len()
+    let slots: Vec<Option<engine.memory.Country>> = [.Some(nobody)]
+    for slot in 1..count {
+        let pointer = std.bytes.load_u64_le(places, slot * 8)
+        if pointer == 0 || pointer == nobody.pointer {
+            slots.push(.None)
+            continue
+        }
+        let (own_table, id) = (std.bytes.load_u64_le(raw, row), std.bytes.load_u32_le(raw, row + 8))
+        row += IDENTITY.stride()
+        // One without a number may be nobody's after all.
+        if own_table != table || id == 0 { return .None }
+        let own = link_of(links, id.to_u64())?
+        if own == 0 || own >= count || link_of(links, slot) != .Some(own) || link_of(links, own) != .Some(own) || std.bytes.load_u64_le(places, own * 8) != pointer { return .None }
+        slots.push(.Some(engine.memory.Country { pointer, canonical_slot: own.to_u32(), id }))
+    }
+    .Some(move slots)
+}
+priv fn link_of(links: [u8], number: u64) -> Option<u64> { if number * 4 + 4 <= links.len() { .Some(std.bytes.load_u32_le(links, number * 4).to_u64()) } else { .None } }
+
+/// Knows the country that stands for nobody, and leaves the rest to the layer below.
+priv layer engine.memory.Known.ReservedOnly(game_state: u64, reserved: view engine.memory.ReservedCountry): engine.memory.Known needs { engine.memory.Known } {
+    fn reserved_country(state: u64) -> Option<engine.memory.ReservedCountry> { if state == game_state { .Some(reserved.to_owned()) } else { .None } }
+    ..
+}
+
+/// Answers readers from the countries of the hour. The country that stands for nobody is known even when the others
+/// are not.
+pub layer engine.memory.Known.Countries(memory: view CountryMemory): engine.memory.Known needs { engine.memory.Known } {
+    fn countries(state: u64) -> Option<engine.memory.CountryLists> { if state == memory.game_state && !memory.slots.is_empty() { .Some(engine.memory.CountryLists { slots: memory.slots.len().to_u32(), arrays: memory.arrays }) } else { .None } }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { if slot.to_u64() < memory.slots.len() { memory.slots[slot.to_u64()] } else { .None } }
+    fn reserved_country(state: u64) -> Option<engine.memory.ReservedCountry> { if state == memory.game_state { memory.reserved.clone() } else { .None } }
+    ..
+}

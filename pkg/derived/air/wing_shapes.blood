@@ -1,0 +1,110 @@
+/// The kinds of wings: a kind is the set of designs that a wing has planes of. Every kind that some country flies has a
+/// number and a row that names its designs.
+namespace derived.air
+
+struct WingShape {
+    /// Rising, each once.
+    designs: Vec<u64>
+    /// How many wings are of the kind.
+    wings: i64
+    number: Option<u32>
+}
+
+struct WingShapes {
+    /// A kind is known by its place here. Places of kinds that are gone are given out again.
+    all: Vec<WingShape>
+    places: Map<Vec<u64>, u32>
+    free: Vec<u32>
+    /// The places of the kinds by their numbers.
+    named: Map<u32, u32>
+    /// Kinds that lost their last wing since `forget`.
+    released: Vec<u32>
+    next: u32
+}
+
+fn WingShapes.new() -> WingShapes { WingShapes { all: [], places: Map.new(), free: [], named: Map.new(), released: [], next: 0 } }
+
+/// The place of the kind with these designs.
+fn WingShapes.place(mut shapes: WingShapes, move designs: Vec<u64>) -> u32 {
+    if shapes.places.lookup(designs) is .Some(place) { return place }
+    let shape = WingShape { designs: designs.clone(), wings: 0, number: .None }
+    let place = shapes.all.len().to_u32()
+    if (try shapes.free.pop()) is .Ok(free) {
+        place = free
+        shapes.all[free.to_u64()] = move shape
+    } else { shapes.all.push(shape) }
+    let _ = shapes.places.put(designs, place)
+    // Until a wing takes it, it counts as one that lost its last.
+    shapes.released.push(place)
+    place
+}
+
+fn WingShapes.count(mut shapes: WingShapes, place: u32, sign: i64) {
+    shapes.all[place.to_u64()].wings += sign
+    if shapes.all[place.to_u64()].wings == 0 { shapes.released.push(place) }
+}
+
+/// Forgets every wing, for a new count.
+fn WingShapes.release_all(mut shapes: WingShapes) {
+    shapes.released.clear()
+    for place in shapes.places.values_view() {
+        shapes.all[place.to_u64()].wings = 0
+        shapes.released.push(place)
+    }
+}
+
+/// Takes the numbers from the table.
+fn WingShapes.read_numbers(mut shapes: WingShapes, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    shapes = WingShapes { next: shapes.next, ..WingShapes.new() }
+    let rows = out.table(.AirForceWingSignatures)
+    for slot in derived.kit.slots_of(rows) {
+        let number = rows.key(slot).low_u64().to_u32()
+        let .Some(text) = hour.text_in(rows, slot, 0) else { fail record.Invalid { why: "A wing signature is not recorded" } }
+        let place = shapes.place(record.tables.derived.AirForceWingSignatureRow { number, variants: text.to_vec() }.designs()?)
+        shapes.all[place.to_u64()].number = .Some(number)
+        let _ = shapes.named.put(number, place)
+        shapes.next = std.num.max(shapes.next, number.wrapping_add(1))
+    }
+}
+
+priv fn compare_designs(a: [u64], b: [u64]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i].cmp(b[i]) } }
+    a.len().cmp(b.len())
+}
+
+/// Gives numbers to those of these kinds that have none, in the order of their designs.
+fn WingShapes.name(mut shapes: WingShapes, places: [u32], mut out: derived.kit.Rows) {
+    let fresh = [place for place in places if shapes.all[place.to_u64()].number.is_none()]
+    if fresh.is_empty() { return }
+    fresh.sort_unstable()
+    fresh.dedup()
+    fresh.sort_by { a, b => compare_designs(shapes.all[a.to_u64()].designs, shapes.all[b.to_u64()].designs) }
+    for place in fresh {
+        let number = shapes.next
+        shapes.next = number.wrapping_add(1)
+        let text = out.text_id(record.tables.derived.AirForceWingSignatureRow.encode(shapes.all[place.to_u64()].designs))
+        out.set(.AirForceWingSignatures, uint.U128.from_u64(number.to_u64()), [derived.kit.maybe_text(text)])
+        shapes.all[place.to_u64()].number = .Some(number)
+        let _ = shapes.named.put(number, place)
+    }
+}
+
+/// Forgets the kinds that no wing is of, and deletes their rows.
+fn WingShapes.forget(mut shapes: WingShapes, mut out: derived.kit.Rows) {
+    let released = std.mem.replace(mut shapes.released, [])
+    released.sort_unstable()
+    released.dedup()
+    let gone: Vec<u32> = []
+    for place in released {
+        if shapes.all[place.to_u64()].wings != 0 { continue }
+        if shapes.all[place.to_u64()].number is .Some(number) {
+            let _ = shapes.named.remove(number)
+            gone.push(number)
+        }
+        let _ = shapes.places.remove(shapes.all[place.to_u64()].designs)
+        shapes.all[place.to_u64()] = WingShape { designs: [], wings: 0, number: .None }
+        shapes.free.push(place)
+    }
+    gone.sort_unstable()
+    for number in gone { out.tell(.AirForceWingSignatures, uint.U128.from_u64(number.to_u64()), .None) }
+}

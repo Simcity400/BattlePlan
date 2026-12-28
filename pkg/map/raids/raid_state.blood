@@ -1,0 +1,421 @@
+/// The window of a raid of one's own (the game's `raid_instance_view`): how far it is, what it lacks, and how likely it succeeds.
+///
+/// The buttons that give orders do nothing in a recording, so they are pale and promise no click. How much risk the player takes and whether the raid starts by itself is not recorded.
+namespace map.raids
+
+/// What the game's file itself writes into the window. A box of which nothing is said would show a dash.
+priv const STATE_WORDS: [(str, str); 8] = [
+    ("success_chance", "SUCCESS_CHANCE_HEADER"), ("equipment_list_header", "EQUIPMENT_LIST_HEADER"), ("preparation", "PREPARATION_HEADER"), (RISK_HEADER, "RISK_TAKING_HEADER")
+    ("equipment_type_header", "equipment_list_type_header"), ("equipment_current_amount_header", "equipment_list_current_amount_header")
+    ("equipment_required_amount_header", "equipment_list_required_amount_header"), ("cancel", "raid_inst_cancel")
+]
+const RISK_HEADER: str = "risk_taking"
+priv const RISK_SWITCHES: [str; 3] = ["risk_taking_switch_low", "risk_taking_switch_medium", "risk_taking_switch_high"]
+priv const RISK_NAMES: [str; 3] = ["raid_inst_risk_taking_low", "raid_inst_risk_taking_medium", "raid_inst_risk_taking_high"]
+priv const TITLES_BY_PHASE: [str; 6] = [
+    "raid_details_view_title_create", "raid_details_view_title_assembling", "raid_details_view_title_preparing", "raid_details_view_title_prepared", "raid_details_view_title_in_progress"
+    "raid_details_view_title_ended"
+]
+
+fn RaidSheet.write_state(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen) needs { std.tasks.Tasks } {
+    let raid = sheet.raid
+    for (path, key) in STATE_WORDS { sheet.text(mut out, path, try sheet.own.plain(key)) }
+    sheet.text(mut out, "raid_phase_title", try sheet.title_text())
+    sheet.text(mut out, "raid_type", try sheet.type_text())
+    sheet.write_names(mut out, mut pen, "target_text", "unit_text")
+    sheet.write_pictures(mut out, mut pen, false)
+    sheet.write_progress(mut out, mut pen)
+    sheet.write_equipment(mut out, mut pen)
+    sheet.write_odds(mut out, mut pen)
+    sheet.write_intel(mut out, mut pen)
+    // The keys are turned one after the other.
+    out.values.set_frame("keys_icon", if raid.phase == game.values.raids.PHASE_ASSEMBLING { 0 } else if raid.phase == game.values.raids.PHASE_PREPARING { 1 } else { 2 })
+    // Only a raid that is still being put together has this button.
+    out.values.hide("create")
+    for button in ["start", "cancel"] { out.values.change(button, { mut own => own.enabled = .Some(false) }) }
+    sheet.hover(mut out, ["start"], sheet.start_text(mut pen))
+    sheet.hover(mut out, ["unit_picture"], try sheet.whereabouts(mut pen))
+    // What the player chose is not recorded, so no switch may look as if it stood somewhere.
+    for path in RISK_SWITCHES { out.values.hide(path) }
+    for path in ["risk_taking_low_text", "risk_taking_high_text", "auto_launch_options", "auto_complete"] { out.values.hide(path) }
+    sheet.missing(mut out, "risk_taking_medium_text", "how much risk the raid takes")
+    sheet.hover(mut out, [RISK_HEADER, "risk_taking_medium_text"], sheet.risk_text())
+    sheet.missing(mut out, "auto_complete_text", "whether the raid starts by itself")
+    sheet.text(mut out, "auto_complete_text", try sheet.auto_text())
+    sheet.hover(mut out, ["auto_complete_text"], try sheet.own.plain("tooltip_raid_auto_launch_description"))
+}
+priv fn RaidSheet.title_text(sheet: RaidSheet) -> str fails { content.Refused } {
+    let phase = sheet.raid.phase
+    if phase < 0 || phase.to_u64() >= TITLES_BY_PHASE.len() { fail refused("unsupported raid phase ($phase)") }
+    sheet.own.plain(TITLES_BY_PHASE[phase.to_u64()])?
+}
+priv fn RaidSheet.auto_text(sheet: RaidSheet) -> str fails { content.Refused } { "${sheet.own.plain("raid_inst_auto_complete")?}\n$NOT_RECORDED" }
+
+// How far it is
+
+/// The line of the step, the bar, and the time that is left or that preparing will take.
+priv fn RaidSheet.write_progress(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen) {
+    let (own, raid) = (sheet.own, sheet.raid)
+    sheet.text(mut out, "progress_text", try sheet.step_text(mut pen))
+    match (try own.progress_of(mut pen, raid, sheet.scope, sheet.kind)) {
+        // The bar goes in whole hundredths.
+        .Ok(.Some(progress)) => out.bind("progressbar_content", .Fill(.Ok((progress * 100 / 100_000).to_f32() / 100.0f32)))
+        .Ok(.None) => for path in ["progressbar_content", "progressbar_frame"] { out.values.hide(path) }
+        .Err(refusal) => out.withhold(["progressbar_content", "progressbar_frame"], "Raid window: the bar is hidden: ${refusal.why}.")
+    }
+    if raid.phase == PREPARED || raid.phase == ENDED {
+        out.values.hide("remaining_time_text")
+        return
+    }
+    sheet.text(mut out, "remaining_time_text", try sheet.time_text(mut pen))
+    if raid.phase == LAUNCHED { sheet.hover(mut out, ["remaining_time_text"], try sheet.way_text(mut pen)) }
+}
+priv fn RaidSheet.step_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
+    let raid = sheet.raid
+    if raid.phase == ENDED {
+        let .Some(key) = game.values.raids.known_outcome_key(raid.outcome) else { fail refused("unsupported raid outcome (${raid.outcome})") }
+        return sheet.own.plain(key)?
+    }
+    let .Some(key) = game.values.raids.known_phase_key(raid.phase) else { fail refused("unsupported raid phase (${raid.phase})") }
+    sheet.own.progress_text(mut pen, raid, sheet.scope, sheet.kind, worded(try sheet.own.plain(key)))?
+}
+priv fn RaidSheet.time_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
+    if sheet.raid.phase < game.values.raids.PHASE_PREPARING {
+        let whole = sheet.own.duration(.Days(sheet.own.days_of(sheet.kind)?))?
+        return sheet.own.say("raid_preparation_time", [("DURATION", .Text(whole))])?
+    }
+    let left = sheet.own.duration(.Hours(sheet.own.hours_of(mut pen, sheet.raid, sheet.scope, sheet.kind)?.1))?
+    sheet.own.say("raid_remaining_time", [("DURATION", .Text(left))])?
+}
+
+/// A length of time as the game words it.
+@derive(Copy, Eq)
+enum Length { Hours(i32), Days(i32) }
+/// The key of the text, and its number: whole, or in the game's fixed numbers.
+@derive(Copy, Eq)
+enum LengthNumber { Whole(i32), Fixed(i64) }
+fn Length.told(length: Length) -> (str, LengthNumber) {
+    match length {
+        .Hours(hours) => {
+            if hours < 24 { return ("DURATION_HOURS", .Whole(hours)) }
+            Length.Days(hours / 24 + (if hours % 24 > 0 { 1 } else { 0 })).told()
+        }
+        .Days(days) => {
+            if days < 31 { return ("DURATION_DAYS", .Whole(days)) }
+            if days < 360 { return ("DURATION_MONTHS", .Fixed(days.to_i64() * 100_000 / 30)) }
+            ("DURATION_YEARS", .Fixed(std.num.max(days.to_i64() * 100_000 / 365, 100_000)))
+        }
+    }
+}
+fn RaidDesk.duration(own: RaidDesk, length: Length) -> str fails { content.Refused } {
+    let (key, number) = length.told()
+    match number { .Whole(amount) => own.say(key, [("NUM", .Int32(amount))])?, .Fixed(amount) => own.say(key, [("NUM", .Fixed5(amount))])? }
+}
+
+/// How far the unit has to go, how far it has come, and how fast it is.
+@overflow(wrap)
+priv fn RaidSheet.way_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
+    let (own, raid) = (sheet.own, sheet.raid)
+    let (source, target) = (own.source_text(mut pen, raid)?, own.target_name(mut pen, sheet.scope, .Some(sheet.kind))?)
+    let ways = RaidWays.new()
+    let (whole, covered) = (own.hour.distance_of(mut pen.e, raid, sheet.scope, mut ways)?, map.cards.present(raid.travelled, map.view.ribbons.PLANE_UNRECORDED)?)
+    let speed = own.hour.speed_of(raid, sheet.kind)?
+    let scale = own.hour.raids.rules.map_scale
+    let .Some(speeds) = own.hour.raids.rules.unit_speeds else { fail refused("NMilitary.LAND_SPEED_MODIFIER cannot be read") }
+    own.say("raid_distance_info", [
+        ("SOURCE", .Text(source)), ("TARGET", .Text(target)), ("TOTAL_DISTANCE", .Fixed5(whole * 3 * scale / 100_000)), ("COVERED_DISTANCE", .Fixed5(covered * 3 * scale / 100_000))
+        ("SPEED", .Fixed5(if speeds[0] == 0 { 0xffff_ffff } else { speed * 100_000 / speeds[0] }))
+    ])?
+}
+/// Where the unit is. The game's line about a click goes: nothing answers it here.
+priv fn RaidSheet.whereabouts(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
+    let (own, raid) = (sheet.own, sheet.raid)
+    if raid.phase == ENDED { return "" }
+    let unit = sheet.unit_text()?
+    if raid.phase == LAUNCHED {
+        let target = own.target_name(mut pen, sheet.scope, .Some(sheet.kind))?
+        return own.say("raid_is_moving_towards", [("UNIT", .Text(unit)), ("TARGET", .Text(target))])?
+    }
+    let start = own.hour.start_of(mut pen.e, raid)?
+    let place = own.hour.unit_province(raid) catch { record.Invalid { why } => fail content.Refused { why } }
+    let source = own.source_text(mut pen, raid)?
+    let is_there = place == .Some(start.province)
+    let line = own.say(if is_there { "raid_is_waiting_at" } else { "raid_is_on_its_way_to" }, [("UNIT", .Text(unit)), ("SOURCE", .Text(source))])?
+    if is_there { return line }
+    let .Some(province) = place else { fail refused("the raid unit's province is not recorded") }
+    let km = kilometres_to_start(own.hour.ways.geometry, start.province, province, own.hour.raids.rules.map_scale)?
+    let distance = own.say("raid_distance_to_starting_point", [("DISTANCE", .Fixed5(km))])?
+    "$line\n$distance"
+}
+/// The game's unit hover measures the direct distance across the map seam, in kilometres.
+fn kilometres_to_start(geometry: content.map.province_geometry.ProvinceGeometry, start: u32, province: u32, scale: i64) -> i64 fails { content.Refused } {
+    let .Some(pixels) = geometry.wrapped_distance(start, province) else { fail refused("no distance from province $province to the raid start in $start") }
+    times(pixels, scale)
+}
+/// Why the raid does not start yet. Nothing for one that could: the game's own line tells of a click.
+priv fn RaidSheet.start_text(sheet: RaidSheet, mut pen: RaidPen) -> Result<str, content.Refused> {
+    let (own, raid) = (sheet.own, sheet.raid)
+    if raid.phase == LAUNCHED || raid.phase == ENDED { return .Ok("") }
+    let tip = map.base.Tooltip.default()
+    let lines: Vec<TipLine> = []
+    if raid.phase == game.values.raids.PHASE_ASSEMBLING { add(mut lines, "tooltip_raid_launch_button_assembling", try own.plain("tooltip_raid_launch_button_assembling")) }
+    if raid.phase == game.values.raids.PHASE_PREPARING {
+        let progress = own.progress_of(mut pen, raid, sheet.scope, sheet.kind) catch { refusal => return .Err(refusal) }
+        add(mut lines, "tooltip_raid_launch_button_preparing", try own.say("tooltip_raid_launch_button_preparing", [("PROGRESS", .Fixed5(progress ?? 0))]))
+    } else {
+        let allowed = own.reasons_of_raid(mut pen, mut lines, raid, sheet.scope, sheet.kind) catch { refusal => return .Err(refusal) }
+        if raid.phase == PREPARED && allowed { return .Ok("") }
+    }
+    tip.line(false, 0, "tooltip_launch_button_disabled", worded(try own.plain("tooltip_launch_button_disabled")))
+    for at in 0..lines.len() { tip.line(false, if at == 0 { 2 } else { 1 }, lines[at].name, lines[at].text) }
+    if !tip.refused.is_empty() { return .Err(refused(std.text.join(tip.refused.keys_cloned(), "; "))) }
+    .Ok(tip.title)
+}
+
+// What it needs
+
+/// The equipment of the raid: what has been gathered, and what it takes.
+priv fn RaidSheet.write_equipment(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen) {
+    let (own, kind) = (sheet.own, sheet.kind)
+    let pool: Result<record.tables.domains.projects.RaidEquipmentRow, content.Refused> = try own.hour.pool_of_raid(sheet.raid)
+    if pool is .Err(refusal) { out.refuse("Raid window: what the raid has gathered: ${refusal.why}.") }
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    for is_additional in [false, true] {
+        match (try own.equipment_order(mut pen, kind, is_additional)) {
+            .Err(refusal) => out.refuse("Raid window: the equipment that the raid needs: ${refusal.why}.")
+            .Ok(order) => for need in order {
+                let needed = amount_in(kind.essential_equipment, need.0).wrapping_add(amount_in(kind.additional_equipment, need.0))
+                let have: Result<i32, content.Refused> = match pool { .Ok(row) => try sheet.gathered(mut pen, row, need.0), .Err(refusal) => .Err(refused(refusal.why)) }
+                entries.push(sheet.equipment_entry(mut out, try sheet.equipment_name(need.0), have, needed))
+            }
+        }
+    }
+    let bombs = kind.nukes.wrapping_add(kind.additional_nukes)
+    if bombs > 0 {
+        let have: Result<i32, content.Refused> = match pool { .Ok(row) => .Ok(row.nukes), .Err(refusal) => .Err(refused(refusal.why)) }
+        entries.push(sheet.equipment_entry(mut out, try own.plain("nukes"), have, bombs))
+    }
+    out.values.put("equipment_list", map.windows.land_combat.host.Widget { entry_template: .Some("raid_equipment_item"), entries })
+}
+/// An alias of the equipment that has a text of its own comes before its name.
+priv fn RaidSheet.equipment_name(sheet: RaidSheet, name: str) -> str fails { content.Refused } {
+    let own = sheet.own
+    if own.hour.equipment.named(name) is .Some(definition) {
+        for alias in definition.aliases {
+            let key = std.text.from_utf8_lossy(alias)
+            if own.desk.texts().get(key) is .Some(_) { return own.plain(key)? }
+        }
+    }
+    own.equipment_name(name)?
+}
+priv fn amount_in(pool: [(str, i32)], name: str) -> i32 { if std.slice.find_index(pool, { need => need.0 == name }) is .Some(at) { pool[at].1 } else { 0 } }
+/// What the raid has of a kind of equipment, a part of one counted as one.
+priv fn RaidSheet.gathered(sheet: RaidSheet, mut pen: RaidPen, pool: record.tables.domains.projects.RaidEquipmentRow, name: str) -> i32 fails { content.Refused } {
+    let token = sheet.own.hour.given.world.token_of(mut pen.e.notes, name) catch { failure => fail refused(failure.message) }
+    let wanted = map.cards.present(token, "raid pool equipment token absent")?
+    if pool.archetype_tokens.find_index({ held => held == wanted }) is .Some(at) { rounded_up(pool.archetype_amounts[at]) } else { 0 }
+}
+@overflow(wrap)
+fn rounded_up(amount: i64) -> i32 { (amount / 100_000).to_i32() + (if amount % 100_000 > 0 { 1 } else { 0 }) }
+priv fn RaidSheet.equipment_entry(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, name: Result<str, content.Refused>, have: Result<i32, content.Refused>, needed: i32) -> map.windows.land_combat.host.Entry {
+    let values = map.windows.land_combat.host.Values.new()
+    out.bind_in(mut values, "name", .Text(match name { .Ok(own) => try sheet.desk.words.checked(own), .Err(refusal) => .Err(refused("Raid window: an equipment has no name: ${refusal.why}.")) }))
+    out.bind_in(mut values, "current_amount", .Text(match have { .Ok(own) => .Ok("$own"), .Err(refusal) => .Err(refused("Raid window: the amount of an equipment is hidden: ${refusal.why}.")) }))
+    values.set_text("required_amount", "$needed")
+    map.windows.land_combat.host.Entry { values }
+}
+
+// How likely it succeeds
+
+/// The chance of success and the risk of a critical failure for a low, a medium and a high risk.
+@derive(Copy, Eq)
+struct RaidOdds { success: [i64; 3], disaster: [i64; 3], capped: [bool; 3] = [false, false, false] }
+/// `success` and `disaster` are the sums of the two formulas, `risks` what each risk adds to them.
+@overflow(wrap)
+fn RaidOdds.of(success: i64, disaster: i64, risks: [[i64; 2]; 3]) -> RaidOdds {
+    let out = RaidOdds { success: [0, 0, 0], disaster: [0, 0, 0] }
+    for at in 0u64..3 {
+        out.disaster[at] = std.num.clamp(disaster, 0, 100_000) + risks[at][1]
+        let chance = std.num.clamp(success, 0, 100_000) + risks[at][0]
+        out.success[at] = if chance < 0 { 0 } else { std.num.min(chance, 100_000 - out.disaster[at]) }
+        out.capped[at] = out.success[at] < chance
+    }
+    out
+}
+/// A number that is the same whatever risk was chosen is known.
+fn known_of(amounts: [i64; 3]) -> Option<i64> { if amounts[0] == amounts[1] && amounts[1] == amounts[2] { .Some(amounts[0]) } else { .None } }
+
+/// The game's five words for a chance.
+priv const LEVELS: [str; 5] = ["VERY_LOW", "LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+@overflow(wrap)
+fn level_of(chance: i64) -> u64 { std.num.clamp(chance * 5 / 100_000, 0, 4).to_u64() }
+
+priv fn RaidSheet.write_odds(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen) {
+    let (own, kind) = (sheet.own, sheet.kind)
+    let paths = ["success_chance_text", "success_chance_percent_text"]
+    let (good, bad): (view content.raids.tooltips.Formula, view content.raids.tooltips.Formula) = (kind.tooltip.success, kind.shown.disaster)
+    let (parts, dangers) = (own.parts_of(mut pen, sheet.raid, sheet.scope, good), own.parts_of(mut pen, sheet.raid, sheet.scope, bad))
+    let odds = sheet.odds_of(sum_of_parts(good, parts), sum_of_parts(bad, dangers)) catch { refusal => {
+        for path in paths { sheet.text(mut out, path, .Err(refused(refusal.why))) }
+        sheet.text(mut out, "disaster_risk_text", .Err(refused(refusal.why)))
+        return
+    } }
+    // With the risk that the player has chosen these would be one number each. It is not recorded, so the window says so and the hover tells all three.
+    if known_of(odds.success) is .Some(chance) {
+        sheet.text(mut out, paths[0], try own.plain("RAID_SUCCESS_CHANCE_LEVEL_${LEVELS[level_of(chance)]}"))
+        sheet.text(mut out, paths[1], try own.chance_text(chance))
+    } else {
+        sheet.missing(mut out, paths[0], "the chance of success, which hangs on the risk,")
+        sheet.text(mut out, paths[1], try sheet.range_text(odds.success))
+    }
+    // The box begins where the picture of the danger stands, and a range is wider than the one number of the game.
+    if known_of(odds.disaster) is .Some(danger) { sheet.text(mut out, "disaster_risk_text", try own.say("raid_disaster_risk_value", [("VAL", .Fixed5(danger))])) } else {
+        sheet.text(mut out, "disaster_risk_text", try sheet.danger_range(odds.disaster))
+        out.values.change("disaster_risk_text", { mut text => text.offset = [RANGE_SHIFT, 0.0] })
+        out.refuse("Raid window: the risk of a critical failure hangs on the risk that was chosen, which is not recorded: the window shows from where to where it can go.")
+    }
+    let better = try sheet.better_text(good, parts)
+    if better is .Err(refusal) { out.refuse("Raid window: what would better the chance: ${refusal.why}.") }
+    sheet.hover_with(mut out, ["success_chance_text", "success_chance_percent_text", "success_chance"], try sheet.chance_hover(good, parts, odds), better.ok() ?? "")
+    sheet.hover(mut out, ["disaster_risk_text", "disaster_icon"], try sheet.danger_hover(bad, dangers, odds))
+}
+priv fn RaidSheet.odds_of(sheet: RaidSheet, success: Result<i64, str>, disaster: Result<i64, str>) -> RaidOdds fails { content.Refused } {
+    let kind = sheet.kind
+    if kind.tooltip.refused is .Some(why) { fail refused(why) }
+    if kind.shown.refused is .Some(why) { fail refused(why) }
+    RaidOdds.of(map.cards.lent(success)?.to_owned(), map.cards.lent(disaster)?.to_owned(), map.cards.lent(sheet.own.rules.risks)?.to_owned())
+}
+/// A chance in the colour of its level.
+priv fn RaidDesk.chance_text(own: RaidDesk, chance: i64) -> str fails { content.Refused } { own.say("RAID_SUCCESS_CHANCE_VALUE_${LEVELS[level_of(chance)]}", [("VAL", .Fixed5(chance))])? }
+/// The least and the most that the chance can be.
+priv fn RaidSheet.range_text(sheet: RaidSheet, amounts: [i64; 3]) -> str fails { content.Refused } {
+    let (least, most) = bounds(amounts)
+    "${sheet.own.chance_text(least)?} - ${sheet.own.chance_text(most)?}"
+}
+priv const RANGE_SHIFT: f32 = 6.0
+/// `0-25%`
+priv fn RaidSheet.danger_range(sheet: RaidSheet, amounts: [i64; 3]) -> str fails { content.Refused } {
+    let (least, most) = bounds(amounts)
+    let (low, high) = (sheet.own.say("raid_disaster_risk_value", [("VAL", .Fixed5(least))])?, sheet.own.say("raid_disaster_risk_value", [("VAL", .Fixed5(most))])?)
+    "${low.replace("%", "")}-$high"
+}
+fn bounds(amounts: [i64; 3]) -> (i64, i64) { (std.num.min(amounts[0], std.num.min(amounts[1], amounts[2])), std.num.max(amounts[0], std.num.max(amounts[1], amounts[2]))) }
+/// `Low: 45%`, a line for each risk.
+priv fn RaidSheet.by_risk(sheet: RaidSheet, odds: RaidOdds, success: bool) -> str fails { content.Refused } {
+    let out: Vec<str> = []
+    for at in 0u64..3 {
+        let amount = if success { sheet.own.chance_text(odds.success[at])? } else { sheet.own.say("raid_disaster_risk_value", [("VAL", .Fixed5(odds.disaster[at]))])? }
+        out.push("${sheet.own.plain("RISK_TAKING_HEADER")?} (${sheet.own.plain(RISK_NAMES[at])?}): $amount")
+        if success && odds.capped[at] { out.push(sheet.own.say("tooltip_success_chance_capped_by_risk", [("RISK", .Fixed5(odds.disaster[at]))])?) }
+    }
+    std.text.join(out, "\n")
+}
+/// The base and everything that the unit, the target and the defender change, with the chance for each risk in the place of the one that was taken.
+priv fn RaidSheet.chance_hover(sheet: RaidSheet, formula: content.raids.tooltips.Formula, parts: [ChancePart], odds: RaidOdds) -> str fails { content.Refused } {
+    let base = sheet.own.say("tooltip_success_chance_base", [("VAL", .Fixed5(formula.base))])?
+    let changes = sheet.changes_text(formula, parts)?
+    "${sheet.by_risk(odds, true)?}\n\n$base${if changes.is_empty() { "" } else { "\n$changes" }}"
+}
+priv fn RaidSheet.danger_hover(sheet: RaidSheet, formula: content.raids.tooltips.Formula, parts: [ChancePart], odds: RaidOdds) -> str fails { content.Refused } {
+    let base = sheet.own.say("tooltip_success_chance_risk", [("VAL", .Fixed5(formula.base))])?
+    let changes = sheet.changes_text(formula, parts)?
+    let about = sheet.own.plain("tooltip_raid_disaster_description")?
+    "${sheet.by_risk(odds, false)?}\n\n$base${if changes.is_empty() { "" } else { "\n$changes" }}\n\n$about"
+}
+/// What each modifier adds, the greatest first; what the defender alone can change stands together in the last line. One that adds nothing says nothing.
+@overflow(wrap)
+priv fn RaidSheet.changes_text(sheet: RaidSheet, formula: content.raids.tooltips.Formula, parts: [ChancePart]) -> str fails { content.Refused } {
+    let limits = map.cards.lent(sheet.own.rules.thresholds)?.to_owned()
+    let listed: Vec<(i64, u64)> = []
+    let defence: i64 = 0
+    for at in 0..parts.len() {
+        let value = map.cards.lent(parts[at].value)?.to_owned()
+        if value == 0 { continue }
+        if parts[at].input.can_be_countered == .Ok(true) && !both_change(formula.modifiers[at].name) { defence = defence + value } else { listed.push((value, at)) }
+    }
+    listed.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = []
+    for (value, at) in listed {
+        let name = sheet.modifier_name(formula.modifiers[at].name, value)?
+        out.push(sheet.change_line(name, value, limits)?)
+    }
+    if defence != 0 { out.push(sheet.change_line(sheet.own.plain("success_modifier_enemy_defense_aggregate")?, defence, limits)?) }
+    std.text.join(out, "\n")
+}
+priv fn RaidSheet.change_line(sheet: RaidSheet, name: str, value: i64, limits: [i64; 2]) -> str fails { content.Refused } {
+    let amount = sheet.own.effect_text(value, limits)?
+    sheet.own.say("TOOLTIP_SUCCESS_CHANCE_MODIFIER", [("VAL", .Text(amount)), ("MODIFIER", .Text(name.clone()))])?
+}
+/// The two modifiers that either side can change: the game has words for both.
+fn both_change(name: str) -> bool { name is "air_superiority" | "resistance" }
+/// Whether the country that raids can better it: besides those two, by learning more of the target.
+fn actor_changes(name: str) -> bool { both_change(name) || name == "intel" }
+/// What the country could do for a better chance. Empty: everything that it can change is at its best.
+priv fn RaidSheet.better_text(sheet: RaidSheet, formula: content.raids.tooltips.Formula, parts: [ChancePart]) -> str fails { content.Refused } {
+    let limits = map.cards.lent(sheet.own.rules.thresholds)?.to_owned()
+    let out: Vec<str> = []
+    for at in 0..parts.len() {
+        let modifier: view content.raids.tooltips.Modifier = formula.modifiers[at]
+        if !actor_changes(modifier.name) || parts[at].input.skips == .Ok(true) { continue }
+        let value = map.cards.lent(parts[at].value)?.to_owned()
+        if value == std.num.max(modifier.weight, modifier.start_weight) { continue }
+        out.push(sheet.own.improvement_text(modifier, map.cards.lent(parts[at].input.raw)?.to_owned(), value, limits)?)
+    }
+    if out.is_empty() { return "" }
+    "${sheet.own.plain("tooltip_raid_success_chance_improvement_header")?}\n${std.text.join(out, "\n")}"
+}
+/// A modifier has another name where it takes away.
+priv fn RaidSheet.modifier_name(sheet: RaidSheet, name: str, value: i64) -> str fails { content.Refused } {
+    let worse = "success_modifier_${name}_negative"
+    sheet.own.plain(if value < 0 && sheet.own.desk.texts().get(worse) is .Some(_) { worse } else { "success_modifier_$name" })?
+}
+/// What each risk changes.
+priv fn RaidSheet.risk_text(sheet: RaidSheet) -> Result<str, content.Refused> { try sheet.risk_lines() }
+priv fn RaidSheet.risk_lines(sheet: RaidSheet) -> str fails { content.Refused } {
+    let own = sheet.own
+    let (risks, limits) = (map.cards.lent(own.rules.risks)?.to_owned(), map.cards.lent(own.rules.thresholds)?.to_owned())
+    let out = own.plain("tooltip_risk_taking_description")?
+    for at in 0u64..3 {
+        let name = own.plain(RISK_NAMES[at])?
+        let head = own.say("tooltip_risk_taking_header", [("SETTING", .Text(name))])?
+        let better = own.say("tooltip_risk_taking_effect_success", [("VAL", .Text(own.effect_text(risks[at][0], limits)?))])?
+        let worse = own.say("tooltip_risk_taking_effect_disaster", [("VAL", .Fixed5(risks[at][1]))])?
+        out = "$out\n\n$head\n$better\n$worse"
+    }
+    out
+}
+
+// What is known of the target
+
+priv const INTEL_SOURCES: [str; 4] = ["raid_target_intel_from_civilian_intel", "raid_target_intel_from_army_intel", "raid_target_intel_from_navy_intel", "raid_target_intel_from_airforce_intel"]
+priv const INTEL_LINES: [str; 5] = [
+    "raid_target_intel_from_network_strength", "raid_target_intel_from_controlled_neighbour_states", "raid_target_intel_from_air_superiority", "raid_target_intel_from_decryption"
+    "raid_target_intel_from_enemy_counter_intel"
+]
+priv fn RaidSheet.write_intel(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen) {
+    let known = sheet.intel_of(mut pen) catch { refusal => {
+        sheet.text(mut out, "intel_level", .Err(refused(refusal.why)))
+        return
+    } }
+    let whole: i64 = 0
+    for one in known { whole = whole.wrapping_add(one.0) }
+    sheet.text(mut out, "intel_level", try sheet.own.say("raid_intel_level", [("AMOUNT", .Fixed5(whole))]))
+    sheet.hover(mut out, ["intel_level"], try sheet.intel_hover(whole, known))
+}
+/// What each source gives, with the key of its line.
+priv fn RaidSheet.intel_of(sheet: RaidSheet, mut pen: RaidPen) -> Vec<(i64, str)> fails { content.Refused } {
+    let rules = map.cards.lent(sheet.own.rules.target)?.to_owned()
+    let .Some((terms, lane)) = sheet.own.intel_terms(mut pen, sheet.scope, sheet.raid.parent_slot)? else { return [] }
+    let amounts = intel_amounts(terms, lane, rules)
+    let out: Vec<(i64, str)> = [(amounts[0], INTEL_SOURCES[lane].clone())]
+    for at in 0..INTEL_LINES.len() { out.push((amounts[at + 1], INTEL_LINES[at].clone())) }
+    out
+}
+/// The greatest first; a source that gives nothing is left out.
+priv fn RaidSheet.intel_hover(sheet: RaidSheet, whole: i64, known: Vec<(i64, str)>) -> str fails { content.Refused } {
+    let listed = known.clone()
+    listed.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = [sheet.own.say("raid_intel_tooltip_header", [("AMOUNT", .Fixed5(whole))])?]
+    for one in listed { if one.0 != 0 { out.push(sheet.own.say(one.1, [("AMOUNT", .Fixed5(one.0))])?) } }
+    std.text.join(out, "\n")
+}

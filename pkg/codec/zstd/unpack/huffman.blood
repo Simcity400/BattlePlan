@@ -1,0 +1,146 @@
+/// Huffman literal streams. Positions are absolute in `input`, whose first 8 bytes are always
+/// headers, so a stream can be read to its last bit without a separate slow tail.
+namespace codec.zstd.unpack
+
+/// Bit window over a backward stream: `k` holds the unread bits at its top and a marker one below
+/// them, so its trailing zeros count the bits used of the 8 bytes at `p`.
+@derive(Copy)
+priv struct Win { k: u64, p: u64 }
+
+@inline
+@overflow(wrap)
+priv fn win_open(input: [u8], beg: u64, fin: u64) -> Win fails { Error } {
+    if fin > input.len() || fin <= beg || fin < 8 { fail .Corrupt }
+    let last: u64 = input[fin - 1].to_u64()
+    if last == 0 { fail .Corrupt }
+    let p: u64 = fin - 8
+    Win { k: (std.bytes.load_u64_le(input, p) | 1) << ((last.leading_zeros() - 55) & 63), p: p }
+}
+
+/// Reads one stream that fills `dst` and must end exactly at `beg`.
+@inline(never)
+@overflow(wrap)
+priv fn huff_one(input: [u8], beg: u64, fin: u64, tbl: [u16; 2064], log: u64, mut dst: [u8]) fails { Error } {
+    let w: Win = win_open(input, beg, fin)?
+    if input.len() < 8 || (log != 9 && log != 11) { fail .Corrupt }
+    let top: u64 = 53 | (11 - log)
+    let lim: u64 = input.len() - 8
+    let end: u64 = dst.len()
+    let k: u64 = w.k
+    let p: u64 = w.p
+    let at: u64 = 0
+    while at < end {
+        let t: u64 = k.trailing_zeros()
+        p = p - (t >> 3)
+        if p > lim { fail .Corrupt }
+        k = (std.bytes.load_u64_le(input, p) | 1) << (t & 7)
+        if at + 5 <= end {
+            let a: u64 = tbl[k >> top].to_u64(); k = k << (a & 63); dst[at] = (a >> 8).to_u8()
+            let b: u64 = tbl[k >> top].to_u64(); k = k << (b & 63); dst[at + 1] = (b >> 8).to_u8()
+            let c: u64 = tbl[k >> top].to_u64(); k = k << (c & 63); dst[at + 2] = (c >> 8).to_u8()
+            let d: u64 = tbl[k >> top].to_u64(); k = k << (d & 63); dst[at + 3] = (d >> 8).to_u8()
+            let e: u64 = tbl[k >> top].to_u64(); k = k << (e & 63); dst[at + 4] = (e >> 8).to_u8()
+            at = at + 5
+        } else {
+            while at < end { let e: u64 = tbl[k >> top].to_u64(); k = k << (e & 63); dst[at] = (e >> 8).to_u8(); at = at + 1 }
+        }
+    }
+    if p * 8 + 64 - k.trailing_zeros() != beg * 8 { fail .Corrupt }
+}
+
+/// Four streams of one literals section part-way through. `done` symbols of each are written.
+@derive(Copy)
+priv struct Four { b1: u64, b2: u64, b3: u64, b4: u64, k1: u64, k2: u64, k3: u64, k4: u64, p1: u64, p2: u64, p3: u64, p4: u64, done: u64, size: u64 }
+
+@overflow(wrap)
+priv fn four_open(input: [u8], b1: u64, b2: u64, b3: u64, b4: u64, fin: u64, size: u64) -> Four fails { Error } {
+    if size < 6 || size > 131072 || ((size + 3) >> 2) * 3 > size { fail .Corrupt }
+    let w1: Win = win_open(input, b1, b2)?
+    let w2: Win = win_open(input, b2, b3)?
+    let w3: Win = win_open(input, b3, b4)?
+    let w4: Win = win_open(input, b4, fin)?
+    Four { b1: b1, b2: b2, b3: b3, b4: b4, k1: w1.k, k2: w2.k, k3: w3.k, k4: w4.k, p1: w1.p, p2: w2.p, p3: w3.p, p4: w4.p, done: 0, size: size }
+}
+
+/// Decodes what `four_run` leaves, at most 5 symbols of the last stream and 3 more of the others, and
+/// checks that each stream ends exactly where it must.
+@inline(never)
+@overflow(wrap)
+priv fn four_close(input: [u8], f: Four, tbl: [u16; 2064], log: u64, mut dst: [u8]) fails { Error } {
+    let each: u64 = (f.size + 3) >> 2
+    if input.len() < 8 || (log != 9 && log != 11) || dst.len() != f.size { fail .Corrupt }
+    let top: u64 = 53 | (11 - log)
+    let lim: u64 = input.len() - 8
+    let end: u64 = dst.len()
+    let k1: u64 = f.k1; let k2: u64 = f.k2; let k3: u64 = f.k3; let k4: u64 = f.k4
+    let p1: u64 = f.p1; let p2: u64 = f.p2; let p3: u64 = f.p3; let p4: u64 = f.p4
+    let i: u64 = f.done
+    while i < each {
+        let t1: u64 = k1.trailing_zeros(); let t2: u64 = k2.trailing_zeros(); let t3: u64 = k3.trailing_zeros(); let t4: u64 = k4.trailing_zeros()
+        p1 = p1 - (t1 >> 3); p2 = p2 - (t2 >> 3); p3 = p3 - (t3 >> 3); p4 = p4 - (t4 >> 3)
+        if p1 > lim || p2 > lim || p3 > lim || p4 > lim { fail .Corrupt }
+        k1 = (std.bytes.load_u64_le(input, p1) | 1) << (t1 & 7)
+        k2 = (std.bytes.load_u64_le(input, p2) | 1) << (t2 & 7)
+        k3 = (std.bytes.load_u64_le(input, p3) | 1) << (t3 & 7)
+        k4 = (std.bytes.load_u64_le(input, p4) | 1) << (t4 & 7)
+        let stop: u64 = if each - i < 5 { each } else { i + 5 }
+        while i < stop {
+            let e1: u64 = tbl[k1 >> top].to_u64(); let e2: u64 = tbl[k2 >> top].to_u64(); let e3: u64 = tbl[k3 >> top].to_u64()
+            let o1: u64 = i; let o2: u64 = each + i; let o3: u64 = each * 2 + i; let o4: u64 = each * 3 + i
+            if o1 >= end || o2 >= end || o3 >= end { fail .Corrupt }
+            k1 = k1 << (e1 & 63); dst[o1] = (e1 >> 8).to_u8()
+            k2 = k2 << (e2 & 63); dst[o2] = (e2 >> 8).to_u8()
+            k3 = k3 << (e3 & 63); dst[o3] = (e3 >> 8).to_u8()
+            if o4 < end { let e4: u64 = tbl[k4 >> top].to_u64(); k4 = k4 << (e4 & 63); dst[o4] = (e4 >> 8).to_u8() }
+            i = i + 1
+        }
+    }
+    let ends: bool = p1 * 8 + 64 - k1.trailing_zeros() == f.b1 * 8 && p2 * 8 + 64 - k2.trailing_zeros() == f.b2 * 8 && p3 * 8 + 64 - k3.trailing_zeros() == f.b3 * 8 && p4 * 8 + 64 - k4.trailing_zeros() == f.b4 * 8
+    if !ends { fail .Corrupt }
+}
+
+/// Fills the window of a stream again. False when it would read before the input.
+@inline(always)
+@overflow(wrap)
+priv fn refill(input: [u8], lim: u64, mut k: u64, mut p: u64) -> bool {
+    let t: u64 = k.trailing_zeros()
+    p = p - (t >> 3)
+    if p > lim { return false }
+    k = (std.bytes.load_u64_le(input, p) | 1) << (t & 7)
+    true
+}
+
+/// Decodes until the last stream has too few symbols left for a round: five of 11 bits at most a stream
+/// for each load, or six of 9.
+@overflow(wrap)
+priv fn four_run(input: [u8], tbl: [u16; 2064], log: u64, mut f: Four, mut dst: [u8]) fails { Error } {
+    if input.len() < 8 || dst.len() < 8 || dst.len() != f.size || (log != 9 && log != 11) { fail .Corrupt }
+    let fine: bool = if log == 9 { four_rounds(input, tbl, 6, 55, mut f, mut dst) } else { four_rounds(input, tbl, 5, 53, mut f, mut dst) }
+    if !fine { fail .Corrupt }
+}
+
+/// Rounds of `each` symbols a stream, whose codes are the `64 - top` bits at the top of the windows.
+@inline(always)
+@overflow(wrap)
+priv fn four_rounds(input: [u8], tbl: [u16; 2064], each: u64, top: u64, mut f: Four, mut dst: [u8]) -> bool {
+    if input.len() < 8 || dst.len() < 8 { return false }
+    let lim: u64 = input.len() - 8
+    let dl: u64 = dst.len() - 6
+    let part: u64 = (f.size + 3) >> 2
+    let k1: u64 = f.k1; let k2: u64 = f.k2; let k3: u64 = f.k3; let k4: u64 = f.k4
+    let p1: u64 = f.p1; let p2: u64 = f.p2; let p3: u64 = f.p3; let p4: u64 = f.p4
+    let o1: u64 = f.done; let o2: u64 = part + f.done; let o3: u64 = part * 2 + f.done; let o4: u64 = part * 3 + f.done
+    loop {
+        if o1 > dl || o2 > dl || o3 > dl || o4 > dl { break }
+        if !refill(input, lim, mut k1, mut p1) || !refill(input, lim, mut k2, mut p2) || !refill(input, lim, mut k3, mut p3) || !refill(input, lim, mut k4, mut p4) { return false }
+        for i: u64 in 0..each {
+            let e1: u64 = tbl[k1 >> top].to_u64(); k1 = k1 << (e1 & 63); dst[o1 + i] = (e1 >> 8).to_u8()
+            let e2: u64 = tbl[k2 >> top].to_u64(); k2 = k2 << (e2 & 63); dst[o2 + i] = (e2 >> 8).to_u8()
+            let e3: u64 = tbl[k3 >> top].to_u64(); k3 = k3 << (e3 & 63); dst[o3 + i] = (e3 >> 8).to_u8()
+            let e4: u64 = tbl[k4 >> top].to_u64(); k4 = k4 << (e4 & 63); dst[o4 + i] = (e4 >> 8).to_u8()
+        }
+        o1 = o1 + each; o2 = o2 + each; o3 = o3 + each; o4 = o4 + each
+    }
+    f.k1 = k1; f.k2 = k2; f.k3 = k3; f.k4 = k4; f.p1 = p1; f.p2 = p2; f.p3 = p3; f.p4 = p4; f.done = o1
+    true
+}

@@ -1,0 +1,28 @@
+/// The routes that the convoys take, as origins and clients name them.
+namespace collector.projects.resources
+
+/// A route, where it lies, and whether goods of the market travel on it: then the states at both ends are recorded too.
+@derive(Copy, Eq)
+struct Way { key: engine.production.RouteKey, address: u64, is_market: bool }
+
+/// Every route that an origin or a client names, each once, by country, class and number. Refused when a key names two.
+fn all_ways(map: engine.production.ResourceMapOutputs) -> Vec<Way> fails { engine.memory.Refused } {
+    let named: Vec<Way> = Vec.with_capacity(map.origins.len() + map.clients.len())
+    for one in map.origins { named.push(Way { key: engine.production.RouteKey { class: engine.parts.ResourceMap.ORIGIN_ROUTE_CLASS, country: one.country, other: one.state }, address: one.route_address, is_market: false }) }
+    for one in map.clients { named.push(Way { key: one.route, address: one.route_address, is_market: one.category == engine.parts.ResourceMap.MARKET }) }
+    named.sort_by { a, b => a.key.country.cmp(b.key.country).then(a.key.class.cmp(b.key.class)).then(a.key.other.cmp(b.key.other)).then(a.address.cmp(b.address)) }
+    let ways: Vec<Way> = Vec.with_capacity(named.len())
+    for one in named {
+        let last = ways.len()
+        if last > 0 && ways[last - 1].key == one.key {
+            if ways[last - 1].address != one.address { fail engine.memory.Refused { why: "one trade route key names two routes" } }
+            ways[last - 1].is_market = ways[last - 1].is_market || one.is_market
+            continue
+        }
+        ways.push(one)
+    }
+    ways
+}
+
+/// Some routes with their ways, which lie one behind the other in `path`.
+struct Routes { rows: Vec<engine.production.RouteRow>, path: Vec<u32> }

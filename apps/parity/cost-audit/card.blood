@@ -1,0 +1,117 @@
+/// Piece 4: filling the card's ring (wgpu.Ring + draw.Frame + draw.card.Store.update + Picture.draw + Frame.send).
+/// Runs against the real GPU card (`tools/blood.py ticket card -- ...`).
+namespace parity.cost_audit
+
+pub fn bench_card(clock: Clock) needs { sys.process.Native, std.sys.Stdio, wgpu.Gpu, std.Unsafe, std.tasks.Tasks, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault, draw.card.Refused } {
+    let adapter = std.sys.Env.var("WGPU_ADAPTER_NAME") ?? ""
+    let card = wgpu.Card.open(wgpu.CardAsk { adapter })?
+    defer wgpu.Card.close(move card)
+    let _ = try std.sys.Stdio.write_out("card: ${card.about.name}\n")
+
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+
+    let dst = card.new_buffer(wgpu.BufferAsk { label: "audit dst", size: 65536, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST })?
+    defer dst.release()
+    let payload: Vec<f32> = [i.to_f32() for i in 0u64..16384]
+    let chunk: Vec<f32> = [i.to_f32() for i in 0u64..1024]
+
+    // 4a: Ring.take + Piece.write (64 KiB) + Encoder.copy_span + Ring.send_one
+    measure(clock, "4a ring fill 64 KiB + send_one", 8) { _ =>
+        let piece = ring.take(card, 65536) catch { _ => return 0 }
+        let span = piece.write { mut part => part.put_floats(payload) }
+        let enc = card.encoder()
+        enc.copy_span(span, dst, 0)
+        let cmd = enc.finish() catch { _ => { ring.give_back(move piece); return 0 } }
+        let _ = try ring.send_one(mut card, move piece, move cmd)
+        span.len
+    }
+
+    // 4b: draw.Frame.write_floats (16 writes x 4 KiB = 64 KiB) + Frame.send
+    measure(clock, "4b draw.Frame 16x4 KiB + Frame.send", 8) { _ =>
+        for k in 0u64..16 {
+            let _ = try frame.write_floats(card, mut ring, dst, k * 4096, chunk)
+        }
+        let _ = try frame.send(mut card, mut ring)
+        65536
+    }
+
+    // 4c & 4d: draw.card.Store.update + Picture.draw + Frame.send on realistic 40-row table sheets!
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let picture = draw.card.Picture.open(card, store, 1920, 1080)?
+    defer draw.card.Picture.close(move picture)
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    let cx = widget.core.Cx { tokens, styles, drawings }
+
+    let ids: Vec<draw.card.SheetId> = []
+    let steps: Vec<draw.card.Step> = []
+    let tables: Vec<widget.table.Table> = []
+    let givens: Vec<widget.core.WidgetGiven> = []
+    let base_m = make_table_40(BEGIN, 0, 0)
+    let alt_m = make_table_40(BEGIN + 1, 1, 1)
+
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.icons.Atlas.Empty(), value.missing.Met.Nowhere } {
+        for k in 0u64..10 {
+            let rect = draw.marks.Rect.from_size((k % 3).to_f32() * 620.0 + 20.0, (k / 3).to_f32() * 340.0 + 20.0, 600.0, 320.0)
+            let id = store.add(draw.card.Placement { rect })?
+            ids.push(id)
+            steps.push(.Sheet { id, cut: draw.Area.of(0, 0, 1920, 1080), behind: .Ground })
+            let t = widget.table.Table.new()
+            let g = make_table_given(600.0, 320.0)
+            t.show(widget.table.Source { model: base_m.clone() })
+            t.tell(mut g)
+            let _ = t.build(g, SOFT, cx, design)
+            store.update(card, mut ring, mut frame, id, mut t.widget.kept.sheet, text)?
+            tables.push(move t)
+            givens.push(move g)
+        }
+    }
+    let ground = draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x161922))
+    let drawing = draw.card.Drawing { ground, glass: false, clock: 0.0 }
+    let _ = picture.draw(card, mut ring, mut frame, mut store, drawing, steps, [], { _, _, _, _ => {} })?
+    let _ = frame.send(mut card, mut ring)?
+
+    // 4c: Picture.draw + Frame.send when nothing changed (still frame)
+    measure(clock, "4c d2 10 sheets still frame (draw+send)", 32) { turn =>
+        drawing.clock = turn.to_f64() * 0.016
+        let drew = picture.draw(card, mut ring, mut frame, mut store, drawing, steps, [], { _, _, _, _ => {} }) catch { _ => false }
+        let _ = try frame.send(mut card, mut ring)
+        if drew { 1 } else { 0 }
+    }
+
+    // 4d: Store.update + Picture.draw + Frame.send when 1 of 10 sheets has 1/20 figures changed
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.icons.Atlas.Empty(), value.missing.Met.Nowhere } {
+        measure(clock, "4d d2 1 sheet changed (update+draw+send)", 8) { turn =>
+            let m = if turn % 2 == 0 { alt_m.clone() } else { base_m.clone() }
+            m.hour = BEGIN + turn.to_i32()
+            tables[0].show(widget.table.Source { model: move m })
+            tables[0].tell(mut givens[0])
+            let gone = tables[0].build(givens[0], SOFT, cx, design)
+            let _ = move gone
+            store.update(card, mut ring, mut frame, ids[0], mut tables[0].widget.kept.sheet, text) catch { _ => {} }
+            let drew = picture.draw(card, mut ring, mut frame, mut store, drawing, steps, [], { _, _, _, _ => {} }) catch { _ => false }
+            let _ = try frame.send(mut card, mut ring)
+            if drew { 1 } else { 0 }
+        }
+
+        // 4e: Only Store.update + Picture.draw + Frame.send (sheet already marked dirty via set_fraction)
+        measure(clock, "4e d2 10 sheets fraction change (update+draw+send)", 8) { turn =>
+            let frac = (turn % 100).to_f32() / 100.0
+            for k in 0u64..10 {
+                tables[k].widget.kept.sheet.set_fraction(frac)
+                store.update(card, mut ring, mut frame, ids[k], mut tables[k].widget.kept.sheet, text) catch { _ => {} }
+            }
+            let drew = picture.draw(card, mut ring, mut frame, mut store, drawing, steps, [], { _, _, _, _ => {} }) catch { _ => false }
+            let _ = try frame.send(mut card, mut ring)
+            if drew { 1 } else { 0 }
+        }
+    }
+}

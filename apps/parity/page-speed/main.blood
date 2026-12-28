@@ -1,0 +1,138 @@
+/// Every chart that a page draws over time, as figures: so two programs, one from before a change and one from after it, are held against each other by what they print.
+///
+///     RECORDING GAME USER CACHE HOURS [planted] [DATASET ..]
+///
+/// `CHART|dataset|hour|lines|digest`: the lines of a dataset (none named: all that have any) over the whole campaign on 512 points, at so many hours spread over it. The digest is over every
+/// step of every line, what is known of each step, and each hour behind the last whole step, with the words of every reason; not over the order in which lines or reasons came.
+///
+/// `COUNTRY|dataset|hour|countries|figures|DIFFER`: where a chart can be drawn for one country alone (`Dataset.draws_countries`): the chart of each country that has a line against that country's
+/// lines in the chart of all. `COST|dataset|ms all|ms one`: processor time of the chart of all countries and of the one with the most lines, at the last hour.
+///
+/// `planted`: a figure of each chart is moved by one, so every line has to be another and every country has to differ. It ends with 1 when a country differs.
+namespace parity_page_speed
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native }
+priv const USAGE: str = "RECORDING GAME USER CACHE HOURS [planted] [DATASET ..]"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 5 { fail failed(USAGE) }
+        let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, lua.Native, sys.maths.C, sys.maths.C64 } { told(args[0], places, args[4], args[5..])? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+priv fn told(path: str, places: content.layers.ResolveOptions, hours: str, names: [str]) needs { Reads } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    let done = try told_with(mut own, places, hours, names)
+    own.close()
+    done?
+}
+priv fn told_with(mut own: campaign.open.Campaign, places: content.layers.ResolveOptions, hours: str, names: [str]) needs { Reads } fails { Failed } {
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+    let count = std.num.parse_u64(hours) catch { _ => fail failed("HOURS is no number: $hours") }
+    let is_planted = names.len() > 0 && names[0] == "planted"
+    let named: [str] = if is_planted { names[1..] } else { names }
+    let datasets: Vec<facts.all.Dataset> = [dataset for dataset in facts.all.every_dataset() if named.is_empty() || std.slice.any(named, { name => name == dataset.descriptor().name })]
+    let .Some(records) = own.records() else { fail failed("the recording names no session") }
+    let session = records.to_owned()
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    // A hand of its own on the file, as the keeper has it.
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let history = own.lines[line].clone()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let files = campaign.content.Files.open(beside.recording, session, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
+    let (book, kept) = (campaign.content.NameBook.new(), record.hour.Kept.nothing())
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, kept, history, stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let differ: u64 = 0
+    for dataset in datasets {
+        differ += provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } { charted(mut own, line, dataset, count, is_planted)? }
+    }
+    if differ > 0 { fail failed("$differ figures differ") }
+}
+priv fn asked(dataset: facts.all.Dataset, which: facts.kit.Which) -> facts.all.Questions { facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 512 }, which: which.clone() }] } }
+priv fn drawn(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, which: facts.kit.Which) -> (facts.all.Answers, u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (cpu, out) = (sys.process.process_ns(), facts.all.Answers.nothing())
+    own.answers(line, hour, asked(dataset, which), mut out) catch { why => fail failed(why.text()) }
+    (out, (sys.process.process_ns() - cpu) / 1_000_000)
+}
+/// How many figures of its countries differ.
+priv fn charted(mut own: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, count: u64, is_planted: bool) -> u64 needs { Reads, facts.kit.Content } fails { Failed } {
+    if dataset.over_time([], .All) is .Never || (try own.prepare([dataset])) is .Err(_) { return 0 }
+    let descriptor = dataset.descriptor()
+    let name = if descriptor.choices.is_empty() { descriptor.name.clone() } else { "${descriptor.name}?${descriptor.choices}" }
+    let (began, ended, all): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
+    for step in 1..=count {
+        let hour = (began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32()
+        let (out, ms) = drawn(own, line, hour, dataset, .All)?
+        let words = words_of(out.charts[0].lines, .None, is_planted)
+        let digest = std.bytes.load_u64_le(std.hash.blake3(std.bytes.of_str(std.text.join(words, "\n"))), 0)
+        say("CHART|$name|$hour|${words.len()}|$digest")?
+        if !dataset.draws_countries() { continue }
+        let slots = slots_of(out.charts[0].lines)
+        let (figures, differ, most): (u64, u64, (u64, u32)) = (0, 0, (0, 0))
+        for slot in slots {
+            let whole = words_of(out.charts[0].lines, .Some(slot), false)
+            let (alone, _) = drawn(own, line, hour, dataset, facts.kit.Which.countries([slot]))?
+            let own_words = words_of(alone.charts[0].lines, .Some(slot), is_planted)
+            figures += whole.len()
+            if whole.len() > most.0 { most = (whole.len(), slot) }
+            if own_words.len() != whole.len() { differ += 1; say("DIFFERS|$name|$hour|$slot|${whole.len()} figures, alone ${own_words.len()}")?; continue }
+            for at in 0..whole.len() { if whole[at] != own_words[at] { differ += 1; if differ < 4 { say("DIFFERS|$name|$hour|$slot|${whole[at]}|${own_words[at]}")? } } }
+        }
+        say("COUNTRY|$name|$hour|${slots.len()}|$figures|$differ")?
+        all += differ
+        if step == count { let (_, one) = drawn(own, line, hour, dataset, facts.kit.Which.countries([most.1]))?; say("COST|$name|$ms|$one")? }
+    }
+    all
+}
+priv fn slots_of(lines: facts.kit.Lines) -> Vec<u32> {
+    let slots: Vec<u32> = [(key >> 32).to_u32() for key in lines.stepped()]
+    for line in lines.open { slots.push((line.key >> 32).to_u32()) }
+    slots.sort()
+    slots.dedup()
+    // It stands for every country and is told to each.
+    slots.retain({ slot => slot != std.u32.MAX })
+    slots
+}
+/// What the lines say, of one slot or of all, in the order of their keys.
+priv fn words_of(lines: facts.kit.Lines, slot: Option<u32>, is_planted: bool) -> Vec<str> {
+    let words: Vec<str> = ["frame ${lines.frame.first} ${lines.frame.last} ${lines.frame.shift} ${lines.edge} ${lines.steps}"]
+    for step in 0..lines.steps {
+        let own = lines.cover(step)
+        words.push("cover $step ${own.hours.hours} ${own.hours.recorded} ${own.hours.unrecorded} ${own.hours.gap}")
+    }
+    let moved: i64 = if is_planted { 1 } else { 0 }
+    for key in lines.stepped() {
+        if slot is .Some(own) && (key >> 32).to_u32() != own { continue }
+        lines.each_step(key, { step, sum, why => words.push("$key $step ${sum.first + moved} ${sum.last} ${sum.min} ${sum.max} ${reason(lines, why)}") })
+    }
+    let open: Vec<u64> = [at for at in 0..lines.open.len() if (if slot is .Some(own) { (lines.open[at].key >> 32).to_u32() == own } else { true })]
+    for line in open {
+        // A line that shows nothing in any of these hours is none.
+        for hour in lines.edge - 1..=lines.hour {
+            match lines.reading(line, hour) {
+                .Absent => {}
+                .Value(units) => words.push("${lines.open[line].key} at $hour $units")
+                .Missing(why) => words.push("${lines.open[line].key} at $hour missing ${reason(lines, why)}")
+                .AtLeast { units, why } => words.push("${lines.open[line].key} at $hour $units at least ${reason(lines, why)}")
+            }
+        }
+    }
+    words
+}
+priv fn reason(lines: facts.kit.Lines, why: u32) -> str { if why == facts.kit.NO_REASON { "" } else { lines.reasons[why.to_u64()].clone() } }

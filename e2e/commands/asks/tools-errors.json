@@ -1,0 +1,35 @@
+{
+ "about": "Every tool rejects an unknown argument with the complete Rust usage error, including its command-specific hint and nearest choices.",
+ "from": [],
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "schema,library,data,export,session,app,record,dev"]},
+  {"tell": "mcp", "message": {"id": 1, "method": "tools/list", "params": {}}},
+  {"answer": "mcp", "so": [
+   "it.id == 1",
+   "listed = sorted(tool.name for tool in it.result.tools)",
+   "called = []",
+   "server = it.result._meta",
+   "server['io.modelcontextprotocol/serverInfo'].name == 'battleplan'"]},
+  {"for": "tool", "in": [
+   "schema",
+   "library_list",
+   "recording_info", "recording_branches", "recording_edit",
+   "data_datasets", "data_describe", "data_read", "data_export",
+   "render", "export",
+   "session_start", "session_list", "session_stop",
+   "app_open", "app_playback", "app_show", "app_widget", "app_page", "app_settings", "app_map", "app_hover", "app_click", "app_key", "app_type", "app_scroll", "app_drag", "app_wait", "app_resize", "app_state", "app_ui", "app_shot",
+   "record_status", "record_start", "record_stop", "record_settings",
+   "dev_record", "dev_detach", "dev_refresh", "dev_finalize", "dev_inspect", "dev_commands", "dev_features", "dev_clock", "dev_derived", "dev_sizes", "dev_metrics", "dev_oracle", "dev_movement-oracle", "dev_ship-name-witness", "dev_widgets"
+  ], "do": [
+   {"tell": "mcp", "message": {"id": "$(tool)", "method": "tools/call", "params": {"name": "$(tool)", "arguments": {"unknown": true}}}},
+   {"answer": "mcp", "so": [
+    "it == {'jsonrpc': '2.0', 'id': tool, 'result': {'_meta': server, 'resultType': 'complete', 'isError': True, 'content': [{'type': 'text', 'text': it.result.content[0].text}]}}",
+    "called = called + [tool]",
+    "command = tool.replace('_', ' ')",
+    "usage = {'class': 'usage', 'code': 'args.unknown', 'details': {'nearest': []}, 'message': '`' + tool + '` has no argument unknown.', 'hint': '`schema` with command: ' + command.replace(' ', ', ') + ' lists them.'}",
+    "told == {'command': command, 'schemaVersion': 3, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
+  ]},
+  {"check": ["sorted(called) == listed"]},
+  {"close": "mcp"}
+ ]
+}

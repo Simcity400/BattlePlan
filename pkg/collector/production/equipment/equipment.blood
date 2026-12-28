@@ -1,0 +1,161 @@
+/// What every division has and what it asks for to be brought up to date: `DivisionEquipment`, `ArmyUpgradeGroups`, `ArmyUpgradeRequests`, `ArmyUpgradeDeliveries` and `ArmyUpgradeProduced`.
+/// Rust: the middle of `Captured` in `production.rs`, and `division_detail.rs` of `collector-capture`.
+///
+/// In the hours between, a division that is new has its equipment in `NewDivisionEquipment`: that is `collector.workers.divisions.NewDivisions`, whose `begin_day` belongs into the hour in which
+/// this one reads (`Table.DivisionEquipment.should_walk`).
+///
+/// **What it costs a frame.** Due once a day, at 2; else `read` and `tell` look at the clock and return. Then all divisions are read, for each its pool with 32 bytes an entry and its requests. The readers copy
+/// 64 designs at a time and nothing twice, so they run behind the gate themselves, and the divisions are shared among the readers' crew (Rust: two jobs, one for the pools and one for the requests).
+namespace collector.production.equipment
+
+pub struct EquipmentTables {
+    pub divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
+    pub groups: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeGroupRow>
+    pub requests: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeRequestRow>
+    pub deliveries: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeDeliveryRow>
+    pub produced: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeProducedRow>
+}
+
+pub struct Equipment {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// What was read, until it is told. `.None` in an hour in which nothing was due.
+    priv found: Option<Found>
+    priv divisions: collector.projection.Rows<record.tables.domains.economy.DivisionEquipmentRow>
+    priv groups: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeGroupRow>
+    priv requests: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeRequestRow>
+    priv deliveries: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeDeliveryRow>
+    priv produced: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeProducedRow>
+}
+pub fn Equipment.new() -> Equipment {
+    Equipment {
+        withheld: collector.memory.Withheld.nothing(), found: .None, divisions: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), requests: collector.projection.Rows.new()
+        deliveries: collector.projection.Rows.new(), produced: collector.projection.Rows.new()
+    }
+}
+pub fn Equipment.forget(mut equipment: Equipment) {
+    equipment.found = .None
+    equipment.divisions.forget()
+    equipment.groups.forget()
+    equipment.requests.forget()
+    equipment.deliveries.forget()
+    equipment.produced.forget()
+}
+
+/// The rows of the divisions, or of those of one job, and how each table went.
+struct Found {
+    divisions: Vec<engine.equipment.DivisionRow>
+    groups: Vec<engine.research.ArmyUpgradesRow>
+    requests: Vec<engine.research.ArmyUpgradeRequestRow>
+    deliveries: Vec<engine.research.UpgradeDeliveryRow>
+    produced: Vec<engine.research.ProducedRow>
+    /// Why the equipment has no rows, if so, and how the four of the requests went.
+    refusal: Option<str>
+    upgrades: engine.research.ArmyUpgradesOutcomes
+    withheld: collector.memory.Withheld
+}
+/// Nothing yet, or nothing at all for this reason.
+fn Found.none(refusal: Option<str>) -> Found {
+    let upgrades = if refusal is .Some(why) { engine.research.ArmyUpgradesOutcomes.unavailable(why) } else { engine.research.ArmyUpgradesOutcomes { groups: .Rows(0), requests: .Rows(0), deliveries: .Rows(0), produced: .Rows(0) } }
+    Found { divisions: [], groups: [], requests: [], deliveries: [], produced: [], refusal: refusal.clone(), upgrades: move upgrades, withheld: collector.memory.Withheld.nothing() }
+}
+
+fn found_of(sources: [engine.equipment.DivisionSource]) -> Found needs { engine.memory.Game } {
+    let found = Found.none(.None)
+    let withheld = collector.memory.Withheld.nothing()
+    let read = withheld.reading(.DivisionEquipment, { => try engine.equipment.EquipmentVariantPool.walk_divisions(sources, mut found.divisions) })
+    if read is .Err(refused) { found.refusal = .Some(refused.why.clone()) }
+    found.upgrades = withheld.reading(.ArmyUpgradeGroups, { => engine.research.ArmyUpgrades.walk(sources, mut found.groups, mut found.requests, mut found.deliveries, mut found.produced) })
+    found.withheld = move withheld
+    found
+}
+
+/// Puts the next divisions behind these. The first reason counts, in the order of the divisions, as if one had read them all.
+fn Found.add(mut found: Found, move next: Found) {
+    let Found { divisions, groups, requests, deliveries, produced, refusal, upgrades, withheld } = move next
+    found.withheld.add(withheld)
+    if found.refusal.is_none() { found.refusal = refusal.clone() }
+    found.divisions.append_move(move divisions)
+    // Requests that aren't a division's own refuse all four.
+    if found.upgrades.groups is .Unavailable(_) { return }
+    if upgrades.groups is .Unavailable(_) {
+        found.upgrades = move upgrades
+        return
+    }
+    found.groups.append_move(move groups)
+    found.requests.append_move(move requests)
+    found.deliveries.append_move(move deliveries)
+    found.produced.append_move(move produced)
+    found.upgrades.groups = .Rows(found.groups.len())
+    found.upgrades.requests = later(found.upgrades.requests, upgrades.requests, found.requests.len())
+    found.upgrades.deliveries = later(found.upgrades.deliveries, upgrades.deliveries, found.deliveries.len())
+    found.upgrades.produced = later(found.upgrades.produced, upgrades.produced, found.produced.len())
+}
+priv fn later(before: engine.memory.Outcome, next: engine.memory.Outcome, rows: u64) -> engine.memory.Outcome {
+    if before is .Unavailable(why) { return .Unavailable(why.clone()) }
+    if next is .Unavailable(why) { return .Unavailable(why.clone()) }
+    .Rows(rows)
+}
+
+@c_fn("collector_production_equipment")
+fn equipment_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.core.LOCATED.look { found =>
+            provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Vec<engine.equipment.DivisionSource>, Found>(job, { move sources => found_of(sources) }) }
+        } ?? 0
+    }
+}
+
+priv const DUE: record.tables.Table = .DivisionEquipment
+/// A job of the crew reads about so many divisions.
+priv const SHARE: u64 = 128
+
+/// Behind the closed gate. `sources` are all divisions as K5's census found them, by address, handle, template and country, or `census` says why they aren't all: then the five
+/// tables are unavailable with its words, and those of Rust for a census that is cut short ("source census incomplete"). It keeps nothing of the list.
+pub fn Equipment.read(mut equipment: Equipment, at: collector.projection.At, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome) needs { collector.core.Reading, collector.workers.Crews } {
+    equipment.found = .None
+    if !DUE.should_walk(at.hour, at.is_forced) { return }
+    let found = Found.none(why_not(census, sources.len()))
+    if found.refusal.is_none() {
+        let done = collector.production.each_share<Vec<engine.equipment.DivisionSource>, Found>(collector.workers.Crews.production_equipment(), collector.production.stretches_of(sources[..census.count()], SHARE), { move some => found_of(some) })
+        if move done is .Some(parts) { for part in move parts { found.add(move part) } } else { found = Found.none(.Some("division equipment worker unavailable")) }
+    }
+    equipment.found = .Some(move found)
+}
+priv fn why_not(census: engine.memory.Outcome, sources: u64) -> Option<str> {
+    match census {
+        .Rows(count) => if count > sources { .Some("source row count exceeds acquired buffer") } else { .None }
+        .Partial { .. } => .Some("source census incomplete")
+        .Unavailable(why) => .Some(why.clone())
+    }
+}
+
+/// The gate is open again.
+pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At) -> EquipmentTables {
+    let .Some(found) = std.mem.replace(mut equipment.found, .None) else { return EquipmentTables { divisions: .NotRead, groups: .NotRead, requests: .NotRead, deliveries: .NotRead, produced: .NotRead } }
+    let Found { divisions, groups, requests, deliveries, produced, refusal, upgrades, withheld } = move found
+    equipment.withheld.add(withheld)
+    let of_divisions: engine.memory.Outcome = if refusal is .Some(why) { .Unavailable(why.clone()) } else { .Rows(divisions.len()) }
+    let division_rows = [record.tables.domains.economy.DivisionEquipmentRow { division: row.division, ordinal: row.ordinal, template: row.template, country: row.country, variant_handle: row.variant_handle, amount_raw: row.amount_raw } for row in divisions]
+    let group_rows = [record.tables.domains.economy.ArmyUpgradeGroupRow { army: row.army, country: row.country, priority: row.priority } for row in groups]
+    let request_rows = [record.tables.domains.economy.ArmyUpgradeRequestRow { army: row.army, ordinal: row.ordinal, country: row.country, equipment: row.equipment, request_raw: row.request_raw, total_raw: row.total_raw } for row in requests]
+    let delivery_rows = [record.tables.domains.economy.ArmyUpgradeDeliveryRow { army: row.army, ordinal: row.ordinal, country: row.country, status: row.status, progress_raw: row.progress_raw, total_progress_raw: row.total_progress_raw, allow_zero_entries: row.allow_zero_entries } for row in deliveries]
+    let produced_rows = [record.tables.domains.economy.ArmyUpgradeProducedRow { army: row.army, delivery_ordinal: row.delivery_ordinal, ordinal: row.ordinal, country: row.country, equipment: row.equipment, amount_raw: row.amount_raw } for row in produced]
+    EquipmentTables {
+        divisions: equipment.divisions.tell(stretch.at(.DivisionEquipment, at.hour), of_divisions, move division_rows)
+        groups: equipment.groups.tell(stretch.at(.ArmyUpgradeGroups, at.hour), upgrades.groups, move group_rows)
+        requests: equipment.requests.tell(stretch.at(.ArmyUpgradeRequests, at.hour), upgrades.requests, move request_rows)
+        deliveries: equipment.deliveries.tell(stretch.at(.ArmyUpgradeDeliveries, at.hour), upgrades.deliveries, move delivery_rows)
+        produced: equipment.produced.tell(stretch.at(.ArmyUpgradeProduced, at.hour), upgrades.produced, move produced_rows)
+    }
+}
+pub fn Equipment.missed(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> EquipmentTables {
+    equipment.found = .None
+    EquipmentTables {
+        divisions: equipment.divisions.missed(.DivisionEquipment, stretch.at(.DivisionEquipment, at.hour), at.is_forced, why)
+        groups: equipment.groups.missed(.ArmyUpgradeGroups, stretch.at(.ArmyUpgradeGroups, at.hour), at.is_forced, why)
+        requests: equipment.requests.missed(.ArmyUpgradeRequests, stretch.at(.ArmyUpgradeRequests, at.hour), at.is_forced, why)
+        deliveries: equipment.deliveries.missed(.ArmyUpgradeDeliveries, stretch.at(.ArmyUpgradeDeliveries, at.hour), at.is_forced, why)
+        produced: equipment.produced.missed(.ArmyUpgradeProduced, stretch.at(.ArmyUpgradeProduced, at.hour), at.is_forced, why)
+    }
+}

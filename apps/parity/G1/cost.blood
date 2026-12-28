@@ -1,0 +1,270 @@
+/// What steps of the app and the questions of a frame cost while the timeline is dragged: allocations, and the least time of many turns.
+/// `reference/src/cost.rs` measures the Rust app in the same way.
+namespace parity_g1
+
+priv const TURNS: u64 = 30
+priv fn measure(name: str, count: u64, mut app: settings.app.App, run: (mut settings.app.App, u64) -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let (least, allocs, sum, at) = (std.u64.MAX, std.u64.MAX, 0u64, 0u64)
+    for _ in 0..TURNS {
+        let before = std.perf.heap_allocs()
+        let begin = std.sys.Clock.now()
+        sum = 0
+        for _ in 0..count {
+            let more = run(mut app, at)
+            sum = sum.wrapping_add(more)
+            at += 1
+        }
+        let end = std.sys.Clock.now()
+        let after = std.perf.heap_allocs()
+        least = std.num.min(least, end - begin)
+        allocs = std.num.min(allocs, after - before)
+    }
+    std.sys.Stdio.eprintln("$name\t${allocs / count}\t${least / count}\t$sum")
+}
+/// Work without the app: opening and saving. `count` turns are one round.
+priv fn measure_alone(name: str, count: u64, run: () -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let (least, allocs, sum) = (std.u64.MAX, std.u64.MAX, 0u64)
+    for _ in 0..TURNS {
+        let before = std.perf.heap_allocs()
+        let begin = std.sys.Clock.now()
+        sum = 0
+        for _ in 0..count { sum += run() }
+        let end = std.sys.Clock.now()
+        let after = std.perf.heap_allocs()
+        least = std.num.min(least, end - begin)
+        allocs = std.num.min(allocs, after - before)
+    }
+    std.sys.Stdio.eprintln("$name\t${allocs / count}\t${least / count}\t$sum")
+}
+priv fn once(name: str, run: () -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let before = std.perf.heap_allocs()
+    let begin = std.sys.Clock.now()
+    let sum = run()
+    let end = std.sys.Clock.now()
+    let after = std.perf.heap_allocs()
+    std.sys.Stdio.eprintln("first $name\t${after - before}\t${end - begin}\t$sum")
+}
+priv fn reads<T: settings.machine.Document + game.json.Serde>(text: str) -> u64 { one(settings.machine.restored<T>(text) is .Read(_)) }
+priv fn one(yes: bool) -> u64 { if yes { 1 } else { 0 } }
+priv fn did(mut app: settings.app.App, event: settings.app.AppEvent) -> u64 { one((try app.step(event)).is_ok()) }
+priv fn drag(at: u64) -> settings.app.AppEvent { .Playback(.ScrubMove(100.0 + (at % 200000).to_f64() / 4.0)) }
+
+priv const PLAYER: Option<str> = .Some("SOV")
+priv fn options_of(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for i in 0..app.pages().placements().len() { sum += app.options_of(i, PLAYER).len() }
+    sum
+}
+priv fn countries_of(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for i in 0..app.pages().placements().len() { sum += one(app.country_of(i, PLAYER).is_some()) }
+    sum
+}
+priv fn titles_of(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for known in app.pages().known() { sum += known.title().len() }
+    sum
+}
+priv fn states_of(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for known in app.pages().known() { sum += one(known.unavailable().is_some()) + 2 * one(known.follows_header()) }
+    sum
+}
+priv fn followed_options(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    // A loop over a field behind two calls would copy the whole list.
+    let catalogue = app.pages().catalogue()
+    for entry in catalogue.views { for option in entry.options { sum += one(option.follows().is_some()) } }
+    sum
+}
+priv fn frame(mut app: settings.app.App, at: u64) -> u64 {
+    let moved = did(mut app, drag(at))
+    let speed = app.speed_scale().speed(app.chosen_speed()).hours_per_second().to_u64()
+    let shown = one(app.campaigns().shown().is_some()) + one(app.compare().is_some())
+    moved + speed + shown + app.arrangement().widgets.len() + options_of(app) + countries_of(app) + titles_of(app) + states_of(app) + one(app.map_options().fog)
+}
+priv fn look(mut app: settings.app.App) -> u64 {
+    let found: u64 = 0
+    let effects = try app.step(.Library(.Moved([listed_path(7)])))
+    let .Ok(asked) = move effects else { return 0 }
+    for effect in move asked {
+        let .Library(own) = move effect else { continue }
+        let .Look(job) = move own else { continue }
+        found += job.listed.len()
+        let done = try app.listed((move job).found_nothing([]))
+        found += one(done.is_ok())
+    }
+    found
+}
+priv fn press(mut app: settings.app.App) -> u64 {
+    let down = did(mut app, .Input(.KeyDown(settings.app.KeyPressed { code: 1, key: .Char('x'), mods: settings.keys.Mods {}, repeat: false })))
+    down + did(mut app, .Input(.KeyUp(settings.app.KeyReleased { code: 1 })))
+}
+priv fn crop(at: u64) -> settings.export.Crop { settings.export.Crop { x: (at % 40).to_f32() / 100.0f32, y: 0.1f32, width: 0.5f32, height: 0.5f32 } }
+priv fn move_crop(mut app: settings.app.App, at: u64) -> u64 {
+    let .Some(held) = app.export().configuring() else { return 0 }
+    let config = settings.export.ExportConfig { crop: crop(at), ..held.job.config }
+    did(mut app, .Export(.Edit(config)))
+}
+priv fn pan(mut app: settings.app.App, at: u64) -> u64 {
+    let place = settings.map.Place { x: (at % 4000).to_f32(), z: 2.0f32, height: 300.0f32 }
+    let changed = settings.map.Changed { token: settings.machine.Token { number: 1 }, generation: app.map().generation(), change: .Place(place) }
+    did(mut app, .Map(.Page, .Changed(changed)))
+}
+
+priv const RECORDINGS: str = "C:/Users/x/Documents/BattlePlan/Recordings"
+priv fn listed_path(at: u64) -> settings.paths.Path { settings.paths.Path.of("C:/Users/x/Documents/BattlePlan/Recordings/Folder ${at % 9}/Campaign $at.battleplan") }
+priv fn listed_id(at: u64) -> settings.campaigns.RecordingId { settings.campaigns.RecordingId { text: "${std.text.fmt_hex_u64((at * 2654435761) & 0xffffffff, 8)}-a1de-4239-976c-b1ea62fd4460" } }
+priv fn list(size: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let (count, opened): (u64, u64) = if size == "small" { (10, 1) } else if size == "large" { (1000, 3) } else { (100, 3) }
+    let paths: Vec<settings.paths.Path> = [listed_path(at) for at in 0..count]
+    let names: Vec<str> = ["Campaign Of The Year $at" for at in 0..count]
+    let entries: Vec<settings.library.Entry> = [settings.library.Entry { id: listed_id(at), path: paths[at].clone(), name: names[at].clone(), unread: .None } for at in 0..count]
+    let folder = settings.paths.Path.of(RECORDINGS)
+    let shelf = settings.library.Shelf.of(entries.clone(), folder)
+    let open: Vec<settings.library.OpenEntry> = []
+    for at in 0..opened { open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, names[at * 20], .Some(paths[at * 20]))) }
+    for row in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
+        measure_alone(row.0, 10) { =>
+            settings.library.find(row.1, open, shelf, .None, true).library.len()
+        }
+    }
+    let alike: Vec<settings.library.Entry> = [settings.library.Entry { id: listed_id(at), path: settings.paths.Path.of("$RECORDINGS/Folder $at/Campaign.battleplan"), name: "Campaign", unread: .None } for at in 0..count]
+    let twins = settings.library.Shelf.of(alike.clone(), folder)
+    let held: Vec<settings.library.OpenEntry> = []
+    for at in 0..opened { held.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, "Campaign", .Some(alike[at * 20].path))) }
+    measure_alone("list: files of one name", 10, { => settings.library.find("", held, twins, .None, true).library.len() })
+    let asked = settings.paths.Path.of("c:\\users\\x\\Documents\\BattlePlan\\Recordings\\Folder ${count - 1}\\Campaign.battleplan")
+    measure_alone("list: is it one of files of one name", 10) { =>
+        let found: u64 = 0
+        for entry in alike { found += one(entry.path == asked) }
+        found
+    }
+    measure_alone("beside the frames: the rows of a listing", 2, { => settings.library.Shelf.of(entries.clone(), folder).entries().len() })
+    measure_alone("beside the frames: the rows, files of one name", 2, { => settings.library.Shelf.of(alike.clone(), folder).entries().len() })
+    let notes = settings.campaigns.CampaignNotes.new()
+    for at in 0..count {
+        if at % 3 != 0 { continue }
+        for path in [at, (at + 1) % count] { let _ = notes.edit(.Pin(listed_id(at), paths[path].clone(), true)) }
+    }
+    let text = settings.machine.written(notes)
+    measure_alone("open: read the campaign notes", 10, { => reads<settings.campaigns.CampaignNotes>(text) })
+    measure_alone("save: write the campaign notes", 10, { => settings.machine.written(notes).len() })
+    let nothing = settings.machine.written(settings.campaigns.CampaignNotes.new())
+    measure_alone("open: read campaign notes without a word", 100, { => reads<settings.campaigns.CampaignNotes>(nothing) })
+}
+priv const METRICS: settings.pages.GridMetrics = settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }
+priv fn bar(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for action in [settings.keys.Action.Search, .Play, .FullScreen] { sum += one(app.keymap().first(action).is_some()) }
+    if app.read_by(.Shown) is .Some(read) && read.1 is .Some(hour) { sum += hour.to_u64() }
+    sum + app.playback().speed().label().len() + app.speed_surface().speed_name().len()
+}
+priv fn laid(app: settings.app.App) -> u64 {
+    let .Some(held) = app.export().configuring() else { return 0 }
+    let catalogue = app.pages().catalogue()
+    held.job.framed.board.laid(held.job.frame(), settings.export.Sheet { grid: METRICS, band: 60.0f32 }, { placement => catalogue.least_rows(placement.view) }).widgets.len()
+}
+
+fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let catalogue = read_catalogue(folder)?
+    let text = std.sys.Fs.read_text("$folder/cost-$size.txt") catch { _ => fail Failed { message: "cost-$size.txt can't be read" } }
+    let lines = text.split("\n")
+    let file = game.json.from_bytes<StartFile>(lines[0]) catch { refused => fail unread("cost-$size.txt", refused) }
+    once("open: start the app", { => started(file, catalogue).1.len() })
+    measure_alone("open: start the app", 2, { => started(file, catalogue).1.len() })
+    let saved = file.pages ?? settings.machine.written(catalogue.document())
+    measure_alone("open: read the pages", 3, { => reads<settings.pages.PagesDocument>(saved) })
+    let older = std.sys.Fs.read_text("$folder/cost-old.txt") catch { _ => fail Failed { message: "cost-old.txt can't be read" } }
+    measure_alone("open: read pages of the first version", 3, { => reads<settings.pages.PagesDocument>(older) })
+    let restored = settings.machine.restored<settings.pages.PagesDocument>(saved)
+    let .Read(pages) = restored else { fail Failed { message: "the pages of $size can't be read" } }
+    measure_alone("save: write the pages", 3, { => settings.machine.written(pages).len() })
+    let own = settings.choices.Settings.new()
+    let settings_text = settings.machine.written(own)
+    measure_alone("open: read the settings", 10, { => reads<settings.choices.Settings>(settings_text) })
+    measure_alone("save: write the settings", 10, { => settings.machine.written(own).len() })
+    let (app, _first) = started(file, catalogue)
+    for at in 1..lines.len() {
+        let line = lines[at]
+        let blank: Option<u64> = try line.find(" ")
+        let .Some(cut) = blank else { continue }
+        let told = step(mut app, "${line[..cut]}", "${line[cut + 1..]}")
+        if !told.starts_with("applied") { fail Failed { message: "$told: $line" } }
+    }
+    std.sys.Stdio.eprintln("widgets\t0\t0\t${app.pages().placements().len()}")
+    let before = std.perf.heap_allocs()
+    let begin = std.sys.Clock.now()
+    let first = frame(mut app, 7)
+    let end = std.sys.Clock.now()
+    let after = std.perf.heap_allocs()
+    std.sys.Stdio.eprintln("first a frame: a drag step and all its questions\t${after - before}\t${end - begin}\t$first")
+    measure("step: drag the timeline", 100, mut app, { mut own, at => did(mut own, drag(at)) })
+    measure("step: tick", 100, mut app, { mut own, _ => did(mut own, .Tick(0.0001)) })
+    measure("step: pointer move", 100, mut app, { mut own, _ => did(mut own, .Input(.PointerMove(settings.app.MovedTo { pointer: settings.app.PointerId { number: 0 }, over: .Some(.Dashboard) }))) })
+    measure("step: same width", 100, mut app, { mut own, _ => did(mut own, .Width(1920)) })
+    measure("a frame: a drag step and all its questions", 20, mut app, { mut own, at => frame(mut own, at) })
+    measure("ask: placements", 1000, mut app, { mut own, _ => own.pages().placements().len() })
+    measure("ask: shown campaign", 1000, mut app, { mut own, _ => one(own.campaigns().shown().is_some()) })
+    measure("ask: compare", 1000, mut app, { mut own, _ => one(own.compare().is_some()) })
+    measure("ask: arrangement", 200, mut app, { mut own, _ => own.arrangement().widgets.len() })
+    measure("ask: options of all widgets", 20, mut app, { mut own, _ => options_of(own) })
+    measure("ask: countries of all widgets", 50, mut app, { mut own, _ => countries_of(own) })
+    measure("ask: titles of all widgets", 50, mut app, { mut own, _ => titles_of(own) })
+    measure("ask: what all widgets lack or follow", 20, mut app, { mut own, _ => states_of(own) })
+    measure("ask: which options follow a default", 5, mut app, { mut own, _ => followed_options(own) })
+    measure("ask: the bar", 100, mut app, { mut own, _ => bar(own) })
+    measure("ask: which recordings are pinned", 10, mut app, { mut own, _ =>
+        let count: u64 = 0
+        let places = own.pinned()
+        for i in 0..places.len() { count += one(places[i] < own.library().entries().len()) }
+        count
+    })
+    measure("ask: a page in a narrow window", 20, mut app, { mut own, _ =>
+        let room = settings.pages.Room.new(700.0f32, METRICS)
+        if own.pages().fitted(room) is .Some(fitted) { fitted.len() } else { own.pages().placements().len() }
+    })
+    measure("ask: snapshot", 10, mut app, { mut own, _ => own.snapshot().pages.len() })
+    measure("step: pin a recording", 10, mut app, { mut own, at => did(mut own, .Note(.Pin(listed_id(7), listed_path(7), at % 2 == 0))) })
+    measure("step: pin a recording, and it is written", 10, mut app, { mut own, at =>
+        let applied = did(mut own, .Note(.Pin(listed_id(7), listed_path(7), at % 2 == 0)))
+        if own.notes().awaited() is .Some(token) { applied + did(mut own, .NotesWrite(.Written(token))) } else { applied }
+    })
+    measure("step: a file is named and looked at", 10, mut app, { mut own, _ => look(mut own) })
+    measure("step: a copy for a trial", 5, mut app, { mut own, _ =>
+        let copy = own.light()
+        copy.library().entries().len()
+    })
+    let page = app.pages().shown().to_owned()
+    let second = app.pages().document().pages[1].id.clone()
+    measure("step: show another page", 10, mut app, { mut own, at => did(mut own, .Pages(.Show(if at % 2 == 0 { second.clone() } else { page.clone() }))) })
+    let widget = app.pages().placements()[0].id
+    measure("step: change the title of a widget", 10, mut app, { mut own, at => did(mut own, .Frames(.Set(widget, .Title(.Some("Title ${at % 7}"))))) })
+    measure("step: change a setting", 10, mut app, { mut own, at => did(mut own, .MapChoice(.Fog(at % 2 == 1))) })
+    measure("step: press and release a key", 20, mut app, { mut own, _ => press(mut own) })
+    let _ = did(mut app, .Playback(.ScrubEnd))
+    let _ = did(mut app, .ExportOf(.Page(page)))
+    measure("step: seek in the export dialog", 20, mut app, { mut own, at => did(mut own, .Export(.Seek(100 + (at % 9000).to_i32()))) })
+    measure("step: move the crop in the export dialog", 20, mut app, { mut own, at => move_crop(mut own, at) })
+    measure("ask: where the widgets of an exported page lie", 20, mut app, { mut own, _ => laid(own) })
+    let _ = did(mut app, .Export(.Dismiss))
+    let _ = did(mut app, .Pages(.Edit))
+    let id = app.pages().placements()[0].id
+    measure("step: drag a widget over its page", 10, mut app, { mut own, at => did(mut own, .Pages(.Move(id, settings.pages.Share.ZERO, (at % 5 * 12).to_u16()))) })
+    let _ = did(mut app, .Pages(.Discard))
+    let _ = did(mut app, .Pages(.Confirm))
+    measure("step: edit a page, move a widget, save", 5, mut app, { mut own, at =>
+        let (begun, moved) = (did(mut own, .Pages(.Edit)), did(mut own, .Pages(.Move(id, settings.pages.Share.ZERO, (at % 5 * 12).to_u16()))))
+        begun + moved + did(mut own, .Pages(.Save(.Update)))
+    })
+    let table = settings.widgets.TableChoices { rank: .Some(true), ..settings.widgets.TableChoices.new() }
+    measure("step: a widget's own choice, and back for all", 5, mut app, { mut own, _ =>
+        let chosen = did(mut own, .Frames(.Set(id, .Table(table.clone()))))
+        chosen + 2 * did(mut own, .Pages(.ResetOverrides(.RankChanges)))
+    })
+    let _ = did(mut app, .Go(.Map))
+    let _ = did(mut app, .Map(.Page, .Created(settings.map.Answer { token: settings.machine.Token { number: 1 } })))
+    measure("step: the map is panned", 50, mut app, { mut own, at => pan(mut own, at) })
+    std.sys.Stdio.eprintln("map\t0\t0\t${app.map().kind().len()}")
+    list(size)
+}

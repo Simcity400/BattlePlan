@@ -1,0 +1,55 @@
+/// What the maker knows between two programs that work at one campaign, beside the file itself.
+namespace parity_decades
+
+struct StatePlace { at: u64 }
+
+fn put_numbers(mut out: std.bytes.Bytes, numbers: [u64]) {
+    out.push_u64_le(numbers.len())
+    for number in numbers { out.push_u64_le(number) }
+}
+
+fn take_number(bytes: [u8], mut place: StatePlace) -> u64 fails { Failed } {
+    if place.at + 8 > bytes.len() { fail Failed { why: "the state ends early" } }
+    let number = std.bytes.load_u64_le(bytes, place.at)
+    place.at += 8
+    number
+}
+
+fn take_numbers(bytes: [u8], mut place: StatePlace) -> Vec<u64> fails { Failed } {
+    let count = take_number(bytes, mut place)?
+    if count > (bytes.len() - place.at) / 8 { fail Failed { why: "the state ends early" } }
+    let numbers: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count { numbers.push(take_number(bytes, mut place)?) }
+    numbers
+}
+
+fn Round.put(round: Round, mut out: std.bytes.Bytes) {
+    for rows in round.rows {
+        let numbers: Vec<u64> = [row.to_u64() for row in rows]
+        put_numbers(mut out, numbers)
+    }
+    for log in round.logs {
+        let far: Vec<u64> = [log.row, log.block, log.at]
+        put_numbers(mut out, far)
+        put_numbers(mut out, log.rows)
+    }
+}
+
+fn Round.take(mut round: Round, bytes: [u8], mut place: StatePlace) fails { Failed } {
+    for table in 0..round.rows.len() { round.rows[table] = [row.to_u32() for row in take_numbers(bytes, mut place)?] }
+    for table in 0..round.logs.len() {
+        let far = take_numbers(bytes, mut place)?
+        if far.len() != 3 { fail Failed { why: "the state of a log is another one" } }
+        round.logs[table] = LogAt { row: far[0], block: far[1], at: far[2], rows: take_numbers(bytes, mut place)? }
+    }
+}
+
+/// Brings the streams to an hour, stretch by stretch: all changes before it at once don't fit into memory.
+fn Lap.go_to(mut lap: Lap, container: record.file.Container, first: i32, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let at = first
+    while at < hour {
+        lap.step(container, at) catch { why => fail unread(why) }
+        at = std.num.min(at + STRETCH, hour)
+    }
+    lap.step(container, hour) catch { why => fail unread(why) }
+}

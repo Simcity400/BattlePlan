@@ -1,0 +1,207 @@
+/// Puts the points of a TrueType glyph together: fitted to the pixels by the font's programs, or as they stand in the font.
+namespace glyph.hint
+
+/// The points of all parts so far, in 26.6 pixels, or in 26.6 font units where nothing is scaled.
+struct Loaded {
+    points: Vec<Spot>
+    flags: Vec<u8>
+    ends: Vec<u16>
+    /// Four points that stand for where the glyph starts and ends, across and down.
+    phantom: [Spot; 4]
+}
+
+/// The scale of a glyph that is fitted. Without one its points stay in font units.
+@derive(Copy)
+struct Fit { scale: i32 }
+
+/// The points of a glyph, moved so that it starts at 0.
+@overflow(wrap)
+fn load(font: glyph.outline.Font, tables: Tables, mut machine: Machine, glyph_number: u32, fit: Option<Fit>, place: [i16]) -> Loaded fails { glyph.outline.Broken } {
+    let parts: u32 = 0
+    let _ = font.count_points(glyph_number, 0, mut parts)?
+    let into = Loaded { points: [], flags: [], ends: [], phantom: [ORIGIN, ORIGIN, ORIGIN, ORIGIN] }
+    load_into(font, tables, mut machine, glyph_number, fit, place, 0, mut into)?
+    let start = into.phantom[0].x
+    if start != 0 { for spot in mut into.points { spot.x -= start } }
+    into
+}
+
+@overflow(wrap)
+fn load_into(font: glyph.outline.Font, tables: Tables, mut machine: Machine, one: u32, fit: Option<Fit>, place: [i16], depth: u32, mut into: Loaded) fails { glyph.outline.Broken } {
+    if depth > glyph.outline.DEEPEST { fail glyph.outline.Broken {} }
+    let data = font.glyph_data(one)?
+    let (left, top) = if data.len() == 0 { (0i32, 0i32) } else { (glyph.outline.i16_at(data, 2)?.to_i32(), glyph.outline.i16_at(data, 8)?.to_i32()) }
+    let ascent = (glyph.outline.i16_at(font.os2, 68) ?? 0).to_i32()
+    let descent = (glyph.outline.i16_at(font.os2, 70) ?? 0).to_i32()
+    let start = left - glyph.outline.bearing(font, one)
+    let height = top + (ascent - top)
+    into.phantom = [Spot { x: start, y: 0 }, Spot { x: start + glyph.outline.advance(font, one), y: 0 }, Spot { x: 0, y: height }, Spot { x: 0, y: height - (ascent - descent) }]
+    if data.len() == 0 { load_nothing(font, one, fit, place, mut into) }
+    else if glyph.outline.i16_at(data, 0)? >= 0 { load_simple(font, tables, mut machine, one, data, fit, place, mut into)? }
+    else { load_parts(font, tables, mut machine, one, data, fit, place, depth, mut into)? }
+}
+
+@overflow(wrap)
+fn scaled(spot: Spot, fit: Option<Fit>) -> Spot {
+    if fit is .Some(fit) { Spot { x: glyph.outline.fixed_mul(spot.x, fit.scale), y: glyph.outline.fixed_mul(spot.y, fit.scale) } } else { Spot { x: spot.x << 6, y: spot.y << 6 } }
+}
+
+@overflow(wrap)
+fn load_nothing(font: glyph.outline.Font, one: u32, fit: Option<Fit>, place: [i16], mut into: Loaded) {
+    if font.gvar.len() > 0 && place.len() > 0 {
+        let (own, count) = glyph.outline.metrics_glyph(font, one, 0) catch { glyph.outline.Broken {} => (one, 0u64) }
+        let (dx, dy) = glyph.outline.part_moves(font, own, place, count + 4)
+        for i in 0..2u64 {
+            into.phantom[i].x += glyph.outline.whole(dx[count + i])
+            into.phantom[i].y += glyph.outline.whole(dy[count + i])
+        }
+    }
+    for i in 0..4u64 { into.phantom[i] = scaled(into.phantom[i], fit) }
+}
+
+@overflow(wrap)
+fn load_simple(font: glyph.outline.Font, tables: Tables, mut machine: Machine, one: u32, data: [u8], fit: Option<Fit>, place: [i16], mut into: Loaded) fails { glyph.outline.Broken } {
+    let first = into.points.len()
+    let count = glyph.outline.points_in(data)
+    let contours = glyph.outline.i16_at(data, 0)?.to_u64()
+    let xs: Vec<i32> = [0 for _ in 0..count + 4]
+    let ys: Vec<i32> = [0 for _ in 0..count + 4]
+    let flags: Vec<u8> = [0 for _ in 0..count + 4]
+    let words = glyph.outline.u16_at(data, 10 + contours * 2)?.to_u64()
+    let code = glyph.outline.part(data, 12 + contours * 2, words) ?? data[0..0]
+    glyph.outline.read_points(glyph.outline.rest(data, 12 + contours * 2 + words) ?? data[0..0], count, mut xs, mut ys, 0, mut flags)?
+    let ends: Vec<u16> = []
+    let last: u16 = 0
+    for i in 0..contours {
+        let end = glyph.outline.u16_at(data, 10 + i * 2)?
+        if end < last { fail glyph.outline.Broken {} }
+        last = end
+        ends.push(end)
+    }
+    for i in 0..4u64 {
+        xs[count + i] = into.phantom[i].x
+        ys[count + i] = into.phantom[i].y
+    }
+    let moves: Option<(Vec<i32>, Vec<i32>)> = if font.gvar.len() > 0 && place.len() > 0 { (try glyph.outline.point_moves(font, one, place, xs, ys, ends)).ok() } else { .None }
+    let points: Vec<Spot> = []
+    if fit is .Some(fit) {
+        if moves is .Some((dx, dy)) {
+            // The advance table takes whole units, so its fonts get whole units for the phantom points as well.
+            let rough = if font.hvar.len() > 0 { count } else { count + 4 }
+            for i in 0..count + 4 {
+                points.push(if i < rough { Spot { x: glyph.outline.moved(xs[i], (dx[i] + 0x200) >> 10, fit.scale), y: glyph.outline.moved(ys[i], (dy[i] + 0x200) >> 10, fit.scale) } }
+                    else { Spot { x: glyph.outline.moved(xs[i], glyph.outline.whole(dx[i]) << 6, fit.scale), y: glyph.outline.moved(ys[i], glyph.outline.whole(dy[i]) << 6, fit.scale) } })
+            }
+        } else { for i in 0..count + 4 { points.push(scaled(Spot { x: xs[i], y: ys[i] }, .Some(fit))) } }
+    }
+    if moves is .Some((dx, dy)) {
+        for i in 0..count + 4 {
+            xs[i] += glyph.outline.whole(dx[i])
+            ys[i] += glyph.outline.whole(dy[i])
+        }
+    }
+    if fit is .None { for i in 0..count + 4 { points.push(Spot { x: xs[i] << 6, y: ys[i] << 6 }) } }
+    for i in 0..4u64 { into.phantom[i] = points[count + i] }
+    if fit is .Some(_) && code.len() > 0 {
+        let original = points.clone()
+        for i in count..count + 4 { points[i] = Spot { x: nearest(points[i].x), y: nearest(points[i].y) } }
+        machine.zones[1] = Zone { unscaled: [Spot { x: xs[i], y: ys[i] } for i in 0..count + 4], original: move original, points: move points, flags: move flags, ends: ends.clone() }
+        // A program that stops halfway has moved what it moved.
+        let _ = try machine.fit(tables, code, false)
+        for i in 0..count {
+            into.points.push(machine.zones[1].points[i])
+            into.flags.push(machine.zones[1].flags[i])
+        }
+    } else {
+        for i in 0..count {
+            into.points.push(points[i])
+            into.flags.push(flags[i])
+        }
+    }
+    for end in ends { into.ends.push(end + first.to_u16()) }
+}
+
+/// Behind its last part a glyph can have a program for all of them.
+fn program_of_parts(data: [u8]) -> [u8] from { data } {
+    let at: u64 = 10
+    let last: u16 = 0
+    loop {
+        let part = glyph.outline.read_part(data, mut at) catch { glyph.outline.Broken {} => break }
+        last = part.flags
+        if part.flags & glyph.outline.MORE == 0 { break }
+    }
+    if last & 0x0100 == 0 { return data[0..0] }
+    let count = glyph.outline.u16_at(data, at) ?? { return data[0..0] }
+    glyph.outline.part(data, at + 2, count.to_u64()) ?? data[0..0]
+}
+
+const TO_THE_GRID: u16 = 0x0004
+
+@overflow(wrap)
+fn load_parts(font: glyph.outline.Font, tables: Tables, mut machine: Machine, one: u32, data: [u8], fit: Option<Fit>, place: [i16], depth: u32, mut into: Loaded) fails { glyph.outline.Broken } {
+    let base = into.points.len()
+    let base_end = into.ends.len()
+    let parts = glyph.outline.parts_of(data)
+    let moves: Option<(Vec<i32>, Vec<i32>)> = .None
+    if font.gvar.len() > 0 && place.len() > 0 {
+        let (dx, dy) = glyph.outline.part_moves(font, one, place, parts.len() + 4)
+        for i in 0..4u64 {
+            into.phantom[i].x += glyph.outline.whole(dx[parts.len() + i])
+            into.phantom[i].y += glyph.outline.whole(dy[parts.len() + i])
+        }
+        moves = .Some((move dx, move dy))
+    }
+    for i in 0..4u64 { into.phantom[i] = scaled(into.phantom[i], fit) }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let kept = into.phantom
+        let start = into.points.len()
+        load_into(font, tables, mut machine, part.glyph, fit, place, depth + 1, mut into)?
+        let end = into.points.len()
+        if part.flags & glyph.outline.OWN_METRICS == 0 { into.phantom = kept }
+        let (xx, yx, xy, yy) = (glyph.outline.from_f2dot14(part.xx), glyph.outline.from_f2dot14(part.yx), glyph.outline.from_f2dot14(part.xy), glyph.outline.from_f2dot14(part.yy))
+        let turned = part.flags & (glyph.outline.SCALED | glyph.outline.SCALED_BOTH | glyph.outline.TURNED) != 0
+        if turned {
+            // In font units the points turn as whole numbers.
+            let whole = fit is .None
+            for k in start..end {
+                let from = into.points[k]
+                let (x, y) = if whole { ((from.x + 32) >> 6, (from.y + 32) >> 6) } else { (from.x, from.y) }
+                let to = Spot { x: glyph.outline.fixed_mul(x, xx) + glyph.outline.fixed_mul(y, xy), y: glyph.outline.fixed_mul(x, yx) + glyph.outline.fixed_mul(y, yy) }
+                into.points[k] = if whole { Spot { x: to.x << 6, y: to.y << 6 } } else { to }
+            }
+        }
+        let by = ORIGIN
+        if part.flags & glyph.outline.OFFSETS != 0 {
+            by = Spot { x: part.first, y: part.second }
+            if turned && part.flags & (glyph.outline.SCALED_OFFSET | glyph.outline.UNSCALED_OFFSET) == glyph.outline.SCALED_OFFSET {
+                by = Spot { x: glyph.outline.fixed_mul(by.x, glyph.outline.length(xx, xy)), y: glyph.outline.fixed_mul(by.y, glyph.outline.length(yy, yx)) }
+            }
+            if moves is .Some((dx, dy)) { by = Spot { x: by.x + glyph.outline.whole(dx[i]), y: by.y + glyph.outline.whole(dy[i]) } }
+            by = scaled(by, fit)
+            if fit is .Some(_) && part.flags & TO_THE_GRID != 0 { by.y = nearest(by.y) }
+        } else {
+            // The part is hung by one of its points on a point that is already there. The phantom points of the part before count.
+            let on = base + part.first.to_u64()
+            let own = start + part.second.to_u64()
+            if on >= into.points.len() || own >= into.points.len() { fail glyph.outline.Broken {} }
+            by = Spot { x: into.points[on].x - into.points[own].x, y: into.points[on].y - into.points[own].y }
+        }
+        if by != ORIGIN { for k in start..end { into.points[k] = Spot { x: into.points[k].x + by.x, y: into.points[k].y + by.y } } }
+    }
+    let code = program_of_parts(data)
+    if fit is .None || code.len() == 0 { return }
+    let points = into.points[base..].to_vec()
+    for spot in into.phantom { points.push(spot) }
+    let original = points.clone()
+    let count = points.len() - 4
+    for i in count..count + 4 { points[i] = Spot { x: nearest(points[i].x), y: nearest(points[i].y) } }
+    let flags = [flag & ON_CURVE for flag in into.flags[base..]]
+    for _ in 0..4u8 { flags.push(0) }
+    machine.zones[1] = Zone { unscaled: original.clone(), original: move original, points: move points, flags: move flags, ends: [end - base.to_u16() for end in into.ends[base_end..]] }
+    let _ = try machine.fit(tables, code, true)
+    for i in 0..count {
+        into.points[base + i] = machine.zones[1].points[i]
+        into.flags[base + i] = machine.zones[1].flags[i]
+    }
+}

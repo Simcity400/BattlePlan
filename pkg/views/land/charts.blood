@@ -1,0 +1,34 @@
+/// The army over time: what it is made of, how it is supplied, and the experience that its country has saved up.
+///
+/// In a frame: the end of the lines (`views.shared.chart_of`).
+namespace views.land
+
+fn army_breakdown_sheet() -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option(), views.shared.army_measure_option("battalions"), views.shared.count_for_option()]
+    views.shared.Sheet { kind: "army-size", view: "breakdown", title: "Army Size", label: "Army Breakdown", family: .Chart, offers: with_legend(offers, views.shared.area_count_options(views.shared.COUNT)), prompt: country_prompt("Choose a country to see its army breakdown.") }
+}
+fn army_breakdown(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let own = views.shared.army_measured(options)
+    let look = views.shared.ChartLook { measure: own.label, format: own.format, scale: own.scale, absent: facts.shared.ARMY_ABSENT.clone(), steps: true, unit: .Some(own.unit) }
+    let parts = views.shared.PartsLook { names: .Family { ask: 0 }, form: .Stacked, area: true }
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Parts(parts) }, 0, [], mut work)?
+}
+
+fn supply_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "supply-health", view: "default", title: "Supply Health", label: "Lines", family: .Chart, offers: with_legend([views.shared.country_option()], views.shared.area_count_options(views.shared.SHARE)), prompt: country_prompt("Choose a country to see its supply health.") } }
+/// The parts of `land.supply`: without supply, strained, in supply.
+priv const NO_SUPPLY: u32 = 0
+priv const STRAINED: u32 = 1
+priv const IN_SUPPLY: u32 = 2
+fn supply(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: "Supply Health", format: .Integer, scale: .Decimal(0), absent: "Supply was not recorded for this country at this hour", steps: true, unit: .Some("Divisions") }
+    let paints: Vec<(u32, widget.core.Paint)> = [(IN_SUPPLY, .Role(.StateGood)), (STRAINED, .Role(.StateCaution)), (NO_SUPPLY, .Role(.StateBad))]
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Parts(views.shared.PartsLook { names: .Painted(paints), form: .Share, area: true }) }, 0, [], mut work)?
+}
+
+fn experience_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "experience", view: "default", title: "Experience", label: "Lines", family: .Chart, offers: with_legend([views.shared.country_option()], []), prompt: country_prompt("Choose a country to see its experience.") } }
+fn experience(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: "Experience", format: .Number(value.format.NumberFormat { decimals: 2 }), scale: .Decimal(5), absent: "Experience was not recorded for this country at this hour" }
+    // Army, navy and air force, as `land.experience` has them.
+    let forces: Vec<(str, widget.core.Paint)> = [("GFX_army_experience", .Series(8)), ("GFX_navy_experience", .Series(0)), ("GFX_air_experience", .Series(4))]
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Parts(views.shared.PartsLook { names: .Pictured(forces) }) }, 0, [], mut work)?
+}

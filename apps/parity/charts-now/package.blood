@@ -1,0 +1,14 @@
+/// The charts of the built-in pages: how long each takes to be drawn from nothing, and whether one that asks for few parts of the lines says what the chart of all parts says. Its head says what it prints.
+Package {
+    name: "parity_charts_now"
+    entry: "parity_charts_now.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "views", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "dash", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "widget", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

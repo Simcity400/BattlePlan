@@ -1,0 +1,126 @@
+/// What goes on, what grows and what gets new numbers from lap to lap. decades.py works it out from a survey, and it lies beside it to be read.
+namespace parity_decades
+
+@derive(Copy, Eq)
+enum What {
+    /// The same in every lap.
+    Same
+    Date
+    Handle
+    /// It never falls in the real campaign, so it goes on from where it stood.
+    Total
+    Id
+    /// A number that the recorder or the collector counts up through the whole session, or one with an hour in its upper half.
+    Counter
+    /// A list of handles, eight bytes each.
+    Handles
+    /// A value with dates and handles inside.
+    Value
+}
+
+@derive(Copy)
+struct Rule { what: What, kept: i64, stride: i64 }
+
+@derive(Copy)
+struct KeyRule { shift: u64, width: u64, rule: Rule }
+
+struct TableRule {
+    /// No row of it ever left in the real campaign: those of an earlier lap stay beside the new ones.
+    keeps: bool
+    keys: Vec<KeyRule>
+    columns: Vec<Rule>
+}
+
+struct Plan { handles: Vec<HandleRule>, tables: Vec<TableRule>, at: Map<str, u64> }
+
+const SAME: Rule = Rule { what: .Same, kept: 0, stride: 0 }
+
+priv fn read_rule(words: [str]) -> Rule fails { Failed } {
+    match words[0] {
+        "same" => SAME
+        "date" => Rule { what: .Date, ..SAME }
+        "handle" => Rule { what: .Handle, ..SAME }
+        "total" => Rule { what: .Total, ..SAME }
+        "counter" => Rule { what: .Counter, ..SAME }
+        "handles" => Rule { what: .Handles, ..SAME }
+        "value" => Rule { what: .Value, ..SAME }
+        "id" => Rule { what: .Id, kept: read_u64(words[1])?.to_i64(), stride: read_u64(words[2])?.to_i64() }
+        other => fail Failed { why: "nobody knows the rule $other" }
+    }
+}
+
+/// `handle TYPE KEPT STRIDE`, `table NAME keeps|leaves`, `key TABLE SHIFT WIDTH RULE ..`, `column TABLE NAME RULE ..`.
+fn read_plan(path: str, layouts: Layouts) -> Plan needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { why: "$path can't be read" } }
+    let plan = Plan { handles: [], tables: [], at: Map.new() }
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let words: Vec<str> = [word.clone() for word in line.split("\t")]
+        match words[0] {
+            "handle" => plan.handles.push(HandleRule { type_: read_u64(words[1])?.to_u32(), kept: read_u64(words[2])?, stride: read_u64(words[3])? })
+            "table" => {
+                let .Some(place) = layouts.table(words[1]) else { fail Failed { why: "no table ${words[1]}" } }
+                let _ = plan.at.insert(words[1].clone(), plan.tables.len())
+                plan.tables.push(TableRule { keeps: words[2] == "keeps", keys: [], columns: [SAME for _ in layouts.tables[place].columns] })
+            }
+            "key" => {
+                let at = plan.known(words[1])?
+                plan.tables[at].keys.push(KeyRule { shift: read_u64(words[2])?, width: read_u64(words[3])?, rule: read_rule(words[4..])? })
+            }
+            "column" => {
+                let at = plan.known(words[1])?
+                let .Some(place) = layouts.table(words[1]) else { fail Failed { why: "no table ${words[1]}" } }
+                let .Some(column) = layouts.tables[place].columns.find_index({ one => one.name == words[2] }) else { fail Failed { why: "no column ${words[1]}.${words[2]}" } }
+                plan.tables[at].columns[column] = read_rule(words[3..])?
+            }
+            other => fail Failed { why: "nobody knows the line $other" }
+        }
+    }
+    plan
+}
+
+priv fn Plan.known(plan: Plan, name: str) -> u64 fails { Failed } {
+    let .Some(at) = plan.table(name) else { fail Failed { why: "the plan has no line for the table $name before this one" } }
+    at
+}
+fn Plan.table(plan: Plan, name: str) -> Option<u64> { if (try plan.at.get(name)) is .Ok(at) { .Some(at) } else { .None } }
+
+fn Rule.number(rule: Rule, value: i64, moves: Moves) -> i64 {
+    match rule.what {
+        .Date => moves.date(value)
+        .Handle => moves.handle(value.to_u64()).to_i64()
+        .Id => moved_id(value, rule.kept, rule.stride, moves.lap)
+        .Counter => moves.counter(value.to_u64()).to_i64()
+        .Same | .Total | .Value | .Handles => value
+    }
+}
+
+/// How far a lap moves what is counted through the whole session.
+const COUNTED: u64 = 67_108_864
+
+priv fn Moves.counter(moves: Moves, value: u64) -> u64 {
+    let hour = (value >> 32).to_i64()
+    if is_date(hour) { return moves.date(hour).to_u64() << 32 | (value & 0xffff_ffff) }
+    if value == 0 || hour > 0 { value } else { value + moves.lap * COUNTED }
+}
+
+/// A list of handles as its column holds it.
+fn moved_handles(bytes: [u8], moves: Moves) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for at in 0..bytes.len() / 8 { out.push_u64_le(moves.handle(std.bytes.load_u64_le(bytes, at * 8))) }
+    out.into_vec()
+}
+
+fn TableRule.key(table: TableRule, key: record.file.Key, moves: Moves) -> record.file.Key {
+    let whole = key_number(key)
+    for part in table.keys {
+        let mask = if part.width >= 64 { uint.U128.from_u64(std.u64.MAX) } else { uint.U128.from_u64((1u64 << part.width) - 1) }
+        let value = key_part(whole, part.shift, part.width)
+        // A part that may be missing says so in its highest bit.
+        let says = if part.width == 33 { value >> 32 << 32 } else { 0 }
+        let moved = if part.width == 33 && says == 0 { value } else { says | part.rule.number((value - says).to_i64(), moves).to_u64() }
+        // Taken out and put in again: the places of the parts don't overlap.
+        whole = whole.wrapping_sub(uint.U128.from_u64(value).shl(part.shift)).bit_or(uint.U128.from_u64(moved).bit_and(mask).shl(part.shift))
+    }
+    record.file.Key { high: whole.high_u64(), low: whole.low_u64() }
+}

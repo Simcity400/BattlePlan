@@ -1,0 +1,319 @@
+/// The defaults of all widgets in the settings, with the widgets that have a mind of their own, and the colours that countries have in one campaign.
+namespace app.pages
+
+const COUNTRY_COLOURS: str = "Country Colours"
+const RECORDED_COLOURS: str = "Recorded Colours"
+const COLOUR_SATURATION: str = "Colour Saturation"
+const EXPANDED_WIDGETS: str = "Expanded Widgets"
+priv const SATURATION_LEAST: f64 = 50.0
+priv const SATURATION_MOST: f64 = 200.0
+
+priv struct DefaultGroup { title: str, keys: Vec<settings.widgets.Key> }
+priv const DEFAULT_GROUPS: [DefaultGroup; 8] = [
+    DefaultGroup { title: "Display", keys: [.Footers] }
+    DefaultGroup { title: "Selected Country", keys: [.Highlight, .AlwaysShow] }
+    DefaultGroup { title: "Rankings", keys: [.Top, .RankChanges] }
+    DefaultGroup { title: "Tables", keys: [.RowHeight, .Bars] }
+    DefaultGroup { title: "Charts", keys: [.Legend, .EndLabels, .BarLabels, .Area, .Ratio, .TimeAxis] }
+    DefaultGroup { title: "Timelines And Logs", keys: [.Art, .Ended] }
+    DefaultGroup { title: "Counting", keys: [.CountFor] }
+    DefaultGroup { title: "Countries", keys: [.Names] }
+]
+priv fn default_key(key: settings.widgets.Key) -> draw.marks.Key { own_key_of("widgets", key.id()) }
+priv fn pill_key(key: settings.widgets.Key) -> draw.marks.Key { default_key(key).child("pill") }
+priv fn widgets_words(count: u64) -> str { value.format.counted(count.to_i64(), "Widget", "Widgets") }
+
+fn SettingsDialog.widgets(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, room: f32) needs { draw.text.Measure } {
+    let s: view settings.choices.Settings = given.app.settings().value()
+    for group in DEFAULT_GROUPS {
+        section(mut m, group.title, "") { mut m =>
+            for at in 0..group.keys.len() {
+                let key = group.keys[at]
+                own.default_row(mut m, given, key, at == 0, room)
+                if key is .Footers {
+                    own.line(mut m, "widgets.expanded_align", false, EXPANDED_WIDGETS, .None, { mut own, mut m => own.choice(mut m, "expanded align", EXPANDED_WIDGETS, ["Top Centre", "Top Left"], at_of(ALIGNS, s.appearance.expanded_align), .Align) })
+                }
+                if key is .Names {
+                    own.line(mut m, "widgets.country_colours", false, COUNTRY_COLOURS, .None) { mut own, mut m =>
+                        if given.app.campaigns().shown() is .Some(_) { own.button(mut m, "country colours", "This Campaign", .Secondary, .Some(.Palette), .Colours) } else { m.text("Open a campaign", .Label, m.kit.c.quiet_ink) }
+                    }
+                    own.line(mut m, "widgets.recorded_colours", false, RECORDED_COLOURS, .Some("Adjusted improves contrast. Raw keeps the game\u{2019}s brightness."), { mut own, mut m => own.choice(mut m, "recorded colours", RECORDED_COLOURS, ["Adjusted", "Raw"], at_of(RECORDED, s.appearance.country_colours), .Recorded) })
+                    own.line(mut m, "widgets.colour_saturation", false, COLOUR_SATURATION, .Some("100% matches the theme. The default is 120%.")) { mut own, mut m =>
+                        own.acts.on(m.range(own_key("saturation"), app.menus.Range { label: COLOUR_SATURATION, number: s.appearance.colour_saturation.to_f64(), low: SATURATION_LEAST, high: SATURATION_MOST, step: 1.0 }, { x => percent_words(x) }), .Saturation)
+                    }
+                }
+            }
+        }
+    }
+}
+/// A default: its name, how many widgets don't follow it, and what it can be.
+priv fn SettingsDialog.default_row(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, key: settings.widgets.Key, is_first: bool, room: f32) needs { draw.text.Measure } {
+    let info = key.info()
+    let others: u64 = if key is .Footers { 0 } else { given.app.pages().overriding(key).len() }
+    let token = given.app.settings().value().widgets.token(key)
+    let chosen = info.values.find_index({ one => one.0 == token })
+    let size = draw.controls.row_size(m.kit.c, m.kit.density)
+    own.row(mut m, info.search, is_first, .Row, .None) { mut own, mut m =>
+        m.row(size.gap) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.row(m.kit.c.button_gap))) { mut m =>
+                m.hint_label(default_key(key).child("label"), info.label, size.label, info.reaches)
+                if others > 0 {
+                    let words = widgets_words(others)
+                    own.acts.on(m.pill(pill_key(key), words, words, own.overrides.is_of(key)), .Overrides(key))
+                }
+            }
+            m.boxed(ui.flex.Style { justify: .End, ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+                let labels = [one.1.clone() for one in info.values]
+                if key.is_switch() {
+                    // A switch says which of its two tokens it goes to, as a list would.
+                    own.acts.on(m.switch(default_key(key), draw.controls.Toggle.from_bool(token == "on"), info.label, .Open), .Default(key, if token == "on" { 1 } else { 0 }))
+                } else if !(key is .TimeAxis) && m.row_fits(room, info.label, labels) { own.choice(mut m, info.id, info.label, labels, chosen, .Widget(key)) } else {
+                    own.select(mut m, info.id, app.menus.Select { label: info.label.clone(), names: labels, chosen, width: m.kit.c.settings_select_width }, .Widget(key))
+                }
+            }
+        }
+    }
+}
+
+// The widgets that don't follow a default.
+
+/// One of them: where it stands, and what it holds instead. `is_current`: it is on the layout that its page shows.
+struct Other { at: settings.pages.Overriding, title: str, shown: str, is_current: bool }
+priv fn placement_of(state: settings.app.App, at: settings.pages.Overriding) -> Option<view settings.pages.Placement> from { state } {
+    let page = state.pages().document().page(at.page)?
+    if page.current == at.layout { return placement_in(state.pages().placements_of(at.page)?, at.placement) }
+    let k = page.layouts.find_index({ layout => layout.id == at.layout })?
+    placement_in(page.layouts[k].placements, at.placement)
+}
+priv fn placement_in(placements: [settings.pages.Placement], id: settings.pages.PlacementId) -> Option<view settings.pages.Placement> from { placements } {
+    for i in 0..placements.len() { if placements[i].id == id { return .Some(placements[i]) } }
+    .None
+}
+/// What it holds: an option in the words of the widget's own menu, a table in those of the settings.
+priv fn held_words(state: settings.app.App, kinds: dash.kinds.Kinds, key: settings.widgets.Key, at: settings.pages.Overriding, placement: settings.pages.Placement) -> str {
+    if at.option is .Some(name) {
+        let .Some(entry) = state.pages().catalogue().entry(placement.view) else { return "" }
+        let .Some(own) = placement.options.get_cloned(name) else { return "" }
+        for option in entry.options { if option.name == name { return app.menus.widgets.value_label(kinds, placement.view, option, own) } }
+        return ""
+    }
+    match key {
+        .RowHeight => if placement.table.height is .Some(height) { key.value_label(match height { .Compact => "compact", .Normal => "default", .Comfortable => "comfortable" }) } else { "" }
+        .Bars => if placement.table.bars is .Some(bars) { key.value_label(match bars { .Every => "every", .Sorted => "sorted", .Off => "off" }) } else { "" }
+        .RankChanges => if placement.table.rank is .Some(on) { if on { "On" } else { "Off" } } else { "" }
+        _ => ""
+    }
+}
+fn others_of(state: settings.app.App, kinds: dash.kinds.Kinds, key: settings.widgets.Key) -> Vec<Other> {
+    let pages = state.pages()
+    let out: Vec<Other> = []
+    let titles: Vec<(settings.pages.PageId, str, str)> = []
+    for at in pages.overriding(key) {
+        let .Some(placement) = placement_of(state, at) else { continue }
+        let .Some(page) = pages.document().page(at.page) else { continue }
+        let title = pages.title(placement)
+        // As the list of its views has it: `Table`.
+        let view_name: str = if kinds.at(placement.view) is .Some(place) { kinds.table.label(place).to_owned() } else { "" }
+        titles.push((at.page.clone(), title, view_name))
+        out.push(Other { title: pages.label(page).to_owned(), shown: held_words(state, kinds, key, at, placement), is_current: page.current == at.layout, at: at.clone() })
+    }
+    for i in 0..out.len() {
+        // Two of one name on a page are told apart by what they show.
+        let count: u64 = 0
+        for other in titles { if other.0 == titles[i].0 && other.1 == titles[i].1 { count += 1 } }
+        let name = if count > 1 && !titles[i].2.is_empty() { "${titles[i].1} · ${titles[i].2}" } else { titles[i].1.clone() }
+        out[i].title = "${out[i].title} › $name"
+    }
+    out
+}
+
+/// The menu with the widgets that don't follow a default, and whether it asks before it makes all of them follow.
+struct OverridesMenu { key: Option<settings.widgets.Key> = .None, others: Vec<Other> = [], changes: Option<u64> = .None, is_asking: bool = false }
+priv fn others_key() -> draw.marks.Key { settings_key().child("overrides") }
+priv fn other_row(at: u64) -> draw.marks.Key { others_key().child(("widget", at)) }
+priv fn reset_others_key() -> draw.marks.Key { others_key().child("reset") }
+priv fn OverridesMenu.is_of(menu: OverridesMenu, key: settings.widgets.Key) -> bool { menu.key == .Some(key) }
+fn OverridesMenu.open(mut menu: OverridesMenu, key: settings.widgets.Key, opener: draw.marks.Key, mut s: app.menus.Surfaces) {
+    let is_open = s.toggle(others_key(), .Some(opener), .Some(settings_key()))
+    menu = OverridesMenu { key: if is_open { .Some(key) } else { .None } }
+}
+fn OverridesMenu.show(mut menu: OverridesMenu, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(key) = menu.key else { return }
+    if !s.is_open(others_key()) {
+        menu = OverridesMenu {}
+        return
+    }
+    if menu.changes != .Some(given.app.changes()) {
+        menu.changes = .Some(given.app.changes())
+        menu.others = others_of(given.app, given.kinds, key)
+    }
+    if menu.others.is_empty() { return }
+    let anchor = s.place_of(settings_key(), pill_key(key)) ?? return
+    let head = "Overridden In ${widgets_words(menu.others.len())}"
+    let popover = app.menus.Popover { label: head.clone(), anchor: ui.popup.Anchor { rect: anchor }, align: .Start, least_width: .Some(look.c().widget_menu_min_width), opener: .Some(pill_key(key)), within: .Some(settings_key()), goes_back: menu.is_asking }
+    s.menu(others_key(), popover, draw.marks.Stamp.of((given.app.changes(), key.id(), menu.is_asking)), { mut m => menu.build(mut m, head) })
+}
+fn OverridesMenu.build(menu: OverridesMenu, mut m: app.menus.Menu, head: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.menu_row_pad_x, m.kit.c.menu_row_pad_y), ..ui.flex.row(0.0) }, { mut m => m.text(head, m.kit.c.heading_font, m.kit.c.overlay_ink) })
+    let count = menu.others.len()
+    m.walk { mut m =>
+        m.scroll(others_key().child("list"), m.kit.c.menu_row_min_height * m.kit.c.picker_shown_rows_count.to_f32()) { mut m =>
+            for at in 0..count { let _ = m.item(other_row(at), app.menus.Item { label: menu.others[at].title.clone(), hint: .Some(menu.others[at].shown.clone()), keeps_room: false }) }
+        }
+        m.wants_keys(other_row(0))
+        m.separator()
+        if menu.is_asking { m.confirm(reset_others_key(), app.menus.Confirm { title: if count == 1 { "Reset 1 widget to the default?" } else { "Reset $count widgets to the default?" }, action: app.bars.RESET }) } else { let _ = m.item(reset_others_key(), app.menus.Item { label: "Reset Overrides", icon: .Some(.Undo), is_danger: true }) }
+    }
+}
+fn OverridesMenu.hear(mut menu: OverridesMenu, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(key) = menu.key else { return }
+    for one in s.heard(others_key()) {
+        if one is .Closed(_) { menu = OverridesMenu {} }
+        if one is .Back { menu.is_asking = false }
+        let .Pressed { key: pressed, .. } = one else { continue }
+        if pressed == reset_others_key() { menu.is_asking = true }
+        if pressed == app.menus.no_key(reset_others_key()) { menu.is_asking = false }
+        if pressed == app.menus.yes_key(reset_others_key()) {
+            wishes.push(app_wish(.Pages(.ResetOverrides(key))))
+            s.close(others_key())
+        }
+        for at in 0..menu.others.len() {
+            if pressed != other_row(at) { continue }
+            let other: view Other = menu.others[at]
+            s.close(others_key())
+            wishes.push(app_wish(.Go(.Analytics)))
+            wishes.push(app_wish(.Pages(.Show(other.at.page.clone()))))
+            if other.is_current {
+                wishes.push(.Reveal(other.at.placement))
+                wishes.push(app_wish(.Frames(.Open(other.at.placement, .Settings))))
+            }
+        }
+    }
+}
+
+// The colours of countries.
+
+/// The menu in which a country of the open campaign gets another colour: first the list of all, then the picker for one. `holder`: under which the colour is kept. `recorded`:
+/// the one it has by itself. The country is kept with it, because the list may be another one meanwhile.
+priv struct ColourDraft { holder: str, title: str, art: Option<value.Art>, recorded: Option<draw.style.Srgb8>, colour: Option<draw.style.Srgb8> }
+struct CountryColours { entries: Vec<app.menus.Entry> = [], stamp: Option<draw.marks.Stamp> = .None, draft: Option<ColourDraft> = .None }
+priv fn colours_key() -> draw.marks.Key { settings_key().child("country colours") }
+priv fn colours_child(name: str) -> draw.marks.Key { colours_key().child(name) }
+fn CountryColours.open(mut own: CountryColours, opener: draw.marks.Key, mut s: app.menus.Surfaces) {
+    own.draft = .None
+    let _ = s.toggle(colours_key(), .Some(opener), .Some(settings_key()))
+}
+priv fn srgb_of(rgb: [u8; 3]) -> draw.style.Srgb8 { draw.style.Srgb8 { r: rgb[0], g: rgb[1], b: rgb[2] } }
+priv fn opaque_of(srgb: Option<draw.style.Srgb8>) -> Option<draw.style.Colour> { if srgb is .Some(own) { .Some(draw.style.Colour.opaque(own)) } else { .None } }
+/// The colour that the user gave this one.
+priv fn given_colour(state: settings.app.App, holder: str) -> Option<draw.style.Srgb8> {
+    let .Some(shown) = state.campaigns().shown() else { return .None }
+    let .Some(colours) = state.notes().value().country_colours(shown.recording.id) else { return .None }
+    if colours.get_cloned(holder) is .Some(rgb) { .Some(srgb_of(rgb)) } else { .None }
+}
+/// The countries with the colours that count, those with one of the user's first.
+priv fn CountryColours.list(mut own: CountryColours, given: Given) {
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    d.u8(if given.is_countries_pending { 1 } else { 0 })
+    for country in given.countries {
+        d.text(country.holder)
+        if country.colour is .Some(srgb) { for part in [srgb.r, srgb.g, srgb.b] { d.u8(part) } }
+    }
+    let stamp = d.stamp()
+    if own.stamp == .Some(stamp) { return }
+    own.stamp = .Some(stamp)
+    let (first, rest): (Vec<app.menus.Entry>, Vec<app.menus.Entry>) = ([], [])
+    for country in given.countries {
+        let entry = country.entry.clone()
+        let saved = given_colour(given.app, country.holder)
+        entry.is_chosen = saved is .Some(_)
+        let shown = if saved is .Some(_) { saved } else { country.colour }
+        entry.swatch = if shown is .Some(srgb) { .Some(widget.core.Paint.rgb(srgb.r, srgb.g, srgb.b)) } else { .None }
+        if entry.is_chosen { first.push(entry) } else { rest.push(entry) }
+    }
+    for entry in rest { first.push(entry.clone()) }
+    own.entries = first
+}
+fn CountryColours.show(mut own: CountryColours, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    if !s.is_open(colours_key()) { return }
+    if given.app.campaigns().shown() is .None { return }
+    own.list(given)
+    let opener = own_key_of("button", "country colours")
+    let anchor = s.place_of(settings_key(), opener) ?? return
+    let popover = app.menus.Popover { label: COUNTRY_COLOURS, anchor: ui.popup.Anchor { rect: anchor }, align: .End, width: .Some(look.c().country_menu_width), padding: .Some(look.tokens.space.sm), opener: .Some(opener), within: .Some(settings_key()) }
+    let d = draw.marks.Digest.new()
+    d.u64((own.stamp ?? draw.marks.Stamp { bits: 0 }).bits)
+    if own.draft is .Some(draft) {
+        d.text(draft.holder)
+        d.text(settings.look.hex_of(solid_of(opaque_of(draft.colour))))
+        d.u8(if draft.colour is .Some(_) { 1 } else { 0 })
+    }
+    s.menu(colours_key(), popover, d.stamp(), { mut m => own.build(mut m, given) })
+}
+fn CountryColours.build(own: CountryColours, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure } {
+    let .Some(draft) = own.draft else {
+        let name: str = if given.app.campaigns().shown_slot() is .Some(slot) { app.bars.campaign_name(given.app, slot) } else { "" }
+        m.heading(colours_child("heading"), app.menus.Heading { title: name })
+        let failed: Option<str> = if given.countries_failed is .Some(why) { .Some(why.to_owned()) } else { .None }
+        let _ = m.picker(colours_child("countries"), app.menus.Picker.of_countries(m.kit.c.picker_list_max_height, given.is_countries_pending && own.entries.is_empty(), failed), own.entries)
+        return
+    }
+    m.row(m.kit.c.button_gap) { mut m =>
+        let _ = m.icon_button(colours_child("back"), app.menus.IconButton { icon: .ChevronLeft, label: "Back to countries" })
+        if draft.art is .Some(art) { m.flag(art, m.kit.c.picker_row_flag_width, m.kit.c.picker_row_flag_height) }
+        m.label(draft.title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+    }
+    colour_picker(mut m, colours_child("picker"), opaque_of(draft.colour))
+    m.row(m.kit.c.button_gap) { mut m =>
+        if draft.colour is .Some(srgb) {
+            let size = m.kit.c.builder_swatch_size
+            m.add(ui.flex.fixed(size, size), .Swatch { sample: .Paint(widget.core.Paint.rgb(srgb.r, srgb.g, srgb.b), .Solid), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) })
+        } else { m.text("Not recorded", m.kit.c.group_font, m.kit.c.quiet_ink) }
+        m.filler()
+        if given_colour(given.app, draft.holder) is .Some(_) { let _ = m.icon_button(colours_child("reset"), app.menus.IconButton { icon: .Undo, label: "Reset colour" }) }
+        let _ = m.button(colours_child("apply"), app.menus.Button { label: "Apply", kind: .Primary })
+    }
+}
+fn CountryColours.hear(mut own: CountryColours, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    for one in s.heard(colours_key()) {
+        if one is .Closed(_) { own.draft = .None }
+        if one is .Picked { what, .. } { own.choose(what, given, mut wishes) }
+        let .Some(draft) = own.draft.clone() else {
+            if one is .Pressed { key, .. } { if key == app.menus.HeadingButton.Close.key(colours_child("heading")) { s.close(colours_key()) } }
+            continue
+        }
+        if picked_colour(mut s, colours_key(), colours_child("picker"), opaque_of(draft.colour), one) is .Some(next) { own.draft = .Some(ColourDraft { colour: .Some(next.srgb), ..draft.clone() }) }
+        let .Pressed { key, .. } = one else { continue }
+        if key == colours_child("back") { own.draft = .None }
+        let saved = given_colour(given.app, draft.holder)
+        if key == colours_child("reset") {
+            keep_colour(given.app, draft.holder, .None, mut wishes)
+            s.close(colours_key())
+        }
+        if key == colours_child("apply") {
+            // The recorded colour is no choice, so it isn't kept as one.
+            let before = if saved is .Some(_) { saved } else { draft.recorded }
+            if draft.colour != before { keep_colour(given.app, draft.holder, if draft.colour == draft.recorded { .None } else { draft.colour }, mut wishes) }
+            s.close(colours_key())
+        }
+    }
+}
+priv fn CountryColours.choose(mut own: CountryColours, what: app.menus.Picked, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    match what {
+        .Nothing => {}
+        .Again => wishes.push(.RetryCountries)
+        .Details(detail) => wishes.push(.ShowDetail(detail.clone()))
+        .Choose(tag) => for at in 0..given.countries.len() {
+            let country: view ColouredCountry = given.countries[at]
+            if country.entry.key != tag { continue }
+            let saved = given_colour(given.app, country.holder)
+            own.draft = .Some(ColourDraft { holder: country.holder.clone(), title: country.title.clone(), art: country.entry.art.clone(), recorded: country.colour, colour: if saved is .Some(_) { saved } else { country.colour } })
+        }
+    }
+}
+priv fn keep_colour(state: settings.app.App, holder: str, colour: Option<draw.style.Srgb8>, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(shown) = state.campaigns().shown() else { return }
+    let rgb: Option<[u8; 3]> = if colour is .Some(own) { .Some([own.r, own.g, own.b]) } else { .None }
+    wishes.push(app_wish(.Note(.CountryColour(shown.recording.id.clone(), holder.clone(), rgb))))
+}

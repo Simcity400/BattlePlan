@@ -1,0 +1,410 @@
+/// How the bars are drawn. They lie on seven planes, each a sheet of its own, so that a hover in the sidebar draws nothing of the top bar and an
+/// hour draws the line and its plate alone.
+namespace app.bars
+
+/// From the lowest to the highest. Between `Bar` and `BarGlass` runs the line for glass: what is raised shows the bar below it. `Over`: the eighth, for what lies over
+/// the page (`over_page.blood`), and all there is while the map has the window to itself (`overlay.blood`).
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Plane { SideBack, SideTint, Side, SideGlass, Bar, BarGlass, Top, Over }
+const PLANES: [Plane; 7] = [.SideBack, .SideTint, .Side, .SideGlass, .Bar, .BarGlass, .Top]
+fn Plane.at(plane: Plane) -> u64 { std.arena.Ordinal.index(plane) }
+/// Planes of the sidebar lie over the page as long as the sidebar does.
+fn Plane.is_of_side(plane: Plane) -> bool { plane is .SideBack | .SideTint | .Side | .SideGlass }
+
+/// What the pointer and the keyboard are on. `step`: the level of speed under the pointer, from 1. `glow`: how far each hover has come.
+@derive(Eq)
+struct Lit { hovered: Option<draw.acts.BarAct> = .None, pressed: Option<draw.acts.BarAct> = .None, focused: Option<draw.acts.BarAct> = .None, step: Option<u8> = .None, glow: Vec<(draw.acts.BarAct, f32)> = [] }
+fn Lit.glow_of(lit: Lit, act: draw.acts.BarAct) -> f32 {
+    for own in lit.glow { if own.0 == act { return own.1 } }
+    if lit.hovered == .Some(act) { 1.0 } else { 0.0 }
+}
+/// What is on its way. `paused`: from 0 for play to 1 for pause; `filled`: how many steps of speed; `was_speed`: the one before, and how much of it is
+/// left; `actions`: how clearly the buttons of the page are seen; `line_dim`: how much of the timeline is left.
+struct Going { paused: f32 = 0.0f32, filled: f32 = 0.0f32, was_speed: str = "", speed_left: f32 = 0.0f32, actions: f32 = 1.0f32, line_dim: f32 = 1.0f32, tint: Option<f32> = .None, shown: f32 = 1.0f32 }
+
+/// Everything that is read to draw a plane. `is_speed_open`, `is_settings_open`: the menu of that button is open.
+struct Scene { laid: view Laid, model: view Model, lit: view Lit, going: view Going, look: Look, is_on: bool, brand: Option<draw.marks.ArtId>, now: f64, is_speed_open: bool, is_settings_open: bool }
+fn Scene.r(s: Scene, rect: draw.marks.Rect) -> draw.marks.Rect { pixels(rect, s.look.scale) }
+fn Scene.ink(s: Scene, ink: Ink) -> draw.marks.Rgba {
+    let c = s.look.c()
+    match ink {
+        .Text => s.look.cx.ink(c.shell_ink)
+        .Quiet => s.look.cx.ink(c.shell_quiet_ink)
+        .Faint => s.look.cx.ink(c.shell_faint_ink)
+        .Tint => s.look.cx.ink(c.primary_ink)
+        .Accent => s.look.cx.ink(c.shell_tint_ink)
+        .Danger | .Error => s.look.cx.ink(c.negative_ink)
+        .Warning => s.look.cx.ink(c.warning_mark)
+        .Key => s.look.cx.ink(draw.controls.keycap_ink(c, false))
+        .Clear => s.look.cx.ink(if s.lit.hovered == .Some(.ClearSearch) { c.row_ink } else { c.quiet_ink })
+        .Own(colour) => colour
+    }
+}
+
+/// On which plane an item is drawn: what has a plate of glass, and what is in it, above the rest.
+fn plane_of(items: Vec<Placed>, at: u64) -> Plane {
+    let up: Option<u32> = .Some(at.to_u32())
+    let is_raised = false
+    while up is .Some(k) {
+        let i = k.to_u64()
+        if items[i].what is .Control(act, skin) {
+            if act is .Play { return .Top }
+            if skin.button is .Some(_) { is_raised = true }
+        }
+        if items[i].what is .Joined | .Split | .Brand { is_raised = true }
+        up = items[i].parent
+    }
+    if items[at].zone is .Side { if is_raised { .SideGlass } else { .Side } } else if is_raised { .BarGlass } else { .Bar }
+}
+fn lies_in(items: Vec<Placed>, at: u64, area: Region) -> bool {
+    if items[at].what == .Region(area) { return true }
+    let up = items[at].parent
+    while up is .Some(k) {
+        if items[k.to_u64()].what == .Region(area) { return true }
+        up = items[k.to_u64()].parent
+    }
+    false
+}
+/// What steps back with the timeline while a page is laid out: all of its row but play and speed.
+fn is_dimmed(items: Vec<Placed>, at: u64) -> bool {
+    if !lies_in(items, at, .Line) { return false }
+    let up: Option<u32> = .Some(at.to_u32())
+    while up is .Some(k) {
+        if items[k.to_u64()].what is .Joined { return false }
+        up = items[k.to_u64()].parent
+    }
+    true
+}
+/// Whether a button that waits for the pointer is not to be seen now.
+fn Scene.is_hidden(s: Scene, items: Vec<Placed>, at: u64) -> bool {
+    let .Some(of) = items[at].owner else { return false }
+    if !(items[of.to_u64()].what is .Hidden(_)) { return false }
+    if items[of.to_u64()].what is .Hidden(act) {
+        if s.is_lit(act) { return false }
+        if act is .Pin(line) { return !s.is_lit(.Line(line)) }
+        if act is .Close(line) { return !s.is_lit(.Line(line)) }
+    }
+    true
+}
+fn Scene.is_lit(s: Scene, act: draw.acts.BarAct) -> bool { s.lit.hovered == .Some(act) || s.lit.focused == .Some(act) }
+
+/// The items of a plane as one part: it is drawn anew when one of them looks different.
+fn Scene.draw_items(s: Scene, mut out: draw.marks.Out, plane: Plane, items: Vec<Placed>, is_leaving: bool, stamp: draw.marks.Stamp) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    if items.is_empty() { return }
+    let shown = (if is_leaving { (1.0 - s.going.actions) * (1.0 - draw.style.SEEN_FROM) } else if s.laid.leaving.is_empty() { s.going.actions } else { draw.style.seen_at(s.going.actions) }).clamp(0.0, 1.0)
+    let slot = draw.marks.Key.of(("bars actions", is_leaving))
+    let _ = out.slot(slot, draw.marks.Transform { opacity: shown })
+    out.part(draw.marks.Key.of(("bars items", is_leaving)), stamp) { out =>
+        for at in 0..items.len() {
+            if plane_of(items, at) != plane || s.is_hidden(items, at) { continue }
+            let is_action = lies_in(items, at, .Actions)
+            if is_action { let _ = out.select_slot(slot) }
+            s.draw_item(mut out, items, at, is_leaving)
+            if is_action { out.set_slot(draw.marks.SlotId.NONE) }
+        }
+    }
+}
+fn Scene.draw_item(s: Scene, mut out: draw.marks.Out, items: Vec<Placed>, at: u64, is_leaving: bool) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let own: view Placed = items[at]
+    let c = s.look.c()
+    let key = draw.marks.Key.of(("bars", is_leaving, at))
+    let rect = s.r(own.rect)
+    if own.clip is .Some(clip) {
+        let cut = out.clip(s.r(clip))
+        out.set_clip(cut)
+    }
+    match own.what {
+        .Box | .Region(_) | .Room(_) | .Span => {}
+        .Control(act, skin) => s.draw_control(mut out, key, items, at, act, skin)
+        .Hidden(act) => if s.is_lit(act) {
+            out.rect(key, rect, filled(s.look.cx.ink(c.shell_hover_ground)).with_radius(rect.height() * 0.5))
+            if s.lit.focused == .Some(act) { draw.controls.ring(mut out, s.look.paint(1.0), key, rect, rect.height() * 0.5, own.clip is .Some(_)) }
+        }
+        .Text { text, role, ink } => s.draw_text(mut out, key, items, at, text, role, ink)
+        .Icon { icon, ink } => s.draw_sign(mut out, key, items, at, icon, ink)
+        .Cap => draw.controls.keycap_face(mut out, s.look.paint(1.0), key, rect, false)
+        .Art(art) => widget.core.draw_flag(mut out, key, rect, art, s.look.cx)
+        .Brand => if c.show_side_brand_tile {
+            let radius = c.side_brand_tile_radius * s.look.scale
+            if s.brand is .Some(art) { out.art(key, rect, art, radius, draw.marks.Rgba.of(255, 255, 255, 255), 0.0, 0.0) } else { draw.controls.button_face(mut out, s.look.paint(1.0), key, rect, radius, .Primary, draw.controls.Live {}) }
+        }
+        .Rule => if c.show_side_rule { s.draw_rule(mut out, key, own.rect) }
+        .Joined => draw.controls.button_face(mut out, s.look.paint(1.0), key, rect, ((c.bar_chip_radius + c.bar_joined_pad) * s.look.scale).min(rect.height() * 0.5), .Secondary, draw.controls.Live {})
+        .Split => draw.controls.button_face(mut out, s.look.paint(1.0), key, rect, (c.bar_chip_radius * s.look.scale).min(rect.height() * 0.5), .Primary, draw.controls.Live {})
+        .Dot(dot) => out.rect(key, rect, filled(s.look.cx.ink(match dot { .Busy => c.shell_quiet_ink, .Refused => c.negative_ink, .Unsaved => c.shell_tint_ink })).with_radius(rect.height() * 0.5))
+        .Ring(progress) => s.draw_ring(mut out, key, rect, progress)
+        .Upgrade(progress) => s.draw_upgrade(mut out, key, rect, progress)
+        .Step(k) => s.draw_step(mut out, key, own.rect, k)
+        .Rail { offset, extent } => {
+            let f = s.look.cx.styles.frame
+            if widget.core.Rail.down(rect, offset * s.look.scale, (extent - own.rect.height()) * s.look.scale, f) is .Some(rail) {
+                s.draw_rail(mut out, key, rail)
+            }
+        }
+    }
+    if own.clip is .Some(_) { out.set_clip(draw.marks.ClipId.SHEET) }
+}
+/// The colour of a text or an icon, by the control it is in.
+fn Scene.shade_of(s: Scene, items: Vec<Placed>, at: u64, ink: Ink) -> draw.marks.Rgba {
+    let c = s.look.c()
+    let colour = s.ink(ink)
+    if items[at].owner is .Some(of) { if items[of.to_u64()].what is .Control(act, skin) {
+        if s.lit.hovered == .Some(act) {
+            if skin.hover is .Close { colour = s.look.cx.ink(c.shell_close_tint) } else if !(skin.hover is .None) && ink is .Quiet { colour = s.ink(.Text) }
+        }
+        if !s.model.can(act, s.is_on) { colour = colour.faded(c.disabled_opacity) }
+    } }
+    if is_dimmed(items, at) { colour.faded(s.going.line_dim) } else { colour.faded(1.0) }
+}
+fn Scene.draw_text(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, items: Vec<Placed>, at: u64, text: str, role: draw.style.TypeRole, ink: Ink) needs { draw.text.Measure } {
+    let colour = s.shade_of(items, at, ink)
+    let is_speed = if items[at].owner is .Some(of) { if items[of.to_u64()].what is .Control(act, _) { act is .Speed } else { false } } else { false }
+    if is_speed && !s.going.was_speed.is_empty() && !s.model.transport.is_empty() {
+        // The figure and the unit fade over by themselves.
+        let (before, now) = (speed_parts(s.going.was_speed), speed_parts(s.model.transport[0].speed))
+        s.put_text(mut out, key.child("was"), if text == now.0 { before.0 } else { before.1 }, role, items[at].rect, colour.faded(s.going.speed_left * (1.0 - draw.style.SEEN_FROM)))
+        s.put_text(mut out, key, text, role, items[at].rect, colour.faded(draw.style.seen_at(1.0 - s.going.speed_left)))
+        return
+    }
+    s.put_text(mut out, key, text, role, items[at].rect, colour)
+}
+fn Scene.put_text(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, text: str, role: draw.style.TypeRole, rect: draw.marks.Rect, colour: draw.marks.Rgba) needs { draw.text.Measure } {
+    let r = s.r(rect)
+    let line = s.look.cx.shape(text, role, .Some(r.width() + s.look.scale))
+    out.text(key, draw.marks.Point { x: r.x0.round(), y: (draw.marks.midpoint(r.y0, r.y1) + (line.ascent - line.descent) * 0.5).round() }, line, colour)
+}
+fn Scene.draw_sign(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, items: Vec<Placed>, at: u64, icon: draw.icons.Icon, ink: Ink) needs { sys.maths.C } {
+    let colour = s.shade_of(items, at, ink)
+    let rect = s.r(items[at].rect)
+    let act: Option<draw.acts.BarAct> = .None
+    if items[at].owner is .Some(of) { if items[of.to_u64()].what is .Control(own, skin) {
+        act = .Some(own)
+        if skin.is_pressing && s.lit.pressed == .Some(own) && s.model.can(own, s.is_on) && !s.look.is_reduced {
+            let by = s.look.cx.tokens.lens.hover.press_scale
+            rect = rect.centred(rect.width() * by, rect.height() * by)
+        }
+    } }
+    if act == .Some(.Play) && icon is .Play | .Pause {
+        let paused = s.going.paused.clamp(0.0, 1.0)
+        if paused < 1.0 { widget.core.draw_icon(mut out, key.child("play"), rect, .Play, colour.faded(1.0 - paused), s.look.cx) }
+        if paused > 0.0 { widget.core.draw_icon(mut out, key.child("pause"), rect, .Pause, colour.faded(paused), s.look.cx) }
+        return
+    }
+    widget.core.draw_icon(mut out, key, rect, icon, colour, s.look.cx)
+}
+/// A line on whole pixels at the lower or the right edge of its box.
+fn Scene.draw_rule(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect) {
+    let r = s.r(rect)
+    let (x1, y1, thin) = (r.x1.round(), r.y1.round(), s.look.cx.hairline())
+    let line = if r.width() >= r.height() { draw.marks.Rect.of(r.x0.round(), y1 - thin, x1, y1) } else { draw.marks.Rect.of(x1 - thin, r.y0.round(), x1, y1) }
+    out.rect(key, line, filled(s.look.cx.ink(s.look.c().shell_rule)))
+}
+const TURN: f32 = 6.2831855f32
+fn Scene.draw_ring(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, r: draw.marks.Rect, progress: f32) {
+    let c = s.look.c()
+    let outer = r.width().min(r.height()) * 0.5
+    let radii = ((outer - c.bar_ring_stroke * s.look.scale).max(0.0), outer)
+    let start = -TURN * 0.25
+    out.sector(key.child("track"), r.centre(), radii, (0.0, TURN), 0.0, s.look.cx.ink(c.shell_track))
+    out.sector(key, r.centre(), radii, (start, start + TURN * progress.clamp(0.0, 1.0)), 0.0, s.look.cx.ink(c.shell_accent_tint))
+}
+/// How far a file is brought up to date. Where nobody knows, a piece goes to and fro.
+fn Scene.draw_upgrade(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, track: draw.marks.Rect, progress: Option<f32>) needs { sys.maths.C } {
+    let c = s.look.c()
+    let radius = track.height() * 0.5
+    out.rect(key.child("track"), track, filled(s.look.cx.ink(c.shell_track)).with_radius(radius))
+    let (left, width) = (track.x0, track.width() * (progress ?? 0.5))
+    if progress is .None {
+        let period = s.look.cx.styles.frame.busy_period_ms.to_f32() / 1000.0
+        left += if s.look.is_reduced || period <= 0.0 { width * 0.5 } else { width * (1.0 - sys.maths.C.cos(s.now.to_f32() * TURN / period)) * 0.5 }
+    }
+    if width > 0.0 { out.rect(key, draw.marks.Rect.from_size(left, track.y0, width, track.height()), filled(s.look.cx.ink(c.shell_accent_tint)).with_radius(radius.min(width * 0.5))) }
+}
+fn Scene.draw_step(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, column: draw.marks.Rect, k: u8) {
+    let c = s.look.c()
+    let is_held = s.lit.pressed == .Some(.Steps)
+    let over: u8 = if s.lit.hovered == .Some(.Steps) || is_held { s.lit.step ?? 0 } else { 0 }
+    if over == k { out.rect(key.child("column"), s.r(column), filled(s.look.cx.ink(if is_held { c.shell_press_ground } else { c.button_hover_band })).with_radius(c.speed_column_radius * s.look.scale)) }
+    let height = c.speed_step_height * (if over == k && is_held && !s.look.is_reduced { c.speed_press_scale_ratio } else { 1.0f32 })
+    let (x, y) = (draw.marks.midpoint(column.x0, column.x1), draw.marks.midpoint(column.y0, column.y1))
+    let bar = s.r(draw.marks.Rect.of(x - c.speed_step_width * 0.5, y - height * 0.5, x + c.speed_step_width * 0.5, y + height * 0.5))
+    let radius = c.speed_step_radius * s.look.scale
+    let on = (s.going.filled - (k - 1).to_f32()).clamp(0.0, 1.0)
+    out.rect(key.child("off"), bar, filled(s.look.cx.ink(c.speed_step_track)).with_radius(radius))
+    let colour = s.look.cx.ink(c.speed_step_on_mark)
+    if over >= k && on < 1.0 { out.rect(key.child("preview"), bar, filled(colour.faded(c.speed_preview_opacity)).with_radius(radius)) }
+    if on > 0.0 { out.rect(key.child("on"), bar, filled(colour.faded(on)).with_radius(radius)) }
+}
+/// Whether a button has a dot, because something about it is worth a look: levels of speed that the recording lacks, a map that is cut.
+fn Scene.has_cue(s: Scene, act: draw.acts.BarAct) -> bool {
+    match act {
+        .Steps => !s.model.transport.is_empty() && s.model.transport[0].missing is .Some(_)
+        .Tool(tool) => tool is .FullScreen && !s.model.cut.is_empty()
+        .More => !s.model.cut.is_empty() && s.laid.folded.contains(.FullScreen)
+        _ => false
+    }
+}
+fn Scene.draw_control(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, items: Vec<Placed>, at: u64, act: draw.acts.BarAct, skin: Skin) needs { sys.maths.C, sys.maths.C64 } {
+    if act is .Scrim { return }
+    let c = s.look.c()
+    let cx = s.look.cx
+    let rect = s.r(items[at].rect)
+    let radius = skin.radius * s.look.scale
+    let can = s.model.can(act, s.is_on)
+    let (is_over, is_held, has_ring) = (s.lit.hovered == .Some(act), s.lit.pressed == .Some(act), s.lit.focused == .Some(act))
+    let phase = s.lit.glow_of(act)
+    let motion = cx.tokens.motion.hover
+    let amount = if phase > 0.0 && phase < 1.0 { motion.progress(phase * motion.seconds()) } else { phase }
+    let paint = s.look.paint(1.0)
+    let live = draw.controls.Live { hovered: is_over, hover_amount: .Some(amount), pressed: is_held, held: !can }
+    if skin.step is .Some(icon) {
+        live.ring = has_ring
+        let side = rect.height().min(rect.width())
+        draw.controls.icon_face(mut out, paint, key, rect, side * 0.5, false, live)
+        let glyph = side.min(draw.controls.zoom_size(c).glyph * s.look.scale)
+        let ink = cx.ink(draw.controls.icon_ink(c, false, live))
+        widget.core.draw_icon(mut out, key.child("glyph"), rect.centred(glyph, glyph), icon, if can { ink } else { ink.faded(c.disabled_opacity) }, cx)
+        return
+    }
+    if skin.button is .Some(kind) { draw.controls.button_face(mut out, paint, key, rect, radius, kind, live) } else if skin.is_tinted {
+        if act is .Line(_) { out.rect(key, rect, filled(cx.ink(c.side_hover_band)).with_radius(radius)) } else { out.rect(key, rect, filled(cx.ink(c.shell_tint_band)).with_radius(c.nav_item_radius * s.look.scale)) }
+    } else if can {
+        let fill: Option<draw.marks.Rgba> = match skin.hover {
+            .Glow => if amount > 0.0 { .Some(cx.ink(c.side_hover_band).faded(amount)) } else { .None }
+            .Fill => if is_held { .Some(cx.ink(c.shell_press_ground)) } else if act is .Speed && s.is_speed_open { .Some(cx.ink(c.shell_hover_ground)) } else if amount > 0.0 { .Some(cx.ink(c.shell_hover_ground).faded(amount)) } else { .None }
+            .Close => if is_over { .Some(cx.ink(c.shell_close_ground)) } else { .None }
+            .None => .None
+        }
+        if fill is .Some(colour) { out.rect(key, rect, filled(if is_dimmed(items, at) { colour.faded(s.going.line_dim) } else { colour }).with_radius(radius)) }
+    }
+    if act is .Tool(tool) && !s.model.tools.is_empty() { if s.model.tools[0].is_chosen(tool) { out.rect(key.child("selected"), rect, filled(cx.ink(c.shell_tint_band)).with_radius(radius)) } }
+    if s.has_cue(act) {
+        let (size, around) = (c.speed_dot_size * s.look.scale, c.speed_dot_ring * s.look.scale)
+        let dot = draw.marks.Rect.of(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size)
+        out.rect(key.child("dot-ring"), dot.inset(-around), filled(cx.ink(.GlassChromeFlat)).with_radius((size + around + around) * 0.5))
+        out.rect(key.child("dot"), dot, filled(cx.ink(c.speed_dot_mark)).with_radius(size * 0.5))
+    }
+    if act is .Search {
+        out.rect(key, rect, filled(cx.ink(if has_ring || is_over { c.shell_hover_ground } else { c.shell_pill_ground })).with_radius(radius))
+        if has_ring { draw.controls.ring(mut out, paint, key, rect, radius, true) }
+    } else if has_ring && !(act is .Timeline) { draw.controls.ring(mut out, paint, key, rect, radius, items[at].clip is .Some(_) || act is .Minimise | .Maximise | .CloseWindow | .ClearSearch) }
+}
+
+// What a plane has beside its items.
+
+/// The ground of the sidebar, and what darkens the page behind one that lies over it.
+fn Scene.draw_back(s: Scene, mut out: draw.marks.Out) {
+    let c = s.look.c()
+    let cx = s.look.cx
+    let .Some(side) = s.laid.side else { return }
+    if !s.laid.is_floating() {
+        out.rect(draw.marks.Key.of("sidebar"), s.r(side), filled(draw.marks.Rgba.from_colour(cx.tokens.glass(s.look.design, .Solid, .Chrome).tint)))
+        return
+    }
+    if s.laid.float is .Over && s.laid.find(.Scrim) is .Some(at) { out.rect(draw.marks.Key.of("scrim"), s.r(s.laid.items[at].rect), filled(cx.ink(c.scrim_light_band).faded(s.going.shown.clamp(0.0, 1.0)))) }
+    let shadow = cx.tokens.lens.hover.shadow
+    for k in 0..shadow.len() { out.shadow(draw.marks.Key.of(("side-lift", k)), s.r(side), 0.0, draw.marks.Shadow { dx: shadow[k].x, dy: shadow[k].y, blur: shadow[k].blur, spread: shadow[k].spread, color: draw.marks.Rgba.from_colour(shadow[k].colour) }) }
+    out.glass_surface(draw.marks.Key.of("peek"), s.r(side), cx.tokens.material(.Chrome), .Live)
+}
+/// The plate of the current page, which glides from one to the next.
+fn Scene.draw_tint(s: Scene, mut out: draw.marks.Out) {
+    let c = s.look.c()
+    let .Some(at) = s.going.tint else { return }
+    let .Some(pages) = s.laid.pages else { return }
+    let y = pages.room.y0 + c.nav_children_pad_top + at * (c.nav_child_height + c.side_nav_gap) - pages.offset
+    let cut = out.clip(s.r(pages.seen))
+    out.set_clip(cut)
+    out.rect(draw.marks.Key.of("page-tint"), s.r(draw.marks.Rect.of(pages.room.x0, y, pages.room.x1, y + c.nav_child_height)), filled(s.look.cx.ink(c.shell_tint_band)).with_radius(c.nav_item_radius * s.look.scale))
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+/// The line between two pages of the sidebar where the one that is pulled would go.
+fn Scene.draw_drop_mark(s: Scene, mut out: draw.marks.Out, gap: u64) {
+    let c = s.look.c()
+    let .Some(pages) = s.laid.pages else { return }
+    let y = pages.room.y0 + c.nav_children_pad_top + gap.to_f32() * (c.nav_child_height + c.side_nav_gap) - pages.offset - c.side_nav_gap * 0.5
+    out.rect(draw.marks.Key.of("page-drop"), s.r(draw.marks.Rect.of(pages.room.x0, y - c.focus_stroke * 0.5, pages.room.x1, y + c.focus_stroke * 0.5)), filled(s.look.cx.ink(c.focus_line)))
+}
+/// The edge between the bars and the page: a rounded corner beside a docked sidebar, else a line.
+fn Scene.draw_join(s: Scene, mut out: draw.marks.Out, f: Frame) {
+    let c = s.look.c()
+    let thin = s.look.cx.hairline()
+    if s.laid.side is .Some(side) && !s.laid.is_floating() {
+        let r = s.r(side).rounded()
+        let radius = c.shell_join_radius * s.look.scale
+        // It goes on beyond the window, so that only one corner is seen.
+        let frame = draw.marks.Rect.of(r.x1 - thin, r.y0, f.width * s.look.scale + radius + thin, r.y1 + radius + thin)
+        out.rect(draw.marks.Key.of("main-frame"), frame, filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(thin, s.look.cx.ink(c.shell_rule)))
+    } else if s.laid.rule is .Some(rule) { s.draw_rule(mut out, draw.marks.Key.of("main-rule"), rule) }
+}
+/// The empty line of a campaign that has no hours yet.
+fn Scene.draw_empty_line(s: Scene, mut out: draw.marks.Out, line: draw.marks.Rect) {
+    let c = s.look.c()
+    let (y, thin) = (line.y0 + c.line_base_y, c.line_track_height * 0.5)
+    let track = draw.marks.Rect.of(line.x0 + c.line_pad, y - thin, (line.x1 - c.line_pad).max(line.x0 + c.line_pad), y + thin)
+    out.rect(draw.marks.Key.of("empty track"), s.r(track), filled(s.look.cx.ink(c.shell_track)).with_radius(thin * s.look.scale))
+}
+/// How long the stretch of the timeline is, between its two buttons.
+fn Scene.draw_span(s: Scene, mut out: draw.marks.Out, hours: f64) needs { draw.text.Measure } {
+    for i in 0..s.laid.items.len() {
+        if !(s.laid.items[i].what is .Span) { continue }
+        let r = s.r(s.laid.items[i].rect)
+        let line = s.look.cx.shape(value.date.span_label(hours), s.look.c().side_tally_font, .Some(r.width()))
+        let at = draw.marks.Point { x: (r.centre().x - line.width * 0.5).round(), y: (r.centre().y + (line.ascent - line.descent) * 0.5).round() }
+        out.text(draw.marks.Key.of("zoom-label"), at, line, s.ink(.Quiet).faded(s.going.line_dim))
+        return
+    }
+}
+/// The edge of the sidebar while it can be pulled.
+fn Scene.draw_grip(s: Scene, mut out: draw.marks.Out) {
+    let c = s.look.c()
+    let .Some(rail) = s.laid.rail(c.rail_width) else { return }
+    let stroke = if s.lit.focused == .Some(.Rail) { c.rail_focus_stroke } else if s.lit.hovered == .Some(.Rail) || s.lit.pressed == .Some(.Rail) { c.control_stroke } else { 0.0f32 }
+    if stroke > 0.0 { out.rect(draw.marks.Key.of("rail"), s.r(draw.marks.Rect.of(rail.x1 - stroke, rail.y0, rail.x1, rail.y1)), filled(s.look.cx.ink(c.shell_focus_tint))) }
+}
+
+// Fields.
+
+/// What is typed in the search and in the name of a page, with the caret. `hint`: what stands there while it is empty.
+fn Scene.draw_field(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, room: draw.marks.Rect, field: ui.field.Field, has_keys: bool, hint: str, role: draw.style.TypeRole) needs { draw.text.Measure, sys.maths.C } {
+    let c = s.look.c()
+    let cx = s.look.cx
+    let r = s.r(room)
+    let cut = out.clip(r)
+    out.set_clip(cut)
+    if field.text.is_empty() && !hint.is_empty() { s.put_text(mut out, key.child("hint"), hint, role, room, cx.ink(c.quiet_ink)) }
+    let shaped = cx.shape(if field.text.is_empty() { "x" } else { field.text }, role, .None)
+    let line = ui.field.letters_row(r, r.x0 - field.shift * s.look.scale, shaped.ascent, shaped.descent)
+    let caret = if cx.tokens.mode is .Dark { draw.marks.Rgba.of(192, 222, 255, 255) } else { draw.marks.Rgba.of(0, 83, 125, 255) }
+    let thick = CARET * s.look.scale
+    let look = ui.field.Look { ground: cx.ink(c.row_selected_band), caret, width: thick, active: (thick, caret), inactive: (thick, caret.faded(0.5)) }
+    if has_keys { field.draw_ground(mut out, key, line, look, { at => cx.width(letters_before(field.text, at), role) }) }
+    if !field.text.is_empty() {
+        out.text(key.child("written"), draw.marks.Point { x: line.x0.round(), y: (draw.marks.midpoint(line.y0, line.y1) + (shaped.ascent - shaped.descent) * 0.5).round() }, shaped, cx.ink(c.row_ink))
+    }
+    if has_keys { field.draw_caret(mut out, key, line, look, { at => cx.width(letters_before(field.text, at), role) }) }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+/// How thick egui draws it, in points.
+const CARET: f32 = 2.0f32
+/// The first `count` letters of a text.
+fn letters_before(text: str, count: u64) -> str {
+    let (at, left): (u64, u64) = (0, count)
+    while left > 0 && at < text.len() {
+        at += std.text.decode_char(text, at).len
+        left -= 1
+    }
+    "${text[..at]}"
+}
+
+fn Scene.draw_rail(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, rail: widget.core.Rail) {
+    let f = s.look.cx.styles.frame
+    out.rect(key.child("track"), rail.track, filled(s.look.cx.ink(f.rail_track)).with_radius(f.rail_width * 0.5))
+    out.rect(key.child("thumb"), rail.thumb, filled(s.look.cx.ink(f.rail_mark)).with_radius(f.rail_width * 0.5))
+}
+pub fn page_bar_key() -> draw.marks.Key { draw.marks.Key.of("page scroll bar") }
+fn Scene.draw_page_bar(s: Scene, mut out: draw.marks.Out, bar: PageBar) {
+    for i in 0..2 {
+        let (rect, role, opacity) = bar.boxes[i]
+        if opacity > 0.0 { out.rect(page_bar_key().child(if i == 0 { "track" } else { "thumb" }), rect, filled(s.look.cx.ink(role).faded(opacity)).with_radius(s.look.cx.radius(s.look.c().chip_radius))) }
+    }
+}

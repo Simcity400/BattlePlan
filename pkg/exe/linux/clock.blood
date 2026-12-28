@@ -1,0 +1,402 @@
+/// The clock in a game that nobody knows, proved by what the code does to the game's state and not by how it looks. An update may put
+/// instructions in, take some out, choose other registers or keep a value elsewhere on the stack: as long as the hour is still counted
+/// where the recorder reads it, the recording goes on.
+namespace exe.linux
+
+/// The members of the game's state that the clock is read from. The hour is a GameDate, which begins 8 bytes in front.
+priv const HOUR: i64 = 0x460
+priv const PLAY_TIME: i64 = 0x488
+priv const BUSY: i64 = 0x4b8
+priv const CAMPAIGN: i64 = 0x718
+/// What an hour holds that no date was given to.
+priv const NO_DATE: i64 = 0x29c77f8
+
+/// What a value counts from: the game's state, the function's own stack as it was at its entry, the program, or nothing at all. A `Member`
+/// is what lay in the state.
+@derive(Copy, Eq)
+priv enum Origin { Unknown, State, Frame, Image, Number, Member }
+/// `at` counts from the origin. Of a `Member` it is the place in the state, `width` how much of it was read, and `more` what was added since.
+@derive(Copy, Eq)
+priv struct Known { origin: Origin, at: i64, width: u64, more: i64 }
+priv const UNKNOWN: Known = Known { origin: .Unknown, at: 0, width: 0, more: 0 }
+priv fn known(origin: Origin, at: i64) -> Known { Known { origin, at, ..UNKNOWN } }
+priv fn member(at: i64, width: u64, more: i64) -> Known { Known { origin: .Member, at, width, more } }
+@overflow(wrap)
+priv fn Known.plus(value: Known, by: i64) -> Known {
+    match value.origin {
+        .Unknown => UNKNOWN
+        .Member => Known { more: value.more + by, ..value }
+        _ => Known { at: value.at + by, ..value }
+    }
+}
+
+/// What holds in front of an instruction, on whichever way the game came there.
+priv struct Moment {
+    registers: [Known; 16]
+    /// The vector registers that are all zeros.
+    zeros: u32
+    /// The words of the own stack that hold something known.
+    slots: Vec<(i64, Known)>
+    /// The state was marked busy, and after that its hour was moved on by one.
+    is_busy: bool
+    is_advanced: bool
+    /// On one way at least the mark still stands, or the hour was written before.
+    may_be_busy: bool
+    may_be_written: bool
+}
+/// Keeps what holds here and there, and what may be so on one of them. False if that is what was known here.
+priv fn Moment.meet(mut here: Moment, there: Moment) -> bool {
+    let is_less = false
+    for i in 0u64..16 {
+        if here.registers[i] != there.registers[i] && here.registers[i] != UNKNOWN {
+            here.registers[i] = UNKNOWN
+            is_less = true
+        }
+    }
+    let slots: Vec<(i64, Known)> = [slot for slot in here.slots if there.slots.contains(slot)]
+    if slots.len() < here.slots.len() {
+        here.slots = move slots
+        is_less = true
+    }
+    if here.zeros & ~there.zeros != 0 || (here.is_busy && !there.is_busy) || (here.is_advanced && !there.is_advanced) {
+        here.zeros &= there.zeros
+        here.is_busy = here.is_busy && there.is_busy
+        here.is_advanced = here.is_advanced && there.is_advanced
+        is_less = true
+    }
+    if there.may_be_busy && !here.may_be_busy || there.may_be_written && !here.may_be_written {
+        here.may_be_busy = here.may_be_busy || there.may_be_busy
+        here.may_be_written = here.may_be_written || there.may_be_written
+        is_less = true
+    }
+    is_less
+}
+
+priv fn Moment.register(moment: Moment, register: x86.Register) -> Known {
+    if register.is_xmm() { return if register.number() < 32 && moment.zeros >> register.number().to_u32() & 1 != 0 { known(.Number, 0) } else { UNKNOWN } }
+    if !register.is_gpr() || register is .AH | .CH | .DH | .BH { return UNKNOWN }
+    let whole = moment.registers[register.full_register().number()]
+    part_of(whole, register.size())
+}
+/// What the low bytes of a value are.
+priv fn part_of(whole: Known, width: u64) -> Known {
+    if width == 0 { return UNKNOWN }
+    if width >= 8 { return whole }
+    if whole.origin == .Number { return known(.Number, (whole.at.to_u64() & ((1u64 << (width * 8)) - 1)).to_i64()) }
+    if whole.origin == .Member && whole.width == width { whole } else { UNKNOWN }
+}
+priv fn Moment.address(moment: Moment, base: x86.Register, index: x86.Register, displacement: u64) -> Known {
+    if index != .None || !base.is_gpr64() { return UNKNOWN }
+    moment.registers[base.number()].plus(displacement.to_i64())
+}
+/// Where the memory operand of an instruction lies.
+priv fn Moment.target(moment: Moment, i: x86.Instruction) -> Known {
+    if i.segment_prefix() is .FS | .GS { return UNKNOWN }
+    if i.is_ip_rel_memory_operand() { return known(.Image, i.ip_rel_memory_address().to_i64()) }
+    moment.address(i.memory_base(), i.memory_index(), i.memory_displacement64())
+}
+/// What operand `n` is worth. `root` is where the program keeps the address of the game's state.
+priv fn Moment.operand(moment: Moment, i: x86.Instruction, n: u64, root: Option<u32>) -> Known {
+    match i.op_kind(n) {
+        .Register => moment.register(i.op_register(n))
+        .Memory => {
+            let from = moment.target(i)
+            let width = i.memory_size().size()
+            if from.origin == .State { return member(from.at, width, 0) }
+            if width != 8 { return UNKNOWN }
+            if from.origin == .Frame { for (at, value) in moment.slots { if at == from.at { return value } } }
+            if from.origin == .Image && root is .Some(place) && from.at == place.to_i64() { return known(.State, 0) }
+            UNKNOWN
+        }
+        .Immediate8 | .Immediate16 | .Immediate32 | .Immediate64 | .Immediate8to16 | .Immediate8to32 | .Immediate8to64 | .Immediate32to64 => {
+            known(.Number, i.immediate(n).to_i64())
+        }
+        _ => UNKNOWN
+    }
+}
+/// What the instruction makes of its first operand.
+@overflow(wrap)
+priv fn Moment.outcome(moment: Moment, i: x86.Instruction, root: Option<u32>) -> Known {
+    let is_same = i.op0_kind() == .Register && i.op1_kind() == .Register && i.op0_register() == i.op1_register()
+    match i.mnemonic() {
+        .Mov | .Movups | .Movaps | .Movupd | .Movapd | .Movdqu | .Movdqa => moment.operand(i, 1, root)
+        .Lea => moment.target(i)
+        .Inc => moment.operand(i, 0, root).plus(1)
+        .Dec => moment.operand(i, 0, root).plus(-1)
+        .Add | .Sub => {
+            if i.mnemonic() == .Sub && is_same { return known(.Number, 0) }
+            let by = moment.operand(i, 1, root)
+            if by.origin != .Number { return UNKNOWN }
+            moment.operand(i, 0, root).plus(if i.mnemonic() == .Sub { 0 - by.at } else { by.at })
+        }
+        .Xor | .Xorps | .Xorpd | .Pxor => if is_same { known(.Number, 0) } else { UNKNOWN }
+        _ => UNKNOWN
+    }
+}
+
+priv fn Moment.forget(mut moment: Moment, register: x86.Register) {
+    if register.is_gpr64() { moment.registers[register.number()] = UNKNOWN }
+    else if register.size() >= 16 && register.number() < 32 { moment.zeros &= ~(1u32 << register.number().to_u32()) }
+}
+@overflow(wrap)
+priv fn reaches(from: i64, width: u64, at: i64) -> bool { from <= at && (width == 0 || at < from + width.to_i64()) }
+@overflow(wrap)
+priv fn Moment.store(mut moment: Moment, to: Known, width: u64, value: Known) {
+    if to.origin == .Frame {
+        // A width of 0 is one that nobody knows.
+        let kept: Vec<(i64, Known)> = [slot for slot in moment.slots if width != 0 && (slot.0 + 8 <= to.at || to.at + width.to_i64() <= slot.0)]
+        moment.slots = move kept
+        if width == 8 && value != UNKNOWN { moment.slots.push((to.at, value)) }
+    }
+    if to.origin != .State { return }
+    // A store that is wider than the member, or of a width that nobody knows, writes over it as well.
+    if reaches(to.at, width, BUSY) {
+        moment.is_busy = to.at == BUSY && width == 1 && value == known(.Number, 1)
+        moment.may_be_busy = value != known(.Number, 0)
+    }
+    if reaches(to.at, width, HOUR) {
+        moment.is_advanced = moment.is_busy && !moment.may_be_written && to.at == HOUR && width == 4 && value == member(HOUR, 4, 1)
+        moment.may_be_written = true
+    }
+}
+/// Goes on behind the instruction.
+@overflow(wrap)
+priv fn Moment.step(mut moment: Moment, i: x86.Instruction, root: Option<u32>) {
+    let value = moment.outcome(i, root)
+    let stack = moment.registers[x86.Register.RSP.number()]
+    if i.mnemonic() == .Push {
+        let pushed = moment.operand(i, 0, root)
+        moment.store(stack.plus(-8), 8, pushed)
+        moment.registers[x86.Register.RSP.number()] = stack.plus(-8)
+        return
+    }
+    let popped = if i.mnemonic() == .Pop { [slot.1 for slot in moment.slots if stack.origin == .Frame && slot.0 == stack.at] } else { [] }
+    for written in i.written_memory() {
+        let is_own = i.op0_kind() == .Memory && written.base == i.memory_base() && written.displacement == i.memory_displacement64()
+        let to = if is_own || written.base == .None { moment.target(i) } else { moment.address(written.base, written.index, written.displacement) }
+        let width = written.memory_size.size()
+        let stored = if i.op0_kind() == .Memory { part_of(value, width) } else { UNKNOWN }
+        moment.store(to, width, stored)
+    }
+    for register in i.written_registers() { moment.forget(register) }
+    if i.flow_control() is .Call | .IndirectCall {
+        for register in [x86.Register.RAX, .RCX, .RDX, .RSI, .RDI, .R8, .R9, .R10, .R11] { moment.forget(register) }
+        moment.zeros = 0
+        moment.registers[x86.Register.RSP.number()] = stack
+        return
+    }
+    if i.op0_kind() != .Register { return }
+    let into = i.op0_register()
+    if i.mnemonic() == .Pop {
+        moment.registers[x86.Register.RSP.number()] = stack.plus(8)
+        if into.is_gpr64() && popped.len() == 1 { moment.registers[into.number()] = popped[0] }
+    } else if into.is_xmm() {
+        if value == known(.Number, 0) && into.number() < 32 && i.written_registers().len() == 1 { moment.zeros |= 1u32 << into.number().to_u32() }
+    } else if into.is_gpr64() || into.is_gpr32() {
+        if i.written_registers().contains(into.full_register()) { moment.registers[into.full_register().number()] = part_of(value, into.size()) }
+    }
+}
+
+/// Something that a function writes into the state or the program. `is_advanced` if the hour was moved on before.
+@derive(Copy)
+priv struct Stored { to: Known, width: u64, value: Known, is_advanced: bool }
+/// What a function does, wherever in it that stands.
+priv struct Deeds {
+    stores: Vec<Stored>
+    /// The members of the state, and the places in the program, whose address it hands to a call as the first argument.
+    receivers: Vec<Known>
+    /// On one way at least it ends while the state is marked busy.
+    may_end_busy: bool
+}
+
+/// Follows a function on all its ways. `first` is what it gets as its first argument. A function that can't be read does nothing, and neither does one that jumps where a table says: nobody
+/// knows its ways.
+priv fn deeds_of(program: exe.program.Program, start: u32, first: Known, root: Option<u32>) -> Deeds {
+    let deeds = Deeds { stores: [], receivers: [], may_end_busy: false }
+    let .Ok(instructions) = try program.function_instructions(start) else { return deeds }
+    if instructions.is_empty() || instructions[0].ip() != program.address_of(start) { return deeds }
+    let indexes: Map<u64, u64> = Map.new()
+    for at in 0..instructions.len() { indexes.insert(instructions[at].ip(), at) }
+    let entry = Moment { registers: [UNKNOWN; 16], zeros: 0, slots: [], is_busy: false, is_advanced: false, may_be_busy: false, may_be_written: false }
+    entry.registers[x86.Register.RDI.number()] = first
+    entry.registers[x86.Register.RSP.number()] = known(.Frame, 0)
+    let before: Vec<Option<Moment>> = Vec.from_fn(instructions.len()) { _ => .None }
+    before[0] = .Some(entry)
+    let pending: Vec<u64> = [0]
+    while !pending.is_empty() {
+        let at = pending.pop() catch { NotFound {} => break }
+        let .Some(moment) = before[at].clone() else { continue }
+        let i = instructions[at]
+        let flow = i.flow_control()
+        if flow is .IndirectBranch { return deeds }
+        moment.step(i, root)
+        let next: Vec<u64> = []
+        if flow is .ConditionalBranch | .UnconditionalBranch && indexes.lookup(i.near_branch_target()) is .Some(target) { next.push(target) }
+        if flow is .Next | .Call | .IndirectCall | .ConditionalBranch && at + 1 < instructions.len() { next.push(at + 1) }
+        for to in next {
+            if std.mem.replace(mut before[to], .None) is .Some(held) {
+                if held.meet(moment) { pending.push(to) }
+                before[to] = .Some(held)
+            } else {
+                before[to] = .Some(moment.clone())
+                pending.push(to)
+            }
+        }
+    }
+    for at in 0..instructions.len() {
+        let .Some(moment) = before[at].clone() else { continue }
+        let i = instructions[at]
+        let flow = i.flow_control()
+        let is_way_out = flow is .Return || flow is .ConditionalBranch | .UnconditionalBranch && !indexes.contains(i.near_branch_target())
+        if is_way_out && moment.may_be_busy { deeds.may_end_busy = true }
+        if flow is .Call | .IndirectCall {
+            let receiver = moment.registers[x86.Register.RDI.number()]
+            if receiver.origin is .State | .Image { deeds.receivers.push(receiver) }
+        }
+        if flow != .Next || i.mnemonic() == .Push || i.op0_kind() != .Memory || i.written_memory().is_empty() { continue }
+        let to = moment.target(i)
+        let width = i.memory_size().size()
+        if to.origin is .State | .Image {
+            deeds.stores.push(Stored { to, width, value: part_of(moment.outcome(i, root), width), is_advanced: moment.is_advanced })
+        }
+    }
+    deeds
+}
+
+priv fn Deeds.writes(deeds: Deeds, at: i64, width: u64, value: Known) -> bool {
+    deeds.stores.any({ stored => stored.to == known(.State, at) && stored.width == width && stored.value == value })
+}
+/// Whether these bytes are cleared, also by a store that is wider.
+priv fn Deeds.clears(deeds: Deeds, at: i64, width: i64) -> bool {
+    deeds.stores.any({ stored => stored.to.origin == .State && stored.value == known(.Number, 0) && stored.to.at <= at && at + width <= stored.to.at + stored.width.to_i64() })
+}
+/// The address in the program that a member is set to.
+priv fn Deeds.address_at(deeds: Deeds, at: i64) -> Option<i64> {
+    for stored in deeds.stores { if stored.to == known(.State, at) && stored.width == 8 && stored.value.origin == .Image { return .Some(stored.value.at) } }
+    .None
+}
+
+/// The constructor of the game's state gives it the class's two method tables, no date, no name yet, and marks it as not busy.
+priv fn Deeds.constructs_clock(deeds: Deeds, tables: (u32, u32)) -> bool {
+    deeds.writes(0, 8, known(.Image, tables.0.to_i64())) && deeds.writes(8, 8, known(.Image, tables.1.to_i64()))
+        && deeds.writes(HOUR, 4, known(.Number, NO_DATE)) && deeds.clears(BUSY, 1)
+        && deeds.writes(CAMPAIGN, 8, known(.State, CAMPAIGN + 16)) && deeds.clears(CAMPAIGN + 8, 8) && deeds.clears(CAMPAIGN + 16, 1)
+}
+/// The hourly update marks the state busy, moves its hour on by one, once, and takes the mark away after that, on whichever way it ends.
+priv fn counts_hour(deeds: Deeds) -> bool {
+    !deeds.may_end_busy && deeds.stores.any({ stored => stored.is_advanced && stored.to == known(.State, BUSY) && stored.width == 1 && stored.value == known(.Number, 0) })
+}
+/// Where a session that begins notes what time it is. The game keeps three numbers in a row for a session: when it began, which a call
+/// writes to that address, what time it is now, and the time played before it, which comes from the state. Nothing if there are two such rows.
+priv fn load_signal(deeds: Deeds) -> Option<u32> {
+    let found: Option<u32> = .None
+    for stored in deeds.stores {
+        if stored.to.origin != .Image || stored.width != 8 || stored.value != member(PLAY_TIME, 8, 0) { continue }
+        let began = stored.to.plus(-16)
+        if began.at < 0 || began.at > std.u32.MAX.to_i64() || !deeds.receivers.contains(began) { continue }
+        let at = began.at.to_u32()
+        if found.is_some() && found != .Some(at) { return .None }
+        found = .Some(at)
+    }
+    found
+}
+
+/// What the constructor makes of a member that is not needed for the clock.
+@derive(Copy, Eq)
+priv enum Made {
+    /// An empty list: three words, the last of them where the program keeps its memory.
+    List
+    /// The two method tables of a date, 16 bytes apart.
+    Date
+    NoDate
+    /// A number of four bytes, whatever it begins with.
+    Word
+    /// Two counters that begin with 0.
+    Counters
+    /// An object whose own constructor is called.
+    Object
+}
+/// By the number that native_paths.py asks for: a place in the constructor of 1.20.2.1, a label and no address. All lines of one count.
+priv const MEMBERS: [(u32, i64, Made); 11] = [
+    (0x20dc1f4, 0x260, .Object)
+    (0x20dc20a, 0x2b0, .List)
+    (0x20dc219, 0x2c8, .List)
+    (0x20dc246, 0x310, .List)
+    (0x20dc264, 0x340, .List)
+    (0x20dc264, 0x358, .List)
+    (0x20dc345, 0x458, .Date)
+    (0x20dc37d, 0x498, .Date)
+    (0x20dc37d, 0x4a0, .NoDate)
+    (0x20dc5a9, 0x710, .Word)
+    (0x20dc5d9, 0x738, .Counters)
+]
+priv fn Deeds.makes(deeds: Deeds, at: i64, made: Made) -> bool {
+    match made {
+        .List => deeds.clears(at, 16) && deeds.address_at(at + 16).is_some()
+        .Date => {
+            let .Some(first) = deeds.address_at(at) else { return false }
+            deeds.address_at(at + 16) == .Some(first + 0x50)
+        }
+        .NoDate => deeds.writes(at, 4, known(.Number, NO_DATE))
+        .Word => deeds.stores.any({ stored => stored.to == known(.State, at) && stored.width == 4 })
+        .Counters => deeds.clears(at, 8)
+        .Object => deeds.receivers.contains(known(.State, at))
+    }
+}
+/// Each optional member proves itself, whatever became of the others and of the clock.
+priv fn clock_members(program: exe.program.Program, place: Found, mut proofs: Proofs) {
+    let deeds = deeds_of(program, place.start, known(.State, 0), proofs.root)
+    for (id, _, _) in MEMBERS {
+        if MEMBERS.all({ line => line.0 != id || deeds.makes(line.1, line.2) }) { proofs.methods.insert(id, place.start) }
+    }
+}
+
+/// The one function that makes a game's state. Its class is known by name, and whoever makes an object loads its class's method table.
+priv fn constructor_place(file: exe.elf.File) -> Result<Found, exe.sites.Missing> {
+    let .Some(first) = file.table_named("10CGameState") else { return .Err(.Changed) }
+    let seconds: Vec<u32> = [table.vtable for table in file.tables() if table.class == first.class && table.offset == 8]
+    if seconds.len() != 1 { return .Err(.Changed) }
+    let found: Option<Found> = .None
+    for (start, end) in loaders_of(file.program, first.vtable) {
+        if !deeds_of(file.program, start, known(.State, 0), .None).constructs_clock((first.vtable, seconds[0])) { continue }
+        if found.is_some() { return .Err(.Ambiguous) }
+        found = .Some(Found { at: start, start, end })
+    }
+    if found is .Some(place) { .Ok(place) } else { .Err(.Changed) }
+}
+/// The functions with an operand that names this address, each once and in order.
+@overflow(wrap)
+priv fn loaders_of(program: exe.program.Program, address: u32) -> Vec<(u32, u32)> {
+    let found: Vec<(u32, u32)> = []
+    for (from, to) in program.executable_ranges() {
+        let .Ok(code) = try program.bytes_at(from, (to - from).to_u64()) else { continue }
+        let at: u64 = 0
+        while at + 4 <= code.len() {
+            if std.bytes.load_u32_le(code, at) + from + at.to_u32() + 4 == address && (try program.function_at(from + at.to_u32())) is .Ok(extent) {
+                if found.is_empty() || found[found.len() - 1] != extent { found.push(extent) }
+            }
+            at += 1
+        }
+    }
+    found
+}
+/// The function that all known callers of `id` lead to.
+priv fn called_place(program: exe.program.Program, proofs: Proofs, id: u32) -> Result<Found, exe.sites.Missing> {
+    let found: Option<u32> = .None
+    for (entry, parent, field) in CLOCK_CALLERS {
+        if entry != id { continue }
+        let .Some(caller) = proofs.methods.lookup(parent) else { continue }
+        let .Some(target) = target_at(program, caller, field) else { return .Err(.Changed) }
+        if found.is_some() && found != .Some(target) { return .Err(.Ambiguous) }
+        found = .Some(target)
+    }
+    let .Some(start) = found else { return .Err(.Changed) }
+    let .Ok((first, end)) = try program.function_at(start) else { return .Err(.Changed) }
+    if start == first { .Ok(Found { at: start, start, end }) } else { .Err(.Changed) }
+}
+/// The hourly update whose form is no longer the known one.
+priv fn update_place(program: exe.program.Program, proofs: Proofs) -> Result<Found, exe.sites.Missing> {
+    let called = called_place(program, proofs, UPDATE_LABEL)
+    if called is .Ok(place) && !counts_hour(deeds_of(program, place.start, known(.State, 0), proofs.root)) { return .Err(.Changed) }
+    called
+}

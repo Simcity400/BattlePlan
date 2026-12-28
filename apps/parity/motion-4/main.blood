@@ -1,0 +1,114 @@
+/// `motion_4 [SECONDS] [WORK_US] [WAITING] [relaxed|fifo] [awake|asleep] [HICCUP_US] [BESIDE_MS]`: a window of the app's size, opened, drawn and handed over as the app does it (its window package, its surface, one picture that waits, a thread of the
+/// highest level), and in it one colour after the other for so long. What the desktop drops of these pictures the app can't mend. WORK_US: the processor works for so long in each picture; HICCUP_US: and for so long in one of 61; BESIDE_MS: another task sends work of that length to the card, again and again, and waits for it, and the program fails where the picture's hand-over stands for as long as that (`Beside`); `asleep`: without the driver's own switch that the app sets while time plays. The marks are the
+/// app's own (`BATTLEPLAN_MARKS=1`), so `tools/blood/journey.py` and whoever reads its flights read these as well.
+///
+/// `motion_4 reads`: without a window, how long a read-back takes beside another task's work (reads.blood).
+namespace motion_4
+
+const OWN: window.Id = window.Id { number: 1 }
+const WIDTH: u32 = 1536
+const HEIGHT: u32 = 864
+const EVERY: u64 = 61
+priv bundle Showing = { wgpu.Gpu, window.System, sys.process.Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+
+@derive(Copy)
+struct Wanted { seconds: u64, work: u64, waiting: u32, relaxed: bool, awake: bool, hiccup: u64, beside: u64 }
+
+priv fn number(args: [str], at: u64, usual: u64) -> u64 { if at < args.len() { (try std.num.parse_u64(args[at])).ok() ?? usual } else { usual } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, window.System, sys.process.Native, wgpu.Memory } { provide { wgpu.Calls } {
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "reads" { return reads() }
+        let wanted = Wanted { seconds: number(args, 0, 60), work: number(args, 1, 0) * 1000, waiting: number(args, 2, 1).to_u32(), relaxed: !(args.len() > 3 && args[3] == "fifo"), awake: !(args.len() > 4 && args[4] == "asleep"), hiccup: number(args, 5, 0) * 1000, beside: number(args, 6, 0) * 1_000_000 }
+        let marks = sys.marks.Marks.new(std.sys.Env.var(sys.marks.MARKS) is .Some(_))
+        let (asks, told) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Told>())
+        let beside = Beside.new()
+        let _ = asks.send(.Open { window: OWN, wish: window.Wish { title: "Floor", size: window.Size { width: WIDTH, height: HEIGHT } } })
+        let _ = try sys.process.set_level(.Highest)
+        let code: u8 = 1
+        match move (try window.Desk.open(window.About { name: "Floor", identifier: "org.battleplan.floor" }, asks, told)) {
+            .Ok(desk) => {
+                let bell = desk.bell
+                scope {
+                    let writes = fork { marks.follow() }
+                    let works = fork { beside.work(wanted.beside) }
+                    let draws = fork { shown(asks, told, bell, marks, wanted, beside) }
+                    let _ = try desk.run()
+                    code = draws.join_ok()
+                    works.join_ok()
+                    marks.stop()
+                    writes.join_ok()
+                }
+                desk.close()
+            }
+            .Err(refused) => std.sys.Stdio.eprintln(refused.why)
+        }
+        asks.release()
+        told.release()
+        marks.close()
+        let Beside { hands, .. } = move beside
+        hands.close_drain { move hand => hand.close() }
+        code
+    } }
+}
+priv fn shown(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, marks: sys.marks.Marks, wanted: Wanted, beside: Beside) -> u8 needs { Showing } {
+    let done = try pictures(asks, told, bell, marks, wanted, beside)
+    // Nobody waits for a hand that never comes, and nobody works on for pictures that are over.
+    beside.is_over.store(true, .Release)
+    beside.hands.close()
+    bell.ask(asks, .Leave)
+    if done is .Err(fault) { std.sys.Stdio.eprintln("FAIL ${fault.why}"); return 1 }
+    let .Ok(stood) = done else { return 1 }
+    if wanted.beside == 0 { return 0 }
+    std.sys.Stdio.eprintln("${stood.count} hand-overs began while another task waited for work of ${wanted.beside / 1_000_000} ms, the longest stood ${stood.longest / 1000} us")
+    if stood.count < 10 || stood.longest >= wanted.beside { std.sys.Stdio.eprintln("FAIL whoever waits for the card holds up the picture"); return 1 }
+    0
+}
+/// Works for so many nanoseconds, as a picture does.
+priv fn work(ns: u64) needs { std.sys.Clock } { let end = std.sys.Clock.now() + ns; while std.sys.Clock.now() < end {} }
+
+priv fn pictures(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, marks: sys.marks.Marks, wanted: Wanted, beside: Beside) -> Stood needs { Showing } fails { wgpu.CardFault } {
+    let _ = try sys.process.set_level(.Highest)
+    let native: Option<window.Native> = .None
+    while native is .None { match (try told.recv()) { .Ok(.Opened { native: own, .. }) => native = .Some(own), .Ok(_) => {}, .Err(_) => return Stood {} } }
+    let .Some(.Windows { instance, window: address }) = native else { return Stood {} }
+    let (card, surface) = wgpu.Card.open_for(wgpu.CardAsk {}, .Windows { instance, window: address })?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let offer = surface.offer(card)?
+    let format = offer.format() ?? .Bgra8Unorm
+    let present: wgpu.PresentMode = if wanted.relaxed { offer.present(true) } else { .Fifo }
+    surface.configure(card, wgpu.SurfaceAsk { width: WIDTH, height: HEIGHT, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST, present, latency: wanted.waiting })?
+    // As the app asks for it while time plays.
+    let _ = surface.keep_awake(card, wanted.awake)
+    bell.ask(asks, .Show(OWN))
+    if wanted.beside != 0 { match move beside.hands.send(card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+    let (began, at, stood) = (std.sys.Clock.now(), 0u64, Stood {})
+    while std.sys.Clock.now() - began < wanted.seconds * 1_000_000_000 {
+        while told.try_recv() is .Ok(next) { if next is .CloseAsked(_) { return stood } }
+        let from = marks.begin()
+        let acquired = surface.acquire(card)?
+        marks.end(from, { => "room" })
+        let .Ready { texture, .. } = acquired else { continue }
+        defer texture.release()
+        from = marks.begin()
+        // One in EVERY takes longer than its beat, as in a play now and then: what it costs beside its own length is the row's doing.
+        let is_long = wanted.hiccup != 0 && at % EVERY == EVERY - 1
+        work(if is_long { wanted.hiccup } else { wanted.work })
+        let view = card.new_view(texture, wgpu.ViewAsk { format })?
+        defer view.release()
+        let encoder = card.encoder()
+        // Each differs from the one before in every pixel, or whoever films the screen would take it for a picture that didn't come.
+        let grey = (at % 64).to_f64() / 128.0 + 0.2
+        wgpu.RenderPass.end(encoder.render("", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: grey, g: grey, b: 0.3, a: 1.0 } }], .None))
+        let commands = encoder.finish()?
+        let (waited, handing) = (beside.waits.load(.Acquire), std.sys.Clock.now())
+        let _ = card.send_one(move commands)?
+        surface.present(card)?
+        stood.note(waited, std.sys.Clock.now() - handing)
+        marks.end(from, { => "turn drew $at $at - ${if is_long { "hiccup" } else { "floor" }}" })
+        at += 1
+    }
+    stood
+}

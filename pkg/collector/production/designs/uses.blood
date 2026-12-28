@@ -1,0 +1,85 @@
+/// Which designs use what, and all bonuses there have been.
+namespace collector.production.designs
+
+/// The places of the designs behind the address of a bonus, the address of a country's production and the handle of an organisation, rising. So a bonus that was written renews its own designs and no others is asked.
+struct Uses { bonuses: Vec<(u64, u32)>, providers: Vec<(u64, u32)>, organisations: Vec<(u64, u32)> }
+fn Uses.nothing() -> Uses { Uses { bonuses: [], providers: [], organisations: [] } }
+fn Uses.of(designs: [Known]) -> Uses {
+    let uses = Uses.nothing()
+    for i in 0..designs.len() {
+        if designs[i].id == 0 { continue }
+        for bonus in designs[i].direct { uses.bonuses.push((bonus, i.to_u32())) }
+        if designs[i].provider is .Some(provider) { uses.providers.push((provider.1, i.to_u32())) }
+        if designs[i].definition.state.design_team != 0 { uses.organisations.push((designs[i].definition.state.design_team, i.to_u32())) }
+    }
+    in_order(mut uses.bonuses)
+    in_order(mut uses.providers)
+    in_order(mut uses.organisations)
+    uses
+}
+/// By what is used, and each design once behind it.
+priv fn in_order(mut pairs: Vec<(u64, u32)>) {
+    pairs.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    pairs.dedup()
+}
+/// The places that stand behind this key.
+fn users(pairs: [(u64, u32)], key: u64) -> [(u64, u32)] from { pairs } {
+    let low: u64 = 0
+    let high = pairs.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if pairs[middle].0 < key { low = middle + 1 } else { high = middle }
+    }
+    let end = low
+    while end < pairs.len() && pairs[end].0 == key { end += 1 }
+    pairs[low..end]
+}
+/// The keys, each once.
+priv fn used(pairs: [(u64, u32)]) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for pair in pairs { if keys.is_empty() || keys[keys.len() - 1] != pair.0 { keys.push(pair.0) } }
+    keys
+}
+
+/// Hands the hooks what counts from now on. `doubts` is what `DesignsInDoubt` said behind the closed gate: whatever came since isn't in it, and goes on being in doubt.
+fn Uses.tell_hooks(uses: Uses, designs: [Known], doubts: u64) needs { collector.slots.Native } {
+    let addresses: Vec<u64> = [design.address for design in designs if design.id != 0]
+    addresses.sort_u64()
+    let now = Used { designs: move addresses, bonuses: used(uses.bonuses), providers: used(uses.providers), organisations: used(uses.organisations) }
+    // While there is none the hooks tell of everybody.
+    USED.close()
+    if USED.open(move now) { let _ = collector.slots.Slot.DesignsInDoubt.subtract(doubts) }
+}
+
+/// Every bonus that a design ever had, in the order in which they came (`VariantBonusSnapshots`; Rust: `bonus_snapshots.rs`). None ever goes, for earlier hours of the recording name them.
+struct Bonuses { rows: Vec<record.tables.domains.economy.VariantBonusSnapshotRow>, places: Map<u64, u32>, told: collector.projection.Keys, are_told: u64 }
+fn Bonuses.new() -> Bonuses { Bonuses { rows: [], places: Map.new(), told: collector.projection.Keys.new(), are_told: 0 } }
+
+/// Takes those that a job has met. Two different ones with one number would make a design say something wrong.
+fn Bonuses.join(mut bonuses: Bonuses, move met: Numbered) fails { engine.memory.Refused } {
+    let Numbered { bonuses: some } = move met
+    for (number, bonus) in move some.into_entries() {
+        if bonuses.places.lookup(number) is .Some(place) {
+            if !bonuses.rows[place.to_u64()].holds(bonus) { fail engine.memory.Refused { why: COLLISION } }
+            continue
+        }
+        bonuses.places.insert(number, bonuses.rows.len().to_u32())
+        bonuses.rows.push(record.tables.domains.economy.VariantBonusSnapshotRow.of(number, move bonus))
+    }
+}
+/// Once the gate is open. `is_known`: the designs that name them were read this hour, or nobody touched them.
+fn Bonuses.tell(mut bonuses: Bonuses, at: collector.projection.Moment, is_known: bool) -> collector.projection.Told<record.tables.domains.economy.VariantBonusSnapshotRow> {
+    if !is_known {
+        bonuses.told.forget()
+        return .Unavailable("design bonus snapshots not acquired")
+    }
+    let from = if bonuses.told.stands(at) { bonuses.are_told } else { 0 }
+    bonuses.are_told = bonuses.rows.len()
+    if !bonuses.told.stands(at) {
+        let count = bonuses.rows.len()
+        return bonuses.told.tell_whole(at, .Rows(count), bonuses.rows.clone())
+    }
+    let rows: Vec<record.tables.domains.economy.VariantBonusSnapshotRow> = [row.clone() for row in bonuses.rows[from..]]
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(uint.U128.from_u64(row.id)) for row in rows]
+    bonuses.told.tell(at, covers, move rows)
+}

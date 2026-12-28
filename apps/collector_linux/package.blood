@@ -1,0 +1,26 @@
+/// `libbattleplan_collector.so`: the collector inside the native Linux game, loaded with it by `LD_PRELOAD`. What it does is in `pkg/collector`; the C
+/// around it is that of `apps/collector` wherever the system makes no difference, and `doors.blood` says where it does. It reads the native game's memory,
+/// so it is built with that game's numbers: `python tools/blood.py linux build collector_linux --emit cdylib --target x86_64-unknown-linux-gnu -o libbattleplan_collector.so`.
+Package {
+    name: "collector_linux"
+    caps: [.Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["core_*"]
+        linux: Link {
+            include_dirs: ["native/glibc"]
+            c_sources: [
+                "native/shells.c", "native/stubs.S", "native/notes.c", "native/gate.c", "native/ledger.c", "native/marks.c", "native/times.c", "native/crews.c", "native/progress.c", "native/moments.c",
+                "native/library.c", "native/threads.c", "native/files.c", "native/cores.c", "native/guard.c", "native/memory.c", "native/system.c",
+            ]
+            c_flags: ["-std=c17", "-D_GNU_SOURCE", "-fexceptions", "-Wall", "-Wextra", "-Werror"]
+            libs: ["gcc_s"]
+        }
+    }
+    deps: [
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

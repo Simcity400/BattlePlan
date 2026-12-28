@@ -1,0 +1,391 @@
+/// Files and folders, as the task that draws sees them: what has to be written and in which order, what a system's window has picked, which of the user's folders answer, and what the recorder
+/// has in common with the app. All of it is done by jobs; here is only what is known of them.
+namespace app.turn
+
+/// How often the file of the shared folders is looked at, in seconds.
+priv const LOOK_AT_SHARED: f64 = 2.0
+/// The title of the window that asks for the game's folder, and the notice when it isn't in the one that was chosen.
+pub fn missing_game() -> str { if std.os.target() is .Windows { "Choose the game folder that contains hoi4.exe." } else { "Choose the game folder that contains hoi4.exe or hoi4." } }
+priv const FILE_JOB: str = "file job"
+pub const AGENT_FILE_REFUSED: str = "ui.fileRefused"
+
+// What is written.
+
+/// What may never be written over, as things stand now.
+fn App.protection(a: App) -> dash.files.Protection { a.places.protection(a.state) }
+/// Sends a job that has a file of its own, or lets it wait until nobody else is at that file.
+fn App.file(mut a: App, move work: Work) needs { Drawing } {
+    let errand = work.errand(a.places.documents)
+    if errand is .Some(own) {
+        if own.is_saved { Errands.say_saving(true) }
+        if !a.books.lane.push(own) {
+            a.books.queued.push(Queued { errand: own, work: move work })
+            return
+        }
+    }
+    Errands.send(move work)
+}
+/// The job at this file has ended: the next one for it begins, unless nobody waits for its answer any more.
+fn App.filed(mut a: App, destination: settings.paths.Path) needs { Drawing } {
+    let awaiting = a.state.awaiting()
+    let next = next_behind(mut a.books.lane, destination, awaiting)
+    a.begin_queued(next)
+    a.refresh_saving()
+}
+/// A rename, a folder choice and a document write can overlap. Only the last answer clears the reason shown at sign-out.
+fn App.refresh_saving(a: App) needs { Errands } {
+    let files = a.books.lane.running().any({ own => own.is_saved }) || a.books.queued.any({ own => own.errand.is_saved })
+    Errands.say_saving(files || a.state.edits().is_busy() || a.state.asked_folders().is_some())
+}
+priv fn next_behind(mut lane: app.base.Lane, destination: settings.paths.Path, awaiting: [settings.app.Awaited]) -> Vec<app.base.Errand> { lane.done(destination, { errand => errand.is_awaited(awaiting) }) }
+priv fn next_held(mut lane: app.base.Lane, on: bool, awaiting: [settings.app.Awaited]) -> Vec<app.base.Errand> { lane.hold(on, { errand => errand.is_awaited(awaiting) }) }
+/// Sends those of the waiting jobs that may begin, and forgets those that the lane has left out.
+priv fn App.begin_queued(mut a: App, next: [app.base.Errand]) needs { Drawing } {
+    let waiting = std.mem.replace(mut a.books.queued, [])
+    for one in move waiting { a.begin_or_keep(move one, next) }
+}
+priv fn is_next(all: [app.base.Errand], errand: app.base.Errand) -> bool { all.any({ own => own == errand }) }
+fn prepare_queued(move work: Work, protection: dash.files.Protection) -> Work {
+    match move work {
+        .Save { document, token, revision, share, channel, .. } => .Save { document: move document, token, protection: protection.clone(), revision, share, channel }
+        .Export { token, theme, to, .. } => .Export { token, theme: move theme, to, protection: protection.clone() }
+        .Store { token, from, largest, .. } => .Store { token, from, largest, protection: protection.clone() }
+        other => move other
+    }
+}
+priv fn App.begin_or_keep(mut a: App, move one: Queued, next: [app.base.Errand]) needs { Drawing } {
+    if is_next(next, one.errand) {
+        let Queued { work, .. } = move one
+        Errands.send(prepare_queued(move work, a.protection()))
+        return
+    }
+    if a.books.lane.holds(one.errand) { a.books.queued.push(move one) }
+}
+/// Holds back every file that nobody has begun with, for scripts (`Act.HoldFiles`).
+fn App.hold_files(mut a: App, on: bool) needs { Drawing } {
+    let awaiting = a.state.awaiting()
+    let next = next_held(mut a.books.lane, on, awaiting)
+    a.begin_queued(next)
+}
+/// Tells dispatched file jobs whose request is no longer awaited to stop before writing.
+fn App.cancel_unawaited_files(a: App) needs { Errands } {
+    let running = a.books.lane.running()
+    if running.is_empty() { return }
+    let awaiting = a.state.awaiting()
+    for errand in running { if !errand.is_awaited(awaiting) { Errands.cancel_file(errand.request.clone(), errand.token) } }
+}
+
+/// Writes one of the four documents. With the settings go the folders that the recorder has to hear of and the channel of the updates, if they are others than before.
+fn App.write(mut a: App, move document: Document, token: settings.machine.Token) needs { Drawing } {
+    let revision = a.books.sources.revision(document.name())
+    let share = settings.files.Sharing {}
+    let channel: Option<settings.choices.Channel> = .None
+    if document is .Settings(own) {
+        share = settings.files.Sharing.of(a.state.settings(), own.view(), a.books.common.folders())
+        if own.view().channel != a.state.settings().disk().channel { channel = .Some(own.view().channel) }
+    }
+    if share.changes() { a.books.common.saves += 1 }
+    a.file(.Save { document: move document, token, protection: a.protection(), revision, share, channel })
+}
+/// What became of a document. A warning stands until the same document is written with the system's word for it.
+fn App.is_saved(mut a: App, document: str, token: settings.machine.Token, result: Result<Option<str>, str>, shared: Option<settings.files.Sharing>, file: SavedFile, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    // The reply may start a newer edit immediately. It must compare against what this worker actually wrote.
+    a.books.sources.remember(document, file.revision)
+    if file.kept is .Some(path) {
+        queue.push(.Notice(.Dismiss(.Document(document.clone()))))
+        if !a.books.earlier.any({ one => one.0 == document && one.1 == path }) {
+            forget_document(mut a.books.earlier, document)
+            a.books.earlier.push((document.clone(), path.clone()))
+            a.post(.Fact("earlier $document"), "BattlePlan kept the earlier $document at $path.", .ByUser)
+        }
+    }
+    if result.is_ok() { forget_document(mut a.books.earlier, document) }
+    if shared is .Some(told) { a.books.common.has_shared(told) }
+    let about: settings.machine.About = .Fact("${app.bars.ABOUT_UNCONFIRMED} $document")
+    if result is .Ok(warning) {
+        let was = place_of_document(a.books.unconfirmed, document)
+        forget_document(mut a.books.unconfirmed, document)
+        if warning is .Some(why) {
+            a.books.unconfirmed.push((document.clone(), why.clone()))
+            a.post(about, "${app.bars.ABOUT_UNCONFIRMED}: the $document: $why", .ByUser)
+        } else if was is .Some(_) { queue.push(.Notice(.End(about))) }
+    }
+    let answer = settings.machine.SaveEvent.of(token, result, file.is_partly, file.is_foreign)
+    let (event, path) = a.written_event(document, answer)
+    let _ = a.step(event, mut queue)
+    a.filed(settings.paths.Path.of(path))
+}
+priv fn App.written_event(a: App, document: str, move answer: settings.machine.SaveEvent) -> (settings.app.AppEvent, str) {
+    let at: view settings.files.Documents = a.places.documents
+    if document == settings.machine.Document.name<settings.choices.Settings>() { return (.SettingsWrite(answer), at.settings.clone()) }
+    if document == settings.machine.Document.name<settings.pages.PagesDocument>() { return (.LayoutsWrite(answer), at.layouts.clone()) }
+    if document == settings.machine.Document.name<settings.campaigns.CampaignNotes>() { return (.NotesWrite(answer), at.notes.clone()) }
+    (.Simulator(.Write(answer)), at.simulator.clone())
+}
+priv fn Common.has_shared(mut common: Common, share: settings.files.Sharing) {
+    if share.recordings is .Some(own) { common.recordings = .Some(settings.paths.Path.of(own)) }
+    if share.user is .Some(user) { common.user = if user is .Some(own) { .Some(settings.paths.Path.of(own)) } else { .None } }
+    // The file is another one now, so it is read once more.
+    common.stamp = .None
+}
+/// What became of a theme or a picture that the user chose.
+fn App.is_filed(mut a: App, destination: str, event: settings.app.FilesEvent, warning: Option<str>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if warning is .Some(why) { a.post(.Fact("${app.bars.ABOUT_UNCONFIRMED} $destination"), "${app.bars.ABOUT_UNCONFIRMED}: $destination: $why", .ByUser) }
+    let told = event.clone()
+    if event is .Imported(own) {
+        let saved = a.state.settings().value()
+        for theme in saved.themes {
+            if theme.id == own.theme.id { told = .NotDone(settings.campaigns.Failed { token: own.token, why: "${app.pages.ALREADY_SAVED} “${theme.name}”; edit that one, or change the file and import it again." }) }
+        }
+    }
+    let failed: Option<str> = if told is .NotDone(own) && a.state.files().job() is .Some(job) { .Some("${job.failure()} ${own.why}") } else { .None }
+    let _ = a.step(.Files(told), mut queue)
+    // On the page about it the reason stands already.
+    if failed is .Some(why) && a.state.location() != .Settings(.Appearance) { a.post(.Fact(FILE_JOB), why, .ByUser) }
+    a.filed(settings.paths.Path.of(destination))
+}
+
+// Folders.
+
+/// The folders as far as they answer now.
+fn App.usable(a: App) -> settings.choices.Folders { a.books.answering.usable(a.state.folders()) }
+/// For whoever mounts the game's files. A folder that isn't there is an empty text, as in the Rust app.
+fn App.resolving(a: App) -> content.layers.ResolveOptions {
+    let own = a.usable()
+    let (game_dir, user_dir): (str, str) = (if own.game is .Some(path) { path.text.clone() } else { "" }, if own.user is .Some(path) { path.text.clone() } else { "" })
+    content.layers.ResolveOptions { game_dir, user_dir, cache_dir: a.places.content_cache.clone(), program: a.version.clone(), recorder_dir: sys.files.join(a.places.lasting, "recorder") }
+}
+/// The same for a keeper, who compares the installed files with the recording's behind the page (`campaign.content.Files.settle`).
+fn App.resolving_later(a: App) -> content.layers.ResolveOptions { content.layers.ResolveOptions { compares_later: true, ..a.resolving() } }
+/// Lets those be asked that nobody knows; `again`: also those that were silent, as when a campaign is opened.
+fn App.ask_folders(mut a: App, again: bool) needs { Drawing } {
+    let folders = a.state.folders()
+    let silent = a.books.answering.to_ask(folders, again)
+    for folder in silent { Errands.send(.AskFolder(folder.clone())) }
+}
+/// A folder has answered, or hasn't.
+fn App.folder_answered(mut a: App, folder: str, reach: app.base.Reach, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if !a.books.answering.heard(folder, reach.clone()) { return }
+    let path = settings.paths.Path.of(folder)
+    match reach {
+        .Near | .Asked => {}
+        .HoldsOwnData(_) => { let _ = a.step(.FolderAside(path.clone()), mut queue) }
+        .There => {
+            queue.push(.Notice(.End(app.base.silent_about(folder))))
+            queue.push(.Notice(.Dismiss(.Fact(app.bars.ABOUT_FLAGS))))
+        }
+        .Silent => {
+            let used = a.state.folders()
+            if used.game == .Some(path.clone()) || used.user == .Some(path.clone()) { a.post(app.base.silent_about(folder), app.base.silent_note(folder), .ByUser) }
+        }
+    }
+    a.follow_install(mut queue)
+}
+/// When the game's folder or the player's is another one, or answers at last, everything that was read from them is read once more.
+fn App.follow_install(mut a: App, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let now = a.usable()
+    if now.game == a.books.used.game && now.user == a.books.used.user { return }
+    a.change_content()
+    if !a.own.maps.is_used() && a.state.map().is_failed() && a.books.used.game.is_some() && a.books.used.user.is_some() {
+        queue.push(.Map(a.map_surface(), .Retry))
+    }
+}
+/// The folders that the user has chosen just now are looked at, each once.
+fn App.check_folders(mut a: App, token: settings.machine.Token, folders: settings.choices.Folders) needs { Drawing } {
+    let saved = a.state.settings().value().folders.clone()
+    let others: Vec<Option<settings.paths.Path>> = []
+    if folders.game != saved.game { others.push(folders.game.clone()) }
+    if folders.user != saved.user && !others.contains(folders.user) { others.push(folders.user.clone()) }
+    if folders.recordings != saved.recordings && !others.contains(folders.recordings) { others.push(folders.recordings.clone()) }
+    Errands.say_saving(true)
+    Errands.send(.CheckFolders { token, folders: others })
+}
+
+/// Looks now and then whether the recorder has chosen other folders. Not while the settings are being written: what it says then is older than what the user did.
+fn App.follow_shared(mut a: App) needs { Drawing } {
+    if a.books.common.is_asked || a.clock.now - a.books.common.looked_at < LOOK_AT_SHARED || a.state.settings().status() is .Saving { return }
+    a.books.common.is_asked = true
+    a.books.common.looked_at = a.clock.now
+    a.books.common.asked_saves = a.books.common.saves
+    Errands.send(.ReadShared { known: a.books.common.stamp })
+}
+/// In how many seconds that is. Nothing while somebody looks or the settings are being written, and without a window: there time stands still between two commands.
+fn App.next_shared_look(a: App) -> Option<f64> {
+    if !a.is_windowed || a.books.common.is_asked || a.state.settings().status() is .Saving { return .None }
+    .Some((a.books.common.looked_at + LOOK_AT_SHARED - a.clock.now).max(0.0))
+}
+/// Whether the folders are others than before.
+fn App.shared_read(mut a: App, seen: SharedNow, mut queue: Vec<settings.app.AppEvent>) -> bool {
+    a.books.common.is_asked = false
+    if a.state.settings().status() is .Saving || a.books.common.saves != a.books.common.asked_saves { return false }
+    // Do not feed a recorder poll back into an edit which has yet to reach folders.json.
+    if a.state.settings().status() is .Failed && settings.files.Sharing.of(a.state.settings(), a.state.settings().value(), a.books.common.folders()).changes() { return false }
+    a.books.common.stamp = seen.stamp
+    let .Some(folders) = seen.folders else { return false }
+    if folders.user == a.books.common.user && folders.recordings == a.books.common.recordings { return false }
+    a.books.common.user = folders.user.clone()
+    a.books.common.recordings = folders.recordings.clone()
+    queue.push(.FoldersShared(a.books.common.folders()))
+    true
+}
+/// The search for the game's folders is over. It fills what is missing; when nothing was, it was asked for once more, and what it found takes the place of both.
+fn App.has_detected(mut a: App, found: settings.choices.Folders, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let next = a.state.settings().value().to_owned()
+    let is_again = next.folders.game is .Some(_) && next.folders.user is .Some(_)
+    if found.game is .Some(own) && (is_again || next.folders.game is .None) { next.folders.game = .Some(own.clone()) }
+    if found.user is .Some(own) && (is_again || next.folders.user is .None) { next.folders.user = .Some(own.clone()) }
+    let is_nothing = found.game is .None && found.user is .None
+    if !is_nothing && next.folders != a.state.settings().value().folders {
+        let _ = a.step(.Settings(next), mut queue)
+        return
+    }
+    if is_nothing || !is_again { a.post(.Fact(app.bars.ABOUT_DETECTION), app.base.FOLDERS_NOT_FOUND, .ByUser) }
+}
+/// Follows the recordings folder. A failed watch waits for a fresh request or a different folder.
+fn App.follow_folder(mut a: App) needs { Errands } {
+    let folder: Option<str> = if a.state.library().folder() is .Some(own) { .Some(own.text.clone()) } else { .None }
+    if folder == a.books.watched || (folder is .Some(_) && folder == a.books.unwatched) { return }
+    a.books.first_list = .None
+    a.books.unwatched = .None
+    a.books.watched = folder.clone()
+    a.books.watch_ticket += 1
+    Errands.watch(folder, a.books.watch_ticket)
+    a.clock.is_due = true
+}
+/// Which folder is watched. Nothing without one.
+pub fn App.watched_folder(a: App) -> Option<view str> from { a } { if a.books.watched is .Some(own) { .Some(own) } else { .None } }
+
+// Picking.
+
+/// Asks the system for a file or a folder; `then` says what is done with the answer, which comes in a later turn. While an agent has given a file (`Act.GiveFile`) no window opens and that one is
+/// the answer. Never waits: the window goes on behind the system's own.
+pub fn App.pick(mut a: App, pick: window.dialog.Pick, then: Then) needs { Drawing } {
+    if a.books.given.is_empty() {
+        a.books.tickets += 1
+        a.books.picking.push(Picking { ticket: a.books.tickets, then: then.clone() })
+        Errands.ask(.Pick { ticket: a.books.tickets, pick: window.dialog.Pick { what: pick.what, title: pick.title.clone(), filter: pick.filter.clone(), start: pick.start.clone(), name: pick.name.clone(), over: .Some(MAIN) } })
+        return
+    }
+    a.books.given[0].is_asked = true
+    let picked: window.dialog.Picked = if a.books.given[0].path is .Some(path) { .Path(path.clone()) } else { .Nothing }
+    // Whoever gave it has said beforehand why nothing may be written there.
+    if pick.what is .SaveFile && a.books.given[0].path is .Some(_) && (a.books.given[0].refused is .Some(_) || a.books.given[0].refusal is .Some(_)) {
+        if a.books.given[0].refused is .None { a.books.given[0].refused = std.mem.replace(mut a.books.given[0].refusal, .None) }
+        picked = .Nothing
+    }
+    a.has_picked(then, picked)
+}
+priv fn place_of_picking(all: [Picking], ticket: u64) -> Option<u64> { all.find_index({ one => one.ticket == ticket }) }
+priv fn place_of_document(all: [(str, str)], document: str) -> Option<u64> { all.find_index({ one => one.0 == document }) }
+priv fn forget_document(mut all: Vec<(str, str)>, document: str) { all.retain({ one => one.0 != document }) }
+/// The system's window was closed.
+fn App.is_picked(mut a: App, ticket: u64, picked: window.dialog.Picked) needs { Drawing } {
+    let .Some(at) = place_of_picking(a.books.picking, ticket) else { return }
+    let one = a.books.picking.remove(at) catch { std.NotFound {} => return }
+    a.has_picked(one.then, picked)
+}
+/// Does an event that a file was given for. If an agent gave it, he hears why it was refused.
+priv fn App.act_on_file(mut a: App, event: settings.app.AppEvent) needs { Drawing } {
+    let came = a.act(event)
+    if came is .Refused(why) { a.refuse_given(why) }
+}
+fn App.refuse_given(mut a: App, why: str) { if !a.books.given.is_empty() { a.books.given[0].refused = .Some(agent.Failure.failed(AGENT_FILE_REFUSED, why)) } }
+/// What became of the file that an agent gave: whether the app still works with it, or why it did not take it (Rust: `file_used`, app-runtime/src/agent/ops.rs).
+fn App.file_use(a: App) -> app.agent.FileUse {
+    if a.books.given.is_empty() || !a.books.given[0].is_asked { return app.agent.FileUse {} }
+    let given: view GivenFile = a.books.given[0]
+    let told = app.agent.FileUse { is_asked: given.is_asked, refused: given.refused.clone() }
+    if told.refused is .Some(_) { return told }
+    if given.awaits_game { return app.agent.FileUse { is_busy: true, ..told } }
+    if given.has_job {
+        match a.state.files().state() {
+            .Busy { .. } => return app.agent.FileUse { is_busy: true, ..told }
+            .Failed { why } => return app.agent.FileUse { refused: .Some(agent.Failure.failed(AGENT_FILE_REFUSED, why.clone())), ..told }
+            .Idle => {}
+        }
+    }
+    let .Some(text) = given.path else { return told }
+    let path = settings.paths.Path.of(text.clone())
+    if a.state.campaigns().holding(path) is .Some(role) && a.state.campaigns().slot(role) is .Some(slot) {
+        match slot.state() {
+            .Opening { .. } => return app.agent.FileUse { is_busy: true, ..told }
+            .Failed { why, .. } => return app.agent.FileUse { refused: .Some(agent.Failure.failed(AGENT_FILE_REFUSED, why.clone())), ..told }
+            _ => {}
+        }
+    }
+    if given.folder is .Some(folder) && a.state.notices().about(.Fact(settings.app.FOLDER_REFUSED)) is .Some(notice) {
+        let folders: view settings.choices.Folders = a.state.settings().value().folders
+        if app.pages.with_folder(folders, folder, .Some(path.clone())) != folders { return app.agent.FileUse { refused: .Some(agent.Failure.failed(AGENT_FILE_REFUSED, notice.text.clone())), ..told } }
+    }
+    told
+}
+fn App.has_picked(mut a: App, then: Then, picked: window.dialog.Picked) needs { Drawing } {
+    if picked is .Failed { why } { a.post(.Fact(app.bars.ABOUT_JOB), why, .ByUser) }
+    let path: Option<settings.paths.Path> = if picked is .Path(text) { .Some(settings.paths.Path.of(text)) } else { .None }
+    if then is .Film { token } { return a.act_on_file(.Export(.Picked(settings.export.PickedFile { token, path }))) }
+    let .Some(own) = path else { return }
+    match then {
+        .Folder(folder) => {
+            if !a.books.given.is_empty() {
+                let _ = a.act(.Notice(.Dismiss(.Fact(settings.app.FOLDER_REFUSED))))
+                a.books.given[0].folder = .Some(folder)
+                a.books.given[0].awaits_game = folder is .Game
+            }
+            // Whether the game is in it only a job may ask: the folder may lie on another computer.
+            if folder is .Game { Errands.send(.IsGame(own.text.clone())) } else { a.take_folder(folder, own) }
+        }
+        .Recording { instead_of } => {
+            let wishes: Vec<app.bars.Wish> = []
+            a.ui.bars.close_library(mut wishes)
+            a.carry_out(mut wishes)
+            let before: Option<settings.paths.Path> = if instead_of is .Some(role) && a.state.campaigns().slot(role) is .Some(slot) && slot.path() is .Some(held) { .Some(held.to_owned()) } else { .None }
+            a.act_on_file(.Open(own))
+            // The slot of the one that didn't open is free, unless something else is in it by now.
+            if instead_of is .Some(role) && a.state.campaigns().slot(role) is .Some(slot) && slot.state() is .Failed { path: held, .. } && before == .Some(held.clone()) { let _ = a.act(.Campaign(role, .Close)) }
+        }
+        .Theme => a.start_file_job(.ImportTheme(settings.app.ImportTheme { from: own }))
+        .Image(use_for) => a.start_file_job(.StoreImage(settings.app.StoreImage { from: own, use_for: use_for.clone() }))
+        .ExportTheme(theme) => a.start_file_job(.ExportTheme(settings.app.ExportTheme { theme: theme.clone(), to: own }))
+        .Encoder => {
+            a.act_on_file(with_encoder(a.state, own))
+        }
+        .Film { .. } => {}
+    }
+}
+priv fn App.start_file_job(mut a: App, move job: settings.app.Job) needs { Drawing } {
+    if !a.books.given.is_empty() { a.books.given[0].has_job = true }
+    a.act_on_file(.Files(.Start(job)))
+}
+priv fn App.take_folder(mut a: App, folder: app.bars.FolderWish, path: settings.paths.Path) needs { Drawing } {
+    let next = with_folder_in(a.state, folder, path)
+    a.act_on_file(next)
+}
+priv fn with_encoder(state: settings.app.App, own: settings.paths.Path) -> settings.app.AppEvent { app.bars.with_settings(state, { mut held => held.export_backend = .Ffmpeg(.Some(own.clone())) }) }
+priv fn with_folder_in(state: settings.app.App, folder: app.bars.FolderWish, path: settings.paths.Path) -> settings.app.AppEvent {
+    app.bars.with_settings(state, { mut held =>
+        let folders = app.pages.with_folder(held.folders, folder, .Some(path.clone()))
+        held.folders = folders
+    })
+}
+/// The game's folder was looked into.
+fn App.game_looked_for(mut a: App, folder: str, is_there: bool) needs { Drawing } {
+    if !a.books.given.is_empty() { a.books.given[0].awaits_game = false }
+    if !is_there {
+        a.refuse_given(missing_game())
+        return a.post(.Fact(settings.app.FOLDER_REFUSED), missing_game(), .ByUser)
+    }
+    // What was said of another folder no longer holds.
+    if a.state.notices().about(.Fact(settings.app.FOLDER_REFUSED)) is .Some(notice) && notice.text == missing_game() { let _ = a.act(.Notice(.Dismiss(.Fact(settings.app.FOLDER_REFUSED)))) }
+    a.take_folder(.Game, settings.paths.Path.of(folder))
+}
+
+/// Files or folders that somebody hands to the window: dropped onto it, brought by a second launch, or picked. A `.json` is a theme, everything else a recording. False: the app is closing and
+/// takes nothing more.
+pub fn App.take_file(mut a: App, path: str) -> bool needs { Drawing } {
+    if !a.state.leaving().is_staying() || a.exits { return false }
+    let own = settings.paths.Path.of(path)
+    let is_theme = std.text.ascii_lower_str(path).ends_with(".json")
+    let _ = a.act(if is_theme { .Files(.Start(.ImportTheme(settings.app.ImportTheme { from: own }))) } else { .Open(own) })
+    a.clock.is_due = true
+    true
+}

@@ -1,0 +1,31 @@
+{
+ "about": "How people really use the app, in the order in which they do it. `goal`: seconds until everything stands that was asked for; the work behind the start has none, since nobody asked for it. `moves`: what every picture has to keep to while the map moves: its thread time and time passed in ms, the longest and 95 of 100, dropped pictures, pictures behind the asked hour, and pictures in which something is missing. `filled`: the part of the screen's beats that has a new picture while something still moves behind a click. `from`: where the camera stands before a step, x, z and height. `held`: from where the picture is taken that is held beside another program's. `expects`: what a click has to bring, or it wasn't flown: a game's window in this part of the picture, a mark round the place that was clicked, or something with such a name. `places`: what is said of a step for one recording: the front with divisions of both sides over which the ground is looked at, or where a division of the player's own lies. `ends`: between which heights the wheel has to leave the camera. `stays`: what the click opens is no window, so Escape doesn't close it. `across`: from which part of the campaign to which the time line is dragged. `recordings`: the content that each was made with, for one below the captures where it lies there, whether it still grows, and which kinds of steps are flown with it. The user's goals of 27 December 2026.",
+ "moves": {"longest": 8, "most": 4, "dropped": 0, "behind": 0, "missing": 0, "filled": 0.95},
+ "europe": [0.62, 0.36],
+ "recordings": {
+  "uk8": {"stack": "uk"},
+  "decades-found": {"captured": "decades/decades-found.battleplan", "stack": "uk", "only": ["start", "close"]},
+  "real": {"captured": "decades/real/campaign/recording", "grows": true, "stack": "vanilla", "only": ["start", "close"]}
+ },
+ "steps": [
+  {"do": "start", "name": "start until the whole map stands", "goal": 0.5},
+  {"do": "background", "name": "work behind the start"},
+  {"do": "pages", "name": "first look", "goal": 0.016},
+  {"do": "pages", "name": "second look", "goal": 0.004},
+  {"do": "press", "name": "into the map", "node": "Campaign Map", "on": "map", "goal": 0.05},
+  {"do": "wheel", "name": "zoom to the ground", "from": "2900,1350,3000", "held": "2900,1350,150", "places": {"uk8": {"hour": 60821256, "from": "2947,1338,3000", "held": "2947,1338,150"}, "fixture8": {"hour": 60760385, "from": "2668,1601,3000", "held": "2668,1601,150"}}, "ends": [0, 80], "notches": 40, "every": 0.05, "goal": 0.3},
+  {"do": "wheel", "name": "zoom out to the world", "from": "2900,1350,150", "held": "2816,1100,3000", "ends": [2900, 3100], "notches": -40, "every": 0.05, "goal": 0.05},
+  {"do": "wheel", "name": "zoom to Europe", "from": "2900,1350,3000", "held": "2900,1350,900", "notches": 14, "every": 0.05, "goal": 0.05},
+  {"do": "pan", "name": "pan across Europe", "from": "2900,1350,900", "held": "2663.5,1305,400", "ways": [[-500, 0], [500, 120], [300, -200], [-400, 100]], "seconds": 1.0, "goal": 0.05},
+  {"do": "seek", "name": "jump to another hour", "at": 0.3, "goal": 0.05},
+  {"do": "play", "name": "play at the highest speed, zoom and pan", "from": "2900,1350,900", "speed": 5, "seconds": 60, "goal": 0.05},
+  {"do": "line", "name": "drag the time line across a year", "across": [0.7, 0.3], "seconds": 2.0, "goal": 0.05},
+  {"do": "free", "name": "nobody holds it", "from": "2900,1350,900", "speed": 5, "seconds": 10, "goal": 0.05},
+  {"do": "ground", "name": "click a state", "frame": "territory:GER", "expects": {"window": [0.17, 0.25, 0.47, 1.0]}, "goal": 0.05},
+  {"do": "division", "name": "click a division", "places": {"uk8": {"hour": 60800060, "from": "2663.5,1305,400", "unit": "division 106120051954281, ours", "at": [0.504, 0.66]}}, "expects": {"mark": [-0.03, -0.04, 0.03, 0.04], "share": 0.33}, "goal": 0.05},
+  {"do": "row", "name": "click a battle", "page": "Army", "table": "Land battles", "expects": {"names": "dialog Land Battle"}, "goal": 0.05},
+  {"do": "row", "name": "click a ship's design", "page": "Navy", "within": "Ship Designs", "inner": true, "expects": {"names": "row "}, "stays": true, "goal": 0.05},
+  {"do": "press", "name": "back to the first page", "node": "Campaign Overview", "on": "page", "goal": 0.004},
+  {"do": "close", "name": "close", "goal": 0.1}
+ ]
+}

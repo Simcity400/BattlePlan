@@ -1,0 +1,684 @@
+/// The layers of an installation, as the running game has mounted them or the launcher has them enabled: what a new recording is made with.
+namespace content.layers
+
+/// A DLC as a recording names it.
+@derive(Eq)
+pub struct Dlc { pub id: str, pub hash: [u8; 32], pub declared_checksum: Option<str> }
+/// A mod as a recording names it.
+@derive(Eq)
+pub struct Mod { pub id: str, pub display_name: str, pub declared_version: str, pub hash: [u8; 32] }
+/// Stands for the content of a layer that could not be read.
+pub const WITHHELD_HASH: [u8; 32] = b"withheld: content not hashed\0\0\0\0"
+
+/// Something about the order or the reading of layers that is not proven. `layers` names the DLC and mods it
+/// is about; nothing there means all.
+@derive(Eq)
+pub struct OrderNote { pub text: str, pub layers: Option<(Vec<str>, Vec<str>)> }
+
+@derive(Eq)
+pub enum MountLayer { Dlc(str), Mod(str) }
+
+/// What was found, beside the mount itself.
+@derive(Eq)
+pub struct Gathered {
+    pub vanilla_hash: [u8; 32]
+    pub dlc: Vec<Dlc>
+    pub mods: Vec<Mod>
+    pub language: str
+    pub order_notes: Vec<OrderNote>
+    /// The folders and archives the game must have mounted, the topmost first, and what each of them is.
+    pub expected_mounts: Vec<str>
+    pub mount_layers: Vec<Option<MountLayer>>
+    pub mod_descriptors: Vec<str>
+    /// By the place of the layer: why nothing of it may be read, in words for a recording and in full.
+    pub withheld: Vec<(u64, str)>
+    pub withheld_causes: Vec<(u64, str)>
+    /// How the settings on the disk differ from what the game runs with, for a person and for the recording.
+    pub differs: Option<str>
+}
+pub fn Gathered.order_note(gathered: Gathered) -> Option<str> {
+    if gathered.order_notes.len() == 0 { return .None }
+    let lines: Vec<str> = []
+    for note in gathered.order_notes { lines.push(note.text.clone()) }
+    .Some(std.text.join(lines, "; "))
+}
+/// All that is not proven about the order and about mods that could not be read. `mount` came with it.
+pub fn Gathered.unproven_note(gathered: Gathered, mount: Mount) -> Option<str> {
+    let lines: Vec<str> = []
+    if gathered.order_note() is .Some(note) { lines.push(note) }
+    if gathered.differs is .Some(why) { lines.push(why.clone()) }
+    for (at, why) in gathered.withheld { lines.push("${if mount.layers[at].role == .Dlc { "DLC" } else { "mod" }} ${mount.layers[at].id} is withheld: $why") }
+    if lines.len() == 0 { .None } else { .Some(std.text.join(lines, "; ")) }
+}
+
+@derive(std.Json)
+priv struct LauncherState { enabled_mods: Vec<str>, disabled_dlcs: Vec<str> }
+
+priv fn named(kind: str, id: str, failure: content.Failure) -> content.Failure { content.Failure { cause: failure.cause, why: "$kind $id: ${failure.why}" } }
+
+/// Finds out what the layer holds, or takes it as it was kept where nothing has changed.
+priv fn inventory_layer(mut layer: Layer, shown: bool, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) needs { content.Reading } fails { content.Failure } {
+    going_on(stop)?
+    if layer.source is .Folder(path) { layer.source = .Folder(if shelf.truly.get_cloned(path) is .Some(real) { real } else { canonical(path)? }) }
+    if shelf.looked(layer.source) is .Some(own) {
+        let LookedThrough { found, seen: known } = move own
+        seen.join(known)
+        layer.inventory = (move found)?
+        for folder in layer.inventory.folders { let _ = seen.note(folder.path, .Files(.Some((folder.names, folder.stamps)))) }
+        return
+    }
+    if layer.source is .Archive(path) { let _ = seen.note(path, .File(.Some(stamp_of(path)?))) }
+    if shelf.take(layer.source, stop) is .Some(kept) {
+        layer.inventory = kept
+        if layer.source is .Folder(root) && layer.inventory.top_names is .Some(names) && !seen.knows_folder(root) { let _ = seen.note(root, .Names(.Some(names))) }
+    } else {
+        if layer.source is .Folder(root) { seen.names(root, "") }
+        layer.inventory = take_inventory(layer.source, shown, mut seen, stop)?
+    }
+    for own in layer.inventory.folders { let _ = seen.note(own.path, .Files(.Some((own.names, own.stamps)))) }
+}
+/// The digest of the whole layer.
+priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop: Option<view Stop>) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    going_on(stop)?
+    let source = layer.source.clone()
+    hash_inventory(mut layer.inventory, source, mut book, stop)?
+    layer.hashed = true
+    if source is .Folder(root) {
+        for at in layer.inventory.several {
+            let path = joined(root, text_of(layer.inventory.path(at))?)
+            let own = layer.inventory.members[at]
+            if !own.link && own.stamp is .Some(stamp) { let _ = seen.note(path, .File(.Some(stamp))) } else { seen.file(path) }
+        }
+    }
+    let beside = std.bytes.Bytes.new()
+    let descriptor: Option<(Vec<u8>, [u8; 32])> = .None
+    if layer.descriptor is .Some(path) && layer.descriptor_digest is .Some(digest) {
+        let now = book_file(mut book, path)?
+        if layer.descriptor_read != .Some(now) { fail content.Failure.invalid("descriptor changed between parsing and hashing") }
+        let key = if layer.role == .Mod { std.bytes.of_str("\0descriptor") } else { normalize_path(last_name(path))? }
+        push_framed(mut beside, key)
+        beside.push_bytes(digest)
+        descriptor = .Some((key, digest))
+    }
+    let digest = layer.inventory.sum(std.hash.blake3(beside), { own =>
+        let files = own.digests()
+        if descriptor is .Some((key, digest)) {
+            if files.contains(key) { fail content.Failure.invalid("descriptor path collides with a covered layer file") }
+            files.insert(key.clone(), digest)
+        }
+        layer_hash(files)
+    })?
+    layer.installed_hash = .Some(digest)
+    digest
+}
+priv fn settle(mut layer: Layer, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    inventory_layer(mut layer, false, mut making.seen, mut making.shelf, making.stop)?
+    digest_layer(mut layer, mut making.book, mut making.seen, making.stop)?
+}
+/// What goes along while layers are made.
+struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop> }
+
+/// The digest of the game's own files: those of its folder, the layer at `home`, those of the layers that come with it, below their names, and
+/// their descriptors.
+priv fn game_hash(mut layers: Vec<Layer>, home: u64, builtin: [(str, u64)], descriptors: [(Vec<u8>, [u8; 32])]) -> [u8; 32] {
+    let beside = std.bytes.Bytes.new()
+    beside.push_str("the game's own files")
+    for (prefix, at) in builtin {
+        push_framed(mut beside, prefix)
+        beside.push_bytes(layers[at].inventory.digested ?? [0u8; 32])
+    }
+    for (path, digest) in descriptors {
+        push_framed(mut beside, path)
+        beside.push_bytes(digest)
+    }
+    let key = std.hash.blake3(beside)
+    for (known, digest) in layers[home].inventory.sums { if known == key { return digest } }
+    let files = layers[home].inventory.digests()
+    for (prefix, at) in builtin { layers[at].inventory.digests().for_each { path, digest => files.insert(below_name(prefix, path), digest) } }
+    for (path, digest) in descriptors { files.insert(path.clone(), digest) }
+    let digest = layer_hash(files)
+    layers[home].inventory.sums.push((key, digest))
+    layers[home].inventory.is_kept = false
+    digest
+}
+
+/// The mods that claim an id: the first, or the one that lies in the Workshop folder of that id.
+priv fn keeper(claims: Vec<(str, u64, bool)>, id: str) -> Option<u64> {
+    let key = mod_id_key(id)
+    let first: Option<u64> = .None
+    let workshop: Option<u64> = .None
+    let several = false
+    for (own, index, by_workshop) in claims {
+        if own != key { continue }
+        if first is .None { first = .Some(index) }
+        if by_workshop {
+            several = workshop is .Some(_)
+            workshop = .Some(index)
+        }
+    }
+    if workshop is .Some(index) && !several { .Some(index) } else { first }
+}
+
+/// Where a mod that can't be read says it lies.
+priv fn descriptor_mounts(document: content.parser.Document, user_dir: str, workshop: Option<str>) -> str needs { content.Files } {
+    let found: Vec<str> = []
+    let remote = quietly(document, "remote_file_id")
+    for (key, folder) in [("path", true), ("archive", false)] {
+        let value = quietly(document, key)
+        let unasked = Seen.new()
+        if value != "" && (try source_path(user_dir, if folder { without_marks(value) } else { value }, true, workshop, remote, folder, mut unasked)) is .Ok(path) { found.push(path.clone()) }
+    }
+    std.text.join(found, "\n")
+}
+
+pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let memory = Memory.new()
+    gather_with(options, .None, mut memory)?
+}
+/// For a program that mounts more than once, and for somebody who may ask it to stop: then it fails with `.Stopped`.
+pub fn gather_with(options: GatherOptions, stop: Option<view Stop>, mut memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } { gathered_for(options, .None, stop, mut memory)? }
+
+/// Mounts the layers that a recording names, from an installation, and compares every file with the recording's digests. What
+/// differs is in the mount's `changed`; `Mount.exact` refuses it.
+pub fn resolve(identity: Identity, options: ResolveOptions) -> Mount needs { content.Reading } fails { content.Failure } {
+    let memory = Memory.new()
+    resolve_with(identity, options, .None, mut memory)?
+}
+pub fn resolve_with(identity: Identity, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory) -> Mount needs { content.Reading } fails { content.Failure } {
+    let order: Vec<str> = []
+    for dlc in identity.dlc { if !identity.loaded.absent.dlc.contains(dlc.id) { order.push(dlc.id.clone()) } }
+    let (mount, _) = gathered_for(GatherOptions { game_dir: options.game_dir.clone(), user_dir: options.user_dir.clone(), cache_dir: options.cache_dir.clone(), dlc_order: .Some(order) }, .Some(identity), stop, mut memory)?
+    mount
+}
+/// Fails if any layer is not the recording's.
+pub fn Mount.exact(mount: Mount) fails { content.Failure } { if mount.changed.len() > 0 { fail mount.changed[0].refusal() } }
+
+/// A second mount of the same layers, as the game was seen to load them. Only for the layers of an installation, which carry no pack.
+pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Failure } {
+    assert mount.packs.len() == 0
+    let layers: Vec<Layer> = []
+    let lines: Vec<str> = []
+    for layer in mount.layers { if !layer.is_overlay() && !loaded.absent.names(layer) { layers.push(layer.clone()) } }
+    follow(mut layers, loaded, mut lines)?
+    let recorded = stacked(layers, all_of(layers), .Look)?
+    let seen = mount.standing.held.with { mut held => held.seen.clone() }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: mount.words.clone(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), pieces: mount.pieces.beside(), standing: Standing.new(seen) }
+}
+
+priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, stop: Option<view Stop>, mut memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let making = Making { book: open_book(options.cache_dir, "", mut memory), shelf: Shelf {}, seen: Seen.doubting(memory.doubted), stop }
+    let made = try gather_from(options, recorded, mut making, memory)
+    // What was read until a failure stays known.
+    let Making { book, .. } = move making
+    let hashed = close_book(move book, options.game_dir, options.user_dir, mut memory)
+    match move made {
+        .Ok(made) => {
+            let (mount, gathered) = move made
+            mount.hashed = hashed
+            mount.name_caches = [options.cache_dir.clone()]
+            (mount, gathered)
+        }
+        .Err(failure) => fail failure
+    }
+}
+priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut making: Making, memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let game_dir = canonical(options.game_dir)?
+    let workshop = workshop_root(game_dir)
+    let user_dir = canonical(options.user_dir)?
+    let changed: Vec<ChangedLayer> = []
+    let lines: Vec<str> = []
+    let launcher = LauncherState { enabled_mods: [], disabled_dlcs: [] }
+    let language = ""
+    let places: Vec<Mounted> = []
+    let changes: Vec<str> = []
+    let stack = std.bytes.Bytes.new()
+    for text in [game_dir.clone(), user_dir.clone()] { push_framed(mut stack, text) }
+    if recorded is .Some(identity) {
+        push_ids(mut stack, identity)
+        making.take_shelf(options.cache_dir, stack, memory)
+        match GameExecutable.find(game_dir) {
+            .Some(.Windows(path)) => check_hash(mut changed, "Game", "hoi4.exe", book_file(mut making.book, path)?, identity.exe_hash)
+            .Some(.Native(_)) => lines.push(NATIVE_UNPROVEN.clone())
+            .None => {
+                let missing = try stamp_of(joined(game_dir, "hoi4.exe"))
+                fail named("Game", "hoi4.exe", if missing is .Err(failure) { failure.clone() } else { system(.NotFound) })
+            }
+        }
+    } else {
+        let read = try launcher_state(user_dir)
+        let stored: Vec<u8> = []
+        if options.running is .Some(game) {
+            places = game.places(game_dir, user_dir)
+            changes = game.differs(if read is .Ok((_, state)) { .Some(state.clone()) } else { .None }, places)
+            // As long as the settings are the game's own, both ways of asking share what is kept.
+            if changes.is_empty() && read is .Ok((bytes, _)) { stored = bytes.clone() } else { stored = std.bytes.of_str(std.text.join(game.mounts, "\n")) }
+        } else {
+            let (bytes, state) = read?
+            stored = bytes
+            launcher = state
+        }
+        language = required(parsed(joined(user_dir, "settings.txt"), players_file(user_dir, "settings.txt")?)?, "language")?
+        push_framed(mut stack, stored)
+        making.take_shelf(options.cache_dir, stack, memory)
+    }
+
+    let layers: Vec<Layer> = []
+    let order_notes: Vec<OrderNote> = []
+    let vanilla = new_layer(.Vanilla, "vanilla", .Folder(game_dir.clone()))
+    vanilla.display_name = .Some("base game")
+    let _ = settle(mut vanilla, mut making)?
+    let builtin: Vec<(str, u64)> = []
+    let own_descriptors: Vec<(Vec<u8>, [u8; 32])> = []
+    layers.push(vanilla)
+
+    if recorded is .None {
+        let user_layer = new_layer(.UserDirectory, "user directory", .Folder(user_dir.clone()))
+        let _ = settle(mut user_layer, mut making)?
+        if user_layer.inventory.covers > 0 {
+            order_notes.push(OrderNote { text: "The game's mounted user directory contains ${user_layer.inventory.covers} covered files outside the declared content layers", layers: .None })
+        }
+        layers.push(user_layer)
+    }
+
+    // A DLC that comes later is for the next mount, so of the search only the links count.
+    let unasked = Seen.new()
+    let integrated = joined(game_dir, "integrated_dlc")
+    if is_folder(integrated) {
+        for descriptor in sorted_descriptors(integrated, mut unasked, mut making.shelf, making.stop)? {
+            let parent = folder_of(descriptor)
+            let prefix = normalize_text(cut(parent, game_dir.len() + 1, parent.len()))?
+            let layer = new_layer(.Builtin, prefix.clone(), .Folder(parent))
+            layer.descriptor_read = .Some(std.crypto.sha256(whole_file(descriptor)?))
+            layer.descriptor_digest = layer.descriptor_read
+            layer.descriptor = .Some(descriptor.clone())
+            own_descriptors.push((std.bytes.of_str("$prefix/${last_name(descriptor)}"), layer.descriptor_digest ?? [0u8; 32]))
+            let _ = settle(mut layer, mut making)?
+            builtin.push((prefix, layers.len()))
+            layers.push(layer)
+        }
+    }
+
+    let disabled: Vec<str> = []
+    for path in launcher.disabled_dlcs { disabled.push(normalize_text(path)?) }
+    let found: Vec<(Layer, Dlc)> = []
+    let order_at: u64 = 0
+    let dependent: Vec<str> = []
+    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked, mut making.shelf, making.stop)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked, mut making.shelf, making.stop)? }
+    for (path, link) in link_rows(unasked.links) { making.seen.link(path, link) }
+    let enabled: Vec<str> = []
+    let order: Option<Vec<str>> = if options.running is .Some(game) { .Some(game.dlc_order(places)) } else { options.dlc_order.clone() }
+    if options.running is .Some(_) { installed.retain { descriptor => if order is .Some(ids) { ids.contains(last_name(folder_of(descriptor))) } else { true } } }
+    for descriptor in move installed { if !disabled.contains(normalize_text(cut(descriptor, game_dir.len() + 1, descriptor.len()))?) { enabled.push(descriptor) } }
+    let read = std.tasks.par_map_dynamic(enabled, 1) { descriptor => try described(last_name(folder_of(descriptor)), descriptor, game_dir, false, .None) }
+    for one in move read {
+        let id = last_name(folder_of(enabled[order_at]))
+        order_at += 1
+        let Described { layer, document, rests } = one? catch { content.Failure { cause, why } => {
+            if options.running is .None || cause == .Stopped { fail named("DLC", id, content.Failure { cause, why }) }
+            found.push(unread_dlc(id, id, why, options.cache_dir))
+            continue
+        } }
+        making.seen.join(rests)
+        // Its descriptor may name another folder by now.
+        for one in places { if one.dlc == .Some(id.clone()) && one.real is .Some(real) && layer.path() != real { layer.source = if is_file(real) { .Archive(real.clone()) } else { .Folder(real.clone()) } } }
+        if document.get("dependencies") is .Some(value) && !(value.items() is .Some(items) && items.len() == 0) { dependent.push(id.clone()) }
+        let hash = settle(mut layer, mut making) catch { content.Failure { cause, why } => {
+            if options.running is .None || cause == .Stopped { fail named("DLC", id, content.Failure { cause, why }) }
+            found.push(unread_dlc(id, layer.name(), why, options.cache_dir))
+            continue
+        } }
+        if recorded is .Some(identity) { for own in identity.dlc { if own.id == id { check_hash(mut changed, "DLC", id, hash, own.hash) } } }
+        for (_, own) in found { if own.id == id { fail content.Failure.invalid("multiple DLC descriptors have the same folder id") } }
+        let declared_checksum = scalar(document, "checksum")?
+        found.push((layer, Dlc { id, hash, declared_checksum }))
+    }
+    let dlc: Vec<Dlc> = []
+    if order is .Some(ids) {
+        for id in ids {
+            if !found.any({ (one: (Layer, Dlc)) -> bool => one.1.id == id }) && is_withheld_dlc(options, recorded, id) { found.push(unread_dlc(id, options.dlc_name(id), "it is not installed any more", options.cache_dir)) }
+            let at = found.find_index({ (one: (Layer, Dlc)) -> bool => one.1.id == id })
+            let .Some(at) = at else { fail content.Failure.invalid("DLC mount order names a missing, disabled or repeated layer: $id") }
+            let (layer, identity) = found.remove(at) ?? fail content.Failure.invalid("DLC mount order names a missing, disabled or repeated layer: $id")
+            layers.push(layer)
+            dlc.push(identity)
+        }
+        if found.len() > 0 { fail content.Failure.invalid("DLC mount order omits enabled installed layers") }
+    } else {
+        for (layer, identity) in move found {
+            layers.push(layer)
+            dlc.push(identity)
+        }
+        if dependent.len() > 0 {
+            order_notes.push(OrderNote { text: "DLC ${std.text.join(dependent, ", ")} have dependencies, which can change mount order, so the recording follows the order the game mounted them in", layers: .Some((dependent, [])) })
+        }
+    }
+
+    making.seen.reach(joined(user_dir, "mod"), false)
+    let selected: Vec<Enabled> = []
+    // Each descriptor, and what the mod is called if it cannot be read.
+    let asked: Vec<(str, str)> = []
+    if recorded is .Some(identity) {
+        let found = recorded_mods(user_dir, identity.mods)?
+        for at in 0..found.len() {
+            match found[at] {
+                .Ok(descriptor) => asked.push((descriptor.clone(), identity.mods[at].id.clone()))
+                .Err(refused) => {
+                    let before = enabled_mods(asked, user_dir, workshop)?
+                    for one in move before { selected.push(one) }
+                    asked = []
+                    selected.push(Enabled { descriptor: "", described: .None, document: .None, withheld: .Some(refused.why.clone()) })
+                }
+            }
+        }
+    }
+    if options.running is .Some(game) { selected = game.selected(places, user_dir, workshop, mut changes)? }
+    for text in launcher.enabled_mods {
+        let descriptor = normalize_text(text) catch { content.Failure { .. } => {
+            let line = "enabled mod descriptor "
+            content.push_quoted(mut line, last_name(text))
+            line.push(" is not a path in mod/, where the game lists mods, so the game does not mount it")
+            order_notes.push(OrderNote { text: line, layers: .Some(([], [])) })
+            continue
+        } }
+        let parts = descriptor.split("/")
+        if parts.len() != 2 || !content.parser.same_word(parts[0], "mod") {
+            order_notes.push(OrderNote { text: "enabled mod descriptor $descriptor is not directly in mod/, where the game lists mods, so the game does not mount it", layers: .Some(([], [])) })
+            continue
+        }
+        if !descriptor.ends_with(".mod") {
+            order_notes.push(OrderNote { text: "enabled mod descriptor $descriptor does not end in .mod, the suffix the game lists mods by, so the game does not mount it", layers: .Some(([], [])) })
+            continue
+        }
+        asked.push((descriptor.clone(), descriptor))
+    }
+    let read_last = enabled_mods(asked, user_dir, workshop)?
+    for one in move read_last { selected.push(one) }
+    let shared: Vec<SharedName> = []
+    if recorded is .None && options.running is .None { mount_order(mut selected, mut shared) }
+
+    let claims: Vec<(str, u64, bool)> = []
+    if recorded is .None { for index in 0..selected.len() {
+        if document_of(selected[index]) is .Some(document) && (try id_of(selected[index], document)) is .Ok(id) { claims.push((mod_id_key(id), index, names_workshop_item(document, id))) }
+    } }
+    let roots: Vec<(str, str)> = [(user_dir.clone(), "the user folder"), (game_dir.clone(), "the game folder"), (options.cache_dir.clone(), "the cache folder")]
+    if workshop is .Some(root) { roots.push((root.clone(), "the Workshop folder")) }
+    let mods: Vec<Mod> = []
+    let taken: Vec<str> = []
+    let ids_of: Vec<(str, str)> = []
+    let mod_descriptors: Vec<str> = []
+    let withheld: Vec<(u64, str)> = []
+    let withheld_causes: Vec<(u64, str)> = []
+    let unmounted: Vec<(u64, str)> = []
+    for at in 0..layers.len() {
+        if layers[at].role != .Dlc || !(layers[at].withheld is .Some(_)) { continue }
+        let (cause, id) = (layers[at].withheld.clone() ?? "", layers[at].id.clone())
+        let why = portable_reason(cause, roots)
+        layers[at].withhold(why)
+        let mount = ""
+        for one in places { if one.dlc == .Some(id.clone()) { mount = one.text.clone() } }
+        unmounted.push((at, mount))
+        withheld_causes.push((at, cause))
+        withheld.push((at, why))
+    }
+    let place: u64 = 0
+    for enabled in move selected {
+        let index = place
+        place += 1
+        let (known_name, known_id, mount_text) = (enabled.known_name.clone(), enabled.known_id.clone(), enabled.mount.clone())
+        let Enabled { descriptor, described, document, withheld: reason, .. } = move enabled
+        let file = last_name(descriptor)
+        let layer: Option<Layer> = .None
+        let said = document
+        if std.mem.replace(mut described, .None) is .Some(own) {
+            let Described { layer: found, document, rests } = move own
+            making.seen.join(rests)
+            layer = .Some(found)
+            said = .Some(document)
+        }
+        let id = file.clone()
+        let display_name = file.clone()
+        let declared_version = ""
+        let expected: Option<Mod> = if recorded is .Some(identity) { .Some(identity.mods[index].clone()) } else { .None }
+        if expected is .Some(own) {
+            if recorded is .Some(identity) && has_mod(identity.loaded.absent.mods, own.id) { continue }
+            let named_now: Option<str> = if said is .Some(document) && reason is .None { (try mod_id(document, descriptor)).ok() } else { .None }
+            if named_now is .Some(found) {
+                if !same_mod_id(found, own.id) && file != own.id { fail content.Failure.invalid("Mod ${own.id}: descriptor id changed during resolution to $found") }
+            }
+            id = own.id.clone()
+            display_name = own.display_name.clone()
+            declared_version = own.declared_version.clone()
+        } else if said is .Some(document) {
+            let own: Result<str, content.Failure> = if known_id is .Some(id) { .Ok(id.clone()) } else { try mod_id(document, descriptor) }
+            match own {
+                .Ok(own) => if layer_id_is_valid(own) { id = own.clone() } else if reason is .None {
+                    let line = "its remote_file_id "
+                    content.push_quoted(mut line, own)
+                    line.push(" is not one identifier")
+                    reason = .Some(line)
+                }
+                .Err(failure) => if reason is .None { reason = .Some(failure.why.clone()) }
+            }
+        }
+        let first = if keeper(claims, id) is .Some(owner) { owner == index } else { true }
+        if first && !taken.contains(mod_id_key(id)) {
+            taken.push(mod_id_key(id))
+        } else {
+            if reason is .None { reason = .Some("another enabled mod already has its id $id") }
+            let suffix = index
+            id = file.clone()
+            while taken.contains(mod_id_key(id)) {
+                id = "$file#$suffix"
+                suffix += 1
+            }
+            taken.push(mod_id_key(id))
+        }
+        ids_of.push((descriptor.clone(), id.clone()))
+        mod_descriptors.push(file.clone())
+        if known_name is .Some(name) { display_name = name.clone() }
+        if expected is .None && said is .Some(document) {
+            let name: Result<str, content.Failure> = if known_name is .Some(name) { .Ok(name.clone()) } else { try required(document, "name") }
+            match name { .Ok(name) => display_name = name.clone(), .Err(failure) => if reason is .None { reason = .Some(failure.why.clone()) } }
+            let version = try scalar(document, "version")
+            match version { .Ok(version) => declared_version = version.clone() ?? "", .Err(failure) => if reason is .None { reason = .Some(failure.why.clone()) } }
+        }
+        let hash: Option<[u8; 32]> = .None
+        let mounted: Option<(str, Vec<Vec<u8>>)> = if mount_text is .Some(text) { .Some((text.clone(), [])) } else { .None }
+        if std.mem.replace(mut layer, .None) is .Some(own) {
+            own.id = id.clone()
+            let settled = try settle(mut own, mut making)
+            match settled {
+                .Ok(digest) => {
+                    hash = .Some(digest)
+                    layer = .Some(own)
+                }
+                .Err(failure) => {
+                    if failure.cause == .Stopped { fail failure.clone() }
+                    reason = .Some(named("Mod", id, failure).why)
+                    mounted = .Some((own.path(), own.replace_paths.clone()))
+                }
+            }
+        }
+        if hash is .Some(digest) {
+            if expected is .Some(own) { check_hash(mut changed, "Mod", id, digest, own.hash) }
+            if reason is .Some(why) {
+                order_notes.push(OrderNote { text: "mod $display_name is recorded, but the game's handling of its descriptor is unproven: ${portable_reason(why, roots)}", layers: .Some(([], [id.clone()])) })
+            }
+            if std.mem.replace(mut layer, .None) is .Some(own) { layers.push(own) }
+            mods.push(Mod { id, display_name, declared_version, hash: digest })
+            continue
+        }
+        let cause = reason ?? "its content could not be read"
+        let why = portable_reason(cause, roots)
+        let (mount, replaced) = mounted ?? (if said is .Some(document) { descriptor_mounts(document, user_dir, workshop) } else { "" }, [])
+        let at = layers.len()
+        unmounted.push((at, mount))
+        withheld_causes.push((at, cause))
+        withheld.push((at, why.clone()))
+        if expected is .Some(_) { lines.push("Game facts of mod $display_name are withheld: $why") }
+        let missing = new_layer(.Mod, id.clone(), .Folder(joined(options.cache_dir, "art-not-installed")))
+        missing.replace_paths = replaced
+        missing.display_name = .Some(display_name.clone())
+        missing.withhold(why)
+        layers.push(missing)
+        mods.push(Mod { id, display_name, declared_version, hash: WITHHELD_HASH })
+    }
+    for name in shared {
+        let own: Vec<str> = []
+        for descriptor in name.descriptors { for (known, id) in ids_of { if known == descriptor { own.push(id.clone()) } } }
+        order_notes.push(OrderNote { text: name.text.clone(), layers: .Some(([], own)) })
+    }
+
+    let above: u64 = 0
+    for (name, folder) in [("tweakergui_assets", true), ("tweakergui_assets.zip", false)] {
+        let path = joined(game_dir, name)
+        if above > 0 || !(if folder { is_folder(path) } else { is_file(path) }) { continue }
+        let layer = new_layer(.AboveMods, name.clone(), if folder { .Folder(path) } else { .Archive(path) })
+        let _ = settle(mut layer, mut making)?
+        builtin.push((name.clone(), layers.len()))
+        layers.push(layer)
+        above += 1
+    }
+    let vanilla_hash = game_hash(mut layers, 0, builtin, own_descriptors)
+    if recorded is .Some(identity) { check_hash(mut changed, "Game", "vanilla", vanilla_hash, identity.vanilla_hash) }
+    let expected_mounts: Vec<str> = []
+    let mount_layers: Vec<Option<MountLayer>> = []
+    let at = layers.len()
+    while at > 0 {
+        at -= 1
+        let mount = layers[at].path()
+        for (own, text) in unmounted { if own == at { mount = text.clone() } }
+        expected_mounts.push(mount)
+        mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
+    }
+    if recorded is .Some(identity) { follow(mut layers, identity.loaded, mut lines)? }
+    let stacks = stacked(layers, all_of(layers), .Look)?
+    let seen = std.mem.replace(mut making.seen, Seen.new())
+    making.shelf.keep(layers, making.stop)
+    let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
+    (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
+        Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
+}
+/// Whether a DLC that nobody finds is recorded all the same, with nothing of it told: the game runs with it, or it was so when the recording was made.
+priv fn is_withheld_dlc(options: GatherOptions, recorded: Option<view Identity>, id: str) -> bool {
+    if recorded is .Some(identity) { return identity.dlc.any({ one => one.id == id && one.hash == WITHHELD_HASH }) }
+    options.running is .Some(_)
+}
+priv fn GatherOptions.dlc_name(options: GatherOptions, id: str) -> str {
+    if options.running is .Some(game) { for one in game.dlc { if dlc_of(one.descriptor) == .Some(id.clone()) && one.name != "" { return one.name.clone() } } }
+    id.clone()
+}
+/// What the launcher has enabled, as it lies on the disk.
+priv fn launcher_state(user_dir: str) -> (Vec<u8>, LauncherState) needs { std.sys.Fs } fails { content.Failure } {
+    let stored = players_file(user_dir, "dlc_load.json")?
+    let state = std.text.from_utf8(stored) catch { std.Malformed {} => fail content.Failure.invalid("dlc_load.json is not text") }
+    let launcher: LauncherState = std.json.decode(state) catch { _ => fail content.Failure.invalid("dlc_load.json does not say which mods and DLC are enabled") }
+    (stored, launcher)
+}
+
+fn Making.take_shelf(mut making: Making, cache_dir: str, stack: std.bytes.Bytes, memory: Memory) needs { content.Reading } {
+    making.shelf = open_shelf(cache_dir, false, .Some(stack), memory.doubted, making.stop)
+    making.book.kept = std.mem.replace(mut making.shelf.rows, Map.new())
+}
+/// The DLC and mods that a recording names, for the name of what is kept for them.
+priv fn push_ids(mut out: std.bytes.Bytes, identity: Identity) {
+    out.push_str("recorded")
+    for one in identity.dlc { push_framed(mut out, one.id) }
+    out.push_str("mods")
+    for one in identity.mods { push_framed(mut out, one.id) }
+}
+
+/// The mods of these descriptors, read side by side.
+priv fn enabled_mods(asked: Vec<(str, str)>, user_dir: str, workshop: Option<str>) -> Vec<Enabled> needs { content.Reading } fails { content.Failure } {
+    let out: Vec<Enabled> = Vec.with_capacity(asked.len())
+    let read = std.tasks.par_map_dynamic(asked, 1) { one => try enabled_mod(one.0, one.1, user_dir, workshop) }
+    for one in move read { out.push(one?) }
+    out
+}
+/// A mod's descriptor on its way into the stack. `id` is what the mod is called if it cannot be read.
+priv fn enabled_mod(descriptor: str, id: str, user_dir: str, workshop: Option<str>) -> Enabled needs { content.Files } fails { content.Failure } {
+    let path = joined(user_dir, descriptor)
+    let read = try described("", path, user_dir, true, workshop)
+    match move read {
+        .Ok(described) => Enabled { descriptor: descriptor.clone(), described: .Some(described), document: .None, withheld: .None }
+        .Err(failure) => {
+            if failure.cause == .Stopped { fail failure }
+            Enabled { descriptor: descriptor.clone(), described: .None, document: (try read_document(path)).ok(), withheld: .Some(named("Mod", id, failure).why) }
+        }
+    }
+}
+
+/// The descriptors of the DLC that a recording names, sorted.
+priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let folder = joined(game_dir, "dlc")
+    let found: Vec<str> = if wanted.len() > 0 && (std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }) { sorted_descriptors(folder, mut seen, mut shelf, stop)? } else { [] }
+    let out: Vec<str> = []
+    for dlc in identity.dlc {
+        if !wanted.contains(dlc.id) || dlc.hash == WITHHELD_HASH { continue }
+        let own: Vec<str> = []
+        for path in found { if last_name(folder_of(path)) == dlc.id { own.push(path.clone()) } }
+        if own.len() == 0 { fail content.Failure.not_found("DLC ${dlc.id}: recorded layer is missing") }
+        if own.len() > 1 { fail content.Failure.invalid("DLC ${dlc.id}: multiple installed descriptors match the recorded id") }
+        out.push(own[0].clone())
+    }
+    out.sort()
+    out
+}
+priv fn has_mod(ids: Vec<str>, id: str) -> bool {
+    for own in ids { if same_mod_id(own, id) { return true } }
+    false
+}
+
+/// For each mod that a recording names the descriptor in the player's folder, or why nobody can say which it is.
+priv fn recorded_mods(user_dir: str, recorded: Vec<Mod>) -> Vec<Result<str, content.Refused>> needs { content.Files } fails { content.Failure } {
+    let out: Vec<Result<str, content.Refused>> = []
+    if recorded.len() == 0 { return out }
+    let folder = joined(user_dir, "mod")
+    // Each with the id it has and whether it lies in the Workshop folder of that id.
+    let candidates: Vec<(str, str, bool)> = []
+    if std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) } {
+        let entries = entries_in(folder)?
+        for at in 0..entries.len() {
+            let name = std.text.from_utf8_lossy(entries.name(at))
+            if entries.kind(at) != .File || !name.ends_with(".mod") { continue }
+            let document = (try read_document(joined(folder, name))).ok()
+            let id = if document is .Some(own) { mod_id(own, name) ?? name.clone() } else { name.clone() }
+            candidates.push((name, id, document is .Some(own) && names_workshop_item(own, id)))
+        }
+    }
+    let taken: Set<str> = Set.new()
+    for one in recorded {
+        if one.hash == WITHHELD_HASH {
+            out.push(.Err(content.Refused { why: "the recording withheld its game facts" }))
+            continue
+        }
+        let found: Vec<(str, bool)> = []
+        let by_file = false
+        let first = taken.insert(mod_id_key(one.id))
+        for (file, id, by_workshop) in candidates {
+            by_file = by_file || file == one.id
+            // A descriptor whose own file name is another mod of the recording belongs to that one.
+            let claimed = false
+            for other in recorded { claimed = claimed || other.id != one.id && other.id == file }
+            if first && same_mod_id(id, one.id) && !claimed { found.push((file.clone(), by_workshop)) }
+        }
+        if found.len() > 1 {
+            let items: Vec<(str, bool)> = []
+            for (file, by_workshop) in found { if by_workshop { items.push((file.clone(), true)) } }
+            if items.len() != 1 {
+                out.push(.Err(content.Refused { why: "Mod ${one.id}: multiple installed descriptors match the recorded id" }))
+                continue
+            }
+            found = items
+        }
+        if found.len() == 0 && !by_file { fail content.Failure.not_found("Mod ${one.id}: recorded layer is missing") }
+        out.push(.Ok(normalize_text("mod/${if found.len() == 0 { one.id.clone() } else { found[0].0.clone() }}")?))
+    }
+    out
+}
+
+/// A file in the player's folder without which nobody knows what the game loads. A refusal names it.
+priv fn players_file(user_dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    let path = joined(user_dir, name)
+    whole_file(path) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$path: $why" } }
+}

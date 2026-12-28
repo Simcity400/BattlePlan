@@ -1,0 +1,194 @@
+/// What political and command power was spent on. The recorder notes each change of a country's balance and the daily costs;
+/// here they become payments by what they were for, counted once each however often the game shows them.
+namespace derived.politics.power
+
+/// The first hour of the day.
+fn midnight(hour: i32) -> i32 { hour.wrapping_sub(((hour % 24) + 24) % 24) }
+
+/// Days by their midnights, as runs that rise and don't touch.
+struct DayRuns { runs: Vec<(i32, i32)> }
+
+fn DayRuns.new() -> DayRuns { DayRuns { runs: [] } }
+
+/// How many runs begin at this day or before it.
+priv fn DayRuns.begun(days: DayRuns, day: i32) -> u64 { days.runs.view_of().partition_point { run => run.0 <= day } }
+
+fn DayRuns.contains(days: DayRuns, day: i32) -> bool {
+    let at = days.begun(day)
+    at != 0 && day <= days.runs[at - 1].1
+}
+
+/// Whether the day is new.
+fn DayRuns.insert(mut days: DayRuns, day: i32) -> bool {
+    if days.contains(day) { return false }
+    let at = days.begun(day)
+    let joins_before = at != 0 && days.runs[at - 1].1.wrapping_add(24) == day
+    let joins_after = at < days.runs.len() && day.wrapping_add(24) == days.runs[at].0
+    if joins_before {
+        days.runs[at - 1].1 = if joins_after { days.runs[at].1 } else { day }
+        if joins_after { let _ = days.runs.try_remove(at) }
+    } else if joins_after { days.runs[at].0 = day } else { assert (try days.runs.insert_copy(at, (day, day))).is_ok() }
+    true
+}
+
+fn DayRuns.remove(mut days: DayRuns, day: i32) {
+    if !days.contains(day) { return }
+    let at = days.begun(day)
+    let (first, last) = days.runs[at - 1]
+    if first == day && last == day { let _ = days.runs.try_remove(at - 1) } else if first == day { days.runs[at - 1].0 = day.wrapping_add(24) } else {
+        days.runs[at - 1].1 = day.wrapping_sub(24)
+        if last != day { assert (try days.runs.insert_copy(at, (day.wrapping_add(24), last))).is_ok() }
+    }
+}
+
+fn DayRuns.is_within(days: DayRuns, whole: DayRuns) -> bool {
+    for (first, last) in days.runs {
+        let at = whole.begun(first)
+        if at == 0 || whole.runs[at - 1].1 < last { return false }
+    }
+    true
+}
+
+/// The days on which something recurring was paid, and those of them of which the recorder may have missed a part.
+struct ItemDays { counted: DayRuns, uncovered: DayRuns }
+
+fn ItemDays.new() -> ItemDays { ItemDays { counted: DayRuns.new(), uncovered: DayRuns.new() } }
+
+/// A payment, or `count` alike.
+@derive(Copy)
+struct Payment {
+    hour: i32
+    sequence: u64
+    ordinal: u32
+    /// Nothing: the amount isn't known.
+    charge: Option<game.number.Wide>
+    /// The recorder saw everything of that hour.
+    covered: bool
+    /// By how much the balance moved.
+    realized: Option<game.number.Wide>
+    count: i64
+}
+
+priv const NOTHING: game.number.Wide = game.number.Wide.from_i64(0)
+
+fn wide(value: i64) -> game.number.Wide { game.number.Wide.from_i64(value) }
+
+fn known(sum: game.number.Wide) -> Option<i64> { (try sum.to_i64()).ok() }
+
+fn as_recorded(sum: game.number.Wide) -> record.rows.Recorded<i64> { if known(sum) is .Some(value) { .Value(value) } else { .NotRecorded } }
+
+/// Adds to an amount until it no longer fits. Then it isn't known.
+fn add_recorded(mut cell: record.rows.Recorded<i64>, amount: game.number.Wide) { if cell is .Value(held) { cell = as_recorded(wide(held).wrapping_add(amount)) } }
+
+/// What an hour adds to a day of something recurring.
+@derive(Copy)
+struct DayEvent {
+    days: i64
+    payments: i64
+    charge: record.rows.Recorded<i64>
+    unknown: i64
+    uncovered: i64
+    gained: record.rows.Recorded<i64>
+    lost: record.rows.Recorded<i64>
+    realized_unknown: i64
+    credits: i64
+}
+
+const NO_DAY_EVENT: DayEvent = DayEvent { days: 0, payments: 0, charge: .Value(0), unknown: 0, uncovered: 0, gained: .Value(0), lost: .Value(0), realized_unknown: 0, credits: 0 }
+
+fn DayEvent.pay(mut event: DayEvent, payment: Payment, is_new_day: bool, is_newly_uncovered: bool) {
+    if is_new_day { event.days += 1 }
+    if is_newly_uncovered { event.uncovered += 1 }
+    event.payments = event.payments.saturating_add(payment.count)
+    if payment.charge is .Some(charge) { add_recorded(mut event.charge, charge) } else { event.unknown = event.unknown.saturating_add(payment.count) }
+    if payment.realized is .Some(moved) { if moved.is_negative() { add_recorded(mut event.lost, moved) } else { add_recorded(mut event.gained, moved) } } else {
+        event.realized_unknown = event.realized_unknown.saturating_add(payment.count)
+    }
+}
+
+/// What an hour adds to something that is paid once.
+@derive(Copy)
+struct PaymentEvent {
+    amount: record.rows.Recorded<i64>
+    payments: i64
+    unknown: i64
+    uncovered: i64
+    /// The hour, the number and the place of the last payment.
+    latest: Option<(i32, u64, u32)>
+}
+
+const NO_PAYMENT_EVENT: PaymentEvent = PaymentEvent { amount: .Value(0), payments: 0, unknown: 0, uncovered: 0, latest: .None }
+
+priv fn is_before(a: (i32, u64, u32), b: (i32, u64, u32)) -> bool { a.0 < b.0 || (a.0 == b.0 && (a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))) }
+
+fn PaymentEvent.pay(mut event: PaymentEvent, payment: Payment) {
+    if payment.count <= 0 { return }
+    event.payments = event.payments.saturating_add(payment.count)
+    if payment.charge is .Some(charge) { add_recorded(mut event.amount, charge) } else { event.unknown = event.unknown.saturating_add(payment.count) }
+    if !payment.covered { event.uncovered = event.uncovered.saturating_add(payment.count) }
+    let own = (payment.hour, payment.sequence, payment.ordinal)
+    let is_older = event.latest is .Some(held) && is_before(own, held)
+    if !is_older { event.latest = .Some(own) }
+}
+
+/// What a country gained: what it was given, how much of that the cap cut off, over how many days, and what isn't known.
+@derive(Copy)
+struct Gain { gained: Option<game.number.Wide>, capped: Option<game.number.Wide>, days: i64, unknown_days: i64, unmatched: i64 }
+
+/// The same as a row holds it.
+@derive(Copy)
+struct GainEvent { gained: record.rows.Recorded<i64>, capped: record.rows.Recorded<i64>, days: i64, unknown_days: i64, unmatched: i64 }
+
+fn GainEvent.is_empty(event: GainEvent) -> bool { event.days <= 0 && event.unknown_days <= 0 && event.unmatched <= 0 && event.gained == .Value(0) && event.capped == .Value(0) }
+
+/// The sum of a cell and an amount. The outer nothing: it doesn't fit.
+priv fn try_add(cell: record.rows.Recorded<i64>, amount: Option<game.number.Wide>) -> Option<record.rows.Recorded<i64>> {
+    if cell is .Value(held) && amount is .Some(more) { if known(wide(held).wrapping_add(more)) is .Some(sum) { .Some(.Value(sum)) } else { .None } } else { .Some(.NotRecorded) }
+}
+
+priv fn merged(event: GainEvent, gain: Gain) -> Option<GainEvent> {
+    let gained = try_add(event.gained, gain.gained)?
+    let capped = try_add(event.capped, gain.capped)?
+    let days = (try event.days.checked_add(gain.days)).ok()?
+    let unknown_days = (try event.unknown_days.checked_add(gain.unknown_days)).ok()?
+    .Some(GainEvent { gained, capped, days, unknown_days, unmatched: (try event.unmatched.checked_add(gain.unmatched)).ok()? })
+}
+
+/// As much of an amount as a cell holds.
+priv fn take_piece(mut rest: game.number.Wide) -> i64 {
+    let piece = known(rest) ?? (if rest.is_negative() { std.i64.MIN } else { std.i64.MAX })
+    rest = rest.wrapping_sub(wide(piece))
+    piece
+}
+
+/// Adds a gain to the last event, or as new ones: a row can't hold more than 64 bits.
+fn push_gain(mut events: Vec<GainEvent>, gain: Gain) {
+    let count = events.len()
+    if count != 0 && merged(events[count - 1], gain) is .Some(sum) {
+        events[count - 1] = sum
+        return
+    }
+    let (gained, capped) = (gain.gained ?? NOTHING, gain.capped ?? NOTHING)
+    let event = GainEvent {
+        gained: if gain.gained.is_some() { .Value(take_piece(mut gained)) } else { .NotRecorded }, capped: if gain.capped.is_some() { .Value(take_piece(mut capped)) } else { .NotRecorded }
+        days: gain.days, unknown_days: gain.unknown_days, unmatched: gain.unmatched
+    }
+    if !event.is_empty() { events.push(event) }
+    while gained != NOTHING || capped != NOTHING { events.push(GainEvent { gained: .Value(take_piece(mut gained)), capped: .Value(take_piece(mut capped)), days: 0, unknown_days: 0, unmatched: 0 }) }
+}
+
+/// The gains of a day that is over: political power, then command power.
+fn day_gains(day: record.tables.domains.politics.CountryPowerDailyRow) -> [Gain; 2] {
+    let has_political = day.pp_gross_gain_raw.is_some() || day.pp_cost_raw.is_some() || day.pp_net_gain_raw.is_some() || day.pp_realized_delta_raw.is_some() || day.pp_sequence.is_some()
+    let has_command = day.cp_gain_raw.is_some() || day.cp_realized_delta_raw.is_some() || day.cp_sequence.is_some()
+    let command: Option<i64> = if day.cp_gain_raw is .Some(gain) { .Some(std.num.max(gain, 0)) } else { .None }
+    [day_gain(day.pp_gross_gain_raw, day.pp_net_gain_raw, day.pp_realized_delta_raw, has_political), day_gain(command, day.cp_gain_raw, day.cp_realized_delta_raw, has_command)]
+}
+
+/// `net` is what the balance should have gained and `applied` what it did.
+priv fn day_gain(gain: Option<i64>, net: Option<i64>, applied: Option<i64>, was_read: bool) -> Gain {
+    let capped: i64 = 0
+    if was_read && net is .Some(wanted) && applied is .Some(got) && wanted > 0 && got < wanted { capped = wanted - std.num.max(got, 0) }
+    let known_gain: Option<i64> = if was_read { gain } else { .None }
+    Gain { gained: .Some(wide(known_gain ?? 0)), capped: .Some(wide(capped)), days: if was_read { 1 } else { 0 }, unknown_days: if known_gain.is_some() { 0 } else { 1 }, unmatched: 0 }
+}

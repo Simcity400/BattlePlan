@@ -1,0 +1,307 @@
+/// How long the app's own pages make somebody wait: the widgets of the built-in pages of the catalogue with the options that they begin with, read from a recording page after page as somebody
+/// meets them who goes through them. No window, no card, and no groups of countries: laying out and drawing are not in it.
+///
+///     RECORDING GAME USER CACHE HOUR [PAGE ..]
+///
+/// PAGE: the name of a built-in page; none: all of them in their order. With one page alone it is the first look after the opening. HOUR `-`: the last one. A page may be named twice.
+///
+///     OPEN|ms|ms of processor time
+///     MADE|page|ms since the page was asked for|datasets that are ready now|of so many|pieces left        each time the campaign takes a piece in, as `app.turn.make_campaign` does
+///     SLOW|page|widget|first ms|next ms|later ms        a widget that takes longer than 20 ms at some hour
+///     PAGE|page|files ms|findings ms|first ms|next ms|later ms|cpu ms|widgets|not recorded
+///
+///     RECORDING GAME USER CACHE - lines DATASET ..
+///
+/// draws the lines of these datasets up to 48 hours of the campaign twice, once from half a year before and once from as near as a chart begins, and holds what each line says in that hour of the one against
+/// the other: `LINES|dataset|readings|DIFFER`. What a drawing keeps from hour to hour has to come to what it finds when everything is new.
+///
+///     cost RECORDING [FINDING ..]
+///
+/// says of each finding, or of all of them one after the other, how long it takes to work it out of all runs: `COST|finding|ms|ms of processor time`.
+///
+/// `files`: what the page's names need of the game's files, `findings`: all that is made beside the frames for it (the app does both at once), `first`: the turn that answers and makes all its
+/// widgets, one after the other, `next`: the longest of six turns an hour later each, `later`: the turn half a year before. `not recorded`: the widgets that say so.
+///
+///     same RECORDING OTHER
+///
+/// works every finding of every run out of two files that hold the same campaign and says `DIFFERS|run|finding` for each whose bytes are others.
+///
+/// `turns` behind the hour: see turns.blood. `fall` and `tour`: see fall.blood. `plays`, `reads`: see plays.blood. `clicks`: see clicks.blood.
+///
+/// `BEHIND|ms`: with `rest` as the last page, everything that no page waited for yet.
+namespace parity_spain_pages
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+priv const USAGE: str = "RECORDING GAME USER CACHE HOUR [PAGE ..|rest]"
+
+/// What a page is read with.
+bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() == 3 && args[0] == "same" { return provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { if (try same_findings(args[1], args[2])) is .Ok(true) { 0 } else { 1 } } }
+        if args.len() > 1 && args[0] == "cost" { provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { costs(args[1], args[2..])? }; return 0 }
+        if args.len() < 5 { fail failed(USAGE) }
+        let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { timed(args[0], places, args[4], args[5..])? }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn cpu_ms() -> u64 needs { sys.process.Native } { sys.process.process_ns() / 1_000_000 }
+
+priv fn same_findings(path: str, other: str) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let one = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer one.close()
+    let two = record.file.Recording.open_runs(other, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer two.close()
+    let (same, stop) = (true, record.write.Stop.new())
+    for run in one.runs {
+        let .Some(at) = two.runs.find_index({ held => held.directory.run == run.directory.run }) else { say("LACKS|${run.directory.run}")?; same = false; continue }
+        let here = facts.all.tables_for(one, run, facts.all.FINDINGS, stop, mut unpacker) catch { why => fail failed(why.text()) }
+        let there = facts.all.tables_for(two, two.runs[at], facts.all.FINDINGS, stop, mut unpacker) catch { why => fail failed(why.text()) }
+        say("run ${run.directory.run}: ${here.len()} and ${there.len()} findings")?
+        for table in here {
+            let is_same = if there.find_index({ held => held.name == table.name }) is .Some(place) { there[place].columns[0].bytes(0) == table.columns[0].bytes(0) } else { false }
+            if !is_same { same = false; say("DIFFERS|${run.directory.run}|${table.name}")? }
+        }
+    }
+    same
+}
+
+priv fn costs(path: str, names: [str]) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    for finding in facts.all.FINDINGS {
+        let name = facts.all.name_of(finding)
+        if !names.is_empty() && !std.slice.any(names, { own => own == name }) { continue }
+        let (clock, cpu) = (std.time.Timer.start(), cpu_ms())
+        for run in on.runs { let _ = facts.all.find(on, run, [finding], record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) } }
+        say("COST|$name|${clock.elapsed_ms()}|${cpu_ms() - cpu}")?
+    }
+}
+
+/// What stays from page to page.
+@derive(Copy)
+priv struct Given { kinds: view dash.kinds.Kinds, catalogue: view settings.pages.Catalogue, files: view campaign.content.Files, stop: view content.layers.Stop, line: u64, branch: view settings.campaigns.Branch, player: view Option<str> }
+priv const ROLE: settings.campaigns.Role = settings.campaigns.Role { number: 1 }
+priv const STEPS: i32 = 6
+priv const HALF_A_YEAR: i32 = 4_380
+/// From here on a widget is named, in microseconds.
+priv const SLOW: u64 = 20_000
+
+priv fn timed(path: str, places: content.layers.ResolveOptions, said_hour: str, asked: [str]) needs { Reads } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let cpu = cpu_ms()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    say("OPEN|${clock.elapsed_ms()}|${cpu_ms() - cpu}")?
+    for run in own.recording.runs { say("RUN|${run.directory.run}|${run.directory.first}|${run.directory.through - run.directory.first + 1}")? }
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    own.show_line(line)
+    let about = own.about(campaign.open.ToldByContent {})
+    let id = own.lines[line].branch.id
+    let .Some(branch) = about.branch(record.hour.BranchId { number: id }) else { fail failed("no history $id") }
+    let hour: i32 = if said_hour == "-" { branch.extent.last } else { std.num.parse_i32(said_hour) catch { _ => fail failed("$said_hour is no hour") } }
+    // A hand of its own on the file, as the keeper has it.
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let .Some(told) = own.records() else { fail failed("$path does not say what it was recorded with") }
+    let (records, stop, memory, book) = (told.to_owned(), content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let mounting = std.time.Timer.start()
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, [facts.kit.ContentPart.Texts].to_vec(), stop) catch { failure => fail failed(failure.why) }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, record.hour.Kept.nothing(), own.lines[line], stop) catch { failure => fail failed(failure.why) }
+    say("NAMES|${mounting.elapsed_ms()}")?
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let world = views.shared.World.nobody()
+    let tables = facts.kit.Tables.none()
+    let .At(at_hour) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
+    let first_line = own.lines[line].clone()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, first_line, false) } { world.go_to(own.recording, own.held_columns(), mut tables, at_hour) catch { why => fail failed(why.text()) } }
+    let player: Option<str> = .None
+    if branch.player_slot is .Some(slot) && world.tag(slot) is .Some(tag) { player = .Some(tag.to_owned()) }
+    let given = Given { kinds, catalogue, files, stop, line, branch, player }
+    if !asked.is_empty() && asked[0] == "turns" { return turned_through(mut own, mut known, countries, beside.recording, given, hour, Telling {}, asked[1..])? }
+    if asked.len() > 1 && asked[0] == "shows" {
+        let is_planted = asked.len() > 2 && asked[2] == "planted"
+        let all_anew = asked.len() > 2 && asked[2] == "anew"
+        let from: u64 = if is_planted || all_anew { 3 } else { 2 }
+        let tells = Telling { hours: std.num.parse_u64(asked[1]) catch { _ => fail failed("${asked[1]} is no number of hours") }, is_planted, all_anew }
+        return turned_through(mut own, mut known, countries, beside.recording, given, hour, tells, asked[from..])?
+    }
+    if !asked.is_empty() && asked[0] == "clicks" { return clicked_through(mut own, mut known, countries, beside.recording, given, hour, asked[1..])? }
+    if asked.len() > 2 && (asked[0] == "plays" || asked[0] == "reads") {
+        let speeds: Vec<f64> = []
+        for part in asked[1].split(",") { speeds.push(std.num.parse_f64(part) catch { _ => fail failed("$part is no speed") }) }
+        let seconds = std.num.parse_u64(asked[2]) catch { _ => fail failed("${asked[2]} is no number of seconds") }
+        return played(asked[0] == "plays", mut own, mut known, countries, beside.recording, given, hour, speeds, seconds, asked[3..])?
+    }
+    if asked.len() > 3 && (asked[0] == "walks" || asked[0] == "walks-old") { return walked(mut own, mut known, countries, beside.recording, given, hour, asked[0] == "walks-old", std.num.parse_u64(asked[1]) catch { _ => fail failed("no seeds") }, std.num.parse_u64(asked[2]) catch { _ => fail failed("no steps") }, asked[3..])? }
+    if !asked.is_empty() && (asked[0] == "fall" || asked[0].starts_with("tour")) {
+        return falling(mut own, mut known, countries, beside.recording, records, places, given, hour, asked[0] != "fall", asked[0] == "tour-all", asked[0] == "tour-anew", asked[1..])?
+    }
+    if !asked.is_empty() && asked[0] == "lines" { return drawn_twice(mut own, mut known, countries, telling, beside.recording, given, asked[1..])? }
+    let names: Vec<str> = if asked.is_empty() { [own_page.id.text.clone() for own_page in catalogue.pages] } else { asked.to_vec() }
+    for name in names {
+        if name == "rest" { rest(mut own, known, countries, telling, beside.recording, given)?; continue }
+        let .Some(at) = catalogue.pages.find_index({ held => held.id.text == name }) else { fail failed("no page $name: ${std.text.join([held.id.text.clone() for held in catalogue.pages], " ")}") }
+        turn_to(mut own, mut known, countries, telling, beside.recording, given, at, hour)?
+    }
+}
+
+priv const LOOKED_AT: i64 = 48
+priv fn drawn_twice(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, given: Given, names: [str]) needs { Reads } fails { Failed } {
+    let all_differ: u64 = 0
+    for dataset in facts.all.every_dataset() {
+        let name = dataset.descriptor().name
+        if !std.slice.any(names, { wanted => wanted == name }) { continue }
+        known.read(given.files, campaign.content.parts_of([dataset]), given.stop) catch { failure => fail failed(failure.why) }
+        let _ = made(mut own, known, countries, telling, on, given.line, name, [dataset], [])?
+        let (first, last) = (given.branch.extent.first, given.branch.extent.last)
+        let (looked, differ, told): (u64, u64, str) = (0, 0, "")
+        for step in 1i64..=LOOKED_AT {
+            let hour = (first.to_i64() + (last.to_i64() - first.to_i64()) * step / LOOKED_AT).to_i32()
+            // Every other one begins a block of hours, so the short lines begin with it.
+            if step % 2 == 0 { hour = std.num.max(hour - hour % 256, first) }
+            let (far, near) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+            provide { campaign.content.Recorded(known, countries, telling, on, own.lines[given.line], false) } {
+                own.answers(given.line, hour, asked_through(dataset, std.num.max(hour - HALF_A_YEAR, first), hour), mut far) catch { why => fail failed(why.text()) }
+                own.answers(given.line, hour, asked_through(dataset, hour, hour), mut near) catch { why => fail failed(why.text()) }
+            }
+            let (one, other): (view facts.kit.Lines, view facts.kit.Lines) = (far.charts[0].lines, near.charts[0].lines)
+            let keys: Vec<u64> = [line.key for line in one.open]
+            for line in other.open { keys.push(line.key) }
+            keys.sort()
+            keys.dedup()
+            for key in keys {
+                looked += 1
+                let (long, short) = (said_at(one, key, hour), said_at(other, key, hour))
+                if long == short { continue }
+                differ += 1
+                if differ <= 3 { told.push(" [$hour ${key >> 32}:${key & 0xffff_ffff} $long, anew $short]") }
+            }
+        }
+        all_differ += differ
+        say("LINES|$name?${dataset.descriptor().choices}|$looked|$differ$told")?
+    }
+    if all_differ > 0 { fail failed("lines say something else than their hours") }
+}
+priv fn asked_through(dataset: facts.all.Dataset, from: i32, to: i32) -> facts.all.Questions { facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 64, zoom: .Some((from, to)) } }] } }
+priv fn said_at(lines: facts.kit.Lines, key: u64, hour: i32) -> str {
+    let .Some(line) = lines.open.find_index({ own => own.key == key }) else { return "nothing" }
+    match lines.reading(line, hour) { .Absent => "nothing", .Value(units) => "$units", .Missing(why) => "missing ${lines.reasons[why.to_u64()]}", .AtLeast { units, why } => "$units at least ${lines.reasons[why.to_u64()]}" }
+}
+
+/// Everything that is missing for these datasets, made as the app's maker does. The milliseconds.
+priv fn made(mut own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, line: u64, name: str, shown: [facts.all.Dataset], others: [facts.all.Dataset]) -> u64 needs { Reads } fails { Failed } {
+    let clock = std.time.Timer.start()
+    own.want(shown, others)
+    let missing = own.missing()
+    let of_line = own.lines[line].clone()
+    provide { campaign.content.Recorded(known, countries, telling, on, of_line, false) } {
+        loop {
+            let piece = campaign.open.make(on, mut missing, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+            let .Some(one) = move piece else { break }
+            let _ = own.take(move one)
+            let ready: u64 = 0
+            for dataset in shown { if !(own.readiness(dataset) is .Making) { ready += 1 } }
+            say("MADE|$name|${clock.elapsed_ms()}|$ready|${shown.len()}|${missing.left()}")?
+        }
+    }
+    clock.elapsed_ms()
+}
+priv fn rest(mut own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, given: Given) needs { Reads } fails { Failed } {
+    let all: Vec<facts.all.Dataset> = []
+    for page in given.catalogue.pages { for dataset in dash.page.datasets_of(given.kinds, given.catalogue, page.placements, ROLE, ROLE) { if !all.contains(dataset) { all.push(dataset) } } }
+    let cpu = cpu_ms()
+    let took = made(mut own, known, countries, telling, on, given.line, "rest", [], all)?
+    say("BEHIND|$took|${cpu_ms() - cpu}")?
+}
+
+/// A widget from hour to hour: with its answers and its last picture.
+priv struct Drawing { name: str, view: u64, options: views.shared.Options, work: views.shared.Work, made: Option<views.shared.Made>, first: u64 = 0, next: u64 = 0, later: u64 = 0, dark: Option<str> = .None }
+priv fn turn_to(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, given: Given, at: u64, hour: i32) needs { Reads } fails { Failed } {
+    let name = given.catalogue.pages[at].id.text.clone()
+    let placements: [settings.pages.Placement] = given.catalogue.pages[at].placements.view_of()
+    let datasets = dash.page.datasets_of(given.kinds, given.catalogue, placements, ROLE, ROLE)
+    let cpu = cpu_ms()
+    let reading = std.time.Timer.start()
+    known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+    let files_ms = reading.elapsed_ms()
+    let findings_ms = made(mut own, known, countries, telling, on, given.line, name, datasets, [])?
+    let drawings: Vec<Drawing> = []
+    for placement in placements {
+        let .Some((view, options)) = dash.page.begins_with(given.kinds, given.catalogue, placement, given.player, given.branch.extent.last) else { continue }
+        drawings.push(Drawing { name: "${placement.view.kind}/${placement.view.view}", view, options, work: views.shared.Work.nothing(), made: .None })
+    }
+    // What nobody expected of the game's files is read once somebody has asked for it, and the page is named anew.
+    let first: u64 = 0
+    for _ in 0u64..6 {
+        first = std.num.max(first, turn(mut drawings, own, known, countries, telling, on, given, hour, .First)?)
+        let lacked = known.surprises()
+        if lacked.is_empty() { break }
+        known.read_lacked(given.files, lacked, given.stop) catch { failure => fail failed(failure.why) }
+        for one in mut drawings { one.work = views.shared.Work.nothing(); one.made = .None }
+    }
+    let next: u64 = 0
+    for step in 1..=STEPS { next = std.num.max(next, turn(mut drawings, own, known, countries, telling, on, given, std.num.min(hour + step, given.branch.extent.last), .Next)?) }
+    let later = turn(mut drawings, own, known, countries, telling, on, given, std.num.max(hour - HALF_A_YEAR, given.branch.extent.first), .Later)?
+    let dark: Vec<str> = []
+    for one in drawings {
+        if one.dark is .Some(why) { dark.push("${one.name}: $why") }
+        if std.num.max(one.first, std.num.max(one.next, one.later)) >= SLOW { say("SLOW|$name|${one.name}|${told(one.first)}|${told(one.next)}|${told(one.later)}")? }
+    }
+    say("PAGE|$name|$files_ms|$findings_ms|${told(first)}|${told(next)}|${told(later)}|${cpu_ms() - cpu}|${drawings.len()}|${std.text.join(dark, "; ")}")?
+}
+priv fn told(us: u64) -> str { "${us / 1000}.${us / 100 % 10}" }
+@derive(Copy, Eq)
+priv enum Look { First, Next, Later }
+/// One turn of all widgets, in microseconds.
+priv fn turn(mut drawings: Vec<Drawing>, own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, given: Given, hour: i32, look: Look) -> u64 needs { Reads } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let world = views.shared.World.nobody()
+    let tables = facts.kit.Tables.none()
+    let .At(at) = own.lines[given.line].place(hour) else { return 0 }
+    provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, on, own.lines[given.line], false) } {
+        world.go_to(own.recording, own.held_columns(), mut tables, at) catch { why => fail failed(why.text()) }
+        for one in mut drawings {
+            let timer = std.time.Timer.start()
+            one.step(own, world, given, hour, at, look)?
+            let us = timer.elapsed_ns() / 1000
+            match look { .First => one.first = std.num.max(one.first, us), .Next => one.next = std.num.max(one.next, us), .Later => one.later = us }
+        }
+    }
+    clock.elapsed_ns() / 1000
+}
+priv fn Drawing.step(mut one: Drawing, own: campaign.open.Campaign, world: views.shared.World, given: Given, hour: i32, at: record.file.RunHour, look: Look) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let view = given.kinds.table.view(one.view)
+    let asks = views.shared.Asks.nothing()
+    view.ask(one.options, views.shared.Known { hour, world, tenures: own.of_line(given.line).tenures, room: views.shared.Room { across: 512 } }, mut asks)
+    let (questions, places) = facts.all.joined([asks.questions])
+    own.answers(given.line, hour, questions, mut one.work.answers) catch { why => if why is .Gap(_) { return } else { fail failed(why.text()) } }
+    let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(given.line).tenures, at, began: own.began(given.line), own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+    let before = std.mem.replace(mut one.made, .None)
+    let options: view views.shared.Options = one.options
+    let made = views.shared.made(on, mut one.work, places[0], options, move before, { mut asked => try view.make(options, on, mut asked) }) catch { why => fail failed(why.text()) }
+    if look == .First { one.dark = if made.picture is .Blocked(why) { .Some(if why is .NotRecorded(said) { said.why.clone() } else { "it asks for something first" }) } else { .None } }
+    one.made = .Some(move made)
+}

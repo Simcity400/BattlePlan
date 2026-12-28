@@ -1,0 +1,678 @@
+/// The cards of counters of ships, at sea and in port (Rust: `task_force`, `task_force_children`, `task_force_summary`, `task_force_port` and its missions).
+namespace map.cards
+
+/// The columns that these cards look at, besides those of arrivals and of air bases.
+const FORCE_READS: [record.derive.Reads; 14] = [
+    record.derive.Reads { table: .TaskForces, columns: "*" }, record.derive.Reads { table: .TaskForceCounterInputs, columns: "*" }, record.derive.Reads { table: .TaskForceMapMotion, columns: "*" }
+    record.derive.Reads { table: .FleetCounterInputs, columns: "*" }, record.derive.Reads { table: .Ships, columns: "*" }, record.derive.Reads { table: .ShipModels, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .CountryCounterInputs, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .NavalMissionLedgers, columns: "*" }, record.derive.Reads { table: .NavalRepairTaskForces, columns: "*" }
+    record.derive.Reads { table: .NavalRepairFleets, columns: "*" }, record.derive.Reads { table: .NavalTaskForceComposition, columns: "*" }
+]
+
+fn Desk.force(desk: Desk, id: u64) -> Option<record.tables.domains.naval.TaskForceRow> fails { content.Refused } { desk.maybe<record.tables.domains.naval.TaskForceRow>(id)? }
+fn Desk.known_force(desk: Desk, id: u64) -> record.tables.domains.naval.TaskForceRow fails { content.Refused } { desk.row<record.tables.domains.naval.TaskForceRow>(id, "TaskForces task force $id is absent")? }
+fn Desk.force_input(desk: Desk, id: u64) -> record.tables.domains.presentation.TaskForceCounterInputRow fails { content.Refused } { desk.row<record.tables.domains.presentation.TaskForceCounterInputRow>(id, "TaskForceCounterInputs task force $id is absent")? }
+fn Desk.force_name(desk: Desk, id: u64) -> str fails { content.Refused } { script.texts.units.task_force_name(desk.force_input(id)?, desk.words())? }
+
+/// The missions that a card asks about.
+priv const HUNTING: u32 = 2
+priv const RAIDING: u32 = 3
+
+// At sea
+
+fn force_card(desk: Desk, ask: ForceAsk) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let first: Result<Option<record.tables.domains.naval.TaskForceRow>, content.Refused> = if ask.members.is_empty() { .Ok(.None) } else { try desk.force(ask.members[0]) }
+    match first {
+        .Err(refusal) => {
+            miss(mut out, "task force representative", refusal.why)
+            return out
+        }
+        .Ok(.None) => {
+            if ask.authored is .Some(tip) { desk.tell_authored(tip, mut out) }
+            return out
+        }
+        .Ok(.Some(_)) => ()
+    }
+    if desk.force_part(ask, mut out) { return out }
+    let handled = desk.force_arrival(ask, mut out)
+    desk.fleet_summary(ask.members, ask.coarse, mut out)
+    if ask.control is .InvalidOrders { desk.force_orders(ask.members, mut out) }
+    if ask.control is .Supply && !ask.coarse { desk.force_supply(ask.members, mut out) }
+    if ask.ours && !ask.coarse && desk.given.style.diagnostics { desk.management_lines(ask.members, mut out) }
+    if !ask.coarse && ask.authored is .Some(tip) {
+        match handled {
+            .Ok(false) => desk.tell_authored(tip, mut out)
+            .Ok(true) => ()
+            .Err(_) => miss(mut out, "authored tooltip dispatch", "task force arrival operands are unavailable, so the native handled result is unknown")
+        }
+    }
+    out
+}
+
+/// When the first task force arrives. The answer is as for divisions.
+priv fn Desk.force_arrival(desk: Desk, ask: ForceAsk, mut out: map.base.Tooltip) -> Result<bool, str> {
+    if ask.coarse || (!ask.ours && ask.hidden) || ask.members.is_empty() { return .Ok(false) }
+    let remaining = try desk.force_time(ask.members[0], ask.ours)
+    match remaining {
+        .Ok(.None) => .Ok(false)
+        .Ok(.Some(own)) => {
+            desk.put(mut out, true, "task force arrival", with_line_end(try arrival_sentence(desk.texts(), own, ask.ours)))
+            .Ok(true)
+        }
+        .Err(refusal) => {
+            miss(mut out, "task force arrival", refusal.why)
+            .Err(refusal.why.clone())
+        }
+    }
+}
+/// Nothing for one that does not go anywhere.
+priv fn Desk.force_time(desk: Desk, first: u64, ours: bool) -> Option<i64> fails { content.Refused } {
+    let force = desk.known_force(first)?
+    if force.route_count < 1 { return .None }
+    let motion = desk.row<record.tables.domains.weather.TaskForceMapMotionRow>(first, "TaskForceMapMotion task force $first is absent")?
+    if motion.target != 0 { return .None }
+    if motion.path.len() != force.route_count.to_u64() { fail refused("task force $first ordinary route count does not match its captured path") }
+    let last = motion.path[motion.path.len() - 1]
+    if last == 0 { return .None }
+    let goal = desk.maybe<record.tables.domains.world.ProvinceRow>(last.to_u64())?
+    if goal is .None { return .None }
+    .Some(desk.force_remaining(first, ours)?)
+}
+
+/// The card of a part that has one instead of the counter's. False: it has none.
+priv fn Desk.force_part(desk: Desk, ask: ForceAsk, mut out: map.base.Tooltip) -> bool {
+    match ask.control {
+        .NoOrders => {
+            desk.put(mut out, false, "task force no orders", try desk.without_regions(ask.members))
+            true
+        }
+        .Carrier => {
+            desk.carrier_card(ask.members, mut out)
+            true
+        }
+        .Pride => desk.pride_card(ask.members, mut out)
+        _ => false
+    }
+}
+/// Several answers of which one yes is enough, and otherwise the first reason why nobody knows.
+priv struct Any { found: bool, unknown: Option<str> }
+priv fn Any.none() -> Any { Any { found: false, unknown: .None } }
+priv fn Any.add(mut any: Any, answer: Result<bool, content.Refused>) {
+    match answer {
+        .Ok(yes) => if yes { any.found = true }
+        .Err(refusal) => if any.unknown is .None { any.unknown = .Some(refusal.why.clone()) }
+    }
+}
+priv fn Desk.without_regions(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    let any = Any.none()
+    for id in members {
+        any.add(try desk.lacks_regions(id))
+        if any.found { return desk.say("ARMY_NAVIES_MISSION_NO_REGIONS", [])? }
+    }
+    if any.unknown is .Some(why) { fail refused(why) }
+    ""
+}
+priv fn Desk.lacks_regions(desk: Desk, id: u64) -> bool fails { content.Refused } {
+    let found = desk.force(id)?
+    let .Some(force) = found else { return false }
+    map.base.needs_regions(force.mission) && desk.force_input(id)?.mission_region_count == 0
+}
+
+/// Warns of task forces that may not fight, and of those that lie idle though their fleet has regions.
+priv fn Desk.force_orders(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    let (hold_fire, idle) = (Any.none(), Any.none())
+    for id in members {
+        let found = try desk.force_with_orders(id)
+        match found {
+            .Ok(.None) => ()
+            .Err(refusal) => {
+                hold_fire.add(.Err(refused(refusal.why)))
+                idle.add(.Err(refused(refusal.why)))
+            }
+            .Ok(.Some((force, input))) => {
+                if input.repair_parent != 0 { continue }
+                if !hold_fire.found { hold_fire.add(try desk.holds_fire(force, input)) }
+                if !idle.found { idle.add(try desk.is_idle(force)) }
+            }
+        }
+    }
+    if hold_fire.found { for key in ["SHIP_ENGAGEMENT_MAP_ICON", "SHIP_ENGAGEMENT_BUTTON_HOLD_FIRE_DESC"] { desk.put(mut out, false, "task force engagement", try desk.say(key, [])) } } else if hold_fire.unknown is .Some(why) { miss(mut out, "task force engagement", why) }
+    if idle.found { desk.put(mut out, false, "task force idle mission", try desk.say("ARMY_NAVIES_MISSION_IDLE", [])) } else if idle.unknown is .Some(why) { miss(mut out, "task force idle mission", why) }
+}
+priv fn Desk.force_with_orders(desk: Desk, id: u64) -> Option<(record.tables.domains.naval.TaskForceRow, record.tables.domains.presentation.TaskForceCounterInputRow)> fails { content.Refused } {
+    let found = desk.force(id)?
+    let .Some(force) = found else { return .None }
+    let hunts = force.mission == HUNTING || force.mission == RAIDING
+    if !hunts && (force.mission != 0 || force.fleet == 0) { return .None }
+    let input = desk.force_input(id)?
+    .Some((force, input))
+}
+priv fn Desk.holds_fire(desk: Desk, force: record.tables.domains.naval.TaskForceRow, input: record.tables.domains.presentation.TaskForceCounterInputRow) -> bool fails { content.Refused } {
+    if force.mission != HUNTING && force.mission != RAIDING { return false }
+    if input.running_away != 0 { return true }
+    present(map.base.is_engagement_refused(0, input.engagement_rule, force.mission, desk.cards.aggression), "NNavy.AGGRESSION_SETTINGS_VALUES has no engagement rule ${input.engagement_rule}")?
+}
+priv fn Desk.is_idle(desk: Desk, force: record.tables.domains.naval.TaskForceRow) -> bool fails { content.Refused } {
+    if force.mission != 0 || force.fleet == 0 { return false }
+    desk.row<record.tables.domains.presentation.FleetCounterInputRow>(force.fleet, "FleetCounterInputs fleet ${force.fleet} is absent")?.mission_region_count != 0
+}
+
+/// The first of the task forces that has the pride of its country's fleet. False: none of them.
+priv fn Desk.pride_card(desk: Desk, members: [u64], mut out: map.base.Tooltip) -> bool {
+    for id in members {
+        let found = try desk.pride_in(id)
+        match found {
+            .Ok(.None) => ()
+            .Ok(.Some(country)) => {
+                desk.put(mut out, false, "task force pride name", try desk.pride_name(country, id))
+                return true
+            }
+            .Err(refusal) => {
+                miss(mut out, "task force pride", refusal.why)
+                return true
+            }
+        }
+    }
+    false
+}
+priv fn Desk.pride_in(desk: Desk, id: u64) -> Option<record.tables.domains.presentation.CountryCounterInputRow> fails { content.Refused } {
+    let found = desk.force(id)?
+    let .Some(force) = found else { return .None }
+    let held = desk.pride_of(desk.slot(force.roster_owner)?)?
+    let .Some((country, where_)) = held else { return .None }
+    if where_ == id { .Some(country) } else { .None }
+}
+/// The row of a country that has a pride of the fleet, and the task force that the ship is in.
+priv fn Desk.pride_of(desk: Desk, slot: u32) -> Option<(record.tables.domains.presentation.CountryCounterInputRow, u64)> fails { content.Refused } {
+    let raw = desk.raw_country(slot, "Countries canonical slot $slot is absent")?
+    let country = desk.row<record.tables.domains.presentation.CountryCounterInputRow>(raw.to_u64(), "CountryCounterInputs country $raw is absent")?
+    if country.pride_of_the_fleet == 0 { return .None }
+    let ship = desk.maybe<record.tables.domains.naval.ShipRow>(country.pride_of_the_fleet)?
+    let .Some(own) = ship else { return .None }
+    .Some((country, own.task_force))
+}
+/// The number that the country with this slot has in the recording.
+fn Desk.raw_country(desk: Desk, slot: u32, absent: str) -> u32 fails { content.Refused } {
+    let slots = column_in(desk.frame(), .Countries, "canonical_slot")?
+    for at in 0..slots.len() { if slots.number(at) == slot.to_i64() { return slots.keys()[at].low.to_u32() } }
+    fail refused(absent)
+}
+priv fn Desk.pride_name(desk: Desk, country: record.tables.domains.presentation.CountryCounterInputRow, force: u64) -> str fails { content.Refused } {
+    let read = value_of(country.pride_name, "CountryCounterInputs.pride_name")?
+    let bytes: Vec<u8> = present(read, "CountryCounterInputs.pride_name for ship ${country.pride_of_the_fleet} was unreadable when recorded")?
+    let name = desk.stored(bytes, "pride ship retained name")?
+    let navy = desk.force_name(force)?
+    desk.say("SPECIFIC_NAVY_CONTAINS_PRIDE_OF_FLEET", [("NAVY_NAME", .Text(navy)), ("NAME", .Text(name))])?
+}
+
+/// The air bases on the carriers of the task forces, those where we have a place.
+fn Desk.carrier_card(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    for id in members {
+        let bases = try desk.carrier_bases(id)
+        match bases {
+            .Ok(own) => for base in own { desk.base_summary(base, mut out) }
+            .Err(refusal) => miss(mut out, "task force carrier admission", refusal.why)
+        }
+    }
+}
+priv fn Desk.carrier_bases(desk: Desk, id: u64) -> Vec<u64> fails { content.Refused } {
+    let found = desk.force(id)?
+    if found is .None { return [] }
+    let decks: Vec<(u32, u64)> = []
+    for ship in desk.ships_of(id)? {
+        let model = desk.row<record.tables.domains.presentation.ShipModelRow>(ship.id, "ShipModels ship ${ship.id} is absent")?
+        let .Some(own) = model.counter else { fail refused("ShipModels ship ${ship.id} carrier and roster operands were not recorded") }
+        if map.reads.counters.is_carrier(model) == .Some(true) && own.carrier_air_base != 0 { decks.push((own.roster_ordinal, own.carrier_air_base)) }
+    }
+    decks.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<u64> = []
+    for (_, base) in decks { if desk.registration(base, desk.ours())? is .Some(_) { out.push(base) } }
+    out
+}
+/// The ships of a task force, by number. Only their rows are made: a hover asks this for each task force of a stack, and there are thousands of ships.
+fn Desk.ships_of(desk: Desk, force: u64) -> Vec<record.tables.domains.naval.ShipRow> fails { content.Refused } {
+    let forces = column_in(desk.frame(), .Ships, "task_force")?
+    let out: Vec<record.tables.domains.naval.ShipRow> = []
+    for at in 0..forces.len() {
+        if forces.number(at).to_u64() != force { continue }
+        let ship = forces.keys()[at].low
+        out.push(desk.row<record.tables.domains.naval.ShipRow>(ship, "Ships ship $ship is absent")?)
+    }
+    out
+}
+
+priv fn Desk.force_supply(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    let allowed = try desk.sees_force(members)
+    match allowed {
+        .Ok(false) => ()
+        .Err(refusal) => miss(mut out, "task force supply detail", refusal.why)
+        .Ok(true) => {
+            let supplies: Vec<Result<record.tables.base.UnitSupplyInputs, str>> = []
+            for id in members {
+                let own = try desk.force_inputs(id)
+                match own {
+                    .Ok(.None) => ()
+                    .Ok(.Some(read)) => supplies.push(.Ok(read.clone()))
+                    .Err(refusal) => supplies.push(.Err(refusal.why.clone()))
+                }
+            }
+            let below = map.base.Tooltip.default()
+            desk.supply_lines(supplies, mut below)
+            if !below.body.is_empty() { out.title = "${map.base.with_newlines(out.title, 2)}${below.body}" }
+            take_refusals(mut out, below)
+        }
+    }
+}
+priv fn Desk.sees_force(desk: Desk, members: [u64]) -> bool fails { content.Refused } {
+    if members.is_empty() { return false }
+    let found = desk.force(members[0])?
+    let .Some(first) = found else { return false }
+    desk.shares(desk.slot(first.roster_owner)?)?
+}
+priv fn Desk.force_inputs(desk: Desk, id: u64) -> Option<record.tables.base.UnitSupplyInputs> fails { content.Refused } {
+    let found = desk.force(id)?
+    if found is .None { return .None }
+    let read = value_of(desk.force_input(id)?.supply, "TaskForceCounterInputs.supply")?
+    .Some(present(read, "TaskForceCounterInputs.supply task force $id was unreadable when recorded")?)
+}
+
+// What a stack of ships consists of
+
+priv struct Flotilla { force: u64, owner: u32, visibility: u16 }
+/// From which visibility on something is told: that there are ships, of which kinds, and everything.
+priv const SEEN: u16 = 100
+priv const KINDS_SEEN: u16 = 150
+
+fn Desk.fleet_summary(desk: Desk, ids: [u64], coarse: bool, mut out: map.base.Tooltip) {
+    if ids.is_empty() { return }
+    let answer = try desk.flotillas(ids)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, "task force summary admission", why)
+        return
+    }
+    let .Ok(members) = answer else { return }
+    if coarse { desk.coarse_fleet(members, mut out) } else { desk.fleet_details(members, mut out) }
+}
+priv fn Desk.flotillas(desk: Desk, ids: [u64]) -> Vec<Flotilla> fails { content.Refused } {
+    let out: Vec<Flotilla> = []
+    for id in ids {
+        let found = desk.force(id)?
+        let .Some(force) = found else { continue }
+        let owner = desk.slot(force.roster_owner)?
+        out.push(Flotilla { force: id, owner, visibility: present(desk.seen().navy_byte_known(id, owner), "task force $id naval intel is unavailable")? })
+    }
+    out
+}
+priv fn Desk.coarse_fleet(desk: Desk, members: [Flotilla], mut out: map.base.Tooltip) {
+    let known = [member.force for member in members if member.visibility >= KNOWN_FROM]
+    if known.len() < members.len() { desk.put(mut out, false, "coarse naval unknown", with_line_end(try desk.say(if known.is_empty() { "COARSE_COUNTER_UNKNOWN_UNITS" } else { "COARSE_COUNTER_KNOWN_UNITS" }, []))) }
+    if !known.is_empty() { desk.put(mut out, false, "coarse naval counts", with_line_end(try desk.coarse_counts(known))) }
+}
+priv fn Desk.coarse_counts(desk: Desk, known: [u64]) -> str fails { content.Refused } {
+    let ships = 0i32
+    let forces = column_in(desk.frame(), .Ships, "task_force")?
+    // A task force that stands twice counts twice, as in the app.
+    for id in known { for at in 0..forces.len() { if forces.number(at).to_u64() == id { ships = ships.wrapping_add(1) } } }
+    desk.say("COARSE_COUNTER_NAVIES_DESC", [("SHIPS", .Int32(ships)), ("NAVIES", .Int32(known.len().to_i32()))])?
+}
+
+/// The ships of one kind in all of the task forces: the first of them, and between which numbers their count lies.
+priv struct ShipKind { index: i32, name: str, hull: map.reads.counters.Hull, bounds: [i32; 2] }
+/// A task force's ships, each with its model at the same place.
+priv struct Roster { ships: Vec<record.tables.domains.naval.ShipRow>, models: Vec<record.tables.domains.presentation.ShipModelRow> }
+
+priv fn Desk.fleet_details(desk: Desk, members: [Flotilla], mut out: map.base.Tooltip) {
+    let unknown = members.any({ member => member.visibility < SEEN })
+    if members.all({ member => member.visibility < SEEN }) {
+        if unknown { desk.put(mut out, false, "unknown navy", try desk.say("UNKNOWN_NAVY_DESC", [])) }
+        return
+    }
+    let (organisation, strength) = (map.reads.counters.Mean.default(), map.reads.counters.Mean.default())
+    // Why the shares and the kinds of ships cannot be told: the first reason counts.
+    let (shares_unknown, kinds_unknown): (Option<str>, Option<str>) = (.None, .None)
+    let exact = false
+    let kinds: Vec<ShipKind> = []
+    let models: Vec<record.tables.domains.presentation.ShipModelRow> = []
+    for member in members {
+        if member.visibility < SEEN { continue }
+        let count = try desk.ships_of(member.force)
+        let roster = try desk.roster(count)
+        desk.put(mut out, false, "naval task force header", try desk.fleet_header(member, roster))
+        if member.visibility >= KNOWN_FROM {
+            exact = true
+            match roster {
+                .Err(refusal) => if shares_unknown is .None { shares_unknown = .Some(refusal.why.clone()) }
+                .Ok(own) => {
+                    let (order, health) = (map.reads.counters.OrganisationSum.default(), map.reads.counters.StrengthSum.default())
+                    for at in 0..own.ships.len() {
+                        let .Some(most) = own.models[at].counter else { continue }
+                        order.add(own.ships[at].organisation, most.maximum_organisation)
+                        health.add(own.ships[at].strength, most.maximum_strength)
+                    }
+                    organisation.add(order.ratio())
+                    strength.add(health.ratio())
+                }
+            }
+        }
+        if member.visibility >= KINDS_SEEN {
+            let why: Option<str> = match roster { .Err(refusal) => .Some(refusal.why.clone()), .Ok(own) => why_of(try desk.add_kinds(member, own, mut kinds, mut models)) }
+            if kinds_unknown is .None { kinds_unknown = why }
+        }
+    }
+    if exact {
+        if unknown { desk.put(mut out, false, "additional unknown navy", with_line_end(try desk.say("ADDITIONAL_UNKNOWN_NAVY_DESC", []))) }
+        if shares_unknown is .Some(why) {
+            miss(mut out, "naval average organisation", why)
+            miss(mut out, "naval average strength", why)
+        } else {
+            desk.put(mut out, true, "naval average organisation", with_line_end(try desk.say("UNIT_AVERAGE_ORG", [("VALUE", .Fixed5(organisation.value() ?? 0))])))
+            desk.put(mut out, true, "naval average strength", with_line_end(try desk.say("UNIT_AVERAGE_STR", [("VALUE", .Fixed5(strength.value() ?? 0))])))
+        }
+    }
+    if unknown { desk.put(mut out, true, "known ships", with_line_end(try desk.say("KNOWN_SHIPS", []))) }
+    if kinds_unknown is .Some(why) { miss(mut out, "naval ship composition", why) } else { desk.put(mut out, true, "naval ship composition", try told_ships(kinds, models, desk.basis().names.equipment)) }
+}
+priv fn Desk.roster(desk: Desk, found: Result<Vec<record.tables.domains.naval.ShipRow>, content.Refused>) -> Roster fails { content.Refused } {
+    if found is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(ships) = found else { return Roster { ships: [], models: [] } }
+    let models: Vec<record.tables.domains.presentation.ShipModelRow> = []
+    for ship in ships {
+        let model = desk.row<record.tables.domains.presentation.ShipModelRow>(ship.id, "ShipModels ship ${ship.id} is absent")?
+        if model.counter is .None { fail refused("ship ${ship.id} counter operands are unrecorded") }
+        models.push(model)
+    }
+    Roster { ships: ships.clone(), models }
+}
+priv fn Desk.fleet_header(desk: Desk, member: Flotilla, roster: Result<Roster, content.Refused>) -> str fails { content.Refused } {
+    if roster is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = roster else { return "" }
+    let (total, capitals) = (own.ships.len().to_i32(), 0i32)
+    for model in own.models { if map.reads.counters.is_capital(model) == .Some(true) { capitals += 1 } }
+    let (count, capital_count) = ("$total", "$capitals")
+    if member.visibility < KNOWN_FROM {
+        let limits = lent(desk.cards.naval_counts)?
+        count = map.reads.counters.shown_count(total, member.force, member.visibility, false, total, limits).text()
+        capital_count = map.reads.counters.shown_count(capitals, member.force, member.visibility, true, total, limits).text()
+    }
+    let navy = desk.force_name(member.force)?
+    let country = desk.country_name(member.owner)?
+    "${desk.say("MAP_ICON_NAVY_SHIPS", [("NAVY", .Text(navy)), ("COUNTRY", .Text(country)), ("VALUE", .Text(count)), ("VALUE2", .Text(capital_count))])?}\n"
+}
+/// Adds the ships of a task force to the kinds of all. Of a kind the first ship in the order of the roster stands for it.
+priv fn Desk.add_kinds(desk: Desk, member: Flotilla, roster: Roster, mut kinds: Vec<ShipKind>, mut models: Vec<record.tables.domains.presentation.ShipModelRow>) fails { content.Refused } {
+    if roster.ships.is_empty() { return }
+    let units = lent(desk.cards.units)?
+    for name in units.registered() { if name.contains(0) { fail refused("sub-unit registration with embedded-NUL keys is unsupported") } }
+    let order: Vec<(u32, u64)> = []
+    for at in 0..roster.ships.len() { if roster.models[at].counter is .Some(own) { order.push((own.roster_ordinal, at)) } }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    let mine: Vec<ShipKind> = []
+    let first_model = models.len()
+    for (_, at) in order {
+        let model: view record.tables.domains.presentation.ShipModelRow = roster.models[at]
+        let read = value_of(model.subunit_index, "ShipModels.subunit_index")?
+        let index = present(read, "ship ${model.ship} copied sub-unit index is unreadable")?
+        if mine.find_index({ kind => kind.index == index }) is .Some(place) {
+            mine[place].bounds[0] = mine[place].bounds[0].wrapping_add(1)
+            continue
+        }
+        let name = ""
+        if index != 0 { name = answered(present(units.name(index.to_u32()), "ship ${model.ship} sub-unit index $index has no name")?)? }
+        mine.push(ShipKind { index, name, hull: map.reads.counters.Hull { model: (first_model + mine.len()).to_u32(), strength: roster.ships[at].strength }, bounds: [1, 0] })
+        models.push(model.to_owned())
+    }
+    let limits = lent(desk.cards.naval_counts)?
+    for own in move mine {
+        let count = own.bounds[0]
+        let range = (count, count)
+        if member.visibility < KNOWN_FROM {
+            let capital = models[own.hull.model.to_u64()].formation_flags & map.reads.counters.CAPITAL_FLAG != 0
+            let least = if !capital { limits.medium_ships } else if roster.ships.len() > 3 { limits.medium_capitals } else { 0 }
+            range = map.reads.counters.count_range(count, limits.medium_percent, least, (member.force >> 32).to_u32())
+        }
+        if kinds.find_index({ kind => kind.index == own.index }) is .Some(place) {
+            kinds[place].bounds = [kinds[place].bounds[0].wrapping_add(range.0), kinds[place].bounds[1].wrapping_add(range.1)]
+        } else { kinds.push(ShipKind { index: own.index, name: own.name.clone(), hull: own.hull, bounds: [range.0, range.1] }) }
+    }
+}
+/// The kinds in the order that the game puts them in: it goes by the first ship of each.
+priv fn told_ships(kinds: [ShipKind], models: [record.tables.domains.presentation.ShipModelRow], equipment: content.names.equipment.Database) -> str fails { content.Refused } {
+    let known: Vec<u64> = [at for at in 0..kinds.len()]
+    known.sort_by { a, b => kinds[a].index.cmp(kinds[b].index) }
+    let lost: Option<str> = .None
+    let order = map.base.game_order(known.len(), { a, b =>
+        if lost is .Some(_) { return false }
+        let (one, other) = (known[a], known[b])
+        let first = try map.reads.counters.better_hull(models, kinds[one].hull, kinds[other].hull, .Some(equipment))
+        match first {
+            .Ok(yes) => yes
+            .Err(refusal) => {
+                lost = .Some("ship types ${kinds[one].name} and ${kinds[other].name} comparison: ${refusal.why}")
+                false
+            }
+        }
+    })
+    if lost is .Some(why) { fail refused(why) }
+    let text = ""
+    for at in order {
+        let own: view ShipKind = kinds[known[at]]
+        text = "$text${if own.bounds[0] == own.bounds[1] { "${own.bounds[0]}" } else { "${own.bounds[0]}-${own.bounds[1]}" }} \u{13}ship_${own.name}_icon_small|1    "
+    }
+    text
+}
+
+/// What the settings may add for our own ships: how they are repaired and what they should consist of.
+fn Desk.management_lines(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    if why_of(try desk.whole(.NavalRepairTaskForces)) is .Some(why) {
+        miss(mut out, "naval repair settings", why)
+        return
+    }
+    for id in members {
+        let setting = try desk.row<record.tables.domains.naval.NavalRepairTaskForceRow>(id, "Naval repair settings are absent for this task force")
+        match setting {
+            .Ok(row) => {
+                desk.put(mut out, true, "naval repair priority", try desk.repair_policy(row.repair_mode))
+                desk.put(mut out, true, "naval repair split", try desk.switch_line("NAVY_REPAIR_POLICY_SPLIT", "ON_OFF", row.repair_split != 0))
+            }
+            .Err(refusal) => miss(mut out, "naval repair settings", refusal.why)
+        }
+        if (try desk.force(id)) is .Ok(.Some(force)) {
+            if (try desk.maybe<record.tables.domains.naval.NavalRepairFleetRow>(force.fleet)) is .Ok(.Some(fleet)) { desk.put(mut out, true, "naval home base", with_line_end(try desk.switch_line("AUTOMATE_HOME_BASE", "VALUE", fleet.automated_homebase != 0))) }
+        }
+        let wished = try desk.all<record.tables.domains.naval.NavalTaskForceCompositionRow>()
+        match wished {
+            .Err(refusal) => miss(mut out, "naval intended composition", refusal.why)
+            .Ok(rows) => for row in rows { if row.task_force == id && row.kind == 0 { desk.put(mut out, true, "naval intended composition", try desk.wished_line(row)) } }
+        }
+    }
+}
+priv fn Desk.repair_policy(desk: Desk, mode: i32) -> str fails { content.Refused } {
+    let key = "NAVY_REPAIR_POLICY_$mode"
+    if desk.texts().get(key) is .None { fail refused("Naval repair policy label $key is unavailable") }
+    "${desk.say(key, [])?}\n"
+}
+priv fn Desk.switch_line(desk: Desk, key: str, name: str, on: bool) -> str fails { content.Refused } { desk.say(key, [(name.clone(), .Text(desk.say(if on { "ENABLED" } else { "DISABLED" }, [])?))])? }
+priv fn Desk.wished_line(desk: Desk, row: record.tables.domains.naval.NavalTaskForceCompositionRow) -> str fails { content.Refused } {
+    let class = answered(present(lent(desk.cards.units)?.name(row.sub_unit.to_u32()), "Naval class definition unavailable")?)?
+    "Intended ${desk.say(class, [])?}: ${row.amount} (role preference ${row.role})\n"
+}
+
+// In port
+
+fn port_card(desk: Desk, ask: PortAsk) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let members: Vec<u64> = []
+    if !(ask.control is .Unbound) {
+        for id in ask.members {
+            let found = try desk.force(id)
+            if why_of(found) is .Some(why) {
+                miss(mut out, "port task force callback admission", why)
+                return out
+            }
+            if id != 0 && found is .Ok(.Some(_)) { members.push(id) }
+        }
+    }
+    if members.is_empty() {
+        if ask.authored is .Some(tip) { desk.tell_authored(tip, mut out) }
+        return out
+    }
+    match ask.control {
+        .NoOrders => {
+            desk.warn(mut out, ask.orders.no_regions, false, "port task force no orders", "ARMY_NAVIES_MISSION_NO_REGIONS")
+            return out
+        }
+        .InvalidOrders => {
+            desk.warn(mut out, ask.orders.hold_fire, false, "port task force engagement", "SHIP_ENGAGEMENT_MAP_ICON")
+            if ask.orders.hold_fire == .Some(true) { desk.put(mut out, true, "port task force engagement description", try desk.say("SHIP_ENGAGEMENT_BUTTON_HOLD_FIRE_DESC", [])) }
+            desk.warn(mut out, ask.orders.idle, false, "port task force idle", "ARMY_NAVIES_MISSION_IDLE")
+            return out
+        }
+        .Carrier => {
+            desk.carrier_card(members, mut out)
+            return out
+        }
+        .Pride => if desk.port_pride(ask, mut out) { return out }
+        _ => ()
+    }
+    desk.searching_line(members[0], ask.visibility, mut out)
+    desk.fleet_summary(members, false, mut out)
+    let owner = try desk.slot(ask.country)
+    if desk.given.style.diagnostics && owner is .Ok(slot) && slot == desk.ours() { desk.management_lines(members, mut out) }
+    if members.len() == 1 {
+        match ask.enemy {
+            .Some(true) => desk.strike_lines(members[0], ask.visibility, mut out)
+            .Some(false) => ()
+            .None => miss(mut out, "port task force mission admission", desk.enemy_unknown(ask.country))
+        }
+    }
+    out
+}
+priv fn Desk.warn(desk: Desk, mut out: map.base.Tooltip, shown: Option<bool>, body: bool, line: str, key: str) {
+    match shown {
+        .Some(true) => desk.put(mut out, body, line, try desk.say(key, []))
+        .Some(false) => ()
+        .None => miss(mut out, line, "retained naval mission operands are unavailable")
+    }
+}
+/// Why nobody can say whether we fight the country of the ships.
+priv fn Desk.enemy_unknown(desk: Desk, country: u32) -> str {
+    let answer = try desk.fights_raw(country)
+    why_of(answer) ?? "the port's war status was unavailable when it was drawn"
+}
+priv fn Desk.fights_raw(desk: Desk, country: u32) -> bool fails { content.Refused } { desk.fights(desk.slot(country)?)? }
+
+priv fn Desk.port_pride(desk: Desk, ask: PortAsk, mut out: map.base.Tooltip) -> bool {
+    if ask.orders.pride == .Some(false) { return false }
+    if ask.orders.pride is .None {
+        miss(mut out, "port task force pride", "retained naval mission pride flag is unavailable")
+        return true
+    }
+    let found = try desk.pride_of_raw(ask.country)
+    match found {
+        .Ok(.None) => false
+        .Ok(.Some((country, force))) => {
+            desk.put(mut out, false, "port task force pride name", try desk.pride_name(country, force))
+            true
+        }
+        .Err(refusal) => {
+            miss(mut out, "port task force pride", refusal.why)
+            true
+        }
+    }
+}
+priv fn Desk.pride_of_raw(desk: Desk, country: u32) -> Option<(record.tables.domains.presentation.CountryCounterInputRow, u64)> fails { content.Refused } { desk.pride_of(desk.slot(country)?)? }
+
+/// How a task force stands to its mission in port, as the recorder read it at this hour.
+priv fn Desk.port_mission(desk: Desk, id: u64) -> record.tables.domains.presentation.NavalPortMissionInputs fails { content.Refused } {
+    let input = desk.force_input(id)?
+    let read = value_of(input.port_mission, "TaskForceCounterInputs.port_mission")?
+    let own = present(read, "TaskForceCounterInputs.port_mission: task force port mission sample is unreadable")?
+    let hour = desk.frame().hour
+    if !own.sample_hour.fresh_at(hour) { fail refused("task force $id port mission sample is from hour ${own.sample_hour.text()}, not $hour") }
+    own
+}
+
+/// How well one of our task forces sees the ships in port, and which one looks for them.
+priv fn Desk.searching_line(desk: Desk, first: u64, visibility: u16, mut out: map.base.Tooltip) {
+    let answer = try desk.searcher(first)
+    match answer {
+        .Ok(.None) => ()
+        .Err(refusal) => miss(mut out, "port task force searching references", refusal.why)
+        .Ok(.Some(own)) => {
+            let key = if visibility < SEEN { "NAVAL_SPOTTING_LEVEL_NONE_DESC" } else if visibility < KINDS_SEEN { "NAVAL_SPOTTING_LEVEL_LOW_DESC" } else if visibility < KNOWN_FROM { "NAVAL_SPOTTING_LEVEL_MEDIUM_DESC" } else { "NAVAL_SPOTTING_LEVEL_DETAILED_UNITS_DESC" }
+            desk.put(mut out, false, "port task force spotting level", with_line_end(try desk.say(key, [])))
+            desk.put(mut out, false, "port task force searching name", with_line_end(try desk.searched_by(own)))
+        }
+    }
+}
+priv fn Desk.searched_by(desk: Desk, own: u64) -> str fails { content.Refused } { desk.say("NAVAL_SPOTTING_SEARCHED_BY", [("NAME", .Text(desk.force_name(own)?))])? }
+priv const NO_VIEWER: str = "current viewing country raw id is unavailable"
+priv fn Desk.searcher(desk: Desk, first: u64) -> Option<u64> fails { content.Refused } {
+    let .Some(searchers) = desk.port_mission(first)?.searching else { fail refused("searching reference vector is unreadable") }
+    if searchers.is_empty() { return .None }
+    let viewer = desk.raw_country(desk.ours(), NO_VIEWER)?
+    for at in 0..searchers.len() {
+        let one: view record.tables.domains.presentation.NavalSearcher = searchers[at]
+        let reference = present(one.reference, "searching reference slot $at is unreadable")?
+        if reference == 0 || one.resolves == .Some(false) { fail refused("native searching slot $at reference $reference is null or dangling") }
+        if one.resolves is .None { fail refused("searching slot $at registry lookup is unreadable") }
+        let owner = present(one.roster_owner, "searching slot $at roster owner is unreadable")?
+        if owner == viewer || (owner != 0 && viewer != 0 && desk.slot(owner)? == desk.ours()) { return .Some(reference) }
+    }
+    .None
+}
+
+/// Which of our strike forces would come for the enemy's ships in this port.
+priv fn Desk.strike_lines(desk: Desk, target: u64, visibility: u16, mut out: map.base.Tooltip) {
+    let answer = try desk.strike_forces(target)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, "port strike-force ledger", why)
+        return
+    }
+    let .Ok(forces) = answer else { return }
+    if forces.is_empty() { return }
+    out.title = map.base.with_newlines(out.title, 2)
+    desk.put(mut out, false, "port strike-force header", with_line_end(try desk.say("NAVAL_STRIKE_FORCE_STATUS_HEADER", [])))
+    for own in forces {
+        desk.put(mut out, false, "port strike-force name", try desk.strike_name(own.id))
+        desk.put(mut out, false, "port strike-force status", try desk.strike_status(own, target, visibility))
+        out.title = map.base.with_newlines(out.title, 1)
+    }
+}
+priv fn Desk.strike_name(desk: Desk, id: u64) -> str fails { content.Refused } { desk.say("NAVAL_STRIKE_FORCE_STATUS_ENTRY", [("NAME", .Text(desk.force_name(id)?))])? }
+priv fn Desk.strike_forces(desk: Desk, target: u64) -> Vec<record.tables.domains.naval.TaskForceRow> fails { content.Refused } {
+    let viewer = desk.raw_country(desk.ours(), NO_VIEWER)?
+    if viewer.to_i32() <= 0 { return [] }
+    let place = desk.known_force(target)?.province
+    if place == 0 { return [] }
+    let .Some(area) = ways_of(desk.given.world)?.areas.get_cloned(place) else { return [] }
+    let out: Vec<record.tables.domains.naval.TaskForceRow> = []
+    for ledger in desk.all<record.tables.domains.naval.NavalMissionLedgerRow>()? {
+        if ledger.owner != viewer || ledger.area != area { continue }
+        for id in ledger.task_forces {
+            let force = desk.known_force(id)?
+            if force.mission == HUNTING { out.push(force) }
+        }
+        break
+    }
+    out
+}
+/// The rule under which ships fight whatever comes.
+priv const ALWAYS_ENGAGE: i32 = 4
+/// The recording does not hold what the ships' readiness is worked out from, so the app stops here too. Task forces without any ship, for which it would still answer, do
+/// not exist in the game.
+priv const STRIKE_UNRECORDED: str = "the ships' strike operands (light, heavy, piercing and torpedo attack and the torpedo cooldown modifier) are not recorded, so the strike-force readiness is unknown"
+priv fn Desk.strike_status(desk: Desk, own: record.tables.domains.naval.TaskForceRow, target: u64, visibility: u16) -> str fails { content.Refused } {
+    if own.combat_references > 0 { return desk.say("NAVAL_STRIKE_FORCE_STATUS_IN_COMBAT", [])? }
+    let input = desk.force_input(own.id)?
+    if input.detached_activity != 0 || own.mission != HUNTING { return desk.say("NAVAL_STRIKE_FORCE_STATUS_NOT_READY", [])? }
+    let engagement = present(desk.port_mission(own.id)?.engagement_target, "strike-force target reference is unreadable")?
+    if engagement.reference != 0 && present(engagement.resolves, "strike-force target registry lookup is unreadable")? {
+        return desk.say(if engagement.reference == target { "NAVAL_STRIKE_FORCE_STATUS_ENGAGING" } else { "NAVAL_STRIKE_FORCE_STATUS_ENGAGING_ANOTHER" }, [])?
+    }
+    if input.engagement_rule == ALWAYS_ENGAGE { return desk.say("NAVAL_STRIKE_FORCE_STATUS_READY", [])? }
+    if visibility < SEEN { return desk.say("NAVAL_STRIKE_FORCE_STATUS_NOT_ENOUGH_INTEL", [])? }
+    fail refused(STRIKE_UNRECORDED)
+}

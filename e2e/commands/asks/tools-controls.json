@@ -1,0 +1,56 @@
+{
+ "about": "The real recorder publishes a token, waits for the collector acknowledgement and cleans up. The collector writes completed.json only after the named detach event is signalled.",
+ "from": [],
+ "only": "windows",
+ "steps": [
+  {"collector": "controls"},
+  {"run": ["dev", "refresh", "--out", "$(run)/cli"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev refresh' and envelope.ok is True and envelope.unstable is True",
+   "output = out.splitlines()[:-1]"]},
+  {"check": [
+   "session = run + '/cli/session'",
+   "found('^[0-9]+-[0-9]+$', text(session + '/received'))",
+   "listing(session + '/refresh-requests') == []",
+   "output[0].startswith('Full refresh requested:')"]},
+  {"run": ["dev", "detach", "--out", "$(run)/cli"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev detach' and envelope.ok is True and envelope.unstable is True",
+   "output = out.splitlines()[:-1]"]},
+  {"check": [
+   "session = run + '/cli/session'",
+   "int(text(session + '/stop.request')) > 0",
+   "read_json(session + '/completed.json').drain_complete is True",
+   "output[0] == 'Detach requested. Waiting for recorder finalization.'",
+   "output[-1] == 'Detached and finalized: ' + native(session)"]},
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_refresh", "method": "tools/call", "params": {"name": "dev_refresh", "arguments": {"args": ["--out", "$(run)/mcp"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_refresh' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev refresh'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "output = lines"]},
+  {"check": [
+   "session = run + '/mcp/session'",
+   "found('^[0-9]+-[0-9]+$', text(session + '/received'))",
+   "listing(session + '/refresh-requests') == []",
+   "output[0].startswith('Full refresh requested:')"]},
+  {"tell": "mcp", "message": {"id": "dev_detach", "method": "tools/call", "params": {"name": "dev_detach", "arguments": {"args": ["--out", "$(run)/mcp"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_detach' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev detach'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "output = lines"]},
+  {"check": [
+   "session = run + '/mcp/session'",
+   "int(text(session + '/stop.request')) > 0",
+   "read_json(session + '/completed.json').drain_complete is True",
+   "output[0] == 'Detach requested. Waiting for recorder finalization.'",
+   "output[-1] == 'Detached and finalized: ' + native(session)"]},
+  {"close": "mcp"}
+ ]
+}

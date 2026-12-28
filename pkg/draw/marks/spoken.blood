@@ -1,0 +1,113 @@
+/// The spoken nodes of a sheet and the faults of its last build.
+namespace draw.marks
+
+/// Who belongs to whom, by places in the list of nodes. It is worked out when first asked for after a build.
+pub struct Kin {
+    pub is_known: bool = false
+    priv at: Map<Key, u32> = Map.new()
+    priv parents: Vec<Option<u32>> = []
+    priv hours: Vec<draw.acts.SpokenHour> = []
+    /// How many of `Sheet.faults`, the last ones, are circles found here.
+    priv circles: u64 = 0
+    // Kept only for their memory.
+    priv cut: Vec<u32> = []
+    priv walked: Vec<u8> = []
+    priv path: Vec<u32> = []
+}
+priv fn Sheet.find_kin(mut sheet: Sheet) {
+    if sheet.kin.is_known { return }
+    let kin = std.mem.replace(mut sheet.kin, Kin {})
+    kin.at.clear()
+    kin.parents.clear()
+    kin.hours.clear()
+    let count: u32 = 0
+    for part in sheet.parts {
+        for node in part.nodes {
+            if !kin.at.contains(node.said.key) { kin.at.insert(node.said.key, count) }
+            kin.hours.push(node.said.hour)
+            count += 1
+        }
+    }
+    for part in sheet.parts { for node in part.nodes { kin.parents.push(if node.parent is .Some(key) { kin.at.lookup(key) } else { .None }) } }
+    kin.cut_circles()
+    kin.circles = kin.cut.len()
+    for i in kin.cut { sheet.faults.push(Fault { kind: .ParentCycle, key: key_of_node(sheet, i.to_u64()), dropped: .None }) }
+    // A node without an hour of its own has that of the nearest one above it.
+    for i in 0..kin.hours.len() {
+        let above = i
+        while kin.hours[above] is .Inherited && kin.parents[above] is .Some(p) { above = p.to_u64() }
+        kin.hours[i] = kin.hours[above]
+    }
+    kin.is_known = true
+    sheet.kin = move kin
+}
+priv fn key_of_node(sheet: Sheet, i: u64) -> Key {
+    let left = i
+    for part in sheet.parts {
+        if left < part.nodes.len() { return part.nodes[left].said.key }
+        left -= part.nodes.len()
+    }
+    Key {}
+}
+/// Takes the parent from the last node of every circle, and lists those nodes in `cut`.
+priv fn Kin.cut_circles(mut kin: Kin) {
+    kin.cut.clear()
+    // 0 for a node not looked at, 1 for one on the way, 2 for one that is done.
+    refill(mut kin.walked, kin.parents.len(), 0u8)
+    for start in 0..kin.parents.len() {
+        if kin.walked[start] != 0 { continue }
+        let i = start
+        loop {
+            kin.walked[i] = 1
+            kin.path.push(i.to_u32())
+            let .Some(p) = kin.parents[i] else { break }
+            if kin.walked[p.to_u64()] == 0 { i = p.to_u64(); continue }
+            if kin.walked[p.to_u64()] == 1 {
+                let last: u32 = p
+                let back = kin.path.len()
+                while back > 0 {
+                    back -= 1
+                    last = std.num.max(last, kin.path[back])
+                    if kin.path[back] == p { break }
+                }
+                kin.parents[last.to_u64()] = .None
+                kin.cut.push(last)
+            }
+            break
+        }
+        for q in kin.path { kin.walked[q.to_u64()] = 2 }
+        kin.path.clear()
+    }
+}
+
+/// What went wrong in the last build, circles of nodes included.
+pub fn Sheet.faults(mut sheet: Sheet) -> [Fault] {
+    sheet.find_kin()
+    sheet.faults
+}
+/// Adds faults of an earlier build that nobody has reported yet.
+pub fn Sheet.keep_faults(mut sheet: Sheet, faults: [Fault]) {
+    // Circles come last, so those that were found are looked for again.
+    if sheet.kin.is_known { sheet.faults.truncate(sheet.faults.len() - sheet.kin.circles) }
+    sheet.kin.is_known = false
+    for fault in faults { sheet.faults.push(fault) }
+}
+
+/// Every node as it stands on the screen, with its parent's place in the list and the hour it speaks of.
+pub fn Sheet.spoken(mut sheet: Sheet) -> Vec<draw.acts.Spoken> {
+    sheet.find_kin()
+    let out: Vec<draw.acts.Spoken> = Vec.with_capacity(sheet.kin.parents.len())
+    for part in sheet.parts {
+        for node in part.nodes {
+            let i = out.len()
+            let bounds = placed(sheet, node.slot).box(node.said.bounds)
+            if clip_rect_of(sheet, node.clip) is .Some(c) {
+                let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0))
+                bounds = Rect { x0, y0, x1: bounds.x1.min(c.x1).max(x0), y1: bounds.y1.min(c.y1).max(y0) }
+            }
+            let hour: Option<i32> = match sheet.kin.hours[i] { .Inherited => .None, .At(hour) => .Some(hour), .Clock => sheet.hour }
+            out.push(draw.acts.Spoken { said: draw.acts.Said { bounds, ..node.said.clone() }, parent: sheet.kin.parents[i], hour })
+        }
+    }
+    out
+}

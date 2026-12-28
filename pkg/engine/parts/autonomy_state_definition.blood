@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AutonomyStateDefinition {}
+
+pub const AutonomyStateDefinition.NAME: engine.memory.Field<AutonomyStateDefinition, engine.memory.Text> = engine.memory.Field { offset: 0x8 }

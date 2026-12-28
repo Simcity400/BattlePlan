@@ -1,0 +1,6 @@
+TestNumber a number of this folder's own tests
+TestNames a root of this folder's own tests
+TestLists a fixed value of this folder's own tests
+TestWriter a value of this folder's own tests that has to be ended by hand
+thread TestLocal a number of this folder's own tests
+thread TestUntouched what nobody stores into

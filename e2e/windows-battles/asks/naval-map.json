@@ -1,0 +1,72 @@
+{
+ "about": "Open the first naval engagement in the German log. Its Map tab follows the battle’s clock and gives back the campaign camera on Details.",
+ "from": [],
+ "recordings": {"campaign":"long8"},
+ "steps": [
+  {
+   "pages": {
+    "fixture": [
+     {"view":"naval-battles/default","cell":["0",0,"1/3",26]},
+     {"view":"ships-sunk/default","cell":["1/3",0,"1/3",26]},
+     {"view":"land-battles/default","cell":["2/3",0,"1/3",26]}
+    ]
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Map"}},
+    {"until-snapshot":{"at":"/map/showing/shown/hour","is":60820000,"seconds":60}},
+    10,
+    "settle",
+    5,
+    {"snapshot":"mapPage"},
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    {"settled":"log"},
+    {"click":[500,224]},
+    3,
+    {"move":[110,86]},
+    4,
+    "settle",
+    5,
+    {"snapshot":"naval"},
+    {"press":"Map"},
+    12,
+    "settle",
+    20,
+    {"snapshot":"borrowed"},
+    {"press":"Details"},
+    12,
+    "settle",
+    20,
+    {"snapshot":"details"},
+    {"key":"Escape"},
+    24,
+    {"app":{"Go":"Map"}},
+    {"until-snapshot":{"at":"/map/showing/shown/hour","is":60820000,"seconds":60}},
+    12,
+    {"snapshot":"returned"}
+   ],
+   "size": "1920x1200",
+   "with": ["--game","$(game)","--user","$(user)"],
+   "so": [
+    "on(naval, 'Naval Battle', 'Dialog') and node(naval, 'Details', 'Tab')['value'] == 'selected'",
+    "node(borrowed, 'Map', 'Tab')['value'] == 'selected' and borrowed.documents.settings.windows.battle.naval == 'Map'",
+    "borrowed.map.place == 'Battle' and borrowed.map.showing.shown.hour == 60817904 and not borrowed.map.showing.shown.stale",
+    "borrowed.app.playback.hour == 60820000 and borrowed.map.camera != mapPage.map.camera",
+    "node(details, 'Details', 'Tab')['value'] == 'selected' and details.documents.settings.windows.battle.naval == 'Details'",
+    "not on(returned, 'Naval Battle', 'Dialog') and returned.map.place == 'Page'",
+    "returned.map.showing.shown == mapPage.map.showing.shown and all(abs(x - y) < 0.01 for x, y in zip(returned.map.camera, mapPage.map.camera))"
+   ]
+  }
+ ],
+ "stack": "campaign",
+ "drawn": true
+}

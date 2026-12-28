@@ -1,0 +1,15 @@
+/// What the test pieces of parity/Z4 ask of Windows in the DLL's test, answered for the made-up native game (`parity/LX8/run.py`).
+namespace collector.core
+
+/// The line of the test's sites.tsv.
+priv const GAME_WORLD: exe.Rva = exe.Rva { at: 0x100 }
+
+/// Where the made-up game has its world, the only thing that the test's reader asks for by name.
+pub fn named(_name: std.ffi.CStr) -> u64 needs { collector.slots.Native } { LOCATED.look { found => found.sites.find(GAME_WORLD) ?? 0 } ?? 0 }
+priv fn world_now() -> u64 needs { collector.slots.Native } { named(c"game_world") }
+
+/// Each session of the test has a file of its own.
+pub fn open_new_records(path: str) needs { Rehearsal } fails { Failure } {
+    let refused = Rehearsal.open_records(std.bytes.of_str(path))
+    if refused != 0 { fail Failure { why: "the recording can't be opened: ${linux_words(refused)}" } }
+}

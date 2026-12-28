@@ -1,0 +1,21 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Army` and calls these three; whoever adds a part adds it here.
+namespace collector.divisions
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut army: collector.capture.sampling.Army, visit: (mut collector.raw.Picture) -> ()) {
+    army.census.each_picture(visit)
+    army.divisions.each_picture(visit)
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut army: collector.capture.sampling.Army) {
+    army.census.forget()
+    army.divisions.forget()
+    army.models.forget()
+    army.panels.forget()
+    army.provinces.forget()
+    army.speeds.forget()
+    army.battles.forget()
+    army.battles_looked = 0
+    army.new_divisions.forget()
+}

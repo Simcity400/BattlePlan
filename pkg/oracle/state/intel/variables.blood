@@ -1,0 +1,233 @@
+/// The variables that scripts set: those of the world, of countries, states and characters.
+namespace oracle.state.intel
+
+/// The recorded variables. Older recordings have the entries within each scope, newer ones in two tables of their own: names and values.
+priv struct Variables {
+    scopes: Vec<record.tables.domains.politics.ScriptVariablesRow>
+    /// Whether the recording has the two tables.
+    is_split: bool
+    names: Vec<record.tables.domains.politics.ScriptVariableNameRow>
+    values: Vec<record.tables.domains.politics.ScriptVariableValueRow>
+    /// Where the name of each value stands.
+    name_places: Vec<u64>
+    /// The values of each scope.
+    groups: Vec<oracle.Group>
+}
+/// A scope as one number, rising as the tables do.
+priv fn scope_number(kind: u8, id: u32) -> u64 { (kind.to_u64() << 32) | id.to_u64() }
+priv fn Variables.of(captured: oracle.Captured) -> Variables fails { record.Invalid } {
+    let read = Variables { scopes: [], is_split: true, names: [], values: [], name_places: [], groups: [] }
+    if captured.frame.table(.ScriptVariableValues) is .Some(held) && held.stand is .NotRecorded { .. } { read.is_split = false }
+    if read.is_split {
+        let names: Vec<record.tables.domains.politics.ScriptVariableNameRow> = captured.frame.complete()?
+        let values: Vec<record.tables.domains.politics.ScriptVariableValueRow> = captured.frame.complete()?
+        let places: Vec<u64> = Vec.with_capacity(values.len())
+        for row in values {
+            let .Some(at) = oracle.found(names.len(), { one => names[one].id.to_u64() }, row.var_id.to_u64()) else { fail oracle.invalid("script variable value references unknown variable name id ${row.var_id}") }
+            places.push(at)
+        }
+        read.groups = oracle.runs(values.len(), { at => scope_number(values[at].scope_kind, values[at].scope_id) })
+        read.names = names
+        read.values = values
+        read.name_places = places
+    }
+    read.scopes = captured.frame.complete<record.tables.domains.politics.ScriptVariablesRow>()?
+    read
+}
+
+/// Where the row of each scope stands, by what the save calls the scope.
+priv struct Scopes {
+    world: Option<u64>
+    countries: std.BTreeMap<Vec<u8>, u64>
+    states: std.BTreeMap<u32, u64>
+    characters: std.BTreeMap<u64, u64>
+}
+priv const TWICE: str = "duplicate resolved variable scope"
+priv fn Scopes.of(read: Variables, save: content.save.intel.Pack, countries: oracle.Countries) -> Scopes fails { record.Invalid } {
+    let scopes = Scopes { world: .None, countries: std.BTreeMap.new(), states: std.BTreeMap.new(), characters: std.BTreeMap.new() }
+    for at in 0..read.scopes.len() {
+        let row: view record.tables.domains.politics.ScriptVariablesRow = read.scopes[at]
+        if !row.entries.is_empty() && !read.groups.is_empty() { fail oracle.invalid("ScriptVariables carries both inline entries and normalized ScriptVariableValues") }
+        let id = row.scope_id
+        if row.scope_kind == GLOBAL {
+            if id != 0 { fail oracle.invalid("global variable scope has a nonzero id") }
+            if scopes.world.is_some() { fail oracle.invalid(TWICE.clone()) }
+            scopes.world = .Some(at)
+        } else if row.scope_kind == COUNTRY {
+            let tag = countries.required_tag(id)?
+            let _ = country_of(save, tag)?
+            if scopes.countries.contains(tag) { fail oracle.invalid(TWICE.clone()) }
+            scopes.countries.insert(tag.to_owned(), at)
+        } else if row.scope_kind == STATE {
+            if oracle.there(save.state_variables) is .Some(states) && !states.contains(id) { fail oracle.invalid("variable scope references unknown saved state $id") }
+            if scopes.states.contains(id) { fail oracle.invalid(TWICE.clone()) }
+            scopes.states.insert(id, at)
+        } else if row.scope_kind == CHARACTER {
+            if scopes.characters.contains(character_handle(id)) { fail oracle.invalid(TWICE.clone()) }
+            scopes.characters.insert(character_handle(id), at)
+        } else { fail oracle.invalid("unknown variable scope kind ${row.scope_kind}") }
+    }
+    for own in read.groups {
+        if oracle.found(read.scopes.len(), { one => scope_number(read.scopes[one].scope_kind, read.scopes[one].scope_id) }, own.parent) is .None {
+            fail oracle.invalid("script variable value references absent scope ${own.parent >> 32}:${own.parent.to_u32()}")
+        }
+    }
+    scopes
+}
+
+fn compare_variables(captured: oracle.Captured, save: content.save.intel.Pack, characters: Option<view content.save.characters.Manager>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let read = Variables.of(captured)?
+    let scopes = Scopes.of(read, save, countries)?
+    if characters.is_none() && !scopes.characters.is_empty() {
+        report.limitation("save lacks character_manager; recorded character variables cannot be joined", "${scopes.characters.len()} character variable scopes")
+        scopes.characters.clear()
+    }
+    let matched: u64 = 0
+    if compare_scope(read, scopes.world, oracle.there(save.global_variables), "global.variables", mut report) { matched += 1 }
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let place = scopes.countries.remove(tag)
+            if compare_scope(read, place, oracle.there(country.variables), "${std.text.from_utf8_lossy(tag)}.variables", mut report) { matched += 1 }
+        }
+    }
+    if oracle.there(save.state_variables) is .Some(states) {
+        states.for_each { id, variables =>
+            let place = scopes.states.remove(id)
+            if compare_scope(read, place, oracle.there(variables), "state.$id.variables", mut report) { matched += 1 }
+        }
+    }
+    if characters is .Some(manager) {
+        // A character without variables has none, while a country without them says nothing.
+        let nothing = content.save.intel.Variables.default()
+        manager.characters.for_each { character, saved =>
+            let place = scopes.characters.remove(character)
+            let own: Option<view content.save.intel.Variables> = oracle.there(saved.variables)
+            if own.is_none() { own = .Some(nothing) }
+            if compare_scope(read, place, own, "character $character.variables", mut report) { matched += 1 }
+        }
+    }
+    let rootless = "serialized states root is absent; state variable save mapping is proved but this input cannot verify the native state scope"
+    scopes.countries.for_each { tag, _ => report.limitation(rootless, "${std.text.from_utf8_lossy(tag)}.variables") }
+    scopes.states.for_each { id, _ => report.limitation(rootless, "state.$id.variables") }
+    scopes.characters.for_each { character, _ => report.difference("character $character.variables", "present", "no saved character") }
+    report.compared("ScriptVariables", matched)
+    report.limitation("variable serializer sorts a copy of literal keys; native hash-table traversal order is not verified", "ScriptVariables")
+}
+priv const UNJOINED: str = "saved variable occurrences cannot all be joined while this scope has unproved literal formatting"
+/// Compares one scope, whose row stands at `place`. Answers whether both sides have it.
+priv fn compare_scope(read: Variables, place: Option<u64>, saved: Option<view content.save.intel.Variables>, label: str, mut report: oracle.Report) -> bool {
+    let .Some(expected) = saved else {
+        if place.is_some() {
+            report.limitation(
+                "serialized variables payload is absent at its proved scope; generic pointer-writer omission behavior is not proved, so absence does not certify an empty native container",
+                label.clone()
+            )
+        }
+        return false
+    }
+    let .Some(at) = place else {
+        report.difference(label, "missing", "present")
+        return false
+    }
+    let row: view record.tables.domains.politics.ScriptVariablesRow = read.scopes[at]
+    compare_seed(row, expected, label, mut report)
+    let values: std.BTreeMap<Vec<u8>, Vec<i64>> = std.BTreeMap.new()
+    let is_inline = !row.entries.is_empty()
+    let own = oracle.group_of(read.groups, scope_number(row.scope_kind, row.scope_id))
+    let count = if is_inline { row.entries.len() } else { own.len() }
+    // Whether the scope has a name of which nobody knows how the save writes it.
+    let has_unknown = false
+    for index in 0..count {
+        let name = if is_inline { row.entries[index].name.view_of() } else { read.names[read.name_places[own.from + index]].name.view_of() }
+        let raw = if is_inline { row.entries[index].value_raw } else { read.values[own.from + index].value_raw }
+        if content.parser.c_string(name).len() < name.len() {
+            has_unknown = true
+            report.limitation("variable-name formatter receives a C-string pointer, but its concrete stream behavior for interior NUL is unproved; this full native key and value remain unverified", "$label entry $index")
+        } else if name == b"random" {
+            report.limitation("a native variable key emits the reserved random metadata name; its identity and value cannot be distinguished from metadata in the save", "$label entry $index")
+        } else { add_amount(mut values, name.to_vec(), raw) }
+    }
+    let wanted: std.BTreeMap<Vec<u8>, Vec<i64>> = std.BTreeMap.new()
+    for entry in expected.entries { add_amount(mut wanted, entry.name.clone(), entry.value.raw) }
+    wanted.for_each { name, amounts =>
+        if values.remove(name) is .Some(recorded) { compare_amounts(recorded, amounts.clone(), has_unknown, "$label.${std.text.from_utf8_lossy(name)}", mut report) } else if has_unknown {
+            report.limitation(UNJOINED, "$label.${std.text.from_utf8_lossy(name)}")
+        } else { report.difference("$label.${std.text.from_utf8_lossy(name)}", "missing", "present") }
+    }
+    values.for_each { name, amounts => report.difference("$label.${std.text.from_utf8_lossy(name)}", amounts, "missing") }
+    if expected.reserved_entries != 0 {
+        report.limitation("scalar random entries use the variable store's reserved metadata name; their native literal keys cannot be distinguished in the save", "$label: ${expected.reserved_entries} reserved entries")
+    }
+    true
+}
+priv fn add_amount(mut amounts: std.BTreeMap<Vec<u8>, Vec<i64>>, move name: Vec<u8>, raw: i64) {
+    let own = amounts.remove(name) ?? []
+    own.push(raw)
+    amounts.insert(name, own)
+}
+/// The state of the random numbers of a scope.
+priv fn compare_seed(row: record.tables.domains.politics.ScriptVariablesRow, saved: content.save.intel.Variables, label: str, mut report: oracle.Report) {
+    let .Some(cell) = report.recorded(row.seed, "ScriptVariables.seed", { => label.clone() }) else { return }
+    let .Some(actual) = cell.to_owned() else {
+        report.limitation("the scoped-variable RNG seed is unavailable from native capture", label.clone())
+        return
+    }
+    if saved.seed is .Some(expected) { report.check({ => "$label random seed" }, actual, expected) } else {
+        report.limitation("the variable save writer omits random metadata for an untouched seed state; this save has no emitted seed word to compare", label.clone())
+    }
+}
+/// The amounts of all variables of one name. Two of them may be spelled alike.
+priv fn compare_amounts(move recorded: Vec<i64>, move expected: Vec<i64>, has_unknown: bool, label: str, mut report: oracle.Report) {
+    recorded.sort()
+    expected.sort()
+    if has_unknown && recorded.len() < expected.len() {
+        let is_taken: Vec<bool> = Vec.filled(expected.len(), false)
+        for actual in recorded {
+            let place = expected.view_of().partition_point({ one => one < actual })
+            while place < expected.len() && expected[place] == actual && is_taken[place] { place += 1 }
+            if place < expected.len() && expected[place] == actual {
+                is_taken[place] = true
+                report.scalar_checks += 1
+            } else { report.difference(label, actual, "no matching saved variable occurrence") }
+        }
+        report.limitation(UNJOINED, label.clone())
+        return
+    }
+    report.equal({ => "$label occurrences" }, recorded.len(), expected.len())
+    for at in 0..std.num.min(recorded.len(), expected.len()) { report.check({ => "$label.value" }, recorded[at], expected[at]) }
+}
+
+priv fn inline_row(entries: Vec<record.tables.domains.politics.ScriptVariableEntry>) -> record.tables.domains.politics.ScriptVariablesRow { record.tables.domains.politics.ScriptVariablesRow { scope_kind: COUNTRY, scope_id: 5, entries: entries.clone(), seed: .Value(.Some(3)) } }
+priv fn variable(name: [u8], raw: i64) -> content.save.intel.Variable { content.save.intel.Variable { name: name.to_vec(), value: content.parser.Decimal { raw, fractional_digits: 0, lexeme: [] } } }
+test "variables are compared by name, inline or in tables of their own" {
+    let entry = record.tables.domains.politics.ScriptVariableEntry { name: b"gold".to_vec(), value_raw: 5 }
+    let other = record.tables.domains.politics.ScriptVariableEntry { name: b"iron".to_vec(), value_raw: 6 }
+    let inline = Variables { scopes: [inline_row([entry, other])], is_split: false, names: [], values: [], name_places: [], groups: [] }
+    let saved = content.save.intel.Variables { entries: [variable(b"coal", 1), variable(b"gold", 7)], seed: .Some(4), reserved_entries: 0 }
+    let wanted = [
+        "GER.variables random seed: replay 3, save 4"
+        "GER.variables.coal: replay \"missing\", save \"present\""
+        "GER.variables.gold.value: replay 5, save 7"
+        "GER.variables.iron: replay [6], save \"missing\""
+    ]
+    let report = oracle.Report.new(.None)
+    assert compare_scope(inline, .Some(0), .Some(saved), "GER.variables", mut report) && report.differences == wanted && report.scalar_checks == 2
+    let value = record.tables.domains.politics.ScriptVariableValueRow { scope_kind: COUNTRY, scope_id: 5, var_id: 1, value_raw: 5 }
+    let split = Variables {
+        scopes: [inline_row([])], is_split: true
+        names: [record.tables.domains.politics.ScriptVariableNameRow { id: 1, name: b"gold".to_vec() }, record.tables.domains.politics.ScriptVariableNameRow { id: 2, name: b"iron".to_vec() }]
+        values: [value, record.tables.domains.politics.ScriptVariableValueRow { var_id: 2, value_raw: 6, ..value }], name_places: [0, 1], groups: [oracle.Group { parent: scope_number(COUNTRY, 5), from: 0, to: 2 }]
+    }
+    let again = oracle.Report.new(.None)
+    assert compare_scope(split, .Some(0), .Some(saved), "GER.variables", mut again) && again.differences == wanted
+}
+test "a scope that one side lacks is told, and a name that can't be written makes the others uncertain" {
+    let nothing = Variables { scopes: [], is_split: false, names: [], values: [], name_places: [], groups: [] }
+    let saved = content.save.intel.Variables { entries: [variable(b"gold", 7)], seed: .None, reserved_entries: 0 }
+    let report = oracle.Report.new(.None)
+    assert !compare_scope(nothing, .None, .Some(saved), "a", mut report) && report.differences == ["a: replay \"missing\", save \"present\""]
+    assert !compare_scope(nothing, .Some(0), .None, "b", mut report) && report.limitations.len() == 1
+    let strange = record.tables.domains.politics.ScriptVariableEntry { name: b"go\x00ld".to_vec(), value_raw: 5 }
+    let inline = Variables { scopes: [inline_row([strange])], is_split: false, names: [], values: [], name_places: [], groups: [] }
+    assert compare_scope(inline, .Some(0), .Some(saved), "c", mut report) && report.differences.len() == 1 && report.limitations.len() == 4
+}

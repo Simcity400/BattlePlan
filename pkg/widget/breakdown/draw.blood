@@ -1,0 +1,74 @@
+/// Draws a laid out breakdown: its picture as one part, and each row of its list as one that goes to its new place.
+namespace widget.breakdown
+
+/// Lays out and draws the body of `w`. `given.data` is `breakdown.picture(opened)`, and `opened` has followed the data.
+pub fn build_breakdown(mut w: widget.core.Widget, given: widget.core.WidgetGiven, breakdown: Given, mut opened: Opened, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_breakdown(breakdown, mut opened, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_breakdown(breakdown, l, .None, mut out, mut moves, mut rails, look) })
+}
+
+/// `from`: the box that the bar grows out of.
+pub fn draw_breakdown(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        let own = given.now
+        moves.show_hour(mut out, own.hour)
+        if l.missing is .Some(words) { widget.core.draw_nothing(mut out, mut moves.pulses, .Some(value.body.Empty { label: words.clone() }), false, widget.core.StateLook {}, l.body, cx) } else if l.is_empty { widget.core.draw_nothing(mut out, mut moves.pulses, own.spec.empty, false, widget.core.StateLook {}, l.body, cx) } else { draw_level(given, l, from, mut out, mut moves, mut rails, cx) }
+    }
+    widget.core.Due {}
+}
+priv fn picture_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture")) }
+priv fn picture_slot() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture slot")) }
+/// The bar of the parts, if there is one.
+pub fn Layout.bar(l: Layout) -> Option<draw.marks.Rect> {
+    let track = draw.marks.Key.of(("breakdown", "track"))
+    for mark in l.laid.picture { if mark is .Fill { key, rect, .. } { if key == track { return .Some(rect) } } }
+    .None
+}
+/// The order of what is drawn, so that nothing eases into another part's place.
+priv fn picture_order(marks: [Mark]) -> draw.marks.Key {
+    let count: u64 = 0
+    for mark in marks { if mark is .Sector { .. } | .Fill { .. } | .Hatch { .. } { count += 1 } }
+    let digest = draw.marks.Digest.new()
+    digest.u64(count)
+    for mark in marks { match mark { .Sector { key, .. } | .Fill { key, .. } | .Hatch { key, .. } => digest.u64(key.bits), _ => {} } }
+    draw.marks.Key { bits: digest.finish() }
+}
+priv fn step_piece(step: Step) -> Piece { match step { .Part(key) => .Part(key.clone()), .Other { parent, from } => .Other { parent: parent.clone(), from } } }
+priv fn draw_level(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let laid = l.laid
+    if laid.context is .Some(own) { let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("breakdown", "context")), role: .Label, bounds: own.0, name: own.1.clone() }, widget.core.region_key()) }
+    moves.partition = .Some(picture_order(laid.picture))
+    let picture = picture_slot()
+    if laid.dial is .Some(_) {
+        let source: Option<(draw.marks.Key, draw.marks.Key)> = .None
+        if !l.path.is_empty() { let piece = step_piece(l.path[l.path.len() - 1]); source = .Some((piece_key("arc", piece).child("eased"), piece_key("outer", piece).child("eased"))) }
+        moves.level = .Some(widget.core.RingLevel { path: path_key(l.path), source, labels: picture })
+    }
+    let _ = out.say_in(draw.acts.Said { key: list_key(), role: .List, bounds: l.body, name: l.title.clone(), hour: .Clock }, widget.core.region_key())
+    let bar: Option<draw.marks.Rect> = if from is .Some(_) { l.bar() } else { .None }
+    if from is .Some(start) && bar is .Some(end) { let _ = moves.slide(mut out, widget.core.Slide.growing(picture, start, end)) } else { let _ = moves.carry(mut out, widget.core.Moving { key: picture }) }
+    moves.part(mut out, picture_key(), l.drawn[0]) { out, moves =>
+        let _ = out.select_slot(picture)
+        draw_marks(laid.picture, picture, given.is_cell, mut out, mut moves, cx)
+    }
+    let .Some(list) = laid.list else { return }
+    let clip = out.clip(list.rect.with_y(list.rect.y0, list.rect.y0 + list.window))
+    out.set_clip(clip)
+    let offset = list.rect.y0 - list.scroll
+    let below: Option<f32> = if list.extent <= list.rect.height() { .Some(list.rect.height()) } else { .None }
+    let slots = [moves.carry(mut out, widget.core.Moving { key: row.slot, y: row.top, offset, glide: true }) for row in list.rows]
+    for i in moves.paint(out, [(row.slot, row.top) for row in list.rows]) {
+        let row = list.rows[i]
+        let _ = moves.rank(mut out, widget.core.Ranked { row: row.slot, place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down") })
+        out.set_slot(slots[i])
+        if row.lit is .Some(rect) { widget.core.draw_hover_band(mut out, row.slot.child("lit"), row.slot, rect, cx.styles.breakdown.hover_band, cx) }
+        moves.part(mut out, row.group, l.drawn[i + 1]) { out, moves =>
+            let _ = out.select_slot(row.slot)
+            draw_marks(row.marks, row.slot, given.is_cell, mut out, mut moves, cx)
+        }
+    }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    rails.beside(mut out, draw.marks.Key.of(("breakdown", "rail")), list.rect, list.scroll, (Rows { laid: l }).track(), cx)
+}

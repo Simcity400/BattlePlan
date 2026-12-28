@@ -1,0 +1,89 @@
+/// The looks of a stretch of hours, worked out by themselves, against those of the whole run, which `parity_p2 looks` holds against the Rust app.
+namespace parity_looks_over
+
+/// A cell as one can tell it from another, whatever its number in its trace is.
+@derive(Eq)
+struct Told { state: record.file.State, number: i64, bytes: Vec<u8> }
+
+priv fn cell_of(trace: record.file.Trace, cell: u32) -> Told {
+    let at = cell.to_u64()
+    let state = trace.cells.states[at]
+    if trace.kind == .Bytes && state == .Value { return Told { state, number: 0, bytes: trace.cells.bytes(at).to_vec() } }
+    Told { state, number: if state.carries() { trace.cells.numbers[at] } else { 0 }, bytes: [] }
+}
+
+/// What each of `count` rows holds from `from` on and up to `to`: the cell at first, then every hour in which it is another one.
+fn told_between(trace: record.file.Trace, count: u64, from: i32, to: i32) -> Vec<Vec<(i32, Told)>> {
+    let now: Vec<u32> = trace.start.clone()
+    while now.len() < count { now.push(0) }
+    let later: Vec<Vec<(i32, u32)>> = [[] for _ in now]
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] {
+            let hour = trace.first + (change >> 32).to_i32()
+            if hour <= from { now[run.row.to_u64()] = change.to_u32() } else if hour <= to { later[run.row.to_u64()].push((hour, change.to_u32())) }
+        }
+        at += run.changes.to_u64()
+    }
+    let out: Vec<Vec<(i32, Told)>> = []
+    for row in 0..now.len() {
+        let own: Vec<(i32, Told)> = [(from, cell_of(trace, now[row]))]
+        for (hour, cell) in later[row] {
+            let told = cell_of(trace, cell)
+            if told != own[own.len() - 1].1 { own.push((hour, told)) }
+        }
+        out.push(own)
+    }
+    out
+}
+
+fn compare_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    on.hold_epochs()
+    let out = std.bytes.Bytes.new()
+    let random = std.rand.seeded(seed)
+    let (stretches, rows, wrong, longest): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for run in 0..on.runs.len() {
+        let whole = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+        let length = (whole.through - whole.first).to_u64() + 1
+        for turn in 0..count {
+            // Some reach as far as they do for nothing, some are one hour, and some end anywhere.
+            let from = whole.first + random.below(length).to_i32()
+            let to = std.num.min(from.to_i64() + (if turn % 3 == 0 { 0 } else { random.below(3_000).to_i64() }), whole.through.to_i64()).to_i32()
+            // Behind the last hours a recorder has laid out for good each save has left a part of its own, and a stretch reads those that it needs.
+            if turn % 4 == 1 {
+                from = std.num.max(whole.through - random.below(100).to_i32(), whole.first)
+                to = std.num.min(from + random.below(30).to_i32(), whole.through)
+            }
+            if turn % 2 == 0 {
+                let (low, high) = record.looks.reach(on, run, from, to)
+                if low > from || high < to || low < whole.first || high > whole.through { fail Failed { message: "hours $from to $to reach from $low to $high" } }
+                from = low
+                to = high
+            }
+            let own = record.looks.over(on, run, from, to, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+            stretches += 1
+            longest = std.num.max(longest, (to - from).to_u64() + 1)
+            for look in record.looks.LOOKS {
+                let refused = whole.unread(look).any({ hours => hours.first <= to && from <= hours.last })
+                if refused != (own.unread(look).len() > 0) {
+                    wrong += 1
+                    out.push_str("run ${whole.run} hours $from to $to: ${look.name()} is refused by one alone\n")
+                }
+                if refused { continue }
+                let many = std.num.max(whole.trace(look).rows(), own.trace(look).rows())
+                let (right, ours) = (told_between(whole.trace(look), many, from, to), told_between(own.trace(look), many, from, to))
+                for row in 0..many {
+                    rows += 1
+                    if right[row] == ours[row] { continue }
+                    wrong += 1
+                    if wrong < 6 { out.push_str("run ${whole.run} hours $from to $to: ${look.name()} of row $row is another\n") }
+                }
+            }
+        }
+    }
+    out.push_str("${on.runs.len()} runs, $stretches stretches up to $longest hours, $rows rows of looks, $wrong wrong\n")
+    if wrong > 0 || rows == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}

@@ -1,0 +1,120 @@
+/// Extra rows for the synthetic 64 by 64 map with three distinct impacts.
+namespace parity_t1_made
+
+const MISSILE_WING: u64 = 81
+const MISSILE_TYPE: u32 = 82
+const MISSILE_DESIGN: u64 = 83
+const ROCKET_SITE: u64 = 61
+const ATTACKER: u32 = 701
+const ATTACKER_SLOT: u32 = 7
+
+fn write_strikes(from: str, into: str) needs { record.write.Writing } fails { Failed } {
+    let container = open(from)?
+    defer container.close()
+    if container.runs.len() != 1 { fail Failed { message: "expected map-world-installed, a single synthetic run" } }
+    let fd = fresh(into)?
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail refused(why) }
+    let done = try tell_all_cut(container, mut writer, into, .ByTable, .None, true)
+    writer.close()
+    (move done)?
+}
+
+fn add_impact(mut run: record.write.OpenRun, place: record.write.TableAt, name: str, hour: i32) fails { Failed } {
+    let held = impact(name, hour) catch { record.Invalid { why } => fail Failed { message: "$name: $why" } }
+    let .Some(rows) = move held else { return }
+    match place {
+        .State(at) => {
+            let index = run.states[at.to_u64()].born(rows.keys[0]) catch { why => fail refused(why) }
+            for field in 0..rows.columns.len() {
+                let cell = record.write.Cell.in_plane(rows.columns[field], 0)
+                run.states[at.to_u64()].set(index, field.to_u16(), cell) catch { why => fail refused(why) }
+            }
+        }
+        .Log(at) => {
+            let cells: Vec<record.write.Cell> = []
+            for field in 0..rows.columns.len() { cells.push(record.write.Cell.in_plane(rows.columns[field], 0)) }
+            let _ = run.logs[at.to_u64()].born(hour, rows.keys[0], cells) catch { why => fail refused(why) }
+        }
+    }
+}
+
+priv fn one<T: record.rows.Row + record.derive.Tabled>(move row: T) -> Option<record.derive.Held> fails { record.Invalid } {
+    let held = record.derive.Held.of_rows([move row], .Complete, .None)?
+    .Some(move held)
+}
+
+priv fn impact(name: str, hour: i32) -> Option<record.derive.Held> fails { record.Invalid } {
+    if name == "MapEvents" && hour >= 1 {
+        let row: record.tables.domains.events.MapEventsRow = record.rows.blank_row(record.tables.derived.key_field(0))?
+        row.epoch = 1
+        row.from_hour = hour - 1
+        row.to_hour = hour
+        row.first_sequence = if hour == 1 { 1 } else { 2 }
+        row.next_sequence = 2
+        for health in mut row.health {
+            health.installed = true
+            health.enabled = true
+            health.complete = true
+        }
+        if hour == 1 {
+            let hit = record.tables.domains.events.MapEventCriticalBombardment { province: 2 }
+            row.events.push(record.tables.domains.events.MapEvent { sequence: 1, hour, payload: .CriticalShoreBombardment(hit) })
+        }
+        return one(move row)?
+    }
+    if name == "NuclearStrikes" && hour == 1 {
+        let strike: record.tables.domains.events.NuclearStrikeRow = record.rows.blank_row(record.tables.derived.key_field(1))?
+        strike.hour = hour
+        strike.province = 1
+        strike.state = 1
+        strike.launcher = record.tables.domains.events.EventFeedCountry { reference: 801, id: 801, instance: 1 }
+        strike.owner = record.tables.domains.events.EventFeedCountry { reference: ATTACKER, id: ATTACKER, instance: 1 }
+        strike.controller = ATTACKER
+        return one(move strike)?
+    }
+    if hour != 0 { return .None }
+    match name {
+        "AirReferenceWitnesses" => {
+            // A handle-only witness points the renderer at the base in AirBases.
+            let witness: record.tables.domains.air.AirReferenceWitnessRow = record.rows.blank_row(record.tables.derived.key_field(ROCKET_SITE.to_u32()))?
+            one(move witness)?
+        }
+        "AirBases" => one(record.tables.domains.air.AirBaseRow {
+            id: ROCKET_SITE, state: .Some(1), province: .Some(1), host: 0, capacity: 1, kind: 1, carrier: .NotRecorded
+        })?
+        "AirWings" => {
+            let wing: record.tables.domains.air.AirWingRow = record.rows.blank_row(record.tables.derived.key_field(MISSILE_WING.to_u32()))?
+            wing.owner = ATTACKER
+            wing.air_base = ROCKET_SITE
+            wing.planes = 10
+            // A launch with a reached province needs no battle in the destination region.
+            wing.mission_mask = 1 << 6
+            wing.mission_region = .Some(3)
+            wing.mission_active = 1
+            wing.base_range_raw = 100_000_000
+            one(move wing)?
+        }
+        "AirMissionInputs" => {
+            let input: record.tables.domains.air.AirMissionInputRow = record.rows.blank_row(record.tables.derived.key_field(MISSILE_WING.to_u32()))?
+            input.coverage_raw = 100_000
+            input.last_target_province = 3
+            input.reached_count = 1
+            input.reached_provinces = [3]
+            input.definition_map_flags = 1u64 << 33
+            one(move input)?
+        }
+        "AirRegionalMissions" => one(record.tables.domains.air.AirRegionalMissionRow { wing: MISSILE_WING, ordinal: 0, active_order: .None })?
+        "AirSortieSpecialBases" => one(record.tables.domains.air.AirSortieSpecialBaseRow { base: ROCKET_SITE, rocket_slots: .Some(10), carrier_stance: .None, leader_modifier_raw: 0, task_force_combats: .None, task_force_region: .None })?
+        "AirSortieBaseCountries" => one(record.tables.domains.air.AirSortieBaseCountryRow { base: ROCKET_SITE, country: ATTACKER_SLOT, capacity_raw: 100_000, supply_raw: 100_000, fuel_demand_raw: .Some(0), fuel_allocated_raw: .Some(0) })?
+        "WingEquipment" => one(record.tables.domains.air.WingEquipmentRow { wing: MISSILE_WING, ordinal: 0, variant: MISSILE_DESIGN, amount_raw: 1_000_000 })?
+        "VariantDefinitions" => {
+            let design: record.tables.domains.economy.VariantDefinitionRow = record.rows.blank_row(record.tables.derived.key_field(MISSILE_DESIGN.to_u32()))?
+            design.equipment_token = MISSILE_TYPE
+            design.creator_link = ATTACKER
+            design.origin_link = ATTACKER
+            one(move design)?
+        }
+        "LexicalTokens" => one(record.tables.domains.politics.LexicalTokenRow { token: MISSILE_TYPE, literal: b"zz_missile".to_vec() })?
+        _ => .None
+    }
+}

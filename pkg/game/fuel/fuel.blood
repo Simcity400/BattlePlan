@@ -1,0 +1,92 @@
+/// How much fuel an air wing asks for, in the game's own steps. Its sums wrap.
+namespace game.fuel
+
+priv const ONE: i64 = 100_000
+priv const UNBOUNDED: i64 = 0xffff_ffff
+
+/// One sample of the weather for one hour of the day (`slot`).
+@derive(Copy, Eq, Default)
+pub struct Weather { pub slot: u8, pub selector: i32, pub coefficients: [i64; 3] = [0; 3], pub cell: [i64; 3] = [0; 3], pub subtract: i64, pub scale: i64 }
+
+/// `/` as Rust's `wrapping_div`: the smallest number through -1 stays itself. Traps on zero.
+@inline
+@overflow(wrap)
+priv fn quotient(a: i64, b: i64) -> i64 { if b == -1 { - a } else { a / b } }
+
+@overflow(wrap)
+pub fn capacity_gate(planes: i32, divisor: i32, threshold: i64) -> bool {
+    let denominator = divisor.to_i64() * ONE
+    if denominator == 0 { return threshold < 100_001 }
+    threshold <= quotient(planes.to_i64() * 10_000_000_000, denominator)
+}
+
+@overflow(wrap)
+priv fn ace_scale(input: game.values.fuel_demand.AirInputs) -> i64 {
+    let planes = input.ace_assigned_planes ?? 0
+    if planes == 0 { return ONE }
+    let share = if (input.ace_count + 0x7fff_ffff_ffff_fffe).to_u64() < 0xffff_ffff_ffff_fffd { quotient(input.ace_count * ONE, planes.to_i64() * ONE) } else { UNBOUNDED }
+    std.num.min(share, input.ace_cap)
+}
+
+/// Whether the wing's place and time count at all.
+priv fn in_context(input: game.values.fuel_demand.AirInputs) -> bool { input.area is .Some(_) && input.period != 2 }
+
+pub fn wing_rate(input: game.values.fuel_demand.AirInputs, weather: [Weather]) -> i64 fails { game.Refused } {
+    if !input.reached { return 0 }
+    if in_context(input) {
+        let sums = context_sums(input.context_counts, weather)?
+        return wing_rate_with_context(input, .Some(sums))?
+    }
+    if weather.len() != 0 { fail game.Refused { why: "fuel demand unreached context has occurrences" } }
+    wing_rate_with_context(input, .None)?
+}
+
+/// The weather of each hour of the day, added up. `weather` holds `counts[0]` samples for hour 0, then those for hour 1.
+@overflow(wrap)
+pub fn context_sums(counts: [i32; 24], weather: [Weather]) -> [i64; 24] fails { game.Refused } {
+    let sums: [i64; 24] = [0; 24]
+    let next: u64 = 0
+    for slot in 0..24 {
+        for _ in 0..std.num.max(counts[slot], 0) {
+            if next >= weather.len() || weather[next].slot.to_u64() != slot { fail game.Refused { why: "fuel demand context occurrence missing or out of order" } }
+            let sample = weather[next]
+            next += 1
+            let weighted = sample.coefficients[0] * sample.cell[0] / ONE + sample.coefficients[2] * sample.cell[2] / ONE + sample.coefficients[1] * sample.cell[1] / ONE
+            sums[slot] += std.num.clamp((weighted - sample.subtract) * sample.scale / ONE, 0, ONE)
+        }
+    }
+    if next != weather.len() { fail game.Refused { why: "fuel demand context has extra occurrences" } }
+    sums
+}
+
+@overflow(wrap)
+pub fn wing_rate_with_context(input: game.values.fuel_demand.AirInputs, sums: Option<[i64; 24]>) -> i64 fails { game.Refused } {
+    if !input.reached { return 0 }
+    let factor = ONE
+    if input.ace_alive != 0 {
+        let scaled = ace_scale(input) * input.ace_modifier.effective / ONE
+        factor += scaled * (ONE + input.ace_country_modifier.effective) / ONE
+    }
+    factor = std.num.max(factor + input.country_modifier.effective, 0)
+    let fuel = factor * input.base_fuel / ONE
+    let count = if input.mission_selected != 0 { input.active_count } else { input.planes }
+    let term = fuel * input.air_weight / ONE * (count.to_i64() * input.mission_cost) / ONE
+    if !in_context(input) {
+        if sums is .Some(_) { fail game.Refused { why: "fuel demand unreached context has accumulated operands" } }
+        return term
+    }
+    let .Some(held) = sums else { fail game.Refused { why: "fuel demand context accumulated operands unavailable" } }
+    let included: i64 = 0
+    for slot in 0..24 {
+        let hours = input.context_counts[slot]
+        let sum = held[slot]
+        let average = if hours != 0 && (sum + 0x7fff_ffff_ffff_fffe).to_u64() < 0xffff_ffff_ffff_fffd { quotient(sum * ONE, hours.to_i64() * ONE) } else { UNBOUNDED }
+        if input.context_thresholds[slot] < average { included += 1 }
+    }
+    if input.period == 0 { included = 24 - included }
+    included * 10_000_000_000 / 2_400_000 * term / ONE
+}
+
+/// A day's fuel for an hourly rate.
+@overflow(wrap)
+pub fn daily_required(rate: i64) -> i64 { rate * 2_400_000 / 100_000 }

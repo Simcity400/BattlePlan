@@ -1,0 +1,109 @@
+/// Powers and roots of the game's fixed numbers, rounded in every step as the game does it. None of them fails, and all wrap.
+namespace game.number
+
+@inline
+@overflow(wrap)
+priv fn times(value: i64, factor: i64) -> i64 { value * factor / SCALE }
+
+priv const HALVINGS: [i64; 6] = [32, 16, 8, 4, 2, 1]
+/// The roots of 2 from the second to the sixteenth, and which part of a doubling each is.
+priv const ROOTS_OF_TWO: [(i64, i64); 4] = [(141_421, 50_000), (118_921, 25_000), (109_051, 12_500), (104_427, 6_250)]
+
+/// The natural logarithm. What is not above 0 has 0.
+@overflow(wrap)
+priv fn log(value: i64) -> i64 {
+    if value < 1 { return 0 }
+    let left = if value < SCALE { SCALE * SCALE / value } else { value }
+    let doublings: i64 = 0
+    for halving in HALVINGS {
+        if left >= SCALE << halving {
+            left = left >> halving
+            doublings += halving * SCALE
+        }
+    }
+    for (root, part) in ROOTS_OF_TWO {
+        if left >= root {
+            left = left * SCALE / root
+            doublings += part
+        }
+    }
+    let excess = left - SCALE
+    let curve = times(times(excess, 33_333) - 50_000, times(excess, excess))
+    let result = curve + excess + times(doublings, 69_315)
+    if value < SCALE { 0 - result } else { result }
+}
+
+/// e to the powers -11 to 32, with the digits the game has them in.
+priv const EXPONENTIALS: [i64; 44] = [
+    2, 5, 12, 34, 91, 248, 674, 1_832, 4_979, 13_534, 36_788, 100_000, 271_828, 738_906, 2_008_554, 5_459_815, 14_841_316, 40_342_879, 109_663_316
+    298_095_799, 810_308_393, 2_202_646_579, 5_987_414_172, 16_275_479_142, 44_241_339_219, 120_260_428_418, 326_944_668_009, 888_611_052_051
+    2_415_495_275_360, 6_565_996_913_740, 17_848_230_096_300, 48_516_519_541_100, 131_881_573_448_000, 358_491_284_613_000, 974_480_344_625_000
+    2_648_912_212_980_000, 7_200_489_933_740_000, 19_572_960_942_880_000, 53_204_824_060_180_000, 144_625_706_429_150_000, 393_133_429_714_400_000
+    1_068_647_458_152_450_000, 2_904_884_966_524_740_000, 7_896_296_018_268_070_000
+]
+priv const EXPONENTIALS_FROM: i64 = 11
+/// Parts of 1, and e to the power of each.
+priv const PARTS_OF_ONE: [(i64, i64); 5] = [(50_000, 164_872), (25_000, 128_403), (12_500, 113_315), (6_250, 106_449), (3_125, 103_174)]
+
+/// e to a power: 0 below -11, the largest number where the answer has no room.
+@overflow(wrap)
+priv fn exp(value: i64) -> i64 {
+    let whole = div_euclid(value, SCALE) + EXPONENTIALS_FROM
+    if whole < 0 { return 0 }
+    if whole >= 44 { return std.i64.MAX }
+    let rest = rem_euclid(value, SCALE)
+    let product = SCALE
+    for (part, factor) in PARTS_OF_ONE {
+        if rest >= part {
+            rest -= part
+            product = times(product, factor)
+        }
+    }
+    let curve = times(times(rest, 16_666) + 50_000, times(rest, rest))
+    let grown = times(product, rest + SCALE + curve)
+    // `grown * power / SCALE` as if there were 128 bits: `grown` lies between 1 and e, and only its product with the
+    // whole part of the power can be too large.
+    let power = EXPONENTIALS[whole.to_u64()]
+    let small = grown * (power % SCALE) / SCALE
+    if power / SCALE > (std.i64.MAX - small) / grown { std.i64.MAX } else { power / SCALE * grown + small }
+}
+
+/// A number to a power: 0.5 to 1.5 is 0.35355. 0 to any power is 1, and an answer without room is the largest number. Below 0
+/// the sign stays when the last digit of the exponent is odd.
+///
+///     power(50_000, 150_000) == 35_355
+@overflow(wrap)
+pub fn power(base: i64, exponent: i64) -> i64 {
+    let value = exp(times(log(if base < 0 { 0 - base } else { base }), exponent))
+    if base < 0 && exponent & 1 != 0 { 0 - value } else { value }
+}
+
+/// The root in the game's own steps, which end a little beside the exact one: that of 1 is 1.00001. Below 0 it is 0.
+///
+///     square_root(400_000) == 200_000
+@overflow(wrap)
+pub fn square_root(input: i64) -> i64 {
+    if input < 10_001 { return newton_root(input * 100) * 10_000 / 100_000 }
+    let left = input
+    let decades: u32 = 0
+    while left > 2_999_999_999 {
+        left = left * 1_000 / 100_000
+        decades += 1
+    }
+    let root = newton_root(left)
+    for _ in 0..decades { root = root * 10 }
+    root
+}
+@overflow(wrap)
+priv fn newton_root(input: i64) -> i64 {
+    if input < 2 { return 0 }
+    let root = input * 100_000 / 200_000
+    let tolerance = input * 1_000 / 100_000
+    loop {
+        let error = root * root / 100_000 - input
+        let denominator = root * 2
+        let step: i64 = if denominator == 0 || error.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { 0xffff_ffff } else { error * 100_000 / denominator }
+        root -= step
+        if error >= -tolerance && error <= tolerance || step == 0 { return root }
+    }
+}

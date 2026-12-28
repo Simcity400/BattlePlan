@@ -1,0 +1,88 @@
+/// What an army group's headquarters is ordered to, and what it still waits for.
+namespace oracle.rest.pass_inputs
+
+fn compare_groups(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.OrdersGroupCounterInputRow> = captured.frame.complete()?
+    let known: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    report.check_set("OrdersGroupCounterInputs OrdersGroups census", oracle.numbers_of(rows.len(), { at => rows[at].group }), oracle.numbers_of(known.len(), { at => known[at].handle }))
+    let saved = oracle.saved_groups(save.naval_history)
+    let templates = Templates { is_read: false, ids: std.BTreeSet.new() }
+    let unsaved: u64 = 0
+    for row in rows {
+        let .Some(group) = saved.get_view(row.group) else {
+            unsaved += 1
+            continue
+        }
+        compare_headquarters(captured, row, group, mut templates, mut report)?
+        let label = "OrdersGroupCounterInputs ${row.group}"
+        let .Some(nearest) = row.hq_nearest_front.require("OrdersGroupCounterInputs.hq_nearest_front")? else { fail oracle.invalid("OrdersGroupCounterInputs.hq_nearest_front acquisition refused") }
+        report.check({ => "$label.hq_nearest_front" }, from_zero(nearest), group.hq_nearest_front)
+        report.check({ => "$label.withdrawing" }, row.withdrawing != 0, group.withdrawing)
+        if report.recorded(row.hq_distance, "OrdersGroupCounterInputs.hq_distance", { => "orders group ${row.group} HQ distance" }) is .Some(kept) {
+            if kept is .Some(distance) { report.check({ => "$label.hq_distance" }, from_zero(distance), group.distance) } else { report.limitation("HQ distance unreadable at capture", "OrdersGroupCounterInputs.hq_distance ${row.group}") }
+        }
+        if report.recorded(row.invasion_source_distance, "OrdersGroupCounterInputs.invasion_source_distance", { => "orders group ${row.group} invasion-source distance" }) is .Some(kept) {
+            if kept is .Some(distance) { report.check({ => "$label.invasion_source_distance" }, from_zero(distance), group.invasion_source_distance) } else {
+                report.limitation("invasion-source distance unreadable at capture", "OrdersGroupCounterInputs.invasion_source_distance ${row.group}")
+            }
+        }
+    }
+    if unsaved != 0 { report.limitation("groups outside the serialized land-theatre definitions have no saved withdrawing, HQ-distance or invasion-source-distance witness", "OrdersGroupCounterInputs: $unsaved rows") }
+    report.compared("OrdersGroupCounterInputs", rows.len())
+    report.limitation("the game saves withdrawing as truth only; nonzero byte values are indistinguishable", "OrdersGroupCounterInputs.withdrawing byte value")
+    report.limitation(
+        "the game writes distance (token 0x2DDA) from the signed stored distance only when nonnegative; omission proves negativity but cannot certify the exact negative word",
+        "OrdersGroupCounterInputs.hq_distance negative magnitude"
+    )
+    report.limitation(
+        "the game writes hq_distance_to_naval_invasion_source (token4540) from the signed invasion-source HQ distance only when nonnegative; omission proves negativity but cannot certify the exact negative word",
+        "OrdersGroupCounterInputs.invasion_source_distance negative magnitude"
+    )
+}
+
+/// The division templates of the hour, read when the first headquarters names one.
+priv struct Templates { is_read: bool, ids: std.BTreeSet<u64> }
+priv fn Templates.has(mut templates: Templates, frame: record.derive.Frame, id: u64) -> bool fails { record.Invalid } {
+    if !templates.is_read {
+        let rows: Vec<record.tables.base.DivisionTemplateRow> = frame.complete()?
+        templates.ids = oracle.numbers_of(rows.len(), { at => rows[at].template })
+        templates.is_read = true
+    }
+    templates.ids.contains(id)
+}
+
+priv fn compare_headquarters(captured: oracle.Captured, row: record.tables.domains.presentation.OrdersGroupCounterInputRow, saved: content.save.naval_history.OrdersGroup, mut templates: Templates, mut report: oracle.Report) fails { record.Invalid } {
+    let kept: view Option<record.tables.base.TemplateHqContext> = row.template_context.require("OrdersGroupCounterInputs.template_context")?
+    let .Some(orders) = oracle.there(kept) else { fail oracle.invalid("OrdersGroupCounterInputs.template_context acquisition refused") }
+    let label = "OrdersGroupCounterInputs ${row.group}.template_context"
+    let target: Option<u64> = .None
+    if orders.target != 0 && templates.has(captured.frame, orders.target)? { target = .Some(orders.target) }
+    report.check({ => "$label.target" }, target, saved.target_template)
+    report.check({ => "$label.deployed" }, orders.deployed != 0, saved.hq_deployed)
+    report.check({ => "$label.queued" }, orders.queued != 0, saved.hq_queued)
+    report.check({ => "$label.deployment present" }, orders.deployment.is_some(), saved.hq_deployment.is_some())
+    let .Some(actual) = oracle.there(orders.deployment) else {
+        if !orders.equipment.is_empty() || !orders.required.is_empty() { fail oracle.invalid("headquarters context without holder contains equipment") }
+        return
+    }
+    let .Some(expected) = oracle.there(saved.hq_deployment) else { return }
+    let tag = captured.countries()?.required_tag(actual.country)?
+    report.check({ => "$label.country" }, tag, expected.country)
+    report.check({ => "$label.priority" }, actual.priority, expected.priority)
+    report.check({ => "$label.allow_zero_entries" }, Option.Some(actual.allow_zero != 0), expected.equipment.allow_zero_entries)
+    report.check({ => "$label.assembled manpower" }, actual.assembled_manpower, expected.assembled_manpower)
+    report.check({ => "$label.requested manpower" }, actual.requested_manpower, expected.requested_manpower)
+    report.check({ => "$label.order" }, actual.order, expected.order)
+    report.check({ => "$label.requisitioned" }, actual.requisitioned != 0, expected.requisitioned)
+    let assembled = [(own.variant, own.amount) for own in orders.equipment if actual.allow_zero != 0 || own.amount != 0]
+    report.check({ => "$label.assembled equipment" }, assembled, [(own.variant, own.amount.raw) for own in expected.equipment.equipment])
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = captured.tokens(mut report)?
+    let required: Vec<(Vec<u8>, i64)> = []
+    for own in orders.required {
+        if own.amount == 0 { continue }
+        let .Some(word) = tokens.word(own.token) else { fail oracle.invalid("headquarters required equipment token missing") }
+        required.push((content.parser.c_string(word.view_of()).to_vec(), own.amount))
+    }
+    report.check({ => "$label.requested equipment" }, required, [(own.0.clone(), own.1.raw) for own in expected.required])
+}

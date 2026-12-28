@@ -1,0 +1,389 @@
+/// Cold-open fleet lending: waits for sea parts and names, shares one loan, and drops superseded slot or branch requests.
+namespace app.turn
+
+priv layer LendCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = works.send(move work) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+
+priv fn lend_two_histories(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, record.write.Stop.new())?
+    let second = own.lines[0].clone()
+    second.id += 1
+    second.branch.id += 1
+    own.lines.push(second)
+    own
+}
+
+priv fn lend_take_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
+    let last: Option<OpeningAsk> = .None
+    while move works.try_recv() is .Ok(work) { if move work is .Campaign(ask) { last = .Some(ask.take()) } }
+    last
+}
+
+priv fn lend_open_slot(
+    mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>, path: str, id_text: str, is_second: bool,
+) -> (settings.campaigns.Role, settings.machine.Token, [u64; 2], [u64; 2]) needs { Drawing } {
+    let .Ok(recording) = move (try lend_two_histories(path)) else {
+        assert false
+        return (settings.campaigns.Role { number: 0 }, settings.machine.Token { number: 0 }, [0, 0], [0, 0])
+    }
+    let lines: [u64; 2] = [recording.lines[0].id, recording.lines[1].id]
+    let branches: [u64; 2] = [recording.lines[0].branch.id, recording.lines[1].branch.id]
+    let _ = own.act(if is_second { .Load(settings.paths.Path.of(path)) } else { .Open(settings.paths.Path.of(path)) })
+    let .Some(ask) = lend_take_opening(works) else {
+        recording.close()
+        assert false
+        return (settings.campaigns.Role { number: 0 }, settings.machine.Token { number: 0 }, lines, branches)
+    }
+    let role = ask.role
+    let (stops, lists) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
+    let queue: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: role, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut queue)
+    lists.close()
+    stops.release()
+    let about_val = recording.about(campaign.open.ToldByContent {})
+    about_val.id = settings.campaigns.RecordingId { text: id_text.clone() }
+    let about = Box.new(about_val)
+    own.take_piece(Piece { of: role, token: ask.token, what: .Started(CampaignStarted { campaign: move recording, about, line: .Some(lines[0]), is_rewritten: false, begun: [] }) }, mut queue)
+    if !queue.is_empty() { own.drain(move queue) }
+    own.follow_campaigns()
+    (role, ask.token, lines, branches)
+}
+
+priv fn lend_content(mut own: App, role: settings.campaigns.Role, token: settings.machine.Token, read_sea: bool) -> bool needs { Drawing } {
+    let .Some(at) = own.place_of(role) else { return false }
+    let .Some(told) = own.own.held[at].campaign.records() else { return false }
+    let (records, memory) = (told.to_owned(), content.layers.Memory.new())
+    let unpacker = record.file.Unpacker.open()
+    let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
+    let files = campaign.content.Files.open(own.own.held[at].campaign.recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
+    let content_own = campaign.content.Content.nothing(files)
+    if read_sea { let _ = try content_own.read_lacked(files, campaign.navies.missing(content_own), content.layers.Stop.new()) }
+    files.close()
+    unpacker.close()
+    let queue: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, told: campaign.open.ToldByContent {}, is_answer: read_sea } }, mut queue)
+    if !queue.is_empty() { own.drain(move queue) }
+    true
+}
+
+priv fn lend_drain_works(works: std.sync.Channel<Work>) -> (Vec<(u64, campaign.open.Known)>, Vec<app.simulator.host.Job>) {
+    let hands: Vec<(u64, campaign.open.Known)> = []
+    let jobs: Vec<app.simulator.host.Job> = []
+    while move works.try_recv() is .Ok(work) {
+        match move work {
+            .Hand { ticket, known } => hands.push((ticket, known))
+            .Simulator(job) => jobs.push(job.take())
+            _ => {}
+        }
+    }
+    (hands, jobs)
+}
+
+priv fn lend_drain_lacked(orders: std.sync.Channel<KeeperWork>) -> Vec<campaign.content.Lacked> {
+    let out: Vec<campaign.content.Lacked> = []
+    while move orders.try_recv() is .Ok(order) { if move order is .Lacked(lacked) { out.push(lacked) } }
+    out
+}
+
+test "cold-open fleet requests wait for sea parts and names, share one loan, and drop superseded branch and slot orders" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write("first.battleplan", file)?
+        std.sys.Fs.write("second.battleplan", file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders0, making0) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        let (orders1, making1) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { LendCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (role0, tok0, lines0, branches0) = lend_open_slot(mut own, works, orders0, making0, "first.battleplan", "first", false)
+            let (role1, _tok1, _lines1, _branches1) = lend_open_slot(mut own, works, orders1, making1, "second.battleplan", "second", true)
+            let _ = own.act(.Go(.Simulator))
+            let _ = lend_drain_works(works)
+            let _ = lend_drain_lacked(orders0)
+
+            // Cold open: fire two fleet requests before content or names arrive.
+            let first_hour = own.own.held[0].campaign.lines[0].stretches[0].first
+            let q: Vec<settings.app.AppEvent> = []
+            let tok_a = settings.machine.Token { number: 101 }
+            let tok_b = settings.machine.Token { number: 102 }
+            simulate(mut own, .List { token: tok_a, branch: branches0[0], hour: first_hour }, mut q)
+            simulate(mut own, .List { token: tok_b, branch: branches0[0], hour: first_hour }, mut q)
+            let (hands_early, jobs_early) = lend_drain_works(works)
+            let loan_a: u64 = if jobs_early.len() > 0 && jobs_early[0] is .List { loan, .. } { loan } else { 0 }
+            let loan_b: u64 = if jobs_early.len() > 1 && jobs_early[1] is .List { loan, .. } { loan } else { 999 }
+            assert hands_early.is_empty() && jobs_early.len() == 2 && loan_a > 0 && loan_a == loan_b && own.own.lending.len() == 1
+
+            // Empty content arrives: lending asks the keeper once for the five sea parts and still sends no Hand.
+            assert lend_content(mut own, role0, tok0, false)
+            own.finish_lending()
+            own.finish_lending()
+            let lacked = lend_drain_lacked(orders0)
+            let (hands_before_names, _) = lend_drain_works(works)
+            assert lacked.len() == 1 && lacked[0].parts == [.Texts, .Regions, .Provinces, .ProvinceTerrain, .Terrain] && hands_before_names.is_empty()
+
+            // Sea parts and names arrive: exactly one Hand is requested and both jobs succeed on that single loan.
+            assert lend_content(mut own, role0, tok0, true)
+            let q2: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role0, token: tok0, what: .Names { line: lines0[0], countries: campaign.content.Countries.unknown("ready") } }, mut q2)
+            own.finish_lending()
+            let (hands_ready, _) = lend_drain_works(works)
+            assert hands_ready.len() == 1
+            // As `Work.run` answers it: one that can't be opened leaves the order standing, and the next line says so.
+            own.take_hand(hands_ready[0].0, match move (try campaign.open.Hand.open(hands_ready[0].1, record.write.Stop.new())) { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            own.finish_lending()
+            assert own.own.lending.is_empty()
+            // Cancelling the two unused reservations drains the shared hand cleanly.
+            jobs_early[0].cancelled(host, "done").discard()
+            jobs_early[1].cancelled(host, "done").discard()
+
+            // Switch to branch 1 (unnamed), request a real list through state, then switch back to branch 0:
+            // the loan and token both die, and the real cancelled failure answer posts no notice.
+            let _ = own.act(.Campaign(role0, .ChooseBranch(branches0[1])))
+            own.follow_campaigns()
+            let _ = lend_drain_works(works)
+            let _ = own.act(.Simulator(.List(settings.simulator.ListAsked { branch: branches0[1], hour: first_hour })))
+            let (hands_br_err, jobs_br_err) = lend_drain_works(works)
+            assert hands_br_err.is_empty() && jobs_br_err.len() == 1 && own.own.lending.len() == 1
+            let _ = own.act(.Campaign(role0, .ChooseBranch(branches0[0])))
+            own.follow_campaigns()
+            assert own.own.lending.is_empty() && !own.state.simulator().is_listing()
+            let (hands_br_after, _) = lend_drain_works(works)
+            assert hands_br_after.is_empty()
+            let notices_br_err = own.state.notices().shown().len()
+            let q3: Vec<settings.app.AppEvent> = []
+            own.take_news(jobs_br_err[0].cancelled(host, app.simulator.host.NO_RECORDING), mut q3)
+            if !q3.is_empty() { own.drain(move q3) }
+            assert own.state.notices().shown().len() == notices_br_err && own.state.simulator().recorded() is .None
+
+            // Repeat with a second real .List token whose late answer succeeds with the old branch's fleets:
+            // it must also be ignored as stale and must not set recorded fleets.
+            let _ = own.act(.Campaign(role0, .ChooseBranch(branches0[1])))
+            own.follow_campaigns()
+            let _ = lend_drain_works(works)
+            let _ = own.act(.Simulator(.List(settings.simulator.ListAsked { branch: branches0[1], hour: first_hour })))
+            let (hands_br_ok, jobs_br_ok) = lend_drain_works(works)
+            assert hands_br_ok.is_empty() && jobs_br_ok.len() == 1 && own.own.lending.len() == 1
+            let br_ok_token: settings.machine.Token = if jobs_br_ok[0] is .List { token, .. } { token } else { settings.machine.Token { number: 0 } }
+            let _ = own.act(.Campaign(role0, .ChooseBranch(branches0[0])))
+            own.follow_campaigns()
+            assert own.own.lending.is_empty() && !own.state.simulator().is_listing()
+            jobs_br_ok[0].cancelled(host, "done").discard()
+            let notices_br_ok = own.state.notices().shown().len()
+            let q3b: Vec<settings.app.AppEvent> = []
+            let stale_br_ok = own.take_simulated(.Listed { token: br_ok_token, result: .Ok(naval.setup.Recorded { branch: branches0[1], hour: first_hour, ..naval.setup.Recorded.usual() }) }, mut q3b)
+            assert stale_br_ok == .Nothing && own.state.simulator().recorded() is .None && own.state.notices().shown().len() == notices_br_ok
+
+            // Switch to branch 1 (unnamed), request a list through state, then switch shown slot to role1 (role0 stays open!):
+            // the superseded slot-0 loan and token both die, ignoring both failure and Ok replies.
+            let _ = own.act(.Campaign(role0, .ChooseBranch(branches0[1])))
+            own.follow_campaigns()
+            let _ = lend_drain_works(works)
+            let _ = own.act(.Simulator(.List(settings.simulator.ListAsked { branch: branches0[1], hour: first_hour })))
+            let (hands_slot, jobs_slot) = lend_drain_works(works)
+            assert hands_slot.is_empty() && jobs_slot.len() == 1 && own.own.lending.len() == 1
+            let stale_token: settings.machine.Token = if jobs_slot[0] is .List { token, .. } { token } else { settings.machine.Token { number: 0 } }
+            let _ = own.act(.Show(role1))
+            assert own.own.lending.is_empty() && !own.state.simulator().is_listing()
+            let (hands_slot_after, _) = lend_drain_works(works)
+            assert hands_slot_after.is_empty()
+            let notices_slot = own.state.notices().shown().len()
+            let q4_err: Vec<settings.app.AppEvent> = []
+            own.take_news(jobs_slot[0].cancelled(host, app.simulator.host.NO_RECORDING), mut q4_err)
+            if !q4_err.is_empty() { own.drain(move q4_err) }
+            assert own.state.notices().shown().len() == notices_slot && own.state.simulator().recorded() is .None
+            let q4: Vec<settings.app.AppEvent> = []
+            let stale_outcome = own.take_simulated(.Listed { token: stale_token, result: .Ok(naval.setup.Recorded { branch: branches0[1], hour: first_hour, ..naval.setup.Recorded.usual() }) }, mut q4)
+            assert stale_outcome == .Nothing && own.state.simulator().recorded() is .None && own.state.notices().shown().len() == notices_slot
+
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders0.release()
+        orders1.release()
+        making0.close_drain { move left => left.discard() }
+        making1.close_drain { move left => left.discard() }
+    }
+}
+
+/// Run the keeper's reply for the film alone, leaving the screen on the user's new history.
+priv fn lend_reply(a: App, host: app.simulator.host.Host, orders: std.sync.Channel<KeeperWork>, inbox: Inbox, ticket: u64, id: u64) needs { Drawing } {
+    let .Some(files) = move a.files_for_names() else { assert false; return }
+    let held: view Held = a.own.held[0]
+    let ask = OpeningAsk { role: held.role, token: held.token, reading: .Some(held.campaign.recording.container.revision()), ..an_opening("first.battleplan") }
+    let (stops, lists) = (Stops.new(), LaneLists.new())
+    let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(Option<wgpu.Card>.None))
+    let given = LaneGiven { since: Since {}, ask, on: held.campaign.recording, files, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+    let (content_own, book) = (campaign.content.Content.nothing(files), campaign.content.NameBook.new())
+    let (count, answered) = (0u64, false)
+    while move orders.try_recv() is .Ok(order) {
+        if move order is .Groups { line, tenures, film } {
+            if film is .None { continue }
+            let told = try tell_groups(given, mut content_own, mut book, line, tenures, film)
+            answered = film == .Some(ticket) && line.id == id && told.is_ok()
+            count += 1
+        }
+    }
+    content_own.close()
+    artwork.close()
+    store.close()
+    lists.close()
+    files.close()
+    assert count == 1 && answered
+}
+
+test "a film that was begun on one history gets its names, also when another history is shown before its hand is there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write("first.battleplan", file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { LendCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (role, token, lines, branches) = lend_open_slot(mut own, works, orders, making, "first.battleplan", "first", false)
+            let queue: Vec<settings.app.AppEvent> = []
+            let came = std.sync.Channel.unbounded<Apart>()
+            let _ = lend_drain_works(works)
+
+            // The recording is open but its drive was away when the keeper tried to read it.
+            own.take_piece(Piece { of: role, token, what: .NoContent("drive away") }, mut queue)
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[0], true), came.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            let (unmounted, _) = lend_drain_works(works)
+            assert unmounted.is_empty() && own.own.lending.is_empty()
+            assert own.why_no_pictures(role) == .Some("drive away")
+
+            // When the keeper can read again, the same export gets a complete hand.
+            assert lend_content(mut own, role, token, true)
+            own.take_piece(Piece { of: role, token, what: .Names { line: lines[0], countries: campaign.content.Countries.unknown("the first history") } }, mut queue)
+            // Their lists are not what this is about.
+            own.own.held[0].asked_groups = .None
+            let _ = lend_drain_works(works)
+
+            // First the groups are outstanding, then the names as well. The hand returns before the keeper on both switches.
+            for from in [0u64, 1u64] {
+                let to = 1 - from
+                // On the return trip Start precedes even the first mount of the new files.
+                if from == 1 { own.take_piece(Piece { of: role, token, what: .OtherFiles { than_recorded: false } }, mut queue) }
+                own.own.held[0].asked_groups = .Some(lines[from])
+                own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[from], true), came.sink()), opened: Vec.new_linear() })
+                own.finish_lending()
+                let _ = own.act(.Campaign(role, .ChooseBranch(branches[to])))
+                own.follow_campaigns()
+                assert own.own.held[0].line == .Some(lines[to]) && own.own.lending.len() == 1
+                if from == 0 {
+                    // The maker has not yet said who held each slot. No membership may be built from the placeholder.
+                    assert own.own.lending[0].ticket is .None
+                    let missing = own.own.held[0].campaign.missing()
+                    provide { campaign.making.NothingRead } {
+                        while move (try campaign.open.make(own.own.held[0].campaign.recording, mut missing, record.write.Stop.new())) is .Ok(.Some(made)) {
+                            own.take_piece(Piece { of: role, token, what: .Made(move made) }, mut queue)
+                        }
+                    }
+                    own.finish_lending()
+                }
+                if from == 1 {
+                    assert own.own.lending[0].ticket is .None && own.own.lending[0].kept is .None
+                    assert lend_content(mut own, role, token, true)
+                    own.take_piece(Piece { of: role, token, what: .Names { line: lines[to], countries: campaign.content.Countries.unknown("the first history") } }, mut queue)
+                    own.finish_lending()
+                }
+                let (delayed, _) = lend_drain_works(works)
+                assert delayed.len() == 1
+                let (ticket, known) = delayed[0]
+                let opened_again = try campaign.open.Hand.open(known, record.write.Stop.new())
+                own.take_hand(ticket, match move opened_again { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+                own.finish_lending()
+                assert own.own.lending.len() == 1 && own.own.lending[0].kept is .None
+                let inbox = Inbox.new()
+                lend_reply(own, host, orders, inbox, ticket, lines[from])
+                while move inbox.next_made() is .Some(answer) {
+                    match move answer {
+                        .Campaign(piece) => own.take_piece(move piece, mut queue)
+                        other => other.discard()
+                    }
+                }
+                inbox.close()
+                let before = own.own.lending[0].kept.clone() ?? own.own.held[0].of_history(.None)
+                let another = try campaign.open.Hand.open(known, record.write.Stop.new())
+                if move another is .Ok(hand) {
+                    if move own.copy_of(0, before, move hand) is .Some(film) {
+                        let is_complete = film.line == .Some(lines[from]) && film.is_named(lines[from]) && film.groups_of == film.line && film.listed_of == film.line
+                        film.close()
+                        assert is_complete
+                    } else { assert false }
+                } else { assert false }
+                assert own.own.held[0].line == .Some(lines[to]) && own.own.held[0].groups_of is .None
+                assert own.own.held[0].names[0].why == .Some("the first history")
+                own.finish_lending()
+                assert own.own.lending.is_empty()
+            }
+
+            // As `lend_film` asks, which needs a card.
+            own.own.held[0].asked_groups = .None
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[0], true), came.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            let (hands, _) = lend_drain_works(works)
+            assert hands.len() == 1 && own.own.lending.len() == 1
+
+            // Another history before the hand is there: its names stand by then, and the film keeps those that it was begun with.
+            let _ = own.act(.Campaign(role, .ChooseBranch(branches[1])))
+            own.follow_campaigns()
+            assert own.own.held[0].line == .Some(lines[1]) && own.own.lending.len() == 1
+            own.take_piece(Piece { of: role, token, what: .Names { line: lines[1], countries: campaign.content.Countries.unknown("the second history") } }, mut queue)
+            own.finish_lending()
+            assert own.own.lending.len() == 1
+            let kept = own.own.lending[0].kept.clone() ?? own.own.held[0].of_history(.None)
+            let (opened, for_film) = (try campaign.open.Hand.open(hands[0].1, record.write.Stop.new()), try campaign.open.Hand.open(hands[0].1, record.write.Stop.new()))
+            if move for_film is .Ok(hand) {
+                if move own.copy_of(0, kept, move hand) is .Some(film) {
+                    let has_its_own = film.is_named(lines[0]) && film.names[0].why == .Some("the first history") && film.line == .Some(lines[0])
+                    film.close()
+                    assert has_its_own
+                } else { assert false }
+            } else { assert false }
+            assert own.own.held[0].names[0].why == .Some("the second history")
+            own.take_hand(hands[0].0, match move opened { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            own.finish_lending()
+            assert own.own.lending.is_empty()
+
+            // Other files of the game are another matter: nothing of before may go with them.
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[1], true), came.sink()), opened: Vec.new_linear() })
+            own.own.held[0].asked_groups = .None
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.lending[0].kept is .Some(_)
+            own.take_piece(Piece { of: role, token, what: .OtherFiles { than_recorded: false } }, mut queue)
+            own.finish_lending()
+            assert own.own.lending.is_empty()
+
+            // With no switch a loan started before the first Content binds to that mount too.
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[1], true), came.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.lending[0].ticket is .None
+            assert lend_content(mut own, role, token, true)
+            own.take_piece(Piece { of: role, token, what: .Names { line: lines[1], countries: campaign.content.Countries.unknown("new mount") } }, mut queue)
+            own.own.held[0].asked_groups = .None
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.lending[0].kept is .Some(current) && current.mount.is_some() && current.names[0].why == .Some("new mount")
+            came.close_drain { move one => one.close() }
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}

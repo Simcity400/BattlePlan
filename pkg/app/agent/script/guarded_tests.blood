@@ -1,0 +1,64 @@
+/// Where a script may write: over real folders.
+namespace app.agent.script
+
+test "only a closed fixture in the script's folders can be replaced while opening" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-replace")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let (data, scratch, user) = ("$root/data", "$root/scratch", "$root/scratch/user")
+        std.sys.Fs.make_dir_all(data)?
+        std.sys.Fs.make_dir_all(user)?
+        let (source, target, outside, saved) = ("$data/other.bin", "$scratch/a.battleplan", "$root/b.battleplan", "$user/c.battleplan")
+        std.sys.Fs.write_atomic(source, b"replacement")?
+        for path in [target.clone(), outside.clone(), saved.clone()] { std.sys.Fs.write_atomic(path, b"old")? }
+        let change = Replacement { from_: source, data, scratch: .Some(scratch), protection: dash.files.Protection { folders: [user] } }
+        assert (try change.checked(outside)) is .Err(no) && no.why.starts_with(CONFINED)
+        assert (try change.checked(saved)) is .Err(no) && no.why.starts_with(dash.files.RECORDING_DESTINATION)
+        change.protection.open.push(target.clone())
+        assert (try change.checked(target)) is .Err(no) && no.why.starts_with(dash.files.RECORDING_DESTINATION)
+        change.protection.open.clear()
+        let before = change.checked(target)?
+        let stop = record.write.Stop.new()
+        // A failed source read names the source, and the recording stays available for a retry.
+        let missing = "${change.data}/gone.bin"
+        let available = std.mem.replace(mut change.from_, missing.clone())
+        let failed = try change.put(target, before, stop)
+        assert failed is .Err(no) && no.why == "$missing: ${std.sys.IoKind.NotFound.message()}"
+        assert std.sys.Fs.read(target)? == b"old"
+        change.from_ = available
+        std.sys.Fs.write_atomic(target, b"newer")?
+        assert (try change.put(target, before, stop)) is .Err(no) && no.why == campaign.open.NotStarted.Changed.text()
+        assert std.sys.Fs.read(target)? == b"newer"
+        change.put(target, change.checked(target)?, stop)?
+        assert std.sys.Fs.read(target)? == b"replacement"
+        assert std.sys.Fs.read(outside)? == b"old" && std.sys.Fs.read(saved)? == b"old"
+    }
+}
+
+test "a script writes below its folders, never over a recording, and fails where it says so" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-guarded")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let (own, scratch, other) = (game.text.join_path(root, "data"), game.text.join_path(root, "scratch"), game.text.join_path(root, "other"))
+        for made in [own.clone(), scratch.clone(), other.clone()] { std.sys.Fs.make_dir_all(made)? }
+        let (exit, faults, now) = (record.settings.Exit.new(), Faults.none(), app.agent.an_app())
+        provide { Guarded(exit, faults, Ground { data: own.clone() }) } {
+            let (inside, beside, away) = (game.text.join_path(own, "a.json"), game.text.join_path(scratch, "b.json"), game.text.join_path(other, "c.json"))
+            assert Files.refused(inside, .None, now) is .None && Files.refused(beside, .Some(scratch.clone()), now) is .None
+            assert Files.refused(beside, .None, now) == .Some("$CONFINED: $beside") && Files.refused(away, .Some(scratch.clone()), now) == .Some("$CONFINED: $away")
+            assert Files.refused(game.text.join_path(own, "x.battleplan"), .None, now) is .Some(why) && why.starts_with(dash.files.RECORDING_DESTINATION)
+            let (wrote, read): (Result<Option<str>, NotPlayed>, Option<Vec<u8>>) = (try Files.write(inside, std.bytes.of_str("{}"), now), try std.sys.Fs.read(inside))
+            assert wrote is .Ok(.None) && read is .Some(bytes) && std.text.from_utf8_lossy(bytes) == "{}"
+            // The end of a run writes where the command line says, also outside of these folders.
+            faults.fail_writes(1)
+            let failed = try Files.write(away, std.bytes.of_str("{}"), now)
+            assert failed is .Err(refused) && refused.why == "$away: The drive is full.\nthe write failed part way (injected by the script)"
+            faults.unconfirm_writes(1)
+            let unsure = try Files.write(away, std.bytes.of_str("{}"), now)
+            assert unsure is .Ok(.Some(said)) && said == record.settings.unconfirmed("the script withheld the confirmation")
+        }
+        exit.close()
+    }
+}

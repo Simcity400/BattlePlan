@@ -1,0 +1,75 @@
+/// Every way that the tables name leads somewhere, and no event of the app is without one.
+namespace app.agent
+
+/// The cases of an enum by the names that JSON has for them: whoever reads a wrong one tells the right ones. Cases that JSON never brings aren't among them.
+priv fn names_of<T: game.json.Serde>() -> Vec<str> {
+    let read: Result<T, game.json.Unread> = try game.json.from_bytes<T>(std.bytes.of_str("\"?\""))
+    let why = if read is .Err(unread) { unread.why.clone() } else { "" }
+    let parts = why.split("`")
+    // "unknown variant `?`, expected one of `A`, `B`": every second part is a name, the first one the wrong one.
+    [parts[at].clone() for at in 3..parts.len() if at % 2 == 1]
+}
+/// The names without a line and the lines without a name. `unread`: cases that JSON never brings.
+priv fn gaps<T: game.json.Serde>(name: str, unread: str) -> Vec<str> {
+    let names = names_of<T>()
+    for own in game.text.words(unread) { names.push(own.to_owned()) }
+    for own in tables() { if own.name == name { return if own.gap(names) is .Some(missing) { ["$name: $missing"] } else { [] } } }
+    ["$name has no table"]
+}
+test "every event of the app has its line" {
+    let all: Vec<Vec<str>> = [
+        gaps<settings.app.AppEvent>("settings.app.AppEvent", "Launch ExportWidget GameKeys MapBorrowed TimelineSpan")
+        gaps<settings.campaigns.CampaignEvent>("settings.campaigns.CampaignEvent", "ChooseJoin Rejoin Superseded AnalyticsUpdated LevelsRead")
+        gaps<settings.campaigns.HeaderEvent>("settings.campaigns.HeaderEvent", "Choose At Reset")
+        gaps<settings.campaigns.NoteEdit>("settings.campaigns.NoteEdit", "Branch Place Last")
+        gaps<settings.map.MapEvent>("settings.map.MapEvent", "Shows")
+        gaps<settings.map.PopOutEvent>("settings.map.PopOutEvent", "")
+        gaps<settings.machine.NoticeEvent>("settings.machine.NoticeEvent", "")
+        gaps<settings.app.FilesEvent>("settings.app.FilesEvent", "")
+        gaps<settings.app.Job>("settings.app.Job", "")
+        gaps<settings.library.LibraryEvent>("settings.library.LibraryEvent", "Moved")
+        gaps<settings.library.EditsEvent>("settings.library.EditsEvent", "Loaded")
+        gaps<settings.library.Job>("settings.library.Job", "")
+        gaps<settings.play.PlaybackEvent>("settings.play.PlaybackEvent", "Open Follow Extend Close")
+        gaps<settings.play.SpeedEvent>("settings.play.SpeedEvent", "")
+        gaps<settings.app.UpdateEvent>("settings.app.UpdateEvent", "")
+        gaps<settings.app.LeavingEvent>("settings.app.LeavingEvent", "")
+        gaps<settings.app.InputEvent>("settings.app.InputEvent", "")
+        gaps<settings.details.DetailsEvent>("settings.details.DetailsEvent", "Retarget Playhead Seen Late")
+        gaps<settings.pages.PagesEvent>("settings.pages.PagesEvent", "Change AddDrawn CommitAll")
+        gaps<settings.app.FramesEvent>("settings.app.FramesEvent", "")
+        gaps<settings.pages.Change>("settings.pages.Change", "")
+        gaps<settings.export.ExportEvent>("settings.export.ExportEvent", "Configure Moved Closed")
+        gaps<settings.app.PresetEvent>("settings.app.PresetEvent", "")
+        gaps<settings.choices.MapChange>("settings.choices.MapChange", "")
+        gaps<settings.choices.ThemeEvent>("settings.choices.ThemeEvent", "")
+    ]
+    let missing: Vec<str> = []
+    for own in all { missing.append_cloned(own) }
+    assert missing == []
+}
+test "every line of a table leads somewhere" {
+    let all = tables()
+    let now = an_app()
+    let listed = [own.name.clone() for own in now.settings().value().listed()]
+    let wrong: Vec<str> = []
+    for own in all {
+        for (name, reach) in own.lines {
+            let is_held = match reach {
+                .Command(command, argument) => if agent.registry.find(command) is .Some(found) { argument.is_empty() || agent.registry.COMMANDS[found.at].args.any({ arg => arg.name == argument }) } else { false }
+                .Setting(setting) => listed.contains(setting)
+                .In(other) => all.any({ table => table.name == other })
+                .Click(why) | .Inside(why) => why.split(" ").len() > 2
+            }
+            if !is_held { wrong.push("${own.name}.$name") }
+        }
+    }
+    assert wrong == []
+}
+test "no two tables have one name, and none has a line twice" {
+    let all = tables()
+    for i in 0..all.len() {
+        for j in 0..i { assert all[i].name != all[j].name }
+        for at in 0..all[i].lines.len() { for before in 0..at { assert all[i].lines[at].0 != all[i].lines[before].0 } }
+    }
+}

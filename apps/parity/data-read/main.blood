@@ -1,0 +1,14 @@
+/// `parity_data_read data read RECORDING ..`: the app's own command line (`app.agent.cli`) without its window, its films and its sessions. It answers `data ..`, `recording ..`, `library ..`,
+/// `schema` and `mcp`, so parity/A6/compare.py takes it in place of the whole app with `--lane offline`.
+namespace parity_data_read
+
+/// Nothing here draws.
+priv layer NoFilms: app.agent.Films {
+    fn make(film: app.agent.Film, now: Option<view settings.app.App>, asker: app.agent.Asker) -> app.agent.Filmed fails { app.agent.NotFilmed } { fail app.agent.NotFilmed { why: "this program makes no films" } }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign } {
+        let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
+        provide { app.agent.Taken(variables), NoFilms } { app.agent.cli(words, "0.0.0") }
+    }
+}

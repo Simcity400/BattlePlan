@@ -1,0 +1,683 @@
+/// A camera that follows a country, its front or a unit: where that is at each hour, and the calm way that the camera takes over it. Rust: video-export/src/follow.rs,
+/// app-render/src/export/follow.rs, `FollowCamera` in export/map.rs.
+namespace app.film
+
+/// A stretch of ground: west, south, east, north. `is_front`: the front was asked for and there is one; else it is all that the country holds in one piece.
+@derive(Copy, Eq)
+pub struct Ground { pub box: [f32; 4], pub is_front: bool }
+/// Why there is none at that hour: `GER controls no land · 12:00, 1 Sep 1939`. `is_final`: nobody can say whom the camera follows, so a film of it can't be made.
+@derive(Eq)
+pub struct NoGround { pub why: str, pub is_final: bool = false }
+
+priv const LAND_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+]
+priv const FRONT_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+    record.derive.Reads { table: .WarRelations, columns: "cancel" }
+]
+priv const DIVISION_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .Divisions, columns: "province" }]
+priv const ARMY_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .Divisions, columns: "province" }
+    record.derive.Reads { table: .OrdersGroups, columns: "is_army_group name" }
+    record.derive.Reads { table: .OrdersGroupMembers, columns: "unit" }
+    record.derive.Reads { table: .ArmyGroupMembers, columns: "child" }
+]
+priv const TAG_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }]
+/// What is read of an hour for this camera.
+priv fn reads_of(camera: settings.export.CameraSpec) -> Vec<record.derive.Reads> {
+    match camera.follow {
+        .Front => FRONT_READS.to_vec()
+        .Territory => LAND_READS.to_vec()
+        .Unit => if camera.unit is .Some(.Army(_)) { ARMY_READS.to_vec() } else { DIVISION_READS.to_vec() }
+    }
+}
+
+/// The land provinces so that a walk over them is quick: by number the place in the list, by place the neighbours over land one behind the other.
+struct Land { places: Vec<u32>, ids: Vec<u32>, boxes: Vec<[f32; 4]>, first: Vec<u32>, beside: Vec<u32> }
+priv const NOWHERE: u32 = std.u32.MAX
+fn Land.of(provinces: [map.input.LandProvince]) -> Land {
+    let highest: u64 = 0
+    for own in provinces { highest = std.num.max(highest, own.id.to_u64()) }
+    let land = Land { places: Vec.filled(if provinces.is_empty() { 0 } else { highest + 1 }, NOWHERE), ids: Vec.with_capacity(provinces.len()), boxes: Vec.with_capacity(provinces.len()), first: Vec.with_capacity(provinces.len() + 1), beside: [] }
+    for own in provinces {
+        land.places[own.id.to_u64()] = land.boxes.len().to_u32()
+        land.ids.push(own.id)
+        land.boxes.push(own.box)
+    }
+    for own in provinces {
+        land.first.push(land.beside.len().to_u32())
+        for link in own.links {
+            if link.is_strait { continue }
+            let to = land.place(link.to)
+            if to != NOWHERE { land.beside.push(to) }
+        }
+    }
+    land.first.push(land.beside.len().to_u32())
+    land
+}
+@inline
+fn Land.place(land: Land, province: u32) -> u32 { if province.to_u64() < land.places.len() { land.places[province.to_u64()] } else { NOWHERE } }
+
+/// The smallest stretch of ground around others.
+priv fn around(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
+    let .Some(own) = a else { return b }
+    [own[0].min(b[0]), own[1].min(b[1]), own[2].max(b[2]), own[3].max(b[3])]
+}
+
+/// All that is looked at for each hour, so that nothing of it is made again.
+struct Room { controllers: Vec<u32>, open: Vec<u32>, seen: Vec<u8> }
+fn Room.new() -> Room { Room { controllers: [], open: [], seen: [] } }
+
+priv fn not_recorded(table: str, hour: i32, why: str) -> NoGround { NoGround { why: "Not recorded · $table · ${value.date.format_date_time(hour)} · $why" } }
+/// Every number that a country goes by with its slot.
+priv fn links_of(frame: record.derive.Frame) -> record.derive.Links fails { NoGround } {
+    let links = frame.column(.CountryLinks, "canonical_slot") catch { record.Invalid { why } => fail not_recorded("CountryLinks", frame.hour, why) }
+    let countries = frame.column(.Countries, "canonical_slot") catch { record.Invalid { why } => fail not_recorded("Countries", frame.hour, why) }
+    // Of a number that stands in both the link counts.
+    let pairs: Vec<(u32, u32)> = Vec.with_capacity(links.len() + countries.len())
+    add_slots(countries, mut pairs)
+    add_slots(links, mut pairs)
+    record.derive.Links.of(pairs)
+}
+priv fn add_slots(slots: record.derive.Column, mut pairs: Vec<(u32, u32)>) { for at in 0..slots.len() { pairs.push((slots.keys()[at].low.to_u32(), slots.number(at).to_u32())) } }
+
+/// The ground of a country or of its front.
+priv fn land_in(frame: record.derive.Frame, camera: settings.export.CameraSpec, land: Land, mut room: Room) -> Ground fails { NoGround } {
+    let links = links_of(frame)?
+    let date = value.date.format_date_time(frame.hour)
+    let .Some(slot) = camera.country_slot else { fail NoGround { why: "${camera.country ?? ""} is not a country · $date" } }
+    let controllers = frame.column(.Provinces, "controller") catch { record.Invalid { why } => fail not_recorded("Provinces", frame.hour, why) }
+    // Who holds each land province, and the held provinces that are none, for a country may hold nothing else.
+    room.controllers.clear()
+    for _ in 0..land.boxes.len() { room.controllers.push(NOWHERE) }
+    let (last_raw, last_slot, holds_other): (u32, u32, Option<u32>) = (NOWHERE, NOWHERE, .None)
+    for at in 0..controllers.len() {
+        let raw = controllers.number(at).to_u32()
+        if raw != last_raw || at == 0 {
+            last_raw = raw
+            last_slot = links.slot(raw) ?? NOWHERE
+        }
+        if last_slot == NOWHERE { continue }
+        let province = controllers.keys()[at].low.to_u32()
+        let place = land.place(province)
+        if place != NOWHERE { room.controllers[place.to_u64()] = last_slot } else if last_slot == slot && holds_other.is_none() { holds_other = .Some(province) }
+    }
+    if camera.follow is .Front {
+        let enemies = enemies_of(frame, links, slot)?
+        if front_of(land, room, slot, enemies) is .Some(box) { return Ground { box, is_front: true } }
+    }
+    let .Some(box) = territory_of(land, mut room, slot, holds_other) else { fail NoGround { why: "${camera.country ?? "country $slot"} controls no land · $date" } }
+    Ground { box, is_front: false }
+}
+/// The slots of those who are at war with it, rising.
+priv fn enemies_of(frame: record.derive.Frame, links: record.derive.Links, slot: u32) -> Vec<u32> fails { NoGround } {
+    let cancelled = frame.column(.WarRelations, "cancel") catch { record.Invalid { why } => fail not_recorded("WarRelations", frame.hour, why) }
+    let out: Vec<u32> = []
+    for at in 0..cancelled.len() {
+        if cancelled.number(at) != 0 { continue }
+        let key = cancelled.keys()[at].low
+        let .Some(first) = links.slot((key >> 32).to_u32()) else { continue }
+        let .Some(second) = links.slot(key.to_u32()) else { continue }
+        if first == slot { out.push(second) } else if second == slot { out.push(first) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+/// The provinces of a country that touch an enemy's over land, with those of the enemy.
+fn front_of(land: Land, room: Room, slot: u32, enemies: [u32]) -> Option<[f32; 4]> {
+    if enemies.is_empty() { return .None }
+    let out: Option<[f32; 4]> = .None
+    for at in 0..room.controllers.len() {
+        if room.controllers[at] != slot { continue }
+        let is_touching = false
+        for other in land.beside[land.first[at].to_u64()..land.first[at + 1].to_u64()] {
+            let holder = room.controllers[other.to_u64()]
+            if holder == NOWHERE || !enemies.any({ enemy => enemy == holder }) { continue }
+            is_touching = true
+            out = .Some(around(out, land.boxes[other.to_u64()]))
+        }
+        if is_touching { out = .Some(around(out, land.boxes[at])) }
+    }
+    out
+}
+/// The largest piece of land that it holds; of two that are as large, the one with the lowest number in it. `other`: the first province that it holds and that is no land.
+fn territory_of(land: Land, mut room: Room, slot: u32, other: Option<u32>) -> Option<[f32; 4]> {
+    room.seen.clear()
+    room.seen.resize_u8(land.boxes.len(), 0)
+    let (size, out): (u64, Option<[f32; 4]>) = (0, .None)
+    let lowest: u64 = 0
+    for start in 0..room.controllers.len() {
+        if room.controllers[start] != slot || room.seen[start] != 0 { continue }
+        room.seen[start] = 1
+        room.open.clear()
+        room.open.push(start.to_u32())
+        let (count, box): (u64, Option<[f32; 4]>) = (0, .None)
+        while !room.open.is_empty() {
+            let at = room.open[room.open.len() - 1].to_u64()
+            room.open.truncate(room.open.len() - 1)
+            count += 1
+            box = .Some(around(box, land.boxes[at]))
+            for next in land.beside[land.first[at].to_u64()..land.first[at + 1].to_u64()] {
+                let to = next.to_u64()
+                if room.controllers[to] != slot || room.seen[to] != 0 { continue }
+                room.seen[to] = 1
+                room.open.push(next)
+            }
+        }
+        if count > size {
+            size = count
+            out = box
+            lowest = start
+        }
+    }
+    // A province that is no land is a piece by itself, without ground, and comes first when its number does.
+    if size == 1 && other is .Some(province) && province < land.ids[lowest] { return .None }
+    out
+}
+
+/// The middle of the provinces that these divisions stand in.
+priv fn points_of(frame: record.derive.Frame, land: Land, wanted: [u64], one: bool) -> Option<[f32; 4]> fails { NoGround } {
+    let provinces = frame.column(.Divisions, "province") catch { record.Invalid { why } => fail not_recorded("Divisions", frame.hour, why) }
+    let out: Option<[f32; 4]> = .None
+    for id in wanted {
+        let .Some(at) = provinces.find(id) else { continue }
+        let place = land.place(provinces.number(at).to_u32())
+        if place == NOWHERE { continue }
+        let box = land.boxes[place.to_u64()]
+        let (x, z) = ((box[0] + box[2]) * 0.5f32, (box[1] + box[3]) * 0.5f32)
+        out = .Some(around(out, [x, z, x, z]))
+        if one { return out }
+    }
+    out
+}
+/// The upper number of a key that is one of 64 bits and one of 32.
+priv fn group_of(key: record.file.Key) -> u64 { key.high << 32 | key.low >> 32 }
+priv fn unit_in(frame: record.derive.Frame, unit: settings.export.UnitRef, land: Land) -> Ground fails { NoGround } {
+    let date = value.date.format_date_time(frame.hour)
+    let id = match unit {
+        .Division(own) => {
+            let .Some(box) = points_of(frame, land, [own], true)? else { fail NoGround { why: "Not in the recording · $date" } }
+            return Ground { box, is_front: false }
+        }
+        .Army(own) => own
+    }
+    let kinds = frame.column(.OrdersGroups, "is_army_group") catch { record.Invalid { why } => fail not_recorded("OrdersGroups", frame.hour, why) }
+    let .Some(at) = kinds.find(id) else { fail NoGround { why: "Dissolved · $date" } }
+    let armies: Vec<u64> = [id]
+    if kinds.number(at) != 0 {
+        let children = frame.column(.ArmyGroupMembers, "child") catch { record.Invalid { why } => fail not_recorded("ArmyGroupMembers", frame.hour, why) }
+        for row in 0..children.len() { if group_of(children.keys()[row]) == id { armies.push(children.number(row).to_u64()) } }
+    }
+    let members = frame.column(.OrdersGroupMembers, "unit") catch { record.Invalid { why } => fail not_recorded("OrdersGroupMembers", frame.hour, why) }
+    let units: Vec<u64> = []
+    for row in 0..members.len() { if armies.contains(group_of(members.keys()[row])) { units.push(members.number(row).to_u64()) } }
+    let .Some(box) = points_of(frame, land, units, false)? else { fail NoGround { why: "No divisions in ${name_of(frame, .OrdersGroups, at) ?? "army $id"} · $date" } }
+    Ground { box, is_front: false }
+}
+/// The name in a row, unless it has none. An empty one is told as it is.
+priv fn name_of(frame: record.derive.Frame, table: record.tables.Table, at: u64) -> Option<str> {
+    let names = frame.loose_column(table, "name") catch { record.Invalid { .. } => return .None }
+    let read = try names.nested<record.rows.Recorded<Option<Vec<u8>>>>(at)
+    if read is .Ok(.Value(.Some(name))) { .Some(std.text.from_utf8_lossy(name)) } else { .None }
+}
+priv fn ground_in(frame: record.derive.Frame, camera: settings.export.CameraSpec, land: Land, mut room: Room) -> Ground fails { NoGround } {
+    if !(camera.follow is .Unit) { return land_in(frame, camera, land, mut room)? }
+    let .Some(unit) = camera.unit else { fail NoGround { why: settings.export.CHOOSE_A_UNIT.clone() } }
+    unit_in(frame, unit, land)?
+}
+
+/// Which run answers for an hour, or why none does.
+priv fn run_of(line: record.hour.Line, hour: i32) -> record.file.RunHour fails { NoGround } {
+    match line.place(hour) {
+        .At(at) => at
+        .Gap(gap) => fail NoGround { why: "Not recorded · ${value.date.format_date_time(hour)} · ${gap.reason}" }
+        .Outside { .. } | .Beyond { .. } => fail NoGround { why: "Not recorded · ${value.date.format_date_time(hour)} · hour was not recorded" }
+    }
+}
+/// The slot of the country that has the camera's tag at an hour, if one has. Several with it are refused.
+priv fn slot_of(frame: record.derive.Frame, tag: str) -> Option<u32> fails { NoGround } {
+    let slots = frame.column(.Countries, "canonical_slot") catch { record.Invalid { .. } => return .None }
+    let tags = frame.loose_column(.Countries, "tag") catch { record.Invalid { .. } => return .None }
+    let wanted = std.bytes.of_str(tag)
+    let found: Option<u32> = .None
+    for at in 0..slots.len() {
+        if tags.bytes(at) != wanted.view_of() { continue }
+        let slot = slots.number(at).to_u32()
+        if found is .Some(own) && own != slot { fail NoGround { why: "$tag names more than one country · ${value.date.format_date_time(frame.hour)}", is_final: true } }
+        found = .Some(slot)
+    }
+    found
+}
+/// Whether the camera still has to find out whom its tag means.
+priv fn is_unbound(camera: settings.export.CameraSpec) -> bool { camera.country_slot is .None && !(camera.follow is .Unit) }
+
+/// The ground of a country, of its front or of a unit at an hour, for `app map --frame` and for a film that follows. Then `map.view.fit_ground` with `FOLLOW_MARGIN`.
+///
+/// `camera`: what is followed (`country_slot`, or `country` by its tag at that hour; `unit`). `land`: `map.input.land_provinces`, once for all hours of a film.
+///
+/// ```blood
+/// let land = map.input.land_provinces(world)?
+/// let ground = ground_at(on, line, hour, settings.export.CameraSpec { follow: .Front, country: .Some("GER"), ..settings.export.CameraSpec.new() }, land)?
+/// let place = map.view.fit_ground(basis.size(), defines, ground.box, size, FOLLOW_MARGIN)
+/// ```
+///
+/// 1 to 3 ms, for it reads the provinces of the hour from the file: never in a frame.
+pub fn ground_at(on: record.file.Recording, line: record.hour.Line, hour: i32, camera: settings.export.CameraSpec, land: [map.input.LandProvince]) -> Ground needs { record.file.Reading, std.tasks.Tasks } fails { NoGround } {
+    let at = run_of(line, hour)?
+    let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads_of(camera), at)
+    let own = camera.clone()
+    if is_unbound(camera) {
+        let .Some(tag) = camera.country else { fail NoGround { why: settings.export.CHOOSE_A_COUNTRY.clone(), is_final: true } }
+        own.country_slot = slot_of(frame, tag)?
+    }
+    let room = Room.new()
+    ground_in(frame, own, Land.of(land), mut room)?
+}
+pub const FOLLOW_MARGIN: f32 = 0.12f32
+
+/// From so many hours on the columns that following needs are held over the whole campaign first, 50 to 200 ms: then an hour is copied together and nothing of it unpacked.
+priv const HOURS_WORTH_HOLDING: u64 = 48
+/// The same for many hours of one film, side by side on all threads, in the order of `hours`, which rise. A camera that follows needs them all: it stands still over an hour without ground, and
+/// each of its places is the mean of those half a second before and behind. Size and zoom of the film are no part of it, so another size reads nothing again.
+///
+/// `camera`: `country_slot` or `unit` stands. A tag alone means the country that has it first in these hours, so ask for all hours of the film then; in the hours before that nobody has it.
+/// 1 to 3 ms of a thread for an hour, 0.2 where many are asked for: ask for the hours around the shown one first. When `stop` is asked fewer come back.
+pub fn grounds_at(on: record.file.Recording, line: record.hour.Line, hours: [i32], camera: settings.export.CameraSpec, land: [map.input.LandProvince], stop: record.write.Stop) -> Vec<Result<Ground, NoGround>> needs { record.file.Reading, std.tasks.Tasks } {
+    let own = camera.clone()
+    let reads = reads_of(camera)
+    let kept = record.hour.Kept.nothing()
+    if hours.len() >= HOURS_WORTH_HOLDING { kept.keep(on, columns_of(reads)) }
+    let (before, out): (u64, Vec<Result<Ground, NoGround>>) = (0, Vec.with_capacity(hours.len()))
+    if is_unbound(camera) {
+        let bound = try bind(on, line, kept, hours, camera, stop)
+        match bound {
+            .Ok(found) => {
+                own.country_slot = found.slot
+                before = found.at
+            }
+            // Nobody can say whom the film follows, so it has no ground at all.
+            .Err(refused) => {
+                for _ in hours { out.push(.Err(refused.clone())) }
+                return out
+            }
+        }
+    }
+    let ground = Land.of(land)
+    let pieces = pieces_of(hours.len(), std.tasks.Tasks.width())
+    let made = std.tasks.par_map_dynamic(pieces, 1) { piece => walk(on, line, kept, hours[piece.first..piece.last], piece.first, before, own, reads, ground, stop) }
+    let next: u64 = 0
+    for piece in move made {
+        let count = piece.len()
+        out.append_move(piece)
+        if count < pieces[next].last - pieces[next].first { return out }
+        next += 1
+    }
+    out
+}
+/// Places in a list, the last one not among them.
+@derive(Copy)
+priv struct Piece { first: u64, last: u64 }
+/// Several pieces for each thread, because hours of war take longer than others.
+priv fn pieces_of(count: u64, threads: u64) -> Vec<Piece> {
+    let pieces = std.num.min(count, threads * 4)
+    [Piece { first: count * at / pieces, last: count * (at + 1) / pieces } for at in 0..pieces]
+}
+priv fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
+    let out: Vec<record.file.Column> = []
+    for wanted in record.derive.gathered(reads) { for number in 0..64u16 { if wanted.mask >> number & 1 == 1 { out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(number) }) } } }
+    out
+}
+@derive(Copy)
+priv struct Bound { at: u64, slot: Option<u32> }
+/// The first of the hours in which a country has the camera's tag, by its place in the list.
+priv fn bind(on: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, hours: [i32], camera: settings.export.CameraSpec, stop: record.write.Stop) -> Bound needs { record.file.Reading, std.tasks.Tasks } fails { NoGround } {
+    let .Some(tag) = camera.country else { fail NoGround { why: settings.export.CHOOSE_A_COUNTRY.clone(), is_final: true } }
+    let (held, run): (record.hour.Held, Option<u32>) = (record.hour.Held.NEVER, .None)
+    for at in 0..hours.len() {
+        if stop.is_asked() { break }
+        let .At(place) = line.place(hours[at]) else { continue }
+        // The same countries as an hour before have the same tags.
+        if run == .Some(place.run) && held.holds(hours[at]) { continue }
+        let (frame, stays) = record.derive.read_frame(on, kept, TAG_READS, place)
+        held = stays
+        run = .Some(place.run)
+        if slot_of(frame, tag)? is .Some(slot) { return Bound { at, slot: .Some(slot) } }
+    }
+    Bound { at: hours.len(), slot: .None }
+}
+/// Hour after hour. `first`: the place of the first in the list, `before`: the place from which on the camera's tag means somebody.
+priv fn walk(on: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, hours: [i32], first: u64, before: u64, camera: settings.export.CameraSpec, reads: [record.derive.Reads], land: Land, stop: record.write.Stop) -> Vec<Result<Ground, NoGround>> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<Result<Ground, NoGround>> = Vec.with_capacity(hours.len())
+    let unknown = camera.clone()
+    unknown.country_slot = .None
+    let room = Room.new()
+    let (held, run, last): (record.hour.Held, Option<u32>, Option<Ground>) = (record.hour.Held.NEVER, .None, .None)
+    for at in 0..hours.len() {
+        if stop.is_asked() { return out }
+        let is_known = first + at >= before
+        let placed = try run_of(line, hours[at])
+        match placed {
+            .Err(refused) => out.push(.Err(refused.clone()))
+            .Ok(place) => {
+                // Nothing that decides about it is other than an hour before. A refusal has the date in it, so that is made anew.
+                if is_known && run == .Some(place.run) && held.holds(hours[at]) && last is .Some(ground) {
+                    out.push(.Ok(ground))
+                    continue
+                }
+                let (frame, stays) = record.derive.read_frame(on, kept, reads, place)
+                let made = if is_known { try ground_in(frame, camera, land, mut room) } else { try ground_in(frame, unknown, land, mut room) }
+                last = if made is .Ok(ground) { .Some(ground) } else { .None }
+                held = stays
+                run = .Some(place.run)
+                out.push(made)
+            }
+        }
+    }
+    out
+}
+
+// The way of the camera over all of it.
+
+/// Half a second before and behind each hour are taken together.
+priv const SMOOTH_SECONDS: f64 = 0.5
+const NEVER_SEEN: str = "The followed target is not in the recording anywhere in this range"
+/// The hours that a film shows, each once and rising, with the ground of those that were read. Hours that nobody has asked for yet are none; `Followed.lacks` names them.
+struct Followed {
+    hours: Vec<i32>
+    seen: Vec<Option<Result<Ground, NoGround>>>
+    /// How many places before and behind each one count.
+    radius: u64
+    /// How many were read.
+    count: u64
+    /// From where a frame of this size sees the ground of each hour, for those that were asked. Another size makes them anew.
+    size: [u32; 2]
+    fits: Vec<Option<settings.map.Place>>
+}
+fn Followed.of(schedule: Schedule) -> Followed {
+    let pace = if schedule.is_still() { 1.0 } else { schedule.fps.to_f64().min(schedule.hours_per_second) }
+    let followed = Followed { hours: hours_shown(schedule), seen: [], radius: (SMOOTH_SECONDS * pace).round().max(1.0).to_u64(), count: 0, size: [0, 0], fits: [] }
+    followed.forget()
+    followed
+}
+priv fn hours_shown(schedule: Schedule) -> Vec<i32> {
+    let hours: Vec<i32> = []
+    if !schedule.is_still() && schedule.hours_per_second <= schedule.fps.to_f64() {
+        // Every hour has a picture, and most have many.
+        for own in schedule.stretches { for hour in own.first..=own.last { hours.push(hour) } }
+        return hours
+    }
+    let cursor = schedule.begin()
+    while cursor.next(schedule) is .Some(frame) { if frame.shows is .Hour { hour, .. } && (hours.is_empty() || hours[hours.len() - 1] < hour) { hours.push(hour) } }
+    hours
+}
+/// Somebody else is followed.
+fn Followed.forget(mut followed: Followed) {
+    followed.count = 0
+    followed.seen.clear()
+    followed.fits.clear()
+    for _ in 0..followed.hours.len() {
+        followed.seen.push(.None)
+        followed.fits.push(.None)
+    }
+}
+/// The place of the hour that a picture shows: the last one that is not behind it, and the first where there is none.
+priv fn Followed.place_of(followed: Followed, hour: i32) -> u64 {
+    let (low, high) = (0u64, followed.hours.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if followed.hours[middle] <= hour { low = middle + 1 } else { high = middle }
+    }
+    low.saturating_sub(1)
+}
+fn Followed.take(mut followed: Followed, hours: [i32], move seen: Vec<Result<Ground, NoGround>>) {
+    let next: u64 = 0
+    for own in move seen {
+        if next >= hours.len() { return }
+        let at = followed.place_of(hours[next])
+        next += 1
+        if at >= followed.hours.len() || followed.hours[at] != hours[next - 1] { continue }
+        if followed.seen[at] is .None { followed.count += 1 }
+        followed.seen[at] = .Some(own)
+        followed.fits[at] = .None
+    }
+}
+fn Followed.is_whole(followed: Followed) -> bool { followed.count == followed.hours.len() }
+/// The next hours to be read, at most so many: from the shown one on, then those before it, for a film goes that way.
+fn Followed.lacks(followed: Followed, hour: i32, most: u64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if followed.is_whole() || followed.hours.is_empty() { return out }
+    let from = followed.place_of(hour).saturating_sub(followed.radius)
+    let at = from
+    while at < followed.hours.len() && out.len() < most {
+        if followed.seen[at] is .None { out.push(followed.hours[at]) }
+        at += 1
+    }
+    at = from
+    while at > 0 && out.len() < most {
+        at -= 1
+        if followed.seen[at] is .None { out.push(followed.hours[at]) }
+    }
+    out.sort()
+    out
+}
+/// What is known of the ground at a place in the list.
+enum Target { Unread, Never, At(u64) }
+fn Followed.target(followed: Followed, at: u64) -> Target {
+    if followed.seen[at] is .None { return .Unread }
+    if followed.seen[at] is .Some(.Ok(_)) { .At(at) } else { .Never }
+}
+/// What the camera sees at an hour without ground: what it saw before, and at the beginning the first ground that comes.
+fn Followed.held_target(followed: Followed, place: u64) -> Target {
+    let at = place
+    while at > 0 {
+        at -= 1
+        let own = followed.target(at)
+        if !(own is .Never) { return own }
+    }
+    for next in place + 1..followed.hours.len() {
+        let own = followed.target(next)
+        if !(own is .Never) { return own }
+    }
+    .Never
+}
+/// From where the ground of a place in the list is seen.
+priv fn Followed.fit(mut followed: Followed, at: u64, basis: map.world.Basis) -> settings.map.Place needs { sys.maths.C } {
+    if followed.fits[at] is .Some(place) { return place }
+    let box: [f32; 4] = if followed.seen[at] is .Some(.Ok(ground)) { ground.box } else { [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+    let placed = map.view.fit_ground(basis.size(), basis.camera, box, followed.size, FOLLOW_MARGIN)
+    let place = settings.map.Place { x: placed.center[0], z: placed.center[1], height: placed.height }
+    followed.fits[at] = .Some(place)
+    place
+}
+/// How the camera follows: `Unread`: its ground is not all there yet. `Never`: whom it follows is nowhere in this film.
+@derive(Copy)
+enum FollowPlace { Unread, Never, At(settings.map.Place) }
+/// Where it stands at an hour: the mean of the places that show the ground of the hours around it. `zoom`: the user's own. 1 us, and 10 for each hour that comes in new.
+fn Followed.at(mut followed: Followed, hour: i32, zoom: f32, basis: map.world.Basis, size: [u32; 2]) -> FollowPlace needs { sys.maths.C, sys.maths.C64 } {
+    if followed.hours.is_empty() { return .Never }
+    if followed.size != size {
+        followed.size = size
+        for at in 0..followed.fits.len() { followed.fits[at] = .None }
+    }
+    let middle = followed.place_of(hour)
+    let (first, last) = (middle.saturating_sub(followed.radius), std.num.min(middle + followed.radius + 1, followed.hours.len()))
+    let (x, z, height): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let before: Option<u64> = .None
+    for at in first..last {
+        let target = followed.target(at)
+        if target is .Never { target = if before is .Some(own) { Target.At(own) } else { followed.held_target(at) } }
+        let own = match target {
+            .Unread => return .Unread
+            .Never => return .Never
+            .At(place) => place
+        }
+        before = .Some(own)
+        let place = followed.fit(own, basis)
+        x += place.x.to_f64()
+        z += place.z.to_f64()
+        height += height_log(place.height)
+    }
+    let (count, heights) = ((last - first).to_f64(), basis.camera.heights)
+    let mean = sys.maths.C64.exp(height / count).to_f32()
+    .At(settings.map.Place { x: (x / count).to_f32(), z: (z / count).to_f32(), height: (mean * zoom).clamp(heights[0], heights[1]) })
+}
+/// Why nothing can be followed, once all of it was read.
+fn Followed.refusal(followed: Followed) -> str {
+    for own in followed.seen { if own is .Some(.Err(refused)) && refused.is_final { return refused.why.clone() } }
+    NEVER_SEEN
+}
+
+/// The stretches of the dialog's line: where the camera sees a front, and where it stands still because it has nothing to see. Texts, so when more was read.
+fn Followed.bands(followed: Followed) -> Vec<app.dialogs.FollowBand> {
+    let (fronts, held): (Vec<app.dialogs.FollowBand>, Vec<app.dialogs.FollowBand>) = ([], [])
+    let (front, still): (Option<u64>, Option<u64>) = (.None, .None)
+    for at in 0..followed.hours.len() {
+        let hour = followed.hours[at]
+        let .Some(read) = followed.seen[at] else {
+            front = .None
+            still = .None
+            continue
+        }
+        if read is .Ok(ground) {
+            still = .None
+            if !ground.is_front {
+                front = .None
+                continue
+            }
+            if front is .None {
+                front = .Some(at)
+                fronts.push(app.dialogs.FollowBand { first: hour, last: hour, kind: .Front, said: "" })
+            }
+            let own = fronts.len() - 1
+            fronts[own].last = hour
+            continue
+        }
+        front = .None
+        if read is .Err(refused) {
+            let own = held.len()
+            if still is .Some(_) && own > 0 && held[own - 1].said == refused.why { held[own - 1].last = hour } else {
+                held.push(app.dialogs.FollowBand { first: hour, last: hour, kind: .Held, said: refused.why.clone() })
+                still = .Some(at)
+            }
+        }
+    }
+    for band in mut fronts { band.said = "Front · ${value.date.format_date_time(band.first)} to ${value.date.format_date_time(band.last)}" }
+    fronts.append_move(held)
+    fronts
+}
+
+// The armies and divisions to choose from.
+
+priv const UNIT_SAMPLES: i32 = 160
+priv const UNIT_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Divisions, columns: "logical_owner" }
+    record.derive.Reads { table: .OrdersGroups, columns: "country" }
+]
+priv const NAME_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .OrdersGroups, columns: "leader name" }
+    record.derive.Reads { table: .DivisionStatus, columns: "name" }
+    record.derive.Reads { table: .UnitLeaders, columns: "character_id" }
+    record.derive.Reads { table: .Characters, columns: "name" }
+]
+/// The hours that are looked at: evenly over the range, with its last one.
+priv fn unit_hours(hours: game.time.Extent) -> Vec<i32> {
+    let step = std.num.max((hours.last - hours.first) / UNIT_SAMPLES, 1)
+    let out: Vec<i32> = []
+    let next = hours.first
+    while next < hours.last {
+        out.push(next)
+        next += step
+    }
+    out.push(hours.last)
+    out
+}
+/// Who was there at an hour, by number.
+priv struct Present { armies: Vec<u64>, divisions: Vec<u64> }
+/// The armies and divisions that a country has in these hours, for the dialog's choice: looked at in some 160 hours of the range, `ended` for those that are gone before its end.
+///
+/// 60 to 200 ms: `Errand.Units` does it, beside the frames. Fewer when `stop` is asked.
+pub fn units_of(on: record.file.Recording, line: record.hour.Line, hours: game.time.Extent, slot: u32, stop: record.write.Stop) -> Vec<app.dialogs.FollowUnit> needs { record.file.Reading, std.tasks.Tasks } {
+    let sampled = unit_hours(hours)
+    let kept = record.hour.Kept.nothing()
+    let present = std.tasks.par_map_dynamic(sampled, 1) { hour => if stop.is_asked() { Present { armies: [], divisions: [] } } else { present_at(on, line, kept, hour, slot) } }
+    // What is told of a unit is what the last hour with it says.
+    let (armies, divisions): (std.BTreeMap<u64, u64>, std.BTreeMap<u64, u64>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    for at in 0..present.len() {
+        for id in present[at].armies { armies.insert(id, at) }
+        for id in present[at].divisions { divisions.insert(id, at) }
+    }
+    let last: Vec<Present> = [Present { armies: [], divisions: [] } for _ in sampled]
+    armies.for_each { id, at => last[at].armies.push(id) }
+    divisions.for_each { id, at => last[at].divisions.push(id) }
+    let places = [at for at in 0..last.len() if !last[at].armies.is_empty() || !last[at].divisions.is_empty()]
+    let named = std.tasks.par_map_dynamic(places, 1) { at => named_at(on, line, kept, sampled[at], last[at], sampled[sampled.len() - 1]) }
+    let (of_armies, of_divisions): (Vec<(u64, app.dialogs.FollowUnit)>, Vec<(u64, app.dialogs.FollowUnit)>) = ([], [])
+    for one in move named { for (id, unit) in move one { if unit.unit is .Army(_) { of_armies.push((id, unit)) } else { of_divisions.push((id, unit)) } } }
+    of_armies.sort_by { a, b => a.0.cmp(b.0) }
+    of_divisions.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<app.dialogs.FollowUnit> = Vec.with_capacity(of_armies.len() + of_divisions.len())
+    for (_, unit) in move of_armies { out.push(unit) }
+    for (_, unit) in move of_divisions { out.push(unit) }
+    out
+}
+priv fn present_at(on: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, hour: i32, slot: u32) -> Present needs { record.file.Reading, std.tasks.Tasks } {
+    let out = Present { armies: [], divisions: [] }
+    let .At(place) = line.place(hour) else { return out }
+    let (frame, _) = record.derive.read_frame(on, kept, UNIT_READS, place)
+    let links = links_of(frame) catch { NoGround { .. } => return out }
+    let armies = try frame.column(.OrdersGroups, "country")
+    if armies is .Ok(countries) { out.armies = owned_by(countries, links, slot) }
+    let divisions = try frame.column(.Divisions, "logical_owner")
+    if divisions is .Ok(owners) { out.divisions = owned_by(owners, links, slot) }
+    out
+}
+priv fn owned_by(owners: record.derive.Column, links: record.derive.Links, slot: u32) -> Vec<u64> {
+    let raws = links.raws_of(slot)
+    [owners.keys()[at].low for at in 0..owners.len() if raws.contains(owners.number(at).to_u32())]
+}
+/// Their names and commanders. `last`: the last hour that was looked at.
+priv fn named_at(on: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, hour: i32, units: Present, last: i32) -> Vec<(u64, app.dialogs.FollowUnit)> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<(u64, app.dialogs.FollowUnit)> = Vec.with_capacity(units.armies.len() + units.divisions.len())
+    let .At(place) = line.place(hour) else { return out }
+    let (frame, _) = record.derive.read_frame(on, kept, NAME_READS, place)
+    let ended: Option<str> = if hour < last { .Some("Not seen after ${value.date.format_date_time(hour)}") } else { .None }
+    for id in units.armies {
+        let at = place_in(frame, .OrdersGroups, id)
+        let name: Option<str> = if at is .Some(row) { name_of(frame, .OrdersGroups, row) } else { .None }
+        if name is .Some(own) && own.is_empty() { name = .None }
+        out.push((id, app.dialogs.FollowUnit { unit: .Army(id), name: name ?? "Army $id", commander: commander_of(frame, at), ended: ended.clone() }))
+    }
+    for id in units.divisions {
+        let at = place_in(frame, .DivisionStatus, id)
+        let name: Option<str> = if at is .Some(row) { name_of(frame, .DivisionStatus, row) } else { .None }
+        if name is .Some(own) && own.is_empty() { name = .None }
+        out.push((id, app.dialogs.FollowUnit { unit: .Division(id), name: name ?? "Division $id", ended: ended.clone() }))
+    }
+    out
+}
+priv fn place_in(frame: record.derive.Frame, table: record.tables.Table, id: u64) -> Option<u64> {
+    if !frame.is_complete(table) { return .None }
+    let .Some(held) = frame.table(table) else { return .None }
+    held.place_of(record.file.Key { high: 0, low: id })
+}
+/// The name of the character that leads an army.
+priv fn commander_of(frame: record.derive.Frame, at: Option<u64>) -> Option<str> {
+    let row = at?
+    let leader = (frame.column(.OrdersGroups, "leader") catch { record.Invalid { .. } => return .None }).number(row).to_u64()
+    if leader > std.u32.MAX.to_u64() { return .None }
+    let leaders = frame.column(.UnitLeaders, "character_id") catch { record.Invalid { .. } => return .None }
+    // A leader that several references stand for has the character of the last.
+    let next = leaders.first_from((leader + 1) << 32)
+    if next == 0 || leaders.keys()[next - 1].low >> 32 != leader { return .None }
+    let names = frame.loose_column(.Characters, "name") catch { record.Invalid { .. } => return .None }
+    let place = names.find(leaders.number(next - 1).to_u32().to_u64())?
+    if names.bytes(place).is_empty() { .None } else { .Some(std.text.from_utf8_lossy(names.bytes(place))) }
+}

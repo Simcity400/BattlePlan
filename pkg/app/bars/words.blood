@@ -1,0 +1,134 @@
+/// Words and small rules of the bars that other parts of the app use as well, so that one thing is called the same everywhere.
+namespace app.bars
+
+pub const APP_NAME: str = "BattlePlan"
+pub const TRY_AGAIN: str = "Try Again"
+pub const DISMISS: str = "Dismiss"
+pub const CANCEL: str = "Cancel"
+pub const RESET: str = "Reset"
+pub const COPY_DETAILS: str = "Copy Details"
+pub const CAMPAIGN_MAP: str = "Campaign Map"
+pub const NAVAL_SIMULATOR: str = "Naval Simulator"
+pub const ANALYTICS: str = "Analytics"
+pub const LIBRARY: str = "Archive"
+pub const SETTINGS: str = "Settings"
+pub const NOTICES: str = "Notices"
+pub const BRANCHES: str = "Branches"
+pub const COUNTRIES: str = "Countries"
+pub const PAGE_ACTIONS: str = "Page Actions"
+pub const RECORDING_DETAILS: str = "Recording Details"
+pub const RECORDING_GAPS: str = "Recording Gaps"
+pub const UNCERTAIN_HOURS: str = "Uncertain Hours"
+pub const LOADED_A_SAVE: str = "Loaded A Save"
+pub const TIMELINE: str = "Campaign Timeline"
+pub const GO_TO_DATE: str = "Go To Date"
+pub const ZOOM_IN: str = "Zoom In"
+pub const ZOOM_OUT: str = "Zoom Out"
+pub const PLAY: str = "Play"
+pub const PAUSE: str = "Pause"
+pub const PLAY_AGAIN: str = "Play From Start"
+pub const SPEED: str = "Playback Speed"
+pub const SAVE_OPTIONS: str = "Save Options"
+pub const NOT_AT_THIS_DATE: str = "Not at this date"
+pub const OPEN_RECORDING: str = "Open A Recording"
+pub const OPEN_FOLDER_SETTINGS: str = "Open Folder Settings"
+pub const REMOVE_FROM_LIST: str = "Remove From List"
+pub const MAP_SETTINGS: str = "Map Settings"
+pub const FOG_OF_WAR: str = "Fog Of War"
+pub const FULL_SCREEN: str = "Full Screen"
+pub const EXIT_FULL_SCREEN: str = "Exit Full Screen"
+/// The page that is shown while no campaign is open.
+pub const NO_CAMPAIGN: str = "Welcome To BattlePlan"
+pub const OPEN_REPLAY: str = "Open A Replay"
+pub const RECORD_CAMPAIGN: str = "Record Campaign"
+/// What can be done with the layout of a page.
+pub const EDIT: str = "Edit Layout"
+pub const ADD_WIDGET: str = "Add Widget"
+pub const ADD_PAGE: str = "Add Page"
+pub const RENAME_PAGE: str = "Rename Page"
+pub const RESET_LAYOUT: str = "Reset Layout"
+pub const DISCARD: str = "Discard"
+pub const DONE: str = "Done"
+pub const SAVE_LAYOUT: str = "Save Layout"
+pub const SAVE_AS_PAGE: str = "Save As A New Page"
+pub const EXPORT_PAGE: str = "Export Page"
+pub const EXPORTING: str = "Exporting"
+const MORE_TOOLS: str = "More Map Tools"
+const MUTE: str = "Mute Map Audio"
+const UNMUTE: str = "Unmute Map Audio"
+const POP_OUT: str = "Pop Out Map"
+const CHOOSE_COUNTRY: str = "Choose Country"
+
+/// The name of a part of the settings.
+pub fn section_label(section: settings.app.Section) -> str {
+    match section {
+        .Folders => "Folders"
+        .Appearance => "Appearance"
+        .Map(_) => "Map"
+        .Widgets => "Widgets"
+        .KeyBindings => "Key Bindings"
+        .About => "About & Data"
+    }
+}
+/// The icon of a page unless the user chose one: that of the kind of widgets that the page is about, or one for pages of his own.
+pub fn page_icon(page: settings.pages.PageId) -> draw.icons.Icon {
+    for own in PAGE_ICONS { if own.0 == page.text { return own.1 } }
+    .Layout
+}
+const PAGE_ICONS: [(str, draw.icons.Icon); 11] = [
+    ("overview", .Globe), ("country-overview", .Flag), ("politics", .Parliament), ("diplomacy", .Handshake), ("economy", .Factory), ("research", .Flask), ("army", .Helmet), ("air", .Plane), ("navy", .Anchor), ("occupation", .Shield),
+    ("intelligence", .Eye),
+]
+
+/// A way to look at the map: the button's word and icon. The place in the list is the number in `MapTool.Camera`.
+pub struct CameraWay { pub mode: settings.map.CameraMode, pub label: str, pub icon: draw.icons.Icon }
+pub const CAMERAS: [CameraWay; 3] = [
+    CameraWay { mode: .Map, label: "Map", icon: .Map },
+    CameraWay { mode: .Fly, label: "Fly", icon: .Plane },
+    CameraWay { mode: .Walk, label: "Walk", icon: .Walk },
+]
+
+/// The event that changes one setting: `with_settings(app, { mut own => own.sidebar.shown = false })`. Copies all settings, so only when somebody
+/// has done something.
+pub fn with_settings(app: settings.app.App, change: (mut settings.choices.Settings) -> ()) -> settings.app.AppEvent {
+    let next = app.settings().value().to_owned()
+    change(mut next)
+    .Settings(next)
+}
+/// What a campaign is called: the user's own name for it, or that of its file without the ending. Makes a text.
+pub fn campaign_name(app: settings.app.App, slot: settings.campaigns.Slot) -> str {
+    if slot.open_now() is .Some(open) && app.notes().value().of(open.recording.id) is .Some(notes) { if notes.name is .Some(name) { return name.clone() } }
+    file_name_of(slot)
+}
+/// The name of its file without the ending.
+fn file_name_of(slot: settings.campaigns.Slot) -> str {
+    if slot.path() is .Some(path) && path.stem() is .Some(stem) { return stem.to_owned() }
+    ""
+}
+/// What each history is called, at the places of `branches`: `Main Branches`, `Left Behind 3 Sep 1939`, `Separate From 1 Jan 1936`, with a
+/// number behind equal names. When the histories change.
+pub fn history_labels(branches: [settings.campaigns.Branch]) -> Vec<str> {
+    let names = [history_name(branch) for branch in branches]
+    let labels: Vec<str> = []
+    for at in 0..names.len() {
+        let (before, all): (u64, u64) = (0, 0)
+        for other in 0..names.len() {
+            if names[other] != names[at] { continue }
+            all += 1
+            if other < at { before += 1 }
+        }
+        labels.push(if all > 1 { "${names[at]} (${before + 1})" } else { names[at].clone() })
+    }
+    labels
+}
+fn history_name(branch: settings.campaigns.Branch) -> str {
+    if branch.main { return "Main Branches" }
+    if branch.fork is .Some(hour) { "Left Behind ${value.date.format_day(hour)}" } else { "Separate From ${value.date.format_day(branch.extent.first)}" }
+}
+/// The first `most` names, followed by a count of those left out.
+pub fn shown_names(names: [str], most: u64) -> Vec<str> {
+    let shown: Vec<str> = []
+    for at in 0..std.num.min(names.len(), most) { shown.push(names[at].clone()) }
+    if names.len() > most { shown.push(widget.core.more_label(names.len() - most)) }
+    shown
+}

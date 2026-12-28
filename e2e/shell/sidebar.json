@@ -1,0 +1,17 @@
+{
+ "about": "The sidebar hidden, back, narrower, and its search",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  {"keep": "shown"},
+  ["app", "click", "Hide Sidebar"],
+  {"keep": "hidden"},
+  ["app", "click", "Show Sidebar"],
+  ["app", "settings", "--set", "sidebar.width=400"],
+  {"keep": "wide", "against": "shown"},
+  ["app", "click", "Archive"],
+  {"keep": "archive"}
+ ]
+}

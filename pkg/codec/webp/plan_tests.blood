@@ -1,0 +1,46 @@
+namespace codec.webp
+
+/// A film of 40 x 24 pixels that begins with one opaque colour, the first picture already stored.
+priv fn begun(planes: Planes) -> (Canvas, Vec<u8>) fails { codec.Refused } {
+    let grey = Vec.filled(40 * 24 * 4, 100u8)
+    for i in 0..40 * 24u64 { grey[i * 4 + 3] = 255 }
+    let canvas = Canvas.new(40, 24, 75.0f32)
+    let room = planes.clone()
+    assert store(mut canvas, grey, mut room)? == .Some(Patch { at: canvas.whole(), blend: false })
+    (move canvas, move grey)
+}
+
+priv fn store(mut canvas: Canvas, rgba: [u8], mut planes: Planes) -> Option<Patch> fails { codec.Refused } {
+    let patch = canvas.look(rgba)?
+    if patch is .Some(patch) { canvas.fill(rgba, patch, mut planes) }
+    patch
+}
+
+priv fn paint(mut rgba: [u8], x: u64, y: u64, colour: u32) { std.bytes.store_u32_le_slice(mut rgba, (y * 40 + x) * 4, colour) }
+
+test "a picture that looks the same is not stored, also when small changes add up" {
+    let planes = Planes.new()
+    let (canvas, picture) = begun(planes)?
+    // At quality 75 five steps can't be seen. They count from the picture that was stored.
+    for step in [103u8, 105, 105] {
+        picture[(5 * 40 + 7) * 4] = step
+        assert store(mut canvas, picture, mut planes)? is .None
+    }
+    picture[(5 * 40 + 7) * 4] = 106
+    assert store(mut canvas, picture, mut planes)? == .Some(Patch { at: Rect { x: 6, y: 4, width: 2, height: 2 }, blend: true })
+}
+
+test "blocks inside a patch that look the same are left out, never the first one" {
+    let planes = Planes.new()
+    let (canvas, picture) = begun(planes)?
+    for (x, y) in [(0u64, 0u64), (39, 23)] { paint(mut picture, x, y, 0xff00_00ff) }
+    // Too little to be seen: the block that is left out keeps the mean colour of the picture before.
+    paint(mut picture, 17, 9, 0xff64_6465)
+    assert store(mut canvas, picture, mut planes)?.is_some()
+    assert planes.sheer && planes.width == 40 && planes.height == 24
+    let shows = [planes.a[i / 5 * 8 * 40 + i % 5 * 8] == 255 for i in 0..15u64]
+    // The first row and the first column are never left out, and the last block changed.
+    assert shows == [true, true, true, true, true, true, false, false, false, false, true, false, false, false, true]
+    assert planes.y[9 * 40 + 17] == luma_of(0x0064_6464) && planes.a[9 * 40 + 17] == 0
+    assert canvas.shown[(9 * 40 + 17) * 4] == 101
+}

@@ -1,0 +1,93 @@
+/// What holds for a table whatever its rows are.
+namespace record.tables
+
+/// The table with this number, if this build knows it.
+pub fn Table.of(id: u16) -> Option<Table> { if id.to_u64() < TABLE_COUNT { .Some(std.arena.Ordinal.of(id.to_u64())) } else { .None } }
+
+pub fn Table.id(table: Table) -> u16 { std.arena.Ordinal.index(table).to_u16() }
+
+/// As the recording writes it, for example "DivisionEquipment".
+pub fn Table.name(table: Table) -> str { record.file.TABLE_NAMES[std.arena.Ordinal.index(table)].clone() }
+
+/// The place of a column in the table, as in `Table.columns`.
+pub fn Table.column_place(table: Table, name: str) -> Option<u64> {
+    // By a name of its own: an element that goes straight into a function takes the whole list along.
+    let words = COLUMN_NAMES[std.arena.Ordinal.index(table)]
+    place_among(words, name)
+}
+/// What the column at a place holds, `.None` behind the last.
+pub fn Table.column_kind(table: Table, at: u64) -> Option<record.file.ColumnKind> {
+    let letters = COLUMN_KINDS[std.arena.Ordinal.index(table)]
+    kind_among(letters, at)
+}
+priv fn kind_among(letters: str, at: u64) -> Option<record.file.ColumnKind> { if at >= letters.len() { .None } else if letters.byte(at) == 'n' { .Some(.Number) } else { .Some(.Bytes) } }
+/// How many columns the table has.
+pub fn Table.column_count(table: Table) -> u64 {
+    let words = COLUMN_NAMES[std.arena.Ordinal.index(table)]
+    count_of(words)
+}
+/// The place of a word in a list with a space between two. It goes by bytes, so that the compiler works it out for a constant without
+/// making a program of it.
+priv fn place_among(words: str, wanted: str) -> Option<u64> {
+    let (at, place): (u64, u64) = (0, 0)
+    while at < words.len() {
+        let same: u64 = 0
+        while at + same < words.len() && same < wanted.len() && words.byte(at + same) == wanted.byte(same) { same += 1 }
+        let end = at + same
+        if same == wanted.len() && same > 0 && (end == words.len() || words.byte(end) == ' ') { return .Some(place) }
+        while end < words.len() && words.byte(end) != ' ' { end += 1 }
+        at = end + 1
+        place += 1
+    }
+    .None
+}
+priv fn count_of(words: str) -> u64 {
+    if words.len() == 0 { return 0 }
+    let count: u64 = 1
+    for at in 0..words.len() { if words.byte(at) == ' ' { count += 1 } }
+    count
+}
+
+/// "division equipment", for sentences that people read.
+pub fn Table.words(table: Table) -> str {
+    let name = Table.name(table)
+    // The names are ASCII, so each byte is a letter.
+    let words = std.bytes.Bytes.with_capacity(name.len() + 8)
+    for at in 0..name.len() {
+        let letter = name.byte(at)
+        let before = if at == 0 { 0u8 } else { name.byte(at - 1) }
+        let after = if at + 1 == name.len() { 0u8 } else { name.byte(at + 1) }
+        let starts = is_upper(letter) && (is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(after)))
+        if starts || (is_digit(letter) && (is_upper(before) || is_lower(before))) { words.push_byte(' ') }
+        words.push_byte(if is_upper(letter) { letter + 32 } else { letter })
+    }
+    words.to_str() catch { std.Malformed { .. } => name }
+}
+
+/// "hit points of divisions"
+pub fn Table.field_words(table: Table, field: str) -> str { "${field.replace("_", " ")} of ${Table.words(table)}" }
+
+priv fn is_upper(letter: u8) -> bool { letter >= 'A' && letter <= 'Z' }
+priv fn is_lower(letter: u8) -> bool { letter >= 'a' && letter <= 'z' }
+priv fn is_digit(letter: u8) -> bool { letter >= '0' && letter <= '9' }
+
+/// Worked out from other tables by the recorder. The rest is read from the game.
+pub fn Table.is_derived(table: Table) -> bool {
+    let id = Table.id(table)
+    (id >= 422 && id <= 514) || id == 518 || (id >= 526 && id <= 528) || id == 531 || id == 532
+}
+
+/// Rows that are only ever added, each with the hour it came. The rows of any other table are a state that changes.
+pub fn Table.is_log(table: Table) -> bool {
+    table is .CombatLogBattleModifiers | .OperationCompletions | .PeaceSettlements | .LandCombatResults | .LandCombatResultObservers
+        | .DestroyedDivisions | .NavalResultSources | .AirLossEvents | .BuildingBombingDamage | .NuclearStrikes | .MarketEvents
+        | .VariantChanges | .DivisionEvents | .LeaderBattles | .LeaderTraitGains | .LeaderCommands | .PowerSpendDays
+        | .PowerSpendPayments | .PowerSpendGains
+}
+
+/// Recordings of format 1 do not name these six, because nobody read them then. They answer "not recorded", as they do
+/// in the later formats, never "not in this session".
+pub fn Table.unknown_to_format_1(table: Table) -> bool {
+    table is .ProductionLineConversions | .SubunitDesigns | .ArmyGroupTotals | .TemperatureContent | .CountryEquipmentModules
+        | .EquipmentAvailability
+}

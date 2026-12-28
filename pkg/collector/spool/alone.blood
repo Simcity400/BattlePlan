@@ -1,0 +1,48 @@
+/// For a program that plays a recorded day: the writer on the caller's own thread, without the core, its queue and its witness. The DLL never comes here.
+namespace collector.spool
+
+/// What it may use beside the slots.
+pub bundle Alone = { record.file.Reading, sys.files.Native, std.sys.Clock, collector.slots.Native }
+
+/// Begins a session in a folder that holds no other one, with nothing to go on from.
+pub fn open_alone(folder: str, session: record.records.Session) needs { Alone } fails { collector.core.Failure } {
+    let history = History.of(sys.files.join(folder, "replays"), session, [], { _ => true })?
+    let writer = Writer.new(folder, session, move history)
+    if WRITER.open(move writer) is .Some(refused) {
+        refused.close()
+        fail collector.core.Failure { why: "no memory for the writer of the recording" }
+    }
+}
+/// Writes an hour as `write` does, and answers whether the files have it. No time stands in it, so that two plays of one day write the same bytes.
+pub fn write_alone(move hour: Hour) -> bool needs { Alone } {
+    hour.given.metrics.total_ns = 1
+    for at in 0..hour.given.metrics.table_ns.len() { if hour.given.metrics.table_ns[at] != 0 { hour.given.metrics.table_ns[at] = 1 } }
+    let head = hour.head.clone()
+    let .Some(parked) = Hour.park(move hour) else { return false }
+    let nobody = record.identity.Roster.empty()
+    let taken = Taken { head: move head, hour: parked, near: [], verification: .Some(.Verified { launcher: nobody.clone(), memory: nobody.clone() }) }
+    let held = WRITER.take() catch { _ => return false }
+    let is_written = write_here(mut held.value, move taken)
+    WRITER.give_back(move held)
+    is_written
+}
+priv fn write_here(mut writer: Writer, move taken: Taken) -> bool needs { Alone } {
+    let given: Option<Taken> = .Some(move taken)
+    let placed = writer.place(mut given)
+    let is_written = placed.goes_on && writer.write_placed().is_written
+    let _ = writer.turn()
+    is_written
+}
+/// The tables that were refused since the last time.
+pub fn refused_alone() -> Vec<record.tables.Table> needs { Alone } {
+    let held = WRITER.take() catch { _ => return [] }
+    let tables = held.value.take_news().tables.clone()
+    WRITER.give_back(move held)
+    tables
+}
+pub fn close_alone() -> bool needs { Alone } {
+    let .Some(writer) = WRITER.close() else { return false }
+    let is_whole = writer.finish([], [], [], 0, 0)
+    writer.close()
+    is_whole
+}

@@ -1,0 +1,272 @@
+/// Recordings in the native Linux game, one after the other. The hooks stand from before the game's `main` to its end (loading.blood), so a recording
+/// has nothing to place and nothing to take out: it begins to watch, and stops. C calls these steps (`apps/collector_linux/native/library.c`) as it does
+/// those of runtime.blood on Windows, and keeps what a trap must not lose.
+///
+/// **What a recording may find of the one before it: nothing.** On Windows the DLL leaves the game and takes all of it along. Here C waits at the end until no
+/// callback runs any more, and before the next recording until each thread has once been out of every hooked call, so that no call is seen with its beginning in one recording
+/// and its end in another. Then everything that C keeps is as it was at the load, but for the records of the game's threads and the marks' memory, which a
+/// hook may be using at any moment; and every number of `collector.slots`, but for two. After a trap nobody can say that, so then the game has no other recording.
+///
+/// **A family that a recording doesn't want** has its hooks in the game all the same. C asks none of its callbacks while it is refused.
+///
+/// **Events and locks are files here,** as `publish.games` says: `detach` and the recorder's cancel file are looked for ten times a second.
+namespace collector.core
+
+pub shareable extern service NativeCore {
+    /// The functions that the crossings lead to.
+    priv fn frames(mut out: collector.hook.Frames) = "core_native_frames"
+    /// Room for so many lines. 0 without memory.
+    priv fn lines(count: u32) -> u32 = "core_native_lines"
+    /// `caller` 0 is the way back.
+    priv fn line(line: u32, hook: u32, caller: u64, is_end: u32) = "core_native_line"
+    priv fn bind(hook: u32, original: u64) = "core_native_bind"
+    priv fn shell(hook: u32, order: ShellOrder, line: u32) = "core_native_shell"
+    /// How many words of the game the note of a hook takes along. 0 without a note.
+    priv fn takes(hook: u32) -> u32 = "core_native_takes"
+    priv fn take(hook: u32, which: u32, offset: i64) = "core_native_take"
+    /// A word to the recorder.
+    priv fn say(word: [u8]) = "core_native_say"
+    /// The folder of the session that comes next. It is known before anything can go wrong that its files should tell of. 0 without memory.
+    priv fn folder_is(folder: [u8]) -> u32 = "core_native_folder_is"
+    priv fn events_at(ready: [u8], done: [u8]) -> u32 = "core_native_events_at"
+    priv fn session_at(output: [u8], session: u64, process_start: u64) -> u32 = "core_native_session_at"
+    /// Opens a file and holds it for the session. Answers the system's refusal, or 0.
+    priv fn open(what: Held, path: [u8], empties: u32, adds: u32) -> u32 = "core_native_open"
+    /// Takes the lock on the campaign's folder. `BUSY` while somebody else has it.
+    priv fn claim(path: [u8]) -> u32 = "core_native_claim"
+    /// Sets every number of `collector.slots` to 0 but these two, and those of each thread.
+    priv fn forget_slots(kept: u32, also: u32) = "slots_forget"
+}
+/// `EWOULDBLOCK`
+priv const BUSY: u32 = 11
+/// The counter that hours and commands are stamped with counts in steps of 100 ns, as on Windows: `sync_now` (native/sync.h) and, in C, `QueryPerformanceCounter`
+/// (apps/collector_linux, system.c). The recorder names the same number in `collector.json` (`LINUX_TICKS`), and a session with another one is refused.
+priv const COUNTER_TICKS: u64 = 10_000_000
+
+/// What there is of us from the game's start to its end.
+priv struct Native { game: NativeGame, orders: Orders, session: str, detach: str, cancel: str }
+priv const NATIVE: collector.slots.Root<Native> = collector.slots.Root.at(.CollectorNative)
+
+/// The constructor's work. False when the game plays without us; then the recorder has been told why.
+pub fn load_library(library: i32) -> bool needs { Core, NativeCore, collector.hook.Linux, collector.slots.Native, std.sys.Fs, std.Unsafe } {
+    let frames = collector.hook.Frames { watch: 0, over_call: 0 }
+    NativeCore.frames(mut frames)
+    {
+        let game = load_native(library, frames)?
+        if !NATIVE.open(Native { game: move game, orders: Orders.new(), session: "", detach: "", cancel: "" }) { fail Failure { why: "no memory for the collector" } }
+    } catch {
+        Failure { why } => {
+            NativeCore.say(std.bytes.of_str(refused_word(why)))
+            return false
+        }
+    }
+    true
+}
+
+/// What the recorder has said. After `.Begin` the session's folder is known here and in C.
+pub fn hear(packet: [u8]) -> Order needs { NativeCore, collector.slots.Native } { taken(NATIVE.with { mut n => n.orders.hear(packet) }) }
+/// The session at hand is over.
+pub fn session_ended() -> Order needs { NativeCore, collector.slots.Native } { taken(NATIVE.with { mut n => n.orders.ended() }) }
+priv fn taken(move order: Option<Order>) -> Order needs { NativeCore, collector.slots.Native } {
+    let .Some(.Begin(folder)) = order else { return order ?? .Nothing }
+    let _ = NATIVE.with { mut n =>
+        n.session = folder.clone()
+        n.detach = ""
+        n.cancel = ""
+    }
+    let _ = NativeCore.folder_is(std.bytes.of_str(folder))
+    .Begin(folder.clone())
+}
+
+/// Whether the recorder, or another program, has asked for the end.
+pub fn is_called_off() -> bool needs { collector.slots.Native, std.sys.Fs } {
+    let (detach, cancel): (str, str) = NATIVE.with { mut n => (n.detach.clone(), n.cancel.clone()) } ?? ("", "")
+    is_there(detach) || is_there(cancel)
+}
+
+/// The number of this process and when it began, in ticks since the start of the computer, from its `/proc/self/stat`. The name in it may hold anything.
+fn process_facts(stat: [u8]) -> Option<(u32, u64)> {
+    let behind_name: u64 = 0
+    for i in 0..stat.len() { if stat[i] == ')' { behind_name = i + 1 } }
+    let pid = decimal(stat[..std.bytes.find_byte(stat, 0, stat.len(), ' ')])?
+    // The state is field 3 and follows the name; the beginning is field 22.
+    let at = behind_name
+    for _ in 3u64..22 {
+        at = std.bytes.find_byte(stat, at + 1, stat.len(), ' ')
+        if at >= stat.len() { return .None }
+    }
+    let began = decimal(stat[at + 1..std.bytes.find_byte(stat, at + 1, stat.len(), ' ')])?
+    if behind_name == 0 || pid > std.u32.MAX.to_u64() { return .None }
+    .Some((pid.to_u32(), began))
+}
+priv fn decimal(text: [u8]) -> Option<u64> {
+    // 20 digits may be too many for a u64.
+    if text.is_empty() || text.len() > 19 { return .None }
+    let number: u64 = 0
+    for digit in text {
+        if digit < '0' || digit > '9' { return .None }
+        number = number * 10 + (digit - '0').to_u64()
+    }
+    .Some(number)
+}
+
+priv fn open_native(what: Held, path: str, empties: bool, adds: bool) needs { NativeCore } fails { Failure } {
+    let refused = NativeCore.open(what, std.bytes.of_str(path), if empties { 1 } else { 0 }, if adds { 1 } else { 0 })
+    if refused != 0 { fail Failure { why: "$path can't be opened: ${linux_words(refused)}" } }
+}
+
+/// Reads and checks what the recorder has laid out. From here on C can tell how the session fares, whatever becomes of it.
+priv fn read_native_session(folder: str) -> Session needs { Win, Core, NativeCore, collector.slots.Native, std.sys.Fs } fails { Failure } {
+    let .Some((process, began)) = process_facts(read_file("/proc/self/stat", "process")?) else { fail Failure { why: "the system doesn't say when the game began" } }
+    let session = checked_session(folder, "$folder/collector-failure.bin", "$folder/bin/collector.json", process, began, COUNTER_TICKS)?
+    let config = session.config
+    let _ = NATIVE.with { mut n =>
+        n.detach = config.detach_event.clone()
+        n.cancel = config.cancel_file.clone()
+    }
+    let identity = session.start.identity
+    Core.session_is(identity.session)
+    if NativeCore.events_at(std.bytes.of_str(config.ready_event), std.bytes.of_str(config.done_event)) == 0 || NativeCore.session_at(std.bytes.of_str(config.output_dir), identity.session, identity.process_start) == 0 {
+        fail Failure { why: "no memory for the paths of the session" }
+    }
+    open_native(.Witness, "$folder/collector-failure.bin", false, false)?
+    open_native(.Detail, "${config.output_dir}/collector-failure-detail.json", true, false)?
+    if !stand([identity.witness()]) { fail Failure { why: "no memory for the failure witness" } }
+    let known = NATIVE.with { mut n => (n.game.identity, n.game.library) }
+    let .Some((game, library)) = known else { fail Failure { why: "the collector was not loaded with the game" } }
+    if game != session.start.exe { fail Failure { why: "collector config executable identity differs from running build" } }
+    if library != session.start.collector_sha256 { fail Failure { why: "collector DLL hash differs from session identity" } }
+    session
+}
+
+/// The recorder takes the replay folder back once this lock is gone.
+priv fn reserve_native(replay: str) needs { NativeCore, collector.slots.Native, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let until = std.sys.Clock.now() + 60_000_000_000
+    loop {
+        if is_called_off() { fail Failure { why: "recording cancelled while waiting for campaign output" } }
+        let refused = NativeCore.claim(std.bytes.of_str("$replay/finalize.lock"))
+        if refused == 0 { return }
+        if refused != BUSY || std.sys.Clock.now() > until { fail Failure { why: "campaign output is busy or unavailable: ${linux_words(refused)}" } }
+        pause(100)
+    }
+}
+
+/// What this build of the game withholds, as `find_sites` tells it on Windows. The places were found when the game began.
+priv fn native_build(session: Session) -> Build needs { Core, collector.slots.Native } fails { Failure } {
+    let found = NATIVE.with { mut n => n.game.status_build(.Some(session.start.game_version.clone())) }
+    let .Some(build) = found else { fail Failure { why: "the collector was not loaded with the game" } }
+    for one in build.withheld { step("site ${one.part}: ${one.reason}", .None) }
+    build
+}
+
+/// Everything up to the first hour, in the order of `prepare`.
+priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys.files.Native, NativeCore, std.Unsafe, std.mem.Arena } fails { Failure } {
+    let session = read_native_session(NATIVE.with { mut n => n.session.clone() } ?? "")?
+    if !write_early(session, "starting", .None, unchecked_build(session)) { fail Failure { why: "the status can't be written" } }
+    // Only ever added to, in one piece for each line, whichever thread writes it.
+    open_native(.Progress, "${session.config.output_dir}/progress", true, true)?
+    Core.progress_opened()
+    step("attach_started", .None)
+    let build = native_build(session)?
+    prepare_fault(session)?
+    if !KNOWN.open(Known { identity: session.start.identity, build: move build, frequency: COUNTER_TICKS, folder: session.config.output_dir.clone() }) || !LEFT_OUT.open([]) { fail Failure { why: "no memory for the runtime" } }
+    reserve_native(session.config.replay_dir)?
+    step("output_reserved", .None)
+    rehearse(.Runtime)
+    let opened = open_located(session)?
+    Core.recording_opened()
+    step("history_loaded", .None)
+    if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
+    Core.times_start()
+    Core.number_from(opened.first_event, opened.first_world)
+    session
+}
+
+/// Names the families that this session hears nothing of: those without a place in the native game, and those that it doesn't want.
+priv fn leave_families(session: Session, mut refusals: Vec<Refusal>) needs { Core, collector.slots.Native } fails { Failure } {
+    collector.slots.Slot.FamiliesUnheard.store(0)
+    collector.slots.Slot.FamiliesUnheardBehind.store(0)
+    for family in 0u32..Core.families() { if collector.capture.is_unheard(std.arena.Ordinal.of(family.to_u64()), session.start.mode) { leave_unheard(family.to_u64()) } }
+    // First what the recorder doesn't want, as on Windows: whether such a family has a place in this game is no news to anybody.
+    for family in 0u32..Core.families() {
+        if is_needless(family_name(family), session.config) { continue }
+        let reason = unwanted(family_name(family), collector.capture.is_unheard(std.arena.Ordinal.of(family.to_u64()), session.start.mode), session.config, session.start.mode)
+        if reason is .None { reason = deaf(family, family_name(family)) }
+        if reason is .Some(why) { keep_out(family, "construction", why, mut refusals)? }
+    }
+    let absent: Vec<NativeRefusal> = NATIVE.with { mut n => [NativeRefusal { family: one.family, stage: one.stage.clone(), cause: one.cause.clone() } for one in n.game.stand.refusals] } ?? []
+    // One that nobody asked for isn't missed, wherever its hooks are.
+    for one in absent { if !is_needless(family_name(one.family), session.config) { keep_out(one.family, one.stage, one.cause, mut refusals)? } }
+}
+
+/// From the recorder's files to a game that is watched.
+pub fn begin_native() -> bool needs { Win, Inside, codec.zstd.Library, sys.files.Native, NativeCore, std.Unsafe, std.mem.Arena } {
+    let refusals: Vec<Refusal> = []
+    {
+        let session = prepare_native()?
+        let left = try leave_families(session, mut refusals)
+        if !REFUSED.open(std.mem.take(mut refusals)) { fail Failure { why: "no memory for the hooks that stay out" } }
+        if left is .Err(problem) { fail Failure { why: problem.why.clone() } }
+        start_workers()
+        // No batch has ever run without its hook here.
+        Core.admit(1)
+        Core.watch(collector.capture.HOUR_AT)
+    } catch {
+        Failure { why } => {
+            step("installation_refused", .None)
+            Core.explain(STILL_RUNNING, std.bytes.of_str(why))
+            return false
+        }
+    }
+    true
+}
+
+/// Gives back what the capture keeps, once it has said what the last status tells of it (`keep_last_fields`). Nobody runs in Blood for this recording any more, but for this thread. The places stay
+/// known: the next recording has the same ones.
+pub fn release_native() -> bool needs { Core, Rehearsal, collector.raw.Comparing, collector.slots.Native, std.sys.Fs, collector.timing.Marking, collector.memory.Keeping, collector.workers.balance.Balances } {
+    rehearse(.Runtime)
+    collector.capture.close()
+    true
+}
+/// The last step, behind the last status.
+pub fn forget_native() needs { NativeCore, collector.slots.Native } {
+    KNOWN.close()
+    REFUSED.close()
+    LEFT_OUT.close()
+    LAST_FIELDS.close()
+    NativeCore.forget_slots(collector.slots.Slot.CollectorSites.number(), collector.slots.Slot.CollectorNative.number())
+}
+
+/// What a callback gets where the game stands, for C. Its form is that of `Given` in `linux.h`.
+@repr(C)
+pub struct NativeGiven { pub arguments: [u64; 8], pub registers: [u64; 16], pub stack: u64 }
+@derive(Copy, Eq)
+@repr(u32)
+pub enum NativeAnswer {
+    /// What a trap answers.
+    Refused
+    Here
+    ForAnother
+    Unread
+}
+/// The AT with this number has been reached.
+pub fn arrive_at(line: u32, hook: u32, registers: Registers, mut given: NativeGiven) -> NativeAnswer needs { engine.memory.Memory } {
+    match native_place(collector.timing.Hook.of(hook), line).arrive(registers) {
+        .Here(arrival) => {
+            given.arguments = arrival.call.arguments
+            given.registers = arrival.registers
+            given.stack = arrival.stack
+            .Here
+        }
+        .ForAnother => .ForAnother
+        .Unread => .Unread
+    }
+}
+/// The END with this number has been reached: what the function gives back.
+pub fn finish_at(line: u32, hook: u32, registers: Registers, mut result: u64) -> NativeAnswer needs { engine.memory.Memory } {
+    let hook = collector.timing.Hook.of(hook)
+    let call = Call.made(hook, registers.caller, [0; 8])
+    if !native_place(hook, line).finish(mut call, registers) { return .Unread }
+    result = call.result
+    .Here
+}

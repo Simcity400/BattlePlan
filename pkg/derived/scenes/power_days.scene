@@ -1,0 +1,55 @@
+# The daily gain and its costs over three days: a day is counted once, when it is over, whether its costs come in one hour or
+# change in the next.
+writers PowerLedger
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=100 streams=15
+CountryPowerDaily 9 epoch=1 day_hour=96 pp_gross_gain_raw=300 pp_cost_raw=40 pp_net_gain_raw=260 pp_realized_delta_raw=260 pp_sequence=4
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=96 pp_sequence=4 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+hour 120
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=120 streams=15
+CountryPowerChanges 9@64+10 epoch=1 hour=120 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=60 pp_net_gain_raw=240 pp_realized_delta_raw=240 pp_sequence=10 cp_gain_raw=5 cp_realized_delta_raw=2 cp_sequence=11
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=20 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+hour  # nothing new
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=121 streams=15
+unread CountryPowerDaily CountryPowerDailyCosts
+hour  # the same costs in another order: the items keep their amounts and get other places
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=122 streams=15
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=20 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+hour  # one cost more, so the sum does not agree with what the game took
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=123 streams=15
+CountryPowerDailyCosts 9@32+2 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=5 cause=3 site=1 identity=[a1 0c 00 00 01 0c 00]
+hour  # it agrees again
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=124 streams=15
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=65 pp_net_gain_raw=235 pp_realized_delta_raw=235 pp_sequence=10
+resume
+hour  # some of the costs went
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=125 streams=15
+CountryPowerDailyCosts 9@32+2 gone
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=60 pp_net_gain_raw=240 pp_realized_delta_raw=240 pp_sequence=10
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=126 streams=15
+CountryPowerDailyCosts 9@32+1 gone
+hour 144
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=144 streams=15
+hour  # a day without costs
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=145 streams=15
+CountryPowerChanges 9@64+20 epoch=1 hour=144 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 9 epoch=1 day_hour=144 pp_gross_gain_raw=300 pp_cost_raw=0 pp_net_gain_raw=300 pp_realized_delta_raw=300 pp_sequence=20
+CountryPowerDailyCosts 9@32+0 gone
+hour  # and then with one after all, a credit
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=146 streams=15
+CountryPowerDaily 9 epoch=1 day_hour=144 pp_gross_gain_raw=300 pp_cost_raw=-7 pp_net_gain_raw=307 pp_realized_delta_raw=307 pp_sequence=20
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=144 pp_sequence=20 component=0 cost_raw=-7 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+hour 168
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=168 streams=15
+CountryPowerChanges 9@64+30 epoch=1 hour=168 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 9 epoch=1 day_hour=168 pp_gross_gain_raw=300 pp_cost_raw=0 pp_net_gain_raw=300 pp_realized_delta_raw=300 pp_sequence=30
+CountryPowerDailyCosts 9@32+0 gone
+hour 169
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=169 streams=15

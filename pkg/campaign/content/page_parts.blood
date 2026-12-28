@@ -1,0 +1,88 @@
+/// Which parts of the game's content a page waits for.
+namespace campaign.content
+
+/// Whether somebody has listed what the names of this dataset ask for, so that its page waits for these parts alone.
+pub fn names_its_parts(dataset: facts.all.Dataset) -> bool { listed_parts(dataset.descriptor().name) is .Some(_) }
+/// What the names of one dataset ask for. One that is not listed gets everything: that is slower, and never wrong.
+fn own_parts(dataset: facts.all.Dataset) -> Vec<facts.kit.ContentPart> {
+    let .Some(own) = listed_parts(dataset.descriptor().name) else { return ORDER.to_vec() }
+    // A page has a title and countries, whatever it is about, and only the texts of these are read.
+    for always in [facts.kit.ContentPart.Texts, facts.kit.ContentPart.Countries, facts.kit.ContentPart.CountryNames, facts.kit.ContentPart.Holders] { own.push(always) }
+    own
+}
+/// By the names of datasets, with all of their choices: what their answers and the widgets that rest on them have asked for, in three real campaigns at two hours each
+/// (`parity_charts parts`, apps/parity/charts). What a list lacks is read when somebody asks for it (`Content.surprises`), and his names come a moment later.
+priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
+    .Some(match name {
+        "air.aces" | "economy.lend-lease" | "economy.market-contracts" | "economy.market-inventory" | "economy.market-ledger" | "naval.refits" | "production.designs"
+            | "production.produced-models" | "production.repairs" | "production.spending" => [.Sprites, .Keys, .Pictures]
+        "air.bombing" => [.Keys, .States]
+        "air.force-parts" | "production.construction" | "production.produced" => [.Keys]
+        "air.loss-regions" | "air.missions" | "air.statistics" | "air.strategic-regions" | "air.superiority" | "naval.battles-log" | "naval.convoys"
+            | "naval.sea-regions" | "world.territory-regions" | "world.weather" | "world.weather-modifiers" => [.Provinces, .Regions]
+        "air.superiority-sides" => [.Provinces, .Regions, .FactionTemplates]
+        "diplomacy.autonomy-tiers" | "diplomacy.subjects" => [.Autonomy]
+        "diplomacy.peace-log" | "diplomacy.war-goals" | "intelligence.raid-log" | "land.battles-log" | "land.service-record" => [.States]
+        "economy.fuel-consumers" | "land.leaders" => [.Windows]
+        "economy.licence-totals" | "economy.licences" | "naval.refit-history" | "production.conversions" | "production.lines" | "production.losses" => [.Sprites, .Defines, .Keys, .Pictures]
+        "economy.trade" | "economy.trade-totals" | "intelligence.agencies" | "intelligence.decryption" | "land.division-choices" | "land.losses-month-totals"
+            | "land.losses-months" | "production.spending-month-totals" | "wars.contributions" => [.Defines]
+        "intelligence.agency-upgrade-definitions" => [.AgencyUpgrades]
+        "intelligence.operations-log" => [.Operations]
+        "intelligence.operatives" => [.Defines, .Leaders, .Operations]
+        "land.army" => [.SubUnits]
+        "land.decorated-divisions" => [.Defines, .Medals]
+        "land.division-equipment" | "production.stockpile" => [.Sprites, .Keys, .SubUnits, .UnitNeeds, .Pictures]
+        "land.division-log" => [.States, .Regions]
+        "land.equipment-losses-months" | "land.templates" | "production.civilian-use" => [.Defines, .Keys]
+        "land.leader-career" | "land.leader-skill-values" => [.Leaders]
+        "land.leader-trait-values" => [.SubUnits, .UnitNeeds, .Terrain, .Leaders]
+        "land.training" => [.Keys, .SubUnits, .UnitNeeds, .States, .DivisionNames, .Windows]
+        "naval.navy-classes" | "naval.sunk-classes" => [.SubUnits, .UnitNeeds]
+        "naval.repairs" => [.Sprites, .Keys, .States, .Pictures]
+        "naval.sinkings-log" => [.Sprites, .Provinces, .Regions]
+        "naval.supremacy" => [.Defines, .Provinces, .Regions, .Terrain]
+        "politics.active-ideas" | "politics.idea-names" => [.Sprites, .Ideas, .IdeaTags, .Characters, .Scripts]
+        "politics.decisions" => [.Sprites, .States, .Decisions, .Scripts]
+        "politics.event-choices" => [.Sprites, .Scripts, .Events]
+        "politics.feed" => [.Sprites, .States, .Decisions, .Scripts, .Events, .AceEvents, .FactionTemplates]
+        "politics.focus" => [.Sprites, .Defines, .Focuses, .Scripts, .ContinuousFocuses]
+        "politics.idea-categories" => [.IdeaTags]
+        "politics.parties" | "politics.ruling-party" => [.Ideologies]
+        "politics.power-balance" => [.Scripts, .PowerBalances]
+        "politics.power-spending" => [.Ideas, .IdeaTags, .Focuses, .Decisions, .Scripts, .Leaders, .Abilities, .StaticModifiers]
+        "politics.stability" => [.Sprites, .Ideas, .IdeaTags, .Characters, .Focuses, .Scripts, .Ideologies, .FactionTemplates]
+        "politics.stability-parts" => [.Ideas, .IdeaTags, .Characters]
+        "production.building-types" => [.Keys, .Windows]
+        "production.construction-log" => [.Defines, .Keys, .States, .Windows]
+        "production.organisations" => [.Sprites, .Keys]
+        "production.produced-types" => [.Sprites, .Keys, .SubUnits, .UnitNeeds]
+        "production.type-names" => [.Sprites, .SubUnits, .UnitNeeds]
+        "research.doctrine" => [.Sprites, .Defines, .Doctrines]
+        "research.doctrine-folders" | "wars.faction-pools" => [.Sprites, .Doctrines]
+        "research.folders" => [.Technologies]
+        "research.project-names" | "research.projects" => [.Sprites, .SpecialProjects]
+        "research.slots" => [.Sprites, .Defines, .Technologies]
+        "research.technologies" => [.Sprites, .Technologies]
+        "wars.casualty-breakdown" | "wars.war-labels" => [.WarNames]
+        "wars.faction-goals" => [.Sprites, .Scripts, .FactionGoals]
+        "wars.faction-names" | "wars.factions" => [.FactionTemplates]
+        "wars.faction-rules" => [.Sprites, .Doctrines, .FactionUpgrades]
+        "wars.occupied-states" => [.States, .OccupationLaws]
+        "world.weather-temperature" => [.Temperature]
+        "air.bombing-totals" | "air.force-size" | "air.loss-causes" | "air.losses" | "air.region-wings" | "air.statistic-channels" | "air.theatre-regions"
+            | "air.theatres" | "diplomacy.autonomy" | "diplomacy.autonomy-levels" | "diplomacy.civil-wars" | "diplomacy.pact-kinds" | "diplomacy.pacts"
+            | "diplomacy.relations" | "diplomacy.volunteers" | "economy.fuel" | "economy.fuel-branches" | "economy.fuel-day" | "economy.lend-lease-balance"
+            | "economy.market-requests" | "economy.resource-names" | "economy.resource-series" | "economy.resources" | "intelligence.agency-upgrades" | "intelligence.coverage"
+            | "intelligence.operative-pairs" | "intelligence.raids" | "land.battle-details" | "land.battle-links" | "land.experience" | "land.leader-choices"
+            | "land.leader-command-names" | "land.leader-commands" | "land.supply" | "land.template-equipment" | "naval.battle-details" | "naval.battle-links"
+            | "naval.losses" | "naval.mines" | "naval.navy-size" | "players.apm" | "players.clock" | "players.clock-changes" | "players.player-apm" | "politics.advisor-modifiers"
+            | "politics.command-power" | "politics.country-leaders" | "politics.elections" | "politics.exiles" | "politics.government-changes" | "politics.ideas"
+            | "politics.political-power" | "production.design-stats" | "production.spending-months" | "production.stat-panels" | "research.history" | "research.project-history"
+            | "wars.casualty-pairs" | "wars.casualty-totals" | "wars.faction-history" | "wars.faction-strength" | "wars.occupation-reserve" | "wars.occupiers"
+            | "wars.participants" | "wars.scoreboard" | "wars.territory-transfers" | "world.countries" | "world.factories" | "world.game-score-multipliers"
+            | "world.game-scores" | "world.holders" | "world.nuclear-arsenal" | "world.nuclear-types" | "world.score" | "world.tension" | "world.territory"
+            | "world.territory-share" | "world.threat-events" | "world.weather-modifier-names" => []
+        _ => return .None
+    })
+}

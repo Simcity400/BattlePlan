@@ -1,0 +1,39 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "4721b2f971f79324",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-26",
+   "files": {
+    "01-spain.nodes.json": "d7e9f396e60f09b60aefccfdf10c8fec2654ca434bd3748d23078e37f91f086a",
+    "01-spain.png": "6189e6ea648f4685db12ed9b6b4df44b5b684f08ec4f9608cc4564a6be278585",
+    "01-spain.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "02-open.nodes.json": "15d5185141d627de486141112a0a03e4309812e131d0795f5a2ec3b5ade40b1b",
+    "02-open.png": "b282dc622ecf18132d7f24484198127264e87aca32ac821f8604438d2070b56a",
+    "02-open.state.json": "ec66dd674a00c576a27f320056de66c7fe8a16bfd8dd935e0ebf665ad433788a",
+    "03-nothing-found.nodes.json": "c6d9844dd336df1054ab2a84d61a65c56ea8806d550a7ba5147c38b2a080d247",
+    "03-nothing-found.png": "bab09abbcf62a6a4e5d6f74b655a1622673089381392cf41d56ef5a9ff09129d",
+    "03-nothing-found.state.json": "ec66dd674a00c576a27f320056de66c7fe8a16bfd8dd935e0ebf665ad433788a",
+    "04-found.nodes.json": "94bc7c43191dd8b483d58c94af41eef9a507fbe443e485e2fd3a431647ad0f39",
+    "04-found.png": "df28bd160622dfbab5675228660b716d74770adbb932c365bf766fb6a75626dd",
+    "04-found.state.json": "ec66dd674a00c576a27f320056de66c7fe8a16bfd8dd935e0ebf665ad433788a",
+    "05-france.nodes.json": "7f626e3cc2e20c332e2dbcaaf62fade21309da4706a02a85688115afbe30faa0",
+    "05-france.png": "397cc436e5c426c20189e56f99f8f14082dd45539c2fdd08a2edb32844feedd4",
+    "05-france.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "replies.json": "1ed167974a626e651b7770ee1c9eeade0258f96ffcd1f8d5c4b47ddabb2681a3"
+   },
+   "shows": {
+    "01-spain.png": "the first of its kind, measured against nothing",
+    "02-open.png": "108,366 texels from 231,10 to 570,399",
+    "03-nothing-found.png": "80,971 texels from 232,52 to 570,399",
+    "04-found.png": "90,231 texels from 232,52 to 570,399",
+    "05-france.png": "146,385 texels from 18,5 to 1471,940"
+   }
+  }
+ }
+}

@@ -1,0 +1,181 @@
+/// The hidden sessions of a run and how they share its jobs.
+///
+/// Each session is a program of its own, below a folder that only this run knows, so nobody finds it in `session list`. It keeps the recording open from one job to the next. In the Rust app the
+/// sessions are threads of this process, and a fault in one is caught there; here a fault ends the program it happens in, so it costs the picture that was being taken, and another session
+/// takes the next page. They end by themselves when this process is gone: a session that nobody asks for fifteen minutes does.
+namespace app.agent.widgets
+
+/// Everything that the tasks of a run read. `below`: the folder of its sessions; `words`: what each is started with besides (`--cache`, `--game`, `--user`); `out`: where the pictures go.
+struct Run { jobs: Vec<Job>, pages: Vec<PageInfo>, views: Vec<View>, first: Scheme, size: [u32; 2], scale: f32, below: str, words: Vec<str>, out: str }
+/// How far a run is. `groups`: those that nobody has taken yet. `broken`: why the first session that failed did. `started`: how many sessions there were.
+priv struct Course { groups: Vec<Group>, done: Vec<Done> = [], broken: Option<str> = .None, started: u64 = 0, warnings: Vec<agent.Warning> = [] }
+
+/// What came of all jobs, by their numbers, and how many sessions it took. Everything that a job owes is told, also when no session could do it.
+struct Worked { done: Vec<Done>, sessions: u64, warnings: Vec<agent.Warning> = [] }
+/// Does the jobs in up to `parallel` sessions at once. Ends early when the asker takes his question back.
+fn work(run: Run, parallel: u64, asker: app.agent.Asker) -> Worked needs { app.agent.Outside } {
+    let groups = grouped(run.jobs, run.pages)
+    let count = std.num.max(std.num.min(parallel, groups.len()), 1)
+    let course: Mutex<Course> = Mutex.new<Course>(Course { groups })
+    let stop = agent.channel.Cancel.new()
+    let numbers: Atomic<u64> = Atomic.new(0u64)
+    // How far it is, and nothing when a task has ended.
+    let news = std.sync.Channel.unbounded<Option<std.json.Value>>()
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..count { tasks.push_linear(fork { work_through(run, course, stop, numbers, news) }) }
+        pass_on(news, count, stop, asker)
+        for task in move tasks { std.tasks.Task.join_ok(move task) }
+    }
+    news.release()
+    let Course { groups: left, done, broken, started, warnings } = Mutex.into_inner(move course)
+    let why = if stop.is_set() { "the run was cancelled before it" } else { broken ?? "no session ran it" }
+    for group in left { for job in group.jobs { done.push(failed(run, job, why)) } }
+    done.sort_by { a, b => a.job.cmp(b.job) }
+    Worked { done, sessions: started, warnings }
+}
+/// A job that nobody has done.
+fn failed(run: Run, job: u64, why: str) -> Done {
+    let held = Held { job }
+    held.take(run.jobs[job].plan.states, .None, .Some(why.clone()))
+    held.settled(run.jobs, run.pages, run.views)
+}
+/// Tells the asker how far it is until all tasks have ended, and them when he wants to know no more.
+priv fn pass_on(news: std.sync.Channel<Option<std.json.Value>>, count: u64, stop: agent.channel.Cancel, asker: app.agent.Asker) needs { app.agent.Outside } {
+    let ended: u64 = 0
+    while ended < count {
+        match move news.recv_timeout(50_000_000) {
+            .Ok(.Some(note)) => asker.progress(note)
+            .Ok(.None) => ended += 1
+            .Err(_) => {}
+        }
+        if asker.is_cancelled() { stop.set() }
+    }
+}
+
+/// The next group: one of a page that this session hasn't had, so that each does pages of its own as long as there are enough.
+fn next_group(mut groups: Vec<Group>, had: [u64]) -> Option<Group> {
+    if groups.is_empty() { return .None }
+    let at = groups.find_index({ group => !had.any({ page => page == group.page }) }) ?? 0
+    let group: Option<Group> = try groups.remove(at)
+    group
+}
+/// One task: a session, and jobs for it as long as there are any.
+priv fn work_through(run: Run, course: Mutex<Course>, stop: agent.channel.Cancel, numbers: Atomic<u64>, news: std.sync.Channel<Option<std.json.Value>>) needs { app.agent.Outside } {
+    let asker = app.agent.Asker { stop: .Some(stop) }
+    let had: Vec<u64> = []
+    // The session that runs, or none.
+    let sessions: Vec<agent.sessions.Record> = []
+    loop {
+        let has_work = course.with { mut own => !own.groups.is_empty() }
+        if !has_work || stop.is_set() { break }
+        if sessions.is_empty() {
+            match move (try started(run, numbers.fetch_add(1, std.sync.Ordering.AcqRel), asker)) {
+                .Ok(record) => {
+                    sessions.push(record)
+                    course.with { mut own => own.started += 1 }
+                }
+                .Err(refused) => {
+                    course.with { mut own => if own.broken is .None { own.broken = .Some("no headless session could start: ${refused.message}") } }
+                    break
+                }
+            }
+        }
+        let group: Option<Group> = course.with { mut own => next_group(mut own.groups, had) }
+        let .Some(own_group) = group else { break }
+        had.push(own_group.page)
+        let is_lost = work_group(run, course, own_group, sessions[0], asker, news)
+        if is_lost { if (try sessions.pop()) is .Ok(record) { ended(run, record, course) } }
+    }
+    for record in sessions { ended(run, record, course) }
+    let _ = news.send(.None)
+}
+priv fn started(run: Run, number: u64, asker: app.agent.Asker) -> agent.sessions.Record needs { app.agent.Outside } fails { agent.Failure } {
+    let asked = agent.request.Request.new(app.agent.command_of("session start"), game.json.object([
+        ("scale", game.json.of_f32(run.scale)), ("scheme", game.json.of_text(run.first.name())), ("size", game.json.of_text("${run.size[0]}x${run.size[1]}")),
+    ]))
+    app.agent.launch_session(run.below, "w$number", asked, run.words, asker)?
+}
+/// Ends a session, by force if it doesn't answer. What it leaves goes with the run's folder.
+priv fn ended(run: Run, record: agent.sessions.Record, course: Mutex<Course>) needs { app.agent.Outside } {
+    if (try app.agent.stop_one(run.below, record.id, record, false)) is .Err(refused) {
+        course.with { mut own => own.warnings.push(agent.Warning { code: refused.code.clone(), message: "Couldn't stop widget session ${record.id} in ${run.below}: ${refused.message}" }) }
+    }
+}
+
+/// Lets the session do a group, and moves its pictures to where they belong. Whether the session is lost: what is left of the group is told as not pictured then.
+priv fn work_group(run: Run, course: Mutex<Course>, group: Group, record: agent.sessions.Record, asker: app.agent.Asker, news: std.sync.Channel<Option<std.json.Value>>) -> bool needs { app.agent.Outside } {
+    let phases = phases_of(group, run.jobs, run.first)
+    let all: Vec<Held> = []
+    let lost: Option<str> = .None
+    for at in 0..phases.len() {
+        if asker.is_cancelled() { break }
+        let job = phases[at].job
+        let began = std.sys.Clock.now()
+        let answer = if lost is .Some(why) { Answer { error: .Some(why.clone()) } } else { asked(run, phases[at], record, asker) }
+        if answer.is_lost { lost = answer.error.clone() }
+        let place = all.find_index({ own => own.job == job }) ?? all.len()
+        if place == all.len() { all.push(Held { job }) }
+        all[place].take(phases[at].states, answer.told.clone(), answer.error.clone())
+        all[place].seconds += std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9
+        if phases.view_of()[at + 1..].any({ later => later.job == job }) { continue }
+        let done = all[place].settled(run.jobs, run.pages, run.views)
+        move_pictures(mut done, run.out)
+        let seconds = done.seconds
+        let count: u64 = course.with { mut own => { own.done.push(done.clone()); own.done.len() } }
+        let _ = news.send(.Some(progress_json(run, job, count, seconds)))
+    }
+    lost.is_some()
+}
+priv fn progress_json(run: Run, job: u64, count: u64, seconds: f64) -> std.json.Value {
+    let own: view Job = run.jobs[job]
+    let label = run.views[own.view].label.clone()
+    game.json.object([
+        ("done", game.json.of_u64(count)), ("of", game.json.of_u64(run.jobs.len())), ("page", game.json.of_text(own.plan.page)), ("scheme", game.json.of_text(own.plan.scheme.name())), ("seconds", game.json.of_f64(seconds))
+        ("view", if label is .Some(name) { game.json.of_text(name) } else { .Null }), ("what", game.json.of_text("pages")),
+    ])
+}
+
+/// What a session said to a part of a job. `is_lost`: it has ended, or says nothing any more.
+struct Answer { told: Option<Pictured> = .None, error: Option<str> = .None, is_lost: bool = false }
+priv fn asked(run: Run, phase: Phase, record: agent.sessions.Record, asker: app.agent.Asker) -> Answer needs { app.agent.Outside } {
+    let plan = Plan { states: phase.states.clone(), ..run.jobs[phase.job].plan.clone() }
+    let request = agent.request.Request.new(app.agent.command_of(JOB_COMMAND), game.json.object([("plan", game.json.of_text(game.json.to_text<Plan>(plan)))]))
+    answer_of(app.agent.ask_session(run.below, record, request, .None, asker))
+}
+/// A job that broke off says so and hands over the pictures that it has.
+fn answer_of(reply: agent.Reply) -> Answer {
+    match reply.result {
+        .Ok(told) => match (try game.json.from_value<Pictured>(told)) {
+            .Ok(own) => Answer { told: .Some(own.clone()) }
+            .Err(unread) => Answer { error: .Some("its session answered something else: ${unread.text()}") }
+        }
+        .Err(refused) => {
+            let details = refused.details.clone() ?? .Null
+            let part: Option<Pictured> = try game.json.from_value<Pictured>(details)
+            // The log goes with the run's folder, so its last word is said here.
+            let last = game.json.copy_at(details, "lastLines")
+            let word: Option<str> = if last.is_array() && last.len() > 0 && last.at_view(last.len() - 1) is .Some(line) { line.as_str() } else { .None }
+            Answer { told: part, error: .Some(if word is .Some(own) { "${refused.message} $own" } else { refused.message.clone() }), is_lost: refused.code == "session.ended" || refused.code == "session.unknown" }
+        }
+    }
+}
+
+/// Moves the pictures of a job from its session's folder to `out`. One that can't be moved is told as not pictured.
+fn move_pictures(mut done: Done, out: str) needs { std.sys.Fs } {
+    for at in 0..done.files.len() {
+        let .Some(from_) = std.mem.replace(mut done.files[at].from_, .None) else { continue }
+        let target = sys.files.join(out, done.files[at].file.clone() ?? "")
+        let .Err(refused) = (try moved(from_, target)) else { continue }
+        done.files[at].file = .None
+        done.files[at].size = .None
+        done.files[at].reason = .Some(unwritten(app.agent.at_path(target, refused)))
+    }
+}
+fn unwritten(why: str) -> str { "its picture couldn't be written: $why" }
+priv fn moved(from_: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(game.text.parent_path(to) ?? "")?
+    if (try std.sys.Fs.rename(from_, to)) is .Ok(_) { return }
+    // They lie on two drives.
+    std.sys.Fs.write_atomic(to, std.sys.Fs.read(from_)?)?
+}

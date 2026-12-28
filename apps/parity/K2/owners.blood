@@ -1,0 +1,68 @@
+namespace parity_k2
+
+priv const OWNERS: u32 = 48
+priv fn bits(keep: u32 -> bool) -> str {
+    let text = ""
+    for owner in 0..OWNERS { text.push(if keep(owner) { "1" } else { "." }) }
+    text
+}
+
+/// Which owners are read at each hour. `owners.rs` makes the hours.
+fn owners(case: [u8]) -> str {
+    let cursor = Cursor { at: 0 }
+    let text = ""
+    let seeds = cursor.word(case)
+    for seed in 0..seeds {
+        text.push("seed $seed\n")
+        let prints = collector.workers.owners.Prints.new()
+        let hours = cursor.word(case)
+        for _ in 0..hours { push_hour(case, mut cursor, mut prints, mut text) }
+    }
+    text
+}
+priv fn push_hour(case: [u8], mut cursor: Cursor, mut prints: collector.workers.owners.Prints, mut text: str) {
+    let hour = cursor.word(case).to_i32()
+    let kind = cursor.word(case)
+    let is_whole = cursor.word(case) != 0
+    if cursor.word(case) != 0 { prints.forget() }
+    let selection = if kind == 0 { collector.workers.owners.Selection.staggered(hour, is_whole) } else if kind == 1 { collector.workers.owners.Selection.daily(hour, is_whole) } else { collector.workers.owners.Selection.hooked(hour, is_whole) }
+    let changed = collector.workers.owners.Changed.of([], false)
+    if cursor.word(case) != 0 {
+        let is_certified = cursor.word(case) != 0
+        let count = cursor.word(case)
+        let marked: Vec<u64> = [cursor.word(case).to_u64() for _ in 0..count]
+        changed = collector.workers.owners.Changed.of(marked, is_certified)
+        selection.mark_changed(changed)
+    }
+    let steps = cursor.word(case)
+    for _ in 0..steps {
+        let step = cursor.word(case)
+        let owner = cursor.word(case)
+        let has_print = cursor.word(case) != 0
+        let number = cursor.long(case)
+        let drifts = cursor.word(case) != 0
+        let print: Option<u64> = if has_print { .Some(number) } else { .None }
+        match step {
+            0 => selection.scan(mut prints, owner, print)
+            1 => selection.scan_marking(mut prints, owner, print)
+            2 => selection.scan_lazily(mut prints, owner, { => drifts })
+            3 => selection.mark(owner)
+            _ => selection.select(owner)
+        }
+    }
+    selection.finish(mut prints, cursor.word(case) != 0)
+    let report = selection.report()
+    text.push("$hour ${bits({ owner => selection.contains(owner) })} ${bits({ owner => selection.is_there(owner) })} ${bits({ owner => changed.carries(owner) })}")
+    text.push(" ${if selection.reads_any() { "1" } else { "0" }} ${report.carried} ${report.early} ${report.marked} ${report.marked_early}")
+    if cursor.word(case) != 0 {
+        selection.count_reads()
+        for owner in 0..OWNERS { if cursor.word(case) != 0 { selection.note_read(owner) } }
+    }
+    let read: Vec<str> = ["$owner" for owner in selection.read_owners()]
+    text.push(" ${bits({ owner => selection.has_read(owner) })} ${std.text.join(read, ",")}\n")
+    if cursor.word(case) != 0 {
+        let more = collector.workers.owners.Selection.extended(selection, { owner => owner % 7 == 3 })
+        let told = more.report()
+        text.push("more ${bits({ owner => more.contains(owner) })} ${told.early} ${told.marked}\n")
+    }
+}

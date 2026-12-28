@@ -1,0 +1,333 @@
+/// Tables: FSE descriptions of the sequence codes and of Huffman weights, and Huffman trees.
+namespace codec.zstd.unpack
+
+/// By accuracy, the number that undoes the step between the cells of a table.
+priv const FSE_BACK: [u64; 16] = [0, 0, 0, 0, 0, 7, 3, 91, 11, 363, 0, 0, 0, 0, 0, 0]
+
+/// A distribution, spread but not yet a table. `order` lists the symbols as the format deals them out;
+/// cell `i` gets the one at `i * FSE_BACK & mask`. `next` counts from a symbol's share up to twice that, and
+/// `symbols` is one more than the last symbol.
+priv struct Spread { order: [u8; 640], next: [u16; 64], symbols: u64 }
+
+/// Longest description: 53 codes of up to 10 bits and flags for the zeros, then a load that runs over.
+priv const COUNTS_ROOM: u64 = 96
+
+/// Reads a description of symbols up to `top` at `at` and deals the symbols out; returns the accuracy.
+@inline(never)
+@overflow(wrap)
+priv fn spread_read(input: [u8], mut at: u64, top: u64, max_log: u64, mut to: Spread) -> u64 fails { Error } {
+    if at >= input.len() { fail .Truncated }
+    let left: u64 = input.len() - at
+    if left < COUNTS_ROOM {
+        let pad: [u8; 96] = [0u8; 96]
+        sys.bytes.copy(mut pad[0..left], input[at..(at + left)])
+        let (log, used): (u64, u64) = spread_counts(pad, top, max_log, mut to)?
+        if used > left { fail .Truncated }
+        at = at + used
+        return log
+    }
+    let (log, used): (u64, u64) = spread_counts(input[at..(at + COUNTS_ROOM)], top, max_log, mut to)?
+    at = at + used
+    log
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn spread_counts(b: [u8], top: u64, max_log: u64, mut to: Spread) -> (u64, u64) fails { Error } {
+    if b.len() < COUNTS_ROOM || top > 63 { fail .Corrupt }
+    let log: u64 = (b[0].to_u64() & 15) + 5
+    if log > max_log || log > 9 { fail .Corrupt }
+    let size: u64 = 1u64 << (log & 15)
+    let rest: u64 = size + 1
+    let pos: u64 = 4
+    let s: u64 = 0
+    // symbols of the plain deal, before the cells at the end are taken out, and those of these cells
+    let deal: [u8; 576] = [0u8; 576]
+    let dealt: u64 = 0
+    let rare: [u8; 64] = [0u8; 64]
+    let rares: u64 = 0
+    while rest > 1 {
+        let q: u64 = pos >> 3
+        if s > top || q > 80 { fail .Corrupt }
+        let w: u64 = std.bytes.load_u64_le(b, q) >> (pos & 7)
+        let n: u64 = 64 - rest.leading_zeros()
+        let half: u64 = 1u64 << ((n - 1) & 63)
+        let cut: u64 = half + half - 1 - rest
+        let low: u64 = w & (half - 1)
+        let high: u64 = w & (half + half - 1)
+        let small: bool = low < cut
+        let long: u64 = if high >= half { high - cut } else { high }
+        let v: u64 = if small { low } else { long }
+        pos = pos + (if small { n - 1 } else { n })
+        // `v` is the share plus one: 0 is less than a cell, which gets one, 1 is none
+        if v == 1 {
+            // two bits say how many more there are; 3 says three, and look again
+            let r: u64 = pos >> 3
+            if r > 88 { fail .Corrupt }
+            let z: u64 = std.bytes.load_u64_le(b, r) >> (pos & 7)
+            let threes: u64 = (~z).trailing_zeros() >> 1
+            if threes > 20 { fail .Corrupt }
+            s = s + 1 + threes * 3 + ((z >> ((threes + threes) & 63)) & 3)
+            pos = pos + threes + threes + 2
+            continue
+        }
+        if v == 0 {
+            to.next[s & 63] = 1
+            rare[rares & 63] = s.to_u8()
+            rares = rares + 1
+            rest = rest - 1
+        } else {
+            let c: u64 = v - 1
+            if c >= rest || dealt > 512 { fail .Corrupt }
+            to.next[s & 63] = c.to_u16()
+            let sixteen: simd<u8, 16> = std.simd.u8x16.splat(s.to_u8())
+            std.simd.u8x16.store(sixteen, mut deal, dealt)
+            let k: u64 = 16
+            while k < c {
+                if dealt + k > 560 { fail .Corrupt }
+                std.simd.u8x16.store(sixteen, mut deal, dealt + k)
+                k = k + 16
+            }
+            dealt = dealt + c
+            rest = rest - c
+        }
+        s = s + 1
+    }
+    if s > top + 1 || rares > 64 || dealt + rares != size { fail .Corrupt }
+    to.symbols = s
+    let used: u64 = (pos + 7) >> 3
+    // the rare symbols have the last cells, from the end down; the others make room for them in the order
+    let mask: u64 = size - 1
+    let back: u64 = FSE_BACK[log]
+    let holes: [u64; 8] = [0u64; 8]
+    for k in 0..rares {
+        let o: u64 = ((mask - k) * back) & mask
+        holes[(o >> 6) & 7] = holes[(o >> 6) & 7] | (1u64 << (o & 63))
+    }
+    let from: u64 = 0
+    let done: u64 = 0
+    let word: u64 = 0
+    let m: u64 = holes[0]
+    loop {
+        // everything up to the next hole moves by as much as there were holes before it
+        let hole: u64 = size
+        while m == 0 && word < 7 { word = word + 1; m = holes[word & 7] }
+        if m != 0 { hole = (word << 6) + m.trailing_zeros(); m = m & (m - 1) }
+        let k: u64 = done
+        while k < hole {
+            if from + (k - done) > 544 || k > 608 { fail .Corrupt }
+            std.simd.u8x32.store(std.simd.u8x32.load(deal, from + (k - done)), mut to.order, k)
+            k = k + 32
+        }
+        from = from + (hole - done)
+        done = hole + 1
+        if done > mask { break }
+    }
+    for k in 0..rares { to.order[((mask - k) * back) & mask] = rare[k & 63] }
+    (log, used)
+}
+
+/// Fills the table of one kind of code: 0 literal lengths, 1 offsets, 2 match lengths.
+@inline(never)
+@overflow(wrap)
+priv fn seq_cells(kind: u64, log: u64, mut from: Spread, mut run: [u8]) fails { Error } {
+    if log > 9 || (kind == 1 && log > 8) || run.len() < RUN { fail .Corrupt }
+    let size: u64 = 1u64 << (log & 15)
+    let base: u64 = if kind == 0 { T_LL } else if kind == 1 { T_OF } else { T_ML }
+    let pack: [u64] = if kind == 0 { LL_PACK } else if kind == 1 { OF_PACK } else { ML_PACK }
+    let back: u64 = FSE_BACK[log]
+    let mask: u64 = size - 1
+    let o: u64 = 0
+    let zeros: u64 = 63 - log
+    let i: u64 = 0
+    while i < size {
+        let s: u64 = from.order[o & 511].to_u64() & 63
+        o = (o + back) & mask
+        let x: u64 = from.next[s].to_u64()
+        from.next[s] = (x + 1).to_u16()
+        let nb: u64 = x.leading_zeros() - zeros
+        std.bytes.store_u64_le_slice(mut run, base + (i & 511) * 8, pack[s] + nb + (nb << 8) + (((x << (nb & 63)) - size) << 16))
+        i = i + 1
+    }
+}
+
+/// Reads the weights of a tree at `at` into `w`; returns how many there are, without the last, implied one.
+@inline(never)
+@overflow(wrap)
+priv fn weights(input: [u8], mut at: u64, mut w: [u8; 288]) -> u64 fails { Error } {
+    if at >= input.len() || at < 8 { fail .Truncated }
+    let head: u64 = input[at].to_u64()
+    at = at + 1
+    if head >= 128 {
+        let count: u64 = head - 127
+        let bytes: u64 = (count + 1) >> 1
+        if bytes > input.len() - at { fail .Truncated }
+        for i in 0..bytes {
+            let two: u64 = input[at + i].to_u64()
+            w[(i << 1) & 255] = (two >> 4).to_u8()
+            w[((i << 1) & 255) + 1] = (two & 15).to_u8()
+        }
+        w[count & 255] = 0
+        at = at + bytes
+        return count
+    }
+    if head > input.len() - at || head == 0 { fail .Truncated }
+    let end: u64 = at + head
+    let sp: Spread = Spread { order: [0u8; 640], next: [0u16; 64], symbols: 0 }
+    let log: u64 = spread_read(input[0..end], mut at, 11, 6, mut sp)?
+    let cells: [u32; 64] = [0u32; 64]
+    let size: u64 = 1u64 << (log & 7)
+    let o: u64 = 0
+    for i in 0..size {
+        let s: u64 = sp.order[o & 63].to_u64() & 63
+        o = (o + FSE_BACK[log]) & (size - 1)
+        let x: u64 = sp.next[s].to_u64()
+        sp.next[s] = (x + 1).to_u16()
+        let nb: u64 = x.leading_zeros() - (63 - log)
+        cells[i & 63] = ((s & 15) | (((x << (nb & 63)) - size) << 8) | (nb << 28)).to_u32()
+    }
+    if at >= end { fail .Corrupt }
+    let last: u64 = input[end - 1].to_u64()
+    if last == 0 { fail .Corrupt }
+    // two states take turns; positions are in the whole input, so the window may reach below the stream
+    let pos: u64 = end * 8 - (last.leading_zeros() - 55)
+    let floor: u64 = at * 8
+    let a: u64 = read_down(input, mut pos, log)?
+    let b: u64 = read_down(input, mut pos, log)?
+    if pos < floor { fail .Corrupt }
+    let n: u64 = 0
+    // four weights of at most 6 bits from one window while that many bits are left for sure
+    while pos >= floor + 24 {
+        let q: u64 = (pos >> 3) - 7
+        if n > 251 || q > input.len() - 8 { fail .Corrupt }
+        let bits: u64 = std.bytes.load_u64_le(input, q)
+        let have: u64 = 56 + (pos & 7)
+        let k: u64 = 0
+        while k < 4 {
+            let x: u64 = cells[a & 63].to_u64()
+            let y: u64 = cells[b & 63].to_u64()
+            w[n + k] = x.to_u8()
+            w[n + k + 1] = y.to_u8()
+            let nx: u64 = x >> 28
+            let ny: u64 = y >> 28
+            have = have - nx
+            a = (x >> 8) + low_bits(bits >> (have & 63), nx)
+            have = have - ny
+            b = (y >> 8) + low_bits(bits >> (have & 63), ny)
+            k = k + 2
+        }
+        n = n + 4
+        pos = (q << 3) + have
+    }
+    // the rest one by one; the weight of the other state is the last when a state has no bits left
+    let left: u64 = pos - floor
+    let r: u64 = (pos >> 3) - 7
+    if r > input.len() - 8 { fail .Corrupt }
+    let bits: u64 = std.bytes.load_u64_le(input, r)
+    let have: u64 = 56 + (pos & 7)
+    loop {
+        if n > 253 { fail .Corrupt }
+        let x: u64 = cells[a & 63].to_u64()
+        w[n] = x.to_u8()
+        n = n + 1
+        let nb: u64 = x >> 28
+        if nb > left { w[n] = cells[b & 63].to_u8(); n = n + 1; break }
+        left = left - nb
+        have = have - nb
+        a = b
+        b = (x >> 8) + low_bits(bits >> (have & 63), nb)
+    }
+    if n > 255 { fail .Corrupt }
+    at = end
+    n
+}
+
+/// Reads a tree at `at` and fills its table: `symbol << 8 | length` for the next 11 bits, or the next 9
+/// when no code is longer. Returns that number.
+@inline(never)
+@overflow(wrap)
+priv fn huff_read(input: [u8], mut at: u64, mut table: [u16; 2064]) -> u64 fails { Error } {
+    let w: [u8; 288] = [0u8; 288]
+    let n: u64 = weights(input, mut at, mut w)?
+    if n > 255 { fail .Corrupt }
+    // how many symbols of each weight lie in each quarter
+    let count: [u8; 64] = [0u8; 64]
+    let total: u64 = 0
+    let high: u32 = 0
+    let c: u64 = 0
+    while c < 8 {
+        let x: simd<u8, 32> = std.simd.u8x32.load(w, c << 5)
+        high = high | (x > std.simd.u8x32.splat(11)).bitmask()
+        for k in 0..12u64 {
+            let m: u32 = (x == std.simd.u8x32.splat(k.to_u8())).bitmask()
+            let more: u64 = m.popcount().to_u64()
+            count[(c >> 1) * 16 + k] = count[(c >> 1) * 16 + k] + more.to_u8()
+            if k > 0 { total = total + (more << (k - 1)) }
+        }
+        c = c + 1
+    }
+    if total == 0 || high != 0 { fail .Corrupt }
+    let depth: u64 = 64 - total.leading_zeros()
+    if depth > 11 { fail .Corrupt }
+    // the last weight fills the table up, which takes a power of two
+    let gap: u64 = (1u64 << (depth & 63)) - total
+    if (gap & (gap - 1)) != 0 { fail .Corrupt }
+    let implied: u64 = 64 - gap.leading_zeros()
+    if implied > 11 { fail .Corrupt }
+    w[n] = implied.to_u8()
+    count[(n >> 6) * 16 + implied] = count[(n >> 6) * 16 + implied] + 1u8
+    count[(n >> 6) * 16] = count[(n >> 6) * 16] - 1u8
+    // where each quarter puts its symbols of each weight; those without a code go behind all others
+    let of: [u16; 16] = [0u16; 16]
+    let place: u64 = 0
+    for j in 1..13u64 {
+        let k: u64 = if j < 12 { j } else { 0u64 }
+        let q: u64 = 0
+        let first: u64 = place
+        while q < 4 {
+            let more: u64 = count[q * 16 + k].to_u64()
+            count[q * 16 + k] = place.to_u8()
+            place = place + more
+            q = q + 1
+        }
+        of[k] = (place - first).to_u16()
+    }
+    if of[1] < 2 || (of[1] & 1) != 0 { fail .Corrupt }
+    // the quarters side by side: a place that was just moved on is not needed at once
+    let order: [u8; 256] = [0u8; 256]
+    let i: u64 = 0
+    while i < 64 {
+        let k0: u64 = w[i].to_u64() & 15
+        let k1: u64 = w[64 + i].to_u64() & 15
+        let k2: u64 = w[128 + i].to_u64() & 15
+        let k3: u64 = w[192 + i].to_u64() & 15
+        let p0: u8 = count[k0]; order[p0.to_u64()] = i.to_u8(); count[k0] = p0 + 1u8
+        let p1: u8 = count[16 + k1]; order[p1.to_u64()] = (64 + i).to_u8(); count[16 + k1] = p1 + 1u8
+        let p2: u8 = count[32 + k2]; order[p2.to_u64()] = (128 + i).to_u8(); count[32 + k2] = p2 + 1u8
+        let p3: u8 = count[48 + k3]; order[p3.to_u64()] = (192 + i).to_u8(); count[48 + k3] = p3 + 1u8
+        i = i + 1
+    }
+    let log: u64 = if depth > 9 { 11u64 } else { 9u64 }
+    let p: u64 = 0
+    let from: u64 = 0
+    for k in 1..12u64 {
+        if k > depth { break }
+        let share: u64 = 1u64 << ((k - 1 + log - depth) & 15)
+        let bits: u64 = depth + 1 - k
+        let to: u64 = from + of[k].to_u64()
+        while from < to {
+            if p > 2048 || from > 255 { fail .Corrupt }
+            let e: simd<u16, 16> = std.simd.u16x16.splat((bits | (order[from].to_u64() << 8)).to_u16())
+            std.simd.u16x16.store_slice(e, mut table, p)
+            let j: u64 = 16
+            while j < share {
+                if p + j > 2048 { fail .Corrupt }
+                std.simd.u16x16.store_slice(e, mut table, p + j)
+                j = j + 16
+            }
+            p = p + share
+            from = from + 1
+        }
+    }
+    log
+}

@@ -1,0 +1,31 @@
+/// Holders of the same files that read more of them, each for himself.
+namespace campaign.content
+
+priv fn some_windows(names: [str]) -> Parts {
+    let own: std.BTreeMap<str, Result<content.gui.native.Guis, str>> = std.BTreeMap.new()
+    for name in names { own.insert(name.clone(), .Err(name.clone())) }
+    let parts = Parts.none()
+    parts.put(HeldPart { part: .Windows, piece: std.sync.Shared.new(Piece.Windows(Box.new(own))) })
+    parts
+}
+priv fn names_in(parts: Parts) -> str {
+    let held: std.BTreeMap<str, Result<content.gui.native.Guis, str>> = parts.look(.Windows) { piece => if piece is .Windows(own) { own.view().to_owned() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
+    let names: Vec<str> = []
+    held.for_each { name, _ => names.push(name.clone()) }
+    std.text.join(names, " ")
+}
+test "nobody loses what he has read of a part when somebody else has read something else of it" {
+    for (mine, theirs, both) in [(["a", "b"], ["b", "c"], "a b c"), (["a", "b"], ["a", "a"], "a b"), (["a", "a"], ["a", "b"], "a b")] {
+        let own = some_windows(mine)
+        own.take(some_windows(theirs))
+        let has = names_in(own)
+        own.close()
+        assert has == both
+    }
+    // One that is not there yet is simply taken.
+    let own = Parts.none()
+    own.take(some_windows(["a"]))
+    let has = names_in(own)
+    own.close()
+    assert has == "a"
+}

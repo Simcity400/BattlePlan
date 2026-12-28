@@ -1,0 +1,19 @@
+100 ConstructionSpend complete
+  + c0000240000000b00000002 total=150 unknown=0
+  + c0000260000000b00000002 total=10 unknown=0
+  + 140000210000000b0000000c total=7 unknown=0
+101 ConstructionSpend complete
+  ~ c0000240000000b00000002 total=180 unknown=1
+  ~ c0000260000000b00000002 unknown=1
+102 ConstructionSpend complete
+  ~ c0000240000000b00000002 total=195 unknown=0
+  ~ c0000260000000b00000002 unknown=0
+103 ConstructionSpend complete
+  ~ c0000240000000b00000002 unknown=1
+  ~ c0000260000000b00000002 unknown=1
+106 ConstructionSpend complete
+  ~ c0000240000000b00000002 unknown=2
+  ~ c0000260000000b00000002 unknown=2
+106 saved 245 f48a1ac9d059a9d9
+109 ConstructionSpend complete
+  ~ 140000210000000b0000000c total=9

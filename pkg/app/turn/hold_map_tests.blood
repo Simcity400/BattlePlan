@@ -1,0 +1,67 @@
+namespace app.turn
+
+test "ending map stays 1 and settle waits until map parts finish" {
+    assert map_ending_count(false, true, true) == 1
+    assert map_ending_count(false, false, true) == 1
+    assert map_ending_count(true, true, true) == 0
+    assert map_ending_count(false, true, false) == 0
+    assert !settle_map_ready(false, true)
+    assert settle_map_ready(true, true) && settle_map_ready(false, false)
+}
+
+test "layers_hold_step picks ground in first batch or first awaited step" {
+    assert layers_hold_step([[.Relief, .Ground, .Borders], [.Trains]]) == .Some(.Ground)
+    assert layers_hold_step([[.Relief, .Borders], [.Trains]]) == .Some(.Relief)
+    assert layers_hold_step([[], [.Trains]]) == .Some(.Trains)
+    assert layers_hold_step([[], []]) is .None
+}
+
+test "MapHolds blocks a worker until released and reports reached, stopped, and awaited" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let holds = std.sync.Shared.new(MapHolds.new())
+        let done = std.sync.Shared.new(std.sync.Atomic.new(false))
+        holds.with({ own => own.hold(.Trains, true) })
+        assert holds.with({ own => own.seen(.Trains) }).is_empty()
+        scope {
+            let worker = fork {
+                holds.with({ own => own.wait(.Trains) })
+                done.with({ flag => flag.store(true, std.sync.Ordering.Release) })
+            }
+            let waited: u64 = 0
+            while !holds.with({ own => own.seen(.Trains).contains(.Reached) }) && waited < 200 {
+                std.sys.Clock.sleep(std.time.millis(5))
+                waited += 1
+            }
+            assert holds.with({ own => own.seen(.Trains) }) == [app.agent.script.MapHeld.Reached]
+            assert !done.with({ flag => flag.load(std.sync.Ordering.Acquire) })
+            holds.with({ own => own.mark_ending() })
+            let ending_seen = holds.with({ own => own.seen(.Trains) })
+            assert ending_seen.contains(.Reached) && ending_seen.contains(.Stopped) && ending_seen.contains(.Awaited)
+            holds.with({ own => own.hold(.Trains, false) })
+            worker.join_ok()
+        }
+        assert done.with({ flag => flag.load(std.sync.Ordering.Acquire) })
+        holds.with({ own => own.clear_ending() })
+        holds.with({ own => own.hold(.Layers, true) })
+        holds.with({ own => own.mark_ending() })
+        let done_layers = std.sync.Shared.new(std.sync.Atomic.new(false))
+        scope {
+            let worker = fork {
+                holds.with({ own => own.wait(.Layers) })
+                done_layers.with({ flag => flag.store(true, std.sync.Ordering.Release) })
+            }
+            let waited: u64 = 0
+            while !holds.with({ own => own.seen(.Layers).contains(.Awaited) }) && waited < 200 {
+                std.sys.Clock.sleep(std.time.millis(5))
+                waited += 1
+            }
+            assert holds.with({ own => own.seen(.Layers).contains(.Awaited) })
+            holds.with({ own => own.release_all() })
+            worker.join_ok()
+        }
+        assert done_layers.with({ flag => flag.load(std.sync.Ordering.Acquire) })
+        done_layers.release()
+        done.release()
+        holds.release()
+    }
+}

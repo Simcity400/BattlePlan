@@ -1,0 +1,145 @@
+/// Transports, their ledgers, the search for them, and navies in reserve.
+namespace record.tables.domains.naval
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ReservedNearestNavyRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub present: bool
+    pub provinces: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ReservedNearestBaseRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub base: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TransportNavyRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub slot: u32
+    pub present: bool
+    pub region_slots: Option<u32>
+    pub ledgers: bool
+    @record.rows.Row(nested: true) pub access_modes: Option<Vec<u8>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TransportLedgerRow {
+    @record.rows.Row(key_shift: 32) pub navy: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    @record.rows.Row(nested: true) pub occurrences: Option<Vec<u64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TransportReceiverRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    @record.rows.Row(name: "receiver.mission_owner") pub receiver_mission_owner: Option<u32>
+    @record.rows.Row(name: "receiver.logical_owner") pub receiver_logical_owner: Option<u32>
+    @record.rows.Row(name: "receiver.in_regions", nested: true) pub receiver_in_regions: Option<u8>
+    @record.rows.Row(name: "receiver.combat_references") pub receiver_combat_references: Option<i32>
+    @record.rows.Row(name: "receiver.combined_detection") pub receiver_combined_detection: Option<i64>
+    @record.rows.Row(name: "receiver.detection_cache", nested: true) pub receiver_detection_cache: Option<[i64; 2]>
+    @record.rows.Row(name: "receiver.received_supply_ratio") pub receiver_received_supply_ratio: Option<i64>
+    @record.rows.Row(name: "receiver.risk", nested: true) pub receiver_risk: Option<TransportReceiverRisk>
+}
+
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TransportSearchRegionRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(nested: true, name: "region") pub area: Option<TransportNavalRegion>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct SpottingNavyIntel {
+    pub owner_raw_id: Option<u32>
+    pub owner_slot: Option<u32>
+    pub signed_count: Option<i32>
+    pub lanes: Option<SpottingLanes>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TransportSpottingOwnerRow {
+    @record.rows.Row(key_shift: 32) pub owner_slot: u32
+    @record.rows.Row(key_shift: 0) pub occurrence: u32
+    pub owner_raw_id: u32
+    pub target_owned_states: Option<i32>
+    @record.rows.Row(nested: true) pub radar: Option<TransportRadarCounts>
+    @record.rows.Row(nested: true) pub navy_intel: Option<SpottingNavyIntel>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TransportSpottingRegionRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(name: "region.region_id") pub region_region_id: u32
+    @record.rows.Row(name: "region.runtime_slot") pub region_runtime_slot: Option<i32>
+    @record.rows.Row(name: "region.signed_province_count") pub region_signed_province_count: Option<i32>
+    @record.rows.Row(name: "region.weather_detection", nested: true) pub region_weather_detection: Option<Option<i64>>
+    @record.rows.Row(name: "region.air_environment", nested: true) pub region_air_environment: Option<TransportAirEnvironment>
+}
+
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TransportAirRootRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: Option<u32>
+    pub slot: u32
+    pub present: bool
+    pub regions: Option<u32>
+    @record.rows.Row(nested: true) pub factors: Option<Vec<Option<i64>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TransportAirRegionRow {
+    @record.rows.Row(key_shift: 32) pub root: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(name: "region.region") pub region_region: u32
+    @record.rows.Row(name: "region.count") pub region_count: Option<i32>
+    @record.rows.Row(name: "region.missions", nested: true) pub region_missions: Option<Vec<Option<TransportAirMission>>>
+}
+
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TransportRiskShipsRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    @record.rows.Row(name: "receiver.count") pub receiver_count: Option<i32>
+    @record.rows.Row(name: "receiver.ships", nested: true) pub receiver_ships: Option<Vec<TransportRiskShip>>
+}
+
+
+/// Where a navy's spotting lanes come from: copied into the row, or read from `CountryIntel`.
+@derive(Eq)
+pub enum SpottingLanes { Copied(Vec<i64>), CountryIntel }
+
+impl record.rows.Value for SpottingLanes {
+    fn zero() -> SpottingLanes { .Copied([]) }
+    fn put(x: SpottingLanes, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Copied(lanes) => {
+                out.push_byte(0)
+                record.rows.Value.put(lanes, mut out)?
+            }
+            .CountryIntel => out.push_byte(1)
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> SpottingLanes fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Copied(record.rows.Value.take(bytes, mut at)?)
+            1 => .CountryIntel
+            _ => fail record.Invalid { why: "spotting lane source discriminator invalid" }
+        }
+    }
+}

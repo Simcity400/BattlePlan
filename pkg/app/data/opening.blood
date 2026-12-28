@@ -1,0 +1,454 @@
+/// An open recording as readings need it: its campaign with the content of its game, as far as it was read. A process that answers more than one command keeps the last ones.
+///
+/// The names of rows come from the game's files that the recording holds. A question never reads such a file: what was missing is noted, read afterwards, and asked for again (`opened.blood`).
+namespace app.data
+
+/// What a recording is opened with. Another history, other joins or other folders of the game are another opening, as in the Rust app.
+@derive(Eq)
+struct OpenedWith { path: str, branch: Option<u64>, joins: std.BTreeMap<str, str>, is_all_shown: bool, places: content.layers.ResolveOptions }
+
+/// The content of the game, as far as it was read, and who the countries of the history are.
+linear struct Naming {
+    files: campaign.content.Files
+    read: campaign.content.Content
+    countries: campaign.content.Countries
+    telling: campaign.content.Telling
+    is_all_shown: bool
+    stop: content.layers.Stop
+    /// With the installed game, for a recording that carries its files: until somebody asks whether there is a file of a picture the game isn't looked for.
+    places: content.layers.ResolveOptions
+    /// The parts that these datasets are known to ask for one after the other: with the first that an answer lacks all of them are read, side by side.
+    together: Vec<facts.kit.ContentPart> = []
+}
+/// `took`: how long opening it took, in nanoseconds.
+linear struct OpenRecording { with_: OpenedWith, own: campaign.open.Campaign, line: ReadLine, naming: Naming, took: u64 }
+
+/// A failure that says no more than that the recording or the game's files became others meanwhile: everything is opened again, unless something was told already.
+const AGAIN: str = "data.again"
+fn again(why: str) -> agent.Failure { agent.Failure.failed(AGAIN, why) }
+
+/// Finds the game's files for a recording. Reads the texts of the game and the countries of the history.
+priv fn Naming.open(own: campaign.open.Campaign, line: u64, with_: OpenedWith) -> Naming needs { app.agent.Outside } fails { agent.Failure } {
+    let .Some(records) = own.records() else { fail agent.Failure.internal("the recording was opened without its records") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let unpacker = record.file.Unpacker.open()
+    let files = campaign.content.Files.open(own.recording, records, content.layers.ResolveOptions { carried_alone: true, ..with_.places.clone() }, stop, mut memory, mut unpacker)
+    unpacker.close()
+    let read = campaign.content.Content.nothing(files)
+    read.is_sparing = true
+    match move (try campaign.content.Countries.read(mut read, files, mut book, own.recording, own.held_columns(), own.lines[line], stop)) {
+        .Ok(countries) => Naming { files, read, countries, telling: campaign.content.Telling.new(), is_all_shown: with_.is_all_shown, stop, places: with_.places.clone() }
+        .Err(failure) => {
+            read.close()
+            files.close()
+            fail again(failure.why)
+        }
+    }
+}
+/// All that is listed for these datasets but the scripts, which few hours need.
+fn parts_together(datasets: [facts.all.Dataset]) -> Vec<facts.kit.ContentPart> {
+    let listed: Vec<facts.all.Dataset> = [own for own in datasets if campaign.content.names_its_parts(own)]
+    [part for part in campaign.content.parts_of(listed) if part != facts.kit.ContentPart.Scripts]
+}
+fn Naming.close(move naming: Naming) {
+    let Naming { files, read, telling, .. } = move naming
+    telling.close()
+    read.close()
+    files.close()
+}
+/// Lays the installed game beside the files that the recording carries. What was read is read anew when it is asked for.
+priv fn Naming.look_for_installed(mut naming: Naming, own: campaign.open.Campaign) needs { app.agent.Outside } fails { agent.Failure } {
+    let .Some(records) = own.records() else { fail agent.Failure.internal("the recording was opened without its records") }
+    let (memory, unpacker) = (content.layers.Memory.new(), record.file.Unpacker.open())
+    let files = campaign.content.Files.open(own.recording, records, naming.places, naming.stop, mut memory, mut unpacker)
+    unpacker.close()
+    let read = std.mem.replace(mut naming.read, campaign.content.Content.nothing(files))
+    naming.read.is_sparing = true
+    read.close()
+    let before = std.mem.replace(mut naming.files, move files)
+    before.close()
+}
+/// Reads what the last answers lacked, and says whether they lacked anything.
+fn Naming.read_lacking(mut naming: Naming, own: campaign.open.Campaign) -> bool needs { app.agent.Outside } fails { agent.Failure } {
+    let lacked = naming.read.surprises()
+    if lacked.is_empty() { return false }
+    if !lacked.parts.is_empty() {
+        for part in naming.together { if !lacked.parts.contains(part) { lacked.parts.push(part) } }
+        naming.together = []
+    }
+    if naming.files.is_alone && !lacked.pictures.is_empty() {
+        // The answers need all of it once more.
+        for part in naming.read.held() { if !lacked.parts.contains(part) { lacked.parts.push(part) } }
+        naming.look_for_installed(own)?
+    }
+    naming.read.read_lacked(naming.files, lacked, naming.stop) catch { failure => fail again(failure.why) }
+    true
+}
+/// Keeps for the next opening what had to be made of the installed game's files. No, when these are not what they were any more.
+priv fn Naming.settle(naming: Naming) -> bool needs { app.agent.Outside } {
+    loop { if !(naming.files.settle(naming.stop) catch { _ => return false }) { return true } }
+}
+/// Whether the game's files are still as they were read. Without any the recording's own word stands.
+priv fn Naming.is_as_read(naming: Naming) -> bool needs { app.agent.Outside } {
+    let mount = naming.files.mount() catch { _ => return true }
+    (try mount.admit()).is_ok()
+}
+/// Whether nothing under the mount changed or was unreadable; an unsound opening is never kept for later readings.
+priv fn Naming.is_sound(naming: Naming) -> bool {
+    let mount = naming.files.mount() catch { _ => return true }
+    !mount.is_unsound()
+}
+
+/// Opens a recording at the history that is read. `warnings`: what of it is damaged stands there even when it is refused then.
+priv fn OpenRecording.open(all: Prepared, with_: OpenedWith, mut warnings: Vec<agent.Warning>) -> OpenRecording needs { app.agent.Outside } fails { agent.Failure } {
+    let (began, stop) = (std.sys.Clock.now(), record.write.Stop.new())
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: all.path.clone(), joins: all.joins.clone() }, stop) catch { why => fail open_failure(all.path, why) }
+    if own.damage() is .Some(what) { warnings.push(agent.Warning { code: "recording.damaged", message: what }) }
+    let place = read_line(own, all) catch { refused => {
+        own.close()
+        fail refused.clone()
+    } }
+    let naming = try Naming.open(own, place.place.index, with_)
+    match move naming {
+        .Ok(made) => OpenRecording { with_: with_.clone(), own, line: place, naming: move made, took: std.sys.Clock.now() - began }
+        .Err(refused) => {
+            own.close()
+            fail refused.clone()
+        }
+    }
+}
+fn OpenRecording.close(move open: OpenRecording) needs { std.sys.Fs } {
+    let OpenRecording { own, naming, .. } = move open
+    naming.close()
+    own.close()
+}
+/// Whether nobody has changed the file or the game's files since.
+priv fn OpenRecording.is_as_opened(open: OpenRecording) -> bool needs { app.agent.Outside } { campaign.open.look(open.own.known()) == .Nothing && open.naming.is_as_read() }
+
+/// Of how many hours that are asked for the columns of the whole history are worth having in memory: one in so many. An estimate from the times that `campaign.open` names: 1 ms for an hour whose
+/// columns lie in the file, a hundredth of that for each hour of the columns.
+priv const HOLDS_COLUMNS_FROM: i64 = 100
+/// Works out what the datasets need besides their hours.
+///
+/// No part of the game's files is read ahead: an answer says which it lacks, and those are read, with what the dataset is known to ask for next (`Naming.read_lacking`). A dataset that names countries needs two of the forty-four, and reading
+/// all of them takes ten times as long as everything else that a command does.
+priv fn OpenRecording.make_ready(mut open: OpenRecording, all: Prepared, asker: app.agent.Asker) needs { app.agent.Outside } fails { agent.Failure } {
+    let datasets: Vec<facts.all.Dataset> = [all.dataset.dataset]
+    for own in all.names { datasets.push(own.dataset) }
+    open.naming.together = parts_together(datasets)
+    let stretches = open.own.lines[open.line.place.index].stretches.view_of()
+    let whole = stretches[stretches.len() - 1].last.to_i64() - stretches[0].first.to_i64() + 1
+    let is_long = all.ask.hours().len().to_i64() * HOLDS_COLUMNS_FROM >= whole
+    // The orders of its players are read, and those of no other history.
+    open.own.show_line(open.line.place.index)
+    if is_long { open.own.want(datasets, []) } else { open.own.want([], datasets) }
+    loop {
+        open.make_missing(all, asker)?
+        // What the runs hand on was named without a part of the game's files.
+        if !open.naming.read_lacking(open.own)? { return }
+        open.own.renew()
+    }
+}
+priv fn OpenRecording.make_missing(mut open: OpenRecording, all: Prepared, asker: app.agent.Asker) needs { app.agent.Outside } fails { agent.Failure } {
+    let missing = open.own.missing()
+    // One that is kept may be asked for other hours next.
+    if asker.readings is .None { missing.only_between(all.ask.from_, all.ask.to) }
+    let never = record.write.Stop.new()
+    loop {
+        if asker.is_cancelled() { fail app.agent.cancelled() }
+        match move (try open.next_piece(mut missing, never)) {
+            .Ok(.Some(made)) => { let _ = open.own.take(move made) }
+            .Ok(.None) => { return }
+            .Err(why) => fail if why is .Rewritten(_) { again(why.text()) } else { unreadable(why.text()) }
+        }
+    }
+}
+priv fn OpenRecording.next_piece(open: OpenRecording, mut missing: campaign.open.Missing, never: record.write.Stop) -> Option<campaign.open.Made> needs { app.agent.Outside } fails { campaign.open.NotMade } {
+    let (own, naming): (view campaign.open.Campaign, view Naming) = (open.own, open.naming)
+    provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[open.line.place.index], naming.is_all_shown) } { campaign.open.make(own.recording, mut missing, never)? }
+}
+/// Histories and logs use the stored index. Production by day, week or month
+/// reads the live rows. Other series use a snapshot for each asked hour.
+fn Chosen.over_time(own: Chosen) -> bool {
+    own.descriptor.shape == .History || own.descriptor.shape == .Log || own.dataset is .EquipmentProduced { .. }
+}
+fn not_up_to_date(all: Prepared, first: i32) -> agent.Failure {
+    let why = campaign.open.UPDATES_WHEN_FINISHED
+    // A log first counts what came before the window, unless it begins with the recording.
+    let message = if all.dataset.descriptor.shape == .Log && all.ask.from_ > first {
+        "${all.dataset.instance} before hour ${all.ask.from_}: $why"
+    } else { why.clone() }
+    agent.Failure.failed("data.notUpToDate", message)
+}
+/// A side table's failure is a reason beside the values of the main one.
+priv fn OpenRecording.judged(open: OpenRecording, own: Chosen) -> Chosen {
+    if own.refused is .Some(_) { return own.clone() }
+    let refused: Option<str> = match open.own.readiness_for(open.line.place.index, own.dataset, own.over_time()) {
+        .StillRecording => .Some(campaign.open.UPDATES_WHEN_FINISHED.clone())
+        .Refused(missing) => .Some(missing.why.clone())
+        _ => .None
+    }
+    Chosen { refused, ..own.clone() }
+}
+
+/// How many recordings a process keeps open.
+priv const KEPT_OPEN: u64 = 4
+/// The recordings that the last readings of a process had open, the newest first. One for an MCP client, one for a session or a window; a command line has none. It has to be closed.
+///
+/// Readings run side by side, each with a recording that it has alone. Two that want the same one at once open it once: the second waits while the first opens it, and afterwards at most as long as
+/// the opening took. By then it could have opened it itself, which it does. An export is long: nobody waits for one, and it leaves what others want and opens its own.
+pub struct OpenRecordings { priv shelf: Mutex<Shelf>, priv opens: Shared<Atomic<u64>> }
+/// `out`: what readings have at this moment. `bells`: of those who wait for one of them.
+priv linear struct Shelf { free: Vec<OpenRecording>, out: Vec<Lent>, bells: Vec<Bell>, next: u64 }
+/// Only those already waiting on this loan can share its opening failure.
+priv linear struct Bell { waiter: u64, loan: u64, say: std.sync.Sink<Option<agent.Failure>> }
+priv fn Bell.release(move bell: Bell) {
+    let Bell { say, .. } = move bell
+    say.release()
+}
+/// `until`: how long others wait for it; nothing while it is being opened, 0 for an export.
+priv struct Lent { number: u64, with_: OpenedWith, until: Option<u64> }
+/// What a reading does next. `Opens` and `Takes` carry the number under which it stands in `out` from then on, and `bring_back` or `keep` has to follow.
+priv linear enum Turn { Takes(u64, OpenRecording), Opens(u64), Waits(u64, u64), Failed(agent.Failure) }
+
+pub fn OpenRecordings.new() -> OpenRecordings {
+    OpenRecordings { shelf: Mutex.new<Shelf>(Shelf { free: Vec.new_linear<OpenRecording>(), out: [], bells: Vec.new_linear<Bell>(), next: 0 }), opens: Shared.new_atomic<u64>(0) }
+}
+/// How often a recording was opened from its file, also after `close`. To be released with `Shared.release_atomic`.
+pub fn OpenRecordings.opens(kept: OpenRecordings) -> Shared<Atomic<u64>> { kept.opens.share() }
+fn OpenRecordings.waiting(kept: OpenRecordings) -> u64 { kept.shelf.with { mut shelf => shelf.bells.len() } }
+/// Closes them all.
+pub fn OpenRecordings.close(move kept: OpenRecordings) needs { app.agent.Outside } {
+    let OpenRecordings { shelf, opens } = move kept
+    Shared.release_atomic(move opens)
+    let Shelf { free, bells, .. } = Mutex.into_inner(move shelf)
+    for open in move free { open.close() }
+    for bell in move bells { bell.release() }
+}
+/// How often somebody who waits looks whether his asker has taken the command back, in nanoseconds. Nobody notices so short a wait, so it is also the least that a recording is waited for, however
+/// quickly it opens.
+priv const HEARD: u64 = 50_000_000
+/// The recording that was opened with the same, if it is there and nothing changed since; without one the caller opens it.
+priv fn OpenRecordings.take(kept: OpenRecordings, with_: OpenedWith, is_export: bool, asker: app.agent.Asker) -> (u64, Option<OpenRecording>) needs { app.agent.Outside } fails { agent.Failure } {
+    let bell = std.sync.Channel.unbounded<Option<agent.Failure>>()
+    defer bell.release()
+    // Withdrawing a waiter at a timeout drops its sender. Keep the channel open for the next turn.
+    let stays = bell.sink()
+    defer stays.release()
+    let waiting: Option<u64> = .None
+    loop {
+        if asker.is_cancelled() {
+            if waiting is .Some(id) { kept.shelf.with { mut shelf => shelf.withdraw(id) } }
+            fail app.agent.cancelled()
+        }
+        let now = std.sys.Clock.now()
+        let turn: Turn = kept.shelf.with { mut shelf => shelf.turn(with_, is_export, now, waiting, bell) }
+        match move turn {
+            .Failed(why) => fail why
+            .Opens(number) => return (number, .None)
+            .Takes(number, open) => {
+                if open.is_as_opened() { return (number, .Some(move open)) }
+                open.close()
+                if !is_export { kept.shelf.with { mut shelf => shelf.wait_for(number, .None) } }
+                return (number, .None)
+            }
+            .Waits(id, within) => {
+                waiting = .Some(id)
+                if bell.recv_timeout(std.num.min(within, HEARD)) is .Ok(reply) {
+                    waiting = .None
+                    if reply is .Some(why) { fail if asker.is_cancelled() { app.agent.cancelled() } else { why.clone() } }
+                }
+            }
+        }
+    }
+}
+priv fn Shelf.withdraw(mut shelf: Shelf, id: u64) {
+    for at in 0..shelf.bells.len() {
+        if shelf.bells[at].waiter == id {
+            if move shelf.bells.try_remove(at) is .Some(bell) { bell.release() }
+            return
+        }
+    }
+}
+priv fn Shelf.turn(mut shelf: Shelf, with_: OpenedWith, is_export: bool, now: u64, waiting: Option<u64>, bell: std.sync.Channel<Option<agent.Failure>>) -> Turn {
+    if waiting is .Some(id) {
+        // A refusal may have arrived between the timeout and taking this lock.
+        shelf.withdraw(id)
+        if bell.try_recv() is .Ok(.Some(why)) { return .Failed(why.clone()) }
+    }
+    // How long it is worth waiting for one of those who have it, nothing when nobody has it or only exports do.
+    let (loan, within) = (0u64, 0u64)
+    let is_wanted = false
+    for lent in shelf.out {
+        if lent.with_ == with_ && lent.until != .Some(0) {
+            is_wanted = true
+            let left = if lent.until is .Some(until) { until.saturating_sub(now) } else { HEARD }
+            if left > within {
+                loan = lent.number
+                within = left
+            }
+        }
+    }
+    if is_export && is_wanted { return .Opens(shelf.lend(with_, .Some(0))) }
+    let found: Option<OpenRecording> = taken_from(mut shelf.free, with_)
+    if move found is .Some(open) { return .Takes(shelf.lend(with_, .Some(if is_export { 0 } else { now + std.num.max(open.took, HEARD) })), move open) }
+    if within == 0 { return .Opens(shelf.lend(with_, if is_export { .Some(0) } else { .None })) }
+    shelf.next += 1
+    shelf.bells.push_linear(Bell { waiter: shelf.next, loan, say: bell.sink() })
+    .Waits(shelf.next, within)
+}
+priv fn taken_from(mut held: Vec<OpenRecording>, with_: OpenedWith) -> Option<OpenRecording> {
+    for at in 0..held.len() { if held[at].with_ == with_ { return try held.remove(at) } }
+    .None
+}
+priv fn Shelf.lend(mut shelf: Shelf, with_: OpenedWith, until: Option<u64>) -> u64 {
+    shelf.next += 1
+    shelf.out.push(Lent { number: shelf.next, with_: with_.clone(), until })
+    shelf.next
+}
+priv fn Shelf.wait_for(mut shelf: Shelf, number: u64, until: Option<u64>) { for at in 0..shelf.out.len() { if shelf.out[at].number == number { shelf.out[at].until = until } } }
+/// A reading has nothing any more: whoever waited looks again.
+priv fn Shelf.bring_back(mut shelf: Shelf, number: u64, failure: Option<agent.Failure> = .None) {
+    shelf.out.retain({ lent => lent.number != number })
+    let bells = std.mem.replace(mut shelf.bells, Vec.new_linear<Bell>())
+    for bell in move bells {
+        if bell.loan != number {
+            shelf.bells.push_linear(move bell)
+            continue
+        }
+        let _ = bell.say.send(failure.clone())
+        bell.release()
+    }
+}
+/// It was opened, in so many nanoseconds. From now on somebody else waits for it no longer than that; 0 for an export.
+priv fn OpenRecordings.has_opened(kept: OpenRecordings, number: u64, took: u64) needs { std.sys.Clock } {
+    let _ = kept.opens.with { count => count.fetch_add(1, std.sync.Ordering.AcqRel) }
+    let until = if took == 0 { 0 } else { std.sys.Clock.now() + std.num.max(took, HEARD) }
+    kept.shelf.with { mut shelf => shelf.wait_for(number, .Some(until)) }
+}
+/// It could not be opened, or is not worth keeping.
+priv fn OpenRecordings.bring_back(kept: OpenRecordings, number: u64, failure: Option<agent.Failure> = .None) { kept.shelf.with { mut shelf => shelf.bring_back(number, failure) } }
+priv fn OpenRecordings.keep(kept: OpenRecordings, number: u64, move open: OpenRecording) needs { app.agent.Outside } {
+    let gone: Option<OpenRecording> = kept.shelf.with { mut shelf =>
+        let oldest = kept_in(mut shelf.free, move open)
+        shelf.bring_back(number)
+        oldest
+    }
+    if move gone is .Some(oldest) { oldest.close() }
+}
+/// Puts it first, and gives back the one that is too many.
+priv fn kept_in(mut held: Vec<OpenRecording>, move open: OpenRecording) -> Option<OpenRecording> {
+    held.push_linear(move open)
+    for at in 1..held.len() { held.swap(held.len() - at, held.len() - at - 1) }
+    if held.len() > KEPT_OPEN { try held.pop() } else { .None }
+}
+
+/// Opens the recording, or takes it as it was kept, makes the datasets of `all` ready and tells what was asked. `command`: for a command line, which prints the envelope around it as well and
+/// ends its process once all is told; `""` for a reply, which the caller ends. When the file or the game's files change meanwhile everything begins anew, as long as nothing was told.
+fn read_over(all: Prepared, asker: app.agent.Asker, command: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    let before = warnings.len()
+    loop {
+        let told = try read_once(all, asker, command, mut out, mut warnings)
+        let .Err(refused) = told else { return told? }
+        if refused.code != AGAIN { fail refused.clone() }
+        if out.has_begun || asker.is_cancelled() { fail unreadable(refused.message) }
+        warnings.truncate(before)
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+priv fn read_once(all: Prepared, asker: app.agent.Asker, command: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    if asker.is_cancelled() { fail app.agent.cancelled() }
+    let with_ = OpenedWith { path: all.path.clone(), branch: all.branch, joins: all.joins.clone(), is_all_shown: all.is_all_shown, places: app.agent.content_places(all.data, if asker.program is .Some(own) { own.to_owned() } else { "" }) }
+    let is_export = !all.out.is_empty()
+    let (number, kept): (u64, Option<OpenRecording>) = if asker.readings is .Some(shelf) { shelf.take(with_, is_export, asker)? } else { (0, .None) }
+    let open = match move kept {
+        .Some(own) => own
+        .None => match move (try OpenRecording.open(all, with_, mut warnings)) {
+            .Ok(fresh) => {
+                if asker.readings is .Some(shelf) { shelf.has_opened(number, if is_export { 0 } else { fresh.took }) }
+                fresh
+            }
+            .Err(refused) => {
+                if asker.readings is .Some(shelf) {
+                    // A damaged file carries warnings that each reader must see for itself.
+                    shelf.bring_back(number, if warnings.is_empty() && refused.code != AGAIN { .Some(refused.clone()) } else { .None })
+                }
+                fail refused
+            }
+        }
+    }
+    let (told, after) = told_of(move open, all, asker, command, mut out, mut warnings)
+    // One that is damaged or has become another one isn't kept, as in the Rust app.
+    let has_changed = told is .Err(refused) && refused.code == AGAIN
+    // A command line has its answer before anything is kept for the next one, and its process ends with it: nothing is let go of one by one.
+    let ended: Result<(), agent.Failure> = if told is .Ok(summary) && !command.is_empty() { try end_printed(all, summary, mut out) } else { .Ok(()) }
+    // Whoever keeps it open looks once more whether the game's files are still those that were read. For one command it is enough that what is written of them is looked at.
+    if asker.readings is .Some(_) { has_changed = has_changed || !after.naming.settle() } else { after.naming.files.keep_made() }
+    if told is .Ok(_) && ended is .Ok(_) && !command.is_empty() { app.agent.end_at_once(0) }
+    if asker.readings is .Some(shelf) {
+        if !has_changed && after.naming.is_sound() && after.own.damage() is .None { shelf.keep(number, move after) } else {
+            after.close()
+            shelf.bring_back(number)
+        }
+    } else { after.close() }
+    ended?
+    told?
+}
+priv fn told_of(move open: OpenRecording, all: Prepared, asker: app.agent.Asker, command: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> (Result<Summary, agent.Failure>, OpenRecording) needs { app.agent.Outside, Taking } {
+    // A recording that was kept may be asked for other hours.
+    let checked = try check_hours(open.own, open.line, all)
+    if checked is .Err(refused) { return (.Err(refused.clone()), move open) }
+    if open.own.readiness_for(open.line.place.index, all.dataset.dataset, all.dataset.over_time()) is .StillRecording {
+        let failure = not_up_to_date(all, open.own.lines[open.line.place.index].stretches[0].first)
+        return (.Err(failure), move open)
+    }
+    let ready = try open.make_ready(all, asker)
+    if ready is .Err(refused) { return (.Err(refused.clone()), move open) }
+    let names: Vec<Chosen> = [open.judged(own) for own in all.names]
+    let prepared = Prepared { dataset: open.judged(all.dataset), names, ..all.clone() }
+    let OpenRecording { with_, own, line, naming, took } = move open
+    let held: Mutex<Naming> = Mutex.new<Naming>(move naming)
+    let told = try tell_from(own, line, held, prepared, asker, command, mut out, mut warnings)
+    (told, OpenRecording { with_, own, line, naming: Mutex.into_inner(move held), took })
+}
+
+/// A file that was written: its size, and what the system didn't confirm.
+struct Exported { summary: Summary, bytes: u64, warning: Option<str> }
+/// The same into the file `all.out`, which appears whole or not at all.
+fn export_over(request: agent.request.Request, all: Prepared, asker: app.agent.Asker, mut warnings: Vec<agent.Warning>) -> Exported needs { app.agent.Outside } fails { agent.Failure } {
+    let protection = app.agent.protection_for(request.data) catch { unread => fail agent.Failure.refused("path.protected", "Could not verify protected folders: ${unread.why}") }
+    for folder in app.agent.own_folders(request.data) { protection.folders.push(folder.clone()) }
+    protection.open.push(all.path.clone())
+    if asker.guard is .Some(own) {
+        for path in own.open { protection.open.push(path.clone()) }
+        for folder in own.folders { protection.folders.push(folder.clone()) }
+        protection.asked = own.asked.clone()
+    }
+    let stage = dash.files.Stage.create(protection, all.out) catch { refused => fail not_exported(refused.why) }
+    let (summary, bytes) = written_over(stage.path(), all, asker, mut warnings) catch { refused => {
+        stage.discard()
+        fail refused.clone()
+    } }
+    let overwrites = request.flag("overwrite")
+    let exit = record.settings.Exit.new()
+    let saved = try stage.publish(exit, protection, if overwrites { .Confirmed } else { .CreateOnly }, { => asker.is_cancelled() }, { _ => .None })
+    exit.close()
+    match saved {
+        .Ok(published) => Exported { summary, bytes, warning: published.warning.clone() }
+        .Err(refused) => fail if !overwrites && (is_file(all.out) || is_folder(all.out)) { app.agent.already_exists(all.out) } else { not_exported(refused.why) }
+    }
+}
+priv fn not_exported(why: str) -> agent.Failure { agent.Failure.failed("write.failed", why) }
+/// Writes the reading into the file that waits for its name, and says how large it became.
+priv fn written_over(path: str, all: Prepared, asker: app.agent.Asker, mut warnings: Vec<agent.Warning>) -> (Summary, u64) needs { app.agent.Outside } fails { agent.Failure } {
+    let file = std.sys.Fs.open(path, .Truncate) catch { refused => fail not_written(refused) }
+    defer std.sys.Fs.close_quiet(move file)
+    let out = Out.new(false, false)
+    let summary = provide { Filed(file) } { written_whole(all, asker, mut out, mut warnings)? }
+    (summary, std.sys.Fs.size(file) catch { refused => fail not_written(refused) })
+}
+priv fn written_whole(all: Prepared, asker: app.agent.Asker, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    let summary = read_over(all, asker, "", mut out, mut warnings)?
+    out.end("")?
+    summary
+}

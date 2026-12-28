@@ -1,0 +1,110 @@
+/// The options of a widget: what kinds there are and what each may hold.
+namespace settings.widgets
+
+@derive(Eq, game.json.Serde)
+pub enum OptionValue {
+    Choice(str)
+    Toggle(bool)
+    Count(Option<u32>)
+    Number(Option<i64>)
+    /// Without a tag the country in the header is followed.
+    Country(Option<str>)
+    /// Every country, whatever the header says.
+    NoCountry
+    Countries(Vec<str>)
+    Row(Option<str>)
+    Rows(Vec<str>)
+    Text(str)
+}
+/// What a widget does while nobody has chosen a row.
+@derive(Copy, Eq)
+pub enum Unset { Follow, Choose, Every }
+
+@derive(Eq)
+pub enum OptionKind {
+    Choice { choices: Vec<str>, default: str }
+    Toggle { default: bool }
+    Count { min: u32, max: u32, default: Option<u32> }
+    Number { min: i64, max: i64 }
+    Country
+    Countries
+    Row { unset: Unset }
+    Rows { unset: Unset }
+    Keys
+    Text { max: u16 }
+}
+@derive(Eq)
+pub struct OptionEntry {
+    pub name: str
+    pub label: str
+    pub kind: OptionKind
+    pub single_country: bool
+    pub when: Option<When>
+    /// The default of the settings that it follows. It hangs on the name and the kind alone, so it is worked out once, when the entry
+    /// is made.
+    priv follows: Option<Key>
+}
+pub fn OptionEntry.new(name: str, label: str, move kind: OptionKind, single_country: bool, move when: Option<When>) -> OptionEntry {
+    let follows = followed_by(name, kind)
+    OptionEntry { name: name.clone(), label: label.clone(), kind: move kind, single_country, when: move when, follows }
+}
+pub fn OptionEntry.follows(option: OptionEntry) -> Option<Key> { option.follows }
+/// An option is offered only while an earlier one holds one of these.
+@derive(Eq)
+pub struct When { pub option: str, pub is_: Is }
+@derive(Eq)
+pub enum Is { Choices(Vec<str>), Toggle(bool) }
+pub fn When.holds(when: When, value: OptionValue) -> bool {
+    match when.is_ {
+        .Choices(wanted) => value is .Choice(chosen) && wanted.contains(chosen)
+        .Toggle(wanted) => value is .Toggle(on) && on == wanted
+    }
+}
+
+pub fn OptionKind.default_value(kind: OptionKind) -> OptionValue {
+    match kind {
+        .Choice { default, .. } => .Choice(default.clone())
+        .Toggle { default } => .Toggle(default)
+        .Count { default, .. } => .Count(default)
+        .Number { .. } => .Number(.None)
+        .Country => .Country(.None)
+        .Countries => .Countries([])
+        .Row { .. } => .Row(.None)
+        .Rows { .. } => .Rows([])
+        .Keys => .Rows([])
+        .Text { .. } => .Text("")
+    }
+}
+priv fn says_something(text: str) -> bool { !game.text.trim(text).is_empty() }
+/// Whether the option may hold it.
+pub fn OptionKind.holds(kind: OptionKind, value: OptionValue) -> bool {
+    match value {
+        .Choice(chosen) => kind is .Choice { choices, .. } && choices.contains(chosen)
+        .Toggle(_) => kind is .Toggle { .. }
+        .Count(count) => {
+            let .Count { min, max, .. } = kind else { return false }
+            if count is .Some(n) { n >= min && n <= max } else { true }
+        }
+        .Number(number) => {
+            let .Number { min, max } = kind else { return false }
+            if number is .Some(n) { n >= min && n <= max } else { true }
+        }
+        .Country(tag) => {
+            if !(kind is .Country) { return false }
+            if tag is .Some(own) { says_something(own) } else { true }
+        }
+        .NoCountry => kind is .Country
+        .Countries(tags) => kind is .Countries && tags.all({ tag => says_something(tag) })
+        .Row(key) => {
+            if !(kind is .Row { .. }) { return false }
+            if key is .Some(own) { says_something(own) } else { true }
+        }
+        .Rows(keys) => (kind is .Rows { .. } | .Keys) && keys.all({ key => says_something(key) })
+        .Text(text) => {
+            let .Text { max } = kind else { return false }
+            let letters: u64 = 0
+            for _ in text.chars() { letters += 1 }
+            letters <= max.to_u64()
+        }
+    }
+}

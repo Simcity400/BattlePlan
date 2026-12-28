@@ -1,0 +1,54 @@
+/// The desktop app around its page and its map: the bars, menus, settings, dialogs and windows of its own, what agents ask of it, and
+/// the turn that runs all of it.
+Package {
+    name: "app"
+    // `Clock`, `Net`, `Process` and `Stdio` are for `agent` and `start`: pipes, sessions in programs of their own, the command line, updates.
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    // Programs and their handles, the driver that the registry names, the drive behind a letter. The tests provide C's maths and HarfBuzz besides.
+    ffi: Ffi {
+        symbols: [
+            "app_*", "AllowSetForegroundWindow", "CloseHandle", "CreateFileW", "CreateProcessW", "GetCurrentProcess", "GetExitCodeProcess", "GetLastError", "GetStdHandle", "IsProcessInJob",
+            "OpenProcess", "QueryInformationJobObject", "SetHandleInformation", "TerminateProcess", "QueryDosDeviceW", "RegCloseKey", "RegEnumKeyExW", "RegEnumValueW", "RegGetValueW", "RegOpenKeyExW",
+            "CoInitializeEx", "FormatMessageW", "GetModuleHandleExW", "GetProcAddress", "LoadLibraryW", "ReadFile", "_exit", "@indirect",
+        ]
+        windows: Link {
+            libs: ["advapi32", "kernel32", "ole32", "user32"]
+            c_sources: ["native/stopped.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+        linux: Link {
+            c_sources: ["native/stopped.c"]
+            c_flags: ["-std=gnu17", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "value" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "facts", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "campaign", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "widget", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "window", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "ui", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "settings", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "content", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "script", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "dash", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "views", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "update", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "shipped", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "agent", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "publish", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] }
+        Dep { name: "recorder", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio] }
+        Dep { name: "tray", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "shade", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "naval", allow_ffi: true }
+        Dep { name: "map", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler] }
+        Dep { name: "simulator", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+    ]
+}

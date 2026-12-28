@@ -1,0 +1,11 @@
+PortraitSession how often the hooks of portraits were set up
+PortraitWriters who is changing a list of portraits: the closing of a capture, and how many aren't and are copied for it
+PortraitReading the closing of the capture that asks for copies, or 0
+PortraitsRefused whether that capture refuses all portraits, because a writer was still under way
+PortraitsWithheld in how many captures that was so
+PortraitCopies the newest of the copied lists
+PortraitLastCopy which list was copied last, and for which closing
+PortraitChanged the newest of the lists that the game has changed since the reader asked
+PortraitChanges how many these are
+PortraitLastChange the list that was noted last
+thread PortraitWriter whether this thread is changing a list of portraits, and for which closing it was copied

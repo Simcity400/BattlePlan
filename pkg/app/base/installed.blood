@@ -1,0 +1,86 @@
+/// The installed game without a recording: mounted ONCE for everybody who asks it something, on a task of its own that keeps it. Its pictures, the naval simulator, the list of visual mods
+/// and the aircraft of installed mods all go through here, so that nobody lists the game's files a second time.
+///
+/// The files of a recording are another mount (`campaign.content.Files`), one for each open campaign. What both have in common, the hashes of installed files, lies in the cache folder:
+/// so each task that mounts has a `content.layers.Memory` of its own, and none waits for another's mount.
+namespace app.base
+
+/// Why there is no installed game to ask: the user hasn't chosen both folders, or one doesn't answer. Whoever shows something about it has a sentence of his own for that.
+pub const NO_INSTALLED_GAME: str = "The game folder and the Paradox user folder are not both there"
+
+/// Belongs to that one task. Nothing is mounted before somebody wants it: a start with a recording that brings its files never pays for it.
+///
+/// `mounted`: one, or none. `state`: the file in which the launcher keeps which mods are switched on, as it was then.
+pub linear struct Installed {
+    priv cache: str
+    priv program: str
+    priv folders: settings.choices.Folders
+    priv memory: content.layers.Memory
+    priv mounted: Vec<campaign.content.Files>
+    priv state: Option<(i64, u64)>
+    priv edition: u64
+}
+/// No file is looked at yet.
+pub fn Installed.new(places: Places, program: str) -> Installed {
+    Installed { cache: places.content_cache.clone(), program: program.clone(), folders: settings.choices.Folders.none(), memory: content.layers.Memory.new(), mounted: Vec.new_linear(), state: .None, edition: 0 }
+}
+pub fn Installed.close(move installed: Installed) {
+    let Installed { mounted, .. } = move installed
+    for files in move mounted { files.close() }
+}
+/// Other folders. True: what was mounted is gone, and whoever keeps something of it starts anew.
+pub fn Installed.follow(mut installed: Installed, folders: settings.choices.Folders) -> bool {
+    if installed.folders.game == folders.game && installed.folders.user == folders.user { return false }
+    installed.folders = folders.clone()
+    installed.let_go()
+    true
+}
+priv fn Installed.let_go(mut installed: Installed) {
+    if installed.mounted.is_empty() { return }
+    // What it found to be other than its stamp said counts for the next one too.
+    if (try installed.mounted[0].mount()) is .Ok(mount) { installed.memory.learn(mount) }
+    let before = std.mem.replace(mut installed.mounted, Vec.new_linear())
+    for files in move before { files.close() }
+    installed.edition += 1
+}
+/// Persist the pieces made by the last job once its answer is on the way.
+pub fn Installed.keep_made(installed: Installed) needs { content.Reading } {
+    if !installed.mounted.is_empty() && (try installed.mounted[0].mount()) is .Ok(mount) { let _ = mount.keep_made() }
+}
+/// Another number for each mount: keep it beside whatever was made of the files.
+pub fn Installed.edition(installed: Installed) -> u64 { installed.edition }
+/// The folders, for what is read beside the mount: visual mods, keys.
+pub fn Installed.folders(installed: Installed) -> view settings.choices.Folders from { installed } { installed.folders }
+/// Nothing while one of the two folders isn't there.
+pub fn Installed.places(installed: Installed) -> Option<content.layers.ResolveOptions> {
+    let .Some(game_folder) = installed.folders.game else { return .None }
+    let .Some(user) = installed.folders.user else { return .None }
+    .Some(content.layers.ResolveOptions { game_dir: game_folder.text.clone(), user_dir: user.text.clone(), cache_dir: installed.cache.clone(), program: installed.program.clone() })
+}
+/// Its files, mounted at the first question, and anew when the player has switched on other mods since or Steam has changed a file: then `edition` is another. `Files.mount`, `layers` and
+/// `campaign.art.Pictures.load` take them as they take those of a recording.
+///
+///     let files = installed.files(stop)?
+///     let loaded = pictures.load(files, mut own, shades.store, shades.artwork, orders, stop)  // art of the installed game, for the simulator
+///
+/// The first time as long as a mount takes: a tenth of a second when the content cache knows it, seconds when not. After that a look at the files that count. Never in a frame.
+pub fn Installed.files(mut installed: Installed, stop: content.layers.Stop) -> view campaign.content.Files from { installed } needs { campaign.content.Reading } fails { content.Failure } {
+    let .Some(places) = installed.places() else { fail content.Failure.not_found(NO_INSTALLED_GAME.clone()) }
+    let state = launcher_state(places.user_dir)
+    if !installed.mounted.is_empty() && (state != installed.state || !is_sound(installed.mounted[0])) { installed.let_go() }
+    if installed.mounted.is_empty() {
+        let files = campaign.content.Files.installed(places, stop, mut installed.memory)?
+        installed.mounted.push_linear(move files)
+        installed.state = state
+    }
+    installed.mounted[0]
+}
+priv fn is_sound(files: campaign.content.Files) -> bool needs { campaign.content.Reading } {
+    let .Ok(mount) = try files.mount() else { return false }
+    (try mount.admit()) is .Ok(_)
+}
+/// When it was written and how long it is.
+priv fn launcher_state(user: str) -> Option<(i64, u64)> needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(game.text.join_path(user, "dlc_load.json"))
+    if looked is .Ok(stat) { .Some((stat.modified.ns, stat.len)) } else { .None }
+}

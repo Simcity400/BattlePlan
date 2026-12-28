@@ -1,0 +1,720 @@
+/// The window of a special project: how far it is, the reward that waits for a choice, what earlier choices brought, what the finished project brings, and the scientists,
+/// research and facilities of its country.
+namespace app.details.work
+
+const NO_ROW: str = "the project is not in the recording's projects at this hour"
+priv const NO_DEFINITION: str = "the project's definition is not in the recording's content"
+priv const UNKNOWN_TOKEN: str = "the token is not in the recording's lexical tokens"
+priv const CHOSEN_ABSENT: str = "Chosen option is absent from recorded content"
+priv const CHOSEN_SHARED: str = "Several options of this reward share the chosen token"
+
+priv const PENDING: str = "Pending Reward"
+priv const OPTION: str = "Option"
+priv const ITERATIONS: str = "Iterations"
+priv const OUTPUT: str = "Project Output"
+/// The game's own heading over a reward. The window has a heading of its own there.
+priv const REWARDS_HEADER: str = "SPECIAL_PROJECT_REWARDS_HEADER_TEXT"
+priv const VARIABLES: str = "Project Variables"
+priv const SCIENTISTS: str = "Scientists"
+priv const UNASSIGNED: str = "Unassigned"
+priv const LEVEL: str = "Level"
+priv const BREAKTHROUGHS: str = "Specialization Progress"
+priv const FACILITIES: str = "Facility Assignments"
+priv const LEAD: str = "Lead"
+priv const SUPPORTING: str = "Supporting"
+priv const SPEED: str = "Research Speed"
+
+/// The types of the references that are known: the lower half of each.
+priv const PROGRAM_REFERENCE: u32 = 83
+priv const CHARACTER_REFERENCE: u32 = 73
+
+/// What the window reads of its own hour, besides what the game's texts ask for.
+priv const WINDOW_READS: [record.derive.Reads; 15] = [
+    record.derive.Reads { table: .Projects, columns: "*" }, record.derive.Reads { table: .ProjectHistory, columns: "*" }, record.derive.Reads { table: .ProjectPrograms, columns: "*" }
+    record.derive.Reads { table: .ProjectBreakthroughs, columns: "*" }, record.derive.Reads { table: .Scientists, columns: "*" }, record.derive.Reads { table: .ScientistSkills, columns: "*" }
+    record.derive.Reads { table: .ScientistDaily, columns: "*" }, record.derive.Reads { table: .CharacterRoleTraits, columns: "*" }, record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SliceReads, columns: "sample_hour" }, record.derive.Reads { table: .ModifierDefinitions, columns: "name_key" }, record.derive.Reads { table: .RaidFacilities, columns: "id province" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Characters, columns: "name_token_id" }, record.derive.Reads { table: .Provinces, columns: "state" }
+]
+/// And of the hour of a choice.
+priv const CHOICE_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .Projects, columns: "definition_id" }, record.derive.Reads { table: .ProjectHistory, columns: "*" }, record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SliceReads, columns: "sample_hour" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Provinces, columns: "state" }
+]
+
+/// `research.projects:GER#1/p/62/4`: the key of the project's row, the slot of its country, the number that its owner has in the game, and its own.
+@derive(Eq)
+struct ProjectAsked { key: str, slot: u32, owner: u32, local: u32 }
+priv fn cut_at(text: str, sign: u8) -> Option<(str, str)> {
+    let at = std.bytes.find_byte(text, 0, text.len(), sign)
+    if at == text.len() { .None } else { .Some(("${text[..at]}", "${text[at + 1..]}")) }
+}
+fn project_of(subject: str) -> Option<ProjectAsked> {
+    let key: str = if cut_at(subject, ':') is .Some(parts) { parts.1.clone() } else { subject.clone() }
+    let halves: Vec<str> = [part.clone() for part in key.split("/p/")]
+    if halves.len() != 2 { return .None }
+    let holder = cut_at(halves[0], '#')?
+    let numbers = cut_at(halves[1], '/')?
+    let slot: Option<u32> = try std.num.parse_u32(holder.1)
+    let owner: Option<u32> = try std.num.parse_u32(numbers.0)
+    let local: Option<u32> = try std.num.parse_u32(numbers.1)
+    .Some(ProjectAsked { key, slot: slot?, owner: owner?, local: local? })
+}
+/// The project's row in the tables whose keys are an owner and a project.
+fn ProjectAsked.row(asked: ProjectAsked) -> u64 { (asked.owner.to_u64() << 32) | asked.local.to_u64() }
+
+/// A choice that was made about a prototype. `at`: its place in the project's history. `chosen`: what the option brings, or why the files don't say.
+priv struct Choice { is_over: bool, at: u64, label: str, chosen: Result<content.military.special_projects.output.Output, str> }
+/// A scientist of whom the state of the world decides whether he shows: the place in the files where the condition stands.
+priv struct Conditioned { country: u32, character: u32, path: str, line: u32 }
+/// What the recording says of the project at the window's hour.
+priv struct ProjectRead {
+    project: record.tables.domains.projects.ProjectRow
+    /// The name of its definition.
+    token: Result<str, str>
+    scientist: Result<Option<u32>, str>
+    /// The province and its state.
+    facility: Result<Option<(u32, u32)>, str>
+    /// Its history, and the choices in it.
+    listing: Vec<record.tables.domains.projects.ProjectHistoryRow>
+    choices: Result<Vec<Choice>, str>
+    conditioned: Vec<Conditioned>
+}
+/// What the scripts say: of the finished project, of each option of a reward that waits, of each choice, and of the scientists among `conditioned`.
+priv struct ProjectTold { output: Result<Described, str>, options: Vec<Described>, choices: Vec<Result<Iteration, str>>, shows: Vec<Result<bool, str>> }
+
+/// What the choices of a project brought, as long as its history and the state of the recording stay what they are. Each is told in the world of its own hour, so a window that
+/// goes with the clock needs them once. `chosen`: for which of them the files said what the option brings.
+struct KeptChoices {
+    digest: (u64, u64)
+    slot: u32
+    definition: u32
+    listing: Vec<record.tables.domains.projects.ProjectHistoryRow>
+    places: Vec<Option<record.file.RunHour>>
+    chosen: Vec<bool>
+    told: Vec<Result<Iteration, str>>
+}
+
+// Rows
+
+/// Why an hour has no tables, as a line of its own says it.
+priv fn missing_text(lost: campaign.content.NoFrame) -> str { if lost is .Gap(_) { value.missing.NOT_RECORDED.clone() } else { value.missing.BLANK.clone() } }
+priv fn spelled(frame: record.derive.Frame, token: u32) -> Result<str, str> {
+    let words = frame.loose_column(.LexicalTokens, "literal") catch { refused => return .Err(refused.why.clone()) }
+    let .Some(at) = words.find(token.to_u64()) else { return .Err(UNKNOWN_TOKEN.clone()) }
+    if (try std.text.from_utf8_slice(content.parser.c_string(words.bytes(at)))) is .Ok(word) { .Ok(word.clone()) } else { .Err(UNKNOWN_TOKEN.clone()) }
+}
+/// The number of the word that stands in a project's history where it was finished, once the hour has shown that it still is that word.
+priv fn completion_marker(frame: record.derive.Frame) -> Result<u32, str> {
+    let marker: game.values.fixed_tokens.FixedToken = .Unselected
+    let words = frame.loose_column(.LexicalTokens, "literal") catch { refused => return .Err(refused.why.clone()) }
+    let .Some(at) = words.find(marker.id().to_u64()) else { return .Err(marker.unproven()) }
+    let verified = try marker.verify(words.bytes(at))
+    match verified { .Ok(_) => .Ok(marker.id()), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// The numbers in the game that lead to a country's slot.
+priv fn owners_of(frame: record.derive.Frame, slot: u32) -> Vec<u32> {
+    let slots = frame.column(.CountryLinks, "canonical_slot") catch { _ => return [] }
+    [slots.keys()[at].low.to_u32() for at in 0..slots.len() if slots.number(at) == slot.to_i64()]
+}
+/// When a table was read last for a country.
+priv fn read_hour(frame: record.derive.Frame, table: record.tables.Table, owner: u32) -> Option<i32> {
+    let hours = frame.column(.SliceReads, "sample_hour") catch { _ => return .None }
+    let at = hours.find((table.id().to_u64() << 32) | owner.to_u64())?
+    .Some(hours.number(at).to_i32())
+}
+priv fn state_of(frame: record.derive.Frame, province: u32) -> Result<u32, str> {
+    let states = frame.column(.Provinces, "state") catch { refused => return .Err(refused.why.clone()) }
+    if states.find(province.to_u64()) is .Some(at) { .Ok(states.number(at).to_u32()) } else { .Err(NO_ROW.clone()) }
+}
+/// The character that a reference names, or none.
+priv fn character_in(reference: u64) -> Result<Option<u32>, str> {
+    if reference == 0 { .Ok(.None) } else if reference.to_u32() == CHARACTER_REFERENCE { .Ok(.Some((reference >> 32).to_u32())) } else { .Err(facts.research.UNKNOWN_SCIENTIST_REF.clone()) }
+}
+priv fn scientist_of(frame: record.derive.Frame, project: record.tables.domains.projects.ProjectRow) -> Result<Option<u32>, str> {
+    if project.program_reference == 0 { return .Ok(.None) }
+    if project.program_reference.to_u32() != PROGRAM_REFERENCE { return .Err(facts.research.UNKNOWN_PROGRAM_REF.clone()) }
+    let scientists = frame.column(.ProjectPrograms, "scientist") catch { refused => return .Err(refused.why.clone()) }
+    if scientists.find(project.program_reference >> 32) is .Some(at) { character_in(scientists.number(at).to_u64()) } else { .Err(NO_ROW.clone()) }
+}
+priv fn facility_of(frame: record.derive.Frame, project: record.tables.domains.projects.ProjectRow) -> Result<Option<(u32, u32)>, str> {
+    if project.program_reference == 0 { return .Ok(.None) }
+    if project.program_reference.to_u32() != PROGRAM_REFERENCE { return .Err(facts.research.UNKNOWN_PROGRAM_REF.clone()) }
+    let ids = frame.column(.RaidFacilities, "id") catch { refused => return .Err(refused.why.clone()) }
+    let provinces = frame.column(.RaidFacilities, "province") catch { refused => return .Err(refused.why.clone()) }
+    let program = (project.program_reference >> 32).to_i64()
+    for at in 0..ids.len() {
+        if ids.number(at) != program { continue }
+        let province = provinces.number(at).to_u32()
+        return match state_of(frame, province) { .Ok(state) => .Ok(.Some((province, state))), .Err(why) => .Err(why) }
+    }
+    .Err(NO_ROW.clone())
+}
+/// The lines of the project's history, in their order.
+priv fn history_in(frame: record.derive.Frame, asked: ProjectAsked) -> Vec<record.tables.domains.projects.ProjectHistoryRow> fails { record.Invalid } {
+    let first = asked.local.to_u64() << 32
+    let rows: Vec<record.tables.domains.projects.ProjectHistoryRow> = frame.between(record.file.Key { high: asked.owner.to_u64(), low: first }, record.file.Key { high: asked.owner.to_u64(), low: first | 0xffff_ffff })?
+    [rows[at.to_u64()].clone() for at in facts.research.history_of(rows, asked.owner, asked.local)]
+}
+
+/// A word of the game by its number.
+priv fn Shown.word(shown: Shown, frame: record.derive.Frame, token: u32) -> widget.core.TipValue needs { facts.kit.Content, value.missing.Met } {
+    match spelled(frame, token) { .Ok(key) => named(key), .Err(why) => shown.blank(why) }
+}
+priv fn Shown.person(shown: Shown, frame: record.derive.Frame, reference: u64) -> widget.core.TipValue needs { facts.kit.Content, value.missing.Met } {
+    if reference == 0 { return .Text(UNASSIGNED) }
+    if reference.to_u32() != CHARACTER_REFERENCE { return shown.blank(UNKNOWN_TOKEN) }
+    let names = frame.column(.Characters, "name_token_id") catch { refused => return shown.blank(refused.why) }
+    let .Some(at) = names.find(reference >> 32) else { return shown.blank(NO_ROW) }
+    let token = names.number(at)
+    if token < 0 { shown.blank(UNKNOWN_TOKEN) } else { shown.word(frame, token.to_u32()) }
+}
+/// An option as the game calls it: by its name, else by its description, else by the word that scripts have for it.
+priv fn Shown.option(shown: Shown, option: content.military.special_projects.PrototypeOption) -> str needs { facts.kit.Content, value.missing.Met } {
+    let keys: Vec<str> = [option.name.clone() ?? option.token.clone()]
+    if option.description is .Some(described) { keys.push(described.clone()) }
+    for key in keys {
+        if facts.kit.Content.withheld(key) is .Some(_) { return facts.shared.WITHHELD_LABEL.clone() }
+        match facts.kit.Content.text(key) {
+            .Text(words) => if !game.text.trim(words).is_empty() { return words }
+            .Absent => {}
+            .Failed(why) => return plain(shown.blank(why))
+        }
+    }
+    option.token.clone()
+}
+
+/// A figure in hundred thousandths, with a tenth where it is small.
+fn research_number(raw: i64) -> str { value.format.format_rational_nearest(game.number.Wide.from_i64(raw), game.number.Wide.from_i64(100_000), value.format.NumberFormat { decimals: 1 }) ?? "" }
+/// Points of a breakthrough, which count in ten thousandths.
+fn breakthrough(points: i32) -> str { value.format.format_rational(game.number.Wide.from_i64(points.to_i64()), game.number.Wide.from_i64(10_000), value.format.NumberFormat { decimals: value.format.MAX_DISPLAY_DECIMALS }) ?? "" }
+
+// Reading
+
+/// The lines that the widget of projects has too, and the project's name. Fails with the reason when the widget has no such row.
+priv fn Bench.project_head(mut bench: Bench, asked: ProjectAsked, at: record.file.RunHour, given: WorkGiven, mut shown: Shown) -> Result<str, str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let fields = facts.research.project_reads()
+    for field in facts.research.PROJECT_NAME_READS { if !fields.contains(field) { fields.push(field) } }
+    bench.tables.bring(given.recording, given.kept, facts.kit.wanted(fields), at)?
+    let desk = facts.shared.Desk.of(bench.tables, facts.intelligence.COUNTRY_PARTS, at)
+    // What a sweep has found only says why a date is missing, which this window doesn't.
+    let answer = facts.research.projects(bench.tables, desk, at, facts.research.ProjectsFound.nothing(), .Of([asked.slot]))
+    if answer.missing is .Some(missing) { return .Err(missing.why.clone()) }
+    // The key names the tag as well: a slot that another tag holds by now is not the country that was asked for.
+    let .Some(row) = answer.keys.find_index({ key => facts.research.project_key(desk.holding(), key) == asked.key }) else { return .Err(NO_ROW.clone()) }
+    let names = facts.research.project_names(bench.tables, answer, [row.to_u32()])
+    for (label, place) in [("State", facts.research.PROJECT_STATE), ("Specialization", facts.research.PROJECT_SPECIALIZATION), ("Scientist", facts.research.PROJECT_SCIENTIST)] {
+        if names.texts[place][0] is .Some(text) {
+            let tip = shown.text(text)
+            shown.line(label, move tip)
+        }
+    }
+    let ended = whole_figure(answer, facts.research.PROJECT_COMPLETED, row)
+    if ended is .Some(hour) {
+        shown.line("Completed", .Text(value.date.format_day(hour.to_i32())))
+    } else if whole_figure(answer, facts.research.PROJECT_PROGRESS, row) is .Some(done) {
+        shown.line("Progress", .Figure(value.format.percent_text(done)))
+    }
+    .Ok(if names.texts[facts.research.PROJECT_NAME][0] is .Some(text) { plain(shown.text(text)) } else { app.details.Kind.Project.title() })
+}
+priv fn whole_figure(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { app.details.whole_of(answer.figure(column, row)) }
+/// The words as far as they are known.
+priv fn Shown.text(shown: Shown, text: value.Value<value.Text>) -> widget.core.TipValue needs { value.missing.Met } { if text.measured() is .Some(words) { .Text(words.text().to_owned()) } else { shown.blank(NO_ROW) } }
+
+/// Nothing when the hour does not have the project.
+fn Shown.read_project(shown: Shown, frame: record.derive.Frame, projects: Result<view content.military.special_projects.Catalog, content.Refused>, asked: ProjectAsked) -> Option<ProjectRead> needs { facts.kit.Content, value.missing.Met } {
+    let found: Result<Option<record.tables.domains.projects.ProjectRow>, record.Invalid> = try frame.find_by(asked.row())
+    let .Ok(.Some(project)) = move found else { return .None }
+    let token = spelled(frame, project.definition_id)
+    let read = try history_in(frame, asked)
+    let listing: Vec<record.tables.domains.projects.ProjectHistoryRow> = []
+    let choices: Result<Vec<Choice>, str> = match move read {
+        .Ok(rows) => {
+            listing = rows
+            match completion_marker(frame) { .Ok(marker) => .Ok(shown.choices_in(frame, listing, marker, token, projects)), .Err(why) => .Err(why) }
+        }
+        .Err(refused) => .Err(refused.why)
+    }
+    let owners = owners_of(frame, asked.slot)
+    let conditioned: Vec<Conditioned> = []
+    let daily: Result<Vec<record.tables.domains.intelligence.ScientistDailyRow>, record.Invalid> = try frame.complete()
+    if move daily is .Ok(rows) {
+        for row in rows {
+            if !owners.contains(row.country) || !(facts.research.visibility_without_world(row) is .Ok(.None)) { continue }
+            if facts.research.visibility_origin(row) is .Ok(origin) { conditioned.push(Conditioned { country: row.country, character: row.character, path: origin.0.clone(), line: origin.1 }) }
+        }
+    }
+    let (scientist, facility) = (scientist_of(frame, project), facility_of(frame, project))
+    .Some(ProjectRead { project, token, scientist, facility, listing, choices, conditioned })
+}
+priv fn Shown.choices_in(shown: Shown, frame: record.derive.Frame, listing: [record.tables.domains.projects.ProjectHistoryRow], marker: u32, token: Result<str, str>, projects: Result<view content.military.special_projects.Catalog, content.Refused>) -> Vec<Choice> needs { facts.kit.Content, value.missing.Met } {
+    let every: Vec<u32> = [at.to_u32() for at in 0..listing.len()]
+    let out: Vec<Choice> = []
+    for attempt in facts.research.attempts(listing, every, marker) {
+        let at = attempt.row.to_u64()
+        let (reward, option) = (spelled(frame, listing[at].prototype_reward_handle), spelled(frame, listing[at].option_handle))
+        let (reward_name, option_name): (str, str) = ("", "")
+        let chosen: Result<content.military.special_projects.output.Output, str> = .Err(match reward { .Ok(_) => NO_DEFINITION.clone(), .Err(why) => why.clone() })
+        match (try reward_in(projects, token, reward)) {
+            .Ok(defined) => {
+                reward_name = plain(named(defined.name.clone() ?? defined.token.clone()))
+                match option {
+                    .Ok(word) => {
+                        let place = defined.options.find_index({ own => std.text.eq_ignore_ascii_case(own.token, word) })
+                        option_name = if place is .Some(own) { shown.option(defined.options[own]) } else { plain(named(word)) }
+                        chosen = chosen_in(defined, word)
+                    }
+                    .Err(why) => {
+                        option_name = plain(shown.blank(why))
+                        chosen = .Err(why.clone())
+                    }
+                }
+            }
+            .Err(_) => {
+                if (try reward_known(projects, token, reward)) is .Err(changed) { chosen = .Err(changed.why.clone()) }
+                reward_name = match reward { .Ok(word) => plain(named(word)), .Err(why) => plain(shown.blank(why)) }
+                option_name = match option { .Ok(word) => plain(named(word)), .Err(why) => plain(shown.blank(why)) }
+            }
+        }
+        // An option without a name says nothing beside its reward.
+        let is_unnamed = if option is .Ok(word) { std.text.eq_ignore_ascii_case(option_name, word) } else { false }
+        let label = if is_unnamed || reward_name == option_name { reward_name } else { "$reward_name · $option_name" }
+        out.push(Choice { is_over: attempt.is_over, at, label, chosen })
+    }
+    out
+}
+priv fn reward_in(projects: Result<view content.military.special_projects.Catalog, content.Refused>, token: Result<str, str>, reward: Result<str, str>) -> view content.military.special_projects.PrototypeReward from { projects } fails { content.Refused } {
+    let catalog = lent_part(projects)?
+    catalog.reward_named(said_or(token)?, said_or(reward)?)?
+}
+/// Fails if the files are there and the reward in them may be another one than the campaign's.
+priv fn reward_known(projects: Result<view content.military.special_projects.Catalog, content.Refused>, token: Result<str, str>, reward: Result<str, str>) fails { content.Refused } {
+    if projects is .Ok(catalog) && token is .Ok(project) && reward is .Ok(word) { catalog.check_reward(project, word)? }
+}
+priv fn said_or(word: Result<str, str>) -> str fails { content.Refused } { match word { .Ok(own) => own.clone(), .Err(why) => fail content.Refused { why: why.clone() } } }
+/// What the option with this word brings. Two that share it have to bring the same.
+priv fn chosen_in(reward: content.military.special_projects.PrototypeReward, option: str) -> Result<content.military.special_projects.output.Output, str> {
+    let first: Option<u64> = .None
+    for at in 0..reward.options.len() {
+        if !std.text.eq_ignore_ascii_case(reward.options[at].token, option) { continue }
+        if first is .Some(before) { if reward.options[at].output != reward.options[before].output { return .Err(CHOSEN_SHARED.clone()) } } else { first = .Some(at) }
+    }
+    if first is .Some(at) { .Ok(reward.options[at].output.clone()) } else { .Err(CHOSEN_ABSENT.clone()) }
+}
+
+// Telling
+
+/// Why the project at the hour of a choice is not proven to be this one, or nothing.
+priv fn not_proven(then: record.derive.Frame, read: ProjectRead, at: u64, asked: ProjectAsked) -> Option<str> {
+    let history = history_in(then, asked) catch { refused => return .Some(refused.why) }
+    let definitions = then.column(.Projects, "definition_id") catch { refused => return .Some(refused.why.clone()) }
+    let definition: Option<u32> = if definitions.find(asked.row()) is .Some(place) { .Some(definitions.number(place).to_u32()) } else { .None }
+    let marker: u32 = match completion_marker(then) { .Ok(own) => own, .Err(why) => return .Some(why) }
+    let hour = facts.research.ChoiceHour { definition, projects_read: read_hour(then, .Projects, asked.owner), history_read: read_hour(then, .ProjectHistory, asked.owner), history, owned: owners_of(then, asked.slot).contains(asked.owner) }
+    facts.research.same_project(read.listing, at, read.project.definition_id, hour, marker)
+}
+/// Whom and where the choice counted for, with the seeds that the game drew its lines with.
+priv fn scopes_of(then: record.derive.Frame, row: record.tables.domains.projects.ProjectHistoryRow) -> script.effects.IterationScopes {
+    let context = row.context()
+    let facility: Result<Option<(u32, u32)>, str> = .Ok(.None)
+    if context.province > 0 {
+        let province = context.province.to_u32()
+        facility = match state_of(then, province) { .Ok(state) => .Ok(.Some((province, state))), .Err(why) => .Err(why) }
+    }
+    script.effects.IterationScopes { country_seed: context.country_reference, scientist: character_in(context.character_reference), scientist_seed: context.scientist_reference, facility, state_seed: context.state_reference }
+}
+
+/// What each choice brought, told in the world of its own hour. Those of the last project that was shown are kept.
+priv fn Bench.choices_told(mut bench: Bench, given: WorkGiven, means: Result<Means, content.Refused>, asked: ProjectAsked, read: ProjectRead) -> Vec<Result<Iteration, str>> needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let choices: [Choice] = match read.choices { .Ok(own) => own, .Err(_) => return [] }
+    if choices.is_empty() { return [] }
+    let places: Vec<Option<record.file.RunHour>> = [(try given.at(read.listing[choice.at].date)).ok() for choice in choices]
+    let chosen: Vec<bool> = [is_chosen(choice) for choice in choices]
+    let digest = given.recording.container.digest
+    for kept in bench.choices {
+        let is_same = kept.digest == digest && kept.slot == asked.slot && kept.definition == read.project.definition_id
+        if is_same && kept.chosen == chosen && kept.places == places && kept.listing == read.listing { return kept.told.clone() }
+    }
+    let out: Vec<Result<Iteration, str>> = [.Err(match choice.chosen { .Ok(_) => NO_ROW.clone(), .Err(why) => why.clone() }) for choice in choices]
+    let hours: Vec<i32> = [read.listing[choices[at].at].date for at in 0..choices.len() if chosen[at]]
+    hours.sort()
+    hours.dedup()
+    for hour in hours {
+        if given.stop.requested() { return out }
+        let mine: Vec<u64> = [at for at in 0..choices.len() if chosen[at] && read.listing[choices[at].at].date == hour]
+        let there = try campaign.content.frame_at(given.recording, given.kept, given.line, hour, CHOICE_READS)
+        match move there {
+            .Err(lost) => for at in mine { out[at] = .Err(missing_text(lost)) }
+            .Ok(found) => {
+                let proven: Vec<u64> = []
+                for at in mine { if not_proven(found.0, read, choices[at].at, asked) is .Some(why) { out[at] = .Err(why) } else { proven.push(at) } }
+                if proven.is_empty() { continue }
+                let told = bench.told_at(given, means, asked, read, choices, proven, found.0)
+                let next: u64 = 0
+                for one in move told {
+                    out[proven[next]] = .Ok(one)
+                    next += 1
+                }
+            }
+        }
+    }
+    // What could not be read is tried again the next time.
+    if means is .Ok(_) && !given.stop.requested() { bench.choices = [KeptChoices { digest, slot: asked.slot, definition: read.project.definition_id, listing: read.listing.clone(), places, chosen, told: out.clone() }] }
+    out
+}
+priv fn is_chosen(choice: Choice) -> bool { match choice.chosen { .Ok(_) => true, .Err(_) => false } }
+/// The choices of one hour. `proven`: their places among `choices`.
+priv fn Bench.told_at(mut bench: Bench, given: WorkGiven, means: Result<Means, content.Refused>, asked: ProjectAsked, read: ProjectRead, choices: [Choice], proven: [u64], then: record.derive.Frame) -> Vec<Iteration> needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let ground: Means = match means { .Ok(own) => own, .Err(refused) => return [Iteration { described: Described.refused(refused.why), no_changes: false } for _ in proven] }
+    let at = given.at(then.hour) catch { lost => return [Iteration { described: Described.refused(why_none(lost)), no_changes: false } for _ in proven] }
+    let scopes = [scopes_of(then, read.listing[choices[place].at]) for place in proven]
+    bench.tell(given, ground, at) { scripts, mut voice =>
+        let telling = scripts.telling(ground, "special-project iteration", asked.slot)
+        let out: Vec<Iteration> = []
+        for one in 0..proven.len() {
+            match choices[proven[one]].chosen {
+                .Ok(output) => out.push(Iteration.of(telling.project_iteration(mut voice.teller, mut voice.speaker, output, asked.owner, asked.local, scopes[one])))
+                .Err(why) => out.push(Iteration { described: Described.refused(why), no_changes: false })
+            }
+        }
+        out
+    }
+}
+
+/// The scientists' conditions as the files have them. What was read stays, what could not be read is tried again.
+priv fn Bench.templates_at(mut bench: Bench, layers: content.layers.Layers, path: str) -> Option<str> needs { campaign.content.Reading } {
+    if bench.templates.contains(path) { return .None }
+    let bytes = layers.read(path) catch { failure => return .Some("Scientist visibility: $path: ${failure.why}") }
+    let read = content.names.characters.parse_scientist_visibility_templates(bytes) catch { failure => return .Some("Scientist visibility: $path: ${failure.why}") }
+    bench.templates.insert(path.clone(), read)
+    .None
+}
+/// Whether a scientist shows in the world that the scripts stand at.
+priv fn Bench.shows(mut bench: Bench, means: Means, one: Conditioned) -> Result<bool, str> needs { campaign.content.Reading } {
+    if bench.templates_at(means.layers, one.path) is .Some(why) { return .Err(why) }
+    let .Some(templates) = bench.templates.get_view(one.path) else { return .Err(facts.research.VISIBILITY_ABSENT.clone()) }
+    let found: Vec<u64> = [at for at in 0..templates.len() if templates[at].line == one.line]
+    if found.is_empty() { return .Err(facts.research.VISIBILITY_ABSENT.clone()) }
+    if found.len() > 1 { return .Err(facts.research.VISIBILITY_MANY.clone()) }
+    let conditions: [content.parser.Item] = match templates[found[0]].triggers { .Ok(items) => items, .Err(why) => return .Err("Scientist visibility: $why") }
+    if conditions.is_empty() { return .Ok(true) }
+    let e = script.triggers.Evaluator.new()
+    match e.evaluate(bench.scripts.asked(means), conditions, script.triggers.Scopes.of(.Character(one.character))) {
+        .True => .Ok(true)
+        .False => .Ok(false)
+        .Unknown(reasons) => {
+            let why: Vec<str> = [reason.message.clone() for reason in reasons]
+            why.sort()
+            why.dedup()
+            .Err("Scientist visibility: ${std.text.join(why, "; ")}")
+        }
+    }
+}
+/// For each of `conditioned`, as it was when the scientists were read last.
+priv fn Bench.shows_told(mut bench: Bench, given: WorkGiven, means: Result<Means, content.Refused>, conditioned: [Conditioned], hour: i32) -> Vec<Result<bool, str>> needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    if conditioned.is_empty() { return [] }
+    let ground: Means = match means { .Ok(own) => own, .Err(refused) => return [.Err(refused.why.clone()) for _ in conditioned] }
+    let at = given.at(facts.research.daily_read(.ScientistDaily, hour)) catch { lost => return [.Err(missing_text(lost)) for _ in conditioned] }
+    bench.scripts.go_to(ground, given, at)
+    loop {
+        let out: Vec<Result<bool, str>> = []
+        for one in conditioned { out.push(bench.shows(ground, one)) }
+        if !bench.scripts.reads_on(ground, given, at) { return out }
+    }
+}
+
+/// The number of the reward that waits for a choice. Nothing also when nobody knows whether one does.
+priv fn waiting(project: record.tables.domains.projects.ProjectRow) -> Option<(u32, Option<u32>)> {
+    if project.completed != 0 { return .None }
+    match project.runtime {
+        .Value(runtime) => if runtime.pending_known && runtime.pending_reward is .Some(reward) { .Some((reward, runtime.pending_ordinal)) } else { .None }
+        .NotRecorded => .None
+    }
+}
+priv fn waiting_reward(frame: record.derive.Frame, projects: Result<view content.military.special_projects.Catalog, content.Refused>, read: ProjectRead) -> view content.military.special_projects.PrototypeReward from { projects } fails { content.Refused } {
+    let (reward, ordinal) = waiting(read.project) ?? fail content.Refused { why: NO_ROW.clone() }
+    let word = said_or(spelled(frame, reward))?
+    let place = ordinal ?? fail content.Refused { why: NO_ROW.clone() }
+    let catalog = lent_part(projects)?
+    catalog.reward_at(said_or(read.token)?, place, word)?
+}
+/// What the finished project brings. As in the app the first definition whose name is the word counts, whatever the case of its letters.
+priv fn output_in(projects: Result<view content.military.special_projects.Catalog, content.Refused>, token: Result<str, str>) -> view content.military.special_projects.output.Output from { projects } fails { content.Refused } {
+    let word = said_or(token)?
+    let catalog = lent_part(projects)?
+    catalog.check(word)?
+    for name in move catalog.projects.keys_cloned() { if std.text.eq_ignore_ascii_case(name, word) && catalog.projects.get_view(name) is .Some(found) { return found.output } }
+    fail content.Refused { why: NO_DEFINITION.clone() }
+}
+/// Everything that the scripts have to say, in the order of the hours, so that the world goes forward only and stands at the window's hour in the end.
+priv fn Bench.project_told(mut bench: Bench, given: WorkGiven, lent: campaign.content.Lent, asked: ProjectAsked, frame: record.derive.Frame, at: record.file.RunHour, read: ProjectRead) -> ProjectTold needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let means = try Means.of(lent, given.files)
+    let choices = bench.choices_told(given, means, asked, read)
+    let shows = bench.shows_told(given, means, read.conditioned, at.hour)
+    let output = try output_in(lent.projects, read.token)
+    let reward = try waiting_reward(frame, lent.projects, read)
+    // The finished project comes first, if the files have it, then the options.
+    let first: u64 = match output { .Ok(_) => 1, .Err(_) => 0 }
+    let count = first + (match reward { .Ok(own) => own.options.len(), .Err(_) => 0 })
+    let told: Vec<Described> = if count == 0 { [] } else {
+        match means {
+            .Err(refused) => [Described.refused(refused.why) for _ in 0..count]
+            .Ok(ground) => bench.tell(given, ground, at) { scripts, mut voice =>
+                let telling = scripts.telling(ground, "special-project output", asked.slot)
+                let out: Vec<Described> = []
+                match output {
+                    .Ok(own) => out.push(Described.of(telling.project_output(mut voice.teller, mut voice.speaker, own, asked.owner, asked.local, read.scientist, read.facility)))
+                    .Err(_) => ()
+                }
+                match reward {
+                    .Ok(own) => for option in own.options { out.push(Described.of(telling.project_output(mut voice.teller, mut voice.speaker, option.output, asked.owner, asked.local, read.scientist, read.facility))) }
+                    .Err(_) => ()
+                }
+                out
+            }
+        }
+    }
+    let whole: Result<Described, str> = match output { .Ok(_) => .Ok(told[0].clone()), .Err(refused) => .Err(refused.why.clone()) }
+    ProjectTold { output: whole, options: told[first..].to_vec(), choices, shows }
+}
+
+// The lines
+
+/// The reward that waits, with its options. That nobody knows whether one waits goes into the report alone.
+fn Shown.pending(mut shown: Shown, frame: record.derive.Frame, projects: Result<view content.military.special_projects.Catalog, content.Refused>, read: ProjectRead, options: [Described], slot: u32) needs { facts.kit.Content, value.missing.Met } {
+    if read.project.completed != 0 { return }
+    let .Some(reward) = waiting(read.project) else {
+        let is_known = match read.project.runtime { .Value(runtime) => runtime.pending_known, .NotRecorded => false }
+        if !is_known { app.details.skip(PENDING, NO_ROW, .Some(frame.hour)) }
+        return
+    }
+    match (try waiting_reward(frame, projects, read)) {
+        .Ok(own) => {
+            shown.head(PENDING, named(own.name.clone() ?? own.token.clone()))
+            if own.description is .Some(described) { shown.below(plain(named("$described")), .Text("")) }
+            for at in 0..own.options.len() {
+                let label = shown.option(own.options[at])
+                shown.head(OPTION, .Text(label))
+                if at < options.len() { shown.effects(options[at], slot, frame.hour) }
+            }
+        }
+        .Err(refused) => {
+            let tip = shown.word(frame, reward.0)
+            shown.head(PENDING, move tip)
+            shown.lost(OPTION, refused.why)
+        }
+    }
+}
+/// The game's heading over a reward, as far as this window has to know it to leave it out.
+priv fn rewards_header() -> Option<str> needs { facts.kit.Content } { if facts.kit.Content.text(REWARDS_HEADER) is .Text(words) { .Some("${game.text.trim(words)}") } else { .None } }
+fn Shown.iterations(mut shown: Shown, read: ProjectRead, told: [Result<Iteration, str>], slot: u32) needs { facts.kit.Content, value.missing.Met } {
+    shown.head(ITERATIONS, .Figure("${std.num.max(read.project.state_iterations, 0)}"))
+    let refused: Option<str> = match read.choices { .Ok(_) => .None, .Err(why) => .Some(why.clone()) }
+    if refused is .Some(why) { return shown.lost(ITERATIONS, why) }
+    let choices: [Choice] = match read.choices { .Ok(own) => own, .Err(_) => [] }
+    let header = rewards_header()
+    let earlier: u64 = 0
+    for choice in choices { if choice.is_over { earlier += 1 } }
+    for is_over in [false, true] {
+        if is_over && earlier > 0 { shown.head("Earlier Attempts", .Figure("$earlier")) }
+        for at in 0..std.num.min(choices.len(), told.len()) {
+            if choices[at].is_over != is_over { continue }
+            let date = read.listing[choices[at].at].date
+            shown.below(value.date.format_day(date), .Text(choices[at].label.clone()))
+            match told[at] {
+                .Err(why) => shown.lost(OUTPUT, why)
+                .Ok(iteration) => {
+                    if iteration.no_changes {
+                        shown.below(OUTPUT, .Text("No changes"))
+                        continue
+                    }
+                    let first = shown.rows.len()
+                    shown.effects(iteration.described, slot, date)
+                    if first < shown.rows.len() && header is .Some(words) && shown.rows[first].label == words { shown.take_out(first) }
+                }
+            }
+        }
+    }
+}
+fn Shown.variables(mut shown: Shown, project: record.tables.domains.projects.ProjectRow) needs { value.missing.Met } {
+    shown.head(VARIABLES, .Text(""))
+    match project.runtime {
+        .Value(runtime) => if runtime.variables is .Some(store) {
+            for own in store.entries { shown.below(std.text.from_utf8_lossy(content.parser.c_string(own.name)), .Figure(research_number(own.value_raw))) }
+            shown.below("Variable Random Seed", .Figure("${store.seed}"))
+            return
+        }
+        .NotRecorded => {}
+    }
+    shown.lost(VARIABLES, NO_ROW)
+}
+/// Whether a scientist can be seen.
+priv fn Shown.visibility(shown: Shown, row: record.tables.domains.intelligence.ScientistDailyRow, refused: Option<str>, read: ProjectRead, shows: [Result<bool, str>]) -> widget.core.TipValue needs { value.missing.Met } {
+    let is_shown: Result<bool, str> = match facts.research.visibility_without_world(row) {
+        .Err(why) => .Err(why.clone())
+        .Ok(.Some(own)) => .Ok(own)
+        .Ok(.None) => if facts.research.visibility_origin(row) is .Err(why) { .Err(why.clone()) } else if refused is .Some(why) { .Err(why.clone()) } else {
+            let at = read.conditioned.find_index({ one => one.country == row.country && one.character == row.character }) ?? shows.len()
+            if at < shows.len() { shows[at].clone() } else { .Err(NO_ROW.clone()) }
+        }
+    }
+    match is_shown { .Ok(own) => .Text(if own { "Visible" } else { "Hidden" }), .Err(why) => shown.blank(why) }
+}
+/// `refused`: why nothing can be told of the game's files.
+fn Shown.scientists(mut shown: Shown, frame: record.derive.Frame, owners: Vec<u32>, refused: Option<str>, read: ProjectRead, shows: [Result<bool, str>]) needs { facts.kit.Content, value.missing.Met } {
+    let every: Vec<record.tables.domains.intelligence.ScientistRow> = frame.complete() catch { lost => {
+        shown.head(SCIENTISTS, .Text(""))
+        return shown.lost(SCIENTISTS, lost.why)
+    } }
+    let roster = [row for row in every if owners.contains(row.country)]
+    shown.head(SCIENTISTS, .Figure("${roster.len()}"))
+    let skills: Result<Vec<record.tables.domains.intelligence.ScientistSkillRow>, record.Invalid> = try frame.complete()
+    let traits: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid> = try frame.complete()
+    let daily: Result<Vec<record.tables.domains.intelligence.ScientistDailyRow>, record.Invalid> = try frame.complete()
+    for scientist in roster {
+        let character = scientist.character
+        let name = plain(shown.person(frame, (character.to_u64() << 32) | CHARACTER_REFERENCE.to_u64()))
+        let state = match scientist.active { .Value(.Some(program)) => widget.core.TipValue.Text(if program == 0 { UNASSIGNED.clone() } else { "Assigned" }), _ => shown.blank(NO_ROW) }
+        shown.head(name, move state)
+        let (injury, visible): (widget.core.TipValue, widget.core.TipValue) = match daily {
+            .Err(lost) => (shown.blank(lost.why), shown.blank(lost.why))
+            .Ok(rows) => {
+                let at = rows.find_index({ row => row.character == character && row.country == scientist.country }) ?? rows.len()
+                if at == rows.len() { (shown.blank(NO_ROW), shown.blank(NO_ROW)) } else {
+                    let days = match rows[at].injury_days { .Value(.Some(own)) => widget.core.TipValue.Figure("$own"), _ => shown.blank(NO_ROW) }
+                    (days, shown.visibility(rows[at], refused, read, shows))
+                }
+            }
+        }
+        shown.below("Injury Recovery Days", move injury)
+        match skills {
+            .Ok(rows) => for skill in rows {
+                if skill.character != character { continue }
+                let field = plain(shown.word(frame, skill.token))
+                shown.below(field, .Text("$LEVEL ${skill.level} · ${research_number(skill.experience_raw)} experience"))
+            }
+            .Err(lost) => shown.lost(LEVEL, lost.why)
+        }
+        let held: widget.core.TipValue = match traits {
+            .Ok(rows) => {
+                let words: Vec<str> = []
+                for row in rows { if row.character == character && row.kind == record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST { for token in row.tokens { words.push(plain(shown.word(frame, token))) } } }
+                .Text(if words.is_empty() { value.missing.BLANK.clone() } else { std.text.join(words, ", ") })
+            }
+            .Err(lost) => shown.blank(lost.why)
+        }
+        shown.below("Traits", move held)
+        shown.below("Roster Visibility", move visible)
+    }
+}
+fn Shown.breakthroughs(mut shown: Shown, frame: record.derive.Frame, owners: Vec<u32>) needs { facts.kit.Content, value.missing.Met } {
+    shown.head(BREAKTHROUGHS, .Text(""))
+    let rows: Vec<record.tables.domains.projects.ProjectBreakthroughRow> = frame.complete() catch { lost => return shown.lost(BREAKTHROUGHS, lost.why) }
+    for row in rows {
+        if !owners.contains(row.owner) { continue }
+        let field = plain(shown.word(frame, row.specialization))
+        shown.below(field, .Figure(breakthrough(row.points)))
+    }
+}
+fn Shown.facilities(mut shown: Shown, frame: record.derive.Frame, owners: Vec<u32>) needs { facts.kit.Content, value.missing.Met } {
+    let rows: Vec<record.tables.domains.projects.ProjectProgramRow> = frame.complete() catch { lost => {
+        shown.head(FACILITIES, .Text(""))
+        return shown.lost(FACILITIES, lost.why)
+    } }
+    let held = [row.clone() for row in rows if owners.contains(row.owner)]
+    shown.head(FACILITIES, .Figure("${held.len()}"))
+    for program in held {
+        shown.line("Facility in Province", .Figure("${program.province}"))
+        let assignments: [record.tables.domains.projects.ProjectScientistAssignment] = match program.assignments { .Value(.Some(own)) => own, _ => [] }
+        if program.assignments is .Value(.Some(_)) {
+            for at in 0..assignments.len() {
+                let who = shown.person(frame, assignments[at].scientist)
+                shown.below(role_of(at), move who)
+                if assignments[at].timed != 0 { shown.below("Delayed unassignment, days left", .Figure("${assignments[at].target.wrapping_sub(assignments[at].current)}")) }
+            }
+        } else { shown.lost(LEAD, NO_ROW) }
+        shown.facility(frame, program, assignments)
+    }
+}
+/// The first scientist of a facility leads it.
+priv fn role_of(place: u64) -> str { if place == 0 { LEAD.clone() } else { SUPPORTING.clone() } }
+/// How fast a facility works, and out of what the game works that out.
+priv fn Shown.facility(mut shown: Shown, frame: record.derive.Frame, program: record.tables.domains.projects.ProjectProgramRow, assignments: [record.tables.domains.projects.ProjectScientistAssignment]) needs { facts.kit.Content, value.missing.Met } {
+    let is_known = match program.facility { .Value(.Some(_)) => true, _ => false }
+    if !is_known { return shown.lost(SPEED, NO_ROW) }
+    let operands: [record.tables.domains.projects.ProjectFacilityOperand] = match program.facility { .Value(.Some(own)) => own, _ => [] }
+    match facts.research.facility_speed(program, operands) { .Ok(speed) => shown.below(SPEED, .Figure("${research_number(speed)}×")), .Err(why) => shown.lost(SPEED, why) }
+    for operand in operands {
+        let (kind, unit) = facts.research.facility_kind(operand.kind)
+        let parts: Vec<str> = [kind]
+        if operand.token != 0 { parts.push(plain(shown.word(frame, operand.token))) }
+        if operand.key != 0 { parts.push(plain(named(modifier_key(frame, operand.key)))) }
+        if operand.scientist != 0 {
+            let place = operand.assignment.to_u64()
+            let who = if place < assignments.len() { shown.person(frame, assignments[place].scientist) } else { shown.blank(NO_ROW) }
+            parts.push("${role_of(place)}: ${plain(who)}")
+        }
+        let figure = research_number(facts.research.facility_value(operand))
+        let said = match unit { .Factor => "$figure×", .Bonus => "$figure research bonus", .Progress | .Experience | .Unknown => figure }
+        shown.below(std.text.join(parts, " · "), .Figure(said))
+    }
+}
+/// The name of a modifier by its number; the number itself where the hour does not have it.
+priv fn modifier_key(frame: record.derive.Frame, number: u32) -> str {
+    let keys = frame.loose_column(.ModifierDefinitions, "name_key") catch { _ => return "$number" }
+    if keys.find(number.to_u64()) is .Some(at) { std.text.from_utf8_lossy(keys.bytes(at)) } else { "$number" }
+}
+
+/// Never in a frame: the world of the hour is read, and that of each choice when the window opens.
+fn Bench.project(mut bench: Bench, subject: str, hour: i32, given: WorkGiven, mut own: campaign.content.Content) -> app.details.Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading } {
+    let title = app.details.Kind.Project.title()
+    let .Some(asked) = project_of(subject) else { return nothing(title, BAD_SUBJECT, hour) }
+    let at = given.at(hour) catch { lost => return unshown(title, lost, hour) }
+    let shown = Shown.about(title)
+    let head = try bench.project_head(asked, at, given, mut shown)
+    let name: str = match move head {
+        .Ok(.Ok(found)) => found
+        .Ok(.Err(why)) => return nothing(title, why, hour)
+        .Err(refused) => {
+            bench.tables = facts.kit.Tables.none()
+            return nothing(title, refused.text(), hour)
+        }
+    }
+    let read = try campaign.content.frame_at(given.recording, given.kept, given.line, hour, WINDOW_READS)
+    match move read {
+        .Err(lost) => {
+            if !(lost is .Gap(_)) { app.details.skip(title, why_none(lost), .Some(hour)) }
+            shown.line(missing_text(lost), .Text(""))
+        }
+        .Ok(found) => {
+            own.read(given.files, SCRIPT_PARTS, given.stop) catch { failure => return nothing(name, failure.why, hour) }
+            let told = own.lend({ lent => { bench.project_lines(given, lent, asked, found.0, at, mut shown); Result<bool, content.Refused>.Ok(true) } })
+            if told is .Err(refused) { return nothing(name, refused.why, hour) }
+        }
+    }
+    (move shown).told(name, hour)
+}
+priv fn Bench.project_lines(mut bench: Bench, given: WorkGiven, lent: campaign.content.Lent, asked: ProjectAsked, frame: record.derive.Frame, at: record.file.RunHour, mut shown: Shown) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading } {
+    let hour = frame.hour
+    // A reading of another day has its date.
+    let sliced = read_hour(frame, .Projects, asked.owner)
+    if sliced is .Some(last) { if !value.date.same_day(last, hour) { shown.line("Read", .Text(value.date.format_day(last))) } } else {
+        let tip = shown.blank(NO_ROW)
+        shown.line("Read", move tip)
+    }
+    let found = shown.read_project(frame, lent.projects, asked)
+    let .Some(read) = move found else {
+        shown.line(value.missing.BLANK, .Text(""))
+        return
+    }
+    let told = bench.project_told(given, lent, asked, frame, at, read)
+    shown.pending(frame, lent.projects, read, told.options, asked.slot)
+    shown.iterations(read, told.choices, asked.slot)
+    shown.head(OUTPUT, .Text(""))
+    match told.output { .Ok(described) => shown.effects(described, asked.slot, hour), .Err(why) => shown.lost(EFFECTS, why) }
+    shown.variables(read.project)
+    let owners = owners_of(frame, asked.slot)
+    shown.scientists(frame, owners, given.files.refusal(), read, told.shows)
+    shown.breakthroughs(frame, owners)
+    shown.facilities(frame, owners)
+}

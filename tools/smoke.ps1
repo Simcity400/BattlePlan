@@ -3,8 +3,8 @@
 Full live recording/save/oracle/render smoke and guarded game-driving actions.
 .DESCRIPTION
 Smoke uses receipt-verified final binaries with an explicit save, calibrated UiConfig,
-and a new Out directory. An explicit Checkpoint runs the workspace checks
-before building the five release programs.
+and a new Out directory. An explicit Checkpoint checks and tests the whole workspace
+before building the four release programs.
 It preserves the input save and restores the isolated user
 profile selection/settings after normal exit. Explicit actions remain available. Baseline reads only the game's clock,
 through battleplan-cli.exe's dev clock command on any game build; it sends no input and does not inject.
@@ -70,19 +70,19 @@ Live advance in game hours at top speed. The smoke then requests a full refresh 
 refresh) and steps one hour at speed 1 to the saved hour, whose full sample is taken as the
 next hourly update is entered, and compares that sample with the save.
 .PARAMETER BuildReceipt
-JSON with the current source_commit and exactly five binaries entries
-(name, sha256, bytes) for battleplan.exe, battleplan-cli.exe, battleplan-recorder.exe, collector.dll and viewer.exe. A checkpoint
+JSON with the current source_commit and exactly six binaries entries
+(name, sha256, bytes) for battleplan.exe, battleplan-cli.exe, battleplan-recorder.exe, collector.dll and the two
+libraries that the app is linked with, SDL3.dll and wgpu_native.dll. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
-Directory of those binaries; defaults to this checkout's target/release.
+Directory of those binaries; defaults to this checkout's build/release, where python tools/blood.py build puts them.
 All source and copied hashes and the clean current HEAD are verified before launch.
 The other actions read the game clock with the battleplan-cli.exe in this directory (same default):
 battleplan-cli.exe dev clock locates the game's sites on any build and names each field it withholds.
-Smoke reads it with its own receipt-verified copy.
-The viewer's pinned shader compiler, dxcompiler.dll and dxil.dll, is copied from beside
-them and checked before launch.
+Smoke reads it with its own receipt-verified copy, beside which tools/ci.py puts the pinned shader compiler.
+The map is drawn with the game and user folders named by GameExe and UserDirectory.
 .PARAMETER Checkpoint
-Run workspace checks and build the release binaries before the live smoke.
+Check and test the workspace and build the release binaries before the live smoke.
 Mutually exclusive with BuildReceipt/BinaryDirectory. Subsequent smokes use the
 receipt and do not repeat the workspace checks.
 .EXAMPLE
@@ -137,7 +137,6 @@ param(
     [switch]$Checkpoint,
     [switch]$WaitForUiReview,
     [switch]$AllowHeldCaptures,
-    [string]$Perspective = 'recorded',
     [ValidateRange(120, 10000)][int]$RecordHours = 120,
     [ValidateRange(300, 14400)][int]$TimeoutSeconds = 3600,
     [ValidateRange(1, 254)][int]$ConsoleKey = 0xC0,
@@ -163,9 +162,20 @@ $script:ShimCursorFlag = 1
 $script:ShimFocusFlag = 2
 $script:ShimLeftFlag = 4
 
+function Write-RenderProfile([string]$repo, [string]$data, [string]$gamePath, [string]$userPath) {
+    $dir = Join-Path $data 'BattlePlan'
+    $null = New-Item -ItemType Directory -Path $dir
+    $profileData = [IO.File]::ReadAllText((Join-Path $repo 'e2e\profile.json')) | ConvertFrom-Json
+    $profileData.document | Add-Member -NotePropertyName folders -NotePropertyValue @{ game = Split-Path -Parent $gamePath } -Force
+    $folders = [ordered]@{ version = 1; recordings = $null; user = $userPath }
+    $utf8 = New-Object Text.UTF8Encoding $false
+    [IO.File]::WriteAllText((Join-Path $dir 'settings.json'), ($profileData | ConvertTo-Json -Depth 32), $utf8)
+    [IO.File]::WriteAllText((Join-Path $dir 'folders.json'), ($folders | ConvertTo-Json), $utf8)
+}
+
 function Get-RecordingFormat([string]$Source) {
-    $declared = [regex]::Match($Source, '(?m)^pub const FORMAT: u32 = (\d+);\r?$')
-    if (-not $declared.Success) { throw 'FORMAT not found in crates/recording-format/src/header.rs.' }
+    $declared = [regex]::Match($Source, '(?m)^(?:pub )?const FORMAT: u32 = (\d+)\r?$')
+    if (-not $declared.Success) { throw 'FORMAT not found in pkg/record/file/container.blood.' }
     [int]$declared.Groups[1].Value
 }
 
@@ -184,20 +194,20 @@ function Assert-RecordingInspection([string]$Text) {
 
 function Get-GameBuildDefinition([string]$Source, [string]$Constant) {
     $prefix = [regex]::Escape("pub const ${Constant}: Build = ")
-    $alias = [regex]::Match($Source, "(?m)^$prefix" + '(\w+);\r?$')
+    $alias = [regex]::Match($Source, "(?m)^$prefix" + '(\w+)\r?$')
     $name = if ($alias.Success) { $alias.Groups[1].Value } else { $Constant }
     $declaration = [regex]::Escape("pub const ${name}: Build = Build {")
-    $build = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
-    if (-not $build.Success) { throw "$Constant not found in crates/engine-build/src/lib.rs." }
+    $build = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)"\s*exe_size: ([\d_]+)\s*exe_sha256: b"((?:\\x[0-9a-fA-F]{2})+)"\s*\}')
+    if (-not $build.Success) { throw "$Constant not found in pkg/exe/build/build.blood." }
     [pscustomobject]@{
         Version = $build.Groups[1].Value
         Size = [int64]($build.Groups[2].Value -replace '_', '')
-        Sha256 = (-join ([regex]::Matches($build.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
+        Sha256 = (-join ([regex]::Matches($build.Groups[3].Value, '\\x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
     }
 }
 
 function Get-GameBuild([string]$Path) {
-    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-build\src\lib.rs'))
+    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'pkg\exe\build\build.blood'))
     Resolve-GameBuild $source ([IO.File]::ReadAllBytes($Path))
 }
 
@@ -294,29 +304,6 @@ function Write-LaunchSelection([string]$userPath, [string]$saveName) {
     $json = [ordered]@{ title=$saveName; desc=''; date=$date; filename=$saveName; is_remote=$false } | ConvertTo-Json -Compress
     $json = [regex]::Replace($json, '[^\x00-\x7F]', { param($match) '\u{0:x4}' -f [int][char]$match.Value })
     [IO.File]::WriteAllText((Join-Path $userPath 'continue_game.json'), $json, [Text.UTF8Encoding]::new($false))
-}
-
-function Get-PinnedShaderCompilerProduct { '1.9.0.5402 (0d3ee6b55-dirty)' }
-
-function Test-PinnedShaderCompiler([string]$product, [string]$pinned) {
-    $complete = Get-PinnedShaderCompilerProduct
-    $pin = [regex]::Match($pinned, '^(\d+)\.(\d+) ([0-9a-f]{8})$')
-    $built = [regex]::Match($complete, '^(\d+)\.(\d+)\.\d+\.\d+ \(([0-9a-f]{8})')
-    $same = $pin.Success -and $built.Success
-    foreach ($part in 1..3) { $same = $same -and $pin.Groups[$part].Value -ceq $built.Groups[$part].Value }
-    if (-not $same) { throw "The smoke driver pins DXC $complete, which is not DXC_VERSION $pinned." }
-    $product -ceq $complete
-}
-
-function Copy-ShaderCompiler([string]$source, [string]$destination) {
-    $names = @('dxcompiler.dll', 'dxil.dll')
-    foreach ($name in $names) {
-        if (-not (Test-Path -LiteralPath (Join-Path $source $name) -PathType Leaf)) {
-            throw "The viewer needs the pinned shader compiler: install it beside the smoke binaries (tools/install-shader-compiler.ps1 -Destination '$source')."
-        }
-    }
-    foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $source $name) -Destination (Join-Path $destination $name) }
-    Join-Path $destination 'dxcompiler.dll'
 }
 
 function Invoke-WithFocusRetry {
@@ -1029,7 +1016,7 @@ public static class SmokeAtomicLock {
     }
     function Read-Binaries([string]$directory,[object[]]$expected=@()) {
         $binaries=@()
-        foreach ($name in @('battleplan.exe','battleplan-cli.exe','battleplan-recorder.exe','collector.dll','viewer.exe')) {
+        foreach ($name in @('battleplan.exe','battleplan-cli.exe','battleplan-recorder.exe','collector.dll','SDL3.dll','wgpu_native.dll')) {
             $path=Join-Path $directory $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing smoke binary: $name" }
             $item=Get-Item -LiteralPath $path
@@ -1186,21 +1173,19 @@ public static class SmokeAtomicLock {
         $git=(Get-Command git -ErrorAction Stop).Source
         $report.source_commit=Confirm-Source 'source'
         $report.source_clean=$true
-        $format=Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path $repo 'crates\recording-format\src\header.rs')))
-        $binarySource=Join-Path $repo 'target\release'
+        $format=Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path $repo 'pkg\record\file\container.blood')))
+        $binarySource=Join-Path $repo 'build\release'
+        $python=(Get-Command python -ErrorAction Stop).Source
         $expectedBinaries=@()
         if ($Checkpoint) {
             Stage 'checkpoint'
-            if ($env:CARGO_BUILD_TARGET) { throw 'CARGO_BUILD_TARGET would change the checkpoint release path; use the native target.' }
-            $cargo=(Get-Command cargo -ErrorAction Stop).Source
-            $null=Run-Tool $cargo @('fmt','--all','--','--check') 'format' 2400
-            Remove-Item Env:BATTLEPLAN_WRITE_CONTRACT -ErrorAction SilentlyContinue
-            $python=(Get-Command python -ErrorAction Stop).Source
-            $entry=Join-Path $repo 'tools/cargo.py'
-            $null=Run-Tool $python @($entry,'--local','nextest','run','--workspace') 'checkpoint' 2400
-            $summary=[regex]::Match([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\d+ tests run: (\d+) passed')
-            $report.tests_passed=[int]$summary.Groups[1].Value
-            $null=Run-Tool $python @($entry,'--local','build','-p','app-shell','-p','battleplan-cli','-p','recorder-app','-p','collector','-p','viewer-app','--release') 'release' 600
+            $entry=Join-Path $repo 'tools/blood.py'
+            $null=Run-Tool $python @($entry,'check') 'check' 2400
+            $null=Run-Tool $python @($entry,'test') 'checkpoint' 2400
+            $tests=[regex]::Matches([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\bpassed=(\d+) failed=0\b')
+            if (-not $tests.Count) { throw 'The tests did not say how many passed. See checkpoint.log.' }
+            $report.tests_passed=[int]($tests | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum).Sum
+            foreach ($program in @('battleplan','cli','recorder','collector')) { $null=Run-Tool $python @($entry,'build',$program) "build-$program" 2400 }
         } else {
             $receiptPath=(Resolve-Path -LiteralPath $BuildReceipt -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'BuildReceipt must identify an existing JSON file.' }
@@ -1209,8 +1194,8 @@ public static class SmokeAtomicLock {
                 $receipt.source_commit -cne $report.source_commit) {
                 throw 'BuildReceipt source_commit does not match the exact current HEAD.'
             }
-            if (-not $receipt.PSObject.Properties['binaries'] -or @($receipt.binaries).Count -ne 5) {
-                throw 'BuildReceipt must contain exactly the five smoke binaries.'
+            if (-not $receipt.PSObject.Properties['binaries'] -or @($receipt.binaries).Count -ne 6) {
+                throw 'BuildReceipt must contain exactly the six smoke binaries.'
             }
             $expectedBinaries=@($receipt.binaries)
             if ($BinaryDirectory) { $binarySource=(Resolve-Path -LiteralPath $BinaryDirectory -ErrorAction Stop).ProviderPath }
@@ -1220,11 +1205,8 @@ public static class SmokeAtomicLock {
         $sourceBinaries=@(Read-Binaries $binarySource $expectedBinaries)
         foreach ($file in $sourceBinaries) { Copy-Item -LiteralPath (Join-Path $binarySource $file.name) -Destination (Join-Path $bin $file.name) }
         $report.binaries=@(Read-Binaries $bin $sourceBinaries)
-        $compiler=Copy-ShaderCompiler $binarySource $bin
-        $pinned=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
-        if (-not $pinned) { throw 'DXC_VERSION not found in crates/shader-pipeline/src/lib.rs.' }
-        $product = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
-        if (-not (Test-PinnedShaderCompiler $product $pinned)) { throw "The shader compiler is $product, not the pinned DXC $pinned." }
+        $null=Run-Tool $python @((Join-Path $repo 'tools/ci.py'),'shader-compiler','--into',$bin) 'shader-compiler' 400
+        $compiler=Join-Path $bin 'dxcompiler.dll'
         $report.shader_compiler=@{path=$compiler;sha256=(Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash}
         if ($null -ne $selection) { [IO.File]::WriteAllBytes((Join-Path $output 'continue-before.json'),$selection) }
         [IO.File]::WriteAllBytes((Join-Path $output 'settings-before.txt'),$settingsBytes)
@@ -1234,8 +1216,8 @@ public static class SmokeAtomicLock {
         $null=Confirm-Source 'pre-launch' $report.source_commit
         [IO.File]::WriteAllText((Join-Path $output 'build-receipt.json'),
             (@{source_commit=$report.source_commit;binaries=$report.binaries} | ConvertTo-Json -Depth 8),$utf8)
-        $report.map_mode='controller'; $report.perspective=$Perspective
-        $recorder=Join-Path $bin 'battleplan-cli.exe'; $viewer=Join-Path $bin 'viewer.exe'
+        $report.map_mode='controller'
+        $recorder=Join-Path $bin 'battleplan-cli.exe'
         Write-LaunchSelection $userPath $ExpectedSave
         $selectionWritten = $true
         Stage 'launch-and-attach'
@@ -1437,27 +1419,15 @@ public static class SmokeAtomicLock {
             Copy-Item -LiteralPath $save -Destination (Join-Path $output 'boundary-save.hoi4')
             Stage 'render-and-score-five-reference-pairs'
             $culture=[Globalization.CultureInfo]::InvariantCulture
+            $appData=Join-Path $output 'app-data'
+            Write-RenderProfile $repo $appData $gamePath $userPath
             foreach ($reference in $references) {
                 $cameraText=($reference.camera | ForEach-Object { ([double]$_).ToString('R',$culture) }) -join ','
-                $common=@($replay,'--hour',[string]$target,'--branch','1','--camera',$cameraText,'--width',[string]$reference.width,'--height',[string]$reference.height,'--perspective',$Perspective,'--fog','on','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath)
-                $image=Join-Path $output ("reference-{0}-viewer.png" -f $reference.index)
-                $null=Run-Tool $viewer (@('--dump')+$common+@('--out',$image)) ("render-{0}" -f $reference.index) 240
+                $image=Join-Path $output ("reference-{0}-app.png" -f $reference.index)
+                $null=Run-Tool $recorder @('render',$replay,'--target','map','--hour',[string]$target,'--branch','1','--camera',$cameraText,'--size',("{0}x{1}" -f $reference.width,$reference.height),'--date-stamp','off','--out',$image,'--data',$appData) ("render-{0}" -f $reference.index) 240
                 $score=Join-Path $output ("reference-{0}-score.json" -f $reference.index)
-                $scale=([double]$ui.width/$reference.width).ToString('R',$culture)
-                $null=Run-Tool $viewer @('--compare',$reference.game_image,$image,'--upscale',$scale,'--exclude-game-ui','--json',$score) ("compare-{0}" -f $reference.index) 120
-                $reference.viewer_image=$image; $reference.scores=[IO.File]::ReadAllText($score) | ConvertFrom-Json
-                if ($reference.index -eq 0) {
-                    $windowImage=Join-Path $output 'window-parity.png'
-                    Add-Type -AssemblyName System.Windows.Forms
-                    $screen=[Windows.Forms.SystemInformation]::VirtualScreen
-                    [Windows.Forms.Cursor]::Position=New-Object Drawing.Point ($screen.Right-1),($screen.Bottom-1)
-                    $null=Run-Tool $viewer (@('--window-dump')+$common+@('--out',$windowImage)) 'window-render' 240
-                    $headlessHash=(Get-FileHash $image -Algorithm SHA256).Hash
-                    $windowHash=(Get-FileHash $windowImage -Algorithm SHA256).Hash
-                    $report.window_headless_identical=$headlessHash -eq $windowHash
-                    $report.window_headless_sha256=$headlessHash
-                    if (-not $report.window_headless_identical) { throw 'Headless and window render outputs differ.' }
-                }
+                $null=Run-Tool $python @((Join-Path $repo 'tools/picture_score.py'),$reference.game_image,$image,'--out',$score) ("compare-{0}" -f $reference.index) 120
+                $reference.app_image=$image; $reference.scores=[IO.File]::ReadAllText($score) | ConvertFrom-Json
                 Write-Report
             }
             $finalStatus=Status

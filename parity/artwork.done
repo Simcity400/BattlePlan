@@ -1,0 +1,26 @@
+Unit artwork: the game's sprites and masked shields as pixels (pkg/campaign/art, and artwork, bench and flag of pkg/shade)
+commit     6a776939a8 on blood/artwork is the one that was compared, timed and tested; behind it only records and a comment
+reference  b3a9750cc7 on blood/artwork-reference (89239618fc with two functions of app-content opened)
+compiler   PATCHED=1 on Boat, 25 December, evening; the judged program with FRESH=1 and --final
+machine    comparisons and times on this computer: NVIDIA RTX 5090, Vulkan, both programs on the same card. Builds and tests on Boat
+
+COMPARED, once, whole (compare.py without words), all 7 cases of 7 made of fixture8 and long8
+pictures: 0 of 18447 differ, 82173939 pixels, every byte equal; names, sizes, reasons and what stands in as well. 394 notes about the broken mod, 1 each about
+    the misused shield and the file that ends in the middle, are about the same pictures
+find: 0 of 5038 lines differ
+flags: 0 of 408 differ in what they say of a shader; 28 name another file name of the same shader (`shader-name`)
+held: 18 pictures without a card, after a stop, on a lost card and on another one: PASS in three cases
+X4 read: 0 of 101780 lines differ for the game's shaders, 0 of 55889 for the made-up ones; the second start compiled nothing and took 2405 and 1287
+    stages from the file. X4 facts of the made-up ones: 0 of 55889, no module breaks a rule. Its `words` was cut off after four minutes and not repeated:
+    of the files that write words only constants.blood differs from the state X4 proved, by the layout of one function's head
+tests: 85 of 85 (pkg/campaign/art, pkg/shade), on 746e24eca9; the commit behind it changes only the size of a round
+
+WRONG VALUES: 10 of 10 found, all in one program made from 6a776939a8 (WRONG in compare.py)
+In a run before, four of them were not seen: a sprite larger than its place was not asked for, no sprite waited before its first frame, one mark named the
+wrong sprite, and one run was cut off. The first two were holes in the comparison and are closed
+
+COST: the table in artwork.toml. With a visual mod or withheld names, one round: the first sprite 453 and 1396 ms, Rust 724 and 945; memory 395 and 363 MB, Rust 232
+and 263, for then the sprites' declarations lie there twice.
+
+NOT DONE: the AMD chip, Direct3D 12, the check of the whole tree, the merge of the joined branch efe765fe80 (it clashes with charts-joined in three files that are not this
+unit's). Slower than Rust: the first sprite, the first shield and the resource icons, each once a program; why and whose it is stands in artwork.toml and in the notes.

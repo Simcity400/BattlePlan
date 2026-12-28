@@ -1,0 +1,716 @@
+/// The first page of the feed out of the end of a run, against the same page out of the whole feed.
+namespace facts.all
+
+test "a task can borrow feed moments and map marks without the rest of the feed" {
+    let found = Found.nothing(1)
+    found.feed = .Some(facts.politics.FoundFeed.nothing())
+    // A recording with only a full feed can still lend its moments.
+    assert found.only([.FeedMoments]).has(.FeedMoments)
+    found.feed_moments = .Some(facts.politics.FoundFeed.nothing())
+    found.has_marks = true
+    let few = found.only([.FeedMoments, .MapEngaged])
+    assert few.has(.FeedMoments) && few.has(.MapEngaged) && !few.has(.Feed)
+    let moments = few.only([.FeedMoments])
+    assert moments.has(.FeedMoments) && !moments.has(.MapEngaged)
+}
+
+test "a part of the battles at sea is lent on as that part, and only the others are made" {
+    let found = Found.nothing(1)
+    found.take_swept(Finding.NavalBattleLog.begin(1))
+    let few = found.only([.NavalBattleLog])
+    assert few.has(.NavalBattleLog) && !few.has(.NavalBattles) && few.lacks([.NavalBattles]) == [Finding.NavalBattleLinks, .NavalBattleDetails]
+    assert Dataset.Naval(.BattleLinks).findings() == [Finding.NavalBattleLinks] && few.lacks(Dataset.Naval(.BattleLinks).findings()) == [Finding.NavalBattleLinks]
+    assert Found.nothing(1).lacks([.NavalBattleLinks, .Aces, .NavalBattleLog, .NavalBattleDetails]) == [Finding.Aces, .NavalBattles]
+    let links = Found.nothing(1)
+    links.take_swept(Finding.NavalBattleLinks.begin(1))
+    assert Dataset.Naval(.BattleLinks).log_rows(links) is .Some(_) && Dataset.Naval(.BattleDetails).log_rows(links) is .None
+    few.take_in(links.only([.NavalBattleLinks]))
+    // Without its own part there is no log to put together, and not an empty one.
+    assert joined_battles([move links], 0, RunSpan { first: 1, last: 2, ends: true }, .None) is .None
+    few.take_swept(Finding.NavalBattleDetails.begin(1))
+    assert few.has(.NavalBattles)
+}
+test "the links of battles on land wait for no battle, and are there where the battles are" {
+    let links = Found.nothing(1)
+    assert links.lacks(Dataset.LandBattleLinks.findings()) == [Finding.LandBattleLinks] && links.lacks([.LandBattleLinks, .LandBattles]) == [Finding.LandBattles]
+    links.take_swept(Finding.LandBattleLinks.begin(1))
+    assert links.has(.LandBattleLinks) && !links.has(.LandBattles) && Dataset.LandBattleLinks.log_rows(links) is .Some(_) && Dataset.LandBattlesLog.log_rows(links) is .None
+    let whole = Found.nothing(1)
+    whole.take_swept(Finding.LandBattles.begin(1))
+    assert whole.has(.LandBattleLinks) && whole.only([.LandBattleLinks]).has(.LandBattles)
+    whole.take_in(links.give([.LandBattleLinks]))
+    assert whole.has(.LandBattles) && !links.has(.LandBattleLinks)
+    for order in [[Finding.LandBattleLinks, Finding.LandBattles], [Finding.LandBattles, Finding.LandBattleLinks]] {
+        let held = whole.only([.LandBattles])
+        held.battle_join = .Some(facts.land.BattleJoin.untold(1, 2, "joined"))
+        let given = held.give(order)
+        assert given.has(.LandBattles) && given.battle_join is .Some(_) && !held.has(.LandBattles)
+    }
+}
+test "links that are asked for behind the log leave it joined over its loads" {
+    // Links are told run by run, so whoever joined a log for their sake would cut it at every load.
+    assert !Dataset.LandBattleLinks.is_joined() && !Dataset.Naval(.BattleLinks).is_joined() && Dataset.LandBattlesLog.is_joined() && Dataset.Naval(.BattlesLog).is_joined()
+    let held = Found.nothing(1)
+    held.take_swept(Finding.LandBattles.begin(1))
+    held.battle_join = .Some(facts.land.BattleJoin.untold(1, 2, "joined"))
+    let again = Found.nothing(1)
+    again.take_swept(Finding.LandBattles.begin(1))
+    held.take_in(move again)
+    assert held.battle_join is .Some(_) && held.has(.LandBattles)
+}
+
+priv const FIRST: i32 = 60_000
+priv const HOURS: i32 = 420
+priv fn declared(mut writer: record.write.Writer, at: u64, wanted: facts.kit.Wanted) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for field in wanted.fields { columns.push((.Value(field.column), field.kind(), 2)) }
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(wanted.table), .State, columns))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+/// Two countries who declare war on each other in turn, an hour each, and nine decisions beside it that are no moments. What the feed reads besides is there and empty.
+/// The last hours are quiet.
+priv fn write_wars(path: str) needs { record.write.Writing } fails { record.write.NotWritten } { write_wars_in(path, [(FIRST, FIRST + HOURS - 1, 30)])? }
+/// `runs`: the first and the last hour of each, and how many of its last hours are quiet.
+priv fn write_wars_in(path: str, runs: [(i32, i32, i32)]) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    for number in 0..runs.len() {
+        let (first, last, quiet) = runs[number]
+        let at = writer.begin_run(number.to_u32(), record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+        let (feed, holders): (u64, u64) = (0, 0)
+        for wanted in facts.kit.wanted(reads_of(.FeedMoments)) {
+            let place = declared(mut writer, at, wanted)?
+            if wanted.table == facts.kit.FEED_EVENTS.id { feed = place }
+            if wanted.table == facts.kit.TAG_HOLDERS.id { holders = place }
+        }
+        for hour in first..last + 1 {
+            if hour == first {
+                for slot in 1..3u64 {
+                    let own = writer.runs[at].states[holders].born(record.file.Key { high: slot << 32, low: (slot << 32) | slot })?
+                    writer.runs[at].states[holders].set(own, facts.kit.TAG_HOLDERS.field("tag").column, .Bytes(std.bytes.of_str(if slot == 1 { "GER" } else { "SOV" })))?
+                }
+            }
+            for row in 0..if hour > last + 1 - quiet { 0u64 } else { 10 } {
+                let own = writer.runs[at].states[feed].born(record.file.Key { high: 1, low: (hour - FIRST).to_u64() * 100 + row })?
+                let side = 1 + (hour % 2).to_i64()
+                for (name, value) in [("hour", hour.to_i64()), ("read_hour", hour.to_i64()), ("kind", if row == 4 { 0i64 } else { 11 }), ("actor_slot", side), ("target_slot", 3 - side)] {
+                    writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field(name).column, .Number(value))?
+                }
+            }
+            writer.end_hour(at, hour)?
+            if (hour - FIRST) % 100 == 99 { writer.commit()? }
+        }
+        writer.finish_run(number.to_u32(), [])?
+    }
+}
+priv fn moments_asked(limit: u32) -> Questions { Questions { pages: [PageQuestion { dataset: .FeedMoments, ask: facts.kit.PageAsk { limit, moments: .Some(facts.politics.FeedKinds.usual().bits) } }] } }
+/// Its rows, counted from the newest.
+priv fn from_newest(page: facts.kit.Page) -> Vec<(u64, i32, u64, u32)> { [(page.total - row.position, row.born, row.nth.to_u64(), row.count) for row in page.rows] }
+
+test "the first page of the feed out of the end of a run is that of the whole feed, says that it is not all, and leaves every other page to the whole" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_wars("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let made = find(on, on.runs[0], [.FeedMoments], never, mut unpacker)?
+        let kept = record.hour.Kept.nothing()
+        for hour in [through, through - 100, FIRST + 250] {
+            let .Some(newest) = newest_feed(on, .FeedMoments, line, hour, [], never, mut unpacker)? else { assert false; return }
+            assert !newest.is_all && newest.from > FIRST + 50
+            let early = Found.nothing(0)
+            early.newest.push(newest)
+            let (whole, first) = (Answers.nothing(), Answers.nothing())
+            pages(on, kept, [made.found.clone()], line, [], moments_asked(40).pages, hour, mut whole)?
+            pages(on, kept, [early.clone()], line, [], moments_asked(40).pages, hour, mut first)?
+            let page: view facts.kit.Page = first.pages[0].page
+            assert from_newest(page).len() == 40 && from_newest(page) == from_newest(whole.pages[0].page) && !first.pages[0].is_awaited
+            assert page.bounded && page.gaps[0].first == FIRST && page.reasons.contains(EARLIER_UNREAD)
+            // It stays only until the whole is there.
+            early.feed_moments = made.found.feed_moments.clone()
+            pages(on, kept, [early.clone()], line, [], moments_asked(40).pages, hour, mut first)?
+            assert first.pages[0].page.total == whole.pages[0].page.total && !first.pages[0].page.reasons.contains(EARLIER_UNREAD)
+            early.feed_moments = .None
+            // An hour behind it, older moments, words and another history are not its own to tell.
+            let other = record.hour.Line { id: 8, ..line.clone() }
+            let older = moments_asked(40)
+            older.pages[0].ask.offset = 40
+            let searched = moments_asked(40)
+            searched.pages[0].ask.sift.search = "war"
+            for (own, asked, at) in [(line.clone(), moments_asked(40), hour + 1), (line.clone(), older, hour), (line.clone(), searched, hour), (other, moments_asked(40), hour)] {
+                let out = Answers.nothing()
+                pages(on, kept, [early.clone()], own, [], asked.pages, at, mut out)?
+                assert out.pages[0].is_awaited && out.pages[0].page.rows.is_empty()
+            }
+        }
+        // A history with fewer moments is told whole at once.
+        let .Some(short) = newest_feed(on, .FeedMoments, line, FIRST + 20, [], never, mut unpacker)? else { assert false; return }
+        assert short.is_all
+    }
+}
+
+test "a moment keeps its name when the whole feed takes the place of its end, also of a run whose feed the recording holds" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_wars("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let kept = record.hour.Kept.nothing()
+        for (finding, at_hand) in [(Finding.FeedMoments, false), (Finding.Feed, true)] {
+            let held: Vec<Found> = [find(on, on.runs[0], [finding], never, mut unpacker)?.found.clone()]
+            let stored: Vec<Found> = []
+            if at_hand { stored = held.clone() }
+            for hour in [through, through - 100, FIRST + 250] {
+                let .Some(newest) = newest_feed(on, .FeedMoments, line, hour, stored, never, mut unpacker)? else { assert false; return }
+                assert !newest.is_all && newest.from > FIRST + 50
+                let early = Found.nothing(0)
+                early.newest.push(newest)
+                let (whole, first, again) = (Answers.nothing(), Answers.nothing(), Answers.nothing())
+                pages(on, kept, held, line, [], moments_asked(40).pages, hour, mut whole)?
+                pages(on, kept, [early.clone()], line, [], moments_asked(40).pages, hour, mut first)?
+                let named: Vec<facts.kit.RowNamed> = [row.named() for row in first.pages[0].page.rows]
+                assert named.len() == 40 && [(own.born, own.nth) for own in named] == [(row.born, row.nth) for row in whole.pages[0].page.rows]
+                let asked = moments_asked(40)
+                asked.pages[0].ask.only = named.clone()
+                pages(on, kept, held, line, [], asked.pages, hour, mut again)?
+                assert [row.named() for row in again.pages[0].page.rows] == named
+            }
+        }
+    }
+}
+
+test "the moments of the hour in which a game was loaded are called as in the whole feed, which has those of the run before in it as well" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let (loaded, through) = (FIRST + 199, FIRST + 244)
+        write_wars_in("r", [(FIRST, loaded, 0), (loaded, through, 0)])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let stretches: Vec<record.hour.Stretch> = [record.hour.Stretch { run: 0, first: FIRST, last: loaded, read_from: FIRST, began: FIRST }, record.hour.Stretch { run: 1, first: loaded + 1, last: through, read_from: loaded, began: loaded }]
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 1 }, joins: [], gaps: [], live: false, stretches }
+        let held: Vec<Found> = [find(on, run, [.FeedMoments], never, mut unpacker)?.found.clone() for run in on.runs]
+        let .Some(newest) = newest_feed(on, .FeedMoments, line, through, [], never, mut unpacker)? else { assert false; return }
+        let early = Found.nothing(0)
+        early.newest.push(newest)
+        let (kept, whole, first) = (record.hour.Kept.nothing(), Answers.nothing(), Answers.nothing())
+        pages(on, kept, held, line, [], moments_asked(47).pages, through, mut whole)?
+        pages(on, kept, [early.clone()], line, [], moments_asked(47).pages, through, mut first)?
+        // One moment for each hour, that of the load with a row out of each run.
+        let named: Vec<(i32, u32)> = [(row.born, row.nth) for row in first.pages[0].page.rows]
+        assert named.len() == 48 && named == [(row.born, row.nth) for row in whole.pages[0].page.rows] && named.contains((loaded, 1)) && named.contains((loaded, 0))
+    }
+}
+
+/// A battle an hour that goes on for six hours, and one that goes on from the second hour until shortly before the end. On land its end is told then; at sea
+/// a result comes two hours later and names the battle. The last hours are quiet. `is_late`: thirty hours before the end something comes to light of a battle
+/// that began in the third hour: on land it stands in the table for the first time, at sea it has its result.
+priv fn write_battles(path: str, finding: Finding, is_late: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let places: Map<u16, u64> = Map.new()
+    for wanted in facts.kit.wanted(reads_of(finding)) {
+        if wanted.table == facts.kit.NAVAL_RESULT_SOURCES.id { continue }
+        places.insert(wanted.table, declared(mut writer, at, wanted)?)
+    }
+    let is_land = finding == .LandBattles
+    let lives: facts.kit.Table = if is_land { facts.kit.LAND_BATTLES } else { facts.kit.NAVAL_BATTLES }
+    let table = places.get_cloned(lives.id) ?? 0
+    let going: Vec<(u64, i32, i32, u32)> = []
+    for hour in FIRST..FIRST + HOURS {
+        if hour > FIRST && hour < FIRST + HOURS - 20 {
+            let begin: Vec<(u64, i32)> = [(1000 + (hour - FIRST).to_u64(), hour + 5)]
+            if hour == FIRST + 1 { begin.push((7, FIRST + HOURS - 25)) }
+            if is_late && !is_land && hour == FIRST + 2 { begin.push((8, hour + 3)) }
+            for (combat, last) in begin {
+                let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: combat })?
+                writer.runs[at].states[table].set(row, lives.field(if is_land { "start_hour" } else { "first_hour" }).column, .Number(hour.to_i64()))?
+                going.push((combat, hour, last, row))
+            }
+        }
+        for (combat, first, last, row) in going {
+            if last + 1 == hour { writer.runs[at].states[table].died(row)? }
+            if is_land && last + 1 == hour {
+                let ends = places.get_cloned(facts.kit.LAND_BATTLE_ENDS.id) ?? 0
+                let own = writer.runs[at].states[ends].born(record.file.Key { high: 0, low: (combat << 33) | first.to_u64() })?
+                for (name, value) in [("result_read", 1i64), ("winners", 1 + (first % 2).to_i64()), ("attacker_terminal", combat.to_i64())] { writer.runs[at].states[ends].set(own, facts.kit.LAND_BATTLE_ENDS.field(name).column, .Number(value))? }
+            }
+            if !is_land && (if combat == 8 { FIRST + HOURS - 30 } else { last + 3 }) == hour {
+                let (results, seen) = (places.get_cloned(facts.kit.NAVAL_RESULTS.id) ?? 0, places.get_cloned(facts.kit.NAVAL_RESULT_OBSERVATIONS.id) ?? 0)
+                let own = writer.runs[at].states[results].born(record.file.Key { high: 0, low: combat + 5000 })?
+                for (name, value) in [("result_hour", last.to_i64()), ("winning_side", 1 + (first % 2).to_i64())] { writer.runs[at].states[results].set(own, facts.kit.NAVAL_RESULTS.field(name).column, .Number(value))? }
+                let sight = writer.runs[at].states[seen].born(record.file.Key { high: 0, low: combat + 5000 })?
+                for (name, value) in [("refusal", 0i64), ("combat", combat.to_i64()), ("first_hour", first.to_i64()), ("attacker_ships", 3)] { writer.runs[at].states[seen].set(sight, facts.kit.NAVAL_RESULT_OBSERVATIONS.field(name).column, .Number(value))? }
+            }
+        }
+        if is_late && is_land && hour == FIRST + HOURS - 30 {
+            let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: 8 })?
+            writer.runs[at].states[table].set(row, lives.field("start_hour").column, .Number((FIRST + 2).to_i64()))?
+        }
+        writer.end_hour(at, hour)?
+        if (hour - FIRST) % 100 == 99 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Its battles, counted from the newest: when each came, and every figure but how many there were at its place.
+priv fn battles_from_newest(page: facts.kit.Page, skips: u64) -> Vec<(u64, i32, Vec<i64>)> {
+    [(page.total - row.position, row.born, [page.answer.figures[column].units[row.first.to_u64()] for column in 0..page.answer.figures.len() if column != skips]) for row in page.rows]
+}
+
+test "the first page of battles out of the end of a run is that of the whole log, and older battles that end in these hours are not taken for new ones" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for (dataset, finding, counted) in [(Dataset.LandBattlesLog, Finding.LandBattles, 8u64), (Dataset.Naval(.BattlesLog), Finding.NavalBattles, 99)] {
+            let path = "$counted"
+            write_battles(path, finding, false)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let never = record.write.Stop.new()
+            let through = FIRST + HOURS - 1
+            let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+            let span = RunSpan { first: FIRST, last: through, ends: true }
+            let whole: Vec<Found> = [find(on, on.runs[0], [finding], never, mut unpacker)?.found.clone()]
+            // The part on which the log of battles at sea rests says nothing of the other two logs, and not that they are empty.
+            if finding == .NavalBattles {
+                let half = find(on, on.runs[0], [.NavalBattleLog], never, mut unpacker)?
+                for own in [Dataset.Naval(.BattleDetails), Dataset.Naval(.BattleLinks)] { assert own.log_rows(half.found) is .None && own.log_rows(whole[0]) is .Some(_) }
+            }
+            dataset.join_log(mut whole, 0, span, .None)
+            let kept = record.hour.Kept.nothing()
+            for hour in [through, through - 24, through - 100] {
+                let .Some(parts) = newest_battles(on, dataset, line, hour, 60, never, mut unpacker)? else { assert false; return }
+                dataset.join_log(mut parts.found, 0, span, .None)
+                let .Some(newest) = NewestParts.into_log(move parts, dataset, line, hour) else { assert false; return }
+                assert !newest.is_all && newest.from > FIRST + 100
+                let early = Found.nothing(0)
+                early.newest.push(newest)
+                let asked = [PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40 } }]
+                let (all, first) = (Answers.nothing(), Answers.nothing())
+                pages(on, kept, whole, line, [], asked, hour, mut all)?
+                pages(on, kept, [early.clone()], line, [], asked, hour, mut first)?
+                let page: view facts.kit.Page = first.pages[0].page
+                assert page.rows.len() == 40 && battles_from_newest(page, counted) == battles_from_newest(all.pages[0].page, counted) && !first.pages[0].is_awaited
+                assert page.bounded && page.gaps[0].first == FIRST && page.reasons.contains(EARLIER_BATTLES_UNREAD)
+                // Whoever wants all battles waits for them.
+                pages(on, kept, [early.clone()], line, [], [PageQuestion { dataset, ask: facts.kit.PageAsk { limit: std.u32.MAX } }], hour, mut first)?
+                assert first.pages[0].is_awaited && first.pages[0].page.rows.is_empty()
+            }
+            // So few battles have begun by then that these are all of them.
+            let .Some(few) = newest_battles(on, dataset, line, FIRST + 30, 60, never, mut unpacker)? else { assert false; return }
+            dataset.join_log(mut few.found, 0, RunSpan { first: FIRST, last: FIRST + 30, ends: false }, .None)
+            let .Some(short) = NewestParts.into_log(move few, dataset, line, FIRST + 30) else { assert false; return }
+            assert short.is_all
+            let (early, all, first) = (Found.nothing(0), Answers.nothing(), Answers.nothing())
+            early.newest.push(short)
+            let asked = [PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40 } }]
+            pages(on, kept, whole, line, [], asked, FIRST + 30, mut all)?
+            pages(on, kept, [early], line, [], asked, FIRST + 30, mut first)?
+            assert first.pages[0].page.rows.len() > 20 && first.pages[0].page.total == all.pages[0].page.total && !first.pages[0].page.bounded
+            assert battles_from_newest(first.pages[0].page, 99) == battles_from_newest(all.pages[0].page, 99)
+        }
+    }
+}
+test "a battle of which the end of a run tells something new, though it began long before, leaves the page to the whole log" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for (dataset, finding, path) in [(Dataset.LandBattlesLog, Finding.LandBattles, "land"), (Dataset.Naval(.BattlesLog), Finding.NavalBattles, "sea")] {
+            write_battles(path, finding, true)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let through = FIRST + HOURS - 1
+            let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+            // Before that hour the end of the run tells its battles as ever.
+            for (hour, is_told) in [(FIRST + HOURS - 31, true), (FIRST + HOURS - 30, false), (through, false)] {
+                let .Some(parts) = newest_battles(on, dataset, line, hour, 60, record.write.Stop.new(), mut unpacker)? else { assert false; return }
+                dataset.join_log(mut parts.found, 0, RunSpan { first: FIRST, last: through, ends: true }, .None)
+                assert (NewestParts.into_log(move parts, dataset, line, hour) is .Some(_)) == is_told
+            }
+        }
+    }
+}
+
+/// An event an hour that Germany may answer, and thirty hours later the answer. `again`: so many hours later the numbers begin anew. `left`: an event that nobody answers before its number comes again.
+priv fn write_choices(path: str, again: i32, left: Option<i32> = .None) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let (feed, holders): (u64, u64) = (0, 0)
+    for wanted in facts.kit.wanted(reads_of(.EventChoices)) {
+        let place = declared(mut writer, at, wanted)?
+        if wanted.table == facts.kit.FEED_EVENTS.id { feed = place }
+        if wanted.table == facts.kit.TAG_HOLDERS.id { holders = place }
+    }
+    for hour in FIRST..FIRST + HOURS {
+        if hour == FIRST {
+            let own = writer.runs[at].states[holders].born(record.file.Key { high: 1u64 << 32, low: (1u64 << 32) | 1 })?
+            writer.runs[at].states[holders].set(own, facts.kit.TAG_HOLDERS.field("tag").column, .Bytes(std.bytes.of_str("GER")))?
+        }
+        for (kind, instance) in [(8i64, hour), (10, hour - 30)] {
+            if instance < FIRST || (kind == 10 && left == .Some(instance)) { continue }
+            let own = writer.runs[at].states[feed].born(record.file.Key { high: 1, low: (hour - FIRST).to_u64() * 100 + kind.to_u64() })?
+            for (name, value) in [("hour", hour.to_i64()), ("read_hour", hour.to_i64()), ("kind", kind), ("target_slot", 1), ("instance", (FIRST + (instance - FIRST) % again).to_i64()), ("option", (hour % 3).to_i64())] {
+                writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field(name).column, .Number(value))?
+            }
+            writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field("token").column, .Bytes(std.bytes.of_str("germany.${hour % 7}")))?
+        }
+        writer.end_hour(at, hour)?
+        if (hour - FIRST) % 100 == 99 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+priv fn choices_asked() -> Questions { Questions { pages: [PageQuestion { dataset: .EventChoices, ask: facts.kit.PageAsk { limit: 40 } }] } }
+/// Its rows, counted from the newest, with their figures and what became of each.
+priv fn choices_on(page: facts.kit.Page) -> Vec<str> {
+    let lines: Vec<str> = ["${page.total - row.position} ${row.born} ${row.count} ${row.amended ?? 0}" for row in page.rows]
+    for line in move choice_cells(page) { lines.push(move line) }
+    lines
+}
+priv fn choice_cells(page: facts.kit.Page) -> Vec<str> {
+    let lines: Vec<str> = []
+    for row in 0..page.answer.keys.len() {
+        let state: str = if facts.politics.choice_state(page.answer, row) is .Some(own) { if own.reason() is .Some(why) { "${why.text()}" } else { "known" } } else { "chosen" }
+        let cells: Vec<str> = ["${figures.units[row]}" for figures in page.answer.figures]
+        lines.push("${facts.politics.choice_words(page.answer, row)} ${facts.politics.choice_token(page.answer, row) ?? ""} $state ${std.text.join(cells, " ")}")
+    }
+    lines
+}
+test "the first page of the event choices out of the end of a run is that of the whole log, says that it is not all, and leaves every other page to the whole" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_choices("r", HOURS)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let made = find(on, on.runs[0], [.EventChoices], never, mut unpacker)?
+        let whole_found: Vec<Found> = [made.found.clone()]
+        Dataset.EventChoices.join_log(mut whole_found, 0, RunSpan { first: FIRST, last: through, ends: true }, .None)
+        let kept = record.hour.Kept.nothing()
+        for hour in [through, through - 100, FIRST + 250] {
+            let .Some(newest) = newest_choices(on, line, hour, never, mut unpacker)? else { assert false; return }
+            // Events that were asked before the end was taken up are answered in its first thirty hours, and that begins no row.
+            assert newest.from > FIRST + 50 && newest.from <= hour - 70
+            let early = Found.nothing(0)
+            early.newest.push(newest)
+            let (whole, first) = (Answers.nothing(), Answers.nothing())
+            pages(on, kept, whole_found, line, [], choices_asked().pages, hour, mut whole)?
+            pages(on, kept, [early.clone()], line, [], choices_asked().pages, hour, mut first)?
+            let page: view facts.kit.Page = first.pages[0].page
+            assert page.rows.len() == 40 && choices_on(page) == choices_on(whole.pages[0].page) && !first.pages[0].is_awaited
+            assert page.bounded && page.gaps[0].first == FIRST && page.reasons.contains(EARLIER_UNREAD)
+            // The number of a row counts from where the reading began. By its hour and which of that hour it is, it is found again when the whole log has taken its place, and the other way round.
+            let of_whole: view facts.kit.Page = whole.pages[0].page
+            assert page.rows[0].id != of_whole.rows[0].id
+            for (rows, log) in [(page.rows.clone(), whole_found.clone()), (of_whole.rows.clone(), [early.clone()].to_vec())] {
+                let (named, again) = (choices_asked(), Answers.nothing())
+                named.pages[0].ask = facts.kit.PageAsk { limit: std.u32.MAX - 1, only: [row.named() for row in rows] }
+                pages(on, kept, log, line, [], named.pages, hour, mut again)?
+                let found: view facts.kit.Page = again.pages[0].page
+                assert [(row.born, row.count, row.amended) for row in found.rows] == [(row.born, row.count, row.amended) for row in rows] && [row.named() for row in found.rows] == [row.named() for row in rows]
+                assert choice_cells(found) == choice_cells(page)
+            }
+            // An hour behind it, older events, words, another order and another history are not its own to tell.
+            let (older, searched, sorted) = (choices_asked(), choices_asked(), choices_asked())
+            older.pages[0].ask.offset = 40
+            searched.pages[0].ask.sift.search = "germany"
+            sorted.pages[0].ask.sift.order = .Some(facts.kit.LogOrder { column: 1, descending: true })
+            for (own, asked, at) in [(line.clone(), choices_asked(), hour + 1), (line.clone(), older, hour), (line.clone(), searched, hour), (line.clone(), sorted, hour), (record.hour.Line { id: 8, ..line.clone() }, choices_asked(), hour)] {
+                let out = Answers.nothing()
+                pages(on, kept, [early.clone()], own, [], asked.pages, at, mut out)?
+                assert out.pages[0].is_awaited && out.pages[0].page.rows.is_empty()
+            }
+        }
+        // Nobody waits for the page of an hour in which the history hadn't begun.
+        let (before, lone) = (Answers.nothing(), Found.nothing(0))
+        if newest_choices(on, line, through, never, mut unpacker)? is .Some(newest) { lone.newest.push(newest) }
+        pages(on, kept, [lone], line, [], choices_asked().pages, FIRST - 1, mut before)?
+        assert before.pages[0].page.rows.is_empty() && !before.pages[0].is_awaited
+        // So few events that the whole log is no more work.
+        assert newest_choices(on, line, FIRST + 20, never, mut unpacker)? is .None
+    }
+}
+
+test "event choices whose numbers come again are told out of the end of a run, but for those behind which one was never answered" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        // The numbers begin anew after 100 hours. The event of hour 270 has nobody's answer, so that of hour 370 is the same one, asked again.
+        for (path, left) in [("all", Option<i32>.None), ("left", .Some(FIRST + 270))] {
+            write_choices(path, 100, left)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let never = record.write.Stop.new()
+            let through = FIRST + HOURS - 1
+            let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+            let whole_found: Vec<Found> = [find(on, on.runs[0], [.EventChoices], never, mut unpacker)?.found.clone()]
+            Dataset.EventChoices.join_log(mut whole_found, 0, RunSpan { first: FIRST, last: through, ends: true }, .None)
+            for hour in [FIRST + 340, FIRST + 375, through] {
+                let .Some(newest) = newest_choices(on, line, hour, never, mut unpacker)? else { assert false; return }
+                // Five hours behind the one that was asked again the search goes back until it has seen that one asked for the first time.
+                let least = FIRST + if hour == through && left is .Some(_) { 370 } else if left is .None { 250 } else { 50 }
+                assert newest.from > least
+                let early = Found.nothing(0)
+                early.newest.push(newest)
+                let (whole, first) = (Answers.nothing(), Answers.nothing())
+                pages(on, record.hour.Kept.nothing(), whole_found, line, [], choices_asked().pages, hour, mut whole)?
+                pages(on, record.hour.Kept.nothing(), [early], line, [], choices_asked().pages, hour, mut first)?
+                assert first.pages[0].page.rows.len() == 40 && choices_on(first.pages[0].page) == choices_on(whole.pages[0].page)
+            }
+        }
+    }
+}
+
+/// Germany decides something in every hour, and thirty hours later that is over. Twenty-five hours before the end something ends that began before the run did. `is_spoken_of`: twenty hours before the end more is told of
+/// something that was over in the first hours, which begins another row.
+priv fn write_decisions(path: str, is_spoken_of: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let (feed, holders): (u64, u64) = (0, 0)
+    for wanted in facts.kit.wanted(reads_of(.Decisions)) {
+        let place = declared(mut writer, at, wanted)?
+        if wanted.table == facts.kit.FEED_EVENTS.id { feed = place }
+        if wanted.table == facts.kit.TAG_HOLDERS.id { holders = place }
+    }
+    for hour in FIRST..FIRST + HOURS {
+        if hour == FIRST {
+            let own = writer.runs[at].states[holders].born(record.file.Key { high: 1u64 << 32, low: (1u64 << 32) | 1 })?
+            writer.runs[at].states[holders].set(own, facts.kit.TAG_HOLDERS.field("tag").column, .Bytes(std.bytes.of_str("GER")))?
+        }
+        let number = (hour - FIRST).to_u64() * 100
+        let events: Vec<(i64, u64, i64)> = [(11, number + 1, -1), (11, number + 2, -1)]
+        if hour >= FIRST + 30 { events.push((16, number + 3, number.to_i64() - 3_000 + 1)) }
+        if hour == FIRST + HOURS - 25 { events.push((14, number + 4, 900_000)) }
+        if is_spoken_of && hour == FIRST + 5 { events.push((12, number + 5, 900_001)) }
+        if is_spoken_of && hour == FIRST + HOURS - 20 { events.push((19, number + 5, 900_001)) }
+        for (kind, sequence, opener) in events {
+            let own = writer.runs[at].states[feed].born(record.file.Key { high: 1, low: sequence })?
+            for (name, value) in [("hour", hour.to_i64()), ("read_hour", hour.to_i64()), ("kind", kind), ("actor_slot", 1), ("days", 30)] { writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field(name).column, .Number(value))? }
+            if opener >= 0 { writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field("opener").column, .Number(opener))? }
+            writer.runs[at].states[feed].set(own, facts.kit.FEED_EVENTS.field("token").column, .Bytes(std.bytes.of_str("GER_decision_${hour % 7}")))?
+        }
+        writer.end_hour(at, hour)?
+        if (hour - FIRST) % 100 == 99 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Its rows, counted from the newest and by the name that they keep, with their figures and what became of each.
+priv fn decisions_on(page: facts.kit.Page) -> Vec<str> {
+    let lines: Vec<str> = ["${page.total - row.position} ${row.name()} ${row.count} ${row.amended ?? 0}" for row in page.rows]
+    for row in 0..page.answer.keys.len() {
+        let status = facts.politics.decision_status(page.answer, row)
+        let words: str = if status.measured() is .Some(own) { own.text().to_owned() } else { "" }
+        let why: str = if status.reason() is .Some(own) { own.text().to_owned() } else { "" }
+        let cells: Vec<str> = ["${figures.units[row]}" for figures in page.answer.figures]
+        lines.push("${facts.politics.decision_token(page.answer, row) ?? ""} ${facts.politics.decision_step(page.answer, row) ?? ""} $words $why ${std.text.join(cells, " ")}")
+    }
+    lines
+}
+test "the first page of decisions out of the end of a run is that of the whole log, also with one that began before the run and one that was over long ago" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for is_spoken_of in [false, true] {
+            let path = "$is_spoken_of"
+            write_decisions(path, is_spoken_of)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let never = record.write.Stop.new()
+            let through = FIRST + HOURS - 1
+            let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+            let whole_found: Vec<Found> = [find(on, on.runs[0], [.Decisions], never, mut unpacker)?.found.clone()]
+            Dataset.Decisions.join_log(mut whole_found, 0, RunSpan { first: FIRST, last: through, ends: true }, .None)
+            let kept = record.hour.Kept.nothing()
+            let asked = [PageQuestion { dataset: .Decisions, ask: facts.kit.PageAsk { limit: 40 } }]
+            for hour in [through, through - 100, FIRST + 250] {
+                let .Some(newest) = newest_feed(on, .Decisions, line, hour, [], never, mut unpacker)? else { assert false; return }
+                // What was over begins a row again, and nobody knows which one before that hour: so the page goes back to the beginning.
+                assert newest.is_all == (is_spoken_of && hour == through) && (newest.is_all || newest.from > FIRST + 50)
+                let is_all = newest.is_all
+                let early = Found.nothing(0)
+                early.newest.push(newest)
+                let (whole, first) = (Answers.nothing(), Answers.nothing())
+                pages(on, kept, whole_found, line, [], asked, hour, mut whole)?
+                pages(on, kept, [early.clone()], line, [], asked, hour, mut first)?
+                let page: view facts.kit.Page = first.pages[0].page
+                assert page.rows.len() == 40 && !first.pages[0].is_awaited
+                assert decisions_on(page) == decisions_on(whole.pages[0].page)
+                // Two begin in one hour, and each has a name of its own.
+                let called: Set<str> = Set.new()
+                for row in page.rows { assert called.insert(row.name()) }
+                assert is_all || (page.bounded && page.gaps[0].first == FIRST && page.reasons.contains(EARLIER_DECISIONS_UNREAD))
+            }
+        }
+    }
+}
+
+/// Puts a row of a table there, if it isn't yet, and what stands in some of its columns.
+priv fn put_cells(mut writer: record.write.Writer, at: u64, places: Map<u16, u64>, table: facts.kit.Table, own: Option<u32>, key: record.file.Key, cells: [(str, i64)]) -> u32 fails { record.write.NotWritten } {
+    let place = places.get_cloned(table.id) ?? 0
+    let row: u32 = if own is .Some(held) { held } else { writer.runs[at].states[place].born(key)? }
+    for (name, value) in cells { writer.runs[at].states[place].set(row, table.field(name).column, .Number(value))? }
+    row
+}
+/// Germany raids a province in every fifth hour, leaves two hours later and is over after four. The provinces change hands now and then, and so whom a raid is against that begins then. The first raid goes on until
+/// shortly before the end.
+priv fn write_raids(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let places: Map<u16, u64> = Map.new()
+    for wanted in facts.kit.wanted(reads_of(.Raids)) { places.insert(wanted.table, declared(mut writer, at, wanted)?) }
+    let (provinces, going): (Vec<u32>, Vec<(i32, i32, u32)>) = ([], [])
+    let nowhere = record.file.Key { high: 0, low: 0 }
+    for hour in FIRST..FIRST + HOURS {
+        if hour == FIRST {
+            for slot in 1..4u64 { let _ = put_cells(mut writer, at, places, facts.kit.TAG_HOLDERS, .None, record.file.Key { high: slot << 32, low: (slot << 32) | slot }, [])? }
+            for province in 0..9u64 { provinces.push(put_cells(mut writer, at, places, facts.kit.PROVINCES, .None, record.file.Key { high: 0, low: province + 1 }, [("state", 8i64), ("controller", 2)])?) }
+            let _ = put_cells(mut writer, at, places, facts.kit.STATES, .None, record.file.Key { high: 0, low: 8 }, [("controller", 2i64), ("owner", 2)])?
+        }
+        if hour % 50 == 0 { for row in provinces { let _ = put_cells(mut writer, at, places, facts.kit.PROVINCES, .Some(row), nowhere, [("controller", 2 + (hour / 50 % 2).to_i64())])? } }
+        if (hour - FIRST) % 5 == 0 {
+            let number = (hour - FIRST).to_u64()
+            // Their numbers don't rise.
+            let key = record.file.Key { high: 0, low: 9_000 - number }
+            let row = put_cells(mut writer, at, places, facts.kit.RAIDS, .None, key, [("parent_slot", 1i64), ("phase", game.values.raids.PHASE_PREPARING.to_i64()), ("outcome", 0), ("preparation_hours", 40)])?
+            let _ = put_cells(mut writer, at, places, facts.kit.RAID_TARGETS, .None, key, [("scope.province", 1 + (number % 9).to_i64()), ("raid_type", 0)])?
+            going.push((hour + 2, if hour == FIRST { FIRST + HOURS - 25 } else { hour + 4 }, row))
+        }
+        for (leaves, ends, row) in going {
+            if hour == leaves { let _ = put_cells(mut writer, at, places, facts.kit.RAIDS, .Some(row), nowhere, [("phase", game.values.raids.PHASE_IN_PROGRESS.to_i64())])? }
+            if hour == ends { let _ = put_cells(mut writer, at, places, facts.kit.RAIDS, .Some(row), nowhere, [("phase", game.values.raids.PHASE_ENDED.to_i64()), ("outcome", 1 + (hour % 4).to_i64())])? }
+        }
+        writer.end_hour(at, hour)?
+        if (hour - FIRST) % 100 == 99 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Its rows, counted from the newest, with their figures and their words.
+priv fn raids_on(page: facts.kit.Page) -> Vec<str> needs { facts.kit.Content } {
+    let lines: Vec<str> = ["${page.total - row.position} ${row.name()} ${row.count} ${row.amended ?? 0}" for row in page.rows]
+    let every: Vec<u32> = [row.to_u32() for row in 0..page.answer.keys.len()]
+    let names = facts.intelligence.raid_names(page.answer, every)
+    for row in 0..page.answer.keys.len() {
+        let words: Vec<str> = []
+        for column in 0..names.texts.len() {
+            let own: str = if names.texts[column][row] is .Some(text) && text.measured() is .Some(told) { told.text().to_owned() } else { "-" }
+            words.push(own)
+        }
+        let cells: Vec<str> = ["${figures.units[row]}" for figures in page.answer.figures]
+        lines.push("${std.text.join(words, "|")} ${std.text.join(cells, " ")}")
+    }
+    lines
+}
+test "the first page of raids has the newest ones as the whole log has them, and a history of few raids at once" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_raids("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let span = RunSpan { first: FIRST, last: through, ends: true }
+        let whole_found: Vec<Found> = [find(on, on.runs[0], [.Raids], never, mut unpacker)?.found.clone()]
+        Dataset.RaidLog.join_log(mut whole_found, 0, span, .None)
+        let asked = [PageQuestion { dataset: .RaidLog, ask: facts.kit.PageAsk { limit: 30 } }]
+        for (hour, is_all) in [(through, false), (through - 31, false), (FIRST + 140, true)] {
+            let .Some(parts) = newest_battles(on, .RaidLog, line, hour, Dataset.RaidLog.newest_sought(), never, mut unpacker)? else { assert false; return }
+            Dataset.RaidLog.join_log(mut parts.found, 0, span, .None)
+            let .Some(newest) = NewestParts.into_log(move parts, .RaidLog, line, hour) else { assert false; return }
+            assert newest.is_all == is_all
+            let early = Found.nothing(0)
+            early.newest.push(newest)
+            // It holds for the days before as well.
+            for back in [0i32, 1, 8] {
+                let (whole, first) = (Answers.nothing(), Answers.nothing())
+                pages(on, record.hour.Kept.nothing(), whole_found, line, [], asked, hour - back, mut whole)?
+                pages(on, record.hour.Kept.nothing(), [early.clone()], line, [], asked, hour - back, mut first)?
+                let page: view facts.kit.Page = first.pages[0].page
+                assert (page.rows.len() == 30 || is_all) && !first.pages[0].is_awaited
+                assert raids_on(page) == raids_on(whole.pages[0].page)
+                assert is_all || (page.bounded && page.reasons.contains(EARLIER_RAIDS_UNREAD))
+            }
+        }
+    }
+}
+
+/// Germany begins a project in every hour, which is over after ten; one goes on from the first hour to the last.
+priv fn write_projects(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let places: Map<u16, u64> = Map.new()
+    for wanted in facts.kit.wanted(reads_of(.ConstructionProjects)) { places.insert(wanted.table, declared(mut writer, at, wanted)?) }
+    let (rows, table): (Vec<u32>, u64) = ([], places.get_cloned(facts.kit.CONSTRUCTION_PROJECTS.id) ?? 0)
+    for hour in FIRST..FIRST + HOURS {
+        let number = (hour - FIRST).to_u64()
+        if number == 0 { let _ = put_cells(mut writer, at, places, facts.kit.TAG_HOLDERS, .None, record.file.Key { high: 1u64 << 32, low: (1u64 << 32) | 1 }, [])? }
+        rows.push(put_cells(mut writer, at, places, facts.kit.CONSTRUCTION_PROJECTS, .None, record.file.Key { high: 0, low: 9_000 - number }, [("country", 1i64), ("created_hour", hour.to_i64()), ("to_state", 1 + (number % 7).to_i64())])?)
+        if number > 10 { writer.runs[at].states[table].died(rows[number - 10])? }
+        writer.end_hour(at, hour)?
+        if number % 100 == 99 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Its rows, counted from the newest and by the names that they keep, with their figures.
+priv fn projects_on(page: facts.kit.Page) -> Vec<str> {
+    let lines: Vec<str> = ["${page.total - row.position} ${row.born}-${row.id} ${row.count} ${std.text.join(["${figures.units[row.first.to_u64()]} ${figures.said[row.first.to_u64()] == 0}" for figures in page.answer.figures], " ")}" for row in page.rows]
+    lines
+}
+test "the first rows of the construction log out of the end of a run are those of the whole log, before anybody knows how many projects there were" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_projects("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let never = record.write.Stop.new()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let span = RunSpan { first: FIRST, last: through, ends: true }
+        let whole_found: Vec<Found> = [find(on, on.runs[0], [.ConstructionProjects], never, mut unpacker)?.found.clone()]
+        Dataset.ConstructionLog.join_log(mut whole_found, 0, span, .None)
+        let asked = [PageQuestion { dataset: .ConstructionLog, ask: facts.kit.PageAsk { limit: 40 } }]
+        for hour in [through, through - 30, FIRST + 250] {
+            let .Some((found, begins)) = last_projects(on, line, hour, never, mut unpacker)? else { assert false; return }
+            Dataset.ConstructionLog.join_log(mut found, 0, span, .None)
+            let .Some(newest) = last_projects_log(move found, line, hour, begins) else { assert false; return }
+            assert !newest.is_all && newest.from > FIRST + 50
+            let early = Found.nothing(0)
+            early.newest.push(newest)
+            for back in [0i32, 1, 12] {
+                let (whole, first) = (Answers.nothing(), Answers.nothing())
+                pages(on, record.hour.Kept.nothing(), whole_found, line, [], asked, hour - back, mut whole)?
+                pages(on, record.hour.Kept.nothing(), [early.clone()], line, [], asked, hour - back, mut first)?
+                let page: view facts.kit.Page = first.pages[0].page
+                assert page.rows.len() == 40 && !first.pages[0].is_awaited && page.bounded && page.reasons.contains(EARLIER_PROJECTS_UNREAD)
+                assert projects_on(page) == projects_on(whole.pages[0].page)
+            }
+        }
+        // So few have begun by then that the page is made with all of them.
+        assert last_projects(on, line, FIRST + 30, never, mut unpacker)? is .None
+    }
+}

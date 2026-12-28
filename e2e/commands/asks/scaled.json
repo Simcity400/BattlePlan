@@ -1,0 +1,27 @@
+{
+ "about": "With a scaled interface the boxes, the pictures of a widget and the clicks belong together",
+ "from": ["agent_cli.rs scaled_dashboard_targets_and_crops_match_the_visible_widget"],
+ "recordings": {"campaign": "scaled-dashboard"},
+ "session": "scaled",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"pages": {"overview": [{"view": "factions/default", "cell": ["0", 0, "1/2", 10]}]}},
+  {"for": "case", "in": [["1.25", 100, "1440x810", 1.125], ["2", 125, "2880x1620", 2.25]], "do": [
+    {"settings": "$(changed(defaults.settings, 'map.interface_scale', case[1]))"},
+    {"check": [
+      "dots = case[3]",
+      "fits = lambda shot, node: all(abs(wide - whole) <= 1 for wide, whole in zip(shot, [int(node.box[2] * dots + 0.5) - int(node.box[0] * dots + 0.5), int(node.box[3] * dots + 0.5) - int(node.box[1] * dots + 0.5)]))"]},
+    [["session", "start", "scaled", "--size", "$(case[2])", "--scale", "$(case[0])", "--from-profile", "--data", "$(run)/profile"]],
+    [["app", "open", "$(campaign)", "--hour", "20"]],
+    [["app", "show", "page:overview"]],
+    [["app", "shot", "--widget", "Factions"], "shot = it.size"],
+    [["app", "ui", "--role", "group", "--limit", "0"], "it.size == [1280, 720]", "fits(shot, one(it.nodes, name='Factions'))"],
+    [["app", "ui", "--within", "Factions", "--role", "list-item", "--all", "--limit", "0"], "rows = [node for node in it.nodes if node.name == 'Zedland']", "len(rows) == 1"],
+    [["app", "shot", "--target", "ref:$(rows[0].ref)"], "fits(it.size, rows[0])"],
+    [["app", "ui", "--within", "Factions", "--role", "list-item", "--all", "--limit", "0"], "again = one(it.nodes, name='Zedland')", "again.box == rows[0].box"],
+    [["app", "click", "ref:$(again.ref)", "--state"], "it.state.details[0].subject == 'faction#1'"],
+    [["app", "ui", "--match", "Header Country:"], "it.nodes[0]['value'] == 'Choose Country'"],
+    [["session", "stop", "scaled"]]]}
+ ]
+}

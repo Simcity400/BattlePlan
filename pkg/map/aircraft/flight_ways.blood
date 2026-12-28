@@ -1,0 +1,198 @@
+/// The way of a plane from its base to a scene and home, and how it stands on it (Rust: `Route`, `rig_pose`, `Eased`).
+namespace map.aircraft
+
+fn plus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn times(a: [f32; 3], n: f32) -> [f32; 3] { [a[0] * n, a[1] * n, a[2] * n] }
+fn long(a: [f32; 3]) -> f32 { (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() }
+fn one_long(a: [f32; 3]) -> [f32; 3] { times(a, 1.0f32 / long(a).max(0.00001f32)) }
+fn toward_at(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { plus(a, times(minus(b, a), t)) }
+priv fn crossed(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+/// How a scene is turned.
+@derive(Copy, Eq)
+struct Turned { sine: f32, cosine: f32 }
+fn Turned.of(yaw: f32) -> Turned needs { sys.maths.C } { Turned { sine: sys.maths.C.sin(yaw), cosine: sys.maths.C.cos(yaw) } }
+fn Turned.way(turned: Turned, a: [f32; 3]) -> [f32; 3] { [turned.cosine * a[0] - turned.sine * a[2], a[1], turned.sine * a[0] + turned.cosine * a[2]] }
+fn Turned.pose(turned: Turned, origin: [f32; 3], own: content.map.mesh.Transform) -> content.map.mesh.Transform {
+    content.map.mesh.Transform { basis: [turned.way(own.basis[0]), turned.way(own.basis[1]), turned.way(own.basis[2])], translation: plus(origin, turned.way(own.translation)) }
+}
+
+/// The game's curve and sample count. Keep distances at the ends of short runs, not the samples.
+/// Replaying one run from its original f32 sum gives the same place even over uneven terrain.
+struct Way {
+    controls: [[f32; 3]; 5] = [[0.0f32; 3]; 5]
+    count: u64 = 0
+    elevation: f32 = 0.0f32
+    stride: u64 = 1
+    low: [f32; 3] = [0.0f32; 3]
+    high: [f32; 3] = [0.0f32; 3]
+    blocks: Vec<ArcBlock> = []
+}
+
+/// Eight cumulative distances and the box of all the segments between them. A box outside the
+/// picture costs one test when the view asks for the next arrival.
+struct ArcBlock {
+    low: [f32; 3]
+    high: [f32; 3]
+    arcs: [f32; 8] = [0.0f32; 8]
+}
+
+/// A different phase, wing or model can still fly exactly the same curve. Use the bits
+/// of the five controls so that a hash collision never changes a plane's path.
+@derive(Copy, Eq, Hash)
+struct WayKey { controls: [[u32; 3]; 5], count: u64, elevation: u32 }
+struct Ways { held: Vec<Way> = [], places: Map<WayKey, u64> = Map.new() }
+
+fn Ways.add(mut ways: Ways, move way: Way) -> u64 {
+    let key = WayKey { controls: [[0u32; 3]; 5], count: way.count, elevation: way.elevation.to_bits() }
+    for i in 0u64..5 { for axis in 0u64..3 { key.controls[i][axis] = way.controls[i][axis].to_bits() } }
+    if ways.places.lookup(key) is .Some(at) { return at }
+    let at = ways.held.len()
+    let _ = ways.places.insert(key, at)
+    ways.held.push(move way)
+    at
+}
+
+/// Move each used path once, sharing it with equal ones already here.
+fn Ways.take(mut ways: Ways, mut old: Vec<Way>, mut places: Vec<u64>, at: u64) -> u64 {
+    if places[at] == std.u64.MAX { places[at] = ways.add(std.mem.replace(mut old[at], Way {})) }
+    places[at]
+}
+
+fn Way.point(way: Way, heights: map.base.HeightField, i: u64) -> [f32; 3] {
+    let t = i.to_f32() / (way.count - 1).to_f32()
+    let p: view [[f32; 3]; 5] = way.controls
+    let point = toward_at(p[0], toward_at(p[1], toward_at(p[2], toward_at(p[3], p[4], t), t), t), t)
+    if i > 0 && i + 1 < way.count { point[1] = point[1].max(heights.native_height(point[0], point[2]) + way.elevation) }
+    point
+}
+
+/// `back` is where the tail points at the scene's end of the way; `leaves`: from the base to the scene.
+fn Way.curve(start: [f32; 3], end: [f32; 3], back: [f32; 3], leaves: bool, rules: WayRules) -> Way {
+    let distance = long(minus(end, start))
+    let h = (distance.to_f64() * 0.9f32.to_f64()).to_f32()
+    if rules.extrapolation <= h { h = rules.extrapolation }
+    let toward = one_long(if leaves { minus(end, start) } else { minus(start, end) })
+    let side: f32 = if toward[2] * back[0] - back[2] * toward[0] > 0.0f32 { 1.0 } else { -1.0 }
+    let right: [f32; 3] = [-back[2], 0.0f32, back[0]]
+    let (p1, p2, p3) = (start, start, start)
+    if leaves {
+        p3 = plus(end, times(back, h))
+        let offset = plus(times(back, h), times(right, h * side))
+        p1 = plus(start, offset)
+        p2 = plus(p3, offset)
+    } else {
+        p1 = minus(start, times(back, h))
+        let offset = minus(times(back, -h), times(right, h * side))
+        p2 = plus(p1, offset)
+        p3 = plus(end, offset)
+    }
+    let count = std.num.max((distance.to_f64() / rules.density.to_f64()).to_i32().saturating_add(3), 2).to_u64()
+    // Balance the number of boxes against the number of points in one. Neither grows as the
+    // sample count itself, even when a mod's density takes it all the way to i32.MAX.
+    let stride = count.to_f32().sqrt().to_u64() / 8 + 1
+    Way { controls: [start, p1, p2, p3, end], count, elevation: rules.elevation, stride, low: start, high: start }
+}
+fn Way.measure(mut way: Way, heights: map.base.HeightField) {
+    let (count, stride) = (way.count, way.stride)
+    let blocks = (count - 2) / (8 * stride) + 1
+    way.blocks = Vec.with_capacity(blocks)
+    let arc: f32 = 0.0f32
+    let prior = way.controls[0]
+    let i: u64 = 1
+    for _ in 0..blocks {
+        let block = ArcBlock { low: prior, high: prior }
+        for stop in 0u64..8 {
+            let until = std.num.min(i + stride, count)
+            while i < until {
+                let point = way.point(heights, i)
+                for axis in 0u64..3 {
+                    block.low[axis] = block.low[axis].min(point[axis])
+                    block.high[axis] = block.high[axis].max(point[axis])
+                }
+                arc += long(minus(point, prior))
+                prior = point
+                i += 1
+            }
+            block.arcs[stop] = arc
+        }
+        for axis in 0u64..3 {
+            way.low[axis] = way.low[axis].min(block.low[axis])
+            way.high[axis] = way.high[axis].max(block.high[axis])
+        }
+        way.blocks.push(move block)
+    }
+}
+fn Way.length(way: Way) -> f32 { if way.blocks.is_empty() { 0.0f32 } else { way.blocks[way.blocks.len() - 1].arcs[7] } }
+fn Way.before(way: Way, block: u64) -> f32 { if block == 0 { 0.0f32 } else { way.blocks[block - 1].arcs[7] } }
+/// How a plane stands that has come so far, as a share of the way.
+fn Way.at(way: Way, heights: map.base.HeightField, share: f32) -> content.map.mesh.Transform {
+    let arc = share.clamp(0.0f32, 1.0f32) * way.length()
+    let block = way.blocks.view_of().partition_point({ own => own.arcs[7] < arc })
+    let arcs: [f32] = way.blocks[block].arcs
+    let stop = arcs.partition_point({ own => own < arc })
+    let i = (block * 8 + stop) * way.stride
+    let left = if stop == 0 { way.before(block) } else { arcs[stop - 1] }
+    let from = way.point(heights, i)
+    let to = way.point(heights, i + 1)
+    let end_arc = left + long(minus(to, from))
+    while end_arc < arc && i + 2 < way.count {
+        i += 1
+        left = end_arc
+        from = to
+        to = way.point(heights, i + 1)
+        end_arc += long(minus(to, from))
+    }
+    let t = (arc - left) / (end_arc - left).max(0.0001f32)
+    let back = one_long(minus(from, to))
+    let right = one_long([back[2], 0.0f32, -back[0]])
+    content.map.mesh.Transform { basis: [right, crossed(back, right), back], translation: toward_at(from, to, t) }
+}
+
+/// How a plane stands in its scene after so many seconds.
+fn pose_in(poses: [content.map.mesh.Transform], fps: f32, seconds: f32) -> content.map.mesh.Transform {
+    let frame = seconds.max(0.0f32) * fps
+    let first = std.num.min(frame.to_u64(), poses.len() - 1)
+    let next = std.num.min(first + 1, poses.len() - 1)
+    let t = frame - frame.trunc()
+    let (a, b) = (poses[first], poses[next])
+    content.map.mesh.Transform {
+        basis: [one_long(toward_at(a.basis[0], b.basis[0], t)), one_long(toward_at(a.basis[1], b.basis[1], t)), one_long(toward_at(a.basis[2], b.basis[2], t))], translation: toward_at(a.translation, b.translation, t)
+    }
+}
+
+/// A plane as it is drawn: a little behind where it should be, as the game glides it.
+@derive(Copy, Eq)
+struct Eased { cycle: u32, position: [f32; 3], heading: [f32; 3], up: [f32; 3] }
+/// The length of a picture of the game in thousandths of a second.
+const EASING_FRAME: f32 = 33.333336f32
+fn Eased.at(cycle: u32, pose: content.map.mesh.Transform) -> Eased { Eased { cycle, position: pose.translation, heading: pose.basis[2], up: pose.basis[1] } }
+priv fn share_of(value: f32) -> f32 { if value >= 0.0f32 { value.min(1.0f32) } else { 0.0f32 } }
+priv fn nearer(from_: [f32; 3], to: [f32; 3], t: f32) -> [f32; 3] { plus(times(minus(to, from_), t), from_) }
+/// Lets it follow for so many pictures of the game.
+fn Eased.follow(eased: Eased, pose: content.map.mesh.Transform, frames: f32, step_move: f32, step_turn: f32) -> Eased {
+    let (moving, turning) = (share_of(frames * step_move), share_of(step_turn * frames))
+    let heading = nearer(eased.heading, pose.basis[2], turning)
+    let has_way = heading[0].abs() > 0.001f32 || heading[1].abs() > 0.001f32 || heading[2].abs() > 0.001f32
+    Eased { cycle: eased.cycle, position: nearer(eased.position, pose.translation, moving), heading: if has_way { one_long(heading) } else { pose.basis[2] }, up: nearer(eased.up, pose.basis[1], turning) }
+}
+fn Eased.basis(eased: Eased) -> [[f32; 3]; 3] {
+    let heading = one_long(eased.heading)
+    let right = one_long(crossed(eased.up, heading))
+    [right, one_long(crossed(heading, right)), heading]
+}
+
+/// Mixes a value into a number that tells one thing from all others.
+fn mix(state: u64, value: u64) -> u64 {
+    let z = state ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb)
+    z ^ z >> 31
+}
+/// A number of its own for whoever has this hash. Of two with one hash the later gets another.
+fn claim(mut taken: Set<u32>, hash: u64) -> u32 {
+    let own = hash
+    while !taken.insert(own.to_u32()) { own = mix(own, 1) }
+    own.to_u32()
+}

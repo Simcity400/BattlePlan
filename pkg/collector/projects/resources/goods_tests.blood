@@ -1,0 +1,168 @@
+/// The kept map of resources and convoys against a reading of everything, in a game that changes.
+namespace collector.projects.resources
+
+priv const STOCK: u64 = 0x600_0000
+priv const STATE: u64 = 0x610_0000
+priv const SOURCE: u64 = 0x620_0000
+priv const LENT: u64 = 0x630_0000
+priv const SUPPLY: u64 = 0x640_0000
+priv const NAVY: u64 = 0x650_0000
+priv const PLACE: u64 = 0x660_0000
+priv const LISTS: u64 = 0x670_0000
+priv const COUNTRIES: u64 = 3
+priv const EACH: u64 = 4
+priv const AREAS: u64 = 6
+/// In a navy: what it keeps of the convoys in each region.
+priv const NAVY_AREAS: u64 = 0x98
+priv const NAVY_AREA_STRIDE: u64 = 0x30
+priv const NAVY_AREA_EFFICIENCY: u64 = 0x10
+
+priv fn stock_of(country: u64) -> u64 { STOCK + country * 0x1000 }
+priv fn source_of(country: u64, nth: u64) -> u64 { SOURCE + (country * EACH + nth) * 0x800 }
+priv fn lent_by(country: u64, nth: u64) -> u64 { LENT + (country * EACH + nth) * 0x800 }
+priv fn put_client(mut made: collector.sorties.Made, at: u64, table: exe.Rva, handle: u32, efficiency: i64) {
+    made.object(at, 0x780, table)
+    made.u32(at + engine.parts.ResourceMap.CLIENT_HANDLE_ID.offset, handle)
+    made.u32(at + engine.parts.ResourceMap.CLIENT_CONVOYS.offset, 1)
+    made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 100_000)
+    made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, efficiency)
+}
+/// A way over the sea through these regions.
+priv fn put_way(mut made: collector.sorties.Made, at: u64, list: u64, areas: [u64]) {
+    made.u64(at, collector.sorties.PROGRAM + engine.parts.ResourceMap.ROUTE_VTABLE_RVA.at)
+    made.u8(at + engine.parts.ResourceMap.ROUTE_KIND.offset, engine.parts.ResourceMap.NAVAL)
+    made.u64(at + engine.parts.ResourceMap.ROUTE_FROM_PORT.offset, PLACE)
+    made.u64(at + engine.parts.ResourceMap.ROUTE_TO_PORT.offset, PLACE + 0x200)
+    let places: Vec<u64> = [PLACE + 0x1000 + area * 0x200 for area in areas]
+    made.longs(at + engine.parts.ResourceMap.ROUTE_SEA_REGIONS.offset, list, places)
+}
+priv fn put_origins(mut made: collector.sorties.Made, country: u64, count: u64) {
+    let places: Vec<u64> = [source_of(country, nth) for nth in 0..count]
+    made.longs(stock_of(country) + engine.parts.CountryResources.RESOURCE_ORIGINS.offset, LISTS + country * 0x100, places)
+}
+priv fn put_lent(mut made: collector.sorties.Made, country: u64, count: u64) {
+    let own = [lent_by(country, nth) for nth in 0..count]
+    made.longs(stock_of(country) + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, LISTS + 0x1000 + country * 0x100, own)
+    made.longs(stock_of(country % COUNTRIES + 1) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, LISTS + 0x2000 + country * 0x100, own)
+}
+/// Three countries, each with resources from states of its own and with something for the next one.
+priv fn trading() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    let game = collector.sorties.GAME
+    made.zeros(game, 0x1000)
+    made.countries(COUNTRIES.to_u32() + 1, 0x4000)
+    made.global(engine.parts.ResourceMap.BAD_EFFICIENCY_THRESHOLD_RVA, 80_000)
+    made.zeros(LISTS + 0x8000, 0x100)
+    made.u64(game + engine.world.GameState.SUPPLY_SYSTEM.offset, SUPPLY)
+    made.zeros(SUPPLY, 0x1000)
+    made.u64(SUPPLY + engine.parts.ResourceMap.SUPPLY_COUNTRY_SYSTEMS.offset, SUPPLY + 0x800)
+    made.u64(game + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, NAVY)
+    made.object(NAVY, 0x100, engine.ship.StrategicNavyManager.VTABLE_RVA)
+    let places: Vec<u64> = [if country == 0 { 0u64 } else { NAVY + country * 0x1000 } for country in 0..COUNTRIES + 1]
+    made.longs(NAVY + engine.ship.StrategicNavyManager.NAVIES.offset, NAVY + 0x200, places)
+    for i in 0u64..2 { made.object(PLACE + i * 0x200, 0x200, engine.world.Province.VTABLE_RVA); made.u32(PLACE + i * 0x200 + engine.world.Province.ID.offset, 11 + i.to_u32()) }
+    for area in 0..AREAS { made.object(PLACE + 0x1000 + area * 0x200, 0x200, engine.world.StrategicRegion.VTABLE_RVA); made.u32(PLACE + 0x1000 + area * 0x200 + engine.world.StrategicRegion.ID.offset, area.to_u32()) }
+    for country in 1..COUNTRIES + 1 {
+        made.object(stock_of(country), 0x1000, engine.parts.CountryResources.VTABLE_RVA)
+        made.u32(stock_of(country) + engine.parts.CountryResources.OWNER.offset, country.to_u32())
+        made.u64(collector.sorties.country_at(country.to_u32()) + engine.country.Country.RESOURCES.offset, stock_of(country))
+        let navy = NAVY + country * 0x1000
+        made.object(navy, 0x200, engine.ship.StrategicNavy.VTABLE_RVA)
+        made.u64(navy + engine.ship.StrategicNavy.SECONDARY.offset, collector.sorties.PROGRAM + engine.ship.StrategicNavy.SECONDARY_VTABLE_RVA.at)
+        made.header(navy + NAVY_AREAS, navy + 0x400, AREAS.to_u32())
+        made.zeros(navy + 0x400, AREAS * NAVY_AREA_STRIDE)
+        for nth in 0..EACH {
+            let state = STATE + (country * EACH + nth) * 0x1000
+            made.object(state, 0x1000, engine.world.State.VTABLE_RVA)
+            made.u32(state + engine.world.State.ID.offset, 100 + (country * EACH + nth).to_u32())
+            made.u64(state + engine.world.State.COUNTRY_MODIFIERS.offset, LISTS + 0x8000)
+            put_client(mut made, source_of(country, nth), engine.parts.ResourceMap.ORIGIN_VTABLE_RVA, 0, 70_000 + nth.to_i64() * 10_000)
+            made.u64(source_of(country, nth) + engine.parts.ResourceMap.ORIGIN_STATE.offset, state)
+            put_way(mut made, source_of(country, nth) + engine.parts.ResourceMap.ORIGIN_ROUTE.offset, LISTS + 0x3000 + (country * EACH + nth) * 0x40, [nth, nth + 1])
+            put_client(mut made, lent_by(country, nth), engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA, 500 + (country * EACH + nth).to_u32(), 90_000)
+            made.u32(lent_by(country, nth) + engine.parts.ResourceMap.LEND_LEASE_RECEIVER.offset, (country % COUNTRIES + 1).to_u32())
+            let way = lent_by(country, 0) + 0x400
+            made.u64(lent_by(country, nth) + engine.parts.ResourceMap.LEND_LEASE_ROUTE.offset, way)
+            if nth == EACH - 1 { put_way(mut made, way, LISTS + 0x5000 + country * 0x40, [country]) }
+        }
+        put_origins(mut made, country, 3)
+        put_lent(mut made, country, 2)
+    }
+    made
+}
+
+/// One thing in the game becomes another one.
+priv fn change(mut made: collector.sorties.Made, dice: u64) {
+    let country = 1 + (dice >> 8) % COUNTRIES
+    let nth = (dice >> 16) % EACH
+    let source = source_of(country, nth)
+    let amount = (dice >> 24) % 50_000
+    match dice % 11 {
+        0 => made.i64(source + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, 60_000 + amount.to_i64())
+        1 => made.u32(source + engine.parts.ResourceMap.CLIENT_CONVOYS.offset, amount.to_u32())
+        2 => put_origins(mut made, country, nth)
+        3 => put_lent(mut made, country, nth)
+        4 => put_way(mut made, source + engine.parts.ResourceMap.ORIGIN_ROUTE.offset, LISTS + 0x3000 + (country * EACH + nth) * 0x40, [amount % AREAS, (amount + 1) % AREAS, (amount + 2) % AREAS][..amount % 3 + 1])
+        5 => put_way(mut made, lent_by(country, 0) + 0x400, LISTS + 0x5000 + country * 0x40, [amount % AREAS])
+        6 => made.i64(NAVY + country * 0x1000 + 0x400 + amount % AREAS * NAVY_AREA_STRIDE + NAVY_AREA_EFFICIENCY, amount.to_i64())
+        7 => made.i64(lent_by(country, nth) + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 40_000 + amount.to_i64())
+        8 => made.i64(source + engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset, amount.to_i64())
+        9 => made.global(engine.parts.ResourceMap.BAD_EFFICIENCY_THRESHOLD_RVA, 70_000 + amount % 3 * 10_000)
+        // It costs its tables until it is mended.
+        _ => made.u64(source, if amount % 5 == 0 { 1 } else { collector.sorties.PROGRAM + engine.parts.ResourceMap.ORIGIN_VTABLE_RVA.at })
+    }
+}
+
+test "the kept map has the rows of a reading of everything, whatever has changed" { plays(false)? }
+test "the same when the capture knows the countries, which stands in no log" { plays(true)? }
+/// `is_known`: the countries are looked up once an hour for everybody, as in the capture.
+priv fn plays(is_known: bool) fails { engine.memory.Refused } {
+    let made = trading()
+    let goods = GoodsMap.new()
+    let withheld = collector.memory.Withheld.nothing()
+    let seed: u64 = 7
+    let (whole, broken, bad, quiet): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for hour in 0u64..260 {
+        for _ in 0u64..(if hour % 4 == 1 { 0u64 } else { 3 }) {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            change(mut made, seed >> 20)
+        }
+        // The game keeps the goods of a country elsewhere from here on.
+        if hour == 100 { made.countries(3, 0x4000) }
+        if hour == 150 {
+            made.countries(COUNTRIES.to_u32() + 1, 0x4000)
+            for country in 1..COUNTRIES + 1 { made.u64(collector.sorties.country_at(country.to_u32()) + engine.country.Country.RESOURCES.offset, stock_of(country)) }
+        }
+        if hour == 100 { for country in 1u64..3 { made.u64(collector.sorties.country_at(country.to_u32()) + engine.country.Country.RESOURCES.offset, stock_of(country)) } }
+        // A frame was lost.
+        if hour % 71 == 70 { goods.forget() }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            let countries = engine.intel.CountryMemory.new()
+            if is_known { countries.prepare(collector.sorties.GAME) }
+            provide { engine.memory.Known.Countries(countries) } {
+                goods.each_picture { mut picture => picture.compare_by_reading() }
+                goods.read(collector.sorties.GAME, mut withheld)
+                let (kept, read) = (engine.production.ResourceMapOutputs.new(), engine.production.ResourceMapOutputs.new())
+                let ends = goods.rows(mut kept)
+                assert ends == engine.production.ResourceMap.walk(collector.sorties.GAME, mut read)
+                assert kept.origins == read.origins && kept.clients == read.clients && kept.rights == read.rights && kept.oil == read.oil
+                if ends.origins is .Rows(_) && ends.clients is .Rows(_) {
+                    whole += 1
+                    let regional: Vec<engine.production.RegionalRow> = []
+                    engine.production.ResourceMap.walk_regional(collector.sorties.GAME, read.origins, read.clients, mut regional)?
+                    assert goods.regional()? == regional
+                    bad += regional.len()
+                    for way in all_ways(read)? {
+                        let some = Routes { rows: [], path: [] }
+                        goods.push_route(way, mut some)?
+                        let path: Vec<u32> = []
+                        assert some.rows == [engine.production.ResourceMap.read_route(way.key, way.address, .None, mut path)?] && some.path == path
+                    }
+                } else { broken += 1 }
+            }
+            if goods.map.cost().walked == 0 { quiet += 1 }
+        }
+        goods.each_picture { mut picture => picture.settled() }
+    }
+    assert whole > 60 && broken > 20 && bad > 100 && quiet > 20
+}

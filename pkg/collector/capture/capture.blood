@@ -1,0 +1,312 @@
+/// What the core calls (`core/runtime.blood` says when, and from which thread): the recording is opened, each hour is read, told and handed over, and all of it is closed again.
+///
+/// Four units meet here. `sampling` reads the game behind the closed gate and keeps the parts, `extended` tells what changed once the game goes on, `spool` writes it on a thread of its own, and `collector.runtime` has the recorder's wishes. What stands here
+/// is the hour itself: whether it follows on the one before, and what becomes of it.
+///
+/// **When everything is read.** The first hour, one that doesn't follow on the last that was handed over (another hour, load, campaign or world), one after an hour that was lost or read halfway through a change, and one that the recorder asks for. Nothing that was told
+/// before stands for the first three: a new stretch begins, and every part forgets (Rust: `CadenceState`, `force_next`, `refresh_next`).
+///
+/// **An hour that can't be read is lost,** by count, and the next frame says so (`Head.lost_before`). An hour that was read and couldn't be handed over is lost in the same way.
+namespace collector.capture
+
+/// The hour that was handed over last: the next one stands on it, or on nothing.
+@derive(Eq)
+struct Seen { hour: i32, load_signal: i64, campaign: Vec<u8>, world: u64 }
+fn Seen.leads_to(before: Seen, now: Seen) -> bool { before.hour < std.i32.MAX && before.hour + 1 == now.hour && !before.is_elsewhere(now) }
+/// Another save, campaign or world, and not only another hour.
+fn Seen.is_elsewhere(before: Seen, now: Seen) -> bool { before.load_signal != now.load_signal || before.campaign != now.campaign || before.world != now.world }
+
+/// What the reader's thread keeps from hour to hour. Only that thread uses it, for a whole capture at a time, so nobody else may ask for it: whoever writes the status goes by `sampling.status_fields`.
+priv struct Reader {
+    mode: record.file.CaptureMode
+    columns: collector.spool.ColumnLimits
+    parts: collector.capture.sampling.Parts
+    telling: collector.capture.extended.Telling
+    again: collector.spool.Again
+    /// What the next hour reads before its time.
+    owed: collector.capture.sampling.Owed
+    costs: collector.capture.sampling.Costs
+    unheard: collector.capture.sampling.Unheard
+    /// What it looks at for itself, in place of hooks that came round for everybody.
+    looks: collector.observe.changes.looks.Looks
+    looked: collector.capture.sampling.Looked
+    /// Asked anew at the first hour, and when the core has withdrawn a family.
+    standing: collector.capture.sampling.Standing
+    has_asked: bool
+    /// What the recorder expects of the game, until its lists were compared with it. One, or none.
+    expectation: Vec<collector.runtime.Expectation>
+    stretch: collector.projection.Stretch
+    /// Of the stretch. It only goes up, and the writer goes by it.
+    number: u64
+    /// `.None`: nothing stands, and every part has forgotten what it knew.
+    stands: Option<Seen>
+    /// The hour that was told last, whatever has become of it.
+    told_last: i32
+    /// The hour before was read past somebody in the middle of a change. What it has read of tables that aren't due at every hour would stand half done for a day.
+    was_half_done: bool
+}
+priv const READER: collector.slots.Sole<Reader> = collector.slots.Sole.at(.CaptureReader)
+
+/// Before any hook stands: makes room for what the hooks tell, reads what the replay folder has already, and begins to look for commands.
+pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Opening } fails { collector.core.Failure } {
+    engine.world.GameState.clock_sites() catch { engine.memory.Refused { why } => fail collector.core.Failure { why: "campaign clock: $why" } }
+    let mode = session.start.mode
+    open_units(mode)?
+    let expectation = collector.runtime.Expectation.of(session)?
+    let history = collector.spool.History.read(session, { campaign => collector.core.prepares(session, campaign) })?
+    let last = history.last
+    collector.spool.open(session, move history)?
+    collector.capture.sampling.open()?
+    collector.capture.extended.open()?
+    open_commands()
+    let parts = collector.capture.sampling.Parts.new(mode, session.config, last) catch { engine.memory.Refused { why } => fail collector.core.Failure { why: why.clone() } }
+    let columns = collector.core.LOCATED.look { found => collector.spool.ColumnLimits.of(found.sites.missing_columns) } ?? collector.spool.ColumnLimits.of([])
+    let reader = Reader {
+        columns, mode, parts: move parts, telling: collector.capture.extended.Telling.new(mode), again: collector.spool.Again.new(), owed: collector.capture.sampling.Owed.nothing(), costs: collector.capture.sampling.Costs.new()
+        unheard: collector.capture.sampling.Unheard.new({ _family => true }), looks: collector.observe.changes.looks.Looks.new(), looked: collector.capture.sampling.Looked {}
+        standing: collector.capture.sampling.Standing.all(), has_asked: false
+        expectation: [move expectation], stretch: collector.projection.Stretch.from_hour(0, 0), number: 0, stands: .None, told_last: std.i32.MIN, was_half_done: false
+    }
+    if READER.open(move reader).is_some() { fail collector.core.Failure { why: "no memory for the reader" } }
+    collector.core.Opened { first_event: 0, first_world: last.first_world }
+}
+
+/// The parts that keep something for their hooks. The changes come first: all others ask their watches.
+priv fn open_units(mode: record.file.CaptureMode) needs { collector.core.Opening } fails { collector.core.Failure } {
+    collector.observe.changes.open()?
+    collector.core.open_marks(opinion_rounds(), 1)?
+    collector.divisions.provinces.open()?
+    collector.characters.portraits.open()?
+    collector.intel.open()?
+    collector.production.open()?
+    collector.governance.open()?
+    collector.designs.open()?
+    collector.naval.open()?
+    collector.sorties.open()?
+    collector.economy.open()?
+    if mode != .Full { return }
+    collector.observe.events.feed.open()?
+    if !collector.combat.land.open() { fail collector.core.Failure { why: "no memory for the hooks of land battles" } }
+}
+
+/// What the players do. Commands that this build has in another form keep their family out by name, and the recording goes on without them. Of a file that doesn't tell its commands at all the core has said so already.
+priv fn open_commands() needs { collector.core.Opening } {
+    let made = collector.core.LOCATED.look { found => try begin_commands(found) }
+    match move made {
+        .Some(.Ok(.Some(commands))) => {
+            let kinds = commands.catalog()
+            if collector.workers.commands.open(move commands) { collector.spool.name_commands(kinds) } else { collector.core.leave_out(.PlayerCommands, "no memory for the players' commands") }
+        }
+        .Some(.Err(refused)) => collector.core.leave_out(.PlayerCommands, refused.why)
+        .Some(.Ok(.None)) | .None => {}
+    }
+}
+priv fn begin_commands(found: collector.core.Found) -> Option<collector.workers.commands.Commands> needs { engine.memory.Game, collector.workers.Observing } fails { engine.memory.Refused } {
+    match found.commands {
+        .Some(tables) => .Some(collector.workers.commands.Commands.new(tables, found.base, collector.workers.Observing.ticks().to_u64())?)
+        .None => .None
+    }
+}
+
+/// Another world: nothing that was kept holds. The core says so before it asks for an hour of the new one.
+pub fn forget() needs { collector.slots.Native } {
+    let held = READER.take() catch { _ => return }
+    held.value.forget(true)
+    READER.give_back(move held)
+}
+priv fn Reader.forget(mut reader: Reader, is_other_world: bool) {
+    reader.parts.forget(is_other_world)
+    reader.telling.forget()
+    reader.owed = collector.capture.sampling.Owed.nothing()
+    reader.stands = .None
+}
+
+/// Where the game keeps the number of its hour, behind the address of its state, which is the first argument of the hourly update. The hook of that reads it in C, and nothing else.
+pub const HOUR_AT: u64 = engine.world.GameState.CURRENT_HOUR.offset
+
+/// One hour, on the reader's thread.
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
+    // Lost behind a trap: then the recording is over.
+    let held = READER.take() catch { gone => return if gone == .Lost { .Failed } else { .Unreadable } }
+    let answer = held.value.read(capture)
+    READER.give_back(move held)
+    answer
+}
+
+priv fn Reader.read(mut reader: Reader, capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
+    reader.listen()
+    // Without memory for their texts the hooks would have to stop the recording; an hour is lost instead.
+    if !collector.memory.prepare_texts() { return .Unreadable }
+    let clock = reader.costs.reading(.Sampling) { mut times => times.timed(.Clock) { mut _times => engine.world.GameState.read_clock() } }
+    let .Some(now) = move clock else { return reader.give_up() }
+    let head = collector.spool.Head {
+        campaign: now.campaign_id.clone(), hour: now.hour, load_signal: now.play_session_started_at, world: capture.played, lost_before: capture.lost_before, lost: collector.core.lost_hours(capture), is_loaded: capture.loaded != 0, late: collector.spool.lateness_of(capture.late), qpc: collector.workers.Observing.ticks().to_u64(), stretch: 0
+    }
+    let seen = Seen { hour: head.hour, load_signal: head.load_signal, campaign: head.campaign.clone(), world: capture.world }
+    let world = head.world
+    // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
+    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen) }
+    let is_new = reader.begin_hour(seen)
+    head.stretch = reader.number
+    // In a `let` of its own: behind an `||` it might not be asked.
+    let is_wished = collector.runtime.take_refresh()
+    // Also when this hour is one of those again: the disk may have refused the hour before, and with it the word that it was in doubt.
+    let is_mended = std.mem.replace(mut reader.was_half_done, head.late == .Some(.HalfDone))
+    let Some(read) = reader.read_parts(capture, move now, is_new || is_wished || is_mended) else {
+        reader.forget(false)
+        return reader.give_up_in(world, seen)
+    }
+    collector.core.reading_is_over()
+    if !reader.check_content() { return .Failed }
+    if reader.tell(move head, move read) {
+        reader.stands = .Some(move seen)
+        return .Staged
+    }
+    reader.forget(false)
+    reader.give_up_in(world, seen)
+}
+/// The hour can't be read. What it has cost so far belongs to no hour.
+priv fn Reader.give_up(mut reader: Reader) -> collector.core.Answer {
+    reader.costs.drop()
+    .Unreadable
+}
+
+/// The same when the clock was there: the hour is lost, but whose it was is known.
+priv fn Reader.give_up_in(mut reader: Reader, world: u64, hour: Seen) -> collector.core.Answer needs { collector.slots.Native } {
+    collector.spool.name_world(world, hour.campaign, hour.load_signal)
+    reader.give_up()
+}
+
+/// What the writer has to say about the hours before.
+priv fn Reader.listen(mut reader: Reader) needs { collector.slots.Native } {
+    let said = collector.spool.heard()
+    // Before anybody reads, so that this very hour has the table whole again, as in Rust, which reads everything then.
+    for table in said.refused {
+        reader.stretch.refuse(table, reader.told_last)
+        reader.owed.add(table)
+        reader.parts.refused(table)
+    }
+    if said.begins_anew { reader.forget(false) }
+}
+
+/// Whether nothing stands from here on, so that everything is read. Then a new stretch has begun.
+priv fn Reader.begin_hour(mut reader: Reader, now: Seen) -> bool {
+    if reader.stands is .Some(before) {
+        if before.leads_to(now) { return false }
+        reader.forget(before.is_elsewhere(now))
+    }
+    reader.number += 1
+    reader.stretch = collector.projection.Stretch.from_hour(reader.number, now.hour)
+    true
+}
+
+/// Everything that is asked of the core before anybody reads, and then the parts. `.None`: a helper has trapped, or there is no memory.
+priv fn Reader.read_parts(mut reader: Reader, capture: collector.core.Capture, move clock: engine.world.GameStateClock<Vec<u8>>, is_forced: bool) -> Option<collector.capture.sampling.HourRead> needs { collector.core.Capturing } {
+    let (game, hour) = (clock.game_state, clock.hour)
+    collector.capture.sampling.need_roster(.Some(hour))
+    reader.ask_who_stands()
+    let counters = reader.costs.reading(.Sampling) { mut times => times.timed(.Clock) { mut _times => engine.army.SaveAllocationCounters.read_counters(game) } }
+    let events = reader.costs.reading(.Core) { mut _times => collector.core.take_events(capture) }
+    reader.look_around(game, capture)
+    let look = reader.costs.reading(.Core) { mut _times => begin_look() }
+    collector.workers.reader_looks()
+    // Without its hooks nobody looks at the portraits, and a writer that trapped would seem to be under way for ever.
+    let no_portraits = reader.standing.no_portraits.clone()
+    if no_portraits.is_none() && !collector.characters.portraits.begin_images() { no_portraits = .Some("character portrait writer still running when the capture began") }
+    let given = collector.capture.sampling.HourGiven { clock: move clock, counters, closing: collector.core.reading_now(), events: move events, owed: reader.owed, no_portraits }
+    let at = collector.projection.At { game, world: capture.world, hour, look, is_forced }
+    let read = reader.parts.read(at, reader.stretch, move given, reader.standing, mut reader.costs)
+    collector.characters.portraits.end_images()
+    read
+}
+/// What the hooks leave to the reader. What it touches belongs to the look that begins behind it.
+priv fn Reader.look_around(mut reader: Reader, game: u64, capture: collector.core.Capture) needs { collector.core.Capturing } {
+    let clock = std.time.Timer.start()
+    reader.looks.look(game, capture.world, collector.core.take_marks(opinion_rounds(), 1).is_none(), capture.late == collector.core.HALF_DONE)
+    let took = clock.elapsed_ns()
+    reader.looked.add(took, reader.looks.refused)
+    reader.costs.note_reading(.Core, took)
+}
+/// Nothing may come between the two: whoever threw an exception before the look has touched everything in it.
+priv fn begin_look() -> u32 needs { collector.core.Capturing } {
+    collector.intel.before_look()
+    collector.timing.begin_look()
+}
+/// Whether the game has gone over all opinions. No watch is made of it: it is asked for once, before the look begins.
+priv fn opinion_rounds() -> u32 { std.arena.Ordinal.index<collector.timing.Marks>(.OpinionRounds).to_u32() }
+priv fn Reader.ask_who_stands(mut reader: Reader) needs { collector.core.Capturing } {
+    if !reader.has_asked || !reader.standing.still_holds() {
+        reader.standing = collector.capture.sampling.Standing.ask()
+        if !reader.has_asked { reader.unheard = collector.capture.sampling.Unheard.new({ family => collector.core.is_played(family) }) }
+        reader.has_asked = true
+    }
+    reader.standing.check_numbers()
+}
+
+/// Tells the writer whether the game runs with what the recorder expects. Whatever comes out is recorded, for the hours are the game's own. Once in a recording, before the first hour is handed over, for the answer stands in the head of the file. The game goes on
+/// meanwhile. False: the writer is lost.
+priv fn Reader.check_content(mut reader: Reader) -> bool needs { collector.core.Capturing } {
+    if reader.expectation.is_empty() { return true }
+    let sampled = collector.capture.sampling.take_roster() ?? collector.capture.sampling.Sampled { roster: collector.workers.content.Roster.unread(), took: 0 }
+    if !collector.spool.verify(reader.expectation[0].check(sampled.roster, sampled.took)) { return false }
+    reader.expectation = []
+    true
+}
+
+/// The game goes on. Every part tells what the hour has changed, and the writer takes it. False: he couldn't.
+priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> bool needs { collector.core.Capturing } {
+    for hook in reader.unheard.take(read.events) { collector.core.step("event nobody hears: ${collector.core.hook_name(hook)}", .None) }
+    reader.told_last = head.hour
+    let hour = collector.spool.Hour.new(move head, reader.mode)
+    reader.telling.tell(mut reader.parts, move read, reader.stretch, reader.standing, mut reader.costs, mut hour)
+    hour.limit_columns(reader.columns)
+    let owed = collector.capture.sampling.Owed.nothing()
+    if reader.again.asks(hour) is .Some(table) { owed.add(table) }
+    collector.capture.sampling.leave_word(reader.costs, reader.looked, reader.standing.layout, { => reader.unheard.status({ hook => collector.core.hook_name(hook) }) })
+    if !collector.spool.hand_over(move hour) { return false }
+    reader.owed = owed
+    reader.parts.settled()
+    true
+}
+
+/// The hour that a frame names, on the writer's thread.
+pub fn write(frame: [u8]) -> bool needs { collector.spool.Writing } { collector.spool.write(frame) }
+/// The writer's turn without an hour: what the players did, and what the recorder has asked for.
+pub fn between() -> bool needs { collector.spool.Writing } { collector.spool.between() }
+pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.spool.Writing } { collector.spool.finish(account, stopped) }
+
+/// Nobody calls us any more. May be called twice.
+pub fn close() needs { collector.slots.Native, collector.raw.Comparing, std.sys.Fs, collector.timing.Marking, collector.memory.Keeping, collector.workers.balance.Balances } {
+    // Only for a start that has failed behind `open_commands`: otherwise `finish` has taken what was left, and this finds nothing.
+    let left = collector.workers.commands.Taken.new()
+    let _ = collector.workers.commands.end(mut left)
+    collector.divisions.CENSUS.close()
+    if move READER.close() is .Some(given) {
+        let reader = move given
+        reader.parts.close()
+    }
+    collector.capture.extended.close()
+    collector.capture.sampling.close()
+    collector.spool.close()
+    collector.combat.land.close()
+    collector.observe.events.feed.close()
+    collector.economy.close()
+    collector.sorties.close()
+    collector.naval.close()
+    collector.designs.close()
+    collector.governance.close()
+    collector.production.close()
+    collector.intel.close()
+    collector.characters.portraits.close()
+    collector.divisions.provinces.close()
+    collector.observe.changes.close()
+    collector.workers.balance.close()
+}
+
+/// On the collector's own thread, once a second. None of the three holds what a capture holds.
+pub fn status_fields(_account: collector.core.Account) -> str needs { collector.core.Core, collector.slots.Native } {
+    let parts = missing_parts { family =>
+        if collector.core.why_missing(family).is_none() { .None } else { .Some(collector.core.family_name(std.arena.Ordinal.index(family).to_u32())) }
+    }
+    collector.runtime.joined([collector.capture.sampling.status_fields(), collector.capture.extended.status_fields(), collector.spool.status_fields(), parts])
+}

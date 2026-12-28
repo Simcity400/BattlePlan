@@ -1,0 +1,145 @@
+namespace app.agent.instance
+
+/// Answers arrivals until the desk is shut, as the task that draws does, and says what came.
+priv fn draw(door: Door, desk: app.agent.Desk, takes: bool) -> Vec<str> needs { std.sys.Clock } {
+    let came: Vec<str> = []
+    while !desk.is_shut() {
+        if move door.take() is .Some(asked) {
+            came.push(match asked.arrival { .Open(path) => path.clone(), .Activate => "front" })
+            asked.answer(takes)
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    came
+}
+priv fn shown(handed: Handed) -> str { match handed { .Took => "took", .Ending(why) => "ending ${why == CLOSING || why == GONE}", .Refused(why) => "refused $why", .Unclear(why) => "unclear $why" } }
+
+/// The first launch owns the folder, the second one brings it something, and the third gets the folder when the first has gone.
+priv fn launches(config: str, takes: bool) -> Vec<str> needs { app.agent.Outside } fails { NotClaimed } {
+    let said: Vec<str> = []
+    let .Some(owner) = claim(config)? else { return ["taken already"] }
+    let bell = std.sync.Channel.unbounded<bool>()
+    let (door, desk) = (Door.new(bell.sink()), app.agent.Desk.new(app.agent.Place { kind: .Window, session: "window", out: "out" }))
+    let came = scope {
+        let serving = fork { owner.serve(door, desk) }
+        let drawing = fork { draw(door, desk, takes) }
+        said.push(match move (try claim(config)) { .Ok(.None) => "running", .Ok(.Some(second)) => { second.close(); "two owners" }, .Err(refused) => refused.why.clone() })
+        said.push(shown(hand_off(config, .Open("C:\\a.battleplan"), WITHIN)))
+        said.push(shown(hand_off(config, .Activate, WITHIN)))
+        said.push("${owner_of(config, WITHIN) == .Some(std.os.current_pid())}")
+        desk.turn_away(true)
+        if !(window_at(config, WITHIN) is .Some(own) && !own.closing_by_hand) { said.push("a question looked like a close") }
+        said.push(shown(hand_off(config, .Activate, WITHIN)))
+        desk.turn_away(false)
+        // The user closes the window: whatever the task that draws is at, the next launch hears it at once, until that task has heard it too and stays.
+        let closings = desk.closings()
+        let _ = closings.with({ count => count.fetch_add(1, std.sync.Ordering.AcqRel) })
+        std.sync.Shared.release_atomic(move closings)
+        if !(window_at(config, WITHIN) is .Some(own) && own.closing_by_hand) { said.push("the close was missed") }
+        said.push(shown(hand_off(config, .Open("C:\\b.battleplan"), WITHIN)))
+        desk.outlives(1)
+        if !(window_at(config, WITHIN) is .Some(own) && !own.closing_by_hand) { said.push("still closing after returning") }
+        said.push(shown(hand_off(config, .Activate, WITHIN)))
+        // The task that draws shuts it when its window has gone, and the end of the program once more.
+        desk.shut()
+        desk.shut()
+        owner.stop()
+        std.tasks.Task.join_ok(move serving)
+        std.tasks.Task.join_ok(move drawing)
+    }
+    owner.close()
+    door.close()
+    desk.close()
+    said.push("${bell.len()}")
+    bell.release()
+    for one in came { said.push(one.clone()) }
+    said.push(shown(hand_off(config, .Activate, WITHIN)))
+    if move claim(config)? is .Some(next) { said.push("free"); next.close() }
+    said
+}
+test "the second launch hands its recording to the first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let below = std.r#test.TempDir.with_prefix("a6-instance")?.keep()
+        let (first, second) = (try launches(game.text.join_path(below, "a"), true), try launches(game.text.join_path(below, "b"), false))
+        std.sys.Fs.remove_tree(below)?
+        assert first is .Ok(said) && said == ["running", "took", "took", "true", "ending true", "ending true", "took", "3", "C:\\a.battleplan", "front", "front", "ending true", "free"]
+        assert second is .Ok(refused) && refused == ["running", "ending true", "ending true", "true", "ending true", "ending true", "ending true", "3", "C:\\a.battleplan", "front", "front", "ending true", "free"]
+    }
+}
+/// Eight launches at the same moment, and what each of them heard.
+priv fn crowd(config: str) -> Vec<str> needs { app.agent.Outside } fails { NotClaimed } {
+    let .Some(owner) = claim(config)? else { return ["taken already"] }
+    let bell = std.sync.Channel.unbounded<bool>()
+    let (door, desk) = (Door.new(bell.sink()), app.agent.Desk.new(app.agent.Place { kind: .Window, session: "window", out: "out" }))
+    let said = scope {
+        let serving = fork { owner.serve(door, desk) }
+        let drawing = fork { draw(door, desk, true) }
+        let launched = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for _ in 0..8u64 { launched.push_linear(fork { shown(hand_off(config, .Activate, WITHIN)) }) }
+        let said: Vec<str> = []
+        for one in move launched { said.push(std.tasks.Task.join_ok(move one)) }
+        desk.shut()
+        owner.stop()
+        std.tasks.Task.join_ok(move serving)
+        let _ = std.tasks.Task.join_ok(move drawing)
+        said
+    }
+    owner.close()
+    door.close()
+    desk.close()
+    bell.release()
+    said
+}
+test "launches that come at the same moment are all taken" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let below = std.r#test.TempDir.with_prefix("a6-crowd")?.keep()
+        let said = try crowd(below)
+        std.sys.Fs.remove_tree(below)?
+        assert said is .Ok(all) && all.len() == 8 && all.all({ one => one == "took" })
+    }
+}
+test "a folder that a script holds is in use" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let below = std.r#test.TempDir.with_prefix("a6-held")?.keep()
+        let held = hold(below)?
+        let refused = match move (try claim(below)) { .Ok(.Some(owner)) => { owner.close(); "ours" }, .Ok(.None) => "running", .Err(refused) => "${refused.is_held} ${refused.why}" }
+        if move held is .Some(lock) { std.sys.Fs.close_quiet(move lock) }
+        std.sys.Fs.remove_tree(below)?
+        assert refused == "true This data folder is locked. Wait for the other program or script to finish, then open BattlePlan again: $below"
+    }
+}
+
+test "a launch goes to the window as the command it stands for" {
+    let launch = Launch { recording: "C:\\a.battleplan", branch: .Some(3), hour: .Some(1000), camera: .Some(settings.map.Place { x: 2800.5, z: 1200.0, height: 600.0 }) }
+    assert sys.json.text(launch_json(launch)) == "{\"args\":{\"branch\":3,\"camera\":\"2800.5,1200,600\",\"hour\":\"1000\",\"recording\":\"C:\\\\a.battleplan\"},\"command\":\"app open\",\"handoff\":true,\"schemaVersion\":3}"
+    let request = agent.request.Request.from_wire(launch_json(launch))?
+    assert request.command.name() == "app open" && request.whole("branch") == .Some(3) && request.text("hour") == .Some("1000")
+}
+test "what a window answers" {
+    assert handed_by(game.json.object([("arrived", game.json.of_bool(true))])) == .Took
+    assert handed_by(game.json.object([("refused", game.json.of_text(CLOSING))])) == .Ending(CLOSING.clone())
+    assert handed_by(closing_reply()) == .Ending(CLOSING.clone())
+    assert handed_by(agent.Reply.failed(agent.Failure.usage("args.invalid", "no")).envelope("x")) == .Refused("no")
+    assert handed_by(.Null) == .Unclear(NOT_ACKNOWLEDGED.clone())
+    assert not_handed(app.agent.Unanswered { kind: .NotFound, why: "" }, WITHIN) == .Ending(GONE.clone())
+    assert not_handed(app.agent.Unanswered { kind: .TimedOut, why: "" }, WITHIN) == .Unclear("$NOT_ACKNOWLEDGED within 10 seconds")
+}
+test "of a launch that knocks again and again only the first knock counts, and the next launch's again" {
+    let knocks = Knocks.none()
+    let second: u64 = 1_000_000_000
+    assert knocks.is_first(.Some(12), 0)
+    assert !knocks.is_first(.Some(12), second / 20)
+    assert knocks.is_first(.Some(13), second)
+    assert !knocks.is_first(.Some(12), second + second / 5)
+    assert knocks.is_first(.Some(12), WITHIN)
+    let first = [knocks.is_first(.None, at) for at in [5 * second, 5 * second + second / 20, 6 * second, 7 * second - 1, 8 * second - 1, 8 * second, 9 * second]]
+    assert first == [true, false, false, false, true, false, true]
+}
+test "a path longer than any is refused before anybody is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let long: str = ""
+        for _ in 0..32_768u64 { long.push("a") }
+        assert hand_off("nowhere", .Open(long.clone()), WITHIN) == .Refused("$TOO_LONG: $long")
+        assert hand_off("nowhere", .Open(""), WITHIN) == .Refused("$TOO_LONG: ")
+    }
+}

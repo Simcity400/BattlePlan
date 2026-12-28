@@ -1,0 +1,160 @@
+/// The lines of the game's combat log: what each country lost of a design in a month. The game deletes the oldest months;
+/// what they said is kept until nobody shows them any more.
+namespace derived.equipment
+
+const LINE_AMOUNT: u64 = derived.kit.column(.CombatLogEquipment, "amount_raw")
+priv const LINE_DATE: u64 = derived.kit.column(.CombatLogEquipment, "date")
+const MONTH_DATE: u64 = derived.kit.column(.CombatLogMonths, "date")
+
+const RETENTION: derived.kit.Define = derived.kit.Define { section: "NGame", name: "COMBAT_LOG_MAX_MONTHS", form: .Int32 }
+
+fn line_country(key: uint.U128) -> u32 { key.shr(88).low_u64().to_u32() }
+
+/// A line without its country: the lines of one country under all its numbers have the same.
+fn line_rest(key: uint.U128) -> uint.U128 { key.bit_and(uint.U128.from_halves(0xff_ffff, 0xffff_ffff_ffff_ffff)) }
+
+fn line_kind(key: uint.U128) -> u8 { (key.low_u64() >> 48).to_u8() }
+
+/// The key of a line of this country with that rest.
+fn line_key(country: u32, rest: uint.U128) -> uint.U128 { uint.U128.from_u64(country.to_u64()).shl(88).bit_or(rest) }
+
+/// The group of months that a line belongs to: country, group and kind.
+priv fn array_of_line(key: uint.U128) -> uint.U128 { key.shr(48) }
+priv fn array_of_month(key: uint.U128) -> uint.U128 { key.shr(32) }
+
+/// A line that the hour deleted, by the slot that it had and its place among the rows that went.
+@derive(Copy)
+priv struct DeletedLine { slot: u32, at: u64 }
+
+/// Which state of the lines is asked for: before the hour, after it, or after it without those that are shown no more.
+@derive(Copy, Eq)
+enum LinesAt { Before, After, Without }
+
+struct CombatLines {
+    live: view record.columnar.table.Table
+    changes: view record.columnar.store.Changes
+    deleted: Map<uint.U128, DeletedLine>
+    /// What stood in the amounts that the hour wrote over, by slot.
+    old: Map<u32, Option<i64>>
+    /// The lines that nobody shows any more.
+    freed: Set<uint.U128>
+}
+
+/// The lines that the hour deleted, each once.
+priv fn deleted_lines(changes: record.columnar.store.Changes) -> Map<uint.U128, DeletedLine> fails { record.Invalid } {
+    let places: Map<uint.U128, u64> = Map.new()
+    for at in 0..changes.dropped.len() { let _ = places.put(changes.dropped[at], at) }
+    let deleted: Map<uint.U128, DeletedLine> = Map.new()
+    for gone in changes.deleted {
+        let .Some(at) = places.lookup(gone.key) else { fail record.Invalid { why: "CombatLogEquipment rows were deleted without their cells kept" } }
+        let _ = deleted.put(gone.key, DeletedLine { slot: gone.slot, at })
+    }
+    deleted
+}
+
+/// Reads the hour's lines, of which none is freed yet.
+fn CombatLines.read(hour: derived.kit.Hour) -> CombatLines from { hour } fails { record.Invalid } {
+    let live = hour.table(.CombatLogEquipment)
+    let changes = hour.changes(.CombatLogEquipment)
+    let deleted = deleted_lines(changes)?
+    let old: Map<u32, Option<i64>> = Map.new()
+    for at in 0..changes.previous.len() {
+        let cell = changes.previous[at]
+        if cell.column.to_u64() == LINE_AMOUNT && !old.contains(cell.slot) { let _ = old.put(cell.slot, derived.kit.number_of(changes.previous_value(at))) }
+    }
+    CombatLines { live, changes, deleted, old, freed: Set.new() }
+}
+
+/// The lines that the hour deleted and didn't write again.
+fn CombatLines.gone(lines: CombatLines) -> Vec<uint.U128> { [key for key in lines.deleted.keys_view() if lines.live.find(key) == derived.kit.NONE] }
+
+priv fn CombatLines.deleted_number(lines: CombatLines, own: DeletedLine, column: u64) -> Option<i64> { derived.kit.number_of(lines.changes.dropped_value(own.at, column, lines.live.columns.len())) }
+
+/// The date and the amount of a deleted line.
+fn CombatLines.deleted_cells(lines: CombatLines, key: uint.U128) -> (Option<i64>, Option<i64>) {
+    let .Some(own) = lines.deleted.lookup(key) else { return (.None, .None) }
+    (lines.deleted_number(own, LINE_DATE), lines.deleted_number(own, LINE_AMOUNT))
+}
+
+priv fn kept_amount(kept: record.columnar.table.Table, key: uint.U128) -> Option<Option<i64>> {
+    let slot = kept.find(key)
+    if slot == derived.kit.NONE { .None } else { .Some(derived.kit.number(kept, slot, 1)) }
+}
+
+/// The amount of a line. The outer nothing: there is no such line; the inner: it is not known.
+fn CombatLines.amount(lines: CombatLines, kept: record.columnar.table.Table, key: uint.U128, state: LinesAt) -> Option<Option<i64>> {
+    let slot = lines.live.find(key)
+    let deleted = lines.deleted.lookup(key)
+    if state == .Before {
+        if deleted is .Some(own) { return .Some(if lines.old.lookup(own.slot) is .Some(before) { before } else { lines.deleted_number(own, LINE_AMOUNT) }) }
+        if slot != derived.kit.NONE && (try lines.changes.inserted.binary_search(slot.to_u32())).is_err() {
+            return .Some(if lines.old.lookup(slot.to_u32()) is .Some(before) { before } else { derived.kit.number(lines.live, slot, LINE_AMOUNT) })
+        }
+        return kept_amount(kept, key)
+    }
+    if state == .Without && lines.freed.contains(key) { return .None }
+    if slot != derived.kit.NONE { return .Some(derived.kit.number(lines.live, slot, LINE_AMOUNT)) }
+    if deleted is .Some(own) { return .Some(lines.deleted_number(own, LINE_AMOUNT)) }
+    kept_amount(kept, key)
+}
+
+/// The amount of a country's line. Of its numbers the highest that has the line counts. A line that isn't there is 0.
+fn CombatLines.country_amount(lines: CombatLines, kept: record.columnar.table.Table, numbers: [u32], rest: uint.U128, state: LinesAt) -> Option<i64> {
+    for i in 0..numbers.len() { if lines.amount(kept, line_key(numbers[numbers.len() - 1 - i], rest), state) is .Some(amount) { return amount } }
+    .Some(0)
+}
+
+/// Whether the line exists in any state.
+fn CombatLines.has(lines: CombatLines, kept: record.columnar.table.Table, key: uint.U128) -> bool { lines.live.find(key) != derived.kit.NONE || lines.deleted.contains(key) || kept.find(key) != derived.kit.NONE }
+
+/// The oldest month that the game still shows of each group of months that `is_asked` is true for.
+priv fn oldest_months(months: record.columnar.table.Table, is_asked: (uint.U128) -> bool) -> Map<uint.U128, i64> {
+    let oldest: Map<uint.U128, i64> = Map.new()
+    for slot in derived.kit.slots_of(months) {
+        let array = array_of_month(months.key(slot))
+        if !is_asked(array) { continue }
+        let month: i64 = 0
+        if derived.kit.number(months, slot, MONTH_DATE) is .Some(date) { month = game.time.month_bucket(date.to_i32()).to_i64() }
+        if month < 0 || month > 0xffff { month = 0 }
+        let _ = oldest.put(array, std.num.min(oldest.lookup(array) ?? month, month))
+    }
+    oldest
+}
+
+/// The deleted lines that the game shows no more: of months before the oldest that it lists, or without that list, of
+/// months that it has kept as long as it keeps any. `kept` are the deleted ones of earlier hours and `gone` those of this
+/// one; `whole` is whether nothing is known of the hour before, `turned` whether a month began.
+fn freed_lines(hour: derived.kit.Hour, kept: record.columnar.table.Table, gone: [uint.U128], whole: bool, turned: bool) -> Set<uint.U128> {
+    let live = hour.table(.CombatLogEquipment)
+    let freed: Set<uint.U128> = Set.new()
+    let is_listed = hour.is_complete(.CombatLogMonths)
+    let months = hour.table(.CombatLogMonths)
+    let changes = hour.changes(.CombatLogMonths)
+    let is_every = whole || changes.status_changed
+    let touched: Set<uint.U128> = Set.new()
+    if !is_every {
+        for one in changes.deleted { let _ = touched.insert(array_of_month(one.key)) }
+        for slot in changes.written(MONTH_DATE) { let _ = touched.insert(array_of_month(months.key(slot.to_u64()))) }
+    }
+    let rereads = is_every || (if is_listed { !touched.is_empty() } else { turned })
+    if !rereads && gone.len() == 0 { return freed }
+    let retention: i64 = 0
+    if !is_listed {
+        if hour.definitions.define(RETENTION.section, RETENTION.name) is .Ok(held) { retention = held }
+        if retention < 1 { return freed }
+    }
+    let arrays: Set<uint.U128> = Set.new()
+    for key in gone { let _ = arrays.insert(array_of_line(key)) }
+    let oldest: Map<uint.U128, i64> = if is_listed { oldest_months(months, { array => is_every || touched.contains(array) || arrays.contains(array) }) } else { Map.new() }
+    let now = game.time.month_bucket(hour.hour).to_i64()
+    let asked = gone.to_vec()
+    if rereads {
+        for key in derived.kit.keys_of(kept) { if (!is_listed || is_every || touched.contains(array_of_line(key))) && live.find(key) == derived.kit.NONE { asked.push(key) } }
+    }
+    for key in asked {
+        let month = (key.low_u64() >> 32).to_u16().to_i64()
+        let is_freed = if is_listed { if oldest.lookup(array_of_line(key)) is .Some(first) { month < first } else { true } } else { month.saturating_add(retention).saturating_add(2) <= now }
+        if is_freed { let _ = freed.insert(key) }
+    }
+    freed
+}

@@ -1,0 +1,29 @@
+{
+ "about": "Every simulator tool rejects an unknown argument with the complete Rust usage error, including its command-specific hint and nearest choices.",
+ "from": [],
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "simulator"]},
+  {"tell": "mcp", "message": {"id": 1, "method": "tools/list", "params": {}}},
+  {"answer": "mcp", "so": [
+   "it.id == 1",
+   "expected = [\"simulator_catalogue\", \"simulator_setup\", \"simulator_run\", \"simulator_search\"]",
+   "sorted(tool.name for tool in it.result.tools) == sorted(expected)",
+   "server = it.result._meta",
+   "server['io.modelcontextprotocol/serverInfo'].name == 'battleplan'"]},
+  {"for": "tool", "in": "$(expected)", "do": [
+   {"tell": "mcp", "message": {"id": "$(tool)", "method": "tools/call", "params": {"name": "$(tool)", "arguments": {"unknown": true}}}},
+   {"answer": "mcp", "so": [
+    "it == {'jsonrpc': '2.0', 'id': tool, 'result': {'_meta': server, 'resultType': 'complete', 'isError': True, 'content': [{'type': 'text', 'text': it.result.content[0].text}]}}",
+    "command = tool.replace('_', ' ')",
+    "usage = {'class': 'usage', 'code': 'args.unknown', 'details': {'nearest': []}, 'message': '`' + tool + '` has no argument unknown.', 'hint': '`schema` with command: ' + command.replace(' ', ', ') + ' lists them.'}",
+    "told == {'command': command, 'schemaVersion': 3, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
+  ]},
+  {"close": "mcp"},
+  {"for": "verb", "in": ["catalogue", "setup", "run", "search"], "do": [
+   [["simulator", "$(verb)", "--unknown"],
+    "fails args.unknown",
+    "command = 'simulator ' + verb",
+    "error == {'class':'usage', 'code':'args.unknown', 'details':{'nearest':[]}, 'message':'`' + command + '` has no option --unknown.', 'hint':'Run `battleplan-cli ' + command + ' --help`.'}"]
+  ]}
+ ]
+}

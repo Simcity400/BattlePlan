@@ -1,0 +1,98 @@
+/// Which relations changed their opinion, seen from the hooks on the game's writers. It takes the calls from
+/// the trace and reads at the two places where the collector reads: before the game's function, and after it.
+namespace parity_z6
+
+/// Keys of the functions that work out one opinion anew, that replace a part of a relation (the reset and the
+/// fifteen kinds of relation), and that make or load a relation, which the hour's reader reads whole anyway.
+priv const RECOMPUTE: u64 = 0xd8_f350
+priv const REPLACE: [u64; 16] = [
+    0xd7_fdf0, 0xd7_6610, 0xd7_68c0, 0xd7_6b70, 0xd7_6e20, 0xd7_70d0, 0xd7_7380, 0xd7_7630
+    0xd7_78e0, 0xd7_7b90, 0xd7_7e40, 0xd7_80f0, 0xd7_83a0, 0xd7_8650, 0xd7_8900, 0xd7_8bb0
+]
+priv const MAKE: [u64; 2] = [0xd8_cd80, 0xd7_9480]
+
+/// The place of `OpinionChanges` among the collector's hook families.
+priv const OPINION_CHANGES: u32 = 4
+
+/// The game's `CDiplomacyRelationStatus`.
+@derive(Copy)
+struct Relation {}
+priv const Relation.DIPLOMACY: engine.memory.Field<Relation, u64> = engine.memory.Field { offset: 0x1f0 }
+priv const Relation.OPINION: engine.memory.Field<Relation, i32> = engine.memory.Field { offset: 0x300 }
+
+@derive(Copy, Eq)
+enum Writer { Recompute, Replace, Make }
+
+/// A writer that a thread is in. `opinion` is what the relation held before.
+@derive(Copy)
+struct Call { thread: u32, writer: Writer, relation: engine.memory.Object<Relation>, opinion: i32 }
+
+/// The hooks of this family and the calls under way, the innermost of a thread last.
+struct Opinions { hooks: Map<u32, Writer>, calls: Vec<Call> }
+
+fn Opinions.follow(mut opinions: Opinions, mut lines: std.bytes.Bytes, step: engine.trace.Step) needs { engine.memory.Memory, engine.trace.Replay } fails { Failure } {
+    match step.kind {
+        .Site => {
+            let site = word(step, 0)?
+            if writer_at(site) is .Some(writer) { opinions.hooks.insert(step.what, writer) }
+        }
+        .Hook => {
+            let .Some(writer) = opinions.hooks.lookup(step.what) else { return }
+            let relation: engine.memory.Object<Relation> = engine.memory.Object { address: word(step, 0)? }
+            // While a relation is being replaced, its new opinion is part of that change.
+            let outer = opinions.innermost(step.thread, .Replace)
+            if writer == .Recompute && outer is .Some(replaced) { if replaced.relation == relation && relation.address != 0 { return } }
+            opinions.calls.push(Call { thread: step.thread, writer, relation, opinion: 0 })
+        }
+        .FamilyIn => {
+            let .Some(at) = opinions.call_of(step) else { return }
+            let call = opinions.calls[at]
+            if call.writer == .Recompute { opinions.calls[at].opinion = opinion_of(call.relation)? }
+        }
+        .OriginalReturned => {
+            let .Some(at) = opinions.call_of(step) else { return }
+            let call = opinions.calls[at]
+            let changed = match call.writer {
+                .Recompute => opinion_of(call.relation)? != call.opinion
+                .Replace => true
+                .Make => false
+            }
+            if !changed { return }
+            let diplomacy = call.relation.expect(Relation.DIPLOMACY, "diplomacy") catch { engine.memory.Refused { why } => fail Failure { text: "place ${step.number}: $why unreadable" } }
+            lines.push_str("${step.number} hour ${step.hour} 0x${std.text.fmt_hex_u64(call.relation.address, 0)} 0x${std.text.fmt_hex_u64(diplomacy, 0)}\n")
+        }
+        .FamilyOut => if opinions.call_of(step) is .Some(at) { let _ = opinions.calls.try_remove(at) }
+        _ => {}
+    }
+}
+
+priv fn writer_at(site: u64) -> Option<Writer> needs { engine.trace.Replay } {
+    if engine.trace.Replay.site(RECOMPUTE) is .Some(address) { if address == site { return .Some(.Recompute) } }
+    for key in REPLACE { if engine.trace.Replay.site(key) is .Some(address) { if address == site { return .Some(.Replace) } } }
+    for key in MAKE { if engine.trace.Replay.site(key) is .Some(address) { if address == site { return .Some(.Make) } } }
+    .None
+}
+
+/// The innermost call of the step's thread, when the step belongs to this family.
+priv fn Opinions.call_of(opinions: Opinions, step: engine.trace.Step) -> Option<u64> {
+    if step.what != OPINION_CHANGES { return .None }
+    for i in 0..opinions.calls.len() {
+        let at = opinions.calls.len() - 1 - i
+        if opinions.calls[at].thread == step.thread { return .Some(at) }
+    }
+    .None
+}
+
+priv fn Opinions.innermost(opinions: Opinions, thread: u32, writer: Writer) -> Option<Call> {
+    for i in 0..opinions.calls.len() {
+        let call = opinions.calls[opinions.calls.len() - 1 - i]
+        if call.thread == thread && call.writer == writer { return .Some(call) }
+    }
+    .None
+}
+
+priv fn opinion_of(relation: engine.memory.Object<Relation>) -> i32 needs { engine.memory.Memory } fails { Failure } {
+    relation.expect(Relation.OPINION, "opinion") catch { engine.memory.Refused { why } => fail Failure { text: "$why unreadable at 0x${std.text.fmt_hex_u64(relation.address, 0)}" } }
+}
+
+priv fn word(step: engine.trace.Step, at: u64) -> u64 fails { Failure } { step.word(at) catch { halt => fail Failure { text: halt.text() } } }

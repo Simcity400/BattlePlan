@@ -1,0 +1,8 @@
+{
+ "about": "Nothing is written over the files that hold a data folder for one program",
+ "from": ["acceptance.rs publishing_output_cannot_replace_the_active_instance_lock"],
+ "steps": [
+  {"for": "name", "in": ["instance.lock", "settings.lock"], "do": [
+    {"play": [1, {"snapshot": "$(config)/$(name)"}], "ends": 1, "so": ["'BattlePlan never writes over its own lock files' in said"]}]}
+ ]
+}

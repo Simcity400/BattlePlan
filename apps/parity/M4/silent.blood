@@ -1,0 +1,231 @@
+/// Ours against ours: every read that the map's memories over many hours rest on fails once, in turn, as a drive that sleeps lets it fail, and all others are answered. What the map
+/// holds in the end is what it holds of a drive that was never silent: a read that nobody answered is asked again and never kept as an answer (`map.view.Held`).
+///
+/// `silent GAME STACK CACHE OUT RECORDING HOURS COUNT EACH FROM`: COUNT hours of the line from the first of HOURS on. With the word `rewritten` behind it the file is no longer the one that was
+/// opened from that read on, as when the recorder lays it anew, until the step was refused: then the map has a hand on the newer state.
+namespace parity_m4
+
+priv layer FailsOnce(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) == 0 { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+/// Every byte lies one place further from the counted read on, until somebody sets the count up again.
+priv layer WrittenAnew(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let is_moved = Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) <= 0
+        std.sys.Fs.read_at(fd, if is_moved { at + 1 } else { at }, count, mut into)?
+    }
+    ..
+}
+
+/// Exactly one fault is injected. A second refusal after the drive came back is an error.
+priv fn returned(left: Shared<std.sync.Atomic<i64>>, mut refused: u64, why: str) fails { Broken } {
+    if refused != 0 { fail Broken { why: "refused again after recovery: $why" } }
+    refused += 1
+    Shared.with(left) { own => own.store(std.i64.MAX, .Release) }
+}
+
+/// Read the columns as a film does before asking for the marks, raids and straits.
+priv fn follow_all(mut held: map.view.Held, on: record.file.Recording, ask: map.view.PastAsk, line: record.hour.Line, left: Shared<std.sync.Atomic<i64>>) -> u64 needs { All } fails { Broken } {
+    let refused: u64 = 0
+    while held.next() is .Some(step) {
+        let news = held.read_if(on, step, { _ => true })
+        let _ = held.take(move news)
+        if held.why_unread() is .Some(why) { returned(left, mut refused, why)? }
+    }
+    for stretch in line.stretches {
+        let hour = stretch.first
+        while hour <= stretch.last {
+            let at = record.file.RunHour { run: stretch.run, hour }
+            let own = map.view.PastAsk { at: .Some(at), ..ask }
+            if !held.lacks_past(on, own) {
+                // Comparing two empty raid memories would pass even if neither map asked for one.
+                if !held.past.raids.knows(at) { fail Broken { why: "no raid history at run ${at.run}, hour $hour: ${std.text.join(held.told(), ", ")}" } }
+                hour += 1
+                continue
+            }
+            let before = held.past.raids.version
+            let _ = held.take(held.read_past(on, own, std.u64.MAX))
+            if held.why_unread() is .Some(why) {
+                if held.past.raids.version != before { fail Broken { why: "hour $hour took raids from an unanswered read" } }
+                returned(left, mut refused, why)?
+            }
+        }
+    }
+    refused
+}
+
+/// Everything that is held, in words: one line for each hour of battles and for each change of a strait.
+priv fn told(held: map.view.Held, right: map.view.Held, line: record.hour.Line, countries: [u32], rules: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let (known, other) = right.past.marks.told_otherwise(held.past.marks)
+    out.push("marks of $known hours, $other of them otherwise")
+    let (raids, changed) = right.past.raids.compared(held.past.raids)
+    out.push("raids $raids: ${changed ?? "equal"}")
+    let unheld = [one.text() for one in held.history.unheld]
+    unheld.sort()
+    out.push("read from the file each hour: ${std.text.join(unheld, ", ")}")
+    for at in held.past.straits.turns() {
+        if !line.stretches.any({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last }) { continue }
+        for rule in 0..rules { for slot in countries { out.push("strait ${at.run} ${at.hour} $rule $slot ${standing_of(held.past.straits, rule, slot, at)}") } }
+    }
+    out
+}
+priv fn first_difference(right: Vec<str>, other: Vec<str>) -> str {
+    for at in 0..std.num.min(right.len(), other.len()) { if right[at] != other[at] { return "'${right[at]}' became '${other[at]}'" } }
+    "${right.len()} lines became ${other.len()}"
+}
+priv fn number_at(args: Vec<str>, at: u64, otherwise: i64) -> i64 { if at < args.len() { std.num.parse_i64(args[at]) ?? otherwise } else { otherwise } }
+
+priv fn begun_at(on: record.file.Recording, basis: map.world.Basis, moment: map.hour.Moment) -> map.view.Held needs { All } {
+    let (held, _) = map.view.Held.at_first(on, every_option(), map.layers.run.Heights { height: 1800.0f32, target: .None }, basis.limits, moment)
+    held
+}
+
+fn silent(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, on: record.file.Recording, hours: Vec<record.file.RunHour>, args: Vec<str>, mut out: Out) needs { All, lua.Native } fails { Broken } {
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let read = rules_of(basis)
+    let (count, each, from) = (number_at(args, 7, 1_000).to_i32(), std.num.max(number_at(args, 8, 1), 1), number_at(args, 9, 0))
+    if hours.is_empty() { fail Broken { why: "no hour" } }
+    let parts = map.world.Parts.nothing()
+    parts.unit_rules.push(read)
+    let notes: Vec<str> = []
+    let raids = map.raids.Raids.read(basis, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    parts.raids.push(move raids)
+    for note in notes { out.text.push_str("$note\n") }
+    let before = script.texts.ReadBefore { defines: basis.rules, names: basis.names.names, states: .Some(basis.states) }
+    let texts = script.texts.Content.read(basis.layers(), before, basis.language, .Err(content.Refused { why: "no numeric tables in the comparison" }), rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let kept = record.hour.Kept.nothing()
+    let code = script.triggers.Code.new(.Caller)
+    let line = line_of(on)?
+    let .Some(index) = line.stretch_at(hours[0].hour) else { fail Broken { why: "the hour is outside the line" } }
+    let floor = line.stretches[index].read_from
+    let countries = countries_of(on, kept, hours)
+    if countries.is_empty() { fail Broken { why: "no country to ask for raid offers" } }
+    let layers = basis.layers()
+    retry_scripts(script.texts.WorldGiven { on, kept, at: hours[0], floor, layers, key_names: basis.names.names, content: texts }, mut out)?
+    retry_offers(map.raids.OffersGiven { on, kept, at: hours[0], floor, world: parts.world(basis), facts, code }, countries[0], mut out)?
+    fail_each(basis, facts, parts, on, args[5], hours, (count, each, from), args.contains("rewritten"), mut out)?
+}
+
+/// A first picture refused by the container is discarded as in app.turn.read_still.
+priv fn attempt(mut on: record.file.Recording, basis: map.world.Basis, moment: map.hour.Moment, ask: map.view.PastAsk, line: record.hour.Line, left: Shared<std.sync.Atomic<i64>>) -> (map.view.Held, u64) needs { All } fails { Broken } {
+    let since = on.container.asked()
+    on.hold_epochs()
+    let held = begun_at(on, basis, moment)
+    let refused: u64 = 0
+    if (try on.container.answered(since)) is .Err(why) {
+        returned(left, mut refused, why.text())?
+        let retry = on.container.asked()
+        held = begun_at(on, basis, moment)
+        if (try on.container.answered(retry)) is .Err(again) { fail Broken { why: again.text() } }
+    }
+    let later = follow_all(mut held, on, ask, line, left)?
+    // One fault is one refusal, over the first picture and the hours behind it together.
+    if refused + later > 1 { fail Broken { why: "refused again after the first picture had been read anew" } }
+    (move held, refused + later)
+}
+/// The call shared by the card, the combat window and a dashboard description. The bench of an unanswered job is let go of in full.
+priv fn retry_scripts(given: script.texts.WorldGiven, mut out: Out) needs { All } fails { Broken } {
+    let tables = script.triggers.TableSet.of([.CountryLinks, .Countries])
+    let left = Shared.new_atomic<i64>(0)
+    defer Shared.release_atomic(move left)
+    let since = given.on.container.asked()
+    let world = script.triggers.World.nothing(given.at.hour)
+    let names: Vec<script.texts.Names> = []
+    provide { FailsOnce(left) } { script.texts.bring(mut world, mut names, given, tables) }
+    if (try given.on.container.answered(since)).is_ok() { fail Broken { why: "the interrupted world and names would have been kept" } }
+    let retry = given.on.container.asked()
+    world = script.triggers.World.nothing(given.at.hour)
+    names = []
+    script.texts.bring(mut world, mut names, given, tables)
+    if (try given.on.container.answered(retry)) is .Err(why) { fail Broken { why: why.text() } }
+    if !world.has_read(tables) || names.len() != 1 { fail Broken { why: "the next world lacks the countries or their names" } }
+    out.text.push_str("world and names: one refusal, answered at the same hour\n")
+}
+priv fn retry_offers(given: map.raids.OffersGiven, country: u32, mut out: Out) needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    let room = map.raids.OfferRoom.new()
+    let since = given.on.container.asked()
+    let left = Shared.new_atomic<i64>(0)
+    defer Shared.release_atomic(move left)
+    let _ = provide { FailsOnce(left) } { room.work(given, country, stop) }
+    if (try given.on.container.answered(since)).is_ok() { fail Broken { why: "the interrupted offers would have been kept" } }
+    let retry = given.on.container.asked()
+    room = map.raids.OfferRoom.new()
+    let .Some(answer) = room.work(given, country, stop) else { fail Broken { why: "no offers on retry" } }
+    let fresh = map.raids.OfferRoom.new()
+    let .Some(right) = fresh.work(given, country, stop) else { fail Broken { why: "no offers on the undisturbed drive" } }
+    if (try given.on.container.answered(retry)) is .Err(why) { fail Broken { why: why.text() } }
+    if answer.provinces != right.provinces || answer.words != right.words || answer.withheld != right.withheld || answer.unresolved != right.unresolved || answer.wrapped != right.wrapped {
+        fail Broken { why: "the offered provinces differ after one refusal" }
+    }
+    let whose = map.raids.OffersFor { at: given.at, country }
+    for offer in right.provinces {
+        if answer.targets_in(offer.province, whose) != right.targets_in(offer.province, whose) { fail Broken { why: "the targets in province ${offer.province} differ after one refusal" } }
+    }
+    out.text.push_str("offers: one refusal, ${right.provinces.len()} provinces and their targets compared\n")
+}
+/// Every so many reads, from one on.
+priv fn fail_each(basis: map.world.Basis, facts: script.triggers.Facts, parts: map.world.Parts, on: record.file.Recording, path: str, hours: Vec<record.file.RunHour>, which: (i32, i64, i64), is_rewritten: bool, mut out: Out) needs { All } fails { Broken } {
+    let (count, each, from) = which
+    let line = line_of(on)?
+    let (first, last) = (hours[0].hour, hours[0].hour.saturating_add(count))
+    line.stretches = [record.hour.Stretch { first: std.num.max(own.first, first), last: std.num.min(own.last, last), ..own } for own in line.stretches if own.first <= last && own.last >= first]
+    if line.stretches.is_empty() { fail Broken { why: "the line has none of these hours" } }
+    let countries = countries_of(on, record.hour.Kept.nothing(), hours)
+    let read: view map.reads.UnitRules = parts.unit_rules[0]
+    let rule_count = if (try read.moves()) is .Ok(own) { own.graph.rules().len() } else { fail Broken { why: "the rules of straits can't be read" } }
+    let ask = map.view.PastAsk { world: .Some(parts.world(basis)), facts: .Some(facts), countries }
+    let at = record.file.RunHour { run: line.stretches[0].run, hour: line.stretches[0].first }
+    let moment = map.hour.Moment { at, read_from: line.stretches[0].read_from }
+    let undisturbed = begun_at(on, basis, moment)
+    let never = Shared.new_atomic<i64>(std.i64.MAX)
+    let baseline = try follow_all(mut undisturbed, on, ask, line, never)
+    Shared.release_atomic(move never)
+    if baseline? != 0 { fail Broken { why: "the undisturbed drive refused a read" } }
+    if !undisturbed.past.raids.knows(at) { fail Broken { why: "the undisturbed map has no answer about raids" } }
+    let (tracks, missing) = undisturbed.past.raids.compared(map.raids.RaidMemory.nothing())
+    if missing is .None { fail Broken { why: "the raid comparison missed a lost stretch" } }
+    out.text.push_str("$tracks raid tracks compared at every change, a lost stretch detected\n")
+    let right = told(undisturbed, undisturbed, line, countries, rule_count)
+    out.text.push_str("undisturbed: ${right[0]}, ${right[1]}, ${right[2]}, ${right.len() - 3} standings of straits\n")
+    let (asked, refused, wrong, nth): (u64, u64, u64, i64) = (0, 0, 0, from)
+    loop {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let fresh = record.file.Recording.open_runs(path, .Today, mut unpacker) catch {
+            record.file.NotOpened.File(refused) => fail Broken { why: refused.text() }
+            record.file.NotOpened.Contents(refused) => fail Broken { why: refused.text() }
+        }
+        defer fresh.close()
+        let left = Shared.new_atomic<i64>(nth)
+        let followed = if is_rewritten { provide { WrittenAnew(left) } { try attempt(mut fresh, basis, moment, ask, line, left) } } else { provide { FailsOnce(left) } { try attempt(mut fresh, basis, moment, ask, line, left) } }
+        let left_over = Shared.with(left) { own => own.load(.Acquire) }
+        Shared.release_atomic(move left)
+        let (held, times) = match move followed {
+            .Ok(own) => move own
+            .Err(broken) => fail Broken { why: "read $nth: ${broken.why}" }
+        }
+        if left_over >= 0 && times == 0 { break }
+        asked += 1
+        if times > 0 { refused += 1 }
+        let ours = told(held, undisturbed, line, countries, rule_count)
+        let (_, different) = undisturbed.past.raids.compared(held.past.raids)
+        if different is .Some(why) {
+            wrong += 1
+            out.text.push_str("read $nth: WRONG raids: $why\n")
+        } else if ours != right {
+            wrong += 1
+            if wrong <= 12 { out.text.push_str("read $nth: WRONG, ${if times > 0 { "refused at first" } else { "nothing was refused" }}: ${first_difference(right, ours)}\n") }
+        }
+        nth += each
+    }
+    out.text.push_str("reads up to $nth, every $each from $from: $asked failed once, $refused refused and asked again, ${asked - refused} answered despite the fault, $wrong wrong\n")
+    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.text.view_of()))
+    if wrong > 0 || refused == 0 || refused != asked { fail Broken { why: "$wrong wrong, $refused refused of $asked" } }
+}

@@ -1,0 +1,2 @@
+CombatLogWriters 1 while the hooks stand that see each army's log go, so that nobody has to look for those that are gone
+thread CombatLogPruning the country's log that this thread is pruning, 0 for none

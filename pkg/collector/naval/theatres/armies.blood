@@ -1,0 +1,93 @@
+/// The armies and army groups with their divisions, as a kept picture: a piece for each group and one for each theatre that has any. The order of battle is put together anew only when one of them is another one, or when the game has other groups.
+///
+/// **A refusal is not told from here,** as in `collector.world.map.Afloat`: then nothing that was kept stands, and `Theatres` walks through the game.
+namespace collector.naval.theatres
+
+struct Armies {
+    priv picture: collector.raw.Picture
+    priv roots: Vec<engine.army.OrdersGroupRoot>
+    priv pieces: Map<u64, engine.army.GroupPiece>
+    priv rosters: Map<u64, engine.army.TheatreRosters>
+    /// The theatres of the groups, each once.
+    priv theatres: Vec<u64>
+    /// The order of battle of these, with its names.
+    priv is_laid: bool
+}
+fn Armies.new() -> Armies { Armies { picture: collector.raw.Picture.new("OrdersGroups, OrdersGroupMembers, ArmyGroupMembers"), roots: [], pieces: Map.new(), rosters: Map.new(), theatres: [], is_laid: false } }
+fn Armies.each_picture(mut armies: Armies, visit: (mut collector.raw.Picture) -> ()) { visit(mut armies.picture) }
+fn Armies.forget(mut armies: Armies) {
+    armies.picture.forget()
+    armies.roots.clear()
+    armies.pieces.clear()
+    armies.rosters.clear()
+    armies.theatres.clear()
+    armies.is_laid = false
+}
+priv const FAULT: u32 = 1
+
+/// Behind the closed gate, and behind the pass that has compared everything. `.None`: the order of battle is what it was. Both kinds of pieces go by their address, for no group lies where a theatre does.
+fn Armies.look(mut armies: Armies, roots: [engine.army.OrdersGroupRoot]) -> Option<(engine.army.OrderOfBattle, Vec<u8>)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_same = armies.is_laid && armies.roots.view_of() == roots
+    armies.is_laid = false
+    if !is_same { armies.roots = roots.to_vec() }
+    for root in roots {
+        let read: Option<engine.army.GroupPiece> = look_at_group(mut armies.picture, root.pointer)?
+        if move read is .Some(found) {
+            let _ = armies.pieces.insert(root.pointer, move found)
+            is_same = false
+        }
+    }
+    if !is_same {
+        armies.theatres.clear()
+        let met: Set<u64> = Set.new()
+        for root in roots { if armies.pieces.get_view(root.pointer) is .Some(known) { if known.theatre != 0 && met.insert(known.theatre) { armies.theatres.push(known.theatre) } } }
+    }
+    for i in 0..armies.theatres.len() {
+        let theatre = armies.theatres[i]
+        let read: Option<engine.army.TheatreRosters> = look_at_theatre(mut armies.picture, theatre)?
+        if move read is .Some(found) {
+            let _ = armies.rosters.insert(theatre, move found)
+            is_same = false
+        }
+    }
+    if is_same {
+        armies.is_laid = true
+        return .None
+    }
+    for key in armies.picture.gone() {
+        let _ = armies.pieces.remove(key)
+        let _ = armies.rosters.remove(key)
+    }
+    let (battle, names): (engine.army.OrderOfBattle, Vec<u8>) = (engine.army.OrderOfBattle.new(), [])
+    for root in roots { if armies.pieces.get_view(root.pointer) is .Some(known) { battle.add(root, known, mut names) } }
+    battle.place_all(armies.rosters)?
+    armies.is_laid = true
+    .Some((move battle, move names))
+}
+/// `.None`: it is what it was.
+priv fn look_at_group(mut picture: collector.raw.Picture, group: u64) -> Option<engine.army.GroupPiece> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<Result<engine.army.GroupPiece, engine.memory.Refused>> = []
+    let seen = picture.piece(group) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read.push(try engine.army.OrdersGroup.read_piece(group))
+            log.add(collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
+    }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}
+priv fn look_at_theatre(mut picture: collector.raw.Picture, theatre: u64) -> Option<engine.army.TheatreRosters> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<Result<engine.army.TheatreRosters, engine.memory.Refused>> = []
+    let seen = picture.piece(theatre) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read.push(try engine.army.TheatreRosters.read(theatre))
+            log.add(collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
+    }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}

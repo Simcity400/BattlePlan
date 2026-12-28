@@ -1,0 +1,31 @@
+{
+ "about": "Every Family::TimeChart in the Rust catalogue (5cab099c3a) and every ring accepts its legend selection. The default placements omit the legend option.",
+ "from": ["widgets_sweep.rs playback_time_charts_and_rings_accept_their_legend_selection"],
+ "recordings": {"campaign": "score"},
+ "steps": [
+  {"check": [
+    "rings = [view for view in defaults.placements if view.endswith('/ring')]",
+    "charts = 'air-force-size/lines air-kills-losses/lines army-losses-by-month/default army-losses-by-month/equipment army-size/breakdown army-size/lines'.split()",
+    "charts = charts + 'autonomy/lines balance-of-power/default command-power/default dockyard-spending/months eapm/graph equipment-produced/lines'.split()",
+    "charts = charts + 'equipment-stockpile/time experience/default faction-strength/lines factories/lines factories/sources fuel-branches/time'.split()",
+    "charts = charts + 'fuel/default game-score/lines military-factory-spending/months naval-losses/lines navy-size/lines nuclear-arsenal/lines'.split()",
+    "charts = charts + 'occupation-reserve-manpower/breakdown occupation-trend/lines occupation-trend/mix political-power/default raid-tally/lines resource-balance/time'.split()",
+    "charts = charts + 'ruling-party/default ships-produced/lines stability/default supply-health/default territory/lines world-tension/lines'.split()",
+    "charts = charts + 'world-tension/tension'.split()",
+    "len(rings) == 11 and len(set(charts)) == 37",
+    "views = sorted({*rings, *charts})",
+    "given = lambda view: {'hidden': {'Rows': ['first']}, **({'legend': {'Choice': 'bottom'}} if view in charts else {})}"]},
+  {"for": "first", "in": "$(range(0, len(views), 12))", "do": [
+    {"fresh": "from-$(first)"},
+    {"pages": {"chosen": "$([{'view': view, 'options': given(view)} for view in views[first:first + 12]])"}},
+    {"play": [{"opened": "$(campaign)"}, [[2, "settle", 60]]], "size": "1440x1440",
+     "so": [
+      "held = it.documents.layouts.pages[0].layouts[0].placements",
+      "[f'{each.view.kind}/{each.view.view}' for each in held] == views[first:first + 12]",
+      "all(each.options.hidden == {'Rows': ['first']} for each in held)",
+      "all(each.options.legend == {'Choice': 'bottom'} for each in held if f'{each.view.kind}/{each.view.view}' in charts)",
+      "len(it.dashboard.widgets) == len(held)",
+      "all(not drawn.faults and drawn.body not in ('failed-retry', 'absent', 'loading', 'waiting') for drawn in it.dashboard.widgets)",
+      "notices(it) in ([], ['Game folder not found.'])"]}]}
+ ]
+}

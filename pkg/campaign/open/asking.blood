@@ -1,0 +1,199 @@
+/// Asking an open recording. Everything that a page wants to know at one hour is asked in one call, so each section is read once
+/// for all of its widgets; what is asked about an answer afterwards (names, keys, order, widths) goes on from what was read.
+///
+/// `line` is a place in `Campaign.lines`; `place` one in the list of the questions, where the answer stands too.
+namespace campaign.open
+
+/// Why a question has no answer at all.
+pub enum NoAnswer {
+    /// No run of the line answers for the hour.
+    Gap(record.hour.Gap)
+    /// The recorder has written the recording anew since it was opened, so it has to be opened again.
+    Rewritten(record.file.Refused)
+}
+pub fn NoAnswer.text(why: NoAnswer) -> str {
+    match why {
+        .Gap(gap) => gap.reason.clone()
+        .Rewritten(refused) => refused.text()
+    }
+}
+
+/// The run that answers for an hour of a line, or why none does.
+priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails { NoAnswer } {
+    match line.place(hour) {
+        .At(place) => place
+        .Gap(gap) => fail NoAnswer.Gap(gap.clone())
+        .Outside { first, last } => fail NoAnswer.Gap(record.hour.Gap { first, last, reason: "outside the history" })
+        .Beyond { through } => fail NoAnswer.Gap(record.hour.Gap { first: through, last: through, reason: "not recorded yet" })
+    }
+}
+
+/// The answers to everything that a page asks at one hour of a line. `out`: what this campaign gave before, or nothing yet. What
+/// still answers the question at its place stays, whatever was asked there before.
+///
+/// It fails when no run answers for the hour: then the lines, the histories and the pages of logs are answered all the same, because they tell of
+/// the hours before it, and the rows stay as they were. A table that cannot be read refuses only what rests on it, by name, and is
+/// looked at again by the next question. Only a recording that the recorder has written anew since it was opened refuses the
+/// question as a whole: whoever asked opens the recording again.
+pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
+    campaign.answer_over_time(line, hour, questions, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    for question in questions.rows { let _ = placed(campaign.lines[line], question.hour ?? hour)? }
+    campaign.answer_rows(line, hour, questions.rows, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+}
+/// The lines, the histories and the pages of logs. They are told in any hour, for they tell of the hours before it.
+fn Campaign.answer_over_time(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let held: view record.hour.Line = campaign.lines[line]
+    let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
+    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), held, questions.lines, brought, hour, mut out)?
+    out.begin_searches()
+    if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out)? }
+    out.end_searches()
+    out.pages.truncate(questions.pages.len())
+    let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.spans]
+    facts.all.spans(campaign.histories_over, campaign.found, campaign.entries, held, questions.spans, entered, hour, mut out)
+}
+/// The rows. One whose hour no run answers for gets an answer that says nothing but that, so every other keeps its place.
+fn Campaign.answer_rows(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    if questions.is_empty() { out.of.clear(); return }
+    let asks = campaign.asks_for(line, hour, questions)
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), asks, mut out)?
+    for place in 0..questions.len() { campaign.hold_to_run(line, asks[place].at.hour, mut out.of[place].answer) }
+}
+/// An answer holds only for as long as its run answers for the line.
+priv fn Campaign.hold_to_run(campaign: Campaign, line: u64, hour: i32, mut answer: facts.kit.Answer) {
+    let held: view record.hour.Line = campaign.lines[line]
+    if held.stretch_at(hour) is .Some(stretch) { answer.held = answer.held.and(answered_by(held, stretch)) }
+}
+priv fn Campaign.asks_for(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question]) -> Vec<facts.all.Ask> {
+    let held: view record.hour.Line = campaign.lines[line]
+    let asks: Vec<facts.all.Ask> = []
+    for question in questions {
+        let asked = question.hour ?? hour
+        let entry: Option<u64> = if held.stretch_at(asked) is .Some(stretch) { campaign.entry(held.id, stretch, question.dataset) } else { .None }
+        let at = if held.place(asked) is .At(own) { own } else { record.file.RunHour { run: NOBODYS_RUN, hour: asked } }
+        let ask = facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry, lists: question.lists.clone(), line: held.id }
+        if question.dataset.earlier_hour(asked) is .Some(before) && held.place(before) is .At(then) { ask.earlier = .Some(facts.all.Earlier { at: then, entry: campaign.entry(held.id, held.stretch_at(before) ?? 0, question.dataset) }) }
+        asks.push(ask)
+    }
+    asks
+}
+/// How long after its beginning a turn still begins to work out rows, in nanoseconds. What comes behind this is asked by the next one. Rows and pictures
+/// (`dash.page`) of a page stand in one picture as long as both together stay within a turn of 8 ms.
+const ANSWERING: u64 = 4_000_000
+/// What rows get in any case, also in a turn that was late before it came to them.
+priv const ROWS_AT_LEAST: u64 = 2_500_000
+/// Whether a turn still begins something: until `until`, counted from its beginning (`turn`), and in any case for `least` since it came to things of this kind (`own`). Without the second a turn
+/// that something else has held up would do none of them, and a page whose every turn is late would never be made.
+pub fn has_time(turn: u64, own: u64, until: u64, least: u64) -> bool { turn < until || own < least }
+/// The rows, a widget after the other, for as long as the turn has time; the others wait for the next turn. `widgets`: the places of the questions of each. It
+/// begins with widget `first`, so that each comes in its turn while the hour goes on, and returns the one that the next turn has to begin with, if any waits. `turn`: since
+/// the turn began, `time`: until when it goes on, 0 for one widget a turn.
+fn Campaign.answer_in_turn(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], widgets: [Vec<u64>], first: u64, turn: std.time.Timer, time: u64, mut out: facts.all.Answers) -> Option<u64> needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    if questions.is_empty() { out.of.clear(); return .None }
+    let asks = campaign.asks_for(line, hour, questions)
+    facts.all.settle_answers(asks, mut out)
+    // The tables of a page that was not there before come for all of its widgets at once: one after the other they took a thread as long as all of them together take the computer.
+    let due: Vec<u64> = []
+    for own in widgets { for place in own { if out.of[place].is_waiting && !due.contains(place) { due.push(place) } } }
+    due.sort()
+    facts.all.read_together(campaign.recording, campaign.kept, asks, due, mut out)?
+    let clock = std.time.Timer.start()
+    let (behind, is_first): (Option<u64>, bool) = (.None, true)
+    for step in 0..widgets.len() {
+        let at = (first + step) % widgets.len()
+        let own: Vec<u64> = [place for place in widgets[at] if out.of[place].is_waiting]
+        if own.is_empty() { continue }
+        if !is_first && !(time > 0 && has_time(turn.elapsed_ns(), clock.elapsed_ns(), time, ROWS_AT_LEAST)) { behind = .Some(at); break }
+        is_first = false
+        own.sort()
+        facts.all.answers_among(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), asks, own, mut out)?
+        for place in own { campaign.hold_to_run(line, asks[place].at.hour, mut out.of[place].answer) }
+    }
+    behind
+}
+/// A number that no run has.
+priv const NOBODYS_RUN: u32 = 4_294_967_295
+/// By stretch: what the line has brought there.
+priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> { [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()] }
+/// How many rows of a log are found under each value of an indexed column at an hour of a line, by value. `.None` while the log is not made.
+pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Option<Vec<(u64, u64)>> { facts.all.count_log(campaign.found, campaign.lines[line], dataset, column, hour) }
+/// Tables as they stand at an hour of a line, for a window that shows something no dataset tells. `tables`: what this gave before, or
+/// `Tables.none()`. Fails like `answers`.
+pub fn Campaign.tables(campaign: Campaign, line: u64, hour: i32, fields: [facts.kit.Field], mut tables: facts.kit.Tables) needs { record.file.Reading, std.tasks.Tasks } fails { NoAnswer } {
+    let at = placed(campaign.lines[line], hour)?
+    tables.bring(campaign.recording, campaign.kept, facts.kit.wanted(fields), at) catch { why => fail NoAnswer.Rewritten(why) }
+}
+/// The hours for which the line asks this run. Behind them another one answers.
+fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
+    record.hour.Held { from: line.stretches[stretch].first, until: line.stretches[stretch].last.saturating_add(1) }
+}
+priv fn Campaign.own_hours(campaign: Campaign, line: u64, hour: i32) -> record.hour.Held { answered_by(campaign.lines[line], campaign.lines[line].stretch_at(hour) ?? 0) }
+
+/// The names of some rows of the answer at `place`. Rows with the same ids are named once, also from hour to hour.
+pub fn Campaign.names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.names(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
+    names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    names
+}
+/// The same for the rows of the page of a log at `place`, counted as in `Page.answer`.
+pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.page_names(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
+    names.held = names.held.and(campaign.own_hours(line, out.pages[place].page.answer.at.hour))
+    names
+}
+/// What the columns for parts of the answer at `place` are called (`Answer.parts`).
+pub fn Campaign.part_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.part_names(campaign.recording, campaign.kept, campaign.found, mut out, place)?
+    names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    names
+}
+/// The keys of some of its rows as people and saved pages spell them.
+pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let keys = facts.all.keys(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
+    keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    keys
+}
+/// Its rows as whoever reads a whole dataset gets them (`data read`): as they stand, but for two kinds. A series has a line for every place of
+/// a country, also those that are only kept free for one; pages ask for the countries that they show, and here those places are left out. And
+/// four tables the Rust app puts together out of what each run saw: behind a load their rows go by their keys as they are spelled, `#100`
+/// before `#15`.
+pub fn Campaign.told_rows(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
+    let (at, dataset) = (out.of[place].answer.at, out.of[place].dataset)
+    if dataset.descriptor().shape == .Series {
+        let tables = facts.kit.Tables.none()
+        tables.bring(campaign.recording, campaign.kept, facts.kit.wanted(facts.shared.desk_reads([.Holding, .Vacant])), at)?
+        // Where nobody can say who holds what, nobody can say who holds nothing.
+        if !tables.at(facts.kit.TAG_HOLDERS).complete() { return rows }
+        let (held, standing) = (facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS)), facts.kit.standing_slots(tables))
+        let given: view facts.kit.Answer = out.of[place].answer
+        // A line that is no country's, such as the world's tension, has a slot that nobody holds.
+        return [row for row in rows if (if dataset.country_of(given, row.to_u64()) is .Some(slot) { !is_in(held, slot) || is_in(standing, slot) } else { true })]
+    }
+    let is_joined = campaign.lines[line].joins.any({ join => join.child == at.run })
+    if !is_joined || !is_united(dataset) { return rows }
+    let keys = campaign.keys(line, mut out, place, rows)?
+    rows.sort_by_key { row => keys.spelled[row.to_u64()].clone() }
+    rows
+}
+priv fn is_in(slots: [u32], slot: u32) -> bool { slots.partition_point({ own => own < slot }) < slots.partition_point({ own => own <= slot }) }
+/// Whether a table gathers names over all runs of a line (`Union` among the ways of `facts/all/ways.tsv`).
+fn is_united(dataset: facts.all.Dataset) -> bool {
+    match dataset {
+        .LeaderCommandNames | .EquipmentTypeNames | .Technologies => true
+        .Politics(own) => own is .IdeaNames
+        _ => false
+    }
+}
+/// Its rows in another order, `count` of them from place `from` on. Names are only asked for where rows are equal otherwise.
+pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let sorted = facts.all.sorted(campaign.recording, campaign.kept, campaign.found, mut out, place, sort, from, count)?
+    sorted.held = sorted.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    sorted
+}
+/// The widest text in column `text` of its texts over all of its rows, in a style. Texts are measured on the calling thread.
+pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
+    let widest = facts.all.widest(campaign.recording, campaign.kept, campaign.found, mut out, place, text, style)?
+    widest.held = widest.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    widest
+}

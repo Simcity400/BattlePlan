@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:36:19 +1100
+Subject: [PATCH 55/85] test(query): a function's own types, and the close's
+ reach
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/rest_tests.blood | 48 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/query/rest_tests.blood b/compiler/query/rest_tests.blood
+index c50437f7..82d3292a 100644
+--- a/compiler/query/rest_tests.blood
++++ b/compiler/query/rest_tests.blood
+@@ -66,7 +66,7 @@ test "a cold build that lets go of its stored bodies closes the same program" {
+             let .Some(named) = cs.reader.named.get_view(root) else { assert false; return }
+             assert named.len() != 0
+             let once = Set.new<blood_core.DefId>()
+-            for id in named { assert once.insert(id) }
++            for id in named.view_of() { assert once.insert(id) }
+             let unit = member_product(main_id, .Instance)
+             let body = cs.output(unit, .CheckedUnit)?
+             let digest = cs.output_digest(unit, .CheckedUnit)?
+@@ -86,3 +86,49 @@ test "a cold build that lets go of its stored bodies closes the same program" {
+         }
+     }
+ }
++
++/// How many structs and enums the settled body of `id` lists; its refs and keys must agree with them.
++priv fn own_nominals(cs: QuerySession, id: blood_core.DefId) -> u64 {
++    let rows = cs.reader.wave.computed.get_view(member_product(id, .Instance)) ?? return 0
++    for out in rows.view_of() {
++        if !(out.facet is .CheckedUnit) { continue }
++        let .Ready(bytes) = out.answer else { return 0 }
++        let body = (try decode_answer<InstanceBody>(bytes.view_of())).ok() ?? return 0
++        let n: u64 = 0
++        for t in body.unit.types { if t is .Struct | .Enum { n += 1 } }
++        assert body.refs.len() == body.unit.refs.len() && body.nominals.list().len() == n
++        return n
++    }
++    0
++}
++
++test "a function names its own types, and the program still lays out all that they reach" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", IMAGE_WRITER, IMAGE_BRANCH, mut cuts)?
++            let src = "struct Deep { x: u64 }\nenum Mid { Some(Deep), Other }\nstruct Wide { a: Vec<Mid>, b: Deep }\nfn count(xs: [Wide]) -> u64 { xs.len }\nfn deep(xs: [Wide]) -> u64 { xs[0].b.x }\npub fn main() -> u64 { let xs: Vec<Wide> = []; count(xs.view_of()) + deep(xs.view_of()) }\n"
++            let owner = real_owner(src)?
++            let main_id = cdl_find_id(mut owner, "main")?
++            let count_id = cdl_find_id(mut owner, "count")?
++            let deep_id = cdl_find_id(mut owner, "deep")?
++            let root = member_product(main_id, .Link)
++            let cs = QuerySession.check(move owner, cdl_lazy_image_req(main_id, .Link))?
++            defer cs.close()
++            // `count` looks into no `Wide`; `deep` looks at one field of it and that one's.
++            assert own_nominals(cs, count_id) == 1
++            assert own_nominals(cs, deep_id) == 2
++            let program = cs.closed(root)?
++            let structs: u64 = 0
++            for id in program.nominal_order.view_of() {
++                match program.nominals.get_view(id) {
++                    .Some(nom) => match nom { .Struct { fields } => { structs += 1; assert fields.len() != 0 }, .Enum { variants } => { assert variants.len() != 0 } }
++                    .None => { assert false }
++                }
++            }
++            // Deep, Wide, Vec<Mid> and Vec<Wide> at least, and Mid.
++            assert structs >= 4 && program.nominals.len() >= 5
++        }
++    }
++}
+--
+2.52.0.windows.1

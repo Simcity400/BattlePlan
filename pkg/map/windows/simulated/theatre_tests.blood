@@ -1,0 +1,64 @@
+/// What a theatre keeps that is not on the card: which hour is wanted, what came of it, and what the page is told.
+namespace map.windows.simulated
+
+priv fn playing(name: view str, hour: Option<u64>) -> Play from { name } { Play { name, hours: 40, hour, report: 7, art: 1 } }
+
+test "one hour is asked for at a time, none twice, and one behind the last counts as the last" {
+    let pages = Pages.new()
+    assert pages.ask(Play { hours: 0, ..playing("", .None) }) is .None
+    let first = Scene { title: "Naval Battle", hour: 0, report: 7, art: 1 }
+    assert pages.ask(playing("", .None)) == .Some(first.clone()) && pages.ask(playing("", .Some(5))) is .None && pages.is_drawing()
+    // Whatever comes for another hour comes too late.
+    assert !pages.arrive(Scene { hour: 5, ..first.clone() }, .Ok(far_enemies())) && pages.arrive(first, .Ok(far_enemies())) && !pages.arrive(first, .Ok(far_enemies()))
+    assert pages.is_due && pages.shown.len() == 1 && pages.ask(playing("", .Some(0))) is .None && pages.ask(playing("Naval Battle", .None)) is .None
+    let last = pages.ask(playing("", .Some(900)))
+    assert last is .Some(scene) && scene.hour == 39
+}
+
+test "another name, report or set of files makes another window" {
+    for other in [Play { report: 8, ..playing("Denmark Strait", .Some(3)) }, Play { art: 2, ..playing("Denmark Strait", .Some(3)) }, playing("", .Some(3)), playing("Denmark Strait", .Some(4))] {
+        let pages = Pages.new()
+        pages.on_stage = [Scene { title: "Denmark Strait", hour: 3, report: 7, art: 1 }]
+        assert pages.ask(playing("Denmark Strait", .Some(3))) is .None && pages.ask(other) is .Some(_)
+    }
+}
+
+test "a window that can't be made says why until another one comes" {
+    let pages = Pages.new()
+    let .Some(scene) = pages.ask(playing("", .None)) else { assert false }
+    assert pages.arrive(scene, .Err(.Failed("the job broke off"))) && pages.failed == "the job broke off" && !pages.is_on && !pages.is_due && pages.version == 1
+    // It is not asked for again by itself.
+    assert pages.ask(playing("", .None)) is .None
+    let .Some(next) = pages.ask(playing("", .Some(1))) else { assert false }
+    assert pages.arrive(next, .Ok(far_enemies())) && pages.failed == "" && pages.version == 2
+    pages.fail("")
+    assert !pages.failed.is_empty()
+}
+
+test "a finished window tells its rows, a line each" {
+    let pages = Pages.new()
+    let rows: Vec<map.windows.host.Said> = [map.windows.host.Said { path: "a", label: "x", value: .Ok("1 Hood") }, map.windows.host.Said { path: "b", label: "x", value: .Err("why") }, map.windows.host.Said { path: "c", label: "x", value: .Ok("4 Destroyers") }]
+    pages.is_on_order = true
+    pages.take_window(rows, true)
+    assert pages.said == "1 Hood\n4 Destroyers" && pages.is_on && !pages.is_on_order && pages.version == 1
+    pages.take_window([], false)
+    assert pages.said == "1 Hood\n4 Destroyers" && pages.version == 1
+}
+
+test "the page is told of a tooltip once, without the game's marks" {
+    let pages = Pages.new()
+    assert !pages.take_tip(.None) && pages.take_tip(.Some("\u{11}HHood\u{11}!")) && pages.has_tip && pages.tip == "Hood" && pages.version == 1
+    assert !pages.take_tip(.Some("\u{11}HHood\u{11}!")) && pages.take_tip(.Some("Rodney")) && pages.tip == "Rodney" && pages.take_tip(.None) && !pages.has_tip && pages.version == 3
+}
+
+test "where the window lies on the screen" {
+    let place = StagePlace { corner: [320.4, 96.5], width: 550.0, seen: [320, 96, 550, 700], pointer: .None, is_down: false }
+    assert framed(place, [1100, 800]) == .Some(([320, 97], 0.5f32)) && framed(StagePlace { width: 0.0, ..place }, [1100, 800]) is .None && framed(StagePlace { width: std.f32.NAN, ..place }, [1100, 800]) is .None
+    assert seen_in([320, 96, 550, 700], [1920, 1080]) == .Some([320, 96, 550, 700]) && seen_in([320, 96, 5000, 5000], [1920, 1080]) == .Some([320, 96, 1600, 984]) && seen_in([1920, 0, 5, 5], [1920, 1080]) is .None && seen_in([0, 0, 0, 5], [1920, 1080]) is .None
+    // The tooltip's place is rounded once, from the corner that is rounded already.
+    assert tip_edge(10.0, 320, 0.5) == 325 && tip_edge(-20.0, 7, 2.0) == -33
+}
+
+test "only the button that orders the retreat orders it" {
+    assert is_order("navalcombatview.header_container.disengage") && is_order("header_container/disengage") && is_order("disengage") && !is_order("header_container/no_disengage") && !is_order("header_container.disengage.icon")
+}

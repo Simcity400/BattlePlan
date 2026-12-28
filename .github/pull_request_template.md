@@ -8,7 +8,7 @@ Title: plain language led by the area, like the log: "Columnar writer: PATCH kee
 
 ## Change
 
-<!-- How this fixes it. If it spans crates or the UI, say why they must change together. -->
+<!-- How this fixes it. If it spans packages or the UI, say why they must change together. -->
 
 ## Verification
 

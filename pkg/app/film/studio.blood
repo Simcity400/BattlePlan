@@ -1,0 +1,654 @@
+/// The export dialog's picture and facts. Rust: `PreviewWorker`, `PreviewSession` (app-render/src/export.rs, export/previews.rs) and the twenty fields `export_*` of app-runtime/src/shell.rs.
+///
+/// The preview is a board with a page and a map of its own at an hour of its own, over the same still map and the same recording as the window. It is drawn IN THE TURN THAT ASKS FOR IT: the
+/// hour that the user drags to is the one that this turn shows. No worker, no older picture meanwhile. There is one painter for the dialog: another hour, size, widget or crop changes it in place.
+///
+/// ```blood
+/// // step 4, when the hour of the turn stands and the dialog's wishes are carried out
+/// studio.follow(lent, line, mut store, mut ring)
+/// // step 6, map or page, before the dialogs are shown in step 8, if `Configuring.preview` is `.Stale`: the app has answered `.Export(.Preview)` with the effect `RenderPreview { token, job }`
+/// match studio.draw(lent, held, world, text, mut shelf, mut store, mut card, mut ring, mut frame)? {
+///     .Drawn | .Same => app.act(.Export(.PreviewShown(Answer { token })))
+///     .Refused(why) => app.act(.Export(.PreviewFailed(Failed { token, why })))
+///     .Waits => {}                                                                  // an errand is under way: again in the turn that takes its answer
+/// }
+/// if !studio.is_whole() { .. }                                                       // again in the next turn: a flag or a model has not come yet
+/// // step 8
+/// let shown = Given { film: .Some(studio.given(theme, bounds, countries)), .. }
+/// // step 12
+/// while studio.next_job(held, world) is .Some(job) { queue.put(move job) }                 // the map's, with those of the live map
+/// if studio.next_errand(held, world) is .Some(errand) { beside.send(.Film(move errand)) }   // the answer: `studio.take(found)`
+/// ```
+///
+/// | Call | No dialog | At rest | A step of a drag on its line | At most |
+/// |---|---:|---:|---:|---|
+/// | `follow` | 0.1 us | 1 us | 1 us | another range or speed 20 us |
+/// | `draw`, a map at 1080p | 0 | 2 us | **1.2 ms, 2.0 at the 95th; 1.3 and 2.2 on 4 cores** | another size: targets, 1 ms |
+/// | `draw`, a page | 0 | 2 us | 0.6 to 1.4 ms | another widget 0.5 ms more |
+/// | `given`, `place`, `page` | 0.1 us | 0.2 us | 0.2 us | |
+/// | `next_job`, `next_errand` | 0.1 us | 1 us | 1 us | the first time that a camera follows 5 ms (`map.input.land_provinces`): ask behind the picture |
+///
+/// These are budgets from design-drag.md, 7; nothing was measured. A drag takes no memory. On the card it has targets of its own, 67 to 200 MB by size, and gives them back when the dialog closes.
+namespace app.film
+
+/// The job that is set up, frozen as a film of it would be, and which hours it has.
+priv struct SetUp { job: settings.export.Job, recipe: Recipe, schedule: Schedule }
+/// What the followed country has of armies and divisions, in these hours.
+priv struct Units { hours: game.time.Extent, slot: u32, found: Vec<app.dialogs.FollowUnit>, is_there: bool }
+/// How many bits a film needs, for a job without what doesn't matter for it.
+priv struct Measured { job: settings.export.Job, need: Option<Result<app.dialogs.Need, str>> }
+/// The small picture of a framing. `art`: none while it is drawn, and when it can't be.
+struct Small { framing: settings.export.KeyFraming, ticket: u64, art: Option<draw.marks.ArtId>, is_asked: bool }
+/// All framings in the strip share this map. Only the hour and the camera vary from one to the next.
+@derive(Eq)
+priv struct SmallMap {
+    recording: settings.campaigns.RecordingId
+    reader: Option<settings.export.ReaderBinding>
+    branch: u64
+    projection_scale: Option<f32>
+    options: settings.map.ViewerOptions
+    graphics: Option<settings.choices.MapChoices>
+}
+
+/// One for a program.
+pub linear struct Studio {
+    /// None or one of each.
+    priv set_up: Vec<SetUp>
+    /// `App.changes` when the job was looked at last, and whether its recording was open: nothing is set up twice, neither what can't be drawn.
+    priv looked: Option<(u64, bool)>
+    painters: Vec<Painter>
+    /// Why there is no film of the job, in the words of the dialog.
+    priv refused: Option<str>
+    priv length: Option<app.dialogs.FilmLength>
+    priv line: Option<record.hour.Line>
+    /// The number of the picture on the card, its size and hour, and whether it has everything.
+    priv art: Option<draw.marks.ArtId>
+    priv shown: Option<app.dialogs.PreviewPicture>
+    priv is_whole: bool
+    priv is_other: bool
+    /// The window's current frame carries a picture from this painter.
+    priv is_in_frame: bool = false
+    /// The encoders that there are, for the choice that the user has made.
+    priv encoders: Option<app.pages.Encoders>
+    priv allowed: Option<app.film.encoder.Allowed>
+    priv no_encoder: Option<str>
+    priv units: Units
+    priv bands: Vec<app.dialogs.FollowBand>
+    /// None while it is out with an errand; empty until it was read.
+    priv land: Option<Vec<map.input.LandProvince>>
+    priv is_out: bool
+    /// Only one camera or encoder errand runs at once. Its reply may arrive after the recording changes.
+    priv discard_reply: bool = false
+    priv measured: Vec<Measured>
+    priv small_map: Option<SmallMap> = .None
+    smalls: Vec<Small>
+    thumbs: Vec<app.dialogs.Thumb>
+    priv ticket: u64
+    /// The small picture that is being drawn: one at a time, so that a drag of a framing leaves no row of them behind.
+    priv small_out: Option<u64>
+    /// Pictures that nobody wants any more, until no mark shows them.
+    gone: Vec<draw.marks.ArtId>
+}
+pub fn Studio.new() -> Studio {
+    Studio {
+        set_up: [], looked: .None, painters: Vec.new_linear<Painter>(), refused: .None, length: .None, line: .None, art: .None, shown: .None, is_whole: false, is_other: false, encoders: .None, allowed: .None, no_encoder: .None
+        units: no_units(), bands: [], land: .Some([]), is_out: false, measured: [], smalls: [], thumbs: [], ticket: 0, small_out: .None, gone: []
+    }
+}
+priv fn no_units() -> Units { Units { hours: game.time.Extent { first: 0, last: 0 }, slot: 0, found: [], is_there: false } }
+pub fn Studio.close(move studio: Studio, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    studio.leave(mut store, mut ring)
+    let Studio { painters, .. } = move studio
+    Vec.drain_with(move painters) { move painter => painter.close(mut store, mut ring) }
+}
+/// Behind `lose_card`, when there is no store any more.
+pub fn Studio.drop(move studio: Studio) needs { wgpu.Gpu } {
+    let Studio { painters, .. } = move studio
+    let ring = wgpu.Ring.new()
+    Vec.drain_with(move painters) { move painter => painter.let_go(mut ring) }
+    ring.close()
+}
+/// The dialog has closed: everything that is only for it goes back. What the encoders are stays known.
+pub fn Studio.leave(mut studio: Studio, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    studio.drop_painter(mut store, mut ring)
+    for own in studio.thumbs { studio.gone.push(own.art) }
+    if studio.art is .Some(art) { studio.gone.push(art) }
+    studio.set_up = []
+    studio.looked = .None
+    studio.refused = .None
+    studio.length = .None
+    studio.line = .None
+    studio.art = .None
+    studio.shown = .None
+    studio.is_whole = false
+    studio.units = no_units()
+    studio.bands = []
+    studio.land = .Some([])
+    studio.discard_reply = studio.is_out
+    studio.measured = []
+    studio.small_map = .None
+    studio.smalls = []
+    studio.thumbs = []
+    // Whoever was told that there is none may have installed one before he opens the dialog again.
+    if studio.no_encoder is .Some(_) {
+        studio.allowed = .None
+        studio.encoders = .None
+        studio.no_encoder = .None
+    }
+}
+priv fn Studio.drop_painter(mut studio: Studio, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    studio.is_in_frame = false
+    let before = try studio.painters.pop_linear()
+    if move before is .Ok(painter) { painter.close(mut store, mut ring) }
+}
+/// After the sheets were sent, free the preview as soon as the last mark using it is gone.
+pub fn Studio.release_gone(mut studio: Studio, mut store: draw.card.Store) needs { wgpu.Gpu } {
+    if studio.gone.is_empty() { return }
+    let released = store.release_art(studio.gone)
+    studio.gone.retain({ own => !released.contains(own) })
+}
+/// The still map goes: a picture with the map is drawn anew over the next one, and the one that is there stays till then.
+pub fn Studio.lose_map(mut studio: Studio, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    if studio.painters.is_empty() || !studio.shows_map() { return }
+    studio.drop_painter(mut store, mut ring)
+    studio.is_whole = false
+    studio.is_other = true
+}
+/// The card was lost, and the store with it.
+pub fn Studio.lose_card(mut studio: Studio, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    studio.drop_painter(mut store, mut ring)
+    studio.art = .None
+    studio.shown = .None
+    studio.is_whole = false
+    // The one that is being drawn is drawn on the next card.
+    let out = studio.small_out
+    for small in mut studio.smalls { small.is_asked = out == .Some(small.ticket); small.art = .None }
+    studio.thumbs = []
+    studio.gone = []
+}
+
+/// What of a job changes with every step of a drag and asks for no other page, map or film: the hour, where the camera stands and which part of its view is taken, its framings, and what only the
+/// file is about. Rust: what `PreviewKey` leaves out.
+fn is_same_picture(a: settings.export.Job, b: settings.export.Job) -> bool {
+    let own = a.clone()
+    own.framed.preview = b.framed.preview
+    own.framed.pending = b.framed.pending
+    own.framed.hour = b.framed.hour
+    own.framed.place = b.framed.place
+    own.framed.camera.framings = b.framed.camera.framings.clone()
+    own.config.at = b.config.at
+    own.config.crop = b.config.crop
+    own.config.quality = b.config.quality
+    own.config.size_limit = b.config.size_limit
+    own.config.auto_size = b.config.auto_size
+    own.config.auto_fps = b.config.auto_fps
+    own.destination = b.destination.clone()
+    own == b
+}
+/// Goes along with `App.export`: which job is set up, and what the dialog lacks for it. A dialog that has closed gives everything back. `line`: the job's history, or none while its recording is
+/// not open.
+pub fn Studio.follow(mut studio: Studio, lent: AppLent, line: Option<view record.hour.Line>, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu, sys.maths.C64 } {
+    let .Some(open) = lent.app.export().configuring() else {
+        // While the film runs, and behind it, the dialog shows the last picture; what draws it takes much memory, which the film wants.
+        if !(lent.app.export().state() is .Idle) {
+            studio.drop_painter(mut store, mut ring)
+            studio.looked = .None
+            studio.is_whole = false
+            return
+        }
+        if !studio.set_up.is_empty() || studio.refused is .Some(_) || !studio.painters.is_empty() { studio.leave(mut store, mut ring) }
+        return
+    }
+    let now = (lent.app.changes(), line is .Some(_))
+    let lacks_ground = !studio.set_up.is_empty() && studio.set_up[0].recipe.lacks_ground(lent)
+    if studio.looked == .Some(now) && !lacks_ground { return }
+    studio.looked = .Some(now)
+    let job: view settings.export.Job = open.job
+    if !studio.set_up.is_empty() && is_same_picture(studio.set_up[0].job, job) && app.dialogs.refused(job) is .None && studio.set_up[0].recipe.fits(lent) {
+        if studio.set_up[0].job.framed.camera.framings != job.framed.camera.framings { studio.follow_smalls(job) }
+        if studio.set_up[0].job != job { studio.is_other = true }
+        studio.set_up[0].job = job.to_owned()
+        studio.set_up[0].recipe.job = job.to_owned()
+        // A single picture has one hour, and a camera that follows sees that one alone.
+        if job.config.output is .Picture { studio.schedule_anew(line, mut store, mut ring) }
+        return
+    }
+    studio.set_up_anew(job, lent, line, mut store, mut ring)
+}
+priv fn Studio.set_up_anew(mut studio: Studio, job: settings.export.Job, lent: AppLent, line: Option<view record.hour.Line>, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu, sys.maths.C64 } {
+    let before = std.mem.replace(mut studio.set_up, [])
+    studio.is_other = true
+    studio.refused = .None
+    let allowed = app.film.encoder.backends_of(lent.app.settings().value().export_backend)
+    let is_known = studio.allowed is .Some(own) && own == allowed
+    if !is_known {
+        studio.allowed = .Some(allowed)
+        studio.encoders = .None
+        studio.no_encoder = .None
+    }
+    studio.follow_smalls(job)
+    let .Some(own_line) = line else {
+        studio.refused = .Some(NOT_OPEN.clone())
+        return
+    }
+    studio.line = .Some(own_line.to_owned())
+    let made = try Recipe.shown(job, lent)
+    match move made {
+        .Ok(recipe) => {
+            let schedule = preview_schedule(own_line, job)
+            match move schedule {
+                .Ok(own) => {
+                    // Whatever has the same size, look and widgets goes on with the same painter; it finds out by itself which widget is another one.
+                    let stays = before.len() == 1 && before[0].recipe.draws_like(recipe) && before[0].schedule == own
+                    if !stays { studio.change_painter(before, recipe, own, lent.tools, mut store, mut ring) } else if !studio.painters.is_empty() { studio.painters[0].follow(recipe) }
+                    studio.length = if job.config.output is .Picture { .None } else { .Some(own.length(job.config)) }
+                    studio.set_up.push(SetUp { job: job.clone(), recipe, schedule: own })
+                }
+                .Err(refused) => studio.refused = .Some(refused.why.clone())
+            }
+        }
+        .Err(refused) => studio.refused = .Some(refused.why.clone())
+    }
+}
+/// Another size, look or history has a painter of its own, which goes on with the maps of the one before where they serve it: opening them anew would show nothing for some frames.
+priv fn Studio.change_painter(mut studio: Studio, before: [SetUp], recipe: Recipe, schedule: Schedule, tools: Tools, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu, sys.maths.C64 } {
+    let loaded = Loaded.nothing()
+    if before.len() == 1 && !studio.painters.is_empty() {
+        let own: view SetUp = before[0]
+        let with_ground = own.schedule == schedule && own.recipe.job.branch == recipe.job.branch && own.recipe.job.recording == recipe.job.recording && follows_same(own.recipe.job.framed.camera, recipe.job.framed.camera)
+        let more = studio.painters[0].hand_over(recipe, own.recipe.loads_same_maps(recipe), with_ground)
+        std.mem.swap(mut loaded, mut more)
+        more.close(mut ring)
+    }
+    studio.drop_painter(mut store, mut ring)
+    let made = try Painter.new(recipe, schedule, tools)
+    match move made {
+        .Ok(painter) => {
+            painter.take_over(move loaded)
+            studio.painters.push_linear(move painter)
+        }
+        .Err(refused) => {
+            loaded.close(mut ring)
+            studio.refused = .Some(refused.why.clone())
+        }
+    }
+}
+/// The hours of the film, of which the preview shows one.
+priv fn preview_schedule(line: record.hour.Line, job: settings.export.Job) -> Result<Schedule, NoSchedule> { if job.config.output is .Picture { try Schedule.still(line, job.preview_hour(), job.config.at - job.config.at.floor(), job.config.hours_per_second) } else { try Schedule.of(line, ScheduleAsk.of(job.config, .Dialog)) } }
+priv fn Studio.schedule_anew(mut studio: Studio, line: Option<view record.hour.Line>, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let .Some(own_line) = line else { return }
+    let made = preview_schedule(own_line, studio.set_up[0].job)
+    match move made {
+        .Ok(schedule) => {
+            if schedule == studio.set_up[0].schedule { return }
+            studio.set_up[0].schedule = schedule
+            if !studio.painters.is_empty() && !studio.painters[0].followed.is_empty() {
+                let next = Followed.of(studio.set_up[0].schedule)
+                studio.painters[0].followed = [next]
+            }
+        }
+        .Err(refused) => {
+            // Its hour is dragged over a gap: the painter shows a card there, as in the Rust app, and the film itself refuses the hour. Only a camera that follows somebody can't be put anywhere.
+            if !(studio.set_up[0].job.framed.camera.mode is .Follow) { return }
+            studio.refused = .Some(refused.why.clone())
+            studio.set_up = []
+            studio.drop_painter(mut store, mut ring)
+        }
+    }
+}
+
+/// `Same`: nothing of it is other than before. `Refused`: in the words that the dialog shows in the picture's place. `Waits`: the camera follows somebody, and where he was in the hours around this
+/// one is still being read (`Errand.Grounds`, 0.1 to 0.3 s); the picture before it stays, under its own hour. Rust reads all hours of the film first, and again for each size and zoom.
+@derive(Eq)
+pub enum Previewed { Same, Drawn, Refused(str), Waits }
+/// Draws `job.preview_hour()` of the job that is set up, with stamp, cards and all. `held`: the campaign of the job's role. `text`, `shelf`, `store`: the window's; the picture's sheets lie among
+/// its own, and its flags are ordered with the window's.
+///
+/// Figures, flags and models that were never read yet are missing in the first picture and come with one of the next, as on the live map: `is_whole` says no until then, and it is drawn again
+/// whenever it is asked.
+pub fn Studio.draw(mut studio: Studio, lent: AppLent, held: app.turn.Held, world: Option<MapLent>, text: glyph.Text, mut shelf: campaign.art.Shelf, mut store: draw.card.Store, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) -> Previewed needs { Painting } fails { wgpu.CardFault } {
+    if studio.refused is .Some(why) { return .Refused(why.clone()) }
+    if studio.set_up.is_empty() { return .Waits }
+    if !studio.is_other && studio.is_whole { return .Same }
+    // Taken out while it is lent: a copy would take the picture behind the pages along, some MB in each step of a drag.
+    let own = std.mem.replace(mut studio.set_up, [])
+    let drawn = try studio.draw_set_up(own[0].recipe, own[0].schedule, lent, held, world, text, mut shelf, mut store, mut card, mut ring, mut frame)
+    studio.set_up = own
+    match move drawn { .Ok(told) => told, .Err(fault) => fail fault }
+}
+priv fn Studio.draw_set_up(mut studio: Studio, recipe: Recipe, schedule: Schedule, lent: AppLent, held: app.turn.Held, world: Option<MapLent>, text: glyph.Text, mut shelf: campaign.art.Shelf, mut store: draw.card.Store, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) -> Previewed needs { Painting } fails { wgpu.CardFault } {
+    if studio.painters.is_empty() {
+        let painter = Painter.new(recipe, schedule, lent.tools) catch { app.agent.NotFilmed { why, .. } => return .Refused(why) }
+        studio.painters.push_linear(move painter)
+    }
+    let own = schedule.at_hour(recipe.job.preview_hour())
+    let given = PaintGiven { recipe, schedule, tools: lent.tools, held, world, text, shelf }
+    studio.painters[0].open(mut store, card)?
+    let prepared = studio.painters[0].prepare(given, own, mut card, mut ring)?
+    if prepared is .Waits(_) { return .Waits }
+    if prepared is .Refused(why) { return .Refused(why.clone()) }
+    let has_changed = studio.painters[0].draw(given, own, mut store, card, mut ring, mut frame) catch {
+        app.agent.NotFilmed { why, .. } => return .Refused(why)
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    studio.is_whole = prepared is .Ready
+    studio.is_other = false
+    let size = recipe.job.size()
+    if has_changed || studio.shown is .None || studio.art is .None {
+        let refused = studio.put_up(mut shelf, mut store, card, mut ring, mut frame)?
+        if refused is .Some(why) {
+            studio.is_whole = false
+            return .Refused(why.clone())
+        }
+    }
+    let hour = own.hour()
+    if studio.art is .Some(art) {
+        let next = app.dialogs.PreviewPicture { art, size, hour }
+        if !has_changed && studio.shown == .Some(next) { return .Same }
+        studio.shown = .Some(next)
+    }
+    .Drawn
+}
+/// Lays the finished picture into the store's lent full-size texture on the card, without reading pixels back or shrinking to `draw.card.LARGEST_ART`.
+priv fn Studio.put_up(mut studio: Studio, mut shelf: campaign.art.Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) -> Option<str> needs { Painting } fails { wgpu.CardFault } {
+    let target = studio.painters[0].target()
+    studio.is_in_frame = true
+    let art = studio.art ?? shelf.reserve()
+    studio.art = .Some(art)
+    store.lend_art(card, mut ring, mut frame, art, target) catch {
+        draw.card.ArtFault.Empty { width, height } => return studio.not_put_up(.Empty { width, height })
+        draw.card.ArtFault.Bytes { expected, got } => return studio.not_put_up(.Bytes { expected, got })
+        draw.card.ArtFault.Larger { width, height } => return studio.not_put_up(.Larger { width, height })
+        draw.card.ArtFault.Full => return studio.not_put_up(.Full)
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    .None
+}
+priv fn Studio.not_put_up(mut studio: Studio, fault: draw.card.ArtFault) -> Option<str> {
+    studio.art = .None
+    .Some("The preview can\u{2019}t be shown: ${fault.text()}")
+}
+/// The frame with it was sent, or never reached the card.
+pub fn Studio.sent(mut studio: Studio, sent: wgpu.Sent) {
+    if !studio.is_in_frame { return }
+    studio.is_in_frame = false
+    studio.painters[0].sent(sent)
+}
+pub fn Studio.lost(mut studio: Studio) {
+    studio.is_in_frame = false
+    if !studio.painters.is_empty() { studio.painters[0].lost() }
+    studio.is_whole = false
+    studio.is_other = true
+}
+/// Whether the picture has everything that belongs to its hour and matches the latest settings, for scripts, live redraws and T4. A look.
+pub fn Studio.is_whole(studio: Studio) -> bool { studio.is_whole && !studio.is_other }
+/// When the window changes history the dialog can still show its exact finished picture.
+pub fn Studio.shows(studio: Studio, job: settings.export.Job) -> bool {
+    studio.is_whole && !studio.is_other && studio.shown.is_some() && !studio.set_up.is_empty() && studio.set_up[0].job == job
+}
+
+/// What the dialog shows of it. The rest of `FilmGiven` is the caller's: `bounds` of the job's history, the countries that a camera can follow.
+pub fn Studio.given(studio: Studio, theme: draw.style.Theme, bounds: app.menus.Bounds, countries: [app.dialogs.FollowCountry]) -> app.dialogs.FilmGiven from { studio, theme, bounds, countries } {
+    let (need, no_need): (Option<app.dialogs.Need>, Option<view str>) = (.None, .None)
+    if studio.set_up.len() == 1 && studio.measured.len() == 1 && has_key(studio.set_up[0].job, studio.measured[0].job) {
+        if studio.measured[0].need is .Some(.Ok(own)) { need = .Some(own) }
+        if studio.measured[0].need is .Some(.Err(why)) { no_need = .Some(why) }
+    }
+    app.dialogs.FilmGiven {
+        theme, bounds, preview: studio.shown, length: if studio.length is .Some(own) { .Some(own) } else { .None }, encoder: if studio.no_encoder is .Some(why) && studio.makes_video() { .Some(why) } else { .None }, need, no_need, countries
+        units: studio.units.found, are_units_pending: studio.wanted_units() is .Some(_), bands: studio.bands, thumbs: studio.thumbs
+    }
+}
+/// Whether the job takes an encoder: loops and single pictures are packed by this program.
+priv fn Studio.makes_video(studio: Studio) -> bool { studio.set_up.is_empty() || studio.set_up[0].job.config.output is .Video }
+/// The theme that the picture is drawn in. None before a job is set up.
+pub fn Studio.theme(studio: Studio) -> Option<view draw.style.Theme> from { studio } { if studio.set_up.is_empty() { .None } else { .Some(studio.set_up[0].recipe.theme) } }
+/// Whether the picture needs the still map.
+pub fn Studio.shows_map(studio: Studio) -> bool { studio.set_up.len() == 1 && studio.refused is .None && studio.set_up[0].recipe.shows_map() }
+/// The page in the picture, for the rows and options of a widget that is selected in it (`Page.facts`, `Page.offers`). Nothing for a map by itself.
+pub fn Studio.page(studio: Studio) -> Option<view dash.page.Page> from { studio } {
+    if studio.painters.is_empty() || studio.set_up.is_empty() || studio.set_up[0].recipe.sheet.placements.is_empty() { return .None }
+    .Some(studio.painters[0].shown_page())
+}
+/// Where the picture's camera stands: what a gesture over it starts from (`settings.export.Gesture.from`).
+pub fn Studio.place(studio: Studio) -> Option<settings.map.Place> { if studio.painters.is_empty() { .None } else { studio.painters[0].place() } }
+
+// The map's jobs, as `map.input.LiveMap` has them.
+
+/// `held`: the campaign of the job's role.
+pub fn Studio.next_job(mut studio: Studio, held: app.turn.Held, world: MapLent) -> Option<map.input.MapJob> {
+    if studio.painters.is_empty() || studio.set_up.is_empty() { return .None }
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: studio.set_up[0].job.branch }) else { return .None }
+    studio.painters[0].next_job(world.given, map.view.Source { on: held.campaign.recording, held: world.held, line: held.campaign.lines[line] })
+}
+pub fn Studio.wants(studio: Studio, ticket: u64) -> bool { !studio.painters.is_empty() && studio.painters[0].wants(ticket) }
+pub fn Studio.take_job(mut studio: Studio, given: map.view.MapGiven, move done: map.input.MapDone, mut card: wgpu.Card) needs { map.world.Loading } fails { wgpu.CardFault } {
+    if studio.painters.is_empty() {
+        done.discard()
+        return
+    }
+    studio.painters[0].take(given, move done, mut card)?
+}
+/// As `Film` has them.
+pub fn Studio.has_arrived(mut studio: Studio, ticket: u64) { if !studio.painters.is_empty() { studio.painters[0].has_arrived(ticket) } }
+pub fn Studio.looks(studio: Studio) -> Option<Vec<FilmLook>> { if studio.painters.is_empty() { .None } else { studio.painters[0].looks() } }
+pub fn Studio.has_to_teach(studio: Studio) -> bool { !studio.painters.is_empty() && studio.painters[0].has_to_teach() }
+pub fn Studio.teach(mut studio: Studio, mut parts: map.world.Parts, basis: map.world.Basis) { if !studio.painters.is_empty() { studio.painters[0].teach(mut parts, basis) } }
+
+/// What takes a file or a program: one job at a time, a plain value. `Encoders`: which ones there are, asked once for each opening of the dialog. `Units`: the armies and divisions of the
+/// country that the camera may follow. `Grounds`: where the followed one was, some 200 hours in each job, those around the shown hour first; `land` goes along and comes back.
+pub enum Errand {
+    Encoders(app.film.encoder.Allowed)
+    Units { hours: game.time.Extent, slot: u32, line: record.hour.Line, known: campaign.open.Known }
+    Grounds { hours: Vec<i32>, camera: settings.export.CameraSpec, land: Vec<map.input.LandProvince>, line: record.hour.Line, known: campaign.open.Known }
+}
+pub enum Found {
+    Encoders(app.pages.Encoders)
+    Units { hours: game.time.Extent, slot: u32, units: Vec<app.dialogs.FollowUnit> }
+    Grounds { hours: Vec<i32>, camera: settings.export.CameraSpec, land: Vec<map.input.LandProvince>, seen: Vec<Result<Ground, NoGround>> }
+}
+/// So many hours in one job: the picture gets sharper about ten times a second while a long film is read.
+priv const HOURS_AT_ONCE: u64 = 200
+/// The hours and the country whose units the dialog lists and doesn't know yet.
+priv fn Studio.wanted_units(studio: Studio) -> Option<(game.time.Extent, u32)> {
+    if studio.set_up.is_empty() { return .None }
+    let job: view settings.export.Job = studio.set_up[0].job
+    let camera: view settings.export.CameraSpec = job.framed.camera
+    if !(camera.mode is .Follow) || !(camera.follow is .Unit) { return .None }
+    let .Some(slot) = camera.country_slot else { return .None }
+    // Those of the range also for a single picture, as in the Rust app: the list stays while its hour is dragged, and says who is gone.
+    let hours = game.time.Extent { first: job.config.from, last: job.config.to }
+    if studio.units.is_there && studio.units.hours == hours && studio.units.slot == slot { .None } else { .Some((hours, slot)) }
+}
+/// The next one, nothing while one is under way.
+pub fn Studio.next_errand(mut studio: Studio, held: Option<view app.turn.Held>, world: Option<MapLent>) -> Option<Errand> {
+    if studio.is_out || studio.set_up.is_empty() { return .None }
+    let .Some(own) = held else { return .None }
+    let .Some(line) = studio.line else { return .None }
+    // What the picture waits for comes first.
+    if !studio.painters.is_empty() && !studio.painters[0].followed.is_empty() && !studio.painters[0].followed[0].is_whole() {
+        let hours = studio.painters[0].followed[0].lacks(studio.set_up[0].job.preview_hour(), HOURS_AT_ONCE)
+        let land = studio.take_land(world)
+        if land is .Some(provinces) && !hours.is_empty() {
+            studio.is_out = true
+            return .Some(.Grounds { hours, camera: studio.set_up[0].job.framed.camera.clone(), land: provinces.clone(), line: line.clone(), known: own.campaign.known() })
+        }
+    }
+    if studio.wanted_units() is .Some((hours, slot)) {
+        studio.is_out = true
+        return .Some(.Units { hours, slot, line: line.clone(), known: own.campaign.known() })
+    }
+    if studio.encoders is .None && studio.makes_video() && studio.allowed is .Some(allowed) {
+        studio.is_out = true
+        return .Some(.Encoders(allowed.clone()))
+    }
+    .None
+}
+/// The land of the still map, read when a camera follows for the first time. None: there is no map yet, or its files don't say.
+priv fn Studio.take_land(mut studio: Studio, world: Option<MapLent>) -> Option<Vec<map.input.LandProvince>> {
+    let own = std.mem.replace(mut studio.land, .None)
+    if own is .Some(land) && !land.is_empty() { return own }
+    let .Some(lent) = world else {
+        studio.land = .Some([])
+        return .None
+    }
+    let read = try map.input.land_provinces(lent.given.world)
+    match move read {
+        .Ok(land) => .Some(land)
+        .Err(refused) => {
+            studio.land = .Some([])
+            studio.refused = .Some(refused.why.clone())
+            .None
+        }
+    }
+}
+/// Beside the frames: 0.1 to 0.5 s.
+pub fn Errand.run(move errand: Errand, stop: record.write.Stop) -> Found needs { app.film.encoder.Encoding, record.file.Reading } {
+    match move errand {
+        .Encoders(allowed) => {
+            let own = app.film.encoder.Stop.new()
+            let found = app.film.encoder.look_for(allowed.ffmpeg, own)
+            own.close()
+            .Encoders(found)
+        }
+        .Units { hours, slot, line, known } => {
+            let hand = campaign.open.Hand.open(known, stop) catch { _ => return .Units { hours, slot, units: [] } }
+            let units = units_of(hand.recording, line, hours, slot, stop)
+            hand.close()
+            .Units { hours, slot, units }
+        }
+        .Grounds { hours, camera, land, line, known } => {
+            let hand = campaign.open.Hand.open(known, stop) catch { why => return .Grounds { hours, camera, land, seen: unseen(hours, why.text()) } }
+            let seen = grounds_at(hand.recording, line, hours, camera, land, stop)
+            hand.close()
+            .Grounds { hours, camera, land, seen }
+        }
+    }
+}
+/// The answer of one that was not done, and why: the dialog then says so in its place.
+pub fn Errand.undone(move errand: Errand, why: str) -> Found {
+    match move errand {
+        .Encoders(_) => .Encoders(app.pages.Encoders { media_foundation: .Some(why.clone()), ffmpeg: .Some(why.clone()) })
+        .Units { hours, slot, .. } => .Units { hours, slot, units: [] }
+        .Grounds { hours, camera, land, .. } => .Grounds { hours, camera, land, seen: unseen(hours, why) }
+    }
+}
+priv fn unseen(hours: [i32], why: str) -> Vec<Result<Ground, NoGround>> {
+    let out: Vec<Result<Ground, NoGround>> = []
+    for _ in hours { out.push(.Err(NoGround { why: why.clone() })) }
+    out
+}
+/// An answer for another job is thrown away. 0.1 us, and 20 for a list of hours.
+pub fn Studio.take(mut studio: Studio, move found: Found) {
+    studio.is_out = false
+    if std.mem.replace(mut studio.discard_reply, false) { return }
+    match move found {
+        .Encoders(encoders) => {
+            if studio.allowed is .Some(allowed) { studio.no_encoder = app.film.encoder.why_none(allowed, encoders) }
+            studio.encoders = .Some(encoders)
+        }
+        .Units { hours, slot, units } => {
+            if studio.wanted_units() is .Some((wanted, of)) && wanted == hours && of == slot { studio.units = Units { hours, slot, found: units, is_there: true } }
+        }
+        .Grounds { hours, camera, land, seen } => {
+            studio.land = .Some(land)
+            if studio.set_up.is_empty() || studio.painters.is_empty() || studio.painters[0].followed.is_empty() || !follows_same(studio.set_up[0].job.framed.camera, camera) { return }
+            studio.painters[0].followed[0].take(hours, move seen)
+            studio.bands = studio.painters[0].followed[0].bands()
+            studio.is_other = true
+        }
+    }
+}
+/// Whether two cameras follow the same one. How far they are away from him is another matter.
+fn follows_same(a: settings.export.CameraSpec, b: settings.export.CameraSpec) -> bool { a.mode == b.mode && a.follow == b.follow && a.country == b.country && a.country_slot == b.country_slot && a.unit == b.unit }
+
+/// The job without what its need for bits doesn't hang on. None: no size was set, or it is a picture.
+fn need_key(job: settings.export.Job) -> Option<settings.export.Job> {
+    if job.config.size_limit is .None || !job.config.output.is_moving() { return .None }
+    let key = job.clone()
+    key.config = settings.export.ExportConfig { size_limit: .None, auto_size: false, auto_fps: false, width: 0, height: 0, fps: .Sixty, quality: .High, ..job.config }
+    key.destination = .None
+    key.framed.preview = .None
+    key.framed.pending = .None
+    .Some(key)
+}
+priv fn has_key(job: settings.export.Job, key: settings.export.Job) -> bool { need_key(job) is .Some(own) && own == key }
+/// How many bits the job needs is measured with a film of its own, once a size limit is set (Rust: `SizeProbe`). Nothing while it is known or being measured. Then `begin`, and the reel's end
+/// comes back here. Give the film up when `wants_measure` says no: the job is another one by now.
+///
+/// ```blood
+/// if studio.next_measure(lent) is .Some(recipe) { .. app.lend_out(..), begin(..) as for a file .. }
+/// studio.measured(.Ok(need))
+/// ```
+pub fn Studio.next_measure(mut studio: Studio, lent: AppLent) -> Option<Recipe> needs { sys.maths.C64 } {
+    if studio.set_up.is_empty() { return .None }
+    let .Some(key) = need_key(studio.set_up[0].job) else { return .None }
+    if studio.measured.len() == 1 && studio.measured[0].job == key { return .None }
+    let made = try Recipe.measuring(studio.set_up[0].job, lent)
+    match move made {
+        .Ok(recipe) => {
+            studio.measured = [Measured { job: key, need: .None }]
+            .Some(recipe)
+        }
+        .Err(refused) => {
+            studio.measured = [Measured { job: key, need: .Some(.Err(refused.why.clone())) }]
+            .None
+        }
+    }
+}
+pub fn Studio.wants_measure(studio: Studio) -> bool { studio.set_up.len() == 1 && studio.measured.len() == 1 && studio.measured[0].need is .None && has_key(studio.set_up[0].job, studio.measured[0].job) }
+pub fn Studio.measured(mut studio: Studio, need: Result<app.dialogs.Need, str>) { if studio.measured.len() == 1 && studio.measured[0].need is .None { studio.measured[0].need = .Some(need.clone()) } }
+
+/// The size of a framing's small picture.
+priv const SMALL: [u32; 2] = [120, 68]
+/// Framings that are gone take their pictures along; new ones wait for theirs.
+fn Studio.follow_smalls(mut studio: Studio, job: settings.export.Job) {
+    let framings: [settings.export.KeyFraming] = if job.framed.camera.mode is .Scripted { job.framed.camera.framings.view_of() } else { [] }
+    let next: Option<SmallMap> = if framings.is_empty() { .None } else {
+        .Some(SmallMap {
+            recording: job.recording.clone(), reader: job.framed.reader.clone(), branch: job.branch, projection_scale: job.framed.projection_scale
+            options: job.framed.map.clone(), graphics: job.framed.graphics.clone()
+        })
+    }
+    let same = studio.small_map == next
+    studio.small_map = next
+    for small in studio.smalls { if small.art is .Some(art) && (!same || !framings.any({ own => own == small.framing })) { studio.gone.push(art) } }
+    studio.smalls.retain({ small => same && framings.any({ own => own == small.framing }) })
+    for own in framings {
+        if studio.smalls.any({ small => small.framing == own }) { continue }
+        studio.ticket += 1
+        studio.smalls.push(Small { framing: own, ticket: studio.ticket, art: .None, is_asked: false })
+    }
+    studio.list_thumbs()
+}
+priv fn Studio.list_thumbs(mut studio: Studio) {
+    studio.thumbs = []
+    for small in studio.smalls { if small.art is .Some(art) { studio.thumbs.push(app.dialogs.Thumb { framing: small.framing, art }) } }
+}
+/// The next small picture of a framing that is not there, for `Stills`, and what became of it: it goes to the card under a number of the shelf.
+pub fn Studio.next_still(mut studio: Studio) -> Option<StillAsk> {
+    if studio.set_up.is_empty() || studio.small_out is .Some(_) { return .None }
+    let .Some(at) = studio.smalls.find_index({ small => !small.is_asked }) else { return .None }
+    studio.smalls[at].is_asked = true
+    studio.small_out = .Some(studio.smalls[at].ticket)
+    let (small, job): (view Small, view settings.export.Job) = (studio.smalls[at], studio.set_up[0].job)
+    .Some(StillAsk { ticket: small.ticket, branch: job.branch, hour: small.framing.hour, size: SMALL, place: .Some(small.framing.place), projection_scale: job.framed.projection_scale, options: job.framed.map.clone() })
+}
+/// It can't be drawn, so the dialog shows its hour alone.
+pub fn Studio.still_failed(mut studio: Studio, ask: StillAsk) { if studio.small_out == .Some(ask.ticket) { studio.small_out = .None } }
+pub fn Studio.still_drawn(mut studio: Studio, ask: StillAsk, still: Result<Still, str>, mut shelf: campaign.art.Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    studio.still_failed(ask)
+    // One whose framing has moved on meanwhile is thrown away.
+    let .Some(at) = studio.smalls.find_index({ small => small.ticket == ask.ticket }) else { return }
+    // One that can't be drawn stays without a picture: the dialog shows its hour alone.
+    if still is .Err(_) { return }
+    if still is .Ok(own) {
+        let art = shelf.reserve()
+        store.set_art(card, mut ring, mut frame, art, own.size[0], own.size[1], own.rgba) catch {
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+            _ => return
+        }
+        studio.smalls[at].art = .Some(art)
+        studio.list_thumbs()
+    }
+}

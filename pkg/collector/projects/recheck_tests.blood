@@ -1,0 +1,40 @@
+namespace collector.projects
+
+test "what was read holds until a byte of it is another or can't be read" {
+    let made = collector.sorties.Made.new()
+    made.longs(0x1000, 0x2000, [7, 8, 9])
+    let read = provide { engine.memory.Memory.Recorded(made.image()) } {
+        provide { engine.memory.Memory.Noting() } {
+            let list = engine.memory.List.read(0x1000, 8) ?? engine.memory.List {}
+            let _ = list.pointers("lost") { _, _ => () } catch { engine.memory.Refused { .. } => () }
+            Recheck.of(collector.raw.Noted.taken())
+        }
+    }
+    let room: Vec<u8> = []
+    assert provide { engine.memory.Memory.Recorded(made.image()) } { read.holds(mut room) }
+    made.u64(0x3000, 5)
+    assert provide { engine.memory.Memory.Recorded(made.image()) } { read.holds(mut room) }
+    made.u64(0x2010, 10)
+    assert !provide { engine.memory.Memory.Recorded(made.image()) } { read.holds(mut room) }
+    assert !provide { engine.memory.Memory.Recorded(collector.sorties.Made.new().image()) } { read.holds(mut room) }
+    assert !provide { engine.memory.Memory.Recorded(made.image()) } { Recheck.nothing().holds(mut room) }
+}
+
+test "a reader's places are kept once each, side by side in one, and in their order" {
+    let made = collector.sorties.Made.new()
+    for i in 0u64..4 { made.u64(0x1000 + i * 8, i + 1) }
+    made.zeros(0x3000, 0x2800)
+    let log = collector.raw.Log.new()
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        provide { engine.memory.Memory.Noting() } {
+            for at in [0x1010u64, 0x1000, 0x1000, 0x1008, 0x1004] { let _ = engine.memory.read<u32>(at) }
+            let _ = engine.memory.read<u64>(0x1018)
+            let long: [u8; 0x1000] = [0; 0x1000]
+            for at in [0x3000u64, 0x4000, 0x4800] { assert engine.memory.read_bytes(at, mut long) }
+            keep_noted(mut log, collector.raw.Noted.taken())
+        }
+    }
+    let places: Vec<(u64, u32)> = [(span.address, span.length) for span in log.spans()]
+    assert places == [(0x1000u64, 12u32), (0x1010, 4), (0x1018, 8), (0x3000, 4096), (0x4000, 6144)]
+    assert log.bytes()[0] == 1 && log.bytes()[8] == 2 && log.bytes()[12] == 3 && log.bytes()[16] == 4
+}

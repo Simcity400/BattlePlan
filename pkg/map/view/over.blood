@@ -1,0 +1,71 @@
+/// What lies over the map besides the game's own interface: words while it loads, notices, and the box of whoever walks or flies. The map's
+/// input says what is to be told, the page that holds the map draws it in the app's own style (Rust: crates/viewer-frame/src/map_frame.rs).
+namespace map.view
+
+/// Points here are in the map's picture, in pixels of the screen.
+pub struct MapOver {
+    pub cover: Option<Cover> = .None
+    /// The box that the user draws to select units: west, north, east and south.
+    pub drag_box: Option<[f32; 4]> = .None
+    pub notices: Option<Notices> = .None
+    pub hud: Option<Hud> = .None
+}
+
+/// What hides the map until its first picture is whole.
+@derive(Copy, Eq)
+pub enum Cover {
+    Loading
+    /// It fades: how much of it is left, 1 to 0.
+    Revealing(f32)
+}
+
+@derive(Eq)
+pub struct Notices {
+    /// Whether something of the map is still being read.
+    pub is_loading: bool = false
+    pub diagnostics: Option<Diagnostics> = .None
+}
+
+/// The list "Map limitations". Its lines are made only while it is open (`HourSlot.report`).
+@derive(Eq)
+pub struct Diagnostics {
+    /// What a person should know at once: a title and its words.
+    pub warned: Vec<(str, str)> = []
+    /// Set when no graphics card draws.
+    pub software: Option<str> = .None
+    pub lines: Vec<str> = []
+    pub warnings: Vec<str> = []
+    pub is_open: bool = false
+}
+
+@derive(Eq)
+pub struct Hud {
+    /// Where the walker looks, for the small cross.
+    pub marker: Option<[f32; 2]> = .None
+    pub pill: Option<Pill> = .None
+    pub card: Option<HudCard> = .None
+}
+@derive(Eq)
+pub struct Pill { pub text: str, pub is_warning: bool, pub alpha: f32 }
+@derive(Eq)
+pub struct HudCard {
+    pub title: str
+    pub subtitle: str
+    pub metric: Option<str>
+    pub is_warning: bool
+    pub rows: Vec<HudRow>
+}
+@derive(Eq)
+pub struct HudRow { pub keys: Vec<HudKey>, pub label: str }
+@derive(Eq)
+pub enum HudKey {
+    /// Drawn as a key of a keyboard.
+    Cap(str)
+    Note(str)
+}
+
+/// Whether the interface may be drawn this large: a number within what the settings offer.
+pub fn is_ui_scale(scale: f32) -> bool { scale.is_finite() && content.settings.protocol.MAP_UI_SCALE.0 <= scale && scale <= content.settings.protocol.MAP_UI_SCALE.1 }
+
+/// A point of the picture in pixels of the interface. The size of a picture in them is `map.gui.sprites.extent_of`.
+pub fn to_interface(point: [f32; 2], scale: f32) -> [f32; 2] { [point[0] / scale, point[1] / scale] }

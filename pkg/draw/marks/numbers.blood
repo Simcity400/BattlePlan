@@ -1,0 +1,231 @@
+/// Numbers that change: a new one fades in over the old one, or the digits roll from the old value to the new.
+namespace draw.marks
+
+/// A number that changed again so soon does not fade a second time.
+priv const COOLDOWN_SECONDS: f32 = 0.25f32
+
+pub struct Numbers {
+    priv enabled: bool = false
+    priv fade: bool = false
+    priv fades: Map<Key, NumberFade> = Map.new()
+    priv counters: Map<Key, Counter> = Map.new()
+    priv cooldown: Map<Key, f32> = Map.new()
+    /// Fades that are over, for their memory.
+    priv spare: Vec<NumberFade> = []
+}
+pub fn Numbers.new() -> Numbers { Numbers {} }
+
+/// Digits on their way from one value to another: the letters of the mark that are among the digits numbered `set`.
+@derive(Copy)
+pub struct Counter { set: u32, from: u64, to: u64, elapsed: f32 = 0.0f32 }
+/// Letters on their way in and out. The outgoing ones are drawn behind the mark's own.
+pub struct NumberFade { elapsed: f32 = 0.0f32, mix: f32 = 0.0f32, ink: Rgba = Rgba {}, incoming: Vec<u64> = [], outgoing: Vec<Mark> = [] }
+
+pub fn Numbers.remove(mut numbers: Numbers, key: Key) {
+    let _ = numbers.end_fade(key)
+    let _ = numbers.counters.remove(key)
+    let _ = numbers.cooldown.remove(key)
+}
+/// Whether the number was fading.
+priv fn Numbers.end_fade(mut numbers: Numbers, key: Key) -> bool {
+    let .Some(fade) = numbers.fades.remove(key) else { return false }
+    fade.elapsed = 0.0
+    fade.mix = 0.0
+    fade.incoming.clear()
+    fade.outgoing.clear()
+    numbers.spare.push(move fade)
+    true
+}
+pub fn Numbers.is_settled(numbers: Numbers) -> bool { numbers.fades.is_empty() && numbers.counters.is_empty() }
+/// How many of a mark's records are letters that leave.
+pub fn Numbers.leaving(numbers: Numbers, key: Key) -> u64 { if numbers.fades.get_view(key) is .Some(fade) { fade.outgoing.len() } else { 0 } }
+
+priv fn digit_index(digits: [glyph.GlyphId; 10], number: u32) -> Option<u64> {
+    for i in 0..10 { if digits[i].number == number { return .Some(i) } }
+    .None
+}
+/// The roll from the letters shown to those of `next`; `.None` when anything but digits differs, or they are neighbours.
+priv fn counter_between(digits: [glyph.GlyphId; 10], set: u32, pool: [u32], count: u64, marks: [Mark], next: [Mark]) -> Option<Counter> {
+    if count != next.len() { return .None }
+    let (from, to): (u64, u64) = (0, 0)
+    for i in 0..count {
+        let prior = marks[pool[i].to_u64()].color2
+        if digit_index(digits, prior) is .Some(a) && digit_index(digits, next[i].color2) is .Some(b) {
+            // A number too long for 64 bits does not roll.
+            let .Some(next_from) = with_digit(from, a) else { return .None }
+            let .Some(next_to) = with_digit(to, b) else { return .None }
+            from = next_from
+            to = next_to
+        } else if prior != next[i].color2 { return .None }
+    }
+    let gap = if from > to { from - to } else { to - from }
+    if gap <= 1 { return .None }
+    .Some(Counter { set, from, to })
+}
+priv fn with_digit(value: u64, digit: u64) -> Option<u64> {
+    let .Some(tens) = (try value.checked_mul(10)).ok() else { return .None }
+    (try tens.checked_add(digit)).ok()
+}
+
+/// Adds the letters that leave to `next`, the records of mark `m` of the build, and starts, keeps or ends its change.
+priv fn settle_number(mut sheet: Sheet, m: u64, s: u64, step: ClockStep) {
+    let key = sheet.states[s].key
+    let (before, now) = (sheet.states[s].kind, sheet.out.marks[m].kind)
+    let is_number = before is .Number(_) && now is .Number(_)
+    if !sheet.numbers.enabled || !is_number || sheet.states[s].exiting || sheet.states[s].pool.is_empty() || sheet.next.is_empty() || step is .Reset { sheet.numbers.remove(key); return }
+    let count = sheet.states[s].pool.len() - sheet.numbers.leaving(key)
+    let len = sheet.next.len()
+    let same = count == len
+    if same { for i in 0..len { if !is_same_letter(sheet.marks[sheet.states[s].pool[i].to_u64()], sheet.next[i]) { same = false; break } } }
+    if !same && before == now && now is .Number(digits) && digits is .Some(set) {
+        let counter = counter_between(sheet.out.digits[set.to_u64()], set, sheet.states[s].pool, count, sheet.marks, sheet.next)
+        if counter is .Some(new) {
+            let _ = sheet.numbers.end_fade(key)
+            let _ = sheet.numbers.cooldown.remove(key)
+            let goes_on = if sheet.numbers.counters.lookup(key) is .Some(held) { held.to == new.to } else { false }
+            if !goes_on { if step is .Advancing { sheet.numbers.counters.insert(key, new) } else { let _ = sheet.numbers.counters.remove(key) } }
+            return
+        }
+    }
+    let _ = sheet.numbers.counters.remove(key)
+    if !sheet.numbers.fade || step is .Same && !same { sheet.numbers.remove(key); return }
+    if !same {
+        let interrupted = sheet.numbers.end_fade(key)
+        if interrupted || sheet.numbers.cooldown.contains(key) { sheet.numbers.cooldown.insert(key, COOLDOWN_SECONDS); return }
+        let change = sheet.numbers.spare.try_pop() ?? NumberFade {}
+        for i in 0..len { if !(count == len && is_same_letter(sheet.marks[sheet.states[s].pool[i].to_u64()], sheet.next[i])) { change.incoming.push(i) } }
+        for i in 0..count {
+            let prior = sheet.marks[sheet.states[s].pool[i].to_u64()]
+            if count == len && is_same_letter(prior, sheet.next[i]) { continue }
+            if count != len { prior.a[2] += prior.a[0] - sheet.next[0].a[0] }
+            change.outgoing.push(prior)
+        }
+        sheet.numbers.fades.insert(key, move change)
+    }
+    let .Some(change) = sheet.numbers.fades.remove(key) else { return }
+    let first = sheet.next[0]
+    change.ink = Rgba { bits: first.color }
+    for mark in mut change.outgoing {
+        mark.slot = first.slot
+        mark.clip = first.clip
+        mark.flags = first.flags
+        mark.a[0] = first.a[0]
+        mark.a[1] = first.a[1]
+        if first.flags & TWO_STATE != 0 { mark.f = [first.f[0], first.f[1], mark.a[2], mark.a[3]] }
+        sheet.next.push(mark)
+    }
+    sheet.numbers.fades.insert(key, move change)
+}
+/// The same letter at the same place of its line.
+priv fn is_same_letter(a: Mark, b: Mark) -> bool { a.color2 == b.color2 && a.a[2] == b.a[2] && a.a[3] == b.a[3] }
+
+/// Gives the letters of a changing number the opacity they have now.
+priv fn tint_number(mut sheet: Sheet, s: u64) {
+    if sheet.numbers.fades.get_view(sheet.states[s].key) is .Some(change) {
+        ink_incoming(change, sheet.states[s].pool, mut sheet.marks, mut sheet.dirty_marks)
+        ink_outgoing(change, sheet.states[s].pool, mut sheet.marks, mut sheet.dirty_marks)
+    }
+}
+priv fn ink_incoming(change: NumberFade, pool: [u32], mut marks: Vec<Mark>, mut dirty: Vec<u32>) {
+    let ink = change.ink.with_alpha(change.mix.clamp(0.0, 1.0) * (change.ink.a().to_f32() / 255.0))
+    for i in change.incoming { if i < pool.len() { ink_mark(mut marks, mut dirty, pool[i], ink) } }
+}
+priv fn ink_outgoing(change: NumberFade, pool: [u32], mut marks: Vec<Mark>, mut dirty: Vec<u32>) {
+    let ink = change.ink.with_alpha((1.0 - change.mix.clamp(0.0, 1.0)) * (change.ink.a().to_f32() / 255.0))
+    for i in pool.len().saturating_sub(change.outgoing.len())..pool.len() { ink_mark(mut marks, mut dirty, pool[i], ink) }
+}
+priv fn ink_mark(mut marks: Vec<Mark>, mut dirty: Vec<u32>, i: u32, ink: Rgba) {
+    if marks[i.to_u64()].color == ink.bits { return }
+    marks[i.to_u64()].color = ink.bits
+    dirty.push(i)
+}
+
+/// Moves changing numbers on by `dt` seconds and answers whether any still change. Without a motion they change at once;
+/// `fade` says whether numbers that cannot roll fade over.
+pub fn Sheet.play_numbers(mut sheet: Sheet, dt: f32, motion: Option<draw.style.Motion>, fade: bool) -> bool needs { sys.maths.C64 } {
+    sheet.numbers.enabled = motion is .Some(_)
+    sheet.numbers.fade = fade
+    // A map fills the place of what is removed with its last entry, so the walk stays where it is then.
+    let at: u64 = 0
+    while at < sheet.numbers.counters.len() {
+        let key = sheet.numbers.counters.keys_view()[at]
+        let counter = sheet.numbers.counters.values_view()[at]
+        let .Some(found) = sheet.state_at.lookup(key) else { let _ = sheet.numbers.counters.remove(key); continue }
+        let s = found.to_u64()
+        counter.elapsed += dt
+        let progress: f32 = 1.0
+        let moves = false
+        if motion is .Some(m) && !sheet.states[s].exiting && counter.elapsed < m.seconds() {
+            moves = true
+            progress = m.progress(counter.elapsed)
+        }
+        sheet.draw_counter(counter, s, progress)
+        if moves {
+            sheet.numbers.counters.insert(key, counter)
+            at += 1
+        } else { let _ = sheet.numbers.counters.remove(key) }
+    }
+    at = 0
+    while at < sheet.numbers.cooldown.len() {
+        let key = sheet.numbers.cooldown.keys_view()[at]
+        let left = sheet.numbers.cooldown.values_view()[at] - dt
+        if left > 0.0 {
+            sheet.numbers.cooldown.insert(key, left)
+            at += 1
+        } else { let _ = sheet.numbers.cooldown.remove(key) }
+    }
+    at = 0
+    while at < sheet.numbers.fades.len() {
+        let key = sheet.numbers.fades.keys_view()[at]
+        let .Some(found) = sheet.state_at.lookup(key) else { let _ = sheet.numbers.end_fade(key); continue }
+        let s = found.to_u64()
+        let elapsed = sheet.numbers.fades.values_view()[at].elapsed + dt
+        let mix: f32 = 1.0
+        let moves = false
+        if fade && motion is .Some(m) && !sheet.states[s].exiting && elapsed < m.seconds() {
+            moves = true
+            mix = m.progress(elapsed)
+        }
+        sheet.numbers.fades.with_value_mut(at) { change =>
+            change.elapsed = elapsed
+            change.mix = mix
+        }
+        touch(mut sheet, s)
+        if moves {
+            tint_number(mut sheet, s)
+            at += 1
+            continue
+        }
+        // The new number stands alone.
+        ink_incoming(sheet.numbers.fades.values_view()[at], sheet.states[s].pool, mut sheet.marks, mut sheet.dirty_marks)
+        let before = sheet.states[s].need().to_u64()
+        let count = sheet.states[s].pool.len() - sheet.numbers.leaving(key)
+        for i in count..sheet.states[s].pool.len() { sheet.free.push(sheet.states[s].pool[i]) }
+        sheet.states[s].pool.truncate(count)
+        sheet.need -= before - sheet.states[s].need().to_u64()
+        for j in count.to_u32()..std.num.max(count.to_u32(), sheet.states[s].shown) { put(mut sheet.order, mut sheet.dirty_order, sheet.states[s].at + j, BLANK) }
+        sheet.states[s].shown = count.to_u32()
+        let _ = sheet.numbers.end_fade(key)
+    }
+    !sheet.numbers.is_settled()
+}
+priv fn Sheet.draw_counter(mut sheet: Sheet, counter: Counter, s: u64, progress: f32) {
+    let gap = if counter.to > counter.from { counter.to - counter.from } else { counter.from - counter.to }
+    let step = if progress >= 1.0 { gap } else { std.num.min((gap.to_f64() * progress.to_f64()).round().to_u64(), gap) }
+    let value = if counter.to >= counter.from { counter.from + step } else { counter.from - step }
+    let digits = sheet.out.digits[counter.set.to_u64()]
+    let count = sheet.states[s].pool.len()
+    for back in 0..count {
+        let i = sheet.states[s].pool[count - 1 - back]
+        let shown = sheet.marks[i.to_u64()].color2
+        // Everything that is no digit stands still.
+        if digit_index(digits, shown) is .None { continue }
+        let number = digits[value % 10].number
+        if shown != number {
+            sheet.marks[i.to_u64()].color2 = number
+            sheet.dirty_marks.push(i)
+            touch(mut sheet, s)
+        }
+        value /= 10
+    }
+}

@@ -1,0 +1,73 @@
+namespace collector.world.theatres
+
+priv const AXIS: u64 = 4 << 32 | 88
+/// Two theatres of one faction as the engine's reader leaves them, and an adviser.
+priv fn read_so() -> Theatres {
+    let theatres = Theatres.new()
+    let first = engine.world.FactionTheaterManagerRow {
+        faction: AXIS, ordinal: 2, icon_start: 0, icon_len: 3, name_start: 0, name_len: 5, owner: 11, commander: 844 << 32 | 4713
+        countries_start: 0, countries_len: 2, regions_start: 0, regions_len: 2, country_count: 2, hidden_start: 0, hidden_len: 1
+    }
+    let second = engine.world.FactionTheaterManagerRow {
+        faction: AXIS, ordinal: 3, icon_start: 0, icon_len: 0, name_start: 5, name_len: 0, owner: 0x8000_0002, commander: 0
+        countries_start: 2, countries_len: 0, regions_start: 2, regions_len: 0, country_count: 0, hidden_start: 1, hidden_len: 0
+    }
+    theatres.drawn = engine.world.FactionTheaterManagerStorage { rows: [first, second], icons: b"GFX".to_vec(), names: b"North".to_vec(), countries: [11, 12], regions: [7, 0xffff_ffff], hidden: [9] }
+    theatres.drawn_went = .Rows(2)
+    theatres.hired = [engine.country.AdvisorRow { faction: 1 << 32 | 88, ordinal: 2, token_start: 0, token_len: 12 }]
+    theatres.tokens = b"GER_theorist".to_vec()
+    theatres.hired_went = .Rows(1)
+    theatres.hour = 1
+    theatres
+}
+priv fn north() -> record.tables.domains.land.FactionTheatreRow {
+    record.tables.domains.land.FactionTheatreRow {
+        faction: AXIS, ordinal: 2, icon: b"GFX".to_vec(), regions: [7, 0xffff_ffff], country_count: 2, hidden_for: [9]
+        name: .Value(b"North".to_vec()), owner: .Value(11), commander: .Value(.Some(844 << 32 | 4713)), countries: .Value([11, 12])
+    }
+}
+priv fn unnamed() -> record.tables.domains.land.FactionTheatreRow {
+    record.tables.domains.land.FactionTheatreRow { faction: AXIS, ordinal: 3, icon: [], regions: [], country_count: 0, hidden_for: [], name: .Value([]), owner: .Value(0x8000_0002), commander: .Value(.None), countries: .Value([]) }
+}
+priv fn tell(mut theatres: Theatres, hour: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    theatres.hour = hour
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { theatres.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
+}
+
+test "theatres and advisers keep their texts and lists, and only one that differs is told again" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let theatres = read_so()
+        let first = tell(mut theatres, 1)
+        assert first.theatres == .Whole([north(), unnamed()])
+        assert first.advisers == .Whole([record.tables.domains.intelligence.FactionAdvisorRow { faction: 1 << 32 | 88, ordinal: 2, token: b"GER_theorist".to_vec() }])
+        let second = tell(mut theatres, 2)
+        assert second.theatres == .Same { on: 1 } && second.advisers == .Same { on: 1 }
+        // Another region, another commander, another token.
+        theatres.drawn.regions[0] = 8
+        theatres.drawn.rows[1].commander = 5
+        theatres.tokens[0] = 72
+        let third = tell(mut theatres, 3)
+        let (moved, led) = (north(), unnamed())
+        moved.regions = [8, 0xffff_ffff]
+        led.commander = .Value(.Some(5))
+        assert third.theatres == .Changed { on: 2, rows: [moved, led], gone: [], kept: [] }
+        assert third.advisers == .Changed { on: 2, rows: [record.tables.domains.intelligence.FactionAdvisorRow { faction: 1 << 32 | 88, ordinal: 2, token: b"HER_theorist".to_vec() }], gone: [], kept: [] }
+    }
+}
+
+test "factions that can't be read refuse both tables, each with its reason" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let theatres = read_so()
+        let _ = tell(mut theatres, 1)
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let times = collector.timing.TableTimes.new()
+            theatres.read(collector.projection.At { game: collector.world.GAME, world: 1, hour: 2, look: 1, is_forced: false }, mut times)
+        }
+        let told = tell(mut theatres, 2)
+        assert told.theatres is .Unavailable(_) && told.advisers is .Unavailable(_)
+        let at = collector.projection.At { game: collector.world.GAME, world: 1, hour: 3, look: 1, is_forced: false }
+        let missed = theatres.missed(collector.projection.Stretch.from_hour(1, 0), at, "job failed")
+        assert missed.theatres == .Unavailable("job failed") && missed.advisers == .Unavailable("job failed")
+    }
+}

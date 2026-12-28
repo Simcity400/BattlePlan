@@ -1,0 +1,167 @@
+/// Admirals and headquarters: what they give to a side, and how much of it is left with so many task forces.
+namespace simulator.loadout
+
+/// The number that the files have for admirals among all kinds of commanders.
+priv const ADMIRAL: i32 = 2
+
+/// What an admiral gives, cut down to the share that so many task forces leave of him.
+struct Leading {
+    sources: Vec<Source>
+    /// Traits that the files don't have.
+    unknown: std.BTreeSet<str>
+    total: simulator.battle.Factors
+    /// From the terrain, and at night.
+    attack: i64
+    night_attack: i64
+    /// For single types or categories of ships, by their names in small letters.
+    units: Vec<(str, simulator.battle.Factors, i64)>
+    rests: i32
+}
+
+/// His four skills: what they are in the game's tables, what the report calls them, and his level.
+priv fn skills_of(commander: naval.setup.Commander) -> [(content.names.unit_leader.skills.Component, str, i32); 4] {
+    [(.Attack, "attack_skill", commander.attack), (.Defense, "defense_skill", commander.defence), (.Maneuvering, "maneuvering_skill", commander.maneuvering), (.Coordination, "coordination_skill", commander.coordination)]
+}
+/// None for a level that the files don't have, or when nobody can read their levels.
+priv fn Content.grade(own: Content, component: content.names.unit_leader.skills.Component, level: i32) -> Option<view content.script.modifiers.Modifiers> from { own } { own.leaders.skills.component_modifiers(component, level, ADMIRAL) ?? .None }
+
+/// `attended` is the share that his task forces leave of him (`Rules.attended`); a trait can raise it.
+@overflow(wrap)
+fn Leading.of(own: Content, commander: naval.setup.Commander, terrain: str, attended: i64) -> Leading {
+    let whole = Bonuses.nothing()
+    for (component, key, level) in skills_of(commander) { if own.grade(component, level) is .Some(modifiers) { whole.add(.AdmiralSkill, key, modifiers) } }
+    let attack: i64 = 0
+    let night_attack: i64 = 0
+    let units: Vec<(str, simulator.battle.Factors, i64)> = []
+    for token in commander.traits {
+        let .Some(held) = own.leaders.traits.get(token) else {
+            let _ = whole.unknown.insert(token.clone())
+            continue
+        }
+        // What only field marshals and generals get stands behind these two.
+        for at in 0u64..2 { whole.add(.AdmiralTrait, token, held.blocks[at]) }
+        for adjuster in held.adjusters {
+            if std.text.eq_ignore_ascii_case(adjuster.key, "night") { night_attack += adjuster.attack } else if std.text.eq_ignore_ascii_case(adjuster.key, terrain) { attack += adjuster.attack }
+        }
+        for unit in held.sub_units { units.push((std.text.ascii_lower_str(unit.adjuster.key), gathered(unit.block), unit.adjuster.attack)) }
+    }
+    let share = std.num.max(attended + whole.other("skill_bonus_factor"), 0)
+    let leading = Leading {
+        sources: [], unknown: whole.unknown.clone(), total: simulator.battle.Factors.default(), attack: attack * share / SCALE, night_attack: night_attack * share / SCALE, units: []
+        rests: if commander.rests > std.i32.MAX.to_u32() { std.i32.MAX } else { commander.rests.to_i32() }
+    }
+    for source in whole.sources {
+        let gives: Vec<(simulator.battle.Factor, i64)> = []
+        for (factor, value) in source.gives {
+            let left = if is_whole(factor) { value } else { value * share / SCALE }
+            if left != 0 { gives.push((factor, left)) }
+            leading.total.raise(factor, left)
+        }
+        leading.sources.push(Source { origin: source.origin, key: source.key.clone(), gives })
+    }
+    for (name, factors, more) in units {
+        let left = simulator.battle.Factors.default()
+        for (factor, value) in factors.listed() { left.set(factor, if is_whole(factor) { value } else { value * share / SCALE }) }
+        leading.units.push((name.clone(), left, more * share / SCALE))
+    }
+    leading
+}
+/// Two bonuses don't fade with the number of task forces.
+priv fn is_whole(factor: simulator.battle.Factor) -> bool { factor == .EnemyRetreatChance || factor == .ShipsAtStart }
+
+/// What he gives to every ship.
+fn Leading.general(leading: Leading) -> simulator.battle.Lead { simulator.battle.Lead { factors: leading.total, attack: leading.attack, night_attack: leading.night_attack, rests: leading.rests } }
+/// What he gives to ships of this type.
+@overflow(wrap)
+fn Leading.over(leading: Leading, unit: UnitType) -> simulator.battle.Lead {
+    let lead = leading.general()
+    for (name, factors, attack) in leading.units {
+        if name != unit.kind.key && !unit.categories.contains(name) { continue }
+        lead.factors.add(factors)
+        lead.attack += attack
+    }
+    lead
+}
+/// The admiral as the engine takes him, with everything that he can still learn in the battle.
+@overflow(wrap)
+fn Leading.admiral(leading: Leading, own: Content, commander: naval.setup.Commander, task_forces: i64) -> simulator.battle.Admiral {
+    let costs: Vec<i64> = []
+    let level = commander.level
+    loop {
+        let known: Option<i32> = own.leaders.skills.next_required_experience(level, ADMIRAL) ?? .None
+        let .Some(cost) = known else { break }
+        costs.push(cost.to_i64() * SCALE)
+        level += 1
+    }
+    let skills: [u64; 4] = [0; 4]
+    let grades: [Vec<simulator.battle.Factors>; 4] = [[], [], [], []]
+    let at: u64 = 0
+    for (component, _, held) in skills_of(commander) {
+        skills[at] = if held > 0 { held.to_u64() } else { 0 }
+        // Grade 0 gives nothing.
+        grades[at].push(simulator.battle.Factors.default())
+        let next: i32 = 1
+        while own.grade(component, next) is .Some(modifiers) {
+            grades[at].push(gathered(modifiers))
+            next += 1
+        }
+        at += 1
+    }
+    let weights: [i64; 4] = [0; 4]
+    for token in commander.traits {
+        let .Some(held) = own.leaders.traits.get(token) else { continue }
+        // Between them stand logistics and planning, which admirals don't have.
+        for (to, from) in [(0u64, 0u64), (1, 1), (2, 4), (3, 5)] { weights[to] += held.skill_weights[from] }
+    }
+    simulator.battle.Admiral {
+        level: commander.level, effect: leading.total, gained: simulator.battle.Factors.default(), experience: commander.experience, costs, skills, grades, weights
+        ships: commander.fleet_ships.to_i64(), task_forces, rests: leading.rests
+    }
+}
+
+/// Which admiral commands each task force of each country, as places in `commanders`.
+fn commanded(side: naval.setup.Side, commanders: Vec<view naval.setup.Commander>) -> Vec<Vec<Option<u64>>> {
+    let by_nation: Vec<Vec<Option<u64>>> = []
+    for nation in side.nations {
+        let places: Vec<Option<u64>> = []
+        for force in nation.forces {
+            let place: Option<u64> = .None
+            if side.commands(force) is .Some(admiral) { place = commanders.find_index({ held => held == admiral }) }
+            places.push(place)
+        }
+        by_nation.push(places)
+    }
+    by_nation
+}
+/// How many task forces an admiral leads: the most of what a recording says of his fleet and of those that are here. Several forces that
+/// were one task force count once.
+fn task_forces_of(side: naval.setup.Side, by_nation: [Vec<Option<u64>>], admiral: u64, commander: naval.setup.Commander) -> i64 {
+    let led: Vec<(u64, u64)> = []
+    for nation in 0..side.nations.len() {
+        for force in 0..side.nations[nation].forces.len() {
+            if by_nation[nation][force] != .Some(admiral) { continue }
+            let one = (nation, side.nations[nation].forces[force].identity ?? force)
+            if !led.contains(one) { led.push(one) }
+        }
+    }
+    std.num.max(commander.fleet_task_forces.to_i64(), led.len().to_i64())
+}
+
+/// The best that any headquarters of the country gives, for each bonus by itself; nothing that harms.
+fn Content.headquarters(own: Content, nation: naval.setup.Nation) -> simulator.battle.Factors {
+    let best = simulator.battle.Factors.default()
+    for held in nation.headquarters {
+        let sum = simulator.battle.Factors.default()
+        let skills: [(content.names.unit_leader.skills.Component, i32); 4] = [(.Attack, held.attack), (.Defense, held.defence), (.Maneuvering, held.maneuvering), (.Coordination, held.coordination)]
+        for (component, level) in skills { if own.leaders.skills.headquarters_modifiers(component, level, ADMIRAL) is .Some(modifiers) { sum.add(gathered(modifiers)) } }
+        for (factor, value) in sum.listed() { best.set(factor, std.num.max(best.of(factor), value)) }
+    }
+    best
+}
+
+/// What green and veteran crews change.
+fn Content.crews(own: Content) -> simulator.battle.Crews {
+    simulator.battle.Crews {
+        raw: [own.fixed("ship_experience_malus_min"), own.fixed("carrier_experience_malus_min")], veteran: [own.fixed("ship_experience_bonus_max"), own.fixed("carrier_experience_bonus_max")]
+    }
+}

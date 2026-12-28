@@ -1,0 +1,752 @@
+/// Writes helper functions (HLSL's `[noinline]`) into the entry point, so that every stage is one function before it is checked and before its
+/// calculations are changed for the driver. Each call is written once and in one go, so the work grows with what comes out. Refused are helpers
+/// that call themselves.
+namespace shade
+
+priv const MEMBER_NAME: u32 = 6
+priv const VOID: u32 = 19
+priv const INLINE_SAMPLED_IMAGE: u32 = 27
+priv const INLINE_TYPE_FUNCTION: u32 = 33
+priv const KILL: u32 = 252
+priv const UNREACHABLE: u32 = 255
+
+/// A function by the places of its instructions: its first block begins at `body`, and `end` is `OpFunctionEnd`.
+priv struct Helper {
+    head: u64
+    body: u64
+    end: u64
+    params: Vec<u32>
+    /// Whether it leaves at another place than its last instruction, and whether it has a loop.
+    returns_early: bool
+    loops: bool
+}
+
+/// One structured loop inside a helper: its header, its merge block, and the blocks inside it (excluding the merge block).
+priv struct LoopInfo {
+    header: u32
+    merge: u32
+    body: Set<u32>
+}
+
+/// Rewriting state for an early return inside one or more loops of a helper call.
+priv struct LoopReturn {
+    bool_ty: u32
+    true_id: u32
+    false_id: u32
+    ret_flag: u32
+    ret_val: Option<(u32, u32)>
+    /// Each original block inside a loop -> its immediately enclosing loop's original merge block.
+    enclosing: Map<u32, u32>
+    /// Each guarded original merge block -> `(guard_label, pass_label)`.
+    guards: Map<u32, (u32, u32)>
+    /// Each guarded original merge block -> blocks inside that loop (excluding the merge block).
+    inside: Map<u32, Set<u32>>
+    /// Each guarded original merge block -> extra renamed/guard predecessor labels branching to `guard_label`.
+    extra_preds: Map<u32, Vec<u32>>
+    /// Original result IDs defined inside a guarded loop and used outside that loop -> `(var_id, ty_id, def_block)`.
+    live_out_vars: Map<u32, (u32, u32, u32)>
+    /// `(var_id, ty_id)` list in deterministic order for zero-initialization at callee entry.
+    live_out_init: Vec<(u32, u32)>
+    /// Each guarded original merge block -> `(orig_id, loaded_id, var_id, ty_id)` to `OpLoad` after its PHIs.
+    merge_loads: Map<u32, Vec<(u32, u32, u32, u32)>>
+    /// Key `(merge_block << 32) | orig_id` -> `loaded_id` emitted at `merge_block`.
+    loaded_at: Map<u64, u32>
+}
+
+/// What is written, beside the module that it comes from.
+priv struct Inliner {
+    next: u32
+    /// The blocks of the entry point.
+    code: Vec<u32> = []
+    /// The variables of all functions, which stand at the head of the first block.
+    locals: Vec<u32> = []
+    declared: Vec<u32> = []
+    decorated: Vec<u32> = []
+    /// Types and constants added while inlining, by their words behind the result id.
+    made: Vec<(Vec<u32>, u32)> = []
+    /// By type its zero.
+    zeros: Map<u32, u32> = Map.new()
+    /// By value the places of its decorations.
+    decorations: Map<u32, Vec<u64>> = Map.new()
+}
+
+/// Inlines all helper functions that the entry point calls, and drops them.
+fn Spirv.inline_helpers(move spirv: Spirv) -> Spirv fails { ShaderFault } {
+    let count: u64 = 0
+    for i in spirv.code..spirv.count() { if spirv.opcode(i) == FUNCTION { count += 1 } }
+    if count <= 1 { return spirv }
+    let entry: Option<u32> = .None
+    for i in 0..spirv.code {
+        if spirv.opcode(i) != ENTRY_POINT { continue }
+        if entry is .Some(_) { fail ShaderFault { why: "a stage has more than one entry point" } }
+        entry = .Some(spirv.at(i)[2])
+    }
+    let .Some(root) = entry else { fail ShaderFault { why: "a stage has no entry point" } }
+    let helpers = spirv.helpers()?
+    if !helpers.contains(root) { fail ShaderFault { why: "the entry point function has no body" } }
+    let (open, seen): (Set<u32>, Set<u32>) = (Set.new(), Set.new())
+    check_acyclic(root, spirv, helpers, mut open, mut seen)?
+
+    let inliner = Inliner { next: spirv.words[3] }
+    for i in 0..spirv.code {
+        let words = spirv.at(i)
+        match words[0] & 0xffff {
+            DECORATE => {
+                let places = inliner.decorations.remove(words[1]) ?? []
+                places.push(i)
+                inliner.decorations.insert(words[1], places)
+            }
+            NULL => if !inliner.zeros.contains(words[1]) { inliner.zeros.insert(words[1], words[2]) }
+            _ => ()
+        }
+    }
+    let _ = inliner.write(spirv, helpers, root, Map.new(), .None, .None)?
+    inliner.assembled(spirv, helpers, root)?
+}
+
+/// The functions that have a body, by their ids.
+priv fn Spirv.helpers(spirv: Spirv) -> Map<u32, Helper> fails { ShaderFault } {
+    let all: Map<u32, Helper> = Map.new()
+    let i = spirv.code
+    while i < spirv.count() {
+        if spirv.opcode(i) != FUNCTION {
+            i += 1
+            continue
+        }
+        let own = Helper { head: i, body: i + 1, end: 0, params: [], returns_early: false, loops: false }
+        while own.body < spirv.count() && spirv.opcode(own.body) == PARAMETER {
+            own.params.push(spirv.at(own.body)[2])
+            own.body += 1
+        }
+        own.end = own.body
+        while own.end < spirv.count() && spirv.opcode(own.end) != FUNCTION_END {
+            let op = spirv.opcode(own.end)
+            if op == LOOP { own.loops = true }
+            let is_last = own.end + 1 < spirv.count() && spirv.opcode(own.end + 1) == FUNCTION_END
+            if (op == RETURN || op == RETURN_VALUE) && !is_last { own.returns_early = true }
+            own.end += 1
+        }
+        if own.end == spirv.count() { fail ShaderFault { why: "a function of the compiled shader has no end" } }
+        i = own.end + 1
+        if own.body < own.end && spirv.opcode(own.body) == LABEL { all.insert(spirv.at(own.head)[2], own) }
+    }
+    all
+}
+
+priv fn check_acyclic(id: u32, spirv: Spirv, helpers: Map<u32, Helper>, mut open: Set<u32>, mut seen: Set<u32>) fails { ShaderFault } {
+    if seen.contains(id) { return }
+    if !open.insert(id) { fail ShaderFault { why: "a stage calls a function recursively" } }
+    if helpers.get_view(id) is .Some(own) { for i in own.body..own.end { if spirv.opcode(i) == CALL { check_acyclic(spirv.at(i)[3], spirv, helpers, mut open, mut seen)? } } }
+    let _ = open.remove(id)
+    let _ = seen.insert(id)
+}
+
+/// Writes the blocks of a function under the names that `names` gives its values. `leave`: where the call goes on, none for the entry point.
+/// Answers what it returns, each with the block that it returns from.
+priv fn Inliner.write(mut inliner: Inliner, spirv: Spirv, helpers: Map<u32, Helper>, id: u32, names: Map<u32, u32>, leave: Option<u32>, loop_ret: Option<LoopReturn>) -> Vec<(u32, u32)> fails { ShaderFault } {
+    let .Some(own) = helpers.get_view(id) else { fail ShaderFault { why: "a stage calls an unknown function" } }
+    let returned: Vec<(u32, u32)> = []
+    // By block the one in which it ends when something was called in it, and where the choices by block stand that have to know.
+    let ends: Map<u32, u32> = Map.new()
+    let phis: Vec<u64> = []
+    // The original block, the renamed block at hand, the one that is being written, and its `OpLoopMerge`.
+    let (orig_block, block, now): (u32, u32, u32) = (0, 0, 0)
+    let merge: Option<u64> = .None
+    let skip_until: u64 = 0
+    let pending_phi_stores: Vec<(u32, u32)> = []
+    for i in own.body..own.end {
+        if i < skip_until { continue }
+        let words = spirv.at(i)
+        let cur_op = words[0] & 0xffff
+        if cur_op != LABEL && cur_op != PHI && !pending_phi_stores.is_empty() {
+            for (var_id, val_id) in pending_phi_stores { put(mut inliner.code, STORE, [var_id, val_id]) }
+            pending_phi_stores.clear()
+        }
+        match cur_op {
+            LABEL => {
+                pending_phi_stores.clear()
+                orig_block = words[1]
+                block = named(names, orig_block)
+                now = block
+                merge = spirv.merge_of(i, own.end)
+                if loop_ret is .Some(lr) && lr.guards.lookup(orig_block) is .Some((guard_id, pass_id)) {
+                    let phi_end = i + 1
+                    while phi_end < own.end && spirv.opcode(phi_end) == PHI { phi_end += 1 }
+                    let lifted: Map<u64, u32> = Map.new()
+                    put(mut inliner.code, LABEL, [guard_id])
+                    for k in i + 1..phi_end {
+                        let pw = spirv.at(k)
+                        let has_inside = false
+                        let p: u64 = 4
+                        while p < pw.len() {
+                            if is_inside_loop(lr, orig_block, pw[p]) { has_inside = true }
+                            p += 2
+                        }
+                        if !has_inside { continue }
+                        let tmp = inliner.new_name()?
+                        let gphi: Vec<u32> = [pw[1], tmp]
+                        let q: u64 = 3
+                        while q + 1 < pw.len() {
+                            if is_inside_loop(lr, orig_block, pw[q + 1]) {
+                                gphi.push(resolve_val(names, pw[q], pw[q + 1], loop_ret))
+                                gphi.push(named(names, pw[q + 1]))
+                            }
+                            q += 2
+                        }
+                        if lr.extra_preds.get_view(orig_block) is .Some(extras) {
+                            let z = inliner.zero(pw[1])?
+                            for eidx in 0..extras.len() {
+                                gphi.push(z)
+                                gphi.push(extras[eidx])
+                            }
+                        }
+                        phis.push(inliner.code.len())
+                        put(mut inliner.code, PHI, gphi)
+                        lifted.insert(k, tmp)
+                    }
+                    let exit_target = match lr.enclosing.lookup(orig_block) {
+                        .Some(outer_m) => match lr.guards.lookup(outer_m) {
+                            .Some((og, _)) => og
+                            .None => leave ?? 0
+                        }
+                        .None => leave ?? 0
+                    }
+                    let did = inliner.new_name()?
+                    put(mut inliner.code, LOAD, [lr.bool_ty, did, lr.ret_flag])
+                    put(mut inliner.code, CHOICE, [pass_id, 0])
+                    put(mut inliner.code, BRANCH_IF, [did, exit_target, pass_id])
+                    put(mut inliner.code, LABEL, [pass_id])
+                    put(mut inliner.code, BRANCH, [block])
+                    put(mut inliner.code, LABEL, [block])
+                    for k in i + 1..phi_end {
+                        let pw = spirv.at(k)
+                        if lifted.lookup(k) is .Some(tmp) {
+                            let mphi: Vec<u32> = [pw[1], named(names, pw[2]), tmp, pass_id]
+                            let q: u64 = 3
+                            while q + 1 < pw.len() {
+                                if !is_inside_loop(lr, orig_block, pw[q + 1]) {
+                                    mphi.push(resolve_val(names, pw[q], pw[q + 1], loop_ret))
+                                    mphi.push(named(names, pw[q + 1]))
+                                }
+                                q += 2
+                            }
+                            phis.push(inliner.code.len())
+                            put(mut inliner.code, PHI, mphi)
+                        } else {
+                            phis.push(inliner.code.len())
+                            put_renamed_in(mut inliner.code, pw, names, orig_block, loop_ret)
+                        }
+                        if lr.live_out_vars.lookup(pw[2]) is .Some((var_id, _, _)) {
+                            pending_phi_stores.push((var_id, named(names, pw[2])))
+                        }
+                    }
+                    if !pending_phi_stores.is_empty() {
+                        for (var_id, val_id) in pending_phi_stores { put(mut inliner.code, STORE, [var_id, val_id]) }
+                        pending_phi_stores.clear()
+                    }
+                    if lr.merge_loads.get_view(orig_block) is .Some(loads) {
+                        for lidx in 0..loads.len() {
+                            let (_, loaded_id, var_id, ty_id) = loads[lidx]
+                            put(mut inliner.code, LOAD, [ty_id, loaded_id, var_id])
+                        }
+                    }
+                    skip_until = phi_end
+                } else {
+                    put(mut inliner.code, LABEL, [block])
+                }
+                if i == own.body && leave is .Some(_) {
+                    inliner.begin_locals(spirv, own.body, own.end, names)?
+                    if loop_ret is .Some(lr) {
+                        put(mut inliner.code, STORE, [lr.ret_flag, lr.false_id])
+                        if lr.ret_val is .Some((rv, ret_ty)) {
+                            let z = inliner.zero(ret_ty)?
+                            put(mut inliner.code, STORE, [rv, z])
+                        }
+                        for (var_id, ty_id) in lr.live_out_init {
+                            let z = inliner.zero(ty_id)?
+                            put(mut inliner.code, STORE, [var_id, z])
+                        }
+                    }
+                }
+            }
+            VARIABLE => if leave is .None { for word in words { inliner.locals.push(word) } } else { put(mut inliner.locals, VARIABLE, [words[1], named(names, words[2]), IN_FUNCTION]) }
+            CALL => {
+                // A loop's head has to say so before it goes anywhere.
+                if merge is .Some(at) {
+                    if named(names, spirv.at(at)[2]) == block { fail ShaderFault { why: "a single-block loop header calls a helper function" } }
+                    put_renamed_in(mut inliner.code, spirv.at(at), names, orig_block, loop_ret)
+                    merge = .None
+                }
+                now = inliner.call(spirv, helpers, words, names, orig_block, loop_ret)?
+                ends.insert(block, now)
+                if loop_ret is .Some(lr) && lr.live_out_vars.lookup(words[2]) is .Some((var_id, _, _)) {
+                    put(mut inliner.code, STORE, [var_id, named(names, words[2])])
+                }
+            }
+            // One that is not kept was written before the block's first call.
+            LOOP => if merge is .Some(_) { put_renamed_in(mut inliner.code, words, names, orig_block, loop_ret) }
+            RETURN | RETURN_VALUE => if leave is .Some(after) {
+                let val = if words.len() > 1 { resolve_val(names, words[1], orig_block, loop_ret) } else { 0 }
+                returned.push((val, now))
+                if loop_ret is .Some(lr) {
+                    if lr.ret_val is .Some((rv, _)) { put(mut inliner.code, STORE, [rv, val]) }
+                    if lr.enclosing.lookup(orig_block) is .Some(m) && lr.guards.lookup(m) is .Some((guard_id, _)) {
+                        put(mut inliner.code, STORE, [lr.ret_flag, lr.true_id])
+                        put(mut inliner.code, BRANCH, [guard_id])
+                    } else {
+                        put(mut inliner.code, BRANCH, [after])
+                    }
+                } else {
+                    put(mut inliner.code, BRANCH, [after])
+                }
+            } else { put_renamed(mut inliner.code, words, names) }
+            op => {
+                if op == PHI { phis.push(inliner.code.len()) }
+                put_renamed_in(mut inliner.code, words, names, orig_block, loop_ret)
+                if loop_ret is .Some(lr) && result_at(op) == 2 && words.len() >= 3 && lr.live_out_vars.lookup(words[2]) is .Some((var_id, _, _)) {
+                    if op == PHI {
+                        pending_phi_stores.push((var_id, named(names, words[2])))
+                    } else {
+                        put(mut inliner.code, STORE, [var_id, named(names, words[2])])
+                    }
+                }
+            }
+        }
+    }
+    for at in phis {
+        let place = at + 4
+        while place < at + (inliner.code[at] >> 16).to_u64() {
+            inliner.code[place] = named(ends, inliner.code[place])
+            place += 2
+        }
+    }
+    returned
+}
+
+priv fn is_inside_loop(lr: LoopReturn, merge_block: u32, orig_block: u32) -> bool {
+    if lr.inside.get_view(merge_block) is .Some(body) { body.contains(orig_block) } else { false }
+}
+
+priv fn is_storable_type(spirv: Spirv, ty: u32) -> bool {
+    let op = spirv.made_by(ty)
+    op != VOID && op != TYPE_POINTER && op != TYPE_IMAGE && op != TYPE_SAMPLER && op != INLINE_SAMPLED_IMAGE && op != TYPE_RUNTIME_ARRAY && op != INLINE_TYPE_FUNCTION
+}
+
+priv fn outermost_crossed(enclosing: Map<u32, u32>, guards: Map<u32, (u32, u32)>, inside: Map<u32, Set<u32>>, def_block: u32, use_block: u32) -> Option<u32> {
+    let out: Option<u32> = .None
+    let cur_m = enclosing.lookup(def_block)
+    while cur_m is .Some(m) {
+        if guards.contains(m) && !(inside.get_view(m) is .Some(body) && body.contains(use_block)) {
+            out = .Some(m)
+        }
+        cur_m = enclosing.lookup(m)
+    }
+    out
+}
+
+priv fn resolve_val(names: Map<u32, u32>, orig_id: u32, use_block: u32, loop_ret: Option<LoopReturn>) -> u32 {
+    if loop_ret is .Some(lr) && lr.live_out_vars.lookup(orig_id) is .Some((_, _, def_block)) {
+        if outermost_crossed(lr.enclosing, lr.guards, lr.inside, def_block, use_block) is .Some(m) {
+            let key = (m.to_u64() << 32) | orig_id.to_u64()
+            if lr.loaded_at.lookup(key) is .Some(loaded_id) { return loaded_id }
+        }
+    }
+    named(names, orig_id)
+}
+
+/// Builds loop-return rewriting tables if `callee` has any `RETURN`/`RETURN_VALUE` inside a loop.
+priv fn Inliner.plan_loop_return(mut inliner: Inliner, spirv: Spirv, callee: Helper, own: Map<u32, u32>, ret_ty: u32) -> Option<LoopReturn> fails { ShaderFault } {
+    if !callee.loops { return .None }
+    let blocks: Vec<u32> = []
+    let succs: Map<u32, Vec<u32>> = Map.new()
+    let loops: Vec<LoopInfo> = []
+    let returns: Vec<u32> = []
+    let cur: u32 = 0
+    for i in callee.body..callee.end {
+        let words = spirv.at(i)
+        match words[0] & 0xffff {
+            LABEL => {
+                cur = words[1]
+                blocks.push(cur)
+            }
+            LOOP => loops.push(LoopInfo { header: cur, merge: words[1], body: Set.new() })
+            BRANCH => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[1])
+                succs.insert(cur, s)
+            }
+            BRANCH_IF => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[2])
+                s.push(words[3])
+                succs.insert(cur, s)
+            }
+            SWITCH => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[2])
+                let k: u64 = 4
+                while k < words.len() {
+                    s.push(words[k])
+                    k += 2
+                }
+                succs.insert(cur, s)
+            }
+            RETURN | RETURN_VALUE => returns.push(cur)
+            _ => ()
+        }
+    }
+    for idx in 0..loops.len() {
+        let header = loops[idx].header
+        let merge = loops[idx].merge
+        let body: Set<u32> = Set.new()
+        let stack: Vec<u32> = [header]
+        while !stack.is_empty() {
+            let b = stack.pop() catch { std.NotFound {} => break }
+            if b == merge || !body.insert(b) { continue }
+            if succs.get_view(b) is .Some(nexts) {
+                for nidx in 0..nexts.len() {
+                    let n = nexts[nidx]
+                    if n != merge && !body.contains(n) { stack.push(n) }
+                }
+            }
+        }
+        loops[idx].body = move body
+    }
+    // Sort innermost-first (smallest loop body first).
+    let a: u64 = 1
+    while a < loops.len() {
+        let j = a
+        while j > 0 && loops[j].body.len() < loops[j - 1].body.len() {
+            let tmp = LoopInfo { header: loops[j].header, merge: loops[j].merge, body: loops[j].body.clone() }
+            loops[j] = LoopInfo { header: loops[j - 1].header, merge: loops[j - 1].merge, body: loops[j - 1].body.clone() }
+            loops[j - 1] = move tmp
+            j -= 1
+        }
+        a += 1
+    }
+    let enclosing: Map<u32, u32> = Map.new()
+    for b in blocks {
+        for idx in 0..loops.len() {
+            if loops[idx].body.contains(b) {
+                enclosing.insert(b, loops[idx].merge)
+                break
+            }
+        }
+    }
+    let any_in_loop = false
+    for r in returns { if enclosing.contains(r) { any_in_loop = true } }
+    if !any_in_loop { return .None }
+
+    let guards: Map<u32, (u32, u32)> = Map.new()
+    let guarded_order: Vec<u32> = []
+    for r in returns {
+        let cur_m = enclosing.lookup(r)
+        while cur_m is .Some(m) {
+            if !guards.contains(m) {
+                let g = inliner.new_name()?
+                let p = inliner.new_name()?
+                guards.insert(m, (g, p))
+                guarded_order.push(m)
+            }
+            cur_m = enclosing.lookup(m)
+        }
+    }
+    let inside: Map<u32, Set<u32>> = Map.new()
+    for idx in 0..loops.len() {
+        let m = loops[idx].merge
+        if guards.contains(m) { inside.insert(m, loops[idx].body.clone()) }
+    }
+    let extra_preds: Map<u32, Vec<u32>> = Map.new()
+    for r in returns {
+        if enclosing.lookup(r) is .Some(m) {
+            let ep = extra_preds.remove(m) ?? []
+            ep.push(named(own, r))
+            extra_preds.insert(m, ep)
+        }
+    }
+    for m in guarded_order {
+        if enclosing.lookup(m) is .Some(outer_m) && guards.lookup(m) is .Some((g, _)) {
+            let ep = extra_preds.remove(outer_m) ?? []
+            ep.push(g)
+            extra_preds.insert(outer_m, ep)
+        }
+    }
+
+    let bool_ty = inliner.declare(spirv, [TYPE_BOOL])?
+    let true_id = inliner.declare(spirv, [CONSTANT_TRUE, bool_ty])?
+    let false_id = inliner.declare(spirv, [CONSTANT_FALSE, bool_ty])?
+    let ptr_bool = inliner.declare(spirv, [TYPE_POINTER, IN_FUNCTION, bool_ty])?
+    let ret_flag = inliner.new_name()?
+    put(mut inliner.locals, VARIABLE, [ptr_bool, ret_flag, IN_FUNCTION])
+    let ret_val: Option<(u32, u32)> = if spirv.made_by(ret_ty) != VOID {
+        let ptr_ret = inliner.declare(spirv, [TYPE_POINTER, IN_FUNCTION, ret_ty])?
+        let rv = inliner.new_name()?
+        put(mut inliner.locals, VARIABLE, [ptr_ret, rv, IN_FUNCTION])
+        .Some((rv, ret_ty))
+    } else { .None }
+
+    // Lift any SSA value defined inside a guarded loop and used outside that loop (without a merge OpPhi)
+    // through a Function local variable so early-return guard paths preserve SPIR-V SSA dominance.
+    let def_of: Map<u32, (u32, u32)> = Map.new()
+    let uses: Vec<(u32, u32)> = []
+    let scan_b: u32 = 0
+    for i in callee.body..callee.end {
+        let words = spirv.at(i)
+        let op = words[0] & 0xffff
+        if op == LABEL {
+            scan_b = words[1]
+            continue
+        }
+        if op != VARIABLE && op != FUNCTION && op != PARAMETER && result_at(op) == 2 && words.len() >= 3 {
+            def_of.insert(words[2], (scan_b, words[1]))
+        }
+        if op == PHI {
+            let k: u64 = 3
+            while k + 1 < words.len() {
+                uses.push((words[k], words[k + 1]))
+                k += 2
+            }
+        } else {
+            for k in 1..words.len() {
+                if is_read(op, k) { uses.push((words[k], scan_b)) }
+            }
+        }
+    }
+    let live_out_vars: Map<u32, (u32, u32, u32)> = Map.new()
+    let live_out_init: Vec<(u32, u32)> = []
+    let merge_loads: Map<u32, Vec<(u32, u32, u32, u32)>> = Map.new()
+    let loaded_at: Map<u64, u32> = Map.new()
+    for (orig_val, use_b) in uses {
+        let .Some((def_b, ty_id)) = def_of.lookup(orig_val) else { continue }
+        let .Some(merge_m) = outermost_crossed(enclosing, guards, inside, def_b, use_b) else { continue }
+        let var_id = match live_out_vars.lookup(orig_val) {
+            .Some((vid, _, _)) => vid
+            .None => {
+                if !is_storable_type(spirv, ty_id) {
+                    fail ShaderFault { why: "a helper function with an early return in a loop exports a non-storable value" }
+                }
+                let ptr_ty = inliner.declare(spirv, [TYPE_POINTER, IN_FUNCTION, ty_id])?
+                let vid = inliner.new_name()?
+                put(mut inliner.locals, VARIABLE, [ptr_ty, vid, IN_FUNCTION])
+                live_out_vars.insert(orig_val, (vid, ty_id, def_b))
+                live_out_init.push((vid, ty_id))
+                vid
+            }
+        }
+        let key = (merge_m.to_u64() << 32) | orig_val.to_u64()
+        if !loaded_at.contains(key) {
+            let lid = inliner.new_name()?
+            loaded_at.insert(key, lid)
+            let list = merge_loads.remove(merge_m) ?? []
+            list.push((orig_val, lid, var_id, ty_id))
+            merge_loads.insert(merge_m, list)
+        }
+    }
+
+    .Some(LoopReturn { bool_ty, true_id, false_id, ret_flag, ret_val, enclosing, guards, inside, extra_preds, live_out_vars, live_out_init, merge_loads, loaded_at })
+}
+
+/// The `OpLoopMerge` of the block that begins at `i`.
+priv fn Spirv.merge_of(spirv: Spirv, i: u64, end: u64) -> Option<u64> {
+    for at in i + 1..end {
+        let op = spirv.opcode(at)
+        if op == LOOP { return .Some(at) }
+        if op == LABEL || is_terminator(op) { break }
+    }
+    .None
+}
+
+/// Writes a call, and answers the block behind it.
+priv fn Inliner.call(mut inliner: Inliner, spirv: Spirv, helpers: Map<u32, Helper>, words: [u32], names: Map<u32, u32>, orig_block: u32, caller_loop_ret: Option<LoopReturn>) -> u32 fails { ShaderFault } {
+    let .Some(callee) = helpers.get_view(words[3]) else { fail ShaderFault { why: "a stage calls an unknown function" } }
+    if callee.params.len() + 4 != words.len() { fail ShaderFault { why: "a stage calls a function without a matching body" } }
+    let own: Map<u32, u32> = Map.new()
+    for at in 0..callee.params.len() { own.insert(callee.params[at], resolve_val(names, words[4 + at], orig_block, caller_loop_ret)) }
+    for i in callee.body..callee.end {
+        let place = result_at(spirv.opcode(i))
+        let inside = spirv.at(i)
+        if place != 0 && place < inside.len() { own.insert(inside[place], inliner.copy_name(spirv, inside[place])?) }
+    }
+    let loop_ret = inliner.plan_loop_return(spirv, callee, own, words[1])?
+    let uses_ret_var = loop_ret is .Some(_)
+    let ret_val_id: Option<u32> = match loop_ret {
+        .Some(lr) => match lr.ret_val {
+            .Some((rv, _)) => .Some(rv)
+            .None => .None
+        }
+        .None => .None
+    }
+    let after = inliner.new_name()?
+    let first = named(own, spirv.at(callee.body)[1])
+    // Out of the middle of it leads only the way out of a loop, so it stands in one that never goes round.
+    let around: Option<(u32, u32)> = if callee.returns_early || uses_ret_var { .Some((inliner.new_name()?, inliner.new_name()?)) } else { .None }
+    if around is .Some((head, back)) {
+        put(mut inliner.code, BRANCH, [head])
+        put(mut inliner.code, LABEL, [head])
+        put(mut inliner.code, LOOP, [after, back, 0])
+    }
+    put(mut inliner.code, BRANCH, [first])
+    let returned = inliner.write(spirv, helpers, words[3], own, .Some(after), loop_ret)?
+    if around is .Some((head, back)) {
+        put(mut inliner.code, LABEL, [back])
+        put(mut inliner.code, BRANCH, [head])
+    }
+    if returned.is_empty() { fail ShaderFault { why: "a helper function never returns" } }
+    put(mut inliner.code, LABEL, [after])
+    if spirv.made_by(words[1]) != VOID {
+        if ret_val_id is .Some(rv) {
+            put(mut inliner.code, LOAD, [words[1], named(names, words[2]), rv])
+        } else {
+            let phi: Vec<u32> = [words[1], named(names, words[2])]
+            for (value, block) in returned {
+                phi.push(value)
+                phi.push(block)
+            }
+            put(mut inliner.code, PHI, phi)
+        }
+    }
+    after
+}
+
+/// A variable that gets nothing at first holds anything in the game, too, which no shader may rely on. Here it lives for the whole stage, so it
+/// begins at zero in each call: a call in a loop would else find what the one before left.
+priv fn Inliner.begin_locals(mut inliner: Inliner, spirv: Spirv, body: u64, end: u64, names: Map<u32, u32>) fails { ShaderFault } {
+    for i in body..end {
+        if spirv.opcode(i) != VARIABLE { continue }
+        let words = spirv.at(i)
+        let first = if words.len() > 4 { named(names, words[4]) } else { inliner.zero(spirv.pointee(words[1]))? }
+        put(mut inliner.code, STORE, [named(names, words[2]), first])
+    }
+}
+
+/// The module with the entry point alone.
+priv fn Inliner.assembled(inliner: Inliner, spirv: Spirv, helpers: Map<u32, Helper>, root: u32) -> Spirv fails { ShaderFault } {
+    let gone: Set<u32> = Set.new()
+    helpers.for_each { id, own =>
+        if id == root { return }
+        for i in own.head..own.end {
+            let place = result_at(spirv.opcode(i))
+            if place != 0 && place < spirv.at(i).len() { let _ = gone.insert(spirv.at(i)[place]) }
+        }
+        let _ = gone.insert(id)
+        for one in own.params { let _ = gone.insert(one) }
+    }
+    let out: Vec<u32> = Vec.with_capacity(spirv.words.len() + inliner.code.len() + inliner.locals.len() + inliner.declared.len() + inliner.decorated.len())
+    for word in spirv.words.view_of()[..HEADER] { out.push(word) }
+    out[3] = inliner.next
+    let in_types = false
+    for i in 0..spirv.code {
+        let words = spirv.at(i)
+        let op = words[0] & 0xffff
+        if !in_types && !is_heading(op) {
+            in_types = true
+            for word in inliner.decorated { out.push(word) }
+        }
+        if (op == NAME || op == MEMBER_NAME || op == DECORATE || op == MEMBER_DECORATE) && words.len() >= 2 && gone.contains(words[1]) { continue }
+        for word in words { out.push(word) }
+    }
+    for word in inliner.declared { out.push(word) }
+    let .Some(own) = helpers.get_view(root) else { fail ShaderFault { why: "the entry point function has no body" } }
+    for i in own.head..own.body { for word in spirv.at(i) { out.push(word) } }
+    // The label of the first block, and behind it the variables.
+    for word in inliner.code.view_of()[..2] { out.push(word) }
+    for word in inliner.locals { out.push(word) }
+    for word in inliner.code.view_of()[2..] { out.push(word) }
+    put(mut out, FUNCTION_END, [])
+    Spirv.of(move out)?
+}
+
+priv fn Inliner.new_name(mut inliner: Inliner) -> u32 fails { ShaderFault } {
+    if inliner.next >= MOST_IDS { fail ShaderFault { why: "the shader's helper functions written out number more values than SPIR-V has" } }
+    inliner.next += 1
+    inliner.next - 1
+}
+
+/// A new name for a value, which is decorated as that one is.
+priv fn Inliner.copy_name(mut inliner: Inliner, spirv: Spirv, id: u32) -> u32 fails { ShaderFault } {
+    let name = inliner.new_name()?
+    if inliner.decorations.get_view(id) is .Some(places) {
+        for one in 0..places.len() {
+            let words = spirv.at(places[one])
+            for at in 0..words.len() { inliner.decorated.push(if at == 1 { name } else { words[at] }) }
+        }
+    }
+    name
+}
+
+priv fn Inliner.declare(mut inliner: Inliner, spirv: Spirv, words: [u32]) -> u32 fails { ShaderFault } {
+    let is_constant = words[0] >= CONSTANT_TRUE
+    let before: u64 = if is_constant { 2 } else { 1 }
+    for one in inliner.made { if one.0.view_of() == words { return one.1 } }
+    for i in 0..spirv.code {
+        let own = spirv.at(i)
+        if own[0] & 0xffff != words[0] || own.len() != words.len() + 1 { continue }
+        if own[1..before] == words[1..before] && own[before + 1..] == words[before..] { return own[before] }
+    }
+    let id = inliner.new_name()?
+    let operands = words[1..before].to_vec()
+    operands.push(id)
+    for word in words[before..] { operands.push(word) }
+    put(mut inliner.declared, words[0], operands)
+    inliner.made.push((words.to_vec(), id))
+    id
+}
+
+priv fn Inliner.zero(mut inliner: Inliner, ty: u32) -> u32 fails { ShaderFault } {
+    if inliner.zeros.lookup(ty) is .Some(id) { return id }
+    let id = inliner.new_name()?
+    put(mut inliner.declared, NULL, [ty, id])
+    inliner.zeros.insert(ty, id)
+    id
+}
+
+priv fn named(names: Map<u32, u32>, id: u32) -> u32 { names.lookup(id) ?? id }
+
+priv fn is_branch_target(op: u32, at: u64) -> bool {
+    match op {
+        LOOP => at == 1
+        BRANCH => at == 1
+        BRANCH_IF => at == 2 || at == 3
+        SWITCH => at == 2 || at >= 4 && at % 2 == 0
+        _ => false
+    }
+}
+
+priv fn put_renamed(mut out: Vec<u32>, words: [u32], names: Map<u32, u32>) {
+    let op = words[0] & 0xffff
+    out.push(words[0])
+    for k in 1..words.len() { out.push(if k == result_at(op) || is_read(op, k) || is_label_operand(op, k) { named(names, words[k]) } else { words[k] }) }
+}
+
+priv fn put_renamed_in(mut out: Vec<u32>, words: [u32], names: Map<u32, u32>, orig_block: u32, loop_ret: Option<LoopReturn>) {
+    let op = words[0] & 0xffff
+    out.push(words[0])
+    for k in 1..words.len() {
+        if loop_ret is .Some(lr) && is_branch_target(op, k) && is_inside_loop(lr, words[k], orig_block) && lr.guards.lookup(words[k]) is .Some((guard_id, _)) {
+            out.push(guard_id)
+        } else if op == PHI && is_read(op, k) && k + 1 < words.len() {
+            out.push(resolve_val(names, words[k], words[k + 1], loop_ret))
+        } else if is_read(op, k) {
+            out.push(resolve_val(names, words[k], orig_block, loop_ret))
+        } else if k == result_at(op) || is_label_operand(op, k) {
+            out.push(named(names, words[k]))
+        } else {
+            out.push(words[k])
+        }
+    }
+}
+
+priv fn is_terminator(op: u32) -> bool { op == BRANCH || op == BRANCH_IF || op == SWITCH || op == KILL || op == RETURN || op == RETURN_VALUE || op == UNREACHABLE }
+
+priv fn is_label_operand(op: u32, at: u64) -> bool {
+    match op {
+        BRANCH => at == 1
+        BRANCH_IF => at == 2 || at == 3
+        SWITCH => at == 2 || at >= 4 && at % 2 == 0
+        LOOP => at == 1 || at == 2
+        CHOICE => at == 1
+        PHI => at >= 4 && at % 2 == 0
+        _ => false
+    }
+}
+

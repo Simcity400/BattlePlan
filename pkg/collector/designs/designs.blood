@@ -1,0 +1,47 @@
+/// What divisions, headquarters and ships are made by, and what becomes of their equipment: 12 tables, a folder for each subject.
+///
+/// | Folder | Tables | When they are read |
+/// |---|---|---|
+/// | `subunits` | the battalions a country may use, with its own versions of them, and what unlocks and improves them (5) | two of them every hour, three once a day at 22 |
+/// | `templates` | the templates of divisions, how they look, and what each country has chosen for its garrisons and headquarters (3) | every hour what a hook has touched |
+/// | `groups` | the armies: their commanders' numbers and the headquarters they raise (1) | every hour |
+/// | `ships` | what each ship looks like and can bear (1) | every hour what a hook has touched |
+/// | `losses` | equipment that was destroyed, and divisions that are gone (2) | never read; the hooks tell it |
+///
+/// Each folder has one struct that K17 keeps from hour to hour, and all are used alike:
+///
+///     let templates = Templates.new()                           // when the recording is opened
+///     if !templates.walk(at, mut times) { .. }                  // behind the closed gate. False: a thread that helped has trapped, give up the capture
+///     let tables = templates.tell(at, stretch, mut times)       // the gate is open again
+///     let tables = templates.missed(at, stretch, why)           // in place of both, when the capture couldn't begin
+///     templates.settled()                                       // the frame with the tables is staged, and only then
+///     templates.forget()                                        // another world
+///
+/// Without `settled` the next `walk` reads once more what this one had read, so a frame that failed loses nothing and needs no `forget`. `templates.withheld.told()` names the tables that
+/// this build of the game withholds something from. `Subunits.walk` also wants the `stretch`, `Losses` has no `walk` and nothing to settle, `Groups.walk` is given the armies that K8 has read, asks nobody for help and answers nothing, and `Ships.walk` is given the ships that K14 has counted. The structs share
+/// nothing, so K17 may give each to a thread of its own.
+namespace collector.designs
+
+/// The watches of this unit, and about how many each hears of between two looks. They grow by themselves.
+priv fn watches() -> [(collector.timing.Watch, u64); 6] { [
+    (subunits.LOCAL_SUBUNITS, 1024)
+    (subunits.EQUIPMENT_CONTENT, 64)
+    (templates.TEMPLATES, 8192)
+    (templates.HEADQUARTERS, 4096)
+    (ships.SHIP_PARTS, 16384)
+    (ships.REGION_WEATHER, 1024)
+] }
+/// Once, from `collector.capture.open`: makes room for what this unit's hooks touch. Without it nobody vouches for a template or a ship, and all are read at every hour.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { for (watch, room) in watches() { watch.open(room)? } }
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking } { for (watch, _) in watches() { watch.close() } }
+
+/// Reads the jobs with the readers' crew: `door` is `read` for one of its threads. With nobody to help, and in a test, whose game no other thread can see, all are done right here. `.None` when a thread that helped has trapped.
+fn shared<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(door: std.ffi.CFn<fn(u64) -> u32>, move jobs: Vec<I>, read: (move I) -> O from {}) -> Option<Vec<O>> needs { collector.workers.Crews } {
+    if jobs.len() > 1 && collector.workers.Crew.Readers.report().threads > 0 { return collector.workers.Crew.Readers.map<I, O>(door, move jobs) }
+    let done: Vec<O> = Vec.with_capacity(jobs.len())
+    for job in move jobs { done.push(read(move job)) }
+    .Some(move done)
+}
+/// Notes that a table was read by a thread that helped. How long it took stands with the round's first table, for the times of two threads can't be added yet (K1: `TableTimes.add`).
+fn looked_at(mut times: collector.timing.TableTimes, table: record.tables.Table) needs { std.sys.Clock } { times.timed(table) { mut _more => () } }

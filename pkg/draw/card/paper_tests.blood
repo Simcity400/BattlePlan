@@ -1,0 +1,93 @@
+/// The painter without a card. That every kind of mark looks as on the card is `parity_d2 TAPE --paper`.
+namespace draw.card
+
+priv fn blue_green_red(rows: [u8], x: u64, y: u64) -> [u8; 3] { let at = (y * 100 + x) * 4; [rows[at], rows[at + 1], rows[at + 2]] }
+
+test "a picture without a card has its ground and its marks, paints only what is new, and takes another size" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = Store.open(card, .Bgra8Unorm)?
+        defer Store.close(move store)
+        let picture = Picture.open(card, store, 100, 70)?
+        defer Picture.close(move picture)
+        let sheet = draw.marks.Sheet.new()
+        let key = draw.marks.Key { bits: 7 }
+        sheet.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.rect(key.child(1u8), draw.marks.Rect.from_size(10.0, 20.0, 30.0, 40.0), draw.marks.RectStyle.filled(draw.marks.Rgba.from_hex(0x4080c0))) }
+        sheet.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        let id = store.add(Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 100.0, 70.0) })?
+        store.update(card, mut ring, mut frame, id, mut sheet, text)?
+        let with = Drawing { ground: GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)), glass: true, clock: 0.0 }
+        let steps = [Step.Sheet { id, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }]
+        let is_painted = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+        let rows = picture.rows()
+        let is_painted_again = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+        // Half of it shows, and the ground through it.
+        store.place(id, Placement { rect: draw.marks.Rect.from_size(50.0, 0.0, 50.0, 70.0), fade: 0.5 })
+        let is_moved = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+        let moved = picture.rows()
+        let nothing_waits = frame.send(mut card, mut ring)? is .None
+        assert is_painted && !is_painted_again && is_moved && nothing_waits && rows.len() == 100 * 70 * 4
+        assert blue_green_red(rows, 25, 40) == [0xc0, 0x80, 0x40] && blue_green_red(rows, 5, 5) == [0x30, 0x20, 0x10] && blue_green_red(rows, 40, 40) == [0x30, 0x20, 0x10] && blue_green_red(rows, 39, 59) == [0xc0, 0x80, 0x40]
+        assert blue_green_red(moved, 25, 40) == [0x30, 0x20, 0x10] && blue_green_red(moved, 75, 40) == [0x78, 0x50, 0x28]
+    }
+}
+
+test "Store.lend_art renders a full-size 1920x1080 target on paper without shrinking to LARGEST_ART" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = Store.open(card, .Bgra8Unorm)?
+        defer Store.close(move store)
+        let source = Picture.open(card, store, 1920, 1080)?
+        defer Picture.close(move source)
+        let pixels = Vec.filled(1920u64 * 1080 * 4, 0u8)
+        let at: u64 = 0
+        while at < pixels.len() {
+            pixels[at] = 0x20
+            pixels[at + 1] = 0x90
+            pixels[at + 2] = 0xe0
+            pixels[at + 3] = 0xff
+            at += 4
+        }
+        wgpu.Texels.of(source.target().texture).lay(pixels, 1920 * 4, wgpu.Extent { width: 1920, height: 1080 })
+        let art = draw.marks.ArtId { number: 1 }
+        store.lend_art(card, mut ring, mut frame, art, source.target())?
+        let picture = Picture.open(card, store, 100, 70)?
+        defer Picture.close(move picture)
+        let sheet = draw.marks.Sheet.new()
+        let key = draw.marks.Key { bits: 9 }
+        sheet.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.art(key.child(1u8), draw.marks.Rect.from_size(10.0, 10.0, 80.0, 50.0), art, 0.0, draw.marks.Rgba { bits: 0xffff_ffff }, 1.0, 0.0) }
+        sheet.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        let id = store.add(Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 100.0, 70.0) })?
+        store.update(card, mut ring, mut frame, id, mut sheet, text)?
+        let with = Drawing { ground: GroundLook.plain(draw.marks.Rgba.from_hex(0x000000)), glass: false, clock: 0.0 }
+        let steps = [Step.Sheet { id, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }]
+        assert picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+        let rows = picture.rows()
+        assert blue_green_red(rows, 50, 35) == [0x20, 0x90, 0xe0]
+        let bytes = store.bytes()
+        assert store.release_art([art]).is_empty() && store.bytes() == bytes
+        store.remove(id)
+        // A second preview can take over the same texture before the first dialog's sheets are gone.
+        let next = draw.marks.ArtId { number: 2 }
+        store.lend_art(card, mut ring, mut frame, next, source.target())?
+        assert store.release_art([art]) == [art] && store.bytes() == bytes
+        let (version, written) = (store.version, store.lent_written)
+        assert store.release_art([next]) == [next]
+        assert store.bytes() == bytes - 1920u64 * 1080 * 4
+        assert store.version > version && store.lent_written > written
+    }
+}

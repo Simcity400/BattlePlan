@@ -1,0 +1,2 @@
+zz_category = { icon = generic allowed = { always = yes } priority = 5 }
+zz_balance = { }

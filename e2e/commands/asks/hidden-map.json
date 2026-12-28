@@ -1,0 +1,43 @@
+{
+ "about": "A hidden session finishes the map of a real campaign: each picture that a command waits for is there with every border, a country is framed at the height that the game's own lens gives, a table without rows counts as a picture, and Settings names the player's folder that is used",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "1", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--timeout", "40"], "it.pictured is True"],
+  [["app", "playback", "--seek", "60760300", "--timeout", "60"]],
+  [["app", "settings", "--set", "map.diagnostics=on"]],
+  [["app", "show", "map", "--timeout", "40"], "it.pictured is True"],
+  [["app", "ui", "--role", "group", "--all", "--limit", "0"], "one(it.nodes, name='Campaign Map').actions == ['focus']"],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"], "so": [
+   "it.report.loaded is True", "far = it.report.warnings",
+   "any(line.startswith('Fog of war: 119409 map cells') for line in far)",
+   "any(line.startswith('Game and mod files') for line in far)",
+   "any(line.startswith('Field ArmyOrderPlans (geometry)') for line in far)",
+   "any(line.startswith('Field ArmyOrderPlans (presentation)') for line in far)",
+   "any(line.startswith('Battle plan: 1 orders') for line in far)",
+   "any(line.startswith('Combat UI: sprite F1 is unavailable') for line in far)"]},
+  [["app", "map", "--frame", "territory:GER", "--report", "--timeout", "20"], "it.pictured is True", "abs(it.camera.height - 259.0169) < 0.01 and it.camera.x == 3001.5 and it.camera.z == 1542.5"],
+  [["app", "shot", "--region", "500,300,500,350"], "framed = picture(it.path)", "framed.size == [450, 315]"],
+  [["app", "map", "--move", "2900,1300,150", "--report", "--timeout", "20"], "it.pictured is True"],
+  [["app", "shot", "--region", "500,300,500,350"], "moved = picture(it.path)", "moved.size == framed.size and moved != framed"],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"], "so": [
+   "it.report.loaded is True",
+   "all(line in it.report.warnings for line in far if line.startswith(('Field ArmyOrderPlans (', 'Game and mod files', 'Battle plan:', 'Combat UI: sprite ', 'Fog of war: ')))"]},
+  {"serve": "mcp", "words": ["--groups", "app,session"]},
+  {"tell": "mcp", "message": {"id": "sea", "method": "tools/call", "params": {"name": "app_hover", "arguments": {"session": "map", "target": "map:2900,1300"}}}},
+  {"answer": "mcp", "so": ["it.id == 'sea' and told.ok is True", "sea = told.result.tooltip", "sea.title == 'Control ratio: 0.00%'"]},
+  [["app", "hover", "map:2900,1250"], "it.tooltip.title == 'A Hills province in Constantine' and it.tooltip != sea"],
+  [["app", "hover", "map:2900,1300"], "it.tooltip == sea"],
+  {"close": "mcp"},
+  [["app", "show", "page:economy", "--timeout", "60"], "[own.body for own in it.page.widgets if own.title == 'Ships Produced'] == ['picture']"],
+  [["app", "show", "settings:folders", "--timeout", "30"]],
+  [["app", "ui", "--match", "In Use This Session", "--all"], "len(it.nodes) > 0"]
+ ]
+}

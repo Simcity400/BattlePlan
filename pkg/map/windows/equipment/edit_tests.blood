@@ -1,0 +1,61 @@
+/// An edit as the text that the app keeps, and what a click makes of it.
+namespace map.windows.equipment
+
+/// Something of everything, and the bytes that serde writes for it in the Rust app.
+priv fn whole_edit() -> Edit {
+    let edit = Edit {
+        pick: .Some(Pick { slot: "gun", category: .Some("guns") }), role: .Some(36), is_role_list_open: true, tried: .Some(Tried { slot: "gun", module: .Some("old_gun") }), menu: .Some(.Teams(.ByName)), model: .Some("")
+        picture: .Some(.Artwork(.File("gfx/a.dds"))), team: .Some(0), niche: .Some(2), shows_version: .Some(true), is_automatic: .Some(false), ..Edit.default()
+    }
+    edit.fit.insert("radio", .None)
+    edit.fit.insert("gun", .Some("big_gun"))
+    edit.levels.insert("armor", 3)
+    edit
+}
+priv const WHOLE: str = "{\"f\":{\"gun\":\"big_gun\",\"radio\":null},\"p\":{\"s\":\"gun\",\"c\":\"guns\"},\"l\":{\"armor\":3},\"r\":36,\"o\":true,\"h\":{\"s\":\"gun\",\"m\":\"old_gun\"},\"menu\":{\"Teams\":{\"sort\":false}},\"model\":\"\",\"picture\":{\"Artwork\":{\"Path\":\"gfx/a.dds\"}},\"team\":0,\"niche\":2,\"version\":true,\"automatic\":false}"
+
+test "an edit is written as the Rust app writes it, and read back as it was" {
+    assert whole_edit().text() == WHOLE && Edit.read(.Some(WHOLE))? == whole_edit()
+    assert Edit.default().text() == "{}" && Edit.read(.None)? == Edit.default() && Edit.read(.Some(""))? == Edit.default() && Edit.read(.Some("{}"))? == Edit.default()
+    let menus: [(Menu, str); 6] = [
+        (.Models, "\"Models\""), (.Pictures, "\"Pictures\""), (.Niches, "\"Niches\""), (.Teams(.Recorded), "{\"Teams\":{\"sort\":null}}"), (.Teams(.ByName), "{\"Teams\":{\"sort\":false}}"), (.Teams(.BySize), "{\"Teams\":{\"sort\":true}}")
+    ]
+    for (menu, words) in menus {
+        let text = Edit.default().with_menu(.Some(menu)).text()
+        assert text == "{\"menu\":$words}" && Edit.read(.Some(text))?.menu == .Some(menu)
+    }
+    let pictures: Vec<(ChosenPicture, str)> = [(.Automatic, "\"Automatic\""), (.Artwork(.Sprite("GFX_a\"b")), "{\"Artwork\":{\"Sprite\":\"GFX_a\\\"b\"}}")]
+    for (picture, words) in pictures {
+        let text = Edit { picture: .Some(picture.clone()), ..Edit.default() }.text()
+        assert text == "{\"picture\":$words}" && Edit.read(.Some(text))?.picture == .Some(picture.clone())
+    }
+}
+test "a damaged edit is refused with its text, and never taken for another one" {
+    for words in ["{", "{\"l\":{\"armor\":256}}", "{\"r\":-1}", "{\"p\":{\"c\":\"guns\"}}", "{\"menu\":\"Other\"}", "{\"menu\":\"Teams\"}", "{\"picture\":{\"Artwork\":{}}}", "{\"niche\":2147483648}", "{\"o\":1}", "{} {}"] {
+        let read = try Edit.read(.Some(words.clone()))
+        assert read is .Err(why) && why.why().starts_with("The designer's edit '$words' cannot be read: ")
+    }
+}
+test "what was recorded is no change, and a choice closes the menu that it was made in" {
+    let old: Option<str> = .Some("old_gun")
+    let open = Edit.default().opening("gun")
+    assert open.text() == "{\"p\":{\"s\":\"gun\"}}" && !open.is_edited() && open.browsing(.Some("guns")).text() == "{\"p\":{\"s\":\"gun\",\"c\":\"guns\"}}" && open.closed() == Edit.default()
+    let fitted = open.fitting("gun", .Some("big_gun"), old)
+    assert fitted.text() == "{\"f\":{\"gun\":\"big_gun\"}}" && fitted.is_edited() && fitted.module("gun", old) == .Some("big_gun") && fitted.module("radio", old) == old
+    assert fitted.fitting("gun", .None, old).module("gun", old) is .None && fitted.fitting("gun", old, old) == Edit.default()
+    let raised = Edit.default().leveled("armor", 3, .Some(2))
+    assert raised.text() == "{\"l\":{\"armor\":3}}" && raised.leveled("armor", 2, .Some(2)) == Edit.default() && raised.leveled("armor", 2, .None).text() == "{\"l\":{\"armor\":2}}"
+    let roles = Edit.default().toggling_roles()
+    assert roles.is_role_list_open && roles.toggling_roles() == Edit.default() && roles.choosing_role(36, 4).text() == "{\"r\":36}" && roles.choosing_role(4, 4) == Edit.default()
+    // How it looks is a change too, but none of the design.
+    let looks = Edit { niche: .Some(2), ..Edit.default() }
+    assert looks.is_changed() && !looks.is_edited() && !open.is_changed()
+    assert open.trying("gun", .None).text() == "{\"p\":{\"s\":\"gun\"},\"h\":{\"s\":\"gun\"}}"
+    assert whole_edit().design_text() == "{\"f\":{\"gun\":\"big_gun\",\"radio\":null},\"l\":{\"armor\":3},\"r\":36,\"model\":\"\",\"picture\":{\"Artwork\":{\"Path\":\"gfx/a.dds\"}},\"team\":0,\"niche\":2,\"version\":true,\"automatic\":false}"
+}
+test "the companies are worked out only while they are listed or changed" {
+    let (plain, listed) = (Edit.default(), Edit.default().with_menu(.Some(.Teams(.Recorded))))
+    let changed = Edit { team: .Some(0), ..Edit.default() }
+    assert !needs_teams(plain, plain) && needs_teams(listed, plain) && !needs_teams(plain, listed) && needs_teams(changed, plain) && needs_teams(plain, changed) && !needs_teams(plain.with_menu(.Some(.Models)), plain)
+    assert design_of("design:17")? == 17 && (try design_of("design:x")) == .Err(map.windows.host.Unshown.Refused("Invalid equipment design id 'x'."))
+}

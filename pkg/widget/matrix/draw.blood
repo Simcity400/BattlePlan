@@ -1,0 +1,357 @@
+/// Draws a laid out matrix. The heads of the columns are one part, each row is another; every row, column and cell has a slot
+/// that goes to its new place when the order changes.
+namespace widget.matrix
+
+priv fn table_key() -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "table")) }
+priv fn part_key(name: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", name.clone())) }
+priv fn layer_slot(name: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "slot", name.clone())) }
+priv fn row_slot(row: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "row-slot", row.clone())) }
+priv fn column_slot(column: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "column-slot", column.clone())) }
+priv fn row_member(row: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "row-member", row.clone())) }
+priv fn column_member(column: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "column-member", column.clone())) }
+priv fn some_key(key: str) -> Option<str> { .Some(key.clone()) }
+priv fn go_to(mut out: draw.marks.Out, slot: draw.marks.Key, clip: draw.marks.Rect) {
+    let _ = out.select_slot(slot)
+    let own = out.clip(clip)
+    out.set_clip(own)
+}
+priv fn go_back(mut out: draw.marks.Out) {
+    let _ = out.select_slot(widget.core.body_slot())
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+
+/// What can be seen of each part of the grid.
+priv struct Clips { cells: draw.marks.Rect, heads: draw.marks.Rect, columns: draw.marks.Rect, margin: Option<draw.marks.Rect>, rows: draw.marks.Rect }
+priv fn clips_of(l: Layout) -> Clips {
+    let g = l.geo
+    let bottom = (g.grid.y0 + l.window).min(g.grid.y1)
+    let margin: Option<draw.marks.Rect> = if g.margin is .Some(own) { .Some(own.with_y(own.y0, own.y1.min(bottom))) } else { .None }
+    Clips { cells: g.grid.with_y(g.grid.y0, bottom), heads: draw.marks.Rect.of(g.body.x0, g.grid.y0, g.grid.x0, bottom), columns: g.grid.with_y(g.top, g.grid.y0), margin, rows: draw.marks.Rect.of(g.body.x0, g.grid.y0, if margin is .Some(own) { own.x1 } else { g.grid.x1 }, bottom) }
+}
+priv fn cut(r: draw.marks.Rect, between: (f32, f32)) -> draw.marks.Rect { let top = between.0.max(r.y0); r.with_y(top, between.1.min(r.y1).max(top)) }
+priv fn cut_clips(c: Clips, between: (f32, f32)) -> Clips { Clips { cells: cut(c.cells, between), heads: cut(c.heads, between), columns: c.columns, margin: if c.margin is .Some(own) { .Some(cut(own, between)) } else { .None }, rows: cut(c.rows, between) } }
+
+/// Lays out and draws the body of `w`. `given.data` is `matrix.picture(state)`, and `state` has followed the data.
+pub fn build_matrix(mut w: widget.core.Widget, given: widget.core.WidgetGiven, matrix: Given, mut state: State, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let drag = state.drag.clone()
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_matrix(matrix, mut state, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_matrix(matrix, drag, l, mut out, mut moves, mut rails, look) })
+}
+/// `drag`: the row or column that is held.
+pub fn draw_matrix(given: Given, drag: Option<Drag>, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if l.cell is .Some(open) {
+        let from = l.grow
+        if from is .None { from = open.laid.bar() }
+        return widget.breakdown.draw_breakdown(open.given, open.laid, .Some(from ?? open.laid.body), mut out, mut moves, mut rails, cx)
+    }
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        moves.show_hour(mut out, given.now.hour)
+        if l.is_empty { widget.core.draw_nothing(mut out, mut moves.pulses, given.now.spec.empty, false, widget.core.StateLook {}, l.geo.body, cx) } else { draw_grid(given.now, drag, l, mut out, mut moves, mut rails, cx) }
+    }
+    widget.core.Due {}
+}
+priv fn put_layer(name: str, x: f32, y: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves) { let _ = moves.carry(mut out, widget.core.Moving { key: layer_slot(name), x, y }) }
+priv fn draw_grid(own: Matrix, drag: Option<Drag>, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let g = l.geo
+    put_layer("cells", g.grid.x0 - l.scroll.0, g.grid.y0 - l.scroll.1, mut out, mut moves)
+    put_layer("heads", 0.0, g.grid.y0 - l.scroll.1, mut out, mut moves)
+    put_layer("cols", g.grid.x0 - l.scroll.0, 0.0, mut out, mut moves)
+    widget.core.back_to_body(mut out)
+    let c = clips_of(l)
+    let _ = out.say_in(draw.acts.Said { key: table_key(), role: .Table, bounds: g.grid, hour: .Clock }, widget.core.region_key())
+    let look = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
+    draw.marks.Keyed.feed((g.body, g.grid, g.top, g.margin), mut look)
+    out.part(part_key("chrome"), chrome_stamp(own, l, look)) { out => draw_chrome(own, l, mut out, cx) }
+    rails.beside(mut out, draw.marks.Key.of(("heat-matrix", "rail", "down")), c.rows.with_y(g.grid.y0, g.grid.y1), l.scroll.1, track_of(l), cx)
+    rails.below(mut out, draw.marks.Key.of(("heat-matrix", "rail", "across")), g.grid, l.scroll.0, g.extent.0 - g.grid.width(), cx)
+    let is_moving = if drag is .Some(held) { held.is_moved } else { false }
+    if is_moving { if drag is .Some(held) { draw_lift(held, l, c, mut out, cx) } }
+    let lit = lit_of(own, l, is_moving)
+    // What is lit has a pace of its own, and so it is in no part.
+    draw_under(l, lit, c, mut out, cx)
+    put_slides(own, l, mut out, mut moves)
+    out.part(part_key("columns"), columns_stamp(l, look)) { out => draw_columns(own, l, c, mut out, cx) }
+    let pinned: Option<(f32, f32)> = .None
+    for p in l.visible { if p.is_pinned { pinned = .Some((g.grid.y0 - l.scroll.1 + p.y, g.cell.1)) } }
+    let beside = cut_clips(c, widget.core.beside_held(pinned, c.cells.y0, c.cells.y1))
+    for p in l.visible {
+        let clips = if p.is_pinned { c } else { beside }
+        let is_followed = own.spec.followed == .Some(own.rows[p.at].key.clone())
+        let d = look
+        draw.marks.Keyed.feed((p.stamp.bits, clips.cells, clips.heads, clips.margin), mut d)
+        draw.marks.Keyed.feed((is_followed, clips.rows), mut d)
+        if is_followed { draw.marks.Keyed.feed((l.scroll.0, g.extent.0), mut d) }
+        moves.part(mut out, p.keys.part, d.stamp()) { out, moves => draw_row(own, l, p, is_followed, clips, mut out, mut moves, cx) }
+    }
+    draw_over(l, lit, c, mut out, cx)
+}
+
+/// Where rows, columns and cells go. In a new order they slide there; what is new comes from beyond the edge, and what is gone
+/// leaves over it.
+priv fn put_slides(own: Matrix, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+    let g = l.geo
+    let (left, top) = (g.grid.x0 - l.scroll.0, g.grid.y0 - l.scroll.1)
+    let right = l.scroll.0 + g.grid.width() + g.cell.0
+    let below = l.scroll.1 + g.grid.height() + g.cell.1
+    for i in l.grid.rows { let _ = moves.members.insert(l.work.rows[i].member) }
+    for c in l.grid.columns { let _ = moves.members.insert(l.work.columns[c].member) }
+    let (new_rows, new_columns) = (!l.entered.0.is_empty(), !l.entered.1.is_empty())
+    for slot in l.shown_columns {
+        let key = own.columns[slot.at].key
+        let slide = widget.core.Slide { key: slot.keys.slot, at: draw.marks.Point { x: slot.x, y: 0.0 }, offset: draw.marks.Point { x: left - slot.x, y: 0.0 } }
+        if new_columns && l.entered.1.contains(key) { slide.enter = .Some((draw.marks.Point { x: g.extent.0, y: 0.0 }, UNSCALED)) }
+        slide.leave = .Some(widget.core.Leave { x: .Some(widget.core.Exit { member: slot.keys.member, to: right }) })
+        let _ = moves.slide(mut out, slide)
+    }
+    for p in l.visible {
+        let row = own.rows[p.at].key
+        let is_new = new_rows && l.entered.0.contains(row)
+        let home = p.place.to_f32() * g.cell.1
+        let slide = widget.core.Slide { key: p.keys.slot, at: draw.marks.Point { x: 0.0, y: home }, offset: draw.marks.Point { x: 0.0, y: top - home } }
+        if is_new { slide.enter = .Some((draw.marks.Point { x: 0.0, y: g.extent.1 }, UNSCALED)) }
+        slide.leave = .Some(widget.core.Leave { y: .Some(widget.core.Exit { member: p.keys.member, to: below }) })
+        let _ = moves.slide(mut out, slide)
+        for n in 0..p.cells.len() {
+            let x = l.shown_columns[n].x
+            let column = own.columns[p.cells[n].at].key
+            let slot = l.shown_columns[n].keys
+            let cell = widget.core.Slide { key: p.cells[n].keys.1, at: draw.marks.Point { x, y: home }, offset: draw.marks.Point { x: left - x, y: top - home } }
+            if is_new { cell.enter = .Some((draw.marks.Point { x, y: g.extent.1 }, UNSCALED)) } else if new_columns && l.entered.1.contains(column) { cell.enter = .Some((draw.marks.Point { x: g.extent.0, y: p.y }, UNSCALED)) }
+            // The cell that was left shrinks out of the bar that it was.
+            if l.shrink is .Some(left_cell) { if left_cell.0 == row && left_cell.1 == column { if widget.core.Slide.growing(cell.key, left_cell.2, p.cells[n].rect).enter is .Some(grown) { cell.enter = .Some((draw.marks.Point { x: grown.0.x - left + x, y: grown.0.y - top + home }, grown.1)) } } }
+            cell.leave = .Some(widget.core.Leave { x: .Some(widget.core.Exit { member: slot.member, to: right, along: .Some(slot.slot) }), y: .Some(widget.core.Exit { member: p.keys.member, to: below, along: .Some(p.keys.slot) }) })
+            let _ = moves.slide(mut out, cell)
+        }
+    }
+    widget.core.back_to_body(mut out)
+}
+priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
+
+priv fn feed_word(word: Option<(f32, draw.text.Line)>, mut d: draw.marks.Digest) { if word is .Some(own) { d.f32(own.0); widget.family.feed_line(own.1, mut d) } else { d.u8(0) } }
+priv fn chrome_stamp(own: Matrix, l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    l.keys.feed(mut d)
+    l.legend.feed(mut d)
+    feed_word(l.margin_heads.whole, mut d)
+    feed_word(l.margin_heads.rest, mut d)
+    for head in l.heads { d.f32(head.0); widget.family.feed_line(head.1, mut d) }
+    if own.spec.margin is .Some(margin) { d.text(margin.header) }
+    d.stamp()
+}
+priv fn draw_chrome(own: Matrix, l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let g = l.geo
+    go_back(mut out)
+    let ink = cx.ink(st.muted_ink)
+    if own.spec.margin is .Some(margin) { if g.margin is .Some(box) {
+        let key = part_key("margin-head")
+        if l.margin_heads.whole is .Some(word) { out.text(key, draw.marks.Point { x: word.0.round(), y: widget.core.baseline(g.top, st.column_head_height, word.1) }, word.1, ink) }
+        let _ = out.say_in(draw.acts.Said { key: key.child("node"), role: .ColumnHeader, bounds: box.with_y(g.top, box.y0), name: margin.header.clone() }, table_key())
+        if l.margin_heads.rest is .Some(word) { out.text(key.child("rest"), draw.marks.Point { x: word.0.round(), y: widget.core.baseline(g.top, st.column_head_height, word.1) }, word.1, ink) }
+    } }
+    for n in 0..l.heads.len() { out.text(draw.marks.Key.of(("heat-matrix", "axis", n)), draw.marks.Point { x: l.heads[n].0.round(), y: widget.core.baseline(g.top, st.column_head_height, l.heads[n].1) }, l.heads[n].1, ink) }
+    if g.margin is .Some(box) {
+        let x = (box.x0 + st.margin_gap * 0.5).round()
+        out.rect(part_key("margin-rule"), draw.marks.Rect.of(x, g.top, x + cx.hairline(), g.grid.y1), draw.marks.RectStyle.filled(cx.ink(st.margin_rule)))
+    }
+    l.keys.draw(mut out, part_key("legend"), cx)
+    l.keys.say(mut out, l.legend, "heat-matrix", { id => named_place(5, id) })
+}
+
+priv fn columns_stamp(l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    d.f32(l.geo.cell.0)
+    for p in l.shown_columns {
+        draw.marks.Keyed.feed((p.at, p.x, p.spoken.clone()), mut d)
+        if p.art is .Some(art) { draw.marks.Keyed.feed((art.0, art.1.handle.clone(), art.1.short.clone()), mut d) }
+        if p.code is .Some(code) { draw.marks.Keyed.feed((code.0, code.2), mut d); widget.family.feed_line(code.1, mut d) }
+    }
+    for key in l.columns { d.text(key) }
+    d.stamp()
+}
+priv fn draw_columns(own: Matrix, l: Layout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let g = l.geo
+    for p in l.shown_columns {
+        let name = own.columns[p.at].key
+        go_to(mut out, p.keys.slot, c.columns)
+        let key = draw.marks.Key.of(("heat-matrix", "col", name.clone()))
+        if p.art is .Some(art) { widget.core.draw_flag_alone(mut out, key.child("art"), art.0, art.1, cx) }
+        if p.code is .Some(code) { out.text(key.child("code"), draw.marks.Point { x: code.0, y: widget.core.baseline(g.top, st.column_head_height, code.1) }, code.1, code.2) }
+        let rect = draw.marks.Rect.of(p.x, g.top, p.x + g.cell.0, g.grid.y0)
+        out.hit(p.keys.place, rect, .Named)
+        let _ = out.say_in(draw.acts.Said { key: key.child("node"), role: .ColumnHeader, bounds: rect, name: p.spoken.clone() }, table_key())
+    }
+    go_back(mut out)
+}
+
+priv fn cell_radius(cx: widget.core.Cx) -> f32 { cx.radius(cx.styles.heat_matrix.cell_radius) }
+priv fn draw_cell(own: Matrix, l: Layout, p: PlacedRow, cell: PlacedCell, row_names: draw.marks.Digest, name: str, clip: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let names = row_names
+    names.text(own.columns[cell.at].key)
+    let key = draw.marks.Key { bits: names.finish() }
+    let within = cell.keys.1
+    let radius = cell_radius(cx)
+    go_to(mut out, within, clip)
+    match cell.look {
+        .Ramp(t) => {
+            let _ = moves.ease(mut out, widget.core.Eased.shaded(key.child("eased"), within, t))
+            out.rect(key, cell.rect, widget.heat.shade(if l.census.span.ramp is .Diverging { .Diverging } else { .Sequential }, t, cell_opacity(l.census.span.ramp, cx), cx).with_radius(radius))
+            let _ = out.select_slot(within)
+        }
+        .Fill(colour) => out.rect(key, cell.rect, draw.marks.RectStyle.filled(colour).with_radius(radius))
+        .Track => out.rect(key, cell.rect, draw.marks.RectStyle.filled(cx.ink(st.track_ground)).with_radius(radius))
+        .Empty => out.rect(key, cell.rect, draw.marks.RectStyle.filled(cx.ink(st.blank_ground)).with_radius(radius))
+        .Missing => {
+            out.rect(key, cell.rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.missing.hatch_ground)).with_radius(radius))
+            widget.heat.draw_cell_hatch(mut out, key.child("hatch"), draw.marks.still(cell.rect), radius, cx)
+        }
+        .Own => widget.core.draw_swatch(mut out, key, cell.rect, .Legend(cx.ink(st.own_mark), .Dot), radius, cx)
+        .Nothing => {}
+    }
+    out.hit(cell.keys.0, cell.rect, .Named)
+    if cell.label is .Some(label) { out.text(key.child("label"), draw.marks.Point { x: label.0, y: widget.core.baseline(cell.rect.y0, cell.rect.height(), label.1) }, label.1, label.2) }
+    let _ = out.say_in(draw.acts.Said { key: key.child("node"), role: if cell.opens { .Button } else { .Cell }, bounds: cell.rect, name: pair_words(p.words, name), value: .Some(draw.acts.SpokenValue { printed: cell.printed.clone(), spoken: cell.spoken.clone() }) }, table_key())
+}
+priv fn draw_row(own: Matrix, l: Layout, p: PlacedRow, is_followed: bool, c: Clips, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let g = l.geo
+    let row = own.rows[p.at].key
+    let height = g.cell.1
+    if is_followed {
+        go_to(mut out, p.keys.slot, c.rows)
+        let band = draw.marks.Rect.of(g.body.x0, p.y, c.rows.x1, p.y + height)
+        out.rect(draw.marks.Key.of(("heat-matrix", row.clone(), "followed")), band, draw.marks.RectStyle.filled(cx.ink(st.selected_band)).with_radius(cx.radius(.Control)))
+        out.rect(draw.marks.Key.of(("heat-matrix", row.clone(), "followed-edge")), band.with_x(band.x0, band.x0 + st.selected_edge), draw.marks.RectStyle.filled(cx.ink(st.selected_edge_mark)))
+    }
+    go_to(mut out, p.keys.slot, c.heads)
+    if p.art is .Some(art) {
+        let key = draw.marks.Key.of(("heat-matrix", row.clone(), "art"))
+        if art.1.is_flag() && !(g.names is .Named) { widget.core.draw_flag_alone(mut out, key, art.0, art.1, cx) } else { widget.core.draw_flag(mut out, key, art.0, art.1, cx) }
+    }
+    out.text(draw.marks.Key.of(("heat-matrix", row.clone(), "name")), draw.marks.Point { x: p.name.0.round(), y: widget.core.baseline(p.y, height, p.name.1) }, p.name.1, p.name.2)
+    let head = draw.marks.Rect.of(g.body.x0, p.y, g.grid.x0, p.y + height)
+    out.hit(p.keys.place, head, .Named)
+    let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("heat-matrix", row.clone(), "node")), role: .Row, bounds: head, name: p.spoken.0.clone(), value: .Some(draw.acts.SpokenValue { printed: p.spoken.1.clone(), spoken: p.spoken.2.clone() }) }, table_key())
+    if c.margin is .Some(box) {
+        let clip = out.clip(box)
+        out.set_clip(clip)
+        if p.margin is .Some(word) { out.text(draw.marks.Key.of(("heat-matrix", row.clone(), "margin-text")), draw.marks.Point { x: word.0.round(), y: widget.core.baseline(p.y, height, word.1) }, word.1, cx.ink(st.name_ink)) }
+        if p.rest is .Some(word) { out.text(draw.marks.Key.of(("heat-matrix", row.clone(), "rest-text")), draw.marks.Point { x: word.0.round(), y: widget.core.baseline(p.y, height, word.1) }, word.1, cx.ink(st.muted_ink)) }
+        out.hit(p.keys.margin, box.with_y(p.y, p.y + height), .Named)
+    }
+    // The keys of all cells of the row begin with this.
+    let names = draw.marks.Digest.new()
+    draw.marks.Keyed.feed(("heat-matrix", row.clone(), "cell"), mut names)
+    for n in 0..p.cells.len() { draw_cell(own, l, p, p.cells[n], names, l.shown_columns[n].name, c.cells, mut out, mut moves, cx) }
+    if is_followed && !p.cells.is_empty() {
+        go_to(mut out, p.keys.slot, c.rows)
+        let half = st.cell_gap * 0.5
+        let end = (g.grid.x0 + g.extent.0 - l.scroll.0).min(c.cells.x1)
+        out.rect(draw.marks.Key.of(("heat-matrix", row.clone(), "followed-ring")), draw.marks.Rect.of(c.cells.x0 + half, p.y + half, end - half, p.y + height - half), draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(cell_radius(cx)).with_stroke(st.hover_stroke, cx.ink(st.selected_edge_mark)))
+    }
+    go_back(mut out)
+}
+
+/// The row or the column that is held, on a plate over the others.
+priv fn draw_lift(held: Drag, l: Layout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let g = l.geo
+    if held.is_column {
+        if column_left(l, held.key) is .Some(x) {
+            go_to(mut out, layer_slot("cols"), g.grid.with_y(g.top, g.grid.y1))
+            widget.core.draw_lift_plate(mut out, part_key("lift"), draw.marks.Rect.of(x, g.top, x + g.cell.0, g.grid.y1), cx)
+        }
+    } else if row_top(l, held.key) is .Some(y) {
+        go_to(mut out, layer_slot("heads"), c.rows)
+        widget.core.draw_lift_plate(mut out, part_key("lift"), draw.marks.Rect.of(g.body.x0, y, c.rows.x1, y + g.cell.1), cx)
+    }
+    go_back(mut out)
+}
+
+/// What is lit: the row and the column of what is pointed at, by their keys and where they are, and the ring of the keyboard.
+/// `is_cell`: a ring stands around the cell itself.
+priv struct Lit { row: Option<(str, f32)>, column: Option<(str, f32)>, is_cell: bool, focus: Option<(Option<f32>, f32)> }
+priv fn lines_of(l: Layout, target: Option<Target>) -> (Option<(str, f32)>, Option<(str, f32)>) {
+    let .Some(own) = target else { return (.None, .None) }
+    let (row, column): (Option<str>, Option<str>) = (.None, .None)
+    match own { .Row(key) | .Margin(key) => row = .Some(key.clone()), .Cell(key, across) => { row = .Some(key.clone()); column = .Some(across.clone()) }, .Column(key) => column = .Some(key.clone()), _ => {} }
+    let (down, across): (Option<(str, f32)>, Option<(str, f32)>) = (.None, .None)
+    if row is .Some(key) { if row_top(l, key) is .Some(y) { down = .Some((key.clone(), y)) } }
+    if column is .Some(key) { if column_left(l, key) is .Some(x) { across = .Some((key.clone(), x)) } }
+    (down, across)
+}
+priv fn lit_of(own: Matrix, l: Layout, is_moving: bool) -> Lit {
+    let focused: Option<Target> = .None
+    if l.list.keyboard { if l.list.focus is .Some(key) { focused = target_at(own, l, key) } }
+    let hovered: Option<Target> = .None
+    if l.list.hover is .Some(key) { hovered = target_at(own, l, key) } else if l.list.keyboard { hovered = focused.clone() }
+    let lit = Lit { row: .None, column: .None, is_cell: false, focus: .None }
+    if !is_moving {
+        let (row, column) = lines_of(l, hovered)
+        lit.is_cell = !l.list.keyboard && row is .Some(_) && column is .Some(_)
+        lit.row = row
+        lit.column = column
+    }
+    let (row, column) = lines_of(l, focused)
+    let is_in_cell = if focused is .Some(own_focus) { own_focus is .Cell(_, _) } else { false }
+    if row is .Some(down) {
+        if column is .Some(across) { lit.focus = .Some((.Some(across.1), down.1)) } else if !is_in_cell { lit.focus = .Some((.None, down.1)) }
+    }
+    lit
+}
+priv fn draw_under(l: Layout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let g = l.geo
+    let style = draw.marks.RectStyle.filled(cx.ink(cx.styles.heat_matrix.hover_band)).with_radius(cell_radius(cx))
+    let key = part_key("lit")
+    if lit.row is .Some(row) {
+        go_to(mut out, layer_slot("heads"), c.rows)
+        let own = key.child(("across", some_key(row.0)))
+        widget.core.hover_slot(mut out, own, .Some(layer_slot("heads")), cx)
+        out.rect(own, draw.marks.Rect.of(g.body.x0, row.1, c.rows.x1, row.1 + g.cell.1), style)
+    }
+    if lit.column is .Some(column) {
+        go_to(mut out, layer_slot("cols"), c.columns)
+        let own = key.child(("top", some_key(column.0)))
+        widget.core.hover_slot(mut out, own, .Some(layer_slot("cols")), cx)
+        out.rect(own, draw.marks.Rect.of(column.1, g.top, column.1 + g.cell.0, g.grid.y0), style.with_corners(.RoundTop))
+    }
+    go_back(mut out)
+}
+priv fn draw_over(l: Layout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let st = cx.styles.heat_matrix
+    let g = l.geo
+    let half = st.cell_gap * 0.5
+    let band = draw.marks.RectStyle.filled(cx.ink(st.hover_band))
+    if lit.column is .Some(column) {
+        go_to(mut out, layer_slot("cells"), c.cells)
+        let own = draw.marks.Key.of(("heat-matrix", "lit-column", some_key(column.0)))
+        widget.core.hover_slot(mut out, own, .Some(layer_slot("cells")), cx)
+        out.rect(own, draw.marks.Rect.of(column.1, l.scroll.1, column.1 + g.cell.0, l.scroll.1 + g.grid.height()), band)
+    }
+    if lit.row is .Some(row) {
+        go_to(mut out, layer_slot("heads"), c.cells)
+        let own = draw.marks.Key.of(("heat-matrix", "lit-row", some_key(row.0)))
+        widget.core.hover_slot(mut out, own, .Some(layer_slot("heads")), cx)
+        out.rect(own, draw.marks.Rect.of(c.cells.x0, row.1, c.cells.x1, row.1 + g.cell.1), band)
+    }
+    if lit.is_cell { if lit.row is .Some(row) { if lit.column is .Some(column) {
+        go_to(mut out, layer_slot("cells"), c.cells)
+        let own = draw.marks.Key.of(("heat-matrix", "lit-cell", row.0.clone(), column.0.clone()))
+        widget.core.hover_slot(mut out, own, .Some(layer_slot("cells")), cx)
+        out.rect(own, draw.marks.Rect.of(column.1 + half, row.1 + half, column.1 + g.cell.0 - half, row.1 + g.cell.1 - half), draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(cell_radius(cx)).with_stroke(st.hover_stroke, cx.ink(st.name_ink)))
+    } } }
+    if lit.focus is .Some(focus) {
+        let y = focus.1
+        if focus.0 is .Some(x) {
+            go_to(mut out, layer_slot("cells"), c.cells)
+            widget.core.draw_focus(mut out, part_key("focus"), draw.marks.Rect.of(x + half, y + half, x + g.cell.0 - half, y + g.cell.1 - half), cx)
+        } else {
+            go_to(mut out, layer_slot("heads"), c.heads)
+            widget.core.draw_focus(mut out, part_key("focus"), draw.marks.Rect.of(g.body.x0, y, g.grid.x0, y + g.cell.1), cx)
+        }
+    }
+    go_back(mut out)
+}

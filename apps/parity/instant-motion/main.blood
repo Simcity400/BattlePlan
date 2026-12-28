@@ -1,0 +1,143 @@
+/// `instant_motion [PICTURES] [WORK_US]`: shows so many pictures in a window in each way that the card offers, and says for each how long the task was held by asking for a picture, by sending
+/// it and by handing it over. Then the same with a beat of its own: it sleeps until the desktop's next one and never in the card.
+namespace instant_motion
+
+pub extern service Desktop {
+    priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
+    priv fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    priv fn destroy(window: u64) -> i32 = "DestroyWindow"
+    priv fn next(mut message: Message, window: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
+    priv fn hand_on(mut message: Message) -> i64 = "DispatchMessageW"
+    priv fn beat(window: u64, @ptr mut info: [u8]) -> i32 = "DwmGetCompositionTimingInfo"
+    priv fn ticks(mut at: i64) -> i32 = "QueryPerformanceCounter"
+    priv fn fine_timers(ms: u32) -> u32 = "timeBeginPeriod"
+}
+@repr(C) @derive(Copy)
+priv struct Message { window: u64 = 0, kind: u32 = 0, wide: u64 = 0, long: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, more: u32 = 0 }
+
+priv const WIDTH: u32 = 1536
+priv const HEIGHT: u32 = 864
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+priv fn word(mode: wgpu.PresentMode) -> str { match mode { .Undefined => "Undefined", .Fifo => "Fifo", .FifoRelaxed => "FifoRelaxed", .Immediate => "Immediate", .Mailbox => "Mailbox" } }
+priv fn part(values: [u64], share: f64) -> str {
+    let all = values.to_vec()
+    all.sort()
+    let at = (all.len().to_f64() * share).to_u64()
+    "${(all[std.num.min(at, all.len() - 1)].to_f64() / 1e4).round() / 100.0}"
+}
+priv fn told(values: [u64]) -> str { "${part(values, 0.5)} / ${part(values, 0.95)}" }
+
+/// Works for so many nanoseconds, as a picture does.
+priv fn work(ns: u64) needs { std.sys.Clock } { let end = std.sys.Clock.now() + ns; while std.sys.Clock.now() < end {} }
+priv fn listen() needs { Desktop } { let message = Message {}; while Desktop.next(mut message, 0, 0, 0, 1) != 0 { let _ = Desktop.hand_on(mut message) } }
+
+/// In how many nanoseconds the desktop puts its next picture together, and how long its beat is.
+priv fn until_beat() -> (u64, u64) needs { Desktop } {
+    let info: [u8; 292] = [0u8; 292]
+    // Its own size comes first.
+    info[0] = 36
+    info[1] = 1
+    if Desktop.beat(0, mut info) != 0 { return (0, 0) }
+    let (period, blank) = (std.bytes.load_u64_le(info, 12), std.bytes.load_u64_le(info, 28))
+    let now: i64 = 0
+    let _ = Desktop.ticks(mut now)
+    let left = (blank.to_i64() - now) % period.to_i64()
+    if left < 0 { left += period.to_i64() }
+    (left.to_u64() * 100, period * 100)
+}
+
+priv struct Times { acquire: Vec<u64> = [], send: Vec<u64> = [], present: Vec<u64> = [], whole: Vec<u64> = [], missing: u64 = 0 }
+priv fn picture(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat, at: u64, ns: u64, mut t: Times) needs { wgpu.Gpu, std.sys.Clock } fails { wgpu.CardFault } {
+    let a = std.sys.Clock.now()
+    let acquired = surface.acquire(card)?
+    let b = std.sys.Clock.now()
+    let .Ready { texture, .. } = acquired else { t.missing += 1; return }
+    defer texture.release()
+    work(ns)
+    let c = std.sys.Clock.now()
+    let view = card.new_view(texture, wgpu.ViewAsk { format })?
+    defer view.release()
+    let encoder = card.encoder()
+    let grey = (at % 100).to_f64() / 300.0
+    wgpu.RenderPass.end(encoder.render("", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: grey, g: grey, b: 0.2, a: 1.0 } }], .None))
+    let _ = card.send_one(encoder.finish()?)?
+    let d = std.sys.Clock.now()
+    surface.present(card)?
+    let e = std.sys.Clock.now()
+    t.acquire.push(b - a)
+    t.send.push(d - c)
+    t.present.push(e - d)
+}
+
+/// How late a sleep on a list ends that nobody puts anything into, as the app sleeps between two pictures.
+priv fn sleeps() needs { Desktop, std.sys.Clock, std.sys.Stdio } {
+    let list = std.sync.Channel.unbounded<bool>()
+    for ms in [2u64, 5, 9] {
+        let late: Vec<u64> = []
+        for _ in 0..60 {
+            let from = std.sys.Clock.now()
+            let _ = list.recv_timeout(ms * 1_000_000)
+            late.push((std.sys.Clock.now() - from).saturating_sub(ms * 1_000_000))
+        }
+        let beats: Vec<u64> = []
+        for _ in 0..60 {
+            let (left, _) = until_beat()
+            let _ = list.recv_timeout(left)
+            let (next, period) = until_beat()
+            beats.push(period.saturating_sub(next))
+        }
+        say("a sleep of $ms ms on a list is late by ${told(late)}; one until the beat ends ${told(beats)} behind it")
+    }
+    list.release()
+}
+priv fn run(pictures: u64, ns: u64) needs { wgpu.Gpu, Desktop, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault } {
+    sleeps()
+    let _ = Desktop.fine_timers(1)
+    sleeps()
+    let instance = Desktop.module(0)
+    let window = Desktop.create(0x0800_0000, 32_770, 0, 0x8000_0000, 40, 40, WIDTH.to_i32(), HEIGHT.to_i32(), 0, 0, instance, 0)
+    // Shown, and the keyboard stays where it is.
+    let _ = Desktop.show(window, 4)
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    let (card, surface) = wgpu.Card.open_for(ask, .Windows { instance, window })?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let offer = surface.offer(card)?
+    let format = offer.format() ?? .Bgra8Unorm
+    say("card ${card.about.name}; offers ${std.text.join([word(one) for one in offer.presents], " ")}; ms, median / 95th")
+    for present in offer.presents {
+        for latency in [1u32, 2] {
+            surface.configure(card, wgpu.SurfaceAsk { width: WIDTH, height: HEIGHT, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT, present, latency })?
+            for paced in [false, true] {
+                let t = Times {}
+                let last = std.sys.Clock.now()
+                let whole: Vec<u64> = []
+                for at in 0..pictures {
+                    listen()
+                    if paced {
+                        // Two milliseconds behind the moment at which the desktop has taken what was there.
+                        let (left, _) = until_beat()
+                        std.sys.Clock.sleep(std.time.nanos(left))
+                    }
+                    picture(mut card, mut surface, format, at, ns, mut t)?
+                    let now = std.sys.Clock.now()
+                    whole.push(now - last)
+                    last = now
+                }
+                if t.present.is_empty() { say("${word(present)} $latency: no picture"); continue }
+                say("${word(present)} latency $latency ${if paced { "with a beat of its own" } else { "free" }}: acquire ${told(t.acquire)}, send ${told(t.send)}, present ${told(t.present)}, picture to picture ${told(whole)}, none ${t.missing}")
+            }
+        }
+    }
+    let _ = Desktop.destroy(window)
+}
+priv fn number(args: [str], at: u64, usual: u64) -> u64 { if at < args.len() { (try std.num.parse_u64(args[at])).ok() ?? usual } else { usual } }
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, wgpu.Memory, std.Unsafe, Desktop } { provide { wgpu.Calls } {
+        let args = std.os.args()
+        let done = try run(number(args, 1, 60), number(args, 2, 1000) * 1000)
+        if done is .Err(fault) { say("FAIL ${fault.why}"); return 1 }
+        0
+    } }
+}

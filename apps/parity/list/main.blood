@@ -1,0 +1,176 @@
+/// usage: parity_list GAME TRACE HOURS OUT [walked] [cold] [crew1 .. crew9]
+/// Reads all units over a recorded day behind the pass, plays no hook and tells nothing: what the one list costs, hour by hour. `walked`: every piece is walked besides, and one that isn't what the pass has said ends the run. `cold`: the caches are emptied before every hour.
+/// `crew2`: two threads of the readers' crew help, as once the game waits; READING is by the clock, so it says what that gains. OUT, a line for each hour:
+///     Q HOUR PASS READING UPKEEP | LINES COMPARED DIFFERED GONE ENTRIES CHUNKS DOUBTED BYTES | ASKED WALKED COPIED UNSEEN      times in us; LINES as the list stands behind the hour
+///     P HOUR NUMBER LINES PIECES WALKED COPIED KEPT NAME      each picture, lines as it asks for them          J what `reading` in status.json says
+namespace parity_list
+
+struct Failure { text: str }
+extern service Ground {
+    fn lay(address: u64, changes: [u8], poison: u32, is_late: u32) -> u32 = "cp_lay"
+    fn foresee(address: u64, changes: [u8]) -> u32 = "cp_foresee"
+    fn take_back() = "cp_take_back"
+    fn shut(number: u32) = "cp_shut"
+    fn cold() = "cp_cold"
+}
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, sys.files.Native, sys.blocks.Native, engine.memory.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking
+        collector.workers.Observing, collector.workers.Crews, collector.workers.balance.Balances, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.raw.Comparing, Ground
+    } {
+        let args = std.os.args()
+        try {
+            if args.len() < 4 { fail Failure { text: "usage: parity_list GAME TRACE HOURS OUT [walked] [cold] [crew1 .. crew9]" } }
+            play(args)?
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } { std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } } }
+bundle Outside = { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.workers.Crews, collector.workers.balance.Balances, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.raw.Comparing, Ground, engine.memory.Native }
+/// Finds the game's parts, and opens everything that the hooks and the readers use, as `collector.capture.open` will.
+priv fn open_all(game: str, base: u64) needs { Outside } fails { Failure } {
+    let program = read_file(game)?
+    let identity = exe.build.Identity.of(program)
+    let located = exe.sites.Located.from_file(program, identity.sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let keywords = collector.core.keywords_of(move program, identity) catch { exe.Invalid { why } => fail Failure { text: why } }
+    if !collector.core.LOCATED.open(collector.core.Found { sites: move located, words: keywords.fixed_words(), keywords: move keywords }) { fail Failure { text: "the sites were not taken" } }
+    let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { try open_units() } }
+    if opened is .Some(.Err(collector.core.Failure { why })) { fail Failure { text: why } }
+}
+priv fn open_units() needs { Outside, exe.sites.Sites } fails { collector.core.Failure } {
+    collector.observe.changes.open()?
+    collector.divisions.provinces.open()?
+    collector.characters.portraits.open()?
+    collector.intel.open()?
+    collector.production.open()?
+    collector.governance.open()?
+    collector.designs.open()?
+    collector.naval.open()?
+    collector.sorties.open()?
+    collector.economy.open()?
+    collector.observe.events.feed.open()?
+    if !collector.combat.land.open() { fail collector.core.Failure { why: "no memory for the hooks of battles" } }
+}
+priv fn next_of(mut trace: engine.trace.File) -> Option<engine.trace.Step> fails { Failure } { trace.next() catch { halt => fail Failure { text: halt.text() } } }
+priv fn lay(step: engine.trace.Step) needs { Ground } fails { Failure } {
+    let is_late: u32 = if step.kind == .Late { 1 } else { 0 }
+    let all = true
+    step.each_read() { address, changes => if Ground.lay(address, changes, 238, is_late) == 0 { all = false } }
+    if !all { fail Failure { text: "place ${step.number}: a block of the game's memory is taken here" } }
+}
+priv const CONFIG: str = "{\"session_id\":1,\"output_dir\":\"\",\"replay_dir\":\"\",\"session_start\":[],\"ready_event\":\"\",\"detach_event\":\"\",\"done_event\":\"\",\"idle_event\":\"\",\"cancel_file\":\"\"}"
+struct Day { passed: u64, parts: collector.capture.sampling.Parts, costs: collector.capture.sampling.Costs, standing: Option<collector.capture.sampling.Standing>, stretch: Option<collector.projection.Stretch>, text: str, is_cold: bool }
+
+priv fn play(args: [str]) needs { Outside } fails { Failure } {
+    let hours = std.num.parse_u64(args[2]) ?? 26
+    let file = read_file(args[1])?
+    let trace = engine.trace.File.open(file.clone()) catch { halt => fail Failure { text: halt.text() } }
+    open_all(args[0], trace.base)?
+    let ahead_of = engine.trace.File.open(file) catch { halt => fail Failure { text: halt.text() } }
+    loop {
+        let .Some(step) = next_of(mut ahead_of)? else { break }
+        let all = true
+        step.each_read() { address, changes => if Ground.foresee(address, changes) == 0 { all = false } }
+        if !all { fail Failure { text: "no memory to look ahead" } }
+    }
+    let config: collector.core.Config = std.json.decode(CONFIG) catch { std.json.Bad { .. } => fail Failure { text: "the collector no longer takes this collector.json" } }
+    let last = collector.spool.LastNumbers {
+        feed: .None, feed_counts: record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }, market: .None, air_losses: .None, bombing: .None, strikes: .None, naval_results: .None, completions: .None
+        map_events: (0, 0), power_epoch: 0, first_world: 1
+    }
+    let parts = collector.capture.sampling.Parts.new(.Full, config, last) catch { engine.memory.Refused { why } => fail Failure { text: why.clone() } }
+    let words = args[4..]
+    if words.any({ word => word == "walked" }) { parts.walks_everything() }
+    let crew: u32 = 0
+    for word in words { for count in 1u32..10 { if word == "crew$count" { crew = count } } }
+    if crew != 0 && collector.workers.Crew.Readers.start(crew) != crew { fail Failure { text: "the crew didn't start" } }
+    let day = Day { passed: 0, parts: move parts, costs: collector.capture.sampling.Costs.new(), standing: .None, stretch: .None, text: "", is_cold: words.any({ word => word == "cold" }) }
+    let done: u64 = 0
+    provide { engine.memory.Memory.Live } {
+        let ahead = next_of(mut trace)?
+        while done < hours {
+            let .Some(step) = std.mem.replace(mut ahead, .None) else { break }
+            lay(step)?
+            let is_late = false
+            loop {
+                ahead = next_of(mut trace)?
+                let is_more = if ahead is .Some(more) { more.kind is .More | .Late } else { false }
+                if !is_more { break }
+                if ahead is .Some(more) {
+                    lay(more)?
+                    if more.kind == .Late { is_late = true }
+                }
+            }
+            if step.kind == .GateClosed && step.what == 1 {
+                let went = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { try hour(mut day, step.hour, done == 0) } }
+                if went is .Some(.Err(Failure { text: why })) { fail Failure { text: why.clone() } }
+                std.sys.Stdio.eprintln("hour ${step.hour}")
+                done += 1
+            }
+            if is_late { Ground.take_back() }
+        }
+    }
+    if crew != 0 {
+        let report = collector.workers.Crew.Readers.report()
+        day.text.push("K ${report.threads} ${report.rounds} ${report.jobs} ${report.helped}\n")
+        if !collector.workers.Crew.Readers.stop(10_000) { fail Failure { text: "a thread of the crew doesn't end" } }
+    }
+    let status = day.costs.status(collector.capture.sampling.UnheardStatus { count: 0, hooks: [] })
+    day.text.push("J ${std.json.encode(status)}\n")
+    std.sys.Fs.write(args[3], std.bytes.of_str(day.text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write" } }
+}
+priv fn hour(mut day: Day, number: i32, is_first: bool) needs { Outside, engine.memory.Game } fails { Failure } {
+    if !collector.memory.prepare_texts() { fail Failure { text: "no texts" } }
+    let clock = engine.world.GameState.read_clock()
+    let .Some(now) = move clock else { fail Failure { text: "no clock" } }
+    let game = now.game_state
+    if is_first {
+        day.standing = .Some(collector.capture.sampling.Standing.ask())
+        day.stretch = .Some(collector.projection.Stretch.from_hour(1, number))
+    }
+    let counters = engine.army.SaveAllocationCounters.read_counters(game)
+    collector.intel.before_look()
+    Ground.shut(number.to_u32())
+    let look = collector.timing.begin_look()
+    let no_portraits: Option<str> = if collector.characters.portraits.begin_images() { .None } else { .Some("character portrait writer still running when the capture began") }
+    let given = collector.capture.sampling.HourGiven { clock: move now, counters, closing: collector.core.reading_now(), events: [], owed: collector.capture.sampling.Owed.nothing(), no_portraits }
+    let at = collector.projection.At { game, world: 1, hour: number, look, is_forced: is_first }
+    let .Some(standing) = std.mem.replace(mut day.standing, .None) else { return }
+    let .Some(stretch) = std.mem.replace(mut day.stretch, .None) else { return }
+    if day.is_cold { Ground.cold() }
+    let timer = std.time.Timer.start()
+    let read = day.parts.read(at, stretch, move given, standing, mut day.costs)
+    let took = timer.elapsed_ns()
+    let _ = day.costs.take(at)
+    collector.characters.portraits.end_images()
+    Ground.shut(0)
+    day.standing = .Some(move standing)
+    day.stretch = .Some(move stretch)
+    if read.is_none() { fail Failure { text: "hour $number was given up" } }
+    let i: u64 = 0
+    let own: str = ""
+    let (asked, walked, copied, unseen) = (0u64, 0u64, 0u64, 0u64)
+    day.parts.each_picture() { _, mut picture =>
+        let cost = picture.cost()
+        own.push("P $number $i ${cost.lines} ${cost.compared} ${cost.walked} ${cost.copied} ${cost.kept} ${picture.name()}\n")
+        i += 1
+        asked += cost.compared
+        walked += cost.walked
+        copied += cost.copied
+        unseen += cost.unseen
+    }
+    for one in day.parts.unlike() { fail Failure { text: "hour $number: $one" } }
+    day.parts.settled()
+    let status = day.costs.status(collector.capture.sampling.UnheardStatus { count: 0, hooks: [] })
+    let passed = status.ordinary.pass_ns + status.midnight.pass_ns + status.whole.pass_ns
+    let (upkeep, facts) = day.parts.list()
+    day.text.push("Q $number ${(passed - day.passed) / 1000} ${took / 1000} ${upkeep / 1000} | ${facts.lines} ${facts.compared} ${facts.differed} ${facts.gone} ${facts.entries} ${facts.chunks_made} ${facts.doubted} ${facts.bytes} | $asked $walked $copied $unseen\n")
+    day.text.push(own)
+    day.passed = passed
+}

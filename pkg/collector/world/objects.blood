@@ -1,0 +1,134 @@
+/// The rows of a table that come from the objects of one list, kept from hour to hour: the list is one piece of a kept picture, and each object another. Only an object that differs is read again.
+///
+///     let went = try objects.look({ => .. }, { key => .. })                    // behind the closed gate; `look_at` for objects that somebody else lists (`Roster`)
+///     for row in objects.rows() { .. }                                         // in the order of the list
+///
+/// Both readers run under `Memory.Noting` and `Known.Nothing` or `Known.OfCountries`, and hand over what they have read. They go by the key, by what they read, and by nothing else that can change (`collector.raw.Picture`). When one is refused, nothing is kept: the caller
+/// then walks the table plainly, which says why in the table's own words.
+namespace collector.world
+
+/// What a reader has found, and everything it has read. `lacks`: a part of the row couldn't be read, so the object is read again at every hour until it can.
+pub struct ObjectRead<T> { pub went: Result<T, engine.memory.Refused>, pub log: collector.raw.Log, pub lacks: bool = false }
+
+pub struct Objects<R> {
+    priv picture: collector.raw.Picture
+    priv is_known: bool
+    /// The number of what all objects rest on.
+    priv ground: u64
+    /// By the places of the objects in the list. A key is even, for the list's own isn't.
+    priv keys: Vec<u64>
+    priv places: Map<u64, u64>
+    priv rows: Vec<R>
+    priv changed: Vec<u64>
+    priv number: u64
+}
+priv const LISTED: u64 = 1
+/// The one bit in the logs of such a table.
+priv const LACKS: u32 = 1
+
+pub fn Objects.new<R>(table: str) -> Objects<R> { Objects { picture: collector.raw.Picture.new(table), is_known: false, ground: 0, keys: [], places: Map.new(), rows: [], changed: [], number: 0 } }
+pub fn Objects.each_picture<R>(mut objects: Objects<R>, visit: (mut collector.raw.Picture) -> ()) { visit(mut objects.picture) }
+pub fn Objects.rows<R>(objects: Objects<R>) -> [R] from { objects } { objects.rows.view_of() }
+/// Goes up whenever a row is another one, so it vouches for a table that is told from the rows.
+pub fn Objects.number<R>(objects: Objects<R>) -> u64 { objects.number }
+/// What all objects rest on has this number now. If it had another one, nothing stands.
+pub fn Objects.rests_on<R>(mut objects: Objects<R>, ground: u64) {
+    if objects.is_known && objects.ground != ground { objects.forget() }
+    objects.ground = ground
+}
+pub fn Objects.forget<R>(mut objects: Objects<R>) {
+    objects.picture.forget()
+    objects.is_known = false
+    objects.keys = []
+    objects.places = Map.new()
+    objects.rows = []
+    objects.changed.clear()
+    objects.number += 1
+}
+
+/// The places in `rows` of those that are other ones since the last look, rising. Of a list that is another one: all.
+pub fn Objects.changed<R>(objects: Objects<R>) -> [u64] from { objects } { objects.changed.view_of() }
+
+/// Behind the closed gate, once in an hour.
+pub fn Objects.look<R: std.Eq + std.Clone + std.Storable>(mut objects: Objects<R>, list: () -> ObjectRead<Vec<u64>> from {}, walk: (u64) -> ObjectRead<R> from {}) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let now = try look_at_list(mut objects.picture, { => list() })
+    let went: Result<(), engine.memory.Refused> = match move now {
+        .Ok(keys) => try objects.bring(move keys, 1, { key => walk(key) })
+        .Err(refused) => .Err(refused.clone())
+    }
+    if went is .Err(refused) {
+        objects.forget()
+        fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+/// The same for objects that somebody else has found in this hour, by their keys, each once.
+pub fn Objects.look_at<R: std.Eq + std.Clone + std.Storable>(mut objects: Objects<R>, keys: [u64], walk: (u64) -> ObjectRead<R> from {}) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let now: Option<Vec<u64>> = if objects.is_known && objects.keys.view_of() == keys { .None } else { .Some(keys.to_vec()) }
+    let went = try objects.bring(move now, 0, { key => walk(key) })
+    if went is .Err(refused) {
+        objects.forget()
+        fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+/// `keys` is `.None` when they are those of the hour before. `besides`: how many pieces the picture has for something else. When an hour went by in which nobody asked, the pieces are gone and the rows say nothing.
+priv fn Objects.bring<R: std.Eq + std.Clone + std.Storable>(mut objects: Objects<R>, move keys: Option<Vec<u64>>, besides: u64, walk: (u64) -> ObjectRead<R> from {}) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    objects.changed.clear()
+    let made: Vec<(u64, Result<R, engine.memory.Refused>)> = []
+    if move keys is .Some(now) {
+        if !objects.is_known || now != objects.keys { return objects.take_list(move now, { key => walk(key) })? }
+    }
+    // Nobody was there and nobody is. The picture has no piece then, which it calls "nothing kept".
+    if besides == 0 && objects.keys.is_empty() { return }
+    if objects.picture.len() != objects.keys.len() + besides { return objects.take_list(objects.keys.clone(), { key => walk(key) })? }
+    // Behind an hour that has dropped the piece of somebody who is gone each has to be asked for.
+    let .Some(others) = objects.picture.again({ key, mut log => made.push((key, noted(mut log, walk(key)))) }) else { return objects.take_list(objects.keys.clone(), { key => walk(key) })? }
+    let next: u64 = 0
+    for (key, read) in move made {
+        // In a comparison those are walked too that are the same.
+        if next == others.len() || others[next].0 != key { continue }
+        next += 1
+        let row = (move read)?
+        let .Some(place) = objects.places.lookup(key) else { continue }
+        if objects.rows[place] == row { continue }
+        objects.rows[place] = move row
+        objects.changed.push(place)
+    }
+    if objects.changed.is_empty() { return }
+    objects.changed.sort()
+    objects.number += 1
+}
+/// Asks for each object, so that those that are gone are gone from the picture. One that was there keeps its row. Of another list all count as changed, of the same one those with another row.
+priv fn Objects.take_list<R: std.Eq + std.Clone + std.Storable>(mut objects: Objects<R>, move keys: Vec<u64>, walk: (u64) -> ObjectRead<R> from {}) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let is_another = !objects.is_known || keys != objects.keys
+    let old: Vec<R> = std.mem.replace(mut objects.rows, [])
+    let before: Map<u64, u64> = std.mem.replace(mut objects.places, Map.new())
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        places.insert(key, i)
+        let made: Vec<Result<R, engine.memory.Refused>> = []
+        let seen = objects.picture.piece(key) { mut log => made.push(noted(mut log, walk(key))) }
+        if seen == .Same && before.lookup(key) is .Some(place) { objects.rows.push(old[place].clone()) } else { for read in move made { objects.rows.push((move read)?) } }
+        if objects.rows.len() <= i { fail engine.memory.Refused { why: "an object stands in its list twice" } }
+        // In the same list each stands where it stood.
+        if is_another || objects.rows[i] != old[i] { objects.changed.push(i) }
+    }
+    objects.places = move places
+    objects.keys = move keys
+    objects.is_known = true
+    if is_another || !objects.changed.is_empty() { objects.number += 1 }
+}
+/// `.None`: it is what it was.
+priv fn look_at_list(mut picture: collector.raw.Picture, list: () -> ObjectRead<Vec<u64>> from {}) -> Option<Vec<u64>> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let read: Vec<Result<Vec<u64>, engine.memory.Refused>> = []
+    let seen = picture.piece(LISTED) { mut log => read.push(noted(mut log, list())) }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}
+priv fn noted<T>(mut log: collector.raw.Log, move walked: ObjectRead<T>) -> Result<T, engine.memory.Refused> {
+    let ObjectRead { went, log: read, lacks } = move walked
+    log.add(read)
+    if lacks || went is .Err(_) { log.fail_tables(LACKS) }
+    move went
+}

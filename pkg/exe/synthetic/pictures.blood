@@ -1,0 +1,63 @@
+/// The pictures of a made-up game, uncompressed. Colours are red, green, blue and, where there is one, alpha.
+namespace exe.synthetic
+
+/// 256 greys.
+priv fn grey_palette() -> Vec<[u8; 3]> { [[level.to_u8(); 3] for level in 0u32..256] }
+/// 256 colours of which no two are alike.
+priv fn spread_palette() -> Vec<[u8; 3]> { [[index.to_u8(), (index * 37).to_u8(), (index * 101).to_u8()] for index in 0u32..256] }
+
+priv fn bmp_header(width: u32, height: u32, bits: u16, offset: u32, image: u32, colours: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("BM")
+    for word in [offset + image, 0, offset, 40, width, height] { out.push_u32_le(word) }
+    out.push_u16_le(1)
+    out.push_u16_le(bits)
+    for word in [0u32, image, 2835, 2835, colours, 0] { out.push_u32_le(word) }
+    out
+}
+priv fn fill_line(mut out: std.bytes.Bytes) { while (out.len() - 54) % 4 != 0 { out.push_byte(0) } }
+
+/// The lines of a bitmap lie from the bottom up, each filled to four bytes.
+priv fn rgb_bmp(width: u32, height: u32, pixel: (u32, u32) -> [u8; 3]) -> Vec<u8> {
+    let out = bmp_header(width, height, 24, 54, (width * 3 + 3) / 4 * 4 * height, 0)
+    for line in 0..height {
+        for x in 0..width {
+            let colour = pixel(x, height - 1 - line)
+            for byte in [colour[2], colour[1], colour[0]] { out.push_byte(byte) }
+        }
+        fill_line(mut out)
+    }
+    out.into_vec()
+}
+priv fn indexed_bmp(width: u32, height: u32, palette: [[u8; 3]], pixel: (u32, u32) -> u8) -> Vec<u8> {
+    let colours = palette.len().to_u32()
+    let out = bmp_header(width, height, 8, 54 + colours * 4, (width + 3) / 4 * 4 * height, colours)
+    for colour in palette { for byte in [colour[2], colour[1], colour[0], 0] { out.push_byte(byte) } }
+    for line in 0..height {
+        for x in 0..width { out.push_byte(pixel(x, height - 1 - line)) }
+        fill_line(mut out)
+    }
+    out.into_vec()
+}
+
+/// A picture of one pixel.
+priv fn dot_tga(colour: [u8; 4]) -> Vec<u8> {
+    let out = std.bytes.Bytes.from_vec([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 8])
+    push_bgra(mut out, colour)
+    out.into_vec()
+}
+priv fn push_bgra(mut out: std.bytes.Bytes, colour: [u8; 4]) { for byte in [colour[2], colour[1], colour[0], colour[3]] { out.push_byte(byte) } }
+
+/// Four by four of one colour.
+priv fn plain_dds(colour: [u8; 4]) -> Vec<u8> { dds(4, 4) { _, _ => colour } }
+priv fn dds(width: u32, height: u32, texel: (u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("DDS ")
+    // The size of the header, which of its fields hold something, the sizes, and one level.
+    for word in [124u32, 0x100f, height, width, width * 4, 0, 1] { out.push_u32_le(word) }
+    for _ in 0u32..11 { out.push_u32_le(0) }
+    // Uncompressed colours with alpha, and the bits of each.
+    for word in [32u32, 0x41, 0, 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000, 0x1000, 0, 0, 0, 0] { out.push_u32_le(word) }
+    for y in 0..height { for x in 0..width { push_bgra(mut out, texel(x, y)) } }
+    out.into_vec()
+}

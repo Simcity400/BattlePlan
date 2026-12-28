@@ -1,0 +1,3 @@
+AT(naval_result_new, 0x1ab5722, SAME)
+AT(naval_result_merge, 0x1ab56ca, SAME)
+AT(naval_combat_constructor, 0x1ab1f90, SAME)

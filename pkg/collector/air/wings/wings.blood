@@ -1,0 +1,509 @@
+/// The wings of all countries, read in parts: `AirWings`, `WingCumulative`, the figures of the game's score, and which wings are in which group of an air theatre (Rust: `air/wing.rs`,
+/// `wing_map_flags.rs`, `wing_raid_flags.rs`, `crew.rs`, and `map_spool.rs::air_wings`). Their aircraft are in `equipment.blood`.
+///
+///     wings.read(at, hooks, mode, is_scored, mut withheld)       // behind the closed gate
+///     let tables = wings.tell(..)                                // the game goes on
+///
+/// **A kept picture.** Aircraft, mission, base and range may change in every hour, and no hook tells of all of them, so every wing is compared in every hour. One piece says which wings a few countries have, and what each takes over from its pool and
+/// its country; every wing is another. A wing that lies elsewhere in the lists, or in another pool, is another piece: its place is what its reading rests on besides the game, so a new place has a new key.
+///
+/// **What isn't asked there** is what one wing says of another, which wings train together: that is worked out for the row, when the game goes on.
+namespace collector.air.wings
+
+/// What every wing's reading rests on besides. If it changes, which it does only when a hook breaks, nothing stands.
+@derive(Copy, Eq)
+priv struct Way { hooks: collector.air.Hooks, is_scored: bool, wants_members: bool }
+
+/// The wings of a few countries, those in `SLOTS` slots.
+struct Roster {
+    priv read: engine.air.WingRoster
+    /// For each wing in `read.steps`, in their order: its key in the picture and what was read of it.
+    priv keys: Vec<u64>
+    priv wings: Vec<Wing>
+}
+priv const SLOTS: u32 = 4
+/// The keys of the rosters are their first slots. Those of the wings are counted up from here, and none is given out twice.
+priv const FIRST_WING: u64 = 1 << 32
+fn Roster.new() -> Roster { Roster { read: engine.air.WingRoster { slots: 0, steps: [], failure: .None }, keys: [], wings: [] } }
+
+/// What was read of a wing. The span of its name lies in `name`.
+struct Wing {
+    priv place: engine.air.WingPlace
+    source: Option<engine.air.AirWingSource> = .None
+    name: Vec<u8> = []
+    /// Why there is no row, and why no figures for the score.
+    priv no_row: Option<str> = .None
+    priv no_score: Option<str> = .None
+    /// The byte that ends its training, whether that matters or not.
+    priv training_stop: Option<u8> = .None
+    priv member: Option<Result<engine.air.WingMembership, engine.memory.Refused>> = .None
+    priv score: Option<engine.air.WingRow> = .None
+}
+
+/// Compares which wings the countries from `first` on have. The new list, when it may be another one.
+priv fn look_at_roster(mut picture: collector.raw.Picture, game: u64, first: u32, is_scored: bool) -> Option<engine.air.WingRoster> needs { engine.memory.Game } {
+    let found: Option<engine.air.WingRoster> = .None
+    let seen = picture.piece(first.to_u64()) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            found = .Some(engine.air.AirWing.read_roster(game, first, first + SLOTS, is_scored))
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    if seen == .Same { .None } else { found }
+}
+/// Puts a new list in the place of the old one. A wing that has the same place there as before keeps its key.
+priv fn Roster.take(mut roster: Roster, move read: engine.air.WingRoster, mut next: u64) {
+    let (keys, wings) = (std.mem.take(mut roster.keys), std.mem.take(mut roster.wings))
+    let old: Map<u64, (u64, Wing)> = Map.with_capacity(keys.len())
+    let i: u64 = 0
+    for wing in move wings {
+        old.insert(wing.place.wing, (keys[i], move wing))
+        i += 1
+    }
+    for step in read.steps {
+        let .Wing(place) = step else { continue }
+        let kept: Option<(u64, Wing)> = old.remove(place.wing)
+        if kept is .Some(both) && both.1.place == place {
+            if move kept is .Some(own) {
+                let (key, wing) = move own
+                roster.keys.push(key)
+                roster.wings.push(move wing)
+            }
+            continue
+        }
+        roster.keys.push(next)
+        roster.wings.push(Wing { place })
+        next += 1
+    }
+    roster.read = move read
+}
+
+/// Walks over one wing: about 240 bytes of it, its name when that is longer than 15 letters, a few single bytes, the raid that it flies and what kind of aircraft it has.
+priv fn read_wing(mut log: collector.raw.Log, mut wing: Wing, way: Way) needs { engine.memory.Game } {
+    let now = Wing { place: wing.place }
+    let score: Option<engine.air.WingRow> = .None
+    provide { engine.memory.Memory.Noting() } {
+        let both = engine.air.AirWing.read_placed(wing.place, way.is_scored, { source, fields => read_more(source, fields, way, mut now) }, { pointer, leaf => score = .Some(engine.air.GameScoreInputs.read_wing(pointer, leaf)) })
+        now.score = move score
+        now.no_row = both.0.clone()
+        now.no_score = both.1.clone()
+        log.add(collector.raw.Noted.taken())
+    }
+    wing = move now
+}
+/// What the row says besides the fields that were copied together.
+priv fn read_more(found: engine.air.AirWingSource, fields: engine.air.AirWingFields, way: Way, mut read: Wing) needs { engine.memory.Game } {
+    let source = found
+    let wing = source.pointer
+    let crew = if way.hooks.crews { crew_of(wing, fields) } else { Option<[i32; 2]>.None }
+    if crew is .Some(both) {
+        source.row.acquired_manpower = .Some(both[0])
+        source.row.exile_country = .Some(both[1])
+    }
+    let name = try engine.air.AirWing.push_name(wing, fields.name_header, mut read.name)
+    if name is .Ok(span) { source.row.name = .Some(span) }
+    let operands = engine.air.AirWingOperands.new()
+    let raid = operands.capture(wing, source.pool, fields, mut source.row)
+    if way.hooks.preferences { source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { setting_of(wing) } }
+    let references = engine.equipment.ScopedResolver.new()
+    source.row.fuel_inputs = .Some(engine.air.AirWing.fuel_inputs(wing, source.row, fields.fuel, mut references))
+    let flags: u32 = 0
+    if way.hooks.places {
+        flags = map_flags(wing, raid, fields, mut source.row, mut references)
+        read.training_stop = engine.memory.read<u8>(wing.wrapping_add(engine.events.AirWingEquipmentMutations.TRAINING_STOP.offset))
+    }
+    source.row.map_flags = .Some(flags)
+    if way.wants_members { read.member = .Some(try engine.air.AirWing.read_wing_membership(wing, source.row)) }
+    read.source = .Some(source)
+}
+
+/// Both numbers, or none of them.
+priv fn crew_of(wing: u64, fields: engine.air.AirWingFields) -> Option<[i32; 2]> needs { engine.memory.Game } {
+    if fields.crew is .Some(both) { return .Some(both) }
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    let .Some(manpower) = plane.read(engine.parts.AirWing.ACQUIRED_MANPOWER) else { return .None }
+    let .Some(exile) = plane.read(engine.parts.AirWing.EXILE_COUNTRY.now()) else { return .None }
+    .Some([manpower, exile])
+}
+/// Which aircraft the wing asks for as a replacement.
+priv fn setting_of(wing: u64) -> Option<u8> needs { engine.memory.Game } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    plane.read(engine.air.AirWingReplacement.SETTING.now())
+}
+
+/// The groups of wings that train together: country, base and army group.
+struct Trained { groups: Set<(u32, u64, u64)> }
+
+/// The mission of wings that train (`AirMission.TRAINING_MASK` as the recording has it).
+priv const TRAINING: u32 = record.tables.domains.air.AIR_MISSION_TRAINING
+priv const TRAINING_STOP: u32 = 0
+priv const COVERAGE: u32 = 2
+priv const ON_RAID: u32 = 4
+
+/// Each answer is two bits: that it is known, and what it is. An answer that doesn't matter for this wing isn't asked for and stays unknown. The end of its training is added later (`Trained.stop_flags`), for that goes by the wings beside it.
+priv fn map_flags(wing: u64, raid: Option<u64>, fields: engine.air.AirWingFields, mut row: engine.air.AirWingRow, mut references: engine.equipment.ScopedResolver) -> u32 needs { engine.memory.Game } {
+    let flags: u32 = 0
+    let is_idle = row.mission_mask != 0 && row.mission_mask & TRAINING == 0 && row.mission_region.is_none() && row.eligibility_veto == 0 && row.eligibility_counter <= row.eligibility_limit
+    if row.attached_group_pointer != 0 || is_idle { flags |= answer(engine.memory.read<u8>(wing.wrapping_add(engine.events.AirWingEquipmentMutations.ATTACHMENT_COVERAGE.now().offset)), COVERAGE) }
+    if row.air_base == 0 { return flags }
+    let raw = if fields.raid_reference.is_some() { fields.raid_reference } else { raid_reference_of(wing) }
+    let .Some(reference) = raw else { return flags }
+    // An idle transport's raid was looked up a moment ago.
+    let is_known = row.raid_reference is .Some(seen) && seen.raw == reference && raid.is_some()
+    let flies: Option<bool> = if is_known { .Some(raid != .Some(0)) } else { flies_raid(reference, mut references) }
+    let .Some(on_raid) = flies else { return flags }
+    if on_raid { row.raid_reference = .Some(engine.air.RaidReference { raw: reference, resolves: true }) }
+    flags | known_as(on_raid) << ON_RAID
+}
+priv fn answer(byte: Option<u8>, place: u32) -> u32 {
+    let .Some(value) = byte else { return 0 }
+    known_as(value != 0) << place
+}
+priv fn known_as(is_so: bool) -> u32 { if is_so { 3 } else { 1 } }
+priv fn raid_reference_of(wing: u64) -> Option<u64> needs { engine.memory.Game } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    plane.read(engine.parts.AirWing.RAID_REFERENCE.now())
+}
+
+/// Whether the byte that ends a wing's training matters: it trains itself, or one that was looked at before it trains with it.
+fn Trained.stop_flags(mut trained: Trained, row: engine.air.AirWingRow, training_stop: Option<u8>) -> u32 { if trained.wants_stop(row) { answer(training_stop, TRAINING_STOP) } else { 0 } }
+priv fn Trained.wants_stop(mut trained: Trained, row: engine.air.AirWingRow) -> bool {
+    let is_training = row.mission_mask & TRAINING != 0
+    if !is_training && trained.groups.is_empty() { return false }
+    let key = (row.owner_slot, row.air_base, row.attached_group_pointer)
+    if is_training { let _ = trained.groups.insert(key) }
+    is_training || trained.groups.contains(key)
+}
+
+priv const RAID_HANDLE: engine.memory.Field<engine.air.RaidInstance, u64> = engine.memory.Field { offset: 0x08 }
+
+/// Whether the raid behind a reference is there. `.None` when it can't be told: a reference of another kind, or an object that isn't that raid.
+priv fn flies_raid(reference: u64, mut references: engine.equipment.ScopedResolver) -> Option<bool> needs { engine.memory.Game } {
+    if reference == 0 { return .Some(false) }
+    if reference.to_u32() != engine.air.RaidInstance.TYPE { return .None }
+    let resolved = try references.resolve(reference)
+    let .Ok(place) = resolved else { return .None }
+    let .Some(address) = place else { return .Some(false) }
+    let raid: engine.memory.Object<engine.air.RaidInstance> = engine.memory.Object { address }
+    if raid.is_at(engine.air.RaidInstance.VTABLE_RVA) && raid.read(RAID_HANDLE) == .Some(reference) { .Some(true) } else { .None }
+}
+
+/// All wings of the hour, and what is kept of them.
+struct Wings {
+    priv picture: collector.raw.Picture
+    priv way: Option<Way>
+    /// By their slots.
+    priv rosters: Vec<Roster>
+    priv next_key: u64
+    /// Where a wing stands by its key: the roster, and the place there.
+    priv places: Map<u64, (u32, u32)>
+    /// Every wing that has a row, in the order of the walk. Whole only when `end` says so.
+    priv flat: Vec<(u32, u32)>
+    /// Whether anything of any wing is another than in the hour before.
+    is_same: bool
+    /// How the walk ended, for the wings and for the figures of the score.
+    end: engine.memory.Outcome
+    priv score_end: engine.memory.Outcome
+    /// Wings without a name.
+    unnamed: u64
+    /// What the wings have gathered, in the hours in which that is read.
+    priv gathered: Option<Result<Vec<engine.air.CumulativeRow>, engine.memory.Refused>>
+    priv held: collector.projection.Held<engine.air.AirWingRow>
+    priv cumulative: collector.projection.Rows<record.tables.domains.air.WingCumulativeRow>
+    priv scores: collector.projection.Held<ScoreNote>
+    /// All wings by address and reference, in the order of the walk, and the same by address.
+    priv list: Vec<(u64, u64)>
+    priv order: Vec<(u64, u32)>
+    /// Whether this hour's list is that of the hour before.
+    is_same_list: bool
+}
+priv const NO_CENSUS: str = "shared air wing census not supplied"
+fn Wings.new() -> Wings {
+    Wings {
+        picture: collector.raw.Picture.new("AirWings"), way: .None, rosters: [], next_key: FIRST_WING, places: Map.new(), flat: [], is_same: false
+        end: .Unavailable(NO_CENSUS), score_end: .Unavailable(NO_CENSUS), unnamed: 0, gathered: .None
+        held: collector.projection.Held.new(), cumulative: collector.projection.Rows.new(), scores: collector.projection.Held.new(), list: [], order: [], is_same_list: false
+    }
+}
+fn Wings.each_picture(mut wings: Wings, visit: (mut collector.raw.Picture) -> ()) { visit(mut wings.picture) }
+
+/// Behind the closed gate, and behind the pass that has compared all wings: a walk over each that differs, and what follows from all of them only when one does.
+fn Wings.read(mut wings: Wings, at: collector.projection.At, hooks: collector.air.Hooks, mode: record.file.CaptureMode, is_scored: bool) needs { engine.memory.Game } {
+    let way = Way { hooks, is_scored: is_scored && collector.air.is_due(.AirWingGameScoreStats, at, mode), wants_members: record.tables.Table.AirTheatreMembers.is_recorded_in(mode) }
+    if wings.way != .Some(way) {
+        wings.picture.forget()
+        wings.way = .Some(way)
+    }
+    let is_same_roster = wings.look_at_rosters(at.game, way.is_scored)
+    wings.is_same = look_at_wings(mut wings.picture, mut wings.rosters, wings.places, way, is_same_roster) && is_same_roster
+    if !wings.is_same { wings.join() } else { wings.is_same_list = wings.end is .Rows(_) }
+    wings.gathered = .None
+    if collector.air.is_due(.WingCumulative, at, mode) && wings.end is .Rows(_) { wings.gathered = .Some(try wings.gather()) }
+}
+/// False when one of the lists may be another one.
+priv fn Wings.look_at_rosters(mut wings: Wings, game: u64, is_scored: bool) -> bool needs { engine.memory.Game } {
+    let is_same = true
+    let (at, slots): (u64, u32) = (0, 1)
+    while at.to_u32() * SLOTS < slots {
+        if at == wings.rosters.len() { wings.rosters.push(Roster.new()) }
+        if look_at_roster(mut wings.picture, game, at.to_u32() * SLOTS, is_scored) is .Some(read) {
+            wings.rosters[at].take(move read, mut wings.next_key)
+            is_same = false
+        }
+        if at == 0 { slots = wings.rosters[0].read.slots }
+        at += 1
+        if wings.rosters[at - 1].read.failure.is_some() { break }
+    }
+    if at < wings.rosters.len() {
+        wings.rosters.truncate(at)
+        is_same = false
+    }
+    if !is_same {
+        wings.places.clear()
+        for i in 0..wings.rosters.len() { for k in 0..wings.rosters[i].keys.len() { wings.places.insert(wings.rosters[i].keys[k], (i.to_u32(), k.to_u32())) } }
+    }
+    is_same
+}
+/// False when one was walked.
+priv fn look_at_wings(mut picture: collector.raw.Picture, mut rosters: Vec<Roster>, places: Map<u64, (u32, u32)>, way: Way, is_same_roster: bool) -> bool needs { engine.memory.Game } {
+    if is_same_roster {
+        let others = picture.again() { key, mut log => if places.lookup(key) is .Some((roster, place)) { read_wing(mut log, mut rosters[roster.to_u64()].wings[place.to_u64()], way) } }
+        if others is .Some(walked) { return walked.is_empty() }
+    }
+    let is_same = true
+    for roster in mut rosters {
+        for i in 0..roster.keys.len() {
+            let seen = picture.piece(roster.keys[i]) { mut log => read_wing(mut log, mut roster.wings[i], way) }
+            is_same = is_same && seen == .Same
+        }
+    }
+    is_same
+}
+
+/// What follows from all wings together. The first that can't be read takes the table away, and the figures of the score only when it has none.
+priv fn Wings.join(mut wings: Wings) {
+    let (no_rows, no_scores): (Option<str>, Option<str>) = (.None, .None)
+    wings.flat.clear()
+    wings.unnamed = 0
+    let scores: u64 = 0
+    for i in 0..wings.rosters.len() {
+        let roster: view Roster = wings.rosters[i]
+        let at: u64 = 0
+        for step in roster.read.steps {
+            let (why, why_no_score): (Option<str>, Option<str>) = match step {
+                .Owner { .. } => (.None, .None)
+                // Its wings say no more than this.
+                .NoBase => (.Some(engine.air.AirWing.NO_BASE.clone()), .None)
+                .Wing(_) => {
+                    let wing: view Wing = roster.wings[at]
+                    wings.flat.push((i.to_u32(), at.to_u32()))
+                    if wing.source is .Some(source) && source.row.name.is_none() { wings.unnamed += 1 }
+                    if wing.score.is_some() { scores += 1 }
+                    at += 1
+                    (wing.no_row.clone(), wing.no_score.clone())
+                }
+            }
+            if no_rows.is_none() { no_rows = move why }
+            if no_scores.is_none() { no_scores = move why_no_score }
+        }
+        if roster.read.failure is .Some(why) {
+            if no_rows.is_none() { no_rows = .Some(why.clone()) }
+            if no_scores.is_none() { no_scores = .Some(why.clone()) }
+        }
+    }
+    wings.end = if no_rows is .Some(why) { .Unavailable(why.clone()) } else { .Rows(wings.flat.len()) }
+    wings.score_end = if no_scores is .Some(why) { .Unavailable(why.clone()) } else { .Rows(scores) }
+    if wings.end is .Rows(_) { wings.renew_list() } else {
+        wings.list.clear()
+        wings.order.clear()
+        wings.is_same_list = false
+    }
+}
+priv fn Roster.at(roster: Roster, place: u32) -> view Wing from { roster } { roster.wings[place.to_u64()] }
+priv fn Wings.at(wings: Wings, place: (u32, u32)) -> view Wing from { wings } { wings.rosters[place.0.to_u64()].at(place.1) }
+/// Only of a wing in `flat`, and after a whole walk.
+fn Wings.source(wings: Wings, place: (u32, u32)) -> engine.air.AirWingSource { wings.at(place).source ?? engine.air.AirWingSource { pointer: 0, pool: 0, row: engine.air.AirWingRow {} } }
+
+/// The list of the hour, and its order by address. Both stay as they are when nothing came, went or moved.
+priv fn Wings.renew_list(mut wings: Wings) {
+    let list: Vec<(u64, u64)> = Vec.with_capacity(wings.flat.len())
+    for place in wings.flat {
+        let source = wings.source(place)
+        list.push((source.pointer, source.row.id))
+    }
+    wings.is_same_list = list == wings.list
+    if wings.is_same_list { return }
+    wings.list = move list
+    wings.order.clear()
+    for i in 0..wings.list.len() { wings.order.push((wings.list[i].0, i.to_u32())) }
+    wings.order.sort_unstable()
+}
+/// All wings by address and reference, in the order of the walk.
+fn Wings.listed(wings: Wings) -> [(u64, u64)] from { wings } { wings.list.view_of() }
+
+/// The wings as the missions want them, by the address of their mission. Only after a whole walk.
+fn Wings.identities(wings: Wings) -> Vec<engine.air.WingIdentity> { [engine.air.WingIdentity.new(wings.source(wings.flat[one.1.to_u64()])) for one in wings.order] }
+
+/// What nobody keeps, because it is told once a day and changes with every flight.
+priv fn Wings.gather(wings: Wings) -> Vec<engine.air.CumulativeRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.air.CumulativeRow> = Vec.with_capacity(wings.flat.len())
+    for place in wings.flat {
+        let source = wings.source(place)
+        rows.push(engine.air.AirWing.read_cumulative(source.pointer, source.row)?)
+    }
+    rows
+}
+
+/// The wings and their groups in the air theatres, or why there are none.
+fn Wings.memberships(wings: Wings, is_asked: bool) -> Vec<engine.air.WingMembership> fails { engine.memory.Refused } {
+    if !is_asked { fail engine.memory.Refused { why: record.tables.SKIPPED_REASON } }
+    if wings.end is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let all: Vec<engine.air.WingMembership> = Vec.with_capacity(wings.flat.len())
+    for place in wings.flat {
+        match wings.at(place).member {
+            .Some(.Ok(member)) => all.push(member)
+            .Some(.Err(refused)) => fail engine.memory.Refused { why: refused.why.clone() }
+            .None => {}
+        }
+    }
+    all
+}
+
+/// What the row of a wing says for the game's score. A number that couldn't be read is a word in the record.
+@derive(Copy, Eq)
+priv struct ScoreNote { planes: Option<i32>, stat: Option<i64>, mission: Option<i32> }
+
+/// The tables of the wings themselves.
+struct Told {
+    wings: collector.projection.Told<record.tables.domains.air.AirWingRow>
+    cumulative: collector.projection.Told<record.tables.domains.air.WingCumulativeRow>
+    scores: collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow>
+}
+
+/// `groups` are the army groups of the hour. `is_scored`: whether the recorder wants the game's score at all.
+fn Wings.tell(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, groups: [engine.army.OrdersGroupRoot]) -> Told {
+    let sources: Vec<engine.air.AirWingSource> = []
+    let names: Vec<u8> = []
+    if wings.end is .Rows(_) {
+        let trained = Trained { groups: Set.new() }
+        for place in wings.flat {
+            let own: view Wing = wings.at(place)
+            let source = wings.source(place)
+            if source.row.name is .Some(span) { source.row.name = .Some(engine.memory.Span { start: span.start + names.len(), length: span.length }) }
+            names.push_bytes(own.name)
+            // Without the hooks nothing is known of any training.
+            if wings.way is .Some(way) && way.hooks.places { source.row.map_flags = .Some((source.row.map_flags ?? 0) | trained.stop_flags(source.row, own.training_stop)) }
+            sources.push(source)
+        }
+    }
+    let attached = attachments(sources, groups)
+    let end = wings.end.clone()
+    let rows = wings.held.tell_noted(stretch.at(.AirWings, at.hour), end, sources, { source, mut words =>
+        if source.row.name is .Some(span) { words.text(span.of(names)) }
+        (uint.U128.from_u64(source.row.id), .Some(note_of(source.row, attached)))
+    }, { source => row_of(source.row, names, attached) })
+    Told { wings: move rows, cumulative: wings.tell_cumulative(at, stretch, mode), scores: wings.tell_scores(at, stretch, mode, is_scored) }
+}
+priv fn Wings.tell_cumulative(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode) -> collector.projection.Told<record.tables.domains.air.WingCumulativeRow> {
+    if !collector.air.is_due(.WingCumulative, at, mode) { return .NotRead }
+    let gathered = std.mem.replace(mut wings.gathered, .None)
+    let rows: Vec<record.tables.domains.air.WingCumulativeRow> = []
+    let end: engine.memory.Outcome = match gathered {
+        .Some(.Ok(found)) => {
+            for row in found { rows.push(record.tables.domains.air.WingCumulativeRow { id: row.id, accidents: row.accidents, experience: row.experience }) }
+            .Rows(found.len())
+        }
+        .Some(.Err(refused)) => .Unavailable(refused.why.clone())
+        .None => .Unavailable(if wings.end is .Unavailable(why) { why.clone() } else { NO_CENSUS })
+    }
+    wings.cumulative.tell(stretch.at(.WingCumulative, at.hour), end, move rows)
+}
+priv fn Wings.tell_scores(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool) -> collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow> {
+    if !collector.air.is_due(.AirWingGameScoreStats, at, mode) { return .NotRead }
+    let moment = stretch.at(.AirWingGameScoreStats, at.hour)
+    if !is_scored { return wings.scores.missed(.AirWingGameScoreStats, moment, at.is_forced, record.tables.GAME_SCORE_DISABLED_REASON) }
+    let scores: Vec<engine.air.WingRow> = []
+    if wings.score_end is .Rows(_) { for place in wings.flat { if wings.at(place).score is .Some(own) { scores.push(own.clone()) } } }
+    let end = wings.score_end.clone()
+    wings.scores.tell_noted(moment, end, scores, { one, mut words =>
+        collector.air.note_reason(mut words, one.planes)
+        collector.air.note_reason(mut words, one.stat_raw)
+        collector.air.note_reason(mut words, one.mission_index)
+        (uint.U128.from_u64(one.id), .Some(ScoreNote { planes: collector.air.read_or_none(one.planes), stat: collector.air.read_or_none(one.stat_raw), mission: collector.air.read_or_none(one.mission_index) }))
+    }, { one => record.tables.domains.wars.AirWingGameScoreStatsRow {
+        id: one.id
+        planes: collector.air.read_or_none(one.planes)
+        planes_error: collector.air.reason_of(one.planes)
+        stat_raw: collector.air.read_or_none(one.stat_raw)
+        stat_error: collector.air.reason_of(one.stat_raw)
+        mission_index: collector.air.read_or_none(one.mission_index)
+        mission_error: collector.air.reason_of(one.mission_index)
+    } })
+}
+/// The references of the army groups by their addresses, for the wings that support a group whose reference the walk couldn't tell. Empty when there is no such wing.
+priv fn attachments(sources: [engine.air.AirWingSource], groups: [engine.army.OrdersGroupRoot]) -> Map<u64, Option<u64>> {
+    let found: Map<u64, Option<u64>> = Map.new()
+    if !sources.any({ source => source.row.attached_orders_group.is_none() && source.row.attached_group_pointer != 0 }) { return found }
+    for group in groups {
+        // An address that stands for two groups stands for none.
+        let own: Option<u64> = if group.handle == 0 { .None } else { .Some(group.handle) }
+        if found.lookup(group.pointer) is .Some(other) { if other != own { own = .None } }
+        found.insert(group.pointer, own)
+    }
+    found
+}
+priv fn attachment(row: engine.air.AirWingRow, attached: Map<u64, Option<u64>>) -> Option<u64> {
+    if row.attached_orders_group.is_some() { return row.attached_orders_group }
+    if row.attached_group_pointer == 0 { return .Some(0) }
+    attached.lookup(row.attached_group_pointer) ?? .None
+}
+
+/// All that the row says besides the name, and nothing of where it lies: addresses may change while the row stays.
+priv fn note_of(row: engine.air.AirWingRow, attached: Map<u64, Option<u64>>) -> engine.air.AirWingRow {
+    let note = row
+    note.attached_orders_group = attachment(row, attached)
+    note.owner_pointer = 0
+    note.owner_slot = 0
+    note.region_pointer = 0
+    note.attached_group_pointer = 0
+    // A wing without a name differs from one whose name is empty.
+    note.name = if row.name.is_some() { .Some(engine.memory.Span { start: 0, length: 0 }) } else { .None }
+    note
+}
+priv fn row_of(row: engine.air.AirWingRow, names: [u8], attached: Map<u64, Option<u64>>) -> record.tables.domains.air.AirWingRow {
+    let fuel = row.fuel_inputs ?? engine.equipment.AirWingFuelInputs { base_fuel: .None, current_type: .None, effective_aircraft: .None, context_mode: .None, capacity_class: .None, override_resolved: .None }
+    let name: Option<Vec<u8>> = if row.name is .Some(span) { .Some(span.of(names).to_vec()) } else { .None }
+    let raid: Option<record.tables.domains.air.AirWingRaidReference> = if row.raid_reference is .Some(seen) { .Some(record.tables.domains.air.AirWingRaidReference { raw: seen.raw, resolves: seen.resolves }) } else { .None }
+    record.tables.domains.air.AirWingRow {
+        id: row.id
+        owner: row.owner
+        air_base: row.air_base
+        base_override: row.base_override
+        country_override: row.country_override
+        planes: row.planes
+        mission_mask: row.mission_mask
+        mission_region: row.mission_region
+        base_range_raw: row.base_range_raw
+        ace: row.ace
+        mission_active: row.mission_active
+        eligibility_veto: row.eligibility_veto
+        eligibility_counter: row.eligibility_counter
+        eligibility_limit: row.eligibility_limit
+        attached_orders_group: attachment(row, attached)
+        pool_ordinal: row.pool_ordinal
+        name: .Value(move name)
+        pool_subunit: .Value(row.pool_subunit)
+        raid_reference: .Value(raid)
+        strategic_bombing_raw: .Value(row.strategic_bombing_raw)
+        acquired_manpower: .Value(row.acquired_manpower)
+        exile_country: .Value(row.exile_country)
+        replacement_setting: .Value(row.replacement_setting)
+        map_flags: .Value(row.map_flags)
+        fuel_base_raw: .Value(fuel.base_fuel)
+        fuel_current_type: .Value(fuel.current_type)
+        fuel_effective_aircraft: .Value(fuel.effective_aircraft)
+        fuel_context_mode: .Value(if fuel.context_mode is .Some(mode) { .Some(mode.to_u32()) } else { .None })
+        fuel_capacity_class: .Value(fuel.capacity_class)
+        fuel_override_resolved: .Value(if fuel.override_resolved is .Some(resolved) { .Some(if resolved { 1 } else { 0 }) } else { .None })
+    }
+}

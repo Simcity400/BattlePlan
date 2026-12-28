@@ -1,0 +1,25 @@
+/// Numbers of a saved state. Unlike those of a section they may be longer than they need to be.
+namespace record.columnar.store
+
+fn take_number(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    take_loose(bytes, mut at, 64, "A unit stream ends inside a number", "A unit stream's number passes 64 bits")?.low_u64()
+}
+
+fn take_wide(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    take_loose(bytes, mut at, 128, "Given range ends inside a varint", "Given range varint overflows u128")?
+}
+
+priv fn take_loose(bytes: [u8], mut at: u64, bits: u64, short: str, long: str) -> uint.U128 fails { record.Invalid } {
+    let value = uint.U128.ZERO
+    let shift: u64 = 0
+    loop {
+        if at >= bytes.len() { fail record.Invalid { why: short.clone() } }
+        let byte = bytes[at]
+        at += 1
+        let part = (byte & 0x7f).to_u64()
+        if shift >= bits || part >> std.num.min(bits - shift, 7) != 0 { fail record.Invalid { why: long.clone() } }
+        value = value.bit_or(uint.U128.from_u64(part).shl(shift))
+        if byte < 0x80 { return value }
+        shift += 7
+    }
+}

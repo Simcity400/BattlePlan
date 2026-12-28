@@ -1,0 +1,28 @@
+/// The scopes of events as a finding holds them (`HeldScopes`).
+namespace facts.politics
+
+test "a feed with no event scopes leaves that list out of the stored finding" {
+    let at: u64 = 0
+    let scopes: HeldScopes = record.rows.take_field(0, 9, b"", mut at)?
+    assert scopes.len() == 0 && at == 0 && record.rows.Value.is_zero(scopes)
+    let one = HeldScopes.of([FoundScopes { list: [] }])
+    assert !record.rows.Value.is_zero(one)
+}
+
+test "what events were about is what it was, whatever stands in it, and lies in a file as the plain list does" {
+    let plain = FoundScope { holds: 0, slot: 3, object: 0, why: 0, bindings: [0, 1, 0], names: .None }
+    let lists: Vec<FoundScopes> = [
+        FoundScopes { list: [plain.clone(), FoundScope { holds: 4, slot: std.u32.MAX, object: std.u32.MAX, why: 7, bindings: [std.u32.MAX, 0, 2], names: .Some([0, 0, 0]) }] }
+        FoundScopes { list: [] }
+        FoundScopes { list: [FoundScope { names: .Some([1, std.u32.MAX, 3]), ..plain.clone() } for _ in 0..90u64] }
+        FoundScopes { list: [plain.clone()] }
+    ]
+    let held = HeldScopes.of(lists)
+    assert held.len() == 4 && held.lists() == lists && held.at(2) == lists[2] && held.at(1).list.is_empty() && held.are_sound(8) == lists.all({ own => are_scopes(own, 8) })
+    let (bytes, wanted) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    record.rows.Value.put(held, mut bytes)?
+    record.rows.Value.put(lists, mut wanted)?
+    let at: u64 = 0
+    let again: HeldScopes = record.rows.Value.take(bytes.view_of(), mut at)?
+    assert bytes.view_of() == wanted.view_of() && again == held && at == bytes.len() && HeldScopes.of([]).len() == 0
+}

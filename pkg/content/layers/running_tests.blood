@@ -1,0 +1,104 @@
+/// The settings on the disk change after the game has read them: the game's own mounts decide, and the difference is told once.
+namespace content.layers
+
+/// Two DLC, a mod of the Workshop and two of the player's own, of which the second replaces a folder.
+fn played_game(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    installation(root)?
+    let game = "$root/steamapps/common/Game"
+    put("$game/dlc/dlc003_three/dlc003.dlc", "name=\"Three\"\npath=\"dlc/dlc003_three\"\n")?
+    put("$game/dlc/dlc003_three/common/three.txt", "three")?
+    for name in ["alpha", "beta", "gamma"] {
+        put("$root/player/mod/$name/common/$name.txt", name)?
+        put("$root/player/mod/$name.mod", "name=\"The $name\"\npath=\"mod/$name\"\n${if name == "beta" { "replace_path=\"common/ideas\"\n" } else { "" }}")?
+    }
+    enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod"], [])?
+}
+fn enable(root: str, mods: [str], off: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$root/player/dlc_load.json", "{\"enabled_mods\":[${std.text.join(["\"$one\"" for one in mods], ",")}],\"disabled_dlcs\":[${std.text.join(["\"$one\"" for one in off], ",")}]}")?
+}
+/// The memory of a game that was started with the settings as they are now, and what a recorder found then.
+fn started(root: str) -> (Running, Gathered) needs { content.Reading } fails { content.Failure } {
+    let (mount, found) = gather(options_of(root))?
+    let game = Running { mounts: [game_notation(path) for path in found.expected_mounts], dlc: [], mods: [] }
+    for layer in mount.layers {
+        let replaced: Vec<str> = [std.text.from_utf8_lossy(path) for path in layer.replace_paths]
+        if layer.role == .Dlc { game.dlc.push(RunningLayer { descriptor: "dlc/${layer.id}/x.dlc", name: layer.name() }) }
+        if layer.role == .Mod { game.mods.push(RunningLayer { descriptor: "mod/${last_name(layer.descriptor ?? "")}", name: layer.name(), source: game_notation(layer.path()), replaced: .Some(replaced) }) }
+    }
+    let _ = mount.close()
+    (game, found)
+}
+fn as_running(root: str, game: Running) -> Gathered needs { content.Reading } fails { content.Failure } {
+    let (mount, found) = gather(GatherOptions { running: .Some(game.clone()), ..options_of(root) })?
+    let _ = mount.close()
+    found
+}
+
+@derive(Copy, Eq)
+priv enum Change { Nothing, DlcOff, ModAdded, ModRemoved, Order, FolderGone, DescriptorGone, AnotherFolder, AnotherReplace, NoSettings, DlcGone }
+fn change(root: str, what: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = "$root/player/mod"
+    match what {
+        .Nothing => ()
+        .DlcOff => enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod"], ["dlc/dlc001_one/dlc001.dlc"])?
+        .ModAdded => enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod", "mod/gamma.mod"], [])?
+        .ModRemoved => enable(root, ["mod/mine.mod", "mod/beta.mod"], [])?
+        .Order => put("$own/alpha.mod", "name=\"The alpha\"\npath=\"mod/alpha\"\ndependencies={ \"The beta\" }\n")?
+        .FolderGone => std.sys.Fs.remove_tree("$own/alpha")?
+        .DescriptorGone => std.sys.Fs.remove("$own/mine.mod")?
+        .AnotherFolder => put("$own/alpha.mod", "name=\"The alpha\"\npath=\"mod/gamma\"\n")?
+        .AnotherReplace => put("$own/beta.mod", "name=\"The beta\"\npath=\"mod/beta\"\nreplace_path=\"events\"\n")?
+        .NoSettings => std.sys.Fs.remove("$root/player/dlc_load.json")?
+        .DlcGone => std.sys.Fs.remove_tree("$root/steamapps/common/Game/dlc/dlc003_three")?
+    }
+}
+
+test "the game's mounts decide what a recording is made with, whatever was changed on the disk since" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let cases: Vec<(Change, str)> = [
+            (.Nothing, ""), (.DlcOff, "DLC dlc001_one is switched off there, and the game runs with it"), (.ModAdded, "mod/gamma.mod is enabled there, and the game runs without it"), (.ModRemoved, "mod/alpha.mod is not enabled there, and the game runs with it")
+            (.Order, "the game mounted the mods in another order than their descriptors give"), (.FolderGone, "the folder of mod/alpha.mod is gone"), (.DescriptorGone, "the descriptor mod/mine.mod is gone or cannot be read")
+            (.AnotherFolder, "the descriptor mod/alpha.mod names another folder than the game mounted"), (.AnotherReplace, "the descriptor mod/beta.mod replaces other folders than it did for the game"), (.NoSettings, "dlc_load.json cannot be read"), (.DlcGone, "")
+        ]
+        for (what, told) in cases {
+            let root = std.r#test.TempDir.with_prefix("battleplan-running")?.keep().replace("\\", "/")
+            played_game(root)?
+            let (game, before) = started(root)?
+            change(root, what)?
+            let found = as_running(root, game)?
+            std.sys.Fs.remove_tree(root)?
+            assert [one.id.clone() for one in found.dlc] == ["dlc001_one", "dlc003_three"]
+            assert [one.id.clone() for one in found.mods] == [one.id.clone() for one in before.mods]
+            assert [one.display_name.clone() for one in found.mods] == [one.display_name.clone() for one in before.mods]
+            assert [game_notation(path) for path in found.expected_mounts] == game.mounts
+            assert found.mount_layers == before.mount_layers && found.mod_descriptors == before.mod_descriptors
+            assert found.differs.is_some() == (told != "")
+            if told != "" { assert found.differs is .Some(how) && how.ends_with("so the recording follows the game: $told") }
+            // Only what is gone is withheld, and by name.
+            let gone: Vec<str> = if what == .FolderGone { ["alpha.mod"] } else if what == .DlcGone { ["dlc003_three"] } else { [] }
+            assert found.withheld.len() == gone.len()
+            for one in found.dlc { for own in before.dlc { if own.id == one.id { assert if gone.contains(one.id) { one.hash == WITHHELD_HASH } else { one.hash == own.hash } } } }
+            // The descriptor that lies in a Workshop folder is another one than the player's, and other dependencies are another descriptor.
+            let is_other = what == .DescriptorGone || what == .Order
+            for i in 0..found.mods.len() { if gone.contains(found.mods[i].id) { assert found.mods[i].hash == WITHHELD_HASH } else if !is_other { assert found.mods[i].hash == before.mods[i].hash } else { assert found.mods[i].hash != WITHHELD_HASH } }
+        }
+    }
+}
+
+test "a mount that none of the game's mods names is a layer by its folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-nameless")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        let (game, before) = started(root)?
+        put("$root/elsewhere/odd/common/odd.txt", "odd")?
+        game.mounts.insert(0, "$root/elsewhere/odd")?
+        game.mounts.insert(0, "$root/elsewhere/gone/")?
+        let found = as_running(root, game)?
+        let count = before.mods.len()
+        assert found.mods.len() == count + 2 && found.mods[count].id == "odd" && found.mods[count].hash != WITHHELD_HASH
+        assert found.mods[count + 1].id == "gone" && found.mods[count + 1].hash == WITHHELD_HASH && found.withheld.len() == 1
+        assert game_notation(found.expected_mounts[0]) == "$root/elsewhere/gone"
+    }
+}

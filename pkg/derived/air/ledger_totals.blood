@@ -1,0 +1,171 @@
+/// Sums over the lists of air losses and of bombing: planes lost in every region by cause, and damage dealt and taken. A
+/// list only grows, so an hour adds its new entries to the rows.
+namespace derived.air
+
+/// What an hour adds to a row: `sums` to its columns, and `late`, by how many hours the latest entry came after its hour.
+@derive(Copy)
+priv struct Added { sums: [game.number.Wide; 4], late: i32 }
+
+/// The numbers of an entry in the list.
+priv fn entry_number(rows: record.columnar.table.Table, table: record.tables.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
+    if derived.kit.number(rows, slot, column) is .Some(held) { held } else { fail record.Invalid { why: "${table.name()} holds an event whose cells are not recorded" } }
+}
+
+priv fn entry_country(rows: record.columnar.table.Table, table: record.tables.Table, slot: u64, column: u64) -> Option<u32> fails { record.Invalid } {
+    if rows.value(slot, column) is .Missing { return .None }
+    .Some(entry_number(rows, table, slot, column)?.to_u32())
+}
+
+priv fn hours_late(hour: i32, entry: i64) -> i32 {
+    let late = game.number.Wide.from_i64(hour.to_i64()).wrapping_sub(game.number.Wide.from_i64(entry))
+    if late.is_negative() { return 0 }
+    if (try late.to_i64()) is .Ok(known) && known <= std.i32.MAX.to_i64() { known.to_i32() } else { std.i32.MAX }
+}
+
+priv fn add_entry(mut added: Map<uint.U128, Added>, key: uint.U128, column: u64, amount: i64, late: i32) {
+    let own = added.lookup(key) ?? Added { sums: [game.number.Wide.from_i64(0); 4], late: 0 }
+    own.sums[column] = own.sums[column].wrapping_add(game.number.Wide.from_i64(amount))
+    own.late = std.num.max(own.late, late)
+    let _ = added.put(key, own)
+}
+
+/// Adds the hour's sums to the rows, which have `count` columns of them. A sum past 64 bits stays unrecorded.
+priv fn tell_added(added: Map<uint.U128, Added>, table: record.tables.Table, count: u64, mut out: derived.kit.Rows) {
+    let keys = added.keys_view().to_vec()
+    keys.sort_unstable()
+    for key in keys {
+        let .Some(own) = added.lookup(key) else { continue }
+        let rows = out.table(table)
+        let slot = rows.find(key)
+        let is_held = slot != derived.kit.NONE
+        let cells: Vec<record.columnar.table.Value> = []
+        for column in 0..count {
+            let before: Option<i64> = if is_held { derived.kit.number(rows, slot, column) } else { .Some(0) }
+            cells.push(if before is .Some(held) { derived.kit.exact(game.number.Wide.from_i64(held).wrapping_add(own.sums[column])) } else { .Unrecorded })
+        }
+        let late = if is_held { (derived.kit.number(rows, slot, count) ?? 0).to_i32() } else { 0 }
+        cells.push(.Number(std.num.max(late, own.late).to_i64()))
+        out.set(table, key, cells)
+    }
+}
+
+priv fn is_available(status: record.columnar.section.Status) -> bool { status is .Complete | .Truncated { .. } }
+
+/// Whether the hour has entries that can be counted.
+priv fn has_entries(hour: derived.kit.Hour, table: record.tables.Table) -> bool { hour.table(table).rows() != 0 && is_available(hour.held(table).status) && is_available(hour.held(.CountryLinks).status) }
+
+/// The holders of the tags, read anew when they may have changed.
+priv fn keep_holders(mut held: Option<derived.kit.TagHolders>, hour: derived.kit.Hour) { if held.is_none() || hour.fresh || derived.kit.tag_holders_moved(hour) { held = .Some(derived.kit.TagHolders.read(hour)) } }
+
+/// Holds nothing that a recorder that goes on would miss.
+pub struct AirLossTotals { holders: Option<derived.kit.TagHolders> }
+
+pub fn AirLossTotals.new() -> AirLossTotals { AirLossTotals { holders: .None } }
+
+priv const LOSS_HOUR: u64 = derived.kit.column(.AirLossEvents, "game_hour")
+priv const LOSS_COUNTRY: u64 = derived.kit.column(.AirLossEvents, "country")
+priv const LOSS_AREA: u64 = derived.kit.column(.AirLossEvents, "region")
+priv const LOSS_CAUSE: u64 = derived.kit.column(.AirLossEvents, "native_cause")
+priv const LOSS_DEALT: u64 = derived.kit.column(.AirLossEvents, "credited_enemy")
+priv const LOSS_AMOUNT: u64 = derived.kit.column(.AirLossEvents, "amount_raw")
+priv const LOSS_OPPONENT: u64 = derived.kit.column(.AirLossEvents, "opponent")
+
+priv fn AirLossTotals.count(writer: AirLossTotals, hour: derived.kit.Hour) -> Map<uint.U128, Added> fails { record.Invalid } {
+    let added: Map<uint.U128, Added> = Map.new()
+    let .Some(holders) = writer.holders else { return added }
+    let rows = hour.table(.AirLossEvents)
+    for slot in derived.kit.slots_of(rows) {
+        let entry = entry_number(rows, .AirLossEvents, slot, LOSS_HOUR)?
+        let country = entry_number(rows, .AirLossEvents, slot, LOSS_COUNTRY)?.to_u32()
+        let area = entry_number(rows, .AirLossEvents, slot, LOSS_AREA)?.to_u32()
+        let cause = entry_number(rows, .AirLossEvents, slot, LOSS_CAUSE)?.to_u32()
+        let is_dealt = entry_number(rows, .AirLossEvents, slot, LOSS_DEALT)? != 0
+        let amount = entry_number(rows, .AirLossEvents, slot, LOSS_AMOUNT)?
+        let has_opponent = if entry_country(rows, .AirLossEvents, slot, LOSS_OPPONENT)? is .Some(raw) { holders.of(raw).is_some() } else { false }
+        let (own, id) = holders.of(country) ?? (record.tables.derived.AirLossTotalRow.NONE, if country == 0 { record.tables.derived.AirLossTotalRow.NONE } else { country })
+        let column: u64 = (if is_dealt { 0u64 } else { 2 }) + (if has_opponent { 0u64 } else { 1 })
+        add_entry(mut added, record.tables.derived.AirLossTotalRow.key_of(own, id, area, cause), column, amount, hours_late(hour.hour, entry))
+    }
+    added
+}
+
+impl derived.kit.Writer for AirLossTotals {
+    fn plan(_writer: AirLossTotals) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirLossTotals"
+            version: 2
+            tables: [.State(.AirLossTotals)]
+            reads: [
+                derived.kit.Read { table: .AirLossEvents, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .TagHolders, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: AirLossTotals) { writer = AirLossTotals.new() }
+    fn hour(mut writer: AirLossTotals, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        out.set_status(.AirLossTotals, .Complete)
+        keep_holders(mut writer.holders, hour)
+        if has_entries(hour, .AirLossEvents) { tell_added(writer.count(hour)?, .AirLossTotals, 4, mut out) }
+    }
+    fn save(_writer: AirLossTotals, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirLossTotals, _bytes: [u8]) fails { record.Invalid } { writer = AirLossTotals.new() }
+    fn prime(mut _writer: AirLossTotals, _hour: derived.kit.Hour) {}
+}
+
+/// Holds nothing that a recorder that goes on would miss.
+pub struct BombingTotals { holders: Option<derived.kit.TagHolders> }
+
+pub fn BombingTotals.new() -> BombingTotals { BombingTotals { holders: .None } }
+
+priv const BOMB_HOUR: u64 = derived.kit.column(.BuildingBombingDamage, "game_hour")
+priv const BOMB_ATTACKER: u64 = derived.kit.column(.BuildingBombingDamage, "attacker")
+priv const BOMB_VICTIM: u64 = derived.kit.column(.BuildingBombingDamage, "victim")
+priv const BOMB_CAUSE: u64 = derived.kit.column(.BuildingBombingDamage, "cause")
+priv const BOMB_AMOUNT: u64 = derived.kit.column(.BuildingBombingDamage, "amount_raw")
+
+priv fn BombingTotals.count(writer: BombingTotals, hour: derived.kit.Hour) -> Map<uint.U128, Added> fails { record.Invalid } {
+    let added: Map<uint.U128, Added> = Map.new()
+    let .Some(holders) = writer.holders else { return added }
+    let rows = hour.table(.BuildingBombingDamage)
+    let last = std.arena.Ordinal.index(record.tables.domains.air.BuildingBombingDamageCause.AbortDismantle).to_u8()
+    for slot in derived.kit.slots_of(rows) {
+        let entry = entry_number(rows, .BuildingBombingDamage, slot, BOMB_HOUR)?
+        let attacker = entry_country(rows, .BuildingBombingDamage, slot, BOMB_ATTACKER)?
+        let victim = entry_number(rows, .BuildingBombingDamage, slot, BOMB_VICTIM)?.to_u32()
+        let cause = entry_number(rows, .BuildingBombingDamage, slot, BOMB_CAUSE)?.to_u8()
+        if cause > last { fail record.Invalid { why: "unsupported building bombing damage cause" } }
+        let amount = entry_number(rows, .BuildingBombingDamage, slot, BOMB_AMOUNT)?
+        let is_from_air = cause == std.arena.Ordinal.index(record.tables.domains.air.BuildingBombingDamageCause.AirMission).to_u8() || cause == std.arena.Ordinal.index(record.tables.domains.air.BuildingBombingDamageCause.AirNaval).to_u8()
+        if !is_from_air { continue }
+        for (column, raw) in [(0u64, attacker ?? 0), (1u64, victim)] {
+            let (own, id) = holders.of(raw) ?? (record.tables.derived.BombingTotalRow.NONE, if raw == 0 { record.tables.derived.BombingTotalRow.NONE } else { raw })
+            add_entry(mut added, record.tables.derived.BombingTotalRow.key_of(own, id, cause), column, amount, hours_late(hour.hour, entry))
+        }
+    }
+    added
+}
+
+impl derived.kit.Writer for BombingTotals {
+    fn plan(_writer: BombingTotals) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "BombingTotals"
+            version: 2
+            tables: [.State(.BombingTotals)]
+            reads: [
+                derived.kit.Read { table: .BuildingBombingDamage, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .TagHolders, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: BombingTotals) { writer = BombingTotals.new() }
+    fn hour(mut writer: BombingTotals, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        out.set_status(.BombingTotals, .Complete)
+        keep_holders(mut writer.holders, hour)
+        if has_entries(hour, .BuildingBombingDamage) { tell_added(writer.count(hour)?, .BombingTotals, 2, mut out) }
+    }
+    fn save(_writer: BombingTotals, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: BombingTotals, _bytes: [u8]) fails { record.Invalid } { writer = BombingTotals.new() }
+    fn prime(mut _writer: BombingTotals, _hour: derived.kit.Hour) {}
+}

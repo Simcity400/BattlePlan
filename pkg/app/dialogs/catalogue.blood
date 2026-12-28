@@ -1,0 +1,828 @@
+/// Add Widgets: the list of all widgets, as cards with their details beside them or as a gallery of previews, with its categories and a search. What is open, what is searched for and which
+/// view is chosen belongs to the draft of the page; the filter, what was just added and what was on the page before are kept here until it closes.
+///
+/// Rust builds all of it in every frame. Ours is built when something that it shows is another: 118 cards or 213 tiles then.
+namespace app.dialogs
+
+const SEARCH: str = "Search"
+const UNAVAILABLE: str = "Unavailable"
+const ADDED: str = "Added"
+const ONE_PER_ROW: str = "One Per Row"
+const TWO_PER_ROW: str = "Two Per Row"
+const THREE_PER_ROW: str = "Three Per Row"
+const NEEDS_WIDER: str = "Needs A Wider Window"
+const NOTHING_FOUND: str = "No Matching Widgets"
+const NOTHING_ON_PAGE: str = "No Widgets On This Page Yet"
+
+fn adding_key(name: str) -> draw.marks.Key { DialogSurface.AddWidgets.key().child(name) }
+fn search_key() -> draw.marks.Key { adding_key("search") }
+/// The box of a view's preview in the gallery, the one beside the list, and the room that the gallery has.
+fn view_key(slot: u64) -> draw.marks.Key { adding_key("tile").child(slot) }
+priv fn preview_key() -> draw.marks.Key { adding_key("preview") }
+priv fn body_key() -> draw.marks.Key { adding_key("body") }
+fn card_key(card: u64) -> draw.marks.Key { adding_key("card").child(card) }
+
+/// How the dialog is divided in a window of this size, in points: the bar with the categories, the list, and the details beside it, or in its place where there is no room for both.
+@derive(Copy, Eq)
+struct Division { has_side: bool = false, has_details: bool = false, width: f32 = 0.0, height: f32 = 0.0, list: f32 = 0.0, body: f32 = 0.0, main: f32 = 0.0 }
+fn Division.of(c: draw.style.ChromeStyle, window_width: f32, window_height: f32, is_gallery: bool) -> Division {
+    let inset = c.catalogue_inset + c.catalogue_inset
+    let width = c.catalogue_max_width.min((window_width - inset).max(c.catalogue_min_width))
+    let height = c.catalogue_max_height.min((window_height - inset).max(c.catalogue_min_height))
+    let has_side = if is_gallery { window_width >= c.catalogue_side_below } else { width >= c.catalogue_side_width + c.catalogue_details_below }
+    let main = width - (if has_side { c.catalogue_side_width } else { 0.0 })
+    let has_details = main >= c.catalogue_list_width + c.catalogue_min_width
+    Division { has_side, has_details, width, height, list: if has_details { c.catalogue_list_width.min(main - c.catalogue_min_width) } else { main }, body: height - c.catalogue_head_height, main }
+}
+/// How many tiles fit beside each other into the gallery.
+fn fitting(width: f32, c: draw.style.ChromeStyle) -> u64 {
+    let room = width - c.catalogue_gallery_pad - c.catalogue_gallery_pad + c.catalogue_gallery_gap_x
+    (room / (c.catalogue_tile_min_width + c.catalogue_gallery_gap_x)).floor().max(1.0).to_u64()
+}
+/// The buttons for two and three in a row; for one alone when no more than one fits.
+@derive(Eq)
+struct ColumnFace { text: str, name: str, choice: Option<settings.choices.GalleryColumns>, fits: bool, is_shown: bool }
+fn column_faces(chosen: settings.choices.GalleryColumns, fits: u64) -> Vec<ColumnFace> {
+    let shown = std.num.min(chosen.count(), fits)
+    let all: Vec<ColumnFace> = []
+    if fits < 2 { all.push(ColumnFace { text: "1", name: ONE_PER_ROW, choice: .None, fits: true, is_shown: true }) }
+    all.push(ColumnFace { text: "2", name: TWO_PER_ROW, choice: .Some(.Two), fits: 2 <= fits, is_shown: shown == 2 })
+    all.push(ColumnFace { text: "3", name: THREE_PER_ROW, choice: .Some(.Three), fits: 3 <= fits, is_shown: shown == 3 })
+    all
+}
+/// The newest widget that was not there when the dialog opened.
+fn newest(opened: [settings.pages.PlacementId], now: [settings.pages.Placement]) -> Option<settings.pages.PlacementId> {
+    let best: Option<settings.pages.PlacementId> = .None
+    for own in now { if !opened.any({ held => held == own.id }) && !(best is .Some(held) && held.number >= own.id.number) { best = .Some(own.id) } }
+    best
+}
+/// Which one the arrows go to; nothing when it is the same.
+fn stepped_card(count: u64, at: Option<u64>, is_down: bool) -> Option<u64> {
+    if count == 0 { return .None }
+    let next: u64 = if at is .Some(own) { if is_down { std.num.min(own + 1, count - 1) } else { own.saturating_sub(1) } } else { 0 }
+    if at == .Some(next) { .None } else { .Some(next) }
+}
+
+enum AddDeed {
+    Close
+    Search
+    Show(Filter)
+    Category
+    Columns
+    Look
+    /// A card with the view it stands for: chosen, or added at once.
+    Card(Offer, u64)
+    Quick(u64)
+    Preview(u64)
+    Ready(settings.pages.PresetId)
+    View
+    Back
+}
+/// Lists hold one thing or nothing where only one can be. `selected` is a place in `flat`, the cards in the order in which they are listed; `view`: that one's view, by its place among those of
+/// its card. `added` and `readied`: what was added a moment ago, and when.
+struct AddingHeld {
+    acts: app.menus.Acts<AddDeed>
+    is_open: bool = false
+    is_fading: bool = false
+    filter: Filter = .All
+    opened: Vec<settings.pages.PlacementId> = []
+    added: Option<(u64, f64)> = .None
+    readied: Vec<(settings.pages.PresetId, f64)> = []
+    shows_details: bool = false
+    division: Division = Division {}
+    is_gallery: bool = false
+    columns: settings.choices.GalleryColumns = .Three
+    query: str = ""
+    letters: Vec<u32> = []
+    stock: Stock
+    offers: Vec<Offer> = []
+    founds: Vec<Option<Found>> = []
+    groups: Vec<Group> = []
+    flat: Vec<Offer> = []
+    selected: Option<u64> = .None
+    view: u64 = 0
+    listed: draw.marks.Stamp
+    pointed: Option<u64> = .None
+    map_art: Option<draw.marks.ArtId> = .None
+    map_size: [u32; 2] = [1, 1]
+    map_since: f64 = 0.0
+    map_shown: f32 = 0.0
+    now: f64 = 0.0
+    flash_seconds: f64 = 0.0
+    pressed: Option<(u64, draw.marks.Point)> = .None
+    newest: Option<settings.pages.PlacementId> = .None
+}
+fn AddingHeld.new() -> AddingHeld { AddingHeld { acts: app.menus.Acts.new<AddDeed>(), stock: Stock { blocked: [], placed: [] }, listed: draw.marks.Stamp { bits: 0 } } }
+
+/// What it is made of: lent for one turn.
+struct Browse { app: view settings.app.App, shelf: view Shelf, unavailable: [(settings.pages.ViewRef, str)], adding: Option<view AddingGiven>, query: view str, chosen: Option<settings.pages.ViewRef>, placements: [settings.pages.Placement] }
+/// Nothing while no page is in sight that has its list of widgets open.
+fn Browse.of(given: Given) -> Option<Browse> from { given } {
+    let draft = open_draft(given.app)?
+    match draft.panel {
+        .Picker { query, chosen } => .Some(Browse { app: given.app, shelf: given.shelf, unavailable: given.unavailable, adding: given.adding, query, chosen: chosen.clone(), placements: draft.placements })
+        _ => .None
+    }
+}
+fn Browse.catalogue(b: Browse) -> view settings.pages.Catalogue from { b } { b.app.pages().catalogue() }
+fn Browse.map(b: Browse) -> Option<view MapStill> from { b } { if b.adding is .Some(own) { own.map } else { .None } }
+/// A drill can lead to another view, which also has a preview of its own.
+fn Browse.drilled(b: Browse, slot: u64) -> Option<u64> {
+    let adding = b.adding?
+    let id = dash.stack.preview(slot.to_u32())
+    adding.drilled.find_index({ placement => placement.id == id })
+}
+fn page_wish(move event: settings.pages.PagesEvent) -> app.bars.Wish { app.bars.app_wish(.Pages(event)) }
+
+/// Tell the page once, but keep the previews in their moving boxes until the surface disappears.
+fn AddingHeld.close(mut a: AddingHeld, s: app.menus.Surfaces, given: Given) {
+    if a.is_open {
+        a.newest = newest(a.opened, given.app.pages().placements())
+        a.is_open = false
+        a.is_fading = true
+    }
+    if a.is_fading && s.opacity_of(DialogSurface.AddWidgets.key()) <= 0.0 { a.rest() }
+}
+priv fn AddingHeld.rest(mut a: AddingHeld) {
+    let (newest, pressed) = (a.newest, a.pressed)
+    a = AddingHeld { newest, pressed, ..AddingHeld.new() }
+}
+/// Whether the details stand in the place of the list, because there is no room for both.
+priv fn AddingHeld.is_compact(a: AddingHeld) -> bool { !a.division.has_details && !a.is_gallery }
+priv fn AddingHeld.slot(a: AddingHeld, shelf: Shelf, offer: Offer, view_at: u64) -> u64 { shelf.cards[offer.card].views[view_at].slot }
+/// The view that is chosen now, by its place in the catalogue.
+fn AddingHeld.chosen_slot(a: AddingHeld, shelf: Shelf) -> Option<u64> { if a.selected is .Some(at) { .Some(a.slot(shelf, a.flat[at], a.view)) } else { .None } }
+
+/// Looks what is listed: once for each search, filter and page.
+priv fn AddingHeld.list(mut a: AddingHeld, b: Browse) {
+    let d = draw.marks.Digest.new()
+    d.text(b.query)
+    d.u8(if a.is_gallery { 1 } else { 0 })
+    match a.filter { .All => d.u8(0), .OnPage => d.u8(1), .Category(name) => { d.u8(2); d.text(name) } }
+    d.u64(b.shelf.cards.len())
+    d.u64(b.catalogue().presets.len())
+    for own in b.placements { d.text(own.view.kind); d.text(own.view.view) }
+    d.u64(b.unavailable.len())
+    for own in b.unavailable { d.text(own.0.kind); d.text(own.0.view); d.u64(own.1.len()) }
+    let stamp = d.stamp()
+    if stamp != a.listed {
+        a.listed = stamp
+        a.query = b.query.to_owned()
+        a.letters = letters_of(b.query)
+        a.stock = Stock.of(b.catalogue(), b.unavailable, b.placements)
+        a.offers = b.shelf.offers(a.is_gallery)
+        a.founds = [b.shelf.found(b.catalogue(), offer, a.letters) for offer in a.offers]
+        a.groups = b.shelf.listing(b.catalogue(), a.offers, a.founds, b.query, a.filter, a.stock)
+        a.flat = []
+        for group in a.groups { for offer in group.offers { a.flat.push(offer) } }
+    }
+    // The chosen kind when it is listed, else the first card.
+    a.selected = if a.flat.is_empty() { .None } else { .Some(0) }
+    let is_chosen = false
+    if b.chosen is .Some(own) {
+        let place = a.flat.find_index({ offer => b.shelf.cards[offer.card].kind == own.kind })
+        if place is .Some(at) {
+            a.selected = .Some(at)
+            is_chosen = true
+        }
+    }
+    let at = a.selected ?? return
+    let offer = a.flat[at]
+    a.view = if is_chosen { b.shelf.first(offer, a.stock) } else { b.shelf.preferred(b.catalogue(), offer, a.letters, a.stock) }
+    if is_chosen && b.chosen is .Some(own) {
+        let (from, to) = b.shelf.span(offer)
+        for view_at in from..to { if b.catalogue().views[a.slot(b.shelf, offer, view_at)].view == own { a.view = view_at } }
+    }
+}
+
+fn AddingHeld.show(mut a: AddingHeld, mut s: app.menus.Surfaces, b: Browse, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let c = look.c()
+    let choice = b.app.settings().value().catalogue
+    if !a.is_open {
+        if a.is_fading { a.rest() }
+        a.is_open = true
+        a.newest = .None
+        a.opened = [own.id for own in b.placements]
+    }
+    a.now = now
+    a.flash_seconds = c.catalogue_added_ms.to_f64() / 1000.0
+    a.is_gallery = choice.look is .Gallery
+    a.columns = choice.columns
+    a.division = Division.of(c, window.width(), window.height(), a.is_gallery)
+    a.list(b)
+    if !a.is_compact() || a.selected.is_none() { a.shows_details = false }
+    if a.added is .Some(own) && now - own.1 >= a.flash_seconds { a.added = .None }
+    if !a.readied.is_empty() && now - a.readied[0].1 >= a.flash_seconds { a.readied.clear() }
+    a.pointed = .None
+    if !a.is_gallery { for own in a.flat { if router.under.contains(card_key(own.card)) { a.pointed = .Some(own.card) } } }
+    a.take_map(b, look)
+    // Somebody else may have searched: a script, or an agent.
+    let key = DialogSurface.AddWidgets.key()
+    let is_other = if s.text_in(key, search_key()) is .Some(own) { own != b.query } else { !b.query.is_empty() }
+    if is_other {
+        let query: str = b.query.to_owned()
+        s.set_text(key, search_key(), query)
+    }
+    let stamp = a.picture_stamp(b, look)
+    let goes_back = a.shows_details || !game.text.trim(b.query).is_empty()
+    let dialog = app.menus.Dialog { label: ADD_WIDGETS, width: a.division.width, height: .Some(a.division.height), radius: .Some(c.catalogue_radius), goes_back }
+    s.dialog(key, dialog, stamp, { mut m => a.body(mut m, b) })
+}
+/// The still of the map fades in when another one comes.
+priv fn AddingHeld.take_map(mut a: AddingHeld, b: Browse, look: app.bars.Look) needs { sys.maths.C64 } {
+    let art: Option<draw.marks.ArtId> = .None
+    if b.map() is .Some(still) && still is .Shown { art: own, size } {
+        art = .Some(own)
+        a.map_size = size
+    }
+    if art != a.map_art {
+        a.map_art = art
+        a.map_since = a.now
+    }
+    a.map_shown = ui.motion.appeared(look.tokens.motion.control, a.now - a.map_since, look.is_reduced)
+}
+priv fn AddingHeld.picture_stamp(a: AddingHeld, b: Browse, look: app.bars.Look) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(a.listed.bits)
+    d.u64(look.cx.look)
+    for number in [a.division.width, a.division.height, a.division.main] { d.f32(number) }
+    for flag in [a.division.has_side, a.shows_details, a.columns is .Two] { d.u8(if flag { 1 } else { 0 }) }
+    for own in [a.selected, .Some(a.view), a.pointed, if a.added is .Some(one) { .Some(one.0) } else { .None }] { d.u64(if own is .Some(at) { at + 1 } else { 0 }) }
+    if !a.readied.is_empty() { d.text(a.readied[0].0.text) }
+    if b.adding is .Some(own) { for placement in own.drilled { d.u32(placement.id.number) } }
+    if b.map() is .Some(still) { match still { .Drawing => d.u8(1), .Shown { art, .. } => { d.u8(2); d.u32(art.number) }, .Failed(why) => { d.u8(3); d.text(why) } } }
+    d.stamp()
+}
+
+// The dialog.
+
+priv fn AddingHeld.body(mut a: AddingHeld, mut m: app.menus.Menu, b: Browse) needs { draw.text.Measure } {
+    a.acts.clear()
+    // It is lent to all rows: a copy for each of them would cost more than the row.
+    let c = m.kit.c.clone()
+    if m.is_new() { m.wants_keys(search_key()) }
+    m.boxed(app.menus.grow(ui.flex.Style { align: .Stretch, ..ui.flex.row(0.0) })) { mut m =>
+        if a.division.has_side { a.side(mut m, c, b) }
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            a.head(mut m, c, b)
+            a.content(mut m, c, b)
+        }
+    }
+}
+priv const AT_RIGHT: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+priv const AT_LEFT: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Auto, top: .Px(0.0f32), bottom: .Px(0.0f32) }
+priv const AT_BOTTOM: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Auto, bottom: .Px(0.0f32) }
+
+priv fn AddingHeld.search(mut a: AddingHeld, mut m: app.menus.Menu, b: Browse) { a.acts.on(m.search(search_key(), app.menus.Search { name: FIND_VIEW, placeholder: SEARCH, shortcut: b.app.keymap().first(.Search) }), .Search) }
+/// The categories, each with how many results it has.
+priv fn AddingHeld.side(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse) needs { draw.text.Measure } {
+    let style = ui.flex.Style { width: .Px(c.catalogue_side_width), padding: ui.flex.sides(c.catalogue_side_pad_x, c.catalogue_side_pad_y), position: .Holder, ..ui.flex.column(1.0) }
+    let plate = app.menus.Plate { fill: app.menus.tint(.GlassChromeFlat), radius: m.kit.tokens.radius.get(c.catalogue_radius), corners: .RoundLeft }
+    m.marked(style, .Plate(plate)) { mut m =>
+        m.add(ui.flex.Style { position: .Loose, inset: AT_RIGHT, width: .Px(c.control_stroke) }, .Rule)
+        a.search(mut m, b)
+        m.space(c.catalogue_search_margin_bottom)
+        let height = a.division.height - c.catalogue_side_pad_y - c.catalogue_side_pad_y - c.catalogue_search_height - c.catalogue_search_margin_bottom
+        m.scroll(adding_key("rail"), height) { mut m =>
+            let (total, on_page): (u64, u64) = (0, 0)
+            for i in 0..a.offers.len() { if a.founds[i].is_some() {
+                total += 1
+                if b.shelf.placed(a.offers[i], a.stock) > 0 { on_page += 1 }
+            } }
+            a.rail_row(mut m, c, .Grid, .All, total, false)
+            a.rail_row(mut m, c, .Check, .OnPage, on_page, false)
+            m.rule()
+            let is_searching = !a.letters.is_empty()
+            for at in 0..b.shelf.categories.len() {
+                let name: view str = b.shelf.categories[at].name
+                let count: u64 = 0
+                for i in 0..a.offers.len() { if a.founds[i].is_some() && b.shelf.cards[a.offers[i].card].category == name { count += 1 } }
+                a.rail_row(mut m, c, b.shelf.categories[at].icon, .Category(name.to_owned()), count, is_searching && count == 0)
+            }
+        }
+    }
+}
+priv fn AddingHeld.rail_row(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, icon: draw.icons.Icon, filter: Filter, count: u64, is_faded: bool) needs { draw.text.Measure } {
+    let label = listing_title("", filter)
+    let is_active = a.filter == filter
+    let style = ui.flex.Style { height: .Px(c.catalogue_rail_row_height), padding: ui.flex.sides(c.catalogue_rail_pad_x, 0.0), ..ui.flex.row(c.catalogue_rail_gap) }
+    let key = m.nav_row(adding_key("rail").child(label.clone()), label, is_active, draw.controls.Availability.held_if(is_faded, ""), style) { mut m =>
+        m.dimmed(is_faded) { mut m =>
+            m.icon(icon, c.catalogue_rail_icon_size, if is_active { c.shell_ink } else { c.shell_quiet_ink })
+            m.label(label, if is_active { .BodyStrong } else { .Body }, c.shell_ink)
+            m.text("$count", .Label, c.shell_quiet_ink)
+        }
+    }
+    a.acts.on(key, .Show(filter.clone()))
+}
+/// The filter as a list that opens, where there is no room for the bar beside.
+priv fn AddingHeld.category(mut a: AddingHeld, mut m: app.menus.Menu, b: Browse) needs { draw.text.Measure } {
+    let names: Vec<str> = [ALL_WIDGETS.clone(), ON_THIS_PAGE.clone()]
+    for own in b.shelf.categories { names.push(own.name.clone()) }
+    let chosen: Option<u64> = match a.filter {
+        .All => .Some(0)
+        .OnPage => .Some(1)
+        .Category(name) => if b.shelf.categories.find_index({ own => own.name == name }) is .Some(at) { .Some(at + 2) } else { .None }
+    }
+    a.acts.on(m.select(category_key(), app.menus.Select { label: "Category", names, chosen }), .Category)
+}
+priv fn category_key() -> draw.marks.Key { adding_key("category") }
+/// Whether the search stands above the list alone and not above all of the dialog.
+priv fn AddingHeld.searches_in_list(a: AddingHeld) -> bool { !a.division.has_side && a.division.has_details && !a.is_gallery }
+priv fn AddingHeld.head(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse) needs { draw.text.Measure } {
+    let padding = ui.flex.Edges { left: c.catalogue_head_pad_left, right: c.catalogue_head_pad_right, top: 0.0f32, bottom: 0.0f32 }
+    m.boxed(ui.flex.Style { height: .Px(c.catalogue_head_height), padding, position: .Holder, ..ui.flex.row(c.catalogue_crumb_gap) }) { mut m =>
+        m.add(ui.flex.Style { position: .Loose, inset: AT_BOTTOM, height: .Px(c.control_stroke) }, .Rule)
+        if a.division.has_side {
+            m.text(ADD_WIDGETS, .Body, c.overlay_quiet_ink)
+            m.icon(.ChevronRight, c.catalogue_crumb_icon_size, c.overlay_quiet_ink)
+            m.label(listing_title(a.query, a.filter), .FigureLarge, c.overlay_ink)
+        } else if a.searches_in_list() {
+            m.text(ADD_WIDGETS, .FigureLarge, c.overlay_ink)
+            a.category(mut m, b)
+            m.filler()
+        } else { m.label(ADD_WIDGETS, .FigureLarge, c.overlay_ink) }
+        m.row(c.catalogue_switch_gap) { mut m =>
+            let fits = fitting(a.division.main, c)
+            if a.is_gallery && fits >= 2 {
+                let faces = column_faces(a.columns, fits)
+                let tips: Vec<str> = [if face.fits { face.name.clone() } else { "${face.name} · $NEEDS_WIDER" } for face in faces]
+                let held: Vec<u64> = [at for at in 0..faces.len() if !faces[at].fits]
+                a.acts.on(m.segments(adding_key("columns"), app.menus.Segments { name: "Columns", labels: [face.text.clone() for face in faces], chosen: .Some(faces.find_index({ face => face.is_shown }) ?? 0), tips, held }), .Columns)
+            }
+            let icons: Vec<draw.icons.Icon> = if a.division.has_details { [] } else { [.List, .Grid] }
+            a.acts.on(m.segments(adding_key("look"), app.menus.Segments { name: "Layout", labels: [LIST, GALLERY], chosen: .Some(if a.is_gallery { 1 } else { 0 }), tips: [LIST, GALLERY], icons }), .Look)
+        }
+        a.acts.on(m.icon_button(adding_key("close"), app.menus.IconButton { icon: .Close, label: CLOSE_PICKER, size: .Some(draw.controls.IconButtonSize { hit: c.catalogue_close_size, glyph: c.catalogue_close_glyph_size }) }), .Close)
+    }
+}
+priv fn AddingHeld.content(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse) needs { draw.text.Measure } {
+    let height = a.division.body
+    if !a.division.has_side && !a.searches_in_list() {
+        let padding = ui.flex.Edges { left: c.catalogue_list_pad_left, right: c.catalogue_list_pad_right, top: c.catalogue_details_pad, bottom: 0.0f32 }
+        m.boxed(ui.flex.Style { padding, justify: .Between, ..ui.flex.row(c.catalogue_switch_gap) }) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.Style { max_width: .Px(c.catalogue_list_width - c.catalogue_list_pad_left - c.catalogue_list_pad_right), ..ui.flex.column(0.0) }), { mut m => a.search(mut m, b) })
+            a.category(mut m, b)
+        }
+        height -= c.catalogue_details_pad + c.catalogue_search_height
+    }
+    if a.flat.is_empty() && !a.searches_in_list() {
+        let nothing = if a.letters.is_empty() { NOTHING_ON_PAGE } else { NOTHING_FOUND }
+        m.keyed(body_key(), ui.flex.Style { justify: .Middle, align: .Middle, height: .Px(height), ..ui.flex.column(m.kit.space(.Md)) }) { mut m =>
+            m.icon(if a.letters.is_empty() { .Grid } else { .Search }, c.empty_icon_size, c.quiet_ink)
+            m.text(nothing, .BodyStrong, c.overlay_ink)
+        }
+    } else if a.is_gallery { a.gallery(mut m, c, b, height) } else {
+        m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.high(height) }) { mut m =>
+            let is_in_place = a.is_compact() && a.shows_details
+            if !is_in_place { a.cards(mut m, c, b, height) }
+            if a.division.has_details || is_in_place { a.details(mut m, c, b, height, is_in_place) }
+        }
+    }
+}
+priv fn heading(mut m: app.menus.Menu, c: draw.style.ChromeStyle, text: str) needs { draw.text.Measure } {
+    let padding = ui.flex.Edges { left: c.catalogue_heading_pad_x, right: c.catalogue_heading_pad_x, top: 0.0f32, bottom: c.catalogue_heading_pad_bottom }
+    m.boxed(ui.flex.Style { padding, ..ui.flex.row(0.0) }, { mut m => m.group(text) })
+}
+
+// As a gallery.
+
+priv fn AddingHeld.gallery(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, height: f32) needs { draw.text.Measure } {
+    let count = std.num.min(a.columns.count(), fitting(a.division.main, c))
+    let width = ((a.division.main - c.catalogue_gallery_pad - c.catalogue_gallery_pad - c.catalogue_gallery_gap_x * (count.to_f32() - 1.0)) / count.to_f32()).floor()
+    let is_titled = has_headings(a.query, a.filter)
+    m.keyed(body_key(), ui.flex.Style { height: .Px(height), ..ui.flex.column(0.0) }) { mut m =>
+        m.scroll(adding_key("gallery"), height) { mut m =>
+            m.boxed(ui.flex.Style { padding: ui.flex.sides(c.catalogue_gallery_pad, c.catalogue_gallery_pad), ..ui.flex.column(c.catalogue_gallery_gap_y) }) { mut m =>
+                for g in 0..a.groups.len() {
+                    if is_titled { heading(mut m, c, a.groups[g].category) }
+                    let from: u64 = 0
+                    while from < a.groups[g].offers.len() {
+                        let to = std.num.min(from + count, a.groups[g].offers.len())
+                        m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(c.catalogue_gallery_gap_x) }, { mut m => for i in from..to {
+                            let offer = a.groups[g].offers[i]
+                            a.tile(mut m, c, b, offer, width, (width * c.catalogue_preview_ratio).floor())
+                        } })
+                        from = to
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn AddingHeld.tile(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, offer: Offer, width: f32, height: f32) needs { draw.text.Measure } {
+    let view_at = b.shelf.span(offer).0
+    let slot = a.slot(b.shelf, offer, view_at)
+    let is_there = a.stock.has(slot)
+    let title: str = b.shelf.title(b.catalogue(), offer).to_owned()
+    m.boxed(ui.flex.Style { width: .Px(width), ..ui.flex.column(c.catalogue_tile_gap) }) { mut m =>
+        a.preview(mut m, c, b, view_key(slot), offer, slot, .Some((width, height)))
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(c.catalogue_heading_pad_x, 0.0), ..ui.flex.row(c.catalogue_card_inner_gap) }) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(c.catalogue_card_text_gap))) { mut m =>
+                unsaid(mut m, view_key(slot).child("title"), ui.flex.column(0.0), { mut m => a.marked(mut m, c, title, 0, .BodyStrong, c.overlay_ink, !is_there) })
+                m.row(c.catalogue_card_sub_gap, { mut m => a.sub_line(mut m, c, b, offer, .None) })
+            }
+            if is_there {
+                let word = if b.drilled(slot).is_some() { ADD_DRILL } else { "Add" }
+                let label: view str = b.shelf.cards[offer.card].views[view_at].label
+                let is_ticked = a.added is .Some(own) && own.0 == slot
+                let name = if label == title { "$word $title" } else { "$word $title · $label" }
+                let key = m.button(view_key(slot).child("add"), app.menus.Button { label: word, spoken: .Some(name), icon: .Some(if is_ticked { .Check } else { .Plus }) })
+                a.acts.on(key, .Quick(slot))
+            }
+        }
+    }
+}
+
+// As a list.
+
+priv fn AddingHeld.cards(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, height: f32) needs { draw.text.Measure } {
+    let in_list = a.searches_in_list()
+    let is_titled = has_headings(a.query, a.filter)
+    let left = ui.flex.Edges { left: c.catalogue_list_pad_left, right: c.catalogue_list_pad_right, top: c.catalogue_details_pad, bottom: 0.0f32 }
+    m.boxed(if a.division.has_details { ui.flex.Style { width: .Px(a.division.list), ..ui.flex.column(0.0) } } else { app.menus.grow(ui.flex.column(0.0)) }) { mut m =>
+        if in_list {
+            m.boxed(ui.flex.Style { padding: left, ..ui.flex.column(0.0) }, { mut m => a.search(mut m, b) })
+            m.space(c.catalogue_search_margin_bottom)
+        }
+        if a.is_compact() && a.selected is .Some(at) {
+            let inset = c.catalogue_details_pad
+            let width = a.division.main - inset - inset
+            let tall = (width * c.catalogue_preview_ratio).min((height - inset - inset) * c.catalogue_preview_max_ratio).floor()
+            let offer = a.flat[at]
+            let slot = a.slot(b.shelf, offer, a.view)
+            m.boxed(ui.flex.Style { padding: ui.flex.Edges { left: inset, right: inset, top: inset, bottom: 0.0f32 }, ..ui.flex.column(0.0) }, { mut m => a.preview(mut m, c, b, preview_key(), offer, slot, .Some((width, tall))) })
+        }
+        m.scroll(adding_key("cards"), height) { mut m =>
+            let padding = ui.flex.Edges { left: c.catalogue_list_pad_left, right: c.catalogue_list_pad_right, top: if in_list { 0.0 } else { c.catalogue_list_pad_y }, bottom: c.catalogue_list_pad_y }
+            m.boxed(ui.flex.Style { padding, ..ui.flex.column(c.catalogue_card_gap) }) { mut m =>
+                if a.flat.is_empty() { m.note(if a.letters.is_empty() { NOTHING_ON_PAGE } else { NOTHING_FOUND }) }
+                let at: u64 = 0
+                for g in 0..a.groups.len() {
+                    if is_titled { heading(mut m, c, a.groups[g].category) }
+                    for i in 0..a.groups[g].offers.len() {
+                        let (offer, is_selected) = (a.groups[g].offers[i], a.selected == .Some(at))
+                        a.card(mut m, c, b, offer, is_selected)
+                        at += 1
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn AddingHeld.card(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, offer: Offer, is_selected: bool) needs { draw.text.Measure } {
+    let own: view Card = b.shelf.cards[offer.card]
+    let is_there = b.shelf.is_available(offer, a.stock)
+    let view_at = if is_selected { a.view } else { b.shelf.preferred(b.catalogue(), offer, a.letters, a.stock) }
+    let slot = a.slot(b.shelf, offer, view_at)
+    let is_ticked = a.added is .Some(one) && one.0 == slot
+    let place = a.offers.find_index({ one => one == offer }) ?? 0
+    let key = card_key(offer.card)
+    let style = ui.flex.Style {
+        min_height: .Px(c.catalogue_card_min_height), padding: ui.flex.Edges { left: c.catalogue_card_pad_left, right: c.catalogue_card_pad_right, top: c.catalogue_card_pad_y, bottom: c.catalogue_card_pad_y },
+        ..ui.flex.row(c.catalogue_card_inner_gap)
+    }
+    let said = ui.spoken.button(if is_there { own.title.clone() } else { "${own.title} · $NOT_IN_RECORDING" }, .Open)
+    if is_selected { said.selected = .Some(true) }
+    let row = m.menu_row(key, app.menus.RowState { said, is_chosen: is_selected }, style) { mut m =>
+        let plate = app.menus.Plate { fill: app.menus.tint(if is_selected { c.primary_band } else { c.row_selected_band }), radius: m.kit.tokens.radius.get(c.chip_radius) }
+        m.marked(app.menus.centred(ui.flex.fixed(c.catalogue_glyph_tile_size, c.catalogue_glyph_tile_size)), .Plate(plate), { mut m => m.dimmed(!is_there, { mut m => m.icon(own.icon, c.catalogue_glyph_size, if is_selected { c.primary_ink } else { c.overlay_quiet_ink }) }) })
+        m.boxed(app.menus.grow(ui.flex.column(c.catalogue_card_text_gap))) { mut m =>
+            a.marked(mut m, c, own.title, 0, .BodyStrong, c.overlay_ink, !is_there)
+            m.row(c.catalogue_card_sub_gap, { mut m => if is_there { a.sub_line(mut m, c, b, offer, .Some(place)) } else { m.label(NOT_IN_RECORDING, .Label, c.warning_ink) } })
+        }
+        let size = draw.controls.IconButtonSize { hit: c.catalogue_quick_add_size, glyph: c.catalogue_quick_add_glyph_size }
+        if is_there && (is_selected || is_ticked || a.pointed == .Some(offer.card)) {
+            a.acts.on(m.icon_button(key.child("quick add"), app.menus.IconButton { icon: if is_ticked { .Check } else { .Plus }, label: "Add ${own.title}", size: .Some(size) }), .Quick(slot))
+        } else { m.boxed(ui.flex.fixed(size.hit, size.hit), { mut m => {} }) }
+    }
+    a.acts.on(row, .Card(offer, slot))
+}
+/// What it shows or why it was found, and how often the page has it. `found`: its place among the results; nothing in the gallery, which only names the view.
+priv fn AddingHeld.sub_line(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, offer: Offer, found: Option<u64>) needs { draw.text.Measure } {
+    let (line, from) = if found is .Some(at) && a.founds[at] is .Some(own) { b.shelf.line(offer, .Some(own), c.catalogue_card_views_count.to_u64()) } else { b.shelf.line(offer, .None, c.catalogue_card_views_count.to_u64()) }
+    let wide = app.menus.grow(ui.flex.column(0.0))
+    // The row of a card is said as a whole.
+    if a.letters.is_empty() { m.label(line, .Label, c.overlay_quiet_ink) } else if found.is_some() { m.boxed(wide, { mut m => a.marked(mut m, c, line, from, .Label, c.overlay_quiet_ink, false) }) } else {
+        unsaid(mut m, card_key(offer.card).child(("line", b.shelf.span(offer).0)), wide, { mut m => a.marked(mut m, c, line, from, .Label, c.overlay_quiet_ink, false) })
+    }
+    let placed = b.shelf.placed(offer, a.stock)
+    if placed == 1 { m.icon(.Check, c.catalogue_ready_glyph_size, c.catalogue_mark_ink) }
+    if placed > 1 { m.text("×$placed", .LabelStrong, c.catalogue_mark_ink) }
+}
+/// A line of `marked` that lies in no control. Each of its words is a text of its own, and a screen reader would be told every one of them; the button beside it says the title.
+priv fn unsaid(mut m: app.menus.Menu, key: draw.marks.Key, style: ui.flex.Style, build: (mut app.menus.Menu) -> ()) {
+    let _ = m.hit(key, app.menus.Hit { said: ui.spoken.holder(.GenericContainer, ""), sense: ui.route.Sense.HOVER }, style, { mut m => build(mut m) })
+}
+/// A line whose words go into a second one when they have to, with a band behind what was searched for. `from`: before that byte nothing is marked.
+priv fn AddingHeld.marked(a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, text: str, from: u64, role: draw.style.TypeRole, ink: draw.style.ColourRole, is_dim: bool) needs { draw.text.Measure } {
+    let space = (m.width("a a", role) - m.width("aa", role)).max(1.0)
+    let hits = [Piece { from: own.from + from, to: own.to + from } for own in hits_in("${text[from..]}", a.letters)]
+    let band = app.menus.Plate { fill: app.menus.tint(c.placeholder_band), radius: m.kit.tokens.radius.get(c.catalogue_mark_radius) }
+    m.dimmed(is_dim) { mut m =>
+        m.boxed(ui.flex.Style { wraps: true, align_self: .Some(.Stretch), ..ui.flex.row(space) }) { mut m =>
+            let start: u64 = 0
+            while start <= text.len() {
+                let further: Option<u64> = try text[start..].find(" ")
+                let end = if further is .Some(more) { start + more } else { text.len() }
+                if end > start { put_word(mut m, text, start, end, hits, role, ink, c.catalogue_mark_ink, c.catalogue_mark_pad_x, band) }
+                start = end + 1
+            }
+        }
+    }
+}
+priv fn put_word(mut m: app.menus.Menu, text: str, start: u64, end: u64, hits: [Piece], role: draw.style.TypeRole, ink: draw.style.ColourRole, mark: draw.style.ColourRole, pad: f32, band: app.menus.Plate) needs { draw.text.Measure } {
+    if !hits.any({ own => own.from < end && own.to > start }) { return m.text("${text[start..end]}", role, ink) }
+    m.row(0.0) { mut m =>
+        let at = start
+        for own in hits {
+            if own.from >= end || own.to <= start { continue }
+            let (first, last) = (std.num.max(own.from, start), std.num.min(own.to, end))
+            if first > at { m.text("${text[at..first]}", role, ink) }
+            m.marked(ui.flex.Style { padding: ui.flex.sides(pad, 0.0), ..ui.flex.row(0.0) }, .Plate(band), { mut m => m.text("${text[first..last]}", role, mark) })
+            at = last
+        }
+        if at < end { m.text("${text[at..end]}", role, ink) }
+    }
+}
+
+/// The room of a preview: the page draws the widget itself there (`put_previews`), the map is a picture, and what the recording does not have is hatched. `size`: as large as there is room unless
+/// said.
+priv fn AddingHeld.preview(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, key: draw.marks.Key, offer: Offer, slot: u64, size: Option<(f32, f32)>) needs { draw.text.Measure } {
+    let own: view Card = b.shelf.cards[offer.card]
+    let radius = m.kit.tokens.radius.get(c.control_radius)
+    let content = app.menus.centred(ui.flex.column(c.catalogue_section_gap))
+    let style = if size is .Some(wanted) { ui.flex.Style { width: .Px(wanted.0), height: .Px(wanted.1), ..content } } else { app.menus.grow(content) }
+    let is_there = a.stock.has(slot)
+    if is_there && !b.catalogue().views[slot].is_map {
+        let hit = app.menus.Hit { said: ui.spoken.button("${b.shelf.title(b.catalogue(), offer)} preview", .Open) }
+        a.acts.on(m.hit(key, hit, style, { mut m => m.icon(own.icon, c.catalogue_preview_glyph_size, c.overlay_quiet_ink) }), .Preview(slot))
+        return
+    }
+    let filled = ui.flex.Style { grow: 1.0, align_self: .Some(.Stretch), ..content }
+    m.keyed(key, ui.flex.Style { align: .Stretch, justify: .Start, ..style }) { mut m =>
+        if !is_there { m.marked(filled, .Hatch { radius }, { mut m => m.text(NOT_IN_RECORDING, .LabelStrong, c.warning_ink) }) } else {
+            let plate = app.menus.Plate { fill: app.menus.tint(c.row_hover_band), line: app.menus.tint(c.control_line), radius }
+            m.marked(ui.flex.Style { position: .Holder, ..filled }, .Plate(plate)) { mut m =>
+                if b.map() is .Some(still) {
+                    match still {
+                        .Shown { .. } => m.keyed(key.child("map"), ui.flex.Style { position: .Loose, inset: ui.flex.NO_MARGIN }, { mut m => m.add(ALL_OF_IT, .Own(draw.marks.Stamp { bits: 3 })) })
+                        .Drawing => m.note("Drawing The Map…")
+                        .Failed(why) => m.status(key.child("map error"), ui.controls.Status { tone: .Error, title: "No Map Picture", reason: .Some(why.clone()) }, false)
+                    }
+                } else { m.icon(own.icon, c.catalogue_preview_glyph_size, c.overlay_quiet_ink) }
+            }
+        }
+    }
+}
+
+// The details beside the list.
+
+priv fn AddingHeld.details(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, height: f32, goes_back: bool) needs { draw.text.Measure } {
+    let style = app.menus.grow(ui.flex.Style { padding: ui.flex.sides(c.catalogue_details_pad, c.catalogue_details_pad), position: .Holder, ..ui.flex.column(c.catalogue_details_gap) })
+    m.boxed(style) { mut m =>
+        if a.division.has_details { m.add(ui.flex.Style { position: .Loose, inset: AT_LEFT, width: .Px(c.control_stroke) }, .Rule) }
+        if a.selected is .Some(at) {
+            let offer = a.flat[at]
+            a.detail_rows(mut m, c, b, offer, height, goes_back)
+        }
+    }
+}
+priv fn AddingHeld.detail_rows(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, offer: Offer, height: f32, goes_back: bool) needs { draw.text.Measure } {
+    let own: view Card = b.shelf.cards[offer.card]
+    let slot = a.slot(b.shelf, offer, a.view)
+    a.preview(mut m, c, b, preview_key(), offer, slot, .None)
+    let about = own.about.clone()
+    if about is .Some(text) { m.wrapped(text, .Body, c.overlay_quiet_ink) }
+    let ready: Vec<u64> = [at for at in 0..b.catalogue().presets.len() if b.catalogue().presets[at].view.kind == own.kind && !b.catalogue().presets[at].options.is_empty()]
+    if !ready.is_empty() { m.scroll(adding_key("presets").child(own.kind.clone()), height * (1.0 - c.catalogue_preview_max_ratio)) { mut m =>
+        m.group("Ready-Made")
+        for at in ready { a.ready_row(mut m, c, b, at) }
+    } }
+    if own.views.len() > 1 {
+        let segments = app.menus.Segments { name: "View", labels: [view_of.label.clone() for view_of in own.views], chosen: .Some(a.view), is_full: true, wraps: true }
+        a.acts.on(m.segments(adding_key("view").child(own.kind.clone()), segments), .View)
+    }
+    let is_drilled = b.drilled(slot).is_some()
+    let why: Option<str> = if a.stock.blocked[slot] is .Some(at) { .Some(b.unavailable[at].1.clone()) } else { .None }
+    m.row(c.catalogue_title_gap) { mut m =>
+        if goes_back {
+            a.acts.on(m.icon_button(adding_key("back"), app.menus.IconButton { icon: .ChevronLeft, label: "Back" }), .Back)
+            m.label(own.title, c.heading_font, c.overlay_ink)
+        } else {
+            if why.is_none() && !is_drilled && own.views[a.view].has_rows { m.label("Click a row marked › to drill down.", .Label, c.overlay_quiet_ink) }
+            m.filler()
+        }
+        if why is .Some(reason) {
+            let said = ui.spoken.words(.Label, UNAVAILABLE)
+            said.description = reason.clone()
+            let hit = app.menus.Hit { said, sense: ui.route.Sense { stops: true }, tip: .Some(app.menus.Tip { text: reason.clone(), with_keys: true }) }
+            let _ = m.hit(adding_key("unavailable"), hit, ui.flex.row(0.0), { mut m => m.text(UNAVAILABLE, .Label, c.warning_ink) })
+        }
+        let availability = draw.controls.Availability.held_if(why.is_some(), "")
+        let is_ticked = a.added is .Some(one) && one.0 == slot
+        let button = if is_ticked { app.menus.Button { label: ADDED, size: .Regular, icon: .Some(.Check), availability } } else { app.menus.Button { label: if is_drilled { ADD_DRILL } else { app.bars.ADD_WIDGET }, kind: .Primary, size: .Regular, icon: .Some(.Plus), availability } }
+        a.acts.on(m.button(adding_key("add"), button), .Quick(slot))
+    }
+}
+/// A widget with settings that come with the app or with the recording.
+priv fn AddingHeld.ready_row(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.style.ChromeStyle, b: Browse, at: u64) needs { draw.text.Measure } {
+    let preset: view settings.pages.PresetEntry = b.catalogue().presets[at]
+    let is_there = !b.unavailable.any({ own => own.0 == preset.view })
+    let is_ticked = !a.readied.is_empty() && a.readied[0].0 == preset.id
+    let style = ui.flex.Style { height: .Px(c.catalogue_ready_height), padding: ui.flex.sides(c.catalogue_ready_pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }
+    let availability = draw.controls.Availability.held_if(!is_there, "")
+    let row = m.menu_row(adding_key("ready").child(preset.id.text.clone()), app.menus.RowState { said: ui.spoken.button("Add ${preset.title}", availability), availability }, style) { mut m =>
+        m.dimmed(!is_there) { mut m =>
+            m.label(preset.title, .Body, c.overlay_ink)
+            m.icon(if is_ticked { .Check } else { .Plus }, c.catalogue_ready_glyph_size, c.overlay_quiet_ink)
+        }
+    }
+    a.acts.on(row, .Ready(preset.id.clone()))
+}
+
+// What was done in it.
+
+/// Adds a view, as it is, or gone down into where the user did that in its preview.
+priv fn AddingHeld.add(mut a: AddingHeld, b: Browse, slot: u64, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    if slot >= a.stock.blocked.len() || !a.stock.has(slot) { return }
+    let wanted: view settings.pages.ViewRef = b.catalogue().views[slot].view
+    let at = b.drilled(slot)
+    if at is .Some(own) && b.adding is .Some(adding) { wishes.push(page_wish(.AddDrawn(adding.drilled[own].clone()))) } else { wishes.push(page_wish(.Add(wanted.to_owned()))) }
+    a.added = .Some((slot, now))
+}
+/// Another search or another card: the filter stays only where it is what was asked for.
+priv fn AddingHeld.type_query(mut a: AddingHeld, b: Browse, text: str, mut wishes: Vec<app.bars.Wish>) {
+    if text == b.query { return }
+    if !(a.filter is .OnPage) && game.text.trim(b.query).is_empty() { a.filter = .All }
+    wishes.push(page_wish(.Query(text.clone())))
+}
+priv fn picked_look(b: Browse, change: (mut settings.choices.CatalogueView) -> (), mut wishes: Vec<app.bars.Wish>) {
+    let next = b.app.settings().value().catalogue
+    change(mut next)
+    if next != b.app.settings().value().catalogue { wishes.push(app.bars.app_wish(app.bars.with_settings(b.app, { mut own => own.catalogue = next }))) }
+}
+fn AddingHeld.hear(mut a: AddingHeld, mut s: app.menus.Surfaces, told: [ui.route.Told], given: Given, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    if !a.is_open { return }
+    let .Some(b) = Browse.of(given) else { return }
+    let surface = DialogSurface.AddWidgets.key()
+    for one in s.heard(surface) {
+        if one is .Closed(_) { wishes.push(page_wish(.Back)) }
+        if one is .Back {
+            if a.shows_details { a.shows_details = false } else {
+                s.set_text(surface, search_key(), "")
+                wishes.push(page_wish(.Query("")))
+            }
+        }
+        let deed: Option<AddDeed> = if a.acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+        if deed is .Some(own) { a.do_deed(own, one, b, look, now, mut wishes) }
+    }
+    let is_covered = s.is_any_open(.Some(surface))
+    for one in told {
+        match one {
+            // The page goes down into a preview where it was pressed. The keyboard presses it nowhere, so nothing comes of that.
+            .Clicked { key, count, at, by_keys, .. } => {
+                let slot = a.preview_at(b, key)
+                if slot is .Some(own) && !by_keys {
+                    a.pressed = .Some((own, at))
+                    a.added = .None
+                }
+                if count == 2 { a.add_card(b, key, now, mut wishes) }
+            }
+            .Key { to, key, mods, .. } => {
+                if key is .Enter && to is .Some(place) { a.add_card(b, place, now, mut wishes) }
+                let is_plain = !mods.ctrl && !mods.shift && !mods.alt
+                let layout = adding_key("look")
+                let in_switch = to == .Some(layout.child(0u64)) || to == .Some(layout.child(1u64))
+                if !a.is_gallery && !is_covered && !in_switch && is_plain && (key is .Up | .Down) { a.step(mut s, b, key is .Down, mut wishes) }
+            }
+            _ => {}
+        }
+    }
+}
+/// The widget whose preview has this key, if the recording has it and it is no map.
+priv fn AddingHeld.preview_at(a: AddingHeld, b: Browse, key: draw.marks.Key) -> Option<u64> {
+    let found: Option<u64> = .None
+    if key == preview_key() { found = a.chosen_slot(b.shelf) } else if a.is_gallery { for own in a.flat {
+        let slot = a.slot(b.shelf, own, b.shelf.span(own).0)
+        if view_key(slot) == key { found = .Some(slot) }
+    } }
+    let slot = found?
+    if a.stock.has(slot) && !b.catalogue().views[slot].is_map { .Some(slot) } else { .None }
+}
+/// Clicked twice or entered with the keyboard, a card is added at once.
+priv fn AddingHeld.add_card(mut a: AddingHeld, b: Browse, key: draw.marks.Key, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    if a.is_gallery { return }
+    for at in 0..a.flat.len() {
+        if card_key(a.flat[at].card) != key { continue }
+        let view_at = if a.selected == .Some(at) { a.view } else { b.shelf.preferred(b.catalogue(), a.flat[at], a.letters, a.stock) }
+        let slot = a.slot(b.shelf, a.flat[at], view_at)
+        return a.add(b, slot, now, mut wishes)
+    }
+}
+/// Up and Down step through cards, including from the search field. The layout switch uses them itself.
+priv fn AddingHeld.step(mut a: AddingHeld, mut s: app.menus.Surfaces, b: Browse, is_down: bool, mut wishes: Vec<app.bars.Wish>) {
+    let next = stepped_card(a.flat.len(), a.selected, is_down) ?? return
+    let offer = a.flat[next]
+    a.selected = .Some(next)
+    a.view = b.shelf.preferred(b.catalogue(), offer, a.letters, a.stock)
+    wishes.push(page_wish(.Pick(b.catalogue().views[a.slot(b.shelf, offer, a.view)].view.clone())))
+    if !a.shows_details {
+        s.focus(card_key(offer.card))
+        s.reveal(DialogSurface.AddWidgets.key(), card_key(offer.card), .Near)
+    }
+}
+priv fn AddingHeld.do_deed(mut a: AddingHeld, deed: AddDeed, one: app.menus.Heard, b: Browse, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    let is_pressed = one is .Pressed { .. }
+    let chosen: Option<u64> = if one is .Chose { at, .. } { .Some(at) } else { .None }
+    match deed {
+        .Close => if is_pressed { wishes.push(page_wish(.Back)) }
+        .Search => if one is .Wrote { text, .. } { a.type_query(b, text, mut wishes) }
+        .Show(filter) => if is_pressed { a.filter = filter.clone() }
+        .Category => if chosen is .Some(at) { a.filter = if at == 0 { .All } else if at == 1 { .OnPage } else { .Category(b.shelf.categories[at - 2].name.clone()) } }
+        .Columns => if chosen is .Some(at) {
+            let faces = column_faces(a.columns, fitting(a.division.main, look.c()))
+            if faces[at].choice is .Some(own) { picked_look(b, { mut next => next.columns = own }, mut wishes) }
+        }
+        .Look => if chosen is .Some(at) { picked_look(b, { mut next => next.look = if at == 0 { .List } else { .Gallery } }, mut wishes) }
+        .Card(offer, slot) => if is_pressed {
+            let is_selected = a.selected is .Some(at) && a.flat[at] == offer
+            if !is_selected { wishes.push(page_wish(.Pick(b.catalogue().views[slot].view.clone()))) }
+            if a.is_compact() { a.shows_details = true }
+        }
+        .Quick(slot) => if is_pressed { a.add(b, slot, now, mut wishes) }
+        // Where it was pressed is in what the router told.
+        .Preview(_) => {}
+        .Ready(id) => if is_pressed {
+            wishes.push(page_wish(.AddPreset(id.clone())))
+            a.readied = [(id.clone(), now)]
+        }
+        .View => if chosen is .Some(at) && a.selected is .Some(place) {
+            let slot = a.slot(b.shelf, a.flat[place], at)
+            if at != a.view { wishes.push(page_wish(.Pick(b.catalogue().views[slot].view.clone()))) }
+        }
+        .Back => if is_pressed { a.shows_details = false }
+    }
+}
+
+// What others draw into it, and what is drawn here by hand.
+
+fn AddingHeld.put_previews(a: AddingHeld, s: app.menus.Surfaces, given: Given, mut into: Vec<WidgetPreview>) {
+    into.clear()
+    if !a.is_open && !a.is_fading { return }
+    let shelf = given.shelf
+    let catalogue = given.app.pages().catalogue()
+    let surface = DialogSurface.AddWidgets.key()
+    let opacity = s.opacity_of(surface)
+    if a.is_fading && opacity <= 0.0 { return }
+    if !a.is_gallery {
+        let slot = a.chosen_slot(shelf) ?? return
+        if !a.stock.has(slot) || catalogue.views[slot].is_map { return }
+        if s.place_of(surface, preview_key()) is .Some(rect) { into.push(WidgetPreview { slot, rect, clip: rect, opacity }) }
+        return
+    }
+    let room = s.place_of(surface, body_key()) ?? return
+    for own in a.flat {
+        let slot = a.slot(shelf, own, shelf.span(own).0)
+        if !a.stock.has(slot) || catalogue.views[slot].is_map { continue }
+        if s.whole_place_of(surface, view_key(slot)) is .Some(rect) && rect.intersects(room) { into.push(WidgetPreview { slot, rect, clip: room, opacity }) }
+    }
+}
+/// The still of the map, cut so that it fills its box. `false`: the room is not that.
+fn AddingHeld.draw(a: AddingHeld, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) -> bool {
+    if room.surface != DialogSurface.AddWidgets.key() { return false }
+    let art = a.map_art ?? return true
+    let (s, edge) = (look.scale, look.c().control_stroke)
+    let rect = room.rect.inset(edge)
+    let own = draw.marks.Rect { x0: rect.x0 * s, y0: rect.y0 * s, x1: rect.x1 * s, y1: rect.y1 * s }
+    if own.is_empty() { return true }
+    let seen = draw.marks.Rect { x0: room.clip.x0 * s, y0: room.clip.y0 * s, x1: room.clip.x1 * s, y1: room.clip.y1 * s }
+    let alpha = a.map_shown.min(room.opacity)
+    out.part(room.key, draw.marks.Stamp.of((own, seen, art.number, alpha))) { mut out =>
+        let clip = out.clip(own.clipped(.Some(seen)))
+        out.set_clip(clip)
+        out.art(room.key, cover_box(a.map_size, own), art, 0.0, draw.marks.Rgba.of(255, 255, 255, 255).faded(alpha), 0.0, 0.0)
+    }
+    true
+}
+/// The box in which a picture of this size covers all of another box, in its own shape.
+fn cover_box(size: [u32; 2], box: draw.marks.Rect) -> draw.marks.Rect {
+    let own = std.num.max(size[0], 1).to_f32() / std.num.max(size[1], 1).to_f32()
+    let wanted = box.width().max(1.0) / box.height().max(1.0)
+    if own > wanted { box.centred(box.height() * own, box.height()) } else { box.centred(box.width(), box.width() / own) }
+}
+/// Redrawn while the still of the map fades in.
+fn AddingHeld.redraw(a: AddingHeld, mut s: app.menus.Surfaces) {
+    if a.is_open && a.map_art.is_some() && a.map_shown < 1.0 { s.redraw(DialogSurface.AddWidgets.key(), search_key()) }
+}
+fn AddingHeld.next_turn(a: AddingHeld, now: f64) -> Option<f32> {
+    if !a.is_open { return .None }
+    if a.map_art.is_some() && a.map_shown < 1.0 { return .Some(0.0) }
+    let soonest: Option<f64> = .None
+    if a.added is .Some(own) { soonest = .Some((own.1 + a.flash_seconds - now).max(0.0)) }
+    if !a.readied.is_empty() {
+        let left = (a.readied[0].1 + a.flash_seconds - now).max(0.0)
+        if !(soonest is .Some(own) && own <= left) { soonest = .Some(left) }
+    }
+    if soonest is .Some(own) { .Some(own.to_f32()) } else { .None }
+}

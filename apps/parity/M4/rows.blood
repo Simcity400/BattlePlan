@@ -1,0 +1,177 @@
+/// The counters of a playing map: what they read for each hour, how many they make and what that takes, and whether they are those that would be made from nothing.
+namespace parity_m4
+
+/// What the steps of one play took.
+priv struct Played { steps: u64 = 0, built: u64 = 0, moved: u64 = 0, rows: u64 = 0, stacks: u64 = 0, asked: Vec<u64> = [], took: Vec<u64> = [], wrong: u64 = 0, late: u64 = 0, live: u64 = 0, seen: u64 = 0 }
+
+priv fn middle_of(values: [u64]) -> str {
+    if values.is_empty() { return "-" }
+    let all = values.to_vec()
+    all.sort()
+    let shown = [std.text.fmt_f64_fixed(value.to_f64() / 1_000.0, 1) for value in [all[all.len() / 2], all[all.len() * 95 / 100], all[all.len() - 1]]]
+    std.text.join(shown, " ")
+}
+
+/// `rows .. HOURS [STEPS]`: from each hour on as many pictures as STEPS says at 24, 168, 720 and 1,440 hours a second and 60 pictures, over the whole map, near the place with the most divisions, and over one from which
+/// nobody goes in that time. The layers are dealt out as in the app. Every tenth picture is held to one that is made from nothing.
+fn counter_rows(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, steps: u64, mut out: Out) needs { All } fails { Broken } {
+    let looks: [map.layers.run.Layer; 4] = [.Viewer, .Vision, .Relations, .Counters]
+    // Eight years fit into the memory of a sandbox whole. Where the rest comes out of the file the times say little: its caches are cold.
+    let is_long = on.runs[on.runs.len() - 1].directory.through - on.runs[0].directory.first > 100_000
+    let stage = Stage.with(basis, on, rules_of(basis), looks, map.hour.Wanted.nothing(), if is_long { .Some(.Counters) } else { .None })
+    let begun = std.perf.now_ns()
+    let wrong: u64 = 0
+    out.text.push_str("from place hours-a-second | pictures, with somebody moved in view, counters built | divisions, in view | rows read, stacks made, for each step | us of the look who moved, of the layer (middle, 95 of 100, most) | wrong, late\n")
+    out.text.push_str("runs: ${std.text.join(["${run.directory.run} from ${run.directory.first} to ${run.directory.through}" for run in on.runs], ", ")}\n")
+    for from_ in hours {
+        tell_changes(mut stage, on, from_, mut out)
+        for (place, ground) in places_at(mut stage, basis, on, from_)? {
+            for speed in [24i32, 168, 720, 1_440] {
+                let made = play(mut stage, basis, on, from_, ground, speed, steps, mut out)
+                wrong += made.wrong + made.late
+                out.text.push_str("${from_.hour} $place $speed | ${made.steps} ${made.moved} ${made.built} | ${made.live} ${made.seen} | ${made.each(made.rows)} ${made.each(made.stacks)} | ${middle_of(made.asked)} ; ${middle_of(made.took)} | ${made.wrong} ${made.late}\n")
+            }
+        }
+    }
+    out.text.push_str("in ${(std.perf.now_ns() - begun) / 1_000_000} ms, $wrong wrong\n")
+    if wrong != 0 { fail Broken { why: "$wrong wrong" } }
+}
+
+priv fn Played.each(made: Played, total: u64) -> str { std.text.fmt_f64_fixed(total.to_f64() / std.num.max(made.steps, 1).to_f64(), 1) }
+
+/// By province how many divisions stand there at an hour.
+priv fn stand_at(stage: Stage, mut rows: Vec<u32>) -> Vec<i64> fails { map.hour.Withheld } {
+    let divisions = stage.hour().known(.Divisions)?
+    let provinces = divisions.numbers(map.hour.number(.Divisions, "province"))?
+    [provinces.value(row.to_u64()) ?? 0 for row in divisions.there(mut rows)]
+}
+
+priv const EVERYWHERE: map.layers.run.Ground = map.layers.run.Ground { west: 0.0f32, east: 5632.0f32, south: 0.0f32, north: 2048.0f32 }
+
+/// The whole map, the front around the province to and from which most divisions go in six days, and the middle of the one with the most divisions of which none goes.
+priv fn places_at(mut stage: Stage, basis: map.world.Basis, on: record.file.Recording, from_: record.file.RunHour) -> Vec<(str, map.layers.run.Ground)> needs { All } fails { Broken } {
+    let (counts, goes, before): (Vec<i64>, Vec<i64>, Vec<i64>) = (Vec.filled(65_536, 0i64), Vec.filled(65_536, 0i64), Vec.filled(65_536, 0i64))
+    let rows: Vec<u32> = []
+    stage.show(on, from_)
+    let seen: Vec<bool> = Vec.filled(65_536, false)
+    let whole = anew(stage, basis, EVERYWHERE)
+    if whole.slot(.Counters) is .Some(own) { for stack in own.out.counters[0].stacks { seen[stack.province.to_u64()] = true } }
+    for later in 0..144i32 {
+        stage.show(on, record.file.RunHour { run: from_.run, hour: from_.hour + later })
+        let now = Vec.filled(65_536, 0i64)
+        let told = stand_at(stage, mut rows) catch { map.hour.Withheld { why } => fail Broken { why } }
+        for province in told { if province > 0 && province < 65_536 { now[province.to_u64()] += 1 } }
+        for at in 0..now.len() {
+            if later == 0 { counts[at] = now[at] } else if now[at] != before[at] { goes[at] += 1 }
+            before[at] = now[at]
+        }
+    }
+    let (front, idle): (u64, u64) = (0, 0)
+    for at in 1..counts.len() {
+        // Only where somebody is seen a counter stands.
+        if !seen[at] { continue }
+        if goes[at] > goes[front] { front = at }
+        if goes[at] == 0 && counts[at] > (if idle == 0 { 0 } else { counts[idle] }) { idle = at }
+    }
+    let out: Vec<(str, map.layers.run.Ground)> = [("map", EVERYWHERE)]
+    for (name, province, wide) in [("front", front, 130.0f32), ("idle", idle, 0.5f32)] {
+        if province == 0 { continue }
+        let .Some(box_) = basis.box_of(province.to_u32()) else { continue }
+        let (x, z) = ((box_[0] + box_[2]) / 2.0, (box_[1] + box_[3]) / 2.0)
+        out.push(("$name $province", map.layers.run.Ground { west: x - wide, east: x + wide, south: z - wide * 0.6, north: z + wide * 0.6 }))
+    }
+    out
+}
+
+/// The same hour, built from nothing.
+priv fn anew(stage: Stage, basis: map.world.Basis, ground: map.layers.run.Ground) -> map.layers.run.Layers needs { All } {
+    let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [], report: false }
+    for layer in [map.layers.run.Layer.Viewer, .Vision, .Relations, .Counters] {
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(stage.options, map.layers.run.Heights { height: 60.0f32, target: .None }, basis.limits, mut wanted)
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(.None)
+    }
+    let fresh = map.layers.run.Layers.nothing()
+    fresh.adopt(set, stage.columns)
+    let scene = map.layers.run.Scene { hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground, marks: .Some(stage.marks) }
+    fresh.build(scene, .Every)
+    fresh
+}
+
+priv fn play(mut stage: Stage, basis: map.world.Basis, on: record.file.Recording, from_: record.file.RunHour, ground: map.layers.run.Ground, speed: i32, steps: u64, mut out: Out) -> Played needs { All } {
+    let (made, shown): (Played, Option<i32>) = (Played {}, .None)
+    // Where the counters take more than their share they may come with the next picture, and no later.
+    let was_late = false
+    for picture in 0..steps {
+        let at = record.file.RunHour { run: from_.run, hour: from_.hour + picture.to_i32() * speed / 60 }
+        if shown == .Some(at.hour) || on.run(at.run) is .Some(run) && run.directory.through < at.hour { continue }
+        stage.show(on, at)
+        let has_moved = false
+        if shown is .Some(_) && stage.layers.out(.Counters) is .Some(before) {
+            let now = std.perf.now_ns()
+            has_moved = before.counters[0].members_changed(stage.hour(), { province => ground.shows(basis, province) })
+            made.asked.push(std.perf.now_ns() - now)
+            if has_moved { made.moved += 1 }
+        }
+        let scene = map.layers.run.Scene { hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground, marks: .Some(stage.marks), later: true }
+        stage.layers.build(scene, .Every, map.layers.run.Deal { jumps: shown is .None })
+        made.steps += 1
+        let .Some(slot) = stage.layers.slot(.Counters) else { continue }
+        let is_built = slot.out.counters[0].hour() == .Some(at.hour)
+        if is_built {
+            // The first picture reads everything in view.
+            if shown is .Some(_) {
+                made.built += 1
+                made.took.push(slot.took)
+                made.rows += slot.out.counters[0].tally.rows
+                made.stacks += slot.out.counters[0].tally.stacks
+            }
+        } else if has_moved && was_late { made.late += 1 }
+        was_late = has_moved && !is_built
+        shown = .Some(at.hour)
+        if picture % 10 != 0 { continue }
+        let fresh = anew(stage, basis, ground)
+        let .Some(other) = fresh.slot(.Counters) else { continue }
+        if made.live == 0 {
+            if (try stage.hour().known(.Divisions)) is .Ok(divisions) { made.live = divisions.there(mut []).len() }
+            for stack in other.out.counters[0].stacks { made.seen += stack.count.to_u64() }
+        }
+        if !is_built { continue }
+        let told: Option<str> = if slot.fault is .Some(why) { .Some(why.why.clone()) } else { slot.out.counters[0].differs_from(other.out.counters[0]) }
+        if told is .Some(what) {
+            made.wrong += 1
+            if made.wrong < 4 { out.text.push_str("  ${at.run} ${at.hour}: $what\n") }
+        }
+    }
+    made
+}
+
+/// How many rows of each column that the counters read are another in one hour, in the mean of a day: that is what there is to be done.
+priv fn tell_changes(mut stage: Stage, on: record.file.Recording, from_: record.file.RunHour, mut out: Out) needs { All } {
+    let totals: Vec<(str, u64, u64)> = []
+    stage.show(on, from_)
+    let before = stage.hour().rows_hour()
+    for later in 1..25i32 {
+        stage.show(on, record.file.RunHour { run: from_.run, hour: from_.hour + later })
+        let hour = stage.hour()
+        let place: u64 = 0
+        for table in [record.tables.Table.Divisions, .DivisionMovement, .DivisionStatus, .DivisionPanelStats, .ArmyIconInputs, .ProvinceUnitOrder, .OrdersGroups, .OrdersGroupCounterInputs, .OrdersGroupPlans, .ArmyOrderPlans, .ArmyOrders, .LandCombats, .LandCombatSides, .NavalCombatDetails, .NavalCombatTransfers, .NavalTransferUnits, .Provinces] {
+            let read = try hour.known(table)
+            let .Ok(own) = read else { continue }
+            for column in map.layers.counters.Counters.reads() {
+                if column.table != (record.file.TableId.Recorded(table.id())) { continue }
+                let rows: Vec<u32> = []
+                let told: Result<bool, map.hour.Withheld> = if before is .Some(since) { try own.rows_changed([column], since, own.count, mut map.hour.RowsRead.nothing(), mut rows) } else { .Ok(false) }
+                if totals.len() <= place { totals.push(("${table.name()}.${if column.field is .Value(own) { own.to_i64() } else { -1 }}", 0, 0)) }
+                totals[place].1 += rows.len()
+                if told != .Ok(true) { totals[place].2 += 1 }
+                place += 1
+            }
+        }
+        before = hour.rows_hour()
+    }
+    let words = ["${one.0} ${one.1 / 24}${if one.2 > 0 { "!${one.2}" } else { "" }}" for one in totals if one.1 >= 24 || one.2 > 0]
+    out.text.push_str("rows that are another in an hour: ${std.text.join(words, ", ")}\n")
+}

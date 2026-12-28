@@ -1,0 +1,287 @@
+/// One battle out of its own hours, against what the logs of the campaign tell of it: on land in the recording of `load_battles_tests`, at sea in one with a battle that was on at a load and of which something is said
+/// long after its end. And the logs again, made in another order.
+namespace campaign.open
+
+priv const FOUGHT_AT_SEA: u64 = 20
+priv const SEA_RESULT: u64 = 99
+/// The runs at sea, the second loaded from the first, and when the battle began and was over.
+priv const SEA_RUNS: [(i32, i32); 2] = [(1_100, 1_130), (1_130, 2_000)]
+priv const SEA_FIGHT: (i32, i32) = (1_110, 1_136)
+/// The ships that sank in it, when, and the hour in which the game lists them: one before the load, one behind it, and one that is listed years later as far as anybody waits.
+priv const SUNK_THERE: [(str, i32, i32); 3] = [("Hood", 1_120, 1_120), ("Repulse", 1_133, 1_133), ("Late", 1_134, 1_900)]
+
+priv fn listed_sunk(hour: i32) -> Vec<u8> {
+    let entries: Vec<record.tables.base.SunkShipEntry> = [record.tables.base.SunkShipEntry {
+        ship_name: std.bytes.of_str(own.0), attribution_name: [], class_name: [], attribution_class_name: [], victim_country: 1, attacker_country: 2, sink_hour: own.1, class_token: 7
+        attribution_class_token: 0, attribution_class_present: 0, model_level: 0, victim_equipment_variant: 0, damage_source_reference: 0, province: 5521, province_present: 1, battle: FOUGHT_AT_SEA, cause_record: 0, assisted_kill: 0
+    } for own in SUNK_THERE if own.2 <= hour]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(entries, mut out) catch { _ => assert false }
+    out.into_vec()
+}
+priv fn write_at_sea(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let (began, entries) = (facts.kit.NAVAL_BATTLES.field("first_hour"), facts.kit.SUNK_SHIPS.field("entries"))
+    let (member, hull) = (facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.SHIPS)
+    for run in 0..2u32 {
+        let (first, last) = SEA_RUNS[run.to_u64()]
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run == 1 {
+            start.join = .Some(record.file.Parent { run: 0, hour: first, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(first)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let battles = declared(mut writer, at, facts.kit.NAVAL_BATTLES, [began])?
+        let results = declared(mut writer, at, facts.kit.NAVAL_RESULTS, [facts.kit.NAVAL_RESULTS.field("province"), facts.kit.NAVAL_RESULTS.field("result_hour"), facts.kit.NAVAL_RESULTS.field("winning_side")])?
+        let seen = declared(mut writer, at, facts.kit.NAVAL_RESULT_OBSERVATIONS, [facts.kit.NAVAL_RESULT_OBSERVATIONS.field("refusal"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("combat"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("first_hour")])?
+        let combats = declared(mut writer, at, facts.kit.NAVAL_COMBATS, [facts.kit.NAVAL_COMBATS.field("province")])?
+        let members = declared(mut writer, at, member, [member.field("ship"), member.field("owner"), member.field("state")])?
+        let hulls = declared(mut writer, at, hull, [hull.field("strength"), hull.field("sunk_convoys")])?
+        let sunk = declared(mut writer, at, facts.kit.SUNK_SHIPS, [entries])?
+        for hour in first..last + 1 {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            for ship in [501u64, 502] { put(mut writer, at, hulls, ship, [(hull.field("strength"), 100), (hull.field("sunk_convoys"), 0)])? }
+            if hour >= SEA_FIGHT.0 && hour < SEA_FIGHT.1 {
+                // The recorder dates a battle that it finds going on by its own first hour.
+                put(mut writer, at, battles, FOUGHT_AT_SEA, [(began, std.num.max(SEA_FIGHT.0, first).to_i64())])?
+                put(mut writer, at, combats, FOUGHT_AT_SEA, [(facts.kit.NAVAL_COMBATS.field("province"), 5521)])?
+            } else { for table in [battles, combats] { if writer.runs[at].states[table].row_of(record.file.Key { high: 0, low: FOUGHT_AT_SEA })? is .Some(row) { writer.runs[at].states[table].died(row)? } } }
+            for side in 0..2u64 {
+                let key = record.file.Key { high: FOUGHT_AT_SEA >> 31, low: (FOUGHT_AT_SEA << 33) | (side << 32) }
+                if hour >= SEA_FIGHT.0 && hour < SEA_FIGHT.1 {
+                    let row = writer.runs[at].states[members].born(key)?
+                    for (name, number) in [("ship", 501 + side.to_i64()), ("owner", 1 + side.to_i64()), ("state", 0)] { writer.runs[at].states[members].set(row, member.field(name).column, .Number(number))? }
+                } else if writer.runs[at].states[members].row_of(key)? is .Some(row) { writer.runs[at].states[members].died(row)? }
+            }
+            let list = writer.runs[at].states[sunk].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[sunk].set(list, entries.column, .Bytes(listed_sunk(hour)))?
+            if run == 1 && hour == SEA_FIGHT.1 {
+                put(mut writer, at, results, SEA_RESULT, [
+                    (facts.kit.NAVAL_RESULTS.field("province"), 5521), (facts.kit.NAVAL_RESULTS.field("result_hour"), SEA_FIGHT.1.to_i64()), (facts.kit.NAVAL_RESULTS.field("winning_side"), 1)
+                ])?
+                put(mut writer, at, seen, SEA_RESULT, [
+                    (facts.kit.NAVAL_RESULT_OBSERVATIONS.field("refusal"), 0), (facts.kit.NAVAL_RESULT_OBSERVATIONS.field("combat"), FOUGHT_AT_SEA.to_i64()), (facts.kit.NAVAL_RESULT_OBSERVATIONS.field("first_hour"), first.to_i64())
+                ])?
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+fn at_sea_opened(path: str, mut unpacker: record.file.Unpacker) -> Option<Campaign> needs { record.write.Writing, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let written = try write_at_sea(path)
+    if written is .Err(why) { assert why.text() == ""; return .None }
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    let opened = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    .Some(move opened)
+}
+priv fn readied(mut opened: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } { opened.prepare(datasets) catch { why => assert why.text() == "" } }
+priv fn asks_of(key: facts.all.BattleKey) -> Vec<facts.all.PageQuestion> {
+    match key {
+        .Land(own) => [facts.all.PageQuestion { dataset: .LandBattleLinks, ask: facts.land.battle_ask(own) }, facts.all.PageQuestion { dataset: .LandBattleDetails, ask: facts.land.battle_ask(own) }]
+        .Naval(own) => [facts.all.PageQuestion { dataset: .Naval(.BattleLinks), ask: facts.naval.battle_asked(own) }, facts.all.PageQuestion { dataset: .Naval(.BattleDetails), ask: facts.naval.battle_asked(own) }]
+    }
+}
+/// What a window has of a battle.
+@derive(Eq)
+priv struct WindowTold { link: game.model.battle_link.LinkResolution, course: Option<game.model.land_battle.LandBattleCourse>, detail: Option<game.model.naval_battle.NavalBattleDetail> }
+priv fn window_of(given: facts.all.Answers, names: facts.kit.Names, key: facts.all.BattleKey, hour: i32) -> WindowTold {
+    let (scope, row) = (game.model.battle_link.Scope { revision: "", branch: 0 }, game.model.battle_link.OccurrenceId { born: 1, id: 0 })
+    let (links, details): (view facts.kit.Page, view facts.kit.Page) = (given.pages[0].page, given.pages[1].page)
+    match key {
+        .Land(own) => WindowTold { link: facts.land.battle_link(links, scope, row, own, hour), course: facts.land.battle_course(details, names, facts.land.whole_battle(links, own), own, hour), detail: .None }
+        .Naval(own) => WindowTold { link: facts.naval.battle_link(links, scope, row, own, hour), course: .None, detail: facts.naval.battle_detail(details, names, facts.naval.battle_keys(links, own), own, hour) }
+    }
+}
+priv fn every_row(page: facts.kit.Page) -> Vec<u32> { [row.to_u32() for row in 0..page.answer.keys.len()] }
+/// Out of the logs of the campaign.
+priv fn logged(opened: Campaign, line: u64, key: facts.all.BattleKey, hour: i32) -> Option<WindowTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions { pages: asks_of(key) }, mut given) catch { why => { assert why.text() == ""; return .None } }
+    let rows = every_row(given.pages[1].page)
+    let names = opened.page_names(line, mut given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
+    .Some(window_of(given, names, key, hour))
+}
+/// Out of its own hours, and how many these were.
+priv fn read_alone(opened: Campaign, line: u64, key: facts.all.BattleKey, hour: i32, mut unpacker: record.file.Unpacker) -> Option<(WindowTold, u64)> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let kept = record.hour.Kept.nothing()
+    let made = battle_alone(opened.recording, key, opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    let .Some(alone) = move made else { return .None }
+    let given = facts.all.Answers.nothing()
+    facts.all.pages(opened.recording, kept, alone.found, alone.line, opened.histories.loads(opened.lines[line]), asks_of(key), hour, mut given) catch { why => { assert why.text() == ""; return .None } }
+    let rows = every_row(given.pages[1].page)
+    let names = facts.all.page_names(opened.recording, kept, alone.found, mut given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
+    .Some((window_of(given, names, key, hour), alone.hours))
+}
+priv fn on_land_key(combat: u64, start: i32) -> facts.all.BattleKey { .Land(battle_key(combat, start)) }
+priv fn at_sea_key(first_hour: i32) -> facts.all.BattleKey { .Naval(.Live { combat: FOUGHT_AT_SEA, first_hour }) }
+
+test "a battle on land that is read alone is the whole of it over two loads, whichever key somebody has" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        let (through, back) = (line_over(opened, [0, 1, 2]), line_over(opened, [0, 3]))
+        // Links that nobody asked for the list with are no rows for a window: it is the list that knows the battle again behind a load.
+        readied(mut opened, [.LandBattleLinks, .LandBattleDetails])
+        assert !opened.has_rows(through, [.LandBattleLinks])
+        readied(mut opened, [.LandBattlesLog])
+        assert opened.has_rows(through, [.LandBattleLinks, .LandBattleDetails])
+        let wrong: Vec<str> = []
+        for (line, combat, start) in [(through, 11u64, 1_105i32), (through, 11, 1_130), (through, 11, 1_145), (through, 12, 1_126), (through, 12, 1_130), (through, 12, 1_145), (through, 15, 1_125), (through, 15, 1_130), (back, 11, 1_105), (back, 11, 1_120), (back, 15, 1_128)] {
+            for hour in [1_129i32, 1_130, 1_131, 1_139, 1_146, 1_160] {
+                if hour < start || hour > opened.lines[line].through() { continue }
+                let key = on_land_key(combat, start)
+                let (.Some(whole), .Some((alone, _))) = (logged(opened, line, key, hour), read_alone(opened, line, key, hour, mut unpacker)) else { assert false; return }
+                if whole != alone { wrong.push("$combat:$start at $hour") }
+            }
+        }
+        assert std.text.join(wrong, ", ") == ""
+        let .Some((told, _)) = read_alone(opened, through, on_land_key(11, 1_145), 1_160, mut unpacker) else { assert false; return }
+        assert told.link is .Linked(own) && own.start_hour == 1_105 && own.end_hour == .Some(1_150) && own.live_spans == [game.model.battle_link.HourSpan { first: 1_105, last: 1_149 }]
+    }
+}
+test "a battle at sea that is read alone is the whole of it over a load, and what is said of it years later costs no hours between" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = at_sea_opened("sea", mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        readied(mut opened, [.Naval(.BattlesLog), .Naval(.BattleLinks), .Naval(.BattleDetails)])
+        let line = opened.lines.len() - 1
+        assert opened.lines[line].stretches.len() == 2
+        let wrong: Vec<str> = []
+        for start in [1_110i32, 1_130] {
+            for hour in [1_120i32, 1_130, 1_131, 1_134, 1_140, 1_899, 1_900, 2_000] {
+                if hour < start { continue }
+                let (.Some(whole), .Some((alone, hours))) = (logged(opened, line, at_sea_key(start), hour), read_alone(opened, line, at_sea_key(start), hour, mut unpacker)) else { assert false; return }
+                if whole != alone { wrong.push("$start at $hour") }
+                if hours > 80 { wrong.push("$start at $hour: $hours hours") }
+            }
+        }
+        assert std.text.join(wrong, ", ") == ""
+        let .Some((told, _)) = read_alone(opened, line, at_sea_key(1_130), 2_000, mut unpacker) else { assert false; return }
+        assert told.link is .Linked(own) && own.start_hour == 1_110 && own.live_spans == [game.model.battle_link.HourSpan { first: 1_110, last: 1_135 }] && own.end_seen
+        let .Some(detail) = told.detail else { assert false; return }
+        let ships: Vec<str> = [if ship.name is .Some(name) { name.clone() } else { "" } for ship in detail.named_ships]
+        assert detail.start_hour == 1_110 && std.text.join(ships, " ") == "The Hood The Repulse The Late"
+    }
+}
+/// Each battle at sea that a list has: when its row was born, and the hour in which it began.
+priv fn listed_at_sea(opened: Campaign, line: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let given = log_at(opened, line, 2_000, .Naval(.BattlesLog), EVERY)
+    [if facts.naval.battle_key_of(given.pages[0].page.answer, row.first.to_u64()) is .Some(key) { "${row.born} ${key.encode()}" } else { "${row.born}" } for row in given.pages[0].page.rows]
+}
+test "the lists and the links of battles are the same in whatever order they are asked for, and a sinking leads to the one battle that it was in" {
+    let orders: [Vec<Vec<facts.all.Dataset>>; 4] = [
+        [[.Naval(.BattlesLog), .LandBattlesLog], [.Naval(.SinkingsLog), .Naval(.BattleLinks), .Naval(.BattleDetails)]], [[.Naval(.SinkingsLog), .Naval(.BattleLinks), .Naval(.BattleDetails)], [.Naval(.BattlesLog)]]
+        [[.Naval(.SinkingsLog), .Naval(.BattlesLog), .Naval(.BattleLinks), .Naval(.BattleDetails)]], [[.Naval(.BattleLinks)], [.Naval(.BattleDetails)], [.Naval(.BattlesLog)], [.Naval(.SinkingsLog)]]
+    ]
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let wrong: Vec<str> = []
+        for order in 0..orders.len() {
+            let .Some(held) = at_sea_opened("sea$order", mut unpacker) else { return }
+            let opened = move held
+            defer opened.close()
+            let line = opened.lines.len() - 1
+            for datasets in orders[order] {
+                readied(mut opened, datasets)
+                assert opened.has_rows(line, [.Naval(.BattlesLog)]) || !opened.has_rows(line, [.Naval(.BattleLinks)])
+            }
+            // The row keeps the hour in which it was born; its key is the one that the last run gave it.
+            // Links that nobody asked for the list with are no rows for a window: it is the list that knows the battle again behind a load.
+            let listed = listed_at_sea(opened, line)
+            if listed.len() != 1 || !listed[0].starts_with("1110 ") { wrong.push("list $order: ${std.text.join(listed, ", ")}") }
+            for start in [1_110i32, 1_130] { if !(logged(opened, line, at_sea_key(start), 2_000) is .Some(own) && own.link is .Linked(link) && link.start_hour == 1_110) { wrong.push("battle $order from $start") } }
+            let sinkings = log_at(opened, line, 2_000, .Naval(.SinkingsLog), EVERY)
+            let rows = every_row(sinkings.pages[0].page)
+            let names = opened.page_names(line, mut sinkings, 0, rows) catch { why => { assert why.text() == ""; return } }
+            let links = log_at(opened, line, 2_000, .Naval(.BattleLinks), facts.naval.combat_asked(game.model.battle_link.NavalCombatRef { combat: FOUGHT_AT_SEA }))
+            assert sinkings.pages[0].page.rows.len() == 3
+            for row in sinkings.pages[0].page.rows {
+                let .Some(sinking) = facts.naval.sinking_summary(sinkings.pages[0].page, names, game.model.battle_link.OccurrenceId { born: row.born, id: row.id }) else { assert false; return }
+                let link = facts.naval.sinking_link(links.pages[0].page, game.model.battle_link.Scope { revision: "", branch: 0 }, sinking, 2_000)
+                if !(link is .Linked(own) && own.start_hour == 1_110 && own.live_spans == [game.model.battle_link.HourSpan { first: 1_110, last: 1_135 }]) { wrong.push("${sinking.ship ?? ""} $order") }
+            }
+        }
+        assert std.text.join(wrong, ", ") == ""
+    }
+}
+
+/// Follows `battle_behind` exactly as `app.details.BattleAsked.read` and `naval_read` do when opening by result key.
+priv fn logged_following_result(opened: Campaign, line: u64, key: game.model.battle_link.NavalBattleKey, hour: i32) -> Option<WindowTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions { pages: asks_of(.Naval(key)) }, mut given) catch { why => { assert why.text() == ""; return .None } }
+    if facts.naval.battle_behind(given.pages[0].page, key) is .Some(whole) { return logged_following_result(opened, line, whole, hour) }
+    let rows = every_row(given.pages[1].page)
+    let names = opened.page_names(line, mut given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
+    .Some(window_of(given, names, .Naval(key), hour))
+}
+priv fn read_alone_following_result(opened: Campaign, line: u64, key: game.model.battle_link.NavalBattleKey, hour: i32, mut unpacker: record.file.Unpacker) -> Option<WindowTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let kept = record.hour.Kept.nothing()
+    let made = battle_alone(opened.recording, .Naval(key), opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    let .Some(alone) = move made else { return .None }
+    let given = facts.all.Answers.nothing()
+    facts.all.pages(opened.recording, kept, alone.found, alone.line, opened.histories.loads(opened.lines[line]), asks_of(.Naval(key)), hour, mut given) catch { why => { assert why.text() == ""; return .None } }
+    if facts.naval.battle_behind(given.pages[0].page, key) is .Some(whole) {
+        let re_made = battle_alone(opened.recording, .Naval(whole), opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+        let .Some(re_alone) = move re_made else { return .None }
+        let re_given = facts.all.Answers.nothing()
+        facts.all.pages(opened.recording, kept, re_alone.found, re_alone.line, opened.histories.loads(opened.lines[line]), asks_of(.Naval(whole)), hour, mut re_given) catch { why => { assert why.text() == ""; return .None } }
+        let canon = facts.naval.battle_keys(re_given.pages[0].page, whole)[0]
+        let rows = every_row(re_given.pages[1].page)
+        let names = facts.all.page_names(opened.recording, kept, re_alone.found, mut re_given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
+        return .Some(window_of(re_given, names, .Naval(canon), hour))
+    }
+    let rows = every_row(given.pages[1].page)
+    let names = facts.all.page_names(opened.recording, kept, alone.found, mut given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
+    .Some(window_of(given, names, .Naval(key), hour))
+}
+
+test "N136: a carried naval battle opened from its sunk ship or from its result matches the full list" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = at_sea_opened("sea-n136", mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        let line = opened.lines.len() - 1
+        // 1. Partial/alone reader opening from result:99 BEFORE any campaign logs are prepared.
+        let result_key = game.model.battle_link.NavalBattleKey.Result { id: SEA_RESULT }
+        let .Some(alone_result) = read_alone_following_result(opened, line, result_key, 2_000, mut unpacker) else { assert false; return }
+        // 2. Now prepare the full campaign logs and open both from the result and from each sunk ship.
+        readied(mut opened, [.Naval(.BattlesLog), .Naval(.SinkingsLog), .Naval(.BattleLinks), .Naval(.BattleDetails)])
+        let .Some(full_result) = logged_following_result(opened, line, result_key, 2_000) else { assert false; return }
+        let .Some(full_live) = logged(opened, line, at_sea_key(1_110), 2_000) else { assert false; return }
+        assert alone_result == full_result && full_result == full_live
+        assert alone_result.link is .Linked(link) && link.start_hour == 1_110 && link.end_hour == .Some(SEA_FIGHT.1) && link.live_spans == [game.model.battle_link.HourSpan { first: 1_110, last: 1_135 }]
+        let .Some(detail) = alone_result.detail else { assert false; return }
+        let ships: Vec<str> = [if ship.name is .Some(name) { name.clone() } else { "" } for ship in detail.named_ships]
+        assert detail.start_hour == 1_110 && std.text.join(ships, " ") == "The Hood The Repulse The Late"
+        // 3. Reopening from every sunk ship (before load, after load, and listed late) leads to the exact same battle and result.
+        let sinkings = log_at(opened, line, 2_000, .Naval(.SinkingsLog), EVERY)
+        let rows = every_row(sinkings.pages[0].page)
+        let names = opened.page_names(line, mut sinkings, 0, rows) catch { why => { assert why.text() == ""; return } }
+        let links = log_at(opened, line, 2_000, .Naval(.BattleLinks), facts.naval.combat_asked(game.model.battle_link.NavalCombatRef { combat: FOUGHT_AT_SEA }))
+        assert sinkings.pages[0].page.rows.len() == 3
+        for row in sinkings.pages[0].page.rows {
+            let .Some(sinking) = facts.naval.sinking_summary(sinkings.pages[0].page, names, game.model.battle_link.OccurrenceId { born: row.born, id: row.id }) else { assert false; return }
+            let resolved = facts.naval.sinking_link(links.pages[0].page, game.model.battle_link.Scope { revision: "", branch: 0 }, sinking, 2_000)
+            let .Linked(own) = resolved else { assert false; return }
+            assert own.start_hour == 1_110 && own.end_hour == .Some(SEA_FIGHT.1) && own.live_spans == [game.model.battle_link.HourSpan { first: 1_110, last: 1_135 }]
+            // A result belongs to a sinking only if one of its spans holds that: the run that saw it began with the load.
+            assert if sinking.sink_hour >= SEA_RUNS[1].0 { own.result is .Some(res) && res.id == SEA_RESULT } else { own.result is .None }
+            let from_sinking = logged_following_result(opened, line, .Live { combat: FOUGHT_AT_SEA, first_hour: own.start_hour }, 2_000)
+            assert from_sinking is .Some(got) && got == full_live
+        }
+    }
+}

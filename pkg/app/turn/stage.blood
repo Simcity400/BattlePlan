@@ -1,0 +1,396 @@
+/// The game's window of a simulated battle, in the room that the simulator's page leaves for it (Rust: shell/stage.rs). `map.windows.simulated.Theatre` is the window, `app.simulator.host` works out its hours and
+/// reads its files beside the turns; here each gets what the other has made, and the window goes into the picture.
+///
+/// In a turn: `turn_stage` (step 8, before the page says what it shows), `point_stage` (behind it, once the page has said where the room is), `StageKept.send`, `put_step`, `put_tip`, `paint` (11). Another page is
+/// open: some ns. The window as it was: 2 us and no memory. A new hour: 0.15 ms (NS10's budget).
+///
+/// The Rust app forgets the window with the page, files and all. Here the files stay for the next visit while they are small (`KEPT_AT_MOST`), so that it begins with its first hour and not with a second of reading.
+namespace app.turn
+
+/// The numbers of its two steps in the picture: the window, and its tooltip above everything.
+const STAGE_STEP: u32 = 2
+const STAGE_TIP_STEP: u32 = 3
+/// So many bytes on the card stay for a window that nobody looks at, as the Rust app keeps them of the game's other windows.
+priv const KEPT_AT_MOST: u64 = 134_217_728
+
+/// One for a program, inside the app.
+///
+/// `theatre`, `kit`: one each, or none before the files of the lab with this number are read. The kit is away while a job reads into it: then nothing is laid out and nobody hovers, and the last picture stays.
+/// `job`: the job on its way, by its number of `jobs`. `wanted`: what the window lacks and nobody was sent for yet, one or none. `staged`: an hour that came while the kit was away, one or none.
+/// `fault`: why there is no window for a report, one or none. `edition`: another number whenever one of these came or went; `told`: of the version that the page has shown. `place`: the room in this picture.
+/// `is_resting`: another page is open, and what may go is gone. `is_new`: it looks different from the picture that was sent last.
+linear struct StageKept {
+    theatre: Vec<map.windows.simulated.Theatre>
+    kit: Vec<app.simulator.host.WindowKit>
+    pictures: map.windows.simulated.Pictures
+    lab: u64 = 0
+    job: Option<u64> = .None
+    jobs: u64 = 0
+    wanted: Vec<map.gui.sprites.Wanted> = []
+    staged: Vec<app.simulator.host.Staged> = []
+    fault: Vec<StageFault> = []
+    edition: u64 = 0
+    told: u64 = 0
+    place: Option<map.windows.simulated.StagePlace> = .None
+    is_resting: bool = false
+    is_new: bool = false
+}
+struct StageFault { report: u64, why: str }
+fn StageKept.new() -> StageKept { StageKept { theatre: Vec.new_linear(), kit: Vec.new_linear(), pictures: map.windows.simulated.Pictures.new() } }
+/// With everything that it has on the card.
+fn StageKept.close(move own: StageKept) needs { wgpu.Gpu } {
+    let StageKept { theatre, kit, pictures, .. } = move own
+    for one in move theatre { one.close() }
+    for one in move kit { close_kit(move one, mut pictures) }
+}
+priv fn close_kit(move kit: app.simulator.host.WindowKit, mut pictures: map.windows.simulated.Pictures) needs { wgpu.Gpu } {
+    pictures.release(mut kit.host)
+    kit.close()
+}
+
+// What the page is told.
+
+/// What stands in the page: the window, why there is none, or that it is still being made.
+fn StageKept.shown(own: StageKept) -> map.windows.simulated.Stage from { own } {
+    if !own.fault.is_empty() { return .Failed(own.fault[0].why) }
+    if own.theatre.is_empty() { .Setting } else { own.theatre[0].stage() }
+}
+/// Another number whenever `shown` answers something else.
+fn StageKept.version(own: StageKept) -> u64 { stage_version(own.edition, if own.theatre.is_empty() { 0 } else { own.theatre[0].version() }) }
+/// A theatre that comes counts from the beginning, so its own number alone would tell two of them for one.
+fn stage_version(edition: u64, of_theatre: u64) -> u64 { (edition << 32) + (of_theatre & 0xffff_ffff) }
+/// What a script still waits for, in the app's words.
+fn StageKept.awaits(own: StageKept) -> Vec<str> {
+    if own.theatre.is_empty() { return if own.job is .Some(_) { [STILL_DRAWN.clone()] } else { [] } }
+    let of_window = own.theatre[0].awaits()
+    if of_window.contains(STILL_DRAWN) || own.job is .None && own.wanted.is_empty() && own.staged.is_empty() { return of_window }
+    let out: Vec<str> = [STILL_DRAWN.clone()]
+    for one in of_window { out.push(one.clone()) }
+    out
+}
+priv const STILL_DRAWN: str = "the battle window is still being drawn"
+
+// Step 8, before the page.
+
+/// Takes in what the jobs have made, asks for the hour that the page plays, and lays it out.
+fn App.turn_stage(mut a: App) needs { Drawing } {
+    let lab = app.simulator.host.Simulating.art()
+    let is_here = a.state.page() is .Simulator
+    // Another lab, or none any more: its files go, whoever looks.
+    if a.own.stage.has_any() && lab != .Some(a.own.stage.lab) { a.strike_stage() }
+    if !is_here { return a.leave_stage() }
+    let .Some(number) = lab else { return }
+    a.own.stage.lab = number
+    a.own.stage.is_resting = false
+    if a.own.screen.is_empty() { return }
+    a.take_staged()
+    match next_of_stage(mut a.own.stage, a.state, number) {
+        .Rest => {}
+        .Open => a.open_stage(number)
+        .Hour { scene, asks } => {
+            let steps = app.simulator.host.Simulating.stage(a.state.simulator(), scene, asks)
+            a.do_stage_steps(move steps)
+        }
+    }
+    a.lay_stage()
+    a.send_for_stage()
+}
+fn StageKept.has_any(own: StageKept) -> bool { !own.theatre.is_empty() || !own.kit.is_empty() || own.job is .Some(_) || !own.fault.is_empty() }
+/// Another page is open.
+priv fn App.leave_stage(mut a: App) needs { Drawing } {
+    if a.own.stage.is_resting { return }
+    a.own.stage.is_resting = true
+    a.own.stage.place = .None
+    a.own.stage.staged = []
+    a.own.stage.fault = []
+    a.own.stage.edition += 1
+    if a.own.stage.theatre.is_empty() { return }
+    a.own.stage.theatre[0].leave()
+    if !a.own.stage.kit.is_empty() && a.own.stage.kit[0].host.bytes() > KEPT_AT_MOST { a.strike_stage() }
+}
+/// Everything of it goes, and what is on its way is thrown away when it comes.
+priv fn App.strike_stage(mut a: App) needs { Drawing } { Errands.throw_away(.Stage(a.own.stage.taken_down())) }
+/// What was there, and in its place nothing: only the counts go on, so that a late answer is known.
+fn StageKept.taken_down(mut own: StageKept) -> StageKept {
+    let next = StageKept.new()
+    next.jobs = own.jobs
+    next.edition = own.edition + 1
+    next.told = own.told
+    std.mem.replace(mut own, move next)
+}
+/// The card is lost, and the window with it. Beside the frames would be too late: the next card waits until nobody holds this one.
+fn App.stage_loses_card(mut a: App) needs { wgpu.Gpu } { a.own.stage.taken_down().close() }
+
+/// An hour is whole: its pictures go to the card and then the window has it. While the kit is away it waits here.
+priv fn App.take_staged(mut a: App) needs { Drawing } {
+    if move app.simulator.host.Simulating.staged() is .Some(whole) { a.own.stage.staged = [whole] }
+    if a.own.stage.staged.is_empty() || a.own.stage.theatre.is_empty() || a.own.stage.kit.is_empty() { return }
+    let all = std.mem.replace(mut a.own.stage.staged, [])
+    for whole in move all {
+        let put = put_on_stage(mut a.own.stage, move whole, a.state, mut a.own.screen[0].card)
+        match put {
+            .None => {}
+            .Some(.File(why)) => a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser)
+            .Some(.Card(fault)) => return if fault.lost { a.card_is_lost(fault.why) } else { a.stage_is_refused(fault.why) }
+        }
+    }
+}
+/// Why pictures of a battle are not on the card. The window is shown without them.
+priv enum NotPut { File(str), Card(wgpu.CardFault) }
+priv fn put_on_stage(mut own: StageKept, move whole: app.simulator.host.Staged, state: settings.app.App, mut card: wgpu.Card) -> Option<NotPut> needs { wgpu.Gpu } {
+    let app.simulator.host.Staged { scene, made, read, setup } = move whole
+    let out: Option<NotPut> = .None
+    if state.simulator().catalogue() is .Some(catalogue) {
+        let uploads = map.base.Uploads.new(card)
+        own.pictures.arrive(mut own.kit[0].host, card, mut uploads, move read, setup, catalogue) catch {
+            content.Failure { why, .. } => { out = .Some(.File(why.clone())) }
+            wgpu.CardFault { why, lost } => { out = .Some(.Card(wgpu.CardFault { why: why.clone(), lost })) }
+        }
+        if (try uploads.send(mut card)) is .Err(fault) { out = .Some(.Card(fault.clone())) }
+    }
+    let _ = own.theatre[0].arrive(scene, move made)
+    out
+}
+
+/// What the window wants next of the jobs.
+priv enum StageNext { Rest, Open, Hour { scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk> } }
+priv fn next_of_stage(mut own: StageKept, state: settings.app.App, lab: u64) -> StageNext {
+    let .Some(now) = app.simulator.host.play(state, .Some(lab)) else { return .Rest }
+    if !own.fault.is_empty() {
+        if own.fault[0].report == now.report { return .Rest }
+        // Another battle was fought: tried once more, as the Rust app does.
+        own.fault = []
+        own.edition += 1
+    }
+    if own.theatre.is_empty() { return if own.job is .None { .Open } else { .Rest } }
+    let .Some(scene) = own.theatre[0].ask(now) else { return .Rest }
+    let asks: Vec<map.windows.simulated.PictureAsk> = if state.simulator().catalogue() is .Some(catalogue) { own.pictures.asks(state.simulator().setup(), catalogue) } else { [] }
+    .Hour { scene, asks }
+}
+priv fn App.do_stage_steps(mut a: App, move steps: Vec<app.simulator.host.Step>) needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    a.do_simulator_steps(move steps, mut queue)
+    if !queue.is_empty() { a.drain(move queue) }
+}
+
+// The files.
+
+priv fn App.open_stage(mut a: App, lab: u64) needs { Drawing } {
+    let ticket = a.own.stage.next_job()
+    let work = app.simulator.host.WindowWork.open(ticket, lab, a.own.screen[0].card.again(), a.own.screen[0].format)
+    a.begin_stage_work(move work)
+}
+fn StageKept.next_job(mut own: StageKept) -> u64 {
+    own.jobs += 1
+    own.job = .Some(own.jobs)
+    own.jobs
+}
+/// The window lacks something that only the files have: the kit goes there and comes back with it.
+priv fn App.send_for_stage(mut a: App) needs { Drawing } {
+    if a.own.stage.wanted.is_empty() || a.own.stage.kit.is_empty() || a.own.stage.job is .Some(_) || a.own.screen.is_empty() { return }
+    let ticket = a.own.stage.next_job()
+    let kit = std.mem.replace(mut a.own.stage.kit, Vec.new_linear())
+    let wanted = std.mem.replace(mut a.own.stage.wanted, [])
+    let work = app.simulator.host.WindowWork.read(ticket, a.own.stage.lab, a.own.screen[0].card.again(), a.own.screen[0].format, move kit, wanted)
+    a.begin_stage_work(move work)
+}
+priv fn App.begin_stage_work(mut a: App, move work: app.simulator.host.WindowWork) needs { Drawing } {
+    let step = app.simulator.host.Simulating.window(move work)
+    a.do_stage_steps([move step])
+}
+/// To whoever has the files of these ships. Without him nobody will ever do it: what was given with it comes back, and the page says why there is no window.
+fn App.order_stage(mut a: App, role: Option<settings.campaigns.Role>, ticket: u64) needs { Drawing } {
+    let .Some(whose) = role else { return Errands.order(.BattleWindow(ticket)) }
+    let has_keeper = if a.place_of(whose) is .Some(at) { !a.own.held[at].reached.is_empty() } else { false }
+    if has_keeper { return a.ask_keeper(whose, .BattleWindow(ticket)) }
+    a.take_stage_back()
+    a.stage_is_refused(app.simulator.host.NO_RECORDING)
+}
+/// Whoever was to read has gone before he has begun: it is asked for again in the next turn.
+fn App.take_stage_back(mut a: App) needs { Drawing } {
+    for work in move app.simulator.host.Simulating.window_back() {
+        let (ticket, kit, wanted) = work.undone()
+        if a.own.stage.job != .Some(ticket) {
+            a.throw_kit_away(move kit, Vec.new_linear())
+            continue
+        }
+        a.own.stage.job = .None
+        for one in move kit { a.own.stage.kit.push_linear(move one) }
+        a.own.stage.wanted = wanted
+        a.clock.is_due = true
+    }
+}
+/// A job is done: `Made.BattleWindow`.
+fn App.take_stage_work(mut a: App, move done: app.simulator.host.WindowDone) needs { Drawing } {
+    let (ticket, kit, theatre, refused) = done.apart()
+    // Of another lab, or of a card that is gone.
+    if a.own.stage.job != .Some(ticket) { return a.throw_kit_away(move kit, move theatre) }
+    a.own.stage.job = .None
+    a.own.stage.edition += 1
+    // It may have come after the page was left: then it is weighed again.
+    a.own.stage.is_resting = false
+    for one in move kit { a.own.stage.kit.push_linear(move one) }
+    for one in move theatre { a.own.stage.theatre.push_linear(move one) }
+    if refused is .Some(why) { a.stage_is_refused(why) }
+}
+priv fn App.throw_kit_away(a: App, move kit: Vec<app.simulator.host.WindowKit>, move theatre: Vec<map.windows.simulated.Theatre>) needs { Drawing } {
+    let late = StageKept.new()
+    for one in move kit { late.kit.push_linear(move one) }
+    for one in move theatre { late.theatre.push_linear(move one) }
+    Errands.throw_away(.Stage(move late))
+}
+/// There is no window for this report, and the page says why. The next report tries again.
+priv fn App.stage_is_refused(mut a: App, why: str) needs { Drawing } {
+    let lab = a.own.stage.lab
+    a.strike_stage()
+    a.own.stage.lab = lab
+    a.own.stage.fault = [StageFault { report: a.state.simulator().editions().report, why: why.clone() }]
+    a.clock.is_due = true
+}
+
+// The window.
+
+priv fn App.lay_stage(mut a: App) needs { sys.maths.C, sys.maths.C64 } {
+    if a.own.stage.theatre.is_empty() || a.own.stage.kit.is_empty() { return }
+    if laid(mut a.own.stage.theatre[0], a.own.stage.kit, a.own.stage.pictures, a.dress.scale) { a.own.stage.is_new = true }
+    if move a.own.stage.theatre[0].take_wanted() is .Some(wanted) { a.own.stage.wanted = [wanted] }
+}
+/// `kit`: the list with the one, for an element of it would be copied beside a theatre that changes.
+priv fn laid(mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.host.WindowKit], pictures: map.windows.simulated.Pictures, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    kit[0].words.with { texts => laid_with(mut theatre, kit[0].host, pictures, texts, scale) }
+}
+priv fn laid_with(mut theatre: map.windows.simulated.Theatre, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let art = host.window_art(pictures.flags(), scale)
+    let given = host.given(texts, art)
+    theatre.turn(given, pictures, scale)
+}
+
+/// Behind the page: where its room is, and what the pointer does there. The page hears of a tooltip in the next turn, which is due at once then.
+fn App.point_stage(mut a: App) needs { sys.maths.C } {
+    a.own.stage.told = a.own.stage.version()
+    if a.own.stage.theatre.is_empty() || !(a.state.page() is .Simulator) { return }
+    a.own.stage.place = app.simulator.stage_place(a.ui.surfaces, a.ui.router, a.dress.scale)
+    if a.own.stage.kit.is_empty() { return }
+    let screen: [u32; 2] = [a.shell.shape.size.width, a.shell.shape.size.height]
+    if pointed(mut a.own.stage.theatre[0], a.own.stage.kit, a.own.stage.pictures, a.own.stage.place, screen, stage_time(a.clock.now), a.dress.scale) { a.own.stage.is_new = true }
+}
+priv fn pointed(
+    mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.host.WindowKit], pictures: map.windows.simulated.Pictures, place: Option<map.windows.simulated.StagePlace>, screen: [u32; 2], now: u64, scale: f32,
+) -> bool needs { sys.maths.C } {
+    kit[0].words.with { texts => pointed_with(mut theatre, kit[0].host, pictures, texts, place, screen, now, scale) }
+}
+priv fn pointed_with(
+    mut theatre: map.windows.simulated.Theatre, host: map.windows.host.Host, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, place: Option<map.windows.simulated.StagePlace>, screen: [u32; 2]
+    now: u64, scale: f32,
+) -> bool needs { sys.maths.C } {
+    let art = host.window_art(pictures.flags(), scale)
+    let given = host.given(texts, art)
+    theatre.point(host, given, place, screen, now)
+}
+/// The clock of the turns in nanoseconds, so that a script that holds it holds the tooltip's delay too.
+fn stage_time(seconds: f64) -> u64 { (seconds.max(0.0) * 1e9).to_u64() }
+/// In how many seconds it looks different by itself: at once when the page has not shown its last words yet.
+fn App.stage_due(a: App) -> Option<f64> {
+    if !(a.state.page() is .Simulator) { return .None }
+    if a.own.stage.version() != a.own.stage.told { return .Some(0.0) }
+    if a.own.stage.theatre.is_empty() { return .None }
+    if a.own.stage.theatre[0].next_change(stage_time(a.clock.now)) is .Some(left) { .Some(left.to_f64() / 1e9) } else { .None }
+}
+
+// Step 11.
+
+/// Where the window and its tooltip lie in the picture, in pixels. `corner`, `scale`: of the window, and how many pixels one of the interface has.
+@derive(Copy)
+struct StageDrawn { corner: [i32; 2], scale: f32, area: draw.Area, tip: Option<([i32; 2], draw.Area)> }
+/// Nothing while there is no window, and where nothing of it can be seen: then there is no tooltip either.
+fn StageKept.drawn(own: StageKept, target: [u32; 2]) -> Option<StageDrawn> {
+    if own.theatre.is_empty() || !own.fault.is_empty() { return .None }
+    let place = own.place?
+    if !(own.theatre[0].stage() is .Shown(_)) { return .None }
+    let shown = own.theatre[0].window.form.composition()?
+    let (corner, scale) = map.windows.simulated.framed(place, shown.size)?
+    let seen = map.windows.simulated.seen_in(place.seen, target)?
+    let tip: Option<([i32; 2], draw.Area)> = .None
+    if own.theatre[0].tip_refusal() is .None && own.theatre[0].pointing.tip() is .Some(_) {
+        let at = own.theatre[0].pointing.tip_at()
+        let from = [map.windows.simulated.tip_edge(at[0], corner[0], scale), map.windows.simulated.tip_edge(at[1], corner[1], scale)]
+        let area = area_at(from, own.theatre[0].tip_panel.pixels(), target)
+        if !area.is_empty() { tip = .Some((from, area)) }
+    }
+    .Some(StageDrawn { corner, scale, area: draw.Area.of(seen[0], seen[1], seen[0] + seen[2], seen[1] + seen[3]), tip })
+}
+/// What of a box can be seen that may begin left of the picture or above it.
+fn area_at(from: [i32; 2], size: [u32; 2], target: [u32; 2]) -> draw.Area {
+    let end = [from[0].to_i64() + size[0].to_i64(), from[1].to_i64() + size[1].to_i64()]
+    draw.Area.of(within(from[0].to_i64(), target[0]), within(from[1].to_i64(), target[1]), within(end[0], target[0]), within(end[1], target[1]))
+}
+priv fn within(value: i64, most: u32) -> u32 { std.num.min(std.num.max(value, 0), most.to_i64()).to_u32() }
+/// Puts what the card lacks into the frame, before `Picture.draw`. Nothing new: 5 us.
+fn StageKept.send(mut own: StageKept, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if own.theatre.is_empty() || own.place is .None { return }
+    if !own.kit.is_empty() { filled(mut own.theatre[0], own.kit, own.pictures, card, scale)? }
+    if own.theatre[0].is_sent() { return }
+    own.is_new = true
+    let pieces = Vec.new_linear<wgpu.Piece>()
+    let encoder = card.encoder()
+    let written = try own.theatre[0].write(card, mut ring, mut pieces, mut encoder)
+    own.theatre[0].draw_ahead(mut encoder)
+    let finished = try encoder.finish()
+    for piece in move pieces { frame.hold(move piece) }
+    match move finished { .Ok(commands) => frame.append(move commands)?, .Err(fault) => fail fault }
+    written?
+}
+priv fn filled(mut theatre: map.windows.simulated.Theatre, kit: [app.simulator.host.WindowKit], pictures: map.windows.simulated.Pictures, card: wgpu.Card, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let done: Result<(), wgpu.CardFault> = kit[0].words.with { texts => try filled_with(mut theatre, kit[0], pictures, texts, card, scale) }
+    done?
+}
+priv fn filled_with(mut theatre: map.windows.simulated.Theatre, kit: app.simulator.host.WindowKit, pictures: map.windows.simulated.Pictures, texts: content.texts.localisation.Localisation, card: wgpu.Card, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let art = kit.host.window_art(pictures.flags(), scale)
+    let given = kit.host.given(texts, art)
+    // The pipelines are there already: whoever has read the files has made them.
+    theatre.follow(card, kit.passes, kit.host.art)
+    theatre.fill(card, kit.passes, given)?
+}
+/// The window's step, right above the page.
+fn StageKept.put_step(own: StageKept, size: window.Size, mut steps: Vec<draw.card.Step>, mut news: Vec<draw.card.News>) {
+    let .Some(at) = own.drawn([size.width, size.height]) else { return }
+    steps.push(.Other { number: STAGE_STEP, area: at.area })
+    if own.is_new { news.push(draw.card.News { number: STAGE_STEP, area: at.area }) }
+}
+/// Its tooltip's, above everything.
+fn StageKept.put_tip(own: StageKept, size: window.Size, mut steps: Vec<draw.card.Step>, mut news: Vec<draw.card.News>) {
+    let .Some(at) = own.drawn([size.width, size.height]) else { return }
+    let .Some((_, area)) = at.tip else { return }
+    steps.push(.Other { number: STAGE_TIP_STEP, area })
+    if own.is_new { news.push(draw.card.News { number: STAGE_TIP_STEP, area }) }
+}
+/// Draws the step with this number in the callback of `Picture.draw`. False: it is somebody else's.
+fn StageKept.paint(own: StageKept, number: u32, card: wgpu.Card, mut frame: draw.Frame) -> bool needs { wgpu.Gpu } {
+    if number != STAGE_STEP && number != STAGE_TIP_STEP { return false }
+    let (onto, areas) = (frame.target(), frame.areas().to_vec())
+    let target: [u32; 2] = [onto.width, onto.height]
+    let .Some(at) = own.drawn(target) else { return true }
+    if number == STAGE_STEP {
+        let panel: view map.windows.host.Panel = own.theatre[0].panel
+        frame.paint(card) { mut pass => paint_panel(panel, mut pass, areas, at.area, at.corner, target) }
+    } else if at.tip is .Some((from, area)) {
+        let panel: view map.windows.host.Panel = own.theatre[0].tip_panel
+        frame.paint(card) { mut pass => paint_panel(panel, mut pass, areas, area, from, target) }
+    }
+    true
+}
+/// Only where the picture is drawn again: what lies above the window would not be drawn again elsewhere.
+priv fn paint_panel(panel: map.windows.host.Panel, mut pass: wgpu.RenderPass, areas: [draw.Area], area: draw.Area, corner: [i32; 2], target: [u32; 2]) needs { wgpu.Gpu } {
+    for one in areas {
+        let cut = one.cut(area)
+        if !cut.is_empty() { panel.paint(mut pass, map.gui.sprites.Placed { origin: corner, size: panel.pixels(), clip: [cut.x0, cut.y0, cut.width(), cut.height()], target }) }
+    }
+}
+/// The picture is with the card, or never reached it.
+fn StageKept.sent(mut own: StageKept) { own.is_new = false }
+fn StageKept.lost(mut own: StageKept) {
+    own.is_new = true
+    if !own.theatre.is_empty() { own.theatre[0].lost() }
+}
+/// Its memory on the card.
+fn StageKept.bytes(own: StageKept) -> u64 { if own.kit.is_empty() { 0 } else { own.kit[0].host.bytes() } }

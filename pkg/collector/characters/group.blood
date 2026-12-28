@@ -1,0 +1,21 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `People` and calls these three; whoever adds a part adds it here.
+namespace collector.characters
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut _people: collector.capture.sampling.People, _visit: (mut collector.raw.Picture) -> ()) { }
+
+/// The hour was handed over.
+pub fn settle_group(mut people: collector.capture.sampling.People) {
+    people.characters.settled()
+    people.advisors.settled()
+    people.abilities.settled()
+    people.headquarters.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut people: collector.capture.sampling.People) {
+    people.characters.forget()
+    people.advisors.forget()
+    people.abilities.forget()
+    people.headquarters.forget()
+}

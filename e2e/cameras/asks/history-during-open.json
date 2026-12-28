@@ -1,0 +1,58 @@
+{
+ "about": "Hold reads and folder writes over a change of history. A missing installation must fail while current, then give way to the selected folder's country list, factions, shield and map, in both release orders.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "drawn": true,
+ "steps": [
+  {"folder": "$(run)/missing"},
+  {"check": [
+    "other_names = None",
+    "good = changed(changed(defaults.settings, 'folders.game', game), 'map.muted', False)",
+    "bad = changed(good, 'folders.game', native(run + '/missing'))",
+    "load = lambda number: [{'app': {'Campaign': [0, {'ChooseBranch': number}]}}, {'seek': 60794450}, 2]",
+    "look = lambda number: [{'until-snapshot': {'at': '/map/showing/shown/branch', 'is': number, 'seconds': 30}}, {'until-snapshot': {'at': '/map/showing/shown/hour', 'is': 60794450, 'seconds': 30}}]",
+    "right = lambda seen, number: seen.app.map.state == 'ready' and seen.map.showing.shown.branch == seen.app.shown.branch == number and seen.app.playback.hour == seen.map.showing.shown.hour == seen.countries.shownHour == 60794450 and not seen.map.showing.shown.stale",
+    "labels = lambda seen: [seen.countries.list, seen.flags.headerShield.art, seen.app.header_countries]",
+    "countries = lambda seen: {item.tag.split('#')[0] + '#' + str(item.slot): item.name for item in seen.countries.list}",
+    "reference = {}",
+    "factions = lambda seen: [(part.name, part['value'], part.hour) for part in widget(seen, 1).semantics if part.name and part['value']]"]},
+  {"fresh": "reference"},
+  {"settings": "$(good)"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"for": "branch", "in": [2, 7], "do": [
+    [["data", "read", "$(campaign)", "world.countries", "--branch", "$(branch)", "--hour", "60794450", "--limit", "0", "--data", "$(run)/reference"],
+      "reading = it.readings[0]",
+      "reading.hour == 60794450 and reading.rows and not it.truncated",
+      "reference = {**reference, branch: {row[0]: row[1] for row in reading.rows}}"]]},
+  {"for": "first", "in": ["files", "pool"], "do": [
+    {"fresh": "$(first)"},
+    {"settings": "$(good)"},
+    {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+    {"pages": {"groups": [{"view": "factions/default", "cell": ["0", 0, "1", 20]}]}},
+    {"play": [
+      {"opened": "$(campaign)"}, "$(load(2))", "settle", 4, {"app": {"Header": [0, {"Pick": {"tag": "GER", "slot": 1}}]}}, 4, "settle", 4, {"snapshot": "original"},
+      {"app": {"Go": "Map"}}, "$(look(2))", {"snapshot": "first_coast"}, "settle", 4, {"snapshot": "coast"},
+      "hold-files", "hold-pool", {"app": {"Settings": "$(bad)"}}, 2, "$(load(7))", {"snapshot": "pending"},
+      {"app": {"Settings": "$(good)"}}, 2, "$('release-' + first)", 4, {"snapshot": "half"},
+      "$('release-pool' if first == 'files' else 'release-files')", "$(look(7))", {"snapshot": "first_other"}, "settle", 4, {"snapshot": "other"},
+      "$(load(2))", "$(look(2))", {"snapshot": "first_return"}, "settle", 4, {"snapshot": "returned"}, {"shot": "$(run)/$(first)-returned.png"},
+      {"app": {"Go": "Analytics"}}, 4, "settle", 3, {"snapshot": "restored"},
+      {"app": {"Settings": "$(bad)"}}, 3, {"app": {"Go": "Map"}}, 3, "settle", 4, {"snapshot": "failed"},
+      {"app": {"Settings": "$(good)"}}, 3, "$(look(2))", {"snapshot": "first_recovery"}, "settle", 4, {"shot": "$(run)/$(first)-recovered.png"}],
+     "size": "1280x720", "points": true,
+     "so": [
+      "right(coast, 2) and right(other, 7) and right(returned, 2) and right(it, 2)",
+      "pending.app.shown.branch == 7 and pending.app.awaiting",
+      "same_path(half.app.settings.folders.game, game) and same_path(it.app.settings.folders.game, game)",
+      "failed.app.map.state == 'failed' and failed.app.map.why",
+      "it.map.refused is None and it.app.map.why is None",
+      "coast.countries.list and coast.flags.headerShield.art",
+      "countries(coast) == reference[2] and countries(other) == reference[7]",
+      "all(seen.app.shown.branch == branch and (not seen.countries or countries(seen) == reference[branch]) for seen, branch in [(first_coast, 2), (first_other, 7), (first_return, 2), (first_recovery, 2)])",
+      "labels(coast) == labels(returned) == labels(it)",
+      "factions(original) and factions(original) == factions(restored)",
+      "first == 'files' or other_names == labels(other)",
+      "other_names = labels(other)"]}]}
+ ]
+}

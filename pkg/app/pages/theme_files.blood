@@ -1,0 +1,440 @@
+/// Themes as files, and the pictures that themes and icons use, which lie in the app's own folder under the digest of what is in them. All of it reads or writes files: in a
+/// task, never in a frame.
+namespace app.pages
+
+/// Why it wasn't done, in words for the user.
+pub struct NotDone { pub why: str }
+fn not_done(why: str) -> NotDone { NotDone { why: why.clone() } }
+/// Before the name of the theme that it is: the same file is imported a second time.
+pub const ALREADY_SAVED: str = "This theme is already saved as"
+priv const NOT_A_THEME: str = "This isn\u{2019}t a BattlePlan theme: a BattlePlan theme has a dark or a light variant, each with canvas, accent and glow as #rrggbb colours"
+priv const NOT_A_PNG: str = "This file isn\u{2019}t a PNG image BattlePlan can read"
+priv const TOO_LARGE: str = "This theme is larger than 512 KiB, far more than a theme needs, so it wasn\u{2019}t read"
+priv const NOT_DRAWABLE: str = "This image is larger than this computer\u{2019}s graphics can draw"
+priv const THEME_BYTES: u64 = 524_288
+priv const FORMAT: str = "battleplan-theme"
+priv const VERSION: u32 = 2
+priv const ROUND: str = "round"
+/// Where the pictures lie in the app's own folder.
+priv const IMAGES: str = "images"
+
+// The file. Its fields stand in this order.
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true)
+priv struct FileHalf {
+    canvas: str
+    accent: str
+    glow: str
+    contrast: u8
+    @game.json.Serde(default: true, leave_out: true) colours: std.BTreeMap<str, str>
+    /// By the number of the slot, from 1.
+    @game.json.Serde(default: true, leave_out: true) series: std.BTreeMap<str, str>
+}
+/// A number of points, or the word `round`.
+@derive(Eq)
+priv enum FileCorner { Points(u8), Word(str) }
+impl game.json.Serde for FileCorner {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> FileCorner fails { game.json.Unread } {
+        if r.begin(bytes)? == '"' { return .Word(r.text(bytes)?) }
+        let number = try game.json.Serde.read<u8>(mut r, bytes)
+        match move number {
+            .Ok(points) => .Points(points)
+            .Err(_) => fail r.refusal(bytes, "data did not match any variant of untagged enum FileCorner")
+        }
+    }
+    fn write(x: FileCorner, mut out: str) {
+        match x {
+            .Points(points) => out.push("$points")
+            .Word(word) => out.push(std.json.encode(word))
+        }
+    }
+    fn blank() -> FileCorner { .Points(0) }
+}
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true)
+priv struct FileCorners { scale: u16, panel: FileCorner, overlay: FileCorner, control: FileCorner, chip: FileCorner, mark: FileCorner, round: FileCorner }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true)
+priv struct FileFonts { titles: str, text: str, figures: str }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true, blank: FileGround.unset)
+priv struct FileGround {
+    backdrop: str
+    @game.json.Serde(default: true, leave_out: true) image: Option<str>
+    @game.json.Serde(default: true) dim: u8
+    @game.json.Serde(default: true) blur: u8
+}
+priv fn FileGround.unset() -> FileGround { FileGround { backdrop: "", image: .None, dim: settings.look.DIM_DEFAULT, blur: 0 } }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true, blank: FileStyle.unset)
+priv struct FileStyle {
+    backdrop: str
+    @game.json.Serde(default: true, leave_out: true) image: Option<str>
+    @game.json.Serde(default: true) dim: u8
+    @game.json.Serde(default: true) blur: u8
+    @game.json.Serde(default: true, leave_out: true) main: Option<FileGround>
+    pattern: str
+    panels: str
+    glass: u8
+    @game.json.Serde(default: true) opacity: settings.look.SurfaceOpacity
+    corners: FileCorners
+    fonts: FileFonts
+}
+priv fn FileStyle.unset() -> FileStyle {
+    let none = FileCorner.Points(0)
+    FileStyle {
+        backdrop: "", image: .None, dim: settings.look.DIM_DEFAULT, blur: 0, main: .None, pattern: "", panels: "", glass: 0, opacity: settings.look.SurfaceOpacity.usual(),
+        corners: FileCorners { scale: 0, panel: none.clone(), overlay: none.clone(), control: none.clone(), chip: none.clone(), mark: none.clone(), round: none }, fonts: FileFonts { titles: "", text: "", figures: "" },
+    }
+}
+@derive(Eq, game.json.Serde)
+@game.json.Serde(deny: true)
+priv struct ThemeFile {
+    format: str
+    version: u32
+    name: str
+    @game.json.Serde(default: true, leave_out: true) dark: Option<FileHalf>
+    @game.json.Serde(default: true, leave_out: true) light: Option<FileHalf>
+    style: FileStyle
+}
+/// What themes were before they had a format.
+@derive(Eq, game.json.Serde)
+priv struct OldInputs { canvas: str, accent: str, glow: str }
+@derive(Eq, game.json.Serde)
+priv struct OldModes { dark: OldInputs, light: OldInputs }
+@derive(Eq, game.json.Serde)
+priv struct OldFile { @game.json.Serde(default: true) name: Option<str>, @game.json.Serde(rename: "themeInputs") inputs: OldModes }
+
+priv const PATTERN_WORDS: [str; 5] = ["none", "grid", "grain", "contours", "scanlines"]
+priv const PATTERNS: [settings.look.Pattern; 5] = [.None, .Grid, .Grain, .Contours, .Scanlines]
+priv const PANEL_WORDS: [str; 3] = ["glass", "flat", "outlined"]
+priv const PANELS: [settings.look.Panels; 3] = [.Glass, .Flat, .Outlined]
+priv fn place_of_word(words: [str], text: str, what: str) -> u64 fails { NotDone } {
+    for at in 0..words.len() { if words[at] == text { return at } }
+    fail not_done("$NOT_A_THEME: its $what is “$text”, and it is one of ${std.text.join([word.clone() for word in words], ", ")}")
+}
+
+// Writing.
+
+priv fn file_half(half: Option<settings.look.ThemeHalf>) -> Option<FileHalf> {
+    let .Some(own) = half else { return .None }
+    let series = std.BTreeMap.new<str, str>()
+    for item in own.series.entries_cloned() { series.insert("${item.0 + 1}", item.1.clone()) }
+    .Some(FileHalf { canvas: own.canvas.clone(), accent: own.accent.clone(), glow: own.glow.clone(), contrast: own.contrast, colours: own.colours.clone(), series })
+}
+priv fn file_corner(corner: settings.look.Corner) -> FileCorner { if corner is .Points(points) { .Points(points) } else { .Word(ROUND) } }
+priv fn file_backdrop(backdrop: settings.look.Backdrop) -> (str, Option<str>) {
+    match backdrop {
+        .Ambient => ("ambient", .None)
+        .Solid => ("solid", .None)
+        .Image(name) => ("image", .Some(name.clone()))
+        .Clear => ("clear", .None)
+    }
+}
+priv fn file_ground(ground: settings.look.Ground) -> FileGround {
+    let (backdrop, image) = file_backdrop(ground.backdrop)
+    FileGround { backdrop, image, dim: ground.image.dim, blur: ground.image.blur }
+}
+/// A theme as the text of its file, in the format `battleplan-theme`.
+pub fn theme_text(theme: settings.look.Theme) -> str {
+    let s: view settings.look.ThemeStyle = theme.style
+    let (backdrop, image) = file_backdrop(s.backdrop)
+    let c = s.corners
+    let corners = FileCorners { scale: c.scale, panel: file_corner(c.panel), overlay: file_corner(c.overlay), control: file_corner(c.control), chip: file_corner(c.chip), mark: file_corner(c.mark), round: file_corner(c.round) }
+    let main: Option<FileGround> = if s.main is .Some(own) { .Some(file_ground(own)) } else { .None }
+    let pattern = PATTERN_WORDS[PATTERNS.find_index({ own => own == s.pattern }) ?? 0].clone()
+    let panels = PANEL_WORDS[PANELS.find_index({ own => own == s.panels }) ?? 0].clone()
+    let fonts = FileFonts { titles: s.fonts.titles.clone(), text: s.fonts.text.clone(), figures: s.fonts.figures.clone() }
+    let style = FileStyle { backdrop, image, dim: s.image.dim, blur: s.image.blur, main, pattern, panels, glass: s.glass, opacity: s.opacity, corners, fonts }
+    game.json.to_pretty(ThemeFile { format: FORMAT, version: VERSION, name: theme.name.clone(), dark: file_half(theme.dark), light: file_half(theme.light), style })
+}
+
+// Reading.
+
+/// Takes comments and a comma before a closing bracket away.
+fn without_comments(bytes: [u8]) -> str {
+    let out = Vec.with_capacity<u8>(bytes.len())
+    let comma: Option<u64> = .None
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = bytes[at]
+        let next: u8 = if at + 1 < bytes.len() { bytes[at + 1] } else { 0 }
+        if c == '"' {
+            out.push(c)
+            at += 1
+            while at < bytes.len() {
+                if bytes[at] == '"' { break }
+                if bytes[at] == '\\' && at + 1 < bytes.len() {
+                    out.push(bytes[at])
+                    at += 1
+                }
+                out.push(bytes[at])
+                at += 1
+            }
+            if at < bytes.len() { out.push('"') }
+            comma = .None
+        } else if c == '/' && next == '/' {
+            while at < bytes.len() {
+                if bytes[at] == '\n' { break }
+                at += 1
+            }
+            continue
+        } else if c == '/' && next == '*' {
+            at += 2
+            while at < bytes.len() {
+                if bytes[at] == '*' && at + 1 < bytes.len() { if bytes[at + 1] == '/' { break } }
+                at += 1
+            }
+            at += 1
+        } else {
+            if c == '}' || c == ']' {
+                if comma is .Some(held) { out[held] = ' ' }
+                comma = .None
+            }
+            if c == ',' { comma = .Some(out.len()) } else if !(c == ' ' || c == '\t' || c == '\n' || c == '\r') { comma = .None }
+            out.push(c)
+        }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn half_from(file: Option<FileHalf>, what: str) -> Option<settings.look.ThemeHalf> fails { NotDone } {
+    let .Some(own) = file else { return .None }
+    let slots = draw.style.SERIES_SLOTS
+    let series = std.BTreeMap.new<u64, str>()
+    for item in own.series.entries_cloned() {
+        let number: Option<u64> = try std.num.parse_u64(item.0)
+        let slot = number ?? 0
+        if slot < 1 || slot > slots { fail not_done("$NOT_A_THEME: its $what chart colour “${item.0}” isn\u{2019}t a slot from 1 to $slots") }
+        series.insert(slot - 1, item.1.clone())
+    }
+    .Some(settings.look.ThemeHalf { canvas: own.canvas.clone(), accent: own.accent.clone(), glow: own.glow.clone(), contrast: own.contrast, colours: own.colours.clone(), series })
+}
+priv fn corner_from(corner: FileCorner, role: settings.look.CornerRole) -> settings.look.Corner fails { NotDone } {
+    match corner {
+        .Points(points) => .Points(points)
+        .Word(word) => if word == ROUND { .Round } else { fail not_done("$NOT_A_THEME: its ${role.label()} corners are “$word”, and they are points or round") }
+    }
+}
+priv fn backdrop_from(word: str, image: Option<str>) -> settings.look.Backdrop fails { NotDone } {
+    if word == "ambient" { return .Ambient }
+    if word == "solid" { return .Solid }
+    if word == "clear" { fail not_done("This theme can\u{2019}t be used: ${settings.choices.CLEAR_NOT_AVAILABLE}") }
+    if word == "image" { if image is .Some(name) { return .Image(name.clone()) } }
+    fail not_done("$NOT_A_THEME: its backdrop is “$word”, and it is ambient, solid, or image with an image")
+}
+priv fn from_file(file: ThemeFile) -> settings.look.Theme fails { NotDone } {
+    if file.format != FORMAT { fail not_done("$NOT_A_THEME: its format is “${file.format}”") }
+    if file.version < 1 || file.version > VERSION { fail not_done("This theme file is version ${file.version}, and this BattlePlan reads up to version $VERSION. Update BattlePlan to read it.") }
+    if file.version == 1 && (file.dark.is_none() || file.light.is_none()) { fail not_done("$NOT_A_THEME: a version 1 theme has both dark and light") }
+    let s: view FileStyle = file.style
+    let backdrop = backdrop_from(s.backdrop, s.image)?
+    let main: Option<settings.look.Ground> = .None
+    if s.main is .Some(own) { main = .Some(settings.look.Ground { backdrop: backdrop_from(own.backdrop, own.image)?, image: settings.look.ImageLook { dim: own.dim, blur: own.blur } }) }
+    let c: view FileCorners = s.corners
+    let corners = settings.look.Corners {
+        scale: c.scale, panel: corner_from(c.panel, .Panel)?, overlay: corner_from(c.overlay, .Overlay)?, control: corner_from(c.control, .Control)?, chip: corner_from(c.chip, .Chip)?, mark: corner_from(c.mark, .Mark)?,
+        round: corner_from(c.round, .Round)?,
+    }
+    let pattern = PATTERNS[place_of_word(PATTERN_WORDS, s.pattern, "pattern")?]
+    let panels = PANELS[place_of_word(PANEL_WORDS, s.panels, "panels")?]
+    let fonts = settings.look.ThemeFonts { titles: s.fonts.titles.clone(), text: s.fonts.text.clone(), figures: s.fonts.figures.clone() }
+    let style = settings.look.ThemeStyle { backdrop, image: settings.look.ImageLook { dim: s.dim, blur: s.blur }, main, pattern, panels, glass: s.glass, opacity: s.opacity, corners, fonts }
+    let dark = half_from(file.dark, "dark")?
+    let light = half_from(file.light, "light")?
+    if dark.is_none() && light.is_none() { fail not_done("$NOT_A_THEME: it has neither") }
+    settings.look.Theme { id: "", name: file.name.clone(), dark, light, style }
+}
+priv fn with_inputs(move half: Option<settings.look.ThemeHalf>, inputs: OldInputs) -> Option<settings.look.ThemeHalf> {
+    if move half is .Some(own) { .Some(settings.look.ThemeHalf { canvas: inputs.canvas.clone(), accent: inputs.accent.clone(), glow: inputs.glow.clone(), ..own }) } else { .None }
+}
+priv fn from_old(file: OldFile, stem: str) -> settings.look.Theme {
+    let own = settings.look.theme_of(settings.look.reference())
+    let name = file.name.clone() ?? ""
+    settings.look.Theme { name: if game.text.trim(name).is_empty() { stem.clone() } else { name }, dark: with_inputs(own.dark.clone(), file.inputs.dark), light: with_inputs(own.light.clone(), file.inputs.light), ..own }
+}
+priv fn unread(why: game.json.Unread) -> NotDone { not_done("$NOT_A_THEME (${why.text()})") }
+/// Reads such a text, also with comments and commas too many, and the older formats. Its id is made of the text, so the same file gives the same theme. `stem`: its name if it has none. Every
+/// number and colour in it is checked, and it is drawn once in both modes, before it is anybody's: 0.3 ms.
+///
+///     let theme = parsed_theme(design, text, "Pasted Theme") catch { NotDone { why } => .. }
+pub fn parsed_theme(design: draw.style.Design, bytes: [u8], stem: str) -> settings.look.Theme needs { sys.maths.C64 } fails { NotDone } {
+    if bytes.len() > THEME_BYTES { fail not_done(TOO_LARGE) }
+    if (try std.bytes.to_str(bytes)) is .Err(_) { fail not_done("$NOT_A_THEME (it isn\u{2019}t text)") }
+    let plain = try game.json.read(bytes)
+    let value: std.json.Value = match move plain {
+        .Ok(own) => own
+        .Err(_) => game.json.read(without_comments(bytes)) catch { why => fail unread(why) }
+    }
+    let has_format = (try value.get("format")) is .Ok(_)
+    let theme: settings.look.Theme = if has_format {
+        let file: ThemeFile = game.json.from_value<ThemeFile>(value) catch { why => fail unread(why) }
+        from_file(file)?
+    } else {
+        let file: OldFile = game.json.from_value<OldFile>(value) catch { why => fail unread(why) }
+        from_old(file, stem)
+    }
+    if game.text.trim(theme.name).is_empty() { theme.name = stem.clone() }
+    settings.look.check_style(theme.style) catch { settings.look.NoLook { why } => fail not_done("This theme can\u{2019}t be used: $why") }
+    for half in settings.look.Half.ALL {
+        if !theme.has(half) { continue }
+        let _ = settings.choices.drawn_theme(design, theme, half.mode(), .Smooth) catch { settings.look.NoLook { why } => fail not_done("This theme\u{2019}s ${half.word()} colours can\u{2019}t be used: $why") }
+    }
+    let digest = std.hash.blake3(bytes)
+    theme.id = "theme-${std.enc.hex_str(digest[..6])}"
+    theme
+}
+
+priv fn not_read(path: str, refused: std.sys.IoError) -> NotDone needs { sys.files.Native } { not_done("Couldn\u{2019}t read $path: ${sys.files.why_unreadable(path) ?? "$refused"}") }
+/// The first bytes of a file, at most so many.
+priv fn first_bytes(path: str, most: u64) -> Vec<u8> needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    let file = std.sys.Fs.open(path, .Read) catch { refused => fail not_read(path, refused) }
+    let read = try read_first(file, most)
+    std.sys.Fs.close_quiet(move file)
+    match move read {
+        .Ok(bytes) => bytes
+        .Err(refused) => fail not_read(path, refused)
+    }
+}
+priv fn read_first(file: std.os.Fd, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(std.sys.Fs.size(file)?, most))
+    while bytes.len() < most {
+        let from = bytes.len()
+        if std.sys.Fs.read_at(file, from, most - from, mut bytes)? == 0 { break }
+    }
+    bytes.into_vec()
+}
+/// The same from a file, for `FilesEffect.Import`. Reads no more than a theme may have, 512 KiB.
+pub fn read_theme(design: draw.style.Design, path: settings.paths.Path) -> settings.look.Theme needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } fails { NotDone } {
+    let bytes = first_bytes(path.text, THEME_BYTES + 1)?
+    let stem: str = if path.stem() is .Some(own) { own.to_owned() } else { "" }
+    parsed_theme(design, bytes, stem)?
+}
+
+/// Puts these bytes at a path, whole or not at all. `judge` is asked before anything is made and again when all is written.
+priv fn publish(exit: record.settings.Exit, path: str, bytes: [u8], judge: str -> Option<str>, explain: record.settings.Failed -> str) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotDone } {
+    if judge(path) is .Some(why) { fail not_done(why) }
+    let leave = exit.admit(.Change) catch { refused => fail not_done(explain(refused)) }
+    let staged = sys.places.stage_path(path)
+    let done: Result<record.settings.Applied<()>, NotDone> = try {
+        write_staged(staged, bytes)?
+        if judge(path) is .Some(why) {
+            let _ = try std.sys.Fs.remove(staged)
+            fail not_done(why)
+        }
+        record.settings.replace_staged(leave, staged, path) catch { refused => fail not_done(explain(refused)) }
+    }
+    exit.finish(move leave)
+    match move done {
+        .Ok(applied) => applied.warning
+        .Err(own) => fail own
+    }
+}
+/// A file that must not be there yet. Of one that can't be written whole nothing stays.
+priv fn write_staged(path: str, bytes: [u8]) needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail not_done(sys.files.why_unreadable(path) ?? "$refused") }
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(refused) {
+        let why = sys.files.why_unreadable(path) ?? "$refused"
+        let _ = try std.sys.Fs.remove(path)
+        fail not_done(why)
+    }
+}
+/// Writes it, whole or not at all, for `FilesEffect.Export`. The answer is a warning, if there is one. `judge` and `explain` are those of `settings.files.save`: why this path must not be written,
+/// asked before anything is made and again when the new file is ready, and the system's refusal in words. A stop belongs into `judge` as well.
+pub fn write_theme(exit: record.settings.Exit, path: settings.paths.Path, theme: settings.look.Theme, judge: str -> Option<str>, explain: record.settings.Failed -> str) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotDone } {
+    let text = theme_text(theme)
+    publish(exit, path.text, text, judge, explain) catch { NotDone { why } => fail not_done("Couldn\u{2019}t write ${path.text}: $why") }
+}
+
+// The pictures. `data`: the app's own folder. `largest`: the longest side that the card can draw; a picture with a longer one is refused.
+
+/// A picture that was copied there: its name in the settings, and a warning if there is one.
+pub struct StoredImage { pub name: str, pub warning: Option<str> = .None }
+/// How the Rust app reads its pictures: no more memory than the largest that can be drawn takes.
+priv fn reading(largest: u32, has_alpha: bool) -> codec.png.Reading { codec.png.Reading { alpha: has_alpha, strip_16: has_alpha, limit: largest.to_u64() * largest.to_u64() * 4, buffered: true } }
+priv fn not_png(fault: codec.png.Fault) -> NotDone { not_done("$NOT_A_PNG (${fault.text()})") }
+/// More than any file needs for what says how large its picture is.
+priv const HEAD_BYTES: u64 = 65_536
+/// All of the file, once its first bytes say that its picture can be drawn.
+priv fn picture_bytes(path: str, largest: u32) -> Vec<u8> needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    let head = first_bytes(path, HEAD_BYTES)?
+    let size = codec.png.header(head, reading(largest, false)) catch { fault => fail not_png(fault) }
+    if size.width > largest || size.height > largest { fail not_done("$NOT_DRAWABLE: it is ${size.width} × ${size.height}, and the largest is $largest × $largest.") }
+    if head.len() < HEAD_BYTES { return head }
+    std.sys.Fs.read(path) catch { refused => fail not_read(path, refused) }
+}
+/// Checks that it is a whole PNG and copies it, for `FilesEffect.Store`. Reads all of it: 0.1 s for 4K.
+pub fn store_image(exit: record.settings.Exit, data: str, from: settings.paths.Path, largest: u32, judge: str -> Option<str>, explain: record.settings.Failed -> str) -> StoredImage needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotDone } {
+    let bytes = picture_bytes(from.text, largest)?
+    codec.png.check(bytes, reading(largest, false)) catch { fault => fail not_png(fault) }
+    // What was checked is what is stored, whatever happens to the file meanwhile.
+    let name = "${std.enc.hex_str(std.hash.blake3(bytes))}.png"
+    let folder = sys.files.join(data, IMAGES)
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail not_done("Couldn\u{2019}t store the image: ${sys.files.why_unreadable(folder) ?? "$refused"}") }
+    let warning = publish(exit, sys.files.join(folder, name), bytes, judge, explain) catch { NotDone { why } => fail not_done("Couldn\u{2019}t store the image: $why") }
+    StoredImage { name, warning }
+}
+priv fn image_path(data: str, name: str) -> str { sys.files.join(sys.files.join(data, IMAGES), name) }
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind is .File } else { false } }
+/// The rows of a picture as RGBA, eight bits each.
+priv fn rgba_rows(path: str, largest: u32) -> ([u32; 2], Vec<u8>) needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    let bytes = picture_bytes(path, largest)?
+    let picture = codec.png.read(bytes, reading(largest, true)) catch { fault => fail not_png(fault) }
+    let size = [picture.width, picture.height]
+    if picture.color is .Rgba { return (size, move picture.pixels) }
+    let samples: u64 = match picture.color {
+        .Grayscale => 1
+        .GrayscaleAlpha => 2
+        .Rgb => 3
+        .Rgba => 4
+        .Indexed => fail not_done("$NOT_A_PNG (its palette did not expand)")
+    }
+    (size, widened(picture.pixels, samples))
+}
+/// Pixels of so many samples with all four.
+fn widened(pixels: [u8], samples: u64) -> Vec<u8> {
+    let count = pixels.len() / samples
+    let out = Vec.with_capacity<u8>(count * 4)
+    for i in 0..count {
+        let at = i * samples
+        let grey = samples < 3
+        out.push(pixels[at])
+        out.push(if grey { pixels[at] } else { pixels[at + 1] })
+        out.push(if grey { pixels[at] } else { pixels[at + 2] })
+        out.push(if samples == 2 { pixels[at + 1] } else { 255 })
+    }
+    out
+}
+/// Multiplies the colours by how opaque they are, to the nearest whole number.
+fn multiply_by_alpha(mut rgba: Vec<u8>) {
+    for i in 0..rgba.len() / 4 {
+        let alpha = rgba[i * 4 + 3].to_u32()
+        if alpha == 255 { continue }
+        for k in 0u64..3 { rgba[i * 4 + k] = ((rgba[i * 4 + k].to_u32() * alpha + 127) / 255).to_u8() }
+    }
+}
+/// One of them for the ground of the window. Why it can't be drawn is a whole sentence, which ends in what is shown instead.
+pub fn read_ground(data: str, name: str, largest: u32) -> GroundPicture needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    let path = image_path(data, name)
+    if !settings.look.is_stored_name(name) || !is_file(path) { fail not_done("The backdrop image $name is missing from BattlePlan\u{2019}s images, so the backdrop is solid.") }
+    let (size, rgba) = rgba_rows(path, largest) catch { NotDone { why } => fail not_done("The backdrop image $name can\u{2019}t be drawn ($why), so the backdrop is solid.") }
+    multiply_by_alpha(mut rgba)
+    GroundPicture { name: name.clone(), size, rgba }
+}
+/// One of them for an icon or the small pictures in the editor: how large it is, and its rows of RGBA as the file has them. A name that isn't one of ours is refused.
+pub fn read_image(data: str, name: str, largest: u32) -> ([u32; 2], Vec<u8>) needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    if !settings.look.is_stored_name(name) { fail not_done("“$name” isn\u{2019}t an image BattlePlan stored") }
+    let path = image_path(data, name)
+    if !is_file(path) { fail not_done("The image $name is missing from BattlePlan\u{2019}s images") }
+    rgba_rows(path, largest)?
+}
+/// Deletes one that nothing uses any more, for the wish of that name. It is no failure if it is gone already. Whoever calls has asked `Settings.uses_image` and the
+/// theme that is being edited.
+pub fn forget_image(data: str, name: str) needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
+    if !settings.look.is_stored_name(name) { return }
+    let path = image_path(data, name)
+    std.sys.Fs.remove(path) catch { refused => if !(refused.kind is .NotFound) { fail not_done("Couldn\u{2019}t delete the image $name: ${sys.files.why_unreadable(path) ?? "$refused"}") } }
+}

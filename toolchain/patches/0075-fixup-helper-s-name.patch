@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:20:35 +1100
+Subject: [PATCH 75/85] fixup: helper's name
+
+---
+ compiler/own/types_tests.blood | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/own/types_tests.blood b/compiler/own/types_tests.blood
+index 10acf29b..b6438942 100644
+--- a/compiler/own/types_tests.blood
++++ b/compiler/own/types_tests.blood
+@@ -96,7 +96,7 @@ priv fn tt_doubled(n: u64, lends: bool) -> TypeCtx {
+     let env = blood.Sigs { slot: [], defs: [], sigs: [], edges: [] }
+     let body: Vec<blood.TyNode> = []
+     for i in 0..n {
+-        let nodes: Vec<blood.TyNode> = if i != 0 { [tt_named(0)] } else if lends { [blood.TyNode.Str, blood.TyNode.View { elem: blood.Ordinal.of(0) }] } else { [blood.TyNode.Bool] }
++        let nodes: Vec<blood.TyNode> = if i != 0 { [tt_named0(0)] } else if lends { [blood.TyNode.Str, blood.TyNode.View { elem: blood.Ordinal.of(0) }] } else { [blood.TyNode.Bool] }
+         let ty: blood.TyId = blood.Ordinal.of(nodes.len() - 1)
+         env.sigs.push(blood.Sig {
+             hash: blood.zero_hash(), types: blood.Types { nodes }, generics: []
+@@ -110,7 +110,7 @@ priv fn tt_doubled(n: u64, lends: bool) -> TypeCtx {
+         env.names.push("p.S$i")
+         env.edges.push(if i == 0 { [] } else { [Option.Some((i - 1).to_u32())] })
+         env.slot.push(i.to_u32())
+-        body.push(tt_named(i.to_u16()))
++        body.push(tt_named0(i.to_u16()))
+     }
+     type_ctx_new(blood.zero_hash(), blood.Types { nodes: body }, env, [])
+ }
+--
+2.52.0.windows.1

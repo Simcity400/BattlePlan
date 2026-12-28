@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 08:56:52 +1100
+Subject: [PATCH 48/85] test(query): the close names each layout once and hands
+ on none
+
+---
+ compiler/query/rest_tests.blood | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/compiler/query/rest_tests.blood b/compiler/query/rest_tests.blood
+index f1d9a096..c50437f7 100644
+--- a/compiler/query/rest_tests.blood
++++ b/compiler/query/rest_tests.blood
+@@ -60,6 +60,13 @@ test "a cold build that lets go of its stored bodies closes the same program" {
+             let cs = QuerySession.check(move owner, cdl_lazy_image_req(main_id, .Link))?
+             defer cs.close()
+             let want = cs.closed(root)?
++            // The bundle's graph and the closed link name no layouts any more, and the close saw each once.
++            assert want.graph_nodes.len() != 0
++            for node in want.graph_nodes { assert node.summary.layouts.len() == 0 }
++            let .Some(named) = cs.reader.named.get_view(root) else { assert false; return }
++            assert named.len() != 0
++            let once = Set.new<blood_core.DefId>()
++            for id in named { assert once.insert(id) }
+             let unit = member_product(main_id, .Instance)
+             let body = cs.output(unit, .CheckedUnit)?
+             let digest = cs.output_digest(unit, .CheckedUnit)?
+--
+2.52.0.windows.1

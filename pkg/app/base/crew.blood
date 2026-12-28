@@ -1,0 +1,58 @@
+/// Tasks that are forked one at a time for jobs that come one at a time, and joined once they have nothing more to do.
+namespace app.base
+
+/// What the tasks of a crew are lent: the jobs that nobody has taken yet, and the numbers of the tasks that are done.
+pub struct Handing<J> { priv jobs: std.sync.Channel<J>, priv done: std.sync.Channel<u64> }
+pub fn Handing.new<J: std.Portable>() -> Handing<J> { Handing { jobs: std.sync.Channel.unbounded<J>(), done: std.sync.Channel.unbounded<u64>() } }
+/// Before its task is forked. False: nobody takes jobs any more, and this one is gone.
+pub fn Handing.put<J: std.Portable>(handing: Handing<J>, move job: J) -> bool { handing.jobs.send(move job).is_ok() }
+/// All that a task of the crew does: takes the job whose turn it is, does it, and says as the last thing that this task is done.
+///
+/// `number` is the task's and not the job's. Two tasks that are forked together may take each other's jobs. Whoever then went by the job would join a task that stays with a recording as long as it is
+/// open, and nothing would be handed out any more (one start in thirty, 27 December 2026).
+pub fn Handing.take<J: std.Portable>(handing: Handing<J>, number: u64, run: |move J| -> ()) {
+    if move (try handing.jobs.recv()).ok() is .Some(job) { run(move job) }
+    let _ = handing.done.send(number)
+}
+/// After the last task was joined.
+pub fn Handing.close<J: std.Portable>(move handing: Handing<J>) {
+    let Handing { jobs, done } = move handing
+    jobs.release()
+    done.release()
+}
+
+priv linear struct Member { number: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+priv fn Member.join(move member: Member) needs { std.tasks.Tasks } {
+    let Member { task, .. } = move member
+    std.tasks.Task.join_ok(move task)
+}
+/// The tasks themselves. It belongs to whoever forks them.
+///
+///     if handing.put(move job) {
+///         let number = crew.next()
+///         crew.add(number, fork { handing.take(number, { move job => .. }) })
+///     }
+///     crew = crew.let_go(handing)
+pub linear struct Crew { priv members: Vec<Member>, priv last: u64 }
+pub fn Crew.new() -> Crew { Crew { members: Vec.new_linear<Member>(), last: 0 } }
+/// The number of the next task.
+pub fn Crew.next(mut crew: Crew) -> u64 {
+    crew.last += 1
+    crew.last
+}
+pub fn Crew.add(mut crew: Crew, number: u64, move task: std.tasks.Task<(), std.tasks.NoError>) { crew.members.push_linear(Member { number, task: move task }) }
+/// Joins those that are done. It never waits for one that is still at a job, whatever the job is.
+pub fn Crew.let_go<J: std.Portable>(move crew: Crew, handing: Handing<J>) -> Crew needs { std.tasks.Tasks } {
+    let done: Vec<u64> = []
+    while handing.done.try_recv() is .Ok(number) { done.push(number) }
+    let Crew { members, last } = move crew
+    let staying = Vec.new_linear<Member>()
+    for one in move members { if done.contains(one.number) { one.join() } else { staying.push_linear(move one) } }
+    Crew { members: move staying, last }
+}
+pub fn Crew.len(crew: Crew) -> u64 { crew.members.len() }
+/// Waits for all of them.
+pub fn Crew.join(move crew: Crew) needs { std.tasks.Tasks } {
+    let Crew { members, .. } = move crew
+    for one in move members { one.join() }
+}

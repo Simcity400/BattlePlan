@@ -1,0 +1,15 @@
+namespace guide.order
+
+test "ordered maps and sorts" {
+    let losses = std.BTreeMap.new<u32, i64>()
+    for (country, lost) in [(9u32, 5i64), (2, 1), (9, 3)] {
+        let sum = losses.remove(country) ?? 0             // there is no change in place
+        losses.insert(country, sum + lost)
+    }
+    let seen: Vec<(u32, i64)> = []
+    losses.for_each { country, lost => seen.push((country, lost)) }
+    assert seen == [(2, 1), (9, 8)]
+    let units: Vec<(u64, u32)> = [(7, 3), (4, 3), (5, 1)]
+    units.sort_by { a, b => b.1.cmp(a.1).then(a.0.cmp(b.0)) }     // most first, then by id
+    assert units == [(4, 3), (7, 3), (5, 1)]
+}

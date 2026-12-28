@@ -1,0 +1,192 @@
+/// What is kept of each country from hour to hour (Rust: `politics.rs`): its balances, what the last midnight brought, and what the hour has paid, by which it is told whether every change was seen.
+namespace collector.governance.power
+
+/// A change of a balance at midnight. `amount` is what was asked for.
+@derive(Copy)
+struct Paid { change: i64, amount: Option<i64>, sequence: u64 }
+@derive(Copy)
+struct Rate { gross: i64, cost: i64, net: i64 }
+/// A part of a day's costs.
+struct DayCost {
+    instance: u32
+    component: record.tables.base.PowerDailyCostKind
+    cost: i64
+    cause: record.tables.base.PowerCause
+    identity: record.tables.domains.politics.PowerIdentity
+}
+/// What a midnight brings a country, piece by piece.
+struct Day { instance: u32, hour: i32, rate: Option<Rate>, political: Option<Paid>, command: Option<Paid>, costs: Vec<DayCost> }
+fn Day.of(instance: u32, hour: i32) -> Day { Day { instance, hour, rate: .None, political: .None, command: .None, costs: [] } }
+
+struct Account {
+    country: u32
+    /// At the end of the hour before.
+    balance: Option<engine.events.BalanceSnapshot>
+    /// What this hour has changed: political power and command power. It wraps, as the comparison with the balances does.
+    paid: [i64; 2]
+    /// The party that came to rule last in this hour, if any did.
+    party: Option<Option<u32>>
+    /// `has_day`: a midnight is there, and the next hour can still bring a piece of it.
+    has_day: bool
+    day: Day
+    /// It got a piece in this hour.
+    is_updated: bool
+    /// The costs of its last midnight add up.
+    has_costs: bool
+    /// They don't, or something came at another hour than midnight.
+    is_doubtful: bool
+}
+struct Ledger {
+    /// Rising.
+    accounts: Vec<Account>
+    daily: collector.governance.Owned<record.tables.domains.politics.CountryPowerDailyRow>
+    costs: collector.governance.Owned<record.tables.domains.politics.CountryPowerDailyCostRow>
+}
+fn Ledger.new() -> Ledger { Ledger { accounts: [], daily: collector.governance.Owned.new(), costs: collector.governance.Owned.new() } }
+
+/// Where a country's account stands. It is opened if there is none.
+fn Ledger.place(mut ledger: Ledger, country: u32) -> u64 {
+    let at = std.slice.partition_point(ledger.accounts) { one => one.country < country }
+    if at < ledger.accounts.len() && ledger.accounts[at].country == country { return at }
+    // The place is at most the length, where alone an insert fails.
+    let _ = try ledger.accounts.insert(at, Account { country, balance: .None, paid: [0, 0], party: .None, has_day: false, day: Day.of(0, 0), is_updated: false, has_costs: false, is_doubtful: false })
+    at
+}
+/// Before the notes of an hour are played.
+fn Ledger.begin(mut ledger: Ledger) {
+    for i in 0..ledger.accounts.len() {
+        ledger.accounts[i].paid = [0, 0]
+        ledger.accounts[i].party = .None
+        ledger.accounts[i].is_updated = false
+    }
+}
+/// A new epoch: what is known of the days doesn't count any more. The balances do, for they were read.
+fn Ledger.clear_days(mut ledger: Ledger) {
+    for i in 0..ledger.accounts.len() {
+        ledger.accounts[i].has_day = false
+        ledger.accounts[i].has_costs = false
+        ledger.accounts[i].is_doubtful = false
+    }
+    let known = ledger.daily.owners.clone()
+    ledger.daily.drop(known)
+    let paying = ledger.costs.owners.clone()
+    ledger.costs.drop(paying)
+}
+
+/// The account whose midnight a piece belongs to. `.None` when it didn't come at midnight: then nobody can say what the day cost.
+fn Ledger.day(mut ledger: Ledger, country: u32, instance: u32, hour: i32) -> Option<u64> {
+    let at = ledger.place(country)
+    if game.number.rem_euclid_i32(hour, 24) != 0 {
+        ledger.accounts[at].is_doubtful = true
+        return .None
+    }
+    if !ledger.accounts[at].has_day || ledger.accounts[at].day.hour != hour {
+        ledger.accounts[at].day = Day.of(instance, hour)
+        ledger.accounts[at].has_day = true
+    }
+    ledger.accounts[at].is_updated = true
+    .Some(at)
+}
+
+/// The rows of a country's midnight: what it earned, and the parts of its costs if they add up to what it paid. `.None` in their place means that they don't, or that one half of it is missing.
+@overflow(wrap)
+priv fn rows_of(country: u32, day: Day, epoch: u64) -> (record.tables.domains.politics.CountryPowerDailyRow, Option<Vec<record.tables.domains.politics.CountryPowerDailyCostRow>>) {
+    let row = record.tables.domains.politics.CountryPowerDailyRow {
+        country, epoch, day_hour: day.hour, pp_gross_gain_raw: .None, pp_cost_raw: .None, pp_net_gain_raw: .None, pp_realized_delta_raw: .None, pp_sequence: .None, cp_gain_raw: .None, cp_realized_delta_raw: .None, cp_sequence: .None
+        instance: day.instance
+    }
+    if day.command is .Some(paid) {
+        row.cp_gain_raw = paid.amount
+        row.cp_realized_delta_raw = .Some(paid.change)
+        row.cp_sequence = .Some(paid.sequence)
+    }
+    let .Some(rate) = day.rate else { return (row, .None) }
+    let .Some(paid) = day.political else { return (row, .None) }
+    if paid.amount != .Some(rate.net) { return (row, .None) }
+    row.pp_gross_gain_raw = .Some(rate.gross)
+    row.pp_cost_raw = .Some(rate.cost)
+    row.pp_net_gain_raw = .Some(rate.net)
+    row.pp_realized_delta_raw = .Some(paid.change)
+    row.pp_sequence = .Some(paid.sequence)
+    let sum: i64 = 0
+    for part in day.costs { sum += part.cost }
+    if sum != rate.cost { return (row, .None) }
+    let costs: Vec<record.tables.domains.politics.CountryPowerDailyCostRow> = []
+    for i in 0..day.costs.len() {
+        costs.push(record.tables.domains.politics.CountryPowerDailyCostRow {
+            country, ordinal: i.to_u32(), epoch, day_hour: day.hour, pp_sequence: paid.sequence, component: day.costs[i].component, cost_raw: day.costs[i].cost, cause: day.costs[i].cause, site: .AddPoliticalPowerNoDeficit
+            identity: day.costs[i].identity.clone(), instance: day.costs[i].instance
+        })
+    }
+    (row, .Some(move costs))
+}
+/// Every country whose midnight got a piece in this hour.
+fn Ledger.put_days(mut ledger: Ledger, epoch: u64) {
+    for i in 0..ledger.accounts.len() {
+        if !ledger.accounts[i].is_updated { continue }
+        let country = ledger.accounts[i].country
+        let has_politics = ledger.accounts[i].day.rate.is_some() || ledger.accounts[i].day.political.is_some()
+        let (row, costs) = rows_of(country, ledger.accounts[i].day, epoch)
+        ledger.accounts[i].has_costs = costs.is_some()
+        ledger.accounts[i].is_doubtful = costs.is_none() && has_politics
+        ledger.daily.put(country, [row])
+        match move costs {
+            .Some(rows) => ledger.costs.put(country, move rows)
+            .None => ledger.costs.drop([country])
+        }
+    }
+}
+
+/// The country's balances as they were read, against those of the hour before and what was paid in between. Answers the streams that are known without a gap.
+@overflow(wrap)
+fn Account.streams(account: Account, now: engine.events.BalanceSnapshot, old: engine.events.BalanceSnapshot) -> u8 {
+    let streams: u8 = 0
+    if old.pp is .Some(before) && now.pp is .Some(after) { if after - before == account.paid[0] { streams |= record.tables.domains.politics.PoliticsCaptureCoverageRow.PP } }
+    if now.cp - old.cp == account.paid[1] { streams |= record.tables.domains.politics.PoliticsCaptureCoverageRow.CP }
+    if (account.party ?? old.party) == now.party { streams |= record.tables.domains.politics.PoliticsCaptureCoverageRow.GOVERNMENT }
+    if account.has_costs && !account.is_doubtful { streams |= record.tables.domains.politics.PoliticsCaptureCoverageRow.PP_DAILY_COSTS }
+    streams
+}
+/// A row for every country, and from now on these are its balances. `known_since`: the hour before, if nothing is missing since then. Countries that are gone lose their accounts.
+fn Ledger.cover(mut ledger: Ledger, now: [engine.events.BalanceSnapshot], hour: i32, known_since: Option<i32>, epoch: u64) -> Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow> {
+    let rows: Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow> = Vec.with_capacity(now.len())
+    let places: Vec<bool> = Vec.filled(ledger.accounts.len(), false)
+    for one in now {
+        let before = ledger.accounts.len()
+        let at = ledger.place(one.country)
+        if ledger.accounts.len() == before { places[at] = true } else {
+            // It fails only behind the end, and the two are equally long.
+            let _ = try places.insert(at, true)
+        }
+        let streams: u8 = 0
+        let since = hour
+        if known_since is .Some(last) && ledger.accounts[at].balance is .Some(old) {
+            streams = ledger.accounts[at].streams(one, old)
+            since = last
+        }
+        rows.push(record.tables.domains.politics.PoliticsCaptureCoverageRow { country: one.country, epoch, since_hour: since, through_hour: hour, streams, instance: one.instance })
+        ledger.accounts[at].balance = .Some(one)
+        // A midnight is over when the next hour has passed.
+        if ledger.accounts[at].has_day && ledger.accounts[at].day.hour != hour && !(ledger.accounts[at].day.hour < std.i32.MAX && ledger.accounts[at].day.hour + 1 == hour) { ledger.accounts[at].has_day = false }
+    }
+    let gone: Vec<u32> = [ledger.accounts[i].country for i in 0..places.len() if !places[i]]
+    if !gone.is_empty() {
+        ledger.daily.drop(gone)
+        ledger.costs.drop(gone)
+        ledger.accounts.retain { one => (try gone.binary_search(one.country)).is_err() }
+    }
+    rows
+}
+/// Nobody could read the balances of this hour.
+fn Ledger.lose_balances(mut ledger: Ledger) { for i in 0..ledger.accounts.len() { ledger.accounts[i].balance = .None } }
+/// Whether each country has exactly the balances that it had.
+fn Ledger.is_same(ledger: Ledger, now: [engine.events.BalanceSnapshot]) -> bool {
+    let known: u64 = 0
+    for account in ledger.accounts { if account.balance.is_some() { known += 1 } }
+    if known != now.len() { return false }
+    for one in now {
+        let at = std.slice.partition_point(ledger.accounts) { account => account.country < one.country }
+        if one.pp.is_none() || at == ledger.accounts.len() || ledger.accounts[at].balance != .Some(one) { return false }
+    }
+    true
+}

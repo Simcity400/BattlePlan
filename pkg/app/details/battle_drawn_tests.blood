@@ -1,0 +1,106 @@
+/// The header of a battle's window, its line of time, and a sinking that no battle is known of. Letters are six pixels wide (`facts_tests.blood`).
+namespace app.details
+
+priv fn a_head() -> BattleHeadGiven { BattleHeadGiven { is_at_sea: false, title: "Sedan", summary: "German Reich vs France", won: .None, shows_map: false, is_folded: false, is_alone: false, map_note: .None } }
+priv fn acts(head: BattleHead) -> Vec<draw.acts.DetailAct> { [spot.act for spot in head.plan.spots] }
+priv fn spot_of(head: BattleHead, act: draw.acts.DetailAct) -> Spot { head.plan.spots[head.plan.spots.find_index({ spot => spot.act == act }) ?? head.plan.spots.len()].clone() }
+/// Draws it once and lets the sheet look for faults, such as two marks with one name.
+priv fn count_drawn(head: BattleHead, pointed: Pointed, cx: widget.core.Cx) -> u64 needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let sheet = draw.marks.Sheet.new()
+    head.draw(mut sheet.out, draw.marks.Rect.of(0.0, 0.0, 1000.0, 40.0), pointed, cx)
+    assert sheet.out.faults.is_empty()
+    sheet.settle(draw.marks.Fades.NONE)
+    sheet.mark_count()
+}
+
+test "the header of a battle has its buttons from the right, and what is not known is left out" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let open = BattleHead.of(a_head(), 1000.0, 40.0, cx)
+            assert acts(open) == [.Close, .Panel, .ShowDetails, .ShowMap, .Title]
+            assert spot_of(open, .Close).rect.x0 > spot_of(open, .Panel).rect.x1 && spot_of(open, .Panel).rect.x0 > open.track.x1 && open.track.x0 > spot_of(open, .Title).rect.x1 - 1.0
+            assert spot_of(open, .Panel).name == "Hide Panel" && spot_of(open, .ShowDetails).is_on == .Some(true) && spot_of(open, .ShowMap).is_on == .Some(false) && spot_of(open, .ShowMap).can_press
+            assert spot_of(open, .Title).value == .Some("German Reich vs France") && count_drawn(open, Pointed { over: .Some(.ShowMap), ring: .Some(.Close) }, cx) > 8
+
+            // The result stands left of the choices, with its date as a tip.
+            let won = BattleHead.of(BattleHeadGiven { won: .Some(BattleWon { side: 1, hour: .Some(300) }), shows_map: true, ..a_head() }, 1000.0, 40.0, cx)
+            assert spot_of(won, .Result).name == "Defender Won" && spot_of(won, .Result).value == .Some(value.date.format_date_time(300)) && spot_of(won, .Result).rect.x1 < won.track.x0
+            assert spot_of(won, .ShowMap).is_on == .Some(true) && won.plan.hints.len() == 1 && won.plan.hints[0].1.starts_with("Defender Won · ") && count_drawn(won, Pointed {}, cx) > count_drawn(open, Pointed {}, cx)
+
+            // Without the map its button stays and says why; the pane shows the details.
+            let mapless = BattleHead.of(BattleHeadGiven { shows_map: true, map_note: .Some("In Another Window"), ..a_head() }, 1000.0, 40.0, cx)
+            assert !spot_of(mapless, .ShowMap).can_press && spot_of(mapless, .ShowMap).value == .Some("In Another Window") && spot_of(mapless, .ShowDetails).is_on == .Some(true) && mapless.choices[1].is_held
+            assert mapless.plan.hints.len() == 1 && BattleHead.of(BattleHeadGiven { map_note: .Some(""), ..a_head() }, 1000.0, 40.0, cx).plan.hints.is_empty()
+
+            let folded = BattleHead.of(BattleHeadGiven { is_folded: true, ..a_head() }, 1000.0, 40.0, cx)
+            assert acts(folded) == [.Close, .Panel, .Title] && spot_of(folded, .Panel).name == "Show Panel" && spot_of(folded, .Panel).is_on == .Some(false) && folded.track.is_empty()
+            assert acts(BattleHead.of(BattleHeadGiven { is_alone: true, is_at_sea: true, summary: "", ..a_head() }, 400.0, 40.0, cx)) == [.Close, .Title]
+        }
+    }
+}
+
+priv fn days(unplayable: str, cx: widget.core.Cx) -> TransportWords needs { draw.text.Measure } {
+    TransportWords { date: cx.shape("1 Jan 1936", .Ui, .None), first: cx.shape("1 Jan", .Ui, .None), last: cx.shape("9 Jan", .Ui, .None), unplayable: if unplayable.is_empty() { [] } else { [cx.shape(unplayable, .Ui, .None)] } }
+}
+test "the line of time is dragged between its two days, and above it when there is little room" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let words = days("", cx)
+            let rect = draw.marks.Rect.of(0.0, 600.0, 1000.0, 650.0)
+            let own = TransportPlaces.of(rect, words, false, cx)
+            assert own.play.x1 < own.scrub.x0 && own.scrub.x0 < own.track.x0 && own.track.x1 < own.scrub.x1 && own.scrub.x1 < 1000.0
+            let span = game.model.battle_link.HourSpan { first: 100, last: 300 }
+            assert own.hour_at(own.track.x0, span) == .Some(100.0) && own.hour_at(own.track.x1 + 50.0, span) == .Some(300.0) && own.hour_at(half(own.track.x0 + own.track.x1), span) == .Some(200.0)
+            let low = TransportPlaces.of(rect, words, true, cx)
+            assert low.track.x0 < own.track.x0 && low.track.x1 > own.track.x1 && low.track.y0 > own.track.y0 && low.play == own.play
+            // Without hours nothing can be dragged.
+            let still = TransportPlaces.of(rect, days("No Hours", cx), false, cx)
+            assert still.scrub.is_empty()
+            for (places, time, count) in [(own, Option<BattleTime>.Some(BattleTime.of(span, 100)), 2u64), (low, Option<BattleTime>.Some(BattleTime.of(span, 100)), 0u64), (still, Option<BattleTime>.None, 0u64)] {
+                let sheet = draw.marks.Sheet.new()
+                let gaps = [game.model.battle_link.HourSpan { first: 120, last: 130 }, game.model.battle_link.HourSpan { first: 299, last: 300 }]
+                draw_transport(mut sheet.out, rect, places, days(if places.scrub.is_empty() { "No Hours" } else { "" }, cx), time, gaps[..count], places == low, Pointed {}, cx)
+                assert sheet.out.faults.is_empty()
+            }
+        }
+    }
+}
+
+test "a sinking without a battle says what is known of the ship" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let body = draw.marks.Rect.of(0.0, 40.0, 400.0, 600.0)
+            let bare = Plan {}
+            let end = put_sinking(mut bare, .None, .Some("The battle can't be read"), (.None, .None), body, cx)
+            // It can be tried again.
+            assert [spot.act for spot in bare.spots] == [.Retry, .Body] && bare.spots[1].value == .Some("The battle can't be read") && end > bare.spots[0].rect.y1
+            let known = game.model.naval_battle.SinkingSummary {
+                occurrence: game.model.battle_link.OccurrenceId { born: 0, id: 9 }, sink_hour: 300, ship: .Some("Hood"), ship_missing: .None, class_name: .Some("Battlecruiser"), class_missing: .None, victim_slot: .Some(3), victim_missing: .None
+                killer_slot: .Some(1), killer_missing: .None, sea_zone: .None, sea_zone_missing: .Some("not recorded"), cause: .Some("Gunfire"), cause_missing: .None, combat_ref: .None, battle_missing: .None
+            }
+            let told = Plan {}
+            let _ = put_sinking(mut told, .Some(known), .None, (.Some("United Kingdom"), .None), body, cx)
+            assert ["${spot.name}|${spot.value ?? ""}" for spot in told.spots] == [
+                "Battle not available|", "Ship|Hood", "Class|Battlecruiser", "Date|${value.date.format_date_time(300)}", "Sea Zone|", "Cause|Gunfire", "Victim|United Kingdom", "Killer|Slot 1"
+            ]
+            let sheet = draw.marks.Sheet.new()
+            told.draw(mut sheet.out, 0.0, body, Pointed {}, cx)
+            assert sheet.out.faults.is_empty()
+        }
+    }
+}
+
+priv fn lines_of_note(why: str, cx: widget.core.Cx) -> u64 needs { draw.text.Measure, sys.maths.C } {
+    let sheet = draw.marks.Sheet.new()
+    draw_game_note(mut sheet.out, draw.marks.Rect.of(0.0, 40.0, 200.0, 440.0), .Said(why.clone()), 0.0, cx)
+    assert sheet.out.faults.is_empty()
+    sheet.out.marks.len()
+}
+test "why a battle has no picture is said whole, over as many lines as it takes" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            assert lines_of_note("No picture", cx) == 1
+            assert lines_of_note("The land combat window of this map is not shown, for one of the files that it is made of cannot be read", cx) > 2
+        }
+    }
+}

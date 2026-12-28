@@ -1,0 +1,225 @@
+/// The journal of a campaign, from which its recording is made while the game runs (`record.journal`).
+///
+/// Its files belong to captures. One begins with the first hour or the first commands, and ends with the session, or as soon as the disk refuses something: then the next
+/// hour that is told whole begins another one. What belongs to no hour waits here until a capture takes it. Each capture has to be understood by itself, so it
+/// says again which branches there are and which hours are missing.
+namespace collector.spool
+
+/// What the journal was doing when it stopped. The words are Rust's, and the recording keeps them.
+priv const OPENING: str = "opening the journal"
+priv const NEXT_SEGMENT: str = "starting the journal's next segment"
+priv const RUN: str = "starting a run in the journal"
+priv const APPEND: str = "appending an hour to the journal"
+priv const CONTROLS: str = "writing control records to the journal"
+priv const FINISHING: str = "finishing the journal"
+priv const NOTING: str = "noting control records"
+priv const OPENING_LATE: str = "opening a journal for the records no hour followed"
+
+/// How the writing of a campaign's journal goes, in Rust's words for `status.json`.
+@derive(Eq, std.Json)
+struct BookReport {
+    hours: u64
+    failed_hours: u64
+    runs: u64
+    journaled_bytes: u64
+    finished: bool
+    stopped: Option<str>
+    failures: u64
+    lost_hours: u64
+}
+
+linear struct Book {
+    folder: str
+    /// What every capture of this session begins with.
+    identity: Vec<u8>
+    template: record.journal.Capture
+    journal: Option<record.journal.JournalWriter>
+    /// The number of the folder's last capture, once somebody has looked.
+    last_capture: Option<u32>
+    /// The branches, the gaps and the lost events of this session, each once.
+    facts: Vec<Vec<u8>>
+    /// What no capture has yet.
+    waiting: Vec<Vec<u8>>
+    /// The last hour that any capture has, and the branch of the last commands.
+    last: Option<(u64, i32)>
+    command_branch: Option<u64>
+    /// The last capture ended with a failure, and no other has begun since.
+    has_failed: bool
+    report: BookReport
+}
+
+/// Nothing is written yet.
+fn Book.new(folder: str, campaign: str, session: record.records.Session) -> Book fails { record.Invalid } {
+    let (content, own) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    record.records.put_identity(mut content, session.identity)?
+    session.put(mut own)?
+    let kinds: Vec<Vec<record.rows.Kind>> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        kinds.push([column.kind for column in table.columns()])
+    }
+    let name = std.bytes.of_str(campaign)
+    let mode: u8 = if session.capture_mode == .Full { 0 } else { 1 }
+    let identity = record.columnar.section.CaptureIdentity { schema: record.columnar.section.schema_digest(kinds), campaign: name.clone(), content: content.view_of().to_vec(), capture_mode: mode }
+    let raw = std.bytes.Bytes.new()
+    identity.put(mut raw)
+    let template = record.journal.Capture {
+        campaign: name, content: content.view_of().to_vec(), capture_mode: mode, sessions: [own.into_vec()], run_sessions: [], stop: .None, format: record.spool.ROW_FORMAT, journaled: 0, controls: []
+    }
+    let report = BookReport { hours: 0, failed_hours: 0, runs: 0, journaled_bytes: 0, finished: false, stopped: .None, failures: 0, lost_hours: 0 }
+    Book { folder: folder.clone(), identity: raw.into_vec(), template, journal: .None, last_capture: .None, facts: [], waiting: [], last: .None, command_branch: .None, has_failed: false, report }
+}
+
+/// Lets go of the capture where it is, as a crash would.
+fn Book.close(move book: Book) needs { std.sys.Fs } {
+    let Book { journal, .. } = move book
+    if move journal is .Some(open) { open.close() }
+}
+
+/// Without the path: the recording keeps these words, and the user may show it to others.
+priv fn words_of(failed: record.journal.Failed) -> str {
+    match failed {
+        .Wrong { why } => why.clone()
+        .File(error) => error.kind.message()
+    }
+}
+
+/// Begins a capture behind those that the folder holds. The campaign may be another session's too.
+fn Book.open(mut book: Book) needs { std.sys.Fs } fails { record.journal.Failed } {
+    if book.journal.is_some() { return }
+    std.sys.Fs.make_dir_all(book.folder) catch { error => fail .File(error) }
+    let held = record.journal.captures(book.folder) catch { error => fail .File(error) }
+    let last = book.last_capture
+    for capture in held { last = .Some(if last is .Some(before) { std.num.max(before, capture) } else { capture }) }
+    if last == .Some(std.u32.MAX) { fail .Wrong { why: "A journal's captures pass 2^32" } }
+    let number: u32 = if last is .Some(before) { before + 1 } else { 0 }
+    book.last_capture = .Some(number)
+    let journal = record.journal.JournalWriter.create(book.folder, number, book.identity, book.template)?
+    book.put(move journal)
+    book.has_failed = false
+}
+fn Book.put(mut book: Book, move journal: record.journal.JournalWriter) needs { std.sys.Fs } { if std.mem.replace(mut book.journal, .Some(move journal)) is .Some(nobody) { nobody.close() } }
+
+/// Ends the capture with what went wrong. The next one begins with the facts, and then what still waits.
+priv fn Book.stop(mut book: Book, site: str, why: str) needs { std.sys.Fs } {
+    let reason = "$site: $why"
+    if std.mem.replace(mut book.journal, .None) is .Some(journal) {
+        let last_hour: Option<i32> = if book.last is .Some((_, hour)) { .Some(hour) } else { .None }
+        let branch: u64 = if book.last is .Some((own, _)) { own } else { book.command_branch ?? 0 }
+        // A disk that refused an hour may refuse this too. Then it ends as in a crash.
+        let _ = try journal.finish(.Some(record.journal.JournalStop { branch, last_hour, reason: reason.clone() }))
+    }
+    let rest = std.mem.take(mut book.waiting)
+    book.waiting = book.facts.clone()
+    for control in move rest { if !book.facts.contains(control) { book.waiting.push(move control) } }
+    book.has_failed = true
+    book.report.failures += 1
+    book.report.stopped = .Some(reason)
+}
+
+/// Writes what waits, if a capture is open.
+priv fn Book.write_waiting(mut book: Book) needs { std.sys.Fs } {
+    if book.waiting.is_empty() { return }
+    let .Some(journal) = std.mem.replace(mut book.journal, .None) else { return }
+    let done = try journal.controls(book.waiting)
+    book.put(move journal)
+    if done is .Err(failed) { book.stop(CONTROLS, words_of(failed)) } else { book.waiting.clear() }
+}
+
+/// Takes over what the spool was told beside its frames. The session stands in the capture's beginning, and the clock beside each hour.
+fn Book.note(mut book: Book, records: [record.spool.SpoolRecord]) needs { std.sys.Fs, codec.zstd.Library } {
+    let has_commands = false
+    for told in records {
+        if told is .SessionStart(_) | .Control(.ClockWitness { .. }) { continue }
+        let encoded = try told.encode()
+        let .Ok(bytes) = encoded else {
+            book.stop(NOTING, "a record that can't be written")
+            continue
+        }
+        if told is .BranchStart(_) | .Gap(_) | .Control(.EventLoss { .. }) {
+            if book.facts.contains(bytes) { continue }
+            book.facts.push(bytes.clone())
+        }
+        if told is .Control(.PlayerCommands { packet, .. }) {
+            book.command_branch = .Some(packet.head.branch)
+            has_commands = true
+        }
+        book.waiting.push(bytes)
+    }
+    // Commands don't wait for an hour: the game may be paused, or crash before one ends.
+    if has_commands && !book.has_failed { if (try book.open()) is .Err(failed) { book.stop(OPENING, words_of(failed)) } }
+    book.write_waiting()
+}
+
+/// What an hour ended with that didn't get into the journal whole.
+struct Stopped {
+    site: str
+    why: str
+    /// The hour itself is there: only the segment behind it couldn't be ended.
+    has_hour: bool
+}
+
+/// What became of an hour.
+@derive(Copy, Eq)
+struct Journaled { is_written: bool, goes_on: bool }
+
+/// Writes an hour. `begins` says why a run begins with it, if one does. When `goes_on` is false the capture has ended, and the next hour has to begin a run.
+fn Book.write(mut book: Book, ready: record.journal.HourReady, witness: record.journal.Witness, begins: Option<u8>) -> Journaled needs { std.sys.Fs, codec.zstd.Library } {
+    // An hour within a run can't stand at the beginning of a capture.
+    if begins.is_some() { if (try book.open()) is .Err(failed) { book.stop(OPENING, words_of(failed)) } }
+    book.write_waiting()
+    let .Some(journal) = std.mem.replace(mut book.journal, .None) else {
+        book.miss(ready.branch, ready.hour)
+        return Journaled { is_written: false, goes_on: false }
+    }
+    let done = try put_hour(mut journal, ready, witness, begins)
+    book.put(move journal)
+    let is_written = if done is .Err(stopped) { stopped.has_hour } else { true }
+    if is_written {
+        book.last = .Some((ready.branch, ready.hour))
+        book.report.hours += 1
+        book.report.journaled_bytes += ready.manifest.len() + ready.sections.len()
+        if begins.is_some() { book.report.runs += 1 }
+    }
+    if done is .Err(stopped) { book.stop(stopped.site, stopped.why) }
+    if !is_written { book.miss(ready.branch, ready.hour) }
+    Journaled { is_written, goes_on: done is .Ok(_) }
+}
+
+priv fn put_hour(mut journal: record.journal.JournalWriter, ready: record.journal.HourReady, witness: record.journal.Witness, begins: Option<u8>) needs { std.sys.Fs } fails { Stopped } {
+    if begins is .Some(why) {
+        end_segment(mut journal) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: false } }
+        journal.run(ready.branch, why, ready.hour) catch { failed => fail Stopped { site: RUN, why: words_of(failed), has_hour: false } }
+    }
+    journal.hour(.Some(witness), ready.manifest.view_of(), ready.sections.view_of()) catch { failed => fail Stopped { site: APPEND, why: words_of(failed), has_hour: false } }
+    if ready.ends_segment { end_segment(mut journal) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: true } } }
+}
+
+/// Ends a segment and has it on the disk, so that the recorder can let go of it.
+priv fn end_segment(mut journal: record.journal.JournalWriter) needs { std.sys.Fs } fails { record.journal.Failed } {
+    let ended = journal.next_segment()?
+    let .Some(file) = move ended else { return }
+    let synced = try std.sys.Fs.sync(file, .Ordered)
+    std.sys.Fs.close_quiet(move file)
+    if synced is .Err(error) { fail .File(error) }
+}
+
+/// Notes that no capture has an hour which the spool holds. It is no fact of the session, and is said once.
+fn Book.miss(mut book: Book, branch: u64, hour: i32) needs { codec.zstd.Library } {
+    book.report.lost_hours += 1
+    let gap = record.spool.SpoolRecord.Gap(record.records.Gap { branch, first_hour: hour, last_hour: hour, reason: (book.report.stopped ?? "the hour could not be journaled").clone() })
+    if (try gap.encode()) is .Ok(bytes) { book.waiting.push(bytes) }
+}
+
+/// Ends the last capture. What waited for an hour that never came gets one of its own.
+fn Book.finish(mut book: Book) needs { std.sys.Fs } {
+    if book.report.finished { return }
+    if !book.waiting.is_empty() { if (try book.open()) is .Err(failed) { book.stop(OPENING_LATE, words_of(failed)) } }
+    book.write_waiting()
+    book.report.finished = true
+    let .Some(journal) = std.mem.replace(mut book.journal, .None) else { return }
+    if (try journal.finish(.None)) is .Err(failed) {
+        book.report.failures += 1
+        book.report.stopped = .Some("$FINISHING: ${words_of(failed)}")
+    }
+}

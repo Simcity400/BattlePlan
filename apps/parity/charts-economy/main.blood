@@ -1,0 +1,112 @@
+/// How long the charts of equipment produced take over a whole campaign, and what they draw.
+///
+///     RECORDING HISTORY GAME USER CACHE ROUNDS TIMES
+///
+/// HISTORY `-`: the one that the app opens. Every way to count is asked at the last hour of the history, 900 points across, ROUNDS times in turn, with
+/// nothing kept of the answer before. A line for each:
+///
+///     ROW|choices|fastest|slowest|next hour|lines|what they draw, as one number
+///
+/// in microseconds on the clock, then what a chart over a day, a week or a month takes and what a running total does. The program ends with 1 when the
+/// first is more than TIMES the second: each period is taken from a total that is counted for it, and taking one hour from the other has to cost little
+/// beside that.
+namespace parity_charts_economy
+
+priv struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+priv const USAGE: str = "RECORDING HISTORY GAME USER CACHE ROUNDS TIMES"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() != 7 { fail failed(USAGE) }
+        let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } { timed(args[0], args[1], places, number_of(args[5])?, number_of(args[6])?)? }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+priv fn opened(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+}
+
+/// One chart: the fastest and the slowest round, the hour behind the one that was drawn first, and what it drew.
+@derive(Copy)
+priv struct Took { fastest: u64, slowest: u64, next: u64, lines: u64, drawn: u64 }
+
+/// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
+priv fn timed(path: str, history: str, places: content.layers.ResolveOptions, rounds: u64, times: u64) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let charts: Vec<facts.all.Dataset> = [dataset for dataset in facts.all.every_dataset() if dataset is .EquipmentProduced { .. }]
+    known.read(files, campaign.content.parts_of(charts), stop) catch { failure => fail failed(failure.why) }
+    let .Some(campaign.open.LineIndex { index: line }) = (if history == "-" { own.main_line() } else { own.line_of(record.hour.BranchId { number: number_of(history)? }) }) else { fail failed("$path holds no such history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let done: Result<(), Failed> = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { try drawn(mut own, line, charts, rounds, times) }
+    done?
+}
+priv fn drawn(mut own: campaign.open.Campaign, line: u64, charts: [facts.all.Dataset], rounds: u64, times: u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    own.show(charts) catch { why => fail failed(why.text()) }
+    let last = own.lines[line].through()
+    let took: Vec<Took> = Vec.filled(charts.len(), Took { fastest: std.u64.MAX, slowest: 0, next: 0, lines: 0, drawn: 0 })
+    // One round that nobody counts: it reads the file.
+    for round in 0..rounds + 1 {
+        for at in 0..charts.len() {
+            let out = facts.all.Answers.nothing()
+            let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: charts[at], reach: facts.kit.Reach { across: 900 } }] }
+            let timer = std.time.Timer.start()
+            own.answers(line, last - 1, questions, mut out) catch { why => fail failed(why.text()) }
+            let first = timer.elapsed_ns() / 1000
+            let again = std.time.Timer.start()
+            own.answers(line, last, questions, mut out) catch { why => fail failed(why.text()) }
+            let next = again.elapsed_ns() / 1000
+            if round == 0 { let (lines, sum) = what_is_drawn(out.charts[0].lines); took[at].lines = lines; took[at].drawn = sum; continue }
+            took[at].fastest = std.num.min(took[at].fastest, first)
+            took[at].slowest = std.num.max(took[at].slowest, first)
+            took[at].next = std.num.max(took[at].next, next)
+        }
+    }
+    // The clock of a busy computer says little of one chart, and more of all of them: twelve over a period, four totals.
+    let (periods, totals): (u64, u64) = (0, 0)
+    for at in 0..charts.len() {
+        let one = took[at]
+        say("ROW|${charts[at].descriptor().choices}|${one.fastest}|${one.slowest}|${one.next}|${one.lines}|${one.drawn}")?
+        if charts[at] is .EquipmentProduced { measure: .Total, .. } { totals += one.fastest } else { periods += one.fastest }
+    }
+    say("PERIODS|${periods / 12}|TOTALS|${totals / 4}")?
+    if periods / 12 > totals / 4 * times { fail failed("SLOW: a chart over a period takes ${periods / 12} us, a running total ${totals / 4}, allowed $times times that") }
+}
+/// How many lines there are, and a number that is another one as soon as a step of a line or a reason is.
+priv fn what_is_drawn(lines: facts.kit.Lines) -> (u64, u64) {
+    let keys = lines.stepped()
+    let sum: u64 = 7
+    for key in keys {
+        sum = mixed(sum, key)
+        lines.each_step(key, { at, step, why =>
+            sum = mixed(mixed(sum, at), step.flags.to_u64())
+            sum = mixed(mixed(sum, bits(step.first)), bits(step.last))
+            sum = mixed(mixed(sum, bits(step.min)), bits(step.max))
+            if why != facts.kit.NO_REASON { for byte in std.bytes.of_str(lines.reasons[why.to_u64()]) { sum = mixed(sum, byte.to_u64()) } }
+        })
+    }
+    (keys.len(), sum)
+}
+priv fn bits(units: i64) -> u64 { units.to_f64().to_bits() ^ (units & 0xffff).to_u64() }
+priv fn mixed(sum: u64, more: u64) -> u64 { (sum ^ more).wrapping_mul(1_099_511_628_211).rotate_left(23) }

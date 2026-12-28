@@ -1,0 +1,292 @@
+/// The twin of `wars` in reference_model.rs.
+namespace parity.b1
+
+pub fn wars(mut r: Draws, mut o: str) {
+    for round in 0u64..6000 {
+        let count = 3 + r.below(6).to_u32()
+        let world = world_of(mut r, count)
+        for view in 0..std.num.min(count, 4) { groupings(mut r, mut o, world, view, count) }
+        assignments(mut r, mut o)
+        naming(mut r, mut o)
+        surrenders(mut r, mut o)
+        scored(mut r, mut o)
+        measured(mut r, mut o, round)
+        transitions(mut r, mut o)
+    }
+    for _ in 0..3000 { torn(mut r, mut o) }
+}
+
+/// Wars that don't fit together: some have no relation, some blobs lack a country. Rust's `representative` panics there.
+priv fn torn(mut r: Draws, mut o: str) {
+    let count = 3 + r.below(6).to_u32()
+    let world = world_of(mut r, count)
+    for a in 0..count { for b in a + 1..count { if r.one_in(6) { let _ = world.relations.remove((a, b)) } } }
+    for view in 0..std.num.min(count, 4) {
+        let group = world.grouping(view)
+        for one in group.blobs {
+            let blob = one.blob.clone()
+            match r.below(6) {
+                0 => { blob.first = blob.first.view_of()[1..].to_vec() }
+                1 => { let _ = (try blob.second.pop()).ok() }
+                _ => ()
+            }
+            let orders: Vec<game.model.war_overview.ScoreOrder> = []
+            let named = try world.representative(blob, one.pairs, mut orders)
+            if named is .Err(game.Refused { why }) && (why.starts_with("Not recorded: war overview relation of ") || why.starts_with("Not recorded: war overview side of ")) { named = .Err(game.Refused { why: "stops" }) }
+            o.push("torn ${p(blob.first)} ${p(blob.second)} ${p(one.pairs)} ${p(named)} ${p([(order.first, order.second, order_number(order.order)) for order in orders])}\n")
+        }
+    }
+}
+
+priv fn world_of(mut r: Draws, count: u32) -> game.model.war_overview.World {
+    let world = game.model.war_overview.World.new()
+    for a in 0..count {
+        for b in a + 1..count {
+            let listed = r.one_in(2)
+            let active = listed && !r.one_in(5)
+            if listed {
+                world.owned.push_entry(a, b)
+                world.owned.push_entry(b, a)
+            }
+            if listed && r.one_in(20) { world.owned.push_entry(a, b) }
+            if active {
+                world.adjacent.push_entry(a, b)
+                world.adjacent.push_entry(b, a)
+                let turned = !r.one_in(2)
+                let start_hour = r.below(4).to_i32()
+                let first_was_instigator = r.below(2).to_u8()
+                world.relations.insert((a, b), game.model.war_overview.Relation { first_country: if turned { b } else { a }, second_country: if turned { a } else { b }, start_hour, first_was_instigator })
+            }
+        }
+        if !r.one_in(3) { world.factions.insert(a, r.below(3)) }
+        if !r.one_in(40) {
+            let major: u8 = if r.one_in(60) { 2 } else { r.below(2).to_u8() }
+            let divisions = r.below(4).to_i32()
+            let factories = r.below(3).to_i32()
+            let view_subject = r.below(2).to_u8()
+            world.scores.insert(a, game.model.war_overview.Score { major, divisions, factories, view_subject, score_available: if r.one_in(30) { 0 } else { 1 } })
+        }
+    }
+    world
+}
+
+priv fn groupings(mut r: Draws, mut o: str, world: game.model.war_overview.World, view: u32, count: u32) {
+    let group = world.grouping(view)
+    let countries = group.countries.items_view().to_vec()
+    countries.sort()
+    o.push("grouping ${group.view} ${p(countries)}\n")
+    for one in group.blobs {
+        let orders: Vec<game.model.war_overview.ScoreOrder> = []
+        let named = try world.representative(one.blob, one.pairs, mut orders)
+        o.push("blob ${p(one.blob.first)} ${p(one.blob.second)} ${p(one.pairs)} ${p(named)} ${p([(order.first, order.second, order_number(order.order)) for order in orders])}\n")
+    }
+    let recorded = r.maybe({ mut _r => view })
+    let allied = try world.allied(view, recorded, r.below(count.to_u64()).to_u32())
+    o.push("allied ${p(allied)} ${p(world.same_faction(view, 1))} ${p(try world.score(view))}\n")
+}
+
+priv fn few(mut r: Draws, most: u64, below: u64) -> Vec<u32> { r.many(most, { mut r => r.below(below).to_u32() }) }
+
+priv fn assignments(mut r: Draws, mut o: str) {
+    let open: Vec<game.model.war_overview.OpenWar<u32>> = []
+    for id in 0..r.below(4) { open.push(game.model.war_overview.OpenWar { id, relations: few(mut r, 4, 8) }) }
+    let current = r.many(5, { mut r =>
+        let relations = few(mut r, 4, 8)
+        game.model.war_overview.SeenGroup { relations, representative: r.maybe({ mut r => r.below(8).to_u32() }) }
+    })
+    o.push("assignment ${p(game.model.war_overview.assignment(open.len(), open, current))}\n")
+    let sides = r.many(3, { mut r =>
+        let first = few(mut r, 3, 5)
+        game.model.war_overview.Sides { first, second: few(mut r, 3, 5) }
+    })
+    let merged = game.model.war_overview.merge_sides(sides)
+    o.push("merged ${p(merged.first)} ${p(merged.second)} ${p(game.model.war_overview.contribution_group(merged, sides))}\n")
+    let candidates = r.many(4, { mut r =>
+        let active = r.one_in(2)
+        let participants = r.below(3)
+        let last = r.below(3).to_i32()
+        game.model.war_overview.Candidate { active, participants, last, id: r.below(9) }
+    })
+    let best: Option<(u64, u64, i32)> = if game.model.war_overview.main_war(candidates) is .Some(war) { .Some((war.id, war.participants, war.last)) } else { .None }
+    o.push("main war ${p(best)}\n")
+}
+
+priv struct Unknown { who: u32 }
+priv fn allied_with(who: u32) -> bool fails { Unknown } { if who == 1 { fail Unknown { who } } else { who == 2 } }
+
+priv fn naming(mut r: Draws, mut o: str) {
+    let relation = game.model.war_overview.Relation { first_country: 4, second_country: 5, start_hour: 0, first_was_instigator: r.below(2).to_u8() }
+    let override_key = r.maybe({ mut r => r.word() })
+    let keys = game.model.war_overview.NameKeys.new("WAR", override_key, "GER", "POL")
+    let count = game.model.war_overview.goal_count(7, 8, r.below(2).to_u32())
+    let owner = r.next().to_u32()
+    let ordinal = r.next().to_u32()
+    let key = game.model.war_overview.goal_key(owner, ordinal, r.next().to_u32())
+    let exists = r.one_in(2)
+    let instigator = r.below(4).to_u32()
+    let defender = r.below(4).to_u32()
+    let counted = try game.model.war_overview.extra_name(exists, { who => allied_with(who)? }, instigator, defender)
+    let extra = match counted { .Ok(own) => p(own), .Err(unknown) => "!${unknown.who}" }
+    o.push("naming ${relation.instigator()} ${p(game.model.war_overview.naming_sides(relation))} $count $key ${p(keys.chosen(true, true))} ${p(keys.chosen(false, true))} ${p(keys.chosen(false, false))} $extra\n")
+    let resolved = r.below(2).to_u8()
+    let state_count = r.below(2).to_u32()
+    let country_count = r.below(2).to_u32()
+    let goal = game.model.war_overview.WarGoal { resolved, type_token: 1, state_count, first_state: 9, country_count, first_country: r.below(2).to_u32() }
+    let country: Option<u32> = match goal.country() { .None => .None, .Some(.Reserved) => .Some(0), .Some(.Raw(raw)) => .Some(raw + 1) }
+    o.push("goal ${p(goal.names())} ${p(goal.state())} ${p(country)}\n")
+    let state = r.maybe({ mut _r => "e" })
+    let names = game.model.war_overview.NameArguments { first: "a", second: "b", first_country: "c", second_country: "d", state, country: r.maybe({ mut _r => ("f", "g") }) }
+    o.push("arguments ${p([(one.name.clone(), one.text.clone()) for one in names.pairs()])}\n")
+}
+
+priv fn surrenders(mut r: Draws, mut o: str) {
+    let held = game.model.war_overview.Capitulations.new<u32>()
+    for hour in 0i32..5 {
+        if r.below(4) == 0 {
+            held.forget_identities()
+        } else {
+            let holders = r.many(4, { mut r =>
+                let raw = r.below(4).to_u32()
+                (raw, r.below(3).to_u32())
+            })
+            held.identities(holders, hour * 10, r.one_in(6))
+        }
+        for _ in 0..3 {
+            let raw = r.below(4).to_u32()
+            let shown: (u8, u32, i32) = match held.see(raw, r.below(50).to_i32(), hour * 10 + 5) {
+                .New(who, at) => (0, who, at)
+                .Again => (1, 0, 0)
+                .Unobserved => (2, 0, 0)
+                .Unknown => (3, 0, 0)
+            }
+            o.push("capitulated ${p(shown)}\n")
+        }
+    }
+    let members = r.many(4, { mut r =>
+        let who = r.below(5).to_u32()
+        (who, r.below(3).to_i32())
+    })
+    let viewpoint = r.maybe({ mut r => r.below(5).to_u32() })
+    let lead = game.model.war_overview.side_lead(members, viewpoint, few(mut r, 2, 5))
+    o.push("lead ${p(lead)} ${p(game.model.war_overview.capitulated_during(3, 5, r.below(8).to_i32()))}\n")
+    let gave_up = r.many(3, { mut r =>
+        let who = r.below(4).to_u32()
+        (who, r.below(9).to_i32())
+    })
+    let first = r.maybe({ mut r => r.below(4).to_u32() })
+    let first_lost = r.one_in(2)
+    let second = r.maybe({ mut r => r.below(4).to_u32() })
+    let second_lost = r.one_in(2)
+    let ongoing = r.one_in(6)
+    let shown: (u64, u32, i32) = match game.model.war_overview.ending(ongoing, r.one_in(6), [(first, first_lost), (second, second_lost)], gave_up) {
+        .Ongoing => (0, 0, 0)
+        .LastRecorded => (1, 0, 0)
+        .Ended => (2, 0, 0)
+        .Capitulated { side, lead, hour } => (3 + side, lead, hour)
+    }
+    o.push("ending ${p(shown)}\n")
+}
+
+priv fn ledger_of(a: u32, b: u32, missing: u32) -> game.model.war_overview.Ledger {
+    if a * 2 + b == missing { return .Missing }
+    if a + b * 2 == missing + 5 { return .Ambiguous }
+    let scores: game.values.war_participation.Scores = std.Default.default()
+    scores.casualties = (a * 10 + b).to_i64()
+    .One(scores)
+}
+priv fn sent_by(a: u32, b: u32) -> game.values.war_participation.DeliveryHistory { game.values.war_participation.DeliveryHistory { industry_sent: 0, fuel_sent: (a * 100 + b).to_i64(), industry_received: 0, fuel_received: 0 } }
+priv fn added(against: [game.values.war_participation.Scores], sent: [game.values.war_participation.DeliveryHistory]) -> game.values.war_participation.Scores {
+    let scores: game.values.war_participation.Scores = std.Default.default()
+    for one in against { scores.casualties += one.casualties }
+    for one in sent { scores.lend_lease_sent += one.fuel_sent }
+    scores.first = against.len().to_u32()
+    scores.second = sent.len().to_u32()
+    scores
+}
+priv fn scored(mut r: Draws, mut o: str) {
+    let own = few(mut r, 4, 6)
+    let opponents = few(mut r, 3, 6)
+    let missing = r.below(12).to_u32()
+    let shown = match game.model.war_overview.score_side(own, opponents, { a, b => (a + b) % 3 != 0 }, { a, b => ledger_of(a, b, missing) }, { a, b => sent_by(a, b) }, { against, sent => added(against, sent) }) {
+        .Ok(scores) => p([((one.first, one.second), one.casualties, one.lend_lease_sent) for one in scores])
+        .Err(.Ambiguous) => "!0"
+        .Err(.Missing) => "!1"
+    }
+    o.push("scored $shown\n")
+}
+
+priv fn measured(mut r: Draws, mut o: str, round: u64) {
+    let values = r.many(5, { mut r =>
+        let who = r.next().to_u32()
+        let value = if round % 2 == 0 { r.long() } else { r.below(1000).to_i64() - 300 }
+        game.model.war_overview.Measured { who, value, unknown: r.below(2).to_i64() }
+    })
+    let amounts: Vec<i64> = [one.value for one in values]
+    let whole = game.model.war_overview.magnitude(amounts)
+    let participation = r.one_in(3)
+    let complete = !r.one_in(4)
+    let total = game.model.war_overview.war_total(complete, participation, whole, game.number.Wide.from_u64(r.below(5000)))
+    let side = game.model.war_overview.measure_side(values, participation, total)
+    let part = game.number.Wide.from_i64(r.long())
+    let share = game.model.war_overview.permyriad(part, game.number.Wide.from_i64(r.long()))
+    o.push("measured $whole ${p(total)} ${p(side.total)} ${p(side.share_of_war)} ${p(side.partial)} ${p([((one.who, one.value), (one.share_of_side, one.share_of_war), one.partial) for one in side.members])} ${p(share)}\n")
+}
+
+priv fn link_slot(raw: u32, world: u64) -> Option<u32> { if (raw.to_u64() + world) % 5 != 0 { .Some(raw * 10) } else { .None } }
+priv fn country_at(slot: u32, raw: u32, world: u64) -> Option<u32> { if (slot.to_u64() + world) % 7 != 0 { .Some(raw / 2) } else { .None } }
+priv fn party(raw: u32, world: u64) -> game.model.war_transitions.WarParty { game.model.war_transitions.resolve_war_party(raw, { raw => link_slot(raw, world) }, { slot, raw => country_at(slot, raw, world) }) }
+priv fn slot_after(party: game.model.war_transitions.WarParty) -> Option<u32> { if party.slot is .Some(slot) && slot % 3 != 0 { .Some(slot) } else { .None } }
+priv fn party_text(party: game.model.war_transitions.WarParty) -> str {
+    let missing: Option<u8> = match party.missing { .None => .None, .Some(.NoLink) => .Some(0), .Some(.NoCountry) => .Some(1) }
+    p(((party.raw, party.id), party.slot, missing))
+}
+priv fn two(mut r: Draws, below: u64) -> (u32, u32) {
+    let first = r.below(below).to_u32()
+    (first, r.below(below).to_u32())
+}
+priv fn native_party(mut r: Draws) -> game.model.war_transitions.NativeParty {
+    let reference = r.below(9).to_u32()
+    let id = r.maybe({ mut r => r.below(5).to_u32() })
+    game.model.war_transitions.NativeParty { reference, id, slot: r.maybe({ mut r => r.below(9).to_u32() * 10 }) }
+}
+
+priv fn transitions(mut r: Draws, mut o: str) {
+    let seen: Set<(u32, u32, i32)> = Set.new()
+    let told: Set<(u32, i32)> = Set.new()
+    for _ in 0..2 {
+        let relations = r.many(5, { mut r =>
+            let (first_country, second_country) = two(mut r, 3)
+            let start_hour = r.below(9).to_i32()
+            game.model.war_transitions.WarRelation { first_country, second_country, start_hour, end_hour: 0, first_was_instigator: r.below(2).to_u8() }
+        })
+        let starts = game.model.war_transitions.war_starts(mut seen, 3, relations)
+        o.push("starts ${p([(start.hour, start.attacking, start.defending) for start in starts])}\n")
+        let rows = r.many(5, { mut r =>
+            let country = r.below(3).to_u32()
+            let capitulated = r.below(3).to_u8()
+            game.model.war_transitions.CapitulationReading { country, capitulated, capitulated_hour: r.below(9).to_i32() }
+        })
+        let events = game.model.war_transitions.capitulations(mut told, 3, rows)
+        o.push("gave up ${p([(event.hour, event.country) for event in events])}\n")
+    }
+    let attacking = r.maybe({ mut _r => 1u8 }) is .Some(_)
+    let defending = r.maybe({ mut _r => 1u8 }) is .Some(_)
+    let missing = game.model.war_transitions.war_start_missing(attacking, defending)
+    let from = r.below(9).to_i32()
+    let ongoing = game.model.war_transitions.relation_ongoing(from, r.below(9).to_i32(), 5)
+    let missing_text = if missing is .Some(own) { "+${all(own)}" } else { "-" }
+    o.push("missing $missing_text ${p(ongoing)} ${p(game.model.war_transitions.country_for_slot(few(mut r, 3, 3), 1))}\n")
+    let before = r.below(9)
+    let now = r.below(9)
+    let candidates = r.many(5, { mut r => two(mut r, 9) })
+    let active = r.many(4, { mut r => two(mut r, 9) })
+    let step = game.model.war_transitions.war_ends(50, candidates, active, { raw => party(raw, before) }, { raw => party(raw, now) }, { party => slot_after(party) })
+    let native = r.many(5, { mut r =>
+        let hour = 48 + r.below(3).to_i32()
+        let observed = r.below(90).to_i32()
+        let actor = native_party(mut r)
+        game.model.war_transitions.NativeWarEnd { hour, observed, actor, target: native_party(mut r) }
+    })
+    o.push("ends ${p(step.ambiguous)}\n")
+    for end in step.ends { o.push("end ${end.hour} ${party_text(end.parties[0])} ${party_text(end.parties[1])} ${all(end.slots_at_end)} ${p(game.model.war_transitions.superseded_by_native(end, native))} ${p([game.model.war_transitions.war_end_matches_native(end, one) for one in native])}\n") }
+}

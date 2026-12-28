@@ -1,0 +1,18 @@
+folders = ["pkg/record/file", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/production", "pkg/facts/intelligence", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/all", "pkg/campaign/open", "apps/parity/growth", "parity/growth-log"]
+
+
+[[cost]]
+what = "construction log, all rows with their last change, findings at hand, ms of processors, before and after, one round"
+ours = "uk8 2,480 to 60; 11 years 27,640 to 220; 22 years 118,280 to 450 (another round 155,410 to 470)"
+[[cost]]
+what = "its first page of 256 rows out of a recording without findings, ms by the clock, beside the whole log"
+ours = "uk8 124 : 559, long8 49 : 440, 22 years 318 : 3,594. The goal is 16"
+[[cost]]
+what = "raid log made of nothing, ms of processors, before and after, one round"
+ours = "uk8 320 to 150; 22 years 5,370 to 1,000"
+[[cost]]
+what = "all findings in one pass, s of processors, by turns, before and after"
+ours = "22 years, two rounds: 114.6 and 109.9 to 89.7 and 79.6. uk8, three: 12.8 to 13.3, 12.8 to 15.5. SHORT RUNS ARE DEARER: loads8 1.33 to 1.42, 1.41 to 1.73; fixture8 0.50 to 0.58, 0.57 to 0.60"
+[[cost]]
+what = "`data read` of whole logs out of a recording without findings, 22 years, s of processors, Rust : ours, each start in an empty home with a drive C of its own, one round (the reader of 0f1cb7cbd7). The rounds that stood here before had left Rust what it had kept from the round before"
+ours = "naval links 6.0 : 0.7, land links 7.3 : 1.1, naval log 19.6 : 8.1, naval details 18.7 : 9.8, raids 67.5 : 1.0, sinkings 0.8 : 0.6, decisions 51.0 : 3.6, market 46.1 : 1.1, operations 1.5 : 0.3, threats 0.5 : 0.4, government changes 0.4 : 0.3, peace 0.9 : 0.3, construction 23.9 : 3.5, event choices 23.5 : 10.0, division log 38.9 : 0.5. By the clock on a busy machine three were slower: sinkings 2.5 : 3.5, operations 3.4 : 6.7, threats 1.0 : 1.7"

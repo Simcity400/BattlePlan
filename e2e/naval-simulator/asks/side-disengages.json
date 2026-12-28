@@ -1,0 +1,28 @@
+{
+ "about": "A side that disengages flees at once, and its ships that are still on the way go home",
+ "from": ["#2060 naval_simulator.rs a_side_that_disengages_flees_at_once_and_its_ships_on_the_way_go_home"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "plain = versus({'Anvil': 2}, {'Anvil': 2})",
+    "line = plain['sides'][0]['nations'][0]['forces'][0]",
+    "coming = changed(plain, 'sides.0.nations.0.forces', [line, {**line, 'ships': [{'design': kinds.index('Rover'), 'count': 2}], 'arrives': 1, 'lines_up': 9}])"]},
+  {"write": "$(run)/battles/disengage.json", "json": "$(changed(coming, 'sides.0.disengages', [3]))"},
+  [["simulator", "run", "$(run)/battles/disengage.json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "it.report.problems == []",
+    "hours = it.report.hours",
+    "standing = lambda at, side: [str(token['class']) + ' ' + token.standing for token in hours[at].sides[side].tokens]",
+    "'1 arriving' in standing(3, 0) and '0 escaping' not in standing(3, 0)",
+    "all([ship in ('0 escaping', '0 sunk', '1 escaped') for ship in standing(4, 0)]) and '1 escaped' in standing(4, 0)",
+    "not any(['escaping' in ship for ship in standing(4, 1)])"]
+ ]
+}

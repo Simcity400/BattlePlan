@@ -1,0 +1,6 @@
+{
+ "economy.trade-totals": {"is": "1df90a7924fefd790181cd3f190820c4292f26c8f2eb5a400b8b1cdeedaf07ef", "allowed": "datasets.toml: economy.trade-totals, label of the columns"},
+ "land.equipment-losses-months": {"is": "7dd117e24aa794a866ff73bab5fa38ca4c6b9f1403fb51b6ebdfb53dcd2c2ef9", "allowed": "datasets.toml: land.losses-month-totals and land.equipment-losses-months"},
+ "land.losses-month-totals": {"is": "af6342d826f64e3a1d3a8d3ea1d0db3fdf17a1f2e7ea8e57b5334853c9f3c8be", "allowed": "datasets.toml: land.losses-month-totals and land.equipment-losses-months"},
+ "production.losses": {"is": "ecae02882eb0b12c492f46e55891809dfcbc6dbc4a4ec284fecabb0de5ab5e52", "allowed": "charts.toml: production.losses, both sources"}
+}

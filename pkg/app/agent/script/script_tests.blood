@@ -1,0 +1,225 @@
+namespace app.agent.script
+
+test "nothing fails without a script" {
+    let faults = Faults.none()
+    assert faults.next_write() is .None && faults.next_confirmation() is .None && faults.next_job() is .None
+}
+test "each question uses up one fault, and a later step counts anew" {
+    let faults = Faults.none()
+    faults.fail_writes(2)
+    faults.unconfirm_writes(1)
+    faults.fail_jobs(1)
+    let first = faults.next_write()
+    assert first is .Some(failed) && failed.why == "the write failed part way (injected by the script)" && failed.kind == .System(if std.os.target() is .Windows { 112 } else { 28 })
+    assert faults.next_write() is .Some(_) && faults.next_write() is .None
+    assert faults.next_confirmation() == .Some(record.settings.unconfirmed("the script withheld the confirmation")) && faults.next_confirmation() is .None
+    assert faults.next_job() == .Some("the script made this job fail") && faults.next_job() is .None
+    faults.fail_writes(5)
+    faults.fail_writes(1)
+    assert faults.next_write() is .Some(_) && faults.next_write() is .None
+}
+
+priv fn why_not(text: str) -> str { match (try Script.read(text)) { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
+test "steps are read by the names and fields of the Rust app" {
+    let script = Script.read("[{\"scratch\":\"C:/x\"},\"settle\",{\"frames\":{\"count\":3,\"dt\":0.1}},{\"click\":{\"x\":1,\"y\":2,\"button\":\"secondary\"}},{\"app\":{\"Go\":\"Map\"}},{\"until-snapshot\":{\"at\":\"/exit\",\"is\":true,\"seconds\":1}},{\"storm\":{\"name\":\"a\",\"seed\":4,\"transitions\":9,\"mix\":{\"seek-near\":2},\"seconds\":60}},{\"rename\":[\"a\",\"b\"]}]")?
+    assert script.steps.len() == 8 && script.steps[0] == .Scratch("C:/x") && script.steps[1] == .Settle && script.steps[2] == .Frames(TurnsStep { count: 3, dt: 0.1 })
+    assert script.steps[3] == .Click(ButtonStep { x: 1.0f32, y: 2.0f32, button: .Some(.Secondary) }) && script.steps[4] == .App(Happening { event: .Go(.Map) }) && script.steps[7] == .Rename(TwoPaths { from_: "a", to: "b" })
+    assert script.steps[6].measure() is .Some(storm) && storm.0 == "storm" && sys.json.text(storm.1) == "{\"mix\":{\"page\":0,\"place\":0,\"seek-far\":0,\"seek-near\":2},\"name\":\"a\",\"pages\":[],\"seconds\":60.0,\"seed\":4,\"transitions\":9}"
+    assert Script.read("[]")?.is_empty()
+}
+test "a wrong script starts nothing" {
+    assert why_not("{}").starts_with("The script isn\u{2019}t a list of steps this BattlePlan reads: invalid type: map, expected a sequence")
+    assert why_not("[\"settel\"]").contains("unknown variant `settel`, expected one of `app`, `frames`, `wait`, `settle`, ") && why_not("[\"settel\"]").ends_with("`catalogue`, `surfaced` at line 1 column 9")
+    assert why_not("[{\"frames\":{\"count\":3,\"dt\":0.1,\"x\":1}}]").contains("unknown field `x`, expected `count` or `dt`")
+    assert why_not("[{\"app\":\"Nothing\"}]").contains("unknown variant `Nothing`")
+    assert why_not("[\"settle\",{\"scratch\":\"C:/x\"}]") == "A script names its scratch folder once, in its first step."
+}
+
+priv fn refusal_of<T>(result: Result<T, NotPlayed>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+test "steps of a hand are input" {
+    let at = window.input.Point { x: 3.0f32, y: 4.0f32 }
+    let click = input_of(.Click(ButtonStep { x: 3.0f32, y: 4.0f32, button: .None }), 100.0f32)?
+    assert click == .Some([.Moved(at), .Button { at, button: .Primary, pressed: true, mods: window.input.Mods {} }, .Button { at, button: .Primary, pressed: false, mods: window.input.Mods {} }])
+    let wheel = input_of(.Wheel(WheelStep { x: 3.0f32, y: 4.0f32, dx: 0.0f32, dy: 2.0f32, unit: .Some(.Page), ctrl: true }), 100.0f32)?
+    assert wheel == .Some([.Moved(at), .Wheel { by: window.input.Point { x: 0.0f32, y: 200.0f32 }, unit: .Points, mods: window.input.Mods { ctrl: true } }])
+    assert input_of(.Settle, 100.0f32)? is .None && refusal_of<Option<Vec<window.input.Event>>>(try input_of(.Key(KeyStep { name: "Nokey", ctrl: .None, shift: .None }), 100.0f32)) == "\u{201c}Nokey\u{201d} isn\u{2019}t a key name."
+}
+test "what can't be pressed says why" {
+    let there = app.agent.Labelled { node: window.access.NodeId { number: 1 }, at: .Some(window.input.Point { x: 1.0f32, y: 2.0f32 }), is_on_screen: true }
+    assert pressable("Play", .Some(there.clone()))? == window.input.Point { x: 1.0f32, y: 2.0f32 }
+    assert refusal_of<window.input.Point>(try pressable("Play", .None)) == "Nothing on screen is labelled \u{201c}Play\u{201d}."
+    assert refusal_of<window.input.Point>(try pressable("Play", .Some(app.agent.Labelled { cover: .Some("an open dialog"), ..there.clone() }))) == "\u{201c}Play\u{201d} is covered by an open dialog, so a press would reach that instead."
+    assert refusal_of<window.input.Point>(try pressable("Play", .Some(app.agent.Labelled { is_on_screen: false, ..there.clone() }))).starts_with("\u{201c}Play\u{201d} is not on screen")
+}
+test "a place in the snapshot is a JSON Pointer" {
+    let whole = game.json.read(std.bytes.of_str("{\"a\":[{\"b/c\":1},2],\"n\":null}"))?
+    assert pointed(whole, "/a/0/b~1c") is .Some(one) && one.as_u64() == .Some(1) && pointed(whole, "/n") is .Some(.Null)
+    for wrong in ["a", "/a/2", "/a/01", "/a/+1", "/x", "/n/x"] { assert pointed(whole, wrong) is .None }
+    assert pointed(whole, "") == .Some(whole.clone())
+}
+test "standard input is read a line at a time" {
+    provide { Typed("one\ntwo") } {
+        let first = after_line([])
+        assert first.rest == std.bytes.of_str("two") && first.refused is .None
+        // The rest has no end of its own, and nothing more comes.
+        assert after_line(first.rest).rest.is_empty()
+    }
+}
+/// Gives its text once, then its end.
+priv layer Typed(text: str): std.sys.Stdio {
+    let is_given: Atomic<bool> = Atomic.new(false)
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if is_given.swap(true, std.sync.Ordering.AcqRel) { return 0 }
+        into.push_str(text)
+        text.len()
+    }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+/// An app that shows a button after so many turns. It writes down what happens to it.
+priv layer Staged(own: app.agent.Place, after: u64, log: view Mutex<Vec<str>>): app.agent.Frames {
+    let turns: Mutex<u64> = Mutex.new<u64>(0)
+    fn place() -> app.agent.Place { own.clone() }
+    fn turn(move turn: app.agent.Turn) -> app.agent.Seen fails { agent.Failure } {
+        let said: Vec<str> = [act_name(act) for act in turn.acts]
+        if !turn.is_only_look { said.push("turn ${turn.events.len()} ${turn.input.len()} ${turn.reader.len()}${if turn.draws { "" } else { " undrawn" }}") }
+        log.with { mut all => all.append_cloned(said) }
+        let taken: u64 = turns.with { mut taken => { if !turn.is_only_look { taken += 1 }; taken } }
+        let seen = app.agent.bare(800, 600)
+        seen.frames_drawn = taken
+        // A window still opening its graphics device cannot lose it.
+        if own.kind == .Window && taken < after && turn.acts.any({ act => act is .LoseCard }) { seen.is_settling = true }
+        if turn.look.labelled == .Some("Play") && taken >= after { seen.labelled = .Some(app.agent.Labelled { node: window.access.NodeId { number: 7 }, at: .Some(window.input.Point { x: 5.0f32, y: 5.0f32 }), is_on_screen: true }) }
+        if turn.look.is_snapshot_wanted { seen.snapshot = [game.json.object([("turns", game.json.of_u64(taken))])] }
+        if turn.look.is_app_wanted { seen.app = [app.agent.an_app()] }
+        seen
+    }
+    fn shoot(_shoot: app.agent.Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { (content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 255] }, 1.0f32) }
+    fn resize(size: agent.sessions.Size, _scale: Option<f32>) fails { agent.Failure } { log.with { mut all => all.push("resize ${size.width}") } }
+    fn rest(_within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+priv fn act_name(act: app.agent.Act) -> str {
+    match act {
+        .Finish => "finish"
+        .Settle => "settle"
+        .Redraw => "redraw"
+        .LoseCard => "lose card"
+        .HoldPool(on) => "hold pool $on"
+        .Measure { name, .. } => "measure $name"
+        _ => "other"
+    }
+}
+/// Files below `C:/own` may be written. It keeps the names of those that were.
+priv layer Noted(log: view Mutex<Vec<str>>): Files {
+    fn refused(path: str, scratch: Option<str>, _now: settings.app.App) -> Option<str> { if path.starts_with("C:/own/") || (scratch is .Some(own) && path.starts_with(own)) { .None } else { .Some("$CONFINED: $path") } }
+    fn write(path: str, _bytes: [u8], _now: settings.app.App) -> Option<str> fails { NotPlayed } {
+        log.with { mut all => all.push("write $path") }
+        .None
+    }
+}
+/// What happens in such an app, and at the end why the script stopped.
+priv fn staged(text: str, is_own_data: bool, wanted: Wanted) -> Vec<str> needs { app.agent.Outside } {
+    let place = app.agent.Place { kind: .Script, session: "script", out: "out", is_own_data }
+    let script = Script.read(text) catch { refused => return [refused.why.clone()] }
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let ended = provide { Staged(place, 2, log), Noted(log) } { try played_over(script, wanted, Faults.none()) }
+    let all = Mutex.into_inner(move log)
+    if ended is .Err(refused) { all.push(refused.why.clone()) }
+    all
+}
+test "a script takes its turns and hands on what waits for them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        assert staged("[{\"app\":{\"Go\":\"Map\"}},{\"text\":\"a\"},{\"frames\":{\"count\":2,\"dt\":0.1}},\"settle\",{\"leave\":null}]", true, Wanted {}) == ["turn 1 1 0", "turn 0 0 0", "turn 0 0 0", "settle", "turn 0 0 0", "turn 0 1 0", "finish"]
+        assert staged("[\"hold-pool\",\"release-pool\",{\"resize\":[640,400]}]", true, Wanted {}) == ["hold pool true", "hold pool false", "resize 640", "finish"]
+    }
+}
+test "a press waits until its button stands still" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        // Not there, not there, there, there again.
+        assert staged("[{\"press\":\"Play\"}]", false, Wanted {}) == ["turn 0 0 0", "turn 0 0 0", "turn 0 0 0", "turn 0 3 0", "finish"]
+        assert staged("[{\"until\":{\"label\":\"Play\",\"frames\":2}},{\"a11y-click\":\"Play\"}]", false, Wanted {}) == ["turn 0 0 0", "turn 0 0 0", "turn 0 0 1", "finish"]
+        assert staged("[{\"until\":{\"label\":\"Stop\",\"frames\":1}}]", false, Wanted {}) == ["turn 0 0 0", "finish", "\u{201c}Stop\u{201d} did not appear within 1 frames."]
+    }
+}
+test "files are only touched where a script may, and the end is written in any case" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let ends = Wanted { shot: .Some("D:/shot.png"), snapshot: .Some("D:/end.json") }
+        assert staged("[{\"draw\":false},{\"snapshot\":\"C:/own/a.json\"},{\"snapshot\":\"D:/b.json\"}]", false, ends) == ["write C:/own/a.json", "finish", "write D:/shot.png", "write D:/end.json", "$CONFINED: D:/b.json"]
+        assert staged("[{\"draw\":false},{\"frames\":{\"count\":1,\"dt\":0}}]", false, ends) == ["turn 0 0 0 undrawn", "redraw", "turn 0 0 0", "finish", "write D:/shot.png", "write D:/end.json"]
+        assert staged("[\"hold-pool\"]", false, Wanted {}) == ["finish", "$NEEDS_DATA: \u{201c}hold-pool\u{201d} was refused."]
+    }
+}
+test "a wait for the snapshot ends with it or says what stands there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        assert staged("[{\"frames\":{\"count\":1,\"dt\":0}},{\"until-snapshot\":{\"at\":\"/turns\",\"is\":2,\"seconds\":10}}]", false, Wanted {}) == ["turn 0 0 0", "turn 0 0 0", "finish"]
+        assert staged("[{\"until-snapshot\":{\"at\":\"/none\",\"is\":2,\"seconds\":0}}]", false, Wanted {}) == ["finish", "/none is null after 0 seconds of rest, not 2."]
+    }
+}
+test "what is measured has the events before it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        assert staged("[{\"app\":{\"Go\":\"Map\"}},{\"measure\":{\"name\":\"a\"}},{\"until-pictured\":{\"name\":\"a\",\"seconds\":9}}]", true, Wanted {}) == ["measure measure", "measure until-pictured", "turn 1 0 0", "measure report", "finish"]
+    }
+}
+priv fn staged_window(text: str) -> Vec<str> needs { app.agent.Outside } {
+    let place = app.agent.Place { kind: .Window, session: "script", out: "out", is_own_data: true }
+    let script = Script.read(text) catch { refused => return [refused.why.clone()] }
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let ended = provide { Staged(place, 2, log), Noted(log) } { try played_over(script, Wanted {}, Faults.none()) }
+    let all = Mutex.into_inner(move log)
+    if ended is .Err(refused) { all.push(refused.why.clone()) }
+    all
+}
+test "a windowed loss waits for the graphics device without flushing the next input" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let losses = staged_window("[{\"app\":{\"Go\":\"Map\"}},\"device-lost\",\"device-lost\"]")
+        assert losses == ["lose card", "turn 0 0 0", "lose card", "turn 0 0 0", "lose card", "lose card", "turn 1 0 0"]
+    }
+}
+test "a windowed script flushes waiting events on failure and requests redraws for until" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let failed = staged_window("[{\"app\":{\"Go\":\"Map\"}},{\"draw\":false}]")
+        assert failed == ["turn 1 0 0", DRAWS_ALWAYS]
+        let waited = staged_window("[{\"until\":{\"label\":\"Stop\",\"frames\":2}}]")
+        assert waited.contains("redraw")
+    }
+}
+
+/// Yields once on `Settle` and once on `until-pictured` so the script must continue across map rounds.
+priv layer SettlingOnce(own: app.agent.Place, log: view Mutex<Vec<str>>): app.agent.Frames {
+    let settles: Mutex<u64> = Mutex.new<u64>(0)
+    let pictured: Mutex<u64> = Mutex.new<u64>(0)
+    fn place() -> app.agent.Place { own.clone() }
+    fn turn(move turn: app.agent.Turn) -> app.agent.Seen fails { agent.Failure } {
+        let seen = app.agent.bare(800, 600)
+        for act in turn.acts {
+            log.with { mut all => all.push(act_name(act)) }
+            if act is .Settle {
+                let n: u64 = settles.with { mut count => { count += 1; count } }
+                if n == 1 { seen.is_settling = true }
+            } else if act is .Measure { name, .. } && name == "until-pictured" {
+                let n: u64 = pictured.with { mut count => { count += 1; count } }
+                if n == 1 { seen.is_settling = true }
+            }
+        }
+        seen
+    }
+    fn shoot(_shoot: app.agent.Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { (content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 255] }, 1.0f32) }
+    fn resize(_size: agent.sessions.Size, _scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(_within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+
+test "settle keeps going while the app says it is still settling" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let place = app.agent.Place { kind: .Script, session: "script", out: "out", is_own_data: true }
+        let script = Script.read("[\"settle\"]")?
+        let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+        let ended = provide { SettlingOnce(place, log), Noted(log) } { try played_over(script, Wanted {}, Faults.none()) }
+        let all = Mutex.into_inner(move log)
+        assert ended is .Ok(_) && all == ["settle", "settle", "finish"]
+    }
+}

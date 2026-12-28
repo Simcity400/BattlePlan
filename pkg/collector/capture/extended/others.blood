@@ -1,0 +1,51 @@
+/// The tables of whoever has no job of his own: K7, who is one job alone, the looks of the countries, which need two jobs, and the market, which has told behind the gate.
+namespace collector.capture.extended
+
+/// How many countries the reserved country knows something of stands with its looks, also in the hours in which the knowledge itself isn't told.
+fn hand_intel(move told: collector.intel.Tables, mut hour: collector.spool.Hour, mut neighbours: collector.combat.countries.Neighbours) {
+    let collector.intel.Tables { capitulation, subjects, autonomy, agencies, agency_upgrades, agency_buffers, operatives, captured_operatives, operative_missions, strategic_operatives, propaganda, cryptology, networks, network_summaries, network_auxiliaries, operations, operation_assignments, operation_tokens, operation_completions, country_intel, intel_contributions, intel_sources, incoming_actions, relation_opinions, relation_tuples, script_flags, script_variables, script_variable_names, script_variable_values, country_intel_sample } = move told
+    hour.tell(.Capitulation, move capitulation, { move rows => .Capitulation(rows) })
+    hour.tell(.Subjects, move subjects, { move rows => .Subjects(rows) })
+    hour.tell(.Autonomy, move autonomy, { move rows => .Autonomy(rows) })
+    hour.tell(.IntelligenceAgencies, move agencies, { move rows => .IntelligenceAgencies(rows) })
+    hour.tell(.AgencyUpgradeLevels, move agency_upgrades, { move rows => .AgencyUpgradeLevels(rows) })
+    hour.tell(.AgencyOperationBuffers, move agency_buffers, { move rows => .AgencyOperationBuffers(rows) })
+    hour.tell(.OperativeMemberships, move operatives, { move rows => .OperativeMemberships(rows) })
+    hour.tell(.CapturedOperativeReferences, move captured_operatives, { move rows => .CapturedOperativeReferences(rows) })
+    hour.tell(.OperativeMissions, move operative_missions, { move rows => .OperativeMissions(rows) })
+    hour.tell(.StrategicOperatives, move strategic_operatives, { move rows => .StrategicOperatives(rows) })
+    hour.tell(.PropagandaEfforts, move propaganda, { move rows => .PropagandaEfforts(rows) })
+    hour.tell(.Cryptology, move cryptology, { move rows => .Cryptology(rows) })
+    hour.tell(.IntelNetworks, move networks, { move rows => .IntelNetworks(rows) })
+    hour.tell(.IntelNetworkSummaries, move network_summaries, { move rows => .IntelNetworkSummaries(rows) })
+    hour.tell(.IntelNetworkAuxiliaries, move network_auxiliaries, { move rows => .IntelNetworkAuxiliaries(rows) })
+    hour.tell(.Operations, move operations, { move rows => .Operations(rows) })
+    hour.tell(.OperationAssignments, move operation_assignments, { move rows => .OperationAssignments(rows) })
+    hour.tell(.OperationTokens, move operation_tokens, { move rows => .OperationTokens(rows) })
+    hour.tell(.OperationCompletions, move operation_completions, { move rows => .OperationCompletions(rows) })
+    hour.tell(.CountryIntel, move country_intel, { move rows => .CountryIntel(rows) })
+    hour.tell(.IntelContributions, move intel_contributions, { move rows => .IntelContributions(rows) })
+    hour.tell(.IntelSources, move intel_sources, { move rows => .IntelSources(rows) })
+    hour.tell(.IncomingDiplomaticActions, move incoming_actions, { move rows => .IncomingDiplomaticActions(rows) })
+    hour.tell(.RelationOpinions, move relation_opinions, { move rows => .RelationOpinions(rows) })
+    hour.tell(.RelationTuples, move relation_tuples, { move rows => .RelationTuples(rows) })
+    hour.tell(.ScriptFlags, move script_flags, { move rows => .ScriptFlags(rows) })
+    hour.tell(.ScriptVariables, move script_variables, { move rows => .ScriptVariables(rows) })
+    hour.tell(.ScriptVariableNames, move script_variable_names, { move rows => .ScriptVariableNames(rows) })
+    hour.tell(.ScriptVariableValues, move script_variable_values, { move rows => .ScriptVariableValues(rows) })
+    neighbours.country_intel = country_intel_sample
+}
+fn hand_looks(move told: collector.combat.countries.Tables, mut hour: collector.spool.Hour) {
+    let collector.combat.countries.Tables { appearance, reserved, counters, civil_wars } = move told
+    hour.tell(.CountryAppearance, move appearance, { move rows => .CountryAppearance(rows) })
+    hour.tell(.ReservedCountryNaming, move reserved, { move rows => .ReservedCountryNaming(rows) })
+    hour.tell(.CountryCounterInputs, move counters, { move rows => .CountryCounterInputs(rows) })
+    hour.tell(.CountryCivilWars, move civil_wars, { move rows => .CountryCivilWars(rows) })
+}
+fn hand_market(move told: collector.observe.events.market.Tables, mut hour: collector.spool.Hour) {
+    let collector.observe.events.market.Tables { countries, contracts, agreements, events } = move told
+    hour.tell(.CountryMarket, move countries, { move rows => .CountryMarket(rows) })
+    hour.tell(.MarketContractTerms, move contracts, { move rows => .MarketContractTerms(rows) })
+    hour.tell(.LendLeaseAgreements, move agreements, { move rows => .LendLeaseAgreements(rows) })
+    hour.tell(.MarketEvents, move events, { move rows => .MarketEvents(rows) })
+}

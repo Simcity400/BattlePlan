@@ -1,0 +1,212 @@
+/// Frames of every kind that once broke a packer, each read by all three: ours, the C library and the standard library's.
+namespace parity_zstd
+
+/// Sizes at which a packer changes its tables, its tree or its header, and those beside them.
+const BORDERS: [u64; 22] = [0, 7, 8, 15, 16, 31, 48, 63, 64, 128, 256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 131_088, 262_144]
+
+/// Gaps between the changed bytes of two states of a table, and how many of each: they leave the widest holes in the description of
+/// match lengths.
+const GAPS: [[u64; 6]; 8] = [[5, 219, 7, 290, 32_771, 3], [4, 35, 8, 50, 65_539, 1], [4, 1305, 7, 1, 65_539, 1], [5, 4, 6, 1190, 65_539, 1], [6, 2, 7, 3, 16_387, 7], [5, 1024, 7, 41, 32_771, 1], [7, 40, 9, 300, 32_771, 3], [4, 2, 5, 1420, 16_387, 1]]
+
+struct Maker { random: std.rand.Rng, real: Vec<Vec<u8>> }
+
+priv fn Maker.size(mut m: Maker) -> u64 {
+    match m.random.below(8) {
+        0 | 1 | 2 => m.random.below(300)
+        3 | 4 => m.random.below(5_000)
+        5 => (BORDERS[m.random.below(17)] + m.random.below(5)).saturating_sub(2)
+        6 => m.random.below(40_000)
+        _ => if m.random.below(12) == 0 { (BORDERS[17 + m.random.below(5)] + m.random.below(5)) - 2 } else { m.random.below(1_500) }
+    }
+}
+
+/// The kind and the bytes.
+fn Maker.piece(mut m: Maker) -> (u64, Vec<u8>) {
+    let size = m.size()
+    let kind = m.random.below(9)
+    let out: Vec<u8> = Vec.with_capacity(size + 64)
+    match kind {
+        0 => { for _ in 0..size { out.push(m.random.next().to_u8()) } }
+        1 => { let one = m.random.next().to_u8(); for _ in 0..size { out.push(one) } }
+        2 => {
+            // few symbols, skewed
+            let few = 1 + m.random.below(40)
+            for _ in 0..size { out.push((std.num.min(m.random.below(few), m.random.below(few)) * 17).to_u8()) }
+        }
+        3 => {
+            // rows that count up
+            let (width, step) = (1 + m.random.below(40), m.random.below(5))
+            while out.len() < size { let row = out.len() / width; for i in 0..width { out.push((i * 37 + (if i % 7 == 0 { row * step } else { 0 }) + (if m.random.below(60) == 0 { 1 } else { 0 })).to_u8()) } }
+        }
+        4 => {
+            // a table and its next state
+            let long = 60 + m.random.below(2_500)
+            for _ in 0..long { out.push(m.random.next().to_u8()) }
+            let row = GAPS[m.random.below(8)]
+            // One in twenty has the very long match, for they take a hundred times as long.
+            let whole = m.random.below(20) == 0
+            for pair in 0..3u64 {
+                if pair == 2 && !whole { continue }
+                let count = if whole { row[pair * 2 + 1] } else { m.random.below(std.num.min(row[pair * 2 + 1], 40) + 1) }
+                for _ in 0..count {
+                    for _ in 0..row[pair * 2] + (if m.random.below(4) == 0 { m.random.below(4) } else { 0 }) { out.push(out[out.len() - long]) }
+                    out.push(out[out.len() - long] ^ (1 + m.random.below(255)).to_u8())
+                }
+            }
+            return (kind, out)
+        }
+        5 | 6 => {
+            // patchwork of noise, runs and copies from anywhere
+            while out.len() < size {
+                let count = 1 + m.random.below(if m.random.below(4) == 0 { 3_000 } else { 60 })
+                match m.random.below(4) {
+                    0 => { for _ in 0..count { out.push(m.random.next().to_u8()) } }
+                    1 => { let one = m.random.next().to_u8(); for _ in 0..count { out.push(one) } }
+                    _ => if out.len() > 0 { let back = 1 + m.random.below(std.num.min(out.len(), if m.random.below(2) == 0 { 40 } else { out.len() })); for _ in 0..count { out.push(out[out.len() - back]) } }
+                }
+            }
+        }
+        7 => {
+            // two skews that each want their own tree, then noise
+            let (first, second) = (m.random.below(size + 1), m.random.below(size + 1))
+            for i in 0..size { let (a, b) = (m.random.next().to_u8(), m.random.next().to_u8()); out.push(if i < first { a | b } else if i < first + second { a & b } else { a }) }
+        }
+        _ => {
+            // a stretch of what the recorder really packed, with some bytes changed
+            if m.real.is_empty() { return (kind, out) }
+            let from = m.random.below(m.real.len())
+            let held = m.real[from].len()
+            let at = if held > size { m.random.below(held - size) } else { 0 }
+            out.push_bytes(m.real[from][at..std.num.min(held, at + size)])
+            for _ in 0..m.random.below(6) { if !out.is_empty() { let spot = m.random.below(out.len()); out[spot] = m.random.next().to_u8() } }
+        }
+    }
+    out.truncate(size)
+    (kind, out)
+}
+
+const LEVELS: [i32; 8] = [-3, -1, 1, 3, 6, 12, 17, 19]
+const EFFORTS: [codec.zstd.Effort; 8] = [.Fastest, .Fast, .Light, .Packet, .Live, .Settled, .Shard, .Tight]
+
+/// `rounds` pieces packed at all eight efforts, read by all three; the C library's own frame of the same piece read by ours; and
+/// broken copies of both, which ours answers as C does or refuses.
+fn made(seed: u64, rounds: u64, sources: [str]) -> str needs { std.sys.Fs, Library, codec.zstd.Library } fails { Failed } {
+    let m = Maker { random: std.rand.seeded(seed), real: [] }
+    for path in sources { for one in given_in(path, 40)? { m.real.push(one.bytes.clone()) } }
+    let packers = [codec.zstd.Packer.new(effort) for effort in EFFORTS]
+    let theirs: Vec<CPacker> = Vec.new_linear()
+    defer theirs.drain_with { move packer => packer.close() }
+    for level in LEVELS { theirs.push_linear(CPacker.open(Level { level, window_log: 0, long_distance: false, tells_length: level % 2 == 0 }) catch { CRefused { why } => fail Failed { why } }) }
+    let unpacker = CUnpacker.open()
+    defer unpacker.close()
+    let ours = codec.zstd.Unpacker.new()
+    let (frames, damaged, refused, both) = (0u64, 0u64, 0u64, 0u64)
+    let (small, large) = (0u64, 0u64)
+    for round in 0..rounds {
+        let (kind, raw) = m.piece()
+        let start = if m.random.below(6) == 0 { m.random.below(raw.len() + 1) } else { 0 }
+        let what = "seed $seed, round $round, kind $kind, ${raw.len()} bytes from $start"
+        let want = raw[start..]
+        let back = Vec.zeroed_u8(want.len() + 40)
+        for i in 0..8u64 {
+            // The dear efforts take every fourth long piece.
+            if i > 5 && raw.len() > 20_000 && round % 4 != 0 { continue }
+            let stored: Vec<u8> = []
+            let _ = packers[i].pack_on(raw, start, mut stored) { => true } catch { codec.zstd.Refused { why } => fail Failed { why: "$what, effort $i: $why" } }
+            {
+                let target = back.slice_mut(0, want.len())
+                let got = try { if start > 0 { unpacker.unpack_on(raw[..start], stored, mut target)? } else { unpacker.unpack(stored, mut target)? } }
+                if !(got is .Ok(length) && length == want.len()) || back[..want.len()] != want { fail Failed { why: "$what, effort $i: the C library reads something else" } }
+            }
+            if start == 0 {
+                let read = try std.compress.zstd.decompress(stored, raw.len())
+                if !(read is .Ok(bytes) && bytes == raw) { fail Failed { why: "$what, effort $i: the standard library reads something else" } }
+            }
+            frames += 1
+            small += want.len()
+            large += stored.len()
+            if round % 8 == i { check_damage(mut m, raw[..start], want, stored, mut back, mut ours, mut unpacker, mut damaged, mut refused, mut both, what)? }
+        }
+        let i = m.random.below(6)
+        let stored: Vec<u8> = []
+        let packed = try { if start > 0 { let _ = theirs[i].pack_on(raw[..start], want, mut stored) { => true }? } else { theirs[i].pack(raw, mut stored)? } }
+        if packed is .Err(CRefused { why }) { fail Failed { why } }
+        let target = back.slice_mut(0, want.len())
+        let got = try ours.unpack_on(raw[..start], stored, mut target)
+        if !(got is .Ok(length) && length == want.len()) || back[..want.len()] != want { fail Failed { why: "$what: ours reads the C library's frame of level ${LEVELS[i]} as something else" } }
+        frames += 1
+        check_damage(mut m, raw[..start], want, stored, mut back, mut ours, mut unpacker, mut damaged, mut refused, mut both, what)?
+    }
+    "seed $seed: $frames frames of $rounds pieces read alike by all ($small bytes in $large); $damaged damaged ones, $refused refused, $both read alike by ours and C\n"
+}
+
+/// A frame with bits turned, bytes put in or taken out, or its end gone. Whatever ours says of it must be what C says, or a refusal; it never
+/// writes behind its room, and the proof agrees with it.
+priv fn check_damage(mut m: Maker, base: [u8], want: [u8], stored: [u8], mut back: Vec<u8>, mut ours: codec.zstd.Unpacker, mut theirs: CUnpacker, mut damaged: u64, mut refused: u64, mut both: u64, what: str) needs { Library } fails { Failed } {
+    if stored.is_empty() { return }
+    let bad = stored.to_vec()
+    match m.random.below(5) {
+        0 => bad.truncate(m.random.below(stored.len()))
+        1 => { for _ in 0..1 + m.random.below(8) { let at = m.random.below(bad.len()); bad[at] = m.random.next().to_u8() } }
+        2 => { let at = m.random.below(std.num.min(bad.len(), 24)); bad[at] ^= 1u8 << m.random.below(8).to_u8() }
+        3 => { for _ in 0..1 + m.random.below(9) { bad.push(m.random.next().to_u8()) } }
+        _ => { let at = m.random.below(bad.len()); bad[at] ^= 1u8 << m.random.below(8).to_u8() }
+    }
+    damaged += 1
+    for i in want.len()..back.len() { back[i] = 0xa7 }
+    let target = back.slice_mut(0, want.len())
+    let got = try ours.unpack_on(base, bad, mut target)
+    for i in want.len()..back.len() { if back[i] != 0xa7 { fail Failed { why: "$what: a damaged frame was written past its room" } } }
+    let .Ok(length) = got else { refused += 1; return }
+    let said = back[..length].to_vec()
+    let room = codec.zstd.unpack.Room.new()
+    let proved = (try codec.zstd.unpack.prove(bad, base, want, mut room)).is_ok()
+    if proved != (said[..] == want) { fail Failed { why: "$what: the proof and the reader differ over a damaged frame" } }
+    let again = back.slice_mut(0, want.len())
+    let other = try { if base.is_empty() { theirs.unpack(bad, mut again)? } else { theirs.unpack_on(base, bad, mut again)? } }
+    if other is .Ok(count) {
+        both += 1
+        if count != length || back[..count] != said[..] { fail Failed { why: "$what: ours and C read a damaged frame differently" } }
+    }
+}
+
+/// Every zstd section of a recording read by all three and packed anew at the effort that suits its length, in shares on all threads.
+fn whole(path: str, part: u64, parts: u64, effort: codec.zstd.Effort) -> str needs { record.file.Reading, Library } fails { Failed } {
+    let told = try {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let theirs = CUnpacker.open()
+        defer theirs.close()
+        let packer = codec.zstd.Packer.new(effort)
+        let extents = container.extents(mut unpacker)?.filter { extent => extent.codec == .Zstd || extent.codec == .ZstdOn }
+        let (count, based, before, after, bytes) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        for at in 0..extents.len() {
+            if at % parts != part { continue }
+            let extent = extents[at]
+            let stored = container.stored(extent)?
+            let raw = container.section(extent, mut unpacker)?
+            let base: Vec<u8> = if extent.codec == .ZstdOn { container.section(record.file.base_of(extent, stored)?, mut unpacker)? } else { [] }
+            let frame = if extent.codec == .ZstdOn { stored[25..].to_vec() } else { stored.clone() }
+            let joined = base.clone()
+            joined.push_bytes(raw)
+            let mine: Vec<u8> = []
+            if (try packer.pack_on(joined, base.len(), mut mine) { => true }) is .Err(codec.zstd.Refused { why }) { fail record.file.damaged("section $at", why) }
+            let back = Vec.zeroed_u8(raw.len())
+            for turn in 0..2u64 {
+                let one = if turn == 0 { frame.view_of() } else { mine.view_of() }
+                let got = try { if base.is_empty() { theirs.unpack(one, mut back)? } else { theirs.unpack_on(base, one, mut back)? } }
+                if !(got is .Ok(length) && length == raw.len()) || back != raw { fail record.file.damaged("section $at", "C reads something else") }
+                if base.is_empty() && !((try std.compress.zstd.decompress(one, raw.len())) is .Ok(read) && read == raw) { fail record.file.damaged("section $at", "the standard library reads something else") }
+            }
+            count += 1
+            based += if base.is_empty() { 0 } else { 1 }
+            before += frame.len()
+            after += mine.len()
+            bytes += raw.len()
+        }
+        "$count sections, $based of them on another one, $bytes bytes: read alike by all; $before bytes before, $after packed anew\n"
+    }
+    match told { .Ok(text) => text.clone(), .Err(refused) => fail Failed { why: "$path: ${refused.text()}" } }
+}

@@ -1,0 +1,27 @@
+namespace collector.observe.changes.wings
+
+priv const COMMAND: u64 = 0x10000
+
+/// A command for wings, named by their references.
+priv fn ordered(references: [u64]) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(COMMAND + engine.air.AirWingReplacement.COMMAND_WINGS, 0x20000, references)
+    made.image()
+}
+
+test "a command tells of the wings that it names" {
+    let first = engine.parts.AirWing.TYPE.to_u64() | 5 << 32
+    let second = engine.parts.AirWing.TYPE.to_u64() | 9 << 32
+    provide { collector.timing.Marking, collector.slots.Native } {
+        let look = collector.observe.changes.begin([WING_PLACES, WING_POOLS])
+        let since = look
+        // The parts of a wing are told apart, and none of them is its aircraft.
+        let call = collector.observe.changes.call_of(.WingRaidReference, [0x5000])
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { assert wing_raid_reference_before(mut call) }
+        assert WING_PLACES.is_same(training_of(0x5000), since) && WING_PLACES.is_same(coverage_of(0x5000), since) && !WING_PLACES.is_same(raid_of(0x5000), since)
+        assert WING_POOLS.is_same(pool_of(0x5000), since)
+        collector.observe.changes.end([WING_PLACES, WING_POOLS])
+        for (references, is_whole) in [([first, 0, second], true), ([first, 0, 7], false)] { provide { engine.memory.Memory.Recorded(ordered(references)) } { assert touch_listed(COMMAND) == is_whole } }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { assert !touch_listed(COMMAND) }
+    }
+}

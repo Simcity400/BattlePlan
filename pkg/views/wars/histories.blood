@@ -1,0 +1,89 @@
+/// What the timelines of factions and of wars have in common: the hours that are shown, and who stood in a slot while a span held.
+namespace views.wars
+
+/// The first hour of the line, or of the live window. Nobody tells a view where its line begins, so it is the earliest hour of which anything
+/// is known: that somebody held a slot, that something was so in the history, or that it could not be told.
+fn first_shown(options: views.shared.Options, on: views.shared.Ground, history: facts.kit.Spans) -> i32 {
+    let first = on.hour()
+    let tenures = on.tenures.list()
+    if !tenures.is_empty() { first = std.num.min(first, tenures[0].first) }
+    if !history.spans.is_empty() { first = std.num.min(first, history.spans[0].start) }
+    if !history.gaps.is_empty() { first = std.num.min(first, history.gaps[0].first) }
+    if views.shared.trailing_hours(options) is .Some(hours) { std.num.max(first.to_i64(), on.hour().to_i64() - hours.to_i64() + 1).to_i32() } else { first }
+}
+/// The spans that reach into the shown hours, by first hour, key and id. What began before them is only known to have held by then.
+fn shown_from(spans: [facts.kit.Span], first: i32) -> Vec<facts.kit.Span> {
+    let shown: Vec<facts.kit.Span> = [if span.start < first { facts.kit.Span { start: first, held_before: true, ..span } } else { span } for span in spans if (span.end ?? std.i32.MAX) >= first]
+    shown.sort_by_key { span => (span.start, (span.key, span.id)) }
+    shown
+}
+/// The gaps of a history from an hour on.
+fn gaps_from(spans: facts.kit.Spans, first: i32) -> Vec<widget.chart.DarkSpan> {
+    let gaps: Vec<widget.chart.DarkSpan> = []
+    for gap in views.shared.history_gaps(spans) {
+        if (gap.last ?? std.i32.MAX) < first { continue }
+        gaps.push(widget.chart.DarkSpan { first: std.num.max(gap.first, first), ..gap.clone() })
+    }
+    gaps
+}
+/// The last hour of a span that is known by now.
+fn known_end(end: Option<i32>, start: i32, hour: i32) -> i32 { std.num.max(end ?? hour, start) }
+
+/// Several spans as one stretch of time.
+@derive(Copy)
+struct Reach { first: i32, last: i32, is_ongoing: bool, held_before: bool, unseen: bool }
+fn reach_of(spans: [facts.kit.Span], hour: i32) -> Reach {
+    let own = Reach { first: std.i32.MAX, last: std.i32.MIN, is_ongoing: false, held_before: true, unseen: true }
+    for span in spans {
+        own.first = std.num.min(own.first, span.start)
+        own.last = std.num.max(own.last, known_end(span.end, span.start, hour))
+        if span.end is .None { own.is_ongoing = true }
+    }
+    // It was there before, or nobody saw it end, only if that is so of all that it begins or ends with.
+    for span in spans {
+        if span.start == own.first && !span.held_before { own.held_before = false }
+        if known_end(span.end, span.start, hour) == own.last && !span.unseen { own.unseen = false }
+    }
+    if own.is_ongoing { own.unseen = false }
+    own
+}
+
+/// The part of a span in which one country had the slot.
+@derive(Copy)
+struct HeldRun { start: i32, end: Option<i32>, id: i64, held_before: bool, unseen: bool }
+/// A country in a lane of its own. `key`: `c:GER` for a country of the line, `s:1` for a slot that nobody or more than one held.
+struct LaneMember { key: str, country: Option<u32>, slot: u32, first: i32, who: views.shared.Who, runs: Vec<HeldRun> }
+fn LaneMember.is_ongoing(member: LaneMember) -> bool { member.runs.any({ run => run.end is .None }) }
+/// Puts a span to the countries that held its slot while it held. A country has one lane, whatever slots it was in.
+fn add_span(mut members: Vec<LaneMember>, options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, slot: u32, span: facts.kit.Span) needs { facts.kit.Content } {
+    let last = known_end(span.end, span.start, on.hour())
+    let stretches: Vec<views.shared.HolderSpan> = if tenancy.refused is .Some(_) { [views.shared.HolderSpan { first: span.start, last, by: .Nobody }] } else { tenancy.spans(slot, span.start, last) }
+    for at in 0..stretches.len() {
+        let own = stretches[at]
+        let country: Option<u32> = if own.by is .One(place) { .Some(place) } else { .None }
+        let key: str = if country is .Some(place) { "c:${tenancy.countries[place.to_u64()].id}" } else { "s:$slot" }
+        let is_last = at + 1 == stretches.len()
+        let run = HeldRun { start: own.first, end: if is_last { span.end } else { .Some(own.last) }, id: span.id, held_before: at == 0 && span.held_before, unseen: is_last && span.unseen }
+        let place = members.find_index({ member => member.key == key }) ?? members.len()
+        if place == members.len() {
+            let who = if country is .Some(of) { tenancy.countries[of.to_u64()].who.painted(options, tenancy.countries[of.to_u64()].key) } else { views.shared.who_held(on, slot, own.first) }
+            members.push(LaneMember { key, country, slot, first: own.first, who, runs: [] })
+        }
+        members[place].first = std.num.min(members[place].first, own.first)
+        members[place].runs.push(run)
+    }
+}
+/// The countries of the line that some tags mean.
+fn countries_meant(tags: [str], tenancy: views.shared.Tenancy) -> Vec<u32> {
+    let places: Vec<u32> = []
+    for tag in tags { for country in tenancy.countries_of(tag) { places.push(country) } }
+    places
+}
+/// Hours as a run of a lane. A single hour is an event.
+fn run_between(lane: str, id: str, start: i32, end: Option<i32>, held_before: bool, unseen: bool) -> widget.timeline.Run {
+    let last: Option<i32> = if end is .Some(own) { .Some(std.num.max(own, start)) } else { .None }
+    widget.timeline.Run {
+        lane: value.RowKey.of(lane), id: id.clone(), start, end: last, shape: if last == .Some(start) { .Event } else { .Bar }
+        since: if held_before { .HeldBefore } else { .Seen }, until: if unseen { .Unseen } else { .Seen }
+    }
+}

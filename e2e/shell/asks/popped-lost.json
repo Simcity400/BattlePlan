@@ -1,0 +1,14 @@
+{
+ "about": "A popped-out map stays open however often the graphics device is lost",
+ "from": ["acceptance.rs a_popped_out_map_stays_open_when_the_graphics_device_is_lost"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"for": "driver", "in": "$([{}, {'WGPU_BACKEND': 'dx12'}] if windows else [{}])", "do": [
+    {"fresh": "$('lost' + str(len(driver)))"},
+    {"play": [2, {"app": {"Open": "$(campaign)"}}, {"until": {"label": "Play From Start", "frames": 600}}, [{"app": {"Go": "Map"}}], 10, {"app": {"PopOut": "Open"}}, 120, {"snapshot": "before"}, {"app": {"Playback": "Toggle"}}, 6, "device-lost", 6, "device-lost", 6, "device-lost", 6, "device-lost", 6, "device-lost", 60, {"snapshot": "after"}, {"app": {"Leave": "Close"}}, 2], "window": true, "size": "640x400", "env": "$(driver)",
+     "so": [
+      "before.app.popout.state == 'open' and after.app.popout.state == 'open'",
+      "after.frames.deviceLosses == before.frames.deviceLosses + 5"]}]}
+ ]
+}

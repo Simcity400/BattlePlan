@@ -1,0 +1,319 @@
+/// How well task forces see each other. All of it follows from the setup and from who commands in an hour, never from the dice, so a
+/// trial works it out once for all its battles.
+namespace simulator.battle
+
+/// A task force that is wholly spotted, and how dark an hour is that counts as night.
+const FULLY_SPOTTED: i64 = 10_000_000
+const NIGHT_FROM: i64 = 80_000
+
+@derive(Copy, Eq, Default)
+struct Levels { surface: i64, submarine: i64 }
+
+/// A task force as far as its ships decide, whatever orders it sails under.
+struct Band {
+    /// Places in the list of its side.
+    ships: Span
+    country: u32
+    only_submarines: bool
+    mission: Mission
+    risk: u64
+    posture: Posture
+    /// Dares to fight at all, and is out at sea.
+    eager: bool, at_sea: bool
+    /// Whole enough to join others.
+    repaired: bool
+    supply: i64, efficiency: i64
+    hours_away: i32
+    /// The hours a strike force needs to get there; all others are there already.
+    travel: i32
+    /// What an average ship sees, planes on carriers included, and what she shows, both without the bonuses of command.
+    eyes: Levels
+    shown: Levels
+    slowest: i64
+    /// What fuel and terrain change about the speed.
+    speed_bonus: i64
+    might: Might
+    /// Who is sent first.
+    weight: i64
+    /// How many of her ships are there when a battle begins, and how likely each of them is among those.
+    at_start: u64
+    line: Vec<i64>
+}
+fn Band.count(band: Band) -> u64 { band.ships.end - band.ships.start }
+
+@overflow(wrap)
+fn Band.new(rules: Rules, force: Force, station: Station) -> Band {
+    let hunting = rules.hunting
+    let (fill, planes_surface, planes_submarine): (i64, i64, i64) = (0, 0, 0)
+    for hangar in station.hangars {
+        fill += within(hangar.fill, 0, SCALE)
+        planes_surface += hangar.surface_detection
+        planes_submarine += hangar.submarine_detection
+    }
+    let (sees, shows): (Levels, Levels) = (Levels.default(), Levels.default())
+    let might = Might.default()
+    let (slowest, weight): (i64, i64) = (0, 0)
+    let only_submarines = true
+    let line: Vec<i64> = Vec.with_capacity(station.ships.end - station.ships.start)
+    for at in station.ships.start..station.ships.end {
+        let ship = force.ships[at]
+        let stats = condition(ship, force.builds)
+        let sum = Bonuses.from(ship.factors)
+        sees.surface += stats.surface_detection
+        sees.submarine += stats.submarine_detection
+        shows.surface += stats.surface_visibility
+        shows.submarine += stats.submarine_visibility
+        if stats.speed < slowest || slowest == 0 { slowest = stats.speed }
+        if ship.role != .Submarine { only_submarines = false }
+
+        let full_strength = high(stats.strength, 100)
+        let full_organisation = most_organisation(ship.role, stats, sum)
+        let strength = scaled(full_strength, ship.strength_ratio)
+        let organisation = scaled(full_organisation, ship.organisation_ratio)
+        let own = Might.of_ship(rules, ship.role, stats, sum.of(.TorpedoCooldown))
+        might.add(Might { strength, full_strength, organisation, full_organisation, ..own })
+        weight += ratio(scaled(organisation + SCALE, strength), 10 * SCALE)
+
+        let (surface, submarine): (i64, i64) = (0, 0)
+        for hangar in station.hangars {
+            if hangar.ship != at - station.ships.start { continue }
+            let own_fill = within(hangar.fill, 0, SCALE)
+            surface += scaled(own_fill, hangar.surface_detection)
+            submarine += scaled(own_fill, hangar.submarine_detection)
+        }
+        let factor = sum.of(.Detection) + SCALE
+        surface = high(scaled(factor, stats.surface_detection) + surface, 0)
+        submarine = high(scaled(factor + sum.of(.SubmarineDetection), stats.submarine_detection) + submarine, 0)
+        line.push(surface + submarine + 1_000)
+    }
+    let count = station.ships.end - station.ships.start
+    let risk = std.arena.Ordinal.index(station.risk)
+    let on_mission = station.posture == .OnMission
+    let repair = if station.posture == .ReturningForRepair { hunting.repair_visibility } else { SCALE }
+    let fuel = if count > 0 { force.ships[station.ships.start].fuel } else { SCALE }
+    let empty = if fuel < SCALE { scaled(SCALE - fuel, rules.no_fuel_speed) } else { 0 }
+    let priority = std.arena.Ordinal.index(station.repair_priority)
+    let levels = hunting.least_repair
+    let least = if levels.is_empty() { 0 } else if priority < levels.len() { levels[priority] } else { levels[levels.len() - 1] }
+    let whole = if might.full_strength > 0 { ratio(might.strength, might.full_strength) } else { 0 }
+    Band {
+        ships: station.ships, country: if count > 0 { force.ships[station.ships.start].country } else { 0 }, only_submarines
+        mission: station.mission, risk, posture: station.posture
+        eager: count > 0 && on_mission && rules.risk_values[risk] > 0, at_sea: count > 0 && (station.mission != .StrikeForce || !on_mission)
+        repaired: least < whole, supply: station.supply, efficiency: station.efficiency, hours_away: station.hours_away
+        travel: if station.mission == .StrikeForce { std.num.max(station.hours_away, 0) } else { 0 }
+        eyes: Levels { surface: average(sees.surface, count) + scaled(fill, planes_surface), submarine: average(sees.submarine, count) + scaled(fill, planes_submarine) }
+        shown: Levels {
+            surface: scaled(scaled(average(shows.surface, count), hunting.visibility), repair)
+            submarine: scaled(scaled(average(shows.submarine, count), hunting.visibility), repair)
+        }
+        slowest, speed_bonus: station.terrain_speed + empty, might, weight, at_start: ships_at_start(rules, station), line: move line
+    }
+}
+@overflow(wrap)
+priv fn average(total: i64, count: u64) -> i64 { if count == 0 { 0 } else { ratio(total, count.to_i64() * SCALE) } }
+
+/// How many ships of a task force are there when the battle begins, at least one.
+@overflow(wrap)
+priv fn ships_at_start(rules: Rules, station: Station) -> u64 {
+    let count = station.ships.end - station.ships.start
+    if count == 0 { return 0 }
+    let hunting = rules.hunting
+    let spread = hunting.mission_spreads[std.arena.Ordinal.index(station.mission)] + scaled(SCALE - station.efficiency, hunting.efficiency_spread)
+    let share = scaled(SCALE - scaled(within(spread, 0, SCALE), hunting.spread_base), station.leader.of(.ShipsAtStart) + SCALE)
+    let present = count.to_i64() * share / SCALE
+    if present < 1 { 1 } else { std.num.min(present.to_u64(), count) }
+}
+
+/// The hours until the ships are there that were not there at the beginning.
+@overflow(wrap)
+fn Band.arrival_hours(band: Band, rules: Rules, orders: Factors) -> i32 {
+    let hunting = rules.hunting
+    let hours = hunting.join_hours.to_i64() * SCALE
+    if band.might.full_organisation > 0 {
+        let organised = within(ratio(band.might.organisation, band.might.full_organisation), 0, SCALE)
+        hours = scaled(scaled(0 - hunting.low_organisation_delay, organised) + hunting.low_organisation_delay + SCALE, hours)
+    }
+    hours += scaled(SCALE - band.efficiency, hunting.efficiency_delay)
+    let coordination = scaled(orders.of(.Coordination), hunting.coordination_delay) + SCALE
+    fit(rounded(ratio(hours, coordination)), std.i32.MAX)
+}
+
+fn Band.sees(band: Band, factor: i64) -> Levels { Levels { surface: high(scaled(band.eyes.surface, factor), 0), submarine: high(scaled(band.eyes.submarine, factor), 0) } }
+@overflow(wrap)
+fn Band.shows(band: Band, orders: Factors) -> Levels {
+    let factor = orders.of(.Visibility) + SCALE
+    Levels { surface: high(scaled(band.shown.surface, factor), 0), submarine: high(scaled(band.shown.submarine, factor), 0) }
+}
+@overflow(wrap)
+priv fn Band.speed(band: Band, rules: Rules, orders: Factors) -> i64 {
+    scaled(scaled(high(orders.of(.Speed) + band.speed_bonus + SCALE, 10_000), band.slowest), rules.hunting.naval_speed)
+}
+
+/// What a task force sails under in an hour of the hunt.
+fn Station.guidance(station: Station, hour: i32) -> view Guidance from { station } { if station.rests > hour { station.resting } else { station.led } }
+
+/// What all task forces of a side see together in an hour.
+@overflow(wrap)
+fn watched(bands: [Band], stations: [Station], hour: i32) -> Levels {
+    let watch = Levels.default()
+    for at in 0..bands.len() {
+        if bands[at].posture != .OnMission { continue }
+        let seen = bands[at].sees(stations[at].guidance(hour).command.of(.Detection) + SCALE)
+        watch.surface += seen.surface
+        watch.submarine += seen.submarine
+    }
+    watch
+}
+
+/// 0 for nothing seen, nearer and nearer to 100,000 the more there is.
+@overflow(wrap)
+priv fn diminishing(value: i64) -> i64 { if value < 10 * SCALE { SCALE - ratio(SCALE, game.number.power(2 * SCALE, value)) } else { SCALE } }
+
+@overflow(wrap)
+priv fn seen_from_the_air(hunting: Hunting, planes: [SpottingPlanes], visible: Levels) -> i64 {
+    let each = ratio(SCALE, hunting.air_wing_size.to_i64() * SCALE)
+    let (surface, submarine): (i64, i64) = (0, 0)
+    for wing in planes {
+        let share = scaled(scaled(wing.planes.to_i64() * each, hunting.air_missions[std.arena.Ordinal.index(wing.mission)]), wing.efficiency)
+        surface += scaled(share, wing.surface_detection)
+        submarine += scaled(share, wing.submarine_detection)
+    }
+    // Times 1 for their reach, which is always whole; it wraps where the pull request's does.
+    let seen = scaled(scaled(submarine, visible.submarine) + scaled(surface, visible.surface), SCALE)
+    scaled(diminishing(scaled(seen, hunting.air_detection)), hunting.from_air)
+}
+
+/// How well a side sees a prey that shows so much, before anybody follows it. Whoever controls the region sees task forces better.
+@overflow(wrap)
+priv fn base_spotting(rules: Rules, weather_detection: i64, waters: Waters, watch: Levels, visible: Levels, task_force: bool) -> BaseSpotting {
+    let hunting = rules.hunting
+    let seen = scaled(scaled(visible.surface, watch.surface) + scaled(visible.submarine, watch.submarine), hunting.navy_detection)
+    let control: i64 = 0
+    if task_force && Waters.controls(waters.dominance) {
+        seen = scaled(seen, hunting.control_bonus + SCALE)
+        control = hunting.control_bonus * 100
+    }
+    let ships = scaled(diminishing(seen), hunting.from_navy)
+    let air = seen_from_the_air(hunting, waters.planes, visible)
+    let radar = scaled(within(waters.radar, 0, SCALE), hunting.from_radar)
+    let decryption = scaled(within(waters.decryption, -SCALE, SCALE), hunting.from_decryption)
+    let total = high(scaled(high(weather_detection + SCALE, 0), hunting.base + control + ships + air + radar + decryption), 0)
+    BaseSpotting { base: hunting.base, control, ships, air, radar, decryption, total }
+}
+
+/// What an hour of following brings, in parts and as a sum.
+@derive(Copy, Eq, Default)
+struct Pursuit { base: i64, surface: i64, submarine: i64, speed: i64, coordination_factor: i64, chance_factor: i64, total: i64 }
+/// The chance to find somebody in the first place: whether anybody looks at all, and whether they see.
+@derive(Copy, Eq)
+struct Chance { gate: i64, efficiency: i64, chance: i64 }
+@overflow(wrap)
+fn Chance.looks(chance: Chance, mut dice: Dice) -> bool {
+    let first = dice.roll()
+    if first * 100 > chance.gate { return false }
+    if chance.efficiency >= SCALE { return true }
+    let second = dice.roll()
+    second <= chance.efficiency
+}
+@overflow(wrap)
+fn Chance.sees(chance: Chance, mut dice: Dice) -> bool {
+    let rolled = dice.roll()
+    rolled * 100 <= chance.chance
+}
+
+/// Without `opening` nobody has to be found first.
+@derive(Copy, Eq)
+struct Spotting { base: BaseSpotting, hourly: Pursuit, opening: Option<Chance> }
+
+/// What the hunter's search is worth in this region.
+@overflow(wrap)
+priv fn search_factor(hunting: Hunting, waters: Waters, supply: i64) -> i64 {
+    let radar = scaled(within(waters.radar, 0, SCALE), hunting.search_radar)
+    let factor = (hunting.search_base + radar + scaled(waters.air_superiority, hunting.search_air)) * 1_000
+    if supply < SCALE { scaled(factor, supply) } else { factor }
+}
+priv fn evaded(hunting: Hunting, shown: i64, seen: i64) -> i64 { scaled(high(scaled(shown, seen), 0), hunting.evasion) }
+@overflow(wrap)
+priv fn part(value: i64) -> i64 { value * 100 / SCALE }
+
+/// The parts of a pursuit that hunter and prey decide together. `least` is the least progress there is.
+priv struct Trace { base: i64, surface: i64, submarine: i64, gap: i64, haste: i64, least: i64 }
+@overflow(wrap)
+priv fn Trace.pursuit(trace: Trace, rules: Rules, rivalries: Rivalries, orders: Factors, own: u32, rival: u32, darkness: i64) -> Pursuit {
+    let hunting = rules.hunting
+    let chase = if trace.gap < 0 { hunting.falling_behind } else { hunting.catching_up }
+    let speed = scaled(scaled(trace.gap, chase), trace.haste)
+    let coordination_factor = scaled(orders.of(.Coordination), hunting.coordination) + SCALE
+    let total = scaled(coordination_factor, trace.base + trace.surface + trace.submarine + speed)
+    let chance_factor = orders.of(.SpottingChance) + rivalries.of(own, rival).spotting + SCALE
+    let night_factor = if darkness > NIGHT_FROM { orders.of(.NightSpottingChance) + SCALE } else { SCALE }
+    if total > 0 { total = scaled(night_factor, scaled(chance_factor, total)) }
+    Pursuit {
+        base: trace.base, surface: trace.surface, submarine: trace.submarine, speed, coordination_factor, chance_factor: scaled(night_factor, chance_factor)
+        total: high(total, trace.least)
+    }
+}
+
+/// How the task force `hunter` of a side looks for the task force `prey` of the other. `watch` is what the hunter's side sees.
+@overflow(wrap)
+fn spot_force(rules: Rules, operation: Operation, side: u64, watch: Levels, hunter: Band, orders: Factors, prey: Band, its_orders: Factors, darkness: i64) -> Spotting {
+    let hunting = rules.hunting
+    let waters = operation.waters[side]
+    let visible = prey.shows(its_orders)
+    let base = base_spotting(rules, operation.weather_detection, waters, watch, visible, true)
+    let search = search_factor(hunting, waters, hunter.supply)
+    let factor = orders.of(.Detection) + SCALE
+    let eyes = hunter.sees(factor)
+    let shown = hunter.shows(orders)
+    let keen = scaled(eyes.submarine, orders.of(.SubmarineDetection) + SCALE)
+    let found = Levels { surface: high(scaled(visible.surface, scaled(search, eyes.surface)), 0), submarine: high(scaled(visible.submarine, scaled(search, keen)), 0) }
+    // The prey looks back with the hunter's factor, not with its own: so the pull request has it.
+    let theirs = prey.sees(factor)
+    let wary = scaled(its_orders.of(.SubmarineDetection) + SCALE, theirs.submarine)
+    let lost = Levels { surface: evaded(hunting, shown.surface, scaled(search, theirs.surface)), submarine: evaded(hunting, shown.submarine, scaled(search, wary)) }
+    let trace = Trace {
+        base: hunting.speed_base, surface: part(scaled(found.surface - lost.surface, hunting.surface))
+        submarine: part(scaled(found.submarine - lost.submarine, hunting.submarine)), gap: hunter.speed(rules, orders) - prey.speed(rules, its_orders)
+        haste: SCALE, least: hunting.least_progress
+    }
+    let hourly = trace.pursuit(rules, operation.plan.sides[side].rivalries, orders, hunter.country, prey.country, darkness)
+    let opening: Option<Chance> = .None
+    if prey.only_submarines {
+        let chance: i64 = -1
+        if hourly.total > 0 {
+            chance = scaled(hourly.total, hunting.submarine_speed_effect) + scaled(game.number.power(base.total, hunting.submarine_base_power), hunting.submarine_base_effect)
+        }
+        opening = .Some(Chance { gate: hunting.submarine_chance, efficiency: SCALE, chance })
+    }
+    Spotting { base, hourly, opening }
+}
+
+/// How a raider looks for convoys.
+@overflow(wrap)
+fn spot_convoys(rules: Rules, operation: Operation, side: u64, watch: Levels, hunter: Band, orders: Factors, convoys: Convoys, darkness: i64) -> Spotting {
+    let hunting = rules.hunting
+    let waters = operation.waters[side]
+    let base = base_spotting(rules, operation.weather_detection, waters, watch, Levels { surface: scaled(convoys.surface_visibility, hunting.visibility), submarine: 0 }, false)
+    let search = search_factor(hunting, waters, hunter.supply)
+    let eyes = hunter.sees(orders.of(.Detection) + SCALE)
+    let shown = hunter.shows(orders)
+    let sought = hunting.cargo[std.arena.Ordinal.index(convoys.cargo)]
+    let haste = scaled(sought.speed, hunting.surface)
+    let crowd = game.number.power(convoys.count.to_i64() * SCALE, hunting.convoy_count_power)
+    let visible = high(scaled(scaled(convoys.surface_visibility, hunting.visibility), crowd), 0)
+    let found = high(scaled(visible, scaled(search, eyes.surface)), 0)
+    let lost = Levels {
+        surface: evaded(hunting, shown.surface, convoys.surface_detection * hunting.search_base * 1_000 / SCALE)
+        submarine: evaded(hunting, shown.submarine, convoys.submarine_detection * hunting.search_base * 1_000 / SCALE)
+    }
+    let surface = scaled(found - lost.surface, haste)
+    let submarine = scaled(0 - lost.submarine, hunting.submarine)
+    let trace = Trace {
+        base: sought.speed_base, surface: part(surface), submarine: part(submarine + surface) - part(surface)
+        gap: hunter.speed(rules, orders) - scaled(convoys.speed, hunting.naval_speed), haste, least: std.i64.MIN
+    }
+    let hourly = trace.pursuit(rules, operation.plan.sides[side].rivalries, orders, hunter.country, convoys.country, darkness)
+    let chance = scaled(base.total, sought.base_effect) + scaled(hourly.total, sought.speed_effect)
+    Spotting { base, hourly, opening: .Some(Chance { gate: sought.chance, efficiency: hunter.efficiency, chance }) }
+}

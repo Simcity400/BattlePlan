@@ -1,0 +1,249 @@
+/// Where all stands in a turn: the scale and the theme it is drawn in, the bars around the page, the boxes of the page's widgets. Nothing here is made anew that is not another: a turn in which
+/// only the hour moves compares some numbers.
+namespace app.turn
+
+/// What `App.dress` was made for.
+@derive(Eq)
+struct DressedFor { changes: u64, system: app.pages.SystemLook, scale: f32 }
+
+/// The theme, the fonts, the scale and the user's own look, whenever one of them is another. 0.3 ms then, and everything on the screen is built anew; else some comparisons.
+fn App.restyle(mut a: App) needs { Drawing } {
+    let scale = a.shell.shape.scale * settings.choices.interface_zoom(a.state.interface_scale())
+    let now = DressedFor { changes: a.state.changes(), system: a.system, scale }
+    if a.dressed_at == .Some(now.clone()) { return }
+    let are_fonts_new = a.dressed_at is .None
+    a.dressed_at = .Some(now)
+    let own = a.drawn_settings()
+    if a.takes_dev_look() || !a.dress.fits(own, a.system, scale) {
+        let made = try app.pages.Dress.of(own, a.design, a.system, scale)
+        // No window has a scale that can't be drawn; what it says before it stands on a screen is passed over.
+        let .Ok(dress) = made else { return }
+        let is_new_scale = dress.scale != a.dress.scale
+        a.dress = dress
+        a.pill = draw.text.PillLook.of(a.dress.tokens)
+        a.ui.popped.dressed_at = .None
+        if is_new_scale { a.own.art.rescale(scale) }
+        a.are_ramps_new = true
+        a.is_ground_new = true
+        a.choice = a.own.text.choose(a.dress.families)
+        a.clock.is_due = true
+    } else if are_fonts_new {
+        a.choice = a.own.text.choose(a.dress.families)
+        a.clock.is_due = true
+    }
+    if a.dress.refused is .Some(why) { a.post(.Fact(app.bars.ABOUT_THEME), why, .BySender) } else { a.end_notice(.Fact(app.bars.ABOUT_THEME)) }
+    a.ask_grounds(own.theme())
+}
+/// The theme that is drawn: the one that is being edited, else the chosen one. A copy.
+fn App.shown_theme(a: App) -> settings.look.Theme { a.drawn_settings().theme() }
+/// Reads the pictures that the theme lies on, each once, and lets go of those that no theme shows any more.
+priv fn App.ask_grounds(mut a: App, theme: settings.look.Theme) needs { Drawing } {
+    let names = images_of(theme)
+    let before = a.asked.grounds.len()
+    keep_grounds(mut a.asked.grounds, names)
+    if a.asked.grounds.len() != before { a.is_ground_new = true }
+    if names.is_empty() { a.end_notice(.Fact(app.bars.ABOUT_BACKDROP)) }
+    let largest = a.largest_picture()
+    for name in names {
+        if a.asked.grounds_asked.contains(name) || has_ground(a.asked.grounds, name) { continue }
+        a.asked.grounds_asked.push(name.clone())
+        Errands.send(.Ground { image: name.clone(), largest })
+    }
+}
+
+/// The window in points, the interface's own scale in them.
+fn App.window_in_points(a: App) -> draw.marks.Rect { shrunk(draw.marks.Rect.from_size(0.0, 0.0, a.shell.shape.size.width.to_f32(), a.shell.shape.size.height.to_f32()), a.dress.scale) }
+/// How large the window is, for the state, which fits the scale of the interface to it: in points of the system, whole ones.
+fn App.tell_room(mut a: App) needs { Drawing } {
+    let size = a.shell.shape.size
+    let room: [u32; 2] = [(size.width.to_f32() / a.shell.shape.scale).floor().to_u32(), (size.height.to_f32() / a.shell.shape.scale).floor().to_u32()]
+    if room != a.state.room() { let _ = a.act(.Room(room)) }
+}
+
+/// Where a page is seen within `main`, the room that the bars leave: a gap below the header and above the window's lower edge, and beside the strip by which the window is made larger (Rust: `grid`, chrome.rs).
+fn page_view(main: draw.marks.Rect, gap: f32, edge: f32) -> draw.marks.Rect { draw.marks.Rect.of(main.x0, main.y0 + gap, (main.x1 - edge).max(main.x0), (main.y1 - gap).max(main.y0 + gap)) }
+/// How wide the page is laid out, rounded to whole points as in Rust `chrome_host.rs`.
+fn page_width(view_: draw.marks.Rect, gap: f32) -> u32 { (view_.width() - gap * 2.0).max(0.0).round().to_u32() }
+/// The page's boxes in this turn. Laid out only when the page, its width, the scale or a widget that is held are others; while a widget is held or glides, its box is moved in every turn.
+fn App.lay_page(mut a: App) needs { Drawing } {
+    let scale = a.dress.scale
+    let gap = a.state.page_room().metrics.gap
+    let view_ = page_view(a.ui.bars.page_area(), gap, a.dress.window_strip())
+    a.shell.page_seen = view_
+    let area = grown(view_, scale).rounded()
+    let width = page_width(view_, gap)
+    if width != a.said.laid.width || a.said.laid.changes is .None {
+        a.said.laid.width = width
+        let _ = a.act(.Width(width))
+    }
+    let lifted: Option<settings.pages.Cell> = if a.ui.edit.lifted() is .Some(held) && !held.page.is_empty() { .Some(held.cell) } else { .None }
+    let laid: view Laid = a.said.laid
+    if laid.changes != .Some(a.state.changes()) || laid.area != area || laid.scale != scale || laid.lifted != lifted {
+        let placements: Vec<settings.pages.Placement> = a.state.pages().placements().to_vec()
+        if lifted is .Some(_) && a.ui.edit.lifted() is .Some(held) { placements = held.page.clone() }
+        let arrangement = if lifted is .Some(_) { a.state.arranged(placements) } else { a.state.arrangement() }
+        let boxes = dash.page.boxes(arrangement, draw.marks.Point { x: area.x0 + gap * scale, y: area.y0 }, scale)
+        let rects: Vec<draw.marks.Rect> = []
+        for placement in placements {
+            rects.push(box_of(arrangement, boxes, placement.id))
+        }
+        let is_other_page = laid.page != a.state.pages().shown().text
+        a.said.laid.changes = .Some(a.state.changes())
+        a.said.laid.area = area
+        a.said.laid.scale = scale
+        a.said.laid.lifted = lifted
+        a.said.laid.page = a.state.pages().shown().text.clone()
+        a.said.laid.height = arrangement.height * scale
+        a.said.laid.placements = placements
+        a.said.laid.boxes = rects.clone()
+        a.said.laid.rects = rects
+        if is_other_page { a.said.laid.glides = [] }
+    }
+    a.glide_widgets()
+}
+/// While a page is laid out its widgets glide to where they go, and the one that is held follows the pointer.
+priv fn App.glide_widgets(mut a: App) needs { Drawing } {
+    a.said.laid.is_gliding = false
+    if !is_arranging(a.state) || is_adding(a.state) {
+        if !a.said.laid.glides.is_empty() {
+            a.said.laid.glides = []
+            a.said.laid.rects = a.said.laid.boxes.clone()
+        }
+        return
+    }
+    let held: Option<(settings.pages.PlacementId, draw.marks.Point, bool)> = if a.ui.edit.lifted() is .Some(own) { .Some((own.placement, own.by, own.is_resizing)) } else { .None }
+    let ids: Vec<settings.pages.PlacementId> = [own.id for own in a.said.laid.placements]
+    let glides = std.mem.replace(mut a.said.laid.glides, [])
+    let (rects, is_gliding) = step_glides(mut glides, ids, a.said.laid.boxes, held, a.dress.scale, a.clock.now, a.dress.tokens.motion.layout, a.dress.is_reduced)
+    a.said.laid.glides = glides
+    a.said.laid.rects = rects
+    a.said.laid.is_gliding = is_gliding
+}
+fn step_glides(
+    mut glides: Vec<Glide>, ids: [settings.pages.PlacementId], boxes: [draw.marks.Rect], held: Option<(settings.pages.PlacementId, draw.marks.Point, bool)>, scale: f32, now: f64, motion: draw.style.Motion, is_reduced: bool,
+) -> (Vec<draw.marks.Rect>, bool) needs { sys.maths.C64 } {
+    let is_gliding = false
+    let next: Vec<Glide> = []
+    let rects: Vec<draw.marks.Rect> = []
+    for i in 0..ids.len() {
+        let (id, target) = (ids[i], boxes[i])
+        let before = place_of_glide(glides, id)
+        let own = if before is .Some(at) { glides[at].clone() } else { Glide { id, from: target, to: target, drawn: target, since: now, held: .None } }
+        if held is .Some(hand) && hand.0 == id {
+            let origin = own.held ?? own.drawn
+            let (dx, dy) = (hand.1.x * scale, hand.1.y * scale)
+            own.held = .Some(origin)
+            own.is_raised = true
+            own.drawn = if hand.2 { draw.marks.Rect.of(origin.x0, origin.y0, (origin.x1 + dx).max(origin.x0 + 1.0), (origin.y1 + dy).max(origin.y0 + 1.0)).rounded() } else { origin.moved(dx, dy).rounded() }
+            own.to = target
+            is_gliding = true
+        } else {
+            let was_raised = if held is .Some(_) { false } else { own.held is .Some(_) || own.is_raised }
+            if own.held is .Some(_) || own.to != target { own = Glide { id, from: own.drawn, to: target, drawn: own.drawn, since: now, held: .None, is_raised: was_raised } } else { own.is_raised = was_raised }
+            let elapsed = (now - own.since).to_f32()
+            own.drawn = if is_reduced || elapsed >= motion.seconds() { target } else { between(own.from, target, motion.progress(elapsed)).rounded() }
+            if own.drawn == target { own.is_raised = false } else { is_gliding = true }
+        }
+        rects.push(own.drawn)
+        next.push(own)
+    }
+    glides = next
+    (rects, is_gliding)
+}
+priv fn keep_grounds(mut grounds: Vec<app.pages.GroundPicture>, names: Vec<str>) { grounds.retain({ held => names.contains(held.name) }) }
+priv fn has_ground(grounds: [app.pages.GroundPicture], name: str) -> bool { grounds.any({ held => held.name == name }) }
+priv fn box_of(arrangement: settings.pages.Arrangement, boxes: [draw.marks.Rect], id: settings.pages.PlacementId) -> draw.marks.Rect { if arrangement.widgets.find_index({ own => own.id == id }) is .Some(at) { boxes[at] } else { draw.marks.Rect {} } }
+priv fn place_of_glide(glides: [Glide], id: settings.pages.PlacementId) -> Option<u64> { glides.find_index({ own => own.id == id }) }
+priv fn between(from: draw.marks.Rect, to: draw.marks.Rect, share: f32) -> draw.marks.Rect {
+    draw.marks.Rect.of(from.x0 + (to.x0 - from.x0) * share, from.y0 + (to.y0 - from.y0) * share, from.x1 + (to.x1 - from.x1) * share, from.y1 + (to.y1 - from.y1) * share)
+}
+
+/// Hands the page what stands on it and scrolls it. Before its questions.
+fn App.show_page(mut a: App) needs { Drawing } {
+    let .Some(role) = a.state.campaigns().shown_role() else { return }
+    let laid: view Laid = a.said.laid
+    let expanded: Option<dash.page.Expanded> = .None
+    if !is_arranging(a.state) && a.ui.bars.expansion() is .Some(own) && is_among(laid.placements, own.placement) {
+        // It has all of the page but the gaps at both sides.
+        let edge = a.state.page_room().metrics.gap * laid.scale
+        expanded = .Some(dash.page.Expanded { placement: own.placement, grow: own.grow, others: own.others, is_leaving: own.is_leaving, full: draw.marks.Rect.of(laid.area.x0 + edge, laid.area.y0, laid.area.x1 - edge, laid.area.y1).rounded() })
+    }
+    let opened: Option<(settings.pages.PlacementId, widget.core.Control)> = .None
+    if a.state.frames().state() is .Open { placement, popover } { opened = .Some((placement, control_of(popover))) }
+    put_on_page(mut a.page, a.state, a.kinds, a.said, a.dress, a.design, a.drawings, role, expanded, opened)
+    let most = a.page.most_offset()
+    let gap = a.state.page_room().metrics.gap
+    let seen = shrunk(a.said.laid.area, a.dress.scale)
+    let bar_look = over_look(a.dress, a.design, a.drawings)
+    let has_page = if expanded is .Some(own) { !own.is_leaving } else { false }
+    let way: Option<ui.controls.Way> = if !has_page { app.bars.page_way(seen, a.said.laid.offset, most, gap, bar_look) } else { .None }
+    if way is .Some(own) {
+        let is_over = if a.ui.router.pointer() is .Some(at) { seen.contains(at) } else { false }
+        if a.ui.page_bar.turn(own, app.bars.page_bar_key(), a.ui.router, is_over, a.clock.dt, bar_look) is .Some(to) { a.ui.scrolls.jump(a.state.pages().shown(), to * a.dress.scale, most) }
+        if a.ui.page_bar.is_moving() { a.said.laid.is_gliding = true }
+    } else { a.ui.page_bar = ui.controls.Bar {} }
+    let (offset, is_gliding) = a.ui.scrolls.step(a.state.pages().shown(), a.clock.dt, most, a.dress.look(a.design, a.drawings, .Full))
+    a.page.scroll_to(offset)
+    a.said.laid.offset = offset
+    a.said.page_way = if way is .Some(_) { app.bars.page_way(seen, offset, most, gap, bar_look) } else { .None }
+    a.said.page_bar = if a.said.page_way is .Some(own) { .Some(app.bars.PageBar.of(a.ui.page_bar, own, bar_look)) } else { .None }
+    a.said.is_page_gliding = is_gliding
+}
+/// Apart from `show_page`, because the compiler takes a call with `mut a.page` in a function that has a closure as one that may change all of `a`.
+priv fn is_among(placements: [settings.pages.Placement], id: settings.pages.PlacementId) -> bool { placements.any({ placement => placement.id == id }) }
+/// Its parts one by one, so that the page is seen to be none of what it is lent.
+priv fn put_on_page(
+    mut page: dash.page.Page, state: settings.app.App, kinds: dash.kinds.Kinds, said: Said, dress: app.pages.Dress, design: draw.style.Design, drawings: draw.icons.Drawings, role: settings.campaigns.Role, expanded: Option<dash.page.Expanded>
+    opened: Option<(settings.pages.PlacementId, widget.core.Control)>,
+) {
+    let place = state.pages().place()
+    let laid: view Laid = said.laid
+    let shown = dash.page.Shown {
+        kinds, place, catalogue: state.pages().catalogue(), role, placements: laid.placements, rects: laid.rects, area: laid.area, height: laid.height, icons: state.settings().value().widget_icons, around: said.around
+        previews: said.shown_previews, expanded, opened, is_editing: is_arranging(state), expand_keys: said.expand_keys.clone(), map_widget: said.map_widget.clone(), held: carried(laid.glides)
+    }
+    page.show(shown, dress.look(design, drawings, .Full).cx)
+}
+/// The widget that the pointer carries now, or that is still gliding home after being let go.
+fn carried(glides: [Glide]) -> Option<settings.pages.PlacementId> {
+    if glides.find_index({ own => own.held is .Some(_) }) is .Some(at) { return .Some(glides[at].id) }
+    if glides.find_index({ own => own.is_raised }) is .Some(at) { .Some(glides[at].id) } else { .None }
+}
+priv fn control_of(popover: settings.app.Popover) -> widget.core.Control { match popover { .Settings => .Menu, .Countries => .Country, .Time => .Time, .View => .ViewMenu, .Measure => .Measure } }
+
+
+/// The boxes of the widgets for Edit Layout, and the lines between views that stand in one widget: in points of the window, where the page is scrolled to now.
+fn App.tell_spots(mut a: App) {
+    a.said.dividers.clear()
+    a.said.laid.spots.clear()
+    a.said.map_tile = .None
+    if !a.is_page_shown() { return }
+    let (scale, laid) = (a.dress.scale, a.said.laid.clone())
+    if a.page.map_spot() is .Some(spot) { a.said.map_tile = .Some(shrunk(spot.picture, scale)) }
+    let is_still = a.state.expanded() is .None
+    let least = a.dress.styles.view().frame.header_height
+    let (dividers, spots): (Vec<app.bars.Divider>, Vec<app.dialogs.Spot>) = ([], [])
+    for i in 0..laid.placements.len() {
+        let placement: view settings.pages.Placement = laid.placements[i]
+        if is_still && !placement.stack.is_empty() && dash.stack.lay(placement.stack, laid.rects[i].moved(0.0, -laid.offset), least) is .Some(views) {
+            let lines = views.dividers()
+            for at in 0..lines.len() { dividers.push(app.bars.Divider { owner: placement.id, at, from: draw.marks.Point { x: laid.rects[i].x0 / scale, y: lines[at] / scale }, width: laid.rects[i].width() / scale }) }
+        }
+    }
+    if is_arranging(a.state) {
+        let widgets = a.page.widgets()
+        for at in 0..widgets.len() {
+            if widgets[at].is_excluded || dash.stack.owner_of(widgets[at].placement) is .Some(_) { continue }
+            let controls: Vec<app.dialogs.SpotControl> = []
+            for popover in [settings.app.Popover.Settings, .Countries, .Time, .View, .Measure] {
+                let control = control_of(popover)
+                if a.page.place_of(at, control) is .Some(rect) {
+                    controls.push(app.dialogs.SpotControl { popover, rect: shrunk(rect, scale), shown: a.page.words_on(at, control).value ?? "" })
+                }
+            }
+            spots.push(app.dialogs.Spot { placement: widgets[at].placement, title: widgets[at].name.clone(), rect: shrunk(widgets[at].rect, scale), controls })
+        }
+    }
+    a.said.dividers = dividers
+    a.said.laid.spots = spots
+}

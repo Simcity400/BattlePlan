@@ -1,0 +1,178 @@
+/// The walk over a whole run, and hours by themselves held against it.
+namespace parity_marks_first
+
+/// What is known of some hours.
+struct Told { raids: map.raids.RaidMemory, straits: map.reads.moves.StraitVerdicts, marks: map.reads.BattleMarks }
+
+/// The walk. What it costs is what every program until the twelfth paid before the first hour was whole.
+priv fn walked(bench: Bench, known: Known, moves: map.reads.moves.MoveContent, countries: [u32], last: i32) -> Told needs { All } fails { Broken } {
+    let (on, first) = (bench.on, bench.line.stretches[0].first)
+    let run = bench.line.stretches[0].run
+    let told = Told { raids: map.raids.RaidMemory.nothing(), straits: map.reads.moves.StraitVerdicts.of(moves, countries), marks: map.reads.BattleMarks.none() }
+    let begun = std.perf.now_ns()
+    let .Some(own) = on.run(run) else { fail Broken { why: "no run $run" } }
+    let fold = record.derive.engaged.MarksFold.of_run(own.directory)
+    told.marks.take(map.reads.MarksNews.of(fold.follow(on, last, first, { => true })))
+    say("the walk: marks ${ms(std.perf.now_ns() - begun)} ms")
+    begun = std.perf.now_ns()
+    told.straits.follow(on, record.hour.Kept.nothing(), known.basis, known.facts, moves, record.file.RunHour { run, hour: first }, last, { => true })
+    say("the walk: straits for ${countries.len()} countries ${ms(std.perf.now_ns() - begun)} ms, ${told.straits.changes()} changes")
+    begun = std.perf.now_ns()
+    if told.raids.lacks(record.file.RunHour { run, hour: first }, last) is .Some(gap) { told.raids.follow(gap, on, record.hour.Kept.nothing(), known.world, known.facts, { => true }) catch { map.hour.Withheld { why } => fail Broken { why } } }
+    say("the walk: raids ${ms(std.perf.now_ns() - begun)} ms")
+    told
+}
+
+/// Times in the order in which they came.
+struct Times { what: str, all: Vec<u64> }
+fn Times.told(times: Times) -> str {
+    let all = times.all.clone()
+    all.sort()
+    let count = all.len()
+    "${times.what}: middle ${ms(all[count / 2])} ms, 9 of 10 ${ms(all[count * 9 / 10])}, most ${ms(all[count - 1])}"
+}
+
+/// One hour and nothing else. `spent`: of raids, straits, marks.
+fn one_hour(bench: Bench, known: Known, moves: map.reads.moves.MoveContent, countries: [u32], at: record.file.RunHour, mut spent: [u64; 3]) -> Told needs { All } fails { Broken } {
+    let told = Told { raids: map.raids.RaidMemory.nothing(), straits: map.reads.moves.StraitVerdicts.of(moves, countries), marks: map.reads.BattleMarks.none() }
+    let begun = std.perf.now_ns()
+    if told.raids.lacks(at, at.hour) is .Some(gap) { told.raids.follow(gap, bench.on, record.hour.Kept.nothing(), known.world, known.facts, { => true }) catch { map.hour.Withheld { why } => fail Broken { why } } }
+    spent[0] = std.perf.now_ns() - begun
+    begun = std.perf.now_ns()
+    told.straits.follow(bench.on, record.hour.Kept.nothing(), known.basis, known.facts, moves, at, at.hour, { => true })
+    spent[1] = std.perf.now_ns() - begun
+    begun = std.perf.now_ns()
+    if told.marks.next(bench.on, at, at.hour) is .Some(due) {
+        let news = told.marks.follow(bench.on, due, { => true })
+        told.marks.take(news)
+    }
+    spent[2] = std.perf.now_ns() - begun
+    told
+}
+
+fn alone(bench: Bench, known: Known) needs { All } fails { Broken } {
+    let stretch = bench.line.stretches[0]
+    let last = if bench.args.len() > 8 { std.num.min(stretch.last, stretch.first.saturating_add(number_of(bench.args[8]).to_i32() - 1)) } else { stretch.last }
+    let moves = known.moves()?
+    let countries = player_at(bench)
+    say("hours ${stretch.first} to $last of run ${stretch.run}")
+    let times: Vec<Times> = [Times { what: "raids", all: [] }, Times { what: "straits", all: [] }, Times { what: "marks", all: [] }, Times { what: "all three, one after the other", all: [] }]
+    let hours: Vec<record.file.RunHour> = [bench.hour_at(bench.hour)]
+    let count = (last - stretch.first + 1).to_u64()
+    for i in 1..200u64 { hours.push(bench.hour_at(stretch.first + (i * 2_654_435_761 % count).to_i32())) }
+    // First, so that it is seen while the walk goes on.
+    let found: Vec<Told> = []
+    let dearest: (u64, i32) = (0, 0)
+    for at in hours {
+        let spent: [u64; 3] = [0, 0, 0]
+        found.push(one_hour(bench, known, moves, countries, at, mut spent)?)
+        for part in 0..3u64 { times[part].all.push(spent[part]) }
+        let all = spent[0] + spent[1] + spent[2]
+        times[3].all.push(all)
+        if all > dearest.0 { dearest = (all, at.hour) }
+    }
+    for own in times { say(own.told()) }
+    say("the dearest hour is ${dearest.1}")
+    let whole = walked(bench, known, moves, countries, last)?
+    let (wrong, standings, fights): (u64, u64, u64) = (0, 0, 0)
+    for at in 0..hours.len() {
+        if hours[at].hour > last { continue }
+        if found[at].raids.compared_at(whole.raids, hours[at]) is .Some(why) {
+            wrong += 1
+            if wrong < 20 { say("hour ${hours[at].hour}: raids: $why") }
+        }
+        for rule in 0..moves.graph.rules().len() { for country in countries {
+            standings += 1
+            let (ours, theirs) = (standing(found[at].straits, rule, country, hours[at]), standing(whole.straits, rule, country, hours[at]))
+            if ours != theirs {
+                wrong += 1
+                if wrong < 20 { say("hour ${hours[at].hour}: strait $rule for $country: $ours and not $theirs") }
+            }
+        } }
+        let (known_hours, other) = whole.marks.told_otherwise(found[at].marks)
+        fights += known_hours
+        if known_hours != 1 || other != 0 {
+            wrong += 1
+            if wrong < 20 { say("hour ${hours[at].hour}: marks of battles") }
+        }
+    }
+    say("${hours.len()} hours, $standings standings of straits, $fights hours with marks: $wrong differ")
+    if wrong != 0 { fail Broken { why: "$wrong differ" } }
+    ahead(bench, known, countries, moves.graph.rules().len(), whole, last)?
+}
+/// The hours one behind the other as the app works them out ahead of a hand (`map.view.Held.read_past`), against the walk.
+priv fn ahead(bench: Bench, known: Known, countries: [u32], rules: u64, whole: Told, last: i32) needs { All } fails { Broken } {
+    let stretch = bench.line.stretches[0]
+    let at = bench.hour_at(stretch.first)
+    let (held, _) = map.view.Held.at_first(bench.on, known.options, map.layers.run.Heights { height: 1800.0f32, target: .None }, known.basis.limits, map.hour.Moment { at, read_from: stretch.read_from })
+    while held.next() is .Some(step) { let _ = held.take(held.read(bench.on, step)) }
+    let (hour, pieces, longest, spent): (i32, u64, u64, u64) = (stretch.first, 0, 0, 0)
+    while hour <= last {
+        let ask = map.view.PastAsk { world: .Some(known.world), facts: .Some(known.facts), countries, at: .Some(bench.hour_at(hour)) }
+        if !held.lacks_past(bench.on, ask) {
+            hour += 96
+            continue
+        }
+        // The hand is there, or the piece would end for it.
+        held.come_to(bench.hour_at(hour))
+        while held.next() is .Some(step) { let _ = held.take(held.read(bench.on, step)) }
+        let from = std.perf.now_ns()
+        let _ = held.take(held.read_past(bench.on, ask, from + 250_000_000))
+        spent += std.perf.now_ns() - from
+        longest = std.num.max(longest, std.perf.now_ns() - from)
+        pieces += 1
+    }
+    say("ahead: ${last - stretch.first + 1} hours in $pieces pieces and ${ms(spent)} ms, ${(last - stretch.first + 1).to_u64() * 1_000_000_000 / std.num.max(spent, 1)} hours a second, the longest piece ${ms(longest)} ms")
+    let wrong: u64 = 0
+    for hour_ in stretch.first..=last {
+        let there = bench.hour_at(hour_)
+        let own = held.past.raids.compared_at(whole.raids, there)
+        if own is .Some(why) {
+            wrong += 1
+            if wrong < 20 { say("hour $hour_, ahead: raids: $why") }
+        }
+        for rule in 0..rules { for country in countries { if standing(held.past.straits, rule, country, there) != standing(whole.straits, rule, country, there) { wrong += 1 } } }
+    }
+    let (marked, other) = whole.marks.told_otherwise(held.past.marks)
+    say("ahead: $marked hours with marks, $other otherwise; $wrong other differences")
+    if wrong + other != 0 || marked < (last - stretch.first + 1).to_u64() { fail Broken { why: "ahead of a hand something is told otherwise" } }
+}
+fn Bench.hour_at(bench: Bench, hour: i32) -> record.file.RunHour { record.file.RunHour { run: bench.line.stretches[0].run, hour } }
+fn standing(verdicts: map.reads.moves.StraitVerdicts, rule: u64, country: u32, at: record.file.RunHour) -> str {
+    match (try verdicts.verdict(rule, country, at)) {
+        .Ok(.None) => "not worked out"
+        .Ok(.Some(.None)) => "off"
+        .Ok(.Some(.Some(own))) => match own { .Contested => "contested", .Enemy => "enemy", .Friend => "friend", .Neutral => "neutral" }
+        .Err(refused) => refused.why.clone()
+    }
+}
+
+/// How old the oldest battle on land and at sea is, at each midnight of the run.
+fn ages(bench: Bench) needs { All } {
+    let stretch = bench.line.stretches[0]
+    let wishes = [record.hour.Wish { table: .Recorded(table.id()), fields: [], rows: .All } for table in [record.tables.Table.LandCombats, record.tables.Table.NavalCombats, record.tables.Table.Raids]]
+    let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: stretch.run, hour: stretch.first + 24 * day } for day in 0..(stretch.last - stretch.first) / 24 + 1]
+    let next: u64 = 0
+    let all: Vec<Vec<i32>> = [[], [], []]
+    let counts: Vec<u64> = [0, 0, 0]
+    while next < hours.len() {
+        let until = std.num.min(next + 64, hours.len())
+        let read = record.hour.read(bench.on, record.hour.Kept.nothing(), wishes, hours[next..until])
+        for at in 0..read.len() {
+            let planes: view record.hour.Planes = read[at]
+            let oldest = 0
+            for place in 0..planes.len() {
+                if planes.alive.state(place) != .Value { continue }
+                counts[at % 3] += 1
+                oldest = std.num.max(oldest, planes.at.hour - (planes.born(place, stretch.began) ?? stretch.first))
+            }
+            all[at % 3].push(oldest)
+        }
+        next = until
+    }
+    for kind in 0..3u64 {
+        all[kind].sort()
+        let count = all[kind].len()
+        say("${["land", "sea", "raids"][kind]}: oldest at a midnight, middle ${all[kind][count / 2]} hours, 9 of 10 ${all[kind][count * 9 / 10]}, 99 of 100 ${all[kind][count * 99 / 100]}, most ${all[kind][count - 1]}; ${counts[kind] / count} each midnight")
+    }
+}

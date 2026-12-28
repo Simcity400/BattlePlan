@@ -1,0 +1,235 @@
+/// The windows over states that say what each of them gives.
+namespace map.names
+
+struct ResourceWindows {
+    pool: map.gui.sprites.PoolView<u32>
+    icons: Vec<RankedIcon>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// By state its place among `icons`. Only those of states that are there now are right.
+    ordinals: Vec<u32>
+    /// By slot.
+    items: Vec<ItemWindows>
+    /// The window of a row, once it is made, or why it cannot be.
+    row: Vec<map.gui.files.Window>
+    controls: Result<ResourceControls, str>
+    viewport: [i32; 2]
+    /// The last version given to what was put together.
+    version: u64
+    is_empty: bool
+    order: Vec<(u32, u32)>
+    pen: map.gui.files.Walk
+}
+
+/// Where the parts lie that change.
+@derive(Copy)
+struct ResourceControls { list: map.gui.files.Spot, flag: map.gui.files.Spot, words: map.gui.files.Spot, row_flag: map.gui.files.Spot }
+
+priv const RESOURCE_ALIGNMENT: u8 = 0x12
+priv const RESOURCE_LIST: str = "resources_list"
+priv const RESOURCE_FLAG: str = "flag"
+priv const RESOURCE_WORDS: str = "desc"
+
+fn ResourceWindows.new() -> ResourceWindows {
+    ResourceWindows { pool: map.gui.sprites.PoolView.new(), icons: [], owners: [], ordinals: [], items: [], row: [], controls: .Err(""), viewport: [0, 0], version: 0, is_empty: true, order: [], pen: map.gui.files.Walk.new() }
+}
+
+/// Paints the icons that the camera is near enough for. `made` is none in map modes without them.
+fn ResourceWindows.paint(mut own: ResourceWindows, icons: GroundIcons, made: Option<view ResourceIcons>, given: IconsGiven, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C, sys.maths.C64 } {
+    own.icons.clear()
+    if made is .Some(resources) && icons.resource_rules() is .Some(rules) { own.place(icons, rules, resources, given, mut notes) }
+    if own.icons.is_empty() && own.is_empty { return }
+    own.is_empty = own.icons.is_empty()
+    let now = given.now
+    let plan = map.gui.sprites.Plan { name: map.gui.files.RESOURCE_WINDOW, kind: .Resource, alignment: RESOURCE_ALIGNMENT }
+    own.make_ready(now, plan, mut walk)
+    own.owners.clear()
+    for at in 0..own.icons.len() {
+        let icon = own.icons[at]
+        while own.ordinals.len() <= icon.id.to_u64() { own.ordinals.push(0) }
+        own.ordinals[icon.id.to_u64()] = at.to_u32()
+        let version: u64 = if made is .Some(resources) { mixed(mixed(resources.icons[icon.at.to_u64()].signature ?? 0, resources.world), if icon.is_near { 1 } else { 0 }) } else { 0 }
+        own.owners.push(map.gui.sprites.Owner { id: icon.id, screen: icon.screen, dirty: false, version: .Some(version) })
+    }
+    let (items, pen) = (std.mem.replace(mut own.items, []), std.mem.replace(mut own.pen, map.gui.files.Walk.new()))
+    if made is .Some(resources) {
+        let (placed, ordinals, row, controls): (view Vec<RankedIcon>, view Vec<u32>, view Vec<map.gui.files.Window>, view Result<ResourceControls, str>) = (own.icons, own.ordinals, own.row, own.controls)
+        own.pool.present(now, plan, own.owners, { owner, slot, mut instance, window =>
+            let icon = placed[ordinals[owner.to_u64()].to_u64()]
+            let at = make_items(mut items, slot)
+            match controls {
+                .Ok(parts) => write_resources(resources.icons[icon.at.to_u64()], icon.is_near, parts, now, row[0], mut instance, window, mut items[at], mut pen)
+                .Err(why) => .Some(why.clone())
+            }
+        }, mut walk, mut notes)
+    } else { own.pool.present(now, plan, own.owners, { _, _, mut _, _ => .None }, mut walk, mut notes) }
+    own.items = items
+    own.pen = pen
+    own.draw(icons, given, mut batch, mut notes)
+}
+
+/// Finds the icons that are shown, and says why others are not.
+priv fn ResourceWindows.place(mut own: ResourceWindows, icons: GroundIcons, rules: ResourceRules, resources: ResourceIcons, given: IconsGiven, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    if !given.shows.resource_icons || !given.camera.is_free() && rules.shown(given.shows, given.camera.height) is .None { return }
+    if resources.withheld is .Some(why) {
+        not_drawn(mut notes, why)
+        return
+    }
+    if icons.state_fault() is .Some(why) {
+        not_drawn(mut notes, why)
+        return
+    }
+    let matrix = given.camera.view_projection(given.size)
+    for at in 0..resources.icons.len() {
+        let state: view StateIcon = resources.icons[at]
+        if state.refused is .Some(why) {
+            not_drawn(mut notes, why)
+            continue
+        }
+        if state.signature is .None || state.is_blank() { continue }
+        let .At(world) = icons.state_place(state.state) else {
+            not_drawn(mut notes, "its state has no province with a map-icon anchor")
+            continue
+        }
+        let .Some(is_near) = rules.shown(given.shows, given.camera.icon_distance(world)) else { continue }
+        let .Some(seen) = given.camera.project_map_icon_with(matrix, world, given.now.viewport) else { continue }
+        if is_near && state.unsaid is .Some(why) {
+            not_drawn(mut notes, why)
+            continue
+        }
+        own.icons.push(RankedIcon { id: state.state, at: at.to_u32(), world, screen: seen.position, depth: seen.depth, is_near })
+    }
+    rank_icons(mut own.icons)
+}
+priv fn not_drawn(mut notes: std.BTreeMap<str, u64>, why: str) { map.gui.sprites.count_note(mut notes, "${map.gui.files.RESOURCE_WINDOW} is not drawn: $why", 1) }
+/// Whether the map shows no icon over the state.
+priv fn StateIcon.is_blank(own: StateIcon) -> bool { match own.numbers { .Some(_) => false, .None => true } }
+
+/// Makes the windows and finds their parts, unless that is done.
+priv fn ResourceWindows.make_ready(mut own: ResourceWindows, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, plan: map.gui.sprites.Plan, mut walk: map.gui.files.Walk) {
+    if own.viewport != now.viewport && now.time is .Some(_) {
+        own.viewport = now.viewport
+        own.items.clear()
+        own.row.clear()
+    }
+    own.pool.prepare(now, plan, { mut instance, window => if window.find(window.root(), .Icon, RESOURCE_FLAG) is .Some(flag) { set_shown(mut instance, window, flag, false) } }, mut walk)
+    if !own.row.is_empty() { return }
+    let made = try map.gui.files.Window.new(now.given, map.gui.files.RESOURCE_ITEM_WINDOW)
+    match move made {
+        .Ok(window) => {
+            own.controls = match move (try resource_controls(own.pool.window(), window)) {
+                .Ok(parts) => .Ok(parts)
+                .Err(refused) => .Err(refused.why.clone())
+            }
+            own.row.push(window)
+        }
+        .Err(_) => { own.controls = .Err("no GUI template ${map.gui.files.RESOURCE_ITEM_WINDOW} is registered") }
+    }
+}
+priv fn resource_controls(held: Option<view map.gui.files.Window>, row: map.gui.files.Window) -> ResourceControls fails { content.Refused } {
+    let .Some(window) = held else { fail content.Refused { why: "no GUI template ${map.gui.files.RESOURCE_WINDOW} is registered" } }
+    ResourceControls { list: part_named(window, .ListBox, RESOURCE_LIST)?, flag: part_named(window, .Icon, RESOURCE_FLAG)?, words: part_named(row, .TextBox, RESOURCE_WORDS)?, row_flag: part_named(row, .Icon, RESOURCE_FLAG)? }
+}
+/// A child of a window, or why there is none.
+fn part_named(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { content.Refused } {
+    let .Some(spot) = window.find(window.root(), kind, name) else { fail content.Refused { why: "${window.element(window.root()).path} has no $name" } }
+    spot
+}
+
+/// Fills the window of a state and those of its rows, or says why it is not drawn.
+priv fn write_resources(state: StateIcon, is_near: bool, parts: ResourceControls, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, row: map.gui.files.Window, mut instance: map.gui.files.Instance, window: map.gui.files.Window, mut item: ItemWindows, mut pen: map.gui.files.Walk) -> Option<str> {
+    item.is_written = true
+    item.count = 0
+    set_shown(mut instance, window, parts.list, is_near)
+    bind_flag(mut instance, window, parts.flag, if is_near { state.flag } else { .None })
+    if !is_near { return .None }
+    for at in 0..state.rows.len() {
+        if item.entries.len() <= at {
+            let made = try map.gui.files.Instance.new(now.given, row, now.viewport, mut pen)
+            match move made {
+                .Ok(entry) => item.entries.push(entry)
+                .Err(refused) => return .Some(refused.why.clone())
+            }
+        }
+        item.entries[at].gui_show(row, row.root())
+        item.entries[at].set_text(now.given, row, parts.words, state.rows[at].text, mut pen)
+        bind_flag(mut item.entries[at], row, parts.row_flag, state.rows[at].flag)
+    }
+    for at in state.rows.len()..item.entries.len() { item.entries[at].hide(row, row.root()) }
+    item.count = state.rows.len()
+    .None
+}
+
+/// Paints the windows, the farthest first.
+priv fn ResourceWindows.draw(mut own: ResourceWindows, icons: GroundIcons, given: IconsGiven, mut batch: map.gui.sprites.Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    let .Ok(parts) = own.controls else { return }
+    let .Some(rules) = icons.resource_rules() else { return }
+    own.order.clear()
+    for at in 0..own.pool.drawn.len() { own.order.push((own.ordinals[own.pool.drawn[at].owner.to_u64()], at.to_u32())) }
+    own.order.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    let priority = rules.priorities.of(given.shows.priorities, .Resource)
+    for place in 0..own.order.len() {
+        let (ordinal, at) = own.order[place]
+        let window = own.pool.drawn[at.to_u64()]
+        let slot = make_items(mut own.items, window.slot)
+        if !own.items[slot].stands(window.version, given.now) {
+            own.version += 1
+            let item = std.mem.replace(mut own.items[slot], ItemWindows.new())
+            item.begin(window.version, given.now, own.version)
+            fill_rows(mut item, mut own.pool, own.row[0], parts, given.now, window.slot, mut own.pen)
+            own.items[slot] = item
+        }
+        own.items[slot].tell(mut notes)
+        if own.items[slot].is_refused { continue }
+        batch.at_layer(map.gui.sprites.layer(priority, ordinal, 0))
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: own.icons[ordinal.to_u64()].world, cutoff: rules.icons_cutoff, family: .Resources }))
+        let painted = try own.pool.paint(map.gui.sprites.Drawn { version: own.items[slot].version, ..window }, given.now.given.pictures.art, mut batch)
+        if painted is .Err(lacking) { map.gui.sprites.count_lacking(mut notes, map.gui.files.RESOURCE_WINDOW, given.now.given.interface, lacking) }
+    }
+    batch.at_anchor(.None)
+}
+
+/// Lays the rows out and puts them into the list of the state's window.
+priv fn fill_rows(mut item: ItemWindows, mut pool: map.gui.sprites.PoolView<u32>, row: map.gui.files.Window, parts: ResourceControls, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, slot: map.gui.files.SlotId, mut pen: map.gui.files.Walk) needs { sys.maths.C } {
+    let sizes: Vec<[i32; 2]> = []
+    for index in 0..item.count {
+        let _ = item.entries[index].lay(now.given, row, map.gui.files.LayFor { regions: false, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut pen)
+        if !item.entries[index].refused().is_empty() {
+            map.gui.sprites.count_refused(mut item.told, map.gui.files.RESOURCE_ITEM_WINDOW, item.entries[index].refused())
+            item.is_refused = true
+            return
+        }
+        if item.entries[index].layout() is .Some(layout) {
+            map.gui.sprites.count_noted(mut item.told, map.gui.files.RESOURCE_ITEM_WINDOW, layout.diagnostics)
+            sizes.push(layout.size)
+        }
+    }
+    let rows: Vec<map.gui.files.ListRows> = []
+    let holder: Option<u64> = if item.count == 0 { .None } else if pool.instance(slot) is .Some(instance) && instance.layout() is .Some(layout) { holder_of(layout, parts.list) } else { .None }
+    if holder is .Some(_) && pool.window() is .Some(outer) {
+        let laid = try map.gui.files.list_rows(now.given, outer, parts.list, mut pen, sizes, .None, .Some(now.viewport), false, now.time ?? 0.0f32)
+        match move laid {
+            .Ok(found) => {
+                map.gui.sprites.count_noted(mut item.told, map.gui.files.RESOURCE_WINDOW, found.scrollbar.diagnostics)
+                rows.push(found)
+            }
+            .Err(refused) => {
+                map.gui.sprites.count_refused(mut item.told, map.gui.files.RESOURCE_ITEM_WINDOW, refused.all)
+                item.is_refused = true
+                return
+            }
+        }
+    }
+    let _ = pool.pools[0].with(slot, { mut instance => instance.place_items({ mut layout =>
+        layout.clear_placed()
+        if holder is .Some(into) && !rows.is_empty() {
+            let next: u64 = 0
+            for index in 0..item.count {
+                if item.entries[index].layout() is .Some(inner) {
+                    if rows[0].places[next] is .Some(place) { layout.place(into, place, inner) }
+                    next += 1
+                }
+            }
+            layout.place_by(into, layout.holders[into], [0, 0], rows[0].scrollbar, rows[0].clipped)
+        }
+    }) })
+}

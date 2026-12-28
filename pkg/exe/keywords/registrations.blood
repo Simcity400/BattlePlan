@@ -1,0 +1,394 @@
+/// Reading the words out of the two functions in which the game registers them.
+namespace exe.keywords
+
+/// The game registers each modifier in four branches of the same meaning.
+priv const MODIFIER_ALTERNATIVES: u64 = 4
+priv const KEYWORD_SHAPE: [u8; 5] = b"\x8b\x10\x48\x8d\x0d"
+priv const MODIFIER_SHAPE: [u8; 3] = b"\x8b\x08\xe8"
+priv const CALL: u8 = 0xe8
+
+/// The function with the registrations, what it calls, and how often the shape of a registration occurs in it.
+@derive(Copy)
+priv struct Site { function: (u32, u32), token: u32, registration: u32, count: u64 }
+
+priv fn invalid(table: str, occurrence: u64, reason: str) -> exe.Invalid { exe.Invalid { why: "$table occurrence $occurrence: $reason" } }
+priv fn unlocated(table: str, reason: str) -> exe.Invalid { exe.Invalid { why: "$table: $reason" } }
+
+priv fn call_target(code: [u8], at: u64, site: i64) -> Option<u32> {
+    if at + 5 > code.len() { return .None }
+    let target = site + 5 + std.bytes.load_i32_le(code, at + 1).to_i64()
+    if target < 0 || target > std.u32.MAX.to_i64() { .None } else { .Some(target.to_u32()) }
+}
+
+/// The one group of a shape's occurrences.
+priv fn only<K: std.Clone>(table: str, shape: str, groups: [(K, u64)]) -> (K, u64) fails { exe.Invalid } {
+    if groups.is_empty() { fail unlocated(table, "no function holds $shape") }
+    if groups.len() > 1 { fail unlocated(table, "${groups.len()} functions or callees hold $shape") }
+    groups[0].clone()
+}
+priv fn add_to_group<K: std.Eq>(mut groups: Vec<(K, u64)>, move key: K) {
+    for i in 0..groups.len() {
+        if groups[i].0 == key {
+            groups[i].1 += 1
+            return
+        }
+    }
+    groups.push((move key, 1))
+}
+
+priv fn locate_keywords(program: exe.program.Program) -> Site fails { exe.Invalid } {
+    let groups: Vec<(((u32, u32), u32, u32), u64)> = []
+    for (start, end) in program.executable_ranges() {
+        let code = program.bytes_at(start, (end - start).to_u64())?
+        let next: u64 = 0
+        loop {
+            let at = std.bytes.find(code, next, code.len(), KEYWORD_SHAPE)
+            if at == code.len() { break }
+            next = at + KEYWORD_SHAPE.len()
+            if at < 12 || code[at - 12] != CALL || code[at - 7..at - 4] != b"\x4c\x8d\x05"[..] || at + 9 >= code.len() || code[at + 9] != CALL { continue }
+            let site = start.to_i64() + at.to_i64()
+            let .Some(token) = call_target(code, at - 12, site - 12) else { continue }
+            let .Some(registration) = call_target(code, at + 9, site + 9) else { continue }
+            let .Ok(function) = try program.function_at(site.to_u32()) else { continue }
+            add_to_group(mut groups, (function, token, registration))
+        }
+    }
+    let ((function, token, registration), count) = only("keywords", "the keyword registration shape", groups)?
+    Site { function, token, registration, count }
+}
+
+priv fn locate_modifiers(program: exe.program.Program, keywords: Site) -> Site fails { exe.Invalid } {
+    let groups: Vec<(((u32, u32), u32), u64)> = []
+    for (start, end) in program.executable_ranges() {
+        let code = program.bytes_at(start, (end - start).to_u64())?
+        let next: u64 = 0
+        loop {
+            let at = std.bytes.find(code, next, code.len(), MODIFIER_SHAPE)
+            if at == code.len() { break }
+            next = at + MODIFIER_SHAPE.len()
+            let is_keyed = (at >= 2 && code[at - 2] == 0x33 && code[at - 1] == 0xd2) || (at >= 5 && code[at - 5] == 0xba)
+            if !is_keyed { continue }
+            let site = start.to_i64() + at.to_i64()
+            let .Some(registration) = call_target(code, at + 2, site + 2) else { continue }
+            let .Ok(function) = try program.function_at(site.to_u32()) else { continue }
+            if function != keywords.function { add_to_group(mut groups, (function, registration)) }
+        }
+    }
+    let candidates: Vec<(((u32, u32), u32), u64)> = []
+    for ((function, registration), count) in groups {
+        if calls(program, function, keywords.token)? { candidates.push(((function, registration), count)) }
+    }
+    let ((function, registration), count) = only("modifiers", "the modifier registration shape", candidates)?
+    Site { function, token: keywords.token, registration, count }
+}
+priv fn calls(program: exe.program.Program, function: (u32, u32), target: u32) -> bool fails { exe.Invalid } {
+    let code = program.bytes_at(function.0, (function.1 - function.0).to_u64())?
+    let next: u64 = 0
+    loop {
+        let at = std.bytes.find_byte(code, next, code.len(), CALL)
+        if at == code.len() { return false }
+        if call_target(code, at, function.0.to_i64() + at.to_i64()) == .Some(target) { return true }
+        next = at + 1
+    }
+}
+
+priv fn verify_token_initializer(program: exe.program.Program, rva: u32) fails { exe.Invalid } {
+    let decoder = x86.Decoder.new(program.bytes_at(rva, 16)?, program.address_of(rva))
+    let store = decoder.decode()
+    let copy = decoder.decode()
+    let ret = decoder.decode()
+    let stores_id = store.mnemonic() == .Mov && store.op0_kind() == .Memory && store.memory_base() == .RCX && store.memory_index() == .None
+        && store.memory_displacement64() == 0 && store.memory_size() == .UInt32 && store.op1_kind() == .Register && store.op1_register() == .EDX
+    let returns_destination = copy.mnemonic() == .Mov && copy.op0_kind() == .Register && copy.op0_register() == .RAX
+        && copy.op1_kind() == .Register && copy.op1_register() == .RCX
+    if !stores_id || !returns_destination || ret.mnemonic() != .Ret || ret.op_count() != 0 {
+        fail unlocated("keywords", "the token initializer does not return its stored id")
+    }
+}
+priv fn verify_function_start(program: exe.program.Program, rva: u32, table: str) fails { exe.Invalid } {
+    let start = try program.function_at(rva)
+    if start is .Ok(function) && function.0 == rva { return }
+    fail unlocated(table, "the registration callee is not a function start")
+}
+
+priv fn read_keyword_table(program: exe.program.Program, site: Site) -> Vec<(u32, str)> fails { exe.Invalid } {
+    let instructions = program.instructions(site.function.0, site.function.1)?
+    let rows = read_keywords(program, instructions, site.token, site.registration)?
+    if rows.len() != site.count { fail unlocated("keywords", "${rows.len()} registrations differ from ${site.count} registration shapes") }
+    validate_keywords(move rows)?
+}
+priv fn read_modifier_table(program: exe.program.Program, keywords: Site) -> Vec<ModifierAssignment> fails { exe.Invalid } {
+    let site = locate_modifiers(program, keywords)?
+    verify_function_start(program, site.registration, "modifiers")?
+    let instructions = program.instructions(site.function.0, site.function.1)?
+    let assignments = read_modifiers(program, instructions, site.token, site.registration, site.function.1)?
+    if assignments.len() != site.count { fail unlocated("modifiers", "${assignments.len()} registrations differ from ${site.count} registration shapes") }
+    assignments
+}
+
+/// Where a direct call or jump leads.
+priv fn direct_target(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> fails { exe.Invalid } {
+    if instruction.op0_kind() != .NearBranch64 { return .None }
+    .Some(program.rva_of(instruction.near_branch_target())?)
+}
+/// The number that `mov edx, [constant]` loads.
+priv fn loaded_id(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> fails { exe.Invalid } {
+    if instruction.mnemonic() != .Mov || instruction.op0_kind() != .Register || instruction.op0_register() != .EDX || instruction.op1_kind() != .Memory
+        || !instruction.is_ip_rel_memory_operand() || instruction.memory_size() != .UInt32 { return .None }
+    let source = program.rva_of(instruction.ip_rel_memory_address())?
+    if !program.is_read_only(source, 4) { fail exe.Invalid { why: "token id source is not read-only data" } }
+    .Some(program.u32_at(source)?)
+}
+/// `mov destination, [rax]`
+priv fn is_returned_id(instruction: x86.Instruction, destination: x86.Register) -> bool {
+    instruction.mnemonic() == .Mov && instruction.op0_kind() == .Register && instruction.op0_register() == destination && instruction.op1_kind() == .Memory
+        && instruction.memory_base() == .RAX && instruction.memory_index() == .None && instruction.memory_displacement64() == 0
+        && instruction.memory_size() == .UInt32
+}
+/// Whether an instruction may change one of these registers, or any memory if `memory` holds something.
+priv fn interferes(instruction: x86.Instruction, live: [x86.Register], memory: bool) -> bool {
+    if live.is_empty() && !memory { return false }
+    if instruction.flow_control() != .Next { return true }
+    for register in live { if instruction.writes_register(register) { return true } }
+    memory && !instruction.written_memory().is_empty()
+}
+
+/// Follows each registration: load the number, make a token of it, load the word, register.
+priv fn read_keywords(program: exe.program.Program, instructions: [x86.Instruction], token_initializer: u32, registration: u32) -> Vec<(u32, str)> fails { exe.Invalid } {
+    let source: Option<u32> = .None
+    let initialized: Option<u32> = .None
+    let argument_ready = false
+    let name: Option<str> = .None
+    let rows: Vec<(u32, str)> = []
+    for instruction in instructions {
+        let loaded = loaded_id(program, instruction)?
+        if loaded.is_some() {
+            if source.is_some() || initialized.is_some() || argument_ready { fail invalid("keywords", rows.len(), "overlapping token initialization") }
+            source = loaded
+        } else if is_returned_id(instruction, .EDX) {
+            if initialized.is_none() || argument_ready { fail invalid("keywords", rows.len(), "unpaired token argument") }
+            argument_ready = true
+        } else if instruction.mnemonic() == .Lea && instruction.op0_kind() == .Register && instruction.op0_register() == .R8 && instruction.is_ip_rel_memory_operand() {
+            let at = program.rva_of(instruction.ip_rel_memory_address())?
+            let literal = program.text(at)?
+            if !program.is_read_only(at, literal.len() + 1) { fail invalid("keywords", rows.len(), "name is not read-only data") }
+            if name.is_some() { fail invalid("keywords", rows.len(), "overlapping name argument") }
+            name = .Some(literal)
+        } else if instruction.mnemonic() == .Call {
+            let target = direct_target(program, instruction)?
+            if target == .Some(token_initializer) {
+                let .Some(id) = source else { fail invalid("keywords", rows.len(), "token initializer has no source") }
+                source = .None
+                if initialized.is_some() { fail invalid("keywords", rows.len(), "reused token initialization") }
+                initialized = .Some(id)
+            } else if target == .Some(registration) {
+                let .Some(id) = initialized else { fail invalid("keywords", rows.len(), "registration has no initialized token") }
+                initialized = .None
+                let .Some(literal) = std.mem.replace(mut name, .None) else { fail invalid("keywords", rows.len(), "registration has no name") }
+                if !argument_ready || source.is_some() { fail invalid("keywords", rows.len(), "registration arguments are unpaired") }
+                argument_ready = false
+                rows.push((id, move literal))
+            } else if source.is_some() || initialized.is_some() || name.is_some() {
+                fail invalid("keywords", rows.len(), "call interrupts registration arguments")
+            }
+        } else {
+            let live: Vec<x86.Register> = []
+            if source.is_some() || argument_ready { live.push(.RDX) }
+            let is_token_in_memory = initialized.is_some() && !argument_ready
+            if is_token_in_memory { live.push(.RAX) }
+            if name.is_some() { live.push(.R8) }
+            if interferes(instruction, live, is_token_in_memory) { fail invalid("keywords", rows.len(), "an instruction changes a registration argument") }
+        }
+    }
+    if source.is_some() || initialized.is_some() || name.is_some() || argument_ready { fail invalid("keywords", rows.len(), "unfinished registration") }
+    rows
+}
+
+priv fn validate_keywords(move rows: Vec<(u32, str)>) -> Vec<(u32, str)> fails { exe.Invalid } {
+    if rows.is_empty() { fail unlocated("keywords", "the initializer registers nothing") }
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    let folded: Set<str> = Set.new()
+    for i in 0..rows.len() {
+        if !is_graphic(rows[i].1) { fail invalid("keywords", i, "name is empty or not graphic ASCII") }
+        if i > 0 && rows[i - 1].0 == rows[i].0 { fail invalid("keywords", i, "duplicate token ID") }
+        if !folded.insert(std.text.ascii_lower_str(rows[i].1)) { fail invalid("keywords", i, "duplicate folded name") }
+    }
+    rows
+}
+priv fn is_graphic(name: str) -> bool {
+    for i in 0..name.len() { if name.byte(i) < 0x21 || name.byte(i) > 0x7e { return false } }
+    name.len() > 0
+}
+
+/// What is known of the stack: which registers and which stack slots hold an address in it, and where that leads.
+priv struct Frame { registers: Vec<(x86.Register, i64)>, slots: Vec<(i64, i64)> }
+
+priv fn address_in(frame: Frame, register: x86.Register) -> Option<i64> {
+    for (known, offset) in frame.registers { if known == register { return .Some(offset) } }
+    .None
+}
+priv fn stack_operand(instruction: x86.Instruction) -> Option<i64> {
+    if instruction.memory_base() == .RSP && instruction.memory_index() == .None { .Some(instruction.memory_displacement64().to_i64()) } else { .None }
+}
+priv fn step_frame(mut frame: Frame, instruction: x86.Instruction) {
+    let defined: Option<(x86.Register, i64)> = .None
+    if instruction.op0_kind() == .Register && stack_operand(instruction) is .Some(offset) {
+        if instruction.mnemonic() == .Lea { defined = .Some((instruction.op0_register(), offset)) }
+        else if instruction.mnemonic() == .Mov && instruction.op1_kind() == .Memory && instruction.memory_size() == .UInt64 {
+            for (slot, held) in frame.slots {
+                if slot != offset { continue }
+                defined = .Some((instruction.op0_register(), held))
+                break
+            }
+        }
+    }
+    let stored: Option<(i64, i64)> = .None
+    if instruction.mnemonic() == .Mov && instruction.op0_kind() == .Memory && instruction.op1_kind() == .Register && instruction.memory_size() == .UInt64 {
+        if stack_operand(instruction) is .Some(slot) && address_in(frame, instruction.op1_register()) is .Some(offset) { stored = .Some((slot, offset)) }
+    }
+    if instruction.writes_register(.RSP) {
+        frame = Frame { registers: [], slots: [] }
+        return
+    }
+    frame.registers.retain { entry => !instruction.writes_register(entry.0) }
+    for written in instruction.written_memory() {
+        if written.base != .RSP { continue }
+        let at = written.displacement.to_i64()
+        let end = at + written.memory_size.size().to_i64()
+        frame.slots.retain { slot => slot.0 + 8 <= at || end <= slot.0 }
+    }
+    if instruction.flow_control() == .Call { frame.registers.retain { entry => !is_volatile(entry.0) } }
+    if defined is .Some((register, offset)) { frame.registers.push((register.full_register(), offset)) }
+    if stored is .Some(entry) { frame.slots.push(entry) }
+}
+/// A call may change these.
+priv fn is_volatile(register: x86.Register) -> bool { register is .RAX | .RCX | .RDX | .R8 | .R9 | .R10 | .R11 }
+
+/// Whether an instruction may change the four bytes of the token at `slot`.
+priv fn writes_slot(instruction: x86.Instruction, slot: i64) -> bool {
+    for written in instruction.written_memory() {
+        if written.base != .RSP || written.index != .None { return true }
+        let at = written.displacement.to_i64()
+        if at < slot + 4 && slot < at + written.memory_size.size().to_i64() { return true }
+    }
+    false
+}
+
+/// A modifier's place, its token, and where its branch meets the others.
+@derive(Copy, Eq)
+priv struct ModifierAssignment { key: u32, token: u32, join: u32 }
+
+priv fn modifier_place(instruction: x86.Instruction) -> Option<u32> {
+    if instruction.op0_kind() != .Register || instruction.op0_register() != .EDX { return .None }
+    if instruction.mnemonic() == .Mov && instruction.op1_kind() == .Immediate32 { return .Some(instruction.immediate32()) }
+    if instruction.mnemonic() == .Xor && instruction.op1_kind() == .Register && instruction.op1_register() == .EDX { return .Some(0) }
+    .None
+}
+
+priv fn read_modifiers(program: exe.program.Program, instructions: [x86.Instruction], token_initializer: u32, registration: u32, end: u32) -> Vec<ModifierAssignment> fails { exe.Invalid } {
+    let source: Option<u32> = .None
+    let initialized: Option<u32> = .None
+    let argument_ready = false
+    let key: Option<u32> = .None
+    let assignments: Vec<ModifierAssignment> = []
+    let frame = Frame { registers: [], slots: [] }
+    let token_slot: Option<i64> = .None
+    for i in 0..instructions.len() {
+        let instruction = instructions[i]
+        let receiver = address_in(frame, .RCX)
+        step_frame(mut frame, instruction)
+        let loaded = loaded_id(program, instruction)?
+        let place = modifier_place(instruction)
+        if loaded.is_some() {
+            if source.is_some() || initialized.is_some() { fail invalid("modifiers", assignments.len(), "overlapping token initialization") }
+            source = loaded
+        } else if is_returned_id(instruction, .ECX) {
+            if initialized.is_none() || argument_ready { fail invalid("modifiers", assignments.len(), "unpaired token argument") }
+            argument_ready = true
+        } else if place.is_some() {
+            if source.is_some() || (initialized.is_some() && key.is_some()) { fail invalid("modifiers", assignments.len(), "an instruction changes a registration argument") }
+            key = place
+        } else if instruction.mnemonic() == .Call {
+            let target = direct_target(program, instruction)?
+            if target == .Some(token_initializer) {
+                let .Some(token) = source else { fail invalid("modifiers", assignments.len(), "token initializer has no source") }
+                source = .None
+                if initialized.is_some() { fail invalid("modifiers", assignments.len(), "reused token initialization") }
+                initialized = .Some(token)
+                if receiver.is_none() { fail invalid("modifiers", assignments.len(), "token storage is not a known stack slot") }
+                token_slot = receiver
+                key = .None
+            } else if target == .Some(registration) {
+                let .Some(token) = initialized else { fail invalid("modifiers", assignments.len(), "registration has no initialized token") }
+                initialized = .None
+                let .Some(place) = key else { fail invalid("modifiers", assignments.len(), "registration has no modifier index") }
+                key = .None
+                if !argument_ready || source.is_some() { fail invalid("modifiers", assignments.len(), "registration arguments are unpaired") }
+                argument_ready = false
+                let join = modifier_join(program, instructions[i + 1..], registration, end, assignments.len())?
+                assignments.push(ModifierAssignment { key: place, token, join })
+            } else if source.is_some() || initialized.is_some() {
+                fail invalid("modifiers", assignments.len(), "call interrupts registration arguments")
+            } else { key = .None }
+        } else {
+            let live: Vec<x86.Register> = []
+            if source.is_some() || (initialized.is_some() && key.is_some()) { live.push(.RDX) }
+            let is_token_in_memory = initialized.is_some() && !argument_ready
+            if is_token_in_memory {
+                live.push(.RAX)
+                live.push(.RSP)
+            }
+            if argument_ready { live.push(.RCX) }
+            let writes_token = is_token_in_memory && (if token_slot is .Some(slot) { writes_slot(instruction, slot) } else { true })
+            if writes_token || interferes(instruction, live, false) { fail invalid("modifiers", assignments.len(), "an instruction changes a registration argument") }
+        }
+    }
+    if source.is_some() || initialized.is_some() || argument_ready { fail invalid("modifiers", assignments.len(), "unfinished registration") }
+    assignments
+}
+
+/// Where a branch that registers a modifier goes on.
+priv fn modifier_join(program: exe.program.Program, suffix: [x86.Instruction], registration: u32, end: u32, occurrence: u64) -> u32 fails { exe.Invalid } {
+    for instruction in suffix {
+        if instruction.mnemonic() == .Jmp {
+            let .Some(target) = direct_target(program, instruction)? else { fail invalid("modifiers", occurrence, "alternative has an indirect continuation") }
+            let site = program.rva_of(instruction.ip())?
+            if target <= site || target >= end { fail invalid("modifiers", occurrence, "alternative has an invalid continuation") }
+            return target
+        }
+        if instruction.mnemonic() == .Call {
+            if direct_target(program, instruction)? == .Some(registration) { break }
+        } else if instruction.mnemonic() == .Ret || instruction.op0_kind() == .NearBranch64 { break }
+    }
+    fail invalid("modifiers", occurrence, "alternative has no shared continuation")
+}
+
+/// The token of each modifier. A later registration of the same place replaces an earlier one.
+priv fn reduce_modifier_groups(assignments: [ModifierAssignment]) -> std.BTreeMap<u32, u32> fails { exe.Invalid } {
+    let effective: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let occurrence: u64 = 0
+    while occurrence * MODIFIER_ALTERNATIVES < assignments.len() {
+        let from = occurrence * MODIFIER_ALTERNATIVES
+        let group = assignments[from..std.num.min(from + MODIFIER_ALTERNATIVES, assignments.len())]
+        let agree = group.len() == MODIFIER_ALTERNATIVES
+        for row in group { if row != group[0] { agree = false } }
+        if !agree { fail invalid("modifiers", occurrence, "conditional registrations disagree") }
+        effective.insert(group[0].key, group[0].token)
+        occurrence += 1
+    }
+    effective
+}
+
+/// The word of each place.
+priv fn resolve_modifiers(keywords: [(u32, str)], effective: std.BTreeMap<u32, u32>) -> Vec<str> fails { exe.Invalid } {
+    if effective.is_empty() { fail unlocated("modifiers", "the initializer registers nothing") }
+    let tokens: Set<u32> = Set.new()
+    let names: Vec<str> = []
+    for (key, token) in effective.entries_cloned() {
+        if key != names.len() { fail invalid("modifiers", names.len(), "noncontiguous fixed indices") }
+        if !tokens.insert(token) { fail invalid("modifiers", names.len(), "duplicate token") }
+        let .Some(at) = find_name(keywords, token) else { fail invalid("modifiers", names.len(), "registration names an unknown token") }
+        names.push(keywords[at].1.clone())
+    }
+    names
+}

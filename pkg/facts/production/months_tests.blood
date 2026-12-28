@@ -1,0 +1,107 @@
+/// The lines of a month's spending, drawn at few hours, against what every hour says.
+namespace facts.production
+
+/// Country 11 stands in slot 5, and nobody spends anything. The recording counts since `first`.
+priv fn quiet_world(first: i32) -> Vec<facts.kit.TableAt> {
+    let run_lines = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let own: facts.kit.Tables = facts.kit.standing(first, months_reads(), [
+        facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)])])
+        facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+        facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Complete, [])
+        facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+        facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [(facts.kit.key(0, run_lines), [.Number(first.to_i64()), .Unrecorded, .Unrecorded])])
+        facts.kit.made_table([DESIGN_FLAGS], .Complete, [])
+        facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [])
+        facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [(facts.kit.key(0, 0), [.Number(first.to_i64())])])
+    ])
+    [table.clone() for table in own.held]
+}
+
+/// A month's repairs are highest in its last hour, wherever a step ends. With steps of 256 hours 51 of 38,632 months of a long campaign were drawn too
+/// low, some at nothing.
+test "a step in which a month ends holds all that dockyards repaired in it" {
+    let month = game.time.month_index(60_000_000)
+    let (first, last, through) = (game.time.month_first_hour(month), game.time.month_last_hour(month), game.time.month_last_hour(month + 1) + 40)
+    let spent = SpentMonths.nothing()
+    spent.counting = [FoundCounting { hour: first, how: FROM_ZERO, since: .Some(first) }]
+    spent.repairing = [FoundRepairing { country: 11, first, last: through, known: true }]
+    // One IC a day, two from the eleventh day on, and none any more some days into the second month.
+    let ended = last + 100
+    spent.repair_rates = [
+        FoundRepairRate { country: 11, first, rate: 100_000, before: 0 }
+        FoundRepairRate { country: 11, first: first + 240, rate: 200_000, before: 24_000_000 }
+        FoundRepairRate { country: 11, first: ended, rate: 0, before: 24_000_000 + 200_000 * (ended - first - 240).to_i64() }
+    ]
+    let of_run = facts.all.Found.nothing(0)
+    of_run.spent_months = .Some(spent)
+    let tables = quiet_world(first)
+    // The run ends strictly inside a step, before a gap. The last repair belongs to this run.
+    let cut = first + 100
+    let drawing = MonthsDrawing.new(.Dockyards, .All)
+    let partial = facts.kit.Points.new(first, through, .Some(8))
+    partial.run_end = cut
+    let past = facts.sweep.Past.starting(tables)
+    let hour = first
+    while hour <= cut {
+        past.becomes(hour, first, tables)
+        partial.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, of_run, facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut partial)
+        partial.end_hour()
+        hour = drawing.wake
+    }
+    let line = partial.line(facts.shared.part_line(5, REPAIR_PART.to_u32()))
+    let blocks = partial.into_blocks(0)
+    let peak: i64 = 0
+    for block in blocks {
+        for step in 0..block.steps { peak = std.num.max(peak, block.step(line, step).0.extent().1) }
+    }
+    assert peak == 101i64 * 100_000 / 24
+    for shift in [1u32, 4, 8] {
+        let drawn: Vec<Vec<facts.kit.Block>> = []
+        let (lines, looks): (Vec<u64>, Vec<u64>) = ([], [])
+        for is_every in [true, false] {
+            let drawing = MonthsDrawing.new(.Dockyards, .All)
+            let out = facts.kit.Points.new(first, through, .Some(shift))
+            let past = facts.sweep.Past.starting(tables)
+            let count: u64 = 0
+            for hour in first..=through {
+                if !is_every && hour > first && hour < drawing.wake { continue }
+                past.becomes(hour, first, tables)
+                out.hour = hour
+                facts.sweep.Drawing.put_lines(mut drawing, of_run, facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+                out.end_hour()
+                count += 1
+            }
+            looks.push(count)
+            lines.push(out.line(facts.shared.part_line(5, REPAIR_PART.to_u32())))
+            drawn.push(out.into_blocks(0))
+        }
+        assert drawn[0].len() == drawn[1].len()
+        let highest: i64 = 0
+        for at in 0..drawn[0].len() {
+            for step in 0..drawn[0][at].steps {
+                let (every, few) = (drawn[0][at].step(lines[0], step), drawn[1][at].step(lines[1], step))
+                assert every == few
+                highest = std.num.max(highest, few.0.extent().1)
+            }
+        }
+        // A 24th of what all hours of the month repaired.
+        assert highest == (24_000_000i64 + 200_000 * (last + 1 - first - 240).to_i64()) / 24
+        if shift == 8 { assert looks[1] < 24 && looks[0] > 1_400 }
+    }
+}
+
+test "months that are over are told back as they were, and those of some countries are looked for by halves" {
+    let rows: Vec<ShownMonth> = []
+    for slot in [0u32, 3, 4, 900] { for month in 23_200i32..23_250 { for part in [0u8, 4, WHOLE_MONTH] { rows.push(ShownMonth { slot, month, part, units: if part == 0 { 0 } else { std.i64.MAX - month.to_i64() }, why: if month % 7 == 0 { 2 } else { 0 }, told: if part == 4 { .Missing } else if month % 2 == 0 { .AtLeast } else { .Known } }) } } }
+    let entry = MonthsShown { shown: facts.kit.HeldList.of(rows), ..MonthsShown.first(0) }
+    assert entry.shown_of(.All) == rows && entry.shown_of(.Keys([])) == rows
+    let asked: [Vec<u32>; 6] = [[0], [3], [900], [1], [0, 4], [3, 5, 900, 901]]
+    for slots in asked {
+        let which = facts.kit.Which.countries(slots)
+        assert entry.shown_of(which) == [one for one in rows if which.takes_country(one.slot)]
+    }
+    assert entry.shown.has(SHOWN_MONTH, 23_249) && !entry.shown.has(SHOWN_MONTH, 23_250)
+}

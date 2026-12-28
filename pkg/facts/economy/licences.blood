@@ -1,0 +1,254 @@
+/// `economy.licences`: which country builds which design of another under licence, what it pays for that and how much it makes.
+///
+/// A row's key: `high` is the licensee's slot times 2^32 and the giver's slot, `low` the design. Behind them stand, with `NO_SLOT` for the
+/// giver, the designs that somebody builds under a licence of which nobody can say whose it is.
+namespace facts.economy
+
+const LICENCE_GIVER: facts.kit.Field = facts.kit.PRODUCTION_LICENSE_RECORDS.field("giver")
+const LICENCE_LENT: facts.kit.Field = facts.kit.PRODUCTION_LICENSE_RECORDS.field("lended_cic")
+const LICENCE_OWED: facts.kit.Field = facts.kit.PRODUCTION_LICENSE_RECORDS.field("required_cic")
+const LICENCE_PARENT: facts.kit.Field = facts.kit.PRODUCTION_LICENSE_RECORDS.field("parent")
+const LICENCE_EQUIPMENT: facts.kit.Field = facts.kit.PRODUCTION_LICENSE_RECORDS.field("equipment")
+const LINE_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("country")
+const LINE_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("variant")
+const LINE_SPEED: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("speed_raw")
+const LINE_LICENSED: facts.kit.Field = facts.kit.PRODUCTION_LINE_MODIFIERS.field("licensed")
+const LICENCE_READS: [facts.kit.Field; 9] = [LICENCE_GIVER, LICENCE_LENT, LICENCE_OWED, LICENCE_PARENT, LICENCE_EQUIPMENT, LINE_COUNTRY, LINE_VARIANT, LINE_SPEED, LINE_LICENSED]
+
+/// The figures, in their places. The last two are hundred-thousandths of industry a day.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum LicenceFigure { From, To, Licences, Owed, Paid, PaidIndustry, Production }
+pub fn LicenceFigure.place(figure: LicenceFigure) -> u64 { std.arena.Ordinal.index(figure) }
+priv const LICENCE_DECIMALS: [u8; 7] = [0, 0, 0, 0, 0, 5, 5]
+
+const LINES_UNREAD: str = "Which production lines run on a licence was not read at this hour"
+const NO_LICENCE: str = "Licensed Lines Matching No Licence"
+const SEVERAL_LICENCES: str = "Licensed Lines Matching Several Licences"
+priv const NO_LICENSEE_OUTPUT: str = "The licensee's civilian factory output was not recorded at this hour"
+
+pub fn licences_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in LICENCE_READS]
+    for field in OUTPUT_READS { fields.push(field) }
+    fields.push(CANONICAL_SLOT)
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+
+/// A licence that one country holds from another. `owner`: the licensee's number in the game. `pair`: its place in `Licensing.pairs`.
+struct HeldLicence { to: u32, from: u32, design: u64, owner: u32, lent: i64, owed: i64, equipment: Vec<u64>, pair: u32 }
+/// The licences for one design between two countries, which are those from `first` on in `Licensing.held`.
+struct LicensedPair { to: u32, from: u32, design: u64, first: u32, licences: u32, production: game.number.Wide }
+/// What lines make under a licence that nobody can tell: none that the country holds names the design, or several do.
+@derive(Copy)
+struct LooseLines { to: u32, design: u64, production: game.number.Wide, several: bool }
+/// All licences of an hour with the production lines that run on them.
+struct Licensing {
+    held: Vec<HeldLicence>
+    pairs: Vec<LicensedPair>
+    loose: Vec<LooseLines>
+    /// Why no line could be told.
+    unread: Option<str>
+    /// Countries of which some line does not say whether it runs on a licence, by slot.
+    in_part: Set<u32>
+    /// Licences and lines of countries that stand nowhere.
+    unplaced: u32
+}
+
+/// The numbers of a list as the recording has it; none for bytes that end inside one.
+priv fn designs_in(bytes: Option<[u8]>) -> Vec<u64> {
+    let .Some(raw) = bytes else { return [] }
+    if raw.len() % 8 != 0 { [] } else { [std.bytes.load_u64_le(raw, at * 8) for at in 0..raw.len() / 8] }
+}
+priv fn country_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
+    let number = table.number(field, row)?
+    if number >= 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None }
+}
+
+/// The tables of the licences and of the links must be whole. A pass over the licences and one over the production lines.
+fn Licensing.at(tables: facts.kit.Tables) -> Licensing {
+    let found = Licensing.of_licences(tables)
+    let running = found.running_lines(tables)
+    found.give(running)
+    found
+}
+/// The licences alone, without what is made under them.
+fn Licensing.of_licences(tables: facts.kit.Tables) -> Licensing {
+    let found = Licensing { held: [], pairs: [], loose: [], unread: .None, in_part: Set.new(), unplaced: 0 }
+    let records: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LICENSE_RECORDS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    for row in records.rows() {
+        let owner = (records.key(row).low >> 32).to_u32()
+        let from: Option<u32> = if country_in(records, LICENCE_GIVER, row) is .Some(giver) { facts.kit.slot_of(links, giver) } else { .None }
+        let (.Some(giver), .Some(to)) = (from, facts.kit.slot_of(links, owner)) else { found.unplaced = found.unplaced.saturating_add(1); continue }
+        if giver == to { continue }
+        found.held.push(HeldLicence {
+            to, from: giver, design: (records.number(LICENCE_PARENT, row) ?? 0).to_u64(), owner, lent: records.number(LICENCE_LENT, row) ?? 0, owed: records.number(LICENCE_OWED, row) ?? 0
+            equipment: designs_in(records.bytes(LICENCE_EQUIPMENT, row)), pair: 0
+        })
+    }
+    found.held.sort_by { a, b => a.to.cmp(b.to).then(a.from.cmp(b.from)).then(a.design.cmp(b.design)) }
+    for at in 0..found.held.len() {
+        let (to, from, design) = (found.held[at].to, found.held[at].from, found.held[at].design)
+        let last = found.pairs.len()
+        let goes_on = if last > 0 { found.pairs[last - 1].to == to && found.pairs[last - 1].from == from && found.pairs[last - 1].design == design } else { false }
+        if goes_on { found.pairs[last - 1].licences += 1 } else { found.pairs.push(LicensedPair { to, from, design, first: at.to_u32(), licences: 1, production: game.number.Wide.ZERO }) }
+        found.held[at].pair = found.pairs.len().to_u32() - 1
+    }
+    found
+}
+/// A production line that runs on a licence. `to`: the slot of its country, which is `country` in the game.
+@derive(Copy)
+struct RunningLine { country: u32, to: u32, design: u64, speed: i64 }
+/// The lines of an hour that run on a licence. Notes those of which nobody knows it.
+priv fn Licensing.running_lines(mut found: Licensing, tables: facts.kit.Tables) -> Vec<RunningLine> {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    let modifiers: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_MODIFIERS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    for table in [facts.kit.PRODUCTION_LINES, facts.kit.PRODUCTION_LINE_MODIFIERS] { if !tables.at(table).complete() { found.unread = .Some(tables.at(table).refusal().why); return [] } }
+    let slots: Map<u32, Option<u32>> = Map.new()
+    let running: Vec<RunningLine> = []
+    // Both tables have the lines in the order of their keys.
+    let told = modifiers.rows()
+    let next: u64 = 0
+    for row in lines.rows() {
+        let key = lines.key(row)
+        while next < told.len() && comes_before(modifiers.key(told[next]), key) { next += 1 }
+        let .Some(country) = country_in(lines, LINE_COUNTRY, row) else { continue }
+        if !slots.contains(country) { slots.insert(country, facts.kit.slot_of(links, country)) }
+        let placed: Option<u32> = slots.get_cloned(country) ?? .None
+        let .Some(to) = placed else { found.unplaced = found.unplaced.saturating_add(1); continue }
+        let licensed: Option<i64> = if next < told.len() && modifiers.key(told[next]) == key { modifiers.number(LINE_LICENSED, told[next]) } else { .None }
+        let .Some(flag) = licensed else { let _ = found.in_part.insert(to); continue }
+        if flag != 0 { running.push(RunningLine { country, to, design: (lines.number(LINE_VARIANT, row) ?? 0).to_u64(), speed: lines.number(LINE_SPEED, row) ?? 0 }) }
+    }
+    running
+}
+/// Gives each line that runs on a licence to the one licence of its country that names its design, instead of what was given before.
+fn Licensing.give(mut found: Licensing, running: [RunningLine]) {
+    for pair in mut found.pairs { pair.production = game.number.Wide.ZERO }
+    found.loose = []
+    if running.is_empty() { return }
+    let by_owner: Vec<(u32, u32)> = [(found.held[at].owner, at.to_u32()) for at in 0..found.held.len()]
+    by_owner.sort()
+    let loose: Vec<LooseLines> = []
+    for line in running {
+        let speed = game.number.Wide.from_i64(line.speed)
+        let (matching, pair): (u32, u32) = (0, 0)
+        let at = by_owner.view_of().partition_point({ own => own.0 < line.country })
+        while at < by_owner.len() && by_owner[at].0 == line.country {
+            let own: view HeldLicence = found.held[by_owner[at].1.to_u64()]
+            if own.design == line.design || own.equipment.contains(line.design) {
+                matching += 1
+                pair = own.pair
+            }
+            at += 1
+        }
+        if matching == 1 {
+            let sum = found.pairs[pair.to_u64()].production.wrapping_add(speed)
+            found.pairs[pair.to_u64()].production = sum
+        } else { loose.push(LooseLines { to: line.to, design: line.design, production: speed, several: matching > 1 }) }
+    }
+    loose.sort_by { a, b => a.to.cmp(b.to).then(a.design.cmp(b.design)) }
+    for own in loose {
+        let last = found.loose.len()
+        let goes_on = if last > 0 { found.loose[last - 1].to == own.to && found.loose[last - 1].design == own.design } else { false }
+        if !goes_on { found.loose.push(own); continue }
+        let sum = found.loose[last - 1].production.wrapping_add(own.production)
+        found.loose[last - 1].production = sum
+        if own.several { found.loose[last - 1].several = true }
+    }
+}
+priv fn comes_before(key: record.file.Key, other: record.file.Key) -> bool { key.high < other.high || (key.high == other.high && key.low < other.low) }
+
+/// What a civilian factory of a licensee puts out. No other country in its place stands in for it, as one does in trade.
+priv fn Outputs.of_licensee(mut outputs: Outputs, tables: facts.kit.Tables, country: u32) -> Result<i64, str> {
+    if outputs.refused is .Some(why) { return .Err(why.clone()) }
+    if tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).find(0, country.to_u64()) is .Some(row) { outputs.read(tables, country, row) } else { .Err(NO_LICENSEE_OUTPUT) }
+}
+/// Needs the game's files for what a civilian factory puts out. In a frame: nothing while its tables stand still; else a pass over all
+/// licences and all production lines.
+pub fn licences(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, LICENCE_DECIMALS, why.clone()) }
+    for (table, what) in [(facts.kit.PRODUCTION_LICENSE_RECORDS, "Licences are"), (facts.kit.COUNTRY_LINKS, "Which country each licence names is")] {
+        if !tables.at(table).complete() { return facts.kit.Answer.refused(at, LICENCE_DECIMALS, tables.at(table).stand.refused(what)) }
+    }
+    let found = Licensing.at(tables)
+    let answer = facts.kit.Answer.new(at, LICENCE_DECIMALS)
+    let outputs = Outputs.at(tables, "licensee")
+    for pair in found.pairs {
+        let (owed, lent): (i64, i64) = (0, 0)
+        let paid = Traded.nothing()
+        for place in pair.first..pair.first + pair.licences {
+            let own: view HeldLicence = found.held[place.to_u64()]
+            owed = owed.saturating_add(own.owed)
+            lent = lent.saturating_add(own.lent)
+            // Who pays nothing need not be asked what a factory puts out.
+            if own.lent == 0 { continue }
+            let more: Result<game.number.Wide, str> = match outputs.of_licensee(tables, own.owner) {
+                .Ok(output) => .Ok(game.number.Wide.from_i64(own.lent).wrapping_mul(game.number.Wide.from_i64(output)))
+                .Err(why) => .Err(why)
+            }
+            let sum = paid.and(Traded { units: .Some(game.number.Wide.ZERO), paid: more })
+            paid = sum
+        }
+        answer.keys.push(facts.kit.RowKey { high: (pair.to.to_u64() << 32) | pair.from.to_u64(), low: pair.design })
+        answer.push(LicenceFigure.From.place(), .Known(pair.from.to_i64()))
+        answer.push(LicenceFigure.To.place(), .Known(pair.to.to_i64()))
+        answer.push(LicenceFigure.Licences.place(), .Known(pair.licences.to_i64()))
+        answer.push(LicenceFigure.Owed.place(), .Known(owed))
+        answer.push(LicenceFigure.Paid.place(), .Known(lent))
+        answer.push(LicenceFigure.PaidIndustry.place(), paid.paid_figure())
+        found.push_production(mut answer, pair.production, pair.to)
+        push_licence_ids(mut answer, pair.design, .Nothing, .Nothing)
+    }
+    for own in found.loose {
+        answer.keys.push(facts.kit.RowKey { high: (own.to.to_u64() << 32) | NO_SLOT, low: own.design })
+        answer.push(LicenceFigure.From.place(), .Nothing)
+        answer.push(LicenceFigure.To.place(), .Known(own.to.to_i64()))
+        for figure in LicenceFigure.Licences.place()..=LicenceFigure.PaidIndustry.place() { answer.push(figure, .Nothing) }
+        found.push_production(mut answer, own.production, own.to)
+        push_licence_ids(mut answer, own.design, .Number(if own.several { 1 } else { 0 }), .Nothing)
+    }
+    if found.unplaced > 0 {
+        answer.population.unplaced = found.unplaced
+        answer.population.refused = .Some(value.Reason.of("${found.unplaced} licences or licensed lines name a country the recording cannot link at this hour; they are left out"))
+    }
+    answer
+}
+priv fn Licensing.push_production(found: Licensing, mut answer: facts.kit.Answer, units: game.number.Wide, to: u32) {
+    if found.unread is .Some(why) { answer.push(LicenceFigure.Production.place(), facts.kit.Figure.missing(why)); return }
+    let said: u16 = if found.in_part.contains(to) { answer.say(.AtLeast, value.Reason.of(LINES_UNREAD)) } else { 0 }
+    answer.push_wide(LicenceFigure.Production.place(), units, said)
+}
+
+/// The ids of a row: the design; for lines without a licence of their own 0, or 1 when several name the design; and what the design was
+/// called when the hour is no longer its own: the run times 2^32 and the place in `LicenceRates.texts`.
+priv const LICENCE_IDS: u64 = 3
+fn push_licence_ids(mut answer: facts.kit.Answer, design: u64, loose: facts.kit.NameId, kept: facts.kit.NameId) {
+    answer.ids.push(.Number(design))
+    answer.ids.push(loose)
+    answer.ids.push(kept)
+}
+/// Two texts, the design and why nobody can say whose licence it is, and the design's picture. For `economy.licence-totals` too, whose rows
+/// name the design out of the finding.
+pub fn licences_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32], found: [facts.all.Found]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    for row in rows {
+        let first = row.to_u64() * LICENCE_IDS
+        let design = if answer.ids[first + 2] is .Number(kept) { kept_licence_design(found, kept) } else { desk.designs().design(tables, desk.holding(), if answer.ids[first] is .Number(own) { own } else { 0 }) }
+        names.texts[0].push(.Some(design.name.clone()))
+        names.texts[1].push(if answer.ids[first + 1] is .Number(several) { .Some(facts.shared.plain_text(if several == 1 { SEVERAL_LICENCES } else { NO_LICENCE })) } else { .None })
+        names.arts[0].push(.Some(design.art.clone()))
+    }
+    names
+}
+/// `5>12>4294967352`: giver, licensee and design. `?>12>4294967352` where the giver is not known.
+pub fn licences_key(key: facts.kit.RowKey) -> str {
+    let giver = key.high & 0xffff_ffff
+    if giver == NO_SLOT { "?>${key.high >> 32}>${key.low}" } else { "$giver>${key.high >> 32}>${key.low}" }
+}
+/// The two countries of a row of `economy.licences`, `economy.licence-totals`: who gives and who gets.
+pub fn licence_sides(key: facts.kit.RowKey) -> (Option<u32>, Option<u32>) {
+    let giver = key.high & 0xffff_ffff
+    (if giver == NO_SLOT { .None } else { .Some(giver.to_u32()) }, .Some((key.high >> 32).to_u32()))
+}

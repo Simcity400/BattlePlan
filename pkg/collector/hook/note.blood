@@ -1,0 +1,186 @@
+/// The short way of a hook: code of our own that writes down who came and lets the game go on, without a call, a lock or a frame.
+///
+/// A note goes to where the thread's own cursor points, in memory that is there already. The cursor is 0, or has a zero where a one belongs, whenever
+/// the short way isn't open or the room is used up: then everything goes the long way, through the C frame of the hook, which writes the same note
+/// (`apps/collector/native/notes.c`). So one test decides, and nobody else's memory is looked at. When it is open says `collector.core`, native.blood.
+///
+/// A note is, in words of eight bytes: the number of the hook, where the call came from, the arguments, the processor's clock if the callback tells
+/// events, and what the hook's line takes from the game. The bits from 32 on say which of those couldn't be had.
+///
+/// **What it changes of the game's thread:** RAX, R10, R11 and the flags. At the beginning of a function nobody counts on them, and the C frame that stands
+/// there otherwise changes more. RDX is put back after the clock.
+///
+/// **A word that can't be read:** a base that is 0 goes the long way at once. Any other address is just read, and when that fails Windows asks the entry in the
+/// table of functions that stands for these few instructions; it lets the thread go on on the long way. The cursor hasn't moved yet, so nothing is half done.
+namespace collector.hook
+
+/// How the thread finds its cursor: at this place of its own block (`TlsAlloc`), or, when that is 0, by the DLL's own thread variables.
+@repr(C)
+@derive(Copy)
+pub struct Way {
+    near_at: u32 = 0
+    index: u32 = 0
+    offset: u32 = 0
+    /// Whether the processor's clock runs evenly and alike on all cores. If not, events are told by another one, and never on the short way.
+    is_steady: u32 = 0
+    /// Whom Windows asks when a word can't be read.
+    fault: u64 = 0
+}
+/// A word of the game: `width` bytes, `offset` behind an argument or, from 4 on, behind a word taken before.
+@repr(C)
+@derive(Copy)
+pub struct Take { base: u8 = 0, width: u8 = 0, offset: i32 = 0 }
+/// What C knows of the note of a hook (`native/core.h`). The kinds of the arguments: whole, 32 bits, 32 bits with a sign.
+@repr(C)
+@derive(Copy)
+pub struct NotePlan {
+    count: u32 = 0
+    is_told: u32 = 0
+    takes: u32 = 0
+    kinds: [u8; 4] = [0; 4]
+    take: [Take; 6] = [Take {}; 6]
+    /// For the reader alone.
+    reads: u32 = 0
+    /// For the C frame of a tap alone: the registers that are its arguments.
+    from: [u8; 4] = [0; 4]
+}
+@derive(Copy)
+pub struct Note { pub hook: u32, pub way: Way, pub plan: NotePlan }
+/// An OWN line as C keeps it.
+@repr(C)
+@derive(Copy)
+pub struct OwnRule { pub argument: u32 = 0, pub offset: u32 = 0, pub index_site: u64 = 0 }
+/// What the hook lets pass: a call whose argument names the place `offset` in the block that the game has for the calling thread, the one with this index. What lies there no other thread
+/// sees and no recording keeps, so such a call needs neither gate nor note nor callback. It is asked before all else, and changes RAX and the flags.
+@derive(Copy)
+pub struct Own { pub argument: u32, pub index: u32, pub offset: u32 }
+
+/// Set in every cursor that may be written to.
+priv const OPEN: u32 = 0x8000
+priv const ARGUMENTS: u32 = 4
+/// RCX, RDX, R8 and R9.
+priv const ARGUMENT: [u8; 4] = [1, 2, 8, 9]
+priv const RDX: u8 = 2
+
+fn NotePlan.clock_at(plan: NotePlan) -> u32 { 16 + plan.count * 8 }
+fn NotePlan.word_at(plan: NotePlan, number: u32) -> u32 { plan.clock_at() + (plan.is_told + number) * 8 }
+fn NotePlan.size(plan: NotePlan) -> u32 { plan.word_at(plan.takes) }
+
+/// Code whose jumps to the long way are filled in at the end.
+struct Short { code: std.bytes.Bytes, leaves: Vec<u64>, takes: (u64, u64) }
+priv fn Short.leave(mut short: Short) {
+    short.code.push_bytes([0x0f, 0x84])
+    short.leaves.push(short.code.len())
+    short.code.push_u32_le(0)
+}
+/// `mov [r11 + place], register`
+priv fn Short.store(mut short: Short, register: u8, place: u32) { short.code.push_bytes([if register >= 8 { 0x4d } else { 0x49 }, 0x89, 0x43 | (register & 7) << 3, place.to_u8()]) }
+
+priv fn Short.open(mut short: Short, way: Way) {
+    if way.near_at != 0 {
+        short.code.push_bytes([0x65, 0x4c, 0x8b, 0x1c, 0x25])
+        short.code.push_u32_le(way.near_at)
+    } else {
+        short.code.push_bytes([0x65, 0x4c, 0x8b, 0x14, 0x25, 0x58, 0, 0, 0, 0x4d, 0x8b, 0x92])
+        short.code.push_u32_le(way.index * 8)
+        short.code.push_bytes([0x4d, 0x8b, 0x9a])
+        short.code.push_u32_le(way.offset)
+    }
+    short.code.push_bytes([0x41, 0xf7, 0xc3])
+    short.code.push_u32_le(OPEN)
+    short.leave()
+}
+priv fn Short.close(mut short: Short, way: Way, size: u32) {
+    short.code.push_bytes([0x49, 0x83, 0xc3, size.to_u8()])
+    if way.near_at != 0 {
+        short.code.push_bytes([0x65, 0x4c, 0x89, 0x1c, 0x25])
+        short.code.push_u32_le(way.near_at)
+    } else {
+        short.code.push_bytes([0x4d, 0x89, 0x9a])
+        short.code.push_u32_le(way.offset)
+    }
+}
+
+/// `mov rax, gs:[58h]; mov rax, [rax+index]; add rax, offset; cmp rax, argument; je` to where the game goes on. Answers the place of that way.
+fn Short.let_own_pass(mut short: Short, own: Own) -> u64 fails { Refused } {
+    if own.argument >= ARGUMENTS || own.index >= 1u32 << 20 || own.offset > std.i32.MAX.to_u32() { fail Refused { why: "no thread has a block of its own there" } }
+    let register = ARGUMENT[own.argument.to_u64()]
+    short.code.push_bytes([0x65, 0x48, 0x8b, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8b, 0x80])
+    short.code.push_u32_le(own.index * 8)
+    short.code.push_bytes([0x48, 0x05])
+    short.code.push_u32_le(own.offset)
+    short.code.push_bytes([if register >= 8 { 0x4c } else { 0x48 }, 0x39, 0xc0 | (register & 7) << 3, 0x0f, 0x84])
+    let leave = short.code.len()
+    short.code.push_u32_le(0)
+    leave
+}
+
+/// A word of the game into RAX, from there into the note.
+priv fn Short.take(mut short: Short, plan: NotePlan, number: u32) fails { Refused } {
+    let take = plan.take[number.to_u64()]
+    let from: u8 = 0
+    if take.base.to_u32() < ARGUMENTS {
+        if take.base.to_u32() >= plan.count || plan.kinds[take.base.to_u64()] != 0 { fail Refused { why: "a note takes a word behind something that is no address" } }
+        from = ARGUMENT[take.base.to_u64()]
+    } else {
+        if take.base.to_u32() - ARGUMENTS >= number { fail Refused { why: "a note takes a word behind one that it hasn't taken yet" } }
+        short.code.push_bytes([0x49, 0x8b, 0x43, plan.word_at(take.base.to_u32() - ARGUMENTS).to_u8()])
+    }
+    let low = from & 7
+    short.code.push_bytes([if from >= 8 { 0x4d } else { 0x48 }, 0x85, 0xc0 | low << 3 | low])
+    short.leave()
+    match take.width {
+        8 => short.code.push_bytes([if from >= 8 { 0x49 } else { 0x48 }, 0x8b])
+        4 => if from >= 8 { short.code.push_bytes([0x41, 0x8b]) } else { short.code.push_byte(0x8b) }
+        2 | 1 => {
+            if from >= 8 { short.code.push_byte(0x41) }
+            short.code.push_bytes([0x0f, if take.width == 2 { 0xb7 } else { 0xb6 }])
+        }
+        _ => fail Refused { why: "a note takes 1, 2, 4 or 8 bytes" }
+    }
+    short.code.push_byte(0x80 | low)
+    short.code.push_u32_le(take.offset.to_u32())
+    short.store(0, plan.word_at(number))
+}
+
+priv fn Short.argument(mut short: Short, plan: NotePlan, number: u32) fails { Refused } {
+    let register = ARGUMENT[number.to_u64()]
+    let place = 16 + number * 8
+    let low = register & 7
+    match plan.kinds[number.to_u64()] {
+        0 => return short.store(register, place)
+        1 => if register >= 8 { short.code.push_bytes([0x41, 0x8b, 0xc0 | low]) } else { short.code.push_bytes([0x8b, 0xc0 | low]) }
+        2 => short.code.push_bytes([if register >= 8 { 0x49 } else { 0x48 }, 0x63, 0xc0 | low])
+        _ => fail Refused { why: "a note keeps whole numbers alone" }
+    }
+    short.store(0, place)
+}
+
+/// Everything up to where the game goes on.
+priv fn short_way(note: Note) -> Short fails { Refused } {
+    let short = nothing_laid()
+    short.write_down(note)?
+    short
+}
+fn nothing_laid() -> Short { Short { code: std.bytes.Bytes.new(), leaves: [], takes: (0, 0) } }
+fn Short.write_down(mut short: Short, note: Note) fails { Refused } {
+    let plan = note.plan
+    if plan.count == 0 || plan.count > ARGUMENTS || plan.takes > 6 { fail Refused { why: "a note keeps one to four arguments and six words at the most" } }
+    short.open(note.way)
+    let from = short.code.len()
+    for number in 0..plan.takes { short.take(plan, number)? }
+    short.takes = (from, short.code.len())
+    short.code.push_bytes([0x49, 0xc7, 0x03])
+    short.code.push_u32_le(note.hook)
+    short.code.push_bytes([0x48, 0x8b, 0x04, 0x24])
+    short.store(0, 8)
+    for number in 0..plan.count { short.argument(plan, number)? }
+    if plan.is_told != 0 {
+        // The next free place, behind the note, holds RDX meanwhile.
+        short.store(RDX, plan.size())
+        short.code.push_bytes([0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0])
+        short.store(0, plan.clock_at())
+        short.code.push_bytes([0x49, 0x8b, 0x53, plan.size().to_u8()])
+    }
+    short.close(note.way, plan.size())
+}

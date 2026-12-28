@@ -1,0 +1,178 @@
+/// What a capture does once the game goes on: every unit tells what it has read, and all of it goes into the hour that the writer gets (Rust: `collector-capture`, extended, pack_conversion and decode).
+///
+/// **The border.** `collector.capture.sampling` reads and keeps the units, `collector.spool` writes. Here nobody may look into the game, and the compiler sees to it: nothing in this folder has `engine.memory.Game`
+/// or `collector.timing.Marking`. One hour, as `collector.capture` plays it:
+///
+///     let .Some(read) = parts.read(at, stretch, move given, standing, mut costs) else { .. }
+///     collector.core.reading_is_over()
+///     let hour = collector.spool.Hour.new(move head, mode)
+///     telling.tell(mut parts, move read, stretch, standing, mut costs, mut hour)              // here
+///     if collector.spool.hand_over(move hour) { parts.settled() } else { parts.forget(false); telling.forget() }
+///
+/// **The order.** An arrow is an order that has to be kept, for the later one asks what the earlier one has told. All others ask nothing of each other.
+///
+///     words -> power
+///     speeds -> panels -> battles on land
+///     air -> theatres at sea · theatres at sea and intelligence -> the looks of the countries
+///     progress of the battles -> what happened in them
+///     industry -> output of the lines · construction -> its output · both outputs -> the clock
+///     everybody -> `SliceReads` -> what this build withholds -> the times
+///
+/// **On how many threads.** The parts are dealt out to ten jobs (jobs.blood), so that every arrow but the last ones lies within one of them, and the jobs are one round of the readers' crew. As long as nobody waits for the
+/// reader, the crew has nobody to spare for it and the thread that has read does one job after the other. When a thread of the game comes to an hour that can't be read yet, because this one is still being told, the
+/// core gives the crew all its threads, and they take the jobs that are left. So a second thread works exactly when the first one doesn't keep up, and nobody has to guess it from the hours before.
+namespace collector.capture.extended
+
+/// What the telling keeps itself from hour to hour. One value, beside the `Parts`.
+pub struct Telling {
+    /// Whoever isn't called in a map recording.
+    priv mode: record.file.CaptureMode
+    priv reads: collector.spool.OwnerReads
+    priv spent: Spent
+}
+/// `telling` in `status.json`, since the recording began.
+@derive(Copy, Eq, std.Json)
+struct Spent {
+    hours: u64 = 0
+    /// Jobs that the crew has taken, because the game waited. Ten an hour would be all of them.
+    helped: u64 = 0
+    last_ns: u64 = 0
+    longest_ns: u64 = 0
+}
+
+pub fn Telling.new(mode: record.file.CaptureMode) -> Telling { Telling { mode, reads: collector.spool.OwnerReads.new(), spent: Spent {} } }
+
+/// Has every part tell its tables and moves them into the hour. Once in a capture, right behind `collector.core.reading_is_over()`. Behind it the hour has all tables of its kind of recording (`Hour.untold` is empty), what is withheld
+/// in it, whose turn it was, and how long each table took. `costs.take` is called here, so nobody may time anything of this hour afterwards.
+///
+/// `read` is moved, for the market, the feed and the new divisions have told their rows behind the gate, and nobody copies a row. Before the next `parts.read`: the parts know only until then whom they have read.
+///
+/// It can't fail. A table that can't be told says so itself; a unit that traps ends the recording, as everywhere.
+///
+/// **Cost, once an hour, beside the game:** what the parts' own `tell` cost, and what is done here: each part is moved to its job and back, some hundred kilobytes in all, a move for each table, a look at what this build withholds from
+/// each of some 75 parts, and a number for each owner that was read. The design allows 100 us for the latter; it isn't measured. The game waits only if its next hour ends before this is over.
+pub fn Telling.tell(
+    mut telling: Telling, mut parts: collector.capture.sampling.Parts, move read: collector.capture.sampling.HourRead, stretch: collector.projection.Stretch, standing: collector.capture.sampling.Standing
+    mut costs: collector.capture.sampling.Costs, mut hour: collector.spool.Hour
+) needs { collector.core.Afterwards, collector.workers.Crews, collector.workers.balance.Balances } {
+    let clock = std.time.Timer.start()
+    let helped_before = collector.workers.Crew.Readers.report().helped
+    telling.tell_with(mut parts, move read, stretch, standing, mut costs, mut hour, { move round => do_with_crew(move round) })
+    telling.spent.helped += collector.workers.Crew.Readers.report().helped - helped_before
+    telling.spent.count(clock.elapsed_ns())
+    if is_report_wanted() { leave_report(report_of(parts, standing, telling.spent, collector.workers.balance.Counts.now())) }
+}
+fn Spent.count(mut spent: Spent, took_ns: u64) {
+    spent.hours += 1
+    spent.last_ns = took_ns
+    spent.longest_ns = std.num.max(spent.longest_ns, took_ns)
+}
+
+/// The same on this thread alone, with the sites that the caller has, and without a report. The crew knows only the sites of the running game, so a test and a comparison that plays a recorded run take this.
+pub fn Telling.tell_alone(
+    mut telling: Telling, mut parts: collector.capture.sampling.Parts, move read: collector.capture.sampling.HourRead, stretch: collector.projection.Stretch, standing: collector.capture.sampling.Standing
+    mut costs: collector.capture.sampling.Costs, mut hour: collector.spool.Hour
+) needs { collector.core.Afterwards } {
+    telling.tell_with(mut parts, move read, stretch, standing, mut costs, mut hour, { move round => do_alone(move round) })
+}
+
+priv fn Telling.tell_with(
+    mut telling: Telling, mut parts: collector.capture.sampling.Parts, move read: collector.capture.sampling.HourRead, stretch: collector.projection.Stretch, standing: collector.capture.sampling.Standing
+    mut costs: collector.capture.sampling.Costs, mut hour: collector.spool.Hour, work: (move Round) -> Vec<Done>
+) needs { collector.core.Afterwards } {
+    let collector.capture.sampling.HourRead { at, owed, clock, counters, events, launch, transports, new_divisions, market, feed } = move read
+    let common = Common { at, owed, stretch: stretch.clone(), standing: standing.clone(), events: move events, is_full: telling.mode == .Full }
+
+    let (roots, has_reserved_prefix) = (parts.production.orders.groups().to_vec(), parts.combat.countries.has_reserved_prefix())
+
+    // Each part leaves its place here and is back in it below. The longest job first, as far as the design's budgets tell: that is the best order once several threads take them.
+    let errands: Vec<Errand> = Vec.with_capacity(10)
+    errands.push(.World(Box.new(WorldWork { world: move parts.world, orders: move parts.production.orders })))
+    errands.push(.Army(Box.new(ArmyWork { army: move parts.army, transports: move transports })))
+    errands.push(.Works(Box.new(WorksWork {
+        designs: move parts.production.designs, equipment: move parts.production.equipment, industry: move parts.production.industry, modifiers: move parts.production.modifiers
+        organisations: move parts.production.organisations, economy: move parts.economy, lines: move parts.combat.lines, output: move parts.combat.construction
+    })))
+    errands.push(.Air(Box.new(AirWork { air: move parts.air, naval: move parts.naval, roots: move roots, has_reserved_prefix })))
+    errands.push(.Government(Box.new(GovernmentWork { government: move parts.government, countries: move parts.countries, provinces: move parts.provinces, factions: move parts.factions, words: move parts.words })))
+    errands.push(.Projects(Box.new(ProjectsWork { projects: move parts.projects, sorties: move parts.sorties })))
+    errands.push(.Intel(Box.new(move parts.intel)))
+    errands.push(.Designs(Box.new(move parts.designs)))
+    errands.push(.Fights(Box.new(FightsWork { progress: move parts.combat.progress, land: move parts.combat.land, log: move parts.combat.log })))
+    errands.push(.People(Box.new(move parts.people)))
+
+    let neighbours = collector.combat.countries.Neighbours { launch_bases: .Some(launch), land_theatres: .None, country_intel: .None }
+    let back = Back {}
+    let all = work(Round { errands: move errands, common: move common })
+    for one in move all {
+        let Done { errand, said, took } = move one
+        costs.add(took.times, took.units)
+        said.hand(mut hour, mut neighbours)
+        back.take(move errand)
+    }
+
+    let world = given_back(move back.world)
+    parts.world = move world.world
+    parts.production.orders = move world.orders
+    let army = given_back(move back.army)
+    parts.army = move army.army
+    let works = given_back(move back.works)
+    parts.production.designs = move works.designs
+    parts.production.equipment = move works.equipment
+    parts.production.industry = move works.industry
+    parts.production.modifiers = move works.modifiers
+    parts.production.organisations = move works.organisations
+    parts.economy = move works.economy
+    parts.combat.lines = move works.lines
+    parts.combat.construction = move works.output
+    let flights = given_back(move back.air)
+    parts.air = move flights.air
+    parts.naval = move flights.naval
+    let government = given_back(move back.government)
+    parts.government = move government.government
+    parts.countries = move government.countries
+    parts.provinces = move government.provinces
+    parts.factions = move government.factions
+    parts.words = move government.words
+    let projects = given_back(move back.projects)
+    parts.projects = move projects.projects
+    parts.sorties = move projects.sorties
+    parts.intel = given_back(move back.intel)
+    parts.designs = given_back(move back.designs)
+    let fights = given_back(move back.fights)
+    parts.combat.progress = move fights.progress
+    parts.combat.land = move fights.land
+    parts.combat.log = move fights.log
+    parts.people = given_back(move back.people)
+
+    // What asks several jobs: the looks of the countries, and the clock.
+    hand_looks(costs.telling(.Combat) { mut _times => parts.combat.countries.tell(at, stretch, neighbours) }, mut hour)
+    hour.tell(.Clock, collector.capture.sampling.tell_clock(clock, counters, parts.combat.lines.sample(), parts.combat.construction.sample()), { move rows => .Clock(rows) })
+    hour.tell(.Campaign, collector.capture.sampling.tell_campaign(clock), { move rows => .Campaign(rows) })
+    hand_read(move new_divisions, move market, move feed, mut hour)
+    // By what the units have told, and not by what is withheld from it below: in Rust an owner counts as read in such a table too.
+    let mode = telling.mode
+    each_selection(parts, { table, selection => if table.is_recorded_in(mode) { telling.reads.note(hour, table, selection) } })
+    let slices = telling.reads.tell(stretch.at(.SliceReads, at.hour))
+    hour.tell(.SliceReads, move slices, { move rows => .SliceReads(rows) })
+    // The first reason for a table stays. In Rust a site that is withheld is noted last and writes over a hook that is missing.
+    hour.withhold(withheld_of(parts).told())
+    hour.withhold(standing.withheld)
+    let (reading_ns, table_ns) = costs.take(at)
+    hour.took(reading_ns, table_ns)
+}
+
+/// What reads and tells in one, behind the gate, and lies there told. `market` and `feed` are empty in a map recording.
+priv fn hand_read(
+    move new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>, move market: Vec<collector.observe.events.market.Tables>, move feed: Vec<record.tables.domains.events.EventFeedHistoryRow>
+    mut hour: collector.spool.Hour
+) {
+    hour.tell(.NewDivisionEquipment, move new_divisions, { move rows => .NewDivisionEquipment(rows) })
+    for tables in move market { hand_market(move tables, mut hour) }
+    if feed.is_empty() { return }
+    let row: collector.projection.Told<record.tables.domains.events.EventFeedHistoryRow> = .Whole(move feed)
+    hour.tell(.EventFeedHistory, move row, { move rows => .EventFeedHistory(rows) })
+}
+
+/// Along with every `Parts.forget`, whatever the reason: `SliceReads` is told whole the next time. There is no `settled`, for nothing here has to know that the hour was handed over. Drops a few lists.
+pub fn Telling.forget(mut telling: Telling) { telling.reads.forget() }

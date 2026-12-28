@@ -1,0 +1,40 @@
+{
+ "about": "Use a published input reference, focus and type into it, then remove one character by key. Verify each edit and the resized viewport from the CLI.",
+ "from": [],
+ "session": "tools",
+ "steps": [
+  [["session", "start", "tools", "--size", "960x600", "--scale", "1"]],
+  [["app", "show", "settings:key-bindings"], "it.location == 'settings'"],
+  {"serve": "mcp", "words": ["--groups", "app,session"]},
+  {"tell": "mcp", "message": {"id": "app_ui", "method": "tools/call", "params": {"name": "app_ui", "arguments": {"session": "tools", "limit": 0}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_ui' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app ui'",
+   "field = [node for node in told.result.nodes if 'input' in node.role][0]",
+   "field.ref and not field.value"]},
+  {"tell": "mcp", "message": {"id": "app_click", "method": "tools/call", "params": {"name": "app_click", "arguments": {"session": "tools", "target": "ref:$(field.ref)"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_click' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app click'",
+   "told.result.settled is True"]},
+  {"tell": "mcp", "message": {"id": "app_type", "method": "tools/call", "params": {"name": "app_type", "arguments": {"session": "tools", "text": "zoom"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_type' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app type'",
+   "told.result.settled is True"]},
+  [["app", "ui", "--limit", "0", "--match", "zoom"], "has(it.nodes, role=field.role, value='zoom')"],
+  {"tell": "mcp", "message": {"id": "app_key", "method": "tools/call", "params": {"name": "app_key", "arguments": {"session": "tools", "combo": "Backspace"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_key' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app key'",
+   "told.result.settled is True"]},
+  [["app", "ui", "--limit", "0"], "has(it.nodes, role=field.role, value='zoo')"],
+  {"tell": "mcp", "message": {"id": "app_resize", "method": "tools/call", "params": {"name": "app_resize", "arguments": {"session": "tools", "size": "1440x810", "scale": 1.25}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_resize' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app resize'",
+   "told.result.size == [1440,810] and told.result.scale == 1.25"]},
+  [["app", "ui"], "it.size == [1280,720]"],
+  {"close": "mcp"}
+ ]
+}

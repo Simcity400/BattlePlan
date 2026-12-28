@@ -1,0 +1,373 @@
+/// `compare RECORDING GAME USER CACHE HOURS EACH [FINDING ..]`: what a widget is told out of a part of a finding beside what it is told out of the whole, for EACH countries and divisions at HOURS hours of the main history.
+///
+/// Which datasets are asked nobody lists here: every one that the program has, in each of the forms in which it can be asked about countries (rows, a page of a log, a history), if one of its findings comes by country
+/// (`facts.all.Dataset.part_findings`). One that gets such a finding tomorrow is held against its whole as well.
+///
+/// PART|datasets|of whom|ms by the clock|ms of processors        how long the part took, its runs put together, in an open campaign
+/// WHOLE|finding|ms by the clock|ms of processors
+/// SAME|dataset|of whom|hours|rows|differ
+/// THEN|dataset|of whom|rows|differ        the same answers asked once more when the whole has taken the place of the part, names and all
+///
+/// `NO PART` in the place of the numbers: something that the part goes by is damaged, so the whole tells it. No sound recording may say so.
+///
+/// Two campaigns of the same file: one never makes a whole finding that comes in part, the other nothing but them. It ends with 1 when a row, a figure, a reason or a name is another one. The number that a row of a page has within its
+/// hour is not compared: a part does not know who else had one. `BATTLEPLAN_WRONG`: a word that is put into the first line of each part, to show that the comparison sees it.
+namespace parity_asks_narrow
+
+bundle Asks = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native }
+
+priv struct Case { name: str, focus: facts.all.Focus, asks: facts.all.Questions }
+priv fn opened(path: str) -> campaign.open.Campaign needs { Asks } fails { Failed } { campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) } }
+
+/// The column by which a log is chosen for a country, and whether it tells of fighters.
+priv fn by_country(dataset: facts.all.Dataset) -> Option<(u8, bool)> {
+    match dataset {
+        .ConstructionLog => .Some((facts.production.PROJECT_COUNTRY, false))
+        .EventChoices => .Some((6, false))
+        .Decisions => .Some((8, false))
+        .LandBattlesLog => .Some((facts.land.BATTLES_COUNTRY, true))
+        .Naval(.BattlesLog) => .Some((facts.naval.BATTLES_COUNTRY, true))
+        .Naval(.SinkingsLog) => .Some((facts.naval.SINKINGS_COUNTRY, false))
+        .RaidLog => .Some((facts.intelligence.RAID_COUNTRY_COLUMN, false))
+        .OperationsLog => .Some((facts.intelligence.OPERATION_COUNTRY_COLUMN, false))
+        .MarketLedger => .Some((facts.economy.DEAL_COUNTRY, false))
+        .Politics(.GovernmentChanges) => .Some((facts.politics.GOVERNMENT_COUNTRY, false))
+        _ => .None
+    }
+}
+/// The questions about some countries that a dataset can be asked, or nothing where no part tells it.
+priv fn asked_of(dataset: facts.all.Dataset, slots: [u32]) -> Option<facts.all.Questions> {
+    let which = facts.kit.Which.countries(slots)
+    if dataset.part_findings(.Slots(slots.to_vec())).is_empty() { return .None }
+    if dataset.is_history() { return .Some(facts.all.Questions { spans: [facts.all.SpansQuestion { dataset, which }] }) }
+    if dataset.descriptor().shape is .Log {
+        let .Some((column, fighters)) = by_country(dataset) else { return .None }
+        let values: Vec<u64> = [slot.to_u64() for slot in slots]
+        let filter = if fighters { facts.kit.Filter.of_fighters(column, values) } else { facts.kit.Filter.of_countries(column, values) }
+        let pages: Vec<facts.all.PageQuestion> = [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit, filter: .Some(filter.clone()) } } for limit in [std.u32.MAX, 40]]
+        // And sorted by its first figure, as a table does by a click on a head.
+        let columns = dataset.sift_columns()
+        for at in 0..columns.len() {
+            if !(columns[at] is .Figure(_)) { continue }
+            let order = facts.kit.LogOrder { column: at.to_u8(), descending: true }
+            let ask = facts.kit.PageAsk { limit: 40, filter: .Some(filter.clone()), sift: facts.kit.Sift { order: .Some(order) } }
+            pages.push(facts.all.PageQuestion { dataset, ask })
+            break
+        }
+        return .Some(facts.all.Questions { pages })
+    }
+    .Some(facts.all.Questions { rows: [facts.all.Question { dataset, which }] })
+}
+
+fn compared(args: [str]) needs { Asks } fails { Failed } {
+    let (hours, each) = (std.num.parse_u64(args[5]) catch { _ => fail failed(USAGE) }, std.num.parse_u64(args[6]) catch { _ => fail failed(USAGE) })
+    let only: Vec<str> = args[7..].to_vec()
+    let own = opened(args[1])?
+    defer own.close()
+    let whole = opened(args[1])?
+    defer whole.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+    own.show_line(line)
+    whole.show_line(line)
+    let .Some(records) = own.records() else { fail failed("the recording names no session") }
+    let session = records.to_owned()
+    let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let history = own.lines[line].clone()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let files = campaign.content.Files.open(beside.recording, session, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let every = told_in_part(only)
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, campaign.content.parts_of(every), stop) catch { failure => fail failed(failure.why) }
+    let (book, kept) = (campaign.content.NameBook.new(), record.hour.Kept.nothing())
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, kept, history, stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } {
+        if args[0] == "turns" { turned(args[1], mut whole, beside.recording, line, only)? } else { held_against(mut own, mut whole, beside.recording, line, hours, each, only)? }
+    }
+}
+/// `turns` with the same words: somebody turns to other countries while the part for the first page is under way, which comes down behind the first jobs of the next one. Every dataset once for each set of findings.
+///
+/// TURN|dataset|from|to|ms by the clock from the turn until all of the page is told|rows|differ from the whole        or `BY THE WHOLE ALONE`, `NEVER TOLD` in the place of the last two
+priv fn turned(path: str, mut whole: campaign.open.Campaign, on: record.file.Recording, line: u64, only: [str]) needs { Asks, facts.kit.Content } fails { Failed } {
+    let lost: facts.all.Dataset = .MenLostMonthTotals { split: .Source }
+    whole.prepare([lost]) catch { why => fail failed(why.text()) }
+    let last = whole.lines[line].through()
+    let given = facts.all.Answers.nothing()
+    whole.answers(line, last, facts.all.Questions { rows: [facts.all.Question { dataset: lost }] }, mut given) catch { why => fail failed(why.text()) }
+    let slots: Vec<u64> = []
+    for key in given.of[0].answer.keys { let slot = key.high >> 32; if !slots.contains(slot) { slots.push(slot) } }
+    let few: Vec<u32> = [slot.to_u32() for slot in evenly(slots, 3)]
+    if few.len() < 3 { fail failed("fewer than three countries lost men") }
+    few.sort()
+    let (a, b, c) = (few[0], few[1], few[2])
+    // A widget for each inner list.
+    let turns: Vec<(Vec<Vec<u32>>, Vec<Vec<u32>>)> = [([[a, b]], [[a, c]]), ([[a], [b]], [[a], [c]]), ([[a, b]], [[a]]), ([[a], [b]], [[a, b]])]
+    let (done, faults): (Vec<Vec<facts.all.Finding>>, u64) = ([], 0)
+    for dataset in told_in_part(only) {
+        if done.contains(dataset.findings()) || asked_of(dataset, [a]) is .None { continue }
+        done.push(dataset.findings())
+        whole.prepare([dataset]) catch { why => fail failed(why.text()) }
+        for (before, after) in turns {
+            let own = opened(path)?
+            let told = try turn(mut own, whole, on, line, dataset, before, after)
+            own.close()
+            let (words, is_right) = told?
+            if !is_right { faults += 1 }
+            say("TURN|${dataset.descriptor().name}|${sets(before)}|${sets(after)}|$words")?
+        }
+    }
+    if faults > 0 { fail failed("$faults turns are wrong") }
+}
+priv fn sets(page: [Vec<u32>]) -> str { std.text.join([std.text.join(["$slot" for slot in slots], ",") for slots in page], " and ") }
+/// Says what a page asks, in the app's order.
+priv fn page_asks(mut own: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, page: [Vec<u32>]) -> (facts.all.Questions, Vec<campaign.open.PartAsk>) {
+    let all: Vec<facts.all.Questions> = []
+    for slots in page { if asked_of(dataset, slots) is .Some(asks) { all.push(asks) } }
+    let (asks, _) = facts.all.joined(all)
+    own.want([dataset], [])
+    let parts = own.parts_asked(line, asks)
+    let _ = own.want_newest([])
+    let _ = own.want_parts(parts)
+    (asks, parts)
+}
+priv fn turn(mut own: campaign.open.Campaign, whole: campaign.open.Campaign, on: record.file.Recording, line: u64, dataset: facts.all.Dataset, before: [Vec<u32>], after: [Vec<u32>]) -> (str, bool) needs { Asks, facts.kit.Content } fails { Failed } {
+    own.show_line(line)
+    let stop = record.write.Stop.new()
+    let _ = page_asks(mut own, line, dataset, before)
+    let (missing, late) = (own.missing(), Vec.new<campaign.open.Landed>())
+    while late.is_empty() {
+        let jobs = missing.to_fly(on)
+        for job in jobs {
+            let landed = job.fly(on, stop)
+            if job.told().starts_with("the part") { late.push(move landed) } else { missing.land(move landed) catch { why => fail failed(why.text()) } }
+        }
+        if !late.is_empty() { break }
+        let done = missing.here(on, stop) catch { why => fail failed(why.text()) }
+        match move done {
+            .Made(made) => { let _ = own.take(move made) }
+            .Looked => {}
+            .Nothing => if jobs.is_empty() { return ("0|NO PART OF THE FIRST PAGE", false) }
+        }
+    }
+    let clock = std.time.Timer.start()
+    let (asks, parts) = page_asks(mut own, line, dataset, after)
+    let next = own.missing()
+    next.go_on_from(move missing)
+    while parts.any({ part => !own.is_told_in_part(part) }) {
+        if own.is_made(dataset) { return ("${clock.elapsed_ms()}|BY THE WHOLE ALONE", false) }
+        let jobs = next.to_fly(on)
+        for landed in move std.mem.replace(mut late, []) { next.land(move landed) catch { why => fail failed(why.text()) } }
+        for job in jobs { next.land(job.fly(on, stop)) catch { why => fail failed(why.text()) } }
+        let done = next.here(on, stop) catch { why => fail failed(why.text()) }
+        match move done {
+            .Made(made) => { let _ = own.take(move made) }
+            .Looked => {}
+            .Nothing => if jobs.is_empty() { return ("${clock.elapsed_ms()}|NEVER TOLD", false) }
+        }
+    }
+    let ms = clock.elapsed_ms()
+    let (left, right) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+    let hour = own.lines[line].through()
+    let (mine, theirs) = (said(own, line, hour, asks, mut left)?, said(whole, line, hour, asks, mut right)?)
+    let differ: u64 = if mine.len() == theirs.len() { 0 } else { 1 }
+    for at in 0..std.num.min(mine.len(), theirs.len()) { if mine[at] != theirs[at] { differ += 1 } }
+    ("$ms|${theirs.len()}|$differ${if differ > 0 { first_other(mine, theirs) } else { "" }}", differ == 0)
+}
+/// Every dataset that somebody can be told in part, those of `only` where some findings are named.
+priv fn told_in_part(only: [str]) -> Vec<facts.all.Dataset> {
+    let all: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let findings = dataset.findings()
+        let is_part = asked_of(dataset, [1]) is .Some(_) || dataset is .LandBattlesLog | .ServiceRecord
+        if is_part && (only.is_empty() || findings.any({ finding => std.slice.any(only, { own => own == facts.all.name_of(finding) }) })) { all.push(dataset) }
+    }
+    // Whose names the countries are found by.
+    if !all.contains(.MenLostMonthTotals { split: .Source }) { all.push(.MenLostMonthTotals { split: .Source }) }
+    all
+}
+priv fn cpu_ms() -> u64 needs { sys.process.Native } { sys.process.process_ns() / 1_000_000 }
+
+priv fn held_against(mut own: campaign.open.Campaign, mut whole: campaign.open.Campaign, on: record.file.Recording, line: u64, count: u64, each: u64, only: [str]) needs { Asks, facts.kit.Content } fails { Failed } {
+    let every = told_in_part(only)
+    let made: Vec<facts.all.Finding> = []
+    for dataset in every {
+        for finding in dataset.findings() {
+            if made.contains(finding) { continue }
+            made.push(finding)
+            let datasets: Vec<facts.all.Dataset> = [one for one in every if one.findings().all({ held => made.contains(held) }) && !whole.is_made(one)]
+            let (clock, cpu) = (std.time.Timer.start(), cpu_ms())
+            whole.prepare(datasets) catch { why => fail failed(why.text()) }
+            say("WHOLE|${facts.all.name_of(finding)}|${clock.elapsed_ms()}|${cpu_ms() - cpu}|${datasets.len()} datasets")?
+        }
+    }
+    let (began, ended, faults): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
+    let hours: Vec<i32> = [(began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32() for step in 1..=count]
+    // The hours around each load, where the parts of the runs are put together.
+    for stretch in own.lines[line].stretches[1..] { for hour in [stretch.first - 1, stretch.first, stretch.first + 1, stretch.first + 400] { if hour <= ended { hours.push(hour) } } }
+    let wrong = std.sys.Env.var("BATTLEPLAN_WRONG")
+    let before: Vec<(Case, facts.all.Answers)> = []
+    let all = cases(whole, line, ended, each, every)?
+    for one in move all {
+        let asked = own.parts_asked(line, one.asks)
+        if asked.is_empty() { say("SAME|${named(one.asks)}|${one.name}|0|0|NOT ASKED IN PART")?; faults += 1; continue }
+        let (clock, cpu) = (std.time.Timer.start(), cpu_ms())
+        let _ = own.want_parts(asked)
+        let missing = own.missing()
+        while asked.any({ part => !own.is_told_in_part(part) }) {
+            let piece = campaign.open.make(on, mut missing, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+            let .Some(news) = move piece else { break }
+            let _ = own.take(move news)
+        }
+        say("PART|${named(one.asks)}|${one.name}|${clock.elapsed_ms()}|${cpu_ms() - cpu}")?
+        if asked.any({ part => !own.is_told_in_part(part) }) { say("SAME|${named(one.asks)}|${one.name}|0|0|NO PART")?; continue }
+        let (rows, differ, told): (u64, u64, str) = (0, 0, "")
+        let (left, right) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+        for hour in hours {
+            let a = said(own, line, hour, one.asks, mut left)?
+            let b = said(whole, line, hour, one.asks, mut right)?
+            if wrong is .Some(word) && !a.is_empty() { a[a.len() - 1].push(word) }
+            rows += b.len()
+            if a.len() != b.len() { differ += 1; told.push(" [$hour: ${a.len()} lines, whole ${b.len()}${first_other(a, b)}]"); continue }
+            for at in 0..b.len() { if a[at] != b[at] { differ += 1; if differ < 4 { told.push(" [$hour: ${a[at]} | WHOLE ${b[at]}]") } } }
+        }
+        faults += differ
+        say("SAME|${named(one.asks)}|${one.name}|${hours.len()}|$rows|$differ$told")?
+        before.push((one, move left))
+    }
+    own.prepare(every) catch { why => fail failed(why.text()) }
+    for one in move before {
+        let (case, given) = move one
+        let again = facts.all.Answers.nothing()
+        let (a, b) = (said(own, line, hours[hours.len() - 1], case.asks, mut given)?, said(whole, line, hours[hours.len() - 1], case.asks, mut again)?)
+        let differ: u64 = if a == b { 0 } else { 1 }
+        faults += differ
+        say("THEN|${named(case.asks)}|${case.name}|${b.len()}|$differ${if differ > 0 { first_other(a, b) } else { "" }}")?
+    }
+    if faults > 0 { fail failed("$faults differ") }
+}
+priv fn first_other(a: [str], b: [str]) -> str {
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return ", at $at ${a[at]} | WHOLE ${b[at]}" } }
+    ""
+}
+priv fn named(asks: facts.all.Questions) -> str { std.text.join([dataset.descriptor().name.clone() for dataset in asks.datasets()], " ") }
+/// Some countries that lost men, evenly, two of them together, one that nobody ever held, and some divisions. All datasets that rest on the same findings are asked in one case, as a page asks them.
+priv fn cases(whole: campaign.open.Campaign, line: u64, hour: i32, each: u64, every: [facts.all.Dataset]) -> Vec<Case> needs { Asks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    whole.answers(line, hour, facts.all.Questions { rows: [facts.all.Question { dataset: .MenLostMonthTotals { split: .Source } }] }, mut given) catch { why => fail failed(why.text()) }
+    let slots: Vec<u64> = []
+    for key in given.of[0].answer.keys { let slot = key.high >> 32; if !slots.contains(slot) { slots.push(slot) } }
+    let chosen: Vec<Vec<u64>> = [[250], evenly(slots, 2)]
+    for slot in evenly(slots, each) { chosen.push([slot]) }
+    let out: Vec<Case> = []
+    for own in chosen {
+        let sorted: Vec<u32> = [slot.to_u32() for slot in own]
+        sorted.sort()
+        let name = "slots ${std.text.join(["$slot" for slot in own], ",")}"
+        let done: Vec<Vec<facts.all.Finding>> = []
+        for dataset in every {
+            let findings = dataset.findings()
+            if done.contains(findings) { continue }
+            let all: Vec<facts.all.Questions> = [asks for one in every if one.findings() == findings && asked_of(one, sorted) is .Some(asks)]
+            if all.is_empty() { continue }
+            done.push(findings.clone())
+            let (asks, _) = facts.all.joined(all)
+            out.push(Case { name: name.clone(), focus: .Slots(sorted.clone()), asks })
+        }
+        if !every.any({ held => held is .LandBattlesLog }) { continue }
+        let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, own)) }
+        out.push(Case { focus: .Opponents, name, asks: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .LandBattlesLog, ask }] } })
+    }
+    if !every.any({ held => held is .ServiceRecord }) { return out }
+    let divisions: Vec<u64> = []
+    for found in whole.held_findings() {
+        // Lent, because `is .Some` on the field would copy all of it.
+        let .Some(records) = facts.all.lent(found.service_records) else { continue }
+        for row in records.rows.rows() { divisions.push(row.division) }
+    }
+    divisions.sort_u64()
+    // Those with the most entries first, then some of all.
+    let counted: Vec<(u64, u64)> = []
+    for division in divisions { let last = counted.len(); if last > 0 && counted[last - 1].1 == division { counted[last - 1].0 += 1 } else { counted.push((1, division)) } }
+    counted.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
+    let picked: Vec<u64> = [own.1 for own in counted[0u64..std.num.min(2u64, counted.len())]]
+    for own in evenly([own.1 for own in counted], each) { if !picked.contains(own) { picked.push(own) } }
+    for division in picked {
+        let pages: Vec<facts.all.PageQuestion> = [facts.all.PageQuestion { dataset: .ServiceRecord, ask: facts.kit.PageAsk { limit, filter: .Some(facts.kit.Filter.of(column, [division])) } } for (limit, column) in [(std.u32.MAX, facts.land.SERVICE_ALL), (256, facts.land.SERVICE_AWARDS), (30, facts.land.SERVICE_CAREER)]]
+        out.push(Case { focus: .Division(division), name: "division $division", asks: facts.all.Questions { pages } })
+    }
+    out
+}
+priv fn evenly(all: Vec<u64>, count: u64) -> Vec<u64> { if all.len() <= count { all.clone() } else { [all[at * all.len() / count] for at in 0..count] } }
+
+/// Whether a span of a history is about one of these countries: in every one that comes by country the slot stands above the 32 lowest bits of the key, below three that say what kind of span it is.
+priv fn is_about(span: facts.kit.Span, which: facts.kit.Which) -> bool { which.takes_country(((span.key >> 32) & 0x1fff_ffff).to_u32()) }
+
+/// Every row of the answers in words: a line for each, with every figure, reason and name.
+priv fn said(own: campaign.open.Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut given: facts.all.Answers) -> Vec<str> needs { Asks, facts.kit.Content } fails { Failed } {
+    own.answers(line, hour, questions, mut given) catch { why => if why is .Gap(_) { return [] } else { fail failed(why.text()) } }
+    let lines: Vec<str> = []
+    for place in 0..questions.rows.len() {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[place].answer.keys.len()]
+        let names = own.names(line, mut given, place, rows) catch { why => fail failed(why.text()) }
+        // As a widget knows the row again: the number behind it may be a place among those that somebody else has as well.
+        let keys = own.keys(line, mut given, place, rows) catch { why => fail failed(why.text()) }
+        let answer: view facts.kit.Answer = given.of[place].answer
+        if answer.missing is .Some(why) { lines.push("missing ${why.why}") }
+        lines.push("${answer.population.unplaced} unplaced ${if answer.population.refused is .Some(why) { why.text().to_owned() } else { "-" }}")
+        // The rows of technologies belong to no country: a part has those with which these countries have to do, the whole has all.
+        if questions.rows[place].dataset is .Technologies { continue }
+        for row in 0..answer.keys.len() { lines.push("${answer.keys[row].high} ${keys.spelled[row]} ${cells(answer, names, row, row)}") }
+    }
+    for place in 0..questions.pages.len() {
+        let names = if questions.pages[place].dataset == .LandBattlesLog { facts.kit.Names.of(0, 0) } else {
+            let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[place].page.answer.keys.len()]
+            own.page_names(line, mut given, place, rows) catch { why => fail failed(why.text()) }
+        }
+        let page: view facts.kit.Page = given.pages[place].page
+        lines.push("page of ${page.total}, bounded ${page.bounded}, ${page.gaps.len()} gaps ${std.text.join(["${gap.first}..${gap.last}" for gap in page.gaps], " ")}")
+        for row in page.rows {
+            let at = row.first.to_u64()
+            if questions.pages[place].dataset != .LandBattlesLog { lines.push("${row.position} run ${row.run} born ${row.born} amended ${row.amended ?? 0} ${cells(page.answer, names, at, at)}"); continue }
+            // Whoever counts opponents asks for who fought, from when to when, and for nothing else.
+            let (sides, is_on) = (facts.land.battle_sides(page.answer, at), facts.land.battle_state(page.answer, at) is .Ongoing)
+            let date: str = match page.answer.figure(0, at) { .Known(own) => "$own", _ => "not known" }
+            lines.push("${row.position} run ${row.run} born ${row.born} id ${row.id} from $date ${if is_on { "on" } else { "until ${row.amended ?? 0}" }} ${std.text.join(["$slot" for slot in sides[0]], ",")} against ${std.text.join(["$slot" for slot in sides[1]], ",")}")
+        }
+    }
+    for place in 0..questions.spans.len() {
+        let spans: view facts.kit.Spans = given.spans[place].spans
+        if given.spans[place].missing is .Some(why) { lines.push("missing ${why.why}") }
+        for own in spans.spans { if is_about(own, questions.spans[place].which) { lines.push("${own.key} ${own.lane} ${own.id} ${own.start} ${own.end ?? 0} ${own.held_before} ${own.unseen}") } }
+        for gap in spans.gaps { lines.push("gap ${gap.first} ${gap.last ?? 0} ${match gap.light { .Lit => "lit", .Gap(why) => "gap ${spans.reasons[why.to_u64()]}", .Blind(why) => "blind ${spans.reasons[why.to_u64()]}" }}") }
+    }
+    lines
+}
+priv fn cells(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, named: u64) -> str {
+    let out: Vec<str> = []
+    for at in 0..answer.figures.len() {
+        if answer.is_nothing(at, row) { out.push("-"); continue }
+        out.push(match answer.figure(at, row) {
+            .Known(units) => "$units"
+            .Part { value: units, reason, bound } => "${if bound == .Partial { "about" } else { "at least" }} $units: ${reason.text()}"
+            .Absent { gap, reason } => "${if gap == .NotRecorded { "unknown" } else { "none" }}: ${reason.text()}"
+        })
+    }
+    for column in names.texts {
+        out.push(match column[named] {
+            .None => "-"
+            .Some(text) => match text {
+                .Known(own) => own.text().to_owned()
+                .Part { value: own, reason, .. } => "${own.text()} (${reason.text()})"
+                .Absent { reason, .. } => "no text: ${reason.text()}"
+            }
+        })
+    }
+    std.text.join(out, " ; ")
+}

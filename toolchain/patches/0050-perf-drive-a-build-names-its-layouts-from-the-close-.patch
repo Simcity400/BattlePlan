@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:18:32 +1100
+Subject: [PATCH 50/85] perf(drive): a build names its layouts from the close's
+ own list of keys
+
+The labels of generic layouts came from a walk over every unit's list of types,
+decoded again for each label: 54 s of a rebuild of 237,000 functions. The close
+has each key once already, so the bundle and its snapshot keep them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/labels/nominal.blood        | 123 +++------------------
+ compiler/query/close/delta_tests.blood     |   1 +
+ compiler/query/closed_bundle.blood         |   5 +-
+ compiler/query/session/delta.blood         |   2 +-
+ compiler/query/session/snapshot_wire.blood |   4 +-
+ 5 files changed, 27 insertions(+), 108 deletions(-)
+
+diff --git a/compiler/drive/labels/nominal.blood b/compiler/drive/labels/nominal.blood
+index 944bbc92..895a70f9 100644
+--- a/compiler/drive/labels/nominal.blood
++++ b/compiler/drive/labels/nominal.blood
+@@ -94,16 +94,12 @@ priv fn prof_canon_key_label(def_by_id: Map<blood_core.DefId, blood_core.DefName
+     compiler.sanitize_glue_label(out)
+ }
+
+-/// Fewest rows (units or nominals) before their nominal key hashes fork onto the pool.
++/// Fewest nominals before their nominal key hashes fork onto the pool.
+ const PROF_NOMINAL_PAR_MIN: u64 = 512
+
+ /// Rows each pool chunk claims while hashing nominal keys.
+ const PROF_NOMINAL_PAR_CHUNK: u64 = 128
+
+-/// Key `at` of one unit's `nominals` lands on the closed nominal `lh`.
+-@derive(Copy)
+-struct ProfNomHit { at: u32, lh: blood.link.LayoutId }
+-
+ /// A nominal field key and the closed nominal it lands on.
+ struct ProfNomKey { key: blood.link.CanonInstKey, lh: blood.link.LayoutId }
+
+@@ -112,44 +108,6 @@ priv fn prof_nominal_key_layout(nk: blood.link.CanonInstKey) -> blood.link.Layou
+     blood.link.layout_id_content((try blood.link.inst_hash(nk)).ok() ?? blood.link.inst_hash_canonical(nk))
+ }
+
+-/// The keys of `cu` that land on a closed nominal, in key order.
+-priv fn prof_unit_nominal_hits(cu: blood.query.FinalUnit, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>) -> Vec<ProfNomHit> {
+-    let hits: Vec<ProfNomHit> = []
+-    let keys = cu.unit.nominals.list()
+-    for i in 0..keys.len() {
+-        let lh = prof_nominal_key_layout(keys[i])
+-        if nominals.contains(lh) { hits.push(ProfNomHit { at: i.to_u32(), lh }) }
+-    }
+-    hits
+-}
+-
+-/// Fill `slots[j]` with unit `lo + j`'s hits.
+-priv fn prof_unit_hits_run(lo: u64, mut slots: [Vec<ProfNomHit>], units: Vec<blood.query.FinalUnit>, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>) {
+-    for j in 0..slots.len() { slots[j] = prof_unit_nominal_hits(units[lo + j], nominals) }
+-}
+-
+-/// Every unit's hits, `out[i]` for `units[i]`. Hashing is pure per key, so many units hash on the
+-/// pool; every worker reads `units` and `nominals` in place and writes only its own slots.
+-priv fn prof_nominal_unit_hits(units: Vec<blood.query.FinalUnit>, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>) -> Vec<Vec<ProfNomHit>> {
+-    let n = units.len()
+-    let slots: Vec<Vec<ProfNomHit>> = Vec.with_capacity(n)
+-    for _ in 0..n {
+-        let none: Vec<ProfNomHit> = []
+-        slots.push(move none)
+-    }
+-    let all: [Vec<ProfNomHit>] = slots.view_of_mut()
+-    if n < PROF_NOMINAL_PAR_MIN {
+-        prof_unit_hits_run(0, mut all, units, nominals)
+-    } else {
+-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+-            std.tasks.par_for_chunks_mut<Vec<ProfNomHit>>(mut all, PROF_NOMINAL_PAR_CHUNK, |c: u64, mut part: [Vec<ProfNomHit>]| -> () {
+-                prof_unit_hits_run(c * PROF_NOMINAL_PAR_CHUNK, mut part, units, nominals)
+-            })
+-        }
+-    }
+-    slots
+-}
+-
+ /// The keys of nominal `lh`'s field types that land on a closed nominal, in field order.
+ priv fn prof_nominal_field_hits(lh: blood.link.LayoutId, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>, def_rows: Map<blood.Hash, u32>, sigs: blood.Sigs) -> Vec<ProfNomKey> {
+     let out: Vec<ProfNomKey> = []
+@@ -183,8 +141,7 @@ priv fn prof_field_hits_run(lo: u64, mut slots: [Vec<ProfNomKey>], order: Vec<bl
+     for j in 0..slots.len() { slots[j] = prof_nominal_field_hits(order[lo + j], nominals, def_rows, sigs) }
+ }
+
+-/// Every nominal's field hits, `out[i]` for `order[i]`, hashed on the pool as
+-/// `prof_nominal_unit_hits` does.
++/// Every nominal's field hits, `out[i]` for `order[i]`, hashed on the pool.
+ priv fn prof_nominal_field_keys(order: Vec<blood.link.LayoutId>, nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>, def_rows: Map<blood.Hash, u32>, sigs: blood.Sigs) -> Vec<Vec<ProfNomKey>> {
+     let n = order.len()
+     let slots: Vec<Vec<ProfNomKey>> = Vec.with_capacity(n)
+@@ -206,9 +163,8 @@ priv fn prof_nominal_field_keys(order: Vec<blood.link.LayoutId>, nominals: Map<b
+ }
+
+ /// Each closed nominal's raw label: its definition row's name, else the first non-empty label of
+-/// a key landing on it, units' own keys first (units and keys in order), then each nominal's
+-/// field keys in order. Keys hash on the pool; labels land here, in that order, so the first
+-/// label to land on a layout wins.
++/// a key landing on it, units' own keys first (`ClosedBundle.nominal_keys`), then each nominal's
++/// field keys in order, so the first label to land on a layout wins.
+ priv fn prof_nominal_raw(def_by_id: Map<blood_core.DefId, blood_core.DefName>, prog: blood.query.ClosedBundle) -> Map<blood.link.LayoutId, str> {
+     let want = prog.nominal_order.len()
+     let raw_by_key = Map.with_capacity<blood.link.LayoutId, str>(want)
+@@ -222,14 +178,12 @@ priv fn prof_nominal_raw(def_by_id: Map<blood_core.DefId, blood_core.DefName>, p
+         }
+     }
+     if raw_by_key.len() >= want { return raw_by_key }
+-    let unit_hits = prof_nominal_unit_hits(prog.units, prog.nominals)
+-    for ui in 0..unit_hits.len() {
++    for nk in prog.nominal_keys.list() {
+         if raw_by_key.len() >= want { break }
+-        for h in unit_hits[ui] {
+-            if raw_by_key.contains(h.lh) { continue }
+-            let lbl = prof_canon_key_label(def_by_id, prog, prog.units[ui].unit.nominals.list()[h.at.to_u64()])
+-            if lbl.len() > 0 { raw_by_key.insert(h.lh, lbl) }
+-        }
++        let lh = prof_nominal_key_layout(nk)
++        if raw_by_key.contains(lh) || !prog.nominals.contains(lh) { continue }
++        let lbl = prof_canon_key_label(def_by_id, prog, nk)
++        if lbl.len() > 0 { raw_by_key.insert(lh, lbl) }
+     }
+     if raw_by_key.len() >= want { return raw_by_key }
+     let field_hits = prof_nominal_field_keys(prog.nominal_order, prog.nominals, prog.def_rows, prog.sigs)
+@@ -330,51 +284,6 @@ fn prof_nominal_by_key(def_by_id: Map<blood_core.DefId, blood_core.DefName>, pro
+     by_key
+ }
+
+-/// The definitions unit `cu`'s nominal keys name outside `known`, in key order.
+-priv fn prof_unit_nominal_defs(cu: blood.query.FinalUnit, known: Set<blood_core.DefId>) -> Vec<blood_core.DefId> {
+-    let out: Vec<blood_core.DefId> = []
+-    for nk in cu.unit.nominals.list() {
+-        if nk.def is blood.DefSubject.Definition { hi, lo } {
+-            let id = blood_core.DefId { hi, lo }
+-            if !known.contains(id) { out.push(id) }
+-        }
+-        for kd in nk.defs {
+-            if kd is blood.DefSubject.Definition { hi, lo } {
+-                let id = blood_core.DefId { hi, lo }
+-                if !known.contains(id) { out.push(id) }
+-            }
+-        }
+-    }
+-    out
+-}
+-
+-/// Fill `slots[j]` with unit `lo + j`'s definitions outside `known`.
+-priv fn prof_unit_defs_run(lo: u64, mut slots: [Vec<blood_core.DefId>], units: Vec<blood.query.FinalUnit>, known: Set<blood_core.DefId>) {
+-    for j in 0..slots.len() { slots[j] = prof_unit_nominal_defs(units[lo + j], known) }
+-}
+-
+-/// Every unit's nominal-key definitions outside `known`, `out[i]` for `units[i]`, read on the
+-/// pool as `prof_nominal_unit_hits` does.
+-priv fn prof_nominal_unit_defs(units: Vec<blood.query.FinalUnit>, known: Set<blood_core.DefId>) -> Vec<Vec<blood_core.DefId>> {
+-    let n = units.len()
+-    let slots: Vec<Vec<blood_core.DefId>> = Vec.with_capacity(n)
+-    for _ in 0..n {
+-        let none: Vec<blood_core.DefId> = []
+-        slots.push(move none)
+-    }
+-    let all: [Vec<blood_core.DefId>] = slots.view_of_mut()
+-    if n < PROF_NOMINAL_PAR_MIN {
+-        prof_unit_defs_run(0, mut all, units, known)
+-    } else {
+-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+-            std.tasks.par_for_chunks_mut<Vec<blood_core.DefId>>(mut all, PROF_NOMINAL_PAR_CHUNK, |c: u64, mut part: [Vec<blood_core.DefId>]| -> () {
+-                prof_unit_defs_run(c * PROF_NOMINAL_PAR_CHUNK, mut part, units, known)
+-            })
+-        }
+-    }
+-    slots
+-}
+-
+ /// Resolve `DefName` bindings from `cs` for only the nominal definitions referenced by `prog`.
+ fn prof_nominal_defs_from_session(mut cs: blood.query.QuerySession, prog: blood.query.ClosedBundle) -> Map<blood_core.DefId, blood_core.DefName> needs { std.sys.Fs } {
+     let out = Map.new<blood_core.DefId, blood_core.DefName>()
+@@ -389,13 +298,17 @@ fn prof_nominal_defs_from_session(mut cs: blood.query.QuerySession, prog: blood.
+             }
+         }
+     }
+-    // Units name mostly the nominal definitions above: the pool drops those, so only the rest
+-    // reach `seen`, in the unit and key order a serial walk visits them.
+-    let unit_defs = prof_nominal_unit_defs(prog.units, seen)
+-    for defs in move unit_defs {
+-        for id in move defs {
++    for nk in prog.nominal_keys.list() {
++        if nk.def is blood.DefSubject.Definition { hi, lo } {
++            let id = blood_core.DefId { hi, lo }
+             if seen.insert(id) { ids.push(id) }
+         }
++        for kd in nk.defs {
++            if kd is blood.DefSubject.Definition { hi, lo } {
++                let id = blood_core.DefId { hi, lo }
++                if seen.insert(id) { ids.push(id) }
++            }
++        }
+     }
+     for id in ids {
+         if cs.binding(id) is .Some(name) { out.insert(id, name) }
+diff --git a/compiler/query/close/delta_tests.blood b/compiler/query/close/delta_tests.blood
+index 96cb5223..17af391f 100644
+--- a/compiler/query/close/delta_tests.blood
++++ b/compiler/query/close/delta_tests.blood
+@@ -1088,6 +1088,7 @@ priv fn cdl_tail_wire(program: ClosedBundle, dispatch_idx: Option<u64>) -> Optio
+         consts: move consts_wire
+         nominal_order: program.nominal_order.clone()
+         nominals: move nominals_wire
++        nominal_keys: program.nominal_keys.clone()
+         runtime: move runtime_wire
+         sigs: SigsWire {
+             lineages: program.sigs.lineages.clone(), slot: program.sigs.slot.clone()
+diff --git a/compiler/query/closed_bundle.blood b/compiler/query/closed_bundle.blood
+index 028d4bfd..b78dd054 100644
+--- a/compiler/query/closed_bundle.blood
++++ b/compiler/query/closed_bundle.blood
+@@ -58,6 +58,8 @@ pub struct ClosedBundle {
+     const_by_id: Map<blood.link.UnitId, u64>
+     nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>
+     nominal_order: Vec<blood.link.LayoutId>
++    /// The key of each generic nominal that a unit names, once, in the order of the units: what names a layout, without a walk over all units.
++    nominal_keys: blood.link.InstKeys = blood.link.InstKeys {}
+     runtime: Vec<FinalRuntime>
+     rt_by_name: Map<str, blood.link.UnitId>
+     sigs: blood.Sigs
+@@ -810,6 +812,7 @@ fn finish_closed_program_with_digests(target: str, entry_seed: CloseEntrySeed, m
+     }
+     let nom_keys: Vec<blood.link.CanonInstKey> = []; let nom_roots: Vec<blood.link.LayoutId> = []; let root_seen = Set.new<blood.link.LayoutId>(); let key_seen = Set.new<blood.link.LayoutId>()
+     finish_collect_nominals(final_units.view_of(), nom_defs, UNIT_DIGEST_PARALLEL_MIN, mut key_seen, mut root_seen, mut nom_keys, mut nom_roots)?
++    let nominal_keys = blood.link.InstKeys.of(nom_keys)
+     let final_consts: Vec<FinalConst> = Vec.with_capacity<FinalConst>(consts.len()); let const_by_id = Map.with_capacity<blood.link.UnitId, u64>(consts.len())
+     for c in move consts {
+         let row = (def_rows.get_cloned(c.def) ?? fail CloseFinishFault.MissingConstSig { def: c.def }).to_u64()
+@@ -862,5 +865,5 @@ fn finish_closed_program_with_digests(target: str, entry_seed: CloseEntrySeed, m
+             BundleEntry.Exports { exports: finish_closed_cases(lineages, names, out_ids, final_units, unit_by_hash)? }
+         }
+     }
+-    ClosedBundle { target: target.clone(), entry, units: final_units, unit_by_id, unit_by_hash, consts: final_consts, const_by_id, nominals, nominal_order, runtime, rt_by_name, sigs: all, def_rows }
++    ClosedBundle { target: target.clone(), entry, units: final_units, unit_by_id, unit_by_hash, consts: final_consts, const_by_id, nominals, nominal_order, nominal_keys, runtime, rt_by_name, sigs: all, def_rows }
+ }
+diff --git a/compiler/query/session/delta.blood b/compiler/query/session/delta.blood
+index 1add7c08..7194d9c1 100644
+--- a/compiler/query/session/delta.blood
++++ b/compiler/query/session/delta.blood
+@@ -348,7 +348,7 @@ priv fn close_try_delta_snapshot_body(mut owner: blood.store_v2.Session, mut cac
+         entry: close_entry_from_wire(manifest.entry)
+         units: move units, unit_by_id, unit_by_hash
+         consts: move consts, const_by_id
+-        nominals, nominal_order
++        nominals, nominal_order, nominal_keys: move tail.nominal_keys
+         runtime: move runtime, rt_by_name
+         sigs: move sigs, def_rows
+         graph_nodes: close_bundle_graph(inputs)
+diff --git a/compiler/query/session/snapshot_wire.blood b/compiler/query/session/snapshot_wire.blood
+index a0217db2..51ff579a 100644
+--- a/compiler/query/session/snapshot_wire.blood
++++ b/compiler/query/session/snapshot_wire.blood
+@@ -1,6 +1,6 @@
+ namespace blood.query;
+
+-priv const CLOSE_CACHE_VERSION: u32 = 2u32
++priv const CLOSE_CACHE_VERSION: u32 = 3u32
+ priv const CLOSE_BUCKETS: u64 = 64u64
+ priv const CLOSE_PAR_BUCKETS_MIN: u64 = 4u64
+ priv const CLOSE_PAR_UNITS_MIN: u64 = 64u64
+@@ -170,6 +170,7 @@ priv struct CloseTailWire {
+     priv consts: Vec<FinalConstWire>
+     priv nominal_order: Vec<blood.link.LayoutId>
+     priv nominals: Vec<blood.link.NominalLayout>
++    priv nominal_keys: blood.link.InstKeys
+     priv runtime: Vec<FinalRuntimeWire>
+     priv sigs: SigsWire
+     priv def_rows: Vec<(blood.Hash, u32)>
+@@ -455,6 +456,7 @@ priv fn close_pack_tail(program: ClosedBundle, dispatch_idx: Option<u64>, mut ou
+         let nom = program.nominals.get_view(lh) ?? return false
+         bind.Pack.pack(nom, mut out.items)
+     }
++    bind.Pack.pack(program.nominal_keys, mut out.items)
+     bind.Pack.pack(program.runtime.len(), mut out.items)
+     for r in program.runtime {
+         bind.Pack.pack(r.name, mut out.items)
+--
+2.52.0.windows.1

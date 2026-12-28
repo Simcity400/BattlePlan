@@ -1,0 +1,84 @@
+namespace value.series
+
+priv fn known(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+
+test "a line holds a reading until the next one" {
+    let series = Series.new(100, 299)?
+    let line = series.add_line(value.RowKey.of("fuel"))?
+    series.record(line, 110, known(3))?
+    series.record(line, 150, value.not_recorded(value.Reason.of("gap")))?
+    series.record(line, 170, known(-2))?
+    series.finish()
+    assert series.value_at(value.RowKey.of("fuel"), 149) == .Some((110, known(3)))
+    assert series.value_at(value.RowKey.of("fuel"), 109) is .None
+    let history = series.lines()[line].history
+    assert series.origin() == 100 && series.reasons().len() == 1
+    assert history.point(0).reading.is_figure() && !history.point(1).reading.is_figure()
+    assert history.filled() == 200 && history.len() == 3
+    let all = history.range(0, 200)
+    assert all.min == -2.0 && all.max == 3.0 && all.is_missing() && all.is_absent() && all.breaks_before() && !all.breaks_after()
+    assert history.range(20, 40).is_whole()
+}
+test "a stretch comes to the same however it is split" {
+    let history = History.new()
+    for at in 0..5000u32 { if at % 7 == 0 { history.push(Point { at, reading: .Figure { x: value.number.Fixed.integer((at * 37 % 101).to_i64()), bound: .None, reason: 0 } }) catch { _ => assert false } } }
+    history.fill(5000)
+    let whole = history.range(3, 4999)
+    let sum = Summary.EMPTY
+    for at in 3..4999u64 { sum = sum.then(history.range(at, at + 1)) }
+    assert whole == sum
+}
+test "a window counts by whole steps" {
+    let step = Summary { first: 1.0, last: 2.0, min: 0.0, max: 4.0, partial_min: 0.0, partial_max: 0.0, flags: VALUE | EXACT }
+    let history = History.after_window(Window.new(4, 0, [step, step, step], .None), .None)
+    assert history.filled() == 48
+    assert history.range(0, 32) == step
+    assert history.range(1, 32).flags & COARSE != 0
+    assert history.at(47) is .None
+}
+test "a change costs sixteen bytes" { assert std.mem.size_of<Packed>() == 16 }
+
+/// What a line changes at, up to an hour.
+priv fn recorded_until(hour: i32) -> Series fails { Error } {
+    let series = Series.new(100, hour)?
+    for line in 0u64..3 {
+        let _ = series.add_line(value.RowKey.of("L$line"))?
+        for at in 100..=hour { if (at * 7 + line.to_i32() * 3) % 11 == 0 { series.record(line, at, .Known(value.number.Fixed.integer((at * 31 % 97).to_i64())))? } }
+    }
+    series.finish()
+    series
+}
+priv fn is_same_history(a: History, b: History, covered: u64) -> bool {
+    if a.len() != b.len() || a.filled() != b.filled() { return false }
+    for from in [0u64, 3, 16, 60] { for until in [17u64, 64, 200, 300] { if a.range(from, until) != b.range(from, until) { return false } } }
+    for at in 0..covered { if a.at(at) != b.at(at) { return false } }
+    true
+}
+test "a series that goes on hour by hour is the one that is made at the last hour" {
+    let series = recorded_until(100)?
+    for hour in 101i32..400 {
+        series.go_on(hour)?
+        for line in 0u64..3 { if (hour * 7 + line.to_i32() * 3) % 11 == 0 { series.record(line, hour, .Known(value.number.Fixed.integer((hour * 31 % 97).to_i64())))? } }
+        series.finish()
+        if hour % 37 != 0 && hour != 399 { continue }
+        let whole = recorded_until(hour)?
+        assert series.hour() == whole.hour() && series.covered() == whole.covered()
+        for line in 0u64..3 { assert is_same_history(series.lines()[line].history, whole.lines()[line].history, whole.covered()) }
+    }
+    let back = try series.go_on(300)
+    assert back is .Err(error) && "$error" == "hour 300 is before the hour the series has reached"
+}
+test "a series that adds a line and reorders keeps every reading" {
+    let series = Series.new(100, 200)?
+    let a = series.add_line(value.RowKey.of("A"))?
+    series.record(a, 100, known(1))?
+    series.finish()
+    series.go_on(300)?
+    let b = series.add_line(value.RowKey.of("B"))?
+    series.record(b, 250, known(9))?
+    series.finish()
+    assert series.reorder([value.RowKey.of("B"), value.RowKey.of("A")]) == [1u64, 0]
+    assert series.position(value.RowKey.of("B")) == .Some(0) && series.position(value.RowKey.of("A")) == .Some(1)
+    assert series.value_at(value.RowKey.of("B"), 249) is .None && series.value_at(value.RowKey.of("B"), 250) == .Some((250, known(9)))
+    assert series.value_at(value.RowKey.of("A"), 250) == .Some((100, known(1)))
+}

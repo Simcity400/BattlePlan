@@ -1,0 +1,13 @@
+namespace tray.program
+
+test "a word that starts nothing is refused, and none of those that start something is" {
+    for first in ["", "dev", STARTUP, record.settings.STARTED_WITH_REPLAY] { assert refusal_of(first).is_none() }
+    // The first is a command of battleplan-cli. The recorder once opened its window for it, and took the running game.
+    for first in ["recording", "--help", "Dev", "C:/a.battleplan"] {
+        let .Some(refusal) = refusal_of(first) else {
+            assert false
+            return
+        }
+        assert refusal.class == .Usage && refusal.message.contains(first)
+    }
+}

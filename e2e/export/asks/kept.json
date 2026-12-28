@@ -1,0 +1,18 @@
+{
+ "about": "An export that was only made another size opens again that way, and a preset brings its widgets' settings back",
+ "from": ["acceptance.rs an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_settings"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/race"]}},
+  {"play": [{"opened": "$(campaign)"}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"snapshot": "first"}, {"press": "Factories Settings"}, 20], "points": true,
+   "so": [
+    "tile = lambda seen: [part.bounds for part in seen.accessibility if part.label == 'Factories' and part.role == 'Button'][-1]",
+    "field = box(it, 'Text Size', 'TextInput')"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"click": "$(middle(tile(first)))"}, 10, {"key": "shift+ArrowRight"}, 20, {"snapshot": "resized"}, [{"app": {"Export": "Dismiss"}}, 10, {"app": {"ExportOf": {"Page": "fixture"}}}, 20], {"snapshot": "reopened"}, {"press": "Factories Settings"}, 20, [{"click": "$(middle(field))"}, 2, {"key": "ctrl+a"}, {"text": "101"}, {"key": "Enter"}, 10], {"app": {"ExportPreset": {"Save": "Mine"}}}, 5, [{"click": "$(middle(field))"}, 2, {"key": "ctrl+a"}, {"text": "102"}, {"key": "Enter"}, 10], {"snapshot": "larger"}, {"app": {"ExportPreset": {"Use": "Mine"}}}, 20, {"snapshot": "preset"}], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "wide = lambda seen: size(tile(seen))[0]",
+    "abs(wide(resized) - wide(first)) > 1",
+    "abs(wide(reopened) - wide(resized)) < 1",
+    "larger.exportPreview.widgets[0].zoom == 102 and preset.exportPreview.widgets[0].zoom == 101"]}
+ ]
+}

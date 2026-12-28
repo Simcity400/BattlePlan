@@ -1,0 +1,16 @@
+{
+ "about": "The settings of a widget give it a campaign out of the library, which is opened and not shown",
+ "from": ["acceptance.rs the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it"],
+ "recordings": {"first": "two-days", "second": "compared-whole"},
+ "steps": [
+  {"copy": ["$(first)", "$(run)/library/first.battleplan"]},
+  {"copy": ["$(second)", "$(run)/library/second.battleplan"]},
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(native(run + '/library/first.battleplan'))"}, {"app": {"Frames": {"Open": [8, "Settings"]}}}, 2, {"press": "Widget campaign: This Campaign"}, 2, {"snapshot": "menu"}, {"press": "second"}, 1, "settle", {"until-pictured": {"name": "library", "seconds": 10}}, "settle"], "with": ["--library", "$(run)/library"],
+   "so": [
+    "on(menu, 'This Campaign') and on(menu, 'second')",
+    "len(it.app.campaigns) == 2 and it.app.shown.role == 0",
+    "widget(it, 8).campaign == 1 and widget(it, 8).body == 'picture'",
+    "it.resources.recordingReaders == 2"]}
+ ]
+}

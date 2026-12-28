@@ -1,0 +1,337 @@
+/// What a writer says of its own tables in an hour. Nothing of it reaches the store before the writer has ended well.
+namespace derived.kit
+
+pub struct Rows {
+    lent: Vec<record.columnar.store.Lent>
+    logs: Vec<Appends>
+    names: Names
+    statuses: Vec<(record.tables.Table, record.columnar.section.Status)>
+    /// A mistake of the program: the recording can't go on.
+    fault: Option<str>
+    /// A rule of its tables that the writer broke: its work ends for the rest of the run.
+    refused: Option<str>
+    /// The cells of the row that is given, and the numbers of its texts. Every row uses the same room.
+    cells: record.rows.Cells
+    stood: Vec<Stood>
+    texts: Vec<u32>
+}
+
+/// How one of the writer's own tables stood before the hour.
+@derive(Copy)
+struct Stood { table: record.tables.Table, status: record.columnar.section.Status, sampled: Option<i32> }
+
+/// The rows that a writer adds to a log and takes from it.
+struct Appends {
+    table: record.tables.Table
+    hour_at: u64
+    hour: i32
+    /// The number that the first new row gets.
+    from: u64
+    /// The new rows, by the order in which they came.
+    rows: record.columnar.table.Table
+    keys: Set<uint.U128>
+    /// The rows of earlier hours that the log still has. They are lent from the store.
+    listed: record.columnar.store.Listed
+    /// The rows that it forgets, as runs that rise and don't touch.
+    forgotten: Vec<record.columnar.store.RowRun>
+}
+
+/// The texts of the writers of a run, numbered from here on, far behind those of the journal.
+const FIRST_NAME: u32 = 1u32 << 31
+
+struct Names {
+    ids: Map<Vec<u8>, u32>
+    next: u32
+    /// The numbers that this hour gave. The store doesn't know them yet.
+    fresh: Vec<(u32, Vec<u8>)>
+}
+
+fn Names.new() -> Names { Names { ids: Map.new(), next: FIRST_NAME, fresh: [] } }
+
+fn Names.id(mut names: Names, text: [u8]) -> u32 fails { record.Invalid } {
+    if names.ids.index_of_slice_opt(text) is .Some(at) { return names.ids.values_view()[at] }
+    let key = text.to_vec()
+    let id = names.next
+    if id == std.u32.MAX { fail record.Invalid { why: "Derived strings pass the last string id" } }
+    names.next = id + 1
+    names.fresh.push((id, key.clone()))
+    names.ids.insert(move key, id)
+    id
+}
+
+fn Names.pin(mut names: Names, mut store: record.columnar.store.Store) fails { record.Invalid } {
+    for (id, text) in names.fresh { store.strings.pin(id, text)? }
+    names.fresh.clear()
+}
+
+/// Gives the numbers of this hour back.
+fn Names.forget(mut names: Names) {
+    if names.fresh.is_empty() { return }
+    names.next = names.fresh[0].0
+    for (_, text) in names.fresh { let _ = names.ids.remove(text) }
+    names.fresh.clear()
+}
+
+fn Rows.new(move lent: Vec<record.columnar.store.Lent>, move logs: Vec<Appends>, move names: Names, move stood: Vec<Stood>) -> Rows {
+    Rows { lent, logs, names, statuses: [], fault: .None, refused: .None, cells: record.rows.Cells.new(), texts: [], stood }
+}
+
+priv fn Rows.has_failed(out: Rows) -> bool { out.fault.is_some() || out.refused.is_some() }
+
+priv fn Rows.lent_at(out: Rows, table: record.tables.Table) -> Option<u64> { out.lent.find_index({ one => one.table == table.id().to_u64() }) }
+priv fn Rows.log_at(out: Rows, table: record.tables.Table) -> Option<u64> { out.logs.find_index({ one => one.table == table }) }
+
+@cold
+priv fn Rows.names_another(mut out: Rows, table: record.tables.Table) { out.fault = .Some("A writer names ${table.name()}, which it does not write") }
+
+/// The number of a text, as the value of a cell.
+pub fn Rows.text(mut out: Rows, text: [u8]) -> record.columnar.table.Value from {} {
+    let id = out.names.id(text) catch { record.Invalid { why } => {
+        if out.fault.is_none() { out.fault = .Some(why) }
+        return .Unrecorded
+    } }
+    .Text(id)
+}
+
+/// The number of a text, for a row that is made later. Nothing when the numbers have run out: then the recording ends.
+pub fn Rows.text_id(mut out: Rows, text: [u8]) -> Option<u32> { if out.text(text) is .Text(id) { .Some(id) } else { .None } }
+
+/// The rows of one of the writer's own tables: those of the hour before, and the new ones of this hour. A changed row
+/// stands there as it was before.
+pub fn Rows.table(out: Rows, table: record.tables.Table) -> view record.columnar.table.Table from { out } {
+    let at = out.lent_at(table)
+    assert at.is_some()
+    out.lent[at ?? 0].rows()
+}
+
+priv fn Rows.stood_at(out: Rows, table: record.tables.Table) -> u64 {
+    let at = out.stood.find_index({ one => one.table == table })
+    assert at.is_some()
+    at ?? 0
+}
+
+/// How much of one of the writer's own tables was known before the hour.
+pub fn Rows.status(out: Rows, table: record.tables.Table) -> record.columnar.section.Status { out.stood[out.stood_at(table)].status }
+
+/// When it was last worked out before the hour.
+pub fn Rows.sampled(out: Rows, table: record.tables.Table) -> Option<i32> { out.stood[out.stood_at(table)].sampled }
+
+/// Gives a row by its cells, one for each column. Every row can be given once an hour.
+pub fn Rows.set(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: [record.columnar.table.Value]) {
+    if out.has_failed() { return }
+    let .Some(at) = out.lent_at(table) else {
+        if out.log_at(table).is_some() { out.refused = .Some("it set a row of log table ${table.name()}: a log's rows are appended and forgotten") } else { out.names_another(table) }
+        return
+    }
+    if cells.len() != out.lent[at].rows().columns.len() {
+        out.fault = .Some("A ${table.name()} row of ${cells.len()} cells")
+        return
+    }
+    let first = out.lent[at].set(key, cells) catch { record.Invalid { why } => {
+        out.fault = .Some(why)
+        return
+    } }
+    if !first { out.refused = .Some("it set one ${table.words()} row twice in one hour") }
+}
+
+/// The same for a row in the type of its table.
+pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) { out.put_lacking(table, row, 0) }
+
+/// The same for a row of which the columns of `lacking` are not known, though its type can't say so.
+pub fn Rows.put_lacking<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, lacking: u64) {
+    let (cells, texts) = out.take_row(table, row)
+    if lacking != 0 { for column in 0..cells.len() { if lacking >> column & 1 == 1 { cells.states[column] = .Unrecorded } } }
+    let values = values_of(cells, texts)
+    out.set(table, record.rows.Row.key(row), values)
+    out.cells = move cells
+    out.texts = move texts
+}
+
+/// Appends a row to a log.
+pub fn Rows.append<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
+    let (cells, texts) = out.take_row(table, row)
+    let values = values_of(cells, texts)
+    out.append_row(table, record.rows.Row.key(row), values)
+    out.cells = move cells
+    out.texts = move texts
+}
+
+/// What stands for a column that holds no text.
+priv const NUMBER: u32 = 0xffff_ffff
+priv const LIST: u32 = 0xffff_fffe
+
+/// Takes the cells of a row and gives its texts their numbers: for each column the number, `NUMBER` or `LIST`. There are none
+/// when the row is not of the table.
+priv fn Rows.take_row<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) -> (record.rows.Cells, Vec<u32>) {
+    let (cells, texts) = (std.mem.replace(mut out.cells, record.rows.Cells.new()), std.mem.replace(mut out.texts, []))
+    cells.clear()
+    texts.clear()
+    record.rows.put_row_cells(row, EVERY_COLUMN, mut cells) catch { record.Invalid { why } => { if out.fault.is_none() { out.fault = .Some(why) } } }
+    let (lent, log) = (out.lent_at(table), out.log_at(table))
+    for column in 0..cells.len() {
+        let kind: record.rows.Kind = .U8
+        if lent is .Some(at) && cells.len() == out.lent[at].rows().columns.len() { kind = out.lent[at].rows().columns[column].kind } else if log is .Some(at) && cells.len() == out.logs[at].rows.columns.len() { kind = out.logs[at].rows.columns[column].kind } else { break }
+        let number = if kind.is_number() { NUMBER } else { LIST }
+        if kind == .Bytes && cells.states[column] == .Value && out.text(cells.bytes(column)) is .Text(id) { number = id }
+        texts.push(number)
+    }
+    (cells, texts)
+}
+
+/// The cells as the store takes them. There are none when the row is not of the table.
+priv fn values_of(cells: record.rows.Cells, texts: [u32]) -> Vec<record.columnar.table.Value> from { cells } {
+    let values: Vec<record.columnar.table.Value> = Vec.with_capacity(texts.len())
+    for column in 0..texts.len() {
+        values.push(match cells.states[column] {
+            .Unrecorded | .Absent => .Unrecorded
+            .Missing => .Missing
+            .Value => match texts[column] {
+                NUMBER => .Number(cells.numbers[column])
+                LIST => .List(cells.bytes(column))
+                id => .Text(id)
+            }
+        })
+    }
+    values
+}
+
+/// Takes a row away, unless the hour also gives it.
+pub fn Rows.delete(mut out: Rows, table: record.tables.Table, key: uint.U128) {
+    if out.has_failed() { return }
+    if out.lent_at(table) is .Some(at) { out.lent[at].delete(key) } else if out.log_at(table).is_some() {
+        out.refused = .Some("it deleted a row of log table ${table.name()}: a log's rows are appended and forgotten")
+    } else { out.names_another(table) }
+}
+
+/// The log that a call means, unless the writer has failed already.
+priv fn Rows.log_for(mut out: Rows, table: record.tables.Table, what: str) -> Option<u64> {
+    if out.has_failed() { return .None }
+    let at = out.log_at(table)
+    if at.is_some() { return at }
+    if out.lent_at(table).is_some() { out.refused = .Some("it $what state table ${table.name()}: a state table's rows are set and deleted") } else { out.names_another(table) }
+    .None
+}
+
+/// Appends a row to a log by its cells, one for each column.
+pub fn Rows.append_row(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: [record.columnar.table.Value]) {
+    let .Some(at) = out.log_for(table, "appended to") else { return }
+    if cells.len() != out.logs[at].rows.columns.len() {
+        out.fault = .Some("A ${table.name()} row of ${cells.len()} cells")
+        return
+    }
+    let (carried, hour) = (key.shr(out.logs[at].hour_at).low_u64().to_u32().to_i32(), out.logs[at].hour)
+    let shown = record.columnar.table.key_text(key)
+    if carried != hour {
+        out.refused = .Some("it gave log table ${table.name()} key $shown of hour $carried in hour $hour: its keys carry the hour they are appended in")
+        return
+    }
+    if !out.logs[at].keys.insert(key) {
+        out.refused = .Some("it gave log table ${table.name()} key $shown again: a log holds a key once a run")
+        return
+    }
+    out.logs[at].push(key, cells) catch { record.Invalid { why } => { out.fault = .Some(why) } }
+}
+
+priv fn Appends.push(mut log: Appends, key: uint.U128, cells: [record.columnar.table.Value]) fails { record.Invalid } {
+    let slot = log.rows.slots()
+    log.rows.insert(slot, key)?
+    for column in 0..cells.len() { log.rows.set(slot, column, cells[column])? }
+}
+
+/// Forgets `count` rows of a log from row number `first` on.
+pub fn Rows.forget_run(mut out: Rows, table: record.tables.Table, first: u64, count: u64) {
+    let .Some(at) = out.log_for(table, "forgot rows of") else { return }
+    if count == 0 { return }
+    let next = out.logs[at].from + out.logs[at].rows.rows()
+    if first > next || count > next - first {
+        out.refused = .Some("it forgot ${table.name()} row ${std.num.max(first, next)}, which the log never appended")
+        return
+    }
+    let log = out.logs[at].runs_before(first + count)
+    let is_open = log == 0 || out.logs[at].forgotten[log - 1].end <= first
+    if !is_open || !out.logs[at].listed.has_all(first, std.num.min(first + count, out.logs[at].from)) {
+        out.refused = .Some("it forgot ${table.name()} row ${out.logs[at].first_gone(first)}, which the log forgot before")
+        return
+    }
+    out.logs[at].forget(first, first + count)
+}
+
+/// How many of the runs begin before `row`.
+priv fn Appends.runs_before(log: Appends, row: u64) -> u64 { log.forgotten.view_of().partition_point({ run => run.first < row }) }
+
+/// The first row from `first` on that the log doesn't have any more.
+priv fn Appends.first_gone(log: Appends, first: u64) -> u64 {
+    let row = first
+    loop {
+        let runs = log.runs_before(row + 1)
+        if runs != 0 && log.forgotten[runs - 1].end > row { return row }
+        if row < log.from && !log.listed.get(row) { return row }
+        row += 1
+    }
+}
+
+/// Notes a run, joined with the ones that it touches.
+priv fn Appends.forget(mut log: Appends, first: u64, end: u64) {
+    let at = log.runs_before(first)
+    let joins_before = at != 0 && log.forgotten[at - 1].end == first
+    let joins_after = at < log.forgotten.len() && log.forgotten[at].first == end
+    if joins_before {
+        log.forgotten[at - 1].end = if joins_after { log.forgotten[at].end } else { end }
+        if joins_after { let _ = log.forgotten.try_remove(at) }
+    } else if joins_after { log.forgotten[at].first = first } else {
+        assert (try log.forgotten.insert_copy(at, record.columnar.store.RowRun { first, end })).is_ok()
+    }
+}
+
+/// Forgets every row that a log still has of earlier hours.
+pub fn Rows.forget_listed(mut out: Rows, table: record.tables.Table) {
+    let .Some(at) = out.log_for(table, "forgot rows of") else { return }
+    let runs: Vec<(u64, u64)> = []
+    let row = out.logs[at].listed.next(0)
+    while row != NONE {
+        let end = row + 1
+        while out.logs[at].listed.get(end) { end += 1 }
+        runs.push((row, end - row))
+        row = out.logs[at].listed.next(end)
+    }
+    for (first, count) in runs { out.forget_run(table, first, count) }
+}
+
+/// Says how much of one of its tables the writer knows. Without a word it is complete.
+pub fn Rows.set_status(mut out: Rows, table: record.tables.Table, status: record.columnar.section.Status) {
+    if out.statuses.find_index({ one => one.0 == table }) is .Some(at) { out.statuses[at] = (table, status) } else { out.statuses.push((table, status)) }
+}
+
+pub fn Rows.set_unavailable(mut out: Rows, table: record.tables.Table, reason: [u8]) {
+    if out.text(reason) is .Text(id) { out.set_status(table, .Unavailable { reason: id }) }
+}
+
+/// Gives the rows of `keys`, each once and in the order of the keys. `row` says what a key holds now; for one that holds
+/// nothing the row goes. With `all` every row of the table is asked for too.
+pub fn Rows.write<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, move keys: Vec<uint.U128>, all: bool, row: (uint.U128) -> Option<T>) {
+    if all { for slot in slots_of(out.table(table)) { keys.push(out.table(table).key(slot)) } }
+    keys.sort_unstable()
+    keys.dedup()
+    for key in keys {
+        if row(key) is .Some(found) { out.put(table, found) } else if out.table(table).find(key) != NONE { out.delete(table, key) }
+    }
+}
+
+/// Counts a table as changed without giving a row, as a row does that stays as it was.
+pub fn Rows.name(mut out: Rows, table: record.tables.Table) { if out.lent_at(table) is .Some(at) { out.lent[at].named = true } else { out.names_another(table) } }
+
+fn Appends.is_named(log: Appends) -> bool { log.rows.rows() != 0 || !log.forgotten.is_empty() }
+
+/// Makes the changes of a log in the store.
+fn Appends.land(log: Appends, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
+    if !log.is_named() { return }
+    let index = log.table.id().to_u64()
+    store.open(index)
+    let columns = log.rows.columns.len()
+    for slot in 0..log.rows.slots() {
+        let cells = [log.rows.value(slot, column) for column in 0..columns]
+        let row = store.append(index, log.rows.key(slot), cells)?
+        if row != log.from + slot { fail record.Invalid { why: "${log.table.name()} appended row $row where its writer was told ${log.from + slot}: a table has one source" } }
+    }
+    for run in log.forgotten { store.forget(index, run.first, run.end - run.first)? }
+}

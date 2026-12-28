@@ -1,0 +1,22 @@
+{
+ "about": "Widgets below the edge of the window are in the tree of a screen reader, and Tab goes to each of them and scrolls it into sight",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "first"}, "$*(sum([[{'key': 'Tab'}, 30, {'snapshot': f'tab{at}'}] for at in range(110)], []))"],
+   "so": [
+    "first = read_json(f'{run}/first.json')",
+    "tree = first.accessibility",
+    "any(p.role == 'ScrollBar' and 'Click' in p.actions and p.bounds[3] > p.bounds[1] for p in tree)",
+    "region = [at for at, part in enumerate(tree) if part.label == 'Dashboard'][0]",
+    "len([part for part in tree[region + 1:] if part.role == 'Group' and part.depth == tree[region].depth + 1]) == 12",
+    "stops = [part for part in tree if part.role == 'Group' and part.label == 'Army Size · Lines' and 'Focus' in part.actions]",
+    "len(stops) == 12 and all(p.bounds[3] > p.bounds[1] and p.bounds[2] > p.bounds[0] for p in stops)",
+    "len([drawn for drawn in first.dashboard.widgets if drawn.hidden]) > 6",
+    "walk = [read_json(f'{run}/tab{at}.json') for at in range(110)]",
+    "met = [drawn for seen in walk for drawn in seen.dashboard.widgets if str(seen.app.input.focus) == str({'Widget': drawn.placement})]",
+    "sorted({drawn.placement for drawn in met}) == sorted(drawn.placement for drawn in first.dashboard.widgets)",
+    "all(not drawn.hidden for drawn in met)"]}
+ ]
+}

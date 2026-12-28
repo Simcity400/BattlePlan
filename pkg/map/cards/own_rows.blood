@@ -1,0 +1,154 @@
+/// The rows that the ordinary card of a province tells of, and no others: its own, those of its state and its region, of the units that stand in it and of the countries that are named. While the campaign plays such a card is made for
+/// every hour that is shown, and whole tables of each of them take a hundred times as long as its text.
+namespace map.cards
+
+/// What stays of them from card to card, for one thread and one recording.
+struct OwnRows {
+    /// Small tables with all of their rows. In `rows.frame` lie the others too, for one card.
+    rows: HourRows
+    book: record.derive.RowBook
+    /// Whole columns that say which rows are needed.
+    lists: HourRows
+    names: CountryWords
+    /// The hour that `names` are of.
+    named: Option<record.file.RunHour>
+}
+fn OwnRows.new() -> OwnRows { OwnRows { rows: HourRows.new(), book: record.derive.RowBook.new(), lists: HourRows.new(), names: CountryWords.new(), named: .None } }
+
+/// The columns of the small tables: the countries, and the number by which the game draws the known strength of a unit.
+const SMALL_READS: Vec<record.derive.Wanted> = record.derive.gathered([
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .Clock, columns: "seed" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "tag name_tag cosmetic_tag leader_ideology group overlord autonomy built original_tag original_tag_reference" }
+])
+/// Of `record.derive.names.READS` what says which rows a name needs, and those rows.
+priv const NAME_LISTS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .CountryAppearance, columns: "overlord" }, record.derive.Reads { table: .Politics, columns: "ruling_party" }])
+priv const LOOKS: record.derive.Wanted = record.derive.wanted_of(.CountryAppearance, "cosmetic_tag name_tag leader_ideology overlord original_tag original_tag_reference")
+priv const RULERS: record.derive.Wanted = record.derive.wanted_of(.Politics, "ruling_party")
+priv const PARTIES: record.derive.Wanted = record.derive.wanted_of(.PoliticalParties, "token")
+priv const STATUSES: record.derive.Wanted = record.derive.wanted_of(.Autonomy, "state")
+
+priv const PROVINCE: record.derive.Wanted = record.derive.wanted_of(.Provinces, "state owner controller victory_points")
+priv const WEATHER: record.derive.Wanted = record.derive.wanted_of(.WeatherProvinces, "raw_mud clock.local_hour clock.night_factor clock.source")
+priv const STANDING: record.derive.Wanted = record.derive.wanted_of(.ProvinceUnitOrder, "mixed")
+priv const PORT: record.derive.Wanted = record.derive.wanted_of(.NavalBases, "country level")
+priv const STATE: record.derive.Wanted = record.derive.wanted_of(.States, "custom_name owner_name category")
+priv const FLAGS: record.derive.Wanted = record.derive.wanted_of(.StateFlags, "*")
+priv const SKY: record.derive.Wanted = record.derive.wanted_of(.WeatherRegions, "light_rain heavy_rain snow blizzard sandstorm")
+priv const LOSSES: record.derive.Wanted = record.derive.wanted_of(.AirRegionCombat, "*")
+priv const UNITS: record.derive.Wanted = record.derive.wanted_of(.Divisions, "roster_owner template province")
+priv const ICONS: record.derive.Wanted = record.derive.wanted_of(.ArmyIconInputs, "*")
+priv const BUILDINGS: record.derive.Wanted = record.derive.wanted_of(.ProvinceBuildings, "*")
+priv const TEMPLATES: record.derive.Wanted = record.derive.wanted_of(.DivisionTemplateIcons, "country model_unreadable subunits")
+priv const WORDS: record.derive.Wanted = record.derive.wanted_of(.LexicalTokens, "literal")
+priv const INTEL: record.derive.Wanted = record.derive.wanted_of(.CountryIntel, "army")
+priv const FACILITIES: record.derive.Wanted = record.derive.wanted_of(.RaidFacilities, "province")
+priv const AIRFIELDS: record.derive.Wanted = record.derive.wanted_of(.AirBases, "*")
+priv const GATES: record.derive.Wanted = record.derive.wanted_of(.SimulationFeatures, "weather_suspend")
+/// All of them, for the tests.
+const NAMED: Vec<record.derive.Wanted> = [PROVINCE, WEATHER, STANDING, PORT, STATE, FLAGS, SKY, LOSSES, UNITS, ICONS, BUILDINGS, TEMPLATES, WORDS, INTEL, FACILITIES, AIRFIELDS, GATES, LOOKS, RULERS, PARTIES, STATUSES]
+
+fn OwnRows.add(mut own: OwnRows, given: CardGiven, asked: [record.derive.RowsAsked]) needs { record.file.Reading, std.tasks.Tasks } {
+    for held in move own.book.read(given.on, given.kept, asked, given.moment.at) { own.rows.frame.put(move held) }
+}
+fn OwnRows.add_whole(mut own: OwnRows, given: CardGiven, wanted: [record.derive.Wanted]) needs { record.file.Reading, std.tasks.Tasks } { let _ = own.rows.fill_wanted(given.on, given.kept, given.moment.at, wanted) }
+/// The numbers of the countries in these slots, rising.
+fn OwnRows.numbers_of(own: OwnRows, slots: [u32]) -> Vec<u32> {
+    let read = try own.rows.frame.column(.Countries, "canonical_slot")
+    let .Ok(column) = read else { return [] }
+    [column.keys()[place].low.to_u32() for place in 0..column.len() if std.slice.any(slots, { slot => slot == column.number(place).to_u32() })]
+}
+/// Brings what the names of the countries in these slots are made of, with those of their overlords.
+fn OwnRows.bring_names(mut own: OwnRows, given: CardGiven, slots: [u32]) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = own.lists.fill_wanted(given.on, given.kept, given.moment.at, NAME_LISTS)
+    let (pending, ids, parties): (Vec<u32>, Vec<u32>, Vec<(u32, u32)>) = (slots.to_vec(), [], [])
+    if (try own.lists.frame.loose_column(.CountryAppearance, "overlord")) is .Ok(overlords) {
+        while (try pending.pop()).ok() is .Some(slot) {
+            for id in own.numbers_of([slot]) {
+                if ids.contains(id) { continue }
+                ids.push(id)
+                if overlords.find(id.to_u64()) is .Some(place) && (try overlords.optional(place)) is .Ok(.Some(raw)) && raw > 0 && own.rows.links.slot(raw.to_u32()) is .Some(above) { pending.push(above) }
+            }
+        }
+    }
+    ids.sort()
+    if (try own.lists.frame.loose_column(.Politics, "ruling_party")) is .Ok(rulers) {
+        for id in ids { if rulers.find(id.to_u64()) is .Some(place) && (try rulers.optional(place)) is .Ok(.Some(party)) { parties.push((id, party.to_u32())) } }
+    }
+    let rows = [id.to_u64() for id in ids]
+    own.add(given, [record.derive.RowsAsked.of(LOOKS, rows), record.derive.RowsAsked.of(RULERS, rows), record.derive.RowsAsked.of(STATUSES, rows), record.derive.RowsAsked.pairs(PARTIES, parties)])
+}
+fn row_in<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, number: u64) -> Option<T> from {} { (try frame.find_by<T>(number)).ok() ?? .None }
+
+/// The strategic region of a province, where the files are known.
+priv fn area_of(world: map.world.World, province: u32) -> Option<u32> {
+    let ways = ways_of(world) catch { _ => return .None }
+    ways.areas.get_cloned(province)
+}
+/// Brings what the card of the province tells of this hour, step by step, for a row says which others are needed. False: the state has a border conflict, whose strengths come from half of the tables.
+/// What is missing of a table, or refused, the card says by itself.
+fn OwnRows.bring(mut own: OwnRows, given: CardGiven, province: u32, category: bool) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    if own.named != .Some(at) {
+        own.names = CountryWords.new()
+        own.named = .Some(at)
+    }
+    own.add_whole(given, SMALL_READS)
+    let id = province.to_u64()
+    own.add(given, [
+        record.derive.RowsAsked.of(PROVINCE, [id]), record.derive.RowsAsked.of(WEATHER, [id])
+        record.derive.RowsAsked.of(STANDING, [id]), record.derive.RowsAsked.of(PORT, [id])
+    ])
+    let (state, named): (u64, Vec<u32>) = (0, [])
+    if row_in<record.tables.domains.world.ProvinceRow>(own.rows.frame, id) is .Some(row) {
+        state = row.state.to_u64()
+        for raw in [row.owner, row.controller] { if own.rows.links.slot(raw) is .Some(slot) { named.push(slot) } }
+    }
+    own.bring_names(given, named)
+    if row_in<record.tables.domains.weather.WeatherProvinceRow>(own.rows.frame, id) is .Some(row) && row.clock_source is .NotRecorded { own.add_whole(given, [GATES]) }
+    let units: Vec<u64> = if row_in<record.tables.domains.presentation.ProvinceUnitOrderRow>(own.rows.frame, id) is .Some(row) { row.mixed.clone() } else { [] }
+    let area = area_of(given.world, province)
+    let areas: Vec<u64> = if area is .Some(number) { [number.to_u64()] } else { [] }
+    let ours = own.rows.links.raws_of(given.vision.seen.ours)
+    let losses: Vec<(u32, u32)> = if area is .Some(number) { [(raw, number) for raw in ours] } else { [] }
+    own.add(given, [
+        record.derive.RowsAsked.of(STATE, [state]), record.derive.RowsAsked.of(FLAGS, [state]), record.derive.RowsAsked.of(SKY, areas)
+        record.derive.RowsAsked.pairs(LOSSES, losses), record.derive.RowsAsked.of(UNITS, units), record.derive.RowsAsked.of(ICONS, units)
+        record.derive.RowsAsked.all_of(BUILDINGS, [province])
+    ])
+    let tokens: Vec<u64> = []
+    if row_in<record.tables.domains.politics.StateFlagRow>(own.rows.frame, state) is .Some(row) && row.border_conflict_active is .Value(active) && active != 0 { return false }
+    if category && row_in<record.tables.domains.world.StateRow>(own.rows.frame, state) is .Some(row) && row.category is .Value(.Some(token)) { tokens.push(token.to_u64()) }
+    let buildings = (try own.rows.frame.between_in<record.tables.domains.economy.BuildingRow>(.ProvinceBuildings, record.derive.pair_key(province, 0), record.derive.pair_key(province, 0xffff_ffff))).ok() ?? []
+    for row in buildings { if row.active { tokens.push(row.building_type.to_u64()) } }
+    if tokens.len() > 0 { own.add_whole(given, [FACILITIES]) }
+    let sites: [bool; 3] = match (try given.world.buildings()) { .Ok(buildings_) => buildings_.sites(state.to_u32(), province), .Err(_) => [false; 3] }
+    if sites[0] || sites[1] || sites[2] { own.add_whole(given, [AIRFIELDS]) }
+    let templates: Vec<u64> = []
+    for unit in units {
+        if row_in<record.tables.domains.land.DivisionRow>(own.rows.frame, unit) is .Some(row) { templates.push(row.template) }
+        if row_in<record.tables.domains.presentation.ArmyIconInputRow>(own.rows.frame, unit) is .Some(row) && row.alternate_template != 0 { templates.push(row.alternate_template) }
+    }
+    own.add(given, [record.derive.RowsAsked.of(TEMPLATES, templates)])
+    // How well we know the armies of the countries whose templates stand there.
+    let known: Vec<(u32, u32)> = []
+    for template in templates {
+        let .Some(row) = row_in<record.tables.domains.presentation.DivisionTemplateIconRow>(own.rows.frame, template) else { continue }
+        // The kinds of its battalions are told by their words.
+        for unit in row.subunits { if unit.token != 0 { tokens.push(unit.token.to_u64()) } }
+        if row.country < 0 { continue }
+        if own.rows.links.slot(row.country.to_u32()) is .Some(slot) { for raw in ours { known.push((raw, slot)) } }
+    }
+    own.add(given, [record.derive.RowsAsked.of(WORDS, tokens), record.derive.RowsAsked.pairs(INTEL, known)])
+    true
+}
+/// Whether planes of ours were lost or did damage over the province's region.
+fn tells_losses(world: map.world.World, rows: HourRows, ours: u32, province: u32) -> bool {
+    let (.Some(area), .Some(held)) = (area_of(world, province), rows.frame.table(.AirRegionCombat)) else { return false }
+    rows.links.raws_of(ours).any({ raw => held.place_of(record.derive.pair_key(raw, area)) is .Some(_) })
+}
+/// What the card asked for that was not brought: a row, a table or a column. Then it is made of whole tables.
+fn lack_in(tip: map.base.Tooltip) -> Option<str> {
+    let lacks: Option<str> = .None
+    tip.refused.for_each { reason, _ => if reason.contains(record.derive.ONLY_SOME) || reason.contains(record.derive.NOT_SELECTED) || reason.contains(record.derive.COLUMN_NOT_SELECTED) { lacks = .Some(reason.clone()) } }
+    lacks
+}

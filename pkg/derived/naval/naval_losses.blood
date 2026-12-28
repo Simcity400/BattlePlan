@@ -1,0 +1,341 @@
+/// How many ships and convoys every country lost and sank since the recording began. The game keeps lists of what was sunk
+/// and forgets the old: a rise of a list counts, and a list that wasn't read for as long as the game keeps it leaves a gap.
+namespace derived.naval
+
+priv const CONVOY_COUNT: u64 = derived.kit.column(.SunkConvoys, "convoys")
+
+priv const SHIP_RETENTION: derived.kit.Define = derived.kit.Define { section: "NNavy", name: "NAVAL_COMBAT_RESULT_TIMEOUT_YEARS", form: .Int32 }
+priv const CONVOY_RETENTION: derived.kit.Define = derived.kit.Define { section: "NNavy", name: "CONVOY_LOSS_HISTORY_TIMEOUT_MONTHS", form: .Int32 }
+
+priv const HOURS_OF_YEAR: i64 = 365 * 24
+
+/// How well one of the two lists is known.
+@derive(Copy)
+priv struct LossList {
+    counted_from: Option<i32>
+    /// Since when some of it is lost for good.
+    lost_from: Option<i32>
+    is_known: bool
+    /// The hours in which it wasn't read, up to now.
+    unread: Option<(i32, i32)>
+}
+
+priv const NEW_LIST: LossList = LossList { counted_from: .None, lost_from: .None, is_known: false, unread: .None }
+
+priv fn LossList.miss(mut list: LossList, first: i32, last: i32) { if first <= last { list.unread = .Some((if list.unread is .Some(held) { held.0 } else { first }, last)) } }
+
+priv fn LossList.cells(list: LossList) -> Vec<record.columnar.table.Value> from {} {
+    let from_: Option<i64> = if list.counted_from is .Some(known) { .Some(known.to_i64()) } else { .None }
+    let lost: Option<i64> = if list.lost_from is .Some(known) { .Some(known.to_i64()) } else { .None }
+    [.Unrecorded, .Unrecorded, derived.kit.maybe(from_), .Number(if list.is_known { 1 } else { 0 }), derived.kit.optional(lost)]
+}
+
+/// How often a ship stands in the list, and a second mark of it that has to be the same.
+@derive(Copy)
+priv struct ListedShip { count: u32, check: u64 }
+
+/// What an hour adds to a row: known ones, and those with an entry that can't be read right.
+@derive(Copy)
+priv struct AddedLoss { count: i64, unknown: u32 }
+
+pub struct NavalLosses {
+    countries: derived.kit.Countries
+    /// By the marks of the ships.
+    ships: Map<u64, ListedShip>
+    convoys: Map<uint.U128, i32>
+    lists: [LossList; 2]
+    last: Option<i32>
+}
+
+pub fn NavalLosses.new() -> NavalLosses { NavalLosses { countries: derived.kit.Countries.default(), ships: Map.new(), convoys: Map.new(), lists: [NEW_LIST; 2], last: .None } }
+
+priv const SHIP_MARK: u64 = 0xcbf2_9ce4_8422_2325
+priv const SHIP_CHECK: u64 = 0x6c62_272e_07bb_0142
+
+/// Everything that a list says of a sunk ship, in one row of bytes.
+priv fn entry_bytes(entry: record.tables.base.SunkShipEntry, mut out: std.bytes.Bytes) {
+    out.clear()
+    for text in [entry.ship_name.view_of(), entry.attribution_name.view_of(), entry.class_name.view_of(), entry.attribution_class_name.view_of()] {
+        out.push_u64_le(text.len())
+        out.push_bytes(text)
+    }
+    for word in [entry.victim_country, entry.attacker_country, entry.sink_hour.to_u32(), entry.class_token, entry.attribution_class_token, entry.model_level.to_u32(), entry.province] { out.push_u32_le(word) }
+    for word in [entry.victim_equipment_variant, entry.damage_source_reference, entry.battle] { out.push_u64_le(word) }
+    for flag in [entry.attribution_class_present, entry.province_present, entry.cause_record, entry.assisted_kill] { out.push_byte(flag) }
+}
+
+@overflow(wrap)
+priv fn mark_of(bytes: [u8], seed: u64) -> u64 {
+    let hash = seed
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    let mixed = hash ^ (seed << 17 | seed >> 47)
+    mixed = (mixed ^ (mixed >> 30)) * 0xbf58_476d_1ce4_e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d0_49bb_1331_11eb
+    mixed ^ (mixed >> 31)
+}
+
+priv fn read_ship_list(hour: derived.kit.Hour) -> Vec<record.tables.base.SunkShipEntry> fails { record.Invalid } {
+    let rows = hour.table(.SunkShips)
+    let slot = rows.next(0)
+    if slot == derived.kit.NONE { return [] }
+    hour.row<record.tables.domains.weather.SunkShipsRow>(rows, slot, derived.kit.EVERY_COLUMN)?.entries
+}
+
+priv fn loss_key(slot: u32, country: u32, attribution: u8, kind: u8) -> uint.U128 { record.tables.derived.NavalLossTotalRow.holder_key(slot.to_u64() << 32 | country.to_u64(), attribution, kind) }
+
+/// Adds to every country that a number may mean.
+priv fn NavalLosses.add(writer: NavalLosses, mut added: Map<uint.U128, AddedLoss>, raw: u32, attribution: u8, kind: u8, amount: i64, is_broken: bool) {
+    let targets: Vec<uint.U128> = []
+    if writer.countries.linked(raw) is .Some(slot) {
+        for country in writer.countries.holders(slot) { targets.push(loss_key(slot, country, attribution, kind)) }
+        if targets.is_empty() { targets.push(loss_key(slot, record.tables.derived.NavalLossTotalRow.NONE, attribution, kind)) }
+    } else { targets.push(loss_key(record.tables.derived.NavalLossTotalRow.NONE, raw, attribution, kind)) }
+    for target in targets {
+        let held = added.lookup(target) ?? AddedLoss { count: 0, unknown: 0 }
+        if is_broken { held.unknown = held.unknown.saturating_add(amount.to_u32()) } else { held.count = held.count.saturating_add(amount) }
+        let _ = added.put(target, held)
+    }
+}
+
+/// Notes whether a list is there. Gives whether the hour read it.
+priv fn NavalLosses.note_read(mut writer: NavalLosses, hour: derived.kit.Hour, table: record.tables.Table, kind: u8) -> bool {
+    let at = kind.to_u64()
+    writer.lists[at].is_known = hour.is_complete(table)
+    if writer.lists[at].is_known { return hour.was_read(table) }
+    writer.lists[at].miss(hour.hour, hour.hour)
+    false
+}
+
+/// Whether what a list wasn't read for may have dropped out of it since.
+priv fn may_have_lost(hour: derived.kit.Hour, kind: u8, first: i32, last: i32) -> bool {
+    let is_ships = kind == record.tables.derived.NavalLossTotalRow.SHIPS
+    let define = if is_ships { SHIP_RETENTION } else { CONVOY_RETENTION }
+    let kept: i64 = 0
+    if hour.definitions.define(define.section, define.name) is .Ok(held) { kept = held }
+    if kept <= 0 { return true }
+    if is_ships { return last.to_i64() - first.to_i64() + 1 >= kept.saturating_mul(HOURS_OF_YEAR) }
+    let from_ = record.tables.domains.weather.SunkConvoyRow.month_of(first)
+    let resume: Option<i32> = if last == std.i32.MAX { .None } else { record.tables.domains.weather.SunkConvoyRow.month_of(last + 1) }
+    if from_ is .Some(begin) && resume is .Some(end) { end.to_i64() - kept - 1 >= begin.to_i64() } else { true }
+}
+
+/// Settles the hours in which a list wasn't read, now that it was read again.
+priv fn NavalLosses.settle(mut writer: NavalLosses, hour: derived.kit.Hour, kind: u8) {
+    let at = kind.to_u64()
+    let .Some((first, last)) = writer.lists[at].unread else { return }
+    writer.lists[at].unread = .None
+    if writer.lists[at].lost_from.is_none() && may_have_lost(hour, kind, first, last) { writer.lists[at].lost_from = .Some(hour.hour) }
+}
+
+/// A ship of the hour's list: how often it stands there, its second mark, and its first place.
+@derive(Copy)
+priv struct SeenShip { count: u32, check: u64, at: u64 }
+
+priv const SHARED_MARK: str = "Two sunk ships' signatures share a hash"
+
+priv fn NavalLosses.count_ships(mut writer: NavalLosses, hour: derived.kit.Hour, mut added: Map<uint.U128, AddedLoss>) fails { record.Invalid } {
+    let (ships, lost, sunk) = (record.tables.derived.NavalLossTotalRow.SHIPS, record.tables.derived.NavalLossTotalRow.LOST, record.tables.derived.NavalLossTotalRow.SUNK_BY)
+    let is_read = writer.note_read(hour, .SunkShips, ships)
+    if !writer.lists[0].is_known { return }
+    if writer.lists[0].counted_from is .Some(from_) {
+        if !is_read { return }
+        if writer.lists[0].unread.is_none() && !hour.wrote(.SunkShips, derived.kit.EVERY_COLUMN) { return }
+        let entries = read_ship_list(hour)?
+        let now = seen_ships(entries)?
+        for (mark, own) in now.entries() {
+            let before: u32 = 0
+            if writer.ships.lookup(mark) is .Some(held) {
+                if held.check != own.check { fail record.Invalid { why: SHARED_MARK.clone() } }
+                before = held.count
+            }
+            let entry: view record.tables.base.SunkShipEntry = entries[own.at]
+            if own.count <= before || entry.sink_hour < from_ { continue }
+            let rise = (own.count - before).to_i64()
+            let is_broken = entry.sink_hour > hour.hour || entry.cause_record > 1 || entry.assisted_kill > 1 || entry.province_present > 1 || entry.attribution_class_present > 1
+            writer.add(mut added, entry.victim_country, lost, ships, rise, is_broken)
+            if is_broken || (entry.cause_record == 0 && entry.assisted_kill == 0) { writer.add(mut added, entry.attacker_country, sunk, ships, rise, is_broken) }
+        }
+        writer.settle(hour, ships)
+        writer.keep_ships(now)
+        return
+    }
+    writer.keep_ships(seen_ships(read_ship_list(hour)?)?)
+    writer.lists[0].counted_from = .Some(hour.held(.SunkShips).sampled ?? hour.hour)
+    writer.lists[0].unread = .None
+}
+
+priv fn seen_ships(entries: [record.tables.base.SunkShipEntry]) -> Map<u64, SeenShip> fails { record.Invalid } {
+    let seen: Map<u64, SeenShip> = Map.with_capacity(entries.len())
+    let bytes = std.bytes.Bytes.new()
+    for at in 0..entries.len() {
+        entry_bytes(entries[at], mut bytes)
+        let mark = mark_of(bytes.view_of(), SHIP_MARK)
+        let check = mark_of(bytes.view_of(), SHIP_CHECK)
+        let held = seen.lookup(mark) ?? SeenShip { count: 0, check, at }
+        if held.check != check { fail record.Invalid { why: SHARED_MARK.clone() } }
+        held.count += 1
+        let _ = seen.put(mark, held)
+    }
+    seen
+}
+
+priv fn NavalLosses.keep_ships(mut writer: NavalLosses, seen: Map<u64, SeenShip>) {
+    writer.ships.clear()
+    seen.for_each { mark, own => let _ = writer.ships.put(mark, ListedShip { count: own.count, check: own.check }) }
+}
+
+priv fn read_convoys(rows: record.columnar.table.Table, slot: u64) -> i32 fails { record.Invalid } {
+    if derived.kit.number(rows, slot, CONVOY_COUNT) is .Some(count) { count.to_i32() } else { fail record.Invalid { why: "SunkConvoys slot $slot does not hold its count" } }
+}
+
+priv fn NavalLosses.count_convoys(mut writer: NavalLosses, hour: derived.kit.Hour, mut added: Map<uint.U128, AddedLoss>) fails { record.Invalid } {
+    let convoys = record.tables.derived.NavalLossTotalRow.CONVOYS
+    let is_read = writer.note_read(hour, .SunkConvoys, convoys)
+    if !writer.lists[1].is_known { return }
+    let rows = hour.table(.SunkConvoys)
+    if writer.lists[1].counted_from.is_none() {
+        writer.convoys.clear()
+        for slot in derived.kit.slots_of(rows) { let _ = writer.convoys.put(rows.key(slot), read_convoys(rows, slot)?) }
+        writer.lists[1].counted_from = .Some(hour.held(.SunkConvoys).sampled ?? hour.hour)
+        writer.lists[1].unread = .None
+        return
+    }
+    if !is_read { return }
+    let slots: Vec<u32> = []
+    if writer.lists[1].unread.is_some() {
+        writer.convoys.retain { key, _ => rows.find(key) != derived.kit.NONE }
+        slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
+    } else {
+        for gone in hour.changes(.SunkConvoys).deleted { if rows.find(gone.key) == derived.kit.NONE { let _ = writer.convoys.remove(gone.key) } }
+        slots = hour.written_rows(.SunkConvoys, 1u64 << CONVOY_COUNT)
+    }
+    for slot in slots {
+        let key = rows.key(slot.to_u64())
+        let count = read_convoys(rows, slot.to_u64())?
+        let change = count.to_i64() - (writer.convoys.replace(key, count) ?? 0).to_i64()
+        if change == 0 { continue }
+        writer.add(mut added, key.low_u64().to_u32(), record.tables.derived.NavalLossTotalRow.LOST, convoys, change, false)
+        writer.add(mut added, (key.low_u64() >> 32).to_u32(), record.tables.derived.NavalLossTotalRow.SUNK_BY, convoys, change, false)
+    }
+    writer.settle(hour, convoys)
+}
+
+/// Adds what the hour counted to the rows. A sum that passes 64 bits isn't known any more.
+priv fn tell_losses(added: Map<uint.U128, AddedLoss>, mut out: derived.kit.Rows) {
+    let keys = added.keys_view().to_vec()
+    keys.sort_unstable()
+    for key in keys {
+        let .Some(own) = added.lookup(key) else { continue }
+        let rows = out.table(.NavalLossTotals)
+        let slot = rows.find(key)
+        let (total, unknown): (Option<i64>, Option<i64>) = (.Some(0), .Some(0))
+        if slot != derived.kit.NONE {
+            total = derived.kit.number(rows, slot, 0)
+            unknown = derived.kit.number(rows, slot, 1)
+        }
+        if total is .Some(held) { total = (try held.checked_add(own.count)).ok() }
+        if unknown is .Some(held) { unknown = .Some(held.to_u32().saturating_add(own.unknown).to_i64()) }
+        out.set(.NavalLossTotals, key, [derived.kit.maybe(total), derived.kit.maybe(unknown), .Unrecorded, .Unrecorded, .Unrecorded])
+    }
+}
+
+/// Whether the hour may say something about a list, or doesn't have it.
+priv fn is_news(hour: derived.kit.Hour, table: record.tables.Table) -> bool { hour.changes(table).status_changed || !hour.is_complete(table) || hour.was_read(table) }
+
+impl derived.kit.Writer for NavalLosses {
+    fn plan(_writer: NavalLosses) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "NavalLosses"
+            tables: [.State(.NavalLossTotals)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .SunkShips, columns: derived.kit.EVERY_COLUMN, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .SunkConvoys, columns: 1u64 << CONVOY_COUNT, watch: .EveryRead, required: false }
+            ]
+            is_hourly: true
+            definitions: [derived.kit.Uses { definition: .Define(SHIP_RETENTION.clone()), required: false }, derived.kit.Uses { definition: .Define(CONVOY_RETENTION.clone()), required: false }]
+        }
+    }
+    fn start(mut writer: NavalLosses) { writer = NavalLosses.new() }
+    fn hour(mut writer: NavalLosses, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let reads_countries = hour.fresh || derived.kit.countries_moved(hour)
+        if !reads_countries && !is_news(hour, .SunkShips) && !is_news(hour, .SunkConvoys) {
+            writer.last = .Some(hour.hour)
+            return
+        }
+        if hour.first || (hour.fresh && writer.last.is_none()) {
+            if !hour.first { for key in derived.kit.keys_of(out.table(.NavalLossTotals)) { out.delete(.NavalLossTotals, key) } }
+            writer = NavalLosses.new()
+        } else if hour.fresh && writer.last is .Some(last) { for at in 0u64..2 { writer.lists[at].miss(last + 1, hour.hour - 1) } }
+        if reads_countries { writer.countries = derived.kit.Countries.read(hour) }
+        let added: Map<uint.U128, AddedLoss> = Map.new()
+        writer.count_ships(hour, mut added)?
+        writer.count_convoys(hour, mut added)?
+        tell_losses(added, mut out)
+        for kind in [record.tables.derived.NavalLossTotalRow.SHIPS, record.tables.derived.NavalLossTotalRow.CONVOYS] { out.set(.NavalLossTotals, record.tables.derived.NavalLossTotalRow.run_key(kind), writer.lists[kind.to_u64()].cells()) }
+        writer.last = .Some(hour.hour)
+    }
+    fn save(writer: NavalLosses, mut out: std.bytes.Bytes) {
+        for list in writer.lists {
+            out.push_byte(if list.unread.is_some() { 1 } else { 0 })
+            if list.unread is .Some((first, last)) {
+                record.codec.push_varint_u64(mut out, first.to_u32().to_u64())
+                record.codec.push_varint_u64(mut out, last.to_u32().to_u64())
+            }
+        }
+    }
+    fn load(mut writer: NavalLosses, bytes: [u8]) fails { record.Invalid } {
+        writer = NavalLosses.new()
+        let at: u64 = 0
+        for kind in 0u64..2 {
+            if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { continue }
+            let first = take_hour_number(bytes, mut at, "NavalLosses' state names an hour past 32 bits")?
+            writer.lists[kind].unread = .Some((first, take_hour_number(bytes, mut at, "NavalLosses' state names an hour past 32 bits")?))
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut writer: NavalLosses, hour: derived.kit.Hour) {
+        writer.countries = derived.kit.Countries.read(hour)
+        writer.read_lists(hour)
+        writer.ships.clear()
+        if writer.lists[0].counted_from.is_some() && (try read_ship_list(hour)) is .Ok(entries) {
+            let bytes = std.bytes.Bytes.new()
+            for entry in entries {
+                entry_bytes(entry, mut bytes)
+                let mark = mark_of(bytes.view_of(), SHIP_MARK)
+                let held = writer.ships.lookup(mark) ?? ListedShip { count: 0, check: mark_of(bytes.view_of(), SHIP_CHECK) }
+                held.count += 1
+                let _ = writer.ships.put(mark, held)
+            }
+        }
+        writer.convoys.clear()
+        if writer.lists[1].counted_from.is_some() {
+            let rows = hour.table(.SunkConvoys)
+            for slot in derived.kit.slots_of(rows) { if (try read_convoys(rows, slot)) is .Ok(count) { let _ = writer.convoys.put(rows.key(slot), count) } }
+        }
+        writer.last = .Some(hour.hour)
+    }
+}
+
+/// An hour of a saved state.
+fn take_hour_number(bytes: [u8], mut at: u64, refusal: str) -> i32 fails { record.Invalid } {
+    let held = record.columnar.leaf.take_varint(bytes, mut at)?
+    if held > 0xffff_ffff { fail record.Invalid { why: refusal.clone() } }
+    held.to_u32().to_i32()
+}
+
+/// Takes from the table how well the lists are known. The hours without a read come from the saved state.
+priv fn NavalLosses.read_lists(mut writer: NavalLosses, hour: derived.kit.Hour) {
+    let rows = hour.table(.NavalLossTotals)
+    for kind in [record.tables.derived.NavalLossTotalRow.SHIPS, record.tables.derived.NavalLossTotalRow.CONVOYS] {
+        let list = LossList { unread: writer.lists[kind.to_u64()].unread, ..NEW_LIST }
+        let slot = rows.find(record.tables.derived.NavalLossTotalRow.run_key(kind))
+        if slot != derived.kit.NONE {
+            if derived.kit.number(rows, slot, 2) is .Some(from_) { list.counted_from = .Some(from_.to_i32()) }
+            list.is_known = derived.kit.number(rows, slot, 3) == .Some(1)
+            if derived.kit.number(rows, slot, 4) is .Some(lost) { list.lost_from = .Some(lost.to_i32()) }
+        }
+        writer.lists[kind.to_u64()] = list
+    }
+}

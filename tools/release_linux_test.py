@@ -1,5 +1,6 @@
 import gzip
 import json
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -11,18 +12,24 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "blood"))
+import glibc_test
 import release_linux as rl
 import release_pack_appimage as pack_appimage
 import release_pack_deb as pack_deb
 import release_smoke_appimage as smoke_appimage
 import release_smoke_deb as smoke_deb
+from release_pack_windows_test import create_synthetic_prebuilt
 
 MAINTAINER = "Invented Maintainers <maintainers@example.invalid>"
 HOMEPAGE = "https://example.invalid/battleplan"
 
 
-def stand_in_elf(path, machine=0x3E, width=2):
-    path.write_bytes(b"\x7fELF" + bytes([width, 1, 1]) + bytes(9) + (3).to_bytes(2, "little") + machine.to_bytes(2, "little") + b"stand-in" * 64)
+def stand_in_elf(path, machine=0x3E, width=2, elf_type=3, filler=b"stand-in"):
+    elf = bytearray(glibc_test.elf_with_dynamic())
+    elf[4] = width
+    elf[16:20] = elf_type.to_bytes(2, "little") + machine.to_bytes(2, "little")
+    path.write_bytes(elf + filler)
     return path
 
 
@@ -31,6 +38,10 @@ class Fixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
+        self.recorder = stand_in_elf(self.root / "battleplan-linux-recorder", filler=b"native-recorder")
+        self.collector = stand_in_elf(self.root / "libbattleplan_collector.so", filler=b"native-collector")
+        self.graphics = stand_in_elf(self.root / "libwgpu_native.so", filler=b"graphics")
+        self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", "0.2.0", "Nightly")
         self.dxc = stand_in_elf(self.root / "libdxcompiler.so")
         digest = rl.sha256_file(self.dxc)
         self.pin = ("https://example.invalid/dxc.tar.gz", "0" * 64, "dxc/lib/libdxcompiler.so", digest)
@@ -51,7 +62,7 @@ class Fixture(unittest.TestCase):
 
     def pack_deb(self, out="out", version="0.2.0-nightly.20261202.5", manifest=None):
         args = SimpleNamespace(
-            version=version, app=self.app, dxc_archive=None, dxc_library=self.dxc, maintainer=MAINTAINER,
+            version=version, app=self.app, prebuilt_dir=self.prebuilt, dxc_archive=None, dxc_library=self.dxc, maintainer=MAINTAINER,
             homepage=HOMEPAGE, out=self.root / out, depends="libc6 (>= 2.34), libasound2t64 (>= 1.0.16)",
             commit="a" * 40, source_date=1764633600, manifest=manifest or self.manifest(pack_deb.MANIFEST),
         )
@@ -70,6 +81,20 @@ class Versions(unittest.TestCase):
 
 
 class Inputs(Fixture):
+    def test_the_packaged_cli_reads_the_recorded_start_of_the_main_branch(self):
+        recording = self.root / "FRA 1936.battleplan"
+        first = 60759371
+        branches = {"main": 4, "branches": [{"number": 3, "start": {"hour": 91}}, {"number": 4, "start": {"hour": first}}]}
+        def response(result):
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": result}))
+
+        read = {"branch": 4, "readings": [{"hour": first, "rows": [["FRA"]]}]}
+        with mock.patch.object(rl.subprocess, "run", side_effect=[response(branches), response(read)]) as launch:
+            self.assertEqual(rl.recording_problems(self.app, recording, {}), [])
+            self.assertEqual(launch.call_args.args[0], [self.app, "data", "read", recording, "world.factories", "--hour", str(first)])
+        with mock.patch.object(rl.subprocess, "run", side_effect=[response(branches), response({"branch": 4, "readings": []})]):
+            self.assertIn(str(first), str(rl.recording_problems(self.app, recording, {})))
+
     def test_only_a_64_bit_x86_64_elf_is_taken_as_the_program(self):
         rl.elf_x86_64(self.app, "--app")
         for name, path in (("arm", stand_in_elf(self.root / "arm", machine=0xB7)), ("32-bit", stand_in_elf(self.root / "x86", width=1)),
@@ -99,6 +124,9 @@ class Inputs(Fixture):
     def test_the_desktop_entry_and_mime_package_register_the_recording_type(self):
         desktop = rl.desktop_entry("/usr/bin/battleplan").decode()
         self.assertIn("Exec=/usr/bin/battleplan %f\n", desktop)
+        self.assertIn("Actions=Recorder;\n", desktop)
+        self.assertIn("[Desktop Action Recorder]\n", desktop)
+        self.assertIn("Exec=/usr/bin/battleplan --recorder\n", desktop)
         self.assertIn(f"MimeType={rl.MIME_TYPE};\n", desktop)
         self.assertIn("Icon=battleplan\n", desktop)
         mime = ElementTree.fromstring(rl.mime_package())
@@ -106,6 +134,22 @@ class Inputs(Fixture):
         kind = mime.find(f"{namespace}mime-type")
         self.assertEqual(kind.get("type"), rl.MIME_TYPE)
         self.assertEqual(kind.find(f"{namespace}glob").get("pattern"), "*.battleplan")
+
+    @unittest.skipUnless(all(map(shutil.which, ("desktop-file-validate", "update-mime-database", "update-desktop-database", "gio"))), "the desktop's own tools open the recording")
+    def test_a_desktop_opens_a_recording_by_the_packaged_entry_and_type(self):
+        def tried(name, desktop, mime):
+            share, scratch = self.root / name / "share", self.root / name / "scratch"
+            for path, data in (("applications/battleplan.desktop", desktop), ("mime/packages/battleplan.xml", mime)):
+                (share / path).parent.mkdir(parents=True)
+                (share / path).write_bytes(data)
+            scratch.mkdir()
+            return "\n".join(rl.desktop_problems(share, scratch))
+        desktop, mime = rl.desktop_entry("/usr/bin/battleplan"), rl.mime_package()
+        self.assertEqual(tried("whole", desktop, mime), "")
+        self.assertIn("no program opens a recording", tried("other-type", desktop.replace(b"x-battleplan-recording", b"x-battleplan"), mime))
+        self.assertIn("another type of file", tried("other-name", desktop, mime.replace(b"*.battleplan", b"*.battle")))
+        self.assertIn("not with its path", tried("no-path", desktop.replace(b" %f", b" --recorder %f"), mime))
+        self.assertIn("desktop-file-validate", tried("no-section", desktop.replace(b"[Desktop Action Recorder]", b"[Desktop Action Record]"), mime))
 
     def test_every_linux_notice_exists_and_a_notice_listed_twice_or_missing_is_named(self):
         text = rl.notices(rl.notice_sections()).decode()
@@ -130,18 +174,86 @@ class Inputs(Fixture):
 
 
 class Debian(Fixture):
+    def test_a_newer_native_helper_stops_both_packages(self):
+        for helper in (self.app, self.recorder, self.collector, self.graphics):
+            with self.subTest(helper=helper.name):
+                helper.write_bytes(glibc_test.elf_with([("libc.so.6", [(2, "GLIBC_2.38")])], [("__isoc23_strtol", 2, False)]))
+                with self.assertRaisesRegex(rl.PackError, helper.name + ".*GLIBC_2.38.*__isoc23_strtol"):
+                    rl.native_files(self.app)
+                stand_in_elf(helper)
+
+    def test_the_packaged_recorder_must_find_its_graphics_imports(self):
+        self.graphics.write_bytes(glibc_test.elf_with_dynamic(symbols=[("wgpuDraw", 1, True)]))
+        for needed, runpath, error in (([self.graphics.name], None, "RUNPATH"), ([], "$ORIGIN", "unresolved import wgpuDraw")):
+            self.recorder.write_bytes(glibc_test.elf_with_dynamic(needed=needed, runpath=runpath, symbols=[("wgpuDraw", 1, False)]))
+            with self.assertRaisesRegex(rl.PackError, self.recorder.name + ".*" + error):
+                rl.native_files(self.app)
+        self.recorder.write_bytes(glibc_test.elf_with_dynamic(needed=[self.graphics.name], runpath="$ORIGIN", symbols=[("wgpuDraw", 1, False)]))
+        self.assertEqual(rl.native_files(self.app)["recorder"], self.recorder)
+
+    def test_a_missing_or_foreign_native_helper_stops_the_pack(self):
+        for helper in (self.recorder, self.collector, self.graphics):
+            with self.subTest(helper=helper.name):
+                helper.unlink()
+                with self.assertRaisesRegex(rl.PackError, helper.name):
+                    self.pack_deb("missing")
+                stand_in_elf(helper, machine=0xB7)
+                with self.assertRaisesRegex(rl.PackError, f"{helper.name}.*x86-64"):
+                    self.pack_deb("foreign")
+                stand_in_elf(helper)
+        stand_in_elf(self.collector, elf_type=2)
+        with self.assertRaisesRegex(rl.PackError, "libbattleplan_collector.so.*ET_DYN"):
+            self.pack_deb("executable")
+
+    def test_a_missing_or_mislabelled_proton_file_stops_both_packages(self):
+        for name in rl.PROTON_FILES:
+            with self.subTest(name=name):
+                path = self.prebuilt / name
+                whole = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(rl.PackError, name):
+                    self.pack_deb("missing")
+                other = "battleplan.exe" if name.endswith(".dll") else "collector.dll"
+                path.write_bytes((self.prebuilt / other).read_bytes())
+                with self.assertRaisesRegex(rl.PackError, name):
+                    rl.proton_files(self.prebuilt)
+                path.write_bytes(whole)
+        self.assertEqual(list(rl.proton_files(self.prebuilt)), list(rl.PROTON_FILES))
+
     def test_the_package_holds_exactly_the_approved_entries_and_checks_clean(self):
         deb, inventory = self.pack_deb()
         self.assertEqual(deb.name, "battleplan_0.2.0~nightly.20261202.5_amd64.deb")
         self.assertEqual(sorted(path.name for path in deb.parent.iterdir()), sorted([deb.name, inventory.name]))
         document, entries = rl.read_inventory(inventory)
+        for helper, mode in ((self.recorder, "0755"), (self.collector, "0644"), (self.graphics, "0644")):
+            entry = next(entry for entry in entries if entry.path == f"usr/lib/battleplan/{helper.name}")
+            self.assertEqual((entry.mode, entry.origin, entry.sha256), (mode, "build", rl.sha256_file(helper)))
+            self.assertIn(entry.path, rl.PACKAGED_ELFS)
+        for name in rl.PROTON_FILES:
+            helper = next(entry for entry in entries if entry.path == f"usr/lib/battleplan/proton/{name}")
+            self.assertEqual((helper.origin, helper.sha256), ("build", rl.sha256_file(self.prebuilt / name)))
         self.assertEqual(sorted(entry.path for entry in entries), sorted(spec["path"] for spec in rl.load_manifest(pack_deb.MANIFEST)["entries"]))
         link = next(entry for entry in entries if entry.path == "usr/bin/battleplan")
         self.assertEqual((link.type, link.target, len(link.target)), ("symlink", "../lib/battleplan/battleplan", 28))
         fields = smoke_deb.fields(document["control"])
-        self.assertEqual(fields["Depends"].split(", ")[:3], ["libc6 (>= 2.34)", "libasound2t64 (>= 1.0.16)", "libvulkan1"])
+        self.assertEqual(fields["Depends"].split(", ")[:3], ["libc6 (>= 2.34)", "libasound2t64 (>= 1.0.16) | libasound2 (>= 1.0.16)", "libvulkan1"])
         self.assertEqual(fields["Depends"].count("libasound2t64"), 1)
         self.assertEqual(smoke_deb.check(deb, inventory, self.root / "deb-manifest.json"), [])
+
+    def test_a_library_that_no_debian_package_has_stops_the_pack(self):
+        refused = SimpleNamespace(returncode=255, stdout="", stderr="dpkg-shlibdeps: error: no dependency information found for /usr/local/lib/libown.so.3 (used by battleplan)")
+        with mock.patch.object(pack_deb.shutil, "which", return_value="dpkg-shlibdeps"), mock.patch.object(pack_deb.subprocess, "run", return_value=refused) as launch:
+            with self.assertRaisesRegex(rl.PackError, "libown.so.3"):
+                pack_deb.shlibdeps([self.app, self.graphics])
+        asked = launch.call_args.args[0]
+        self.assertNotIn("--ignore-missing-info", asked)
+        self.assertIn(f"-l{self.root.resolve()}", asked)
+
+    def test_the_libraries_that_the_program_opens_by_itself_are_dependencies(self):
+        _, inventory = self.pack_deb()
+        depends = smoke_deb.fields(rl.read_inventory(inventory)[0]["control"])["Depends"].split(", ")
+        for library in ("libwayland-client0", "libwayland-cursor0", "libwayland-egl1", "libxkbcommon0", "libcurl4t64 | libcurl4 | libcurl3t64-gnutls | libcurl3-gnutls"):
+            self.assertIn(library, depends)
 
     def test_the_same_inputs_give_the_same_package_bytes(self):
         first, _ = self.pack_deb("first")
@@ -208,9 +320,12 @@ class AppImage(Fixture):
     def test_the_appdir_manifest_matches_the_debian_bytes_it_shares(self):
         deb = {entry["from"]: entry for entry in rl.load_manifest(pack_deb.MANIFEST)["entries"] if "from" in entry}
         image = rl.load_manifest(pack_appimage.MANIFEST)
-        self.assertEqual(len(image["entries"]), 8)
+        self.assertEqual(len(image["entries"]), 17)
+        for role, helper in (("recorder", self.recorder), ("collector", self.collector), ("graphics", self.graphics)):
+            self.assertEqual(next(entry["path"] for entry in image["entries"] if entry.get("from") == role),
+                             f"usr/lib/battleplan/{helper.name}")
         for entry in image["entries"]:
-            if entry.get("from") in ("dxc", "icon", "app"):
+            if entry.get("from") in ("dxc", "icon", "app", *rl.NATIVE_HELPERS, *rl.PROTON_FILES):
                 self.assertEqual({key: entry.get(key) for key in ("mode", "size", "sha256")},
                                  {key: deb[entry["from"]].get(key) for key in ("mode", "size", "sha256")})
         run = next(entry for entry in image["entries"] if entry["path"] == "AppRun")

@@ -1,0 +1,410 @@
+/// What a part of the map puts on the card while it is read. Every thread fills its own, and what it fills goes to the card at once, a few MiB at a
+/// time: so little of it ever lies in memory twice, and nothing is left for the task that draws but the last of it. Whoever fills more than two pieces
+/// waits for the card, so the turn that draws fills none: what it shows next was put there by whoever read it.
+namespace map.base
+
+/// Bytes and commands on their way to the card.
+pub linear struct Uploads {
+    /// A hand of its own on the card, by which whoever reads also sends.
+    hand: wgpu.Card
+    ring: wgpu.Ring
+    /// The last one is being filled, and has room for so many bytes more.
+    pieces: Vec<wgpu.Piece>
+    room: u64 = 0
+    /// One, or none while nothing is recorded.
+    encoders: Vec<wgpu.Encoder>
+    work: Vec<wgpu.CommandBuffer>
+    /// What was sent and may still be read from `ring`.
+    away: Vec<wgpu.Sent> = []
+    /// Why the last of it did not reach the card, for `send` to tell.
+    fault: Option<wgpu.CardFault> = .None
+    /// One, once a picture had to be unpacked.
+    unpackers: Vec<Unpacker>
+    /// How many bytes go to the card.
+    pub bytes: u64 = 0
+    /// Added to what every picture is made for, by a comparison that reads them back.
+    pub extra_usage: u64 = 0
+}
+
+/// How much is filled before it goes to the card. A row of texels never takes more (16384 texels of 16 bytes are 256 KiB).
+priv const STAGE: u64 = 2 << 20
+/// So many of them may be with the card: whoever fills faster than it copies waits, because he is no thread that draws.
+priv const MOST_AWAY: u64 = 2
+/// Every `put` into a piece starts at a multiple of this.
+priv const STEP: u64 = 16
+priv fn stepped(bytes: u64) -> u64 { (bytes + STEP - 1) / STEP * STEP }
+
+/// Which of a picture's numbers are colours: sRGB, or plain numbers.
+@derive(Copy, Eq)
+pub enum ColorSpace { Srgb, Linear }
+
+/// A picture on the card and the view that shaders read it through.
+@derive(Copy, Eq)
+pub struct CardPicture {
+    pub texture: wgpu.Texture
+    pub view_: wgpu.TextureView
+    pub size: wgpu.Extent
+    pub mips: u32
+    /// What the view gives, which for an unpacked picture is not what the texture holds.
+    pub format: wgpu.TextureFormat
+    /// Whether the texture itself holds colours. An unpacked one holds plain numbers that only its view takes for colours.
+    pub stored_srgb: bool = true
+}
+
+pub fn CardPicture.release(picture: CardPicture) needs { wgpu.Gpu } {
+    picture.view_.release()
+    picture.texture.release()
+}
+
+pub fn Uploads.new(card: wgpu.Card) -> Uploads needs { wgpu.Gpu } { Uploads { hand: card.again(), ring: wgpu.Ring.new(), pieces: Vec.new_linear<wgpu.Piece>(), encoders: Vec.new_linear<wgpu.Encoder>(), work: Vec.new_linear<wgpu.CommandBuffer>(), unpackers: [] } }
+
+/// Has something to record the next command into.
+priv fn Uploads.record(mut uploads: Uploads) needs { wgpu.Gpu } { if uploads.encoders.is_empty() { uploads.encoders.push_linear(uploads.hand.encoder()) } }
+
+/// Sends what is recorded so far.
+priv fn Uploads.pass_on(mut uploads: Uploads) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    uploads.room = 0
+    let encoder = uploads.encoders.pop_linear() catch { std.NotFound {} => return }
+    match move (try encoder.finish()) {
+        .Ok(commands) => uploads.work.push_linear(move commands)
+        .Err(fault) => {
+            while true {
+                let piece = uploads.pieces.pop_linear() catch { std.NotFound {} => break }
+                uploads.ring.give_back(move piece)
+            }
+            fail fault
+        }
+    }
+    let sent = uploads.ring.send(mut uploads.hand, mut uploads.pieces, mut uploads.work)?
+    uploads.away.push(sent)
+}
+
+/// Makes the last piece one with room for `bytes`. What was filled goes to the card first.
+priv fn Uploads.make_room(mut uploads: Uploads, bytes: u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if stepped(bytes) <= uploads.room { return }
+    // The first piece of a small part is no larger than what it asks for. Whoever fills it fills more.
+    let size = if uploads.pieces.is_empty() && uploads.away.is_empty() { stepped(bytes) } else { std.num.max(stepped(bytes), STAGE) }
+    if !uploads.pieces.is_empty() { uploads.pass_on()? }
+    while uploads.away.len() >= MOST_AWAY {
+        uploads.hand.wait(uploads.away[0])?
+        let _ = try uploads.away.remove(0)
+    }
+    let piece = uploads.ring.take(uploads.hand, size)?
+    // The ring's own sizes are powers of two, and what a piece holds beyond the asked size is not told.
+    uploads.pieces.push_linear(move piece)
+    uploads.room = size
+}
+
+/// Sends what is left, so that nobody else has to. A fault is kept for `send`.
+pub fn Uploads.flush(mut uploads: Uploads) needs { wgpu.Gpu } { if (try uploads.pass_on()) is .Err(fault) { uploads.fault = .Some(fault.clone()) } }
+
+/// The card's format for a picture of the game. The game has no sRGB form of 16 bit texels.
+pub fn format_of(format: content.image.TextureFormat, space: ColorSpace) -> wgpu.TextureFormat fails { content.Failure } {
+    let srgb = space == .Srgb
+    match format {
+        .Bc1 => if srgb { .Bc1RgbaUnormSrgb } else { .Bc1RgbaUnorm }
+        .Bc2 => if srgb { .Bc2RgbaUnormSrgb } else { .Bc2RgbaUnorm }
+        .Bc3 => if srgb { .Bc3RgbaUnormSrgb } else { .Bc3RgbaUnorm }
+        .Bc7 { srgb: own } => if own { .Bc7RgbaUnormSrgb } else { .Bc7RgbaUnorm }
+        .Rgba8 => if srgb { .Rgba8UnormSrgb } else { .Rgba8Unorm }
+        .B5G6R5 | .B5G5R5A1 => {
+            if srgb { fail content.Failure.invalid("a ${format.name()} texture has no sRGB format in the engine") }
+            .Rgba32Float
+        }
+    }
+}
+
+priv fn is_srgb(format: wgpu.TextureFormat) -> bool { format is .Bc1RgbaUnormSrgb | .Bc2RgbaUnormSrgb | .Bc3RgbaUnormSrgb | .Bc7RgbaUnormSrgb | .Rgba8UnormSrgb }
+
+/// The same texels as plain numbers.
+priv fn without_srgb(format: wgpu.TextureFormat) -> wgpu.TextureFormat {
+    match format { .Bc1RgbaUnormSrgb => .Bc1RgbaUnorm, .Bc2RgbaUnormSrgb => .Bc2RgbaUnorm, .Bc3RgbaUnormSrgb => .Bc3RgbaUnorm, .Bc7RgbaUnormSrgb => .Bc7RgbaUnorm, .Rgba8UnormSrgb => .Rgba8Unorm, _ => format }
+}
+
+/// Refuses a picture that no card takes.
+pub fn check_picture(label: str, picture: content.image.Texture, space: ColorSpace) fails { content.Failure } {
+    if picture.faces != 1 && picture.faces != 6 { fail content.Failure.invalid("$label has ${picture.faces} faces; only a plain texture or a cube map can be uploaded") }
+    if picture.faces == 6 && picture.width != picture.height { fail content.Failure.invalid("$label is a ${picture.width} x ${picture.height} cube map; this device requires square cube-map faces") }
+    let _ = format_of(picture.format, space)?
+    if picture.width == 0 || picture.height == 0 { fail content.Failure.invalid("$label has an empty texture extent") }
+}
+
+priv fn mip_side(side: u32, step: u32) -> u32 { (side + step - 1) / step }
+
+/// Copies one level into a texture, as many rows at a time as a piece takes.
+fn Uploads.level(mut uploads: Uploads, card: wgpu.Card, to: wgpu.Texels, texels: [u8], format: wgpu.TextureFormat, width: u32, height: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (unit, side) = format.block() ?? (1, 1)
+    let row = (mip_side(width, side) * unit).to_u64()
+    let rows = mip_side(height, side).to_u64()
+    let needed = row * rows
+    if texels.len() != needed { fail wgpu.CardFault { why: "A level of $width x $height texels holds ${texels.len()} bytes, not $needed", lost: false } }
+    let step = wgpu.rows_size(row, 1)
+    let at: u64 = 0
+    while at < rows {
+        // The rest of a piece is filled up, unless all rows that are left go into one.
+        let count = std.num.min(uploads.room / step, rows - at)
+        if count == 0 {
+            count = std.num.min(std.num.max(STAGE / step, 1), rows - at)
+            uploads.make_room(count * step)?
+        }
+        let part: [u8] = texels[at * row..(at + count) * row]
+        let last = uploads.pieces.len() - 1
+        let span = uploads.pieces[last].write { mut own => own.put_rows(part, row) }
+        uploads.room -= stepped(count * step)
+        uploads.record()
+        uploads.encoders[0].copy_to_texture(span, step.to_u32(), count.to_u32(), wgpu.Texels { y: to.y + at.to_u32() * side, ..to }, wgpu.Extent { width: mip_side(width, side) * side, height: count.to_u32() * side })
+        at += count
+    }
+    uploads.bytes += needed
+}
+
+/// Texels of 16 bits as four floats each.
+priv fn sixteen_bit_texels(format: content.image.TextureFormat, texels: [u8]) -> Option<Vec<u8>> {
+    if !(format is .B5G6R5 | .B5G5R5A1) { return .None }
+    let out = std.bytes.Bytes.with_capacity(texels.len() * 8)
+    for at in 0..texels.len() / 2 {
+        let color = format.sample_16(texels[at * 2].to_u16() | texels[at * 2 + 1].to_u16() << 8) ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        for value in color { out.push_u32_le(value.to_bits()) }
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn view_dimension(faces: u32) -> wgpu.TextureViewDimension { if faces == 6 { .Cube } else { .D2 } }
+
+/// Puts a picture of the game's on the card, all its faces and mips. A block-compressed one whose sides are no multiple of four is
+/// unpacked there.
+pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, picture: content.image.Texture, space: ColorSpace) -> CardPicture needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    check_picture(label, picture, space)?
+    let most = card.limits.texture_side
+    if picture.width > most || picture.height > most { fail content.Failure.invalid("$label is ${picture.width} x ${picture.height} with ${picture.faces} faces; this device accepts at most $most x $most") }
+    let format = format_of(picture.format, space)?
+    let mips = picture.mips[0].len().to_u32()
+    let size = wgpu.Extent { width: picture.width, height: picture.height, layers: picture.faces }
+    if picture.format.block_bytes() is .Some(_) && (picture.width % 4 != 0 || picture.height % 4 != 0) { return uploads.unpacked(card, label, picture, format, size, mips)? }
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format, mips, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer texture.release()
+    uploads.fill(card, texture, 0, picture, format)?
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format, dimension: view_dimension(picture.faces), mips, layers: picture.faces })?
+    CardPicture { texture, view_, size, mips, format }
+}
+
+/// Copies all sides and sizes of a picture into a texture of its shape that is there, from its layer `first` on.
+fn Uploads.fill(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    for face in 0..picture.mips.len() {
+        for level in 0..picture.mips[face].len() {
+            let mip = picture.mips[face][level]
+            let texels = picture.texels(mip)
+            let to = wgpu.Texels { texture, mip: level.to_u32(), z: first + face.to_u32() }
+            if sixteen_bit_texels(picture.format, texels) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, texels, format, mip.width, mip.height)? }
+        }
+    }
+}
+
+/// Puts plain rows of texels on the card. `usage` is added to what copying and reading need.
+pub fn Uploads.texels(mut uploads: Uploads, card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64, texels: [u8]) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let own = uploads.bare_picture(card, label, size, format, usage, 1)?
+    errdefer own.release()
+    uploads.level(card, wgpu.Texels.of(own.texture), texels, format, size[0], size[1])?
+    own
+}
+
+/// A picture of the land's slopes with all its smaller sizes down to one texel. Of the sizes only two at a time lie in memory.
+pub fn Uploads.slopes(mut uploads: Uploads, card: wgpu.Card, label: str, move slopes: content.image.Rgba) -> CardPicture needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let content.image.Rgba { width, height, pixels } = move slopes
+    let level = LevelTexels { size: [width, height], texels: pixels }
+    let mips = level.levels()
+    let own = uploads.bare_picture(card, label, level.size, .Rgba8Unorm, 0, mips)?
+    errdefer own.release()
+    for mip in 0..mips {
+        if mip > 0 { level = level.halved_slopes() }
+        uploads.level(card, wgpu.Texels { texture: own.texture, mip }, level.texels, .Rgba8Unorm, level.size[0], level.size[1])?
+    }
+    own
+}
+
+/// A picture without texels yet.
+priv fn Uploads.bare_picture(uploads: Uploads, card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64, mips: u32) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let extent = wgpu.Extent { width: size[0], height: size[1] }
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: extent, format, mips, usage: uploads.extra_usage | usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format, mips })?
+    CardPicture { texture, view_, size: extent, mips, format }
+}
+
+/// One size of a picture whose smaller sizes were made here.
+pub struct LevelTexels {
+    pub size: [u32; 2]
+    pub texels: Vec<u8>
+}
+/// How many sizes there are down to one texel.
+fn LevelTexels.levels(level: LevelTexels) -> u32 {
+    let (side, count): (u32, u32) = (std.num.max(level.size[0], level.size[1]), 1)
+    while side > 1 {
+        side /= 2
+        count += 1
+    }
+    count
+}
+
+/// A buffer that holds `bytes`, whose count is a multiple of four.
+pub fn Uploads.buffer(mut uploads: Uploads, card: wgpu.Card, label: str, bytes: [u8], usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if bytes.is_empty() || bytes.len() % 4 != 0 { fail wgpu.CardFault { why: "Buffer '$label' would hold ${bytes.len()} bytes, and a card copies fours", lost: false } }
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: bytes.len(), usage: usage | wgpu.BufferUsage.COPY_DST })?
+    errdefer buffer.release()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let count = std.num.min(uploads.room, bytes.len() - at)
+        if count == 0 {
+            count = std.num.min(STAGE, bytes.len() - at)
+            uploads.make_room(count)?
+        }
+        let next: [u8] = bytes[at..at + count]
+        let last = uploads.pieces.len() - 1
+        let span = uploads.pieces[last].write { mut part => part.put_bytes(next) }
+        uploads.room -= stepped(count)
+        uploads.record()
+        uploads.encoders[0].copy_span(span, buffer, at)
+        at += count
+    }
+    uploads.bytes += bytes.len()
+    buffer
+}
+
+/// The same of whole numbers. `fill` puts those of the places it is given into an empty list, a few MiB at a time.
+pub fn Uploads.words(mut uploads: Uploads, card: wgpu.Card, label: str, count: u64, usage: u64, fill: |u64, u64, mut Vec<u32>| -> ()) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: count * 4, usage: usage | wgpu.BufferUsage.COPY_DST })?
+    errdefer buffer.release()
+    let some: Vec<u32> = []
+    let at: u64 = 0
+    while at < count {
+        let next = std.num.min(count - at, STAGE / 4)
+        some.clear()
+        fill(at, at + next, mut some)
+        uploads.make_room(next * 4)?
+        let last = uploads.pieces.len() - 1
+        let span = uploads.pieces[last].write { mut part => part.put_words(some) }
+        uploads.room -= stepped(next * 4)
+        uploads.record()
+        uploads.encoders[0].copy_span(span, buffer, at * 4)
+        at += next
+    }
+    uploads.bytes += count * 4
+    buffer
+}
+
+/// A pass that works on what was put on the card before it. What it uses may be released once it has ended: the recorded commands hold it.
+pub fn Uploads.compute(mut uploads: Uploads, label: str) -> wgpu.ComputePass needs { wgpu.Gpu } {
+    uploads.record()
+    uploads.encoders[0].compute(label)
+}
+
+/// A program for the card that works on what was put there before. The layout's bindings are those of group 0.
+@derive(Copy)
+pub struct Program {
+    pub pipeline: wgpu.ComputePipeline
+    pub group: wgpu.BindGroupLayout
+    layout: wgpu.PipelineLayout
+}
+
+pub fn Program.open(card: wgpu.Card, label: str, code: str, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = card.new_wgsl(label, code)?
+    defer module.release()
+    let group = card.new_group_layout(slots)?
+    errdefer group.release()
+    let layout = card.new_layout([group])?
+    errdefer layout.release()
+    let pipeline = card.new_compute_pipeline(label, layout, wgpu.Stage { module, entry: entry.clone() })?
+    Program { pipeline, group, layout }
+}
+
+pub fn Program.release(program: Program) needs { wgpu.Gpu } {
+    program.pipeline.release()
+    program.group.release()
+    program.layout.release()
+}
+
+/// Runs a program once over `size` texels, in groups of eight by eight.
+pub fn Uploads.run(mut uploads: Uploads, card: wgpu.Card, program: Program, entries: [wgpu.Entry], size: [u32; 2]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let group = card.new_group(program.group, entries)?
+    let pass = uploads.compute("map upload")
+    pass.set_pipeline(program.pipeline)
+    pass.set_group(0, group, [])
+    pass.dispatch(mip_side(size[0], 8), mip_side(size[1], 8), 1)
+    pass.end()
+    // The recorded commands hold it from here on.
+    group.release()
+}
+
+@derive(Copy)
+struct Unpacker { program: Program }
+
+const UNPACK: str = "@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var destination: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8)
+fn unpack(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= textureDimensions(destination)) { return; }
+    textureStore(destination, id.xy, textureLoad(source, id.xy, 0));
+}
+"
+
+/// What a compute program reads or writes at a binding.
+pub fn compute_slot(binding: u32, reads: wgpu.Reads) -> wgpu.Slot { wgpu.Slot { binding, visibility: wgpu.ShaderStage.COMPUTE, reads } }
+pub const PLAIN_TEXELS: wgpu.Reads = .Texture { sample: .UnfilterableFloat, dimension: .D2, multisampled: false }
+pub const STORED_TEXELS: wgpu.Reads = .StorageTexture { access: .WriteOnly, format: .Rgba8Unorm, dimension: .D2 }
+
+/// A picture in blocks of four whose sides are not: the card reads its blocks from a padded copy of each level and writes plain texels.
+priv fn Uploads.unpacked(mut uploads: Uploads, card: wgpu.Card, label: str, picture: content.image.Texture, format: wgpu.TextureFormat, size: wgpu.Extent, mips: u32) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: .Rgba8Unorm, mips, usage: uploads.extra_usage | UNPACKED_USAGE, view_formats: [wgpu.TextureFormat.Rgba8UnormSrgb] })?
+    errdefer texture.release()
+    uploads.unpack(card, texture, 0, picture, format)?
+    let shown: wgpu.TextureFormat = if is_srgb(format) { .Rgba8UnormSrgb } else { .Rgba8Unorm }
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: shown, dimension: view_dimension(picture.faces), mips, layers: picture.faces, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    CardPicture { texture, view_, size, mips, format: shown, stored_srgb: false }
+}
+
+/// What a texture is for that blocks are unpacked into.
+const UNPACKED_USAGE: u64 = wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING
+
+/// Unpacks all sides and sizes of a picture in blocks of `format` into a texture of plain texels, from its layer `first` on.
+fn Uploads.unpack(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if uploads.unpackers.is_empty() { uploads.unpackers.push(Unpacker { program: Program.open(card, "BC logical extent unpack", UNPACK, "unpack", [compute_slot(0, PLAIN_TEXELS), compute_slot(1, STORED_TEXELS)])? }) }
+    let program = uploads.unpackers[0].program
+    let plain = without_srgb(format)
+    for face in 0..picture.mips.len() {
+        for level in 0..picture.mips[face].len() {
+            let mip = picture.mips[face][level]
+            let (width, height) = (mip_side(mip.width, 4) * 4, mip_side(mip.height, 4) * 4)
+            let padded = card.new_texture(wgpu.TextureAsk { label: "BC padded staging mip", size: wgpu.Extent { width, height }, format: plain, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+            defer padded.release()
+            uploads.level(card, wgpu.Texels.of(padded), picture.texels(mip), plain, width, height)?
+            let source = card.new_view(padded, wgpu.ViewAsk { format: plain })?
+            defer source.release()
+            let destination = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, base_mip: level.to_u32(), base_layer: first + face.to_u32() })?
+            defer destination.release()
+            uploads.run(card, program, [wgpu.Entry { binding: 0, bound: .View(source) }, wgpu.Entry { binding: 1, bound: .View(destination) }], [mip.width, mip.height])?
+        }
+    }
+}
+
+/// The same for whoever has the uploads of another task and a hand of his own.
+pub fn Uploads.send(move uploads: Uploads, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } { uploads.close()? }
+
+/// Sends the rest. What was made may be drawn from then on by any hand on this card: it does everything in the order in which it was sent.
+pub fn Uploads.close(move uploads: Uploads) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    uploads.flush()
+    let fault = uploads.fault.clone()
+    uploads.discard()
+    if fault is .Some(own) { fail own }
+}
+
+/// Gives back what is left here. What went to the card before stays there until whoever made it releases it.
+pub fn Uploads.discard(move uploads: Uploads) needs { wgpu.Gpu } {
+    let Uploads { hand, ring, pieces, encoders, work, unpackers, .. } = move uploads
+    for unpacker in unpackers { unpacker.program.release() }
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    encoders.drain_with { move encoder => if move (try encoder.finish()) is .Ok(commands) { commands.discard() } }
+    work.drain_with { move commands => commands.discard() }
+    ring.close()
+    hand.close()
+}

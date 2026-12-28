@@ -1,0 +1,468 @@
+/// A window of the interface that is filled from `Values`: it keeps its elements, its rows and their clocks, and is written, laid out and painted again only as far as something differs.
+namespace map.windows.land_combat.host
+
+/// A row that is a window of its own.
+pub struct Row {
+    /// Names it from hour to hour, so that its clocks go on: the number of a unit, or its place.
+    pub key: u64
+    pub template: str
+    pub values: Values
+}
+/// The rows of a grid or a list, by its path.
+pub struct Group { pub path: str, pub rows: Vec<Row> }
+
+/// How a window is presented in a picture.
+@derive(Copy)
+pub struct Presented {
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub tick: map.gui.files.Tick
+    /// The same number for the same values and rows. Only another one makes the window look at them.
+    pub version: u64
+    /// Rise when other pictures or fonts are there, and other flags.
+    pub art_stamp: u64
+    pub flag_stamp: u64
+    /// Whether clocks go on. A picture that is only drawn once more leaves them.
+    pub advance: bool = true
+    /// Whether anybody asks what lies under the pointer.
+    pub hovers: bool = true
+    /// Whether everything that fades or glides is at its end at once.
+    pub settled: bool = false
+    /// The pointer, counted from the window's upper left corner.
+    pub input: Option<view map.gui.files.PointerInput> = .None
+}
+
+/// A sound of a button. `order` is the place of the click or step among those of the picture. Of several clicks (`is_click`) on one button only the last one is heard.
+@derive(Eq)
+pub struct Played { pub path: str, pub sound: Vec<u8>, pub order: u64, pub is_click: bool = false }
+/// `row` names the row that it was in, none for the window itself: the path of its grid, and its key.
+@derive(Eq)
+pub struct Clicked { pub path: str, pub rect: [f32; 4], pub order: u64, pub row: Option<(str, u64)> = .None }
+
+/// A place that shows a hover. Of several the last one counts.
+@derive(Eq)
+pub struct HoverArea {
+    pub rect: [f32; 4]
+    pub text: Option<str> = .None
+    pub later: Option<str> = .None
+    pub shortcut: Option<str> = .None
+    pub anchor: HoverAnchor = .Pointer
+}
+
+/// Something that can be scrolled.
+@derive(Eq)
+pub struct ScrollTarget {
+    /// Whether it lies in the list of tactics.
+    pub popup: bool = false
+    pub path: str
+    pub vertical: bool = true
+}
+
+pub struct BoundWindow {
+    name: str
+    viewport: [i32; 2]
+    /// The windows of the files that it and its rows are made of, its own first, and those that the files do not have, with the reason.
+    templates: Vec<Template>
+    missing: Vec<(str, str)> = []
+    root: Piece
+    /// The container that stands in place of the files', or none.
+    container: Vec<content.gui.native.Container> = []
+    /// How far whoever holds it has moved it from its own place.
+    moved: [i32; 2] = [0, 0]
+    /// The art that it was made with, for a window that lacked a font then.
+    made_with: Option<u64> = .None
+    /// Scrolls that the next `present` carries out.
+    scrolls: Vec<ScrollStep> = []
+    /// Whether the last picture had it, and whether it waits for pictures: then it is not drawn.
+    is_drawn: bool = false
+    is_waiting: bool = false
+    /// Whether the last picture asked for hovers.
+    has_hovers: bool = false
+    /// Rises with every other layout, for `Batch.keep`. It begins at `first_number`, so that a window never has a number that one before it had.
+    revision: u64
+    /// Rises with every other hover and every other line of the report.
+    news: u64 = 0
+    /// The hovers, and by the same places what they stand on, counted from the window's corner.
+    hovers: Vec<HoverArea> = []
+    hung: Vec<HungPlace> = []
+    /// Where the window stood when the hovers were put on the screen.
+    hung_at: Option<[i32; 2]> = .None
+    sounds: Vec<Played> = []
+    clicks: Vec<Clicked> = []
+    lines: std.BTreeMap<str, u64>
+    /// How many sprites it is made of: `measure`.
+    sprites: u64 = 0
+}
+@derive(Copy)
+struct HungPlace { place: map.gui.files.Region, anchor: HoverAnchor }
+/// A number above every one that was given out before, for what a view or a batch compares.
+fn first_number() -> u64 { std.perf.now_ns() }
+
+/// Makes a window of the game's files ready. Its values come with the first `present`.
+pub fn BoundWindow.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } { made(given, name, viewport, [], mut walk)? }
+/// The same after a change to the window's own container: a list that has to be higher than the files have it.
+///
+/// ```blood
+/// let list = BoundWindow.new_with(given, "map_mode_list", [1920, 1080], { mut container => container.size.size[1].value += 84 }, mut walk)?
+/// ```
+pub fn BoundWindow.new_with(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], change: (mut content.gui.native.Container) -> (), mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } {
+    let .Some(number) = given.interface.number(name) else { fail map.gui.files.Unmade { why: absent_window(name) } }
+    let root: view content.gui.native.Element = given.interface.window(number)
+    let .Container(held) = root.fields else { fail map.gui.files.Unmade { why: "${root.path} is not a containerWindowType" } }
+    let container: content.gui.native.Container = held.view().to_owned()
+    change(mut container)
+    made(given, name, viewport, [container], mut walk)?
+}
+/// `container`: one that takes the place of the window's own, or none.
+priv fn made(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], move container: Vec<content.gui.native.Container>, mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } {
+    let own = Template.changed(given, name, container)?
+    let root = opened(given, own.window, viewport, mut walk)?
+    BoundWindow { name: name.clone(), viewport, templates: [own], root, container, revision: first_number(), lines: std.BTreeMap.new() }
+}
+/// The window itself, shown and without values.
+priv fn opened(given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> Piece fails { map.gui.files.Unmade } {
+    let instance = map.gui.files.Instance.new(given, window, viewport, mut walk)?
+    instance.gui_show(window, window.root())
+    Piece.new(0, window.root(), 0, instance)
+}
+pub fn BoundWindow.name(own: BoundWindow) -> str { own.name.clone() }
+/// The window itself and its state, for what `Values` cannot say: a list that is filled by hand, a caret.
+pub fn BoundWindow.window(own: BoundWindow) -> view map.gui.files.Window from { own } { own.templates[0].window }
+pub fn BoundWindow.instance(own: BoundWindow) -> view map.gui.files.Instance from { own } { own.root.instance }
+pub fn BoundWindow.with_instance(mut own: BoundWindow, change: (mut map.gui.files.Instance, map.gui.files.Window) -> ()) { change(mut own.root.instance, own.templates[0].window) }
+
+/// Where its upper left corner stands on the screen, and where it stands when it has come to rest.
+pub fn BoundWindow.position(own: BoundWindow) -> [i32; 2] { sum(own.root.instance.position(), own.moved) }
+pub fn BoundWindow.resting(own: BoundWindow) -> [i32; 2] { sum(own.root.instance.resting(), own.moved) }
+@overflow(wrap)
+fn sum(a: [i32; 2], b: [i32; 2]) -> [i32; 2] { [a[0] + b[0], a[1] + b[1]] }
+pub fn BoundWindow.place_at(mut own: BoundWindow, point: [i32; 2]) {
+    let window: view map.gui.files.Window = own.templates[0].window
+    own.root.instance.set_position(window, window.root(), point)
+}
+pub fn BoundWindow.size(own: BoundWindow) -> [i32; 2] { if own.layout() is .Some(layout) { layout.size } else { [0, 0] } }
+/// The last layout, if the last picture had one.
+fn BoundWindow.layout(own: BoundWindow) -> Option<view map.gui.files.Layout> from { own } { if own.is_drawn { own.root.instance.layout() } else { .None } }
+
+/// Writes, lays out and points. True when it has to be painted anew. What it cannot show is counted in `refused`, all of it at each call: hand in an empty one.
+///
+/// A grid that neither `values` nor `groups` name is empty. A path that comes in both counts from `groups`. While `is_waiting` says yes, nothing of it is drawn.
+pub fn BoundWindow.present(mut own: BoundWindow, now: Presented, values: Values, groups: [Group], mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let is_changed = false
+    if own.rests(now) { own.stay() } else { is_changed = own.present_rows(now, Lent { own: values, groups: .Some(groups) }, mut walk) }
+    own.lines.for_each { line, count => map.gui.sprites.count_note(mut refused, line, count) }
+    is_changed
+}
+/// Whether pictures or fonts of it are still to come.
+pub fn BoundWindow.is_waiting(own: BoundWindow) -> bool { own.is_waiting }
+
+/// Whether this picture shows it as the last one did, and nothing was heard or clicked.
+fn BoundWindow.rests(own: BoundWindow, now: Presented) -> bool {
+    if own.scrolls.len() > 0 || now.hovers != own.has_hovers { return false }
+    let kit = own.kit(now)
+    if own.is_waiting { return own.root.art == .Some((now.art_stamp, now.flag_stamp)) && own.root.filled == .Some(kit.stamp()) }
+    own.root.rests(kit, now.input)
+}
+priv fn BoundWindow.kit(own: BoundWindow, now: Presented) -> Kit from { own, now } { Kit { now, templates: own.templates, missing: own.missing } }
+/// Another picture without a change: nothing is heard, and whatever lies on it goes where it stands now.
+fn BoundWindow.stay(mut own: BoundWindow) {
+    own.sounds.clear()
+    own.clicks.clear()
+    own.hang()
+}
+/// `present` for a window that has other rows too. The lines of what cannot be shown stand in `lines`.
+fn BoundWindow.present_rows(mut own: BoundWindow, now: Presented, all: Lent, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    own.renew_fonts(now, mut walk)
+    let stamp = (now.version, now.art_stamp, now.flag_stamp)
+    let has_values = own.root.filled != .Some(stamp)
+    let was_drawn = own.is_drawn
+    let is_waiting = false
+    if has_values { is_waiting = own.find_templates(now.given, all) } else if own.is_waiting { is_waiting = true }
+    let steps = std.mem.replace(mut own.scrolls, [])
+    let heard = Heard {}
+    let shown: Option<bool> = .None
+    {
+        let kit = Kit { now, templates: own.templates, missing: own.missing }
+        if has_values { let _ = own.root.write(kit, all.own, mut walk) }
+        shown = own.root.show(kit, all, steps, now.input, mut walk, mut heard)
+    }
+    own.is_waiting = is_waiting || own.root.is_waiting()
+    own.is_drawn = shown is .Some(_) && !own.is_waiting
+    let is_changed = own.is_drawn != was_drawn || own.is_drawn && shown == .Some(true)
+    if is_changed { own.revision += 1 }
+    if is_changed || has_values || now.hovers != own.has_hovers {
+        own.has_hovers = now.hovers
+        own.tell_all(now.hovers, all)
+    }
+    own.sounds.clear()
+    own.clicks.clear()
+    if own.is_drawn { own.take_heard(heard) }
+    own.hang()
+    is_changed
+}
+/// A window that lacked a font when it was made is made anew once more art is there.
+priv fn BoundWindow.renew_fonts(mut own: BoundWindow, now: Presented, mut walk: map.gui.files.Walk) {
+    let made_with = own.made_with ?? now.art_stamp
+    own.made_with = .Some(now.art_stamp)
+    if made_with == now.art_stamp || !own.templates.any({ template => template.lacks_font }) { return }
+    let renewed = try Template.changed(now.given, own.name, own.container)
+    if move renewed is .Ok(template) {
+        let root = try opened(now.given, template.window, own.viewport, mut walk)
+        if move root is .Ok(piece) {
+            own.templates = [template]
+            own.root = piece
+            own.is_drawn = false
+        }
+    }
+}
+/// Makes the windows ready that the rows are made of. True: pictures of one are still to come.
+priv fn BoundWindow.find_templates(mut own: BoundWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, all: Lent) -> bool {
+    let is_waiting = false
+    for group in all.rows() {
+        for at in group.rows {
+            if !own.knows_template(all.template(at)) && own.lacks_template(given, all.template(at).to_owned()) { is_waiting = true }
+            if own.find_templates(given, Lent.of(all.values(at))) { is_waiting = true }
+        }
+    }
+    is_waiting
+}
+priv fn BoundWindow.knows_template(own: BoundWindow, name: str) -> bool { own.templates.any({ template => template.name == name }) || own.missing.any({ other => other.0 == name }) }
+priv fn BoundWindow.lacks_template(mut own: BoundWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> bool {
+    if given.interface.number(name) is .None {
+        own.missing.push((name.clone(), absent_window(name)))
+        return false
+    }
+    if lacks_art(given, name) { return true }
+    match move (try Template.new(given, name)) {
+        .Ok(template) => own.templates.push(template)
+        .Err(unmade) => own.missing.push((name.clone(), unmade.why))
+    }
+    false
+}
+/// Gathers hovers and lines anew.
+priv fn BoundWindow.tell_all(mut own: BoundWindow, hovers: bool, all: Lent) {
+    own.news += 1
+    own.hovers.clear()
+    own.hung.clear()
+    own.hung_at = .None
+    own.lines = std.BTreeMap.new()
+    if own.is_waiting { return }
+    own.root.tell(own.templates, mut own.lines)
+    if !own.is_drawn || !hovers { return }
+    own.root.tell_unhung(own.templates, mut own.lines)
+    let found: Vec<Hung> = []
+    own.root.gather(own.templates, all, mut found)
+    for one in move found {
+        let Hung { place, anchor, text, later, shortcut, .. } = move one
+        if seen_part(place, [0, 0]) is .None { continue }
+        own.hung.push(HungPlace { place, anchor })
+        own.hovers.push(HoverArea { rect: [0.0, 0.0, 0.0, 0.0], text, later, shortcut })
+    }
+}
+priv fn BoundWindow.take_heard(mut own: BoundWindow, move heard: Heard) {
+    let Heard { played, clicked } = move heard
+    own.sounds = played
+    own.sounds.sort_by_key { sound => sound.order }
+    let origin = own.position()
+    for click in move clicked { if seen_part(click.place, origin) is .Some(rect) { own.clicks.push(Clicked { path: click.path, rect, order: click.order, row: click.row }) } }
+    own.clicks.sort_by_key { click => click.order }
+}
+/// Puts the hovers where the window stands now.
+fn BoundWindow.hang(mut own: BoundWindow) {
+    let origin = own.position()
+    if own.hung_at == .Some(origin) { return }
+    own.hung_at = .Some(origin)
+    for at in 0..own.hung.len() {
+        let one = own.hung[at]
+        own.hovers[at].rect = seen_part(one.place, origin) ?? [0.0, 0.0, 0.0, 0.0]
+        own.hovers[at].anchor = anchor_at(one.anchor, one.place, origin)
+    }
+}
+/// A place that a file gives a hover, as a point of the screen (Rust: `resolved`).
+priv fn anchor_at(anchor: HoverAnchor, place: map.gui.files.Region, origin: [i32; 2]) -> HoverAnchor {
+    let .Authored(own) = anchor else { return anchor }
+    let from: [i32; 2] = if own.relative { sum([place.rect[0].to_i32(), place.rect[1].to_i32()], origin) } else { [0, 0] }
+    .At { x: from[0].saturating_add(own.x), y: from[1].saturating_add(own.y), below: own.below }
+}
+
+/// Paints it with its rows as one section of the batch, at `position`. `zoom` scales and moves it as a whole. What stands as in the last picture is taken over.
+pub fn BoundWindow.paint(own: BoundWindow, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } fails { map.gui.sprites.Lacking } {
+    let .Some(layout) = own.layout() else { return }
+    let origin = own.position()
+    batch.at_layer(layer)
+    batch.at_anchor(.None)
+    // The batch pushes along what only stands elsewhere now, but it does not know that a zoom goes with it.
+    let version = if zoom is .Some(by) { zoomed(own.revision, by) } else { own.revision }
+    batch.keep(key, version, origin, { mut into =>
+        let first = into.now.quads.len()
+        let lacking = (try map.gui.sprites.draw(layout, origin, art, mut into)).err()
+        if zoom is .Some(_) { for at in first..into.now.quads.len() { into.now.quads[at].zoom = zoom } }
+        lacking
+    })?
+}
+/// A number for a layout that is drawn with a zoom.
+priv fn zoomed(revision: u64, by: map.gui.sprites.Zoom) -> u64 {
+    let out = revision
+    for part in [by.pivot[0], by.pivot[1], by.scale, by.shift[0], by.shift[1]] { out = (out ^ part.to_bits().to_u64()).wrapping_mul(0x100_0000_01b3) }
+    out
+}
+/// What its sprites cover, counted from its corner: left, top, right and bottom. It counts them too. It paints the window into `room` for that, so ask only when `present` said true. Refused where it cannot be
+/// painted.
+fn BoundWindow.measure(mut own: BoundWindow, art: map.gui.sprites.Art, mut room: map.gui.sprites.Batch) -> [i32; 4] needs { sys.maths.C } fails { map.gui.sprites.Lacking } {
+    own.sprites = 0
+    let origin = own.position()
+    let size = own.size()
+    let found: Option<[i32; 4]> = .None
+    if own.layout() is .Some(layout) {
+        room.clear()
+        map.gui.sprites.draw(layout, origin, art, mut room)?
+        found = .Some(covered(room, origin) ?? drawn_extent(size, layout.regions))
+    }
+    own.sprites = room.now.quads.len()
+    found ?? [0, 0, size[0], size[1]]
+}
+/// What sprites cover, in whole pixels from a point (Rust: `art_extent`).
+priv fn covered(batch: map.gui.sprites.Batch, origin: [i32; 2]) -> Option<[i32; 4]> needs { sys.maths.C } {
+    let all: Option<[f32; 4]> = .None
+    for at in 0..batch.now.quads.len() {
+        let .Some(own) = batch.now.quads[at].art_bounds() else { continue }
+        let sides: [f32; 4] = [own[0], own[1], own[0] + own[2], own[1] + own[3]]
+        all = .Some(if all is .Some(so_far) { [so_far[0].min(sides[0]), so_far[1].min(sides[1]), so_far[2].max(sides[2]), so_far[3].max(sides[3])] } else { sides })
+    }
+    let sides = all?
+    let (x, y) = (origin[0].to_f32(), origin[1].to_f32())
+    .Some([(sides[0] - x).floor().to_i32(), (sides[1] - y).floor().to_i32(), (sides[2] - x).ceil().to_i32(), (sides[3] - y).ceil().to_i32()])
+}
+/// The same by the places of its elements, for a window without a sprite.
+fn drawn_extent(size: [i32; 2], regions: [map.gui.files.Region]) -> [i32; 4] {
+    let all: [i32; 4] = [0, 0, size[0], size[1]]
+    for own in regions {
+        let .Some(rect) = seen_part(own, [0, 0]) else { continue }
+        all = [std.num.min(all[0], rect[0].floor().to_i32()), std.num.min(all[1], rect[1].floor().to_i32()), std.num.max(all[2], (rect[0] + rect[2]).ceil().to_i32()), std.num.max(all[3], (rect[1] + rect[3]).ceil().to_i32())]
+    }
+    all
+}
+
+/// The seen part of an element on the screen. None: it is not drawn, or cut off.
+pub fn BoundWindow.rect_of(own: BoundWindow, path: str) -> Option<[f32; 4]> { if own.region_at(path) is .Some(found) { seen_part(found, own.position()) } else { .None } }
+/// The same of a row, by the path of its grid and its key.
+pub fn BoundWindow.row_rect(own: BoundWindow, grid: str, key: u64) -> Option<[f32; 4]> {
+    let window: view map.gui.files.Window = own.templates[0].window
+    let spot = window.element(window.named_path(grid)?).known
+    for seat in own.root.seats {
+        let row: view Piece = own.root.rows[seat.row]
+        if own.is_drawn && row.key == key && row.grid == spot { return seen_part(seat.place, own.position()) }
+    }
+    .None
+}
+/// The last region of an element in the last layout. A layout names elements of one path by the first of them.
+priv fn BoundWindow.region_at(own: BoundWindow, path: str) -> Option<map.gui.files.Region> {
+    let window: view map.gui.files.Window = own.templates[0].window
+    let known = window.element(window.named_path(path)?).known
+    let layout = own.layout()?
+    let found: Option<map.gui.files.Region> = .None
+    for one in layout.regions { if one.path == known { found = .Some(one) } }
+    found
+}
+/// What the clip leaves of a region, for a window that begins at `origin` (Rust: `region_rect`).
+fn seen_part(own: map.gui.files.Region, origin: [i32; 2]) -> Option<[f32; 4]> {
+    let (x, y, right, bottom) = (own.rect[0], own.rect[1], own.rect[0] + own.rect[2], own.rect[1] + own.rect[3])
+    if own.clip is .Some(clip) {
+        x = x.max(clip[0].to_f32())
+        y = y.max(clip[1].to_f32())
+        right = right.min(clip[2].to_f32())
+        bottom = bottom.min(clip[3].to_f32())
+    }
+    if right > x && bottom > y { .Some([x + origin[0].to_f32(), y + origin[1].to_f32(), right - x, bottom - y]) } else { .None }
+}
+/// The same with its form, for what is not a plain rectangle.
+pub fn BoundWindow.hit_area(own: BoundWindow, path: str) -> Option<map.gui.files.HitArea> {
+    let found = own.region_at(path)?
+    let layout = own.layout()?
+    layout.hit_area(found, own.position())
+}
+/// All of the last picture, on the screen.
+pub fn BoundWindow.hovers(own: BoundWindow) -> [HoverArea] from { own } { own.hovers }
+pub fn BoundWindow.sounds(own: BoundWindow) -> [Played] from { own } { own.sounds }
+pub fn BoundWindow.clicks(own: BoundWindow) -> [Clicked] from { own } { own.clicks }
+/// The sound that an element would make, for a click that came by a key. `path` is that of a click, or counted from the window as in `Values`.
+pub fn BoundWindow.click_sound(own: BoundWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Vec<u8>> {
+    let window: view map.gui.files.Window = own.templates[0].window
+    let whole_path = window.at_path(path)
+    let spot = if whole_path is .Some(own_spot) { own_spot } else { window.named_path(path)? }
+    let sounds = button_sounds(given, window.element(spot))?
+    sounds.click.clone()
+}
+
+/// Scrolls with the next `present`.
+pub fn BoundWindow.scroll(mut own: BoundWindow, target: ScrollTarget, direction: i32, wheel: bool) { own.scrolls.push(ScrollStep { target: target.clone(), direction, wheel }) }
+/// Whether something in it runs by itself, so that another picture is needed.
+pub fn BoundWindow.is_active(own: BoundWindow) -> bool { own.root.is_active(own.templates) }
+/// Whether the pointer holds one of its elements, and whether it changes one.
+pub fn BoundWindow.is_holding(own: BoundWindow) -> bool { own.root.is_holding() }
+pub fn BoundWindow.is_pointing(own: BoundWindow) -> bool { own.root.is_pointing() }
+/// The element that lights up under the pointer.
+pub fn BoundWindow.highlighted(own: BoundWindow) -> Option<str> { own.root.highlighted(own.templates) }
+
+/// The elements of a window with their paths, a parent before its children, in the order of the file (Rust: `gui::elements`).
+pub fn elements(window: map.gui.files.Window) -> Vec<(str, map.gui.files.Spot)> {
+    let out: Vec<(str, map.gui.files.Spot)> = []
+    put_elements(window, window.root(), "", mut out)
+    out
+}
+priv fn put_elements(window: map.gui.files.Window, spot: map.gui.files.Spot, path: str, mut out: Vec<(str, map.gui.files.Spot)>) {
+    out.push((path.clone(), spot))
+    for child in window.nested(spot) {
+        let name = std.text.from_utf8_lossy(window.element(child).name)
+        put_elements(window, child, if path.is_empty() { name } else { "$path/$name" }, mut out)
+    }
+}
+
+/// How the player wants texts in windows: 1 is the game's size.
+@derive(Copy, Eq)
+pub struct TextScale { pub scale: f32 = 1.0 }
+/// How large a window of a size is drawn, so that it fits. None: it would be too small to read.
+pub fn TextScale.fitted(text: TextScale, size: [i32; 2], view_: [i32; 2]) -> Option<f32> {
+    let least = text.scale
+    for axis in 0u64..2 {
+        let own = if size[axis].to_f32() * text.scale <= view_[axis].to_f32() { text.scale } else { (view_[axis] - 1).to_f32() / size[axis].to_f32() }
+        least = least.min(own)
+    }
+    if least + 1.0e-4f32 >= LEAST_SCALE { .Some(least.max(LEAST_SCALE)) } else { .None }
+}
+/// Smaller than this nobody can read a window.
+priv const LEAST_SCALE: f32 = 0.7f32
+/// The place of a tooltip and the size of the screen before the tooltip is drawn that much larger.
+pub fn TextScale.tooltip(text: TextScale, position: map.gui.sprites.TooltipPosition, extent: [f32; 2]) -> TooltipView {
+    let scale = text.scale
+    let anchor: Option<map.gui.sprites.Explicit> = match position.anchor {
+        .Some(.NavalWindow(rect)) => .Some(.NavalWindow([rect[0] / scale, rect[1] / scale, rect[2] / scale, rect[3] / scale]))
+        .Some(.At { at, below }) => .Some(.At { at: [at[0] / scale, at[1] / scale], below })
+        .None => .None
+    }
+    let zoom: Option<map.gui.sprites.Zoom> = if scale != 1.0f32 { .Some(map.gui.sprites.Zoom { pivot: [0.0, 0.0], scale, shift: [0.0, 0.0] }) } else { .None }
+    TooltipView { position: map.gui.sprites.TooltipPosition { point: [position.point[0] / scale, position.point[1] / scale], anchor }, extent: [extent[0] / scale, extent[1] / scale], zoom }
+}
+@derive(Copy, Eq)
+pub struct TooltipView { pub position: map.gui.sprites.TooltipPosition, pub extent: [f32; 2], pub zoom: Option<map.gui.sprites.Zoom> }
+/// How far a window has to move so that it lies on the screen.
+pub fn into_view(at: [i32; 2], size: [i32; 2], view_: [i32; 2]) -> [i32; 2] {
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 { out[axis] = if size[axis] >= view_[axis] || at[axis] < 0 { 0 - at[axis] } else { std.num.min(view_[axis] - size[axis] - at[axis], 0) } }
+    out
+}
+/// How far to the side a window has to move so that it does not cover the place where the player clicked: the nearer side with room for it, else not at all.
+fn clear_of(rect: [i32; 4], view_: [i32; 2], opener: [i32; 2]) -> i32 {
+    let (left, top, width, height) = (rect[0], rect[1], rect[2], rect[3])
+    if opener[0] < left || opener[0] >= left + width || opener[1] < top || opener[1] >= top + height { return 0 }
+    let nearest: Option<i32> = .None
+    for at in [opener[0] - CLEARANCE - width, opener[0] + CLEARANCE] {
+        if at < 0 || at + width > view_[0] { continue }
+        let shift = at - left
+        let is_nearer = if nearest is .Some(other) { shift.abs() < other.abs() } else { true }
+        if is_nearer { nearest = .Some(shift) }
+    }
+    nearest ?? 0
+}
+priv const CLEARANCE: i32 = 16
+/// The layer of a sprite by its place among the sprites of all windows.
+pub fn window_layer(sprites: u64) -> u64 { map.gui.sprites.gui_layer(std.num.min(sprites, 0xffff_ffff).to_u32(), 0) }

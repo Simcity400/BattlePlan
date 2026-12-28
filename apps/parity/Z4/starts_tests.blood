@@ -1,0 +1,269 @@
+namespace parity_z4
+
+/// The rows as a recording gives them, which rise by their keys.
+priv fn table_of<T: record.rows.Row>(rows: [T]) -> record.hour.TableRows fails { record.Invalid, record.file.Refused } {
+    let columns: Vec<record.file.Plane> = [record.file.Plane.with_capacity(if column.kind.is_number() { .Number } else { .Bytes }, rows.len()) for column in record.rows.Row.columns<T>()]
+    let keys: Vec<record.file.Key> = []
+    let cells = record.rows.Cells.new()
+    for at in 0..rows.len() {
+        let key = record.rows.Row.key(rows[at])
+        keys.push(record.file.Key { high: key.shr(64).low_u64(), low: key.low_u64() })
+        cells.clear()
+        record.rows.put_row_cells(rows[at], record.rows.all_columns<T>(), mut cells)?
+        for i in 0..columns.len() { columns[i].set(at, cells.states[i], cells.numbers[i], cells.bytes(i))? }
+    }
+    record.hour.TableRows { keys: move keys, rows: [at.to_u32() for at in 0..rows.len()], columns: move columns }
+}
+priv fn blank<T: record.rows.Row>(high: u64, low: u64) -> T from {} fails { record.Invalid } { record.rows.blank_row(uint.U128.from_halves(high, low))? }
+
+/// Two games that were started at 1,000 and at 5,000 seconds, loaded soon after, and recorded from hour 7 on. Country 3 is in a faction.
+priv fn two_starts() -> (Start, Start) {
+    let (here, there): (Set<u32>, Set<u32>) = (Set.new(), Set.new())
+    let _ = here.insert(3)
+    let _ = there.insert(3)
+    (Start { session: 1, begun: 1_000, loaded: 1_040, first: 7, members: here }, Start { session: 2, begun: 5_000, loaded: 5_040, first: 7, members: there })
+}
+/// How many cells are wrong, open and right by a rule at hour 7. `later` is empty when nobody recorded the next hour.
+priv fn judged<T: record.rows.Row>(table: record.tables.Table, ours: [T], theirs: [T], later: [T]) -> (u64, u64, u64) fails { record.Invalid, record.file.Refused } {
+    let next: Option<record.hour.TableRows> = if later.is_empty() { .None } else { .Some(table_of(later)?) }
+    let all = differing(table, 7, table_of(ours)?, table_of(theirs)?, next, two_starts(), false, no_words(), .None)?
+    (all.wrong, all.open, all.right)
+}
+
+test "every column that differs is told with both values, and rows that only one side has" {
+    let row: record.tables.domains.land.ProvinceSupplyRow = blank(0, 5)?
+    let other = record.tables.domains.land.ProvinceSupplyRow { province: 5, controller_index: 2, capital_country_index: 0, supply_node_level: 4, naval_base_level: 0, flags: 0 }
+    let alone: record.tables.domains.land.ProvinceSupplyRow = blank(0, 6)?
+    let told = differing(.ProvinceSupply, 7, table_of([row, alone])?, table_of([other])?, .None, two_starts(), false, no_words(), .None)?
+    assert told.wrong == 3 && told.lines.len() == 3
+    assert told.lines[0].contains("controller_index: 1, first 0x5: here 0, there 2")
+    assert told.lines[1].contains("supply_node_level: 1, first 0x5: here 0, there 4")
+    assert told.lines[2].contains("a row only here: 1, first 0x6")
+}
+
+test "of a province's flags only the four that the game has must be the same" {
+    let row: record.tables.domains.land.ProvinceSupplyRow = blank(0, 5)?
+    row.flags = 0x1
+    let other = row
+    other.flags = 0x61
+    assert judged(.ProvinceSupply, [row], [other], [])? == (0, 0, 1)
+    other.flags = 0x63
+    assert judged(.ProvinceSupply, [row], [other], [])? == (1, 0, 0)
+}
+
+test "a save is loaded after its game was started and on the same day" {
+    let row: record.tables.domains.world.ClockRow = blank(0, 0)?
+    row.play_session_started_at = 1_070
+    let other = row.clone()
+    other.play_session_started_at = 5_110
+    assert judged(.Clock, [row.clone()], [other.clone()], [])? == (0, 0, 1)
+    for wrong in [0i64, 999, 90_000] {
+        let late = row.clone()
+        late.play_session_started_at = wrong
+        assert judged(.Clock, [late], [other.clone()], [])? == (1, 0, 0)
+    }
+    other.seed = 1
+    assert judged(.Clock, [row], [other], [])? == (1, 0, 1)
+}
+
+test "addresses tell the same rows apart in both" {
+    let rows: Vec<record.tables.domains.presentation.BattleSoundRow> = [blank(0, 0)?, blank(0, 1)?, blank(0, 2)?]
+    let others = rows.clone()
+    for i in 0u64..3 {
+        rows[i].object = 0x1000 + 16 * i
+        others[i].object = 0x9000 - 16 * i
+    }
+    assert judged(.BattleSounds, rows, others, [])? == (0, 0, 3)
+    rows[2].object = rows[1].object
+    assert judged(.BattleSounds, rows, others, [])? == (1, 0, 2)
+    rows[2].object = 0
+    assert judged(.BattleSounds, rows, others, [])? == (1, 0, 2)
+    // Also where a row by itself looks the same in both.
+    rows[2].object = 0x9000
+    others[2].object = 0x9000
+    assert judged(.BattleSounds, rows, others, [])? == (1, 0, 2)
+}
+
+test "an address column that neither side has is equal, not wrong" {
+    let row: record.tables.domains.intelligence.AgencyUpgradeLevelRow = blank(0, 1)?
+    let mut_a = table_of([row])?
+    let mut_b = table_of([row])?
+    // Column 0 is definition_pointer. Set both to Missing: must be equal (0, 0, 0), not wrong.
+    mut_a.columns[0].set(0, .Missing, 0, [])?
+    mut_b.columns[0].set(0, .Missing, 0, [])?
+    let both_missing = differing(.AgencyUpgradeLevels, 7, mut_a.clone(), mut_b, .None, two_starts(), false, no_words(), .None)?
+    assert (both_missing.wrong, both_missing.open, both_missing.right) == (0, 0, 0)
+    // One Missing and one Value must still be wrong.
+    let one_val = table_of([row])?
+    one_val.columns[0].set(0, .Value, 0x2000, [])?
+    let mismatched = differing(.AgencyUpgradeLevels, 7, mut_a, one_val, .None, two_starts(), false, no_words(), .None)?
+    assert (mismatched.wrong, mismatched.open, mismatched.right) == (1, 0, 0)
+}
+
+priv fn display(seconds: f64, last: u8) -> record.rows.Recorded<Option<record.tables.domains.weather.WeatherDisplay>> {
+    .Value(.Some(record.tables.domains.weather.WeatherDisplay { width: 2, height: 2, refresh_interval: 9, refresh_identity: std.f64.to_bits(seconds), edges: [1, 2, 3, 4, 5, last] }))
+}
+test "the display was drawn at another moment, but with the same snow" {
+    let row: record.tables.domains.weather.WeatherProvinceRow = blank(0, 0)?
+    row.display = display(68.25, 6)
+    row.temperature_staged = .Value(2_724_711_628_800)
+    let other = row.clone()
+    other.display = display(46.5, 6)
+    other.temperature_staged = .Value(5)
+    assert judged(.WeatherProvinces, [row.clone()], [other.clone()], [])? == (0, 0, 2)
+    other.display = display(46.5, 7)
+    assert judged(.WeatherProvinces, [row.clone()], [other.clone()], [])? == (1, 0, 1)
+    // Out-of-range refresh times fail: zero, negative, NaN, past a day, or long before the save was loaded.
+    for bad in [0.0f64, -1.0, 0.0 / 0.0, 90_000.0] {
+        other.display = display(bad, 6)
+        assert judged(.WeatherProvinces, [row.clone()], [other.clone()], [])? == (1, 0, 1)
+    }
+    let late = two_starts()
+    late.1.loaded = late.1.begun + 500
+    other.display = display(10.0, 6)
+    assert differing(.WeatherProvinces, 7, table_of([row.clone()])?, table_of([other.clone()])?, .None, late, false, no_words(), .None)?.wrong == 1
+    other.display = display(510.0, 6)
+    assert differing(.WeatherProvinces, 7, table_of([row])?, table_of([other])?, .None, late, false, no_words(), .None)?.wrong == 0
+    let real: record.tables.domains.weather.WeatherProvinceRow = blank(0, 1)?
+    let another = real.clone()
+    real.temperature_staged = .Value(4)
+    another.temperature_staged = .Value(5)
+    assert judged(.WeatherProvinces, [real], [another], [])? == (1, 0, 0)
+}
+
+test "a reason to halt counts when there is one" {
+    let row: record.tables.domains.economy.DeploymentLineRow = blank(0, 9)?
+    row.halting_reason = 170
+    let other = row.clone()
+    other.halting_reason = 687_140_778
+    assert judged(.DeploymentLines, [row.clone()], [other.clone()], [])? == (0, 0, 1)
+    other.halting_reason = 687_140_779
+    assert judged(.DeploymentLines, [row.clone()], [other.clone()], [])? == (1, 0, 0)
+    other.halting_reason = 687_140_778
+    row.halting_reason_present = 1
+    other.halting_reason_present = 1
+    assert judged(.DeploymentLines, [row], [other], [])? == (1, 0, 0)
+}
+
+test "a country in a faction has a rank" {
+    let row: record.tables.domains.wars.FactionAccountRow = blank(4, 0)?
+    row.country = 4
+    row.projection_rank = 1_924_845_568
+    let other = row.clone()
+    other.projection_rank = 0
+    assert judged(.FactionAccounts, [row.clone()], [other.clone()], [])? == (0, 0, 1)
+    row.country = 3
+    other.country = 3
+    assert judged(.FactionAccounts, [row], [other], [])? == (1, 0, 0)
+}
+
+test "what today's app leaves out in its first hour is held against its next one" {
+    let row = record.tables.domains.air.AirRegionalMissionRow { wing: 5, ordinal: 0, active_order: .Some(65_536) }
+    let other = record.tables.domains.air.AirRegionalMissionRow { wing: 5, ordinal: 0, active_order: .None }
+    let moved = record.tables.domains.air.AirRegionalMissionRow { wing: 5, ordinal: 0, active_order: .Some(131_072) }
+    assert judged(.AirRegionalMissions, [row], [other], [])? == (0, 1, 0)
+    assert judged(.AirRegionalMissions, [row], [other], [row])? == (0, 0, 1)
+    assert judged(.AirRegionalMissions, [row], [other], [moved])? == (1, 0, 0)
+    assert judged(.AirRegionalMissions, [row], [other], [other])? == (1, 0, 0)
+    // Only theirs may lack it, and only then.
+    assert judged(.AirRegionalMissions, [other], [row], [row])? == (1, 0, 0)
+    let starts = two_starts()
+    starts.1.first = 6
+    assert differing(.AirRegionalMissions, 7, table_of([row])?, table_of([other])?, .Some(table_of([row])?), starts, false, no_words(), .None)?.wrong == 1
+    // When both leave out a value that their next hour has, ours is wrong — unless both are today's app (R4).
+    assert judged(.AirRegionalMissions, [other], [other], [row])? == (1, 0, 0)
+    assert judged(.AirRegionalMissions, [other], [other], [other])? == (0, 0, 0)
+    assert differing(.AirRegionalMissions, 7, table_of([other])?, table_of([other])?, .Some(table_of([row])?), two_starts(), true, no_words(), .None)?.wrong == 0
+}
+
+priv fn source(owner: u64, ordinal: u32, reason: str) -> record.tables.domains.land.DivisionPanelSourceRow { record.tables.domains.land.DivisionPanelSourceRow { kind: 3, owner, ordinal, node: .None, reason: std.bytes.of_str(reason) } }
+test "a design that today's app has not heard of is held against its next hour, row by row" {
+    let ours = [source(8, 0, "a"), source(8, 1, "b"), source(9, 0, "c")]
+    let theirs = [source(8, 0, NOT_VOUCHED), source(9, 0, "c")]
+    assert judged(.DivisionPanelSources, ours, theirs, [])? == (0, 2, 0)
+    assert judged(.DivisionPanelSources, ours, theirs, ours)? == (0, 0, 2)
+    assert judged(.DivisionPanelSources, ours, theirs, [source(8, 0, "a"), source(8, 1, "x"), source(9, 0, "c")])? == (1, 0, 1)
+    assert judged(.DivisionPanelSources, ours, theirs, [source(8, 0, "a"), source(8, 1, "b"), source(8, 2, "d"), source(9, 0, "c")])? == (1, 0, 2)
+    // Where both lack a design that their next hour has, ours is wrong — unless both are today's app (R4) or even their next hour lacks it.
+    assert judged(.DivisionPanelSources, theirs, theirs, ours)? == (1, 0, 0)
+    assert judged(.DivisionPanelSources, theirs, theirs, theirs)? == (0, 0, 0)
+    assert judged(.DivisionPanelSources, theirs, theirs, [])? == (0, 1, 0)
+    assert differing(.DivisionPanelSources, 7, table_of(theirs)?, table_of(theirs)?, .Some(table_of(ours)?), two_starts(), true, no_words(), .None)?.wrong == 0
+    assert judged(.DivisionPanelSources, ours, [source(8, 0, "another reason"), source(9, 0, "c")], ours)? == (2, 0, 0)
+}
+
+/// A feed in which something becomes of the things with these numbers, each with one letter of `words` as its name.
+priv fn feed_of(numbers: [u32], words: str, changes: [record.tables.domains.events.EventFeedScriptChange]) -> record.tables.domains.events.EventFeedHistoryRow fails { record.Invalid } {
+    let row: record.tables.domains.events.EventFeedHistoryRow = blank(0, 0)?
+    row.read_hour = 7
+    row.script_tokens = std.bytes.of_str(words)
+    let nobody = record.tables.domains.events.EventFeedCountry { reference: 0, id: 0, instance: 0 }
+    let list: Vec<record.tables.domains.events.EventFeedEvent> = []
+    for i in 0..numbers.len() {
+        let script = record.tables.domains.events.EventFeedScript {
+            token_start: i.to_u32(), token_len: 1, scope_start: 0, scope_len: 0, native_event: .None, instance: .Some(numbers[i]), option: .None, country_target: .None, numeric_target: .None
+            token_unrecorded: false, scope_unrecorded: false, change: .Some(changes[i]), lifecycle: .None, days: .None
+        }
+        list.push(record.tables.domains.events.EventFeedEvent { sequence: i, age: 0, source: .ScriptState, actor: nobody, target: nobody, cause: .NotRecorded, script: .Some(script) })
+    }
+    row.put_entries(move list)
+    row
+}
+test "a recorder numbers decisions and coming events as it likes, but ties the same ones together" {
+    let stored: record.tables.domains.events.EventFeedScriptChange = .Decision(record.tables.domains.events.DecisionChange { operation: .Store, container: 1 })
+    let coming: record.tables.domains.events.EventFeedScriptChange = .DelayedStored { remaining: 5 }
+    let all = [stored, stored, stored]
+    let ours = feed_of([1, 2, 1], "abc", all)?
+    assert other_event(ours, feed_of([9, 4, 9], "abc", all)?)? is .None
+    assert other_event(ours, feed_of([9, 4, 4], "abc", all)?)? is .Some(_)
+    assert other_event(ours, feed_of([9, 9, 9], "abc", all)?)? is .Some(_)
+    assert other_event(ours, feed_of([9, 4, 9], "abd", all)?)? is .Some(_)
+    assert other_event(ours, feed_of([9, 4, 9], "abc", [stored, stored, coming])?)? is .Some(_)
+    assert other_event(ours, feed_of([9, 4], "ab", all)?)? is .Some(_)
+    // Each kind counts from 1 on, and what waits in the game has the game's own number.
+    let mixed = [stored, coming, stored]
+    assert other_event(feed_of([1, 1, 2], "abc", mixed)?, feed_of([2, 1, 1], "abc", mixed)?)? is .None
+    let waiting: [record.tables.domains.events.EventFeedScriptChange; 1] = [.PendingStored { due_hour: 9 }]
+    assert other_event(feed_of([1], "a", waiting)?, feed_of([1], "a", waiting)?)? is .None
+    assert other_event(feed_of([1], "a", waiting)?, feed_of([2], "a", waiting)?)? is .Some(_)
+}
+
+priv fn word(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
+/// How many are wrong and right when a definition has the word `mine` here and `other` there.
+priv fn by_word(words: Words, mine: u32, other: u32) -> (u64, u64) fails { record.Invalid, record.file.Refused } {
+    let row: record.tables.domains.politics.ModifierDefinitionRow = blank(0, 3)?
+    row.token = mine
+    let meant: record.tables.domains.politics.ModifierDefinitionRow = blank(0, 3)?
+    meant.token = other
+    let all = differing(.ModifierDefinitions, 7, table_of([row])?, table_of([meant])?, .None, two_starts(), false, words, .None)?
+    (all.wrong, all.right)
+}
+test "a word may have another number in another start, and every column has to lead to the same word" {
+    let here = [word(1, "a"), word(7, "b"), word(8, "c"), word(9, "d")]
+    let there = [word(1, "a"), word(7, "d"), word(8, "b"), word(9, "c")]
+    let words = words_of(here, there)
+    assert holds_word("Politics.ruling_party") && holds_word("DivisionTemplateIcons.priority_unit") && holds_word("DivisionTemplateIcons.representative") && holds_word("Characters.template_tag")
+    let party: record.tables.domains.politics.PoliticalPartyRow = blank(0, 7)?
+    assert differing(.PoliticalParties, 7, table_of([party.clone()])?, table_of([party])?, .None, two_starts(), false, words, .None)?.wrong == 1
+    assert by_word(words, 7, 8)? == (0, 1) && by_word(words, 1, 1)? == (0, 0)
+    // Another word, by another number or by the same one.
+    assert by_word(words, 7, 9)? == (1, 0) && by_word(words, 7, 7)? == (1, 0) && by_word(words, 7, 1)? == (1, 0) && by_word(words, 1, 8)? == (1, 0)
+    // A number without a word.
+    assert by_word(words, 7, 70)? == (1, 0)
+    let all = differing(.LexicalTokens, 7, table_of(here)?, table_of(there)?, .None, two_starts(), false, words, .None)?
+    assert (all.wrong, all.right) == (0, 3)
+    // A word that only one of them has.
+    let other = [word(1, "a"), word(7, "d"), word(8, "b"), word(9, "e")]
+    assert differing(.LexicalTokens, 7, table_of(here)?, table_of(other)?, .None, two_starts(), false, words_of(here, other), .None)?.wrong == 3
+}
+test "a list of words is held to the words as well" {
+    let words = words_of([word(7, "b"), word(8, "c")], [word(7, "c"), word(8, "b")])
+    let (a, b): (record.tables.domains.wars.FactionAccountRow, record.tables.domains.wars.FactionAccountRow) = (blank(0, 0)?, blank(0, 0)?)
+    a.upgrade_groups = [1, 1]
+    b.upgrade_groups = [1, 1]
+    a.upgrade_tokens = [7, 8]
+    b.upgrade_tokens = [8, 7]
+    assert differing(.FactionAccounts, 7, table_of([a.clone()])?, table_of([b.clone()])?, .None, two_starts(), false, words, .None)?.wrong == 0
+    b.upgrade_tokens = [7, 8]
+    assert differing(.FactionAccounts, 7, table_of([a])?, table_of([b])?, .None, two_starts(), false, words, .None)?.wrong == 1
+}

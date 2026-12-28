@@ -1,0 +1,511 @@
+/// Compares `script.effects` and power-balance effect expansion against `reference.exe texts`.
+///
+/// usage: GAME USER CACHE RECORDING HOURS OUT KINDS FULL [ONLY [LANGUAGE]]
+///   KINDS: comma-separated subset of effects, extra, triggers, cards, localisation, ranges, lazy
+///   FULL:  `on` (quoted text) or `off` (length + sha256)
+///   ONLY:  optional prefix filter on block name or localisation key, or -
+///   LANGUAGE: use USER's installed stack in this language, as reference texts --stack USER --language LANGUAGE
+namespace parity_s3
+
+priv const CONDITIONS: [str; 19] = [
+    "activation", "allow", "allow_branch", "allowed", "allowed_civil_war", "allowed_to_remove", "available", "bypass", "can_start"
+    "cancel", "cancel_trigger", "enable", "limit", "potential", "remove_trigger", "show_trigger", "target_trigger", "trigger", "visible"
+]
+priv const EFFECTS: [str; 15] = [
+    "bypass_effect", "cancel_effect", "complete_effect", "completion_reward", "effect", "hidden_effect", "immediate", "on_add", "on_cancel"
+    "on_remove", "option", "remove_effect", "select_effect", "timeout_effect", "war_with_on_remove"
+]
+priv const EXTRA_EFFECTS: [str; 3] = ["on_research_complete", "on_activate", "on_deactivate"]
+priv const OF_AN_OPTION: [str; 5] = ["ai_chance", "ai_will_do", "name", "original_recipient_only", "trigger"]
+priv const OPERAND_TABLES: [record.tables.Table; 23] = [
+    .AirWings, .AvailableAdvisors, .AvailableEquipmentVariants, .CapturedOperativeReferences, .CountryWargoals, .DecisionRandomItems, .Decisions, .DivisionStatus
+    .OccupationSettings, .OperativeMemberships, .PowerBalanceRanges, .ProjectPrograms, .ProvinceUnitOrder, .RaidFacilities, .RailwayGunCounterInputs, .RelationLinks
+    .TaskForces, .TechSharingGroups, .TechSharingMembers, .TimedIdeas, .VariantDefinitions, .VariantUpgrades, .WargoalTargets
+]
+priv const COUNTRIES: u64 = 3
+priv const SESSION_FACTS: str = "session facts"
+
+struct Asked { game: str, user: str, cache: str, recording: str, hours: str, out: str, kinds: Vec<str>, full: bool, only: Option<str>, language: Option<str> }
+struct Failed { why: str }
+priv fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS OUT KINDS FULL [ONLY [LANGUAGE]]")
+        return 2
+    }
+    let only: Option<str> = if args.get_cloned(8) is .Some(prefix) && !prefix.is_empty() && prefix != "-" { .Some(prefix) } else { .None }
+    let asked = Asked {
+        game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone()
+        hours: args[4].clone(), out: args[5].clone(), kinds: args[6].split(","), full: args[7] == "on", only, language: args.get_cloned(9)
+    }
+    let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native, sys.process.Native } { try run(asked) }
+    match told {
+        .Ok(_) => 0
+        .Err(Failed { why }) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+    }
+}
+
+struct Block { name: str, items: Vec<content.parser.Item>, technology: Option<u64> = .None }
+
+@derive(Default)
+struct Inventory {
+    effects: Vec<Block>
+    extra: Vec<Block>
+    triggers: Vec<Block>
+    joint: Vec<Block>
+}
+
+priv fn is_any(word: str, names: [str]) -> bool { std.slice.any(names, { name => std.text.eq_ignore_ascii_case(word, name) }) }
+priv fn gather(path: str, around: str, items: [content.parser.Item], mut count: u64, only: Option<str>, mut found: Inventory) {
+    for item in items {
+        let .Some(key_bytes) = item.key else { continue }
+        let .Some(inside) = item.value.items() else { continue }
+        let key = std.text.from_utf8_lossy(key_bytes)
+        let at = if around.is_empty() { key.clone() } else { "$around.$key" }
+        count += 1
+        let name = "$path:$count $at"
+        let selected = asked_for(name, only)
+        if is_any(key, CONDITIONS) {
+            if selected { found.triggers.push(Block { name, items: inside.to_vec() }) }
+            continue
+        }
+        if selected && is_any(key, EFFECTS) {
+            let option = std.text.eq_ignore_ascii_case(key, "option")
+            let kept: Vec<content.parser.Item> = []
+            for child in inside { if !(option && std.slice.any(OF_AN_OPTION, { own => child.keyword_is(own) })) { kept.push(child.clone()) } }
+            found.effects.push(Block { name, items: kept })
+        } else if selected && is_any(key, EXTRA_EFFECTS) {
+            let research = std.text.eq_ignore_ascii_case(key, "on_research_complete")
+            let kept: Vec<content.parser.Item> = []
+            for idx in 0..inside.len() {
+                if research && idx == 0 && inside[0].keyword_is("limit") { continue }
+                kept.push(inside[idx].clone())
+            }
+            found.extra.push(Block { name, items: kept })
+        } else if selected && (item.keyword_is("completion_reward_joint_originator") || item.keyword_is("completion_reward_joint_member")) {
+            found.joint.push(Block { name, items: inside.to_vec() })
+        }
+        gather(path, at, inside, mut count, only, mut found)
+    }
+}
+
+fn gather_file(name: str, bytes: [u8], only: Option<str>, mut found: Inventory) fails { content.Failure } {
+    let (parsed, _) = content.parser.parse_unclosed(bytes) catch { failure => fail content.Failure.content("$name: ${failure.why}") }
+    let count: u64 = 0
+    gather(name, "", parsed.items, mut count, only, mut found)
+}
+
+priv fn read_blocks(layers: content.layers.Layers, only: Option<str>) -> Inventory needs { content.Reading, std.sys.Stdio } fails { content.Failure } {
+    let paths: Vec<Vec<u8>> = []
+    for (path, _) in layers.effective_paths()? {
+        if (std.bytes.starts_with(path, "common/") || std.bytes.starts_with(path, "events/")) && std.bytes.ends_with(path, ".txt") { paths.push(path.clone()) }
+    }
+    paths.sort()
+    paths.dedup()
+    let found = Inventory.default()
+    for path in paths {
+        let name = std.text.from_utf8_lossy(path)
+        let bytes = layers.read(path)?
+        // Rust's texts inventory excludes files the grammar rejects. Name each exclusion.
+        gather_file(name, bytes, only, mut found) catch { failure => std.sys.Stdio.eprintln("script parse failed: ${failure.why}") }
+    }
+    found
+}
+
+priv fn session_pack(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { content.Reading, record.file.Reading } fails { Failed } {
+    let facts: view Vec<record.file.FactExtent> = recording.container.root.facts
+    let .Some(at) = facts.find_index({ fact => fact.name == SESSION_FACTS }) else { fail failed("recording has no session facts") }
+    let (format, extent) = (facts[at].format, facts[at].extent)
+    if format != 1 { fail failed("unsupported session facts format $format") }
+    let place: content.layers.PackPlace = .Held([])
+    let length = extent.raw.to_u64().saturating_sub(1)
+    if extent.codec == .Packed && extent.stored == extent.raw && extent.end() <= recording.container.length {
+        place = .At { path: recording.container.path.clone(), offset: extent.offset + 1 }
+    } else {
+        let whole = recording.container.fact(SESSION_FACTS, mut unpacker) catch { refused => fail failed(refused.named_text()) }
+        let .Some(fact) = whole else { fail failed("session facts missing") }
+        length = fact.bytes.len()
+        place = .Held(fact.bytes)
+    }
+    content.layers.Pack.open(place, length) catch { failure => fail failed(failure.why) }
+}
+
+priv fn program_lists(pack: content.layers.Pack) -> (Result<Vec<exe.auxiliary.Rule>, content.Refused>, Result<exe.numeric.Tables, content.Refused>) {
+    let bytes = match pack.executable { .Ok(bytes) => bytes.view_of(), .Err(why) => return (.Err(content.Refused { why: why.clone() }), .Err(content.Refused { why: why.clone() })) }
+    let tables = exe.tables.Tables.from_recorded(bytes) catch { exe.Invalid { why } => {
+        let refused = content.Refused { why: "the recorded tables cannot be read: $why" }
+        return (.Err(refused.clone()), .Err(refused))
+    } }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try tables.auxiliary.get_view()) { .Ok(own) => try content.politics.power_balance.rules(own), .Err(withheld) => .Err(content.script.refused(withheld)) }
+    let numeric: Result<exe.numeric.Tables, content.Refused> = match (try tables.numeric.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(content.script.refused(withheld)) }
+    (rules, numeric)
+}
+
+priv fn mounted_as(identity: record.identity.Identity) -> content.layers.Identity {
+    let loaded = identity.verification.loaded() ?? record.identity.Loaded.nothing()
+    content.layers.Identity {
+        exe_hash: identity.exe_hash, vanilla_hash: identity.vanilla_hash
+        dlc: [content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: layer.declared_checksum.clone() } for layer in identity.dlc]
+        mods: [content.layers.Mod { id: layer.id.clone(), display_name: layer.display_name.clone(), declared_version: layer.declared_version.clone(), hash: layer.hash } for layer in identity.mods]
+        loaded: content.layers.Loaded { unproven: roster_as(loaded.unproven), absent: roster_as(loaded.absent), order: roster_as(loaded.order), shadowed: roster_as(loaded.shadowed) }
+    }
+}
+priv fn roster_as(roster: record.identity.Roster) -> content.layers.Roster { content.layers.Roster { dlc: roster.dlc.clone(), mods: roster.mods.clone() } }
+priv fn language_of(identity: record.identity.Identity) -> str { if identity.language.starts_with("l_") { identity.language[2..].clone() } else { identity.language.clone() } }
+
+priv fn trigger_words(stored: Option<content.texts.localisation.Localisation>, shown: content.texts.localisation.Localisation) -> view content.texts.localisation.Localisation from { stored, shown } {
+    if stored is .Some(own) { own } else { shown }
+}
+
+priv fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+}
+
+priv fn countries_of(world: script.triggers.World, every: bool) -> Vec<u32> fails { Failed } {
+    if !world.rows.is_complete(.CountryLinks) { fail failed("CountryLinks is not complete") }
+    let all: Vec<u32> = [row.canonical_slot for row in world.rows.country_links]
+    all.sort()
+    all.dedup()
+    if every { return all }
+    let step = std.num.max(all.len().saturating_sub(1), 1)
+    let chosen: Vec<u32> = []
+    for at in 0..COUNTRIES {
+        let place = at * step / (COUNTRIES - 1)
+        if place < all.len() { chosen.push(all[place]) }
+    }
+    chosen.dedup()
+    chosen
+}
+
+priv fn asked_for(name: str, only: Option<str>) -> bool { if only is .Some(prefix) { name.starts_with(prefix) } else { true } }
+priv fn with_refusals(move text: str, refusals: std.BTreeMap<str, u64>) -> str {
+    let said = text
+    refusals.for_each { why, times => said.push("\nrefused $times: $why") }
+    said
+}
+priv fn line_of(full: bool, name: str, country: u32, ended: str, said: str) -> str {
+    if full { "$name\t$country\t$ended\t${game.text.quoted(said)}\n" } else { "$name\t$country\t$ended\t${said.len()}\t${exe.build.hex(std.crypto.sha256(std.bytes.of_str(said)))}\n" }
+}
+priv fn put_line(mut out: str, full: bool, name: str, country: u32, ended: str, said: str) { out.push(line_of(full, name, country, ended, said)) }
+
+/// Use the recorded index even when two definitions share a token.
+priv fn cards_of(world: script.triggers.World, joint: [Block], only: Option<str>) -> Vec<Block> fails { Failed } {
+    if !world.rows.is_complete(.TechnologyDefinitions) { fail failed("TechnologyDefinitions is not complete") }
+    let cards: Vec<Block> = []
+    let rows = world.rows.technology_definitions
+    for at in 0..rows.len() {
+        let token = std.text.from_utf8_lossy(rows[at].id)
+        let name = "technology/${rows[at].database_index}/$token"
+        if asked_for(name, only) { cards.push(Block { name, items: [], technology: .Some(at) }) }
+    }
+    for block in joint { cards.push(block.clone()) }
+    cards
+}
+
+priv fn effect_of(texts: script.texts.Texts, lent: script.effects.Lent, block: Block, mut d: script.effects.Describer, mut x: script.texts.Expander) -> script.effects.Description {
+    let country = texts.country
+    if block.technology is .Some(at) {
+        let row = texts.given.world.rows.technology_definitions[at]
+        let telling = script.effects.Telling { links: true, ..script.effects.Telling.of(texts, lent, "technology effects", country) }
+        return telling.technology(mut d, mut x, std.text.from_utf8_lossy(row.id), .Some(row.database_index), country)
+    }
+    let telling = script.effects.Telling { links: true, ..script.effects.Telling.of(texts, lent, "a block of effects", country) }
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+    telling.describe(mut d, mut x, block.items, mut graph)
+}
+
+/// An independent evaluator for the description, as in the Rust texts command.
+priv fn condition_of(texts: script.texts.Texts, block: Block, mut x: script.texts.Expander) -> (str, str) fails { Failed } {
+    let check = script.triggers.Evaluator.new()
+    let scopes = check.fresh_country_scope(.Some(texts.country), .None) catch { why => fail failed(why.message.clone()) }
+    let said = ""
+    let ended = match check.evaluate(texts.given, block.items, scopes) {
+        .True => "true"
+        .False => "false"
+        .Unknown(reasons) => {
+            for why in reasons { said.push("unknown: ${why.message}\n") }
+            "unknown"
+        }
+    }
+    let battle = script.texts.BattleWords { phases: [], tactics: Map.new(), no_tactic: "this trigger names no tactic" }
+    let teller = script.texts.Teller { texts, battle: .Some(battle) }
+    let voice = script.triggers.Evaluator.new()
+    let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let words = voice.describe_text(texts.given, block.items, teller, mut x, texts.localisation, scopes, 0, 1, mut refusals) catch { lost => "refused whole: ${lost.why}" }
+    said.push(words)
+    (ended, with_refusals(move said, refusals))
+}
+
+/// Keep the union of missing facts. Every retry must discover something new.
+fn include(mut all: script.effects.Missing, more: script.effects.Missing) -> bool {
+    let changed = false
+    for event in more.events {
+        if !all.events.contains(event) {
+            all.events.push(event.clone())
+            changed = true
+        }
+    }
+    for source in more.sources {
+        if !all.sources.contains(source) {
+            all.sources.push(source)
+            changed = true
+        }
+    }
+    for table in more.tables {
+        if !all.tables.contains(table) {
+            all.tables.push(table)
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn place_of(histories: record.hour.Histories, at: record.file.RunHour) -> (u64, i32) {
+    for branch in histories.branches([]) {
+        let line = histories.line(branch.id, []) catch { record.hour.NoLine { .. } => continue }
+        if line.stretch_at(at.hour) is .Some(stretch) && line.stretches[stretch].run == at.run { return (branch.id, line.stretches[stretch].read_from) }
+    }
+    (0, at.hour)
+}
+
+priv fn run(asked: Asked) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { refused => fail failed(refused.text()) }
+    defer recording.close()
+    let records = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail failed(refused.text()) }
+    let language = language_of(records.identity)
+    let pack = session_pack(recording, mut unpacker)?
+    let (rules, numeric) = program_lists(pack)
+    if asked.language is .Some(_) {
+        defer pack.close()
+        // Rust's game_text::scoped keeps the recording's executable tables even for translated scripts.
+        let words = content.script.Vocabulary.recorded(pack.executable, pack.exe_hash) catch { content.Refused { why } => fail failed(why) }
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone(), dlc_order: .None }) catch { failure => fail failed(failure.why) }
+        mount.words = move words
+        let told = try run_mounted(asked, recording, mut unpacker, mount.layers(), language, rules, numeric, clock)
+        let _ = mount.close()
+        return told?
+    }
+    let mount = content.layers.mount_recorded(mounted_as(records.identity), .Some(move pack), "", content.layers.ResolveOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone() }) catch { failure => fail failed(failure.why) }
+    let told = try run_mounted(asked, recording, mut unpacker, mount.layers(), language, rules, numeric, clock)
+    let _ = mount.close()
+    told?
+}
+
+priv fn run_mounted(asked: Asked, recording: record.file.Recording, mut unpacker: record.file.Unpacker, layers: content.layers.Layers, language: str, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, numeric: Result<exe.numeric.Tables, content.Refused>, clock: std.time.Timer) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let defines = content.defines.read(layers) catch { failure => fail failed(failure.why) }
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone())) catch { failure => fail failed(failure.why) }
+    let provinces = content.map.load_definitions(layers) catch { failure => fail failed(failure.why) }
+    let (states, _) = content.map.states.read(layers, defines, provinces, products.names) catch { failure => fail failed(failure.why) }
+    let facts = script.triggers.Facts.read(layers, script.triggers.ReadBefore { defines: .Some(defines), names: .Some(products), states: .Some(states) }, rules) catch { failure => fail failed(failure.why) }
+    let text_content = script.texts.Content.read(layers, script.texts.ReadBefore { defines, names: products.names, states: .Some(states) }, language, numeric, rules) catch { failure => fail failed(failure.why) }
+    let shown = asked.language.clone() ?? language.clone()
+    let localisation = content.texts.localisation.read(layers, shown) catch { failure => fail failed(failure.why) }
+    // Scripts resolve names against the recording even when the displayed words are translated.
+    let stored: Option<content.texts.localisation.Localisation> = if shown == language { .None } else {
+        .Some(content.texts.localisation.read(layers, language) catch { failure => fail failed(failure.why) })
+    }
+    let words = trigger_words(stored, localisation)
+    let found = read_blocks(layers, asked.only) catch { failure => fail failed(failure.why) }
+    std.sys.Stdio.eprintln("content read in ${clock.elapsed_ms()} ms: ${found.effects.len()} effect blocks, ${found.extra.len()} tech/bop extra blocks, ${found.triggers.len()} conditions, language $shown")
+
+    let histories = record.hour.Histories.of(recording, mut unpacker) catch { why => fail failed(why.text()) }
+    let kept = record.hour.Kept.nothing()
+    let hours_text = std.sys.Fs.read_text(asked.hours) catch { _ => fail failed("cannot read ${asked.hours}") }
+    let before = script.effects.ReadBefore { defines, products, rules }
+    let effect_content = script.effects.Content.nothing()
+    let operands = script.effects.Operands.nothing()
+    let loaded_sources = false
+
+    for raw_line in hours_text.split("\n") {
+        let parts = raw_line.trim().split(" ")
+        if parts.len() != 2 { continue }
+        let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1]) ?? 0 }
+        let (branch, floor) = place_of(histories, at)
+        let world = script.triggers.World.read(recording, kept, at, floor)
+        learn(mut world, layers)
+        let names = script.texts.Names.read(layers.words(), products.names, text_content, world)
+        if !loaded_sources {
+            effect_content.read(layers, before, world, script.effects.ALL_SOURCES)
+            loaded_sources = true
+        } else {
+            effect_content.read(layers, before, world, [.UnitLeaders])
+        }
+        operands.read(recording, kept, at, floor, OPERAND_TABLES)
+        let chosen = countries_of(world, false)?
+        let code = script.triggers.Code.new(.Caller)
+        let given = script.triggers.Given { world, facts, words: layers.words(), battle: .None, code, texts: .Some(words) }
+
+        let events = content.events.LazyEvents.new()
+        defer events.close()
+        for kind in ["cards", "ranges", "extra", "triggers", "effects", "localisation"] {
+            if !asked.kinds.contains(kind) { continue }
+            let t = std.time.Timer.start()
+            let cards: Vec<Block> = if kind == "cards" { cards_of(world, found.joint, asked.only)? } else { [] }
+            let lists: [Block] = match kind {
+                "cards" => cards.view_of()
+                "triggers" => found.triggers.view_of()
+                "extra" => found.extra.view_of()
+                _ => found.effects.view_of()
+            }
+            let expands = kind == "localisation" || kind == "ranges"
+            let entries: Vec<(str, str)> = []
+            if kind == "localisation" {
+                localisation.for_each { key, raw =>
+                    if raw.contains("[") && asked_for(key, asked.only) { entries.push((key.to_owned(), raw.to_owned())) }
+                }
+            } else if kind == "ranges" {
+                for key in ["GetActiveRangeActivationEffect", "GetActiveRangeDeactivationEffect"] {
+                    if asked_for(key, asked.only) { entries.push((key.clone(), "[ROOT.$key]")) }
+                }
+            }
+            let rows: Vec<(u32, u64)> = []
+            let countries = if kind == "ranges" { countries_of(world, true)? } else { chosen.clone() }
+            let count = if expands { entries.len() } else { lists.len() }
+            for country in countries {
+                for i in 0..count { rows.push((country, i)) }
+            }
+            let lines: Vec<str> = ["" for _ in 0..rows.len()]
+            let pending: Vec<u64> = [i for i in 0..rows.len()]
+            let read = script.effects.Missing.default()
+            let rounds: u64 = 0
+            let d = script.effects.Describer.new()
+            let x = script.texts.Expander.new()
+            while !pending.is_empty() {
+                rounds += 1
+                let next: Vec<u64> = []
+                let needed = script.effects.Missing.default()
+                let lent = script.effects.Lent { content: effect_content, operands, products }
+                let texts = script.texts.Texts { given, content: text_content, names, key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(lent) }
+                for row in pending {
+                    let (country, i) = rows[row]
+                    let own = texts.about(country)
+                    if kind == "triggers" {
+                        let (ended, said) = condition_of(own, lists[i], mut x)?
+                        if !x.missing.is_empty() {
+                            let _ = include(mut needed, x.missing)
+                            x.missing = script.effects.Missing.default()
+                            next.push(row)
+                            continue
+                        }
+                        lines[row] = line_of(asked.full, lists[i].name, country, ended, said)
+                    } else if expands {
+                        let result = try own.expand(mut x, entries[i].1)
+                        if !x.missing.is_empty() {
+                            let _ = include(mut needed, x.missing)
+                            x.missing = script.effects.Missing.default()
+                            next.push(row)
+                            continue
+                        }
+                        lines[row] = match result {
+                            .Ok(said) => line_of(asked.full, entries[i].0, country, "said", said)
+                            .Err(refusal) => line_of(asked.full, entries[i].0, country, "refused", refusal.why)
+                        }
+                    } else {
+                        let described = effect_of(own, lent, lists[i], mut d, mut x)
+                        if !d.missing.is_empty() {
+                            let _ = include(mut needed, d.take_missing())
+                            next.push(row)
+                            continue
+                        }
+                        let ended = if described.refusals.is_empty() { "said" } else { "partly" }
+                        let said = with_refusals(move described.text, described.refusals)
+                        lines[row] = line_of(asked.full, lists[i].name, country, ended, said)
+                    }
+                }
+                if next.is_empty() { break }
+                if !include(mut read, needed) { fail failed("$kind@$branch/${at.hour}: no progress on ${next.len()} rows after $rounds rounds") }
+                if !needed.sources.is_empty() { effect_content.read(layers, before, world, needed.sources) }
+                if !needed.tables.is_empty() { operands.read(recording, kept, at, floor, needed.tables) }
+                effect_content.read_events(layers, products.names, events, needed.events)
+                pending = next
+            }
+            let out = std.text.join(lines, "")
+            let ms = t.elapsed_ms()
+            let folder = "${asked.out}/$kind@$branch"
+            std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("cannot make $folder") }
+            std.sys.Fs.write("$folder/${at.hour}.txt", std.bytes.of_str(out)) catch { _ => fail failed("cannot write $folder/${at.hour}.txt") }
+            std.sys.Stdio.eprintln("$kind@$branch/${at.hour}: ${rows.len()} rows in $ms ms (${out.len()} bytes, $rounds rounds)")
+        }
+
+        if asked.kinds.contains("lazy") {
+            let count = found.effects.len() + found.extra.len()
+            if count == 0 || chosen.is_empty() { fail failed("lazy@$branch/${at.hour}: no requested blocks or countries") }
+            let lazy_events = content.events.LazyEvents.new()
+            defer lazy_events.close()
+            let lazy_content = script.effects.Content.nothing()
+            let lazy_operands = script.effects.Operands.nothing()
+            let read = script.effects.Missing.default()
+            let rounds: u64 = 0
+            let lazy_out = ""
+            loop () {
+                rounds += 1
+                lazy_out = ""
+                let ld = script.effects.Describer.new()
+                let lx = script.texts.Expander.new()
+                let llent = script.effects.Lent { content: lazy_content, operands: lazy_operands, products }
+                let ltexts = script.texts.Texts { given, content: text_content, names, key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(llent) }
+                for country in chosen {
+                    let telling = script.effects.Telling { events: true, links: true, ..script.effects.Telling.of(ltexts.about(country), llent, "a block of effects", country) }
+                    for block in found.effects {
+                        let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+                        let described = telling.describe(mut ld, mut lx, block.items, mut graph)
+                        let ended = if described.refusals.is_empty() { "said" } else { "partly" }
+                        let said = with_refusals(move described.text, described.refusals)
+                        put_line(mut lazy_out, asked.full, block.name, country, ended, said)
+                    }
+                    for block in found.extra {
+                        let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+                        let described = telling.describe(mut ld, mut lx, block.items, mut graph)
+                        let ended = if described.refusals.is_empty() { "said" } else { "partly" }
+                        let said = with_refusals(move described.text, described.refusals)
+                        put_line(mut lazy_out, asked.full, block.name, country, ended, said)
+                    }
+                }
+                let missing = ld.take_missing()
+                if missing.is_empty() { break }
+                if !include(mut read, missing) { fail failed("lazy@$branch/${at.hour}: no progress after $rounds rounds") }
+                lazy_content.read(layers, before, world, missing.sources)
+                lazy_content.read_events(layers, products.names, lazy_events, missing.events)
+                lazy_operands.read(recording, kept, at, floor, missing.tables)
+                continue()
+            }
+            if asked.only is .None && read.events.is_empty() { fail failed("lazy loading discovered 0 missing events") }
+            // Verify against a freshly preloaded content + operands + those same events.
+            effect_content.read_events(layers, products.names, lazy_events, read.events)
+            let pre_out = ""
+            let pd = script.effects.Describer.new()
+            let px = script.texts.Expander.new()
+            let plent = script.effects.Lent { content: effect_content, operands, products }
+            let ptexts = script.texts.Texts { given, content: text_content, names, key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(plent) }
+            for country in chosen {
+                let telling = script.effects.Telling { events: true, links: true, ..script.effects.Telling.of(ptexts.about(country), plent, "a block of effects", country) }
+                for block in found.effects {
+                    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+                    let described = telling.describe(mut pd, mut px, block.items, mut graph)
+                    let ended = if described.refusals.is_empty() { "said" } else { "partly" }
+                    let said = with_refusals(move described.text, described.refusals)
+                    put_line(mut pre_out, asked.full, block.name, country, ended, said)
+                }
+                for block in found.extra {
+                    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+                    let described = telling.describe(mut pd, mut px, block.items, mut graph)
+                    let ended = if described.refusals.is_empty() { "said" } else { "partly" }
+                    let said = with_refusals(move described.text, described.refusals)
+                    put_line(mut pre_out, asked.full, block.name, country, ended, said)
+                }
+            }
+            if !pd.missing.is_empty() { fail failed("preloaded verification still lacks effect inputs") }
+            if lazy_out != pre_out { fail failed("lazy loading round $rounds differed from preloaded output (events=${read.events.len()})") }
+            std.sys.Stdio.eprintln("lazy@$branch/${at.hour}: matched preloaded output in $rounds rounds (${read.events.len()} events loaded on demand, $count blocks)")
+        }
+    }
+}

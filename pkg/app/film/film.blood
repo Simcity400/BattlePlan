@@ -1,0 +1,615 @@
+/// A file being made. Rust: `run`, `drawn`, `looped`, `video`, `encode_video`, `Painter` in app-render/src/export.rs, export/{map,limit,stamp,previews}.rs, export_nv12.rs, app-capture.
+///
+/// Two halves. The FILM draws, one picture with each `step`, in the order of the hours, because light and fades go on from picture to picture. Its time is its own and no clock's, so the same
+/// film twice is the same pictures. It has its own hand on the recording and on the card (`App.lend_out`), its own sheets, letters, page and map. The REEL (reel.blood) has the encoder's program
+/// and the file. Three pictures are under way between them: one is made ready, one is on the card, one goes to the encoder. A step never waits for the encoder; it says `.Waits`.
+///
+/// ```blood
+/// let recipe = Recipe.of(job, lent, .Dialog, writes)?
+/// let is_asked = app.lend_out(role, move to)                                       // and when the `Apart` has come:
+/// let (film, reel) = begin(move recipe, move held, move card)                      // what an `Apart` holds
+/// // beside, on a task of its own
+/// let end = reel.run(Worker.this_program(program), exit, { news => match news { .Room => inbox.wake(), .Progress(progress) => .., .Note(line) => .. } })
+/// inbox.put(.Film { token, end })
+/// // whoever draws, when nobody waits for a picture of the window (`App.after`)
+/// match film.step(tools, world) {
+///     .Drew => {}                                                                  // again, unless something came in
+///     .Waits => {}                                                                 // until `.Room`, until a job or a picture has come back, and at `film.next_look(now)` at the latest
+///     .Over => film.close()                                                        // the reel goes on alone and ends by itself
+/// }
+/// while film.next_job(world) is .Some(job) { queue.put(move job) }                   // the round's `map.input.MapQueue`, with those of the live map
+/// ```
+///
+/// **Where to call `step`.** It borrows the still map for this one call only, for that grows and is owned by the task that draws. So beside a window the film's steps lie between the window's
+/// turns: a film never holds up a turn by more than the one picture that it is at. A page without a map needs nothing from there and may be stepped on any task.
+///
+/// | A step | 4 cores, 1080p |
+/// |---|---:|
+/// | a page whose figures change | 0.6 to 1.5 ms |
+/// | a map from afar, with the read of its hour | 1.3 to 2.2 ms |
+/// | a map near the ground | 2 to 5 ms |
+/// | a card, or a picture that is as before | 0.05 ms |
+/// | the first one | opens sheets, letters and targets: 30 ms, and waits for what its first picture lacks |
+/// | a camera that follows | the first step 5 ms more, and it waits for the ground of its hours, which the reel reads (`grounds_at`) |
+///
+/// These are budgets; nothing was measured.
+namespace app.film
+
+/// Ends whatever the reel is at: the encoder's program and what it reads.
+struct Halt { encoder: app.film.encoder.Stop, reading: record.write.Stop }
+fn Halt.new() -> Halt { Halt { encoder: app.film.encoder.Stop.new(), reading: record.write.Stop.new() } }
+/// The last one who has it gives it back.
+fn drop_halt(move halt: Shared<Halt>) {
+    halt.release_with { move own =>
+        let Halt { encoder, .. } = move own
+        encoder.close()
+    }
+}
+fn Halt.ask(halt: Halt) {
+    halt.reading.ask()
+    halt.encoder.ask()
+}
+
+/// One way through the hours: the whole film, or `windows` of it, by the numbers of their pictures. `as_video`: brightness and colours are wanted, not four bytes a pixel.
+@derive(Eq)
+struct Pass { size: [u32; 2], fps: u32, windows: Vec<(u64, u64)>, as_video: bool }
+/// What the reel says to the film.
+enum ToFilm {
+    Draw(Pass)
+    /// Where the followed one was at these hours.
+    Grounds { hours: Vec<i32>, seen: Vec<Result<Ground, NoGround>> }
+    /// It has used a picture, so there is room for another.
+    Taken
+    /// No more is wanted.
+    Done
+}
+/// What the film says to the reel.
+enum ToReel {
+    /// A way begins: so much memory it takes in this size, and so many pictures the whole film has.
+    Began { memory: MemoryAsk, frames: u64 }
+    /// `window`: which of the pass's stretches it belongs to.
+    Shot { shot: Shot, window: u64 }
+    /// All pictures of the way have gone over. `notes`: what the maps left out.
+    Through { notes: Vec<str> }
+    /// The camera follows somebody: where he was at these hours is wanted.
+    Hours { hours: Vec<i32>, land: Vec<map.input.LandProvince> }
+    /// It can't go on.
+    Broke(app.agent.NotFilmed)
+}
+
+/// What the film draws with, made with the first way.
+priv linear struct Desk { store: draw.card.Store, ring: wgpu.Ring, frame: draw.Frame, text: glyph.Text, shelf: campaign.art.Shelf }
+/// A way through the hours. `next`: the picture that is being prepared. `is_fresh`: nothing goes on from a picture before. `has_shot`: one was read back whole. `is_over`: the last one is drawn,
+/// `is_through`: and has gone over.
+priv linear struct Course {
+    pass: Pass
+    schedule: Schedule
+    cursor: FilmCursor
+    painter: Painter
+    readback: Readback
+    next: Option<FilmFrame> = .None
+    window: u64 = 0
+    is_fresh: bool = true
+    has_shot: bool = false
+    is_over: bool = false
+    is_through: bool = false
+    broke: Option<app.agent.NotFilmed> = .None
+    /// What the maps left out, once all is drawn.
+    notes: Vec<str> = []
+}
+
+/// The half that draws.
+pub linear struct Film {
+    priv recipe: Recipe
+    priv apart: Apart
+    priv said: std.sync.Channel<ToFilm>
+    priv tells: std.sync.Sink<ToReel>
+    priv halt: Shared<Halt>
+    /// None or one of each.
+    priv desks: Vec<Desk>
+    priv courses: Vec<Course>
+    /// How many pictures the reel has and did not use yet.
+    priv unused: u64
+    priv is_ended: bool
+    priv has_findings: bool
+    priv missing: Option<campaign.open.Missing> = .None
+    priv has_asked_hours: bool
+    priv content: ContentNeed = ContentNeed {}
+    /// What it waits for and since when, in nanoseconds.
+    priv waits: Option<str>
+    priv since: u64
+}
+/// What of the game's files its widgets are named with and nobody has read yet. `is_looked_for`: the parts of its datasets were looked for. `asks`: what is to be read, until `Film.lacks` hands it over.
+/// `awaits`: until somebody has brought it. `was_surprised`: something was told without it, so it has to be found once more. `does_without`: nobody can bring it.
+struct ContentNeed { is_looked_for: bool = false, asks: Option<campaign.content.Lacked> = .None, awaits: bool = false, was_surprised: bool = false, does_without: bool = false }
+/// The half that encodes and saves. It goes to its task as a card does, through a channel.
+pub linear struct Reel {
+    recipe: Recipe
+    known: campaign.open.Known
+    /// None: the campaign has no such history any more.
+    line: Option<record.hour.Line>
+    said: std.sync.Channel<ToReel>
+    tells: std.sync.Sink<ToFilm>
+    halt: Shared<Halt>
+}
+/// What is lent to a film for as long as it runs: the campaign with a hand of its own on the file, and a second hand on the card. The film closes both.
+priv linear struct Apart { held: app.turn.Held, card: wgpu.Card }
+/// What the halves speak through: what the film hears and tells, then what the reel hears and tells. Each keeps the channel that it listens to until it ends, for a channel that is released is
+/// closed, also for whoever still has a sink of it. So each hears too when the other one has gone.
+fn between_halves() -> (std.sync.Channel<ToFilm>, std.sync.Sink<ToReel>, std.sync.Channel<ToReel>, std.sync.Sink<ToFilm>) {
+    let (to_film, to_reel) = (std.sync.Channel.unbounded<ToFilm>(), std.sync.Channel.unbounded<ToReel>())
+    let (tells_reel, tells_film) = (to_reel.sink(), to_film.sink())
+    (move to_film, move tells_reel, move to_reel, move tells_film)
+}
+/// Opens nothing yet: what can go wrong comes out of `Reel.run`. `held` and `card` are the film's from now on and are closed with it.
+pub fn begin(move given: Recipe, move held: app.turn.Held, move card: wgpu.Card) -> (Film, Reel) {
+    let recipe = move given
+    let apart = Apart { held: move held, card: move card }
+    // The reel draws nothing, so the picture behind the pages stays with the film.
+    let grounds = std.mem.replace(mut recipe.grounds, [])
+    let encoded = recipe.clone()
+    recipe.grounds = grounds
+    let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
+    let halt = Shared.new(Halt.new())
+    let known = apart.held.campaign.known()
+    let line: Option<record.hour.Line> = if apart.held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) is .Some(at) { .Some(apart.held.campaign.lines[at.index].clone()) } else { .None }
+    if apart.held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) is .Some(at) { let _ = apart.held.campaign.look_at(at.index, recipe.job.config.first_hour()) }
+    let reel = Reel { recipe: encoded, known, line, said: move reel_hears, tells: move reel_tells, halt: halt.share() }
+    let film = Film {
+        recipe, apart: move apart, said: move film_hears, tells: move film_tells, halt: move halt, desks: Vec.new_linear<Desk>(), courses: Vec.new_linear<Course>()
+        unused: 0, is_ended: false, has_findings: false, has_asked_hours: false, waits: .None, since: 0
+    }
+    (move film, move reel)
+}
+
+/// `Drew`: a picture is on its way, or a part of the work is done. `Waits`: for the encoder, the card, a job or pictures of the game. `Over`: the film is drawn, given up or failed, which the
+/// reel knows; close it.
+@derive(Copy, Eq)
+pub enum Stepped { Drew, Waits, Over }
+/// How long nothing at all may change or arrive while a picture waits, in nanoseconds: a minute, as in the Rust app. Then the film says what it waited for and ends.
+const PATIENCE: u64 = 60_000_000_000
+const STALLED: str = "The export stopped making progress before its picture was ready"
+
+/// `world`: nothing for a film that doesn't show it (`Recipe.shows_map`), and while it is still being loaded: then the film waits.
+pub fn Film.step(mut film: Film, tools: Tools, world: Option<MapLent>) -> Stepped needs { Painting } {
+    if film.is_ended { return .Over }
+    let done = try film.go_on(tools, world)
+    match done {
+        .Ok(stepped) => {
+            if stepped is .Drew { film.waits = .None }
+            stepped
+        }
+        .Err(refused) => {
+            film.end(refused)
+            .Over
+        }
+    }
+}
+/// The reel is told why, and nothing more is drawn.
+fn Film.end(mut film: Film, why: app.agent.NotFilmed) {
+    let _ = film.tell(.Broke(why.clone()))
+    film.is_ended = true
+}
+/// False: the reel has gone, and says itself why.
+priv fn Film.tell(mut film: Film, move word: ToReel) -> bool {
+    let is_heard = film.tells.send(move word).is_ok()
+    if !is_heard { film.is_ended = true }
+    is_heard
+}
+priv fn card_fault(why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { fault: .Card, why: why.clone() } }
+fn no_history(branch: u64) -> app.agent.NotFilmed { app.agent.NotFilmed { why: "Couldn’t read the recording’s history $branch" } }
+/// Notes what it waits for, and ends the film when that has not changed for a minute.
+priv fn Film.wait_for(mut film: Film, what: str) -> Stepped needs { std.sys.Clock } fails { app.agent.NotFilmed } {
+    let now = std.sys.Clock.now()
+    let is_same = if film.waits is .Some(own) { own == what } else { false }
+    if !is_same {
+        film.waits = .Some(what.clone())
+        film.since = now
+    }
+    if now.saturating_sub(film.since) > PATIENCE { fail app.agent.NotFilmed { why: "$STALLED: $what" } }
+    .Waits
+}
+priv fn is_halted(halt: Shared<Halt>) -> bool { halt.with { own => own.reading.is_asked() } }
+
+priv fn Film.go_on(mut film: Film, tools: Tools, world: Option<MapLent>) -> Stepped needs { Painting } fails { app.agent.NotFilmed } {
+    if is_halted(film.halt) {
+        film.is_ended = true
+        return .Over
+    }
+    let has_heard = film.hear(tools)?
+    if film.is_ended { return .Over }
+    if film.courses.is_empty() || film.courses[0].is_through { return if has_heard { .Drew } else { .Waits } }
+    // A widget that was told before its names could be read would stand there without them, or wait for ever. Reading takes as long as the disk needs, so no clock runs.
+    if film.awaits_parts(tools) || film.is_surprised() {
+        film.waits = .None
+        return .Waits
+    }
+    // What its widgets rest on, which the campaign has nearly always.
+    if !film.has_findings {
+        film.has_findings = !film.make_finding(tools)?
+        return .Drew
+    }
+    let has_sent = film.hand_over()?
+    if film.courses[0].is_through || film.ask_hours(world)? { return .Drew }
+    let drawn = film.draw_next(tools, world)?
+    if has_sent || has_heard { .Drew } else { drawn }
+}
+/// What the reel has said. Whether there was anything.
+priv fn Film.hear(mut film: Film, tools: Tools) -> bool needs { Painting } fails { app.agent.NotFilmed } {
+    let has_heard = false
+    loop {
+        let .Ok(word) = film.said.try_recv() else { return has_heard }
+        has_heard = true
+        match move word {
+            .Draw(pass) => film.start(pass, tools)?
+            .Grounds { hours, seen } => film.take_grounds(hours, move seen)
+            .Taken => film.unused = film.unused.saturating_sub(1)
+            .Done => film.is_ended = true
+        }
+    }
+}
+priv fn Film.take_grounds(mut film: Film, hours: [i32], move seen: Vec<Result<Ground, NoGround>>) {
+    if film.courses.is_empty() || film.courses[0].painter.followed.is_empty() { return }
+    film.courses[0].painter.followed[0].take(hours, move seen)
+}
+/// Begins a way through the hours.
+priv fn Film.start(mut film: Film, pass: Pass, tools: Tools) needs { Painting } fails { app.agent.NotFilmed } {
+    if film.desks.is_empty() { film.open_desk(tools) catch { wgpu.CardFault { why, .. } => fail card_fault(why) } }
+    film.recipe.sized(pass.size, pass.fps, tools)
+    let .Some(campaign.open.LineIndex { index: line }) = film.apart.held.campaign.line_of(record.hour.BranchId { number: film.recipe.job.branch }) else { fail no_history(film.recipe.job.branch) }
+    let schedule = schedule_of(film.recipe, film.apart.held.campaign.lines[line])?
+    let _ = film.tell(.Began { memory: film.recipe.memory(), frames: schedule.frames })
+    film.unused = 0
+    // The same pictures once more, for another encoder: the painter and what it knows of the hours stay.
+    if !film.courses.is_empty() && film.courses[0].pass == pass && film.courses[0].schedule == schedule {
+        film.courses[0].again()
+        return
+    }
+    film.leave_course()
+    film.has_asked_hours = false
+    let readback = Readback.open(film.apart.card, pass.size, pass.as_video) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
+    let painter = Painter.new(film.recipe, schedule, tools) catch {
+        app.agent.NotFilmed { fault, why } => {
+            readback.close()
+            fail app.agent.NotFilmed { fault, why }
+        }
+    }
+    let cursor = schedule.begin()
+    film.courses.push_linear(Course { pass: pass.clone(), schedule, cursor, painter: move painter, readback: move readback })
+}
+priv fn Course.again(mut course: Course) {
+    course.cursor = course.schedule.begin()
+    course.next = .None
+    course.window = 0
+    course.is_fresh = true
+    course.has_shot = false
+    course.is_over = false
+    course.is_through = false
+    course.broke = .None
+    course.readback.forget()
+}
+priv fn Film.leave_course(mut film: Film) needs { wgpu.Gpu } {
+    let before = try film.courses.pop_linear()
+    if move before is .Ok(course) { close_course(move course, mut film.desks[0].store, mut film.desks[0].ring) }
+}
+priv fn close_course(move course: Course, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let Course { painter, readback, .. } = move course
+    readback.close()
+    painter.close(mut store, mut ring)
+}
+/// The pictures of a job on its history.
+fn schedule_of(recipe: Recipe, line: record.hour.Line) -> Schedule fails { app.agent.NotFilmed } {
+    let config = recipe.job.config
+    let made = if config.output is .Picture { try Schedule.still(line, config.at.floor().to_i32(), config.at - config.at.floor(), config.hours_per_second) } else { try Schedule.of(line, recipe.asks) }
+    match made {
+        .Ok(schedule) => schedule
+        .Err(refused) => fail app.agent.NotFilmed { why: refused.why.clone() }
+    }
+}
+/// Sheets, letters and pictures of a film are its own.
+priv fn Film.open_desk(mut film: Film, tools: Tools) needs { Painting } fails { wgpu.CardFault } {
+    let store = draw.card.Store.open(film.apart.card, FILM_FORMAT)?
+    let shelf = campaign.art.Shelf.new()
+    let _ = shelf.show(.Some(art_source(film.apart.held.campaign.recording.container.path)), true)
+    let text = glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read()))
+    film.desks.push_linear(Desk { store: move store, ring: wgpu.Ring.new(), frame: draw.Frame.new(), text: move text, shelf: move shelf })
+    for kind in [draw.style.RampKind.Sequential, draw.style.RampKind.Diverging] {
+        film.desks[0].store.set_ramp(film.apart.card, mut film.desks[0].ring, mut film.desks[0].frame, widget.core.ramp_of(kind), film.recipe.theme.ramp(kind))?
+    }
+}
+
+const NAMES: str = "the game's names"
+/// Whether parts of the game's files are lacking with which its widgets are named. Looked for once, and again whenever some have come.
+priv fn Film.awaits_parts(mut film: Film, tools: Tools) -> bool needs { Painting } {
+    if film.content.awaits { return true }
+    if film.content.is_looked_for { return false }
+    film.content.is_looked_for = true
+    // The campaign may have been lent while questions were held back until their names are there; whoever holds them back says so here, and nobody else.
+    film.apart.held.campaign.lacks_content([])
+    if film.content.does_without || film.apart.held.own.is_empty() { return false }
+    let parts = film.apart.held.own[0].lacking(campaign.content.parts_of(film.recipe.datasets(tools)))
+    if parts.is_empty() { return false }
+    film.content.asks = .Some(campaign.content.Lacked { parts })
+    film.content.awaits = true
+    true
+}
+/// Whether something was asked of the content since that nobody had read.
+priv fn Film.is_surprised(mut film: Film) -> bool {
+    if film.content.does_without || film.apart.held.own.is_empty() { return false }
+    let lacked = film.apart.held.own[0].surprises()
+    if lacked.is_empty() { return film.content.awaits }
+    film.content = ContentNeed { is_looked_for: true, asks: .Some(lacked), awaits: true, was_surprised: true }
+    true
+}
+/// What has to be read of the game's files before it goes on, told once: for whoever has them. Then `read_content` or `take_content`, or `go_without`. None nearly always.
+pub fn Film.lacks(mut film: Film) -> Option<campaign.content.Lacked> { std.mem.replace(mut film.content.asks, .None) }
+/// Reads it here, for a command and a film of its own.
+pub fn Film.read_content(mut film: Film, files: campaign.content.Files, lacked: campaign.content.Lacked, stop: content.layers.Stop) needs { campaign.content.Reading } fails { content.Failure } {
+    if film.apart.held.own.is_empty() { return film.go_without() }
+    film.apart.held.own[0].read_lacked(files, lacked, stop)?
+    film.has_content()
+}
+/// Another share, in which more was read. One that it doesn't wait for is closed.
+pub fn Film.take_content(mut film: Film, move news: campaign.content.Content) {
+    if !film.content.awaits || film.apart.held.own.is_empty() { return news.close() }
+    film.apart.held.own[0].take(move news)
+    film.has_content()
+}
+pub fn Film.awaits_content(film: Film) -> bool { film.content.awaits }
+/// Nobody can read any more of them: its widgets say what they can't name.
+pub fn Film.go_without(mut film: Film) {
+    film.content.does_without = true
+    film.has_content()
+}
+priv fn Film.has_content(mut film: Film) {
+    // What was found without a name is found once more; else only the names are new.
+    if film.content.was_surprised { film.apart.held.campaign.renew() } else { film.apart.held.campaign.name_anew() }
+    film.content = ContentNeed { does_without: film.content.does_without }
+    film.has_findings = false
+    film.missing = .None
+    film.waits = .None
+}
+
+/// One finding that the widgets rest on and the campaign lacks. False: it lacks none. The window waits for it, some ms to 50: it happens only for widgets that no page has.
+priv fn Film.make_finding(mut film: Film, tools: Tools) -> bool needs { Painting } fails { app.agent.NotFilmed } {
+    let pending = std.mem.replace(mut film.missing, .None)
+    let missing = match move pending {
+        .Some(own) => move own
+        .None => {
+            let wanted = film.recipe.datasets(tools)
+            film.apart.held.campaign.want(wanted, [])
+            film.apart.held.campaign.missing()
+        }
+    }
+    if missing.left() == 0 { return false }
+    let .Some(campaign.open.LineIndex { index: line }) = film.apart.held.campaign.line_of(record.hour.BranchId { number: film.recipe.job.branch }) else { fail no_history(film.recipe.job.branch) }
+    if !film.apart.held.is_named(film.apart.held.campaign.lines[line].id) { return false }
+    let made = film.halt.with { halt => find(film.apart.held, line, film.recipe.shows_hidden, mut missing, halt.reading) }
+    film.missing = .Some(move missing)
+    match move made {
+        .Ok(.Some(own)) => film.apart.held.campaign.take(own)
+        .Ok(.None) => false
+        .Err(why) => {
+            // The widget says it by itself, as on its page.
+            film.apart.held.campaign.could_not(why)
+            true
+        }
+    }
+}
+priv fn find(held: app.turn.Held, line: u64, shows_hidden: bool, mut missing: campaign.open.Missing, stop: record.write.Stop) -> Result<Option<campaign.open.Made>, campaign.open.NotMade> needs { Painting } {
+    provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], shows_hidden) } {
+        try campaign.open.make(held.campaign.recording, mut missing, stop)
+    }
+}
+
+/// Gives the finished pictures to the reel. Whether there was one.
+priv fn Film.hand_over(mut film: Film) -> bool needs { Painting } fails { app.agent.NotFilmed } {
+    let (has_sent, is_through, is_heard) = finish_hand_over(
+        mut film.courses[0].readback, film.courses[0].is_over, mut film.courses[0].broke, film.courses[0].notes, film.courses[0].pass.windows, mut film.unused, mut film.apart.card, film.tells
+    )?
+    if !is_heard { film.is_ended = true }
+    if is_through { film.courses[0].is_through = true }
+    has_sent
+}
+/// Drains ready pictures from `readback` into `tells` up to `AHEAD`, and only once `readback` is empty ends the way with either `broke` or `.Through`.
+fn finish_hand_over(mut readback: Readback, is_over: bool, mut broke: Option<app.agent.NotFilmed>, notes: [str], windows: [(u64, u64)], mut unused: u64, mut card: wgpu.Card, tells: std.sync.Sink<ToReel>) -> (bool, bool, bool) needs { wgpu.Gpu } fails { app.agent.NotFilmed } {
+    let has_sent = false
+    while unused < AHEAD {
+        let is_ready = readback.is_ready(card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
+        if !is_ready { break }
+        let taken = readback.take(mut card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
+        let .Some(shot) = move taken else { break }
+        let window = window_of(windows, shot.frame.index) ?? 0
+        if tells.send(.Shot { shot, window }).is_err() { return (has_sent, false, false) }
+        unused += 1
+        has_sent = true
+    }
+    if is_over && readback.is_empty() {
+        if std.mem.replace(mut broke, .None) is .Some(why) { fail why }
+        let is_heard = tells.send(.Through { notes: notes.to_vec() }).is_ok()
+        return (has_sent, true, is_heard)
+    }
+    (has_sent, false, true)
+}
+/// In which of the stretches a picture lies; the whole film is one.
+fn window_of(windows: [(u64, u64)], index: u64) -> Option<u64> { if windows.is_empty() { .Some(0) } else { windows.find_index({ own => own.0 <= index && index < own.1 }) } }
+
+/// A camera that follows wants the ground of all hours before the first picture. Asked once a way, with the land of the still map.
+priv fn Film.ask_hours(mut film: Film, world: Option<MapLent>) -> bool fails { app.agent.NotFilmed } {
+    if film.has_asked_hours || film.courses[0].painter.followed.is_empty() { return false }
+    let .Some(lent) = world else { return false }
+    film.has_asked_hours = true
+    let hours = film.courses[0].painter.followed[0].lacks(film.recipe.job.config.first_hour(), std.u64.MAX)
+    if hours.is_empty() { return false }
+    let land = map.input.land_provinces(lent.given.world) catch { content.Refused { why } => fail app.agent.NotFilmed { why } }
+    film.tell(.Hours { hours, land })
+}
+
+/// The next picture of the way that is wanted.
+priv fn Course.next_frame(mut course: Course) -> Option<FilmFrame> {
+    if course.next is .Some(frame) { return .Some(frame) }
+    loop {
+        let next = course.cursor.next(course.schedule)
+        let .Some(frame) = next else { return .None }
+        let window = window_of(course.pass.windows, frame.index)
+        let .Some(at) = window else { continue }
+        // Behind pictures that were left out nothing goes on.
+        let own = frame
+        if course.is_fresh || at != course.window { if frame.shows is .Hour { hour, fraction, .. } { own = FilmFrame { shows: .Hour { hour, fraction, begins: true }, ..frame } } }
+        course.window = at
+        course.is_fresh = false
+        course.next = .Some(own)
+        return .Some(own)
+    }
+}
+/// Prepares and draws one picture, if there is room for it.
+priv fn Film.draw_next(mut film: Film, tools: Tools, world: Option<MapLent>) -> Stepped needs { Painting } fails { app.agent.NotFilmed } {
+    // For the encoder or the card, and neither is ever late: no clock runs.
+    if film.courses[0].is_over || !film.courses[0].readback.has_room() || film.unused >= AHEAD { return .Waits }
+    let next = film.courses[0].next_frame()
+    let .Some(frame) = next else {
+        film.courses[0].is_over = true
+        film.courses[0].notes = film.courses[0].painter.notes(world)
+        return .Drew
+    }
+    // Its columns are held near the hour that is drawn, as on a page, and made before the picture.
+    if frame.shows is .Hour { hour, .. } && film.apart.held.campaign.line_of(record.hour.BranchId { number: film.recipe.job.branch }) is .Some(line) && film.apart.held.campaign.look_at(line.index, hour) {
+        film.missing = .None
+        film.has_findings = false
+        return .Drew
+    }
+    let drawn = film.draw_one(frame, tools, world) catch { wgpu.CardFault { why, .. } => {
+        film.courses[0].painter.lost()
+        fail card_fault(why)
+    } }
+    if film.content.awaits {
+        film.waits = .None
+        return .Waits
+    }
+    match drawn {
+        .Ready => {
+            film.courses[0].next = .None
+            .Drew
+        }
+        .Waits(what) | .Lacks(what) => {
+            // The reel reads the ground of all hours in one go, however long that takes, and says so when it can't. Nor does a clock run while the still map is being loaded: whoever loads it ends
+            // the film when it can't be.
+            let reads_ground = film.has_asked_hours && !film.courses[0].painter.followed.is_empty() && !film.courses[0].painter.followed[0].is_whole()
+            if reads_ground || (world is .None && film.recipe.shows_map()) {
+                film.waits = .None
+                .Waits
+            } else { film.wait_for(what)? }
+        }
+        .Refused(why) => {
+            // Drain pictures already drawn in `readback` before telling the reel the film broke, so Save The Finished Part keeps them.
+            film.courses[0].is_over = true
+            film.courses[0].broke = .Some(app.agent.NotFilmed { why: why.clone() })
+            .Drew
+        }
+    }
+}
+priv fn Film.draw_one(mut film: Film, frame: FilmFrame, tools: Tools, world: Option<MapLent>) -> Prepared needs { Painting } fails { wgpu.CardFault } {
+    // The painter is changed while it is lent what lies beside it.
+    let schedule = film.courses[0].schedule.clone()
+    let given = PaintGiven { recipe: film.recipe, schedule, tools, held: film.apart.held, world, text: film.desks[0].text, shelf: film.desks[0].shelf }
+    film.courses[0].painter.open(mut film.desks[0].store, film.apart.card)?
+    let prepared = film.courses[0].painter.prepare(given, frame, mut film.apart.card, mut film.desks[0].ring)?
+    // Told in part: it is drawn once the rest was read.
+    if film.is_surprised() { return .Waits(NAMES) }
+    if prepared != .Ready { return prepared }
+    let has_changed = film.courses[0].painter.draw(given, frame, mut film.desks[0].store, film.apart.card, mut film.desks[0].ring, mut film.desks[0].frame) catch {
+        app.agent.NotFilmed { why, .. } => return .Refused(why)
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    if !has_changed && film.courses[0].has_shot {
+        film.courses[0].readback.record_same(frame)
+        return .Ready
+    }
+    let target = film.courses[0].painter.target()
+    film.courses[0].readback.record(film.apart.card, mut film.desks[0].frame, target, frame)
+    film.courses[0].has_shot = true
+    let sent = film.desks[0].frame.send(mut film.apart.card, mut film.desks[0].ring)?
+    if sent is .Some(own) {
+        film.courses[0].readback.sent(own)
+        film.courses[0].painter.sent(own)
+    }
+    .Ready
+}
+
+/// The user gives it up, or the app closes: the next step says `.Over`, the encoder's program is ended, and nothing of the file is left. Never waits.
+pub fn Film.give_up(mut film: Film) { film.halt.with { halt => halt.ask() } }
+/// Gives card, sheets and recording back. 1 to 5 ms: when nobody waits.
+pub fn Film.close(move film: Film) needs { Painting } {
+    let Film { apart, said, tells, halt, desks, courses, .. } = move film
+    said.release()
+    tells.release()
+    drop_halt(move halt)
+    // A way is begun only once there is a desk.
+    Vec.drain_with(move courses) { move course => close_course(move course, mut desks[0].store, mut desks[0].ring) }
+    Vec.drain_with(move desks) { move desk => close_desk(move desk) }
+    close_apart(move apart)
+}
+priv fn close_apart(move apart: Apart) needs { std.sys.Fs, wgpu.Gpu } {
+    let Apart { held, card } = move apart
+    held.close()
+    card.close()
+}
+priv fn close_desk(move desk: Desk) needs { Painting } {
+    let Desk { store, ring, frame, text, shelf } = move desk
+    frame.close(mut ring)
+    shelf.close()
+    store.close()
+    ring.close()
+    text.close()
+}
+/// When it has to be stepped again although nobody has rung, in nanoseconds of `std.sys.Clock.now`: in a thousandth of a second while the card has pictures of it, for the card rings nobody, and
+/// when its patience is at an end, so that a film in a window that rests says why it stands. None: somebody will ring.
+pub fn Film.next_look(film: Film, now: u64) -> Option<u64> {
+    if film.is_on_card() { return .Some(now.saturating_add(1_000_000)) }
+    if film.is_ended || film.waits is .None { .None } else { .Some(film.since.saturating_add(PATIENCE + 1)) }
+}
+/// Whether the card still has pictures of it.
+pub fn Film.is_on_card(film: Film) -> bool { !film.is_ended && !film.courses.is_empty() && !film.courses[0].readback.is_empty() }
+/// Why it waits, in a sentence for the log and for whoever finds it standing. A text.
+pub fn Film.waits_for(film: Film) -> Option<str> { film.waits.clone() }
+
+// What it lacks. The map's jobs are those of `map.input.LiveMap`, with the same meaning and for the same lanes. An answer that `is_for_still` is nothing for `take`: it goes into the still map
+// between two rounds (`MapDone.arrive`), and `has_arrived` says so to whoever asked for it; without that it is never asked again. A round also ends for `has_to_teach`, as for the live map.
+
+pub fn Film.next_job(mut film: Film, world: MapLent) -> Option<map.input.MapJob> {
+    if film.is_ended || film.courses.is_empty() { return .None }
+    let .Some(campaign.open.LineIndex { index: line }) = film.apart.held.campaign.line_of(record.hour.BranchId { number: film.recipe.job.branch }) else { return .None }
+    film.courses[0].painter.next_job(world.given, map.view.Source { on: film.apart.held.campaign.recording, held: world.held, line: film.apart.held.campaign.lines[line] })
+}
+pub fn Film.wants(film: Film, ticket: u64) -> bool { !film.courses.is_empty() && film.courses[0].painter.wants(ticket) }
+pub fn Film.take(mut film: Film, given: map.view.MapGiven, move done: map.input.MapDone) needs { map.world.Loading } {
+    if film.courses.is_empty() {
+        done.discard()
+        return
+    }
+    film.waits = .None
+    let taken = try film.courses[0].painter.take(given, move done, mut film.apart.card)
+    if taken is .Err(fault) { film.end(card_fault(fault.why)) }
+}
+pub fn Film.has_arrived(mut film: Film, ticket: u64) {
+    if film.courses.is_empty() || !film.courses[0].painter.wants(ticket) { return }
+    film.waits = .None
+    film.courses[0].painter.has_arrived(ticket)
+}
+/// Where its maps stand; none before each has shown an hour. A picture waits until `MapLent.held` lacks nothing of these hours.
+pub fn Film.looks(film: Film) -> Option<Vec<FilmLook>> { if film.courses.is_empty() { .None } else { film.courses[0].painter.looks() } }
+/// Leaders and agents of whom the still map has not heard: `teach` tells it, between two rounds, and then `map.input.still_job` reads their portraits. The film waits for them.
+pub fn Film.has_to_teach(film: Film) -> bool { !film.courses.is_empty() && film.courses[0].painter.has_to_teach() }
+pub fn Film.teach(mut film: Film, mut parts: map.world.Parts, basis: map.world.Basis) { if !film.courses.is_empty() { film.courses[0].painter.teach(mut parts, basis) } }
+/// Whose pictures a film shows. Whoever answers its `orders` has the game's files open and says of each picture why there is none, so no folder is missing here: a shelf without folders would order
+/// nothing and leave every flag out without a word.
+fn art_source(recording: str) -> campaign.art.Source { campaign.art.Source { recording: recording.clone(), game: .Some(""), user: .Some("") } }
+/// Flags and pictures of the game for its widgets, in the sizes of the film: its sheets lie in a store of their own, so they are its own to order. For whoever has the files of its campaign
+/// (`campaign.art.Pictures.load`), behind `stored_pictures`. Empty nearly always, then nothing.
+pub fn Film.orders(mut film: Film) -> Vec<campaign.art.Want> { if film.desks.is_empty() { [] } else { film.desks[0].shelf.orders() } }
+pub fn Film.take_pictures(mut film: Film, move loaded: Vec<campaign.art.Loaded>) needs { wgpu.Gpu, sys.maths.C64 } {
+    if film.desks.is_empty() || loaded.is_empty() { return }
+    film.waits = .None
+    let put = try film.desks[0].shelf.put(mut film.desks[0].store, film.apart.card, mut film.desks[0].ring, mut film.desks[0].frame, move loaded)
+    if put is .Err(fault) { film.end(card_fault(fault.why)) }
+}

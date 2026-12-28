@@ -1,0 +1,27 @@
+{
+ "about": "What was changed before a script failed is saved, with and without a window, and a save that failed or was not confirmed is named at the end",
+ "from": ["acceptance.rs driver_failure_preserves_the_latest_edit_in_both_modes", "acceptance.rs an_unconfirmed_document_save_is_reported", "acceptance.rs script_exit_reports_the_final_save_failure_and_drains_after_output_errors"],
+ "drawn": true,
+ "steps": [
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')", "hidden_sidebar = changed(light, 'sidebar.shown', False)"]},
+  {"play": [[1, "hold-files", {"app": {"Settings": "$(light)"}}, 1, {"app": {"Settings": "$(hidden_sidebar)"}}], {"snapshot": "$(native(run + '/elsewhere'))"}], "ends": 1,
+   "so": [
+    "read_json(config + '/settings.json').document.sidebar.shown is False"]},
+  {"fresh": "window"},
+  {"play": [[1, "hold-files", {"app": {"Settings": "$(light)"}}, 1, {"app": {"Settings": "$(hidden_sidebar)"}}], 1, {"until": {"label": "Nothing is called this", "frames": 3}}], "ends": 1, "window": true, "size": "640x400",
+   "so": [
+    "'did not appear within 3 frames' in said and read_json(config + '/settings.json').document.sidebar.shown is False"]},
+  {"fresh": "unconfirmed"},
+  {"play": [1, {"press": "Settings"}, 2, {"press": "Appearance"}, 2, {"unconfirm-writes": 1}, {"press": "Colour Scheme: Light"}, 1, "settle", 1, {"snapshot": "saved"}], "ends": 1,
+   "so": [
+    "any('Saved, but not confirmed on disk' in text and 'settings' in text and 'the script withheld the confirmation' in text for text in notices(saved))",
+    "'Saved, but not confirmed on disk' in said and 'settings' in said"]},
+  {"fresh": "refused"},
+  {"folder": "$(config + '/settings.json')"},
+  {"play": [1, {"app": {"Settings": "$(light)"}}, 1], "ends": 1, "so": ["'BattlePlan closed, but its last save failed' in said and 'settings' in said"]},
+  {"fresh": "after"},
+  {"play": [1, "hold-files", {"app": {"Settings": "$(light)"}}, 1, {"snapshot": "$(native(run + '/elsewhere'))"}, 1], "ends": 1,
+   "so": [
+    "read_json(config + '/settings.json').document.appearance.scheme == 'Light'"]}
+ ]
+}

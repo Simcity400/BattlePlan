@@ -1,0 +1,365 @@
+/// Which countries stand together in the air at an hour, and under which name a side goes on from hour to hour.
+namespace game.air
+
+@derive(Eq)
+pub struct Run { pub tag: str, pub first_hour: i32, pub last_hour: i32 }
+@derive(Eq)
+pub struct FactionHistory { pub first_hour: i32 = 0, pub members: Vec<Run> = [], pub leaders: Vec<Run> = [], pub incomplete: Vec<(i32, i32)> = [] }
+@derive(Eq)
+pub struct WarRun { pub first: str, pub second: str, pub first_hour: i32, pub last_hour: i32 }
+/// The hours in which a country held a tag.
+@derive(Copy, Eq)
+pub struct Identity { pub first_hour: i32, pub last_hour: i32, pub slot: u32, pub country_id: u32 }
+
+/// Everything about factions and wars that one recording holds, by stretches of hours. The hours of a country's
+/// identities ascend.
+pub struct Groups {
+    pub factions: std.BTreeMap<u64, FactionHistory>
+    pub wars: Vec<WarRun>
+    pub unobserved_factions: Vec<(i32, i32)>
+    pub unobserved_wars: Vec<(i32, i32)>
+    pub identities: std.BTreeMap<str, Vec<Identity>>
+}
+pub fn Groups.new() -> Groups { Groups { factions: std.BTreeMap.new(), wars: [], unobserved_factions: [], unobserved_wars: [], identities: std.BTreeMap.new() } }
+
+/// What earlier hours called the countries and factions, so that a side keeps its key.
+pub struct SideAnchors {
+    pub countries: std.BTreeMap<str, str>
+    pub factions: std.BTreeMap<u64, u64>
+    pub faction_hours: std.BTreeMap<u64, i32>
+    pub country_reads: std.BTreeMap<str, (str, i32)>
+    pub faction_reads: std.BTreeMap<u64, (str, i32)>
+}
+pub fn SideAnchors.new() -> SideAnchors {
+    SideAnchors { countries: std.BTreeMap.new(), factions: std.BTreeMap.new(), faction_hours: std.BTreeMap.new(), country_reads: std.BTreeMap.new(), faction_reads: std.BTreeMap.new() }
+}
+
+@derive(Eq)
+pub struct AssignedSide {
+    /// `f:` and a faction, `w:` and a country of a coalition without one, `c:` and a country alone.
+    pub key: str
+    pub faction: Option<u64>
+    /// The faction that more than half of the fighting members belong to.
+    pub colour_faction: Option<u64>
+    pub factions: Vec<u64>
+    pub leader: Option<str>
+    pub members: Vec<str>
+    /// Members that only fight beside the others.
+    pub co_belligerents: u64
+}
+pub fn AssignedSide.lone(side: AssignedSide) -> bool { side.factions.is_empty() && side.members.len() == 1 }
+
+/// A faction at one hour. `members` ascend.
+pub struct Faction { pub id: u64, pub leader: Option<str>, pub members: Vec<str> }
+
+/// The sides of an hour, or nothing when a country stands in two factions. `factions` ascend by id and `countries`,
+/// which are those that exist, by tag. A leader that is no member counts as none.
+pub fn roster(factions: [Faction], countries: [str], wars: [(str, str)]) -> Option<Vec<AssignedSide>> {
+    // Every tag is known by its place in one sorted list from here on.
+    let tags: Vec<str> = countries.to_vec()
+    for faction in factions { for member in faction.members { tags.push(member.clone()) } }
+    tags.sort()
+    tags.dedup()
+    let places: Map<str, u64> = Map.new()
+    for at in 0..tags.len() { places.insert(tags[at].clone(), at) }
+    let exists: Vec<bool> = Vec.filled(tags.len(), false)
+    for tag in countries { exists[places.get(tag) ?? 0] = true }
+
+    let member_of: Vec<Option<u64>> = Vec.filled(tags.len(), .None)
+    for at in 0..factions.len() {
+        for member in factions[at].members {
+            let place = places.get(member) ?? 0
+            if member_of[place] is .Some(_) { return .None }
+            member_of[place] = .Some(at)
+        }
+    }
+    let enemies = enemies_of(places, exists, wars)
+
+    // Factions that fight the same country stand on one side. `side_of` names each one's first faction.
+    let foes: Vec<Set<u64>> = [Set.new<u64>() for _ in 0..factions.len()]
+    let against: Vec<Vec<u64>> = [no_places() for _ in 0..tags.len()]
+    for place in 0..tags.len() {
+        let .Some(faction) = member_of[place] else { continue }
+        for enemy in enemies[place] {
+            if !against[enemy].contains(faction) { against[enemy].push(faction) }
+            if member_of[enemy] is .Some(other) && other != faction { let _ = foes[faction].insert(other) }
+        }
+    }
+    let groups = coalitions_of(move foes)
+    for allies in mut against {
+        allies.sort()
+        join_all(mut groups, allies)
+    }
+    let side_of: Vec<u64> = []
+    for at in 0..factions.len() {
+        let root = root_of(mut groups, at)
+        let first = at
+        for before in 0..at { if first == at && root_of(mut groups, before) == root { first = before } }
+        side_of.push(first)
+    }
+
+    let sides: Vec<Side> = []
+    for at in 0..factions.len() {
+        let members = [places.get(member) ?? 0 for member in factions[at].members]
+        if side_of[at] != at {
+            // The side of an earlier faction, which is already there.
+            for side in mut sides {
+                if side.faction == side_of[at] {
+                    side.members.append_copy(members)
+                    side.factions.push(at)
+                }
+            }
+            continue
+        }
+        let leader: Option<u64> = .None
+        if factions[at].leader is .Some(tag) && factions[at].members.contains(tag) { leader = places.get_cloned(tag) }
+        sides.push(Side { faction: at, factions: [at], leader, members, joined: 0 })
+    }
+    let unassigned = join_countries(mut sides, tags.len(), exists, member_of, side_of, enemies)
+
+    let out: Vec<AssignedSide> = []
+    for side in sides {
+        let leader: Option<str> = if side.leader is .Some(place) { .Some(tags[place].clone()) } else { .None }
+        out.push(AssignedSide {
+            key: "f:${factions[side.faction].id}", faction: .Some(factions[side.faction].id), colour_faction: colour(side.members, member_of, enemies, factions),
+            factions: [factions[at].id for at in side.factions], leader, members: [tags[place].clone() for place in side.members], co_belligerents: side.joined,
+        })
+    }
+    for members in independents(unassigned, enemies) {
+        let alone = members.len() == 1
+        let first = tags[members[0]].clone()
+        out.push(AssignedSide {
+            key: if alone { "c:$first" } else { "w:$first" }, faction: .None, colour_faction: colour(members, member_of, enemies, factions), factions: [],
+            leader: if alone { .Some(first) } else { .None }, members: [tags[place].clone() for place in members], co_belligerents: members.len() - 1,
+        })
+    }
+    .Some(out)
+}
+
+/// A side while it grows. Everything is a place: factions in their list, members among the tags.
+priv struct Side { faction: u64, factions: Vec<u64>, leader: Option<u64>, members: Vec<u64>, joined: u64 }
+priv fn no_places() -> Vec<u64> { [] }
+
+/// For each tag the countries it fights, ascending. A war counts only between two that exist.
+priv fn enemies_of(places: Map<str, u64>, exists: Vec<bool>, wars: [(str, str)]) -> Vec<Vec<u64>> {
+    let enemies: Vec<Vec<u64>> = [no_places() for _ in 0..exists.len()]
+    for war in wars {
+        let (first, second) = (places.get(war.0) ?? exists.len(), places.get(war.1) ?? exists.len())
+        if first == second || first == exists.len() || second == exists.len() || !exists[first] || !exists[second] { continue }
+        enemies[first].push(second)
+        enemies[second].push(first)
+    }
+    for list in mut enemies {
+        list.sort()
+        list.dedup()
+    }
+    enemies
+}
+
+/// Countries without a faction join the side that fights most of their enemies, unless it holds one of them. Answers
+/// those that found none.
+priv fn join_countries(mut sides: Vec<Side>, count: u64, exists: Vec<bool>, member_of: Vec<Option<u64>>, side_of: Vec<u64>, enemies: Vec<Vec<u64>>) -> Vec<u64> {
+    let place_of: Map<u64, u64> = Map.new()
+    for at in 0..sides.len() { place_of.insert(sides[at].faction, at) }
+    // For each country the sides that fight it, and those whose leader does.
+    let fought_by: Vec<Vec<u64>> = [no_places() for _ in 0..count]
+    let led_against: Vec<Vec<u64>> = [no_places() for _ in 0..count]
+    let holder: Vec<Option<u64>> = Vec.filled(count, .None)
+    for place in 0..count {
+        let .Some(faction) = member_of[place] else { continue }
+        let side = place_of.get(side_of[faction]) ?? 0
+        holder[place] = .Some(side)
+        for enemy in enemies[place] { if !fought_by[enemy].contains(side) { fought_by[enemy].push(side) } }
+    }
+    for at in 0..sides.len() { if sides[at].leader is .Some(leader) { for enemy in enemies[leader] { led_against[enemy].push(at) } } }
+
+    let unassigned: Vec<u64> = []
+    for place in 0..count {
+        if !exists[place] || member_of[place] is .Some(_) { continue }
+        let common: Vec<u64> = Vec.filled(sides.len(), 0)
+        let led: Vec<u64> = Vec.filled(sides.len(), 0)
+        let blocked: Vec<bool> = Vec.filled(sides.len(), false)
+        for enemy in enemies[place] {
+            for side in led_against[enemy] { led[side] += 1 }
+            if holder[enemy] is .Some(side) { blocked[side] = true }
+            for side in fought_by[enemy] { common[side] += 1 }
+        }
+        let best: Option<u64> = .None
+        for side in 0..sides.len() {
+            if common[side] == 0 || blocked[side] { continue }
+            if best is .Some(held) && (common[side] < common[held] || (common[side] == common[held] && led[side] <= led[held])) { continue }
+            best = .Some(side)
+        }
+        if best is .Some(side) {
+            sides[side].members.push(place)
+            sides[side].joined += 1
+            holder[place] = .Some(side)
+        } else {
+            unassigned.push(place)
+        }
+    }
+    unassigned
+}
+
+/// The countries that no faction stands with, those with a common enemy together.
+priv fn independents(countries: [u64], enemies: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let index: Map<u64, u64> = Map.new()
+    for at in 0..countries.len() { index.insert(countries[at], at) }
+    let foes: Vec<Set<u64>> = []
+    for country in countries {
+        let own: Set<u64> = Set.new()
+        for enemy in enemies[country] { if index.get_cloned(enemy) is .Some(at) { let _ = own.insert(at) } }
+        foes.push(own)
+    }
+    let groups = coalitions_of(move foes)
+    for list in enemies {
+        let allies: Vec<u64> = []
+        for country in list { if index.get_cloned(country) is .Some(at) { allies.push(at) } }
+        join_all(mut groups, allies)
+    }
+    let by_root: Vec<Vec<u64>> = [no_places() for _ in 0..countries.len()]
+    for at in 0..countries.len() {
+        let root = root_of(mut groups, at)
+        by_root[root].push(countries[at])
+    }
+    by_root.retain { members => !members.is_empty() }
+    by_root
+}
+
+/// The faction of more than half of the members that fight at all.
+priv fn colour(members: [u64], member_of: Vec<Option<u64>>, enemies: Vec<Vec<u64>>, factions: [Faction]) -> Option<u64> {
+    let fighting: u64 = 0
+    let counts: Vec<u64> = Vec.filled(factions.len(), 0)
+    for place in members {
+        if enemies[place].is_empty() { continue }
+        fighting += 1
+        if member_of[place] is .Some(faction) { counts[faction] += 1 }
+    }
+    for at in 0..counts.len() { if counts[at] > fighting / 2 { return .Some(factions[at].id) } }
+    .None
+}
+
+/// The same sides under the keys that earlier hours gave them, or nothing when a member held no tag then.
+pub fn keyed(groups: Groups, hour: i32, move sides: Vec<AssignedSide>, anchors: SideAnchors) -> Option<Vec<AssignedSide>> {
+    let keys: Vec<SideKey> = []
+    let present: Set<str> = Set.new()
+    for side in sides {
+        let members: Vec<str> = []
+        for tag in side.members {
+            let own = identity_key(groups, tag, hour)?
+            let _ = present.insert(own.clone())
+            members.push(own)
+        }
+        let own = if least(side.factions) is .Some(id) { "f:$id" } else if members.len() > 1 { "w:${members[0]}" } else { "c:${side.members[0]}" }
+        keys.push(SideKey { present: own, factions: side.factions.clone(), members })
+    }
+    let resolved = resolve_keys(keys, present, anchors)
+    for at in 0..sides.len() {
+        if faction_in(resolved[at]) is .Some(id) { sides[at].faction = .Some(id) }
+        sides[at].key = resolved[at].clone()
+    }
+    .Some(sides)
+}
+
+/// A side by the identities of its members: `slot:number`.
+priv struct SideKey { present: str, factions: Vec<u64>, members: Vec<str> }
+
+priv fn least(ids: Vec<u64>) -> Option<u64> {
+    let least: Option<u64> = .None
+    for id in ids { least = .Some(std.num.min(least ?? id, id)) }
+    least
+}
+/// The number behind `f:`.
+priv fn faction_in(key: str) -> Option<u64> {
+    if !key.starts_with("f:") { return .None }
+    .Some(std.num.parse_u64(key[2..]) catch { std.Malformed { .. } | std.Overflow {} => return .None })
+}
+/// Who held the tag at the hour.
+priv fn identity_key(groups: Groups, tag: str, hour: i32) -> Option<str> {
+    let .Some(runs) = groups.identities.get_view(tag) else { return .None }
+    for at in 0..runs.len() {
+        if runs[at].last_hour < hour { continue }
+        return if runs[at].first_hour <= hour { .Some("${runs[at].slot}:${runs[at].country_id}") } else { .None }
+    }
+    .None
+}
+
+/// The key that each side goes on under. Two sides that would share one are told apart by who held it first.
+priv fn resolve_keys(sides: [SideKey], countries: Set<str>, anchors: SideAnchors) -> Vec<str> {
+    // How many countries each anchor has had, and how many of them are still there.
+    let had: Map<str, u64> = Map.new()
+    let left: Map<str, u64> = Map.new()
+    anchors.countries.for_each { tag, anchor =>
+        had.insert(anchor.clone(), (had.get(anchor) ?? 0) + 1)
+        if countries.contains(tag) { left.insert(anchor.clone(), (left.get(anchor) ?? 0) + 1) }
+    }
+    let keys: Vec<str> = []
+    for side in sides {
+        if side.factions.len() > 1 && anchors.factions.get_cloned(least(side.factions) ?? 0) is .Some(anchor) {
+            keys.push("f:$anchor")
+            continue
+        }
+        let remnant = false
+        if side.factions.is_empty() && side.members.len() == 1 && anchors.countries.get_cloned(side.members[0]) is .Some(anchor) {
+            remnant = (had.get(anchor) ?? 0) > 1 && (left.get(anchor) ?? 0) == 1
+        }
+        let first: Option<str> = .None
+        if side.present.starts_with("w:") || remnant {
+            for member in side.members {
+                let .Some(anchor) = anchors.countries.get_cloned(member) else { continue }
+                if first is .None || (first is .Some(held) && anchor < held) { first = .Some(anchor) }
+            }
+        }
+        keys.push(if first is .Some(anchor) { "w:$anchor" } else { side.present.clone() })
+    }
+    let sharing: Map<str, Vec<u64>> = Map.new()
+    for at in 0..keys.len() { sharing.push_entry(keys[at].clone(), at) }
+    for at in 0..sharing.len() {
+        let places = sharing.values_view()[at].clone()
+        if places.len() < 2 { continue }
+        let key = sharing.keys_view()[at].clone()
+        let winner = places[0]
+        for place in places { if compare_claims(sides[place], sides[winner], key, anchors) is .Less { winner = place } }
+        for place in places { if place != winner { keys[place] = sides[place].present.clone() } }
+    }
+    keys
+}
+
+/// Whose claim to a key is the better one: who holds the anchor itself, then whose faction or country is the older one.
+priv fn compare_claims(a: SideKey, b: SideKey, key: str, anchors: SideAnchors) -> Ordering {
+    let (holds_a, holds_b) = (holds(a, key), holds(b, key))
+    if holds_a != holds_b { return if holds_a { .Less } else { .Greater } }
+    let by_faction = compare_known(oldest_faction(a, anchors), oldest_faction(b, anchors))
+    if !(by_faction is .Equal) { return by_faction }
+    let (first, second) = (oldest_country(a, anchors), oldest_country(b, anchors))
+    let by_country = compare_known(first, second)
+    if by_country is .Equal { a.present.cmp(b.present) } else { by_country }
+}
+priv fn holds(side: SideKey, key: str) -> bool {
+    if faction_in(key) is .Some(id) { return side.factions.contains(id) }
+    key.starts_with("w:") && side.members.contains(key[2..])
+}
+/// Nothing comes before something, as in Rust.
+priv fn compare_known<T: std.Ord>(a: Option<T>, b: Option<T>) -> Ordering {
+    match a {
+        .None => if b is .None { .Equal } else { .Less }
+        .Some(left) => if b is .Some(right) { std.Ord.cmp(left, right) } else { .Greater }
+    }
+}
+priv fn oldest_faction(side: SideKey, anchors: SideAnchors) -> Option<(i32, u64)> {
+    let oldest: Option<(i32, u64)> = .None
+    for id in side.factions {
+        let own = (anchors.faction_hours.get_cloned(id) ?? std.i32.MAX, id)
+        if oldest is .None || (oldest is .Some(held) && std.Ord.cmp(own, held) is .Less) { oldest = .Some(own) }
+    }
+    oldest
+}
+priv fn oldest_country(side: SideKey, anchors: SideAnchors) -> Option<(i32, str)> {
+    let oldest: Option<(i32, str)> = .None
+    for member in side.members {
+        let hour = if anchors.country_reads.get_cloned(member) is .Some(read) { read.1 } else { std.i32.MAX }
+        let own = (hour, member.clone())
+        if oldest is .None || (oldest is .Some(held) && std.Ord.cmp(own, held) is .Less) { oldest = .Some(own) }
+    }
+    oldest
+}

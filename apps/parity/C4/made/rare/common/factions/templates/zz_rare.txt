@@ -1,0 +1,5 @@
+zz_template = { name = { localization_key = FASCIST_FACTION_NAME ONE = GER TWO = { localization_key = zz_inner X = token:abc } THREE = "a|b" } icon = GFX_zz goals = { zz_goal_in = { name = zz } zz_plain_goal } }
+zz_token = { name = token:abc }
+zz_formatted = { name = "a|b" }
+zz_bound_token = { name = { localization_key = "token:abc" A = "token:abc" } }
+zz_bound_text = { name = { localization_key = political_power A = "token:abc" B = political_power } }

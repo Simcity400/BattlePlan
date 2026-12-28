@@ -1,0 +1,17 @@
+{
+ "about": "A battle of others under fog: what a stranger is told of it",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=off"],
+  ["app", "map", "--move", "3331,1726,500", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "markers"},
+  ["app", "click", "at:1263,586"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"}
+ ]
+}

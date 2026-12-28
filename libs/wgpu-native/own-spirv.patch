@@ -1,0 +1,85 @@
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index 679aafc..ad29343 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -642,7 +642,7 @@ typedef enum WGPUNativeFeature
+     // WGPUNativeFeature_RayHitVertexReturn = 0x00030033,
+     // WGPUNativeFeature_MeshShaderMultiview = 0x00030034,
+     // WGPUNativeFeature_ExtendedAccelerationStructureVertexFormats = 0x00030035,
+-    // WGPUNativeFeature_PassthroughShaders = 0x00030036,
++    WGPUNativeFeature_PassthroughShaders = 0x00030036,
+     /**
+      * Enables shader barycentric coordinates.
+      * 
+diff --git a/src/conv.rs b/src/conv.rs
+index dcd2e9a..adc0e63 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -1410,9 +1410,9 @@ pub fn features_to_native(features: wgt::Features) -> Vec<native::WGPUFeatureNam
+     // if features.contains(wgt::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS) {
+     //     temp.push(native::WGPUNativeFeature_ExtendedAccelerationStructureVertexFormats);
+     // }
+-    // if features.contains(wgt::Features::PASSTHROUGH_SHADERS) {
+-    //     temp.push(native::WGPUNativeFeature_PassthroughShaders);
+-    // }
++    if features.contains(wgt::Features::PASSTHROUGH_SHADERS) {
++        temp.push(native::WGPUNativeFeature_PassthroughShaders);
++    }
+     if features.contains(wgt::Features::SHADER_BARYCENTRICS) {
+         temp.push(native::WGPUNativeFeature_ShaderBarycentrics);
+     }
+@@ -1525,7 +1525,7 @@ pub fn map_feature(feature: native::WGPUFeatureName) -> Option<wgt::Features> {
+         // native::WGPUNativeFeature_RayHitVertexReturn => Some(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN),
+         // native::WGPUNativeFeature_MeshShaderMultiview => Some(Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW),
+         // native::WGPUNativeFeature_ExtendedAccelerationStructureVertexFormats => Some(Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS),
+-        // native::WGPUNativeFeature_PassthroughShaders => Some(Features::PASSTHROUGH_SHADERS),
++        native::WGPUNativeFeature_PassthroughShaders => Some(Features::PASSTHROUGH_SHADERS),
+         native::WGPUNativeFeature_ShaderBarycentrics => Some(Features::SHADER_BARYCENTRICS),
+         native::WGPUNativeFeature_SelectiveMultiview => Some(Features::SELECTIVE_MULTIVIEW),
+         // TODO: requires wgpu.h api change
+diff --git a/src/lib.rs b/src/lib.rs
+index 3167557..de84642 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4960,6 +4960,33 @@ pub unsafe extern "C" fn wgpuFaultFreeMembers(fault: native::WGPUFault) {
+     utils::drop_string_view(fault.message);
+ }
+ 
++/// The entry points that a SPIR-V module names. Nothing else of it is looked at.
++fn spirv_entry_points(words: &[u32]) -> Vec<wgt::PassthroughShaderEntryPoint<'static>> {
++    let mut found = Vec::new();
++    let mut at = 5;
++    while let Some(&first) = words.get(at) {
++        let count = (first >> 16) as usize;
++        if count == 0 {
++            break;
++        }
++        if first & 0xffff == 15 {
++            let name: Vec<u8> = words
++                .get(at + 3..at + count)
++                .unwrap_or_default()
++                .iter()
++                .flat_map(|word| word.to_le_bytes())
++                .take_while(|byte| *byte != 0)
++                .collect();
++            found.push(wgt::PassthroughShaderEntryPoint {
++                name: String::from_utf8_lossy(&name).into_owned().into(),
++                workgroup_size: (0, 0, 0),
++            });
++        }
++        at += count;
++    }
++    found
++}
++
+ // FIXME: wgpu has generic shader passthrough now, we should be doing something similar
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleSpirV(
+@@ -4981,6 +5008,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleSpirV(
+ 
+     let desc = wgc::pipeline::ShaderModuleDescriptorPassthrough {
+         label: desc_label.to_owned(),
++        entry_points: spirv_entry_points(&source).into(),
+         spirv: Some(source),
+         ..Default::default()
+     };

@@ -21,7 +21,6 @@ param(
     [switch]$StageOnly,
     [switch]$Force,
     [string]$RegisterScenario = '',
-    [string]$WorkerSampler = '',
     [int]$ExistingPid = 0
 )
 
@@ -49,7 +48,7 @@ if (-not $Manifest) {
     $Manifest = Join-Path $WorkRoot 'scenarios.json'
 }
 if (-not $BinaryDirectory) {
-    $BinaryDirectory = Join-Path $repoRoot 'target\release'
+    $BinaryDirectory = Join-Path $repoRoot 'build\release'
 }
 $recorderExe = Join-Path $BinaryDirectory 'battleplan-cli.exe'
 $smokeScript = Join-Path $repoRoot 'tools\smoke.ps1'
@@ -464,7 +463,7 @@ if ($StageOnly) {
 
 $resolvedGameExe = Resolve-GameExe $GameExe
 if (-not (Test-Path -LiteralPath $recorderExe -PathType Leaf)) {
-    throw "battleplan-cli.exe not found at $recorderExe. Build release binaries first: python tools/cargo.py build --release -p app-shell -p battleplan-cli -p recorder-app -p collector"
+    throw "battleplan-cli.exe not found at $recorderExe. Build the programs first, each with python tools/blood.py build: battleplan, cli, recorder and collector"
 }
 
 $scenarioLabel = if ($Scenario) { $Scenario } else { $saveStem }
@@ -719,9 +718,6 @@ function Read-JsonSafe([string]$Path) {
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
-        if ($WorkerSampler) {
-            $psi.EnvironmentVariables['BATTLEPLAN_WORKER_SAMPLER'] = $WorkerSampler
-        }
         $recProc = [Diagnostics.Process]::Start($psi)
         $recOutTask = $recProc.StandardOutput.ReadToEndAsync()
         $recErrTask = $recProc.StandardError.ReadToEndAsync()

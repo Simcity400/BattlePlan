@@ -1,0 +1,155 @@
+/// The colours on the card: a view that follows from hour to hour against one that fills every cell each time.
+namespace parity_m6
+
+fn with_card(bench: Bench, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = try with_fills(bench, mut card, on, hours, mut out)
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn load_fills(bench: Bench, card: wgpu.Card, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.modes.Fills needs { All } fails { Broken } {
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    map.modes.Fills.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+priv fn with_fills(bench: Bench, mut card: wgpu.Card, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let uploads = map.base.Uploads.new(card)
+    let read = try load_fills(bench, card, mut uploads, mut notes)
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    match move read {
+        .Ok(fills) => {
+            out.lines("notes", notes)
+            out.lines("ids", ["${fills.province_ids().size[0]} ${fills.province_ids().size[1]} ${fills.province_ids().is_packed}"])
+            let ring = wgpu.Ring.new()
+            let done = try views_told(bench, fills, mut card, mut ring, on, hours, mut out)
+            ring.close()
+            fills.release()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+        .Err(broken) => fail broken
+    }
+}
+
+priv fn views_told(bench: Bench, fills: map.modes.Fills, mut card: wgpu.Card, mut ring: wgpu.Ring, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    with_views(bench, fills, mut card, mut ring, on, hours, mut out) catch {
+        Broken { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+/// The view that follows, and the one that is filled anew.
+priv struct Views {
+    follows: map.modes.FillsView
+    anew: map.modes.FillsView
+    writes: map.base.Writes
+}
+
+priv fn with_views(bench: Bench, fills: map.modes.Fills, mut card: wgpu.Card, mut ring: wgpu.Ring, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken, wgpu.CardFault } {
+    let views = Views { follows: map.modes.FillsView.open(fills, card)?, anew: map.modes.FillsView.open(fills, card)?, writes: map.base.Writes {} }
+    let stripes = map.modes.StripesView.open(fills, card)?
+    let every: Vec<map.modes.MapMode> = [map.modes.MapMode.Stock(stock) for stock in map.modes.STOCKS]
+    let stage = Stage.of(bench.basis, on, every)
+    let folds = Folds.nothing()
+    let turn: u64 = 0
+    let wrong: u64 = 0
+    for at in hours {
+        stage.show(bench.basis, on, at)
+        let read = try folds.read(bench, fills.seas, stage)
+        if read is .Err(broken) {
+            out.lines("${at.run} ${at.hour} refused", [broken.why.clone()])
+            continue
+        }
+        // Three hours in one mode, then the next: both steps in time and changes of the mode are seen.
+        let stock = map.modes.STOCKS[turn / 3 % map.modes.STOCKS.len()]
+        let chosen = turn % 5 < 2
+        turn += 1
+        folds.paint(fills.modes, stage, stock, .None)?
+        folds.stripe(bench, fills.modes, stage, stock, chosen)?
+        let name = "${at.run} ${at.hour} ${stock.token()} $chosen"
+        let equal = views.picture(fills, folds, mut card, mut ring, name, turn, mut out)?
+        if !equal { wrong += 1 }
+        stripe_picture(fills, mut stripes, if stock == .StrategicNavy { folds.fleets.stripes } else { folds.stripes }, mut card, mut ring, name, turn, mut out)?
+    }
+    out.text.push_str("$turn pictures, $wrong differ\n")
+    stripes.release()
+    views.follows.release()
+    views.anew.release()
+    if wrong != 0 { fail Broken { why: "$wrong of $turn pictures differ" } }
+}
+
+priv fn send(mut card: wgpu.Card, mut ring: wgpu.Ring, move piece: wgpu.Piece, move encoder: wgpu.Encoder) -> wgpu.Sent needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    match move (try encoder.finish()) {
+        .Ok(commands) => ring.send_one(mut card, move piece, move commands)?
+        .Err(fault) => {
+            ring.give_back(move piece)
+            fail fault
+        }
+    }
+}
+
+/// Fills both views and compares their pictures. Every seventh is prepared once in vain, as when a frame fails.
+priv fn Views.picture(mut views: Views, fills: map.modes.Fills, folds: Folds, mut card: wgpu.Card, mut ring: wgpu.Ring, name: str, turn: u64, mut out: Out) -> bool needs { All } fails { wgpu.CardFault } {
+    if turn % 7 == 6 {
+        let _ = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+        views.writes.forget()
+        views.follows.lost()
+    }
+    let changed = views.follows.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+    views.anew.refill()
+    let _ = views.anew.prepare(fills, folds.painting, folds.fleets.seas, card, mut views.writes)?
+    let piece = ring.take(card, views.writes.size())?
+    let encoder = card.encoder()
+    views.writes.record(mut piece, mut encoder)
+    views.follows.run(fills, mut encoder)
+    views.anew.run(fills, mut encoder)
+    let _ = send(mut card, mut ring, move piece, move encoder)?
+    let first = read_views(views.follows, mut card)?
+    let second = read_views(views.anew, mut card)?
+    let (cells, all) = views.follows.marked()
+    let lines: Vec<str> = ["pulses ${views.follows.pulses()} anew $changed cells $cells of $all"]
+    let equal = first.0 == second.0 && first.1 == second.1
+    if !equal { lines.push("DIFFERS") }
+    out.lines(name, lines)
+    out.sum("$name colours", first.0)
+    out.sum("$name effects", first.1)
+    equal
+}
+
+priv fn read_views(own: map.modes.FillsView, mut card: wgpu.Card) -> (Vec<u8>, Vec<u8>) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (colors, effects) = (own.colors, own.effects)
+    (card.read_texture(colors.texture, .Rgba8Unorm, colors.size.width, colors.size.height)?, card.read_texture(effects.texture, .Rgba8Unorm, effects.size.width, effects.size.height)?)
+}
+
+priv fn stripe_picture(fills: map.modes.Fills, mut shown: map.modes.StripesView, stripes: map.modes.Stripes, mut card: wgpu.Card, mut ring: wgpu.Ring, name: str, turn: u64, mut out: Out) needs { All } fails { wgpu.CardFault } {
+    let writes = map.base.Writes {}
+    if turn % 7 == 6 {
+        shown.prepare(fills, stripes, mut writes)
+        writes.forget()
+        shown.lost()
+    }
+    shown.prepare(fills, stripes, mut writes)
+    let piece = ring.take(card, writes.size())?
+    let encoder = card.encoder()
+    writes.record(mut piece, mut encoder)
+    shown.run(fills, mut encoder)
+    let _ = send(mut card, mut ring, move piece, move encoder)?
+    let picture = shown.picture
+    out.sum("$name stripes", card.read_texture(picture.texture, .Rgba8Unorm, picture.size.width, picture.size.height)?)
+}
+
+/// A sum over a picture.
+@overflow(wrap)
+fn Out.sum(mut out: Out, name: str, bytes: [u8]) {
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    for at in 0..bytes.len() / 8 {
+        sum = (sum ^ std.bytes.load_u64_le(bytes, at * 8)) * 0x100_0000_01b3
+        sum = sum ^ sum >> 32
+    }
+    out.text.push_str("$name: ${bytes.len()} ${std.text.fmt_hex_u64(sum, 16)}\n")
+}

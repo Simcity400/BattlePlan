@@ -1,0 +1,568 @@
+/// The menus of the bars that are about what the bars show: what a recording was made with, its countries and branches, how a page is saved, the map's tools and
+/// settings, and the notices. The others (`Speed`, `Date`, `Page`, `Icon`, `Recording`) are `app.menus.Menus`, which is used in the same way.
+///
+///     // after `Surfaces.hear`, in the turn of `Bars.hear`
+///     .Toggle { menu, opener, anchor } => if !menus.toggle(mut surfaces, menu, opener, anchor, app) { let _ = surfaces.toggle(menu.key(), .Some(opener), .None) }
+///     bar_menus.hear(mut surfaces, given, mut wishes)
+///     // between `Surfaces.begin` and `finish`, after `Bars.show`; before `Menus.show`, whose notices make room for the box of failed saves
+///     bar_menus.show(mut surfaces, given, look)
+///
+/// A menu whose button is gone closes. One that is open and rests costs a comparison of what it is made of, some 1 us; it is built only when that is another, or when it
+/// opens. Nothing is open: 0.3 us.
+namespace app.bars
+
+const MODS: str = "Mods"
+const SHOW_ALL: str = "Show All"
+const GAME_UNVERIFIED: str = "Game Version Unverified"
+const RECORDING_DAMAGE: str = "Recording Damage"
+const MAP_ONLY: str = "Map and Battles Only"
+const NOT_KNOWN: str = "Not recorded"
+
+/// A country of the list: `entry` as `app.menus.Entry.country` makes it. Whether it is the chosen one is worked out here.
+pub struct CountryChoice { pub slot: u32, pub entry: app.menus.Entry }
+/// What they are shown for. `recorded` and `country`: those of `Given`. `countries`: all at the hour that is shown. `game`: what the game's own settings say of the map.
+pub struct MenuGiven {
+    pub app: view settings.app.App
+    pub bars: view Bars
+    pub game: view app.pages.GameSettings
+    pub recorded: Option<view Recorded> = .None
+    pub country: Option<view HeadCountry> = .None
+    pub countries: [CountryChoice]
+    pub is_countries_pending: bool = false
+    pub countries_failed: Option<view str> = .None
+}
+/// What was pressed in a box that says something: its button, the way to its details, or the cross.
+@derive(Copy, Eq)
+enum BoxPress { Button, Details, Dismiss }
+@derive(Eq)
+enum MenuAct { ShowAll, Branch { id: u64, is_shown: bool }, Seek(i32), Join { segment: str, parent: Option<str> }, Save(settings.pages.SaveAs), Tool(draw.acts.MapTool), Aircraft, MapPage, Notice { at: u64, press: BoxPress } }
+/// What they remember. `made_of`: what `notices` and `saves` were made of. `is_all_shown`: somebody wanted to see everything that a recording does not hold, which
+/// then counts for every recording.
+pub struct BarMenus {
+    priv is_all_shown: bool = false
+    priv acts: app.menus.Acts<MenuAct>
+    priv entries: Vec<app.menus.Entry>
+    priv entries_of: u64
+    priv notices: Vec<NoticeLine>
+    priv saves: Vec<FailedSave>
+    priv saves_acts: app.menus.Acts<(u64, BoxPress)>
+    priv made_of: Option<u64>
+}
+pub fn BarMenus.new() -> BarMenus { BarMenus { acts: app.menus.Acts.new<MenuAct>(), entries: [], entries_of: 0, notices: [], saves: [], saves_acts: app.menus.Acts.new<(u64, BoxPress)>(), made_of: .None } }
+/// The box over the page that says that something could not be saved.
+fn saves_key() -> draw.marks.Key { draw.marks.Key.of("failed saves") }
+
+/// Takes what was done in them.
+pub fn BarMenus.hear(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, mut wishes: Vec<Wish>) {
+    for menu in [BarMenu.Details, BarMenu.Branches, BarMenu.SaveOptions, BarMenu.MoreTools, BarMenu.MapSettings, BarMenu.Notices] {
+        let key = menu.key()
+        for one in s.heard(key) {
+            let act: Option<MenuAct> = if menus.acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+            if act is .Some(what) { if one is .Pressed { .. } { menus.carry_out(what, key, mut s, given, mut wishes) } } else if menu is .MapSettings {
+                let event = app.pages.map_event(key, one, app.pages.MapChosen.of(given.app, given.game))
+                if event is .Some(own) { wishes.push(app_wish(own)) }
+            }
+        }
+    }
+    menus.hear_countries(mut s, given, mut wishes)
+    for one in s.heard(saves_key()) {
+        let found: Option<(u64, BoxPress)> = if menus.saves_acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+        let .Some(own) = found else { continue }
+        if own.0 >= menus.saves.len() { continue }
+        let save: view FailedSave = menus.saves[own.0]
+        if own.1 is .Button { wishes.push(app_wish(save.retry.clone())) } else if FailureDetail.of(save.box) is .Some(detail) { wishes.push(.ShowDetail(detail)) }
+    }
+}
+fn BarMenus.carry_out(mut menus: BarMenus, what: MenuAct, key: draw.marks.Key, mut s: app.menus.Surfaces, given: MenuGiven, mut wishes: Vec<Wish>) {
+    let shown = given.app.campaigns().shown_role()
+    match what {
+        .ShowAll => { menus.is_all_shown = true; return }
+        .Branch { id, is_shown } => if !is_shown && shown is .Some(role) { wishes.push(app_wish(.Campaign(role, .ChooseBranch(id)))) }
+        .Seek(hour) => wishes.push(.Playback(.Seek(hour)))
+        .Join { segment, parent } => if shown is .Some(role) { wishes.push(app_wish(.ChooseJoin(settings.app.JoinChosen { role, segment: segment.clone(), parent: parent.clone() }))) }
+        .Save(how) => wishes.push(app_wish(.Pages(.Save(how))))
+        .Tool(tool) => {
+            // The settings of the map take the place of this menu, on the same button.
+            if tool is .Settings { return s.open(BarMenu.MapSettings.key(), .Some(draw.acts.BarAct.More.key()), .None) }
+            run_tool(tool, given.app, .Page, mut wishes)
+            if tool is .Mute { return }
+        }
+        .Aircraft => wishes.push(.ToggleAircraft)
+        .MapPage => wishes.push(app_wish(.Go(.Settings(.Map(.Graphics)))))
+        .Notice { at, press } => { if !menus.press_notice(at, press, mut wishes) { return } }
+    }
+    s.close(key)
+}
+/// Whether the list goes with it: that was the last one.
+fn BarMenus.press_notice(menus: BarMenus, at: u64, press: BoxPress, mut wishes: Vec<Wish>) -> bool {
+    if at >= menus.notices.len() { return false }
+    let line: view NoticeLine = menus.notices[at]
+    if press is .Details {
+        if FailureDetail.of(line.status) is .Some(detail) { wishes.push(.ShowDetail(detail)) }
+        return false
+    }
+    let event: Option<settings.app.AppEvent> = if press is .Button { line.act.clone() } else { line.dismiss.clone() }
+    let .Some(own) = event else { return false }
+    wishes.push(app_wish(own))
+    menus.notices.len() == 1
+}
+fn BarMenus.hear_countries(menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, mut wishes: Vec<Wish>) {
+    let key = BarMenu.Country.key()
+    for one in s.heard(key) {
+        let .Picked { what, .. } = one else { continue }
+        match what {
+            .Nothing => continue
+            .Choose(tag) => {
+                let place = given.countries.find_index { own => own.entry.key == tag }
+                if place is .Some(at) && given.app.campaigns().shown_role() is .Some(role) { wishes.push(app_wish(.Header(role, .Pick(settings.campaigns.Pick { tag: tag.clone(), slot: given.countries[at].slot })))) }
+            }
+            .Again => wishes.push(.RetryCountries)
+            .Details(detail) => wishes.push(.ShowDetail(detail.clone()))
+        }
+        s.close(key)
+    }
+}
+
+/// Says those that are open, and the box of saves that failed.
+pub fn BarMenus.show(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    if menus.made_of != .Some(given.app.changes()) {
+        menus.made_of = .Some(given.app.changes())
+        menus.notices = notice_lines(given.app)
+        menus.saves = failed_saves(given.app)
+    }
+    menus.show_details(mut s, given, look)
+    menus.show_countries(mut s, given, look)
+    menus.show_branches(mut s, given, look)
+    menus.show_save_options(mut s, given, look)
+    menus.show_more(mut s, given, look)
+    menus.show_map_settings(mut s, given, look)
+    menus.show_notices(mut s, given, look)
+    menus.show_saves(mut s, given, look)
+}
+/// The one that the map's own window has: the settings of the map.
+pub fn BarMenus.show_on_map(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } { menus.show_map_settings(mut s, given, look) }
+/// How a menu hangs on its button; nothing while it is closed, and when the button is gone, which closes it.
+fn hung(mut s: app.menus.Surfaces, given: MenuGiven, menu: BarMenu, act: draw.acts.BarAct, look: Look) -> Option<app.menus.Popover> {
+    let key = menu.key()
+    if !s.is_open(key) { return .None }
+    let place = given.bars.place_of(act)
+    let .Some(rect) = place else {
+        s.close(key)
+        return .None
+    }
+    .Some(app.menus.Popover { label: menu.title(), anchor: ui.popup.Anchor { rect }, align: given.bars.align_of(menu), padding: .Some(look.c().widget_menu_pad) })
+}
+/// The padding of a row, around a box with something else in it.
+fn padded(m: app.menus.Menu, style: ui.flex.Style) -> ui.flex.Style { ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..style } }
+
+// What a recording was made with.
+
+/// A line of it. `hover`: more of it, as its tip. `names`: a second line below. `is_one_line`: cut where there is no room.
+@derive(Eq)
+struct WithRow { label: str, value: str, hover: Option<str> = .None, names: Option<str> = .None, is_one_line: bool = false }
+/// What a screen reader hears of it: `Mods: Road to 56, Better Mechanics`.
+fn WithRow.said(row: WithRow) -> str {
+    if row.names is .Some(_) { if row.hover is .Some(all) { return "${row.label}: ${all.replace("\n", ", ")}" } }
+    "${row.label}: ${row.value}"
+}
+fn recorded_rows(with: Recorded, most: u64) -> Vec<WithRow> {
+    let rows: Vec<WithRow> = [
+        WithRow { label: "Game", value: with.game_version.clone() }
+        WithRow { label: "Format", value: if with.format is .Some(format) { "$format" } else { NOT_KNOWN }, hover: .Some("Every recording opens in every later version") }
+        WithRow { label: "Recorder", value: with.recorder.clone() ?? NOT_KNOWN, hover: .Some("The BattlePlan Recorder build that wrote this recording") }
+    ]
+    if with.mods.len() == 1 { rows.push(WithRow { label: MODS, value: with.mods[0].clone(), hover: .Some(with.mods[0].clone()), is_one_line: true }) }
+    if with.mods.len() > 1 { rows.push(WithRow { label: MODS, value: "${with.mods.len()}", hover: .Some(std.text.join(with.mods, "\n")), names: .Some(std.text.join(shown_names(with.mods, most), ", ")) }) }
+    if !with.dlc.is_empty() { rows.push(WithRow { label: "DLC", value: "${with.dlc.len()}", hover: .Some(std.text.join(with.dlc, "\n")) }) }
+    rows.push(WithRow { label: BRANCHES, value: "${with.histories}" })
+    rows
+}
+/// What there is to know about a recording, under a title for each kind, each line once.
+fn detail_groups(notices: [settings.campaigns.Notice]) -> Vec<(str, Vec<str>)> {
+    let groups: Vec<(str, Vec<str>)> = []
+    for notice in notices {
+        match notice {
+            .UnrecognisedBuild(own) => add_to_group(mut groups, GAME_UNVERIFIED, own.version.clone())
+            .Damaged(own) => add_to_group(mut groups, RECORDING_DAMAGE, "${own.parts} · ${own.detail}")
+            .Partial(own) => add_to_group(mut groups, "Partial Recording", own.detail.clone())
+            .MapOnly(own) => add_to_group(mut groups, MAP_ONLY, own.omits.clone())
+            .Mods(own) => add_to_group(mut groups, MODS, own.detail.clone())
+            .ArtMissing(own) => add_to_group(mut groups, "Art", own.detail.clone())
+            .Analytics(own) => add_to_group(mut groups, ANALYTICS, own.detail.clone())
+            .Uncertain(own) => add_to_group(mut groups, UNCERTAIN_HOURS, own.detail.clone())
+            .EventLoss(_) => {}
+        }
+    }
+    groups
+}
+fn add_to_group(mut groups: Vec<(str, Vec<str>)>, title: str, move line: str) {
+    for at in 0..groups.len() {
+        if groups[at].0 != title { continue }
+        if !groups[at].1.contains(line) { groups[at].1.push(line) }
+        return
+    }
+    groups.push((title.clone(), [line]))
+}
+/// Why data is not in a recording, in words of the app where the cause is known.
+fn unheld_reason(group: game.values.unheld.Group) -> str {
+    let .Some(cause) = group.cause else {
+        let end = group.reason.len()
+        while end > 0 && group.reason.byte(end - 1) == '.' { end -= 1 }
+        return "${group.reason[..end]}"
+    }
+    match cause {
+        .Mod { name } => "$name changes how ${if group.data.len() == 1 { "this is" } else { "these are" }} stored"
+        .Dlc { name } => "Requires $name"
+        .GameBuild { version } => "$GAME_UNVERIFIED · $version"
+        .Damage => RECORDING_DAMAGE
+        .CaptureMode => MAP_ONLY
+        .OlderFormat | .FormatChanged => "Older recording"
+    }
+}
+fn unheld_names(group: game.values.unheld.Group, most: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for own in group.data { names.push(if own.first_hour is .Some(hour) { "${own.data} · ${value.date.format_date_time(hour)}" } else { own.data.clone() }) }
+    shown_names(names, most)
+}
+/// From the first day of all branches to the last one: `1 Jan 1936 – 3 Sep 1939`.
+fn whole_extent(branches: [settings.campaigns.Branch]) -> Option<game.time.Extent> {
+    if branches.is_empty() { return .None }
+    let all = branches[0].extent
+    for branch in branches { all = game.time.Extent { first: std.num.min(all.first, branch.extent.first), last: std.num.max(all.last, branch.extent.last) } }
+    .Some(all)
+}
+fn span_text(extent: game.time.Extent) -> str { "${value.date.format_day(extent.first)} – ${value.date.format_day(extent.last)}" }
+fn BarMenus.show_details(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .Details, .Campaign, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.Details.key()
+    let d = draw.marks.Digest.new()
+    d.u64(given.bars.modelled.bits)
+    d.u8(if menus.is_all_shown { 1 } else { 0 })
+    if given.recorded is .Some(with) {
+        d.text(with.game_version)
+        d.text(with.recorder ?? "")
+        d.u32(with.format ?? std.u32.MAX)
+        for count in [with.mods.len(), with.dlc.len(), with.histories, with.unheld.len()] { d.u64(count) }
+    }
+    s.menu(key, app.menus.Popover { width: .Some(look.c().recording_details_width), ..own }, d.stamp()) { mut m =>
+        menus.acts.clear()
+        m.scroll(key.child("scroll"), m.kit.c.picker_height, { mut m => menus.details(mut m, key, given) })
+    }
+}
+fn BarMenus.details(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, given: MenuGiven) needs { draw.text.Measure } {
+    let most = m.kit.c.recording_details_names_count.to_u64()
+    let head = if given.bars.model.campaign.is_empty() { "" } else { given.bars.model.campaign[0].title.clone() }
+    let shown = given.app.campaigns().shown()
+    m.boxed(padded(m, ui.flex.row(m.kit.menu.gap))) { mut m =>
+        if given.bars.campaign_flag() is .Some(flag) { m.art(flag, m.kit.c.side_campaign_flag_width, m.kit.c.side_campaign_flag_height, m.kit.tokens.radius.get(.Mark)) } else { m.icon(.Flag, m.kit.menu.icon, m.kit.c.overlay_quiet_ink) }
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.wrapped(head, .BodyStrong, m.kit.c.overlay_ink)
+            if shown is .Some(own) { if whole_extent(own.recording.branches) is .Some(extent) { m.wrapped(span_text(extent), .Label, m.kit.c.overlay_quiet_ink) } }
+        }
+    }
+    m.rule()
+    if given.recorded is .Some(with) {
+        m.caption("Recorded With")
+        for row in recorded_rows(with, most) { with_row(mut m, key.child(("recorded with", row.label.clone())), row) }
+    }
+    m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+        if shown is .Some(own) {
+            for group in detail_groups(own.recording.notices) {
+                m.wrapped("${group.0} · ${group.1.len()}", .BodyStrong, m.kit.c.row_ink)
+                for line in group.1 { m.wrapped(line, .Body, m.kit.c.quiet_ink) }
+            }
+        }
+        if given.recorded is .Some(with) { menus.unheld(mut m, key, with.unheld, most) }
+    }
+}
+fn with_row(mut m: app.menus.Menu, key: draw.marks.Key, row: WithRow) needs { draw.text.Measure } {
+    let tip: Option<app.menus.Tip> = if row.hover is .Some(more) { .Some(app.menus.Tip { text: more.clone() }) } else { .None }
+    let hit = app.menus.Hit { said: ui.spoken.words(.Label, row.said()), sense: ui.route.Sense.HOVER, tip }
+    let _ = m.hit(key, hit, padded(m, ui.flex.column(0.0))) { mut m =>
+        m.row(m.kit.menu.gap) { mut m =>
+            let ink = m.kit.c.overlay_ink
+            m.text(row.label, .Body, m.kit.c.overlay_quiet_ink)
+            m.filler()
+            m.lines(row.value, .Body, ink, .Wrapped(if row.is_one_line { 1 } else { std.u32.MAX }), ink)
+        }
+        if row.names is .Some(names) {
+            let quiet = m.kit.c.overlay_quiet_ink
+            m.lines(names, .Label, quiet, .Wrapped(m.kit.c.recording_details_names_lines_count), quiet)
+        }
+    }
+}
+/// What the recording does not hold, and why. The first few reasons, until all of them are asked for.
+fn BarMenus.unheld(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, groups: [game.values.unheld.Group], most: u64) needs { draw.text.Measure } {
+    if groups.is_empty() { return }
+    m.wrapped("${value.missing.NOT_RECORDED} · ${groups.len()}", .BodyStrong, m.kit.c.row_ink)
+    let count = if menus.is_all_shown { groups.len() } else { std.num.min(groups.len(), most) }
+    for group in groups[..count] {
+        for name in unheld_names(group, most) { m.wrapped(name, .Body, m.kit.c.row_ink) }
+        m.wrapped(unheld_reason(group), .Label, m.kit.c.quiet_ink)
+    }
+    if count < groups.len() { menus.acts.on(m.link(key.child("all"), "$SHOW_ALL · ${groups.len()}"), .ShowAll) }
+}
+
+// The countries.
+
+fn BarMenus.show_countries(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .Country, .Country, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.Country.key()
+    let (gone, chosen, slot): (Vec<str>, str, Option<u32>) = ([], "", .None)
+    if given.country is .Some(country) { if country.is_gone { gone.push(country.tag.clone()) } else {
+        chosen = country.tag.clone()
+        slot = country.slot
+    } }
+    let d = draw.marks.Digest.new()
+    d.text(chosen)
+    d.u32(slot ?? std.u32.MAX)
+    for one in given.countries {
+        d.u32(one.slot)
+        d.text(one.entry.key)
+        d.text(one.entry.said)
+        if one.entry.art is .Some(art) { d.text(art.handle) }
+    }
+    let now = d.finish()
+    if menus.entries_of != now {
+        menus.entries_of = now
+        menus.entries = [app.menus.Entry { is_chosen: slot == .Some(one.slot) && one.entry.key == chosen, ..one.entry.clone() } for one in given.countries]
+    }
+    let failed: Option<str> = if given.countries_failed is .Some(why) { .Some(why.to_owned()) } else { .None }
+    // Its rows are those of a menu; only the edge around them is that of the pickers of the pages.
+    let (row_height, edge) = (draw.controls.menu_size(look.c(), .Menu).picker_row_height, draw.controls.menu_size(look.c(), .Regular).picker_pad)
+    let picker = app.menus.Picker { gone: gone.clone(), ..app.menus.Picker.of_countries(row_height * look.c().picker_shown_rows_count.to_f32(), given.is_countries_pending && given.countries.is_empty(), failed.clone()) }
+    let stamp = draw.marks.Stamp.of((now, given.is_countries_pending, failed, std.text.join(gone, " ")))
+    s.menu(key, app.menus.Popover { width: .Some(look.c().country_menu_width), padding: .Some(edge), ..own }, stamp, { mut m => { let _ = m.picker(key.child("list"), picker, menus.entries) } })
+}
+
+// The branches.
+
+/// From when to when a branch goes, and where its choice leads to if that is another day than its last: `1 Jan 1936 – 3 Sep 1939  →  1 Mar 1938`.
+fn history_span(extent: game.time.Extent, destination: Option<i32>) -> str {
+    let span = span_text(extent)
+    let .Some(hour) = destination else { return span }
+    let day = value.date.format_day(hour)
+    if day == value.date.format_day(extent.last) { span } else { "$span  →  $day" }
+}
+/// Whether there is something to be said of where a play goes on, and whether the user can say it.
+fn has_note(join: settings.campaigns.Join) -> bool { !(join.evidence is .Confirmed) }
+fn can_choose(join: settings.campaigns.Join) -> bool { join.choices.len() > 1 || join.evidence is .Chosen }
+fn branch_key(key: draw.marks.Key, id: u64) -> draw.marks.Key { key.child(("branch", id)) }
+fn BarMenus.show_branches(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .Branches, .History, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.Branches.key()
+    let .Some(shown) = given.app.campaigns().shown() else { return s.close(key) }
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    // Where a choice leads to depends on the hour that is shown.
+    for branch in shown.recording.branches { d.u32((given.app.history_destination(branch) ?? 0).to_u32()) }
+    let is_new = false
+    s.menu(key, own, d.stamp()) { mut m =>
+        is_new = m.is_new()
+        menus.acts.clear()
+        m.walk({ mut m => menus.branches(mut m, key, given.app, shown.recording.branches, shown.branch) })
+    }
+    if is_new { s.reveal(key, branch_key(key, shown.branch.id), .Middle) }
+}
+fn BarMenus.branches(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, state: settings.app.App, branches: [settings.campaigns.Branch], current: settings.campaigns.Branch) needs { draw.text.Measure } {
+    let all = whole_extent(branches) ?? current.extent
+    let labels = history_labels(branches)
+    m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap)), { mut m => m.group(BRANCHES) })
+    let height = m.kit.c.history_row_height
+    let most = height * m.kit.c.picker_shown_rows_count.to_f32()
+    // Where they scroll, the rail stands beside them.
+    let rail: f32 = if branches.len().to_f32() * height > most { m.kit.frame.rail_width + m.kit.frame.rail_gap } else { 0.0 }
+    let padding = ui.flex.Edges { left: 0.0f32, right: rail, top: 0.0f32, bottom: 0.0f32 }
+    m.scroll(key.child("branches"), most) { mut m => m.boxed(ui.flex.Style { padding, ..ui.flex.column(0.0) }) { mut m =>
+        for at in 0..branches.len() {
+            let branch: view settings.campaigns.Branch = branches[at]
+            let is_shown = branch.id == current.id
+            let span = history_span(branch.extent, state.history_destination(branch))
+            let said = ui.spoken.button(labels[at], .Open)
+            said.selected = .Some(is_shown)
+            said.description = span.clone()
+            let style = ui.flex.Style { height: .Px(height), padding: ui.flex.sides(m.kit.menu.pad_x, 0.0), ..ui.flex.row(m.kit.space(.Lg)) }
+            let row = m.menu_row(branch_key(key, branch.id), app.menus.RowState { said, is_chosen: is_shown, has_check: true }, style) { mut m =>
+                m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                    m.label(labels[at], draw.controls.row_font(is_shown), m.kit.c.row_ink)
+                    m.text(span, .Label, m.kit.c.quiet_ink)
+                }
+                m.boxed(ui.flex.fixed(m.kit.c.history_track_width, height), { mut m => history_track(mut m, branch, all) })
+            }
+            if is_shown { m.wants_keys(row) }
+            menus.acts.on(row, .Branch { id: branch.id, is_shown })
+        }
+    } }
+    history_years(mut m, all)
+    if current.fork is .Some(hour) { if hour >= current.extent.first && hour <= current.extent.last { menus.acts.on(m.item(key.child("jump to divergence"), app.menus.Item { label: "Jump To Divergence" }), .Seek(hour)) } }
+    for at in 0..current.joins.len() { if has_note(current.joins[at]) { menus.join_note(mut m, key.child(("join", at)), current.joins[at]) } }
+}
+/// Where a play goes on from another, and the plays it could go on from.
+fn BarMenus.join_note(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, join: settings.campaigns.Join) needs { draw.text.Measure } {
+    let at = value.date.format_date_time(join.at)
+    let has_choice = can_choose(join)
+    m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+        m.wrapped(if join.evidence is .Unrecorded { "$at · ${value.missing.RECORDING_GAP}" } else { at }, .Body, m.kit.c.quiet_ink)
+        if has_choice { m.wrapped("Goes on from", .Body, m.kit.c.quiet_ink) }
+    }
+    if !has_choice { return }
+    for k in 0..join.choices.len() {
+        let choice: view settings.campaigns.JoinChoice = join.choices[k]
+        let label = "Play of ${value.date.format_date_time(choice.extent.first)} – ${value.date.format_date_time(choice.extent.last)}"
+        menus.acts.on(m.choice(key.child(("choice", k)), label, join.parent == choice.segment), .Join { segment: join.segment.clone(), parent: .Some(choice.segment.clone()) })
+    }
+    if join.evidence is .Chosen { menus.acts.on(m.choice(key.child("as recorded"), "As the recording decides", false), .Join { segment: join.segment.clone(), parent: .None }) }
+}
+/// Where an hour stands in all of them, from 0 to 1.
+fn hour_share(hour: i32, all: game.time.Extent) -> f32 { ((hour.to_i64() - all.first.to_i64()).to_f64() / std.num.max(all.last.to_i64() - all.first.to_i64(), 1).to_f64()).to_f32() }
+/// A branch as a bar on the time of all: thin as far as it is the same as the main one, with a dot where it leaves that.
+fn history_track(mut m: app.menus.Menu, branch: settings.campaigns.Branch, all: game.time.Extent) {
+    let (thin, thick, dot, width) = (m.kit.c.history_track_thin, m.kit.c.history_track_thick, m.kit.c.line_load_dot_size, m.kit.c.history_track_width)
+    let (shared, main, own, mark) = (m.kit.c.history_shared_band, m.kit.c.history_main_band, m.kit.c.history_own_band, m.kit.c.history_fork_band)
+    let fork = branch.fork ?? branch.extent.first
+    let none = ui.flex.Style {}
+    if !branch.main && fork > all.first { m.add(none, .Span { from: 0.0, to: hour_share(fork, all), height: thin, role: shared, is_round: true }) }
+    m.add(none, .Span { from: hour_share(if branch.main { branch.extent.first } else { fork }, all), to: hour_share(branch.extent.last, all), height: thick, role: if branch.main { main } else { own }, is_round: true })
+    if !branch.main && branch.fork is .Some(_) {
+        let (middle, reach) = (hour_share(fork, all), dot / width * 0.5)
+        m.add(none, .Span { from: middle - reach, to: middle + reach, height: dot, role: mark, is_round: true })
+    }
+}
+/// The years below the bars, as many as have room.
+fn history_years(mut m: app.menus.Menu, all: game.time.Extent) needs { draw.text.Measure } {
+    let (first, last) = (game.time.game_date(all.first), game.time.game_date(all.last))
+    let .Some(from) = first else { return }
+    let .Some(to) = last else { return }
+    if from.year == to.year { return }
+    let width = m.kit.c.history_track_width
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+        m.filler()
+        m.boxed(ui.flex.Style { width: .Px(width), height: .Px(m.kit.c.history_years_height), ..ui.flex.row(0.0) }) { mut m =>
+            let end: f32 = 0.0
+            for year in from.year + 1..to.year + 1 {
+                let start = game.time.first_hour_of_month(year, 1)
+                let .Some(hour) = start else { continue }
+                let text: str = "$year"
+                let wide = m.width(text, .Label)
+                let left = (hour_share(hour, all) * width - wide * 0.5).clamp(0.0, (width - wide).max(0.0))
+                if end > 0.0 && left < end + m.kit.menu.gap { continue }
+                m.space_x(left - end)
+                m.text(text, .Label, m.kit.c.quiet_ink)
+                end = left + wide
+            }
+        }
+        m.space_x(m.kit.menu.icon)
+    }
+}
+
+// How a page is saved.
+
+fn BarMenus.show_save_options(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .SaveOptions, .DoneMenu, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.SaveOptions.key()
+    s.menu(key, own, draw.marks.Stamp { bits: 1 }) { mut m =>
+        menus.acts.clear()
+        m.walk({ mut m =>
+            let save = m.item(key.child("save"), app.menus.Item { label: SAVE_LAYOUT, keeps_room: false })
+            m.wants_keys(save)
+            menus.acts.on(save, .Save(.Update))
+            menus.acts.on(m.item(key.child("page"), app.menus.Item { label: SAVE_AS_PAGE, keeps_room: false }), .Save(.New))
+        })
+    }
+}
+
+// The map's tools and settings.
+
+fn BarMenus.show_more(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .MoreTools, .More, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.MoreTools.key()
+    s.menu(key, own, draw.marks.Stamp.of((given.bars.revision, given.bars.modelled.bits))) { mut m =>
+        menus.acts.clear()
+        m.walk({ mut m => menus.more_tools(mut m, key, given.bars) })
+    }
+}
+fn BarMenus.more_tools(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, bars: Bars) needs { draw.text.Measure } {
+    let (folded, has_aircraft) = bars.folded()
+    let tools = if bars.model.tools.is_empty() { Tools {} } else { bars.model.tools[0] }
+    for at in 0..folded.len() {
+        let tool = folded[at]
+        let own = key.child(draw.acts.BarAct.Tool(tool).key())
+        if at > 0 && group_of(folded[at - 1]) != group_of(tool) { m.rule() }
+        if tool is .Mute {
+            m.setting_row(own.child("row"), app.menus.Row { label: MUTE }, { mut m => menus.acts.on(m.switch(own, draw.controls.Toggle.from_bool(tools.is_muted), MUTE, .Open), .Tool(tool)) })
+            continue
+        }
+        let is_on = tool is .Camera(_) | .Overlays && tools.is_chosen(tool)
+        let row = m.item(own, app.menus.Item { label: tool_word(tool, tools), icon: .Some(tool_icon(tool, tools)), is_chosen: if is_on { .Some(true) } else { .None } })
+        if at == 0 { m.wants_keys(row) }
+        menus.acts.on(row, .Tool(tool))
+    }
+    if !has_aircraft || bars.model.aircraft.is_empty() { return }
+    let row = m.item(key.child("aircraft"), app.menus.Item { label: bars.model.aircraft[0].title.clone(), icon: .Some(.Plane) })
+    if folded.is_empty() { m.wants_keys(row) }
+    menus.acts.on(row, .Aircraft)
+}
+const MAP_ROWS: [app.pages.MapRow; 9] = [.Fog, .Switch(.DayNight), .Switch(.Weather), .Switch(.CountryNames), .Switch(.CityNames), .Switch(.BattlePlans), .Switch(.NatoCounters), .Scale, .MatchScale]
+fn BarMenus.show_map_settings(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .MapSettings, .Tool(.Settings), look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.MapSettings.key()
+    let chosen = app.pages.MapChosen.of(given.app, given.game)
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    d.f32(given.game.map_scale)
+    for row in MAP_ROWS { if row is .Switch(switch) { d.u8(if chosen.shown(switch) is .Some(on) { if on { 2 } else { 1 } } else { 0 }) } }
+    s.menu(key, app.menus.Popover { least_width: .Some(look.c().widget_settings_width), ..own }, d.stamp()) { mut m =>
+        menus.acts.clear()
+        m.walk({ mut m =>
+            m.column(0.0, { mut m => for row in MAP_ROWS { app.pages.map_row(mut m, key, row, chosen) } })
+            m.wants_keys(app.pages.MapRow.Fog.key(key))
+            m.rule()
+            menus.acts.on(m.item(key.child("all"), app.menus.Item { label: "All Map Settings", keeps_room: false }), .MapPage)
+        })
+    }
+}
+
+// What the app has to tell.
+
+fn BarMenus.show_notices(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = hung(mut s, given, .Notices, .Notices, look)
+    let .Some(own) = popover else { return }
+    let key = BarMenu.Notices.key()
+    if menus.notices.is_empty() { return s.close(key) }
+    s.menu(key, app.menus.Popover { width: .Some(look.c().notices_popover_width), ..own }, draw.marks.Stamp { bits: given.app.changes() }) { mut m =>
+        menus.acts.clear()
+        m.boxed(padded(m, ui.flex.row(0.0)), { mut m => m.group(NOTICES) })
+        for at in 0..menus.notices.len() {
+            if at > 0 { m.rule() }
+            let line = key.child(("notice", at))
+            m.status(line, menus.notices[at].status, menus.notices[at].dismiss is .Some(_))
+            menus.acts.on(ui.controls.action_key(line), .Notice { at, press: .Button })
+            menus.acts.on(ui.controls.toggle_key(line), .Notice { at, press: .Details })
+            menus.acts.on(app.menus.dismiss_key(line), .Notice { at, press: .Dismiss })
+        }
+    }
+}
+/// At the lower edge of the window for as long as something is not on the disk, but not over the settings, which say it themselves, nor over a full screen.
+fn BarMenus.show_saves(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
+    if menus.saves.is_empty() || given.app.location() is .Settings(_) || given.bars.is_alone() { return }
+    let (key, c) = (saves_key(), look.c())
+    let bounds = draw.marks.Rect.of(0.0, 0.0, given.bars.frame.width, given.bars.frame.height).inset(c.toast_edge)
+    s.note(key, app.menus.Note { bounds, down: .End }, draw.marks.Stamp { bits: given.app.changes() }) { mut m =>
+        menus.saves_acts.clear()
+        for at in 0..menus.saves.len() {
+            if at > 0 { m.rule() }
+            let line = key.child(("save", at))
+            m.status(line, menus.saves[at].box, false)
+            menus.saves_acts.on(ui.controls.action_key(line), (at, BoxPress.Button))
+            menus.saves_acts.on(ui.controls.toggle_key(line), (at, BoxPress.Details))
+        }
+    }
+    let rect = s.rect_of(key)
+    if rect is .Some(own) { s.hold_lane(own.height() + c.notice_gap) }
+}

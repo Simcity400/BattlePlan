@@ -1,0 +1,119 @@
+namespace content.politics
+
+/// A file of a mod for each reader that tells what a definition says, and what is asked of it.
+priv const FILES: [(str, str); 17] = [
+    ("common/factions/templates/a.txt", "made_template = { name = THEN }"), ("common/occupation_laws/a.txt", "made_law = { icon = 5 tooltip = tip }"), ("common/scientist_traits/a.txt", "made_trait = { name = N }")
+    ("common/combat_tactics.txt", "phases = { } made_tactic = { }"), ("common/military_industrial_organization/organizations/a.txt", "made_firm = { icon = GFX_firm }")
+    ("common/military_industrial_organization/policies/a.txt", "made_policy = { name = P icon = GFX_p }"), ("common/unit_leader/a.txt", "leader_traits = { made_one = { } }"), ("common/abilities/a.txt", "ability = { made_push = { icon = GFX_push } }")
+    ("map/strategicregions/7-Made.txt", "strategic_region = { id = 7 name = \"REGION_7\" provinces = { 1 } naval_terrain = made_sea static_modifiers = { made_cold = 1 } }"), ("common/operations/a.txt", "made_operation = { name = OPERATION desc = OPERATION_DESC map_icon = GFX_o }")
+    ("common/special_projects/projects/a.txt", "made_project = { narrative = { name = P } unique_prototype_rewards = { own_made = { option = { token = o } } } }"), ("common/special_projects/prototype_rewards/a.txt", "made_shared = { narrative = { name = SHARED } option = { token = o } }")
+    ("common/resistance_compliance_modifiers/a.txt", "made_mark = { type = state_compliance_modifier tooltip = TIP }"), ("map/adjacency_rules.txt", "adjacency_rule = { name = \"MADE_CANAL\" contested = { army = no } }")
+    ("common/equipment_groups/a.txt", "made_group = { description = GROUP equipment_type = { a } }"), ("common/unit_medals/a.txt", "unit_medals = { made_medal = { icon = GFX_m } }")
+    ("common/country_leader/a.txt", "leader_traits = { made_minister = { equipment_bonus = { made_tank = { made_speed = 1 } } } }")
+]
+/// A common reward and a group that a file of the mod had, and that no file has after the update.
+priv const GONE: [(str, str); 2] = [("common/special_projects/prototype_rewards/b.txt", "gone_shared = { option = { token = o } }"), ("common/equipment_groups/b.txt", "gone_group = { equipment_type = { b } }")]
+/// Files that nobody changes. What the game asks to name its map.
+priv const KEPT: [(str, str); 3] = [
+    ("common/occupation_laws/b.txt", "kept_law = { icon = 5 }")
+    ("common/special_projects/projects/b.txt", "kept_project = { unique_prototype_rewards = { own_kept = { option = { token = o } } } generic_prototype_rewards = { made_shared gone_shared } }")
+    ("map/default.map", "definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\npositions = \"positions.txt\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\ncontinent = \"continent.txt\"\nadjacency_rules = \"adjacency_rules.txt\"\nadjacencies = \"adjacencies.csv\"\nambient_object = \"ambient_object.txt\"\nseasons = \"seasons.txt\"\n")
+]
+/// What each reader refuses, by the names of the definitions.
+priv fn refused_by(layers: content.layers.Layers) -> Vec<(str, str)> needs { content.Reading } fails { content.Failure, content.Refused } {
+    let names = content.script.sample_names()
+    let laws = content.politics.occupation_laws.read(layers, names)?
+    let firms = content.military.mio_traits.read(layers, names)?
+    firms.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
+    let organisations = content.military.industrial_organisations.read(layers, names)?
+    let tactics = content.military.combat_tactics.read(layers, names)?
+    let leaders = content.names.unit_leader.Leaders.load(layers, names, .None, { _ => .None })?
+    let (scientists, _) = content.military.scientist_traits.read(layers, names)?
+    let regions = content.map.regions.read(layers)?
+    regions.hold_names(layers.unsure(["map/strategicregions"]))
+    // The recording has a switch for each of the region's own modifiers and no names.
+    let own_modifiers = if regions.regions.get_view(7) is .Some(own) { why_not(try own.switched_on([1i16])) } else { "not there" }
+    let waters = if regions.regions.get_view(7) is .Some(own) { why_not(try own.waters()) } else { "not there" }
+    if regions.regions.get_view(7) is .Some(own) { assert own.switched_on([0i16])?.is_empty() && own.may_have_modifiers() }
+    let operations = content.military.intelligence.read(layers, names)?
+    // Its picture is today's all the same.
+    assert operations.map_icon("made_operation")? == .Some("GFX_o")
+    let projects = content.military.special_projects.Catalog.read(layers, names)?
+    projects.vouch(layers)
+    let canals = content.map.adjacency_rules.read(layers, names)?
+    let medals = content.military.unit_medals.Medals.load(layers, names, { _ => .Some(true) })?
+    medals.vouch(layers)
+    let groups = content.names.equipment.groups.Groups.load(layers)?
+    // What effects tell of a trait: the bonuses of a minister, and of a commander the first block alone.
+    let (ministers, _) = content.military.leader_traits.read(layers, names)?
+    ministers.doubt(layers.name_doubts().catalogue(["common/country_leader"]))
+    let minister_why = if ministers.by_ordinal(1) is .Some(own) { why_not(try own.equipment()) } else { "not there" }
+    let block_why = if leaders.traits.get("made_one") is .Some(own) { if own.blocks[0].unheld.cause() is .Some(why) { why.to_owned() } else { "" } } else { "not there" }
+    let trait_why = if leaders.traits.get("made_one") is .Some(own) { std.text.join(own.unsupported, "; ") } else { "not there" }
+    let region_why = if regions.regions.get_view(7) is .Some(own) { match own.name_key { .Ok(key) => if key == "REGION_7" { "" } else { key.clone() }, .Err(why) => why.clone() } } else { "not there" }
+    [
+        ("made_template", why_not(try content.politics.faction_templates.read(layers, names)?.get("made_template"))), ("made_law", why_not(try laws.find("made_law"))), ("kept_law", why_not(try laws.find("kept_law")))
+        ("made_trait", why_not(try content.politics.seen(scientists.get("made_trait")?)?.display_key())), ("made_tactic", tactics.tactics[0].unproven.clone() ?? ""), ("made_firm", why_not(try firms.tree("made_firm")))
+        ("made_firm", why_not(try organisations.template(b"made_firm"))), ("made_policy", why_not(try organisations.policies.policy(b"made_policy"))), ("made_one", trait_why)
+        ("made_push", why_not(try content.units.abilities.read(layers, names)?.check(b"made_push"))), ("7", region_why), ("7", own_modifiers), ("7", waters), ("made_minister", minister_why), ("made_one", block_why)
+        ("made_operation", why_not(try operations.operation("made_operation"))), ("made_mark", why_not(try content.politics.occupation_modifiers.read(layers, names)?.find("made_mark"))), ("made_canal", canals[0].unproven.clone() ?? "")
+        ("made_group", why_not(try groups.called(b"made_group"))), ("gone_group", why_not(try groups.called(b"gone_group"))), ("kept_made", why_not(try groups.called(b"a"))), ("made_medal", why_not(try medals.get(1, "made_medal")))
+        // The chosen and the waiting rewards of a project, its own and the common ones.
+        ("made_project", why_not(try projects.check("made_project"))), ("made_project", why_not(try projects.reward_named("made_project", "own_made"))), ("made_project", why_not(try projects.reward_at("made_project", 0, "own_made")))
+        ("made_shared", why_not(try projects.reward_named("kept_project", "made_shared"))), ("made_shared", why_not(try projects.reward_at("kept_project", 1, "made_shared"))), ("gone_shared", why_not(try projects.reward_named("kept_project", "gone_shared")))
+        ("kept_project", why_not(try projects.check("kept_project"))), ("kept_project", why_not(try projects.reward_named("kept_project", "own_kept"))), ("kept_project", why_not(try projects.reward_at("kept_project", 0, "own_kept")))
+    ]
+}
+test "recorded raid requirements reject changed members even under an unchanged group name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-group")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/common/equipment_groups"
+        content.layers.put("$path/a.txt", "outer = { equipment_type = { inner } }")?
+        content.layers.put("$path/b.txt", "inner = { description = GROUP equipment_type = { a } }")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for changed in [false, true] {
+            if changed { content.layers.put("$path/b.txt", "inner = { description = GROUP equipment_type = { a b } }")? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let groups = content.names.equipment.groups.Groups.load(mount.layers())?
+            let out: Vec<Vec<u8>> = []
+            let why = why_not(try groups.expand_into([b"outer".to_vec()], mut out))
+            if changed { assert why.contains("inner") } else { assert why.is_empty() && out == [b"a".to_vec()] }
+        }
+    }
+}
+test "a definition that another file gives today is told by none of its readers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-changed")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let addon = "$root/steamapps/workshop/content/394360/111"
+        content.layers.put("$root/steamapps/common/Game/common/terrain/a.txt", "categories = { made_plain = { movement_cost = 1 } }")?
+        for (path, text) in KEPT { content.layers.put("$addon/$path", text)? }
+        for (path, text) in FILES { content.layers.put("$addon/$path", text.replace("{", "{ icon = GFX_changed "))? }
+        for (path, text) in GONE { content.layers.put("$addon/$path", text)? }
+        let old = content.layers.remembered_in(root)?
+        for (path, text) in FILES { content.layers.put("$addon/$path", text)? }
+        for (path, _) in GONE { content.layers.put("$addon/$path", "# nothing is left\n")? }
+        let now = content.layers.remembered_in(root)?
+        let wrong: Vec<str> = []
+        for is_changed in [false, true] {
+            let (identity, packed) = if is_changed { old.clone() } else { now.clone() }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            for (name, why) in refused_by(mount.layers())? {
+                let right = if is_changed && !name.starts_with("kept_") { why.contains("defined it, and Mine changed since the recording") }
+                    else if name == "gone_shared" { why == "Chosen reward is absent from recorded content" }
+                    else { why == "" }
+                if !right { wrong.push("$name, changed $is_changed: $why") }
+            }
+        }
+        if !wrong.is_empty() { std.r#test.fail_msg(std.text.join(wrong, "\n")) }
+    }
+}

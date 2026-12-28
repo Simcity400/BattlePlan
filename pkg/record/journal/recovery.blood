@@ -1,0 +1,49 @@
+/// A second look only when a capture has stopped or could not be written.
+namespace record.journal
+
+/// A failure can precede the capture identity or follow the last commit. Read each surviving segment
+/// independently so even the hours beyond a broken link can be named. Never infer a missing hour.
+/// `recorded`: branch, first and last hour of what the recording has already. Those hours are safe, so they are not named.
+pub fn hours_left(folder: str, recorded: [(u64, i32, i32)]) -> str needs { std.sys.Fs } {
+    let spans: Vec<(u64, i32, i32)> = []
+    for name in segments(folder) ?? [] {
+        let journal = Journal.open(folder, name.capture, true)
+        journal.seek(name.segment)
+        journal.describe(mut spans)
+        journal.close()
+    }
+    if spans.is_empty() { return "no whole hour can be read in it" }
+    let left: Vec<str> = []
+    for (branch, first, last) in spans {
+        let next = first
+        for (own, from, through) in recorded {
+            if own != branch || through < next || from > last { continue }
+            if from > next { left.push(named(branch, next, from - 1)) }
+            next = std.num.max(next, through.saturating_add(1))
+        }
+        if next <= last { left.push(named(branch, next, last)) }
+    }
+    if left.is_empty() { "the recording has every whole hour of it" } else { std.text.join(left, ", ") }
+}
+
+priv fn named(branch: u64, first: i32, last: i32) -> str { "branch $branch hours $first to $last" }
+
+priv fn Journal.describe(mut journal: Journal, mut spans: Vec<(u64, i32, i32)>) needs { std.sys.Fs } {
+    let segment = journal.segment
+    let span: Option<(u64, i32, i32)> = .None
+    while journal.segment == segment {
+        let .Ok(.Some(found)) = try journal.record() else { break }
+        if found is .Hour { manifest, .. } {
+            let at: u64 = 0
+            let .Ok((branch, hour)) = try record.columnar.section.Manifest.take_place(manifest, mut at) else { break }
+            let first = hour
+            if span is .Some((own, from_, last)) {
+                if own == branch && last.to_i64() + 1 == hour.to_i64() { first = from_ }
+                else { spans.push((own, from_, last)) }
+            }
+            span = .Some((branch, first, hour))
+        }
+        journal.advance()
+    }
+    if span is .Some(left) { spans.push(left) }
+}

@@ -1,0 +1,141 @@
+/// The scales of charts: how an axis follows its data, and the round numbers it is marked at.
+namespace draw.marks
+
+/// How the end of an axis follows its goal: at once when the data outgrows it, and only after a while when it shrinks.
+@derive(Copy, Eq)
+pub struct AxisRules {
+    pub settle: f32
+    pub grow: f32
+    pub shrink_ratio: f32
+    pub shrink_delay: f32
+    /// `Tokens.spring`.
+    pub spring: f32
+}
+@derive(Copy, Eq)
+pub struct AxisFollower { priv shown: draw.style.Follower = draw.style.Follower {}, priv below_for: f32 = 0.0f32, priv shrinking: bool = false }
+pub fn AxisFollower.standing(value: f32) -> AxisFollower { AxisFollower { shown: draw.style.Follower { position: value } } }
+pub fn AxisFollower.value(f: AxisFollower) -> f32 { f.shown.position }
+/// Moves on by `dt` seconds. The end never lies inside the data.
+pub fn AxisFollower.step(mut f: AxisFollower, target: f32, data_max: f32, rules: AxisRules, dt: f32) -> f32 needs { sys.maths.C64 } {
+    let shown = f.shown.position
+    let settle: Option<f32> = .None
+    if target >= shown {
+        f.below_for = 0.0
+        f.shrinking = false
+        settle = .Some(rules.settle * rules.grow)
+    } else if f.shrinking {
+        settle = .Some(rules.settle)
+    } else if shown - target >= rules.shrink_ratio * shown.abs() {
+        f.below_for += dt
+        if f.below_for >= rules.shrink_delay {
+            f.shrinking = true
+            settle = .Some(rules.settle)
+        }
+    } else { f.below_for = 0.0 }
+    if settle is .Some(seconds) {
+        let next = draw.style.Spring.settling_in(seconds, rules.spring).step(f.shown, target, dt)
+        f.shown = next
+    } else { f.shown.velocity = 0.0 }
+    if !f.shown.position.is_finite() || !f.shown.velocity.is_finite() { f.shown = draw.style.Follower { position: target, velocity: 0.0 } }
+    if f.shown.position < data_max { f.shown = draw.style.Follower { position: data_max, velocity: f.shown.velocity.max(0.0) } }
+    f.shown.position
+}
+
+/// Both ends of an axis.
+@derive(Copy, Eq)
+pub struct DomainFollower { priv low: AxisFollower = AxisFollower {}, priv high: AxisFollower = AxisFollower {} }
+pub fn DomainFollower.standing(low: f32, high: f32) -> DomainFollower { DomainFollower { low: AxisFollower.standing(-low), high: AxisFollower.standing(high) } }
+pub fn DomainFollower.value(f: DomainFollower) -> (f32, f32) { (-f.low.value(), f.high.value()) }
+pub fn DomainFollower.step(mut f: DomainFollower, target: (f32, f32), data: (f32, f32), rules: AxisRules, dt: f32) -> (f32, f32) needs { sys.maths.C64 } {
+    let low = f.low.step(-target.0, -data.0, rules, dt)
+    let high = f.high.step(target.1, data.1, rules, dt)
+    (-low, high)
+}
+
+/// A number as whole units of a power of ten below 1: `units / 10^scale`.
+@derive(Copy, Eq)
+pub struct Decimal { pub units: game.number.Wide, pub scale: u8 }
+pub fn Decimal.to_f64(d: Decimal) -> f64 needs { sys.maths.C64 } { nearest(d.units) / sys.maths.C64.powi(10.0, d.scale.to_i32()) }
+/// The nearest f64, the even one of two as near.
+priv fn nearest(units: game.number.Wide) -> f64 {
+    if (try units.to_i64()).ok() is .Some(small) { return small.to_f64() }
+    let size = if units.is_negative() { game.number.Wide.ZERO.wrapping_sub(units) } else { units }
+    let out: f64 = 1.0
+    let last = size
+    let lost = false
+    for shift in 1..128 {
+        out *= 2.0
+        let top = size.shr(shift)
+        lost = lost || top.wrapping_add(top) != last
+        last = top
+        let .Some(high) = (try top.to_i64()).ok() else { continue }
+        // What falls off below only decides ties.
+        out *= (if lost { high | 1 } else { high }).to_f64()
+        break
+    }
+    if units.is_negative() { -out } else { out }
+}
+
+/// No axis is marked more often.
+priv const TICKS: u64 = 1000
+
+/// The step of 1, 2, 2.5 or 5 times a power of ten that marks `span` about `count` times. With `whole` it is a whole number.
+priv fn nice_step(span: f64, count: u32, whole: bool) -> Option<Decimal> needs { sys.maths.C64 } {
+    if span.is_nan() || span.is_infinite() { return .None }
+    if span <= 0.0 { return .Some(Decimal { units: game.number.Wide.from_i64(1), scale: 0 }) }
+    let raw = span / std.num.clamp(count, 1, 999).to_f64()
+    let exponent = sys.maths.C64.log10(raw).floor().to_i32()
+    let fraction = raw / sys.maths.C64.powi(10.0, exponent)
+    let (units, shift): (i64, i32) = if fraction <= 1.0 + 1e-9 { (1, 0) } else if fraction <= 2.0 + 1e-9 { (2, 0) } else if fraction <= 2.5 + 1e-9 { (25, 1) } else if fraction <= 5.0 + 1e-9 { (5, 0) } else { (1, -1) }
+    if whole && exponent - shift < 0 {
+        let above = if shift == -1 { exponent + 1 } else { exponent }
+        return if above < 0 { .Some(Decimal { units: game.number.Wide.from_i64(1), scale: 0 }) } else { power_of_ten(5, above) }
+    }
+    power_of_ten(units, exponent - shift)
+}
+/// `units * 10^exponent`, if it can be written down.
+priv fn power_of_ten(units: i64, exponent: i32) -> Option<Decimal> {
+    if exponent < 0 { return if exponent >= -255 { .Some(Decimal { units: game.number.Wide.from_i64(units), scale: (-exponent).to_u8() }) } else { .None } }
+    let ten = game.number.Wide.from_i64(10)
+    let out = game.number.Wide.from_i64(1)
+    for _ in 0..exponent {
+        let .Some(next) = (try out.checked_mul(ten)).ok() else { return .None }
+        out = next
+    }
+    let .Some(whole) = (try out.checked_mul(game.number.Wide.from_i64(units))).ok() else { return .None }
+    .Some(Decimal { units: whole, scale: 0 })
+}
+priv fn Decimal.times(d: Decimal, n: i64) -> Option<Decimal> {
+    let .Some(units) = (try d.units.checked_mul(game.number.Wide.from_i64(n))).ok() else { return .None }
+    .Some(Decimal { units, scale: d.scale })
+}
+
+/// The round numbers from `low` to `high`, about `count` steps apart from end to end.
+pub fn ticks(low: f64, high: f64, count: u32, whole: bool) -> Vec<Decimal> needs { sys.maths.C64 } {
+    let out: Vec<Decimal> = []
+    if !(high > low) || !low.is_finite() || !high.is_finite() { return out }
+    let .Some(step) = nice_step(high - low, count, whole) else { return out }
+    let size = step.to_f64()
+    // One step before the first and after the last, for what rounding leaves out. `low / size` is below 2^53 * 999.
+    let i = (low / size).floor().to_i64().saturating_sub(1)
+    let last = (high / size).ceil().to_i64().saturating_add(1)
+    while i <= last && out.len() < TICKS {
+        if step.times(i) is .Some(tick) {
+            let value = tick.to_f64()
+            if value > high { break }
+            if value >= low { out.push(tick) }
+        } else if i > 0 { break }
+        i += 1
+    }
+    out
+}
+/// The first round number not below `max`.
+pub fn nice_ceiling(max: f64, count: u32, whole: bool) -> f64 needs { sys.maths.C64 } {
+    if !(max > 0.0) || !max.is_finite() { return max }
+    let .Some(step) = nice_step(max, count, whole) else { return max }
+    let k = std.num.max((max / step.to_f64()).ceil().to_i64(), 1)
+    while k > 1 && step.value_at(k - 1) >= max { k -= 1 }
+    while step.value_at(k) < max { k += 1 }
+    step.value_at(k)
+}
+priv fn Decimal.value_at(step: Decimal, k: i64) -> f64 needs { sys.maths.C64 } { if step.times(k) is .Some(d) { d.to_f64() } else { k.to_f64() * step.to_f64() } }

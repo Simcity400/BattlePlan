@@ -1,0 +1,270 @@
+/// The corners of a ribbon as the game's arrow shaders read them, and in which order ribbons are drawn (Rust: ribbon_mesh.rs, ribbon_native.rs,
+/// trade_routes/geometry.rs and `OrderPass.slot`).
+namespace map.aircraft
+
+/// A corner on the card.
+@repr(C)
+@derive(Copy, Eq)
+pub struct BandCorner {
+    pub position: [f32; 3]
+    pub padding: u32
+    /// How far along the way, which side, whether it belongs to the head, and which of the two colours it has.
+    pub uv: [f32; 4]
+}
+pub const CORNER_BYTES: u64 = 32
+
+/// Where the corners of a ribbon lie, and what its constants need. They are strips: with a head four corners, and from the fourth on the rest.
+@derive(Copy, Eq)
+pub struct LaidBand {
+    pub first: u32
+    pub count: u32
+    pub has_head: bool
+    pub length: f32
+    /// How much of the way one picture covers.
+    pub uv_length: f32
+    /// The lowest and the highest corner of the box around it.
+    pub low: [f32; 3]
+    pub high: [f32; 3]
+}
+
+/// The memory in which corners are laid.
+pub struct CornerRoom {
+    fixed: Vec<[i64; 2]> = []
+    points: Vec<[f32; 2]> = []
+    lengths: Vec<f32> = []
+    corners: Vec<BandCorner> = []
+}
+
+/// The game smooths every way once more when it draws it.
+priv const DRAWN_SMOOTHNESS: i64 = 75000
+
+/// What lays a ribbon down.
+@derive(Copy)
+struct BandShape {
+    width: [f32; 2]
+    /// How much wider the picture is than the line, for the first and the second look.
+    reach: [f32; 2]
+    /// 0 for one without a head.
+    head_length: f32
+    texture_loop: f32
+    size: f32
+}
+
+/// Lays a ribbon of `ribbons` on the ground, behind the corners that are in `out`. None for one that has no length. 10 us for 100 points.
+pub fn CornerRoom.lay(mut room: CornerRoom, ribbons: map.view.ribbons.Ribbons, ribbon: map.view.ribbons.Ribbon, kind: map.view.ribbons.ArrowType, heights: map.base.HeightField, raids: Option<view content.raids.RaidGraphicsDefines>, mut out: Vec<BandCorner>) -> Option<LaidBand> needs { sys.maths.C } {
+    let (first, end) = (ribbon.first.to_u64(), ribbon.first.to_u64() + ribbon.count.to_u64())
+    room.fixed.clear()
+    for at in first..end { room.fixed.push(ribbons.points[at]) }
+    map.view.ribbons.smooth(mut room.fixed, 0, DRAWN_SMOOTHNESS)
+    room.points.clear()
+    for point in room.fixed { room.points.push(map.view.ribbons.to_world(point)) }
+    // Lines of trade never have a head, whatever the file says, and only they have two looks.
+    let is_trade = ribbon.kind == .TradeRoute
+    let shape = BandShape { width: kind.width, reach: [kind.reach, kind.second_reach], head_length: if is_trade { 0.0f32 } else { kind.head_length }, texture_loop: kind.texture_loop, size: ribbon.size }
+    let variants: [u8] = if is_trade && ribbons.variants.len() >= end { ribbons.variants.view_of()[first..end] } else { [] }
+    room.lay_points(shape, variants, .Over(GroundRise { heights, lift: ribbon.lift, count: room.points.len(), has_head: shape.head_length > 0.0f32, raids }), mut out)
+}
+
+/// How high corners lie.
+@derive(Copy)
+enum Rise {
+    Level(f32)
+    /// A little above the ground, or as the ribbon is lifted from it.
+    Over(GroundRise)
+}
+@derive(Copy)
+struct GroundRise {
+    heights: map.base.HeightField
+    lift: map.view.ribbons.Lift
+    count: u64
+    has_head: bool
+    raids: Option<view content.raids.RaidGraphicsDefines>
+}
+/// `at` is the point to which the corner belongs: the root and the tip of a head are the first and the second behind the last but one more, as
+/// the game counts them.
+priv fn Rise.height(rise: Rise, x: f32, z: f32, at: u64) -> f32 needs { sys.maths.C } {
+    match rise {
+        .Level(own) => own
+        .Over(own) => {
+            let ground = map.view.ribbons.ribbon_height(own.heights, x, z)
+            if own.lift is .Ground { return ground }
+            if own.raids is .Some(rules) { own.lift.height(at, own.count, own.has_head, ground, rules) } else { ground }
+        }
+    }
+}
+
+/// Which way lies across the line at a point.
+priv fn across(points: [[f32; 2]], at: u64) -> [f32; 2] {
+    let here = points[at]
+    let before = points[at.saturating_sub(1)]
+    let behind = points[std.num.min(at + 1, points.len() - 1)]
+    let (a, b) = (toward(before, here), toward(here, behind))
+    let t: [f32; 2] = [a[0] + b[0], a[1] + b[1]]
+    let length = (t[0] * t[0] + t[1] * t[1]).sqrt()
+    if length > 1e-6f32 { [-t[1] / length, t[0] / length] } else { [0.0f32, 1.0f32] }
+}
+priv fn apart(a: [f32; 2], b: [f32; 2]) -> f32 { ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt() }
+priv fn toward(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    let length = apart(a, b)
+    if length > 1e-6f32 { [(b[0] - a[0]) / length, (b[1] - a[1]) / length] } else { [0.0f32, 0.0f32] }
+}
+/// The point so far along the way.
+priv fn CornerRoom.point_at(room: CornerRoom, distance: f32) -> [f32; 2] {
+    for at in 1..room.points.len() {
+        if room.lengths[at] < distance { continue }
+        let run = room.lengths[at] - room.lengths[at - 1]
+        let share: f32 = if run < 1e-6f32 { 0.0 } else { (distance - room.lengths[at - 1]) / run }
+        let (a, b) = (room.points[at - 1], room.points[at])
+        return [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share]
+    }
+    room.points[room.points.len() - 1]
+}
+
+/// Two corners, one on each side of a point.
+priv fn CornerRoom.put_pair(mut room: CornerRoom, point: [f32; 2], side: [f32; 2], half: f32, along: f32, head: f32, variant: f32, at: u64, rise: Rise) needs { sys.maths.C } {
+    for turn in 0u64..2 {
+        let sign: f32 = if turn == 0 { 1.0 } else { -1.0 }
+        let (x, z) = (point[0] + side[0] * half * sign, point[1] + side[1] * half * sign)
+        room.corners.push(BandCorner { position: [x, rise.height(x, z, at), z], padding: 0, uv: [along, turn.to_f32(), head, variant] })
+    }
+}
+
+/// Lays the points of `room` down.
+fn CornerRoom.lay_points(mut room: CornerRoom, shape: BandShape, variants: [u8], rise: Rise, mut out: Vec<BandCorner>) -> Option<LaidBand> needs { sys.maths.C } {
+    let count = room.points.len()
+    if count < 2 { return .None }
+    room.lengths.clear()
+    room.corners.clear()
+    let total: f32 = 0.0
+    room.lengths.push(0.0)
+    for at in 1..count {
+        total += apart(room.points[at - 1], room.points[at])
+        room.lengths.push(total)
+    }
+    if total <= 0.0f32 { return .None }
+    let has_head = shape.head_length > 0.0f32
+    let head_length: f32 = if has_head { shape.head_length * shape.size } else { 0.0 }
+    let body_end = total - head_length
+    let uv_length = if shape.texture_loop != 0.0f32 { shape.texture_loop } else { total }
+    let root: Option<([f32; 2], [f32; 2], f32)> = .None
+    for at in 0..count {
+        let along = room.lengths[at]
+        let is_cut = has_head && at > 0 && along >= body_end
+        let point = room.points[at]
+        let side = across(room.points, at)
+        if is_cut {
+            point = room.point_at(body_end)
+            side = across([point, room.points[count - 1]], 0)
+        }
+        let half = (shape.width[0] + (shape.width[1] - shape.width[0]) * (along / total)) * shape.size
+        let variant: u8 = if at < variants.len() { variants[at] } else { 0 }
+        room.put_pair(point, side, half * shape.reach[if variant == 0 { 0u64 } else { 1u64 }], along / uv_length, 0.0, variant.to_f32(), at, rise)
+        if is_cut {
+            root = .Some((point, side, half))
+            break
+        }
+    }
+    let body = room.corners.len()
+    if root is .Some((point, side, half)) {
+        let edge: [[f32; 3]; 2] = [room.corners[body - 2].position, room.corners[body - 1].position]
+        let tip: [f32; 2] = [point[0] + side[1] * head_length, point[1] - side[0] * head_length]
+        room.put_pair(point, side, half, 0.0, 1.0, 0.0, count + 1, rise)
+        room.put_pair(tip, side, half, 1.0, 1.0, 0.0, count + 2, rise)
+    }
+    let (low, high) = (room.corners[0].position, room.corners[0].position)
+    for corner in room.corners { for axis in 0u64..3 {
+        low[axis] = low[axis].min(corner.position[axis])
+        high[axis] = high[axis].max(corner.position[axis])
+    } }
+    if root is .Some((_, _, half)) { room.join_head(body, half) }
+    // The game hands them over from the end to the beginning: the head, its root as often as points were cut off, then the rest.
+    let first = out.len().to_u32()
+    let last = room.corners.len()
+    for at in body..last { out.push(room.corners[body + last - 1 - at]) }
+    for _ in body / 2..count {
+        out.push(room.corners[body - 1])
+        out.push(room.corners[body - 2])
+    }
+    for at in 0..body { out.push(room.corners[body - 1 - at]) }
+    .Some(LaidBand { first, count: out.len().to_u32() - first, has_head, length: total, uv_length, low, high })
+}
+
+/// Puts the root of the head onto the edge at which the rest ends, as wide as the line is without its picture's rim.
+priv fn CornerRoom.join_head(mut room: CornerRoom, body: u64, half: f32) {
+    let (a, b) = (room.corners[body - 2].position, room.corners[body - 1].position)
+    let delta: [f32; 3] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    let span = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt()
+    if !(span > 0.0f32) { return }
+    for turn in 0u64..2 {
+        let sign: f32 = if turn == 0 { 1.0 } else { -1.0 }
+        let place: [f32; 3] = [0.0; 3]
+        for axis in 0u64..3 { place[axis] = (a[axis] + b[axis]) * 0.5f32 + delta[axis] / span * half * sign }
+        room.corners[body + turn].position = place
+    }
+}
+
+/// A ribbon of one of the lists of a picture.
+@derive(Copy, Eq)
+pub struct BandPlace { pub list: u32, pub row: u32 }
+
+/// In which order the ribbons of several lists are drawn: by the place of the type in the file, then the wider first, then as they were added.
+/// `is_air`: the air map mode shows its own lines, the last lists from `air_from` on, and those of the others that belong to it are left out.
+pub fn bands_in_order(types: map.view.ribbons.ArrowTypes, lists: [view map.view.ribbons.Ribbons], air_from: u64, is_air: bool, mut out: Vec<BandPlace>) {
+    out.clear()
+    for list in 0..lists.len() {
+        for row in 0..lists[list].rows.len() {
+            if is_air && list < air_from && lists[list].rows[row].is_air { continue }
+            out.push(BandPlace { list: list.to_u32(), row: row.to_u32() })
+        }
+    }
+    out.sort_by { a, b =>
+        let (one, two) = (types.rows[lists[a.list.to_u64()].rows[a.row.to_u64()].arrow.to_u64()].declared, types.rows[lists[b.list.to_u64()].rows[b.row.to_u64()].arrow.to_u64()].declared)
+        if one != two { one.cmp(two) } else {
+            let (wide, wider) = (widest_end(types, lists, a), widest_end(types, lists, b))
+            if wider > wide { .Greater } else if wider < wide { .Less } else { .Equal }
+        }
+    }
+}
+priv fn widest_end(types: map.view.ribbons.ArrowTypes, lists: [view map.view.ribbons.Ribbons], place: BandPlace) -> f32 {
+    let width = types.rows[lists[place.list.to_u64()].rows[place.row.to_u64()].arrow.to_u64()].width
+    width[0].max(width[1])
+}
+
+/// The words of a ribbon's own constants, for its inner part or its rim. `offset` is how far to the east the copy of the map lies.
+pub fn band_block(ribbon: map.view.ribbons.Ribbon, laid: LaidBand, kind: map.view.ribbons.ArrowType, is_outer: bool, offset: f32, time: f32, mode: BandMode) -> [f32; 32] {
+    let out: [f32; 32] = [0.0f32; 32]
+    let mask = if is_outer { kind.mask_outer } else { kind.mask_inner }
+    let (color, second) = if is_outer { (ribbon.outer, ribbon.outer) } else { (ribbon.color, ribbon.second) }
+    for at in 0u64..3 { out[at] = mask[at] }
+    out[3] = 1.0f32
+    for at in 0u64..4 {
+        out[4 + at] = color[at]
+        out[8 + at] = second[at]
+    }
+    out[12] = time
+    out[14] = kind.fade_in
+    out[15] = kind.fade_out
+    out[16] = offset
+    // An order that is under way without all that it needs stands still.
+    let stands = kind.speed.abs() <= std.f32.from_bits(0x38d1_b717) || ribbon.execution.active && !ribbon.execution.prerequisites
+    out[17] = if stands { 0.0f32 } else { kind.speed }
+    out[18] = if ribbon.execution.active && !is_outer { 1.0f32 } else { 0.0f32 }
+    out[20] = kind.reach
+    out[21] = kind.second_reach
+    out[22] = 1.0f32 / std.num.max(kind.variants, 1).to_f32()
+    out[23] = ribbon.cut
+    let light: f32 = if mode == .Late || mode == .Shadow { 0.0 } else { 1.0 }
+    out[24] = light
+    out[25] = light
+    out[26] = 0.2f32
+    out[27] = laid.length
+    out[28] = laid.uv_length
+    out
+}
+/// Whether the shader draws anything for a part of a ribbon.
+pub fn has_part(kind: map.view.ribbons.ArrowType, is_outer: bool) -> bool {
+    let mask = if is_outer { kind.mask_outer } else { kind.mask_inner }
+    mask[0] != 0.0f32 || mask[1] != 0.0f32 || mask[2] != 0.0f32
+}
+/// Whether ribbons of a type are drawn in a mode.
+pub fn BandMode.admits(mode: BandMode, kind: map.view.ribbons.ArrowType) -> bool { match mode { .Main => !kind.draw_last, .Late => kind.draw_last, .Shadow => kind.draw_last && kind.draw_shadows, .Seethrough => true } }

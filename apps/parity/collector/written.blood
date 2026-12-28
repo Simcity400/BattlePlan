@@ -1,0 +1,43 @@
+/// `play .. written`: the hours go to the DLL's own writer.
+namespace parity_collector
+
+/// What native/sampler.c is told that this thread does.
+const TELLS: u32 = 1
+priv const WRITES: u32 = 2
+/// Behind the shut gate.
+const READS: u32 = 3
+
+priv fn session_of_the_day(mode: record.file.CaptureMode) -> record.records.Session {
+    let identity = record.identity.Identity {
+        game_version: "1.20.2", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Unchecked
+    }
+    record.records.Session { id: 11, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: mode, identity }
+}
+fn begin_writing(folder: str, mode: record.file.CaptureMode) needs { Outside } fails { Failure } {
+    std.sys.Fs.make_dir_all(sys.files.join(folder, "replays")) catch { std.sys.IoError { .. } => fail Failure { text: "cannot make $folder" } }
+    collector.spool.open_alone(folder, session_of_the_day(mode)) catch { collector.core.Failure { why } => fail Failure { text: why } }
+}
+/// Answers the tables that the writer refused.
+fn write(move hour: collector.spool.Hour, number: i32, is_first: bool, told_in: u64, mut text: str) -> Vec<record.tables.Table> needs { Outside } fails { Failure } {
+    let begun = Ground.cycles()
+    if !is_first { Ground.phase(WRITES) }
+    let is_written = collector.spool.write_alone(move hour)
+    Ground.phase(0)
+    let took = Ground.cycles() - begun
+    if !is_written { fail Failure { text: "hour $number was not written" } }
+    text.push("Z $number $told_in told $took written\n")
+    collector.spool.refused_alone()
+}
+/// `looks` is the file for what the sampler saw, or empty.
+fn end_writing(looks: str) needs { Outside } fails { Failure } {
+    if looks != "" {
+        let nothing: [u32; 0] = []
+        let seen: Vec<u32> = Vec.filled(Ground.look_end(mut nothing), 0)
+        let _ = Ground.look_end(mut seen)
+        let raw: Vec<u8> = Vec.with_capacity(seen.len() * 4)
+        for one in seen { raw.push_u32_le(one) }
+        std.sys.Fs.write(looks, raw) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $looks" } }
+    }
+    if !collector.spool.close_alone() { fail Failure { text: "the end was not written" } }
+}

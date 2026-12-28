@@ -1,0 +1,187 @@
+namespace campaign.content
+
+layer ToldTexts(own: view Content): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { own.text(key, []) }
+    fn withheld(key: str) -> Option<str> { own.text_withheld(key, []) }
+    fn scripted(key: str) -> Option<str> { own.scripted_text(key, []) }
+    fn holds_text(key: str) -> bool { own.holds_text(key) }
+}
+priv fn lay_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = path.len()
+    while path.byte(end - 1) != '/' { end -= 1 }
+    std.sys.Fs.make_dir_all(path[..end - 1])?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv fn words(entries: str) -> str { "\u{feff}l_english:\n $entries\n" }
+priv fn is_told(checked: Result<(), content.Refused>, part: str) -> bool { if checked is .Err(refused) { refused.why.contains(part) } else { false } }
+
+/// A campaign with two mods, whose first one is updated afterwards and then removed.
+test "after an update only names whose definitions are still the campaign's are told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names-stand")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (game, user) = ("$root/steamapps/common/Game", "$root/player")
+        let (first, second) = ("$root/steamapps/workshop/content/394360/111", "$root/steamapps/workshop/content/394360/222")
+        std.sys.Fs.make_dir_all("$game/dlc")?
+        lay_file("$game/hoi4.exe", "exe")?
+        lay_file("$game/localisation/english/game_l_english.yml", words("GER: \"Germany\"\n helm: \"Generic helmet\""))?
+        lay_file("$game/common/characters/game.txt", "characters = { of_game = { name = OF_GAME } twice = { name = \"First Of Two\" } }")?
+        lay_file("$game/common/units/a.txt", "sub_units = { infantry = { sprite = a } }")?
+        lay_file("$user/settings.txt", "language=\"l_english\"\n")?
+        lay_file("$user/dlc_load.json", "{\"enabled_mods\":[\"mod/111.mod\",\"mod/222.mod\"],\"disabled_dlcs\":[]}")?
+        for (id, place) in [("111", first.clone()), ("222", second.clone())] {
+            lay_file("$place/descriptor.mod", "name=\"Mod $id\"\nremote_file_id=\"$id\"\n")?
+            lay_file("$user/mod/$id.mod", "name=\"Mod $id\"\nremote_file_id=\"$id\"\npath=\"$place\"\n")?
+        }
+        lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"Recorded rifle\"\n GER_helm: \"Recorded helmet\""))?
+        lay_file("$first/common/characters/of_mod.txt", "characters = { made_one = { name = \"Recorded Adviser\" } twice = { name = \"First Of Two\" } }")?
+        lay_file("$first/common/units/b.txt", "sub_units = { made_tank = { sprite = a } }")?
+        lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 1 } }")?
+        lay_file("$second/localisation/english/replace/b_l_english.yml", words("gun: \"Generic rifle\""))?
+        lay_file("$second/common/characters/of_other.txt", "characters = { made_two = { name = \"Other Adviser\" } }")?
+        let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/recorder", dlc_order: .None })?
+        let mods = [record.identity.Mod { id: item.id.clone(), display_name: item.display_name.clone(), declared_version: item.declared_version.clone(), hash: item.hash } for item in found.mods]
+        let identity = record.identity.Identity {
+            game_version: "1", exe_hash: std.crypto.sha256("exe"), exe_size: 3, vanilla_hash: found.vanilla_hash
+            dlc: [], mods, coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+            verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+        }
+        let written = try content.layers.write_pack(mount, mounted_as(identity), identity.language, [], .Err("no tables"), "no equipment")
+        mount.remember_names("english", content.layers.Stop.new())
+        let _ = mount.close()
+        let bytes = written?
+        let memory = content.layers.Memory.new()
+        let stop = content.layers.Stop.new()
+        for step in ["recorded", "updated", "again", "unseen", "removed", "removed unseen", "without the game"] {
+            if step == "updated" {
+                lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
+                lay_file("$first/common/characters/of_mod.txt", "characters = { made_one = { name = \"Wrong Adviser\" } }")?
+                lay_file("$first/common/characters/new.txt", "characters = { made_three = { name = \"New Adviser\" } }")?
+                lay_file("$first/common/units/b.txt", "sub_units = { made_gun = { sprite = a } made_tank = { sprite = a } }")?
+                lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 2 } }")?
+            }
+            if step == "removed" { std.sys.Fs.remove_tree(first)? }
+            // The viewer has a cache of its own: what the recorder saw is known from the recorder's.
+            let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: if step.ends_with("unseen") { "" } else { "$root/recorder" } }
+            if step == "again" { places.cache_dir = "$root/updated" }
+            if step == "without the game" { places.game_dir = "" }
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            defer files.close()
+            let own = Content.nothing(files)
+            defer own.close()
+            own.read(files, [.Texts], stop)?
+            if step is "updated" | "again" {
+                let counts = own.withheld_counts()
+                assert counts.contains("definitions") && counts.contains("2 texts")
+            }
+            provide { ToldTexts(own) } {
+                let guns = [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_for("gun", .Some("GER"), 1).0]
+                let helmet = facts.kit.text_for("helm", .Some("GER"), 1).0
+                let one = try own.check_name(.Characters, "made_one")
+                let other = try own.check_name(.Characters, "Made_Two")
+                let of_game = try own.check_name(.Characters, "of_game")
+                // The game's file still has him, but in the campaign another file did too.
+                let twice = try own.check_name(.Characters, "twice")
+                match step {
+                    "recorded" => {
+                        for gun in guns { assert gun == facts.shared.plain_text("Recorded rifle") }
+                        assert helmet == facts.shared.plain_text("Recorded helmet")
+                        assert one.is_ok() && other.is_ok() && of_game.is_ok() && twice.is_ok() && (try own.check_order(.Units)).is_ok()
+                    }
+                    "unseen" => {
+                        // Only translations can be shown as today's. Without the original listing even an apparently
+                        // unrelated definition could be one that the mod used to cover.
+                        for gun in guns { assert gun == facts.shared.plain_text("New rifle") }
+                        assert helmet == facts.shared.plain_text("Generic helmet") && is_told(one, "Mod 111") && other.is_err() && twice.is_err() && (try own.check_order(.Units)).is_err()
+                        assert files.mounts[0].names_told() is .Some(line) && line.starts_with("Names come from today's game files: Mod 111 changed since the recording")
+                    }
+                    "without the game" => {
+                        // Somebody was sent the recording. Nothing of today can be taken for the campaign's, so a name stays what the recording says, and why.
+                        for name in [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_of("helm")] { assert name is .Part { value: key, reason, .. } && (key.text() == "gun" || key.text() == "helm") && reason.text().contains("not installed") }
+                    }
+                    "removed unseen" => {
+                        // It may have had a rifle for Germany alone: the generic one of another mod is not taken for it.
+                        for gun in guns { assert gun is .Part { value: key, .. } && key.text().ends_with("gun") && gun.reason() is .Some(why) && why.text().contains("Original name files are unknown") }
+                        assert is_told(one, "original definition is unknown") && other.is_err() && (try own.check_order(.Units)).is_err()
+                    }
+                    _ => {
+                        let why = if step == "removed" { "is unavailable" } else { "changed since the recording" }
+                        for gun in guns { assert gun is .Part { value: key, .. } && key.text().ends_with("gun") && gun.reason() is .Some(reason) && reason.text().contains("a_l_english.yml") && reason.text().contains(why) }
+                        assert helmet is .Part { .. } && facts.kit.text_of("GER") == facts.shared.plain_text("Germany") && facts.kit.text_of("gun") == facts.shared.plain_text("Generic rifle")
+                        assert is_told(one, "common/characters/of_mod.txt defined it") && is_told(one, why) && is_told(twice, "of_mod.txt")
+                        assert other.is_ok() && of_game.is_ok()
+                        assert is_told(try own.check_order(.Units), "b.txt")
+                        // The same traits in the same order: their numbers still count the same ones, though not what they say.
+                        assert (try own.check_order(.Leaders)).is_ok() == (step != "removed") && (try own.check_name(.Leaders, "made_trait")).is_err()
+                        if step != "removed" { assert is_told(try own.check_name(.Characters, "made_three"), "which the campaign did not have") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The game numbers battalions from 1, so whoever counts from 0 finds none.
+test "every kind of battalion that the files name has its group" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-battalions")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/hoi4.exe", "exe")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (identity, bytes) = recorded(root)?
+        let memory = content.layers.Memory.new()
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", recorder_dir: "$root/recorder" }
+        let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, content.layers.Stop.new(), mut memory)
+        defer files.close()
+        let own = Content.nothing(files)
+        defer own.close()
+        let all = content.script.sub_units.SubUnits.default()
+        all.read(content.script.Vocabulary.none(), "sub_units = { Made_Foot = { group = made_group } made_horse = { } }", "a.txt")
+        own.parts.put(HeldPart { part: .SubUnits, piece: std.sync.Shared.new(Piece.SubUnits(Box.new(Units { all, orders: std.BTreeMap.new(), ships: .None, groups: std.BTreeMap.new() }))) })
+        assert own.sub_unit_name(0)? is .None && own.sub_unit_name(1)? == .Some("Made_Foot")
+        let groups = own.unit_groups()
+        assert [held.0.clone() for held in groups] == ["Made_Foot", "made_horse"]
+        for held in groups { assert held.1 == own.unit_group(held.0) && held.1.key != facts.rules.UnitGroup.unknown(held.0).key }
+    }
+}
+
+/// None of the game's own upgrades has a name of its own: a page shows that of the group which lists it.
+test "neither an upgrade nor a type of upgrades is called after a group that another file defines today" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-upgrades")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let place = "$root/game/common/factions/member_upgrades"
+        put("$root/game/hoi4.exe", "exe")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        put("$place/made.txt", "up_one = { bonus = 0.1 } up_two = { bonus = 0.2 } up_three = { name = OF_ITS_OWN }")?
+        put("$place/member_groups/a.txt", "group_one = { name = THEN upgrade_type = type_one upgrades = { up_one up_three } }")?
+        put("$place/member_groups/b.txt", "group_two = { name = STILL upgrade_type = type_two upgrades = { up_two } }")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/recorder", dlc_order: .None })?
+        mount.remember_names("english", content.layers.Stop.new())
+        let _ = mount.close()
+        let (identity, bytes) = recorded(root)?
+        let memory = content.layers.Memory.new()
+        for is_changed in [false, true] {
+            if is_changed { put("$place/member_groups/a.txt", "group_one = { name = NOW upgrade_type = type_one upgrades = { up_one up_three } }")? }
+            let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", recorder_dir: "$root/recorder" }
+            let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, content.layers.Stop.new(), mut memory)
+            defer files.close()
+            let own = Content.nothing(files)
+            defer own.close()
+            let catalog = content.politics.faction_upgrades.read(files.layers()?, content.script.key_names.KeyNames.default())?
+            own.parts.put(HeldPart { part: .FactionUpgrades, piece: std.sync.Shared.new(Piece.FactionUpgrades(Box.new(catalog))) })
+            for told in [try own.faction_upgrade_name_key("up_one"), try own.faction_upgrade_group_name_key("type_one"), try own.faction_upgrade_group_name_key("group_one")] {
+                if is_changed { assert told is .Err(refused) && refused.why.contains("member_groups/a.txt defined it") } else { assert told is .Ok(.Some(name)) && name == "THEN" }
+            }
+            assert own.faction_upgrade_name_key("up_two")? == .Some("STILL") && own.faction_upgrade_group_name_key("type_two")? == .Some("STILL") && own.faction_upgrade_name_key("up_three")? == .Some("OF_ITS_OWN")
+        }
+    }
+}

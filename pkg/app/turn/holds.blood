@@ -1,0 +1,106 @@
+/// Script-driven holds on background map part loads (`Act.HoldMap`).
+namespace app.turn
+
+priv struct MapHold {
+    held: std.sync.Atomic<bool>
+    reached: std.sync.Atomic<bool>
+    ending: std.sync.Atomic<bool>
+    stopped: std.sync.Atomic<bool>
+    awaited: std.sync.Atomic<bool>
+}
+priv fn MapHold.new() -> MapHold {
+    MapHold {
+        held: std.sync.Atomic.new(false)
+        reached: std.sync.Atomic.new(false)
+        ending: std.sync.Atomic.new(false)
+        stopped: std.sync.Atomic.new(false)
+        awaited: std.sync.Atomic.new(false)
+    }
+}
+priv fn MapHold.hold(own: MapHold, on: bool) {
+    if on {
+        own.reached.store(false, std.sync.Ordering.Release)
+        own.ending.store(false, std.sync.Ordering.Release)
+        own.stopped.store(false, std.sync.Ordering.Release)
+        own.awaited.store(false, std.sync.Ordering.Release)
+    }
+    own.held.store(on, std.sync.Ordering.Release)
+}
+priv fn MapHold.wait(own: MapHold) needs { std.sys.Clock } {
+    if !own.held.load(std.sync.Ordering.Acquire) { return }
+    own.reached.store(true, std.sync.Ordering.Release)
+    if own.ending.load(std.sync.Ordering.Acquire) {
+        own.stopped.store(true, std.sync.Ordering.Release)
+        own.awaited.store(true, std.sync.Ordering.Release)
+    }
+    while own.held.load(std.sync.Ordering.Acquire) { std.sys.Clock.sleep(std.time.millis(5)) }
+}
+priv fn MapHold.mark_ending(own: MapHold) {
+    own.ending.store(true, std.sync.Ordering.Release)
+    if own.held.load(std.sync.Ordering.Acquire) && own.reached.load(std.sync.Ordering.Acquire) {
+        own.stopped.store(true, std.sync.Ordering.Release)
+        own.awaited.store(true, std.sync.Ordering.Release)
+    }
+}
+priv fn MapHold.clear_ending(own: MapHold) { own.ending.store(false, std.sync.Ordering.Release) }
+priv fn MapHold.seen(own: MapHold) -> Vec<app.agent.script.MapHeld> {
+    let out: Vec<app.agent.script.MapHeld> = []
+    if own.reached.load(std.sync.Ordering.Acquire) { out.push(.Reached) }
+    if own.stopped.load(std.sync.Ordering.Acquire) { out.push(.Stopped) }
+    if own.awaited.load(std.sync.Ordering.Acquire) { out.push(.Awaited) }
+    out
+}
+
+/// Holds for the two map part groups scripts pause: `Layers` (first picture) and `Trains` (background).
+pub struct MapHolds { priv layers: MapHold, priv trains: MapHold }
+pub fn MapHolds.new() -> MapHolds { MapHolds { layers: MapHold.new(), trains: MapHold.new() } }
+pub fn MapHolds.hold(own: MapHolds, work: app.agent.script.MapWork, on: bool) {
+    match work {
+        .Layers => own.layers.hold(on)
+        .Trains => own.trains.hold(on)
+    }
+}
+pub fn MapHolds.wait(own: MapHolds, work: app.agent.script.MapWork) needs { std.sys.Clock } {
+    match work {
+        .Layers => own.layers.wait()
+        .Trains => own.trains.wait()
+    }
+}
+pub fn MapHolds.mark_ending(own: MapHolds) {
+    own.layers.mark_ending()
+    own.trains.mark_ending()
+}
+pub fn MapHolds.clear_ending(own: MapHolds) {
+    own.layers.clear_ending()
+    own.trains.clear_ending()
+}
+pub fn MapHolds.release_all(own: MapHolds) {
+    own.layers.hold(false)
+    own.trains.hold(false)
+    own.clear_ending()
+}
+pub fn MapHolds.seen(own: MapHolds, work: app.agent.script.MapWork) -> Vec<app.agent.script.MapHeld> {
+    match work {
+        .Layers => own.layers.seen()
+        .Trains => own.trains.seen()
+    }
+}
+
+/// Which step of `order` a `.Layers` hold blocks on: `.Ground` in the first picture's batch if present, else the first awaited step.
+fn layers_hold_step(order: [Vec<map.world.Step>]) -> Option<map.world.Step> {
+    if !order.is_empty() && !order[0].is_empty() {
+        if std.slice.any(order[0], { step => step == .Ground }) { return .Some(.Ground) }
+        return .Some(order[0][0])
+    }
+    for group in order { if !group.is_empty() { return .Some(group[0]) } }
+    .None
+}
+
+priv layer HeldParts(holds: std.sync.Shared<MapHolds>, layers_step: Option<map.world.Step>): map.world.PartReader needs { map.world.PartReader, std.sys.Clock } {
+    fn read(given: map.world.LoadGiven, step: map.world.Step, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<map.world.Parts, str> {
+        if layers_step == .Some(step) { holds.with({ own => own.wait(.Layers) }) }
+        if step == .Trains { holds.with({ own => own.wait(.Trains) }) }
+        map.world.PartReader.read(given, step, mut uploads, mut notes)
+    }
+    ..
+}

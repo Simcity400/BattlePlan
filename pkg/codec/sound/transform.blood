@@ -1,0 +1,346 @@
+// Ported from Symphonia 0.6.1.
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+namespace codec.sound
+
+// symphonia's inverse cosine transform and the Fourier transform under it, with the same sums in the same order.
+
+priv const C1: f32 = std.f32.from_bits(0x3f7b14be)
+priv const S1: f32 = std.f32.from_bits(0x3e47c5c2)
+priv const C2: f32 = std.f32.from_bits(0x3f6c835e)
+priv const S2: f32 = std.f32.from_bits(0x3ec3ef15)
+priv const C3: f32 = std.f32.from_bits(0x3f54db31)
+priv const S3: f32 = std.f32.from_bits(0x3f0e39da)
+/// Half the root of two.
+priv const D: f32 = std.f32.from_bits(0x3f3504f3)
+
+priv const TURNS_8_RE: [f32; 4] = [1.0f32, D, 0.0f32, -D]
+priv const TURNS_8_IM: [f32; 4] = [0.0f32, -D, -1.0f32, -D]
+
+priv const TURNS_16_RE: [f32; 8] = [1.0f32, C2, D, S2, 0.0f32, -S2, -D, -C2]
+priv const TURNS_16_IM: [f32; 8] = [0.0f32, -S2, -D, -C2, -1.0f32, -C2, -D, -S2]
+
+priv const TURNS_32_LO_RE: [f32; 8] = [1.0f32, C1, C2, C3, D, S3, S2, S1]
+priv const TURNS_32_LO_IM: [f32; 8] = [0.0f32, -S1, -S2, -S3, -D, -C3, -C2, -C1]
+priv const TURNS_32_HI_RE: [f32; 8] = [0.0f32, -S1, -S2, -S3, -D, -C3, -C2, -C1]
+priv const TURNS_32_HI_IM: [f32; 8] = [-1.0f32, -C1, -C2, -C3, -D, -S3, -S2, -S1]
+
+@inline(always)
+priv fn fourier_4(mut re: [f32], mut im: [f32], at: u64) {
+    let a_re = re[at]
+    let a_im = im[at]
+    let b_re = re[at + 1]
+    let b_im = im[at + 1]
+    let c_re = re[at + 2]
+    let c_im = im[at + 2]
+    let d_re = re[at + 3]
+    let d_im = im[at + 3]
+    let p_re = a_re + b_re
+    let p_im = a_im + b_im
+    let q_re = a_re - b_re
+    let q_im = a_im - b_im
+    let r_re = c_re + d_re
+    let r_im = c_im + d_im
+    let s_re = c_im - d_im
+    let s_im = -(c_re - d_re)
+    re[at] = p_re + r_re
+    im[at] = p_im + r_im
+    re[at + 1] = q_re + s_re
+    im[at + 1] = q_im + s_im
+    re[at + 2] = p_re - r_re
+    im[at + 2] = p_im - r_im
+    re[at + 3] = q_re - s_re
+    im[at + 3] = q_im - s_im
+}
+
+@inline(always)
+priv fn fourier_8(mut re: [f32], mut im: [f32], at: u64) {
+    if at + 8 > re.len() || at + 8 > im.len() { return }
+    fourier_4(mut re, mut im, at)
+    fourier_4(mut re, mut im, at + 4)
+    let xre = std.simd.f32x4.load_slice(re, at + 4)
+    let xim = std.simd.f32x4.load_slice(im, at + 4)
+    let tre = std.simd.f32x4.from_array(TURNS_8_RE)
+    let tim = std.simd.f32x4.from_array(TURNS_8_IM)
+    let qre = tre * xre - tim * xim
+    let qim = tre * xim + tim * xre
+    let pre = std.simd.f32x4.load_slice(re, at)
+    let pim = std.simd.f32x4.load_slice(im, at)
+    std.simd.f32x4.store_slice(pre + qre, mut re, at)
+    std.simd.f32x4.store_slice(pim + qim, mut im, at)
+    std.simd.f32x4.store_slice(pre - qre, mut re, at + 4)
+    std.simd.f32x4.store_slice(pim - qim, mut im, at + 4)
+}
+
+@inline(always)
+priv fn fourier_16(mut re: [f32], mut im: [f32], at: u64) {
+    if at + 16 > re.len() || at + 16 > im.len() { return }
+    fourier_8(mut re, mut im, at)
+    fourier_8(mut re, mut im, at + 8)
+    let xre = std.simd.f32x8.load_slice(re, at + 8)
+    let xim = std.simd.f32x8.load_slice(im, at + 8)
+    let tre = std.simd.f32x8.from_array(TURNS_16_RE)
+    let tim = std.simd.f32x8.from_array(TURNS_16_IM)
+    let qre = tre * xre - tim * xim
+    let qim = tre * xim + tim * xre
+    let pre = std.simd.f32x8.load_slice(re, at)
+    let pim = std.simd.f32x8.load_slice(im, at)
+    std.simd.f32x8.store_slice(pre + qre, mut re, at)
+    std.simd.f32x8.store_slice(pim + qim, mut im, at)
+    std.simd.f32x8.store_slice(pre - qre, mut re, at + 8)
+    std.simd.f32x8.store_slice(pim - qim, mut im, at + 8)
+}
+
+priv fn fourier_32(mut re: [f32], mut im: [f32], at: u64) {
+    if at + 32 > re.len() || at + 32 > im.len() { return }
+    fourier_16(mut re, mut im, at)
+    fourier_16(mut re, mut im, at + 16)
+    let xre0 = std.simd.f32x8.load_slice(re, at + 16)
+    let xim0 = std.simd.f32x8.load_slice(im, at + 16)
+    let tre0 = std.simd.f32x8.from_array(TURNS_32_LO_RE)
+    let tim0 = std.simd.f32x8.from_array(TURNS_32_LO_IM)
+    let qre0 = tre0 * xre0 - tim0 * xim0
+    let qim0 = tre0 * xim0 + tim0 * xre0
+    let pre0 = std.simd.f32x8.load_slice(re, at)
+    let pim0 = std.simd.f32x8.load_slice(im, at)
+    std.simd.f32x8.store_slice(pre0 + qre0, mut re, at)
+    std.simd.f32x8.store_slice(pim0 + qim0, mut im, at)
+    std.simd.f32x8.store_slice(pre0 - qre0, mut re, at + 16)
+    std.simd.f32x8.store_slice(pim0 - qim0, mut im, at + 16)
+
+    let xre1 = std.simd.f32x8.load_slice(re, at + 24)
+    let xim1 = std.simd.f32x8.load_slice(im, at + 24)
+    let tre1 = std.simd.f32x8.from_array(TURNS_32_HI_RE)
+    let tim1 = std.simd.f32x8.from_array(TURNS_32_HI_IM)
+    let qre1 = tre1 * xre1 - tim1 * xim1
+    let qim1 = tre1 * xim1 + tim1 * xre1
+    let pre1 = std.simd.f32x8.load_slice(re, at + 8)
+    let pim1 = std.simd.f32x8.load_slice(im, at + 8)
+    std.simd.f32x8.store_slice(pre1 + qre1, mut re, at + 8)
+    std.simd.f32x8.store_slice(pim1 + qim1, mut im, at + 8)
+    std.simd.f32x8.store_slice(pre1 - qre1, mut re, at + 24)
+    std.simd.f32x8.store_slice(pim1 - qim1, mut im, at + 24)
+}
+
+/// The transform of blocks of one size, stored as split real/imaginary arrays for wide SIMD butterflies.
+struct Transform {
+    /// Numbers that come in, half as many as go out.
+    size: u64
+    /// Where each number of the Fourier transform comes from.
+    order: Vec<u64>
+    twiddles_re: Vec<f32>
+    twiddles_im: Vec<f32>
+    /// The factors for 64 numbers, for 128 and so on, one after the other.
+    turns_re: Vec<f32>
+    turns_im: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+}
+
+/// `size` is a power of two from 32 on.
+fn Transform.new(size: u64) -> Transform needs { sys.maths.C64 } {
+    let points = size / 2
+    let twiddles_re: Vec<f32> = Vec.with_capacity(points)
+    let twiddles_im: Vec<f32> = Vec.with_capacity(points)
+    let pi_n = std.f64.PI / size.to_f64()
+    for k in 0..points {
+        let theta = pi_n * (1.0 / 8.0 + k.to_f64())
+        twiddles_re.push(sys.maths.C64.cos(theta).to_f32())
+        twiddles_im.push(sys.maths.C64.sin(theta).to_f32())
+    }
+    let turns_re: Vec<f32> = []
+    let turns_im: Vec<f32> = []
+    let half: u64 = 32
+    while half < points {
+        let theta = std.f64.PI / half.to_f64()
+        for k in 0..half {
+            let angle = theta * k.to_f64()
+            turns_re.push(sys.maths.C64.cos(angle).to_f32())
+            turns_im.push((-sys.maths.C64.sin(angle)).to_f32())
+        }
+        half *= 2
+    }
+    let shift = points.leading_zeros() + 1
+    let order = [i.reverse_bits() >> shift for i in 0..points]
+    Transform {
+        size, order, twiddles_re, twiddles_im, turns_re, turns_im
+        re: Vec.filled(points, 0.0f32), im: Vec.filled(points, 0.0f32)
+    }
+}
+
+@inline(always)
+priv fn store_wave_pair(
+    mut wave: [f32], half: u64, off: u64
+    vre1_a: [f32; 8], vim1_a: [f32; 8], vre2_a: [f32; 8], vim2_a: [f32; 8]
+    vre1_b: [f32; 8], vim1_b: [f32; 8], vre2_b: [f32; 8], vim2_b: [f32; 8]
+) {
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([-vre2_a[0], -vim1_b[7], -vre2_a[1], -vim1_b[6], -vre2_a[2], -vim1_b[5], -vre2_a[3], -vim1_b[4]]), mut wave, off)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([-vre2_a[4], -vim1_b[3], -vre2_a[5], -vim1_b[2], -vre2_a[6], -vim1_b[1], -vre2_a[7], -vim1_b[0]]), mut wave, off + 8)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vim1_a[0], vre2_b[7], vim1_a[1], vre2_b[6], vim1_a[2], vre2_b[5], vim1_a[3], vre2_b[4]]), mut wave, half + off)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vim1_a[4], vre2_b[3], vim1_a[5], vre2_b[2], vim1_a[6], vre2_b[1], vim1_a[7], vre2_b[0]]), mut wave, half + off + 8)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vim2_a[0], vre1_b[7], vim2_a[1], vre1_b[6], vim2_a[2], vre1_b[5], vim2_a[3], vre1_b[4]]), mut wave, 2 * half + off)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vim2_a[4], vre1_b[3], vim2_a[5], vre1_b[2], vim2_a[6], vre1_b[1], vim2_a[7], vre1_b[0]]), mut wave, 2 * half + off + 8)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vre1_a[0], vim2_b[7], vre1_a[1], vim2_b[6], vre1_a[2], vim2_b[5], vre1_a[3], vim2_b[4]]), mut wave, 3 * half + off)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([vre1_a[4], vim2_b[3], vre1_a[5], vim2_b[2], vre1_a[6], vim2_b[1], vre1_a[7], vim2_b[0]]), mut wave, 3 * half + off + 8)
+}
+
+/// Turns the `size` numbers of `spectrum` into twice as many of `wave`.
+fn Transform.inverse(mut t: Transform, spectrum: [f32], mut wave: [f32]) {
+    let n = t.size
+    let points = n / 2
+    assert spectrum.len() == n && wave.len() == 2 * n && t.re.len() == points && t.im.len() == points && t.order.len() == points && t.twiddles_re.len() == points && t.twiddles_im.len() == points
+    let mask = points - 1
+    for i in 0..points {
+        let even = spectrum[i * 2]
+        let odd = -spectrum[n - 1 - i * 2]
+        let wre = t.twiddles_re[i]
+        let wim = t.twiddles_im[i]
+        let dst = t.order[i] & mask
+        t.re[dst] = odd * wim - even * wre
+        t.im[dst] = odd * wre + even * wim
+    }
+    fourier(mut t.re.view_of_mut(), mut t.im.view_of_mut(), t.turns_re, t.turns_im)
+    let half = n / 2
+    let quarter_n = half / 2
+    let neg1 = std.simd.f32x8.splat(-1.0f32)
+    if quarter_n >= 16 && (quarter_n & 15) == 0 {
+        let p: u64 = 0
+        let mid = quarter_n / 2
+        while p < mid {
+            let r = quarter_n - 8 - p
+            let xre1_a = std.simd.f32x8.load_slice(t.re, p)
+            let nx1_a = neg1 * std.simd.f32x8.load_slice(t.im, p)
+            let wre1_a = std.simd.f32x8.load_slice(t.twiddles_re, p)
+            let wim1_a = std.simd.f32x8.load_slice(t.twiddles_im, p)
+            let vre1_a = (wre1_a * xre1_a - wim1_a * nx1_a).to_array()
+            let vim1_a = (wre1_a * nx1_a + wim1_a * xre1_a).to_array()
+
+            let off_a = quarter_n + p
+            let xre2_a = std.simd.f32x8.load_slice(t.re, off_a)
+            let nx2_a = neg1 * std.simd.f32x8.load_slice(t.im, off_a)
+            let wre2_a = std.simd.f32x8.load_slice(t.twiddles_re, off_a)
+            let wim2_a = std.simd.f32x8.load_slice(t.twiddles_im, off_a)
+            let vre2_a = (wre2_a * xre2_a - wim2_a * nx2_a).to_array()
+            let vim2_a = (wre2_a * nx2_a + wim2_a * xre2_a).to_array()
+
+            let xre1_b = std.simd.f32x8.load_slice(t.re, r)
+            let nx1_b = neg1 * std.simd.f32x8.load_slice(t.im, r)
+            let wre1_b = std.simd.f32x8.load_slice(t.twiddles_re, r)
+            let wim1_b = std.simd.f32x8.load_slice(t.twiddles_im, r)
+            let vre1_b = (wre1_b * xre1_b - wim1_b * nx1_b).to_array()
+            let vim1_b = (wre1_b * nx1_b + wim1_b * xre1_b).to_array()
+
+            let off_b = quarter_n + r
+            let xre2_b = std.simd.f32x8.load_slice(t.re, off_b)
+            let nx2_b = neg1 * std.simd.f32x8.load_slice(t.im, off_b)
+            let wre2_b = std.simd.f32x8.load_slice(t.twiddles_re, off_b)
+            let wim2_b = std.simd.f32x8.load_slice(t.twiddles_im, off_b)
+            let vre2_b = (wre2_b * xre2_b - wim2_b * nx2_b).to_array()
+            let vim2_b = (wre2_b * nx2_b + wim2_b * xre2_b).to_array()
+
+            store_wave_pair(mut wave, half, 2 * p, vre1_a, vim1_a, vre2_a, vim2_a, vre1_b, vim1_b, vre2_b, vim2_b)
+            store_wave_pair(mut wave, half, 2 * r, vre1_b, vim1_b, vre2_b, vim2_b, vre1_a, vim1_a, vre2_a, vim2_a)
+            p += 8
+        }
+        return
+    }
+    if quarter_n == 8 {
+        let xre1 = std.simd.f32x8.load_slice(t.re, 0)
+        let nx1 = neg1 * std.simd.f32x8.load_slice(t.im, 0)
+        let wre1 = std.simd.f32x8.load_slice(t.twiddles_re, 0)
+        let wim1 = std.simd.f32x8.load_slice(t.twiddles_im, 0)
+        let vre1 = (wre1 * xre1 - wim1 * nx1).to_array()
+        let vim1 = (wre1 * nx1 + wim1 * xre1).to_array()
+
+        let xre2 = std.simd.f32x8.load_slice(t.re, 8)
+        let nx2 = neg1 * std.simd.f32x8.load_slice(t.im, 8)
+        let wre2 = std.simd.f32x8.load_slice(t.twiddles_re, 8)
+        let wim2 = std.simd.f32x8.load_slice(t.twiddles_im, 8)
+        let vre2 = (wre2 * xre2 - wim2 * nx2).to_array()
+        let vim2 = (wre2 * nx2 + wim2 * xre2).to_array()
+
+        store_wave_pair(mut wave, half, 0, vre1, vim1, vre2, vim2, vre1, vim1, vre2, vim2)
+        return
+    }
+    for i in 0..quarter_n {
+        let xre = t.re[i]
+        let nx = -t.im[i]
+        let wre = t.twiddles_re[i]
+        let wim = t.twiddles_im[i]
+        let vre = wre * xre - wim * nx
+        let vim = wre * nx + wim * xre
+        let front = 2 * i
+        let back = half - 1 - front
+        wave[back] = -vim
+        wave[half + front] = vim
+        wave[2 * half + back] = vre
+        wave[3 * half + front] = vre
+    }
+    for i in 0..quarter_n {
+        let off = quarter_n + i
+        let xre = t.re[off]
+        let nx = -t.im[off]
+        let wre = t.twiddles_re[off]
+        let wim = t.twiddles_im[off]
+        let vre = wre * xre - wim * nx
+        let vim = wre * nx + wim * xre
+        let front = 2 * i
+        let back = half - 1 - front
+        wave[front] = -vre
+        wave[half + back] = vre
+        wave[2 * half + front] = vim
+        wave[3 * half + back] = vim
+    }
+}
+
+priv fn fourier(mut re: [f32], mut im: [f32], turns_re: [f32], turns_im: [f32]) {
+    let n = re.len()
+    if n == 16 { return fourier_16(mut re, mut im, 0) }
+    let at: u64 = 0
+    while at < n {
+        fourier_32(mut re, mut im, at)
+        at += 32
+    }
+    let half: u64 = 32
+    while half < n {
+        let base = half - 32
+        let from: u64 = 0
+        while from < n {
+            let k: u64 = 0
+            while k < half {
+                let lo = from + k
+                let hi = lo + half
+                let xre = std.simd.f32x8.load_slice(re, hi)
+                let xim = std.simd.f32x8.load_slice(im, hi)
+                let tre = std.simd.f32x8.load_slice(turns_re, base + k)
+                let tim = std.simd.f32x8.load_slice(turns_im, base + k)
+                let qre = xre * tre - xim * tim
+                let qim = xre * tim + xim * tre
+                let pre = std.simd.f32x8.load_slice(re, lo)
+                let pim = std.simd.f32x8.load_slice(im, lo)
+                std.simd.f32x8.store_slice(pre + qre, mut re, lo)
+                std.simd.f32x8.store_slice(pim + qim, mut im, lo)
+                std.simd.f32x8.store_slice(pre - qre, mut re, hi)
+                std.simd.f32x8.store_slice(pim - qim, mut im, hi)
+                k += 8
+            }
+            from += 2 * half
+        }
+        half *= 2
+    }
+}
+
+/// How a block fades in. It fades out the other way round.
+fn window(block: u64) -> Vec<f32> needs { sys.maths.C64 } {
+    let length = block / 2
+    let slope: Vec<f32> = Vec.with_capacity(length)
+    let quarter = std.f64.PI / 2.0
+    for i in 0..length {
+        let sine = sys.maths.C64.sin(quarter * ((i.to_f64() + 0.5) / length.to_f64()))
+        slope.push(sys.maths.C64.sin(quarter * (sine * sine)).to_f32())
+    }
+    slope
+}

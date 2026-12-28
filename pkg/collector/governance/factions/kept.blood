@@ -1,0 +1,81 @@
+/// What is known of each faction, as far as one watch vouches for it: the goals, eight lists and the advisers all work like this.
+namespace collector.governance.factions
+
+struct Kept<T> {
+    /// Rising by their numbers.
+    all: Vec<One<T>>
+    /// The look in which all of it was right. `.None`: everything is read.
+    look: Option<u32>
+    /// Something was read since the rows were told last.
+    is_changed: bool
+}
+/// `why`: it couldn't be read. Then nothing vouches for it, and it is read again in the next hour.
+struct One<T> { id: u64, address: u64, why: Option<str>, value: T }
+
+fn Kept.new<T>() -> Kept<T> { Kept { all: [], look: .None, is_changed: true } }
+/// Whom the hooks have named since then. Everybody in a forced hour.
+fn Kept.touches<T>(kept: Kept<T>, watch: collector.timing.Watch, is_forced: bool) -> collector.governance.Touches needs { collector.timing.Marking } { collector.governance.Touches.since(watch, if is_forced { .None } else { kept.look }) }
+
+/// Goes through the factions of the hour. `known` are all of them, so whoever isn't among them is gone. `read` is for one that is new, that lies elsewhere or whose object was touched: that object lies `offset` bytes
+/// into the faction. It gets the place among `known` and not the faction itself, for the compiler can't rule out that a view of that stays behind in a `T`. `again` is asked of the others when anybody was touched at all,
+/// for parts that have an address of their own, and answers whether it has read one.
+fn Kept.read<T: std.Default>(mut kept: Kept<T>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (u64, mut T) -> Result<(), engine.memory.Refused>, again: (mut T) -> Result<bool, engine.memory.Refused>) {
+    for i in 0..known.len() {
+        let faction = known[i]
+        let at = std.slice.partition_point(kept.all) { one => one.id < faction.id }
+        let is_there = at < kept.all.len() && kept.all[at].id == faction.id
+        if is_there && kept.all[at].address == faction.address && kept.all[at].why.is_none() && !touches.has(faction.address.wrapping_add(offset)) {
+            if touches.is_quiet() { continue }
+            match (again(mut kept.all[at].value)) {
+                .Ok(has_read) => if has_read { kept.is_changed = true }
+                .Err(refused) => {
+                    kept.all[at].why = .Some(refused.why.clone())
+                    kept.is_changed = true
+                }
+            }
+            continue
+        }
+        // The place is at most the length, where alone an insert fails.
+        if !is_there { let _ = try kept.all.insert(at, One { id: faction.id, address: faction.address, why: .None, value: std.Default.default() }) }
+        kept.all[at].address = faction.address
+        let done = read(i, mut kept.all[at].value)
+        kept.all[at].why = if done is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        kept.is_changed = true
+    }
+    if kept.all.len() > known.len() {
+        kept.all.retain { one => known.any({ faction => faction.id == one.id }) }
+        kept.is_changed = true
+    }
+    kept.look = .Some(look)
+}
+/// Why a table made from this can't be told: the first faction that couldn't be read.
+fn Kept.why<T>(kept: Kept<T>) -> Option<str> {
+    for one in kept.all { if one.why.is_some() { return one.why.clone() } }
+    .None
+}
+
+/// The hour on which a table stands of which nothing was read since. Then nobody makes a row, or looks at one.
+fn stands_on<R>(mut last: collector.projection.Rows<R>, moment: collector.projection.Moment, why: Option<str>, is_changed: bool) -> Option<i32> { if why.is_some() || is_changed { .None } else { last.carried(moment, [1]) } }
+/// Otherwise these are all its rows, or there are none because of `why`.
+fn tell_rows<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut last: collector.projection.Rows<R>, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, why: Option<str>, move rows: Vec<R>) -> collector.projection.Told<R> {
+    let answer = collector.governance.whole_or_missed(mut last, table, moment, is_forced, why, move rows)
+    last.vouch([1])
+    answer
+}
+
+/// A table with rows for each faction.
+struct Listed<R> { kept: Kept<Vec<R>>, last: collector.projection.Rows<R> }
+fn Listed.new<R>() -> Listed<R> { Listed { kept: Kept.new(), last: collector.projection.Rows.new() } }
+/// Such a table has no parts with an address of their own, so a faction is read whole or not at all.
+fn Listed.read<R>(mut listed: Listed<R>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (u64, mut Vec<R>) -> Result<(), engine.memory.Refused>) {
+    listed.kept.read(known, touches, look, offset, read, { mut _rows => .Ok(false) })
+}
+fn Listed.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut listed: Listed<R>, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, why: Option<str>) -> collector.projection.Told<R> {
+    let refusal = if why.is_some() { why.clone() } else { listed.kept.why() }
+    let is_changed = listed.kept.is_changed
+    listed.kept.is_changed = false
+    if stands_on(mut listed.last, moment, refusal, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<R> = []
+    if refusal.is_none() { for one in listed.kept.all { for row in one.value { rows.push(row.clone()) } } }
+    tell_rows(mut listed.last, table, moment, is_forced, refusal, move rows)
+}

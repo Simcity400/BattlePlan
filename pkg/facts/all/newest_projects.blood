@@ -1,0 +1,125 @@
+/// The first page of the construction log out of a recording that holds no finding for it. First its newest rows alone (`last_projects`), then the page whole and with its true count. When a project began stands in one column; the other thirty, in which
+/// every project moves every day, are read of those alone that the page shows. So nothing is said to be missing: the rows, their places and their number are those of the whole log.
+namespace facts.all
+
+/// So many rows are told. A page of a table has 256, and a few hours earlier it shows some that are older.
+priv const PROJECTS_TOLD: u64 = 320
+/// So many rows a page may have that is made of them.
+const PROJECTS_SHOWN: u32 = 256
+
+/// The stretches of a line that begin by an hour, with the hours of their runs that are looked through: a run that another one goes on from is asked how it ended.
+priv fn hours_of_projects(on: record.file.Recording, line: record.hour.Line, hour: i32) -> Vec<(u64, i32, i32)> {
+    let hours: Vec<(u64, i32, i32)> = []
+    let reached: Vec<record.hour.Stretch> = [own for own in line.stretches if (if own.first > own.last { own.read_from } else { own.first }) <= hour]
+    for at in 0..reached.len() {
+        let .Some(place) = on.runs.find_index({ run => run.directory.run == reached[at].run }) else { return [] }
+        let own: view record.file.RunDirectory = on.runs[place].directory
+        hours.push((place, own.first, if at + 1 == reached.len() { std.num.max(std.num.min(own.through, hour), own.first) } else { own.through }))
+    }
+    hours
+}
+priv fn swept_projects(on: record.file.Recording, place: u64, hours: (i32, i32), move sweep: facts.production.ProjectSweep, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<facts.production.ProjectsFound> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let sweeps: Vec<facts.production.ProjectSweep> = [move sweep]
+    let run: view record.file.Run = on.runs[place]
+    let narrow = if on.is_holding_epochs() { run.to_owned() } else { facts.sweep.narrowed(on.container, run, sweeps, hours, mut unpacker) }
+    if !facts.sweep.sweep_between(on, narrow, hours, mut sweeps, stop, mut unpacker)? { return .None }
+    .Some(sweeps[0].found())
+}
+/// The newest projects of a line out of the end of its last run, by the places of the runs in the recording, and the hour behind which all that begin are told: the first rows that the page has, some dozens of
+/// milliseconds before it knows how many there are. `Dataset.join_log` numbers them. Nothing when the last run alone can't tell so many, or something is damaged.
+pub fn last_projects(on: record.file.Recording, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<(Vec<Found>, i32)> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let runs = runs_of(.ConstructionLog, line, hour)
+    if runs.is_empty() { return .None }
+    let own = runs[runs.len() - 1]
+    let found: Vec<Found> = [Found.nothing(run.directory.run) for run in on.runs]
+    let place = place_of_run(found, own.run)?
+    let last = std.num.max(std.num.min(own.last, hour), own.from)
+    let before = facts.sweep.hour_before_births(on.container, on.runs[place], facts.production.PROJECT_BIRTHS, last, Dataset.ConstructionLog.newest_sought(), mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+    let begins = before?
+    if begins <= own.from { return .None }
+    let .Some(heads) = swept_projects(on, place, (begins, last), facts.production.ProjectSweep.of_heads(), stop, mut unpacker)? else { return .None }
+    let lines = heads.begun_behind(begins)?
+    if lines.is_empty() { return .None }
+    let .Some(told) = swept_projects(on, place, (begins, last), facts.production.ProjectSweep.of_rows(lines), stop, mut unpacker)? else { return .None }
+    let projects = heads
+    if !projects.take_rows(move told) { return .None }
+    found[place].construction = .Some(move projects)
+    .Some((move found, begins))
+}
+/// The log of these rows, now that they are numbered. `begins`: what `last_projects` gave.
+pub fn last_projects_log(move found: Vec<Found>, line: record.hour.Line, hour: i32, begins: i32) -> Option<NewestLog> needs { facts.kit.Content } {
+    let runs = runs_of(.ConstructionLog, line, hour)
+    if runs.is_empty() { return .None }
+    let (held, own, from) = (move found, runs[runs.len() - 1], begins + 1)
+    let place = place_of_run(held, own.run)?
+    let newest = NewestLog {
+        dataset: .ConstructionLog, line: line.id, hour, from, is_all: false, found: [untold_in(.ConstructionLog, runs[0].first, begins), std.mem.replace(mut held[place], Found.nothing(own.run))]
+        runs: [facts.kit.RunHours { run: EARLIER, first: runs[0].first, last: begins, from: runs[0].first }, facts.kit.RunHours { run: own.run, first: from, last: std.num.min(own.last, hour), from }]
+    }
+    if newest.count() < NEWEST_MOMENTS { .None } else { .Some(move newest) }
+}
+/// Every project of a line up to an hour, by the places of the runs in the recording, with nothing but when it began, whose it is and when it went. `Dataset.join_log` numbers them.
+/// Nothing when something is damaged.
+pub fn project_heads(on: record.file.Recording, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let found: Vec<Found> = [Found.nothing(run.directory.run) for run in on.runs]
+    for (place, first, last) in hours_of_projects(on, line, hour) {
+        let .Some(heads) = swept_projects(on, place, (first, last), facts.production.ProjectSweep.of_heads(), stop, mut unpacker)? else { return .None }
+        found[place].construction = .Some(move heads)
+    }
+    .Some(move found)
+}
+/// Reads everything of the newest projects, whose heads are joined. The hour from which on a page can be made of them; the runs have to be joined once more. Nothing when only the whole log can
+/// tell them.
+pub fn read_newest_projects(on: record.file.Recording, line: record.hour.Line, hour: i32, mut found: Vec<Found>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let runs = runs_of(.ConstructionLog, line, hour)
+    if runs.is_empty() { return .None }
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+    if !places.all({ own => own < found.len() && Dataset.ConstructionLog.log_rows(found[own]) is .Some(_) }) { return .None }
+    let picked = facts.kit.pick(FoundLog { dataset: .ConstructionLog, found: found.view_of(), places: places.view_of() }, runs, hour, .None, 0, PROJECTS_TOLD)
+    if picked.rows.is_empty() { return .None }
+    let oldest = picked.rows[picked.rows.len() - 1]
+    let (lines, begins): (Vec<u64>, i32) = ([], std.i32.MAX)
+    for row in picked.rows {
+        let own: view Found = found[places[row.run]]
+        let (.Some(projects), .Some(log)) = (lent(own.construction), lent(own.construction_log)) else { return .None }
+        lines.push(log.line_of(projects, row.row))
+        if row.run == oldest.run { begins = std.num.min(begins, log.log.born[row.row.to_u64()].hour) }
+    }
+    lines.sort()
+    lines.dedup()
+    let is_begun = false
+    for (place, first, last) in hours_of_projects(on, line, hour) {
+        let is_first = place == places[oldest.run]
+        if is_first { is_begun = true }
+        if !is_begun { continue }
+        // Its rows began in this hour or later, so everything of them is there. What goes on from a run before is read from the first hour.
+        let from = if is_first { std.num.min(std.num.max(begins, first), last) } else { first }
+        let .Some(told) = swept_projects(on, place, (from, last), facts.production.ProjectSweep.of_rows(lines), stop, mut unpacker)? else { return .None }
+        match std.mem.replace(mut found[place].construction, .None) {
+            .Some(held) => {
+                let heads = move held
+                let is_known = heads.take_rows(move told)
+                found[place].construction = .Some(move heads)
+                if !is_known { return .None }
+            }
+            .None => return .None
+        }
+    }
+    // At an earlier hour the page ends with older rows.
+    if picked.rows.len() == picked.total { return .Some(std.i32.MIN) }
+    // `picked` begins with the newest. The one behind which a whole page is still told is the newest at the earliest hour.
+    let newest_then = picked.rows[picked.rows.len() - PROJECTS_SHOWN.to_u64()]
+    let .Some(log) = Dataset.ConstructionLog.log_rows(found[places[newest_then.run]]) else { return .None }
+    .Some(log.born[newest_then.row.to_u64()].hour)
+}
+/// The log of these rows, now that the runs are joined with them. `from`: what `read_newest_projects` gave.
+pub fn newest_projects(move found: Vec<Found>, line: record.hour.Line, hour: i32, from: i32) -> Option<NewestLog> {
+    let runs = runs_of(.ConstructionLog, line, hour)
+    let held = move found
+    let told: Vec<Found> = []
+    for own in runs {
+        let place = place_of_run(held, own.run)?
+        told.push(std.mem.replace(mut held[place], Found.nothing(own.run)))
+    }
+    .Some(NewestLog { dataset: .ConstructionLog, line: line.id, hour, from, is_all: true, found: move told, runs: [facts.kit.RunHours { last: std.num.min(own.last, hour), ..own } for own in runs] })
+}

@@ -1,0 +1,435 @@
+/// The page turn by turn: what stands on it, what a press on it says, and what it remembers. `rules_tests` has the battle and the game; `examples_tests` how the turn is written.
+namespace app.simulator
+
+/// So high that nothing is scrolled out of sight.
+priv const TALL: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 6000.0f32 }
+priv const SHORT: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 360.0f32 }
+priv const NARROW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 900.0f32, y1: 6000.0f32 }
+
+/// The app on this page, with what was said to it. `is_shown`: a window stands on the stage.
+priv struct Desktop { page: SimulatorPage, s: app.menus.Surfaces, router: ui.route.Router, state: settings.app.App, said: Vec<settings.simulator.SimulatorEvent> = [], wishes: u64 = 0, area: draw.marks.Rect, is_shown: bool = false, is_on_order: bool = false, tip: Option<str> = .Some("Hood"), stage_version: u64 = 1, now: f64 = 1.0f64 }
+priv fn token(number: u64) -> settings.machine.Token { settings.machine.Token { number } }
+priv fn answered(mut g: Desktop, move answer: settings.simulator.SimulatorAnswer) { let _ = try g.state.simulated(move answer) }
+/// The user has come to the page with this battle, and the ships were read: the battles that began then have the token 2.
+priv fn desktop(setup: naval.setup.Setup, area: draw.marks.Rect) -> Desktop {
+    let g = Desktop { page: SimulatorPage.new(), s: app.menus.Surfaces.new(), router: ui.route.Router.new(), state: started(), area }
+    let _ = try g.state.step(.Go(.Simulator))
+    let _ = try g.state.step(.Simulator(.Change(settings.simulator.NewSetup { setup: setup.clone(), step: .None })))
+    answered(mut g, .Read { token: token(1), result: .Ok(catalogue_of()) })
+    g
+}
+priv fn given_of(state: settings.app.App, is_shown: bool, is_on_order: bool, tip: Option<str>, stage_version: u64) -> Given from { state, tip } {
+    let shown_tip: Option<view str> = if tip is .Some(own) { .Some(own) } else { .None }
+    let stage: map.windows.simulated.Stage = if is_shown { .Shown(map.windows.simulated.OnStage { size: [1100.0, 700.0], said: "Denmark Strait", tip: shown_tip }) } else { .Setting }
+    Given { app: state, stage, stage_version: if is_shown { stage_version } else { 0 }, is_on_order }
+}
+priv fn Desktop.turn(mut g: Desktop, look: app.bars.Look, move event: window.input.Event) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    g.s.put_layers(.Page, mut layers)
+    g.s.put_layers(.Over, mut layers)
+    g.router.turn(layers, [move event], g.now, mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+    let wishes: Vec<app.bars.Wish> = []
+    let (now, area, is_shown, is_on_order, stage_version) = (g.now, g.area, g.is_shown, g.is_on_order, g.stage_version)
+    let tip = g.tip.clone()
+    g.page.hear(mut g.s, given_of(g.state, is_shown, is_on_order, tip, stage_version), look, now, mut wishes)
+    for wish in wishes {
+        g.wishes += 1
+        if wish is .App(own) {
+            let next: view settings.app.AppEvent = own.view()
+            if next is .Simulator(event) { g.said.push(event.clone()) }
+            let _ = try g.state.step(next)
+        }
+    }
+    g.s.begin(look, area, now, 0.016)
+    g.page.show(mut g.s, given_of(g.state, is_shown, is_on_order, tip, stage_version), look, area)
+    g.s.finish(layers, mut g.router, mut told)
+}
+/// A press in the middle of a control, and that it is let go there.
+priv fn Desktop.press(mut g: Desktop, look: app.bars.Look, surface: SimulatorSurface, control: draw.marks.Key) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let place = g.s.place_of(surface.key(), control)
+    let .Some(rect) = place else { assert false; return }
+    let at = window.input.Point { x: rect.centre().x, y: rect.centre().y }
+    for pressed in [true, false] { g.turn(look, .Button { at, button: .Primary, pressed, mods: window.input.Mods {} }) }
+}
+priv fn Desktop.has(g: Desktop, surface: SimulatorSurface, control: draw.marks.Key) -> bool { g.s.place_of(surface.key(), control) is .Some(_) }
+/// The last thing that was said.
+priv fn Desktop.last(g: Desktop) -> settings.simulator.SimulatorEvent { if g.said.is_empty() { .Retry } else { g.said[g.said.len() - 1].clone() } }
+priv fn Desktop.setup(g: Desktop) -> view naval.setup.Setup from { g } { g.state.simulator().setup() }
+priv fn with_look(work: (app.bars.Look) -> ()) needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    work(app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true })
+}
+
+test "the page says that the ships are read, and why they can't be" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = Desktop { page: SimulatorPage.new(), s: app.menus.Surfaces.new(), router: ui.route.Router.new(), state: started(), area: TALL }
+            let _ = try g.state.step(.Go(.Simulator))
+            g.turn(look, .Left)
+            assert !g.has(.Page, page_part("tabs").child(0u64)) && g.s.rect_of(SimulatorSurface.Page.key()) == .Some(TALL)
+            answered(mut g, .Read { token: token(1), result: .Err("The folder is empty. It has no common folder in it.") })
+            g.turn(look, .Left)
+            g.press(look, .Page, ui.controls.action_key(page_part("unread")))
+            assert g.last() == .Retry && g.state.simulator().is_reading()
+        }
+    }
+}
+test "the way to the folders leaves the page standing" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Ended { token: token(2), failed: .Some("no memory") })
+            g.turn(look, .Left)
+            // Something went wrong: it can be done again, and all that is known of it is a dialog of the app's.
+            g.press(look, .Page, ui.controls.action_key(page_part("not fought")))
+            assert g.last() == .Run && g.state.simulator().is_running()
+            let _ = try g.state.step(.Go(.Settings(.Folders)))
+            g.turn(look, .Left)
+            assert g.s.rect_of(SimulatorSurface.Page.key()) == .Some(TALL)
+        }
+    }
+}
+test "each tab and each editor stands on the page" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            for area in [TALL, NARROW] {
+                let g = desktop(battle(), area)
+                answered(mut g, .Fought { token: token(2), report: report_of() })
+                g.turn(look, .Left)
+                let parts = [("add force", settings.simulator.Panel.Forces), ("new design", .Designs), ("research", .Research), ("doctrine", .Doctrine), ("admiral", .Admiral), ("spirits", .Spirits), ("planes", .Planes), ("situation", .Situation)]
+                for own in parts {
+                    g.press(look, .Page, panel_key(1, own.1))
+                    assert g.last() == .Panel(.Some((1, own.1))) && g.has(.Page, page_part("editor close")) && !g.has(.Page, page_part("play"))
+                    // A press on the open editor closes it.
+                    g.press(look, .Page, panel_key(1, own.1))
+                    assert g.last() == .Panel(.None) && g.has(.Page, page_part("play"))
+                }
+                for at in 1u64..4 {
+                    g.press(look, .Page, page_part("tabs").child(at))
+                    assert g.last() == .Tab(settings.simulator.Tab.ALL[at]) && !g.has(.Page, conditions_bar())
+                }
+                g.press(look, .Page, page_part("tabs").child(0u64))
+                assert g.has(.Page, conditions_bar()) && g.page.next_turn(g.now) is .None
+            }
+        }
+    }
+}
+test "the columns begin below the conditions in the first picture already" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), NARROW)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.turn(look, .Left)
+            let bar = g.s.whole_place_of(SimulatorSurface.Page.key(), conditions_bar()) ?? { assert false; return }
+            let track = g.s.whole_place_of(SimulatorSurface.Page.key(), hour_track()) ?? { assert false; return }
+            assert bar.height() > 0.0 && g.page.measured.bar == bar.height() && g.page.measured.track > 0.0 && g.page.measured.track < track.width() && !g.page.is_settling
+        }
+    }
+}
+test "a press changes the battle, and a second one in the same turn counts as well" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            let _ = try g.state.step(.Simulator(.Panel(.Some((0, .Forces)))))
+            g.turn(look, .Left)
+            g.press(look, .Page, page_part("add force").child(0u64))
+            assert g.setup().sides[0].nations[0].forces.len() == 2 && g.last() is .Change(own) && own.step is .None
+            let force = page_part("force").child((0u64, 0u64, 0u64))
+            let ships = page_part("ships").child((0u64, 0u64, 0u64, 1u64))
+            assert !g.has(.Page, force.child("away"))
+            g.press(look, .Page, force.child("open"))
+            assert g.has(.Page, force.child("away"))
+            // Written by a screen reader, so both come in one turn.
+            assert g.s.write_in(force.child("name"), "Raiders") && g.s.write_in(ships.child("count").child("typed"), "7")
+            let before = g.said.len()
+            g.turn(look, .Left)
+            assert g.said.len() == before + 2 && g.setup().sides[0].nations[0].forces[0].name == "Raiders" && g.setup().sides[0].nations[0].forces[0].ships[1].count == 7
+            assert g.last() is .Change(typed) && typed.step == .Some("${ships.child("count").bits}")
+            g.press(look, .Page, page_part("undo"))
+            assert g.last() == .Undo && g.setup().sides[0].nations[0].forces[0].ships[1].count == 3
+        }
+    }
+}
+test "a design is copied, shown and renamed with its changes" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let setup = battle()
+            setup.edit(.Stat(naval.setup.Changed { reach: .Design(0, "DEN", "Bismarck"), name: "speed", value: 5 }))
+            let g = desktop(setup, TALL)
+            let _ = try g.state.step(.Simulator(.Panel(.Some((0, .Designs)))))
+            g.turn(look, .Left)
+            let own = page_part("design editor").child((0u64, 0u64, 0u64))
+            assert g.s.write_in(own.child("name"), " Tirpitz ")
+            g.turn(look, .Left)
+            assert g.setup().sides[0].nations[0].designs[0].name == "Tirpitz" && g.setup().edits[0].same_place(.Stat(naval.setup.Changed { reach: .Design(0, "DEN", "Tirpitz"), name: "speed", value: 0 }))
+            g.press(look, .Page, own.child("copy"))
+            assert g.setup().sides[0].nations[0].designs.len() == 3 && g.setup().sides[0].nations[0].designs[2].name == "Tirpitz 2" && g.state.simulator().view().design == [2, 0]
+        }
+    }
+}
+test "a battle is played hour by hour while it is seen" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.turn(look, .Left)
+            g.press(look, .Page, page_part("play"))
+            let due = g.page.next_turn(g.now) ?? { assert false; return }
+            assert g.page.is_playing() && due > 0.0 && due <= look.tokens.motion.overlay_in.seconds() && g.state.simulator().view().hour is .None
+            g.now += 5.0
+            g.turn(look, .Left)
+            assert g.last() == .Hour(.Some(1))
+            // An editor lies over it: it stands still, and nothing is due.
+            let _ = try g.state.step(.Simulator(.Panel(.Some((0, .Forces)))))
+            g.now += 5.0
+            g.turn(look, .Left)
+            g.now += 5.0
+            g.turn(look, .Left)
+            assert g.state.simulator().view().hour == .Some(1) && g.page.is_playing() && g.page.next_turn(g.now) is .None
+            let _ = try g.state.step(.Simulator(.Panel(.None)))
+            for _ in 0..3 {
+                g.now += 5.0
+                g.turn(look, .Left)
+            }
+            assert g.state.simulator().view().hour == .Some(2) && !g.page.is_playing()
+            // At its end it begins anew.
+            g.press(look, .Page, page_part("play"))
+            assert g.last() == .Hour(.Some(0)) && g.page.is_playing()
+            g.press(look, .Page, page_part("play"))
+            assert !g.page.is_playing()
+        }
+    }
+}
+test "the game's window has its room, and a press on its button orders the side out" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.turn(look, .Left)
+            assert stage_place(g.s, g.router, 1.0) is .None
+            g.is_shown = true
+            g.turn(look, .Left)
+            let own = stage_place(g.s, g.router, 2.0) ?? { assert false; return }
+            // Its middle is as wide as is left beside both sides, so it is made smaller; in pixels it is twice that.
+            let place = g.s.whole_place_of(SimulatorSurface.Page.key(), stage_key()) ?? { assert false; return }
+            assert own.width == place.width() * 2.0 && place.width() < 1100.0 && own.pointer is .None && !own.is_down
+            let _ = try g.state.step(.Simulator(.Hour(.Some(2))))
+            g.press(look, .Page, stage_key())
+            assert g.setup().sides[0].disengages.is_empty() && (stage_place(g.s, g.router, 1.0) ?? own).pointer is .Some(_)
+            g.is_on_order = true
+            g.press(look, .Page, stage_key())
+            assert g.setup().sides[0].disengages == [2]
+            let _ = try g.state.step(.Simulator(.Tab(.Compare)))
+            g.turn(look, .Left)
+            assert stage_place(g.s, g.router, 1.0) is .None
+        }
+    }
+}
+test "a saved battle keeps the name that was typed" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            g.turn(look, .Left)
+            let saved = SimulatorSurface.Saved
+            g.press(look, .Page, saved.trigger())
+            assert g.s.is_open(saved.key()) && g.s.text_in(saved.key(), saved.key().child("name")) == .Some("Denmark Strait")
+            assert g.s.write_in(saved.key().child("name"), "Hood")
+            g.turn(look, .Left)
+            g.press(look, saved, saved.key().child("save"))
+            assert g.last() == .Save("Hood") && g.s.is_open(saved.key()) && g.has(saved, saved.key().child("load").child(0u64))
+            g.press(look, saved, saved.key().child("load").child(0u64))
+            assert g.last() == .Load(0) && !g.s.is_open(saved.key())
+        }
+    }
+}
+test "a code is used once" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            g.turn(look, .Left)
+            let share = SimulatorSurface.Share
+            g.press(look, .Page, share.trigger())
+            assert g.s.write_in(share.key().child("code"), " BPN1.x ")
+            g.turn(look, .Left)
+            g.press(look, share, share.key().child("use"))
+            assert g.last() == .Import(" BPN1.x ") && !g.s.is_open(share.key()) && g.page.code == ""
+        }
+    }
+}
+test "a used code stays away when the keyboard was in its field, and one that was only written stays" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            g.turn(look, .Left)
+            let (share, field) = (SimulatorSurface.Share, SimulatorSurface.Share.key().child("code"))
+            g.press(look, .Page, share.trigger())
+            g.press(look, share, field)
+            g.turn(look, .Text("BPN1.x"))
+            assert g.s.is_typing(g.router) && g.page.code == "BPN1.x"
+            g.press(look, share, share.key().child("use"))
+            // The menu closes, and only then does the keyboard leave the field.
+            for _ in 0..3 {
+                g.now += 1.0
+                g.turn(look, .Left)
+            }
+            assert g.last() == .Import("BPN1.x") && !g.s.is_open(share.key()) && g.page.code == ""
+            g.press(look, .Page, share.trigger())
+            assert g.s.text_in(share.key(), field) == .Some("")
+            // A second one goes into the empty field, and is there again after the menu was closed without a use.
+            g.press(look, share, field)
+            g.turn(look, .Text("BPN1.y"))
+            g.press(look, .Page, share.trigger())
+            for _ in 0..3 {
+                g.now += 1.0
+                g.turn(look, .Left)
+            }
+            assert !g.s.is_open(share.key()) && g.page.code == "BPN1.y"
+        }
+    }
+}
+test "another fleet is chosen from the starting navies" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            g.turn(look, .Left)
+            let fleet = SimulatorSurface.Fleet(1)
+            let own = fleet.key()
+            g.press(look, .Page, fleet.trigger())
+            // Without a recording there is only the game to choose from.
+            assert g.s.is_open(own) && !g.has(fleet, own.child("from").child(0u64)) && g.has(fleet, own.child("enemy").child(0u64))
+            g.press(look, fleet, own.child("years").child(1u64))
+            g.press(look, fleet, own.child("ally"))
+            assert g.s.write_in(own.child("find"), "den")
+            g.turn(look, .Left)
+            assert !g.has(fleet, own.child("country").child("ENG")) && !g.has(fleet, own.child("enemy").child(0u64))
+            g.press(look, fleet, own.child("country").child("DEN"))
+            assert g.last() == .Country(settings.simulator.NavyAsked { side: 1, ally: true, tag: "DEN", year: 1939 }) && !g.s.is_open(own)
+            // What was looked for is there again.
+            g.press(look, .Page, fleet.trigger())
+            assert g.s.text_in(own, own.child("find")) == .Some("den") && !g.has(fleet, own.child("country").child("ENG"))
+        }
+    }
+}
+test "a search is remembered while another page is open" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            let _ = try g.state.step(.Simulator(.Panel(.Some((0, .Research)))))
+            g.turn(look, .Left)
+            let research = page_part("research").child((0u64, 0u64))
+            assert g.s.write_in(research.child("find"), "Gun")
+            g.turn(look, .Left)
+            assert g.has(.Page, research.child("guns")) && !g.has(.Page, research.child("hulls"))
+            let _ = try g.state.step(.Go(.Map))
+            g.turn(look, .Left)
+            assert g.s.rect_of(SimulatorSurface.Page.key()) is .None
+            let _ = try g.state.step(.Go(.Simulator))
+            g.turn(look, .Left)
+            assert g.s.text_in(SimulatorSurface.Page.key(), research.child("find")) == .Some("Gun") && !g.has(.Page, research.child("hulls")) && g.page.next_turn(g.now) is .None
+        }
+    }
+}
+test "a number that can't be read is marked and changes nothing" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            let _ = try g.state.step(.Simulator(.Tab(.Advanced)))
+            g.turn(look, .Left)
+            let speed = advanced_part("stat").child(("design 0 DEN Z1", "speed")).child("number")
+            assert g.s.text_in(SimulatorSurface.Page.key(), speed) == .Some("35")
+            g.press(look, .Page, speed)
+            g.turn(look, .Text("x"))
+            assert g.page.typing is .Some(_) && g.setup().edits.is_empty()
+            g.turn(look, .Key { key: .Enter, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} })
+            assert g.setup().edits.is_empty() && g.page.typing is .None && g.s.text_in(SimulatorSurface.Page.key(), speed) == .Some("35")
+            assert g.s.write_in(speed, "40")
+            g.turn(look, .Left)
+            assert g.setup().edits == [naval.setup.Edit.Stat(naval.setup.Changed { reach: .Design(0, "DEN", "Z1"), name: "speed", value: 4000000 })]
+        }
+    }
+}
+test "a page that rests is not built again" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.turn(look, .Left)
+            let (stamp, wishes) = (g.page.stamp(given_of(g.state, false, false, .None, 0), TALL), g.wishes)
+            for _ in 0..3 { g.turn(look, .Left) }
+            assert g.page.stamp(given_of(g.state, false, false, .None, 0), TALL) == stamp && g.wishes == wishes
+        }
+    }
+}
+test "lists keep how far they are scrolled while another page is open" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), SHORT)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.is_shown = true
+            g.turn(look, .Left)
+            let key = SimulatorSurface.Page.key()
+            let cols = [page_part("own side"), page_part("middle"), page_part("enemy side")]
+            for col in cols { g.s.scroll_to(key, col, 60.0) }
+            g.turn(look, .Left)
+            let saved = [g.s.scrolled(key, col) for col in cols]
+            assert saved[0] > 0.0 && saved[1] > 0.0 && saved[2] > 0.0
+            let _ = try g.state.step(.Go(.Map))
+            g.turn(look, .Left)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("", SHORT.width(), SHORT.height(), 1.0)
+            g.s.say(mut spoken, g.router)
+            let has_stage = false
+            if spoken.finish(g.router.focused) is .Some(tree) { has_stage = tree.nodes.any({ node => node.label == "Denmark Strait" }) }
+            assert g.s.rect_of(key) is .None && stage_place(g.s, g.router, 1.0) is .None && g.s.opacity_of(key) == 0.0 && !has_stage
+            let _ = try g.state.step(.Go(.Simulator))
+            g.turn(look, .Left)
+            let back = [g.s.scrolled(key, col) for col in cols]
+            assert back == saved && stage_place(g.s, g.router, 1.0) is .Some(_)
+        }
+    }
+}
+test "a new tooltip in the battle window tells a screen reader without rebuilding the page" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = desktop(battle(), TALL)
+            answered(mut g, .Fought { token: token(2), report: report_of() })
+            g.is_shown = true
+            g.tip = .Some("Hood")
+            g.stage_version = 1
+            g.turn(look, .Left)
+            let stamp = g.page.stamp(given_of(g.state, true, false, g.tip, g.stage_version), TALL)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("", TALL.width(), TALL.height(), 1.0)
+            g.s.say(mut spoken, g.router)
+            let .Some(first) = spoken.finish(g.router.focused) else { assert false; return }
+            assert first.nodes.any({ node => node.label == "Denmark Strait" && node.value == .Some("Hood") })
+            g.tip = .Some("Bismarck")
+            g.stage_version = 2
+            g.turn(look, .Left)
+            assert g.page.stamp(given_of(g.state, true, false, g.tip, g.stage_version), TALL) == stamp
+            spoken.begin("", TALL.width(), TALL.height(), 1.0)
+            g.s.say(mut spoken, g.router)
+            let .Some(second) = spoken.finish(g.router.focused) else { assert false; return }
+            assert second.nodes.any({ node => node.label == "Denmark Strait" && node.value == .Some("Bismarck") })
+            g.stage_version = 3
+            g.turn(look, .Left)
+            spoken.begin("", TALL.width(), TALL.height(), 1.0)
+            g.s.say(mut spoken, g.router)
+            assert spoken.finish(g.router.focused) is .None
+            g.tip = .None
+            g.stage_version = 4
+            g.turn(look, .Left)
+            assert g.page.stamp(given_of(g.state, true, false, g.tip, g.stage_version), TALL) == stamp
+            spoken.begin("", TALL.width(), TALL.height(), 1.0)
+            g.s.say(mut spoken, g.router)
+            let .Some(third) = spoken.finish(g.router.focused) else { assert false; return }
+            assert third.nodes.any({ node => node.label == "Denmark Strait" && node.value is .None })
+        }
+    }
+}

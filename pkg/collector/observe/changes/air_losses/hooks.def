@@ -1,0 +1,3 @@
+FAMILY(air_losses, "air_losses", OPTIONAL)
+CALL_SEEN(own_air_loss, air_losses, NO_MARKS, WRITES, BOTH, 0xcb99b9, u64, 7, (u64, u64, u64, u64, u64, u64, u64))
+CALL_SEEN(credited_air_loss, air_losses, NO_MARKS, WRITES, BOTH, 0xcb9a09, u64, 7, (u64, u64, u64, u64, u64, u64, u64))

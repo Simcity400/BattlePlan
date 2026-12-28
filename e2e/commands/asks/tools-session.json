@@ -1,0 +1,76 @@
+{
+ "about": "A named MCP session can be found and stopped from the same server. Read its actual state and files independently after each change.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "session": "tools",
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "app,session"]},
+  {"tell": "mcp", "message": {"id": "session_start", "method": "tools/call", "params": {"name": "session_start", "arguments": {"id": "tools", "size": "960x600", "idle": 5}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'session_start' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'session start'",
+   "started = told.result",
+   "started.id == 'tools' and started.size == [960, 600]",
+   "running(started.pid)",
+   "same_path(started.folder, run + '/agent/sessions/tools') and read_json(started.folder + '/session.json').pid == started.pid"]},
+  {"tell": "mcp", "message": {"id": "session_list", "method": "tools/call", "params": {"name": "session_list", "arguments": {"id": "tools"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'session_list' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'session list'",
+   "listed = told.result.sessions",
+   "len(listed) == 1 and listed[0].pid == started.pid and listed[0].state == 'running'"]},
+  [["session", "list", "tools"], "it.sessions == listed"],
+  {"tell": "mcp", "message": {"id": "app_open", "method": "tools/call", "params": {"name": "app_open", "arguments": {"session": "tools", "recording": "$(campaign)", "hour": 30}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_open' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app open'",
+   "told.result.playhead.hour == 30"]},
+  [["app", "state", "--fields", "playhead,recording"], "it.playhead.hour == 30 and it.recording.first.hour == 0"],
+  {"tell": "mcp", "message": {"id": "app_playback", "method": "tools/call", "params": {"name": "app_playback", "arguments": {"session": "tools", "step": -10, "pause": true}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_playback' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app playback'",
+   "told.result.playhead.hour == 20"]},
+  [["app", "state", "--fields", "playhead,playing"], "it.playhead.hour == 20 and it.playing is False"],
+  {"tell": "mcp", "message": {"id": "app_show", "method": "tools/call", "params": {"name": "app_show", "arguments": {"session": "tools", "place": "page:economy"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_show' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app show'",
+   "told.result.page.id == 'economy'"]},
+  [["app", "state", "--fields", "page"], "it.page.id == 'economy'", "first = it.page.widgets[0].n"],
+  {"tell": "mcp", "message": {"id": "app_widget", "method": "tools/call", "params": {"name": "app_widget", "arguments": {"session": "tools", "widget": "economy/$(first)", "title": "Steelworks"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_widget' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app widget'",
+   "told.result.title == 'Steelworks'"]},
+  [["app", "state", "--fields", "page"], "one(it.page.widgets, n=first).title == 'Steelworks'"],
+  {"tell": "mcp", "message": {"id": "app_page", "method": "tools/call", "params": {"name": "app_page", "arguments": {"session": "tools", "new": "Cargo"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_page' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app page'",
+   "told.result.page.title == 'Cargo'"]},
+  [["app", "state", "--fields", "pages"], "has(it.pages, title='Cargo')"],
+  {"tell": "mcp", "message": {"id": "app_settings", "method": "tools/call", "params": {"name": "app_settings", "arguments": {"session": "tools", "set": {"typography.size": "18"}}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_settings' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app settings'",
+   "has(told.result.settings, name='typography.size', value='18')"]},
+  [["app", "settings", "--match", "typography.size"], "one(it.settings, name='typography.size').value == '18'"],
+  {"tell": "mcp", "message": {"id": "app_state", "method": "tools/call", "params": {"name": "app_state", "arguments": {"session": "tools", "fields": ["playhead", "pages"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_state' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app state'",
+   "state = told.result",
+   "state.playhead.hour == 20 and has(state.pages, title='Cargo')"]},
+  [["app", "state", "--fields", "playhead,pages"], "it == state"],
+  {"tell": "mcp", "message": {"id": "session_stop", "method": "tools/call", "params": {"name": "session_stop", "arguments": {"id": "tools"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'session_stop' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'session stop'",
+   "told.result.stopped == ['tools'] and not exists(started.folder)"]},
+  {"until": ["session", "list"], "so": ["it.sessions == []", "not running(started.pid)"]},
+  {"close": "mcp"}
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "about": "A widget is dropped where the button was let go: a move in the same moment counts, one after it does not",
+ "from": ["acceptance.rs motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget", "acceptance.rs a_widget_drop_uses_the_position_of_the_release_event"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3],
+   "so": [
+    "title = widget(it, 1).name",
+    "grip = middle(box(it, 'Move “' + title + '”'))",
+    "wide = size(box(it, 'Move or Resize “' + title + '”'))[0]"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3, [{"down": "$(grip)"}, 1, {"move": "$([grip[0] + 12, grip[1]])"}, 1], {"up": "$([grip[0] + wide, grip[1]])"}, 2],
+   "so": [
+    "dropped = entry(it, 1).cell"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3, [{"down": "$(grip)"}, 1, {"move": "$([grip[0] + 12, grip[1]])"}, 1], {"up": "$([grip[0] + wide, grip[1]])"}, {"move": "$([grip[0] + 2 * wide, grip[1]])"}, 2],
+   "so": [
+    "entry(it, 1).cell == dropped"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3, [{"down": "$(grip)"}, 1, {"move": "$([grip[0] + 12, grip[1]])"}, 1], {"move": "$([grip[0] + wide, grip[1]])"}, 1, {"up": "$([grip[0] + wide, grip[1]])"}, 2],
+   "so": [
+    "entry(it, 1).cell == dropped"]}
+ ]
+}

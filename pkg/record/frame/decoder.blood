@@ -1,0 +1,232 @@
+/// Reads the frames of the spool one after the other and keeps the tables as they stand.
+namespace record.frame
+
+/// How a table stands in an hour.
+pub enum TableView {
+    Rows(record.tables.TableRows)
+    Truncated { rows: record.tables.TableRows, missing: u32 }
+    Unavailable { reason: str }
+    /// This kind of recording doesn't hold the table, or the frame left it out.
+    NotRecorded
+    /// Nobody asked for it.
+    NotAsked
+}
+
+/// What a frame says before its tables.
+@derive(Copy, Eq)
+pub struct FrameHead { pub branch: u64, pub hour: i32, pub is_keyframe: bool, pub mode: record.file.CaptureMode }
+
+pub struct FrameDecoder {
+    asked: Vec<bool>
+    pub head: Option<FrameHead>
+    pub metrics: Metrics
+    /// One for each table, by its number.
+    pub tables: Vec<TableView>
+}
+
+/// Keeps the tables that are asked for, or every one.
+pub fn FrameDecoder.new(tables: Option<[record.tables.Table]>) -> FrameDecoder {
+    let asked = Vec.filled(record.tables.TABLE_COUNT, tables.is_none())
+    if tables is .Some(tables) { for table in tables { asked[std.arena.Ordinal.index(table)] = true } }
+    FrameDecoder { asked, head: .None, metrics: Metrics.none(), tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => TableView.NotAsked } }
+}
+
+/// Forgets every hour. The next frame must need no other.
+pub fn FrameDecoder.clear(mut decoder: FrameDecoder) {
+    decoder.head = .None
+    for view in mut decoder.tables { view = .NotAsked }
+}
+
+pub fn FrameDecoder.view(decoder: FrameDecoder, table: record.tables.Table) -> view TableView from { decoder } { decoder.tables[std.arena.Ordinal.index(table)] }
+
+fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let eight = record.codec.take(bytes, mut at, 8)?
+    std.bytes.load_u64_le(eight, 0)
+}
+
+/// What a frame says before its tables.
+pub fn FrameHead.read(bytes: [u8]) -> FrameHead fails { record.Invalid } {
+    let at: u64 = 0
+    take_head(bytes, mut at)?
+}
+
+/// The game's mark of the load that the hour follows, if the frame's clock tells it. The clock must be asked for.
+pub fn FrameDecoder.load_signal(decoder: FrameDecoder) -> Option<i64> {
+    if decoder.view(.Clock) is .Rows(.Clock(clock)) && !clock.is_empty() { .Some(clock[0].play_session_started_at) } else { .None }
+}
+
+fn take_head(bytes: [u8], mut at: u64) -> FrameHead fails { record.Invalid } {
+    let branch = take_u64(bytes, mut at)?
+    let hour = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+    let keyframe = record.codec.take_byte(bytes, mut at)?
+    if keyframe > 1 { fail record.Invalid { why: "invalid boolean" } }
+    let tag = record.codec.take_byte(bytes, mut at)?
+    let .Some(mode) = record.file.CaptureMode.from_tag(tag) else { fail record.Invalid { why: "unknown capture mode" } }
+    FrameHead { branch, hour, is_keyframe: keyframe == 1, mode }
+}
+
+/// Reads all of a frame, which stands behind its tag. A table that can't be right is unavailable, with the reason. After a refusal
+/// the decoder holds no hour.
+pub fn FrameDecoder.advance(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
+    let before = decoder.head
+    decoder.take(bytes)?
+    let advances = if before is .Some(last) && decoder.head is .Some(head) { last.branch != head.branch || last.hour < head.hour } else { true }
+    if !advances {
+        decoder.clear()
+        fail record.Invalid { why: "frame hour did not advance on its branch" }
+    }
+}
+
+/// The same for whoever knows by himself whether the hour may come after the last one.
+pub fn FrameDecoder.take(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
+    let done = try decoder.read(bytes)
+    if done is .Err(_) { decoder.clear() }
+    done?
+}
+
+priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
+    let at: u64 = 0
+    let head = take_head(bytes, mut at)?
+    let metrics = Metrics { total_ns: take_u64(bytes, mut at)?, table_ns: Vec.filled(record.tables.TABLE_COUNT, 0), pool_bytes: 0, dropped_frames: 0 }
+    for id in 0..record.tables.TABLE_COUNT { if is_stored(std.arena.Ordinal.of(id), head.mode) { metrics.table_ns[id] = take_u64(bytes, mut at)? } }
+    metrics.pool_bytes = take_u64(bytes, mut at)?
+    metrics.dropped_frames = take_u64(bytes, mut at)?
+    let before = decoder.head
+    let since: Option<i32> = if before is .Some(last) && !head.is_keyframe && last.branch == head.branch { .Some(last.hour) } else { .None }
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let old = std.mem.replace(mut decoder.tables[id], .NotAsked)
+        let next: TableView = if table.retired_refusal() is .Some(reason) { .Unavailable { reason } } else if !table.is_recorded_in(head.mode) { .NotRecorded } else {
+            let base: Option<record.tables.TableRows> = if since.is_some() && move old is .Rows(rows) { .Some(rows) } else { .None }
+            take_table(table, head, move base, since, decoder.asked[id], bytes, mut at)?
+        }
+        decoder.tables[id] = if decoder.asked[id] { next } else { .NotAsked }
+    }
+    record.codec.finish(bytes, at)?
+    decoder.head = .Some(head)
+    decoder.metrics = metrics
+}
+
+priv const NEEDS_OTHERS: str = "keyframe contains a dependent or partial table"
+
+priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Option<record.tables.TableRows>, since: Option<i32>, asked: bool, bytes: [u8], mut at: u64) -> TableView fails { record.Invalid } {
+    let how = record.codec.take_byte(bytes, mut at)?
+    match how {
+        WHOLE => {
+            let rows = take_rows(table, bytes, mut at)?
+            if (try check_hour(table, rows, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
+            .Rows(rows)
+        }
+        CHANGED => {
+            let baseline = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+            let from = at
+            skip_changes(table, bytes, mut at)?
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
+            if !asked { return .NotAsked }
+            let .Some(rows) = move base else { return missing(baseline) }
+            if since != .Some(baseline) { return missing(baseline) }
+            let again = from
+            let applied = try record.tables.TableRows.take_changes_onto(move rows, bytes, mut again)
+            if applied is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
+            let next = (move applied)?
+            // The bytes of a change can be right and the row they make wrong.
+            if (try check_rows(table, next)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
+            if (try check_hour(table, next, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
+            .Rows(next)
+        }
+        UNCHANGED => {
+            let baseline = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
+            let .Some(rows) = move base else { return missing(baseline) }
+            if since != .Some(baseline) { return missing(baseline) }
+            if (try check_hour(table, rows, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
+            .Rows(rows)
+        }
+        TRUNCATED => {
+            let left = record.codec.take_u32_le(bytes, mut at)?
+            if left == 0 { fail record.Invalid { why: "truncated table has no missing rows" } }
+            let rows = take_rows(table, bytes, mut at)?
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
+            .Truncated { rows, missing: left }
+        }
+        UNAVAILABLE => {
+            let length = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+            let text = record.codec.take(bytes, mut at, length)?
+            let reason = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
+            if reason == "" { fail record.Invalid { why: "unavailable table needs a reason" } }
+            .Unavailable { reason }
+        }
+        LEFT_OUT => .NotRecorded
+        _ => fail record.Invalid { why: "unknown table status" }
+    }
+}
+
+priv fn missing(baseline: i32) -> TableView { .Unavailable { reason: "missing table baseline at hour $baseline" } }
+
+/// A count of things that take `least` bytes each, so it can't ask for more than there is.
+priv fn take_count(table: record.tables.Table, least: u64, bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+    if count > (bytes.len() - at) / least { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+    if count > 1 && table.key_bits() == 0 { fail record.Invalid { why: "singleton table cannot contain multiple rows" } }
+    count
+}
+
+/// The bytes that a cell takes at least: a number one, everything else its length.
+priv fn least_bytes(kind: record.rows.Kind) -> u64 { if kind.is_number() { 1 } else { 4 } }
+
+priv fn take_rows(table: record.tables.Table, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
+    let least: u64 = 1
+    for column in table.columns() { least += least_bytes(column.kind) }
+    let count = take_count(table, least, bytes, mut at)?
+    let rows = record.tables.TableRows.take(table, count, bytes, mut at)?
+    check_rows(table, rows)?
+    rows
+}
+
+/// Refuses rows that are right in themselves and wrong in this hour.
+priv fn check_hour(table: record.tables.Table, rows: record.tables.TableRows, hour: i32) fails { record.Invalid } {
+    if table.key_bits() == 0 && rows.len() != 1 { fail record.Invalid { why: "complete singleton table must contain exactly one row" } }
+    if rows is .Clock(clock) && clock[0].hour != hour { fail record.Invalid { why: "clock row hour differs from frame hour" } }
+}
+
+/// Passes over the changes of a table and refuses what no old rows could make right.
+priv fn skip_changes(table: record.tables.Table, bytes: [u8], mut at: u64) fails { record.Invalid } {
+    let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+    let mask_bytes = (kinds.len() + 7) / 8
+    let changed: Vec<uint.U128> = []
+    let key = uint.U128.ZERO
+    for _ in 0..take_count(table, 1 + mask_bytes + (if kinds.any({ kind => kind.is_number() }) { 1 } else { 4 }), bytes, mut at)? {
+        key = next_key(table, key, bytes, mut at)?
+        changed.push(key)
+        let words = record.codec.take(bytes, mut at, mask_bytes)?
+        let mask: u64 = 0
+        for i in 0..mask_bytes { mask |= words[i].to_u64() << (i * 8) }
+        if mask == 0 || mask & ~record.rows.full_mask(kinds.len()) != 0 { fail record.Invalid { why: "invalid recorded delta mask" } }
+        for column in 0..kinds.len() { if mask >> column & 1 != 0 { record.rows.skip_change(kinds[column], bytes, mut at)? } }
+    }
+    let gone: Vec<uint.U128> = []
+    key = uint.U128.ZERO
+    for _ in 0..take_count(table, 1, bytes, mut at)? {
+        key = next_key(table, key, bytes, mut at)?
+        gone.push(key)
+    }
+    if !rises(changed) || !rises(gone) { fail record.Invalid { why: "delta keys must be unique and ascending" } }
+    let next: u64 = 0
+    for key in gone {
+        while next < changed.len() && changed[next].lt(key) { next += 1 }
+        if next < changed.len() && changed[next] == key { fail record.Invalid { why: "delta both changes and deletes a key" } }
+    }
+}
+
+priv fn rises(keys: [uint.U128]) -> bool {
+    for i in 1..std.num.max(keys.len(), 1) { if !keys[i - 1].lt(keys[i]) { return false } }
+    true
+}
+
+priv fn next_key(table: record.tables.Table, before: uint.U128, bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let distance = record.codec.take_varint(bytes, mut at)?
+    let key = before.checked_add(distance) catch { std.Overflow {} => fail record.Invalid { why: "row key addition overflow" } }
+    let bits = table.key_bits()
+    if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
+    key
+}

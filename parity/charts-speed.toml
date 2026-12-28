@@ -1,0 +1,68 @@
+folders = ["pkg/campaign/content", "pkg/campaign/open", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/production", "pkg/facts/world", "pkg/script/triggers", "apps/parity/charts-speed"]
+
+
+[[cost]]
+what = "first page of forty rows with their names, long8, columns held, one round on a busy computer; before: the optimised program of charts-content b91d5b689f"
+ours = "politics.event-choices 71, 121 and 156 ms in three runs (before 1,060); still in the turn that asks unless the caller uses Telling.beside"
+[[cost]]
+what = "the next hour, the longest of six, long8, before and after the defines were lent and not copied for each question"
+ours = "politics.focus 298 to 24 ms, research.doctrine 168 to 2.6 ms; 95 of 100 steps of a drag 452 to 36 and 814 to 29 ms"
+[[cost]]
+what = "production.designs with the names of forty rows, long8, 5,397 designs (two to three minutes an hour with ALL names and the check of single rows, fixture8, --dev, before)"
+ours = "first 8.7 to 13 ms, next hour under 0.03, a step of a drag 6 ms, 95 of 100 under 13 to 30"
+[[cost]]
+what = "how long a page with one dataset waits for its parts of the game's files, long8, 296 datasets, busy computer; the budget is 450 ms"
+ours = "half of them 453 ms, 95 of 100 1,753, the longest 2,664; 149 of 296 miss the budget. All parts 3.4 to 9.5 s"
+[[cost]]
+what = "all 296 datasets and 213 views, long8, one round on a busy computer: median and 95 of 100, in ms"
+ours = "datasets: first 2.7 and 1,332, next hour 0.02 and 39, step of a drag 0.1 and 12; views: first 3.8 and 540, next hour 0.4 and 11, step 0.3 and 11. 130 datasets and 93 views need more than 4 ms in 95 of 100 steps of a drag"
+
+[[cost]]
+what = "first answer of production.spending-months, whole campaign, long8, history 7, in turn on one sandbox, three rounds: the program of 310012fd25 and that of 7814154785"
+ours = "dockyards 2,374 to 3,217 ms before, 219 to 289 now; air 51 to 62, land 50 to 62. The Rust app 485 and 576 ms for dockyards (the reader, another run, when ours took 3,300 to 6,447). Not ten times: repairs of some 160 countries are still followed"
+[[cost]]
+what = "a search ('road to victory', 256 rows) at the last hour of long8: event choices, feed, decisions"
+ours = "beside the frames: names of all rows, made once before anybody types, 6.9, 4.7 and 2.4 s; each search after it 11 to 17, 27 to 163 and 11 to 12 ms; the longest turn 3.7, 18.8 and 5.1 ms (the 18.8 name the 256 rows of the plain page). In one task 3.7, 4.5 and 2.3 s (before 16.6, 10.3, 8.8). The Rust app 16, 20 and 6 s (the lead)"
+[[cost]]
+what = "the next hour, 48 hours of long8 from 60815500, three rounds, median and longest"
+ours = "politics.power-balance 0.04 to 0.09 and 0.87 to 1.32 ms (before 22 to 65; Rust's longest 4 to 9), wars.faction-goals 0.01 and 0.14 to 0.31 (Rust's longest 20 to 56)"
+
+[[cost]]
+what = "the same three logs when the page opens 16,196 hours before the last one and goes there, long8, one round on a busy sandbox, not a judged build"
+ours = "the names are made ahead again in 3.1, 3.7 to 5.1 and 3.5 s on the worker, which nobody waits for; then the first letter takes 46, 46 to 618 and 19 ms (it took the 0.9 to 2.0 s itself before)"
+
+[[case]]
+name = "parts"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "-", "{game}", "{user}", "{cache}", "parts", "0", "1", "0"]
+
+[[case]]
+name = "months"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "lines", "0", "1", "0", "production.spending-months"]
+
+[[case]]
+name = "early"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "early", "0", "1", "0", "production.spending-months", "land.losses-months"]
+
+[[case]]
+name = "hurt"
+kind = "parts"
+recordings = ["fixture8"]
+blood = ["{recording}", "hurt"]
+
+[[case]]
+name = "search"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "search", "0", "1", "0", "politics.event-choices:road to victory", "politics.feed:germany", "politics.decisions:germany"]
+
+[[case]]
+name = "budget"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "datasets", "0", "1", "0", "production.spending-months<485"]

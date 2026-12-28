@@ -1,0 +1,174 @@
+/// The marks of a recording's battles: who was told of a battle, and which picture it kept. They follow from what came before, but only as far back as the battles of an hour go: so the marks of an hour are worked
+/// out from there (`record.derive.engaged`), then those of the hours behind it for as long as somebody goes there, and nobody walks the campaign for them. Where the recording holds them they are read.
+///
+/// ```blood
+/// marks.show_first(on, moment.at)                                            // with the first picture
+/// while marks.next(on, at, through) is .Some(due) {                           // the shown hour, then those up to `through`
+///     let news = marks.follow(on, due, { => std.perf.now_ns() < until })      // beside the pictures
+///     marks.take(move news)                                                   // between two of them
+/// }
+/// ```
+/// After a save the same loop reads the hours that came.
+namespace map.reads
+
+/// As stretches of hours that follow each other in one run. An hour that lies in none has no marks yet.
+pub struct BattleMarks {
+    spans: Vec<MarkedSpan>
+    /// Of each run that goes on from another one: from which hour on it rests on nothing before it (`record.derive.engaged.settled_in`), or that nothing up to that hour did.
+    settled: Vec<(u32, Settled)>
+    /// Goes up with all that comes. Layers that looked in vain are built anew then.
+    pub version: u64
+    /// Another number for each recording, and never one of `version` (`stands`).
+    pub begun: u64 = 0
+}
+@derive(Copy)
+priv enum Settled { From(i32), NotBefore(i32) }
+
+priv struct MarkedSpan {
+    run: u32
+    /// Piece by piece, one after the other without a gap.
+    pieces: Vec<record.derive.engaged.RunMarks>
+    /// Where the work on it stands, unless the recording has told all so far.
+    fold: Option<record.derive.engaged.MarksFold>
+}
+priv fn MarkedSpan.first(own: MarkedSpan) -> i32 { own.pieces[0].first }
+priv fn MarkedSpan.last(own: MarkedSpan) -> i32 { own.pieces[own.pieces.len() - 1].last }
+
+/// What is to be followed next: an hour from which nothing before is known, mostly by itself, or the hours behind those that are known.
+@derive(Copy, Eq)
+pub struct MarksDue { pub at: record.file.RunHour, pub through: i32, goes_on: bool }
+
+/// What one step has found out of a run.
+pub struct MarksNews {
+    run: u32
+    piece: record.derive.engaged.RunMarks
+    fold: Option<record.derive.engaged.MarksFold>
+    settled: Option<Settled>
+}
+
+/// Marks that somebody has at hand.
+pub fn MarksNews.of(move piece: record.derive.engaged.RunMarks) -> MarksNews { MarksNews { run: piece.run, piece, fold: .None, settled: .None } }
+
+pub fn BattleMarks.none() -> BattleMarks { BattleMarks { spans: [], settled: [], version: 0 } }
+
+/// Reads the marks of one hour for the first picture, when the recording holds them. Without them that picture is made out of its hour alone.
+pub fn BattleMarks.show_first(mut marks: BattleMarks, on: record.file.Recording, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(at.run) else { return }
+    if record.derive.engaged.marks_in_file(on, run.directory, at.hour, at.hour) is .Some(piece) { marks.take(MarksNews.of(piece)) }
+}
+
+/// The span that has the hour.
+priv fn BattleMarks.place(marks: BattleMarks, at: record.file.RunHour) -> Option<u64> { marks.spans.find_index({ own => own.run == at.run && own.first() <= at.hour && at.hour <= own.last() }) }
+/// Whether the marks of the hour are known.
+pub fn BattleMarks.knows(marks: BattleMarks, at: record.file.RunHour) -> bool { marks.place(at) is .Some(_) }
+
+/// For whoever keeps something that was made with the marks of this hour: another number with every step while nobody knows them, and one and the same behind it.
+pub fn BattleMarks.stands(marks: BattleMarks, at: record.file.RunHour) -> u64 { if marks.knows(at) { marks.begun } else { marks.version } }
+/// The hours around this one that are known without a gap.
+fn BattleMarks.around(marks: BattleMarks, at: record.file.RunHour) -> Option<(i32, i32)> { if marks.place(at) is .Some(place) { .Some((marks.spans[place].first(), marks.spans[place].last())) } else { .None } }
+
+/// What is missing of the hours from `at` to `through`, as far as the run has them: `at` before all others.
+pub fn BattleMarks.next(marks: BattleMarks, on: record.file.Recording, at: record.file.RunHour, through: i32) -> Option<MarksDue> {
+    let .Some(run) = on.run(at.run) else { return .None }
+    if at.hour < run.directory.first || at.hour > run.directory.through { return .None }
+    let last = std.num.min(through, run.directory.through)
+    let .Some(place) = marks.place(at) else { return .Some(MarksDue { at, through: at.hour, goes_on: false }) }
+    let hour = marks.spans[place].last()
+    while hour < last {
+        let next = record.file.RunHour { run: at.run, hour: hour + 1 }
+        let .Some(behind) = marks.place(next) else {
+            // Up to where the next ones are known.
+            for own in marks.spans { if own.run == at.run && own.first() > hour { last = std.num.min(last, own.first() - 1) } }
+            return .Some(MarksDue { at: next, through: last, goes_on: true })
+        }
+        hour = marks.spans[behind].last()
+    }
+    .None
+}
+
+/// The same for whoever looks at `first` only later, while time plays: hours before it may stay unknown. What was worked out up to shortly before goes on from there, for beginning at `first` would look back farther than that.
+pub fn BattleMarks.next_ahead(marks: BattleMarks, on: record.file.Recording, first: record.file.RunHour, through: i32) -> Option<MarksDue> {
+    let due = marks.next(on, first, through)?
+    if due.goes_on { return .Some(due) }
+    let (from, last): (Option<i32>, i32) = (.None, std.num.max(first.hour, through))
+    for own in marks.spans {
+        if own.run != first.run { continue }
+        if own.first() > first.hour { last = std.num.min(last, own.first() - 1) } else if own.fold is .Some(_) && first.hour - own.last() <= SHORTLY { from = .Some(std.num.max(from ?? own.last(), own.last())) }
+    }
+    if on.run(first.run) is .Some(run) { last = std.num.min(last, run.directory.through) }
+    if from is .Some(hour) { .Some(MarksDue { at: record.file.RunHour { hour: hour + 1, ..first }, through: last, goes_on: true }) } else { .Some(MarksDue { through: last, ..due }) }
+}
+/// As old is the oldest battle of an hour in the middle (596 hours in 22 years).
+priv const SHORTLY: i32 = 600
+
+/// Finds it out: all of it at once where the recording holds the marks or where it is one hour, else for as long as `goes_on` says yes (`MarksFold.follow`). Nothing here changes meanwhile. It belongs on a thread of its own.
+pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, due: MarksDue, goes_on: () -> bool) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } {
+    let nothing = MarksNews { run: due.at.run, piece: record.derive.engaged.MarksWriter.new(due.at.run, due.at.hour).done(), fold: .None, settled: .None }
+    let .Some(own) = on.run(due.at.run) else { return nothing }
+    let run: view record.file.RunDirectory = own.directory
+    let fold: Option<record.derive.engaged.MarksFold> = .None
+    if due.goes_on && marks.place(record.file.RunHour { hour: due.at.hour - 1, ..due.at }) is .Some(place) { fold = marks.spans[place].fold.clone() }
+    // What the recording holds costs the same for one hour as for a year.
+    if fold is .None && record.derive.engaged.marks_in_file(on, run, due.at.hour, if due.goes_on || due.through > due.at.hour { run.through } else { due.at.hour }) is .Some(piece) { return MarksNews { piece, ..nothing } }
+    if fold is .Some(before) && before.next() == due.at.hour {
+        let going = before.clone()
+        let piece = going.follow(on, due.through, due.at.hour, goes_on)
+        return MarksNews { piece, fold: .Some(going), ..nothing }
+    }
+    let known = marks.settled_of(run.run)
+    let settled: Settled = known ?? .NotBefore(run.first)
+    let is_open = if settled is .NotBefore(hour) { known is .None || hour < due.at.hour } else { false }
+    if is_open { settled = if record.derive.engaged.settled_in(on, run, due.at.hour) is .Some(hour) { .From(hour) } else { .NotBefore(due.at.hour) } }
+    let begun = record.derive.engaged.MarksFold.back_from(on, run, due.at.hour, if settled is .From(hour) { .Some(hour) } else { .None })
+    let piece = begun.follow(on, due.through, due.at.hour, goes_on)
+    MarksNews { piece, fold: .Some(begun), settled: .Some(settled), ..nothing }
+}
+priv fn BattleMarks.settled_of(marks: BattleMarks, run: u32) -> Option<Settled> { if marks.settled.find_index({ own => own.0 == run }) is .Some(at) { .Some(marks.settled[at].1) } else { .None } }
+
+/// Takes in what a step found. From its first hour on it stands in place of what was known there.
+pub fn BattleMarks.take(mut marks: BattleMarks, move news: MarksNews) {
+    let MarksNews { run, piece, fold, settled } = move news
+    if settled is .Some(own) {
+        marks.settled.retain { held => held.0 != run }
+        marks.settled.push((run, own))
+    }
+    if piece.last < piece.first { return }
+    marks.version = std.num.max(marks.version + 1, first_version())
+    marks.spans.retain { own => own.run != run || own.first() < piece.first || own.last() > piece.last }
+    let .Some(at) = marks.spans.find_index({ own => own.run == run && own.first() <= piece.first && own.last() >= piece.first - 1 }) else {
+        marks.spans.push(MarkedSpan { run, pieces: [piece], fold })
+        return
+    }
+    let pieces = std.mem.replace(mut marks.spans[at].pieces, [])
+    pieces.retain { held => held.last < piece.first }
+    if !pieces.is_empty() && pieces[pieces.len() - 1].last != piece.first - 1 { pieces = [] }
+    pieces.push(piece)
+    marks.spans[at].pieces = pieces
+    marks.spans[at].fold = fold
+}
+
+/// What a picture is made of that finds no marks for its hour: `.Pending` when nobody has worked them out, else nobody will ever tell this country of it.
+fn BattleMarks.without(marks: BattleMarks, at: record.file.RunHour) -> Provenance { if marks.knows(at) { .Unindexed } else { .Pending } }
+
+/// The run's marks around an hour, when they tell of this hour what `viewer` was told: only the person who recorded is followed.
+fn BattleMarks.of(marks: BattleMarks, run: u32, hour: i32, viewer: u32) -> Option<view record.derive.engaged.RunMarks> from { marks } {
+    let .Some(place) = marks.place(record.file.RunHour { run, hour }) else { return .None }
+    let at = marks.spans[place].pieces.view_of().partition_point({ piece => piece.last < hour })
+    if marks.spans[place].pieces.get_view(at) is .Some(piece) && piece.tell(hour, viewer) { .Some(piece) } else { .None }
+}
+
+/// How many hours the newer one knows, and how many of them are told otherwise here or not at all. For the comparisons.
+pub fn BattleMarks.told_otherwise(marks: BattleMarks, newer: BattleMarks) -> (u64, u64) {
+    let (hours, other): (u64, u64) = (0, 0)
+    for span in newer.spans {
+        for piece in span.pieces {
+            for hour in piece.first..=piece.last {
+                hours += 1
+                let is_same = false
+                if marks.place(record.file.RunHour { run: span.run, hour }) is .Some(place) { for own in marks.spans[place].pieces { if own.first <= hour && hour <= own.last { is_same = own.says_the_same(piece, hour) } } }
+                if !is_same { other += 1 }
+            }
+        }
+    }
+    (hours, other)
+}

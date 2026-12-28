@@ -1,0 +1,14 @@
+{
+ "about": "A whole encounter of two strike forces that wait in port, what the page says and offers then, and the same fleets once patrols are out",
+ "stack": "vanilla",
+ "steps": [
+  ["app", "show", "simulator", "--timeout", "900"],
+  {"keep": "in-battle"},
+  ["app", "click", "Whole Encounter", "--timeout", "900"],
+  {"keep": "nobody-looks"},
+  ["app", "click", "Send Patrols Out", "--timeout", "900"],
+  {"keep": "patrols-out"},
+  ["app", "click", "Start In Battle", "--timeout", "900"],
+  {"keep": "in-battle-again"}
+ ]
+}

@@ -16,11 +16,11 @@ Fixtures use field-specific valid key extrema where enum tags leave bit patterns
 
 Present combat hover inputs follow the retired side parts and store detail at display precision while preserving the no-progress sentinel and exact operands needed by CAS. A field-local refused input does not become an empty breakdown. Division status and panel statistics keep independent layouts so panel values do not consume room reserved for movement operands. An unjoined member can supply its own copied combat values, and it otherwise needs a division row to resolve them. Native order and repeats in movement speed keys are preserved. Naval base lists use their full native length and order. Sparse arrays preserve that length while omitting zero runs. A gap in the array is a recorded zero, and an index beyond its count has no entry.
 
-[Format admission](../../crates/replay-data/src/format.rs) · [Recorded identity](../../crates/replay-recording/src/identity.rs) · [Prepared checkpoints](../../crates/replay-data/src/checkpoint.rs) · Weather fixtures · Unit combat reference fixtures
+[Table format](../../pkg/record/tables/table.blood) · [Recorded identity](../../pkg/record/identity/identity.blood) · [Hour reads](../../pkg/record/hour/read.blood)
 
 ## Keep table identity, framing and admission independent
 
-The table registry binds a table's wire ID, row type and operation descriptor. Wire IDs are positions in the original registry. Append new tables after the entire registry, including the derived entries, and keep retired IDs as tombstones. Playback indexes the tables densely without relying on a key's wire width. `crates/recording-format/schema-v1.json` records every table's ID, name, key width, shape and ordered fields, with the display step each stepped field is stored in, as the registry builds them, and the `schema_tests` unit test in `recording-format` refuses any change to a table or field it already lists.
+The table registry binds a table's wire ID, row type and operation descriptor. Wire IDs are positions in the original registry. Append new tables after the entire registry, including the derived entries, and keep retired IDs as tombstones. Playback indexes the tables densely without relying on a key's wire width. [The recorded schema](../../pkg/record/schema-v1.json) lists the IDs, names, key widths, shapes, ordered fields and display steps. [The compatibility check](../../tools/check-recording-schema.py) compares them with the base of the change.
 
 The compatibility catalogue lists the retired tables, which are refused by name, and the retired fields whose positions the current layout keeps. Retired fields stay in place as tombstones that current writers fill with their zero or empty value. File-level framing failure withholds the entire affected block.
 
@@ -56,14 +56,14 @@ The division status mask cost test isolates the third mask byte across 24 synthe
 
 Readers communicate named refusals using a plain-language table or field name. A field reason includes its owning table in the same terms.
 
-[Registry and updates](../../crates/replay-data/src/rows.rs) · [Retired tables and fields](../../crates/replay-data/src/rows/compatibility.rs) · [Restricted encoder](../../crates/replay-data/src/rows/restricted_changes.rs)
+[Registry and updates](../../pkg/record/tables/rows.blood) · [Row values](../../pkg/record/rows/value.blood) · [Changes](../../pkg/record/file/changes.blood)
 
 ## Identify content and acquisition independently of the recording format
 
-Keep identity types and validation below the recording-format crates so gamefile content can identify its inputs without depending on playback codecs. The mod stack is ordered and carries installed-byte hashes. A Workshop entry takes its remote identifier, and a local entry takes its descriptor file name. A missing declared version uses an empty value. A DLC descriptor's declared checksum is distinct from verification of the actual bytes. Require a known coverage policy before treating content as byte-equal. Recorder and collector builds and verification reports belong to individual sessions and do not change the content identity that lets them render together.
+Keep identity types and validation below the recording codecs so gamefile content can identify its inputs without depending on playback codecs. The mod stack is ordered and carries installed-byte hashes. A Workshop entry takes its remote identifier, and a local entry takes its descriptor file name. A missing declared version uses an empty value. A DLC descriptor's declared checksum is distinct from verification of the actual bytes. Require a known coverage policy before treating content as byte-equal. Recorder and collector builds and verification reports belong to individual sessions and do not change the content identity that lets them render together.
 
 Identify a recorded session's acquisition boundary explicitly. `AfterHourlyUpdate` captures after the tick and the observed command batch attached to it. `EndOfHour` captures before the next tick increments the date and includes the commands of the previous hour. The timestamp witnesses use the process creation FILETIME and the session's performance-counter frequency. The recording's capture mode is shared by its sessions and controls which tables are expected. Collector validation errors must use an allocation-free representation inside an acquisition.
 
 Playback derives a country's look from its recorded holder, colour and naming chain, with naming operands in the order of the holder and reached overlords. A flag can depend on the recorded cosmetic tag, original tag and the link selecting it, as well as the ruling party and ideology group. Missing rows and fields stay distinguishable from recorded empty values.
 
-[Identity and sample boundaries](../../crates/replay-identity/src/lib.rs) · [Appearance operands](../../crates/replay-looks/src/lib.rs)
+[Identity and sample boundaries](../../pkg/record/identity/identity.blood) · [Appearance tables](../../pkg/record/tables/country/flags.blood)

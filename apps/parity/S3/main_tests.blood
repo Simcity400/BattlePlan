@@ -1,0 +1,39 @@
+namespace parity_s3
+
+test "a rejected script names its file and keeps the inventory of other files" {
+    let found = Inventory.default()
+    gather_file("common/ok.txt", "on_research_complete = { limit = { always = yes } reward = yes }", .None, mut found)?
+    let bad = try gather_file("events/broken.txt", "effect = ", .None, mut found)
+    assert bad is .Err(failure) && failure.why.starts_with("events/broken.txt: ")
+    assert found.effects.is_empty() && found.extra.len() == 1 && found.extra[0].items.len() == 1 && found.extra[0].items[0].keyword_is("reward")
+}
+
+test "prefix selects the actual blocks and leaves their original numbers" {
+    let found = Inventory.default()
+    let only: Option<str> = .Some("events/SEA_")
+    let event = "country_event = { trigger = { OR = { always = no always = yes } } option = { name = label trigger = { always = yes } reward = yes } }"
+    gather_file("events/other.txt", event, only, mut found)?
+    gather_file("events/SEA_a.txt", event, only, mut found)?
+    assert found.effects.len() == 1 && found.effects[0].name == "events/SEA_a.txt:3 country_event.option"
+    assert found.effects[0].items.len() == 1 && found.effects[0].items[0].keyword_is("reward")
+    assert found.triggers.len() == 2 && found.triggers[0].items[0].keyword_is("OR")
+}
+
+test "a joint reward includes the visible sibling of a hidden effect" {
+    let found = Inventory.default()
+    gather_file("joint.txt", "joint_focus = { completion_reward_joint_originator = { visible_reward = yes hidden_effect = { other = yes } } completion_reward_joint_member = { shared = yes } }", .None, mut found)?
+    assert found.joint.len() == 2 && found.joint[0].items.len() == 2
+    assert found.joint[0].items[0].keyword_is("visible_reward") && found.joint[1].items[0].keyword_is("shared")
+    assert found.effects.len() == 1 && found.effects[0].items[0].keyword_is("other")
+}
+
+test "event reads keep progressing beyond twelve rounds and stop at a repeated request" {
+    let read = script.effects.Missing.default()
+    for at in 0..30u64 {
+        let more = script.effects.Missing.default()
+        more.events.push(std.bytes.of_str("event.$at"))
+        assert include(mut read, more)
+        assert !include(mut read, more)
+    }
+    assert read.events.len() == 30
+}

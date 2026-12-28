@@ -1,0 +1,298 @@
+namespace collector.air.missions
+
+test "new numbers rise along the list, and old ones stay as long as they do" {
+    let lists: Vec<Vec<u64>> = [[30, 20, 10], [0, 1, 2], [std.u64.MAX, 0], [5, 0, 6], []]
+    for labels in lists {
+        let rows: Vec<Label> = [Label { wing: i, label: labels[i] } for i in 0..labels.len()]
+        assign_labels(mut rows)
+        for i in 0..rows.len() { assert rows[i].wing == i && rows[i].label > (if i == 0 { 0u64 } else { rows[i - 1].label }) }
+    }
+    let rows: Vec<Label> = [Label { wing: 1, label: 10 }, Label { wing: 2, label: 0 }, Label { wing: 3, label: 20 }]
+    assign_labels(mut rows)
+    assert [one.label for one in rows] == [10u64, 15, 20]
+}
+
+priv const COUNTRY: u64 = 0x30_0000
+priv const LIST: u64 = 0x40_0000
+priv fn identity(wing: u64, mission_pointer: u64) -> engine.air.WingIdentity { engine.air.WingIdentity { wing, mission_pointer, owner_slot: 2, area: .Some(1) } }
+/// The country in slot 2 with so many active missions, which are listed at `LIST`.
+priv fn root(count: u32) -> engine.air.AirRegionalMissionRoot {
+    let own = engine.air.AirRegionalMissionRoot { address: COUNTRY, canonical_slot: 2, headers: [0; 64] }
+    std.bytes.store_u64_le_slice(mut own.headers, ALL_MISSIONS, LIST)
+    std.bytes.store_u32_le_slice(mut own.headers, ALL_MISSIONS + 8, count)
+    std.bytes.store_u32_le_slice(mut own.headers, ALL_MISSIONS + 12, count)
+    own
+}
+priv fn registration(ordinal: u32, pointer: u64) -> engine.air.AirRegionalMissionRegistration { engine.air.AirRegionalMissionRegistration { area: 1, ordinal, pointer } }
+/// The numbers after an hour in which the list says this. Without a list it can't be read.
+priv fn numbered(mut labels: Labels, held: Held, list: [u64]) -> Vec<Option<u64>> {
+    let wings: Vec<engine.air.WingIdentity> = [identity(11, 0x5000), identity(12, 0x6000), identity(13, 0x7000)]
+    let made = collector.sorties.Made.new()
+    for i in 0..list.len() { made.u64(LIST + i * 8, list[i]) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { labels.renew(held, wings) }
+    [labels.of(11), labels.of(12), labels.of(13)]
+}
+test "a mission keeps its number as long as the order allows it, and a list that can't be read gives the numbers back later" {
+    let labels = Labels.new()
+    let held = Held.new()
+    held.countries = [Country { root: root(3), first: 0, count: 3 }]
+    held.registrations = [registration(0, 0x5000), registration(1, 0x6000), registration(2, 0x7000)]
+    let first: Vec<Option<u64>> = [.Some(131_072), .Some(65_536), .Some(196_608)]
+    let nothing: Vec<Option<u64>> = [.None, .None, .None]
+    assert numbered(mut labels, held, [0x6000, 0x5000, 0x7000]) == first
+    assert numbered(mut labels, held, []) == nothing && numbered(mut labels, held, [0x6000, 0x5000, 0x7000]) == first
+    // The last one comes to the front and keeps its number, and the others follow it.
+    let last: Vec<Option<u64>> = [.Some(327_680), .Some(262_144), .Some(196_608)]
+    assert numbered(mut labels, held, [0x7000, 0x6000, 0x5000]) == last
+    // A list that names a mission twice, or one that no region has, tells nothing.
+    assert numbered(mut labels, held, [0x7000, 0x7000, 0x5000]) == nothing && numbered(mut labels, held, [0x7000, 0x8000, 0x5000]) == nothing
+    // A country that comes before this one in the list doesn't cost it its numbers.
+    assert numbered(mut labels, held, [0x7000, 0x6000, 0x5000]) == last
+    let other = root(0)
+    other.address = COUNTRY + 0x1000
+    held.countries = [Country { root: other, first: 0, count: 0 }, Country { root: root(3), first: 0, count: 3 }]
+    assert numbered(mut labels, held, [0x7000, 0x6000, 0x5000]) == last && labels.countries.len() == 2 && labels.countries[1].address == COUNTRY
+    held.countries.clear()
+    assert numbered(mut labels, held, []) == nothing && labels.countries.is_empty()
+}
+
+/// Two countries with six wings each, which fly over the regions 1 and 2.
+priv const MANAGER: u64 = 0x310_0000
+priv const WARS: u64 = 0x320_0000
+priv fn war_of(country: u64) -> u64 { WARS + country * 0x1000 }
+priv fn mission_of(country: u64, i: u64) -> u64 { 0x500_0000 + country * 0x1_0000 + i * 0x1000 }
+/// Which of a country's wings fly over which region, in the order in which they began.
+priv struct Flying { country: u64, all: Vec<(u64, u32)> }
+priv fn put_missions(mut made: collector.sorties.Made, flying: Flying) {
+    let war = war_of(flying.country)
+    let listed: Vec<u64> = [mission_of(flying.country, one.0) for one in flying.all]
+    made.longs(war + engine.world.StrategicAir.ALL_ACTIVE_MISSIONS.offset, war + 0x400, listed)
+    let areas: Vec<u32> = []
+    made.header(war + engine.world.StrategicAir.REGIONAL_MISSIONS.offset, war + 0x500, 3)
+    made.zeros(war + 0x500, 3 * engine.memory.List.STRIDE)
+    for area in 1u32..3 {
+        let own: Vec<u64> = [mission_of(flying.country, one.0) for one in flying.all if one.1 == area]
+        if !own.is_empty() { areas.push(area) }
+        made.longs(war + 0x500 + area.to_u64() * engine.memory.List.STRIDE, war + 0x600 + area.to_u64() * 0x100, own)
+    }
+    made.numbers(war + engine.world.StrategicAir.ACTIVE_MISSION_REGIONS.offset, war + 0x480, areas)
+}
+priv fn wings_of(both: [Flying]) -> Vec<engine.air.WingIdentity> {
+    let wings: Vec<engine.air.WingIdentity> = []
+    for flying in both { for i in 0u64..6 {
+        let area: Option<u32> = .None
+        for one in flying.all { if one.0 == i { area = .Some(one.1) } }
+        wings.push(engine.air.WingIdentity { mission_pointer: mission_of(flying.country, i), wing: flying.country * 10 + i, owner: flying.country.to_u32(), owner_slot: flying.country.to_u32(), area })
+    } }
+    wings
+}
+test "the lists of missions stand until one of them or a wing is another one" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let made = collector.sorties.Made.new()
+        made.countries(3, 0x1500)
+        made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
+        made.object(MANAGER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+        made.longs(MANAGER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, MANAGER + 0x1000, [0, war_of(1), war_of(2)])
+        let both: Vec<Flying> = [Flying { country: 1, all: [] }, Flying { country: 2, all: [(0, 1)] }]
+        for flying in both {
+            made.object(war_of(flying.country), 0x400, engine.world.StrategicAir.VTABLE_RVA)
+            made.u32(war_of(flying.country) + engine.world.StrategicAir.COUNTRY.offset, flying.country.to_u32())
+            put_missions(mut made, flying)
+        }
+        let lists = Lists.new()
+        let seed: u64 = 21
+        let quiet: u64 = 0
+        for hour in 0i32..200 {
+            let is_changed = hour % 3 == 1
+            if is_changed {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (country, i, area) = ((seed >> 34) % 2, (seed >> 40) % 6, 1 + ((seed >> 50) % 2).to_u32())
+                // A wing that flies goes home, and one that rests begins at the end of the list.
+                let rest: Vec<(u64, u32)> = [one for one in both[country].all if one.0 != i]
+                if rest.len() == both[country].all.len() { rest.push((i, area)) }
+                both[country].all = move rest
+                put_missions(mut made, both[country])
+            }
+            let wings = wings_of(both)
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                lists.picture.compare_by_reading()
+                lists.read(collector.sorties.GAME, wings, !is_changed && hour > 0)
+                let rows: Vec<engine.air.AirRegionalMissionRow> = []
+                let nothing = engine.air.NoCarry.new()
+                if (try engine.air.AirRegionalMission.walk(collector.sorties.GAME, wings, mut rows, mut nothing)) is .Err(_) { assert false }
+                assert lists.rows is .Ok(own) && own == rows
+            }
+            for flying in both {
+                let last: u64 = 0
+                for one in flying.all {
+                    let label = lists.labels.of(flying.country * 10 + one.0) ?? 0
+                    assert label > last
+                    last = label
+                }
+            }
+            if lists.reuse.read == 0 { quiet += 1 }
+            // A frame is lost.
+            if hour != 120 { lists.picture.settled() }
+        }
+        assert quiet > 120
+        // A mission whose wing is another one by now is nobody's, though the game's lists are the same.
+        let wings = wings_of(both)
+        both[1].all = [(5, 2)]
+        put_missions(mut made, both[1])
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            lists.picture.compare_by_reading()
+            lists.read(collector.sorties.GAME, wings_of(both), false)
+            assert lists.rows is .Ok(_)
+            lists.picture.settled()
+            lists.picture.compare_by_reading()
+            lists.read(collector.sorties.GAME, wings[..6], false)
+            assert lists.rows is .Err(refused) && refused.why.starts_with("registered mission missing from AirWings") && lists.labels.all.is_empty()
+        }
+    }
+}
+
+test "every mission needs a wing, and every wing on duty a base" {
+    let census = Census.new()
+    let wings: Vec<engine.air.WingIdentity> = [identity(12, 0x5000), identity(11, 0x6000)]
+    wings[0].air_base = 9
+    census.renew(wings.clone(), false)
+    let rows: Vec<engine.air.AirRegionalMissionRow> = [engine.air.AirRegionalMissionRow { wing: 11, ordinal: 0 }, engine.air.AirRegionalMissionRow { wing: 12, ordinal: 1 }]
+    assert (try census.enlist(rows)).is_ok() && census.on_duty == [1u32, 0]
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let bases = Bases.new()
+        assert (try bases.witnesses(collector.sorties.hour_of(5), census)) is .Err(refused) && refused.why == "registered wing has a null pool base"
+    }
+    rows.push(engine.air.AirRegionalMissionRow { wing: 13, ordinal: 0 })
+    assert (try census.enlist(rows)) is .Err(refused) && refused.why == "registered mission missing from the wing census"
+}
+test "each base is asked for once" {
+    let wings: Vec<engine.air.WingIdentity> = [identity(1, 0x1000), identity(2, 0x2000), identity(3, 0x3000), identity(4, 0x4000), identity(5, 0x5000)]
+    for (i, base, other) in [(0u64, 9u64, 0u64), (1, 9, 8), (2, 7, 0), (3, 9, 7), (4, 0, 0)] {
+        wings[i].air_base = base
+        wings[i].base_override = other
+    }
+    assert base_handles(wings) == [7u64, 8, 9]
+}
+
+test "ground crews are asked for by country and region once, and a region without them has no row" {
+    let wings: Vec<engine.air.WingIdentity> = [identity(1, 0x1000), identity(2, 0x2000), identity(3, 0x3000), identity(4, 0x4000), identity(5, 0x5000)]
+    for (i, area) in [(0u64, 8u32), (1, 8), (2, 3), (3, 4)] {
+        wings[i].area = .Some(area)
+        wings[i].owner_pointer = 0x100
+        wings[i].region_pointer = area.to_u64() * 0x100
+    }
+    wings[4].area = .None
+    let census = Census.new()
+    census.renew(wings.clone(), false)
+    census.on_duty = [0, 1, 2, 3, 4]
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.timing.Marking } {
+        let crews = collector.naval.changes.GroundCrews.new()
+        crews.begin(collector.sorties.hour_of(5))
+        crews.keep(0x100, 0x300, .None)
+        let unknown = [record.tables.domains.air.AirGroundCrewRow.without_supply(2, area, .None) for area in [4u32, 8]]
+        assert (try crew_rows(mut crews, census)) is .Ok(rows) && rows == unknown && crews.reuse() == (0u64, 3u64)
+        wings[1].region_pointer = 0
+        census.renew(move wings, false)
+        census.on_duty = [0, 1]
+        assert (try crew_rows(mut crews, census)) is .Err(refused) && refused.why == "Ground Crews lacks authenticated mission country or region context"
+    }
+}
+test "supply goes into the rows of the crews, and makes one where there is none" {
+    let crew: Vec<record.tables.domains.air.AirGroundCrewRow> = [record.tables.domains.air.AirGroundCrewRow.without_supply(1, 5, .Some(1)), record.tables.domains.air.AirGroundCrewRow.without_supply(2, 3, .None)]
+    let supply: Vec<engine.raids.MapAirSupplySummary> = [
+        engine.raids.MapAirSupplySummary { country_pointer: 0x100, region_pointer: 0x400, country: 1, area: 4, severity: 3, needed: 50, supplied: 20, deficit: 30 }
+        engine.raids.MapAirSupplySummary { country_pointer: 0x100, region_pointer: 0x500, country: 1, area: 5, severity: 1 }
+        engine.raids.MapAirSupplySummary { country_pointer: 0x100, country: 1, area: std.u32.MAX }
+    ]
+    let asked: Vec<(u64, u64)> = []
+    let rows = with_supply(crew, supply, { country, area =>
+        asked.push((country, area))
+        Option<u8>.Some(1)
+    })
+    assert [(row.country, row.area) for row in rows] == [(1u32, 4u32), (1, 5), (1, std.u32.MAX), (2, 3)] && asked == [(0x100u64, 0x400u64)]
+    let enabled: Vec<Option<u32>> = [.Some(1), .Some(1), .None, .None]
+    assert [row.enabled for row in rows] == enabled
+    assert rows[0].supply_summary() == .Value(.Some(record.tables.domains.air.AirSupplySummary { severity: 3, needed: 50, supplied: 20, deficit: 30 })) && rows[1].supply_severity == .Value(.Some(1)) && rows[3] == crew[1]
+}
+
+priv const BASE: u64 = 0x50_0000
+priv const PLANES: u64 = 0x60_0000
+/// Three wings that are on their way to base 77.
+priv fn on_their_way() -> Vec<engine.air.WingIdentity> { [engine.air.WingIdentity { wing: i + 1, mission_pointer: PLANES + i * 0x1000 + engine.parts.AirWing.MISSION.offset, base_override: 77 } for i in 0u64..3] }
+/// The base's list with these wings by their places in `on_their_way`, and how far each has come. An empty list can't be read.
+priv fn flight(list: [u64], first_progress: i64) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    for i in 0u64..3 {
+        made.i64(PLANES + i * 0x1000 + engine.parts.AirWing.RELOCATION_PROGRESS.offset, if i == 0 { first_progress } else { (i.to_i64() + 1) * 100_000 })
+        made.i64(PLANES + i * 0x1000 + engine.parts.AirWing.RELOCATION_DISTANCE.offset, 1_000_000)
+    }
+    let pointers: Vec<u64> = [PLANES + place * 0x1000 for place in list]
+    if !list.is_empty() { made.longs(BASE + engine.parts.AirBase.INCOMING_WINGS.offset, LIST, pointers) }
+    made
+}
+priv fn landing(mut incoming: Incoming, made: collector.sorties.Made, wings: [engine.air.WingIdentity]) -> Vec<(u64, Option<u32>, Option<i64>)> needs { collector.timing.Marking } {
+    let look = collector.timing.Marking.look()
+    let census = Census.new()
+    census.renew(wings.to_vec(), false)
+    let witnesses: Vec<collector.sorties.BaseWitness> = [collector.sorties.BaseWitness { handle: 77, base: .Some(engine.raids.BaseReference { object: BASE, host: 0, kind: 0 }) }]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        [(row.wing, row.ordinal, row.progress_raw) for row in incoming.rows(look, census, witnesses)]
+    }
+}
+test "the list of a base is taken over while nobody touches it, and only how far a wing has come is read" {
+    provide { collector.timing.Marking } {
+        let places = collector.observe.changes.wings.WING_PLACES
+        let _ = collector.observe.changes.begin([places])
+        let incoming = Incoming.new()
+        let wings = on_their_way()
+        // The third may not fly yet.
+        wings[2].eligibility_counter = 1
+        let expected: Vec<(u64, Option<u32>, Option<i64>)> = [(1, .Some(0), .Some(100_000)), (2, .Some(1), .Some(200_000)), (3, .Some(2), .None)]
+        assert landing(mut incoming, flight([0, 1, 2], 100_000), wings) == expected && incoming.reuse == collector.air.Reuse { kept: 0, read: 1 }
+        expected[0].2 = .Some(125_000)
+        assert landing(mut incoming, flight([], 125_000), wings) == expected && incoming.reuse == collector.air.Reuse { kept: 1, read: 0 }
+        // A list that was touched and can't be read stays unknown until somebody touches it again.
+        places.touch_also(collector.observe.changes.wings.incoming_of(BASE))
+        let unknown: Vec<(u64, Option<u32>, Option<i64>)> = [(1, .None, .None), (2, .None, .None), (3, .None, .None)]
+        wings[2].eligibility_counter = 0
+        assert landing(mut incoming, flight([], 0), wings) == unknown && landing(mut incoming, flight([0, 1, 2], 0), wings) == unknown
+        // The first has landed, and the game puts the last one in its place.
+        places.touch_also(collector.observe.changes.wings.incoming_of(BASE))
+        wings[0].base_override = 0
+        let left: Vec<(u64, Option<u32>, Option<i64>)> = [(2, .Some(1), .Some(200_000)), (3, .Some(0), .Some(300_000))]
+        assert landing(mut incoming, flight([2, 1], 0), wings) == left
+        // One that the list no longer has isn't on its way.
+        places.touch_also(collector.observe.changes.wings.incoming_of(BASE))
+        assert landing(mut incoming, flight([2], 0), wings) == left[1..].to_vec()
+        collector.observe.changes.end([places])
+    }
+}
+test "wings come by their references, wherever they lie" {
+    provide { collector.timing.Marking } {
+        let wings = on_their_way()
+        wings[0].wing = 2
+        wings[1].wing = 1
+        let expected: Vec<(u64, Option<u32>, Option<i64>)> = [(1, .Some(1), .Some(200_000)), (2, .Some(0), .Some(100_000)), (3, .Some(2), .Some(300_000))]
+        let incoming = Incoming.new()
+        assert landing(mut incoming, flight([0, 1, 2], 100_000), wings) == expected
+    }
+}
+
+test "without missions every table says what it lacks" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let missions = Missions.new()
+        let withheld = collector.memory.Withheld.nothing()
+        let times = collector.timing.TableTimes.new()
+        missions.each_picture({ mut picture => picture.begins_alone() })
+        missions.read(collector.sorties.hour_of(5), .Nobody, false, mut withheld, mut times)
+        missions.ask_crews([], mut withheld, mut times)
+        let told = missions.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .None, .None)
+        assert collector.sorties.why_of(told.missions) == NO_WINGS && collector.sorties.why_of(told.witnesses) == NO_CENSUS && collector.sorties.why_of(told.crews) == NO_CENSUS
+        assert collector.sorties.why_of(told.patrols) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == "Air transfers lack the complete wing census"
+        assert collector.sorties.why_of(told.sorties.missions) == NO_WITNESSES
+        missions.each_picture({ mut picture => picture.begins_alone() })
+        missions.read(collector.sorties.hour_of(6), .Wings([]), false, mut withheld, mut times)
+        let told = missions.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .None, .None)
+        assert collector.sorties.why_of(told.missions) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == NO_TRANSFER_BASES
+    }
+}

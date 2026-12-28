@@ -1,0 +1,41 @@
+/// The pictures of plane designs, answered as the app answers them: by the campaign's content.
+namespace parity_map_windows
+
+/// How often a picture's files may be looked for in vain before an answer counts.
+priv const LOOKS: u64 = 16
+/// Tells `pictures` what the campaign's content says of each question. It opens the campaign for that, some seconds: a window asks once or twice.
+fn answer_designs(bench: Bench, hour: Hour, asked: Vec<facts.kit.DesignPicture>, mut pictures: map.windows.land_combat.host.DesignPictures) needs { All } fails { Broken } {
+    let never = record.write.Stop.new()
+    let open = campaign.open.Campaign.start(campaign.open.Opening { path: bench.args[5].clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Broken { why: why.text() } }
+    let done = try answer_with(bench, hour, open, asked, mut pictures)
+    open.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn answer_with(bench: Bench, hour: Hour, open: campaign.open.Campaign, asked: Vec<facts.kit.DesignPicture>, mut pictures: map.windows.land_combat.host.DesignPictures) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = open.records() else { fail Broken { why: "the recording does not say what it was made with" } }
+    let stop = content.layers.Stop.new()
+    let memory = content.layers.Memory.new()
+    let files = campaign.content.Files.open(open.recording, records, content.layers.ResolveOptions { game_dir: bench.args[0].clone(), user_dir: bench.args[1].clone(), cache_dir: bench.args[2].clone() }, stop, mut memory, mut unpacker)
+    defer files.close()
+    let own = campaign.content.Content.nothing(files)
+    defer own.close()
+    own.read(files, [.Texts, .Defines, .Keys, .Sprites, .Pictures], stop) catch { failure => fail Broken { why: failure.why } }
+    let book = campaign.content.NameBook.new()
+    let countries = campaign.content.Countries.read(mut own, files, mut book, hour.on, hour.kept, hour.line, stop) catch { failure => fail Broken { why: failure.why } }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    for query in asked {
+        for _ in 0..LOOKS {
+            let answer = provide { campaign.content.Recorded(own, countries, telling, hour.on, hour.line, false) } { facts.kit.Content.design_picture(query) }
+            let lacked = own.surprises()
+            if lacked.is_empty() {
+                std.sys.Stdio.eprintln("  picture of ${query.equipment}: ${match answer { .Ok(.Some(.Sprite(name))) => name.clone(), .Ok(.Some(.Path(file))) => "the file $file", .Ok(.None) => "none", .Err(why) => why.clone() }}")
+                pictures.tell(query, answer)
+                break
+            }
+            own.read_lacked(files, lacked, stop) catch { failure => fail Broken { why: failure.why } }
+        }
+    }
+}

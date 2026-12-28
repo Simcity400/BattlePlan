@@ -1,0 +1,611 @@
+/// Choosing an hour or a stretch of a recording: a month with its days, or a date that is typed.
+namespace app.menus
+
+priv const NO_CALENDAR_DATE: str = "This part of the recording has no calendar date."
+priv const DATE_EXAMPLE: str = "Use a date like 1 Sep 1939."
+priv const TIME_EXAMPLE: str = "Use a time like 14:00."
+priv const LOADED_A_SAVE: str = "Loaded A Save"
+pub const WHOLE_CAMPAIGN: str = "Whole Campaign"
+pub const FROM: str = "From"
+pub const TO: str = "To"
+priv const MONTHS: i32 = 12
+priv const LAST_HOUR: u8 = 24
+
+/// The hours that can be chosen. `loads`: where a save was loaded, which is marked. Gaps are hours nobody recorded.
+@derive(Eq)
+pub struct Bounds { pub first: i32, pub last: i32, pub gaps: Vec<game.time.Extent> = [], pub loads: Vec<i32> = [] }
+pub fn Bounds.of_branch(branch: settings.campaigns.Branch) -> Bounds {
+    let loads: Vec<i32> = []
+    if branch.fork is .Some(hour) { loads.push(hour) }
+    for join in branch.joins { loads.push(join.at) }
+    Bounds { first: branch.extent.first, last: branch.extent.last, gaps: branch.gaps.clone(), loads }
+}
+priv fn month_of(date: game.time.GameDate) -> i32 { date.year * MONTHS + date.month.to_i32() - 1 }
+/// The year and the month, from 1.
+priv fn month_at(index: i32) -> (i32, u8) { (game.number.div_euclid_i32(index, MONTHS), (game.number.rem_euclid_i32(index, MONTHS) + 1).to_u8()) }
+priv fn day_start(year: i32, month: u8, day: u8) -> Option<i32> { game.time.engine_hour(game.time.GameDate { year, month, day, hour: 1 }) }
+priv fn month_of_hour(hour: i32) -> Option<i32> { if game.time.game_date(hour) is .Some(date) { .Some(month_of(date)) } else { .None } }
+priv fn days_in(month: u8) -> u8 { game.time.MONTH_LENGTHS[month.to_u64() - 1].to_u8() }
+
+fn Bounds.first_month(bounds: Bounds) -> Option<i32> { if bounds.first > bounds.last { .None } else { month_of_hour(std.num.max(bounds.first, game.time.HOUR_EPOCH)) } }
+fn Bounds.last_month(bounds: Bounds) -> Option<i32> { if bounds.first > bounds.last { .None } else { month_of_hour(bounds.last) } }
+/// Whether any of it has a date; if not, there is no calendar.
+pub fn Bounds.has_calendar(bounds: Bounds) -> bool { bounds.first_month() is .Some(_) && bounds.last_month() is .Some(_) }
+fn Bounds.has_month(bounds: Bounds, index: i32) -> bool {
+    let .Some(first) = bounds.first_month() else { return false }
+    let .Some(last) = bounds.last_month() else { return false }
+    index >= first && index <= last
+}
+/// Whether an hour lies between the first and the last. `gap_at`: the gap it lies in.
+pub fn Bounds.holds(bounds: Bounds, hour: i32) -> bool { bounds.first <= hour && hour <= bounds.last }
+pub fn Bounds.gap_at(bounds: Bounds, hour: i32) -> Option<game.time.Extent> {
+    for gap in bounds.gaps { if gap.first <= hour && hour <= gap.last { return .Some(gap) } }
+    .None
+}
+/// The gaps that a stretch touches.
+fn Bounds.gaps_in(bounds: Bounds, from: i32, to: i32) -> Vec<game.time.Extent> { if from > to { [] } else { [gap for gap in bounds.gaps if gap.first <= to && gap.last >= from] } }
+/// The first and the last hour that was recorded.
+pub fn Bounds.first_recorded(bounds: Bounds) -> Option<i32> {
+    let at = std.num.max(bounds.first, game.time.HOUR_EPOCH)
+    while at <= bounds.last {
+        let .Some(gap) = bounds.gap_at(at) else { return .Some(at) }
+        if gap.last == std.i32.MAX { return .None }
+        at = gap.last + 1
+    }
+    .None
+}
+pub fn Bounds.last_recorded(bounds: Bounds) -> Option<i32> {
+    let at = bounds.last
+    let floor = std.num.max(bounds.first, game.time.HOUR_EPOCH)
+    while at >= floor {
+        let .Some(gap) = bounds.gap_at(at) else { return .Some(at) }
+        if gap.first == std.i32.MIN { return .None }
+        at = gap.first - 1
+    }
+    .None
+}
+/// The same hour if it can be chosen, or why it can't.
+pub fn Bounds.checked(bounds: Bounds, hour: i32) -> i32 fails { NoDate } {
+    if !bounds.holds(hour) { fail NoDate.Outside { first: value.date.format_date_time(bounds.first), last: value.date.format_date_time(bounds.last) } }
+    if bounds.gap_at(hour) is .Some(gap) { fail NoDate.InGap { from: value.date.format_date_time(gap.first), to: value.date.format_date_time(gap.last) } }
+    hour
+}
+fn Bounds.can_choose(bounds: Bounds, hour: i32) -> bool { bounds.holds(hour) && bounds.gap_at(hour) is .None }
+/// A day as it is recorded: whether any hour of it can be chosen, and the first gap that lies in it.
+@derive(Copy, Eq)
+struct DayState { is_open: bool = false, gap: Option<game.time.Extent> = .None }
+fn Bounds.day(bounds: Bounds, year: i32, month: u8, day: u8) -> DayState {
+    let .Some(start) = day_start(year, month, day) else { return DayState {} }
+    let end = start.saturating_add(game.time.HOURS_PER_DAY - 1)
+    let out = DayState {}
+    if end < bounds.first || start > bounds.last { return out }
+    for hour in std.num.max(start, bounds.first)..=std.num.min(end, bounds.last) { if bounds.gap_at(hour) is .Some(gap) { if out.gap is .None { out.gap = .Some(gap) } } else { out.is_open = true } }
+    out
+}
+fn Bounds.is_loaded_on(bounds: Bounds, year: i32, month: u8, day: u8) -> bool {
+    let .Some(start) = day_start(year, month, day) else { return false }
+    bounds.loads.any { hour => hour >= start && hour < start.saturating_add(game.time.HOURS_PER_DAY) }
+}
+fn Bounds.is_loaded_in(bounds: Bounds, index: i32) -> bool { bounds.loads.any { hour => month_of_hour(hour) == .Some(index) } }
+/// The hour of a day that is nearest to the one that is wanted and can be chosen.
+fn Bounds.hour_on(bounds: Bounds, year: i32, month: u8, day: u8, wanted: u8) -> i32 fails { NoDate } {
+    let .Some(start) = day_start(year, month, day) else { fail NoDate.NoCalendar }
+    let hour = start + (std.num.clamp(wanted, 1, LAST_HOUR) - 1).to_i32()
+    if bounds.can_choose(hour) { return hour }
+    let best: Option<i32> = .None
+    for other in std.num.max(start, bounds.first)..=std.num.min(start + game.time.HOURS_PER_DAY - 1, bounds.last) {
+        if bounds.gap_at(other) is .Some(_) { continue }
+        if best is .Some(own) { if (other - hour).abs() >= (own - hour).abs() { continue } }
+        best = .Some(other)
+    }
+    if best is .Some(own) { return own }
+    bounds.checked(hour)?
+}
+
+/// Why a date can't be used. `Unread`: what was typed is none, and what one looks like. The others hold dates as they are shown.
+@derive(Eq)
+pub enum NoDate { NoCalendar, Unread(str), Outside { first: str, last: str }, InGap { from: str, to: str }, Backwards }
+/// `Outside Recording`, and `Recorded 1 Jan 1936 · 13:00 – 4 Mar 1938 · 09:00.`
+pub fn NoDate.title(no: NoDate) -> str {
+    match no {
+        .NoCalendar => "No Calendar Date"
+        .Unread(_) => "Invalid Date"
+        .Outside { .. } => "Outside Recording"
+        .InGap { .. } => "In A Recording Gap"
+        .Backwards => "Range Ends Before It Starts"
+    }
+}
+pub fn NoDate.reason(no: NoDate) -> str {
+    match no {
+        .NoCalendar => NO_CALENDAR_DATE.clone()
+        .Unread(detail) => detail.clone()
+        .Outside { first, last } => "Recorded $first – $last."
+        .InGap { from, to } => "${value.missing.RECORDING_GAP} · $from–$to"
+        .Backwards => settings.pages.RANGE_ORDER.clone()
+    }
+}
+priv fn unread(why: str) -> NoDate { .Unread(why.clone()) }
+priv fn small_number(text: str) -> Option<u8> { let n: Option<u8> = try std.num.parse_u8(text); n }
+priv fn year_number(text: str) -> Option<i32> { let n: Option<i32> = try std.num.parse_i32(text); n }
+priv fn month_named(token: str) -> Option<u8> {
+    for month in 1..13u8 { if std.text.eq_ignore_ascii_case(token, game.time.month_name(month)) || std.text.eq_ignore_ascii_case(token, game.time.month_abbreviation(month)) { return .Some(month) } }
+    .None
+}
+/// `14:00` or `14`, from 1 to 24.
+priv fn hour_named(token: str) -> u8 fails { NoDate } {
+    let text: str = "${game.text.trim(token)}"
+    if text.ends_with(":00") { text = "${text[..text.len() - 3]}" }
+    let .Some(hour) = small_number(text) else { fail unread(TIME_EXAMPLE) }
+    if hour < 1 || hour > LAST_HOUR { fail unread(TIME_EXAMPLE) }
+    hour
+}
+priv fn hour_of_date(year: i32, month: u8, day: u8, hour: u8) -> i32 fails { NoDate } {
+    if month < 1 || month > 12 { fail NoDate.Unread("Month $month isn’t valid; use 1 to 12.") }
+    let most = days_in(month)
+    if day < 1 || day > most { fail NoDate.Unread("${game.time.month_name(month)} has $most days.") }
+    let .Some(own) = game.time.engine_hour(game.time.GameDate { year, month, day, hour }) else { fail NoDate.Unread("Year $year isn’t representable in the game calendar.") }
+    own
+}
+/// Reads `1 Sep 1939`, `Sep 1, 1939 14:00`, `1939.9.1.14`, `1939-09-01`; `hour`: the one of the day when none is typed, from 1 to 24.
+pub fn read_date(text: str, hour: u8) -> i32 fails { NoDate } {
+    let usual = std.num.clamp(hour, 1, LAST_HOUR)
+    let parts: Vec<str> = ["$word" for word in game.text.words(text.replace("·", " "))]
+    if parts.is_empty() { fail unread(DATE_EXAMPLE) }
+    // In numbers, the year first. Only behind dots the hour may be the fourth.
+    let sign: str = if parts[0].contains("-") { "-" } else if parts[0].contains(".") { "." } else if parts[0].contains("/") { "/" } else { "" }
+    if !sign.is_empty() {
+        let numbers = parts[0].split(sign)
+        if numbers.len() == 3 || numbers.len() == 4 && sign == "." {
+            let .Some(year) = year_number(numbers[0]) else { fail unread(DATE_EXAMPLE) }
+            let .Some(month) = small_number(numbers[1]) else { fail unread(DATE_EXAMPLE) }
+            let .Some(day) = small_number(numbers[2]) else { fail unread(DATE_EXAMPLE) }
+            let own = usual
+            if numbers.len() == 4 { own = hour_named(numbers[3])? } else if parts.len() > 1 { own = hour_named(parts[1])? }
+            return hour_of_date(year, month, day, own)?
+        }
+    }
+    if parts.len() != 3 && parts.len() != 4 { fail unread(DATE_EXAMPLE) }
+    let .Some(year) = year_number(parts[2]) else { fail unread(DATE_EXAMPLE) }
+    let (month, day): (Option<u8>, Option<u8>) = (month_named(parts[1]), small_number(parts[0]))
+    if month is .None || day is .None {
+        // The month first, with a comma behind the day or without.
+        let second = parts[1].clone()
+        while second.ends_with(",") { second = "${second[..second.len() - 1]}" }
+        month = month_named(parts[0])
+        day = small_number(second)
+    }
+    let .Some(own_month) = month else { fail unread(DATE_EXAMPLE) }
+    let .Some(own_day) = day else { fail unread(DATE_EXAMPLE) }
+    let own = usual
+    if parts.len() == 4 { own = hour_named(parts[3])? }
+    hour_of_date(year, own_month, own_day, own)?
+}
+
+/// Which end of a stretch the next press sets.
+@derive(Copy, Eq)
+pub enum Edge { From, To }
+/// One hour, or a stretch. What a calendar opens with, and what it answers.
+@derive(Copy, Eq)
+pub enum Dates { One(Option<i32>), Range { from: i32, to: i32, next: Edge } }
+
+@derive(Copy, Eq)
+struct Stretch { from: i32, to: i32, next: Edge }
+fn Stretch.edge(r: Stretch, edge: Edge) -> i32 { if edge is .From { r.from } else { r.to } }
+/// A press on an hour: it sets the next end, and after the first one it is the turn of the second.
+fn Stretch.pick(r: Stretch, hour: i32) -> Stretch fails { NoDate } {
+    if r.next is .From { return Stretch { from: hour, to: std.num.max(r.to, hour), next: .To } }
+    if hour < r.from { fail NoDate.Backwards }
+    Stretch { to: hour, ..r }
+}
+fn Stretch.set(r: Stretch, edge: Edge, hour: i32) -> Stretch fails { NoDate } {
+    let next = Stretch { next: edge, ..r }.pick(hour)?
+    Stretch { next: edge, ..next }
+}
+
+/// What the controls of a calendar are there for. `Month`: as `month_of` counts them; `Text`: the field of the first end or of the hour, or that of the second.
+@derive(Copy, Eq)
+enum DateAct { Previous, Next, Title, Year(i32), Month(i32), Day(u8), Text(u64), Whole, First, Last, Commit }
+/// An open calendar. `shown`: the month in sight; `value`: what was chosen when it opened, `draft` what is chosen since. `texts`: what stands in its fields, and
+/// `written` the hours these stand for. `changes`: rises when something of it is another.
+struct CalendarHeld {
+    key: draw.marks.Key
+    opener: draw.marks.Key
+    bounds: Bounds
+    playhead: Option<i32> = .None
+    shown: i32
+    has_years: bool = false
+    value: Option<i32>
+    draft: Option<i32> = .None
+    range: Option<Stretch> = .None
+    error: Option<NoDate> = .None
+    texts: Vec<str> = ["", ""]
+    written: [Option<i32>; 2] = [.None, .None]
+    at_text: Option<u64> = .None
+    acts: Acts<DateAct>
+    changes: u64 = 0
+}
+fn CalendarHeld.hour(own: CalendarHeld) -> Option<i32> { if own.draft is .Some(_) { own.draft } else { own.value } }
+/// The hour of a field: that of an end, or the one that is chosen.
+fn CalendarHeld.end_hour(own: CalendarHeld, at: u64) -> Option<i32> {
+    if own.range is .Some(range) { return .Some(range.edge(if at == 0 { .From } else { .To })) }
+    if at == 0 { own.hour() } else { .None }
+}
+fn CalendarHeld.show_month(mut own: CalendarHeld, hour: i32) {
+    if month_of_hour(hour) is .Some(index) {
+        own.shown = index
+        own.has_years = false
+    }
+}
+/// Takes an hour that was pressed, or says why it can't be.
+fn CalendarHeld.choose(mut own: CalendarHeld, hour: i32) {
+    let taken = try own.take_hour(hour)
+    if taken is .Err(why) { own.error = .Some(why.clone()) } else {
+        own.error = .None
+        own.show_month(hour)
+    }
+}
+fn CalendarHeld.take_hour(mut own: CalendarHeld, hour: i32) fails { NoDate } {
+    let valid = own.bounds.checked(hour)?
+    if own.range is .Some(range) { own.range = .Some(range.pick(valid)?) } else { own.draft = .Some(valid) }
+}
+/// The same for a date that was typed into a field.
+fn CalendarHeld.take_typed(mut own: CalendarHeld, at: u64, text: str) fails { NoDate } {
+    let usual: u8 = 1
+    if own.end_hour(at) is .Some(hour) { if game.time.game_date(hour) is .Some(date) { usual = date.hour } }
+    let read = read_date(text, usual)?
+    let valid = own.bounds.checked(read)?
+    if own.range is .Some(range) { own.range = .Some(range.set(if at == 0 { .From } else { .To }, valid)?) } else { own.draft = .Some(valid) }
+    own.written[at] = .Some(valid)
+    own.error = .None
+    own.show_month(valid)
+}
+/// Writes the hours into the fields in which nobody writes.
+fn CalendarHeld.write_texts(mut own: CalendarHeld) {
+    for at in 0u64..2 {
+        let hour = own.end_hour(at)
+        if own.written[at] == hour || own.at_text == .Some(at) { continue }
+        own.texts[at] = if hour is .Some(known) { value.date.format_date_time(known) } else { "" }
+        own.written[at] = hour
+        own.changes += 1
+    }
+}
+/// The hour of the day that a press on a day keeps.
+fn CalendarHeld.usual_hour(own: CalendarHeld) -> u8 {
+    let hour = if own.range is .Some(range) { Option.Some(range.edge(range.next)) } else { own.hour() }
+    if hour is .Some(known) { if game.time.game_date(known) is .Some(date) { return date.hour } }
+    1
+}
+/// The day of the month in sight that an hour lies in.
+fn CalendarHeld.day_of(own: CalendarHeld, hour: Option<i32>) -> Option<u8> {
+    let .Some(known) = hour else { return .None }
+    let .Some(date) = game.time.game_date(known) else { return .None }
+    if month_of(date) == own.shown { .Some(date.day) } else { .None }
+}
+/// The days that are chosen in the month in sight.
+fn CalendarHeld.ends(own: CalendarHeld) -> Vec<u8> {
+    let hours: Vec<Option<i32>> = if own.range is .Some(range) { [.Some(range.from), .Some(range.to)] } else { [own.hour()] }
+    let out: Vec<u8> = []
+    for hour in hours { if own.day_of(hour) is .Some(day) { out.push(day) } }
+    out
+}
+/// The day on which the keyboard begins: the first that is chosen, or that of the page.
+fn CalendarHeld.home(own: CalendarHeld) -> Option<u8> {
+    let (year, month) = month_at(own.shown)
+    let ends = own.ends()
+    let now = own.day_of(own.playhead)
+    for day in 1..=days_in(month) { if (ends.contains(day) || ends.is_empty() && now == .Some(day)) && own.bounds.day(year, month, day).is_open { return .Some(day) } }
+    .None
+}
+priv fn text_key(calendar: draw.marks.Key, at: u64) -> draw.marks.Key { calendar.child(("calendar text", at)) }
+priv fn day_key(calendar: draw.marks.Key, index: i32, day: u8) -> draw.marks.Key { calendar.child(("day", index, day)) }
+
+/// Opens a calendar on the month of what is chosen now. `opener`: the control it hangs on, which has the keyboard afterwards.
+pub fn Surfaces.open_calendar(mut s: Surfaces, key: draw.marks.Key, opener: draw.marks.Key, within: Option<draw.marks.Key>, dates: Dates, bounds: Bounds) {
+    let (value, range): (Option<i32>, Option<Stretch>) = (.None, .None)
+    match dates {
+        .One(hour) => value = hour
+        .Range { from, to, next } => {
+            range = .Some(Stretch { from, to, next })
+            value = .Some(if next is .From { from } else { to })
+        }
+    }
+    let shown = 0i32
+    for hour in [value, bounds.first_recorded(), .Some(std.num.max(bounds.first, game.time.HOUR_EPOCH))] { if hour is .Some(known) { if month_of_hour(known) is .Some(index) {
+        shown = index
+        break
+    } } }
+    s.calendars.retain { own => own.key != key }
+    s.calendars.push(CalendarHeld { key, opener, bounds: bounds.clone(), shown, value, range, acts: Acts.new<DateAct>() })
+    s.open(key, .Some(opener), within)
+}
+/// Shows it at `anchor` as long as it is open, `Surfaces.is_open(key)`. `playhead`: the hour of the page, marked. `commit`: the word on its button, `Go To Date` or
+/// `Apply`. Heard as `Heard.Dated` in the surface `key`, after which it closes.
+///
+///     surfaces.calendar(DATE, bars.place_of(.Date) ?? return, bounds, app.sample_hour(), "Go To Date")
+///     for one in surfaces.heard(DATE) { if one is .Dated { dates: .One(.Some(hour)), .. } { seek(hour) } }
+pub fn Surfaces.calendar(mut s: Surfaces, key: draw.marks.Key, anchor: draw.marks.Rect, bounds: Bounds, playhead: Option<i32>, commit: str) needs { draw.text.Measure, sys.maths.C64 } {
+    if !s.is_open(key) || s.kits.is_empty() { return }
+    let place = s.calendars.find_index { own => own.key == key }
+    let .Some(k) = place else { return }
+    if !bounds.has_calendar() { return s.close(key) }
+    let .Some(own) = s.calendars.try_remove(k) else { return }
+    if own.bounds != bounds || own.playhead != playhead {
+        own.bounds = bounds.clone()
+        own.playhead = playhead
+        own.changes += 1
+    }
+    own.shown = std.num.clamp(own.shown, bounds.first_month() ?? 0, bounds.last_month() ?? 0)
+    own.write_texts()
+    let popover = Popover { label: "Calendar", anchor: ui.popup.Anchor { rect: anchor }, align: .Start, width: .Some(s.kits[MENU_KIT].c.calendar_width), padding: .Some(s.kits[MENU_KIT].c.calendar_pad), opener: .Some(own.opener) }
+    let _ = s.menu_as(key, popover, draw.marks.Stamp.of((own.changes, commit.clone())), { mut m => m.calendar_body(mut own, commit) })
+    s.calendars.push(own)
+}
+/// A field that holds a date and opens a calendar of its owner's. `width`: as wide as there is room unless said.
+pub fn Menu.date(mut m: Menu, key: draw.marks.Key, label: str, text: str, width: Option<f32>, is_open: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let size = draw.controls.field_size(m.kit.c, m.kit.density)
+    let grows: f32 = if width is .Some(_) { 0.0 } else { 1.0 }
+    let style = ui.flex.Style { height: .Px(size.height), min_width: .Px(width ?? 0.0), padding: ui.flex.sides(size.pad_x, 0.0), grow: grows, shrink: grows, ..ui.flex.row(m.kit.menu.gap) }
+    let said = ui.spoken.button("$label: $text", .Open)
+    if is_open { said.toggled = .Some(.On) }
+    m.field_face(key, said, is_open, style) { mut m =>
+        m.label(text, m.kit.c.field_font, m.kit.c.overlay_ink)
+        m.icon(.Calendar, m.kit.c.picker_icon_size, m.kit.c.overlay_quiet_ink)
+    }
+}
+
+// Its content.
+
+fn Menu.calendar_body(mut m: Menu, mut own: CalendarHeld, commit: str) needs { draw.text.Measure } {
+    own.acts.clear()
+    m.boxed(ui.flex.column(m.kit.c.calendar_section_gap)) { mut m =>
+        if own.range is .Some(range) { m.range_fields(mut own, range) }
+        m.calendar_title(mut own)
+        if own.has_years { m.calendar_years(mut own) } else {
+            m.calendar_days(mut own)
+            if own.bounds.is_loaded_in(own.shown) {
+                let gap = m.kit.c.calendar_nav_gap
+                m.boxed(ui.flex.Style { padding: ui.flex.sides(gap, 0.0), ..ui.flex.row(gap) }) { mut m =>
+                    m.calendar_dot(m.kit.c.warning_mark)
+                    m.text(LOADED_A_SAVE, .Label, m.kit.c.overlay_quiet_ink)
+                }
+            }
+        }
+        if own.range is .None { own.acts.on(m.field(text_key(own.key, 0), Field { name: "Date And Time", saved: own.texts[0].clone() }), .Text(0)) }
+        if own.error is .Some(why) { m.status(own.key.child("date refused"), ui.controls.Status { tone: .Error, title: why.title(), reason: .Some(why.reason()) }, false) }
+        m.calendar_foot(mut own, commit)
+    }
+}
+fn Menu.range_fields(mut m: Menu, mut own: CalendarHeld, range: Stretch) needs { draw.text.Measure } {
+    m.boxed(ui.flex.row(m.kit.c.calendar_nav_gap)) { mut m =>
+        for at in 0u64..2 {
+            let name = if at == 0 { FROM } else { TO }
+            m.boxed(grow(ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+                m.text(name, .Label, m.kit.c.overlay_quiet_ink)
+                // The end that the next press sets looks as if one wrote in it.
+                own.acts.on(m.field(text_key(own.key, at), Field { name: name.clone(), saved: own.texts[at].clone(), is_lit: (range.next is .From) == (at == 0) }), .Text(at))
+            }
+        }
+    }
+}
+fn Menu.calendar_title(mut m: Menu, mut own: CalendarHeld) needs { draw.text.Measure } {
+    let (first, last) = (own.bounds.first_month() ?? 0, own.bounds.last_month() ?? 0)
+    let (year, month) = month_at(own.shown)
+    let size = draw.controls.IconButtonSize { hit: m.kit.c.calendar_nav_height, glyph: m.kit.c.calendar_nav_icon_size }
+    m.boxed(ui.flex.row(m.kit.c.calendar_nav_gap)) { mut m =>
+        own.acts.on(m.icon_button(own.key.child("previous"), IconButton { icon: .ChevronLeft, label: "Previous Month", size: .Some(size), availability: draw.controls.Availability.held_if(own.shown <= first, "") }), .Previous)
+        let text = "${game.time.month_name(month)} $year"
+        let style = ui.flex.Style { height: .Px(size.hit), justify: .Middle, ..grow(ui.flex.row(m.kit.c.menu_item_gap)) }
+        own.acts.on(m.title_toggle(own.key.child("title"), "Choose Month And Year: $text", text, own.has_years, style), .Title)
+        own.acts.on(m.icon_button(own.key.child("next"), IconButton { icon: .ChevronRight, label: "Next Month", size: .Some(size), availability: draw.controls.Availability.held_if(own.shown >= last, "") }), .Next)
+    }
+}
+fn Menu.cell_style(m: Menu) -> ui.flex.Style { centred(ui.flex.Style { height: .Px(m.kit.c.calendar_day_height), ..grow(ui.flex.row(0.0)) }) }
+fn Menu.cell_text(mut m: Menu, text: str, ink: draw.style.ColourRole, is_dim: bool) {
+    let words = m.piece(.Words { role: .Label, counts: .None }, plain(ink))
+    words.is_dim = is_dim
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, text, .One, words, .Label)
+}
+fn Menu.calendar_dot(mut m: Menu, ink: draw.style.ColourRole) {
+    let size = m.kit.c.calendar_dot_size
+    m.add(ui.flex.fixed(size, size), round_dot(ink, size))
+}
+/// Cells in rows of `columns`, the last row filled up with empty ones.
+fn Menu.grid(mut m: Menu, count: u64, columns: u64, each: (mut Menu, u64) -> ()) {
+    let gap = m.kit.c.calendar_day_gap
+    let wide = std.num.max(columns, 1)
+    m.boxed(ui.flex.column(gap)) { mut m =>
+        for row in 0..(count + wide - 1) / wide {
+            m.boxed(ui.flex.row(gap)) { mut m => for at in row * wide..row * wide + wide { if at < count { each(mut m, at) } else { let _ = m.put(m.cell_style(), blank()) } } }
+        }
+    }
+}
+fn Menu.choice_cell(mut m: Menu, key: draw.marks.Key, text: str, is_chosen: bool, is_open: bool) -> draw.marks.Key {
+    let node = m.open_hit(key, .Face(.Cell { is_chosen, is_now: false, is_between: false, is_gap: false }), false, is_open, ui.route.Sense.CLICK, m.cell_style())
+    m.cell_text(text, if is_chosen { m.kit.c.primary_ink } else { m.kit.c.overlay_ink }, !is_open)
+    m.close_hit()
+    m.done(key, node, .Press, is_open, ui.spoken.pressed(text, is_chosen, draw.controls.Availability.held_if(!is_open, "")), .None, false)
+}
+fn Menu.calendar_years(mut m: Menu, mut own: CalendarHeld) needs { draw.text.Measure } {
+    let columns = m.kit.c.calendar_grid_columns_count.to_u64()
+    let (year, month) = month_at(own.shown)
+    let (first, last) = (month_at(own.bounds.first_month() ?? 0).0, month_at(own.bounds.last_month() ?? 0).0)
+    m.grid((last - first + 1).to_u64(), columns, { mut m, at =>
+        let shown = first + at.to_i32()
+        own.acts.on(m.choice_cell(own.key.child(("year", shown)), "$shown", shown == year, true), .Year(shown))
+    })
+    m.rule()
+    m.grid(12, columns, { mut m, at =>
+        let shown = at.to_u8() + 1
+        let index = year * MONTHS + shown.to_i32() - 1
+        own.acts.on(m.choice_cell(own.key.child(("month", shown)), game.time.month_abbreviation(shown), shown == month, own.bounds.has_month(index)), .Month(index))
+    })
+}
+fn Menu.calendar_days(mut m: Menu, mut own: CalendarHeld) needs { draw.text.Measure } {
+    let (year, month) = month_at(own.shown)
+    let ends = own.ends()
+    let now = own.day_of(own.playhead)
+    if own.home() is .Some(day) { m.wants_keys(day_key(own.key, own.shown, day)) }
+    m.grid(days_in(month).to_u64(), m.kit.c.calendar_columns_count.to_u64(), { mut m, at =>
+        let day = at.to_u8() + 1
+        let state = own.bounds.day(year, month, day)
+        let is_chosen = ends.contains(day)
+        let start = day_start(year, month, day) ?? game.time.HOUR_EPOCH
+        let is_between = if own.range is .Some(range) { !is_chosen && start + game.time.HOURS_PER_DAY - 1 >= range.from && start <= range.to } else { false }
+        let is_loaded = own.bounds.is_loaded_on(year, month, day)
+        let key = day_key(own.key, own.shown, day)
+        let node = m.open_hit(key, .Face(.Cell { is_chosen, is_now: now == .Some(day), is_between, is_gap: state.gap is .Some(_) }), false, state.is_open, ui.route.Sense.CLICK, m.cell_style())
+        let half = draw.marks.midpoint(m.kit.c.calendar_dot_size, 0.0)
+        let padding = ui.flex.Edges { left: 0.0f32, right: 0.0f32, top: m.kit.c.calendar_dot_inset + half, bottom: 0.0f32 }
+        m.boxed(ui.flex.Style { align: .Middle, padding, ..ui.flex.column(m.kit.c.calendar_dot_inset - half) }) { mut m =>
+            m.cell_text("$day", if is_chosen { m.kit.c.primary_ink } else { m.kit.c.overlay_ink }, !state.is_open)
+            if is_loaded { m.calendar_dot(if is_chosen { m.kit.c.primary_ink } else { m.kit.c.warning_mark }) } else { let _ = m.put(ui.flex.fixed(m.kit.c.calendar_dot_size, m.kit.c.calendar_dot_size), blank()) }
+        }
+        m.close_hit()
+        let spoken: str = "$day ${game.time.month_name(month)} $year"
+        if is_loaded { spoken.push(" · $LOADED_A_SAVE") }
+        let tip: Option<Tip> = if state.gap is .Some(gap) { .Some(Tip { text: "${value.missing.RECORDING_GAP} · ${value.date.format_date_time(gap.first)}–${value.date.format_date_time(gap.last)}", is_tight: true }) } else { .None }
+        own.acts.on(m.done(key, node, .Press, state.is_open, ui.spoken.pressed(spoken, is_chosen, draw.controls.Availability.held_if(!state.is_open, "")), tip, false), .Day(day))
+    })
+}
+fn Menu.calendar_foot(mut m: Menu, mut own: CalendarHeld, commit: str) needs { draw.text.Measure } {
+    let gap = m.kit.c.menu_item_gap
+    let (first, last) = (own.bounds.first_recorded(), own.bounds.last_recorded())
+    m.boxed(ui.flex.Style { wraps: true, gap_y: gap, ..ui.flex.row(gap) }) { mut m =>
+        if own.range is .Some(_) { if first is .Some(_) && last is .Some(_) { own.acts.on(m.link(own.key.child("whole"), WHOLE_CAMPAIGN), .Whole) } } else {
+            if first is .Some(_) { own.acts.on(m.link(own.key.child("first"), "First Date"), .First) }
+            if last is .Some(_) { own.acts.on(m.link(own.key.child("last"), "Last Date"), .Last) }
+        }
+        let is_ready = own.error is .None && (own.range is .Some(_) || own.draft is .Some(_))
+        m.boxed(ui.flex.Style { grow: 1.0, justify: .End, ..ui.flex.row(0.0) }, { mut m => own.acts.on(m.button(own.key.child("commit"), Button { label: commit.clone(), kind: .Primary, availability: draw.controls.Availability.held_if(!is_ready, "") }), .Commit) })
+    }
+}
+
+// What is done in one.
+
+/// Takes what was done in the open calendars. Only its answer and its end are heard outside.
+fn Surfaces.hear_calendars(mut s: Surfaces) {
+    let k = s.calendars.len()
+    while k > 0 {
+        k -= 1
+        let .Some(own) = s.calendars.try_remove(k) else { continue }
+        let key = own.key
+        let answer: Option<Dates> = .None
+        for one in s.heard(key) {
+            if one is .Closed(end) {
+                s.push(key, .Closed(end))
+                continue
+            }
+            let act: Option<DateAct> = if own.acts.of(one) is .Some(found) { .Some(found.to_owned()) } else { .None }
+            let .Some(what) = act else { continue }
+            if own.obey(what, one, s.last_key) is .Some(dates) { answer = .Some(dates) }
+        }
+        own.follow_keys(s.focused)
+        if answer is .Some(dates) {
+            s.push(key, .Dated { key, dates })
+            s.close(key)
+        }
+        if s.is_open(key) { s.calendars.push(own) }
+    }
+}
+/// The field that the keyboard came to is the end that the next press sets.
+fn CalendarHeld.follow_keys(mut own: CalendarHeld, focused: Option<draw.marks.Key>) {
+    let now: Option<u64> = .None
+    for at in 0u64..2 { if focused == .Some(text_key(own.key, at)) { now = .Some(at) } }
+    if now == own.at_text { return }
+    own.at_text = now
+    let .Some(at) = now else { return }
+    let .Some(range) = own.range else { return }
+    let next: Edge = if at == 0 { .From } else { .To }
+    own.range = .Some(Stretch { next, ..range })
+    if month_of_hour(range.edge(next)) is .Some(index) { own.shown = index }
+    own.changes += 1
+}
+/// Answers what was chosen, if that was the last word.
+fn CalendarHeld.obey(mut own: CalendarHeld, act: DateAct, one: Heard, key: Option<window.input.Key>) -> Option<Dates> {
+    own.changes += 1
+    let step: i32 = if own.has_years { MONTHS } else { 1 }
+    let (first, last) = (own.bounds.first_month() ?? 0, own.bounds.last_month() ?? 0)
+    match act {
+        .Previous => own.shown = std.num.max(own.shown - step, first)
+        .Next => own.shown = std.num.min(own.shown + step, last)
+        .Title => own.has_years = !own.has_years
+        .Year(year) => own.shown = std.num.clamp(year * MONTHS + month_at(own.shown).1.to_i32() - 1, first, last)
+        .Month(index) => {
+            own.shown = index
+            own.has_years = false
+        }
+        .Day(day) => {
+            let (year, month) = month_at(own.shown)
+            let hour = try own.bounds.hour_on(year, month, day, own.usual_hour())
+            if hour is .Err(why) { own.error = .Some(why.clone()) }
+            if hour is .Ok(known) {
+                own.choose(known)
+                // Enter chooses and goes there; a press only chooses.
+                let is_enter = if key is .Some(pressed) { pressed is .Enter } else { false }
+                if is_enter && own.range is .None && own.error is .None { return .Some(.One(own.draft)) }
+            }
+        }
+        .Text(at) => return own.write(at, one)
+        .Whole => if own.range is .Some(range) { if own.bounds.first_recorded() is .Some(from) && own.bounds.last_recorded() is .Some(to) {
+            own.range = .Some(Stretch { from, to, ..range })
+            own.error = .None
+        } }
+        .First => if own.bounds.first_recorded() is .Some(hour) { own.choose(hour) }
+        .Last => if own.bounds.last_recorded() is .Some(hour) { own.choose(hour) }
+        .Commit => {
+            let .Some(range) = own.range else { return if own.draft is .Some(_) { .Some(.One(own.draft)) } else { .None } }
+            if range.from <= range.to { return .Some(.Range { from: range.from, to: range.to, next: range.next }) }
+            own.error = .Some(NoDate.Backwards)
+        }
+    }
+    .None
+}
+/// A date is being typed. As long as it can't be read nothing is said, unless Enter was pressed.
+fn CalendarHeld.write(mut own: CalendarHeld, at: u64, one: Heard) -> Option<Dates> {
+    if one is .Wrote { text, .. } {
+        own.texts[at] = text.clone()
+        let _ = try own.take_typed(at, text)
+        return .None
+    }
+    let .Left { text, how, .. } = one else { return .None }
+    own.texts[at] = text.clone()
+    let is_entered = how is .Enter
+    if !is_entered && own.written[at] == own.end_hour(at) { return .None }
+    let taken = try own.take_typed(at, text)
+    if taken is .Err(why) {
+        own.error = .Some(why.clone())
+        return .None
+    }
+    if is_entered && own.range is .None && own.draft is .Some(_) { .Some(.One(own.draft)) } else { .None }
+}
+/// The arrows go from day to day and page up and down from month to month, with Shift from year to year; also where the keyboard is on no day, unless
+/// somebody writes.
+fn Surfaces.calendar_key(mut s: Surfaces, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods) {
+    for k in 0..s.calendars.len() {
+        if !s.is_open(s.calendars[k].key) || s.calendars[k].has_years { continue }
+        let is_writing = to == .Some(text_key(s.calendars[k].key, 0)) || to == .Some(text_key(s.calendars[k].key, 1))
+        let (index, (year, month)) = (s.calendars[k].shown, month_at(s.calendars[k].shown))
+        let at: Option<u8> = .None
+        for day in 1..=days_in(month) { if to == .Some(day_key(s.calendars[k].key, index, day)) { at = .Some(day) } }
+        if at is .None && !is_writing { at = s.calendars[k].home() }
+        let .Some(day) = at else { continue }
+        let columns = if s.kits.is_empty() { 7i32 } else { s.kits[MENU_KIT].c.calendar_columns_count.to_i32() }
+        let days: i32 = match key { .Left => -1, .Right => 1, .Up => -columns, .Down => columns, _ => 0 }
+        let months: i32 = (match key { .PageUp => -1i32, .PageDown => 1i32, _ => 0i32 }) * (if mods.shift { MONTHS } else { 1i32 })
+        let (first, last) = (s.calendars[k].bounds.first_month() ?? 0, s.calendars[k].bounds.last_month() ?? 0)
+        let wanted: Option<(i32, u8)> = .None
+        if days != 0 && day_start(year, month, day) is .Some(start) {
+            let hour = std.num.clamp(start + days * game.time.HOURS_PER_DAY, std.num.max(s.calendars[k].bounds.first, game.time.HOUR_EPOCH), s.calendars[k].bounds.last)
+            if game.time.game_date(hour) is .Some(date) { wanted = .Some((std.num.clamp(month_of(date), first, last), date.day)) }
+        } else if months != 0 {
+            let shown = std.num.clamp(index + months, first, last)
+            wanted = .Some((shown, std.num.min(day, days_in(month_at(shown).1))))
+        }
+        let .Some(next) = wanted else { continue }
+        s.calendars[k].shown = next.0
+        s.calendars[k].changes += 1
+        let (own_year, own_month) = month_at(next.0)
+        if s.calendars[k].bounds.day(own_year, own_month, next.1).is_open { s.wants = .Some(day_key(s.calendars[k].key, next.0, next.1)) }
+        return
+    }
+}

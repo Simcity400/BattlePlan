@@ -1,0 +1,51 @@
+# The score of a country and the reason for each part that is not known.
+writers GameScore
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+GameScoreMultipliers 0 total_raw=100000 army_raw=200000 navy_raw=300000 air_raw=100000 industry_raw=50000 land_raw=10000
+CountryFactories 9 naval_total_raw=300000 civilian_total_raw=1050000 military_total_raw=799999 civilian_to_others=1 civilian_to_overlord=2 military_to_others=0 military_to_overlord=1 sinks=[00]
+CountryGameScoreInputs 9 army_count=20 navy_count=5 land_count=40 air_state=1 first_sites=[02 03 00 4d 01 01 00 4e] fleets=[00]
+CountryGameScoreInputs 8 army_count=- navy_count=0 land_count=1 first_sites=[00] fleets=[00]
+AirBaseRegistrations 77@32+3 wings={601 602}
+AirWingGameScoreStats 601 planes=100 stat_raw=150000
+AirWingGameScoreStats 602 planes=10 stat_raw=-50000
+hour  # a base that nobody can tell whether it may be used
+CountryGameScoreInputs 9 first_sites=[02 03 00 4d 01 03 00 4e 02]
+hour
+CountryGameScoreInputs 9 first_sites=[02 03 00 4d 01 03 00 4e 01]
+hour
+AirBaseRegistrations 78@32+3 wings={603}
+hour
+AirWingGameScoreStats 603 planes=- stat_raw=1
+hour
+AirWingGameScoreStats 603 planes=1 stat_raw=-
+hour
+AirWingGameScoreStats 603 planes=1 stat_raw=100000
+hour  # a wing flies away
+AirBaseRegistrations 78@32+3 wings={}
+hour
+AirWingGameScoreStats 603 planes=9
+hour
+CountryFactories 9 gone
+CountryGameScoreInputs 9 air_state=3
+hour
+GameScoreMultipliers 0 total_raw=100000 army_raw=- navy_raw=300000 air_raw=100000 industry_raw=50000 land_raw=10000
+CountryFactories 9 naval_total_raw=300000 civilian_total_raw=1050000 military_total_raw=799999 civilian_to_others=1 civilian_to_overlord=2 military_to_others=0 military_to_overlord=1 sinks=[00]
+hour
+AirBaseRegistrations is unavailable "a test"
+CountryGameScoreInputs 9 air_state=1
+hour
+AirBaseRegistrations is complete
+AirWingGameScoreStats is unavailable "a test"
+resume
+hour
+AirWingGameScoreStats is complete
+CountryLinks 9 gone
+hour
+Countries 8 gone
+hour
+CountryGameScoreInputs is missing 1

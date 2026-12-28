@@ -1,0 +1,336 @@
+/// The political views: that each is declared well, and what they work out of spans, figures and words. Expected values follow from the Rust
+/// app's own rules, worked out by hand.
+namespace views.politics
+
+const BEGIN: i32 = 43_800_000
+priv fn figure_of_units(units: i64, decimals: u8) -> value.Value<value.number.Fixed> {
+    let own: Option<value.number.Fixed> = try value.number.Fixed.from_i64(units, decimals)
+    if own is .Some(told) { .Known(told) } else { value.not_recorded(value.Reason.of("no figure")) }
+}
+/// A figure in hundred thousandths, or why there is none.
+priv fn raw_words(own: value.Value<value.number.Fixed>) -> str { if own.figure() is .Some(known) { "${raw_of(known) ?? 0}" } else if own.reason() is .Some(why) { why.text().to_owned() } else { "" } }
+priv fn text_words(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+priv fn made_stay(slot: u32, first: i32, last: i32) -> views.shared.CountryStay { views.shared.CountryStay { slot, first, last } }
+priv fn idea_span(slot: u64, idea: u64, id: i64, start: i32, end: Option<i32>, held_before: bool) -> facts.kit.Span { facts.kit.Span { key: (slot << 32) | idea, lane: slot, id, start, end, held_before, unseen: false } }
+
+test "every political view is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in POLITICS_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}")
+    }
+    for name in ["stability/factors", "political-power-spending-breakdown/mosaic", "event-feed/default", "event-feed/cards", "idea-timeline/default", "command-power-spending/default"] { assert met.contains(name) }
+    // What nobody chose yet: which kinds the feed shows, and what the breakdown counts.
+    let feed = views.shared.Options.defaults(PoliticsView.EventFeed.sheet().offers)
+    assert chosen_kinds(feed) == facts.politics.FeedKinds.usual() && !feed.toggle(views.shared.ONE_COUNTRY)
+    assert chosen_currency(views.shared.Options.defaults(PoliticsView.SpendingRing.sheet().offers)) == .Political
+}
+
+test "the event feed shows the newest hour first and the events of one hour in log order" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: BEGIN + 12 }, [0, 0, 0])
+    let page = facts.kit.Page { answer: move answer, rows: [], total: 4, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let names = facts.kit.Names.of(1, 0)
+    // The page gives them the newest first. Two states went over in one moment.
+    let words: Vec<str> = ["Ceased to exist", "Annexed", "State transferred", "State transferred", "Country event"]
+    let positions: [u64; 5] = [3, 2, 1, 1, 0]
+    for at in 0..words.len() {
+        let hour = if at == 0 { BEGIN + 12 } else { BEGIN + 11 }
+        page.rows.push(facts.kit.PageRow { position: positions[at], run: 0, row: (4 - at).to_u32(), born: hour, id: 4 - at, first: at.to_u32(), count: 1, amended: .None })
+        page.answer.push(0, .Known(hour.to_i64()))
+        page.answer.push(1, .Nothing)
+        page.answer.push(2, .Known(at.to_i64()))
+        names.texts[0].push(.Some(.Known(value.Text.of(words[at])?)))
+    }
+    let read = FeedPage.of(page, move names)
+    let shown = [moment.kind for moment in read.moments]
+    shown.reverse()
+    assert shown == [facts.politics.FeedKind.CeasedToExist, .CountryEvent, .StateTransferred, .Annexed]
+    // The countries of one moment stand as the Rust app lists them, those of its newest row first.
+    assert read.moments[1].others == [2, 3]
+}
+
+test "a stretch of an idea is cut to the hours in which the country had the slot" {
+    let spans = [idea_span(1, 7, 0, BEGIN, .Some(BEGIN + 50), true), idea_span(1, 8, 13, BEGIN + 20, .None, false), idea_span(2, 9, 0, BEGIN, .None, false), idea_span(1, 5, 0, BEGIN + 30, .Some(BEGIN + 30), true)]
+    let held = clipped(spans, [made_stay(1, BEGIN, BEGIN + 40), made_stay(2, BEGIN + 41, BEGIN + 100)], BEGIN, BEGIN + 100)
+    assert [(own.run.idea, own.start - BEGIN, if own.end is .Some(end) { end - BEGIN } else { -1 }) for own in held] == [(7u32, 0, 40), (8, 20, 40), (5, 30, 30), (9, 41, -1)]
+    // Held before the recording, seen to begin, held already behind a gap, and there when the country came into the slot.
+    assert held[0].since == .HeldBefore && held[1].since == .Seen && held[2].since == .By && held[3].since == .Seen
+    assert held[1].run.character == .Some(12) && held[0].id == "${(1u64 << 32) | 7}@$BEGIN#0"
+    // A window that begins later cuts what began before it.
+    let late = clipped(spans, [made_stay(1, BEGIN + 45, BEGIN + 100)], BEGIN + 45, BEGIN + 100)
+    assert late.len() == 2 && late[0].start == BEGIN + 45 && late[0].since == .HeldBefore && late[0].end == .Some(BEGIN + 50) && late[1].end is .None
+}
+priv fn made_gap(first: i32, last: Option<i32>) -> widget.chart.DarkSpan { widget.chart.DarkSpan { first, last, kind: .Gap, reason: value.Reason.of("no session") } }
+test "gaps that touch are one, and those before the window are left out" {
+    let shown = merged([made_gap(BEGIN + 60, .Some(BEGIN + 70)), made_gap(BEGIN, .Some(BEGIN + 5)), made_gap(BEGIN + 8, .Some(BEGIN + 30)), made_gap(BEGIN + 31, .Some(BEGIN + 40)), made_gap(BEGIN + 90, .None)], BEGIN + 10)
+    assert [(own.first - BEGIN, if own.last is .Some(last) { last - BEGIN } else { -1 }) for own in shown] == [(10, 40), (60, 70), (90, -1)]
+}
+priv fn seat_of(character: Option<u32>, start: i32, end: Option<i32>) -> HeldSpan { HeldSpan { run: facts.politics.IdeaRun { slot: 1, idea: 1, character }, start, end, since: .Seen, until: .Seen, id: "$start", look: .None } }
+test "an advisor comes back to his seat, others take the first free one, and too many get seats of their own" {
+    let held = [seat_of(.Some(4), 0, .Some(10)), seat_of(.Some(5), 0, .Some(8)), seat_of(.Some(5), 20, .None), seat_of(.Some(6), 21, .None), seat_of(.Some(7), 22, .None)]
+    let seats = seated(held, [0, 1, 2, 3, 4], 2)
+    assert seats.len() == 3 && seats[0].held == [0u64, 3] && seats[1].held == [1u64, 2] && seats[2].held == [4u64]
+}
+test "the second line of a spirit says when it began or ended" {
+    let own = seat_of(.None, BEGIN, .None)
+    let kind = own_words("National spirit")
+    let day = value.date.format_day(BEGIN)
+    assert spirit_line(kind, own) is .Some((active, hour)) && text_words(active) == "Active since $day" && hour == .Some(BEGIN)
+    assert spirit_line(kind, HeldSpan { since: .HeldBefore, ..own.clone() }) is .None
+    assert spirit_line(kind, HeldSpan { since: .By, ..own.clone() }) is .Some((seen, _)) && text_words(seen) == "First seen $day, after a gap"
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), ..own.clone() }) is .Some((ended, over)) && text_words(ended) == "Ended ${value.date.format_day(BEGIN + 24)}" && over == .Some(BEGIN + 24)
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), until: .Unseen, ..own.clone() }) is .Some((lost, _)) && text_words(lost) == "Last recorded $day"
+    assert spirit_line(value.not_recorded(value.Reason.of("no content")), own) is .Some((why, none)) && text_words(why) == "no content" && none is .None
+}
+
+test "a term is told by whole days, and never as more than all of it" {
+    let (last, next) = (figure_of_units(BEGIN.to_i64(), 0), figure_of_units(BEGIN.to_i64() + 2_400, 0))
+    let (served, left) = term_and_days(last, next, BEGIN + 605)
+    assert raw_words(served) == "2500000" && raw_words(left) == "7500000"
+    let (over, none) = term_and_days(last, next, BEGIN + 9_000)
+    assert raw_words(over) == "10000000" && raw_words(none) == "0"
+    assert raw_words(term_and_days(next, last, BEGIN).0) == VOTED_BACKWARDS
+    let (missing, days) = term_and_days(value.not_recorded(value.Reason.of("unset")), next, BEGIN)
+    assert raw_words(missing) == "unset" && raw_words(days) == "10000000"
+    assert raw_words(term_and_days(last, value.not_applicable(value.Reason.of("no cache")), BEGIN).1) == "no cache"
+}
+test "a picture that counts days stands until the next one begins" {
+    let work = views.shared.Work.nothing()
+    work.hour = BEGIN + 29
+    counts_days(mut work, 0)
+    assert work.held == (record.hour.Held { from: BEGIN + 24, until: BEGIN + 48 })
+    // Days since an event begin at its own hour, and the shorter time counts.
+    counts_days(mut work, BEGIN + 3)
+    assert work.held == (record.hour.Held { from: BEGIN + 27, until: BEGIN + 48 })
+}
+/// A figure as it is, or why there is none.
+priv fn plain_words(own: value.Value<value.number.Fixed>) -> str { if own.figure() is .Some(known) { "$known" } else if own.reason() is .Some(why) { why.text().to_owned() } else { "" } }
+test "a share of the spending is rounded and says when the whole is known in part" {
+    assert plain_words(share_of_spending(figure_of_units(1, 5), figure_of_units(3, 5))) == "0.333333" && plain_words(share_of_spending(figure_of_units(0, 5), figure_of_units(3, 5))) == "0"
+    assert plain_words(share_of_spending(figure_of_units(1, 5), figure_of_units(0, 5))) == "Nothing was spent, so there is no share to take"
+    let whole = value.part(value.number.Fixed.integer(200), value.Reason.of("late"), .AtLeast)
+    let share = share_of_spending(figure_of_units(50, 0), whole)
+    assert plain_words(share) == "0.25" && share is .Part { bound: .Partial, .. }
+    assert plain_words(share_of_spending(figure_of_units(1, 5), value.not_recorded(value.Reason.of("no whole")))) == "no whole"
+    assert spending_summary(figure_of_units(1_250_000, 5), .Some(figure_of_units(3_149_999, 5)), .Some(figure_of_units(60_000, 5)), power_look(.Command)) == "13 CP spent · 31 CP gained · 1 CP lost at the cap"
+    assert spending_summary(figure_of_units(0, 5), .None, .Some(figure_of_units(60_000, 5)), power_look(.Political)) == "0 PP spent"
+}
+
+test "an event's choice is told by its letter, and time by whole days" {
+    let (letter, option) = (own_words("B"), own_words("We shall see"))
+    assert text_words(lettered(letter, option)) == "B · We shall see" && text_words(lettered(value.not_recorded(value.Reason.of("no letter")), option)) == "We shall see"
+    assert text_words(lettered(letter, value.not_recorded(value.Reason.of("no words")))) == "~B"
+    let waiting = value.not_applicable(value.Reason.of(facts.politics.AWAITING))
+    assert text_words(stand_words(.Awaiting(.None), waiting)) == facts.politics.AWAITING && text_words(stand_words(.Offers(value.not_applicable(value.Reason.of(facts.politics.NO_OPTIONS))), waiting)) == "No choice offered"
+    let day = value.date.format_day(BEGIN + 96)
+    assert expiry(BEGIN + 96, BEGIN + 1) == "$day · in 4 days" && expiry(BEGIN + 96, BEGIN + 95) == "$day · in 1 day" && expiry(BEGIN + 96, BEGIN + 119) == "$day · today" && expiry(BEGIN + 96, BEGIN + 120) == "$day · at the next daily check"
+    assert day_of(-1) == -1 && day_of(-24) == -1 && day_of(-25) == -2 && day_of(23) == 0 && day_of(24) == 1
+}
+test "the picture of an event is a sprite's name or why there is none" {
+    assert shown_picture(.None) == .Err("This event names no picture") && shown_picture(.Some(value.Art.missing("Poland", "not read"))) == .Err("not read")
+    assert shown_picture(.Some(facts.shared.sprite("GFX_report_event_007", "Report"))) == .Ok("GFX_report_event_007")
+    assert shown_picture(.Some(facts.shared.flag(["GER"], "Germany"))) == .Err("The event's picture Germany is no sprite")
+}
+
+test "point 118: single-country command power chart warns about power spend markers" {
+    let sheet = command_power_sheet()
+    let many = views.shared.Options.of(sheet, std.BTreeMap.new())?
+    assert command_power_warnings(many).is_empty()
+    let one_map: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    one_map.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
+    let one = views.shared.Options.of(sheet, one_map)?
+    assert command_power_warnings(one) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
+}
+
+/// The desk of an hour in which country 11 stands in slot 5 as GER, and 12 and 13 together in slot 6.
+priv fn made_desk(at: record.file.RunHour) -> facts.shared.Desk {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")]), (facts.kit.holder(3, 6, 13), [facts.kit.text("RSI")])
+        (facts.kit.holder(4, 7, 14), [facts.kit.text("ENG")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)]), (facts.kit.key(0, 13), [.Number(6)]), (facts.kit.key(0, 14), [.Number(7)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)]), (facts.kit.key(0, 13), [.Number(9)]), (facts.kit.key(0, 14), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+}
+
+test "point 118B: the picture of one country's command power says that spending is not marked" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 100, rows: facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 5, tag: 0, first: 0, last: 100, country: 11 }], tags: [std.bytes.of_str("GER")] } }]))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_lines(.Politics(.CommandPower), facts.kit.Lines.nothing(100))
+        work.stand_at(facts.all.Places { lines: [0] })
+        let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
+        let options = views.shared.Options.of(command_power_sheet(), chosen)?
+        let picture = try PoliticsView.CommandPower.make(options, on, mut work)
+        assert picture is .Ok(.Chart(chart)) && chart.view().spec.warnings == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
+    }
+}
+
+/// The game's files, and its scripts as far as they are read: what a script tells of an event is there or still to come.
+priv layer Files(is_told: bool): facts.kit.Content {
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str> { .Ok(.Some(facts.rules.Event { title_key: .Ok(.Some("$token.t")), description_key: .Ok(.Some("$token.d")), picture: .Ok(.Some("GFX_rhine")), option_keys: [.Ok(.Some("$token.a"))], hidden: false })) }
+    fn event_hidden(_token: str) -> Result<bool, str> { .Ok(false) }
+    fn ace_event(_token: str) -> Result<bool, str> { .Ok(false) }
+    fn scripted(key: str) -> Option<str> { .Some("[$key]") }
+    fn elided(_key: str) -> Option<str> { .Some("Half of it") }
+    fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> { if !is_told { .Err("localisation $key: ${facts.rules.NOT_YET}") } else if key.ends_with(".t") { .Ok(if key.starts_with("rhine") { "The Rhine" } else { "Another" }) } else if key.ends_with(".d") { .Ok("They marched.") } else { .Ok("Let them") } }
+}
+/// A country has two events in the same hour, and a window under the title of the first with the options that this offered.
+priv fn made_events(hour: i32) -> facts.politics.FoundFeed {
+    let found = facts.politics.FoundFeed.nothing()
+    for text in ["", "rhine.1", "The Rhine", "Let them", "Fight", "other.1"] { found.texts.push(std.bytes.of_str(text)) }
+    let none = facts.politics.NOT_THERE
+    found.scopes = facts.politics.HeldScopes.of([facts.politics.FoundScopes { list: [facts.politics.FoundScope { holds: 0, slot: 5, object: 0, why: 0, bindings: [0, 0, 0], names: .None }] }])
+    let no_side = facts.politics.FeedSide { state: 1, at: 0 }
+    let put = [(8u8, 5u32, facts.politics.FeedWord { code: facts.politics.EVENT_TITLE, a: 1, b: 0, c: none }), (8, 5, facts.politics.FeedWord { code: facts.politics.EVENT_TITLE, a: 5, b: 0, c: none }), (131, 5, facts.politics.FeedWord { code: facts.politics.WINDOW_TITLE, a: 2, b: none, c: none })]
+    for (kind, slot, word) in put {
+        let first = found.steps.len().to_u32()
+        // What was chosen and the description of an event, and what its window offered.
+        let steps: Vec<(u8, facts.politics.FeedWord)> = if kind == 8 {
+            [(14, facts.politics.FeedWord { code: facts.politics.OPTION_TEXT, a: 1, b: 0, c: 0 }), (15, facts.politics.FeedWord { code: facts.politics.DESCRIPTION_TEXT, a: 1, b: 0, c: 1 })]
+        } else { [(18, facts.politics.FeedWord { code: facts.politics.SAID, a: 4, b: 0, c: 0 }), (18, facts.politics.FeedWord { code: facts.politics.SAID, a: 3, b: 0, c: 0 })] }
+        for (what, text) in steps { found.steps.push(facts.politics.FeedStep { hour, what, text, party: .None, amount: facts.politics.FeedAmount { state: 3, units: 0, scale: 0, why: 0 } }) }
+        found.log.born.push(facts.kit.Birth { hour, id: found.rows.len() })
+        found.rows.push(facts.politics.FeedRow { date: hour, guarantee: .None, kind, event: word, actor: facts.politics.FeedSide { state: 0, at: slot }, target: no_side, first, last: found.steps.len().to_u32() })
+    }
+    found
+}
+/// A page of the feed at an hour and the names of its rows, or of some of them.
+priv fn feed_at(recording: record.file.Recording, hour: i32, only: Vec<facts.kit.RowNamed>) -> (facts.kit.Page, facts.kit.Names) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let found = facts.all.Found.nothing(0)
+    found.feed_moments = .Some(made_events(hour))
+    page_at(recording, hour, found, facts.all.PageQuestion { dataset: .FeedMoments, ask: facts.kit.PageAsk { limit: 40, moments: .Some(facts.politics.FeedKinds.usual().bits), only: only.clone() } })?
+}
+priv fn page_at(recording: record.file.Recording, hour: i32, found: facts.all.Found, question: facts.all.PageQuestion) -> (facts.kit.Page, facts.kit.Names) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: hour - 10, last: hour, read_from: hour - 10, began: hour - 10 }] }
+    let (kept, given, all) = (record.hour.Kept.nothing(), facts.all.Answers.nothing(), [found.clone()])
+    facts.all.pages(recording, kept, all, line, [], [question.clone()], hour, mut given)?
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let names = facts.all.page_names(recording, kept, all, mut given, 0, rows)?
+    (given.pages[0].page.clone(), names)
+}
+/// The first event of the country as its row hands it on.
+priv fn event_of(page: facts.kit.Page, move names: facts.kit.Names) -> facts.politics.EventShown {
+    let read = FeedPage.of(page, move names)
+    let at = read.moments.find_index({ moment => moment.rows[0].named.nth == 0 }) ?? 9
+    read.event(read.moments[at], read.told(read.moments[at], .Some(5)), .Some(5), .None, [])
+}
+test "the window of an event that was opened before its texts were told gets them all by itself, and its options with them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let (page, names) = provide { Files(true) } { feed_at(recording, 9_998, [])? }
+        let whole = event_of(page, move names)
+        assert whole.source is .None && whole.title == .Ok("The Rhine") && whole.description == .Ok("They marched.") && whole.picture == .Ok("GFX_rhine")
+        assert whole.is_offered && [(option.text.clone(), option.is_chosen) for option in whole.options] == [(Result<str, str>.Ok("Fight"), false), (.Ok("Let them"), true)]
+        // Clicked while the scripts were still being read: nothing is told by half, and which options its window had is not known without its title.
+        let (early, unnamed) = provide { Files(false) } { feed_at(recording, 9_998, [])? }
+        let opened = facts.politics.EventShown.of(event_of(early, move unnamed).subject()) ?? whole
+        assert opened.title is .Err(_) && opened.description is .Err(_) && !opened.is_offered
+        let .Some(source) = opened.source else { assert false; return }
+        assert source.log == (facts.politics.EventLog.Feed { side: .Some(5) }) && source.rows.len() == 3
+        // Asking while nothing has come changes nothing, and afterwards the window says what the row says by then.
+        let (own, still) = provide { Files(false) } { feed_at(recording, 9_998, source.rows.clone())? }
+        assert own.rows.len() == 3 && event_told(opened, own, move still) == opened
+        let (later, told) = provide { Files(true) } { feed_at(recording, 9_998, source.rows.clone())? }
+        assert event_told(opened, later, move told) == whole
+        // The recorder may have written the recording anew without it.
+        let gone = event_told(opened, facts.kit.Page { rows: [], ..later.clone() }, facts.kit.Names.of(3, 1))
+        assert gone.source is .None && gone.title == .Err(EVENT_GONE)
+    }
+}
+/// Three events of a country, an hour each, the last of them that of the Rhine. `told`: how many of the newest the log has.
+priv fn made_choices(hour: i32, told: u64) -> facts.all.Found needs { facts.kit.Content } {
+    let (found, choices) = (facts.all.Found.nothing(0), facts.politics.ChoiceEvents.nothing())
+    choices.texts = [std.bytes.of_str("other.1"), std.bytes.of_str("rhine.1")]
+    choices.scopes = facts.politics.HeldScopes.of([facts.politics.FoundScopes { list: [facts.politics.FoundScope { holds: 0, slot: 5, object: 0, why: 0, bindings: [0, 0, 0], names: .None }] }])
+    for at in 3 - told..3u64 {
+        let fired = hour - 3 + at.to_i32()
+        choices.events.push(facts.politics.ChoiceEvent {
+            at: fired, hour: fired, what: .CountryEvent, generation: 1, sequence: 100 + at, read: fired, instance: .Some(at.to_u32() + 1), receiver: facts.politics.FoundSide { state: 0, slot: 5 }
+            sender: facts.politics.FoundSide { state: 1, slot: 0 }, text: .Some(if at == 2 { 1 } else { 0 }), number: .None, window: 0, scopes: .Some(0)
+        })
+    }
+    found.choice_log = .Some(facts.politics.choice_log(choices, facts.politics.ChoiceSpan { run: 0, first: hour - 10, last: hour, ends: false }, facts.politics.Waiting.nothing()))
+    found.choices = .Some(choices)
+    found
+}
+/// The newest event of a page of the choices as its row hands it on.
+priv fn choice_of(page: facts.kit.Page, names: facts.kit.Names) -> facts.politics.EventShown {
+    let row = page.rows[0].first.to_u64()
+    shown_event(names, page.rows[0], choice_stand(page.answer, row, text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)), []) ?? facts.politics.EventShown { is_news: false, is_offered: false, title: .Err(""), description: .Err(""), picture: .Err(""), options: [], note: .None, seen: [] }
+}
+test "the window of an event choice that was opened out of the newest rows gets its texts out of the whole log" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let hour: i32 = 9_998
+        let newest_asked = facts.all.PageQuestion { dataset: .EventChoices, ask: facts.kit.PageAsk { limit: 40 } }
+        let (all, names) = provide { Files(true) } { page_at(recording, hour, made_choices(hour, 3), newest_asked)? }
+        let whole = choice_of(all, names)
+        assert whole.source is .None && whole.title == .Ok("The Rhine") && whole.description == .Ok("They marched.") && whole.picture == .Ok("GFX_rhine")
+        // The log that has only its end counts its rows from there.
+        for told in [1u64, 2, 3] {
+            let (early, unnamed) = provide { Files(false) } { page_at(recording, hour, made_choices(hour, told), newest_asked)? }
+            assert early.rows[0].id == told - 1 && all.rows[0].id == 2
+            let opened = facts.politics.EventShown.of(choice_of(early, unnamed).subject()) ?? whole
+            let .Some(source) = opened.source else { assert false; return }
+            let asked = event_questions(source).pages[0].clone()
+            let (own, still) = provide { Files(false) } { page_at(recording, hour, made_choices(hour, 3), asked)? }
+            assert own.rows.len() == 1 && event_told(opened, own, move still).source == opened.source
+            let (later, words) = provide { Files(true) } { page_at(recording, hour, made_choices(hour, 3), asked)? }
+            assert event_told(opened, later, move words) == whole
+        }
+    }
+}
+test "a choice whose option is still to come was made all the same, and its window asks for the words" {
+    let hour = BEGIN + 12
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, [0, 0, 0, 0, 0, 0])
+    for column in 0..6u64 { answer.push(column, if column == CHOICE_RESOLVED { .Known(hour.to_i64()) } else { .Nothing }) }
+    let page = facts.kit.Page { answer: move answer, rows: [facts.kit.PageRow { position: 8, run: 0, row: 3, born: hour, id: 2, first: 0, count: 1, amended: .None, nth: 2 }], total: 9, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let read = event_told(opened_choice(page, false), page, choice_names(true))
+    assert text_words(stand_words(choice_stand(page.answer, 0, choice_names(false).texts[facts.politics.CHOICE_OPTION][0] ?? own_words("")), own_words("x"))) == "x"
+    let opened = facts.politics.EventShown.of(opened_choice(page, false).subject()) ?? read
+    assert opened.options.len() == 1 && opened.options[0].is_chosen && opened.options[0].text is .Err(_) && opened.title == .Ok("The Rhine")
+    assert opened.source == .Some(facts.politics.EventSource { log: .Choices, rows: [facts.kit.RowNamed { position: 8, born: hour, nth: 2 }] })
+    assert read == opened_choice(page, true) && read.source is .None && read.options[0].text == .Ok("Let them") && read.seen == ["Germany"]
+}
+priv fn choice_names(is_told: bool) -> facts.kit.Names {
+    let names = facts.kit.Names.of(6, 1)
+    let words: [str; 6] = ["The Rhine", EVENT_SWITCHES[1].words[0], "Let them", "They marched.", "A", "rhine.1"]
+    for at in 0..6u64 { names.texts[at].push(.Some(if at == facts.politics.CHOICE_OPTION && !is_told { value.pending(value.Reason.of(facts.rules.NOT_YET)) } else { own_words(words[at]) })) }
+    names.arts[0].push(.None)
+    names
+}
+priv fn opened_choice(page: facts.kit.Page, is_told: bool) -> facts.politics.EventShown {
+    let names = choice_names(is_told)
+    let stand = choice_stand(page.answer, 0, text_or(names, facts.politics.CHOICE_OPTION, 0, NOT_A_READING))
+    shown_event(names, page.rows[0], stand, ["Germany"]) ?? facts.politics.EventShown { is_news: false, is_offered: false, title: .Err(""), description: .Err(""), picture: .Err(""), options: [], note: .None, seen: [] }
+}

@@ -1,0 +1,132 @@
+namespace codec.deflate
+
+/// The codes of one block, built from how often each symbol occurs.
+struct Codes { counts: Vec<u16>, codes: Vec<u16>, sizes: Vec<u8> }
+
+fn Codes.new() -> Codes { Codes { counts: Vec.filled(288, 0), codes: Vec.filled(288, 0), sizes: Vec.filled(288, 0) } }
+
+/// Works out a code of at most `limit` bits for each symbol that occurs.
+fn Codes.fit(mut c: Codes, symbols: u64, limit: u64) {
+    // How often in the high half, which symbol in the low half: sorted, equal counts keep the order of the symbols.
+    let used: Vec<u32> = []
+    for i in 0..symbols {
+        if c.counts[i] != 0 { used.push(c.counts[i].to_u32() << 16 | i.to_u32()) }
+    }
+    used.sort()
+    let keys = [(u >> 16).to_u16() for u in used]
+    lengths_of(mut keys)
+    let of_length: Vec<u32> = Vec.filled(33, 0)
+    for key in keys { of_length[key.to_u64()] += 1 }
+    shorten(mut of_length, keys.len(), limit)
+    std.slice.fill(mut c.sizes, 0)
+    std.slice.fill(mut c.codes, 0)
+    let last = keys.len()
+    for length in 1..=limit {
+        let first = last - of_length[length].to_u64()
+        for i in first..last { c.sizes[(used[i] & 0xffff).to_u64()] = length.to_u8() }
+        last = first
+    }
+    c.number(symbols, of_length, limit)
+}
+
+/// Numbers the codes whose sizes are given.
+fn Codes.number_given(mut c: Codes, symbols: u64) {
+    let of_length: Vec<u32> = Vec.filled(33, 0)
+    for i in 0..symbols { of_length[c.sizes[i].to_u64()] += 1 }
+    c.number(symbols, of_length, 15)
+}
+
+priv fn Codes.number(mut c: Codes, symbols: u64, of_length: [u32], limit: u64) {
+    let next: Vec<u32> = Vec.filled(17, 0)
+    let code: u32 = 0
+    for length in 2..=limit {
+        code = (code + of_length[length - 1]) << 1
+        next[length] = code
+    }
+    for i in 0..symbols {
+        let size = c.sizes[i].to_u64()
+        if size == 0 { continue }
+        c.codes[i] = next[size].to_u16().reverse_bits() >> (16 - size).to_u16()
+        next[size] += 1
+    }
+}
+
+/// Turns counts, least first, into code lengths where they stand (Moffat and Katajainen's way).
+@overflow(wrap)
+priv fn lengths_of(mut keys: [u16]) {
+    let n = keys.len()
+    if n == 0 { return }
+    if n == 1 {
+        keys[0] = 1
+        return
+    }
+    keys[0] += keys[1]
+    let root: u64 = 0
+    let leaf: u64 = 2
+    for next in 1..n - 1 {
+        if leaf >= n || keys[root] < keys[leaf] {
+            keys[next] = keys[root]
+            keys[root] = next.to_u16()
+            root += 1
+        } else {
+            keys[next] = keys[leaf]
+            leaf += 1
+        }
+        if leaf >= n || (root < next && keys[root] < keys[leaf]) {
+            keys[next] = keys[next] + keys[root]
+            keys[root] = next.to_u16()
+            root += 1
+        } else {
+            keys[next] = keys[next] + keys[leaf]
+            leaf += 1
+        }
+    }
+    keys[n - 2] = 0
+    let at = n - 2
+    while at > 0 {
+        at -= 1
+        keys[at] = keys[keys[at].to_u64()] + 1
+    }
+    // From the inner nodes' depths to those of the leaves. `inner` and `out` count places from the front, one too many.
+    let open: u64 = 1
+    let depth: u16 = 0
+    let inner = n - 1
+    let out = n
+    while open > 0 {
+        let used: u64 = 0
+        while inner > 0 && keys[inner - 1] == depth {
+            used += 1
+            inner -= 1
+        }
+        while open > used {
+            out -= 1
+            keys[out] = depth
+            open -= 1
+        }
+        open = 2 * used
+        depth += 1
+    }
+}
+
+/// Moves codes that are longer than `limit` up to it and makes room for them.
+@overflow(wrap)
+priv fn shorten(mut of_length: [u32], symbols: u64, limit: u64) {
+    if symbols <= 1 { return }
+    for i in limit + 1..of_length.len() { of_length[limit] += of_length[i] }
+    let total: u32 = 0
+    for i in 1..=limit { total += of_length[i] << (limit - i).to_u32() }
+    let room = 1u32 << limit.to_u32()
+    while total > room {
+        of_length[limit] -= 1
+        let i = limit - 1
+        while i > 0 {
+            if of_length[i] != 0 {
+                of_length[i] -= 1
+                of_length[i + 1] += 2
+                break
+            }
+            i -= 1
+        }
+        total -= 1
+    }
+}

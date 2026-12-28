@@ -1,0 +1,798 @@
+namespace simulator.battle
+
+/// The pull request's way to choose a target: every ship is weighed anew for the shot.
+priv struct Likely { at: u64, weight: i64 }
+@overflow(wrap)
+priv fn chooses_slowly(trial: Trial, battle: Battle, side: u64, lanes: u32, gunner: u64, mut dice: Dice) -> u64 {
+    let options: Vec<Likely> = []
+    let (favourite, best, total): (u64, i64, i64) = (0, 0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        let member = battle.members[who]
+        let role = trial.ships[who].role
+        if !member.phase.fighting() || (role == .Submarine && member.revealed == 0) { continue }
+        let bit: u32 = match role {
+            .Screen => 1
+            .Capital => 2
+            .Carrier | .Support => 4
+            .Convoy => 8
+            .Submarine => if member.phase is .Escaping { 32 } else { 16 }
+        }
+        let own = weight(role, member.phase, strength_ratio(member), gunner)
+        if lanes & bit == 0 || own <= 0 { continue }
+        if best < own {
+            favourite = options.len()
+            best = own
+        }
+        options.push(Likely { at: who - trial.first[side], weight: own })
+        total += own
+    }
+    if options.is_empty() { return NOBODY }
+    let rolled = dice.roll()
+    let drawn = scaled(rolled, total)
+    let reached = best
+    if reached < drawn {
+        for at in 0..options.len() {
+            if at == favourite { continue }
+            reached += options[at].weight
+            if drawn <= reached { return options[at].at }
+        }
+    }
+    options[favourite].at
+}
+
+/// Everything that is kept along, held against the same reckoned from nothing.
+priv fn is_kept_right(trial: Trial, battle: Battle) -> bool {
+    for side in 0u64..2 {
+        let counts = Counts.default()
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            let member = battle.members[who]
+            counts.count(ship, member.phase, member.revealed, 1)
+            // The sums under the commander and under her own admiral, as at the beginning of this hour.
+            if battle.now[who] != under(trial, battle, who, heeded(trial, battle, side, battle.sides[side].commander), true) { return false }
+            let apart = ship.role != .Convoy && ship.admiral != battle.sides[side].commander
+            if member.apart != apart { return false }
+            if apart && battle.own[who] != under(trial, battle, who, heeded(trial, battle, side, ship.admiral), true) { return false }
+            if battle.sides[side].arms_ready && battle.arms[who].gen == battle.sides[side].arms_gen {
+                let s = scene(trial, battle, side)
+                if battle.sides[side].arms_darkness == s.darkness && battle.sides[side].arms_pride == s.pride_attack && battle.sides[side].arms_admiral == heeded(trial, battle, side, battle.sides[side].commander) && battle.sides[side].arms_cover == battle.sides[side].cover {
+                    let own_scene = led(trial, battle, who, s)
+                    let want = [
+                        attack(ship, battle.stats[who].heavy_attack, trial.rules.no_fuel_attack, battle.now[who], own_scene),
+                        attack(ship, battle.stats[who].torpedo_attack, trial.rules.no_fuel_torpedo, battle.now[who], own_scene),
+                        attack(ship, battle.stats[who].light_attack, trial.rules.no_fuel_attack, battle.now[who], own_scene),
+                        if ship.role == .Convoy { 0 } else { depth_charges(trial, battle, who, own_scene) },
+                    ]
+                    if battle.arms[who].attacks != want { return false }
+                }
+            }
+            if battle.sides[side].target_ready && battle.targets[who].gen == battle.sides[side].target_gen {
+                let s = scene(trial, battle, side)
+                if battle.sides[side].target_pride == s.pride_defence && battle.sides[side].target_cover == battle.sides[side].cover {
+                    if battle.targets[who].armour != armour(trial, battle, who, s) { return false }
+                    if battle.targets[who].defence != valued(trial, battle, who, .Defence) { return false }
+                    if battle.targets[who].crit_received != valued(trial, battle, who, .CriticalReceived) { return false }
+                }
+            }
+        }
+        let own = battle.sides[side].counts
+        if own.there != counts.there || own.fighting != counts.fighting || own.fighting_submarines != counts.fighting_submarines { return false }
+        if own.engaged_seen != counts.engaged_seen || own.escorts != counts.escorts || own.carriers_seen != counts.carriers_seen { return false }
+        if own.capitals_seen != counts.capitals_seen || own.submarines != counts.submarines || own.prides != counts.prides { return false }
+        if own.capitals_only_seen != counts.capitals_only_seen || own.screens_seen != counts.screens_seen || own.rear_seen != counts.rear_seen { return false }
+        if battle.sides[side].shields != shielding(trial, battle.sides[side].cover) { return false }
+    }
+    true
+}
+priv fn targets_agree(trial: Trial, battle: Battle, mut tries: Dice) -> bool {
+    for side in 0u64..2 {
+        for _ in 0u64..12 {
+            let lanes = tries.roll().to_u32() & 63
+            let gunner = tries.roll().to_u64() & 3
+            let (quick, slow) = (tries, tries)
+            let found = battle.sides[side].marks.choose(lanes, gunner, mut quick)
+            let expected = chooses_slowly(trial, battle, side, lanes, gunner, mut slow)
+            if found != expected || quick != slow { return false }
+            // The sums and favourites that are kept along are those of the weights as they stand.
+            let marks: view Marks = battle.sides[side].marks
+            for lane in 0u8..6 {
+                let (total, best, first): (i64, i64, u64) = (0, 0, NOBODY)
+                for at in 0..marks.stride {
+                    if marks.lanes[at] != lane { continue }
+                    let weight = marks.weights[gunner * marks.stride + at]
+                    total += weight
+                    if weight > best {
+                        best = weight
+                        first = at
+                    }
+                }
+                let cell = lane.to_u64() * 4 + gunner
+                if marks.totals[cell] != total || marks.heaviest[cell] != best || marks.favourites[cell] != first { return false }
+                for block in 0..marks.blocks { if marks.tops[cell * marks.blocks + block] != marks.top_of(block, lane, gunner).0 { return false } }
+            }
+        }
+    }
+    true
+}
+
+/// A battle whose hours are taken apart, so that what is kept can be looked at right after the survey and between the rounds.
+priv fn fights_checked(trial: Trial, mut room: Room, seed: u32) -> bool fails { Unfought } {
+    if !trial.brings_together(mut room, seed, false) { return true }
+    let tries = Dice.new(seed.wrapping_add(1_000))
+    let more = true
+    while more {
+        dawns(trial, mut room.battle)
+        let attacker = room.battle.attacker
+        if !is_kept_right(trial, room.battle) || !targets_agree(trial, room.battle, mut tries) { return false }
+        round(trial, mut room.battle, attacker)?
+        if !targets_agree(trial, room.battle, mut tries) { return false }
+        round(trial, mut room.battle, 1 - attacker)?
+        if !targets_agree(trial, room.battle, mut tries) { return false }
+        learns(trial, mut room.battle)
+        more = ends(trial, mut room.battle)
+    }
+    true
+}
+
+test "what is kept from hour to hour equals what the rules give from nothing" {
+    let room = Room.new()
+    let small = sample_trial(1, .InBattle(.None))?
+    let large = sample_trial(4, .Hunting(240))?
+    for seed in 0u32..12 {
+        assert fights_checked(small, mut room, seed)?
+        assert fights_checked(large, mut room, seed)?
+    }
+}
+
+test "the same seed gives the same battle in any room, watched or not" {
+    let trial = sample_trial(2, .InBattle(.Some(0)))?
+    let other = sample_trial(1, .Hunting(240))?
+    let (used, fresh) = (Room.new(), Room.new())
+    for seed in 0u32..8 {
+        let _ = other.fight(mut used, seed + 50)?
+        let first = trial.fight(mut used, seed)?.to_owned()
+        let again = trial.fight(mut fresh, seed)?.to_owned()
+        let (watched, frames) = trial.watch(mut used, seed)?
+        assert first == again && first == watched && first.seed == seed && first.fought
+        assert frames.len() == first.hours.to_u64() + 1 && frames[0].hour == 0 && frames[0].clock == 17 && frames[7].clock == 0
+        // The last frame tells the same end as the fates do.
+        let last = frames[frames.len() - 1]
+        for side in 0u64..2 {
+            assert last.ships[side].len() == first.fates[side].len()
+            for at in 0..last.ships[side].len() {
+                assert last.ships[side][at].strength == first.fates[side][at].strength && last.ships[side][at].sunk_by == first.fates[side][at].sunk_by
+            }
+        }
+    }
+}
+
+/// How long a battle took and how many ships it cost.
+priv fn price(outcome: Outcome) -> (i32, u64) {
+    let sunk: u64 = 0
+    for side in 0u64..2 { for fate in outcome.fates[side] { if fate.phase is .Sunk { sunk += 1 } } }
+    (outcome.hours, sunk)
+}
+test "battles differ by their seed, and somebody gets hurt" {
+    let trial = sample_trial(2, .InBattle(.None))?
+    let room = Room.new()
+    let (sunk, lengths): (u64, Set<i32>) = (0, Set.new())
+    for seed in 0u32..20 {
+        let (hours, lost) = price(trial.fight(mut room, seed)?)
+        sunk += lost
+        let _ = lengths.insert(hours)
+        assert hours > 0 && hours <= LONGEST_BATTLE
+    }
+    assert sunk > 0 && lengths.len() > 1
+}
+
+test "a hunt ends in a meeting or in nothing" {
+    let room = Room.new()
+    let never = sample_trial(1, .Hunting(0))?
+    let nothing = never.fight(mut room, 3)?
+    assert !nothing.fought && nothing.fates[0].is_empty() && nothing.hours == 0 && nothing.winner is .None && nothing.least_cover == [100_000; 2]
+    let trial = sample_trial(1, .Hunting(720))?
+    let met: u64 = 0
+    for seed in 0u32..20 {
+        let outcome = trial.fight(mut room, seed)?
+        if !outcome.fought { continue }
+        met += 1
+        assert outcome.contact.engagement is .Some(engagement) && engagement.hours > 0 && !outcome.contact.called.is_empty() && !outcome.contact.sightings.is_empty()
+        assert outcome.fates[0].len() == 9 && outcome.fates[1].len() == 15
+    }
+    assert met > 0
+}
+
+priv fn count_lines(text: str, start: str) -> u64 {
+    let count: u64 = 0
+    for own in text.lines() { if own.starts_with(start) { count += 1 } }
+    count
+}
+test "a battle is told hour by hour with the rolls that went before" {
+    let room = Room.new()
+    let operation = sample_operation(1, .InBattle(.Some(1)))
+    let trial = Trial.new(sample_rules()?, operation, sample_wings(1))
+    let hours = trial.fight(mut room, 5)?.hours
+    let (told, again, whole) = ("", "", "")
+    trial.tell_battle(operation, mut room, "sample", 5, .Nothing, mut told)?
+    trial.tell_battle(operation, mut room, "sample", 5, .Nothing, mut again)?
+    trial.tell_battle(operation, mut room, "sample", 5, .Everything, mut whole)?
+    // The first line, one before the first hour and one after each, the end.
+    assert told == again && told.lines().len() == hours.to_u64() + 3 && told.starts_with("battle sample 5\n 0 ")
+    assert count_lines(told, " end 1 $hours ") == 1 && count_lines(whole, "  0 ship 0 strength ") == hours.to_u64() + 1 && count_lines(whole, "    rescued ") == 24
+    let hunted = ""
+    trial.tell_hunt(operation, "sample", 5, .End, mut hunted)
+    assert hunted.is_empty()
+    let hunt = sample_operation(1, .Hunting(48))
+    Trial.new(sample_rules()?, hunt, sample_wings(1)).tell_hunt(hunt, "sample", 5, .End, mut hunted)
+    assert hunted.starts_with("hunt sample 5\n 1 ") && count_lines(hunted, " contact ") == 1 && count_lines(hunted, "contact") == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fights_again(trial: Trial, mut room: Room, seed: u32) -> bool { (try trial.fight(mut room, seed)).is_ok() }
+test "after the first battles a room asks for no more memory" {
+    let trial = sample_trial(2, .Hunting(480))?
+    let room = Room.new()
+    for seed in 0u32..30 { let _ = trial.fight(mut room, seed)? }
+    for seed in 0u32..30 { assert fights_again(trial, mut room, seed) }
+}
+
+test "a strike against guns that may take less than nothing can't be fought" {
+    let rules = sample_rules()?
+    rules.most_anti_air_reduction = -1
+    let trial = Trial.new(rules, sample_operation(2, .InBattle(.Some(0))), sample_wings(2))
+    let room = Room.new()
+    let refused = false
+    for seed in 0u32..10 {
+        if (try trial.fight(mut room, seed)) is .Err(failure) {
+            assert failure.why == "NNavy.MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE is below 0"
+            refused = true
+        }
+    }
+    assert refused
+}
+
+test "only a raid with attack left after fighters and the joining share can lose planes to flak" {
+    let room = Room.new()
+    for share in [SCALE / 1_000, SCALE] {
+        let wing = Wing {
+            planes: 2_000, through: SCALE / 1_000, let_in: share, strike_attack: SCALE / 2, strike_targeting: 20 * SCALE
+            aboard_attack: 0, ..sample_wing()
+        }
+        let operation = sample_operation(1, .InBattle(.Some(0)))
+        operation.plan.darkness = Vec.filled(24, 0)
+        let trial = Trial.new(sample_rules()?, operation, Wings { sides: [[wing], []] })
+        let lost: i64 = 0
+        for seed in 0u32..8 {
+            let result = trial.fight(mut room, seed)?
+            lost += result.lost_planes[0].to_i64()
+        }
+        assert (lost > 0) == (share == SCALE)
+    }
+}
+
+test "an ace arms no planes that have nothing to strike with" {
+    let unarmed = sample_wings(2)
+    for side in 0u64..2 { for at in 0..unarmed.sides[side].len() { unarmed.sides[side][at].strike_attack = 0 } }
+    let aces = unarmed.clone()
+    for side in 0u64..2 { for at in 0..aces.sides[side].len() { aces.sides[side][at].ace = .Some(Ace { attack: 500_000, targeting: 0, agility: 0, speed: 0, wing_speed: 0 }) } }
+    let without = Trial.new(sample_rules()?, sample_operation(2, .InBattle(.Some(0))), unarmed)
+    let led_by_aces = Trial.new(sample_rules()?, sample_operation(2, .InBattle(.Some(0))), aces)
+    let room = Room.new()
+    for seed in 0u32..4 {
+        let first = without.fight(mut room, seed)?.to_owned()
+        let second = led_by_aces.fight(mut room, seed)?.to_owned()
+        assert first == second && first.lost_planes == [0; 2]
+    }
+}
+
+test "the prey sees with the hunter's detection modifier and its own submarine detection" {
+    let rules = sample_rules()?
+    let operation = sample_operation(1, .Hunting(24))
+    let hunter = Band.new(rules, operation.plan.sides[0], operation.waters[0].stations[0])
+    let prey = Band.new(rules, operation.plan.sides[1], operation.waters[1].stations[0])
+    let orders = Factors.default()
+    let theirs = Factors.default()
+    orders.set(.Detection, 50_000)
+    let first = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    theirs.set(.Detection, -SCALE)
+    let same = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    assert first.hourly == same.hourly && first.hourly.surface > 0
+    theirs.set(.SubmarineDetection, -SCALE)
+    let blind = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    assert blind.hourly.surface == first.hourly.surface && blind.hourly.submarine > first.hourly.submarine
+}
+
+test "a submarine's flat attack adds to empty guns as well as torpedoes" {
+    let trial = sample_trial(1, .InBattle(.Some(0)))?
+    let sub = trial.ships[4]
+    let factors = Factors.default()
+    factors.set(.SubmarineAttack, 50_000)
+    let bonuses = Bonuses.from(factors)
+    let now = Scene { darkness: 0, admiral_attack: 0, pride_attack: 0, pride_defence: 0 }
+    assert sub.role == .Submarine && attack(sub, 0, 0, bonuses, now) == 50_000
+    assert attack(sub, 100_000, 0, bonuses, now) == 150_000
+    assert attack(trial.ships[1], 0, 0, bonuses, now) == 0
+}
+
+test "a convoy can stay in sight through all thirty days without being caught" {
+    let operation = sample_operation(1, .Hunting(720))
+    operation.waters[0].stations[0].mission = .ConvoyRaiding
+    operation.waters[1].stations[0].mission = .Hold
+    let trial = Trial.new(sample_rules()?, operation, sample_wings(1))
+    assert trial.chases.len() == 1
+    // The first hour picks up the convoy. Each hour after that adds one point, across changes of command and daylight.
+    for stage in mut trial.stages {
+        for seen in mut stage.spottings[0] {
+            seen.opening = .Some(Chance { gate: 10_000_000, efficiency: SCALE, chance: 10_000_000 })
+            seen.base.total = 100_000
+            seen.hourly.total = 1
+        }
+    }
+    let room = Room.new()
+    assert !trial.brings_together(mut room, 23, false)
+    assert room.search.trails == [Trail.Warm(100_719)]
+}
+
+test "a hunt's best chance is that of the last of equals, and nobody has one who doesn't look" {
+    let operation = sample_operation(1, .Hunting(24))
+    let rules = sample_rules()?
+    assert operation.outlook(rules, 0) is .Some(best) && best.base.total > 0 && best.base.base == rules.hunting.base
+    // Equal progress, different visibility. The two patrol targets can be told apart by their base chances.
+    rules.hunting.least_progress = 1_000_000_000
+    operation.waters[1].stations[1].resting.command.set(.Visibility, -SCALE)
+    operation.waters[1].stations[1].mission = .StrikeForce
+    let first = operation.outlook(rules, 0)
+    operation.waters[1].stations[1].mission = .ConvoyEscort
+    operation.waters[1].stations[0].mission = .StrikeForce
+    let last = operation.outlook(rules, 0)
+    assert first is .Some(a) && last is .Some(b) && a.hourly == b.hourly && a.base != b.base
+    operation.waters[1].stations[0].mission = .Patrol
+    assert operation.outlook(rules, 0) == last
+    operation.waters[0].stations[0].mission = .Hold
+    assert operation.outlook(rules, 0) is .None
+}
+
+test "equal targets favour the first ship even across lanes and blocks" {
+    let marks = Marks.new()
+    marks.clear(35)
+    marks.set(34, 0, [100_000; 4])
+    marks.set(16, 0, [100_000; 4])
+    marks.set(3, 1, [100_000; 4])
+    for lanes in [1u32, 3, 7] {
+        let choices: Vec<u64> = if lanes == 1 { [16, 34] } else { [3, 16, 34] }
+        for seed in 0u32..32 {
+            let expected = Dice.new(seed)
+            let drawn = expected.roll() * choices.len().to_i64()
+            let who = choices[high(drawn - 1, 0).to_u64() / 100_000]
+            let dice = Dice.new(seed)
+            assert marks.choose(lanes, 0, mut dice) == who && dice == expected
+        }
+    }
+}
+
+test "sweepers clear mines for all of a task force, and convoys cost nothing" {
+    let rules = sample_rules()?
+    let operation = sample_operation(1, .Hunting(24))
+    let force = operation.plan.sides[1]
+    // Each of nine sweeps 1, half of which counts: the mean is half of all mines gone.
+    assert mine_share(rules, 80_000, force.ships[0..9], force.builds, Factors.default()) == 40_000 && mine_share(rules, 300_000, force.ships[0..9], force.builds, Factors.default()) == 50_000
+    assert mine_share(rules, 0, force.ships[0..9], force.builds, Factors.default()) == 0 && mine_share(rules, 80_000, [], force.builds, Factors.default()) == 0
+    let country = Factors.default()
+    country.set(.MineReduction, 90_000)
+    assert mine_share(rules, 80_000, force.ships[0..9], force.builds, country) == 0
+    assert cost(force.ships) == 900_000_000 && force.ships.len() == 15
+}
+
+test "an escort helps as far as its side holds the sea" {
+    let rules = sample_rules()?
+    // Half is needed for control, so both sides need as much as the other has.
+    assert escort_positioning(rules, 40_000, 60_000) == 0 && escort_positioning(rules, 50_000, 50_000) == 0
+    assert escort_positioning(rules, 60_000, 50_000) == 20_000 && escort_positioning(rules, 90_000, 50_000) == 50_000
+    // Without a rival there is no lead to reckon with.
+    assert escort_positioning(rules, 100_000, 0) == 0
+}
+
+test "negative attrition org caps each hour, huge experience thresholds do not trap, and zero org wraps" {
+    let room = Room.new()
+    // 1. Negative attrition_damage_org raises org in wears(); survey must still cap it at maximum_organisation.
+    let neg_rules = sample_rules()?
+    neg_rules.attrition.organisation = -50_000
+    neg_rules.attrition.strength_chance = 0
+    let neg_op = sample_operation(1, .InBattle(.Some(0)))
+    for side in 0u64..2 {
+        for at in 0..neg_op.plan.sides[side].ships.len() { neg_op.plan.sides[side].ships[at].factors.set(.Attrition, 100_000) }
+    }
+    let neg_trial = Trial.new(neg_rules, neg_op, sample_wings(1))
+    assert neg_trial.brings_together(mut room, 0, false)
+    let saw_over_after_ends = false
+    for _ in 0..8 {
+        dawns(neg_trial, mut room.battle)
+        for who in 0..neg_trial.ships.len() {
+            if neg_trial.ships[who].role != .Convoy && !(room.battle.members[who].phase is .Away | .Sunk) {
+                assert room.battle.members[who].organisation <= room.battle.members[who].maximum_organisation
+            }
+        }
+        clashes(neg_trial, mut room.battle)?
+        if !ends(neg_trial, mut room.battle) { break }
+        for who in 0..neg_trial.ships.len() {
+            if room.battle.members[who].organisation > room.battle.members[who].maximum_organisation { saw_over_after_ends = true }
+        }
+    }
+    assert saw_over_after_ends
+    assert fights_checked(neg_trial, mut room, 1)?
+
+    // 2. Large NAVY_MAX_XP and UNIT_EXP_LEVELS > SCALE must not trap in Trial.new and must match crew_level.
+    let xp_rules = sample_rules()?
+    xp_rules.learning.most = 5_000_000_000
+    xp_rules.learning.levels = [17_000, 37_000, 57_000, 2_000_000_000]
+    let xp_trial = Trial.new(xp_rules, sample_operation(1, .InBattle(.Some(0))), sample_wings(1))
+    assert !xp_trial.fast_levels
+    assert fights_checked(xp_trial, mut room, 1)?
+
+    // 3. Zero organisation with a huge low_organisation_hit_penalty must wrap identically to scaled(SCALE, penalty) + SCALE.
+    let org_rules = sample_rules()?
+    org_rules.low_organisation_hit_penalty = 100_000_000_000_000
+    let org_op = sample_operation(1, .InBattle(.Some(0)))
+    for side in 0u64..2 {
+        for at in 0..org_op.plan.sides[side].ships.len() { org_op.plan.sides[side].ships[at].organisation_ratio = 0 }
+    }
+    let org_trial = Trial.new(org_rules, org_op, sample_wings(1))
+    assert org_trial.brings_together(mut room, 0, false)
+    let want = high(scaled(SCALE, org_rules.low_organisation_hit_penalty) + SCALE, 0)
+    assert shooter_hit_mult(org_trial, room.battle, 0) == want
+}
+
+test "a sinking volley rolls rescue once, not once per hit" {
+    let rules = sample_rules()?
+    rules.gun_cooldowns = [100_000, 100_000, 40_000]
+    rules.minimum_cooldown = 10_000
+    rules.damage_randomness = 0
+    rules.damage_to_strength = SCALE
+    rules.positioning_damage_penalty = 0
+    rules.piercing_thresholds = []
+    rules.piercing_damage = []
+    let attacker = sample_ship(.Screen, 0, .None, 0)
+    attacker.fuel = SCALE
+    attacker.stats.light_attack = 600_000
+    attacker.stats.heavy_attack = 0
+    attacker.stats.torpedo_attack = 0
+    attacker.stats.depth_charges = 0
+    attacker.stats.light_hit_chance = 10_000_000
+    attacker.factors = Factors.default()
+    let victim = sample_ship(.Screen, 0, .None, 0)
+    victim.stats.strength = 1_000_000
+    victim.stats.armour = 0
+    victim.stats.reliability = SCALE
+    victim.strength_ratio = SCALE
+    victim.factors = Factors.default()
+    victim.rescue_chance = 50_000
+    victim.rescue_factor = 0
+    let build = Build { parts: [], leads: [] }
+    let own_force = Force {
+        ships: [move attacker], builds: [build.clone()], country: Factors.default(), setting: Factors.default(), admirals: [], controls_region: false, disengages: [], supports: [], rivalries: Rivalries.default()
+    }
+    let foe_force = Force {
+        ships: [move victim], builds: [build], country: Factors.default(), setting: Factors.default(), admirals: [], controls_region: false, disengages: [], supports: [], rivalries: Rivalries.default()
+    }
+    let station = Station {
+        ships: Span { start: 0, end: 1 }, leader: Factors.default(), rests: 0, resting: Guidance { command: Factors.default(), mines: 0 }, led: Guidance { command: Factors.default(), mines: 0 }
+        mission: .Patrol, risk: .High, posture: .OnMission, repair_priority: .Low, supply: SCALE, terrain_speed: 0, hangars: [], efficiency: SCALE, hours_away: 0, lines_up: .None
+    }
+    let waters = Waters { stations: [station], convoys: [], radar: 0, decryption: 0, dominance: 50_000, planes: [], air_superiority: 0 }
+    let plan = Plan {
+        sides: [own_force, foe_force], darkness: [0i64 for _ in 0u64..24], start_hour: 12, night: Factors.default(), screening_bonus: Factors.default()
+        rear_screening_bonus: Factors.default(), weather_changes: [], first_strike: .None, crews: Crews.default()
+    }
+    let operation = Operation { plan, waters: [waters.clone(), waters], weather_detection: 0, opening: .InBattle(.Some(0)) }
+    let trial = Trial.new(rules, operation, Wings { sides: [[], []] })
+    let room = Room.new()
+    // Find a seed where the 1st rescue roll (6th roll) fails (>= 50_000) and a spurious 2nd rescue roll (7th roll) would succeed (< 50_000).
+    let chosen: u32 = 0
+    for seed in 0u32..500 {
+        let probe = Dice.new(seed)
+        let _ = probe.roll() // Marks.choose
+        let _ = probe.roll(); let _ = probe.roll() // hit 1 aimed + luck
+        let _ = probe.roll(); let _ = probe.roll() // hit 2 aimed + luck
+        let first = probe.roll()
+        let second = probe.roll()
+        if first >= 50_000 && second < 50_000 { chosen = seed; break }
+    }
+    assert trial.brings_together(mut room, chosen, false)
+    dawns(trial, mut room.battle)
+    // Put both ships in Engaged so attacker opens fire with 2 light-gun shots in one volley (100_000 / 40_000 = 2).
+    turns(trial, mut room.battle, 0, .Engaged)
+    turns(trial, mut room.battle, 1, .Engaged)
+    room.battle.dice = Dice.new(chosen)
+    let seen = Seen { capitals: 0, screens: 1, rear: 0, hunters: 0, engaged: 1 }
+    // As `round` does before anybody fires.
+    for side in 0u64..2 {
+        room.battle.cache_gen += 1
+        room.battle.sides[side].arms_gen = room.battle.cache_gen
+        room.battle.sides[side].target_gen = room.battle.cache_gen
+    }
+    fires(trial, mut room.battle, 0, seen, scene(trial, room.battle, 0), 0)
+    assert room.battle.members[1].phase is .Sunk
+    assert room.battle.members[1].received[std.arena.Ordinal.index(Cause.LightGuns)] == 1_000_000
+    assert !room.battle.members[1].rescued && room.battle.dice.count() == 6
+}
+
+test "a part breaks before the blow that broke it is taken" {
+    let operation = sample_operation(1, .InBattle(.Some(0)))
+    let part = Part { key: "hull", weight: 1, limit: .Some(3), hits: 0, strength_factor: SCALE, strength_loss: 0, organisation_factor: SCALE, organisation_loss: 0, factors: Factors.default(), penalties: [(.Strength, -50_000)] }
+    for side in 0u64..2 { for at in 0..operation.plan.sides[side].builds.len() { operation.plan.sides[side].builds[at].parts = [part.clone()] } }
+    let trial = Trial.new(sample_rules()?, operation, sample_wings(1))
+    let room = Room.new()
+    assert trial.brings_together(mut room, 0, false)
+    dawns(trial, mut room.battle)
+    let who: u64 = 0
+    while trial.ships[who].role == .Convoy || trial.ships[who].parts.start == trial.ships[who].parts.end { who += 1 }
+    // Ten points are five once her hull holds half, and a blow of six sinks her. The blow first would leave her four, and then two.
+    let full = room.battle.members[who].maximum_strength
+    room.battle.members[who].strength = 1_000_000
+    room.battle.hits[trial.ships[who].hits] += 1
+    assert suffers(trial, mut room.battle, who, Blow { strength: 600_000, organisation: 0 }, 0) == 1_000_000
+    assert room.battle.members[who].strength == 0 && room.battle.members[who].maximum_strength == full / 2
+    wounds(trial, mut room.battle, who, .HeavyGuns, NOBODY, 1_000_000, 1)
+    assert room.battle.members[who].phase is .Sunk && room.battle.members[who].criticals == 1
+}
+test "targets are chosen rightly however many there are and whatever strength they claim" {
+    // On both sides of the sum whose product still fits 64 bits.
+    for (total, rolled) in [(0i64, 99_999i64), (92_234_642_714_974, 99_999), (92_234_642_714_975, 99_999), (4_000_000_000_000_000_123, 50_001), (std.i64.MAX, 99_999)] {
+        let (whole, rest) = (total / SCALE, total % SCALE)
+        assert share_of(total, rolled) == whole * rolled + rest * rolled / SCALE && share_of(total, rolled) <= total
+    }
+    let trial = Trial.new(sample_rules()?, sample_operation(1, .InBattle(.Some(0))), sample_wings(1))
+    let room = Room.new()
+    assert trial.brings_together(mut room, 0, false)
+    for who in 0..trial.ships.len() {
+        room.battle.members[who].maximum_strength = 100_000
+        room.battle.members[who].strength = 4_500_000_000_000
+        room.battle.members[who].phase = .Engaged
+        weighs(trial, mut room.battle, who)
+    }
+    for side in 0u64..2 { for cell in 0u64..24 { assert room.battle.sides[side].marks.totals[cell] == 0 && room.battle.sides[side].marks.heaviest[cell] == 0 } }
+}
+
+test "L133: pursuit rivalries scale spotting chance against the rival only" {
+    let rules = sample_rules()?
+    let operation = sample_operation(1, .Hunting(24))
+    for at in 0..operation.plan.sides[0].ships.len() { operation.plan.sides[0].ships[at].country = 0 }
+    for at in 0..operation.plan.sides[1].ships.len() { operation.plan.sides[1].ships[at].country = 1 }
+    operation.waters[1].convoys[0].hunted.country = 1
+    let hunter = Band.new(rules, operation.plan.sides[0], operation.waters[0].stations[0])
+    let prey = Band.new(rules, operation.plan.sides[1], operation.waters[1].stations[0])
+    let convoys = operation.waters[1].convoys[0].hunted
+    let (orders, theirs) = (Factors.default(), Factors.default())
+
+    let base_force = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    let base_convoy = spot_convoys(rules, operation, 0, Levels.default(), hunter, orders, convoys, 0)
+    assert base_force.hourly.chance_factor == SCALE && base_force.hourly.total > rules.hunting.least_progress
+    assert base_convoy.hourly.chance_factor == SCALE && base_convoy.hourly.total > 0
+
+    let minus = Against.default()
+    assert minus.raise("spotting_chance_against", -40_000)
+    operation.plan.sides[0].rivalries = Rivalries.new([[Against.default(), minus]])
+    let hid_force = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    let hid_convoy = spot_convoys(rules, operation, 0, Levels.default(), hunter, orders, convoys, 0)
+    assert hid_force.hourly.chance_factor == 60_000 && hid_force.hourly.total == high(scaled(60_000, base_force.hourly.total), rules.hunting.least_progress)
+    assert hid_convoy.hourly.chance_factor == 60_000 && hid_convoy.hourly.total == scaled(60_000, base_convoy.hourly.total)
+
+    let plus = Against.default()
+    assert plus.raise("spotting_chance_against", 10_000)
+    operation.plan.sides[0].rivalries = Rivalries.new([[Against.default(), plus]])
+    let keen_force = spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0)
+    let keen_convoy = spot_convoys(rules, operation, 0, Levels.default(), hunter, orders, convoys, 0)
+    assert keen_force.hourly.chance_factor == 110_000 && keen_force.hourly.total == scaled(110_000, base_force.hourly.total)
+    assert keen_convoy.hourly.chance_factor == 110_000 && keen_convoy.hourly.total == scaled(110_000, base_convoy.hourly.total)
+
+    // Adjacent control: a rivalry against an unrelated country leaves spotting unchanged.
+    operation.plan.sides[0].rivalries = Rivalries.new([[Against.default(), Against.default(), minus]])
+    assert spot_force(rules, operation, 0, Levels.default(), hunter, orders, prey, theirs, 0) == base_force
+    assert spot_convoys(rules, operation, 0, Levels.default(), hunter, orders, convoys, 0) == base_convoy
+}
+
+test "L133: the exact repair threshold is excluded from joining and one step above is included" {
+    let rules = sample_rules()?
+    rules.hunting.least_repair = [0, 30_000, 47_000, 90_000]
+    let least = rules.hunting.least_repair[std.arena.Ordinal.index(RepairPriority.Medium)]
+    assert least == 47_000
+    for (ratio_str, want_repaired) in [(least - 1, false), (least, false), (least + 1, true)] {
+        let operation = sample_operation(1, .Hunting(48))
+        operation.waters[0].stations[1].repair_priority = .Medium
+        operation.waters[0].stations[1].mission = .StrikeForce
+        operation.waters[0].stations[1].risk = .AlwaysEngage
+        for at in operation.waters[0].stations[1].ships.start..operation.waters[0].stations[1].ships.end {
+            operation.plan.sides[0].ships[at].strength_ratio = ratio_str
+        }
+        let band = Band.new(rules, operation.plan.sides[0], operation.waters[0].stations[1])
+        assert band.repaired == want_repaired
+        // Also verify in a real hunt that the strike force joins only above the threshold.
+        operation.waters[0].stations[0].risk = .DoNotEngage
+        operation.waters[1].stations[0].mission = .Patrol
+        operation.waters[1].stations[1].mission = .Hold
+        let trial = Trial.new(rules, operation, Wings { sides: [[], []] })
+        for stage in mut trial.stages {
+            for seen in mut stage.spottings[0] {
+                seen.base.total = FULLY_SPOTTED
+                seen.hourly.total = FULLY_SPOTTED
+            }
+        }
+        let room = Room.new()
+        let met = trial.brings_together(mut room, 3, false)
+        assert met == want_repaired
+        if want_repaired { assert room.outcome.contact.called.contains(1) } else { assert !room.outcome.contact.called.contains(1) }
+    }
+}
+
+priv fn air_guard_trial(rules: Rules, carrier0_stance: u64, carrier1_stance: u64, carrier0_planes: i32, carrier1_planes: i32, fighter_speed: i64, raider_speed: i64) -> Trial {
+    let raider_ship = sample_ship(.Screen, 0, .None, 0)
+    let c0 = sample_ship(.Carrier, 0, .None, 0)
+    c0.stance = carrier0_stance
+    c0.stats.anti_air = 0
+    let c1 = sample_ship(.Carrier, 0, .None, 0)
+    c1.stance = carrier1_stance
+    c1.stats.anti_air = 0
+    let convoy = sample_ship(.Convoy, 0, .None, 0)
+    convoy.stats.anti_air = 0
+    convoy.stats.strength = 50_000_000
+    let build = Build { parts: [], leads: [] }
+    let own_force = Force {
+        ships: [raider_ship], builds: [build.clone()], country: Factors.default(), setting: Factors.default(), admirals: [], controls_region: false, disengages: [], supports: [], rivalries: Rivalries.default()
+    }
+    let foe_force = Force {
+        ships: [c0, c1, convoy], builds: [build], country: Factors.default(), setting: Factors.default(), admirals: [], controls_region: false, disengages: [], supports: [], rivalries: Rivalries.default()
+    }
+    let st0 = Station {
+        ships: Span { start: 0, end: 1 }, leader: Factors.default(), rests: 0, resting: Guidance.default(), led: Guidance.default()
+        mission: .Patrol, risk: .High, posture: .OnMission, repair_priority: .Low, supply: SCALE, terrain_speed: 0, hangars: [], efficiency: SCALE, hours_away: 0, lines_up: .None
+    }
+    let st1 = Station { ships: Span { start: 0, end: 3 }, ..st0.clone() }
+    let w0 = Waters { stations: [st0], convoys: [], radar: 0, decryption: 0, dominance: 50_000, planes: [], air_superiority: 0 }
+    let w1 = Waters { stations: [st1], ..w0.clone() }
+    let plan = Plan {
+        sides: [own_force, foe_force], darkness: [0i64 for _ in 0u64..24], start_hour: 12, night: Factors.default(), screening_bonus: Factors.default()
+        rear_screening_bonus: Factors.default(), weather_changes: [], first_strike: .None, crews: Crews.default()
+    }
+    let operation = Operation { plan, waters: [w0, w1], weather_detection: 0, opening: .InBattle(.Some(0)) }
+    let bomber = Wing {
+        planes: 100, carrier: .None, fighter: false, joins: .Some(0), speed: raider_speed, agility: 4_000_000, air_defence: 500_000
+        strike_attack: 5_000_000, strike_targeting: 5_000_000, night_flying: 0, ..sample_wing()
+    }
+    let f0 = Wing { planes: carrier0_planes, carrier: .Some(0), fighter: true, kind: 2, speed: fighter_speed, agility: 4_000_000, air_attack: 25_000_000, ..sample_wing() }
+    let f1 = Wing { planes: carrier1_planes, carrier: .Some(1), fighter: true, kind: 2, speed: fighter_speed, agility: 4_000_000, air_attack: 25_000_000, ..sample_wing() }
+    Trial.new(rules, operation, Wings { sides: [[bomber], [f0, f1]] })
+}
+priv fn run_one_strike(trial: Trial, seed: u32) -> (i32, u32) fails { Unfought } {
+    let room = Room.new()
+    assert trial.brings_together(mut room, seed, false)
+    dawns(trial, mut room.battle)
+    for who in 0..trial.ships.len() { turns(trial, mut room.battle, who, .Engaged) }
+    room.battle.hours = 0
+    room.battle.sky.phase = 0
+    room.battle.dice = Dice.new(seed)
+    assert strikes(trial, mut room.battle, 0)?
+    (room.battle.sides[0].lost, room.battle.dice.count())
+}
+
+test "L133: equal fighter counts let the first carrier guard convoys while one more plane flips the guard" {
+    let rules = sample_rules()?
+    rules.stance_ratios = [0, 25_000, 50_000, 75_000, SCALE]
+    rules.air_targets = [[0, 0], [0, 0], [0, 0], [0, 0], [100 * SCALE, 100 * SCALE]]
+    rules.air_low_anti_air_score = 0
+    rules.carrier_defenders = SCALE
+    rules.carrier_air_damage = SCALE
+    rules.planes_on_one = 2 * SCALE
+    // Seed 7 rolls >= 100 so stance 4 (kept = 0 -> shot_down = 100) shoots down 0 planes.
+    let (tied_guard0, _) = run_one_strike(air_guard_trial(rules, 0, 4, 20, 20, 35_000_000, 35_000_000), 7)?
+    let (more_on_1, _) = run_one_strike(air_guard_trial(rules, 0, 4, 20, 21, 35_000_000, 35_000_000), 7)?
+    let (tied_swapped, _) = run_one_strike(air_guard_trial(rules, 4, 0, 20, 20, 35_000_000, 35_000_000), 7)?
+    assert tied_guard0 > 5 && more_on_1 == 0 && tied_swapped == 0
+}
+
+test "L133: extreme fighter speed clamps at most_speed_gap while top speed bonus still grows" {
+    let rules = sample_rules()?
+    rules.stance_ratios = [0, 25_000, 50_000, 75_000, SCALE]
+    rules.air_targets = [[0, 0], [0, 0], [0, 0], [0, 0], [100 * SCALE, 100 * SCALE]]
+    rules.air_low_anti_air_score = 0
+    rules.carrier_defenders = SCALE
+    rules.carrier_air_damage = SCALE
+    rules.planes_on_one = 2 * SCALE
+    rules.top_speed = 10_000_000
+    rules.most_speed_gap = 220_000
+    rules.speed_increase = 100_000
+    rules.top_speed_bonus = 0
+    // Raider speed 10M: 15M (1.5x < 2.2x) < 22M (2.2x == cap) == 60M (6.0x clamped to 2.2x) when top_speed_bonus == 0.
+    let (below, _) = run_one_strike(air_guard_trial(rules, 0, 0, 10, 0, 15_000_000, 10_000_000), 7)?
+    let (at_cap, _) = run_one_strike(air_guard_trial(rules, 0, 0, 10, 0, 22_000_000, 10_000_000), 7)?
+    let (far_above, _) = run_one_strike(air_guard_trial(rules, 0, 0, 10, 0, 60_000_000, 10_000_000), 7)?
+    assert below > 0 && below < at_cap && at_cap == far_above
+    // With top_speed_bonus > 0, faster attacker still gains from attacker/100 even after gap clamps.
+    rules.top_speed_bonus = 50_000
+    let (bonus_at_cap, _) = run_one_strike(air_guard_trial(rules, 0, 0, 10, 0, 22_000_000, 10_000_000), 7)?
+    let (bonus_above, _) = run_one_strike(air_guard_trial(rules, 0, 0, 10, 0, 60_000_000, 10_000_000), 7)?
+    assert bonus_above > bonus_at_cap
+}
+
+test "L133: a fallen ace consumes the earn and kind rolls without being replaced" {
+    let rules = sample_rules()?
+    rules.stance_ratios = [0, 25_000, 50_000, 75_000, SCALE]
+    rules.air_targets = [[0, 0], [0, 0], [0, 0], [0, 0], [100 * SCALE, 100 * SCALE]]
+    rules.air_low_anti_air_score = 0
+    rules.carrier_defenders = SCALE
+    rules.carrier_air_damage = SCALE
+    rules.planes_on_one = 2 * SCALE
+    rules.ace_dies = [SCALE, 0]
+    rules.ace_earned = [SCALE, 0]
+    rules.ace_wing = 1_000_000
+    rules.strike_amount = SCALE
+    rules.strike_strength = 500_000
+    let first_ace = Ace { attack: 50_000, targeting: 0, agility: 0, speed: 0, wing_speed: 0 }
+    let second_ace = Ace { attack: 90_000, targeting: 0, agility: 0, speed: 0, wing_speed: 0 }
+    let trial = air_guard_trial(rules, 0, 0, 20, 0, 35_000_000, 35_000_000)
+    trial.sides[0].wings[0].ace = .Some(first_ace)
+    trial.sides[0].wings[0].ace_chance = SCALE
+    trial.sides[0].wings[0].ace_kinds = [(100_000, second_ace)]
+    let room = Room.new()
+    assert trial.brings_together(mut room, 11, false)
+    dawns(trial, mut room.battle)
+    for who in 0..trial.ships.len() { turns(trial, mut room.battle, who, .Engaged) }
+    room.battle.hours = 0
+    room.battle.sky.phase = 0
+    assert room.battle.sides[0].pilots[0] is .Ace(_)
+    // Strike 1: defender shoots down planes -> ace dies and becomes Fallen.
+    assert strikes(trial, mut room.battle, 0)?
+    assert room.battle.sides[0].lost > 0 && room.battle.sides[0].pilots[0] is .Fallen
+
+    // Strike 2 on Fallen wing with no enemy fighters: deals damage, rolls earn + kind, stays Fallen.
+    room.battle.sides[1].planes[0] = 0
+    turns(trial, mut room.battle, 3, .Engaged)
+    room.battle.members[3].strength = 50_000_000
+    room.battle.dice = Dice.new(11)
+    assert strikes(trial, mut room.battle, 0)?
+    let rolls_fallen = room.battle.dice.count()
+    assert room.battle.sides[0].pilots[0] is .Fallen
+
+    // Adjacent control: identical strike on Unproven wing consumes the exact same rolls and earns second_ace.
+    room.battle.sides[0].pilots[0] = .Unproven
+    turns(trial, mut room.battle, 3, .Engaged)
+    room.battle.members[3].strength = 50_000_000
+    room.battle.dice = Dice.new(11)
+    assert strikes(trial, mut room.battle, 0)?
+    assert room.battle.dice.count() == rolls_fallen && room.battle.sides[0].pilots[0] is .Ace(got) && got.attack == 90_000
+}
+
+test "L133: carrier crew bonuses change sortie efficiency above the base level" {
+    let rules = sample_rules()?
+    rules.learning.levels = [10_000, 30_000, 50_000, 75_000, 90_000]
+    rules.learning.base_level = 2
+    rules.learning.hourly = 10_000
+    rules.learning.scale = SCALE
+    rules.learning.guns = SCALE
+    let op_base = sample_operation(1, .InBattle(.Some(0)))
+    let vet = NO_FACTORS
+    vet.set(.SortieEfficiency, 9_000)
+    op_base.plan.crews.veteran[1] = vet
+    // Carrier on side 0 is ship index 6. Base level is 2 (exp 30_000..49_999); level 3 starts at 50_000.
+    assert op_base.plan.sides[0].ships[6].role == .Carrier
+    op_base.plan.sides[0].ships[6].experience = 30_000
+    let op_vet = op_base.clone()
+    op_vet.plan.sides[0].ships[6].experience = 49_900
+    let (trial_base, trial_vet) = (Trial.new(rules, op_base, sample_wings(1)), Trial.new(rules, op_vet, sample_wings(1)))
+    let (room_base, room_vet) = (Room.new(), Room.new())
+    assert trial_base.brings_together(mut room_base, 1, false) && trial_vet.brings_together(mut room_vet, 1, false)
+    turns(trial_base, mut room_base.battle, 6, .Engaged)
+    turns(trial_vet, mut room_vet.battle, 6, .Engaged)
+    dawns(trial_base, mut room_base.battle)
+    dawns(trial_vet, mut room_vet.battle)
+    assert sortie(trial_base, room_base.battle, 0, 0).bonus == 0 && sortie(trial_vet, room_vet.battle, 0, 0).bonus == 0
+    // One hour of combat XP pushes the 49_900 carrier across level 3 while the 30_000 carrier stays at base level 2.
+    room_base.battle.members[6].fired_at_convoy = .Some(false)
+    room_vet.battle.members[6].fired_at_convoy = .Some(false)
+    learns(trial_base, mut room_base.battle)
+    learns(trial_vet, mut room_vet.battle)
+    dawns(trial_base, mut room_base.battle)
+    dawns(trial_vet, mut room_vet.battle)
+    let want_vet = op_vet.plan.crews.bonus(rules, 3, .Carrier).of(.SortieEfficiency)
+    assert want_vet == 2_999 && room_base.battle.members[6].level == 2 && room_vet.battle.members[6].level == 3
+    assert sortie(trial_base, room_base.battle, 0, 0).bonus == 0 && sortie(trial_vet, room_vet.battle, 0, 0).bonus == want_vet
+}

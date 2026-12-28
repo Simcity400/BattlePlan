@@ -1,0 +1,101 @@
+/// Lanes of regions over time, for the war in the air and at sea: out of which hours a lane is put together, and in which order lanes stand.
+namespace views.shared
+
+/// Hours in which a lane shows the same, both ends included.
+struct LanePiece { first: i32, last: i32, tile: widget.lanes.Tile }
+
+/// Pieces in the order of their hours as the runs of a lane: equal neighbours are one, and what goes on at the last hour has no end.
+fn runs_of(pieces: [LanePiece], last: i32) -> Vec<widget.lanes.Run> {
+    let runs: Vec<widget.lanes.Run> = []
+    let ended: i32 = 0
+    for piece in pieces {
+        let count = runs.len()
+        if count > 0 && ended + 1 == piece.first && runs[count - 1].tile == piece.tile { runs[count - 1].end = .Some(piece.last) } else { runs.push(widget.lanes.Run { start: piece.first, end: .Some(piece.last), tile: piece.tile.clone() }) }
+        ended = piece.last
+    }
+    if !runs.is_empty() && ended >= last { runs[runs.len() - 1].end = .None }
+    runs
+}
+
+/// The whole steps of a chart within which the country came into a slot or left it: nobody can say whose their sums are.
+fn moved_steps(frame: facts.kit.Frame, edge: i32, stints: [CountryStay]) -> Vec<(i32, i32)> {
+    let steps: Vec<(i32, i32)> = []
+    for own in stints {
+        for hour in [own.first, own.last.saturating_add(1)] {
+            if hour <= frame.first || hour >= edge { continue }
+            let step = facts.kit.step_of(hour, frame.shift)
+            let start = std.num.max(facts.kit.step_start(step, frame.shift).to_i32(), frame.first)
+            if hour != start { steps.push((start, (facts.kit.step_start(step + 1, frame.shift) - 1).to_i32())) }
+        }
+    }
+    steps.sort()
+    steps.dedup()
+    steps
+}
+
+/// What is left of some hours without these others, which stand in their order.
+fn hours_without(first: i32, last: i32, others: [(i32, i32)]) -> Vec<(i32, i32)> {
+    let left: Vec<(i32, i32)> = []
+    let from = first
+    for own in others {
+        if own.1 < from || own.0 > last { continue }
+        if own.0 > from { left.push((from, own.0 - 1)) }
+        from = own.1 + 1
+    }
+    if from <= last { left.push((from, last)) }
+    left
+}
+
+/// A lane on its way.
+struct AreaLane { area: u32, runs: Vec<widget.lanes.Run>, scores: Vec<widget.lanes.Score> = [] }
+
+/// Scores of the same height that follow each other are one.
+fn joined_scores(scores: [widget.lanes.Score]) -> Vec<widget.lanes.Score> {
+    let out: Vec<widget.lanes.Score> = []
+    for own in scores {
+        let count = out.len()
+        if count > 0 && out[count - 1].end == .Some(own.start - 1) && out[count - 1].friendly == own.friendly && out[count - 1].enemy == own.enemy { out[count - 1].end = own.end } else { out.push(own.clone()) }
+    }
+    out
+}
+
+/// The regions in the order in which their lanes stand: as they were dragged, as they were picked, else those that show something now first.
+/// Region 0 stands for no place and is only shown when somebody picks it.
+fn lane_order(options: Options, lanes: [AreaLane], last: i32) -> Vec<u32> {
+    let seen: Vec<SeenLane> = []
+    for lane in lanes {
+        if lane.area == 0 || lane.runs.is_empty() { continue }
+        let end = lane.runs[lane.runs.len() - 1].end
+        seen.push(SeenLane { key: "${lane.area}", is_active: end is .None, latest: end ?? last })
+    }
+    let picked: Vec<str> = ["$area" for area in picked_areas(options)]
+    numbers_of(arranged_lanes(lanes_by_hand(options), picked, seen))
+}
+
+/// Hours without a recording up to the last one that is shown.
+fn lane_gaps(lines: facts.kit.Lines) -> Vec<widget.lanes.Gap> {
+    let (first, last) = (lines.frame.first, lines.frame.last)
+    let gaps: Vec<widget.lanes.Gap> = []
+    for span in dark_spans(lines, first) {
+        let from = std.num.max(span.first, first)
+        let until = std.num.min(span.last ?? last, last)
+        if from <= until { gaps.push(widget.lanes.Gap { first: from, last: until }) }
+    }
+    gaps
+}
+
+fn lanes_made(hour: i32, move spec: widget.lanes.Spec, move lanes: Vec<widget.lanes.Lane>) -> Picture fails { Fault } {
+    let made = widget.lanes.Lanes { hour, spec, lanes }
+    made.check() catch { refused => fail not_built(refused.why) }
+    .Lanes(Box.new(made))
+}
+
+/// The numbers among some keys, in their order. A key that is none is left out.
+fn numbers_of(keys: [str]) -> Vec<u32> {
+    let numbers: Vec<u32> = []
+    for key in keys { if (try std.num.parse_u32(key)).ok() is .Some(number) { numbers.push(number) } }
+    numbers
+}
+
+/// The strategic regions that somebody chose, in the order of the choice.
+fn picked_areas(options: Options) -> Vec<u32> { numbers_of(options.rows(PICKED_REGIONS)) }

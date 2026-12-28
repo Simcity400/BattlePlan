@@ -1,0 +1,34 @@
+{
+ "about": "A mod that doubles the damage of guns changes the battle, and its new gun is offered",
+ "from": ["#2060 naval_simulator.rs a_mod_that_doubles_gun_damage_changes_the_battle_and_its_new_gun_is_offered"],
+ "recordings": {"navy": "navy"},
+ "folders": {"guns": "navy-guns"},
+ "stack": "navy",
+ "steps": [
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "fights = {}",
+    "offered = {}"]},
+  {"write": "$(run)/battles/guns.json", "json": "$(versus({'Anvil': 3}, {'Anvil': 3}))"},
+  {"for": "world", "in": [{"name": "plain", "user": "$(user)", "recording": "$(navy)"}, {"name": "modded", "user": "$(guns)/user", "recording": "$(guns)/navy.battleplan"}], "do": [
+    {"fresh": "$(world.name)"},
+    {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+    {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world.user))"}},
+    [["simulator", "run", "$(run)/battles/guns.json", "--full", "--recording", "$(world.recording)", "--data", "$(run)/$(world.name)"],
+      "it.report.problems == []",
+      "fights = {**fights, world.name: it.report}"],
+    [["simulator", "catalogue", "--fields", "modules", "--recording", "$(world.recording)", "--data", "$(run)/$(world.name)"],
+      "offered = {**offered, world.name: it.modules}",
+    "(it.modules.zz_twin_gun is not None) == (world.name == 'modded')"]]},
+  {"check": [
+    "attack = lambda name: one(fights[name].sides[0].classes[0].stats, key='hg_attack').value",
+    "attack('modded') == attack('plain') * 2",
+    "fights['modded'].meanHours < fights['plain'].meanHours * 0.8",
+    "offered['plain'].zz_twin_gun is None and offered['plain'].zz_long_gun.item.name == 'Long Gun'",
+    "offered['modded'].zz_twin_gun.item.name == 'Twin Gun' and offered['modded'].zz_twin_gun.year == 1936"]}
+ ]
+}

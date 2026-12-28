@@ -1,0 +1,212 @@
+/// Special projects, nuclear bombs, scientists and raids.
+namespace oracle.state.projects
+
+/// Groups "projects" (with one inside for each table), RaidPathDistances and "projects RaidTooltipOperands". `graph` is what
+/// `ProvinceGraph.read` gives.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) {
+    let _ = report.attempt("projects") { mut report => try compare_tables(captured, save.projects, mut report) }
+    let _ = report.attempt_table(.RaidPathDistances) { mut report => try check_raid_paths(captured, graph, mut report) }
+    let _ = report.attempt("projects RaidTooltipOperands") { mut report => try compare_operands(captured, save, mut report) }
+}
+
+/// Group "projects Scientists", behind the session.
+pub fn compare_scientists(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("projects Scientists") { mut report => try compare_roster(captured, save.characters, mut report) } }
+
+priv fn compare_tables(captured: oracle.Captured, pack: content.save.projects.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let whole = true
+    if !report.attempt("projects Nukes", { mut report => try compare_nukes(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("projects RaidFacilities", { mut report => try compare_facilities(captured, pack, countries, tokens, mut report) }) { whole = false }
+    let programs = is_current(captured, .ProjectPrograms, mut report)
+    let projects = is_current(captured, .Projects, mut report)
+    let history = is_current(captured, .ProjectHistory, mut report)
+    let breakthroughs = is_current(captured, .ProjectBreakthroughs, mut report)
+    // One that is not current goes through without a comparison.
+    if !report.attempt("projects ProjectPrograms", { mut report => if programs { try compare_programs(captured, pack, countries, tokens, mut report) } else { .Ok(()) } }) { whole = false }
+    if !report.attempt("projects Projects", { mut report => if projects { try compare_projects(captured, pack, countries, tokens, mut report) } else { .Ok(()) } }) { whole = false }
+    if !report.attempt("projects ProjectHistory", { mut report => if history { try compare_history(captured, pack, countries, tokens, mut report) } else { .Ok(()) } }) { whole = false }
+    if !report.attempt("projects ProjectBreakthroughs", { mut report => if breakthroughs { try compare_breakthroughs(captured, pack, countries, tokens, mut report) } else { .Ok(()) } }) { whole = false }
+    if !report.attempt("projects FacilityMapFlags", { mut report => try compare_facility_flags(captured, pack, mut report) }) { whole = false }
+    if !report.attempt("projects RaidCountries", { mut report => try compare_raid_countries(captured, pack, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("projects Raids", { mut report => try compare_raids(captured, pack, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("projects RaidEquipment", { mut report => try compare_raid_equipment(captured, pack, mut report) }) { whole = false }
+    if !report.attempt("projects RaidSpeedInputs", { mut report => try compare_speed_inputs(captured, pack, mut report) }) { whole = false }
+    if !report.attempt("projects RaidPlayerAllowedTypes", { mut report => try check_raid_player(captured, mut report) }) { whole = false }
+    if !report.attempt("projects RaidTargets", { mut report => try compare_raid_targets(captured, pack, tokens, mut report) }) { whole = false }
+    if !report.attempt("projects RaidCooldowns", { mut report => try compare_raid_cooldowns(captured, pack, tokens, mut report) }) { whole = false }
+    if !report.attempt("projects RaidTargetStatuses", { mut report => try compare_target_statuses(captured, pack, tokens, mut report) }) { whole = false }
+    if !report.attempt("projects PeaceConferences", { mut report => try compare_conferences(captured, pack, mut report) }) { whole = false }
+    report.limitation("saved country tags cannot distinguish native country-reference aliases; omitted signed-nonpositive raid handles do not preserve their exact raw sentinel", "project, nuke and raid country joins")
+    if !whole { fail oracle.invalid("project comparisons incomplete; see individual table failures") }
+}
+/// Whether the table is as of this hour. Says so when it isn't.
+priv fn is_current(captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) -> bool {
+    let current = report.refresh_is_current(table, captured.frame.hour)
+    if !current { report.limitation("Projects ${record.tables.STAGGER_LIMITATION}", "${table.name()} refreshes on ${table.cadence().text()} (oracle hour ${captured.frame.hour})") }
+    current
+}
+
+/// The kind of a program.
+const PROGRAM: u32 = game.values.native.program.REFERENCE_TYPE
+/// Notes that only one side has the row `key` of `table`; `side` says which.
+fn missing<K: oracle.Debug>(mut report: oracle.Report, table: str, key: K, side: str) { report.difference("$table ${oracle.debugged(key)} membership", side, "matching saved/captured row") }
+/// The tag behind a number with a sign, nothing when it isn't above 0.
+fn signed_country(raw: i32, countries: oracle.Countries) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { if raw <= 0 { .None } else { .Some(countries.required_tag(raw.to_u32())?) } }
+
+/// Whether a save would have the word behind a number as the recording spells it. Notes why it can't be said.
+fn is_saved_so(tokens: oracle.Tokens, number: u32, label: str, mut report: oracle.Report) -> bool {
+    let formatter = try tokens.is_fixed(number, .Fixed15Formatter)
+    if formatter is .Err(refused) {
+        report.limitation(refused.why, label.clone())
+        return false
+    }
+    if formatter is .Ok(is_formatter) && is_formatter {
+        report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label.clone())
+        return false
+    }
+    let .Some(word) = tokens.word(number) else {
+        report.limitation("recorded lexical token spelling is unavailable; this field cannot be compared to its saved literal", "$label (token $number)")
+        return false
+    }
+    if word.contains(0) {
+        report.limitation("recorded lexical string contains an interior NUL; concrete text-sink emission is unproved, so this field's saved literal cannot be compared", "$label (token $number)")
+        return false
+    }
+    true
+}
+fn compare_word(mut report: oracle.Report, label: str, tokens: oracle.Tokens, number: u32, expected: Vec<u8>) {
+    if !is_saved_so(tokens, number, label, mut report) { return }
+    if tokens.word(number) is .Some(word) { if word != expected { report.difference(label, word, expected) } }
+}
+/// The same for one that may be missing on either side.
+fn compare_optional_word(mut report: oracle.Report, label: str, tokens: oracle.Tokens, number: Option<u32>, expected: Option<view Vec<u8>>) {
+    report.equal({ => "$label.present" }, number.is_some(), expected.is_some())
+    if number is .Some(own) && expected is .Some(saved) { compare_word(mut report, label, tokens, own, saved) }
+}
+
+/// The programs and projects that the save has of a country.
+fn status_of(pack: content.save.projects.Pack, tag: Vec<u8>) -> view content.save.projects.ProgramStatus from { pack } fails { record.Invalid } {
+    let .Some(country) = pack.countries.get_view(tag) else { fail oracle.invalid("save country ${oracle.text_of(tag)} lacks program_status") }
+    let .Some(status) = oracle.there(country.status) else { fail oracle.invalid("save country ${oracle.text_of(tag)} lacks program_status") }
+    status
+}
+
+priv fn compare_nukes(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.NukeRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let .Some(country) = pack.countries.get_view(tag) else { fail oracle.invalid(NO_NUKES.clone()) }
+        let .Some(entries) = oracle.there(country.nukes) else { fail oracle.invalid(NO_NUKES.clone()) }
+        if entries.len() != 2 { fail oracle.invalid("saved nuclear stockpile does not contain both native entries") }
+        if row.nuke_type >= 2 { fail oracle.invalid("captured nuke type outside native two-entry array") }
+        if !seen.insert((tag.to_owned(), row.nuke_type)) { fail oracle.invalid("duplicate resolved nuclear stockpile key") }
+        let label = "Nukes ${oracle.shown(tag)} type ${row.nuke_type}"
+        report.equal({ => "$label.amount_raw" }, row.amount_raw, entries[row.nuke_type].amount.raw)
+        report.equal({ => "$label.ready_launches_this_hour" }, row.ready, entries[row.nuke_type].ready)
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(entries) = oracle.there(country.nukes) else { fail oracle.invalid("save country lacks nuclear stockpile array") }
+            if entries.len() != 2 { fail oracle.invalid("saved nuclear stockpile array has wrong extent") }
+            for kind in 0..2u32 { if !seen.contains((tag.clone(), kind)) { missing(mut report, "Nukes", (tag.clone(), kind), "absent from replay") } }
+        }
+    }
+    report.compared("Nukes", rows.len())
+}
+priv const NO_NUKES: str = "save lacks nuclear stockpile array"
+
+/// The facilities of each country in the game's order, by what the save has of their programs.
+priv fn compare_facilities(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(status) = oracle.there(country.status) else { fail oracle.invalid("save country lacks program status") }
+            for ordinal in 0..status.program_order.len() {
+                if !status.programs.contains(status.program_order[ordinal]) { fail oracle.invalid("saved program order references absent program") }
+                let _ = expected.insert((tag.clone(), ordinal.to_u32()))
+            }
+        }
+    }
+    let rows: Vec<record.tables.domains.projects.RaidFacilityRow> = captured.frame.complete()?
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let key = (tag.to_owned(), row.ordinal)
+        if !expected.remove(key) {
+            missing(mut report, "RaidFacilities", key, "absent from save")
+            continue
+        }
+        let status = status_of(pack, tag)?
+        let .Some(saved) = status.programs.get_view(status.program_order[row.ordinal]) else { continue }
+        compare_facility(row, saved, pack, countries, tokens, mut report)?
+    }
+    expected.for_each { key => missing(mut report, "RaidFacilities", key, "absent from replay") }
+    report.compared("RaidFacilities", rows.len())
+}
+priv fn compare_facility(row: record.tables.domains.projects.RaidFacilityRow, saved: content.save.projects.Program, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "RaidFacilities ${row.country}:${row.ordinal}"
+    report.equal({ => "$label.id" }, oracle.handle(PROGRAM, row.id), saved.id)
+    let owner = countries.required_tag(row.owner)?
+    let named: Option<view Vec<u8>> = .Some(owner)
+    report.equal({ => "$label.owner" }, named, oracle.lent(saved.country))
+    report.equal({ => "$label.province" }, row.province, saved.province)
+    compare_optional_word(mut report, "$label.active_project", tokens, row.active_project, oracle.lent(saved.active_project))
+    // The facility only knows a project that its owner has.
+    let projects: view std.BTreeMap<u64, content.save.projects.Project> = status_of(pack, owner)?.projects
+    let definition: Option<view Vec<u8>> = .None
+    if oracle.there(saved.active_project) is .Some(name) {
+        let is_known = false
+        projects.for_each { _, project => if project.definition == name { is_known = true } }
+        if is_known { definition = .Some(name) }
+    }
+    compare_optional_word(mut report, "$label.project_definition", tokens, row.project_definition, definition)
+}
+
+priv fn compare_facility_flags(captured: oracle.Captured, pack: content.save.projects.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let provinces: std.BTreeSet<u32> = std.BTreeSet.new()
+    pack.countries.for_each { _, country => if oracle.there(country.status) is .Some(status) { status.programs.for_each { _, program => if program.province != 0 { let _ = provinces.insert(program.province) } } } }
+    let rows: Vec<record.tables.domains.presentation.FacilityMapFlagRow> = captured.frame.complete()?
+    for row in rows { if !provinces.contains(row.province) { report.difference("FacilityMapFlag ${row.province}", "flagged", "no saved program at the province") } }
+    let unflagged: u64 = 0
+    provinces.for_each { province =>
+        let at = rows.view_of().partition_point({ row => row.province < province })
+        if at == rows.len() || rows[at].province != province { unflagged += 1 }
+    }
+    report.compared("FacilityMapFlags", rows.len())
+    report.limitation("the flag is client map state the save does not hold; only its program membership is compared", "FacilityMapFlags: $unflagged saved program provinces unflagged")
+}
+
+/// The turn a conference is in: how many turns each country has had, when they all had as many.
+priv fn turn_of(history: std.BTreeMap<Vec<u8>, i32>) -> Option<i32> {
+    let first: Option<i32> = .None
+    let is_same = true
+    history.for_each { _, count => if first is .Some(own) { if own != count { is_same = false } } else { first = .Some(count) } }
+    if is_same { .Some(first ?? 0) } else { .None }
+}
+priv fn compare_conferences(captured: oracle.Captured, pack: content.save.projects.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(expected) = oracle.there(pack.conferences) else { fail oracle.invalid("save lacks peace conference manager") }
+    let rows: Vec<record.tables.domains.politics.PeaceConferenceRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        if !seen.insert(row.id) { fail oracle.invalid("duplicate peace conference full reference") }
+        let .Some(saved) = expected.get_view(row.id) else {
+            missing(mut report, "PeaceConferences", row.id, "absent from save")
+            continue
+        }
+        let label = "PeaceConference ${row.id}"
+        report.equal({ => "$label.ordinal" }, row.ordinal, saved.ordinal)
+        report.equal({ => "$label.finalized" }, row.finalized != 0, saved.finalized)
+        if turn_of(saved.history_turns) is .Some(turn) { report.equal({ => "$label.turn_from_saved_history" }, row.current_turn, turn) } else {
+            report.limitation("peace turn is rebuilt from the first native history-map node; unequal saved counts and tag-only keys do not identify that native node", label)
+        }
+        count += 1
+    }
+    expected.for_each { id, _ => if !seen.contains(id) { missing(mut report, "PeaceConferences", id, "absent from replay") } }
+    report.compared("PeaceConferences", count)
+    report.limitation(
+        "peace current turn is reconstructed from bidding history, not a directly serialized scalar; completed saves truth rather than noncanonical finalized-byte bits; intermediate paused-hour turns and removed conferences are not event history",
+        "PeaceConferences"
+    )
+}

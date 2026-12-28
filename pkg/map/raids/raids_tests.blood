@@ -1,0 +1,373 @@
+namespace map.raids
+
+priv fn offer_at(from: u32, to: u32) -> ProvinceOffer { ProvinceOffer { province: 9, targets: map.gui.files.Span { from, to }, launchable: .Unknown, is_withheld: false, anchor: 9, is_anchor_known: true, glyph: 0, has_plus: false, notes: map.gui.files.Span { from: 0, to: 0 } } }
+
+priv const NINE: OffersFor = OffersFor { at: record.file.RunHour { run: 0, hour: 5 }, country: 3 }
+
+test "nobody gets the targets of another hour or for another country" {
+    let scope = record.tables.domains.projects.RaidScope { province: 9, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None }
+    let kinds = [OfferTarget { scope, kinds: [kind] } for kind in 0u32..3]
+    let offers = RaidOffers.of(NINE, [(OfferPlace { group: 7, icon: 7 }, [kinds[0].clone()]), (OfferPlace { group: 9, icon: 8 }, [kinds[1].clone(), kinds[2].clone()])])
+    assert offers.targets_in(9, NINE) is .Some(own) && own.len() == 2 && own[0].kinds == [1]
+    // By the province of its targets and not by the one that its icon stands over.
+    assert offers.targets_in(8, NINE) is .Some(none) && none.is_empty()
+    for other in [OffersFor { at: record.file.RunHour { run: 0, hour: 6 }, country: 3 }, OffersFor { at: record.file.RunHour { run: 1, hour: 5 }, country: 3 }, OffersFor { country: 4, ..NINE }] { assert offers.targets_in(9, other) is .None }
+    assert RaidOffers.nothing().targets_in(9, NINE) is .None
+}
+
+test "a click opens the list of an offer and closes it again" {
+    let hit = RaidHit { part: .Icon(.Offer(4)), province: 9, rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], layer: 1, is_supported: true }
+    assert hit.click(.None) == .Open(4)
+    assert hit.click(.Some(8)) == .Open(4)
+    assert hit.click(.Some(9)) == .Close
+    assert RaidHit { part: .Panel, is_supported: false, ..hit }.click(.Some(9)) == .Nothing && RaidHit { is_supported: false, ..hit }.click(.None) == .Nothing
+    assert RaidHit { part: .Icon(.Raid { id: 1, reference_type: 2, is_incoming: true }), ..hit }.click(.None) == .Nothing
+}
+
+test "an hour without raids says so only when nothing is still to be told" {
+    let made = RaidIcons.nothing()
+    let reach: [f32; 2] = [10.0f32, 1600.0f32]
+    assert made.quiet(.None, reach) == .Some(.NoRaids)
+    made.icons.push(RaidIcon { group: 9, province: 9, frame: 2, is_enabled: true, glyph: 0, has_plus: false, subject: .Raid { id: 1, reference_type: 2, is_incoming: false } })
+    assert made.quiet(.None, reach) == .None
+    assert made.quiet(.Some(1600.0f32), reach) == .None
+    assert made.quiet(.Some(1601.0f32), reach) == .Some(.TooFar)
+    assert made.quiet(.Some(9.0f32), reach) == .Some(.TooNear)
+    // Of icons that are there the height says enough. Without any, nobody may say that there are none while something is still to be told.
+    made.waits = true
+    assert made.quiet(.Some(9.0f32), reach) == .Some(.TooNear)
+    made.icons.clear()
+    assert made.quiet(.None, reach) == .None
+    made.waits = false
+    made.counts.withheld = 1
+    assert made.quiet(.None, reach) == .None
+}
+
+priv fn bare_scope() -> record.tables.domains.projects.RaidScope { record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None } }
+priv fn bare_rules() -> RaidRules { RaidRules { base_max_command_power: 0, naval_invasion_priority: 0, map_scale: 0, naval_commando_distance: 0, ace_wing_size: 14_000_000, ace_wing_size_max_bonus: 500_000, unit_speeds: .Some([50_000, 80_000, 1_000_000]), unit_speed_multiplier: .Some(200_000) } }
+priv fn bare_raids() -> Raids {
+    let kind = content.raids.UncertainType { name: "twice", kind: .Refused, reason: "it is declared more than once", declarations: [] }
+    let catalog = content.raids.Catalog.default()
+    catalog.uncertain.push(kind)
+    Raids {
+        catalog, glyphs: ["GFX_a", "GFX_b"], operations: .Err(""), phases: .Err(""), rules: bare_rules(), intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority: 0
+        kind_names: content.tables.table_access.TokenKeys.new([]), building_names: content.tables.table_access.TokenKeys.new([]), sites: [(7, 1, 30), (7, 1, 41), (9, 0, 30)], refused_sites: .None
+    }
+}
+priv fn look_of(owner: u32, group: u32, ordinal: u32, phase: i32) -> RaidLook {
+    RaidLook { is_there: true, owner, has_owner: true, ordinal, phase, outcome: 0, is_detected: true, told_to: 0, aimed: 5, group, anchor: group, kind: 0, glyph: 1, category: .Yes }
+}
+
+test "a sign is found by its name, and a site by state, kind and province" {
+    let raids = bare_raids()
+    assert raids.glyph("GFX_a") == 0 && raids.glyph("GFX_b") == 1 && raids.glyph("GFX_c") == NO_GLYPH && raids.glyph("") == NO_GLYPH
+    assert raids.has_site(7, .RocketSite, 41) && !raids.has_site(7, .RocketSite, 42) && !raids.has_site(7, .AirBase, 30) && raids.has_site(9, .AirBase, 30)
+}
+
+test "how fast the unit of a raid goes" {
+    let row: record.tables.domains.projects.RaidSpeedInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    let nobody = AceFactors { effectiveness: 0, bonuses: 0 }
+    let speeds: [i64; 3] = [50_000, 80_000, 1_000_000]
+    // Convoys go by two rules alone: 0.8 times 10, twice that for raids.
+    assert raid_speed(.Convoys, row, nobody, speeds, bare_rules(), 200_000, 100_000) == 1_600_000
+    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 100_000
+    row.transport_speeds = [400_000, 900_000, 600_000]
+    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 450_000
+    row.transport_fallback = 1
+    assert raid_speed(.Planes, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 100_000
+    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 0
+    row.army_max_speed = .Some(400_000)
+    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 50_000) == 100_000
+    // A wing comes before an army. Its ace makes it faster by a tenth, and twice that in a wing of half the size.
+    row.wing_max_speed = .Some(1_000_000)
+    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 500_000
+    row.ace_present = 1
+    row.ace_alive = 1
+    row.ace_speed = 10_000
+    row.ace_wing_planes = .Some(140)
+    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 550_000
+    row.ace_wing_planes = .Some(70)
+    assert raid_speed(.Unit, row, nobody, speeds, bare_rules(), 100_000, 100_000) == 600_000
+    row.ace_type_speed = 1
+    assert raid_speed(.Unit, row, AceFactors { effectiveness: 0, bonuses: 10_000 }, speeds, bare_rules(), 100_000, 100_000) == 650_000
+}
+
+test "the share of an ace in a wing" {
+    assert ace_wing_scale(0, 14_000_000, 500_000) == 100_000
+    assert ace_wing_scale(140, 14_000_000, 500_000) == 100_000 && ace_wing_scale(1, 14_000_000, 500_000) == 500_000
+    // The largest number is none to the game.
+    assert ace_wing_scale(100, std.i64.MAX, 0x1_0000_0000) == 0xffff_ffff
+    // So many planes that the product runs over to nothing: no division by it.
+    assert ace_wing_scale(1i64 << 59, 14_000_000, 500_000) == 100_000
+}
+
+test "a raid needs so many of each kind of equipment" {
+    let needs: [(str, i32); 2] = [("a", 10), ("b", 1)]
+    assert holds_pool(needs, 0, ["b", "a"], [100_000, 1_000_000], 0)
+    assert !holds_pool(needs, 0, ["b", "a"], [99_999, 1_000_000], 0)
+    assert !holds_pool(needs, 1, ["b", "a"], [100_000, 1_000_000], 0)
+    // Of two stocks with one name the first counts.
+    assert !holds_pool(needs, 0, ["b", "a", "a"], [100_000, 0, 1_000_000], 0)
+}
+
+test "a cooldown holds for the same target" {
+    let own = record.tables.domains.projects.RaidScope { building_type: 4, building_location: 21, building_flags: 1, ..bare_scope() }
+    assert same_target(own, own)
+    assert !same_target(own, record.tables.domains.projects.RaidScope { building_location: 22, ..own })
+    // Where a building lies counts only for a target that is one.
+    assert same_target(record.tables.domains.projects.RaidScope { province: 3, building_location: 1, ..bare_scope() }, record.tables.domains.projects.RaidScope { province: 3, ..bare_scope() })
+}
+
+priv fn place_in(places: [[f32; 3]], at: u64) -> [f32; 3] fails { NoArrow } { if at < places.len() { places[at] } else { fail NoArrow { why: "no place" } } }
+
+test "a way over land bends through its provinces and their borders" {
+    let places: [[f32; 3]; 3] = [[10.0f32, 5.0f32, 10.0f32], [90.0f32, 7.0f32, 10.0f32], [98.0f32, 0.0f32, 18.0f32]]
+    let points: Vec<[f32; 3]> = []
+    // The map is 100 wide, so the second province lies nearer over the seam.
+    way_points<NoArrow>([4, 8, 6], 100.0f32, true, { at => place_in(places, at)? }, { first, last => if last == 8 { .Some(.Some([0, 12])) } else { .Some(.None) } }, mut points)?
+    assert points == [[15.0f32, 0.0f32, 10.0f32], [10.0f32, 0.0f32, 10.0f32], [0.0f32, 0.0f32, 12.0f32], [-10.0f32, 0.0f32, 10.0f32], [-2.0f32, 0.0f32, 18.0f32], [0.0f32, 0.0f32, 20.0f32]]
+}
+
+test "provinces that do not touch are left out, and with the last one the end" {
+    let points: Vec<[f32; 3]> = []
+    way_points<NoArrow>([4, 8, 6], 1000.0f32, false, { at => place_in([[0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], [20.0f32, 0.0f32, 0.0f32]], at)? }, { _, last => if last == 8 { .Some(.None) } else { .None } }, mut points)?
+    assert points == [[-2.5f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+}
+
+test "an arrow follows the curve between the outermost points" {
+    let out: Vec<[i64; 2]> = []
+    let points: Vec<[f32; 3]> = [[0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], [20.0f32, 0.0f32, 0.0f32], [30.0f32, 0.0f32, 0.0f32]]
+    spline_points(mut points, content.raids.PathArrowDefines { subdivisions: 2, sharp_turn_smoothness: 0.0f32, use_midpoints: false }, 0.0f32, mut out)
+    assert out == [[0, 0], [1_000_000, 0], [1_500_000, 0], [3_000_000, 0]]
+}
+
+test "a raid is looked up at its hour, and so is how long that holds" {
+    let track = RaidTrack { key: 1, looks: [], moves: [] }
+    let own = look_of(3, 9, 0, 2)
+    track.take(100, own, .None)
+    track.take(110, own, .None)
+    track.take(120, RaidLook { phase: 4, ..own }, .Some(RaidMove { travelled: 1, ..RaidMove {} }))
+    track.take(121, RaidLook { phase: 4, ..own }, .Some(RaidMove { travelled: 2, ..RaidMove {} }))
+    track.looks.push((130, RaidLook { is_there: false, ..own }))
+    assert track.looks.len() == 3 && track.moves.len() == 2
+    let around = Stretch { first: 0, last: 1000 }
+    assert track.look(99, mut around) is .None && around == Stretch { first: 0, last: 99 }
+    around = Stretch { first: 0, last: 1000 }
+    assert track.look(119, mut around) == .Some(own) && around == Stretch { first: 100, last: 119 }
+    around = Stretch { first: 0, last: 1000 }
+    assert track.look(129, mut around) is .Some(late) && late.phase == 4 && track.moving(129, mut around) is .Some(way) && way.travelled == 2 && around == Stretch { first: 121, last: 129 }
+    around = Stretch { first: 0, last: 1000 }
+    assert track.look(130, mut around) is .None && around == Stretch { first: 130, last: 1000 }
+}
+
+test "a launched raid loses its move when the arrow ends, even across stretches" {
+    let look = look_of(3, 9, 0, LAUNCHED)
+    let step = RaidMove { travelled: 7, ..RaidMove {} }
+    let whole = RaidMemory.nothing()
+    let pieces = RaidMemory.nothing()
+    for first in [120i32, 121] {
+        let track = RaidTrack { key: 9, looks: [], moves: [] }
+        if first == 120 { track.take(120, look, .Some(step)) }
+        track.take(121, look, .None)
+        track.take(122, look, .None)
+        track.take(123, look, .Some(step))
+        let run = RunRaids { run: 5, first, last: 123, raids: [track], faults: [] }
+        if first == 120 { whole.runs.push(run) } else { pieces.runs.push(run) }
+    }
+    assert whole.compared_at(pieces, record.file.RunHour { run: 5, hour: 121 }) is .None
+    let merged = RaidMemory.nothing()
+    merged.take_in(whole, RaidMemory.nothing())
+    let track: view RaidTrack = merged.runs[0].raids[0]
+    assert track.moves.len() == 3
+    let around = Stretch { first: 120, last: 123 }
+    assert track.moving(120, mut around) == .Some(step) && around.last == 120
+    around = Stretch { first: 120, last: 123 }
+    assert track.moving(122, mut around) is .None && around == Stretch { first: 121, last: 122 }
+    around = Stretch { first: 120, last: 123 }
+    assert track.moving(123, mut around) == .Some(step) && around.first == 123
+
+    // At the start of an independent stretch a missing move has no earlier value to end.
+    let left = RaidMemory.of_quiet_hours(5, 120, 120)
+    left.runs[0].raids.push(RaidTrack { key: 9, looks: [(120, look)], moves: [(120, .Some(step))] })
+    for backwards in [false, true] {
+        let joined = RaidMemory.nothing()
+        if backwards { joined.take_in(pieces, RaidMemory.nothing()) }
+        joined.take_in(left, RaidMemory.nothing())
+        if !backwards { joined.take_in(pieces, RaidMemory.nothing()) }
+        assert whole.compared(joined).1 is .None
+        around = Stretch { first: 120, last: 123 }
+        assert joined.runs[0].raids[0].moving(122, mut around) is .None && around == Stretch { first: 121, last: 122 }
+    }
+    left.take_in(RaidMemory.of_quiet_hours(5, 121, 122), RaidMemory.nothing())
+    around = Stretch { first: 120, last: 122 }
+    assert left.runs[0].raids[0].moving(121, mut around) is .None && around.first == 121
+}
+
+test "a province shows the raid that is aimed at the viewer before his own, and none that is closed to him" {
+    let (raids, memory) = (bare_raids(), RaidMemory.nothing())
+    memory.words.push("why")
+    let out = RaidIcons.nothing()
+    out.seen = [
+        SeenRaid { place: 0, key: 1u64 << 32, is_ours: true, look: look_of(5, 9, 0, 2) }
+        SeenRaid { place: 1, key: 2u64 << 32, is_ours: false, look: look_of(7, 9, 4, 4) }
+        SeenRaid { place: 2, key: 3u64 << 32, is_ours: false, look: look_of(6, 9, 5, 4) }
+        SeenRaid { place: 3, key: 4u64 << 32, is_ours: true, look: RaidLook { category: .No, ..look_of(5, 11, 1, 2) } }
+        SeenRaid { place: 4, key: 5u64 << 32, is_ours: true, look: RaidLook { category: .Unknown, category_why: 1, ..look_of(5, 12, 2, 2) } }
+        // Nobody heard of this one, and it has no icon: neither its own nor that of a raid.
+        SeenRaid { place: 5, key: 6u64 << 32, is_ours: false, look: RaidLook { is_detected: false, ..look_of(6, 13, 5, 4) } }
+        SeenRaid { place: 6, key: 7u64 << 32, is_ours: true, look: RaidLook { uncertain: 0, kind: NOWHERE, ..look_of(5, 14, 3, 2) } }
+    ]
+    out.put_raids(raids, memory, 5)
+    assert out.icons.len() == 1 && out.icons[0].group == 9 && out.icons[0].frame == 4 && out.icons[0].subject == .Raid { id: 3, reference_type: 0, is_incoming: true }
+    assert out.counts.incoming == 1 && out.counts.own == 0 && out.counts.withheld == 2 && out.counts.filtered == 0
+    assert out.reasons.get_cloned("why") == .Some(1) && out.reasons.get_cloned("own raid type twice cannot be used: it is declared more than once") == .Some(1)
+    // A raid that is there keeps an offer away, also where its own icon is missing.
+    let offers = RaidOffers.nothing()
+    for province in [8u32, 9, 11, 13] { offers.provinces.push(ProvinceOffer { province, anchor: province, ..offer_at(0, 0) }) }
+    out.put_offers(raids, offers)
+    assert [icon.group for icon in out.icons] == [8, 9, 13] && out.counts.offers == 2 && out.counts.unverified == 2 && out.icons[0].subject == .Offer(8) && !out.icons[0].is_enabled
+}
+
+test "a raid that is over shows to those who hear how it ended" {
+    let (raids, memory) = (bare_raids(), RaidMemory.nothing())
+    memory.lists.push([4, 5])
+    let over = RaidLook { told_to: 1, outcome: 3, ..look_of(7, 9, 0, 5) }
+    for (look, frame) in [(over, 5u32), (RaidLook { owner: 5, ..over }, 3), (RaidLook { told_to: 0, ..over }, 0), (RaidLook { outcome: 5, ..over }, 0)] {
+        let out = RaidIcons.nothing()
+        out.seen.push(SeenRaid { place: 0, key: 1, is_ours: look.owner == 5, look })
+        out.put_raids(raids, memory, 5)
+        assert if frame == 0 { out.icons.is_empty() } else { out.icons.len() == 1 && out.icons[0].frame == frame }
+    }
+}
+
+test "what the card of a hit is about" {
+    let offers = RaidOffers.of(NINE, [(OfferPlace { group: 7, icon: 9 }, [OfferTarget { scope: bare_scope(), kinds: [4, 5] }])])
+    let details = RaidDetails { number: 1, province: 9, group: 7, at: record.file.RunHour { run: 0, hour: 5 }, header: .Ok(""), entries: [RaidDetail { scope: bare_scope(), name: .Ok(""), kinds: .Ok([]) }] }
+    let hit = RaidHit { part: .Icon(.Offer(7)), province: 9, rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], layer: 1, is_supported: true }
+    assert RaidAsk.of(hit, offers, .Some(NINE), .None) is .Some(.Offers(targets)) && targets.len() == 1 && targets[0].kinds == [4, 5]
+    assert RaidAsk.of(RaidHit { part: .Icon(.Offer(1)), ..hit }, offers, .Some(NINE), .None) is .None && RaidAsk.of(RaidHit { is_supported: false, ..hit }, offers, .Some(NINE), .None) is .None
+    let button = RaidHit { part: .Kind { entry: 0, kind: 5 }, ..hit }
+    assert RaidAsk.of(button, offers, .Some(NINE), .Some(details)) is .Some(.Kind(target)) && target.kinds == [5]
+    // Neither has a card in the hour behind it, nor while nobody knows who looks.
+    let later = OffersFor { at: record.file.RunHour { run: 0, hour: 6 }, ..NINE }
+    for whose in [Option<OffersFor>.Some(later), .None] { assert RaidAsk.of(hit, offers, whose, .None) is .None && RaidAsk.of(button, offers, whose, .Some(details)) is .None }
+    // A list that has gone, or that of another place, has no card.
+    assert RaidAsk.of(button, offers, .Some(NINE), .None) is .None && RaidAsk.of(RaidHit { province: 8, ..button }, offers, .Some(NINE), .Some(details)) is .None && RaidAsk.of(RaidHit { part: .Kind { entry: 1, kind: 5 }, ..button }, offers, .Some(NINE), .Some(details)) is .None
+}
+
+test "of the raids only the hours that nobody knows yet are asked for, from the shown one on" {
+    let memory = RaidMemory.nothing()
+    let shown = record.file.RunHour { run: 5, hour: 250 }
+    assert memory.lacks(shown, 250) == .Some(RaidGap { run: 5, first: 250, last: 250 }) && memory.lacks(shown, 300) == .Some(RaidGap { run: 5, first: 250, last: 300 })
+    memory.runs.push(RunRaids { run: 5, first: 250, last: 260, raids: [], faults: [] })
+    assert memory.knows(shown) && memory.lacks(shown, 260) is .None && memory.lacks(shown, 300) == .Some(RaidGap { run: 5, first: 261, last: 300 })
+    // Another run has the same hours, and what lies before goes up to what is known.
+    let (other, before) = (record.file.RunHour { run: 4, hour: 250 }, record.file.RunHour { run: 5, hour: 201 })
+    assert memory.lacks(other, 250) == .Some(RaidGap { run: 4, first: 250, last: 250 }) && memory.lacks(before, 300) == .Some(RaidGap { run: 5, first: 201, last: 249 })
+    memory.runs.push(RunRaids { run: 5, first: 201, last: 249, raids: [], faults: [] })
+    assert memory.lacks(before, 260) is .None && memory.lacks(before, 300) == .Some(RaidGap { run: 5, first: 261, last: 300 })
+}
+
+test "the raids of the last known hour stand in for those of one that nobody knows" {
+    let memory = RaidMemory.of_quiet_hours(5, 250, 260)
+    let (known, unknown) = (record.file.RunHour { run: 5, hour: 255 }, record.file.RunHour { run: 5, hour: 290 })
+    assert memory.shown_at(known, .None) == .Some(known) && memory.shown_at(unknown, .Some(known)) == .Some(known)
+    // Another recording came in between, or nobody has shown any yet.
+    assert memory.shown_at(unknown, .None) is .None && memory.shown_at(unknown, .Some(record.file.RunHour { run: 4, hour: 255 })) is .None
+    let made = RaidIcons { waits: true, ..RaidIcons.nothing() }
+    assert made.warnings() == ["Raid icons for this hour and viewing country are still being built; none are drawn yet."]
+    // Offers alone are missing: while time plays nobody works them out.
+    made.is_known = true
+    assert made.warnings() == ["The raids that could be started at this hour are still being worked out; those under way are drawn."]
+    made.is_known = false
+    made.lags = true
+    assert made.warnings() == ["Raid icons for this hour are still being built; those of an hour before are drawn."]
+}
+
+/// A raid that is there from `first` on, with a reason of its own at the place `why` of the words, and gone at `gone`.
+priv fn a_stretch(first: i32, last: i32, begins: i32, gone: i32, why: u32) -> RunRaids {
+    let look = RaidLook { is_there: true, owner: 1, has_owner: true, ordinal: 0, phase: PREPARED, outcome: 0, is_detected: false, told_to: 0, arrow_why: why }
+    let track = RaidTrack { key: 9, looks: [(std.num.max(first, begins), look)], moves: [] }
+    if gone <= last { track.looks.push((gone, RaidLook { is_there: false, ..look })) }
+    RunRaids { run: 5, first, last, raids: [track], faults: [] }
+}
+test "raids that were worked out in another order say the same, and one that says something else is found" {
+    let whole = RaidMemory.nothing()
+    whole.words = ["", "no way"]
+    whole.runs.push(a_stretch(100, 300, 120, 280, 1))
+    let pieces = RaidMemory.nothing()
+    // Its words have other places, and the shown hour came first.
+    pieces.words = ["", "something", "no way"]
+    pieces.runs.push(a_stretch(250, 300, 120, 280, 2))
+    pieces.runs.push(a_stretch(100, 249, 120, 280, 2))
+    assert pieces.compared(whole).1 is .None && whole.compared(pieces).1 is .None
+    pieces.runs[1].raids[0].looks[0].1.arrow_why = 1
+    assert pieces.compared(whole).1 == .Some("run 5, hour 120: raid 9 looks otherwise")
+    pieces.runs[1] = a_stretch(100, 248, 120, 280, 2)
+    assert whole.compared(pieces).1 is .Some(_) && pieces.compared(whole).1 is .Some(_)
+}
+
+test "every thread gets a stretch of what is missing, over holes and as far apart as time plays" {
+    let memory = RaidMemory.nothing()
+    let from = RaidGap { run: 5, first: 100, last: 1_000 }
+    assert [(own.first, own.last) for own in memory.stretches(from, 1_000, 3, 0)] == [(100, 195), (196, 291), (292, 387)]
+    assert [(own.first, own.last) for own in memory.stretches(from, 1_000, 3, 300)] == [(100, 195), (400, 495), (700, 795)]
+    // The first hole is small, and behind it lies more that nobody knows.
+    memory.runs.push(RunRaids { run: 5, first: 110, last: 200, raids: [], faults: [] })
+    memory.runs.push(RunRaids { run: 5, first: 220, last: 300, raids: [], faults: [] })
+    let .Some(hole) = memory.lacks(record.file.RunHour { run: 5, hour: 100 }, 1_000) else { return assert false }
+    assert hole.last == 109 && [(own.first, own.last) for own in memory.stretches(hole, 1_000, 4, 0)] == [(100, 109), (201, 219), (301, 396), (397, 492)]
+    // Never beyond what was asked for, nor what is known.
+    assert [(own.first, own.last) for own in memory.stretches(hole, 210, 4, 0)] == [(100, 109), (201, 210)] && memory.stretches(RaidGap { first: 110, last: 200, ..hole }, 200, 4, 0).is_empty()
+}
+
+test "stretches that were worked out side by side say what each said by itself" {
+    let memory = RaidMemory.nothing()
+    let _ = memory.word("known")
+    let begun = memory.clone()
+    let (one, other) = (memory.clone(), memory.clone())
+    let (_, why, far) = (one.word("first"), one.word("no way"), other.word("no way"))
+    let told = other.list([7, 9])
+    one.runs.push(a_stretch(100, 195, 120, 400, why))
+    other.runs.push(a_stretch(196, 300, 120, 280, far))
+    other.runs[0].raids[0].looks[0].1.told_to = told
+    memory.take_in(one, begun)
+    memory.take_in(other, begun)
+    assert memory.lacks(record.file.RunHour { run: 5, hour: 100 }, 300) is .None && memory.words == ["", "known", "first", "no way"]
+    for hour in 100i32..=300 {
+        let at = record.file.RunHour { run: 5, hour }
+        assert memory.compared_at(if hour < 196 { one } else { other }, at) is .None
+    }
+    // Both are one stretch now, of which the second half says something else.
+    assert memory.runs.len() == 1 && memory.lists[memory.runs[0].raids[0].looks[1].1.told_to.to_u64()] == [7, 9]
+}
+
+test "a run that was played through is one stretch, in whatever order its hours were worked out, and says what a walk through it says" {
+    let whole = RaidMemory.nothing()
+    whole.runs.push(a_stretch(0, 96_000, 5_000, 91_000, 0))
+    let memory = RaidMemory.nothing()
+    let begun = memory.begun()
+    // Every other hundred hours first, then those between them, from the end on.
+    let firsts: Vec<i32> = [at * 200 for at in 0i32..480]
+    for at in 0i32..480 { firsts.push((479 - at) * 200 + 100) }
+    for at in 0..firsts.len() {
+        let (first, last) = (firsts[at], firsts[at] + 99)
+        let piece = begun.clone()
+        piece.runs.push(if last < 5_000 || first > 91_000 { RunRaids { run: 5, first, last, raids: [], faults: [RaidFault { hour: first, icons: 0, arrows: 0 }] } } else { a_stretch(first, last, 5_000, 91_000, 0) })
+        memory.take_in(piece, begun)
+        // Pieces that nobody has joined yet are those with a hole before them.
+        assert memory.runs.len() == (if at < 480 { at + 1 } else { 960 - at })
+    }
+    assert memory.runs.len() == 1 && memory.runs[0].first == 0 && memory.runs[0].last == 95_999 && memory.runs[0].raids.len() == 1 && memory.runs[0].raids[0].looks.len() == 2
+    for hour in [0i32, 4_999, 5_000, 50_000, 90_999, 91_000, 95_999] { assert memory.compared_at(whole, record.file.RunHour { run: 5, hour }) is .None }
+    // A reason that a piece no longer tells ends with it.
+    let joined = begun.clone()
+    joined.words.push("why")
+    let (one, other) = (joined.clone(), joined.clone())
+    one.runs.push(RunRaids { run: 6, first: 0, last: 9, raids: [], faults: [RaidFault { hour: 0, icons: 0, arrows: 1 }] })
+    other.runs.push(RunRaids { run: 6, first: 10, last: 19, raids: [], faults: [] })
+    joined.take_in(one, joined.begun())
+    joined.take_in(other, joined.begun())
+    let around = Stretch { first: 0, last: 19 }
+    assert joined.runs.len() == 1 && joined.runs[0].fault_at(9, mut around).arrows == 1 && joined.runs[0].fault_at(10, mut around).arrows == 0
+}

@@ -9,6 +9,10 @@
 !define BP_LEGACY_TAURI_REG_KEY "Software\BattlePlan\BattlePlan"
 !define BP_USERCHOICE_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\${BP_FILE_EXT}\UserChoice"
 
+!define BP_SAID_RUNNING "is running. Setup closes it to continue."
+!define BP_SAID_BUSY "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so setup stopped. Run it again once ${BP_RECORDER_NAME} is idle."
+!define BP_SAID_IN_USE "is still in use, so setup stopped. Close BattlePlan and run setup again."
+
 Var BpGuardHandle
 Var BpClosing
 Var BpMyPid
@@ -19,9 +23,6 @@ Var BpRecorderClosed
 Var BpReplayClosed
 Var BpReplayWasLegacy
 Var BpLegacyInstallDir
-Var BpBackupDir
-Var BpBackedUp
-Var BpRestoreFailures
 Var BpMigratedProgId
 Var BpFoundOwnedProc
 Var BpPipeStatus
@@ -33,32 +34,6 @@ Var BpCheckTarget3
 Var BpCheckTarget4
 Var BpLinkTarget
 Var BpUnMigratedProgId
-
-!macro BP_TAKE_GUARD
-  ${If} $BpGuardHandle == ""
-    System::Call 'kernel32::CreateMutexW(p 0, i 1, w "${BP_SETUP_MUTEX}") p .r0 ?e'
-    Pop $1
-    ${If} $0 P= 0
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't claim BattlePlan's install (error $1), so it stopped." /SD IDOK
-      SetErrorLevel 1603
-      Abort
-    ${EndIf}
-    ${If} $1 = 183
-      System::Call 'kernel32::CloseHandle(p r0)'
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Another BattlePlan setup is running. Let it finish, then run this one again." /SD IDOK
-      SetErrorLevel 1603
-      Abort
-    ${EndIf}
-    StrCpy $BpGuardHandle $0
-  ${EndIf}
-!macroend
-
-!macro BP_RELEASE_GUARD
-  ${If} $BpGuardHandle != ""
-    System::Call 'kernel32::CloseHandle(p $BpGuardHandle)'
-    StrCpy $BpGuardHandle ""
-  ${EndIf}
-!macroend
 
 !macro BP_INIT_IDENTITY
   System::Call 'kernel32::GetCurrentProcessId() i .r0'
@@ -291,7 +266,7 @@ Function ${un}BpWaitFileWritable
       Sleep 250
       IntOp $2 $2 + 1
       ${If} $2 > 80
-        MessageBox MB_ICONEXCLAMATION|MB_OK "$0 is still in use, so setup stopped. Close BattlePlan and run setup again." /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "$0 ${BP_SAID_IN_USE}" /SD IDOK
         SetErrorLevel 1603
         Abort
       ${EndIf}
@@ -339,7 +314,7 @@ FunctionEnd
     !endif
     ${If} $BpPassiveMode <> 1
     ${AndIfNot} ${Silent}
-      MessageBox MB_ICONINFORMATION|MB_OKCANCEL "${name} is running. Setup closes it to continue." /SD IDOK IDOK +3
+      MessageBox MB_ICONINFORMATION|MB_OKCANCEL "${name} ${BP_SAID_RUNNING}" /SD IDOK IDOK +3
       SetErrorLevel 1602
       Abort
     ${EndIf}
@@ -382,79 +357,36 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro BP_STOP_SESSIONS
+!macro BP_STOP_SESSIONS again
   ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
-    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all --keep'
+    nsExec::Exec /TIMEOUT=120000 '"$INSTDIR\${BP_CLI_EXE}" session stop --all --keep'
     Pop $0
-  ${EndIf}
-!macroend
-
-!macro BP_WAIT_INSTALLED_FILES un dir
-  Push "${dir}\${BP_APP_EXE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_RECORDER_EXE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_CLI_EXE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_COLLECTOR_DLL}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_DXC_DLL}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_DXIL_DLL}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_LICENSE_FILE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_NOTICES_FILE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_UNINSTALL_EXE}"
-  Call ${un}BpWaitFileWritable
-  Push "${dir}\${BP_LEGACY_APP_EXE}"
-  Call ${un}BpWaitFileWritable
-!macroend
-
-!macro BP_BACKUP_FILE name
-  ${If} ${FileExists} "$INSTDIR\${name}"
-    ClearErrors
-    CopyFiles /SILENT "$INSTDIR\${name}" "$BpBackupDir\${name}"
-    ${If} ${Errors}
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't back up ${name}, so it stopped before replacing any files." /SD IDOK
+    ${If} $0 == "timeout"
+      !insertmacro BP_LOG "BattlePlan sessions didn't close in time. Close them and run ${again} again."
+      MessageBox MB_ICONEXCLAMATION|MB_OK "BattlePlan sessions didn't close in time. Close them and run ${again} again." /SD IDOK
       SetErrorLevel 1603
       Abort
     ${EndIf}
   ${EndIf}
 !macroend
 
-!macro BP_RESTORE_FILE name
-  ClearErrors
-  ${If} ${FileExists} "$BpBackupDir\${name}"
-    CopyFiles /SILENT "$BpBackupDir\${name}" "$INSTDIR\${name}"
-  !if "${name}" != "${BP_LEGACY_APP_EXE}"
-  ${Else}
-    Delete "$INSTDIR\${name}"
-  !endif
-  ${EndIf}
-  ${If} ${Errors}
-    StrCpy $BpRestoreFailures "$BpRestoreFailures ${name}"
-  ${EndIf}
+!macro BP_WAIT_FILE name
+  Push "${BP_WAIT_DIR}\${name}"
+  Call ${BP_WAIT_PREFIX}BpWaitFileWritable
 !macroend
 
-!macro BP_CLEANUP_BACKUP
-  ${If} $BpBackupDir != ""
-  ${AndIf} $BpRestoreFailures == ""
-    Delete "$BpBackupDir\${BP_APP_EXE}"
-    Delete "$BpBackupDir\${BP_RECORDER_EXE}"
-    Delete "$BpBackupDir\${BP_CLI_EXE}"
-    Delete "$BpBackupDir\${BP_COLLECTOR_DLL}"
-    Delete "$BpBackupDir\${BP_DXC_DLL}"
-    Delete "$BpBackupDir\${BP_DXIL_DLL}"
-    Delete "$BpBackupDir\${BP_LICENSE_FILE}"
-    Delete "$BpBackupDir\${BP_NOTICES_FILE}"
-    Delete "$BpBackupDir\${BP_UNINSTALL_EXE}"
-    Delete "$BpBackupDir\${BP_LEGACY_APP_EXE}"
-    RMDir "$BpBackupDir"
-    StrCpy $BpBackupDir ""
-  ${EndIf}
+!macro BP_WAIT_INSTALLED_FILES un dir
+  !define BP_WAIT_PREFIX "${un}"
+  !define BP_WAIT_DIR "${dir}"
+  !insertmacro BP_EACH_SHIPPED BP_WAIT_FILE
+  !insertmacro BP_WAIT_FILE "${BP_UNINSTALL_EXE}"
+  !insertmacro BP_WAIT_FILE "${BP_LEGACY_APP_EXE}"
+  !insertmacro BP_WAIT_FILE "WebView2Loader.dll"
+  !undef BP_WAIT_DIR
+  !undef BP_WAIT_PREFIX
 !macroend
+
+!include "${__FILEDIR__}\setup_recovery.nsh"
 
 !macro BP_DETECT_LEGACY_INSTALL
   StrCpy $BpLegacyInstallDir ""
@@ -481,6 +413,10 @@ FunctionEnd
     ${AndIf} ${FileExists} "${BP_LEGACY_TAURI_INSTALL_DIR}\${BP_LEGACY_APP_EXE}"
       StrCpy $BpLegacyInstallDir "${BP_LEGACY_TAURI_INSTALL_DIR}"
     ${EndIf}
+  ${EndIf}
+  StrCpy $BpOlderDir "${BP_LEGACY_TAURI_INSTALL_DIR}"
+  ${If} $BpLegacyInstallDir != ""
+    StrCpy $BpOlderDir $BpLegacyInstallDir
   ${EndIf}
 !macroend
 
@@ -704,6 +640,7 @@ FunctionEnd
   Delete "${dir}\${BP_NOTICES_FILE}"
   Delete "${dir}\${BP_UNINSTALL_EXE}"
   Delete "${dir}\viewer.exe"
+  Delete "${dir}\WebView2Loader.dll"
   Delete "${dir}\LICENSES\DirectXShaderCompiler-LICENSE-LLVM.txt"
   Delete "${dir}\LICENSES\DirectXShaderCompiler-LICENSE-MIT.txt"
   Delete "${dir}\LICENSES\DirectXShaderCompiler-LICENSE-MS.txt"
@@ -739,6 +676,7 @@ FunctionEnd
 !macroend
 
 !macro BP_HOOK_INIT
+  StrCpy $BpAppKey "${BP_UNINST_KEY}"
   StrCpy $BpGuardHandle ""
   StrCpy $BpClosing 0
   StrCpy $BpMySidBuf ""
@@ -746,21 +684,20 @@ FunctionEnd
   StrCpy $BpRecorderClosed 0
   StrCpy $BpReplayClosed 0
   StrCpy $BpReplayWasLegacy 0
-  StrCpy $BpBackupDir ""
-  StrCpy $BpBackedUp 0
-  StrCpy $BpRestoreFailures ""
   !insertmacro BP_DETECT_LEGACY_INSTALL
   Call BpReadShortcuts
 !macroend
 
 !macro BP_HOOK_ABORT
-  !insertmacro BP_CLEANUP_BACKUP
+  !insertmacro BP_CANCEL_TRANSACTION
+  !insertmacro BP_DISCARD_STAGE
   !insertmacro BP_RELEASE_GUARD
   !insertmacro BP_FREE_IDENTITY
 !macroend
 
 !macro BP_HOOK_PREINSTALL
   !insertmacro BP_TAKE_GUARD
+  Call BpRepairRegistration
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
 
@@ -768,9 +705,9 @@ FunctionEnd
   ${If} $BpLegacyInstallDir != ""
     StrCpy $0 "$BpLegacyInstallDir\${BP_RECORDER_EXE}"
   ${EndIf}
-  !insertmacro BP_CLOSE_OWNED "" "recorder" "${BP_RECORDER_NAME}" "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so setup stopped. Run it again once ${BP_RECORDER_NAME} is idle." $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "$0" "" ""
+  !insertmacro BP_CLOSE_OWNED "" "recorder" "${BP_RECORDER_NAME}" "${BP_SAID_BUSY}" $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "$0" "" ""
 
-  !insertmacro BP_STOP_SESSIONS
+  !insertmacro BP_STOP_SESSIONS setup
   StrCpy $0 ""
   StrCpy $1 ""
   ${If} $BpLegacyInstallDir != ""
@@ -785,31 +722,11 @@ FunctionEnd
     !insertmacro BP_WAIT_INSTALLED_FILES "" "$BpLegacyInstallDir"
   ${EndIf}
 
-  CreateDirectory "$INSTDIR"
-  System::Call 'kernel32::GetTickCount() i .r0'
-  StrCpy $0 "$INSTDIR\recovery-$BpMyPid-$0"
-  System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i .r1'
-  ${If} $1 = 0
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't create a backup folder in $INSTDIR, so it stopped before replacing any files." /SD IDOK
-    SetErrorLevel 1603
-    Abort
-  ${EndIf}
-  StrCpy $BpBackupDir $0
-  !insertmacro BP_BACKUP_FILE "${BP_APP_EXE}"
-  !insertmacro BP_BACKUP_FILE "${BP_RECORDER_EXE}"
-  !insertmacro BP_BACKUP_FILE "${BP_CLI_EXE}"
-  !insertmacro BP_BACKUP_FILE "${BP_COLLECTOR_DLL}"
-  !insertmacro BP_BACKUP_FILE "${BP_DXC_DLL}"
-  !insertmacro BP_BACKUP_FILE "${BP_DXIL_DLL}"
-  !insertmacro BP_BACKUP_FILE "${BP_LICENSE_FILE}"
-  !insertmacro BP_BACKUP_FILE "${BP_NOTICES_FILE}"
-  !insertmacro BP_BACKUP_FILE "${BP_UNINSTALL_EXE}"
-  !insertmacro BP_BACKUP_FILE "${BP_LEGACY_APP_EXE}"
-  StrCpy $BpBackedUp 1
+  !insertmacro BP_BEGIN_STAGE
 !macroend
 
 !macro BP_HOOK_POSTINSTALL
-  !insertmacro BP_CLEANUP_BACKUP
+  !insertmacro BP_DROP_FOLDERS recovery
 
   !insertmacro BP_SHORTCUTS apply
 
@@ -853,30 +770,17 @@ FunctionEnd
 !macroend
 
 !macro BP_HOOK_INSTFAILED
-  ${If} $BpClosing == 1
-  ${AndIf} $BpBackedUp == 1
-  ${AndIf} $BpBackupDir != ""
-  ${AndIf} $BpInstalled <> 1
-    !insertmacro BP_RESTORE_FILE "${BP_APP_EXE}"
-    !insertmacro BP_RESTORE_FILE "${BP_RECORDER_EXE}"
-    !insertmacro BP_RESTORE_FILE "${BP_CLI_EXE}"
-    !insertmacro BP_RESTORE_FILE "${BP_COLLECTOR_DLL}"
-    !insertmacro BP_RESTORE_FILE "${BP_DXC_DLL}"
-    !insertmacro BP_RESTORE_FILE "${BP_DXIL_DLL}"
-    !insertmacro BP_RESTORE_FILE "${BP_LICENSE_FILE}"
-    !insertmacro BP_RESTORE_FILE "${BP_NOTICES_FILE}"
-    !insertmacro BP_RESTORE_FILE "${BP_UNINSTALL_EXE}"
-    !insertmacro BP_RESTORE_FILE "${BP_LEGACY_APP_EXE}"
+  !insertmacro BP_CANCEL_TRANSACTION
+  ${If} $BpStage != ""
+    !insertmacro BP_FIND_WHY
+    !insertmacro BP_LOG "$BpWhy"
+    SetOutPath "$INSTDIR"
+    !insertmacro BP_DISCARD_STAGE
   ${EndIf}
-  !insertmacro BP_CLEANUP_BACKUP
   !insertmacro BP_RELEASE_GUARD
   !insertmacro BP_FREE_IDENTITY
 
-  ${If} $BpRestoreFailures != ""
-    DetailPrint "Setup couldn't roll back$BpRestoreFailures. Backup folder: $BpBackupDir"
-    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't roll back$BpRestoreFailures. Close programs using these files and run setup again before opening BattlePlan. Setup kept the backup folder at $BpBackupDir" /SD IDOK
-    SetErrorLevel 1603
-  ${ElseIf} $BpClosing == 1
+  ${If} $BpClosing == 1
     StrCpy $0 "$INSTDIR"
     ${If} $BpLegacyInstallDir != ""
     ${AndIfNot} ${FileExists} "$INSTDIR\${BP_RECORDER_EXE}"
@@ -905,6 +809,7 @@ FunctionEnd
 !macroend
 
 !macro BP_HOOK_UN_INIT
+  StrCpy $BpAppKey "${BP_UNINST_KEY}"
   StrCpy $BpGuardHandle ""
   StrCpy $BpClosing 0
   StrCpy $BpMySidBuf ""
@@ -915,12 +820,13 @@ FunctionEnd
 
 !macro BP_HOOK_PREUNINSTALL
   !insertmacro BP_TAKE_GUARD
+  Call un.BpRepairRegistration
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
 
   !insertmacro BP_CLOSE_OWNED "un." "recorder" "${BP_RECORDER_NAME}" "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so uninstall stopped. Run it again once ${BP_RECORDER_NAME} is idle." $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "" "" ""
 
-  !insertmacro BP_STOP_SESSIONS
+  !insertmacro BP_STOP_SESSIONS uninstall
   !insertmacro BP_CLOSE_OWNED "un." "dashboard" "${BP_APP_NAME}" "${BP_APP_NAME} has unsaved changes, so uninstall stopped. Save or discard them in ${BP_APP_NAME}, then run uninstall again." $BpReplayClosed "" "$INSTDIR\${BP_APP_EXE}" "" "" ""
 
   !insertmacro BP_WAIT_INSTALLED_FILES "un." "$INSTDIR"

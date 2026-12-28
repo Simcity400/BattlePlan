@@ -1,0 +1,90 @@
+/// A signed whole number of 128 bits with the answers of Rust's `i128`.
+namespace game.number
+
+/// Two's complement. Compare with `Wide.cmp` or `==`; there are no operators for it.
+@derive(Copy, Eq)
+pub struct Wide { priv bits: uint.U128 }
+
+pub const Wide.ZERO: Wide = Wide { bits: uint.U128.ZERO }
+
+@inline
+pub fn Wide.from_i64(x: i64) -> Wide { Wide { bits: uint.U128.from_halves((x >> 63).to_u64(), x.to_u64()) } }
+pub fn Wide.from_u64(x: u64) -> Wide { Wide { bits: uint.U128.from_u64(x) } }
+/// The low half, as `as i64` takes it.
+@inline
+pub fn Wide.to_i64_wrapping(x: Wide) -> i64 { x.bits.low_u64().to_i64() }
+pub fn Wide.to_i64(x: Wide) -> i64 fails { std.Overflow } {
+    let low = x.to_i64_wrapping()
+    if Wide.from_i64(low) != x { fail std.Overflow {} }
+    low
+}
+@inline
+pub fn Wide.is_negative(x: Wide) -> bool { x.bits.high_u64() >> 63 != 0 }
+priv fn Wide.magnitude(x: Wide) -> uint.U128 { if x.is_negative() { x.bits.wrapping_neg() } else { x.bits } }
+priv fn signed(negative: bool, magnitude: uint.U128) -> Wide fails { std.Overflow } {
+    let x = Wide { bits: if negative { magnitude.wrapping_neg() } else { magnitude } }
+    if !magnitude.is_zero() && x.is_negative() != negative { fail std.Overflow {} }
+    x
+}
+
+pub fn Wide.cmp(a: Wide, b: Wide) -> Ordering {
+    if a.is_negative() != b.is_negative() { return if a.is_negative() { .Less } else { .Greater } }
+    a.bits.cmp(b.bits)
+}
+
+@inline
+pub fn Wide.wrapping_add(a: Wide, b: Wide) -> Wide { Wide { bits: a.bits.wrapping_add(b.bits) } }
+@inline
+pub fn Wide.wrapping_sub(a: Wide, b: Wide) -> Wide { Wide { bits: a.bits.wrapping_sub(b.bits) } }
+@inline
+pub fn Wide.wrapping_mul(a: Wide, b: Wide) -> Wide { Wide { bits: a.bits.wrapping_mul(b.bits) } }
+
+@inline
+pub fn Wide.checked_add(a: Wide, b: Wide) -> Wide fails { std.Overflow } {
+    let sum = a.wrapping_add(b)
+    if a.is_negative() == b.is_negative() && sum.is_negative() != a.is_negative() { fail std.Overflow {} }
+    sum
+}
+@inline
+pub fn Wide.checked_sub(a: Wide, b: Wide) -> Wide fails { std.Overflow } {
+    let left = a.wrapping_sub(b)
+    if a.is_negative() != b.is_negative() && left.is_negative() != a.is_negative() { fail std.Overflow {} }
+    left
+}
+pub fn Wide.checked_mul(a: Wide, b: Wide) -> Wide fails { std.Overflow } {
+    signed(a.is_negative() != b.is_negative(), a.magnitude().checked_mul(b.magnitude())?)?
+}
+/// Rounds toward zero, like `/`. A zero divisor fails too, as `checked_div` does.
+pub fn Wide.checked_div(a: Wide, b: Wide) -> Wide fails { std.Overflow } {
+    let quotient = a.magnitude().div(b.magnitude()) catch { std.DivByZero {} => fail std.Overflow {} }
+    signed(a.is_negative() != b.is_negative(), quotient)?
+}
+/// Has the sign of `a`, like `%`.
+pub fn Wide.checked_rem(a: Wide, b: Wide) -> Wide fails { std.Overflow } {
+    let quotient = a.checked_div(b)?
+    a.wrapping_sub(quotient.wrapping_mul(b))
+}
+/// Keeps the sign, like `>>`.
+pub fn Wide.shr(x: Wide, count: u64) -> Wide requires count < 128 {
+    if x.is_negative() { Wide { bits: x.bits.bit_not().shr(count).bit_not() } } else { Wide { bits: x.bits.shr(count) } }
+}
+
+pub fn Wide.parse(text: str) -> Wide fails { std.Malformed, std.Overflow } {
+    let negative = text.starts_with("-")
+    signed(negative, uint.U128.parse_dec(if negative { text[1..] } else { text })?)?
+}
+
+impl std.Show for Wide {
+    fn show(x: Wide, mut s: str) {
+        if x.is_negative() { s.push("-") }
+        std.Show.show(x.magnitude(), mut s)
+    }
+}
+
+/// `a * b / c` for the game's fixed-point values: the product in full width, rounded toward zero, and
+/// the low half of the answer.
+@inline
+pub fn mul_div(a: i64, b: i64, c: i64) -> i64 fails { std.Overflow } {
+    let product = Wide.from_i64(a).wrapping_mul(Wide.from_i64(b))
+    product.checked_div(Wide.from_i64(c))?.to_i64_wrapping()
+}

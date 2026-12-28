@@ -1,0 +1,158 @@
+/// Numbers that are kept for as long as a campaign is open and looked at one by one: each takes as many bits as those around it need, and none has to be unpacked before it can be read.
+namespace facts.kit
+
+/// So many stand together, by how much they are above the lowest of them. With 64 of them the bits of each make as many whole words.
+const TOGETHER: u64 = 64
+@derive(Copy)
+priv struct Few { low: i64, from: u32, bits: u32 }
+pub struct Narrow { priv few: Vec<Few>, priv words: Vec<u64>, priv count: u64 }
+
+/// `number`: what stands at a place.
+pub fn Narrow.of(count: u64, number: (u64) -> i64) -> Narrow {
+    let blocks = (count + TOGETHER - 1) / TOGETHER
+    let (few, words): (Vec<Few>, Vec<u64>) = (Vec.with_capacity(blocks), [])
+    let own: Vec<u64> = Vec.filled(TOGETHER, 0u64)
+    for block in 0..blocks {
+        let (first, there) = (block * TOGETHER, std.num.min(TOGETHER, count - block * TOGETHER))
+        let (low, high) = (std.i64.MAX, std.i64.MIN)
+        for at in 0..there {
+            let one = number(first + at)
+            own[at] = one.to_u64()
+            low = std.num.min(low, one)
+            high = std.num.max(high, one)
+        }
+        let bits = 64 - high.wrapping_sub(low).to_u64().leading_zeros()
+        few.push(Few { low, from: words.len().to_u32(), bits: bits.to_u32() })
+        if bits == 0 { continue }
+        let (word, taken): (u64, u64) = (0, 0)
+        for at in 0..TOGETHER {
+            let above = if at < there { own[at].wrapping_sub(low.to_u64()) } else { 0 }
+            word = word | above << taken
+            taken += bits
+            if taken < 64 { continue }
+            words.push(word)
+            taken -= 64
+            // What of it had no room any more.
+            word = if taken == 0 { 0 } else { above >> (bits - taken) }
+        }
+    }
+    Narrow { few, words: record.held.exactly(words), count }
+}
+pub fn Narrow.len(narrow: Narrow) -> u64 { narrow.count }
+pub fn Narrow.memory(narrow: Narrow) -> u64 { 16 * narrow.few.cap() + 8 * narrow.words.cap() }
+pub fn Narrow.at(narrow: Narrow, place: u64) -> i64 {
+    assert place < narrow.count
+    let few = narrow.few[place / TOGETHER]
+    let bits = few.bits.to_u64()
+    if bits == 0 { return few.low }
+    let begins = place % TOGETHER * bits
+    let (word, shift) = (few.from.to_u64() + begins / 64, begins % 64)
+    let above = narrow.words[word] >> shift
+    if shift + bits > 64 { above = above | narrow.words[word + 1] << (64 - shift) }
+    few.low.wrapping_add((above & (std.u64.MAX >> (64 - bits))).to_i64())
+}
+/// Those of a block, `TOGETHER` from `block * TOGETHER` on, into the first places of `out`: for whoever wants all of them.
+fn Narrow.read(narrow: Narrow, block: u64, mut out: Vec<i64>) {
+    let few = narrow.few[block]
+    let bits = few.bits.to_u64()
+    if bits == 0 {
+        for at in 0..TOGETHER { out[at] = few.low }
+        return
+    }
+    let words = narrow.words.view_of()[few.from.to_u64()..few.from.to_u64() + bits]
+    let (mask, word, shift): (u64, u64, u64) = (std.u64.MAX >> (64 - bits), 0, 0)
+    for at in 0..TOGETHER {
+        let above = words[word] >> shift
+        if shift + bits > 64 { above = above | words[word + 1] << (64 - shift) }
+        out[at] = few.low.wrapping_add((above & mask).to_i64())
+        shift += bits
+        if shift >= 64 { shift -= 64; word += 1 }
+    }
+}
+/// Whether one of them is this number. Blocks that can't have it are passed over by their lowest one and their bits.
+pub fn Narrow.has(narrow: Narrow, number: i64) -> bool {
+    for block in 0..narrow.few.len() {
+        let few = narrow.few[block]
+        if number < few.low { continue }
+        let above = number.wrapping_sub(few.low).to_u64()
+        if few.bits < 64 && above >> few.bits != 0 { continue }
+        if few.bits == 0 { return true }
+        for at in block * TOGETHER..std.num.min((block + 1) * TOGETHER, narrow.count) { if narrow.at(at) == number { return true } }
+    }
+    false
+}
+/// How many at the beginning are less than `limit`, where they stand in rising order.
+pub fn Narrow.below(narrow: Narrow, limit: i64) -> u64 {
+    let (low, high): (u64, u64) = (0, narrow.count)
+    while low < high {
+        let middle = (low + high) / 2
+        if narrow.at(middle) < limit { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The same for numbers of 64 bits that say two things, one in each half.
+pub struct Halves { priv high: Narrow, priv low: Narrow }
+pub fn Halves.of(count: u64, number: (u64) -> u64) -> Halves { Halves { high: Narrow.of(count, { at => (number(at) >> 32).to_i64() }), low: Narrow.of(count, { at => (number(at) & 0xffff_ffff).to_i64() }) } }
+pub fn Halves.at(halves: Halves, place: u64) -> u64 { halves.high.at(place).to_u64() << 32 | halves.low.at(place).to_u64() }
+pub fn Halves.memory(halves: Halves) -> u64 { halves.high.memory() + halves.low.memory() }
+
+/// A row whose parts are numbers, at most `MOST_PARTS` of them.
+pub trait Parted {
+    fn parts() -> u64
+    fn part(x: Self, at: u64) -> i64
+    fn of(numbers: [i64]) -> Self from {}
+}
+const MOST_PARTS: u64 = 16
+/// Rows of a finding that nobody changes any more, each part of them in a column of its own. In a file it is the list of them. `nothing`: always empty.
+pub struct HeldList<T> { priv columns: Vec<Narrow>, priv nothing: Vec<T> }
+pub fn HeldList.of<T: Parted>(rows: [T]) -> HeldList<T> {
+    assert T.parts() <= MOST_PARTS && T.parts() > 0
+    let columns: Vec<Narrow> = Vec.with_capacity(T.parts())
+    for part in 0..T.parts() { columns.push(Narrow.of(rows.len(), { at => T.part(rows[at], part) })) }
+    HeldList { columns, nothing: [] }
+}
+pub fn HeldList.len<T>(held: HeldList<T>) -> u64 { held.columns[0].len() }
+pub fn HeldList.at<T: Parted>(held: HeldList<T>, place: u64) -> T {
+    let numbers: [i64; 16] = [0i64; 16]
+    for part in 0..held.columns.len() { numbers[part] = held.columns[part].at(place) }
+    T.of(numbers)
+}
+/// One part of a row alone.
+pub fn HeldList.part<T>(held: HeldList<T>, place: u64, part: u64) -> i64 { held.columns[part].at(place) }
+/// How many rows at the beginning have less than `limit` in a part that stands in rising order.
+pub fn HeldList.below<T>(held: HeldList<T>, part: u64, limit: i64) -> u64 { held.columns[part].below(limit) }
+/// Whether a row has this number in a part.
+pub fn HeldList.has<T>(held: HeldList<T>, part: u64, number: i64) -> bool { held.columns[part].has(number) }
+pub fn HeldList.rows<T: Parted>(held: HeldList<T>) -> Vec<T> { held.between(0, held.len()) }
+/// The rows from one place to another, block by block.
+pub fn HeldList.between<T: Parted>(held: HeldList<T>, from: u64, until: u64) -> Vec<T> {
+    let rows: Vec<T> = Vec.with_capacity(until - from)
+    let blocks: Vec<Vec<i64>> = [Vec.filled(TOGETHER, 0i64) for _ in held.columns]
+    let numbers: [i64; 16] = [0i64; 16]
+    let at = from
+    while at < until {
+        let block = at / TOGETHER
+        for part in 0..held.columns.len() { held.columns[part].read(block, mut blocks[part]) }
+        while at < until && at / TOGETHER == block {
+            for part in 0..held.columns.len() { numbers[part] = blocks[part][at % TOGETHER] }
+            rows.push(T.of(numbers))
+            at += 1
+        }
+    }
+    rows
+}
+pub fn HeldList.memory<T>(held: HeldList<T>) -> u64 {
+    let bytes: u64 = 0
+    for column in held.columns { bytes += 72 + column.memory() }
+    bytes
+}
+impl<T: Parted + std.Eq> std.Eq for HeldList<T> { fn eq(a: HeldList<T>, b: HeldList<T>) -> bool { a.len() == b.len() && a.rows() == b.rows() } }
+impl<T: Parted + record.rows.Value> record.rows.Value for HeldList<T> {
+    fn zero() -> HeldList<T> { HeldList.of<T>([]) }
+    fn put(x: HeldList<T>, mut out: std.bytes.Bytes) fails { record.Invalid } { record.rows.Value.put(x.rows(), mut out)? }
+    fn take(bytes: [u8], mut at: u64) -> HeldList<T> fails { record.Invalid } {
+        let rows: Vec<T> = record.rows.Value.take(bytes, mut at)?
+        HeldList.of(rows)
+    }
+}

@@ -1,0 +1,182 @@
+/// The picture of a battle on the map. The game makes it when the battle is first seen and changes it only while it is seen, so it can
+/// show an older state than the battle has.
+namespace record.derive.engaged
+
+pub const CARRIED: str = "frame carried from the last seen hour, assuming the camera kept the icon alive (the camera and the icon pool are not recorded; a province's combat icons are erased when it leaves the view)"
+pub const LAND_NO_HISTORY: str = "frame index not from history (the client land icon pool is not recorded)"
+pub const NAVAL_NO_HISTORY: str = "frame index not from history (the client naval icon pool is not recorded)"
+
+/// Which frame of its picture a battle shows, or why nobody knows.
+@derive(Copy, Eq)
+pub enum KeptIcon { Frame(u32), Fresh, Unobserved, Undecided, Unindexed }
+/// The number that stands for it in a recording.
+pub fn KeptIcon.number(kept: KeptIcon) -> i64 {
+    match kept {
+        .Frame(frame) => frame.to_i64()
+        .Fresh => -1
+        .Unobserved => -2
+        .Undecided => -3
+        .Unindexed => -4
+    }
+}
+pub fn KeptIcon.of_number(number: i64) -> Option<KeptIcon> {
+    if number == -1 { return .Some(.Fresh) }
+    if number == -2 { return .Some(.Unobserved) }
+    if number == -3 { return .Some(.Undecided) }
+    if number == -4 { return .Some(.Unindexed) }
+    if number < 0 || number > std.u32.MAX.to_i64() { .None } else { .Some(.Frame(number.to_u32())) }
+}
+/// What the hover says about it. `initial` is one of the two sentences about a missing history.
+pub fn KeptIcon.limitation(kept: KeptIcon, initial: str) -> str {
+    match kept {
+        .Frame(_) => CARRIED.clone()
+        .Fresh => "$initial: live instance has no seen hour"
+        .Unobserved => "$initial: instance predates observed history or follows unread hours"
+        .Undecided => "$initial: an icon hour could not decide visibility, frame or continuity"
+        .Unindexed => "$initial: engaged index does not cover this viewer/hour (index pending or absent)"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct IconInput { pub alive: Option<bool>, pub seen: Option<bool>, pub frame: Option<u32> }
+@derive(Copy, Eq)
+pub struct CombatIcon { pub combat: u64, pub input: IconInput }
+/// By battle.
+pub struct IconHour { pub combats: Vec<CombatIcon>, pub complete: bool }
+
+pub fn engaged_seen(engaged: Engaged) -> Option<bool> {
+    match engaged {
+        .Yes => .Some(true)
+        .No => .Some(false)
+        _ => .None
+    }
+}
+/// `mark` tells whether the viewer is told of a battle.
+pub fn icon_hour(kind: CombatKind, frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    if kind == .Land { land_icons(frame, mark)? } else { naval_icons(frame, mark)? }
+}
+priv fn land_icons(frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } {
+    let combats: record.derive.Available<record.tables.domains.land.LandCombatRow> = frame.available()?
+    let hour = IconHour { combats: [], complete: combats.complete }
+    for combat in combats.rows {
+        let input = IconInput { alive: .None, seen: engaged_seen(mark(combat.id)), frame: .None }
+        let row: Option<record.tables.domains.land.LandCombatSideRow> = frame.find_available(combat.id)?
+        if row is .Some(side) {
+            input.alive = .Some(!side.attacker_primary.is_empty() && !side.defender_primary.is_empty())
+            input.frame = .Some(if side.indicator != 0 { 1 } else { 0 })
+        }
+        hour.combats.push(CombatIcon { combat: combat.id, input })
+    }
+    hour
+}
+priv fn naval_icons(frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } {
+    let combats: record.derive.Available<record.tables.domains.naval.NavalCombatRow> = frame.available()?
+    let ships: record.derive.Available<record.tables.domains.land.NavalCombatShipRow> = frame.available()?
+    let members = [CensusMember.of(row) for row in ships.rows]
+    let found = censuses(members)
+    let hour = IconHour { combats: [], complete: combats.complete }
+    for combat in combats.rows {
+        let row: Option<record.tables.domains.land.NavalCombatDetailsRow> = frame.find_available(combat.id)?
+        let alive: Option<bool> = if row is .Some(detail) { .Some(is_admitted(detail.sides[0].summary.countries, detail.sides[1].summary.countries)) } else { .None }
+        let variant: Option<u32> = .None
+        if ships.complete {
+            let at = found.view_of().partition_point({ held => held.combat < combat.id })
+            if at == found.len() || found[at].combat != combat.id {
+                variant = .Some(0)
+            } else if found[at].refused.is_none() {
+                variant = .Some(if convoy_variant(found[at].sides) { 1 } else { 0 })
+            }
+        }
+        hour.combats.push(CombatIcon { combat: combat.id, input: IconInput { alive, seen: engaged_seen(mark(combat.id)), frame: variant } })
+    }
+    hour
+}
+/// Whether both sides of a naval battle have a country.
+pub fn is_admitted(first: [u32], second: [u32]) -> bool { !first.is_empty() && !second.is_empty() }
+
+/// A ship of a naval battle, as the choice of the picture sees it.
+@derive(Copy, Eq)
+pub struct CensusMember { pub combat: u64, pub side: u8, pub ship: u64, pub member_source: u8, pub group_index: u32, pub live_convoy: u8, pub live_ship: u8, pub formation_flags: u64 }
+pub fn CensusMember.of(row: record.tables.domains.land.NavalCombatShipRow) -> CensusMember {
+    CensusMember { combat: row.combat, side: row.side, ship: row.ship, member_source: row.member_source, group_index: row.group_index, live_convoy: row.live_convoy, live_ship: row.live_ship, formation_flags: row.formation_flags }
+}
+@derive(Copy, Eq)
+pub struct Census { pub other: u32, pub submarines: u32, pub convoys: u32 }
+@derive(Eq)
+pub struct CombatCensus { pub combat: u64, pub sides: [Census; 2], pub refused: Option<str> }
+
+const SUBMARINE_FLAG: u64 = 128
+const SURFACE_FLAGS: u64 = 320
+
+/// By battle. Members that have no place in a group don't count.
+pub fn censuses(members: [CensusMember]) -> Vec<CombatCensus> {
+    let found: std.BTreeMap<u64, CombatCensus> = std.BTreeMap.new()
+    for member in members {
+        if member.member_source != 0 || member.group_index == std.u32.MAX { continue }
+        let census = found.remove(member.combat) ?? CombatCensus { combat: member.combat, sides: [Census { other: 0, submarines: 0, convoys: 0 }, Census { other: 0, submarines: 0, convoys: 0 }], refused: .None }
+        if census.refused.is_none() {
+            if member.side > 1 { census.refused = .Some("participant ship ${member.ship} records side ${member.side}") } else { count_member(mut census.sides[member.side.to_u64()], member) }
+        }
+        found.insert(member.combat, move census)
+    }
+    let censuses: Vec<CombatCensus> = []
+    found.for_each { _, census => censuses.push(census.clone()) }
+    censuses
+}
+priv fn count_member(mut side: Census, member: CensusMember) {
+    if member.live_convoy != 0 { side.convoys += 1 }
+    if member.live_ship == 0 { return }
+    if member.formation_flags & SUBMARINE_FLAG != 0 && member.formation_flags & SURFACE_FLAGS == 0 { side.submarines += 1 } else { side.other += 1 }
+}
+/// Whether the picture is that of a raid on convoys.
+pub fn convoy_variant(sides: [Census; 2]) -> bool {
+    let (a, b) = (sides[0], sides[1])
+    (a.convoys > 0 && (a.other == 0 || (b.other == 0 && b.submarines > 0))) || (b.convoys > 0 && (b.other == 0 || (a.other == 0 && a.submarines > 0)))
+}
+
+/// A battle whose picture is another than before, or that is gone.
+@derive(Copy, Eq)
+pub struct ChangedIcon { pub combat: u64, pub kept: Option<KeptIcon> }
+/// The pictures from hour to hour.
+pub struct IconFold { live: std.BTreeMap<u64, KeptIcon> }
+pub fn IconFold.new() -> IconFold { IconFold { live: std.BTreeMap.new() } }
+
+/// Gives what changed: first the battles that have a new picture, then those that are gone.
+pub fn IconFold.advance(mut fold: IconFold, hour: IconHour, continuity: Continuity) -> Vec<ChangedIcon> {
+    let next: std.BTreeMap<u64, KeptIcon> = std.BTreeMap.new()
+    for icon in hour.combats {
+        if icon.input.alive == .Some(false) { continue }
+        let kept: KeptIcon = .Undecided
+        if icon.input.seen == .Some(true) {
+            if icon.input.frame is .Some(frame) { kept = .Frame(frame) }
+        } else if icon.input.seen == .Some(false) && icon.input.alive == .Some(true) {
+            kept = if continuity != .Next { .Unobserved } else { fold.live.get_cloned(icon.combat) ?? .Fresh }
+        }
+        next.insert(icon.combat, kept)
+    }
+    if !hour.complete { fold.live.for_each { combat, _ => if !next.contains(combat) { next.insert(combat, .Undecided) } } }
+    let changed: Vec<ChangedIcon> = []
+    next.for_each { combat, kept => if fold.live.get_cloned(combat) != .Some(kept) { changed.push(ChangedIcon { combat, kept: .Some(kept) }) } }
+    fold.live.for_each { combat, _ => if !next.contains(combat) { changed.push(ChangedIcon { combat, kept: .None }) } }
+    fold.live = move next
+    changed
+}
+/// Nothing is known of the hour.
+pub fn IconFold.lose(mut fold: IconFold) -> Vec<ChangedIcon> {
+    let changed: Vec<ChangedIcon> = []
+    let next: std.BTreeMap<u64, KeptIcon> = std.BTreeMap.new()
+    fold.live.for_each { combat, kept =>
+        if kept != .Unobserved { changed.push(ChangedIcon { combat, kept: .Some(.Unobserved) }) }
+        next.insert(combat, .Unobserved)
+    }
+    fold.live = move next
+    changed
+}
+pub fn IconFold.kept(fold: IconFold, combat: u64) -> Option<KeptIcon> { fold.live.get_cloned(combat) }
+/// Every battle that has a picture.
+pub fn IconFold.live(fold: IconFold) -> Vec<ChangedIcon> {
+    let live: Vec<ChangedIcon> = []
+    fold.live.for_each { combat, kept => live.push(ChangedIcon { combat, kept: .Some(kept) }) }
+    live
+}

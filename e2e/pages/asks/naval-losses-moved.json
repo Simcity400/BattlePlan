@@ -1,0 +1,18 @@
+{
+ "about": "Tiles that an older BattlePlan saved for lost equipment at sea open as tiles of Naval Equipment Losses, with their title, country, legend, place inside and hidden parts, and one that stood in the military factories begins at its top",
+ "from": ["widgets_sweep.rs equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"saved": [{"view": "equipment-losses/ring", "title": "Fleet", "options": {"scope": {"Choice": "naval"}, "country": {"Country": "ZZA"}, "showLegend": {"Toggle": true}}}, {"view": "equipment-losses/ring", "root": ["r:Dockyards", "r:Dockyards\u001fscreen", "n:Dockyard IC Lost", "n:Screens"]}, {"view": "equipment-losses/ring", "root": ["r:Military Factories", "n:Military Factory IC Lost"]}, {"view": "equipment-losses/mosaic", "options": {"hidden": {"Rows": ["Military Factories", "Dockyards\u001fscreen"]}}}]}},
+  {"play": [{"opened": "$(campaign)"}, [[2, "settle", 60]]],
+   "so": [
+    "tiles = it.documents.layouts.pages[0].layouts[0].placements",
+    "views = [f'{tile.view.kind}/{tile.view.view}' for tile in tiles]",
+    "views == ['naval-equipment-losses/ring', 'naval-equipment-losses/ring', 'equipment-losses/ring', 'naval-equipment-losses/mosaic']",
+    "tiles[0].title == 'Fleet' and tiles[0].options.country == {'Country': 'ZZA'} and tiles[0].options.showLegend == {'Toggle': True}",
+    "tiles[1].root == ['r:Dockyards\\x1fscreen', 'n:Screens'] and not tiles[2].root",
+    "tiles[3].options.hidden == {'Rows': ['Dockyards\\x1fscreen']}",
+    "sorted(f'{each.kind}/{each.view}' for each in it.app.page.widgets) == sorted(views)",
+    "all(not drawn.faults for drawn in it.dashboard.widgets)"]}
+ ]
+}

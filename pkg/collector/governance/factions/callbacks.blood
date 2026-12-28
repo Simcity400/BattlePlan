@@ -1,0 +1,181 @@
+/// One function for each callback that a line of hooks.def asks for. What they tell stands in `seeing.blood`.
+namespace collector.governance.factions
+
+/// The function's first argument is what it changes.
+priv fn first_changes(watch: collector.timing.Watch, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let key = call.arguments[0]
+    watch.touch(mut call, key)
+    true
+}
+
+pub fn construct_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn destroy_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn add_goal_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn activate_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn insert_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn remove_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn select_manifest_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn initialize_goal_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn load_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn rebuild_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn append_completed_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+/// The game works this out for every goal again and again, and mostly it comes out as it was. Row 0 says that nobody was touched.
+pub fn refresh_goal_progress_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if !is_as_far(call.arguments[0], call.arguments[1]) { return first_changes(GOAL_STATES, mut call) }
+    call.row = 0
+    true
+}
+/// It is given the list of the cancelled goals, which lies in the status.
+pub fn append_cancelled_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let status = call.arguments[0].wrapping_sub(engine.country.FactionGoalStatus.CANCELLED.offset)
+    GOAL_STATES.touch(mut call, status)
+    true
+}
+pub fn finish_goal_completion_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rsi, engine.country.FactionGoalStatus.STATUS.offset) }
+pub fn finish_goal_cancellation_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rsi, engine.country.FactionGoalStatus.STATUS.offset) }
+pub fn pend_goal_completion_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rbp, 0) }
+pub fn pend_goal_cancellation_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rbp, 0) }
+pub fn pend_initial_goal_completion_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rsi, 0) }
+pub fn pend_initial_goal_cancellation_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rsi, 0) }
+priv fn goals_of(notice: collector.core.Notice, register: collector.core.Register, offset: u64) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Goals, notice.register(register).wrapping_add(offset))) }
+
+pub fn select_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
+pub fn remove_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
+pub fn reset_rule_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
+pub fn add_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
+pub fn remove_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
+pub fn remove_programme_country_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
+pub fn transfer_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
+pub fn refund_member_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
+pub fn add_manpower_contribution_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
+pub fn clear_manpower_pool_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
+pub fn set_manpower_unlocked_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Unlocks, notice.register(.Rax))) }
+pub fn set_research_unlocked_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Unlocks, notice.register(.Rax))) }
+pub fn set_minimum_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MINIMUM_UPGRADES, mut call) }
+pub fn register_doctrine_folder_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(DOCTRINES, mut call) }
+
+pub fn initialize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
+pub fn initialize_advisor_modifier_names_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
+pub fn load_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
+pub fn clear_departing_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
+/// Number 4 is no place, and the function does nothing then.
+pub fn select_advisor_slot_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.arguments[1].to_u32() == 4 {
+        call.row = 0
+        return true
+    }
+    // Without a name everybody counts as touched.
+    if slot_at(call.arguments[0], call.arguments[1]) is .Some(slot) { ADVISERS.touch(mut call, slot) }
+    true
+}
+/// It is given the list itself, which lies in the status.
+pub fn resize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let status = call.arguments[0].wrapping_sub(engine.politics.FactionUpgradeStatus.SLOTS.offset)
+    ADVISERS.touch(mut call, status)
+    true
+}
+
+pub fn reset_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+pub fn append_account_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let choices = call.arguments[0].wrapping_add(engine.country.FactionMemberStatus.UPGRADES.offset)
+    ACCOUNTS.touch(mut call, choices)
+    true
+}
+pub fn select_account_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+/// These three are given the list of all accounts.
+pub fn append_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+pub fn replace_account_storage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+pub fn clear_accounts_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+
+pub fn add_account_influence_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, influence_seen(.Added, call.arguments[0], call.arguments[1], call.arguments[2])) }
+pub fn set_account_influence_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, influence_seen(.Set, call.arguments[0], call.arguments[1], call.arguments[2])) }
+pub fn add_account_contribution_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, amount_seen(.Added, .Contribution, call.arguments[0], call.arguments[1])) }
+pub fn set_member_projection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, term_seen(call.arguments[0], call.arguments[1], call.arguments[2])) }
+
+/// An amount comes into an account here: both stand in registers.
+priv fn stored(notice: collector.core.Notice, what: What, amount: Amount, account: collector.core.Register, value: collector.core.Register) -> bool needs { collector.core.Hooked } { told(notice.call.hook, amount_seen(what, amount, notice.register(account), notice.register(value))) }
+/// No initiative is below 0, whatever the game is about to store.
+priv fn initiative(notice: collector.core.Notice, account: collector.core.Register, value: collector.core.Register) -> bool needs { collector.core.Hooked } {
+    told(notice.call.hook, amount_seen(.Set, .Initiative, notice.register(account), std.num.max(notice.register(value).to_i64(), 0).to_u64()))
+}
+pub fn account_balance_store_0_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rax, .Rdx) }
+pub fn account_balance_store_1_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rax, .R8) }
+pub fn account_balance_store_2_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rdi, .R8) }
+pub fn account_balance_store_3_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rdi, .R9) }
+pub fn account_balance_store_4_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Added, .FirstGain, .Rax, .Rcx) }
+pub fn account_balance_store_5_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, amount_seen(.Added, .FirstGain, notice.register(.Rax), (0u64).wrapping_sub(notice.register(.Rcx)))) }
+pub fn account_balance_store_6_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rdi, .R8) }
+pub fn account_balance_store_7_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rbx, .R8) }
+pub fn account_balance_store_8_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rax, .R8) }
+pub fn account_balance_store_9_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Added, .FirstGain, .Rbx, .Rcx) }
+pub fn account_balance_store_10_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Added, .FirstGain, .Rbx, .Rcx) }
+pub fn account_balance_store_11_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rax, .R8) }
+pub fn account_balance_store_12_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rbx, .R9) }
+pub fn account_balance_store_13_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rsi, .Rdx) }
+pub fn account_balance_store_14_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rbx, .R9) }
+pub fn account_balance_store_15_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { initiative(notice, .Rbx, .R8) }
+pub fn account_balance_store_16_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, amount_seen(.Passive, .Initiative, notice.register(.R8), notice.register(.Rcx))) }
+pub fn account_balance_store_18_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, amount_seen(.Passive, .Initiative, notice.register(.R8), notice.register(.Rcx))) }
+pub fn store_contribution_gain_cohort_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Set, .SecondGain, .Rbp, .Rdx) }
+pub fn store_contribution_gain_leaf_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Set, .SecondGain, .Rsi, .Rdx) }
+pub fn store_previous_score_cohort_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Set, .PreviousScore, .Rbp, .Rax) }
+pub fn store_previous_score_leaf_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { stored(notice, .Set, .PreviousScore, .Rdi, .Rax) }
+/// What a member has contributed counts as its fourth kind of influence.
+pub fn store_contribution_influence_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, influence_seen(.Set, notice.register(.Rbx), 3, notice.register(.Rdx))) }
+
+pub fn store_member_influence_share_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    let whole = engine.memory.read<i64>(notice.register(.R14).wrapping_add(engine.country.Faction.INFLUENCE_TOTAL.offset))
+    told(notice.call.hook, share_seen(.InfluenceShare, notice.register(.Rbp), std.num.max(notice.register(.Rax).to_i64(), 0).to_u64(), whole))
+}
+pub fn store_member_projection_share_cohort_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    told(notice.call.hook, share_seen(.ProjectionShare, notice.register(.R14), notice.register(.Rax), number_behind(notice.register(.R15).wrapping_add(0x10))))
+}
+pub fn store_member_projection_share_leaf_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    told(notice.call.hook, share_seen(.ProjectionShare, notice.register(.Rbp), notice.register(.Rax), number_behind(notice.register(.R14).wrapping_add(0x38))))
+}
+
+/// The game goes through the members and works out what each has, then sorts them. Whose turn it is stands in another register than what he has.
+pub fn rank_input_receiver_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    collector.slots.Local.FactionRankCountry.store(notice.register(.R13))
+    true
+}
+pub fn rank_input_sum_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    told(notice.call.hook, [head(.RankInput, 0) | above(notice.register(.Rdi)), collector.slots.Local.FactionRankCountry.load(), notice.register(.Rax), 0, 0, 0])
+}
+pub fn store_member_projection_rank_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, [head(.Ranked, 0), notice.register(.Rcx), notice.register(.Rsi), 0, 0, 0]) }
+
+pub fn projection_resource_operand_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { kept(.Resource, notice.register(.Rbx)) }
+pub fn projection_equipment_operand_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { kept(.Equipment, notice.register(.Rbx)) }
+pub fn projection_factory_operand_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    keep_factories(engine.memory.read<i64>(call.result))
+    true
+}
+pub fn projection_heavy_ship_operand_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { kept(.HeavyShips, call.result) }
+pub fn projection_other_ship_operand_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { kept(.OtherShips, call.result) }
+pub fn projection_combat_air_operand_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { kept(.CombatPlanes, call.result) }
+pub fn projection_other_air_operand_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { kept(.OtherPlanes, call.result) }
+priv fn kept(operand: Operand, value: u64) -> bool needs { collector.core.Hooked } {
+    keep_operand(operand, value)
+    true
+}
+
+/// The reader sums up nothing: it reads the pools again behind the gate.
+pub fn complete_system_extraction_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    POOLS.touch(mut call, collector.observe.changes.ONLY)
+    true
+}
+pub fn influence_refresh_boundary_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_begins(.Influence, call.arguments[0])) }
+pub fn influence_refresh_boundary_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_seen(.Ends, .Influence, call.arguments[0])) }
+pub fn rank_refresh_boundary_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_begins(.Rank, call.arguments[0])) }
+pub fn rank_refresh_boundary_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_seen(.Ends, .Rank, call.arguments[0])) }
+pub fn projection_refresh_boundary_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_seen(.Passed, .Projection, call.arguments[0])) }
+pub fn influence_share_boundary_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, phase_seen(.Passed, .InfluenceShare, call.arguments[0])) }
+
+pub fn store_projection_effect_accumulator_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Total, .Rcx, EFFECTS, .Rax) }
+pub fn store_projection_effect_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Total, .Rcx, PROJECTION, .R9) }
+pub fn store_influence_refresh_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Total, .Rsi, INFLUENCE, .Rbx) }
+pub fn store_influence_accounting_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Total, .Rsi, INFLUENCE, .Rbx) }
+pub fn store_projection_refresh_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Total, .Rsi, PROJECTION, .Rcx) }
+pub fn add_influence_award_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Awarded, .Rbp, INFLUENCE, .Rbx) }
+pub fn add_influence_effect_total_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { total(notice, .Awarded, .Rbp, INFLUENCE, .Rbx) }
+priv fn total(notice: collector.core.Notice, what: What, faction: collector.core.Register, which: u64, value: collector.core.Register) -> bool needs { collector.core.Hooked } { told(notice.call.hook, total_seen(what, notice.register(faction), which, notice.register(value))) }

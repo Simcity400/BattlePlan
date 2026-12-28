@@ -1,7 +1,7 @@
 """Release startup-timing benchmark for `battleplan.exe` (ADR 1430).
 
-Runs a pre-built release binary headless against isolated scratch folders so no local
-Cargo build runs and nothing touches %LOCALAPPDATA%\\BattlePlan or the user's recordings.
+Runs a pre-built release binary headless against isolated scratch folders so nothing
+is built here and nothing touches %LOCALAPPDATA%\\BattlePlan or the user's recordings.
 Measures both truly cold launches (with app startup caches cleared before each run) and
 normal relaunches across an empty library and, when a scratch recording is given, a library
 holding that recording and a normal relaunch back into its Analytics page.
@@ -19,8 +19,7 @@ from pathlib import Path
 
 CACHE_FILES = (
     "gpu-startup.json",
-    "scene-pipeline-cache.bin",
-    "library-index.json",
+    "pipelines.bin",
 )
 
 

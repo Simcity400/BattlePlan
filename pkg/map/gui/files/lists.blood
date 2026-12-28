@@ -1,0 +1,143 @@
+/// Lists whose rows the window's code fills in: where each row lies, and the scrollbar beside them.
+///
+/// The game's sums may run over; so do these.
+namespace map.gui.files
+
+/// What the pointer does on a list's scrollbar.
+@derive(Copy, Eq)
+pub enum ListControl { Step(i32), Track, Thumb(Slide) }
+
+pub struct ListRows {
+    /// Where each row lies, or none for one that is not shown.
+    pub places: Vec<Option<[i32; 2]>>
+    /// The scrollbar's parts, laid out as if the list's window began at 0.
+    pub scrollbar: Layout
+    /// How far the list can be scrolled: in pixels, or in rows for an old list.
+    pub range: i32
+    pub rect: [i32; 4]
+    pub page: i32
+    /// The regions among those of `scrollbar` that do something.
+    pub controls: Vec<(ListControl, Region)>
+    /// Whether the scrollbar is cut where the list's window is.
+    pub clipped: bool
+}
+
+/// The rows of a list by their sizes. `current` is how far it is scrolled, or none for the start.
+pub fn list_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, sizes: [[i32; 2]], current: Option<f32>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
+    let element = window.element(spot)
+    let at = window.place(spot).to_u32()
+    let sight: Sight<P> = Sight { viewport, regions, time, ..Sight.bare(given, window, viewport) }
+    walk.begin()
+    let made = try sight.rows(mut walk, at, element.kind is .SmoothListBox, .Sizes(sizes), sizes.len(), 0, sizes.len(), current)
+    finish(mut walk, made)?
+}
+/// The same for `count` rows of one size, of which only those from `first` to `last` are placed.
+pub fn list_uniform_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, size: [i32; 2], count: u64, first: u64, last: u64, current: Option<f32>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
+    let element = window.element(spot)
+    let at = window.place(spot).to_u32()
+    let sight: Sight<P> = Sight { viewport, regions, time, ..Sight.bare(given, window, viewport) }
+    walk.begin()
+    let start = std.num.min(first, count)
+    let made = try sight.rows(mut walk, at, element.kind is .SmoothListBox, .Uniform(size), count, start, std.num.max(std.num.min(last, count), start), current)
+    finish(mut walk, made)?
+}
+priv fn finish(mut walk: Walk, move made: Result<ListRows, Refusal>) -> ListRows fails { Refusals } {
+    match move made {
+        .Err(refused) => fail Refusals.one(refused)
+        .Ok(rows) => {
+            let all = walk.take_refusals()
+            if all.len() > 0 { fail Refusals { all } }
+            let own = rows
+            walk.out.close([0, 0])
+            own.scrollbar = std.mem.replace(mut walk.out, Layout.new())
+            own
+        }
+    }
+}
+@derive(Copy)
+priv enum RowSizes { Sizes([[i32; 2]]), Uniform([i32; 2]) }
+priv fn RowSizes.at(sizes: RowSizes, row: u64) -> [i32; 2] { match sizes { .Sizes(own) => own[row], .Uniform(own) => own } }
+
+@overflow(wrap)
+priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, smooth: bool, sizes: RowSizes, count: u64, first: u64, last: u64, current: Option<f32>) -> ListRows fails { Refusal } {
+    let own = sight.element(element)
+    let .Some(list) = own.list_box() else { fail refusal(own.path, .Reader, "is not a list box") }
+    let at = list_box_place(list, smooth, sight.viewport, own.path)?
+    let found = sight.list_scrollbar(mut walk, element, list, smooth)?
+    let bar = found
+    let border = list.border_size[0]
+    let places: Vec<Option<[i32; 2]>> = Vec.with_capacity(last - first)
+    let (range, page, shown): (i32, i32, bool) = (0, 0, false)
+    if smooth {
+        let axis: u64 = if list.horizontal != 0 { 0 } else { 1 }
+        page = list.size[axis]
+        let moved = current ?? (if bar is .Some(plain) { plain.value } else { 0.0f32 })
+        let run: i32 = 0
+        for row in 0..last {
+            if row >= first {
+                let start = if sizes is .Uniform(size) { row.to_i32() * size[axis] } else { run }
+                let place: [i32; 2] = [0, 0]
+                place[axis] = content.parser.truncate_f32(border.to_f32() - moved + start.to_f32())
+                place[1 - axis] = content.parser.truncate_f32(border.to_f32() + 0.0f32)
+                places.push(.Some([at[0] + place[0], at[1] + place[1]]))
+            }
+            if sizes is .Sizes(_) { run += sizes.at(row)[axis] }
+        }
+        if bar is .Some(plain) && count > 0 {
+            let over = run - page
+            if sizes is .Uniform(size) { over = std.num.max(0i64, std.num.min(size[axis].to_i64() * count.to_i64() - page.to_i64(), std.i32.MAX.to_i64())).to_i32() }
+            if over >= 1 {
+                let set = plain
+                set.set_range(Range.new(0, over.to_i64() * 100_000, plain.range.step))
+                set.value = clamp_f32(moved, 0.0, over.to_f32())
+                set.place_slider()
+                bar = .Some(set)
+                shown = true
+                range = over
+            }
+        }
+    } else {
+        let height = if count == 0 { 0 } else { sizes.at(count - 1)[1] }
+        let fit = if count == 0 || sizes is .Uniform(_) && height <= 0 { 0 } else { content.parser.truncate_f32(list.size[1].to_f32() / height.to_f32()) }
+        page = std.num.max(fit, 1)
+        let over = std.num.max(count.to_i32() - fit, 0)
+        let begins: i32 = 0
+        if current is .Some(value) && bar is .Some(_) && over >= 1 { begins = std.num.max(0, std.num.min(content.parser.truncate_f32(value), over)) }
+        let y = border
+        for row in first..last {
+            let index = row.to_f32()
+            if index < begins.to_f32() || begins.to_f32() + fit.to_f32() <= index {
+                places.push(.None)
+                continue
+            }
+            if sizes is .Uniform(size) { y = border + (row.to_i32() - begins) * size[1] }
+            places.push(.Some([at[0] + border, at[1] + y]))
+            if sizes is .Sizes(_) { y += sizes.at(row)[1] }
+        }
+        if bar is .Some(plain) && count > 0 {
+            let set = plain
+            set.set_range(Range.new(0, over.to_i64() * 100_000, 100_000))
+            if set.range.high >= 100_000 {
+                set.value = begins.to_f32()
+                set.place_slider()
+                shown = true
+                range = over
+            }
+            bar = .Some(set)
+        }
+    }
+    let controls: Vec<(ListControl, Region)> = []
+    if shown && bar is .Some(plain) {
+        let outer = walk.opacity
+        walk.opacity = 1.0
+        let drawn = try sight.plain_parts(mut walk, plain, element, plain.node(at), .None, true)
+        walk.opacity = outer
+        if drawn is .Err(refused) { fail refused.clone() }
+        let parts = sight.window.plains[plain.link].parts
+        for held in walk.out.regions {
+            let control: Option<ListControl> = if held.scroll is .Some((_, step)) { .Some(.Step(step)) } else if held.path == sight.element(parts[3]).known { .Some(.Thumb(plain.slide())) } else if held.path == sight.element(parts[2]).known { .Some(.Track) } else { .None }
+            if control is .Some(does) { controls.push((does, held)) }
+        }
+    }
+    ListRows { places, scrollbar: Layout.new(), range, rect: [at[0], at[1], list.size[0], list.size[1]], page, controls, clipped: !smooth }
+}

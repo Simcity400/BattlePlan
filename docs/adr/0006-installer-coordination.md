@@ -10,4 +10,4 @@ Setup offers Start menu and desktop shortcuts independently for each app. Each c
 
 Uninstall clears generated caches, temporary files, locks and staged updates after both apps close. **Remove user settings** starts unchecked. Selecting it also clears the desktop and recorder preferences, layouts, campaign display choices, folder paths and update channel. Silent uninstall keeps these settings. Cleanup matches known files under BattlePlan’s local and roaming folders, skips links and removes empty directories. It never follows saved folder paths or removes recordings, recovery sessions or saved CLI output.
 
-[Setup](../../packaging/windows/BattlePlan.nsi) · [Installer hooks](../../packaging/windows/setup_coordination.nsh) · [Uninstall cleanup](../../packaging/windows/uninstall-data.ps1) · [App control protocol](../../crates/app-update/src/windows/control.rs)
+[Setup](../../packaging/windows/BattlePlan.nsi) · [Installer hooks](../../packaging/windows/setup_coordination.nsh) · [Uninstall cleanup](../../packaging/windows/uninstall-data.ps1) · [App control protocol](../../pkg/update/control/control.blood)

@@ -1,0 +1,7 @@
+namespace collector.capture.sampling
+
+/// Shows every kept picture of this folder's own tables, in the same order each time. One that is left out here is refused at its first `piece`.
+fn each_own_picture(mut countries: Countries, mut _provinces: Provinces, mut factions: Factions, visit: (mut collector.raw.Picture) -> ()) {
+    countries.each_picture(visit)
+    factions.each_picture(visit)
+}

@@ -1,0 +1,563 @@
+/// What is known of a line as a whole, when it is made, and what becomes of it. That the orders are the right ones is compared with the Rust app.
+namespace campaign.open
+
+priv fn why_no_orders(opened: Campaign) -> Option<str> { if opened.of_line(0).played.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }
+
+test "handed over orders cover the same history and only the work that was read" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("r", [], mut unpacker)?
+        defer opened.close()
+        let line = opened.lines[0].id
+        let clock = OrdersDue { line, full: false }
+        let full = OrdersDue { line, full: true }
+        let other = OrdersDue { line: line + 1, full: true }
+        for first in [clock, full] {
+            let before = opened.missing_of([], [])
+            before.given = [(before.taken + 1, .Orders(first))]
+            let due = opened.missing_of([], [clock, other])
+            due.later_orders = [full, other]
+            due.go_on_from(move before)
+            assert due.orders == [other]
+            if first.full { assert due.later_orders == [other] } else { assert due.later_orders == [full, other] }
+        }
+    }
+}
+
+test "the orders of players are read once a page goes by them, and until then nobody says who held what" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [.ProductionLines], mut unpacker)?
+        defer opened.close()
+        assert opened.has_tenures && !opened.has_orders(0, false) && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
+        opened.prepare([.CampaignClock])?
+        assert opened.has_tenures && opened.has_orders(0, false) && !opened.has_orders(0, true) && why_no_orders(opened) is .None
+        // Clock alone is ready; another dataset of players upgrades to full orders.
+        assert opened.orders_due([.CampaignClock]).is_empty() && opened.orders_due([.ClockChanges]) == [OrdersDue { line: opened.lines[0].id, full: true }]
+        opened.prepare([.ClockChanges])?
+        assert opened.has_orders(0, true) && opened.orders_due([.PlayerApm { paused: .LeftOut }]).is_empty()
+        // A film has them too, and what is let go of is read again.
+        let never = record.write.Stop.new()
+        let hand = Hand.open(opened.known(), never)?
+        let film = opened.apart(.None, move hand)?
+        defer film.close()
+        assert film.has_orders(0, true) && why_no_orders(film) is .None && film.is_ready(.CampaignClock)
+        opened.release(true)
+        assert !opened.has_orders(0, false) && opened.orders_due([.CampaignClock]) == [OrdersDue { line: opened.lines[0].id, full: false }] && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
+        opened.prepare([.CampaignClock])?
+        assert why_no_orders(opened) is .None
+        opened.choose_joins(std.BTreeMap.new())?
+        assert !opened.has_orders(0, false) && !opened.has_tenures
+    }
+}
+
+test "orders go over to the campaign that takes the place of this one only for the lines that stayed as they were" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let never = record.write.Stop.new()
+        for (change, comes) in [("nothing", true), ("a packet", false), ("a run", false)] {
+            let old = Campaign.start(Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
+            defer old.close()
+            old.want([.CampaignClock], [])
+            old.prepare([.CampaignClock])?
+            let known = old.known()
+            if change == "a packet" { known.orders[0].packets += 1 }
+            if change == "a run" { for run in mut known.runs { run.at.through += 1; run.ended = false } }
+            let newer = Campaign.start_again(known, never)?
+            assert newer.orders_due([.CampaignClock]).is_empty() == comes && !newer.has_orders(0, false)
+            let before = old.change_to(move newer)
+            assert old.has_orders(0, false) == comes && (why_no_orders(old) is .None) == comes && (old.readiness(.CampaignClock) == .Ready) == comes
+            before.close()
+        }
+    }
+}
+
+test "a page waits for the orders of its own history alone, and nothing else on it waits for them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let second = opened.lines[0].clone()
+        second.id += 1
+        opened.lines.push(second)
+        opened.want([.CampaignClock, .ProductionLines], [])
+        let main = opened.first_line()
+        // Nobody has said which history is shown: the one that the app opens with comes first.
+        let first = OrdersDue { line: opened.lines[main].id, full: false }
+        let other = OrdersDue { line: opened.lines[1 - main].id, full: false }
+        assert opened.orders_due([.CampaignClock]) == [first, other] && opened.orders_due([.ProductionLines]).is_empty()
+        opened.show_line(1 - main)
+        assert opened.orders_due([.CampaignClock]) == [other]
+        // A film of the other history reads the orders of that one, and the page goes on with its own.
+        let film = opened.apart(.Some(opened.lines[main].id), move Hand.open(opened.known(), record.write.Stop.new())?)?
+        defer film.close()
+        assert film.orders_due([.CampaignClock]) == [first] && opened.orders_due([.CampaignClock]) == [other]
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        let ready: Vec<(bool, bool)> = []
+        loop {
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(own) = move piece else { break }
+            assert opened.take(move own)
+            ready.push((opened.readiness(.ProductionLines) == .Ready, opened.readiness(.CampaignClock) == .Ready))
+        }
+        // The other dataset is there before the orders are.
+        assert ready.contains((true, false)) && ready[ready.len() - 1] == (true, true) && !ready.contains((false, true))
+        assert opened.has_orders(1 - main, false) && !opened.has_orders(main, false) && opened.progress() == .Settled
+        opened.show_line(main)
+        assert opened.readiness(.CampaignClock) == .Making && opened.readiness(.ProductionLines) == .Ready && opened.missing().left() == 1
+    }
+}
+
+test "an hour that the orders of a running recording have not reached is refused as one behind the recording is" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [.CampaignClock], mut unpacker)?
+        defer opened.close()
+        let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+        assert first < last
+        opened.of_lines[1].played.awaited = [(last, last)]
+        let board = Board.nothing()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions.of([.CampaignClock]) }])
+        for (hour, is_refused) in [(last - 1, false), (last, true), (first, false)] {
+            assert opened.turn(0, PageHour { hour }, mut board) == .Answered
+            let said: str = if board.shown(7).body is .Failed { failure, .. } { failure.detail.clone() } else { "" }
+            assert said == (if is_refused { "Hours after ${last - 1} are not recorded yet" } else { "" })
+        }
+    }
+}
+
+test "the temperatures of the regions are found when a page asks for them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [.WeatherTemperature], mut unpacker)?
+        defer opened.close()
+        assert opened.found.all({ found => found.has(.Temperatures) }) && opened.swept.any({ own => own.1 == .Temperatures })
+        // Other files of the game may tell others.
+        opened.renew()
+        assert !opened.found.any({ found => found.has(.Temperatures) }) && !opened.swept.any({ own => own.1 == .Temperatures })
+    }
+}
+
+/// Made-up orders covering `[first..=through]`, two orders in every hour and a pause change at `first + 1`, with optional open stretch `[first..=open_to]`.
+priv fn played_hours(first: i32, through: i32, open_to: Option<i32>) -> facts.players.Played {
+    let spans: Vec<facts.shared.ClockSpan> = []
+    let counts: Vec<facts.shared.HourOrders> = []
+    let clock: Vec<facts.shared.ClockChange> = []
+    let step: u64 = 400
+    let count: u64 = if through >= first { (through.to_i64() - first.to_i64() + 1).to_u64() } else { 0 }
+    for at in 0..count {
+        let hour = first + at.to_i32()
+        spans.push(facts.shared.ClockSpan { from: at * step, to: (at + 1) * step, hour, paused: false, speed: .Some(3), complete: true })
+        counts.push(facts.shared.HourOrders { hour, counts: facts.shared.OrderCounts { orders: 2 }, incomplete: false })
+    }
+    if count > 1 { clock.push(facts.shared.ClockChange { at: step + 50, hour: first + 1, control: .Pause, paused: true, speed: .None, complete: true, by: .None }) }
+    let seen = facts.shared.Observation { at: 0, end: count * step, country: 1, player: 7, tag: .Some("GER"), name: .Set("Anna"), counts }
+    let session = facts.shared.SessionOrders {
+        hours: (first, through), loaded: .None, session: 77, frequency: 10, spans, actors: [facts.shared.ActorTimeline { actor: 1, player_id: "anna", observations: [seen] }]
+        unknown_hours: [], paused_unknown_hours: [], clock
+    }
+    let commands = facts.shared.Commands.of(count > 0, [session], [facts.shared.CountryPlaces { country: 1, from: [(first, .Ok(5))] }])
+    if open_to is .Some(last) { commands.still_written([(first, last)]) }
+    facts.players.Played.of(commands)
+}
+
+/// Compares two answers cell by cell, ignoring `version` and `held`.
+priv fn same_answer(a: facts.kit.Answer, b: facts.kit.Answer) -> bool {
+    a.missing == b.missing && a.population == b.population && a.keys == b.keys && a.figures == b.figures && a.sayings == b.sayings && a.ids == b.ids && a.words == b.words && a.parts == b.parts && a.loose == b.loose && a.note == b.note
+}
+
+/// Compares two charts cell by cell over every whole step and open hour.
+priv fn same_lines(a: facts.kit.Lines, b: facts.kit.Lines) -> bool {
+    if a.missing != b.missing || a.steps != b.steps || a.edge != b.edge || a.frame != b.frame { return false }
+    let (ka, kb) = (a.stepped(), b.stepped())
+    if ka != kb { return false }
+    for key in ka {
+        let (sa, sb): (Vec<(u64, u8, i64, str)>, Vec<(u64, u8, i64, str)>) = ([], [])
+        a.each_step(key, { step, sum, why => sa.push((step, sum.flags, sum.last, if why.to_u64() < a.reasons.len() { a.reasons[why.to_u64()].clone() } else { "" })) })
+        b.each_step(key, { step, sum, why => sb.push((step, sum.flags, sum.last, if why.to_u64() < b.reasons.len() { b.reasons[why.to_u64()].clone() } else { "" })) })
+        if sa != sb { return false }
+    }
+    for step in 0..a.steps {
+        let (ca, cb) = (a.cover(step), b.cover(step))
+        if ca.hours != cb.hours || ca.varied != cb.varied || light_text(ca.dark, a.reasons) != light_text(cb.dark, b.reasons) { return false }
+    }
+    if a.open.len() != b.open.len() { return false }
+    for at in 0..a.open.len() {
+        if a.open[at].key != b.open[at].key { return false }
+        let (ea, eb) = (a.entered(at), b.entered(at))
+        if reading_text(ea, a.reasons) != reading_text(eb, b.reasons) { return false }
+        let (ca, cb) = (a.changes(at), b.changes(at))
+        if ca.len() != cb.len() { return false }
+        for i in 0..ca.len() { if ca[i].hour != cb[i].hour || reading_text(ca[i].reading, a.reasons) != reading_text(cb[i].reading, b.reasons) { return false } }
+    }
+    true
+}
+priv fn light_text(light: Option<facts.kit.Light>, reasons: [str]) -> str {
+    let .Some(own) = light else { return "" }
+    match own { .Lit => "lit", .Gap(r) => "gap:${reasons[r.to_u64()]}", .Blind(r) => "blind:${reasons[r.to_u64()]}" }
+}
+priv fn reading_text(reading: facts.kit.Reading, reasons: [str]) -> str {
+    match reading {
+        .Absent => "absent"
+        .Value(u) => "val:$u"
+        .AtLeast { units, why } => "atleast:$units:${reasons[why.to_u64()]}"
+        .Missing(why) => "missing:${reasons[why.to_u64()]}"
+    }
+}
+priv fn same_page(a: facts.kit.Page, b: facts.kit.Page) -> bool {
+    same_answer(a.answer, b.answer) && a.rows == b.rows && a.total == b.total && a.bounded == b.bounded && a.gaps == b.gaps && a.reasons == b.reasons && a.light == b.light
+}
+priv fn body_tag(body: value.body.Body) -> str {
+    match body {
+        .Picture => "<picture>"
+        .NotRecorded { reason, .. } => "<not recorded: ${if reason is .Some(why) { why.why.clone() } else { "" }}>"
+        .Failed { failure, .. } => "<failed: ${failure.detail}>"
+        .NotUpToDate { reason } => "<not up to date: $reason>"
+        .UpdatingAnalytics { .. } => "<updating>"
+        .Loading { .. } => "<loading>"
+        .Held { .. } => "<held>"
+        .Unavailable { message } => "<unavailable: $message>"
+        .OutsideRecording { .. } => "<outside>"
+        .NotOverTime { detail } => "<not over time: $detail>"
+        .Waiting => "<waiting>"
+        _ => "<other>"
+    }
+}
+
+/// Compares every widget of `turned` against `fresh` (body and every answer cell).
+priv fn board_diffs(turned: Board, fresh: Board, labels: [(u64, str)]) -> Vec<str> {
+    let diffs: Vec<str> = []
+    for (key, name) in labels {
+        let (a, b) = (turned.shown(key).body.clone(), fresh.shown(key).body.clone())
+        if a != b { diffs.push("$name body: kept=${body_tag(a)} fresh=${body_tag(b)}"); continue }
+        let (.Some(pa), .Some(pb)) = (turned.place(key), fresh.place(key)) else { continue }
+        for at in 0..pa.rows.len() { if !same_answer(turned.given.of[pa.rows[at]].answer, fresh.given.of[pb.rows[at]].answer) { diffs.push("$name rows[$at]") } }
+        for at in 0..pa.lines.len() { if !same_lines(turned.given.charts[pa.lines[at]].lines, fresh.given.charts[pb.lines[at]].lines) { diffs.push("$name lines[$at]") } }
+        for at in 0..pa.pages.len() { if !same_page(turned.given.pages[pa.pages[at]].page, fresh.given.pages[pb.pages[at]].page) { diffs.push("$name pages[$at]") } }
+        for at in 0..pa.spans.len() { if turned.given.spans[pa.spans[at]].missing != fresh.given.spans[pb.spans[at]].missing || turned.given.spans[pa.spans[at]].spans != fresh.given.spans[pb.spans[at]].spans { diffs.push("$name spans[$at]") } }
+    }
+    diffs
+}
+
+test "a board turned between datasets and orders equals a fresh board cell by cell" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+        let apm_real = facts.all.Dataset.PlayersApm { paused: .LeftOut, axis: .Real }
+        let player_apm = facts.all.Dataset.PlayerApm { paused: .LeftOut }
+        let asks: Vec<WidgetAsk> = [
+            WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([.CampaignClock]) }
+            WidgetAsk { key: 2, time: .Follow, questions: facts.all.Questions.of([.ClockChanges]) }
+            WidgetAsk { key: 3, time: .Follow, questions: facts.all.Questions.of([player_apm]) }
+            WidgetAsk { key: 4, time: .Follow, questions: facts.all.Questions.of([apm_real]) }
+            WidgetAsk { key: 5, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: apm_real, reach: facts.kit.Reach { across: 400 } }] } }
+        ]
+        let labels: Vec<(u64, str)> = [(1, "clock"), (2, "clock-changes"), (3, "player-apm"), (4, "apm"), (5, "apm-chart")]
+        opened.want([.CampaignClock, .ClockChanges, player_apm, apm_real], [])
+        let board = Board.nothing()
+        board.ask(asks)
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        let pieces: u64 = 0
+        loop {
+            let _ = opened.turn(0, PageHour { hour: last }, mut board)
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(made) = move piece else { break }
+            if !made.orders.is_empty() { made.orders[0].played = played_hours(first, last, .None) }
+            assert opened.take(move made)
+            pieces += 1
+        }
+        assert pieces >= 2
+        let all_diffs: Vec<str> = []
+        for hour in [last, last - 1] {
+            let _ = opened.turn(0, PageHour { hour }, mut board)
+            let fresh = Board.nothing()
+            fresh.ask(asks)
+            assert opened.turn(0, PageHour { hour }, mut fresh) == .Answered
+            for diff in board_diffs(board, fresh, labels) { all_diffs.push("hour $hour $diff") }
+        }
+        assert all_diffs.is_empty()
+    }
+}
+
+test "live recording: after releasing orders two widgets wait through an append and the first refetch answers both" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("game.battleplan", file.slice(0, 661))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .PlayerApm { paused: .LeftOut }]
+        let opened = Campaign.open("game.battleplan", datasets, mut unpacker)?
+        defer opened.close()
+        opened.want(datasets, [])
+        let asks = [WidgetAsk { key: i, time: .Follow, questions: facts.all.Questions.of([datasets[i]]) } for i in 0..datasets.len()]
+        let board = Board.nothing()
+        board.ask(asks)
+        let before = opened.lines[0].through()
+        let _ = opened.turn(0, PageHour { hour: before }, mut board)
+        opened.release(true)
+        let _ = opened.turn(0, PageHour { hour: before }, mut board)
+        assert board.asked.rows.is_empty()
+        let never = record.write.Stop.new()
+        let late = opened.missing()
+        std.sys.Fs.write("game.battleplan", file.slice(0, 1_470))?
+        let newer = Campaign.start_again(opened.known(), never)?
+        let old = opened.change_to(move newer)
+        defer old.close()
+        let last = opened.lines[0].through()
+        assert last > before
+        if move make(old.recording, mut late, never)? is .Some(piece) { assert !opened.take(move piece) }
+        let missing = opened.missing()
+        loop {
+            let _ = opened.turn(0, PageHour { hour: last }, mut board)
+            if !opened.has_orders(0, false) { assert board.asked.rows.is_empty() }
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(made) = move piece else { break }
+            if !made.orders.is_empty() { made.orders[0].played = played_hours(opened.began(0), last, .None) }
+            assert opened.take(move made)
+        }
+        let fresh = Board.nothing()
+        fresh.ask(asks)
+        let _ = opened.turn(0, PageHour { hour: last }, mut fresh)
+        assert board.asked.rows.len() == 2 && opened.has_orders(0, true)
+        assert board_diffs(board, fresh, [(0, "clock"), (1, "player")]).is_empty()
+    }
+}
+
+test "every dataset turned between pieces equals a fresh board" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+        let all = facts.all.every_dataset()
+        let (shown, others): (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) = ([], [])
+        let asks: Vec<WidgetAsk> = []
+        let labels: Vec<(u64, str)> = []
+        let key: u64 = 1
+        for at in 0..all.len() {
+            let dataset = all[at]
+            if at % 2 == 0 { shown.push(dataset) } else { others.push(dataset) }
+            let desc = dataset.descriptor()
+            let tag: str = if desc.choices.is_empty() { desc.name.clone() } else { "${desc.name}?${desc.choices}" }
+            match desc.shape {
+                .Log => {
+                    asks.push(WidgetAsk { key, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 10 } }] } })
+                    labels.push((key, "$tag[page]"))
+                    key += 1
+                }
+                .History => {
+                    asks.push(WidgetAsk { key, time: .Follow, questions: facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] } })
+                    labels.push((key, "$tag[spans]"))
+                    key += 1
+                }
+                _ => {
+                    asks.push(WidgetAsk { key, time: .Follow, questions: facts.all.Questions.of([dataset]) })
+                    labels.push((key, "$tag[rows]"))
+                    key += 1
+                }
+            }
+            if !(dataset.over_time([], .All) is .Never) {
+                asks.push(WidgetAsk { key, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 400 } }] } })
+                labels.push((key, "$tag[lines]"))
+                key += 1
+            }
+        }
+        opened.want(shown, others)
+        let board = Board.nothing()
+        board.ask(asks)
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        loop {
+            let _ = opened.turn(0, PageHour { hour: last }, mut board)
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(made) = move piece else { break }
+            if !made.orders.is_empty() { made.orders[0].played = played_hours(first, last, .None) }
+            assert opened.take(move made)
+        }
+        let _ = opened.turn(0, PageHour { hour: last }, mut board)
+        let fresh = Board.nothing()
+        fresh.ask(asks)
+        assert opened.turn(0, PageHour { hour: last }, mut fresh) == .Answered
+        let diffs = board_diffs(board, fresh, labels)
+        assert diffs.is_empty()
+    }
+}
+
+/// Counts how many whole steps of `lines` have a value for `key`.
+priv fn count_points(lines: facts.kit.Lines, key: u64) -> (u64, u64) {
+    let got: u64 = 0
+    lines.each_step(key, { _, sum, _ => if sum.has_value() { got += 1 } })
+    (got, lines.steps)
+}
+
+/// Sets a single-run campaign to `[first..=last]`, with `finished` and `played`.
+priv fn set_live_orders(mut opened: Campaign, first: i32, last: i32, finished: bool, played: facts.players.Played) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let run = opened.recording.runs[0].directory.run
+    opened.recording.runs[0].directory.first = first
+    opened.recording.runs[0].directory.through = last
+    opened.recording.runs[0].directory.finished = finished
+    opened.recording.container.runs[0].first = first
+    opened.recording.container.runs[0].through = last
+    opened.lines = [line([(run, first, last)])]
+    let id = opened.lines[0].id
+    let apm_game = facts.all.Dataset.PlayersApm { paused: .LeftOut, axis: .Game }
+    opened.prepare([apm_game]) catch { _ => assert false }
+    opened.of_lines[1].played = played.clone()
+    opened.orders = [OrdersHeld { line: id, packets: 1, full: true }]
+}
+
+test "orders that arrive behind the hours of a running recording fill the chart blocks that awaited them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        // 300 hours ending 10 behind a 64-step block boundary; orders end 70 before that boundary.
+        let boundary: i32 = 5_120
+        let (first, old_last, orders_to) = (boundary - 289, boundary + 10, boundary - 70)
+        let apm_game = facts.all.Dataset.PlayersApm { paused: .LeftOut, axis: .Game }
+        let asks: Vec<WidgetAsk> = [WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: apm_game, reach: facts.kit.Reach { across: 400 } }] } }]
+        let labels: Vec<(u64, str)> = [(1, "apm-chart")]
+        for (case_name, new_last, new_orders, new_finished) in [("still live, all orders arrive", old_last + 5, old_last + 5, false), ("run ends, last orders arrive", old_last, old_last, true), ("run ends, no more orders", old_last, orders_to, true)] {
+            let old = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+            defer old.close()
+            set_live_orders(mut old, first, old_last, false, played_hours(first, orders_to, .Some(old_last)))
+            let board = Board.nothing()
+            board.ask(asks)
+            assert old.turn(0, PageHour { hour: old_last }, mut board) == .Answered
+            let before = count_points(board.given.charts[0].lines, 5)
+            let newer = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+            set_live_orders(mut newer, first, new_last, new_finished, played_hours(first, new_orders, if new_finished { .None } else { .Some(new_last) }))
+            newer.state = old.state + 1
+            let gone = old.change_to(move newer)
+            gone.close()
+            assert old.turn(0, PageHour { hour: new_last }, mut board) == .Answered
+            let kept = count_points(board.given.charts[0].lines, 5)
+            let fresh = Board.nothing()
+            fresh.ask(asks)
+            assert old.turn(0, PageHour { hour: new_last }, mut fresh) == .Answered
+            let want = count_points(fresh.given.charts[0].lines, 5)
+            let diffs = board_diffs(board, fresh, labels)
+            assert kept == want && diffs.is_empty()
+        }
+    }
+}
+
+test "a board upgrades from clock-only orders to full orders without keeping empty player answers" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+        let apm_real = facts.all.Dataset.PlayersApm { paused: .LeftOut, axis: .Real }
+        let player_apm = facts.all.Dataset.PlayerApm { paused: .LeftOut }
+        let board = Board.nothing()
+        // First open a page with CampaignClock alone (clock-only orders).
+        opened.want([.CampaignClock], [])
+        board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([.CampaignClock]) }])
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        loop {
+            let _ = opened.turn(0, PageHour { hour: last }, mut board)
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(made) = move piece else { break }
+            // Both ways of reading say the same of the clock (`clock_of`, `parity_charts_gaps clock`).
+            if !made.orders.is_empty() { made.orders[0].played = played_hours(first, last, .None) }
+            assert opened.take(move made)
+        }
+        assert opened.has_orders(0, false) && !opened.has_orders(0, true)
+        assert opened.readiness(.CampaignClock) == .Ready && opened.readiness(apm_real) == .Making
+        // Now switch to a page that also wants ClockChanges, PlayerApm, and PlayersApm chart.
+        let asks: Vec<WidgetAsk> = [
+            WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([.CampaignClock]) }
+            WidgetAsk { key: 2, time: .Follow, questions: facts.all.Questions.of([.ClockChanges]) }
+            WidgetAsk { key: 3, time: .Follow, questions: facts.all.Questions.of([player_apm]) }
+            WidgetAsk { key: 4, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: apm_real, reach: facts.kit.Reach { across: 400 } }] } }
+        ]
+        let labels: Vec<(u64, str)> = [(1, "clock"), (2, "clock-changes"), (3, "player-apm"), (4, "apm-chart")]
+        opened.want([.CampaignClock, .ClockChanges, player_apm, apm_real], [])
+        board.ask(asks)
+        let missing2 = opened.missing()
+        loop {
+            let _ = opened.turn(0, PageHour { hour: last }, mut board)
+            let piece = make(opened.recording, mut missing2, never)?
+            let .Some(made) = move piece else { break }
+            if !made.orders.is_empty() { made.orders[0].played = played_hours(first, last, .None) }
+            assert opened.take(move made)
+        }
+        assert opened.has_orders(0, true)
+        let _ = opened.turn(0, PageHour { hour: last }, mut board)
+        let fresh = Board.nothing()
+        fresh.ask(asks)
+        assert opened.turn(0, PageHour { hour: last }, mut fresh) == .Answered
+        assert board_diffs(board, fresh, labels).is_empty()
+    }
+}
+
+test "the temperatures of a run that grew go on where they stood" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file.slice(0, 661))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [.WeatherTemperature], mut unpacker)?
+        defer opened.close()
+        opened.want([.WeatherTemperature], [])
+        let before = opened.recording.runs[0].directory.through
+        let asks = [WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([.WeatherTemperature]) }]
+        let board = Board.nothing()
+        board.ask(asks)
+        assert opened.turn(0, PageHour { hour: before }, mut board) == .Answered
+        std.sys.Fs.write("made.battleplan", file.slice(0, 1_470))?
+        let never = record.write.Stop.new()
+        let newer = Campaign.start_again(opened.known(), never) catch { why => { assert why.text() == ""; return } }
+        assert newer.recording.runs[0].directory.through > before
+        // Nothing is made for the campaign that waits: it could only begin from the first hour.
+        assert newer.due([.WeatherTemperature]).is_empty()
+        let old = opened.change_to(move newer)
+        old.close()
+        assert opened.grown.len() == 1 && !opened.found[0].has(.Temperatures)
+        let missing = opened.missing()
+        assert missing.grown.len() == 1 && missing.grown[0].1 == opened.grown[0].goes_on_at()
+        opened.prepare([.WeatherTemperature])?
+        assert opened.grown.is_empty() && opened.found[0].has(.Temperatures) && opened.is_ready(.WeatherTemperature)
+        let fresh = Campaign.open("made.battleplan", [.WeatherTemperature], mut unpacker)?
+        defer fresh.close()
+        fresh.want([.WeatherTemperature], [])
+        for hour in [before, before + 1, fresh.lines[0].through()] {
+            let expected = Board.nothing()
+            expected.ask(asks)
+            let _ = opened.turn(0, PageHour { hour }, mut board)
+            assert fresh.turn(0, PageHour { hour }, mut expected) == .Answered
+            // This recording lacks weather. The refusal is the answer, including for the newly written hours.
+            assert expected.shown(1).body is .NotRecorded { reason: .Some(why), .. } && !why.why.is_empty()
+            assert board.shown(1).hour == hour && expected.shown(1).hour == hour
+            assert board_diffs(board, expected, [(1, "temperature")]).is_empty()
+        }
+    }
+}

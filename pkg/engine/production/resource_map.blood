@@ -1,0 +1,354 @@
+/// The map of resources: where they come from and who may take them, and all the convoys that carry goods, with their routes.
+namespace engine.production
+
+@derive(Copy)
+pub struct ResourceMap {}
+
+/// Which route it is: `class` is one of `engine.parts.ResourceMap`'s route classes, `other` the second country or the convoys'
+/// own number.
+@derive(Copy, Eq, Ord, Hash, Default)
+pub struct RouteKey { pub class: u8, pub country: u32, pub other: u32 }
+
+/// A state whose resources a country gets. `list` is 0 for its own states and 1 for the rights it was given elsewhere.
+@derive(Copy, Eq)
+pub struct OriginRow {
+    pub state: u32
+    pub country: u32
+    pub list: u8
+    pub ordinal: u32
+    pub efficiency: i64
+    pub route_factor: i64
+    pub local_resources_factor: i64
+    pub bad: bool
+    pub convoys: [i32; 2]
+    pub convoys_base: i32
+    pub route_address: u64
+}
+/// A right to a resource of a state.
+@derive(Copy, Eq)
+pub struct RightsRow { pub ordinal: u32, pub state: u32, pub resource: u32, pub holder: u32 }
+@derive(Copy, Eq)
+pub struct OilRow { pub country: u32, pub factor: i64 }
+/// Somebody for whom convoys sail: `category` says what for. The ordinals are its places in the lists of the two countries.
+@derive(Copy, Eq)
+pub struct ClientRow {
+    pub owner_ordinal: Option<u32>
+    pub other_ordinal: Option<u32>
+    pub address: u64
+    pub handle: u32
+    pub category: u8
+    pub owner: u32
+    pub other: u32
+    pub route: RouteKey
+    pub bad: bool
+    pub convoys: [i32; 2]
+    pub efficiency: [i64; 2]
+    pub convoys_base: i32
+    pub route_address: u64
+}
+@derive(Copy, Eq)
+pub struct RegionWeightRow { pub area: u32, pub weight: i32 }
+@derive(Copy, Eq)
+pub struct RegionalRow { pub country: u32, pub area: u32, pub efficiency: i64 }
+@derive(Copy, Eq)
+pub struct TemporaryRow { pub state: u32, pub resource: u32, pub amount: i64 }
+
+pub struct ResourceMapOutputs { pub origins: Vec<OriginRow> = [], pub rights: Vec<RightsRow> = [], pub oil: Vec<OilRow> = [], pub clients: Vec<ClientRow> = [] }
+pub fn ResourceMapOutputs.new() -> ResourceMapOutputs { ResourceMapOutputs {} }
+@derive(Eq)
+pub struct ResourceMapOutcomes { pub origins: engine.memory.Outcome, pub rights: engine.memory.Outcome, pub oil: engine.memory.Outcome, pub clients: engine.memory.Outcome }
+
+priv const MAP_OVERFLOW: str = "resources map address overflow"
+
+/// What one reading of a part needs everywhere.
+struct MapWalk {
+    countries: engine.country.CountryReader
+    /// Convoys below this efficiency are marked on the map.
+    threshold: i64
+    links: engine.memory.List
+    definitions: engine.world.DefinitionMemo
+}
+
+/// Pushes the four tables, each of them whole or not at all.
+pub fn ResourceMap.walk(game_state: u64, mut outputs: ResourceMapOutputs) -> ResourceMapOutcomes needs { engine.memory.Game } {
+    let read = try MapRoots.read(game_state)
+    let roots = match move read {
+        .Ok(found) => move found
+        .Err(refused) => { return ResourceMapOutcomes.refused(refused.why) }
+    }
+    let countries: Vec<CountryGoods> = [roots.goods_of(place) for place in 0..roots.len()]
+    let market = roots.market()
+    let orders: Vec<ClientOrder> = []
+    for own in countries { if own.clients is .Ok(clients) { ClientOrder.add_wanted(clients, mut orders) } }
+    if market is .Ok(clients) { ClientOrder.add_wanted(clients, mut orders) }
+    ClientOrder.keep_one_of_each(mut orders)
+    let lists: Vec<Result<Vec<ListedClient>, engine.memory.Refused>> = [roots.listed(order) for order in orders]
+    ResourceMap.join(countries, market, orders, lists, mut outputs)
+}
+/// Puts the parts of the map together. `listed` has what was read of each of `orders`, which are those that the clients want.
+pub fn ResourceMap.join(countries: [CountryGoods], market: Result<Vec<ClientRow>, engine.memory.Refused>, orders: [ClientOrder], listed: [Result<Vec<ListedClient>, engine.memory.Refused>], mut outputs: ResourceMapOutputs) -> ResourceMapOutcomes {
+    let ends = ResourceMapOutcomes { origins: .Rows(0), rights: .Rows(0), oil: .Rows(0), clients: .Rows(0) }
+    let clients: Vec<ClientRow> = []
+    for own in countries {
+        push_part(own.origins, mut outputs.origins, mut ends.origins)
+        push_part(own.rights, mut outputs.rights, mut ends.rights)
+        push_part(own.oil, mut outputs.oil, mut ends.oil)
+        push_part(own.clients, mut clients, mut ends.clients)
+    }
+    push_part(market, mut clients, mut ends.clients)
+    if ends.clients is .Rows(_) && (try order_clients(orders, listed, mut clients)) is .Err(refused) { ends.clients = .Unavailable(refused.why.clone()) }
+    if ends.clients is .Rows(_) { outputs.clients.append_copy(clients) }
+    ends
+}
+/// The first thing that went wrong with a table counts, and then it has no rows.
+priv fn push_part<T: std.Copy + std.Storable>(part: Result<Vec<T>, engine.memory.Refused>, mut rows: Vec<T>, mut end: engine.memory.Outcome) {
+    let .Rows(before) = end else { return }
+    match part {
+        .Ok(some) => {
+            rows.append_copy(some.clone())
+            end = .Rows(before + some.len())
+        }
+        .Err(refused) => {
+            rows.truncate(rows.len() - before)
+            end = .Unavailable(refused.why.clone())
+        }
+    }
+}
+/// The same reason for all four.
+pub fn ResourceMapOutcomes.refused(why: str) -> ResourceMapOutcomes { ResourceMapOutcomes { origins: .Unavailable(why.clone()), rights: .Unavailable(why.clone()), oil: .Unavailable(why.clone()), clients: .Unavailable(why.clone()) } }
+
+/// What the whole map rests on. As long as it is the same, each part lies where it lay, and the parts can be read one by one.
+@derive(Eq)
+pub struct MapRoots { priv game_state: u64, priv lists: [engine.memory.List; 2], priv countries: Vec<engine.memory.Country>, priv threshold: Result<i64, engine.memory.Refused>, priv supply: Result<u64, engine.memory.Refused> }
+pub fn MapRoots.read(game_state: u64) -> MapRoots needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let own: Vec<engine.memory.Country> = []
+    for slot in 1..std.num.max(countries.count(), 1) { if countries.at(slot)? is .Some(country) { own.push(country) } }
+    if own.is_empty() { return refuse(NO_COUNTRY)? }
+    MapRoots { game_state, lists: countries.arrays(), countries: move own, threshold: try read_threshold(), supply: try supply_systems(game_state) }
+}
+pub fn MapRoots.is_whole(roots: MapRoots) -> bool { roots.threshold.is_ok() && roots.supply.is_ok() }
+/// How many countries there are. The places below count them.
+pub fn MapRoots.len(roots: MapRoots) -> u64 { roots.countries.len() }
+priv fn MapRoots.begin(roots: MapRoots) -> MapWalk needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let threshold = if roots.threshold is .Ok(known) { known } else { 0 }
+    MapWalk { countries: engine.country.CountryReader.from_arrays(roots.game_state, roots.lists)?, threshold, links: roots.lists[1], definitions: engine.world.DefinitionMemo.try_with_capacity(2) }
+}
+priv fn MapRoots.threshold_read(roots: MapRoots) fails { engine.memory.Refused } { if roots.threshold is .Err(refused) { return refuse(refused.why)? } }
+priv fn MapRoots.supply_read(roots: MapRoots) -> u64 fails { engine.memory.Refused } {
+    match roots.supply {
+        .Ok(systems) => systems
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+
+/// What the map has of one country. Each of the four is whole, or says why it isn't.
+pub struct CountryGoods {
+    pub origins: Result<Vec<OriginRow>, engine.memory.Refused>
+    pub rights: Result<Vec<RightsRow>, engine.memory.Refused>
+    pub oil: Result<Vec<OilRow>, engine.memory.Refused>
+    pub clients: Result<Vec<ClientRow>, engine.memory.Refused>
+}
+pub fn CountryGoods.nothing() -> CountryGoods { CountryGoods { origins: .Ok([]), rights: .Ok([]), oil: .Ok([]), clients: .Ok([]) } }
+pub fn CountryGoods.is_whole(goods: CountryGoods) -> bool { goods.origins.is_ok() && goods.rights.is_ok() && goods.oil.is_ok() && goods.clients.is_ok() }
+pub fn MapRoots.goods_of(roots: MapRoots, place: u64) -> CountryGoods needs { engine.memory.Game } {
+    let country = roots.countries[place]
+    let begun = try roots.begin()
+    let walk = match move begun {
+        .Ok(ready) => move ready
+        .Err(refused) => { return CountryGoods { origins: .Err(refused.clone()), rights: .Err(refused.clone()), oil: .Err(refused.clone()), clients: .Err(refused.clone()) } }
+    }
+    let oil = try {
+        let rows: Vec<OilRow> = []
+        walk.push_oil(country, mut rows)?
+        rows
+    }
+    let found = try resources_of(walk.countries, country)
+    let resources: u64 = match found {
+        .Ok(at) => at
+        .Err(refused) => { return CountryGoods { origins: .Err(refused.clone()), rights: .Err(refused.clone()), oil: move oil, clients: .Err(refused.clone()) } }
+    }
+    let rights = try {
+        let rows: Vec<RightsRow> = []
+        walk.push_rights(resources, mut rows)?
+        rows
+    }
+    let origins = try {
+        let rows: Vec<OriginRow> = []
+        roots.threshold_read()?
+        walk.push_origins(country, resources, mut rows)?
+        rows
+    }
+    let clients = try {
+        let rows: Vec<ClientRow> = []
+        roots.threshold_read()?
+        walk.push_clients(country, resources, roots.supply_read()?, mut rows)?
+        rows
+    }
+    CountryGoods { origins: move origins, rights: move rights, oil: move oil, clients: move clients }
+}
+/// The contracts of the market, for whom convoys sail as well.
+pub fn MapRoots.market(roots: MapRoots) -> Result<Vec<ClientRow>, engine.memory.Refused> needs { engine.memory.Game } {
+    try {
+        let rows: Vec<ClientRow> = []
+        roots.threshold_read()?
+        let walk = roots.begin()?
+        walk.push_market(roots.game_state, mut rows)?
+        rows
+    }
+}
+/// How well the convoys of a country fare in a strategic region.
+pub fn MapRoots.fare(roots: MapRoots, country: u32, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.from_arrays(roots.game_state, roots.lists)?
+    let navy = engine.ship.StrategicNavyManager.navy(roots.game_state, countries.resolve(country)?)?
+    engine.ship.StrategicNavy.regional_convoy_efficiency(engine.ship.StrategicNavy.regional_convoys(navy)?, area)?
+}
+
+priv fn read_threshold() -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<i64>(site(engine.parts.ResourceMap.BAD_EFFICIENCY_THRESHOLD_RVA, MAP_OVERFLOW)?), "bad-efficiency threshold unreadable")?
+}
+
+/// Where the game keeps a pointer to each country's supply system, by the country's slot.
+priv fn supply_systems(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let supply = need(engine.memory.read<u64>(plus(game_state, engine.world.GameState.SUPPLY_SYSTEM.offset, MAP_OVERFLOW)?), "supply system unreadable")?
+    if supply == 0 { return refuse("no supply system")? }
+    need(engine.memory.read<u64>(plus(supply, engine.parts.ResourceMap.SUPPLY_COUNTRY_SYSTEMS.offset, MAP_OVERFLOW)?), "country supply systems unreadable")?
+}
+
+/// Whether convoys with these two factors are marked as bad. The product is taken whole, so none is too large.
+priv fn is_bad(efficiency: [i64; 2], threshold: i64) -> bool {
+    let product = game.number.Wide.from_i64(efficiency[0]).wrapping_mul(game.number.Wide.from_i64(efficiency[1]))
+    match (try product.checked_div(game.number.Wide.from_i64(ONE))) {
+        .Ok(share) => share.cmp(game.number.Wide.from_i64(threshold)) == .Less
+        .Err(_) => false
+    }
+}
+
+/// What a list of modifiers makes of one key.
+fn MapWalk.effective(walk: MapWalk, list: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value = engine.world.ModifierAccumulator.lookup_at(list, key)?
+    if value.present { engine.world.ModifierDefinition.effective_memo(key, value.raw, walk.definitions)? } else { 0 }
+}
+
+/// How much more oil a country's refineries give. A country without such a modifier has no row.
+fn MapWalk.push_oil(walk: MapWalk, country: engine.memory.Country, mut output: Vec<OilRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let factor = walk.effective(plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, MAP_OVERFLOW)?, engine.parts.ResourceMap.PRODUCTION_OIL_FACTOR)?
+    if factor != 0 { output.push(OilRow { country: country.id, factor }) }
+}
+
+/// Up to 64 pointers of a list from `first` on. When one is null or cannot be read, those before it, and why it ends there.
+struct PointerPage { some: [u64; 64], count: u64, end: Option<str> }
+fn PointerPage.pointers(page: PointerPage) -> [u64] from { page } { page.some[..page.count] }
+priv const PAGE: u32 = 64
+/// `stride` bytes lie between two elements, which hold their pointers at `offset`.
+fn PointerPage.read(list: engine.memory.List, first: u32, stride: u64, offset: u64, null: str, lost: str) -> PointerPage needs { engine.memory.Game } {
+    let page = PointerPage { some: [0; 64], count: 0, end: .None }
+    let count = std.num.min(list.count - first, PAGE)
+    let copied: [u8; 512] = [0; 512]
+    let is_copied = stride == 8 && engine.memory.read_bytes(list.element(first, 8) ?? 0, mut copied[..count.to_u64() * 8])
+    for index in 0..count {
+        let pointer: Option<u64> = .Some(std.bytes.load_u64_le(copied, index.to_u64() * 8))
+        if !is_copied { pointer = if list.element(first + index, stride) is .Some(element) { engine.memory.read<u64>(element.wrapping_add(offset)) } else { .None } }
+        if pointer is .Some(at) && at != 0 {
+            page.some[page.count] = at
+            page.count += 1
+        } else {
+            page.end = .Some(if pointer.is_none() { lost.clone() } else { null.clone() })
+            break
+        }
+    }
+    page
+}
+
+@derive(Copy)
+priv struct Origin {}
+const Origin.STATE: engine.memory.Field<Origin, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_STATE.offset }
+const Origin.EFFICIENCY: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset }
+const Origin.ROUTE_FACTOR: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR.offset }
+const Origin.RIGHTS: engine.memory.Field<Origin, engine.memory.List> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_RIGHTS.offset }
+priv const NO_ORIGINS: str = "origin list unreadable"
+priv const NULL_ORIGIN: str = "null origin in a live list"
+priv const LOST_ORIGIN: str = "origin unreadable"
+
+/// The state of an origin that was checked.
+priv fn origin_state(origin: engine.memory.Object<Origin>) -> engine.memory.Object<engine.world.State> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(origin.address), "origin vtable unreadable")? != site(engine.parts.ResourceMap.ORIGIN_VTABLE_RVA, NO_MODULE)? { return refuse("origin vtable mismatch")? }
+    let state = origin.expect(Origin.STATE, "origin state unreadable")?
+    if state == 0 { return refuse("origin without a state")? }
+    the(state)
+}
+
+/// Who may take resources from the states of a country.
+fn MapWalk.push_rights(walk: MapWalk, resources: u64, mut output: Vec<RightsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let origins = need(engine.memory.List.read(resources.wrapping_add(engine.parts.CountryResources.RESOURCE_ORIGINS.offset), 8), NO_ORIGINS)?
+    let first: u32 = 0
+    while first < origins.count {
+        let page = PointerPage.read(origins, first, 8, 0, NULL_ORIGIN, LOST_ORIGIN)
+        for pointer in page.pointers() { engine.memory.Memory.hint(pointer.wrapping_add(Origin.RIGHTS.offset), 16) }
+        for pointer in page.pointers() {
+            let origin = the<Origin>(pointer)
+            let state = origin_state(origin)?.expect(engine.world.State.ID, "origin state id unreadable")?
+            let rights = need(origin.list(Origin.RIGHTS, engine.parts.ResourceMap.RIGHTS_STRIDE), "origin rights unreadable")?
+            let entry: [u8; 8] = [0; 8]
+            for ordinal in 0..rights.count {
+                fill(rights.element(ordinal, engine.parts.ResourceMap.RIGHTS_STRIDE) ?? 0, mut entry, "origin rights entry unreadable")?
+                output.push(RightsRow { ordinal, state, resource: std.bytes.load_u32_le(entry, 0), holder: walk.countries.resolve(std.bytes.load_u32_le(entry, 4))?.id })
+            }
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(origins.count - first, PAGE)
+    }
+}
+
+/// The states whose resources a country gets: its own, then those it has rights to.
+fn MapWalk.push_origins(walk: MapWalk, country: engine.memory.Country, resources: u64, mut output: Vec<OriginRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    walk.push_origin_list(country, resources.wrapping_add(engine.parts.CountryResources.RESOURCE_ORIGINS.offset), 0, 8, mut output)?
+    walk.push_origin_list(country, resources.wrapping_add(engine.parts.ResourceMap.RIGHTS_ORIGINS.offset), 1, engine.parts.ResourceMap.RIGHTS_ORIGIN_STRIDE, mut output)?
+}
+fn MapWalk.push_origin_list(walk: MapWalk, country: engine.memory.Country, address: u64, list: u8, stride: u64, mut output: Vec<OriginRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let origins = need(engine.memory.List.read(address, stride), NO_ORIGINS)?
+    let first: u32 = 0
+    while first < origins.count {
+        let page = PointerPage.read(origins, first, stride, 0, NULL_ORIGIN, LOST_ORIGIN)
+        for pointer in page.pointers() {
+            engine.memory.Memory.hint(pointer, 136)
+            engine.memory.Memory.hint(pointer.wrapping_add(Origin.EFFICIENCY.offset), 152)
+        }
+        for i in 0..page.pointers().len() { output.push(walk.origin_row(the(page.pointers()[i]), country, list, first + i.to_u32())?) }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(origins.count - first, PAGE)
+    }
+}
+fn MapWalk.origin_row(walk: MapWalk, origin: engine.memory.Object<Origin>, country: engine.memory.Country, list: u8, ordinal: u32) -> OriginRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = origin_state(origin)?
+    let efficiency = origin.expect(Origin.EFFICIENCY, "origin efficiency unreadable")?
+    let route_factor = origin.expect(Origin.ROUTE_FACTOR, "origin route factor unreadable")?
+    let route_address = origin.address.wrapping_add(engine.parts.ResourceMap.ORIGIN_ROUTE.offset)
+    let route_table = need(engine.memory.read<u64>(route_address), NO_ROUTE_TABLE)?
+    let convoys = ConvoyFields.read(origin.address)?
+    let state_id = state.expect(engine.world.State.ID, "origin state id unreadable")?
+    let header: [u8; 17] = [0; 17]
+    fill(state.address_of(engine.world.State.COUNTRY_MODIFIERS), mut header, "state country modifiers unreadable")?
+    // A state has modifiers of its own for some countries, and one list for all others.
+    let modifiers = engine.world.State.country_modifier_accumulator_with_canonical(state.address, country.id, header) { raw =>
+        if country.id == 0 { raw }
+        else {
+            need(engine.memory.read<u32>(walk.links.element(raw, 4) ?? 0), "state movement country link unreadable")?
+        }
+    }?
+    let local_resources_factor = walk.effective(modifiers, engine.parts.ResourceMap.LOCAL_RESOURCES_FACTOR)?
+    if route_table != site(engine.parts.ResourceMap.ROUTE_VTABLE_RVA, NO_MODULE)? { return refuse(ODD_ROUTE)? }
+    OriginRow {
+        state: state_id
+        country: country.id
+        list
+        ordinal
+        efficiency
+        route_factor
+        local_resources_factor
+        bad: is_bad(convoys.efficiency, walk.threshold)
+        convoys: convoys.convoys
+        convoys_base: convoys.convoys_base
+        route_address
+    }
+}

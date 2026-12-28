@@ -1,0 +1,127 @@
+/// What the simulator calls the things of a battle, and its sentences about them.
+namespace naval.setup.wording
+
+/// `1,024 battles, give or take 1.2%`.
+pub fn steadiness(battles: u32, margin: f64) -> str {
+    if margin * PERCENT.high < 0.05 { "${count(battles)} battles" } else { "${count(battles)} battles, give or take ${percent(margin)}" }
+}
+/// `1.8 : 1`, or `No Losses`.
+pub fn trade(value: Option<f64>) -> str {
+    if value is .Some(gained) { "${number(gained, if gained < 10.0 { 2 } else { 1 })} : 1" } else { "No Losses" }
+}
+/// Who attacks. `names` are those of both sides.
+pub fn attacker(attacker: naval.setup.Attacker, names: [str; 2]) -> str {
+    match attacker {
+        .Either => "Either Side"
+        .Own => names[0].clone()
+        .Enemy => names[1].clone()
+    }
+}
+/// A part of the positioning, by its name in a report.
+pub fn part(name: str) -> str {
+    match name {
+        "base" => "Starting Value"
+        "command" => "Admiral, Doctrine, Sea And Weather"
+        "initial_defence" => "Enemy Admiral’s Opening"
+        "escort" => "Escorting In Your Waters"
+        "detection" => "Better Detection"
+        "larger_fleet" => "Larger Fleet"
+        "carrier_air" => "Fewer Carrier Planes"
+        "late_arrivals" => "Late Arrivals"
+        _ => "Other"
+    }
+}
+/// How a sentence about the better position ends.
+priv fn because(part: str) -> str {
+    match part {
+        "command" => ", mostly from its admiral, research and doctrine"
+        "initial_defence" => ", because the enemy admiral set up the opening"
+        "escort" => ", because it escorted in waters it controls"
+        "detection" => ", because it saw the enemy better"
+        "larger_fleet" => ", because the other fleet was larger and harder to handle"
+        "carrier_air" => ", because it had more carrier planes in the air"
+        "late_arrivals" => ", because the other side’s ships arrived late"
+        _ => ""
+    }
+}
+/// A part of the chance to spot, by its name in a report.
+pub fn spotting(name: str) -> str {
+    match name {
+        "base" => "Starting Chance"
+        "control" => "Controls The Region"
+        "ships" => "Ship Detection"
+        "air" => "Planes"
+        "radar" => "Radar"
+        "decryption" => "Codebreaking"
+        "total" => "Spotted At First"
+        "hourly" => "Added Each Hour"
+        _ => "Other"
+    }
+}
+/// What a wing does.
+pub fn wing(carrier: bool, patrol: bool, fighter: bool) -> str {
+    if carrier { return if fighter { "Carrier Fighters" } else { "Carrier Bombers" } }
+    if patrol { "Naval Patrol" } else if fighter { "Land-Based Fighters" } else { "Land-Based Naval Strike" }
+}
+pub fn convoys(held: naval.setup.Convoys) -> str { if held.arrives == 0 { "Convoys" } else { "Convoys After ${held.arrives} Hours" } }
+/// The name of a country, or its tag.
+pub fn country(tag: str, catalogue: naval.setup.Catalogue) -> view str from { tag, catalogue } {
+    for i in 0..catalogue.countries.len() { if catalogue.countries[i].tag == tag { return catalogue.countries[i].name } }
+    tag
+}
+/// The first country of a side and how many more there are, by their tags as long as there is no catalogue.
+pub fn side_name(side: naval.setup.Side, catalogue: Option<view naval.setup.Catalogue>) -> str {
+    if side.nations.is_empty() { return "No Country" }
+    let first = if catalogue is .Some(known) { country(side.nations[0].tag, known).to_owned() } else { side.nations[0].tag.clone() }
+    if side.nations.len() == 1 { first } else { "$first +${side.nations.len() - 1}" }
+}
+/// The simulator's own word for a source of bonuses, or the key itself.
+pub fn source(key: str) -> view str from { key } {
+    match key {
+        "attack_skill" => "Attack"
+        "defense_skill" => "Defence"
+        "maneuvering_skill" => "Maneuvering"
+        "coordination_skill" => "Coordination"
+        "experience" => "Crew"
+        "naval_mines_effect" => "Enemy Mines"
+        "weather_rain_light" => "Light Rain"
+        "weather_rain_heavy" => "Heavy Rain"
+        "weather_snow" => "Snow"
+        "weather_blizzard" => "Blizzard"
+        "weather_sandstorm" => "Sandstorm"
+        _ => key
+    }
+}
+/// A setting of the game by its key: `BASE_SPOTTING` is `Base Spotting`.
+pub fn setting(key: str) -> str {
+    let out: str = ""
+    let small = std.text.ascii_lower_str(key)
+    for word in small.split_views("_") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        let first = std.text.decode_char(word, 0).len
+        out.push(std.text.ascii_upper_str("${word[..first]}"))
+        out.push(word[first..])
+    }
+    out
+}
+/// A reason as a sentence. `names` are those of both sides; the report has the names of classes.
+pub fn reason(reason: naval.setup.Reason, names: [str; 2], report: naval.setup.Report) -> str {
+    let side = std.num.min(reason.side(), 1).to_u64()
+    let name: view str = names[side]
+    match reason {
+        .MainWeapon(told) => "$name did ${share(told.share)} of its damage with ${told.cause.plain()}."
+        .ThinScreens(told) => "$name’s large ships were screened only ${share(told.least)} at the worst moment, so torpedoes reached them."
+        .Positioning(told) => "$name was better positioned, ${share(told.share[side])} against ${share(told.share[1 - side])}${because(told.part)}."
+        .CannotPierce(told) => "$name’s heavy guns pierce ${fixed(told.piercing)}, below the ${fixed(told.armour)} armour they faced."
+        .HeaviestLoss(told) => {
+            let classes = report.sides[side].classes.view_of()
+            let ship: view str = if told.class < classes.len() { classes[told.class].name } else { "" }
+            "$name’s costliest losses were $ship: ${number(whole(told.sunk), 1)} of ${told.of} sunk."
+        }
+        .PlanesLost(told) => "$name lost ${amount(whole(told.planes))} planes."
+        .GotAway(told) => "${share(told.share)} of $name’s ships got away."
+        .Declined(told) => "$name saw the enemy and declined to attack in ${share(told.share)} of hunts. Raise its engagement risk to change that."
+    }
+}
+priv fn share(value: i64) -> str { percent(whole(value)) }

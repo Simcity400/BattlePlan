@@ -1,0 +1,149 @@
+/// How the projects of some countries are read, on whatever thread. What is known of a project and still holds isn't read again.
+namespace collector.projects
+
+/// The reward that a project offers its country. `.Unknown` when it couldn't be read.
+@derive(Copy, Eq)
+enum Reward {
+    Unknown
+    Nothing
+    /// Its name, and its place among the rewards that the project's definition has.
+    Offered { token: u32, ordinal: u32 }
+}
+/// The variables that scripts keep in a project. Their names lie one behind the other.
+@derive(Eq)
+struct Variables { seed: u32, entries: Vec<engine.equipment.VariablesRow>, names: Vec<u8> }
+/// Where they lie. The watch of variables knows them by that address.
+fn store_of(project: u64) -> u64 { project.wrapping_add(engine.parts.Project.VARIABLES.offset) }
+
+/// What still holds of a project that was read before, because nobody has touched it since.
+@derive(Copy)
+struct Standing { key: u64, address: u64, iterations: i32, has_reward: bool, has_variables: bool }
+/// A country that is to be read. `standing` rises by the key.
+struct Wanted { country: engine.memory.Country, standing: Vec<Standing> }
+struct Errand { game: u64, wanted: Vec<Wanted> }
+
+/// `reward` is `.None` when the old one still holds.
+struct ReadProject { row: engine.projects.ProjectRow, reward: Option<Reward>, variables: ReadVariables }
+enum ReadVariables {
+    /// The old ones still hold.
+    Kept
+    Unknown
+    Read(Variables)
+}
+/// Its projects by their keys, and what they have finished.
+struct ReadCountry { country: u32, projects: Vec<ReadProject>, history: Vec<engine.projects.ProjectHistoryRow> }
+/// What came of an errand. `failure` is for both tables, and each can fail alone besides.
+struct Part { countries: Vec<ReadCountry>, failure: Option<str>, project_failure: Option<str>, history_failure: Option<str>, withheld: collector.memory.Withheld }
+fn Part.nothing() -> Part { Part { countries: [], failure: .None, project_failure: .None, history_failure: .None, withheld: collector.memory.Withheld.nothing() } }
+fn Part.refused(why: str) -> Part {
+    let part = Part.nothing()
+    part.failure = .Some(why.clone())
+    part
+}
+/// Puts another part behind this one. Of two reasons the first counts.
+fn Part.add(mut part: Part, move other: Part) {
+    let Part { countries, failure, project_failure, history_failure, withheld } = move other
+    part.countries.append_move(move countries)
+    part.withheld.add(withheld)
+    if part.failure.is_none() { part.failure = move failure }
+    if part.project_failure.is_none() { part.project_failure = move project_failure }
+    if part.history_failure.is_none() { part.history_failure = move history_failure }
+}
+
+/// So many countries are read as one job. Fewer than two jobs are done at once.
+priv const TOGETHER: u64 = 4
+
+/// Reads the countries, on many threads when there are many.
+fn read_all(game: u64, move wanted: Vec<Wanted>) -> Part needs { engine.memory.Game, collector.workers.Crews } {
+    if wanted.len() < 2 * TOGETHER { return read_projects(Errand { game, wanted: move wanted }) }
+    let errands: Vec<Errand> = []
+    for one in move wanted {
+        if errands.is_empty() || errands[errands.len() - 1].wanted.len() == TOGETHER { errands.push(Errand { game, wanted: [] }) }
+        let last = errands.len() - 1
+        errands[last].wanted.push(move one)
+    }
+    let done = collector.workers.Crew.Readers.map<Errand, Part>(collector.workers.Crews.projects_part(), move errands)
+    let .Some(parts) = move done else { return Part.refused("project partition acquisition incomplete") }
+    let all = Part.nothing()
+    for part in move parts { all.add(move part) }
+    all
+}
+@c_fn("collector_projects_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Errand, Part>(job, { move errand =>
+            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { read_projects(errand) } } ?? Part.refused("the executable has not been located yet")
+        })
+    }
+}
+
+fn read_projects(errand: Errand) -> Part needs { engine.memory.Game } {
+    let part = Part.nothing()
+    let withheld = collector.memory.Withheld.nothing()
+    let read = try withheld.reading(.Projects) { => read_countries(errand, mut part)? }
+    if read is .Err(refused) { part.failure = .Some(refused.why.clone()) }
+    part.withheld = move withheld
+    part
+}
+priv fn read_countries(errand: Errand, mut part: Part) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for wanted in errand.wanted {
+        let tables = engine.projects.ProjectTables.new()
+        let (projects, histories) = engine.projects.Project.walk_countries(errand.game, [wanted.country], true, mut tables)?
+        if projects is .Unavailable(why) && part.project_failure.is_none() { part.project_failure = .Some(why.clone()) }
+        if histories is .Unavailable(why) && part.history_failure.is_none() { part.history_failure = .Some(why.clone()) }
+        let engine.projects.ProjectTables { projects: rows, histories: past } = move tables
+        part.countries.push(ReadCountry { country: wanted.country.id, projects: read_runtimes(rows, wanted.standing), history: move past })
+    }
+}
+
+/// Reads of each project what doesn't stand. Both `rows` and `standing` rise by the key.
+priv fn read_runtimes(rows: [engine.projects.ProjectRow], standing: [Standing]) -> Vec<ReadProject> needs { engine.memory.Game } {
+    let projects: Vec<ReadProject> = Vec.with_capacity(rows.len())
+    let next: u64 = 0
+    for row in rows {
+        while next < standing.len() && standing[next].key < row.key() { next += 1 }
+        let is_known = next < standing.len() && standing[next].key == row.key() && standing[next].address == row.source_pointer
+        let has_reward = is_known && standing[next].has_reward && standing[next].iterations == row.state.iterations
+        let has_variables = is_known && standing[next].has_variables
+        projects.push(ReadProject { row, reward: if has_reward { .None } else { .Some(.Unknown) }, variables: if has_variables { .Kept } else { .Unknown } })
+    }
+    read_rewards(mut projects)
+    read_variables(mut projects)
+    projects
+}
+
+/// Points at the reward that waits to be taken, or at nothing.
+priv const PENDING: engine.memory.Field<engine.parts.Project, u64> = engine.memory.Field { offset: engine.parts.Project.PENDING_REWARD.offset }
+priv const PENDING_ALONE: engine.memory.Shape<engine.parts.Project> = engine.memory.Shape.new([PENDING.part()])
+priv fn read_rewards(mut projects: Vec<ReadProject>) needs { engine.memory.Game } {
+    let places: Vec<u64> = [i for i in 0..projects.len() if projects[i].reward.is_some()]
+    if places.is_empty() { return }
+    let table = exe.sites.at(engine.parts.Project.REWARD_VTABLE_RVA)
+    let rows = engine.memory.gather([projects[place].row.source_pointer for place in places], PENDING_ALONE)
+    for i in 0..places.len() { projects[places[i]].reward = .Some(reward_of(rows.object(i).address, rows.get(i, PENDING), table)) }
+}
+/// `pending` is where the reward lies, and `table` its method table.
+priv fn reward_of(project: u64, pending: Option<u64>, table: Option<u64>) -> Reward needs { engine.memory.Game } {
+    let .Some(reward) = pending else { return .Unknown }
+    if reward == 0 { return .Nothing }
+    let head: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(reward, mut head) || table != .Some(std.bytes.load_u64_le(head, 0)) { return .Unknown }
+    let found = try engine.projects.Project.pending_reward_ordinal(project, reward)
+    if found is .Ok(ordinal) { .Offered { token: std.bytes.load_u32_le(head, engine.parts.Project.REWARD_TOKEN.offset), ordinal } } else { .Unknown }
+}
+priv fn read_variables(mut projects: Vec<ReadProject>) needs { engine.memory.Game } {
+    let places: Vec<u64> = [i for i in 0..projects.len() if !(projects[i].variables is .Kept)]
+    if places.is_empty() { return }
+    let stores: Vec<u64> = [store_of(projects[place].row.source_pointer) for place in places]
+    let heads: Vec<engine.equipment.VariablesHead> = Vec.filled(stores.len(), engine.equipment.VariablesHead.new())
+    engine.equipment.Variables.read_heads(stores, mut heads)
+    let fresh = engine.equipment.VariablesFresh {}
+    for i in 0..places.len() {
+        let entries: Vec<engine.equipment.VariablesRow> = []
+        let names: Vec<u8> = []
+        let read = try engine.equipment.Variables.read_store_carried_with_head(.Global, stores[i], heads[i], mut entries, mut names, mut fresh)
+        let .Ok((walk, seed)) = read else { continue }
+        // Without its seed nobody could say in which order the game goes through them.
+        if walk.outcome is .Rows(_) && seed is .Some(known) { projects[places[i]].variables = .Read(Variables { seed: known, entries: move entries, names: move names }) }
+    }
+}

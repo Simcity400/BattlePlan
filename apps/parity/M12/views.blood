@@ -1,0 +1,264 @@
+/// Tooltips, windows over the map from picture to picture, places under the pointer and the game's own words, as reference/views.rs asks for them.
+namespace parity_m12
+
+fn views(given: map.gui.sprites.ArtGiven, texts: content.texts.localisation.Localisation, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure, Broken } {
+    let interface = map.gui.files.Interface.read_at(given.layers, [1280, 720])?
+    let rules = content.defines.read(given.layers)?
+    let tips = map.gui.sprites.TooltipDefines.read(rules)?
+    let begins: Vec<u64> = []
+    for at in 0..lines.len() { if lines[at] == "group" || std.text.starts_with(lines[at], "port ") && !std.text.starts_with(lines[at - 1], "port ") { begins.push(at) } }
+    begins.push(lines.len())
+    for one in 0..begins.len() - 1 {
+        let own = lines.view_of()[begins[one]..begins[one + 1]]
+        if own[0] != "group" {
+            for line in own { port(line, mut out) }
+            continue
+        }
+        let wanted = map.gui.sprites.Wanted.nothing()
+        for line in own {
+            let words = Words.of(line)
+            if words.text() != "want" { continue }
+            let kind = words.text()
+            let _ = match kind { "s" => wanted.sprites.insert(words.name()), "f" => wanted.fonts.insert(words.name()), _ => wanted.textures.insert(words.name()) }
+        }
+        let art = map.gui.sprites.Art.begin(given)
+        art.take(art.read(given, wanted, true)?)
+        let window_art = map.gui.sprites.WindowArt { art, physical_viewport: .Some([1280, 720]) }
+        let whole = map.gui.files.Given<map.gui.sprites.WindowArt> { interface, texts, pictures: window_art }
+        for line in own { if line == "group" || std.text.starts_with(line, "want ") { out.push(line.clone()) } }
+        if std.slice.any(own, { line => std.text.starts_with(line, "tip ") }) { tooltips(whole, tips, own, mut out) }
+        if std.slice.any(own, { line => std.text.starts_with(line, "pool ") }) { pools(whole, own, mut out) }
+        if std.slice.any(own, { line => std.text.starts_with(line, "hits ") }) { places(whole, own, mut out) }
+    }
+}
+
+priv fn put_notes(notes: std.BTreeMap<str, u64>, mut out: Vec<str>) { notes.for_each { line, count => out.push("note $count ${word(std.bytes.of_str(line))}") } }
+
+/// How the draws of a window name its elements.
+priv fn names_of(interface: map.gui.files.Interface, batch: map.gui.sprites.Batch, mut names: Names) {
+    for draw in batch.now.draws {
+        while names.paths.len() <= draw.path.at.to_u64() { names.paths.push([]) }
+        if names.paths[draw.path.at.to_u64()].is_empty() { names.paths[draw.path.at.to_u64()] = std.bytes.of_str(interface.path(draw.path)) }
+    }
+}
+
+priv fn tooltips(given: map.gui.files.Given<map.gui.sprites.WindowArt>, tips: map.gui.sprites.TooltipDefines, lines: [str], mut out: Vec<str>) needs { All } {
+    let window = try map.gui.files.Window.tooltip(given)
+    let walk = map.gui.files.Walk.new()
+    let batch = map.gui.sprites.Batch.new()
+    for line in lines {
+        let words = Words.of(line)
+        if words.text() != "tip" { continue }
+        out.push(line.clone())
+        let text = std.text.from_utf8_lossy(words.name())
+        let time = words.f()
+        let point = words.two()
+        batch.clear()
+        let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        map.gui.sprites.draw_tooltip(given, window, text, map.gui.sprites.TooltipPosition { point }, [1280.0, 720.0], tips, time, mut walk, mut batch, mut notes)
+        let names = Names.new()
+        names_of(given.interface, batch, mut names)
+        let teller = Teller { art: given.pictures.art, names, batch }
+        for at in 0..batch.now.quads.len() { out.push(teller.quad(at)) }
+        put_notes(notes, mut out)
+    }
+}
+
+priv fn kind_of(name: str) -> map.gui.files.MapIconPool {
+    match name { "faction_ping_map_icon" => .Ping, "resource_mapicon" => .Resource, "naval_combat_results_mapicon" => .CombatResults, "victory_point_mapicon" => .Label, "land_combat_mapicon" => .LandCombat, "naval_combat_mapicon" => .Combat, "air_base_mapicon" => .AirBase, _ => .Raid }
+}
+
+priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str], mut out: Vec<str>) needs { All } {
+    let walk = map.gui.files.Walk.new()
+    let (batch, all) = (map.gui.sprites.Batch.new(), map.gui.sprites.Batch.new())
+    let view_: map.gui.sprites.PoolView<u32> = map.gui.sprites.PoolView.new()
+    let (name, padded, alignment) = ("", false, 0u8)
+    let paths: Vec<str> = []
+    let owners: Vec<map.gui.sprites.Owner<u32>> = []
+    let time: f32 = 0.0
+    let versions: Map<u32, u64> = Map.new()
+    for line in lines {
+        let words = Words.of(line)
+        let what = words.text()
+        if what is "pool" | "at" | "frame" | "owner" | "present" { out.push(line.clone()) }
+        match what {
+            "pool" => {
+                name = words.text()
+                padded = words.b()
+                alignment = words.u().to_u8()
+                paths.clear()
+                view_.clear()
+            }
+            "at" => {
+                let path = std.text.from_utf8_lossy(words.name())
+                paths.push(if path == "-" { "" } else { path })
+            }
+            "frame" => {
+                time = words.f()
+                owners.clear()
+            }
+            "owner" => {
+                let id = words.u().to_u32()
+                let screen = words.two()
+                let dirty = words.b()
+                let version = words.u()
+                versions.insert(id, version)
+                owners.push(map.gui.sprites.Owner { id, screen, dirty, version: if padded { .Some(version) } else { .None } })
+            }
+            "present" => {
+                let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+                let now = map.gui.sprites.Presenting<map.gui.sprites.WindowArt> { given, viewport: [1280, 720], time: .Some(time), stamp: 1 }
+                let plan = map.gui.sprites.Plan { name, kind: kind_of(name), alignment, padded }
+                let (text, icon) = (paths[0].clone(), paths[1].clone())
+                // The closure writes with room of its own: the walk is lent to the view.
+                let own_walk = map.gui.files.Walk.new()
+                let of: view Map<u32, u64> = versions
+                view_.present(now, plan, owners, { owner, _, mut instance, window =>
+                    if !text.is_empty() && window.at_path(text) is .Some(spot) { instance.set_text(given, window, spot, "No $owner of ${of.get_cloned(owner) ?? 0}", mut own_walk) }
+                    if !icon.is_empty() && window.at_path(icon) is .Some(spot) { instance.set_frame(window, spot, (owner % 3).to_i32() + 1) }
+                    if owner % 7 == 3 { .Some("nobody knows $owner") } else { .None }
+                }, mut walk, mut notes)
+                // All windows of the picture at once, taken over from the last one where they are the same, as the layers with room around the
+                // picture do it. The others are painted anew each time.
+                if !padded { all.clear() }
+                all.begin(given.pictures.art)
+                for at in 0..view_.drawn.len() {
+                    let own = view_.drawn[at]
+                    all.at_layer(map.gui.sprites.layer(2, own.owner, 3))
+                    let _ = try view_.paint(own, given.pictures.art, mut all)
+                }
+                all.done()
+                let names = Names.new()
+                names_of(given.interface, all, mut names)
+                let teller = Teller { art: given.pictures.art, names, batch: all }
+                let from: u64 = 0
+                for own in view_.drawn {
+                    out.push("shown ${own.owner} ${own.origin[0]} ${own.origin[1]}")
+                    let .Some(instance) = view_.instance(own.slot) else { continue }
+                    let .Some(layout) = instance.layout() else { continue }
+                    batch.clear()
+                    batch.at_layer(map.gui.sprites.layer(2, own.owner, 3))
+                    map.gui.sprites.draw(layout, own.origin, given.pictures.art, mut batch) catch { why => out.push("refused ${word(std.bytes.of_str(why.detail))}") }
+                    for at in from..from + batch.now.quads.len() { out.push(teller.quad(at)) }
+                    from += batch.now.quads.len()
+                }
+                put_notes(notes, mut out)
+                out.push("running ${if view_.is_running() { "1" } else { "0" }} ${if view_.retry() is .Some(retry) { "${retry.requests}" } else { "-" }}")
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn place(own: Option<map.gui.sprites.HitRectangle>, art: map.gui.sprites.WindowArt, mut out: Vec<str>, what: str) {
+    let line = Line.new(what)
+    if own is .Some(hit) {
+        line.f(hit.rect)
+        line.n(hit.order)
+        line.b(hit.supported)
+        line.b(hit.disabled)
+        if hit.area is .Some(area) {
+            if area.bounds() is .Some(rect) { line.f(rect) } else { line.raw("none") }
+            let (x, y, w, h) = (hit.rect[0], hit.rect[1], hit.rect[2], hit.rect[3])
+            let points: [[f32; 2]; 4] = [[x + 1.0f32, y + 1.0f32], [x + w * 0.5f32, y + h * 0.5f32], [x - 3.0f32, y], [x + w + 2.0f32, y + h * 0.5f32]]
+            for point in points { line.b(area.contains(art, point)) }
+        } else { line.raw("-") }
+    } else { line.raw("-") }
+    out.push(line.done())
+}
+
+priv fn places(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str], mut out: Vec<str>) needs { All } {
+    let walk = map.gui.files.Walk.new()
+    let windows: Vec<map.gui.files.Window> = []
+    let instances: Vec<map.gui.files.Instance> = []
+    let origin: [i32; 2] = [0, 0]
+    let told: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for line in lines {
+        let words = Words.of(line)
+        let what = words.text()
+        if what == "hits" {
+            put_notes(told, mut out)
+            told = std.BTreeMap.new()
+            out.push(line.clone())
+            windows.clear()
+            instances.clear()
+            let name = words.name()
+            origin = [words.i(), words.i()]
+            let laid = false
+            let made = try map.gui.files.Window.new(given, name)
+            if made is .Err(why) { std.sys.Stdio.eprintln("$line: ${why.why}") }
+            if move made is .Ok(window) {
+                let instance = try map.gui.files.Instance.new(given, window, [1280, 720], mut walk)
+                if instance is .Err(why) { std.sys.Stdio.eprintln("$line: ${why.why}") }
+                if move instance is .Ok(own) {
+                    own.gui_show(window, window.root())
+                    own.settle_transitions()
+                    for step in [0.0f32, 0.5f32] { own.tick(given, window, map.gui.files.Tick { time: 3.0f32 + step, dt: step.min(0.1f32) }, mut walk) }
+                    let _ = own.lay(given, window, map.gui.files.LayFor { regions: true, stamp: 1, flag_stamp: .None }, mut walk)
+                    laid = own.layout() is .Some(_)
+                    for why in own.refused() { std.sys.Stdio.eprintln("${why.path}: ${why.detail}") }
+                    instances.push(own)
+                }
+                windows.push(window)
+            }
+            out.push("laid ${if laid { "1" } else { "0" }}")
+        }
+        if what == "element" {
+            out.push(line.clone())
+            let path = std.text.from_utf8_lossy(words.name())
+            if windows.is_empty() || instances.is_empty() { continue }
+            let window: view map.gui.files.Window = windows[0]
+            let .Some(spot) = window.at_path(path) else {
+                out.push("broken no element")
+                continue
+            }
+            let .Some(layout) = instances[0].layout() else { continue }
+            let found: Vec<map.gui.sprites.HitRectangle> = []
+            map.gui.sprites.hit_rectangles(window, spot, layout, origin, given.pictures, .Drawn, mut told, mut found)
+            for own in found { place(.Some(own), given.pictures, mut out, "drawn") }
+            place(map.gui.sprites.hit_rectangle(window, spot, layout, origin, given.pictures, .Native, mut told), given.pictures, mut out, "native")
+            let element = window.element(spot)
+            for disabled in [false, true] {
+                let .Some(tip) = map.gui.sprites.AuthoredTip.read(element.path, element.common, disabled) else { continue }
+                let card = map.base.Tooltip.default()
+                tip.tell(given.texts, { name => if name.len() % 5 != 0 { .Some((3u32, (name.len() % 4).to_i64())) } else { .None } }, mut card)
+                out.push("words ${if disabled { "1" } else { "0" }} ${word(std.bytes.of_str(card.title))} ${word(std.bytes.of_str(card.body))}")
+                put_notes(card.refused, mut out)
+            }
+        }
+    }
+    put_notes(told, mut out)
+}
+
+priv fn maybe(text: str) -> Option<bool> { match text { "1" => .Some(true), "0" => .Some(false), _ => .None } }
+priv fn port(line: str, mut out: Vec<str>) {
+    let words = Words.of(line)
+    if words.text() != "port" { return }
+    let members: Vec<map.gui.sprites.NavalMember> = []
+    let told = Line.new("port")
+    let count = words.u()
+    told.n(count)
+    for _ in 0..count {
+        let own = words.b()
+        let mission = words.u().to_u32()
+        let has_fleet = words.b()
+        let regions = words.text()
+        let pride = words.text()
+        told.b(own)
+        told.n(mission.to_u64())
+        told.b(has_fleet)
+        told.raw(regions)
+        told.raw(pride)
+        let inputs: Option<map.gui.sprites.NavalInputs> = .None
+        if words.is("i") {
+            let held = map.gui.sprites.NavalInputs { running_away: words.u().to_u8(), engagement_rule: words.i(), mission_region_count: words.i(), repair_parent: words.u(), detached_activity: words.i(), repair_last_mission: words.i() }
+            inputs = .Some(held)
+            told.raw("i ${held.running_away} ${held.engagement_rule} ${held.mission_region_count} ${held.repair_parent} ${held.detached_activity} ${held.repair_last_mission}")
+        } else { told.raw("-") }
+        members.push(map.gui.sprites.NavalMember { own, mission, has_fleet, fleet_regions: if regions == "-" { .None } else { .Some(if regions == "0" { 0 } else { 2 }) }, pride: maybe(pride), inputs })
+    }
+    let own = map.gui.sprites.PortOrders.of(members, [1, 2, 3, 4, 5])
+    told.raw("=")
+    for value in [own.hold_fire, own.idle, own.no_regions, own.pride] { told.raw(if value is .Some(known) { if known { "1" } else { "0" } } else { "-" }) }
+    out.push(told.done())
+}

@@ -1,0 +1,99 @@
+namespace map.raids
+
+priv fn reads_table(ask: RaidAsk, table: record.tables.Table) -> bool { ask.reads().any({ read => read.table == table }) }
+
+test "a card reads what it tells of and nothing of the others" {
+    let raid = RaidAsk.Raid { id: 1, reference_type: 2, is_incoming: false }
+    assert reads_table(raid, .Raids) && reads_table(raid, .RaidEquipment) && !reads_table(raid, .Stockpiles) && !reads_table(raid, .OperativeMissions)
+    let offers = RaidAsk.Offers([])
+    assert reads_table(offers, .RaidAirSites) && reads_table(offers, .DivisionMovement) && reads_table(offers, .RaidFacilities) && !reads_table(offers, .RaidEquipment)
+    let entry = RaidAsk.Intel(.Shield(3))
+    assert reads_table(entry, .RaidIntelInputs) && !reads_table(entry, .Divisions)
+}
+
+test "a target is called as its only launchable kind calls it, and not while others are undecided" {
+    assert detail_kind([(4, .Ok(false)), (7, .Ok(true))])? == .Some(7)
+    assert detail_kind([(4, .Ok(true)), (7, .Ok(true))])? == .None && detail_kind([(4, .Ok(false))])? == .None
+    // With two that could be launched the third changes nothing.
+    assert detail_kind([(4, .Ok(true)), (7, .Ok(true)), (9, .Err("unknown"))])? == .None
+    let refusal = try detail_kind([(4, .Ok(true)), (9, .Err("nobody knows"))])
+    assert refusal is .Err(_)
+}
+
+priv fn modifier_of(start: i64, start_at: i64, end: i64, end_at: i64) -> content.raids.tooltips.Modifier { content.raids.tooltips.Modifier { name: "made", weight: end, reference: end_at, start_weight: start, start_reference: start_at, custom: [] } }
+test "a modifier of the chance lies between its two ends" {
+    let better = modifier_of(0, 0, 40_000, 200_000)
+    assert mapped(better, 0)? == 0 && mapped(better, 100_000)? == 20_000 && mapped(better, 200_000)? == 40_000
+    assert mapped(better, 900_000)? == 40_000 && mapped(better, -900_000)? == 0
+    // One that falls has its ends the other way round.
+    let worse = modifier_of(0, 0, -30_000, 100_000)
+    assert mapped(worse, 50_000)? == -15_000 && mapped(worse, 500_000)? == -30_000
+    // Both references alike: the game takes its largest number, which ends at the higher weight.
+    assert mapped(modifier_of(0, 100_000, 40_000, 100_000), 0)? == 40_000
+}
+
+test "planes for and against a country" {
+    assert air_ratio(0, 0)? == 50_000 && air_ratio(300_000, 100_000)? == 75_000 && air_ratio(0, 100_000)? == 0
+    // A sum below one is none.
+    assert air_ratio(-5, 5)? == 50_000
+}
+
+test "what a country knows of a target, source by source" {
+    let rules = TargetIntelRules { lanes: [100_000, 200_000, 300_000, 400_000], network: 50_000, neighbour: 7_000, air: 1_000, decryption: 9_000, counter: 100_000, required: 0, code: script.texts.rules.CodeStrength { base: 0, upgrade: 0 } }
+    let nothing = IntelTerms { lane: 0, network: 0, neighbour: false, air: 50_000, is_decrypted: false, counter: 0 }
+    assert intel_total(nothing, 0, rules) == 0
+    assert intel_total(IntelTerms { lane: 10_000, ..nothing }, 1, rules) == 20_000 && intel_total(IntelTerms { lane: 10_000, ..nothing }, 3, rules) == 40_000
+    assert intel_total(IntelTerms { neighbour: true, is_decrypted: true, ..nothing }, 0, rules) == 16_000
+    assert intel_total(IntelTerms { air: 100_000, ..nothing }, 0, rules) == 50_000 && intel_total(IntelTerms { counter: 3_000, ..nothing }, 0, rules) == -3_000
+}
+
+priv fn part_of_operative(value: i64, second: i64, is_binary: bool) -> Contribution { Contribution { value: [value, second], defense: 1, coverage: 1, stacking: 1, is_binary } }
+test "each further operative adds less, the best one counts whole" {
+    let parts: [(u64, Contribution); 3] = [(5, part_of_operative(20_000, 0, false)), (6, part_of_operative(80_000, 0, false)), (7, part_of_operative(40_000, 0, false))]
+    assert stack_up(parts, 6, 50_000).value[0] == 80_000 && stack_up(parts, 7, 50_000).value[0] == 20_000 && stack_up(parts, 5, 50_000).value[0] == 5_000
+    assert stack_up(parts, 5, 50_000).stacking == 25_000
+    // Propaganda has two numbers, each with an order of its own.
+    let both: [(u64, Contribution); 2] = [(5, part_of_operative(1_000, 3_000, true)), (6, part_of_operative(2_000, 2_000, true))]
+    let own = stack_up(both, 5, 50_000)
+    assert own.value[0] == 500 && own.value[1] == 3_000 && own.stacking == 32_768
+}
+
+test "how much of a country a network covers" {
+    let weights: [i64; 3] = [50_000, 30_000, 20_000]
+    // Everything is covered, everywhere at full strength.
+    assert covered_share([10, 20, 30], [10, 20, 30], [200_000_000, 100_000_000], weights) == 100_000
+    assert covered_share([0, 0, 0], [10, 20, 30], [0, 0], weights) == 0
+    // Half of the cores at full strength and nothing else.
+    assert covered_share([5, 0, 0], [10, 20, 30], [0, 50_000_000], weights) == 25_000
+}
+
+priv fn operand(kind: u32, key: u32, raw: i64) -> record.tables.domains.projects.RaidTooltipOperandRow {
+    let row: record.tables.domains.projects.RaidTooltipOperandRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.kind = kind
+    row.key = key
+    row.raw = raw
+    row
+}
+test "a name that is kept in eights of its bytes" {
+    let raid: record.tables.domains.projects.RaidRow = record.rows.Row.blank(uint.U128.ZERO)
+    let kind = game.values.raids.operands.WING_NAME
+    // "Red Wing 7", ten bytes: eight in the first row, two in the second.
+    let rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> = [operand(kind, std.u32.MAX, 10), operand(kind, 0, 0x676e_6957_2064_6552), operand(kind, 1, 0x3720)]
+    let names = RaidNames { held: Operands { rows }, raid }
+    assert names.string(kind)? == .Some("Red Wing 7") && names.string(kind + 1)? == .None
+    let short = RaidNames { held: Operands { rows: [operand(kind, std.u32.MAX, 10), operand(kind, 0, 0)] }, raid }
+    assert (try short.bytes(kind)) is .Err(_)
+    // A length that the rows cannot hold is refused before anything is laid out for it.
+    let long = RaidNames { held: Operands { rows: [operand(kind, std.u32.MAX, std.i64.MAX)] }, raid }
+    assert (try long.bytes(kind)) is .Err(_)
+    let twice = RaidNames { held: Operands { rows: [operand(kind, std.u32.MAX, 0), operand(kind, std.u32.MAX, 0)] }, raid }
+    assert (try twice.bytes(kind)) is .Err(_)
+}
+
+test "the scopes of a raid's condition: the country, and behind FROM the target's" {
+    let scopes = script.triggers.Scopes { r#from: .Some(.Country(9)), target_province: .Some(40), ..script.triggers.Scopes.of(.Country(3)) }
+    let graph = graph_of(scopes)
+    assert graph.scopes.len() == 2 && graph.scopes[0].this == .Country(3) && graph.scopes[1].this == .Country(9)
+    assert graph.scopes[0].r#from == .Scope(1) && graph.scopes[0].prev == .Itself && graph.target_province == .Some(40)
+    assert graph_of(script.triggers.Scopes.of(.State(7))).scopes.len() == 1
+}

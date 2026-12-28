@@ -1,0 +1,16 @@
+unit = "spain"
+folders = ["pkg/recorder/after", "pkg/publish/live/claim.blood", "pkg/record/write/pack.blood"]
+places = "FILE is a finished format 8 recording, MARKED and WORK are disposable copies and scratch space, GAME and STACK the game and mods, CACHE a private folder"
+build = "python tools/blood.py build parity_spain.main --final -o BIN/spain.exe"
+blood = ["spain.exe mark FILE MARKED", "spain.exe stops MARKED WORK 0 50 50", "python parity/spain/kills.py spain.exe MARKED WORK 0 20 20 GAME STACK CACHE", "spain.exe same MARKED WORK/killed.battleplan", "spain.exe availability FILE WORK/table 439"]
+inputs = "copies of reference recordings checked by SHA-256"
+
+[[case]]
+kind = "text"
+part = "complete"
+what = "spain.exe complete puts the findings of a recording behind its committed state, and with the game packs it in its own file: spain.exe same compares every cell with the recording before, one more pass answers already and changes no byte. fixture8, loads8, long6"
+
+[[case]]
+kind = "text"
+part = "kills"
+what = "A pass that is killed at any moment leaves a recording that opens and tells the same in every cell, with nothing beside it, and the next pass goes through."

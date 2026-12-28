@@ -1,0 +1,250 @@
+/// The state of the hour that is shown: every column that a window, a card, a click or a script may ask for, decoded and in one place for all of them. Whoever reads an hour through the `Kept` that
+/// `StateShelf.look` lends finds it there and asks no file (Rust has a cache of its own for each of them).
+///
+/// It is made once for an hour, by as many threads as the computer has, out of the state before and what differs. Whoever asks for the same hour meanwhile waits for it, and reads nothing twice.
+///
+/// ```blood
+/// let shelf = record.hour.StateShelf.new(wishes)                                                    // which columns
+/// let told = shelf.look(on, at, true) { kept => record.derive.read_frame(on, kept, reads, at) }     // on any task, by several at once
+/// shelf.close()                                                                                             // when nobody uses it any more
+/// ```
+namespace record.hour
+
+/// The planes of one hour. Each answers for all hours in which nothing in it changes, so the state of an hour before still tells most of the next.
+struct HourState {
+    digest: (u64, u64)
+    at: record.file.RunHour
+    planes: Vec<Planes>
+    /// By the number of a table: 1 more than the place of its planes, 0 for one that is not here.
+    places: Vec<u16>
+}
+/// A column in it. The columns of a table count as in its wish.
+@derive(Copy)
+struct StatePlace { table: u64, column: StateColumn }
+@derive(Copy)
+enum StateColumn { Alive, Read, Value(u64) }
+
+/// Where a column lies that answers for this hour. None: it is asked of the file.
+fn Kept.in_state(kept: Kept, on: record.file.Recording, at: record.file.RunHour, column: record.file.Column) -> Option<StatePlace> {
+    if kept.state.is_empty() { return .None }
+    let state: view HourState = kept.state[0]
+    let .Recorded(id) = column.table else { return .None }
+    if state.at.run != at.run || state.digest != on.container.digest || id.to_u64() >= state.places.len() || state.places[id.to_u64()] == 0 { return .None }
+    let table = state.places[id.to_u64()].to_u64() - 1
+    let own: view Planes = state.planes[table]
+    if !own.standing.has_values() { return .None }
+    match column.field {
+        .Alive => if answers(own.alive, at.hour) { .Some(StatePlace { table, column: .Alive }) } else { .None }
+        .Read => if own.read is .Some(read) && answers(read, at.hour) { .Some(StatePlace { table, column: .Read }) } else { .None }
+        _ => {
+            let place = own.fields.find_index({ field => field == column.field })?
+            if answers(own.columns[place], at.hour) { .Some(StatePlace { table, column: .Value(place) }) } else { .None }
+        }
+    }
+}
+/// Whether it has all of these at this very hour, so that whoever reads them asks no file. What the recording has nowhere counts as there.
+pub fn Kept.has_hour(kept: Kept, on: record.file.Recording, at: record.file.RunHour, columns: [record.file.Column]) -> bool {
+    if kept.state.is_empty() || kept.state[0].at != at { return false }
+    let .Some(run) = on.run(at.run) else { return false }
+    columns.all({ column => kept.in_state(on, at, column) is .Some(_) || column.field == .Read && kept.is_complete(column.table) || !(run.directory.table(column.table) is .Some(table) && table.column(column.field) is .Some(_)) })
+}
+/// Whether all rows of the table were recorded at the hour of the state. Which of them were read then says nothing, and nobody reads it (`Planes.read`).
+priv fn Kept.is_complete(kept: Kept, table: record.file.TableId) -> bool { kept.state[0].planes.any({ own => own.table == table && own.standing == .Complete }) }
+priv fn answers(plane: record.file.Plane, hour: i32) -> bool { plane.since <= hour && hour < plane.until }
+/// A copy of it, of all rows or of these.
+fn Kept.of_state(kept: Kept, place: StatePlace, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
+    let own: view Planes = kept.state[0].planes[place.table]
+    match place.column {
+        .Alive => picked(own.alive, listed)?
+        .Read => if own.read is .Some(read) { picked(read, listed)? } else { record.file.Plane.with_capacity(.Number, 0) }
+        .Value(at) => picked(own.columns[at], listed)?
+    }
+}
+priv fn picked(plane: record.file.Plane, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
+    let .Some(rows) = listed else { return plane.clone() }
+    let out = record.file.Plane.with_capacity(plane.kind, rows.len())
+    for row in rows { out.push_cell(plane, row.to_u64())? }
+    out.meet(plane)
+    out
+}
+
+/// Goes to an hour with these columns: what changes in between is read, by all threads, and nothing else. From another run or another state of the recording it begins anew.
+fn Kept.go_to(mut kept: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let planes: Vec<Planes> = []
+    let is_same = !kept.state.is_empty() && kept.state[0].digest == on.container.digest && kept.state[0].at.run == at.run
+    if is_same { planes = std.mem.replace(mut kept.state[0].planes, []) } else {
+        let tables: Vec<record.file.TableId> = [own.table for own in wishes]
+        kept.keys = keys_shelf(on, tables, [at.run])
+    }
+    read_again(on, Kept.nothing(), wishes, at, mut planes)
+    let places: Vec<u16> = []
+    for i in 0..wishes.len() {
+        let .Recorded(id) = wishes[i].table else { continue }
+        while places.len() <= id.to_u64() { places.push(0) }
+        places[id.to_u64()] = (i + 1).to_u16()
+    }
+    kept.state = [HourState { digest: on.container.digest, at, planes, places }]
+}
+/// The state of one hour for whoever has it to himself.
+pub fn Kept.of_hour(on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = Kept.nothing()
+    kept.go_to(on, wishes, at)
+    kept
+}
+/// What a state takes, in bytes.
+pub fn Kept.state_bytes(kept: Kept) -> u64 {
+    let sum = kept.keys.raw_bytes()
+    for state in kept.state { for own in state.planes {
+        sum += plane_bytes(own.alive)
+        if own.read is .Some(read) { sum += plane_bytes(read) }
+        for plane in own.columns { sum += plane_bytes(plane) }
+    } }
+    sum
+}
+
+priv fn plane_bytes(plane: record.file.Plane) -> u64 { plane.states.len() + plane.numbers.len() * 8 + plane.heap.len() }
+
+/// Which state somebody is making.
+@derive(Copy, Eq)
+priv struct StateOf { digest: (u64, u64), at: record.file.RunHour }
+priv linear struct StateMaking { of: StateOf, done: std.sync.Shared<std.sync.Latch> }
+/// `now`: one, or none before the first and while the next is made out of it.
+priv linear struct StateHeld { now: Vec<std.sync.Shared<Kept>>, making: Vec<StateMaking> }
+priv linear enum StateFound {
+    There(std.sync.Shared<Kept>)
+    /// Somebody else makes it.
+    Awaited(std.sync.Shared<std.sync.Latch>)
+    /// The caller makes it, out of this one.
+    Begun(Option<std.sync.Shared<Kept>>)
+    Nothing
+}
+
+/// The one state, for all tasks that read for the same map. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task. What it holds waits in a channel, for a
+/// `Mutex` can't be lent to one either.
+pub struct StateShelf { priv own: std.sync.Channel<StateHeld>, priv wishes: Vec<Wish> }
+/// `wishes`: every table once, with all of its rows. What nobody has named here comes from the file.
+pub fn StateShelf.new(move wishes: Vec<Wish>) -> StateShelf {
+    let shelf = StateShelf { own: std.sync.Channel.unbounded<StateHeld>(), wishes }
+    shelf.lay_back(StateHeld { now: Vec.new_linear<std.sync.Shared<Kept>>(), making: Vec.new_linear<StateMaking>() })
+    shelf
+}
+/// When no task uses it any more.
+pub fn StateShelf.close(move shelf: StateShelf) {
+    let StateShelf { own, .. } = move shelf
+    own.close_drain { move held => held.release() }
+}
+/// Another recording comes: what is held says nothing of it.
+pub fn StateShelf.forget(shelf: StateShelf) {
+    let held = shelf.take()
+    std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() }
+    shelf.lay_back(move held)
+}
+priv fn StateHeld.release(move held: StateHeld) {
+    let StateHeld { now, making } = move held
+    now.drain_with { move one => one.release() }
+    making.drain_with { move one =>
+        let StateMaking { done, .. } = move one
+        done.release()
+    }
+}
+priv fn StateShelf.lay_back(shelf: StateShelf, move held: StateHeld) {
+    // A channel without a limit that nobody closes takes everything.
+    match move shelf.own.send(move held) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => shelf.lay_back(move item) }
+}
+/// Nobody holds it for longer than a look.
+priv fn StateShelf.take(shelf: StateShelf) -> StateHeld {
+    match move (try shelf.own.recv()) {
+        .Ok(held) => held
+        .Err(_) => {
+            assert false
+            shelf.take()
+        }
+    }
+}
+
+/// Hands `use` the state of this hour. `makes`: it is made where it isn't there, or waited for while somebody else does; without that whoever goes through many hours gets the one that is there, of
+/// whatever hour, and what it doesn't answer comes from the file.
+pub fn StateShelf.look<R: ?Discard>(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, makes: bool, use: (Kept) -> R) -> R needs { record.file.Reading, std.tasks.Tasks } {
+    let of = StateOf { digest: on.container.digest, at }
+    loop {
+        match move shelf.find(of, makes) {
+            .There(own) => return used(move own, use)
+            .Awaited(done) => {
+                done.with { latch => latch.wait() }
+                done.release()
+            }
+            .Begun(before) => {
+                let made = std.sync.Shared.new(made_from(move before, on, shelf.wishes, at))
+                shelf.put(of, made.share())
+                return used(move made, use)
+            }
+            .Nothing => return use(Kept.nothing())
+        }
+    }
+}
+/// Whether the state of just this hour is there, so that nobody waits who looks at it.
+pub fn StateShelf.has(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour) -> bool {
+    match move shelf.find(StateOf { digest: on.container.digest, at }, false) {
+        .There(own) => {
+            let is_it = own.with { kept => kept.state[0].at == at }
+            own.release()
+            is_it
+        }
+        // Whoever only looks is never told these.
+        .Awaited(done) => {
+            done.release()
+            false
+        }
+        .Begun(before) => {
+            if move before is .Some(own) { own.release() }
+            false
+        }
+        .Nothing => false
+    }
+}
+priv fn used<R: ?Discard>(move own: std.sync.Shared<Kept>, use: (Kept) -> R) -> R {
+    let answer = own.with { kept => use(kept) }
+    own.release()
+    answer
+}
+/// In the place of the one before, unless somebody still looks at that one: then it is copied by nobody and read anew.
+priv fn made_from(move before: Option<std.sync.Shared<Kept>>, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = Kept.nothing()
+    if move before is .Some(last) { match move last.try_unwrap() { .Ok(own) => { kept = move own }, .Err(left) => left.release() } }
+    kept.go_to(on, wishes, at)
+    kept
+}
+priv fn StateShelf.find(shelf: StateShelf, of: StateOf, makes: bool) -> StateFound {
+    let held = shelf.take()
+    let found = held.find(of, makes)
+    shelf.lay_back(move held)
+    found
+}
+priv fn StateHeld.find(mut held: StateHeld, of: StateOf, makes: bool) -> StateFound {
+    if !held.now.is_empty() {
+        let is_it = held.now[0].with { kept => !kept.state.is_empty() && kept.state[0].digest == of.digest && (!makes || kept.state[0].at == of.at) }
+        if is_it { return .There(held.now[0].share()) }
+    }
+    if !makes { return .Nothing }
+    for one in held.making { if one.of == of { return .Awaited(one.done.share()) } }
+    held.making.push_linear(StateMaking { of, done: std.sync.Shared.new(std.sync.Latch.new(1)) })
+    let before = held.now.pop_linear() catch { std.NotFound {} => return .Begun(.None) }
+    .Begun(.Some(move before))
+}
+/// It is there: whoever waited looks again.
+priv fn StateShelf.put(shelf: StateShelf, of: StateOf, move made: std.sync.Shared<Kept>) {
+    let held = shelf.take()
+    std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() }
+    held.now.push_linear(move made)
+    let all = std.mem.replace(mut held.making, Vec.new_linear<StateMaking>())
+    for one in move all {
+        if one.of != of {
+            held.making.push_linear(move one)
+            continue
+        }
+        let StateMaking { done, .. } = move one
+        done.with { latch => latch.count_down() }
+        done.release()
+    }
+    shelf.lay_back(move held)
+}

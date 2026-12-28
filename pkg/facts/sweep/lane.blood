@@ -1,0 +1,246 @@
+/// One sweep on its way through a run, with tables of its own.
+///
+/// What the columns say is unpacked and put in order once for all sweeps of a pass and only lent to them (`Walk.changes`), so as many of them go side by side as the computer has
+/// threads. Each is called for the hours in which something moved that it looks at itself, and for no others: with one table for all of them, each hour of any was an hour for all.
+///
+/// Memory: a lane has its tables from its first hour to its last one, and the keys of their rows only while it is on its way through a year (`lend_keys`). So the keys are there once and
+/// once more for each thread, however many sweeps there are, and of a run of a year only as many tables as there are threads.
+namespace facts.sweep
+
+/// A column that the sweep looks at: which walk tells it, and where it stands among the lane's tables. `taken`: so many of the walk's changes are done.
+@derive(Copy)
+priv struct LaneColumn { walk: u64, table: u64, plane: u32, taken: u64 }
+
+struct Lane<S> {
+    sweep: S
+    /// Its place among those that were asked for.
+    number: u64
+    past: Past
+    tables: Vec<facts.kit.Wanted>
+    /// Where each of its tables stands among those of the pass, and which of its rows are looked at: all where there is no list.
+    of: Vec<u64>
+    named: Vec<Vec<bool>> = []
+    /// The rows that the sweep names (`ranges_of`), and whether its tables are made.
+    ranges: Vec<facts.kit.KeyRange>
+    is_filled: bool = false
+    columns: Vec<LaneColumn>
+    /// The hour of the next change of each column, one behind the other, for they are looked at in every hour.
+    hours: Vec<i32>
+    seen: Seen
+    stands: Vec<Standing> = []
+    standings: Vec<StandingFrom> = []
+    first: i32
+    through: i32
+    /// The next hour to look at. `woken`: the one that the sweep asked for. `remembered`: the earliest to which it may go back.
+    hour: i32
+    woken: i32
+    remembered: i32
+    looked: u64 = 0
+    is_stopped: bool = false
+    /// Logs, by their places here, that the app knows in another form than they are written in.
+    strange: Vec<u64> = []
+}
+
+/// What the whole pass has of the tables. `starting`: all their rows, and nothing in them yet.
+struct Shared { run: view record.file.Run, starting: [facts.kit.TableAt], keyed: [bool] }
+
+/// `ranges`: the rows that the sweep names (`ranges_of`). It has no tables yet.
+fn Lane.new<S: Sweep>(move sweep: S, number: u64, tables: [facts.kit.Wanted], walks: [Walk], move ranges: Vec<facts.kit.KeyRange>, hours: (i32, i32)) -> Lane<S> {
+    let seen = Seen.by(sweep)
+    let own = seen.tables.clone()
+    let of: Vec<u64> = [tables.find_index({ held => held.table == wanted.table }) ?? 0 for wanted in own]
+    let columns: Vec<LaneColumn> = []
+    for walk in 0..walks.len() {
+        let .Some(table) = of.find_index({ held => held == walks[walk].table }) else { continue }
+        // Whoever only asks how a table stands reads nothing of it.
+        if own[table].fields.is_empty() && !seen.reads_rows(own[table].table) { continue }
+        if walks[walk].plane == ALIVE { columns.push(LaneColumn { walk, table, plane: ALIVE, taken: 0 }); continue }
+        let field = tables[walks[walk].table].fields[walks[walk].plane.to_u64()]
+        if own[table].fields.find_index({ held => held == field }) is .Some(plane) { columns.push(LaneColumn { walk, table, plane: plane.to_u32(), taken: 0 }) }
+    }
+    Lane { sweep: move sweep, number, past: Past.new([]), tables: own, of, ranges, hours: [NOTHING_LEFT for _ in columns], columns, seen, first: hours.0, through: hours.1, hour: hours.0, woken: NOTHING_LEFT, remembered: hours.0 }
+}
+/// Makes its tables, with the keys of their rows.
+priv fn Lane.fill<S: Sweep>(mut lane: Lane<S>, shared: Shared) {
+    lane.is_filled = true
+    let begun: Vec<facts.kit.TableAt> = []
+    for at in 0..lane.tables.len() {
+        let table: view facts.kit.TableAt = shared.starting[lane.of[at]]
+        begun.push(if lane.seen.reads_rows(lane.tables[at].table) || !lane.tables[at].fields.is_empty() { table.with_only(lane.tables[at]) } else { table.without_rows() })
+    }
+    let past = Past.new(move begun)
+    for table in mut past.tables.held { table.look_only_at([range for range in lane.ranges if range.table == table.table]) }
+    past.over = over_after_first(lane.sweep.reads(), lane.sweep.reads_first(), past.tables.held)
+    past.keeps = lane.sweep.goes_back()
+    lane.named = [Looks.at(table).named.clone() for table in past.tables.held]
+    for table in 0..lane.tables.len() {
+        let number = lane.tables[table].table
+        let is_keyed = shared.keyed[lane.of[table]]
+        if !is_keyed && shared.run.directory.table(.Recorded(number)) is .Some(_) { past.hide(table, true) }
+        if is_keyed && is_log(shared.run, number) { past.logs.push(LogHours { table, born: [] }) }
+    }
+    lane.stands = [Standing { stand: table.stand, is_damaged: false } for table in past.tables.held]
+    lane.past = move past
+}
+/// The keys of its rows for a year, and none any more (`take_keys`).
+priv fn Lane.lend_keys<S>(mut lane: Lane<S>, shared: Shared) {
+    for at in 0..lane.of.len() { if lane.past.tables.held[at].has_cells() && lane.past.tables.held[at].came is .None { lane.past.tables.held[at].take_keys_of(shared.starting[lane.of[at]]) } }
+}
+priv fn Lane.take_keys<S>(mut lane: Lane<S>) {
+    for table in mut lane.past.tables.held { if table.came is .None { table.drop_keys() } }
+    for noted in mut lane.past.noted { noted = [] }
+}
+priv fn Seen.reads_rows(seen: Seen, table: u16) -> bool { !seen.standing.any({ held => held.id == table }) }
+
+/// About how much there is for it to do up to an hour.
+fn Lane.work<S>(lane: Lane<S>, walks: [Walk]) -> u64 {
+    let count: u64 = 0
+    for column in lane.columns { count += walks[column.walk].changes.list.len() }
+    count
+}
+
+/// One year of the run, up to the hour `end`. Behind the last one the sweep is told that the run is over, and its tables are let go of.
+fn Lane.go_through<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop) {
+    if lane.is_filled { lane.lend_keys(shared) } else { lane.fill(shared) }
+    lane.go_on(shared, walks, logs, blocks, asked, end, stop)
+    if lane.is_stopped { return }
+    if end < lane.through { lane.take_keys(); return }
+    lane.sweep.end(lane.through)
+    lane.past = Past.new([])
+}
+/// `asked`: the hours for which tables stand of which nobody reads anything.
+priv fn Lane.go_on<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop) {
+    let begins = lane.hour
+    lane.take_blocks(shared.run.directory, logs, blocks)
+    lane.standings_until(shared.run, walks, logs, asked, shared.keyed, (begins, end))
+    lane.standings.sort_by { a, b => a.hour.cmp(b.hour) }
+    let next_standing: u64 = 0
+    for at in 0..lane.columns.len() {
+        lane.columns[at].taken = 0
+        lane.hours[at] = walks[lane.columns[at].walk].changes.hour()
+    }
+    while lane.hour <= end {
+        lane.looked += 1
+        // Somebody who waits for something else may need this processor.
+        if lane.looked % HOURS_WITHOUT_ASKING == 0 && (try stop.check()) is .Err(_) { lane.is_stopped = true; return }
+        let hour = lane.hour
+        lane.past.begin(hour, lane.first)
+        let is_due = hour == begins || hour == lane.through || lane.woken <= hour
+        let has_stood = false
+        while next_standing < lane.standings.len() && lane.standings[next_standing].hour <= hour {
+            let now = lane.standings[next_standing]
+            lane.past.stand_for(0, now.table, now.now.stand, now.now.is_damaged)
+            next_standing += 1
+            has_stood = true
+        }
+        if has_stood { lane.past.turn_to(0) }
+        let is_moved = lane.take_changes(walks, hour)
+        let has_news = lane.past.log_hour()
+        if is_due || has_stood || is_moved || has_news {
+            lane.past.settle()
+            facts.sweep.Sweep.hour(mut lane.sweep, mut lane.past)
+            lane.woken = std.num.max(facts.sweep.Sweep.wake(lane.sweep), hour.saturating_add(1))
+            lane.remembered = std.num.min(hour, lane.sweep.remembers())
+            lane.past.forget(lane.remembered)
+        }
+        if hour == lane.first { lane.close_first() }
+        let next = std.num.min(lane.woken, lane.past.next_row())
+        if next_standing < lane.standings.len() { next = std.num.min(next, lane.standings[next_standing].hour) }
+        for own in lane.hours { next = std.num.min(next, own) }
+        if hour < lane.through { next = std.num.min(next, lane.through) }
+        lane.hour = std.num.max(std.num.min(next, end.saturating_add(1)), hour.saturating_add(1))
+        if hour == std.i32.MAX { return }
+    }
+    lane.standings = []
+}
+/// The changes of an hour. Whether there was one in a row that the sweep looks at.
+priv fn Lane.take_changes<S>(mut lane: Lane<S>, walks: [Walk], hour: i32) -> bool {
+    let is_moved = false
+    for at in 0..lane.hours.len() {
+        if lane.hours[at] > hour { continue }
+        let own = lane.columns[at]
+        let changes: view Changes = walks[own.walk].changes
+        let named: view Vec<bool> = lane.named[own.table]
+        let taken = own.taken
+        while taken < changes.list.len() && changes.list[taken].hour <= hour {
+            let change = changes.list[taken]
+            taken += 1
+            let row = change.row().to_u64()
+            if row < named.len() && !named[row] { continue }
+            lane.past.change(own.table, own.plane, change, changes.bytes(change))
+            is_moved = true
+        }
+        lane.columns[at].taken = taken
+        lane.hours[at] = if taken < changes.list.len() { changes.list[taken].hour } else { NOTHING_LEFT }
+    }
+    is_moved
+}
+/// Behind the first hour nothing is taken of what is looked at in it alone.
+priv fn Lane.close_first<S>(mut lane: Lane<S>) {
+    if lane.past.over.is_empty() { return }
+    let (columns, hours): (Vec<LaneColumn>, Vec<i32>) = ([], [])
+    for at in 0..lane.columns.len() {
+        let own = lane.columns[at]
+        if lane.past.over.any({ over => over.0 == own.table && over.1 == own.plane }) { continue }
+        columns.push(own)
+        hours.push(lane.hours[at])
+    }
+    lane.columns = columns
+    lane.hours = hours
+}
+/// The rows of the blocks of logs that were read, and none any more for which nobody can ask.
+priv fn Lane.take_blocks<S>(mut lane: Lane<S>, run: record.file.RunDirectory, logs: [LogWalk], blocks: [LogBlock]) {
+    let from = std.num.min(lane.remembered, lane.hour.saturating_sub(1))
+    for at in 0..lane.past.logs.len() {
+        let table = lane.past.logs[at].table
+        let gone = lane.past.logs[at].let_go(from)
+        lane.past.tables.held[table].let_go(gone)
+        for block in 0..blocks.len() {
+            if logs[blocks[block].walk].table != lane.of[table] || blocks[block].rows.is_empty() { continue }
+            if !lane.past.tables.held[table].take_rows(run, blocks[block].rows[0], mut lane.past.logs[at].born) && !lane.strange.contains(table) { lane.strange.push(table) }
+        }
+    }
+}
+/// When which of its tables becomes whole or stops being so, from the first to the last of `hours`. `Lane.stands`: how each stood before, and afterwards how it stands in the last of
+/// them. What is looked at in the first hour alone hides nothing later.
+priv fn Lane.standings_until<S>(mut lane: Lane<S>, run: record.file.Run, walks: [Walk], logs: [LogWalk], asked: [(u64, Readable)], keyed: [bool], hours: (i32, i32)) {
+    let first = lane.first
+    for table in 0..lane.tables.len() {
+        let number = lane.tables[table].table
+        let is_asked = !lane.seen.reads_rows(number)
+        let is_over = !lane.seen.always.any({ field => field.table == number }) && !is_asked
+        if (is_over && hours.0 > first) || !keyed[lane.of[table]] { continue }
+        let .Some(directory) = run.directory.table(.Recorded(number)) else { continue }
+        let looked: Vec<i32> = [hours.0]
+        for held in directory.standings { looked.push(held.from) }
+        let readable: Vec<Readable> = []
+        // Those that count in the first hour alone.
+        let at_first: Vec<Readable> = []
+        if !is_asked {
+            for column in lane.columns {
+                if column.table != table { continue }
+                if lane.past.over.any({ over => over.0 == table && over.1 == column.plane }) { at_first.push(walks[column.walk].readable.clone()) } else { readable.push(walks[column.walk].readable.clone()) }
+            }
+        }
+        if !at_first.is_empty() { looked.push(first.saturating_add(1)) }
+        if is_asked { for own in asked { if own.0 == lane.of[table] { readable.push(own.1.clone()) } } }
+        // A damaged block of a log hides all of its columns.
+        for log in logs { if log.table == lane.of[table] { readable.push(log.readable.clone()) } }
+        for one in readable {
+            for stretch in one.stretches {
+                looked.push(stretch.0)
+                looked.push(stretch.1.saturating_add(1))
+            }
+        }
+        looked.retain { hour => hours.0 <= hour && hour <= (if is_over { first } else { hours.1 }) }
+        looked.sort()
+        looked.dedup()
+        for hour in looked {
+            let is_damaged = lane.strange.contains(table) || readable.any({ one => !one.holds(hour) }) || (hour == first && at_first.any({ one => !one.holds(hour) }))
+            let now = Standing { stand: if is_damaged { .Unavailable } else { facts.kit.stand_of(directory.standing_at(hour)) }, is_damaged }
+            if now == lane.stands[table] { continue }
+            lane.standings.push(StandingFrom { hour, table, now })
+            lane.stands[table] = now
+        }
+    }
+}

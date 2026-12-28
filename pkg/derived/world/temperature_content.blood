@@ -1,0 +1,22 @@
+/// What the game's files say of the weather's temperatures, so that a recording can be shown without them.
+namespace derived.world
+
+pub struct TemperatureContent {}
+
+pub fn TemperatureContent.new() -> TemperatureContent { TemperatureContent {} }
+
+impl derived.kit.Writer for TemperatureContent {
+    fn plan(_writer: TemperatureContent) -> derived.kit.Plan {
+        derived.kit.Plan { name: "TemperatureContent", tables: [.State(.TemperatureContent)], reads: [], definitions: [derived.kit.Uses { definition: .Temperature, required: true }] }
+    }
+    fn start(mut _writer: TemperatureContent) {}
+    fn hour(mut _writer: TemperatureContent, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        match hour.definitions.temperature {
+            .Ok(content) => out.put(.TemperatureContent, record.tables.domains.weather.TemperatureContentRow { slot: 0, content: .Value(record.tables.domains.weather.temperature.facts_of(content)) })
+            .Err(why) => fail record.Invalid { why: why.clone() }
+        }
+    }
+    fn save(_writer: TemperatureContent, mut _out: std.bytes.Bytes) {}
+    fn load(mut _writer: TemperatureContent, bytes: [u8]) fails { record.Invalid } { derived.kit.check_nothing_saved(bytes, "TemperatureContent's")? }
+    fn prime(mut _writer: TemperatureContent, _hour: derived.kit.Hour) {}
+}

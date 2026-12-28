@@ -1,0 +1,15 @@
+namespace window.dialog
+
+test "a long line of a box is broken at its last space, and nothing else changes" {
+    let nine = "123456789 "
+    let long = "${nine}${nine}${nine}${nine}${nine}${nine}${nine}${nine}${nine}"
+    assert wrapped("Couldn\u{2019}t Start\n\nDetails: none") == "Couldn\u{2019}t Start\n\nDetails: none" && wrapped("") == ""
+    // 90 letters fit, the 91st doesn't. A letter of three bytes counts once.
+    assert wrapped("$long\u{2019}") == "${long[..89]}\n\u{2019}" && wrapped("${long[..87]}\u{2019}xy") == "${long[..87]}\u{2019}xy"
+    let words = "$long$long$long"
+    let lines = wrapped("Details: $words")
+    assert lines.contains("\n") && lines.replace("\n", " ") == "Details: $words"
+    for one in lines.split("\n") { assert one.len() <= LONGEST_LINE }
+    let path = "/${long.replace(" ", "/")}${long.replace(" ", "/")}"
+    assert wrapped(path) == path
+}

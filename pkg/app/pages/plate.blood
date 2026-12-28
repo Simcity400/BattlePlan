@@ -1,0 +1,119 @@
+/// What stands in the middle of the page or the map while there is nothing of it to see: a campaign that opens, one that didn't, a page without widgets, a map that is somewhere else.
+namespace app.pages
+
+/// The words of a button, what is heard under `ui.controls.action_key`.
+priv const EMPTY_PAGE: str = "No Widgets"
+priv const HIDE_DETAILS: str = "Hide Details"
+priv fn report_key(key: draw.marks.Key) -> draw.marks.Key { key.child("report") }
+/// All of a sign but its details.
+priv fn sign_key(key: draw.marks.Key) -> draw.marks.Key { key.child("sign") }
+
+/// Shows it in `area` under `key`; nothing for `.Nothing` and `.Welcome`. Its buttons are heard as `Heard.Pressed` with `ui.controls.action_key(key)`, `toggle_key(key)` for the details, which stand below it
+/// while `is_open`, and `copy_key(key.child("report"))`. `wraps`: whether the lines of the details are broken.
+pub fn show_plate(mut s: app.menus.Surfaces, key: draw.marks.Key, area: draw.marks.Rect, plate: app.bars.Plate, is_open: bool, wraps: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    if area.is_empty() { return }
+    match plate {
+        .Nothing | .Welcome => {}
+        .Status { box, .. } => {
+            let surface = key.child(box.tone is .Busy)
+            let stamp = draw.marks.Stamp.of((area, box.title.clone(), box.action.clone(), (box.reason.clone(), box.details.clone(), (is_open, wraps, has_more_below(s, surface, report_key(key))))))
+            s.page(surface, area, stamp) { mut m => in_middle(mut m, area, { mut m => put_status(mut m, key, box, area.height(), is_open, wraps) }) }
+        }
+        .Empty => s.rising_page(key.child("empty"), area, draw.marks.Stamp.of(area)) { mut m => in_middle(mut m, area, { mut m => put_empty(mut m, key) }) }
+        .Elsewhere(at) => {
+            let (title, action) = app.bars.elsewhere_words(at)
+            let icon: draw.icons.Icon = if at is .PopOut { .External } else { .Map }
+            s.note(key.child("elsewhere"), app.menus.Note { bounds: area, is_low: true }, draw.marks.Stamp.of((area, title.clone(), action.clone()))) { mut m => put_elsewhere(mut m, key, area, icon, title, action) }
+        }
+    }
+}
+/// What was pressed on it since the last turn.
+pub fn plate_presses(mut s: app.menus.Surfaces, key: draw.marks.Key) -> Vec<PlatePress> {
+    let out: Vec<PlatePress> = []
+    for part in [key.child(true), key.child(false), key.child("empty"), key.child("elsewhere")] {
+        for one in s.heard(part) {
+            let .Pressed { key: on, .. } = one else { continue }
+            if on == ui.controls.action_key(key) { out.push(.Action) }
+            if on == ui.controls.toggle_key(key) { out.push(.Details) }
+            if on == ui.controls.copy_key(report_key(key)) { out.push(.Copy) }
+        }
+    }
+    out
+}
+@derive(Copy, Eq)
+pub enum PlatePress { Action, Details, Copy }
+
+priv fn in_middle(mut m: app.menus.Menu, area: draw.marks.Rect, build: (mut app.menus.Menu) -> ()) {
+    m.boxed(ui.flex.Style { min_height: .Px(area.height()), align: .Middle, justify: .Middle, ..ui.flex.column(0.0) }, { mut m => build(mut m) })
+}
+/// A title in the middle that says itself with this role.
+priv fn put_title(mut m: app.menus.Menu, key: draw.marks.Key, text: str, move said: window.access.Node, move tip: Option<app.menus.Tip>) needs { draw.text.Measure } {
+    let hit = app.menus.Hit { said: move said, sense: ui.route.Sense { stops: tip is .Some(_), ..ui.route.Sense.HOVER }, tip }
+    let ink = m.kit.c.overlay_ink
+    let role = m.kit.c.empty_title_font
+    let _ = m.hit(key.child("title"), hit, ui.flex.Style { wraps: true, justify: .Middle, max_width: .Part(1.0), ..ui.flex.row(0.0) }, { mut m => put_words(mut m, text, role, ink) })
+}
+priv fn put_status(mut m: app.menus.Menu, key: draw.marks.Key, box: ui.controls.Status, height: f32, is_open: bool, wraps: bool) needs { draw.text.Measure } {
+    let c = m.kit.c
+    let tile = c.empty_icon_tile_size
+    m.boxed(ui.flex.Style { max_width: .Px(c.empty_detail_max_width), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+        m.keyed(sign_key(key), ui.flex.Style { max_width: .Px(c.empty_detail_max_width), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+            match box.tone {
+                .Quiet => {}
+                .Busy => m.add(ui.flex.fixed(tile, tile), .Spinner)
+                .Warning | .Error => {
+                    let (band, ink) = if box.tone is .Error { (c.error_band, c.negative_ink) } else { (c.notice_band, c.warning_mark) }
+                    let disc = app.menus.Plate { fill: .Some(app.menus.Tint { role: band, opacity: c.notice_opacity }), radius: tile * 0.5 }
+                    m.marked(app.menus.centred(ui.flex.fixed(tile, tile)), .Plate(disc), { mut m => m.icon(.Alert, c.empty_icon_size, ink) })
+                }
+            }
+            if !(box.tone is .Quiet) { m.space(c.settings_row_pad_y) }
+            // The reason of a failure stands below the title, any other is its tip.
+            let tells = box.tone is .Error
+            let tip: Option<app.menus.Tip> = if box.reason is .Some(reason) && !tells { .Some(app.menus.Tip { text: reason.clone(), with_keys: true }) } else { .None }
+            put_title(mut m, key, box.title, box.node(), move tip)
+            if tells && box.reason is .Some(reason) {
+                m.space(c.popover_gap)
+                let hit = app.menus.Hit { said: ui.spoken.words(.Label, reason), sense: ui.route.Sense.HOVER }
+                let _ = m.hit(key.child("reason"), hit, ui.flex.Style { wraps: true, justify: .Middle, max_width: .Part(1.0), ..ui.flex.row(0.0) }, { mut m => put_words(mut m, reason, .Label, c.quiet_ink) })
+            }
+            if box.action is .Some(_) || box.details is .Some(_) {
+                m.space(c.settings_row_pad_x)
+                m.row(c.button_gap) { mut m =>
+                    if box.action is .Some(action) { let _ = m.button(ui.controls.action_key(key), app.menus.Button { label: action.clone(), kind: .Primary, size: .Regular }) }
+                    if box.details is .Some(_) { let _ = m.button(ui.controls.toggle_key(key), app.menus.Button { label: if is_open { HIDE_DETAILS } else { "Details" }, kind: .Quiet, size: .Regular }) }
+                }
+            }
+        }
+        if is_open && box.details is .Some(details) {
+            m.space(c.popover_gap)
+            // In a low window the details take what the sign leaves them. It stood without them the turn before.
+            let room = height - c.popover_gap - (if m.was(sign_key(key)) is .Some(sign) { sign.height() } else { 0.0 })
+            m.boxed(ui.flex.Style { width: .Px(c.empty_detail_max_width), max_width: .Part(1.0), ..ui.flex.column(0.0) }, { mut m => report(mut m, report_key(key), details, wraps, .Some(room), .Some(app.bars.COPY_DETAILS)) })
+        }
+    }
+}
+priv fn put_empty(mut m: app.menus.Menu, key: draw.marks.Key) needs { draw.text.Measure } {
+    let c = m.kit.c
+    let tile = app.menus.Plate { fill: app.menus.tint(c.row_selected_band), radius: m.kit.tokens.radius.get(c.overlay_radius) }
+    m.marked(app.menus.centred(ui.flex.fixed(c.empty_icon_tile_size, c.empty_icon_tile_size)), .Plate(tile), { mut m => m.icon(.Grid, c.empty_icon_size, c.shell_tint_ink) })
+    m.space(m.kit.space(.Xl))
+    put_title(mut m, key, EMPTY_PAGE, ui.spoken.words(.Label, EMPTY_PAGE), .None)
+    m.space(m.kit.space(.Xxl))
+    let _ = m.button(ui.controls.action_key(key), app.menus.Button { label: app.bars.ADD_WIDGET.clone(), kind: .Primary, size: .Regular, icon: .Some(.Plus) })
+}
+/// On a card of its own, as wide as a dialog where there is room.
+priv fn put_elsewhere(mut m: app.menus.Menu, key: draw.marks.Key, area: draw.marks.Rect, icon: draw.icons.Icon, title: str, action: Option<str>) needs { draw.text.Measure } {
+    let c = m.kit.c
+    let width = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width)
+    m.boxed(ui.flex.Style { width: .Px(width), max_width: .Part(1.0), padding: ui.flex.sides(c.modal_pad_x, c.modal_pad_y), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+        let tile = app.menus.Plate { fill: app.menus.tint(c.button_hover_band), line: app.menus.tint(c.divider_line), width: .Some(c.control_stroke), radius: m.kit.tokens.radius.get(c.control_radius) }
+        m.marked(app.menus.centred(ui.flex.fixed(c.empty_icon_tile_size, c.empty_icon_tile_size)), .Plate(tile), { mut m => m.icon(icon, c.empty_icon_size, c.quiet_ink) })
+        m.space(c.settings_row_pad_y)
+        put_title(mut m, key, title, ui.spoken.words(.Label, title), .None)
+        if action is .Some(label) {
+            m.space(c.settings_row_pad_x)
+            let _ = m.button(ui.controls.action_key(key), app.menus.Button { label: label.clone(), kind: .Primary, size: .Regular })
+        }
+    }
+}

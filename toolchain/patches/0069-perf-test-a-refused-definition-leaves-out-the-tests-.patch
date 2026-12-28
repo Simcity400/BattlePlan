@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:33:31 +1100
+Subject: [PATCH 69/85] perf(test): a refused definition leaves out the tests
+ that reach it at once; tests of the plan of a huge op
+
+---
+ compiler/cfg/r15_reg_plan_tests.blood         | 46 +++++++++++++++++++
+ .../drive/test_run/dirty_cohort_tests.blood   | 15 +++---
+ compiler/drive/test_run/exec/cohort.blood     | 46 +++++++++++++++++++
+ compiler/drive/test_run/exec/run.blood        | 34 ++++++++++++--
+ compiler/query/session.blood                  |  8 ++++
+ 5 files changed, 137 insertions(+), 12 deletions(-)
+
+diff --git a/compiler/cfg/r15_reg_plan_tests.blood b/compiler/cfg/r15_reg_plan_tests.blood
+index 03c640b7..fccce691 100644
+--- a/compiler/cfg/r15_reg_plan_tests.blood
++++ b/compiler/cfg/r15_reg_plan_tests.blood
+@@ -217,6 +217,52 @@ test "R1.5 owned and borrowed counted temps carry their ownership and zero flags
+     assert Planned.of(g.clone(), p.clone()) is Option.None
+ }
+
++/// The constant of a font: one op that reads a temp for each byte. A scan of what was read before
++/// at each read took half a minute here.
++test "one op with two hundred thousand operands plans and checks within its time" {
++    let n = 200_000u64
++    let g = Cfg { entry: blood.Ordinal.of(0) }
++    let ops: Vec<OpId> = Vec.with_capacity(n + 1)
++    let args: Vec<Arg> = Vec.with_capacity(n)
++    let reads: Vec<TempId> = Vec.with_capacity(n)
++    for i in 0..n {
++        let t = r15_temp(mut g)
++        ops.push(r15_op(mut g, Op.Pure { dst: t, scalar: Scalar.Lit { bits: i }, args: [], traps: false }))
++        args.push(Arg.Temp { temp: t })
++        reads.push(t)
++    }
++    let dst = r15_temp(mut g)
++    let all = r15_op(mut g, Op.Intrinsic { dst, row: blood.intrinsics.IntrinsicId.StrLen, args })
++    ops.push(all)
++    r15_block(mut g, ops, Term.Return { value: dst })
++    let layout = r15_layout(g)
++    for i in 0..n { layout.kinds[i] = TempKind { own: TempOwn.Owned, storage: TempStorage.Counted } }
++    layout.expansions.push(TempExpansion { op: all, steps: [TempOperands { reads, def: Option.Some(dst) }] })
++    let p = Plan { temps: plan_temps(g, layout) }
++    assert p.temps.ops[n][0].dead_uses.len() == n && p.temps.ops[n][0].single_use_dead == p.temps.ops[n][0].dead_uses
++    assert planned_temps_graph_ok(g, p)
++}
++
++test "a temp read twice by one op dies once and is no single use" {
++    let g = Cfg { entry: blood.Ordinal.of(0) }
++    let ops: Vec<OpId> = []
++    let t: Vec<TempId> = []
++    for i in 0u64..5 {
++        t.push(r15_temp(mut g))
++        ops.push(r15_op(mut g, Op.Pure { dst: t[i], scalar: Scalar.Lit { bits: i }, args: [], traps: false }))
++    }
++    let first = r15_temp(mut g)
++    let args = [Arg.Temp { temp: t[1] }, Arg.Temp { temp: t[0] }, Arg.Temp { temp: t[1] }, Arg.Temp { temp: t[4] }, Arg.Temp { temp: t[2] }, Arg.Temp { temp: t[2] }, Arg.Temp { temp: t[1] }, Arg.Temp { temp: t[3] }]
++    ops.push(r15_op(mut g, Op.Intrinsic { dst: first, row: blood.intrinsics.IntrinsicId.StrLen, args: args.to_vec() }))
++    ops.push(r15_inspect(mut g, t[4]))
++    r15_block(mut g, ops, Term.Return { value: first })
++    let layout = r15_layout(g)
++    for i in 0u64..5 { layout.kinds[i] = TempKind { own: TempOwn.Owned, storage: TempStorage.Counted } }
++    let row = plan_temps(g, layout).ops[5][0]
++    // t4 lives on; the others die here in the order of their first read.
++    assert row.dead_uses == [t[1], t[0], t[2], t[3]] && row.single_use_dead == [t[0], t[3]]
++}
++
+ test "R1.5 an expansion cannot erase the graph operand or invent a temp" {
+     let g = r15_graph(1)
+     let layout = r15_layout(g)
+diff --git a/compiler/drive/test_run/dirty_cohort_tests.blood b/compiler/drive/test_run/dirty_cohort_tests.blood
+index 2d64525b..f96e4c07 100644
+--- a/compiler/drive/test_run/dirty_cohort_tests.blood
++++ b/compiler/drive/test_run/dirty_cohort_tests.blood
+@@ -147,7 +147,8 @@ test "K2 dirty cohort: all-broken and mixed cohorts do not double-split in singl
+         let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(83), "")?
+         let targets: Vec<str> = ["src/suite_tests.blood"]
+
+-        // 8 all-broken-helper picks: 1 cohort + 14 split probes + 0 singleton = 15 (was 30).
++        // 8 all-broken-helper picks: 1 cohort names the helper, 1 wave of all 8 says they wait on it
++        // alone (was 15, and 30 before that).
+         let dir_all = "$dir/all"
+         std.os.mkdir_all(dir_all.clone())?
+         let src_all = "namespace app;\nfn broken() -> u64 { false }\n"
+@@ -161,7 +162,7 @@ test "K2 dirty cohort: all-broken and mixed cohorts do not double-split in singl
+         // is set, so only the 8 picked tests are refused (matching `BLOOD_TEST_COHORT=0`).
+         assert !ra_on.ok && ra_on.exit_code == 2 && ra_on.passed == 0 && ra_on.choices.len() == 8u64
+         assert ra_on.refused == ra_off.refused && ra_on.refused == 8u64
+-        assert wa_on == 15u64 && wa_off == 15u64
++        assert wa_on == 2u64 && wa_off == 1u64
+         let refused_all: u64 = 0u64
+         for c in ra_on.choices {
+             if c.refusal is .Some(why) {
+@@ -172,7 +173,7 @@ test "K2 dirty cohort: all-broken and mixed cohorts do not double-split in singl
+         assert refused_all == 8u64
+         kdc_assert_parity(ra_on, ra_off)
+
+-        // 4 clean + 4 broken-helper picks: no second split in singleton execution (<= 2*8 = 16).
++        // 4 clean + 4 broken-helper picks: 1 cohort, 1 of the clean ones, 1 that refuses the others.
+         let dir_mix = "$dir/mix"
+         std.os.mkdir_all(dir_mix.clone())?
+         let src_mix = "namespace app;\nfn ok() -> u64 { 1u64 }\nfn broken() -> u64 { false }\n"
+@@ -185,7 +186,7 @@ test "K2 dirty cohort: all-broken and mixed cohorts do not double-split in singl
+         let (rm_off, _) = kdc_run(mut disk, dir_mix, root_mix, "db-off", id, targets, "", "0")?
+         assert !rm_on.ok && rm_on.exit_code == 2 && rm_on.passed == 4 && rm_on.choices.len() == 8u64
+         assert rm_on.refused == rm_off.refused && rm_on.refused == 4u64
+-        assert wm_on <= 16u64
++        assert wm_on == 3u64
+         let refused_mix: u64 = 0u64
+         for c in rm_on.choices {
+             if c.refusal is .Some(_) { refused_mix += 1u64 }
+@@ -226,9 +227,9 @@ test "K2 dirty cohort: direct broken roots alongside clean and broken-helper pic
+         let (r_on, w_on) = kdc_run(mut disk, dir, root, "db-sel-on", id, targets.clone(), "sel_", "1")?
+         let (r_off, _) = kdc_run(mut disk, dir, root, "db-sel-off", id, targets, "sel_", "0")?
+         assert !r_on.ok && r_on.exit_code == 2 && r_on.passed == 2 && r_on.failed == 0 && r_on.refused == 4
+-        // 1 initial cohort (drops 2 direct) + 1 retry (4 sel + 10 other) + <= 1 subset + 6 split
+-        // + 1 reopen (on 4 sel) + 3 singleton (2 direct) <= 13.
+-        assert w_on <= 13u64
++        // 1 cohort + 1 of the clean ones + 1 of the 4 others, which have three causes and are split
++        // until each part has one: at most 6 more.
++        assert w_on <= 9u64
+         for c in r_on.choices {
+             if c.name.contains("sel_clean_") {
+                 assert c.refusal is .None
+diff --git a/compiler/drive/test_run/exec/cohort.blood b/compiler/drive/test_run/exec/cohort.blood
+index a66b471e..237902d2 100644
+--- a/compiler/drive/test_run/exec/cohort.blood
++++ b/compiler/drive/test_run/exec/cohort.blood
+@@ -200,6 +200,52 @@ fn k2_non_blocked_members(issues: [blood.query.QueryIssue]) -> Set<blood_core.De
+     bad
+ }
+
++/// The one cause a dirty session reports, or none when it reports several or blames a group: only
++/// then is what it says what each blocked root would say by itself.
++fn k2_sole_cause(issues: [blood.query.QueryIssue]) -> bool {
++    let causes: u64 = 0
++    for issue in blood.query.reported_issues(issues) {
++        if issue.blocked || issue.group is .Some(_) { return false }
++        causes += 1
++    }
++    causes == 1
++}
++
++/// The roots from which a refused definition can be reached over what the definitions name. It may
++/// name a root too many (a definition that is named and never linked) or miss one (an impl that only
++/// dispatch finds), so it says which roots to ask apart, never what the answer is.
++fn k2_roots_reaching(owner: blood.store_v2.Session, fence: blood_core.PublishFence, roots: [blood_core.DefId], bad: Set<blood_core.DefId>) -> Set<blood_core.DefId> needs { std.sys.Fs } {
++    let reader = owner.clone()
++    let callers = Map.new<blood_core.DefId, Vec<blood_core.DefId>>()
++    let seen = Set.new<blood_core.DefId>()
++    let todo: Vec<blood_core.DefId> = []
++    for id in roots { if seen.insert(id) { todo.push(id) } }
++    let slots: Vec<blood_core.DefId> = []
++    let at: u64 = 0
++    while at < todo.len() {
++        let id = todo[at]
++        at += 1
++        if id.hi == blood.query.LIBRARY_WRITER || !blood.query.fetch_def_slots_into(mut reader, fence, id, mut slots) { continue }
++        for to in slots {
++            callers.push_entry<blood_core.DefId, blood_core.DefId>(to, id)
++            if seen.insert(to) { todo.push(to) }
++        }
++    }
++    let hit = Set.new<blood_core.DefId>()
++    let back: Vec<blood_core.DefId> = []
++    for id in bad.items_view() { if hit.insert(id) { back.push(id) } }
++    let next: u64 = 0
++    while next < back.len() {
++        let id = back[next]
++        next += 1
++        let .Some(from) = callers.get_view(id) else { continue }
++        for caller in from.view_of() { if hit.insert(caller) { back.push(caller) } }
++    }
++    let out = Set.new<blood_core.DefId>()
++    for id in roots { if hit.contains(id) { let _ = out.insert(id) } }
++    out
++}
++
+ fn k2_fill_choice(mut c: K2Choice, t: blood.runner.SelectedTest) {
+     c.cone = t.cone.cone_obj_digest.hex()
+     c.tier = .Some(t.cone.tier)
+diff --git a/compiler/drive/test_run/exec/run.blood b/compiler/drive/test_run/exec/run.blood
+index 20664d1c..290e2f94 100644
+--- a/compiler/drive/test_run/exec/run.blood
++++ b/compiler/drive/test_run/exec/run.blood
+@@ -1232,8 +1232,15 @@ fn k2_execute_cohort(
+             k2_run_cohort_session(mut disk, owner, env.selection, mut cs, groups, products, cold, mut h, mut r, mut native_memo, env.root_info, mut cohorts, mut singleton_picks, mut prof, mut phase)
+             break
+         }
+-        // Fast-drop any broken test root in one retry before falling back to binary split.
++        // Leave out at once every root that is refused or names its way to what is, and run the rest.
++        // Those left out are asked apart; only what this misses is left to the binary split.
+         let bad = k2_non_blocked_members(cs.result.issues.view_of())
++        if bad.len() != 0 {
++            let ids: Vec<blood_core.DefId> = []
++            for g in groups { for item in g.roots { ids.push(item.id) } }
++            let reaching = k2_roots_reaching(owner, env.pin, ids.view_of(), bad)
++            for id in reaching.items_view() { let _ = bad.insert(id) }
++        }
+         let dropped_any = false
+         let next_groups: Vec<K2LinkCohort> = Vec.with_capacity(groups.len())
+         for g in groups {
+@@ -1280,6 +1287,7 @@ fn k2_execute_cohort(
+ fn k2_execute_singleton(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Session, pin: blood_core.PublishFence, selection: K2Selection, move q: blood.query.QueryRequest, borrow_ws: bool, mut h: K2TestHost, mut r: K2Receipt, mut native_memo: Map<(str, str), blood.emit.NativeLinkSpec>, root_info: Map<blood_core.DefId, K2CohortRoot>, files_len: u64, pick_indices: Vec<u64>, mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+     if pick_indices.len() == 0 { return }
+     if !(q.mode is .Cold) && !borrow_ws { std.sys.Fs.make_dir_all(q.cache_dir) ?? () }
++    let pick_indices = pick_indices.clone()
+     let pending: Vec<(u64, u64)> = [(0, pick_indices.len())]
+     while pending.len() > 0 {
+         if r.stopped { break }
+@@ -1306,13 +1314,29 @@ fn k2_execute_singleton(mut disk: blood.drive_core.Disk, owner: blood.store_v2.S
+         r.exec_checks += s.checks
+         r.exec_producers += s.producers
+         if !cs.is_clean() {
+-            if end == first + 1 {
+-                r.choices[pick_indices[first]].refusal = .Some(k2_dirty_choice_refusal(mut disk, owner, pin, mut cs, mut h))
++            // The session says which roots it settled clean: those go on together. The others share
++            // one refusal when there is one cause, and are split when there are several.
++            let clean: Vec<u64> = []
++            let dirty: Vec<u64> = []
++            for k in first..end {
++                let i = pick_indices[k]
++                if cs.settled_clean(blood.query.member_product(selection.plan.picks[i].id, .Test)) { clean.push(i) } else { dirty.push(i) }
++            }
++            if dirty.len() == 0 { dirty = std.mem.take(mut clean) }
++            let split = first + clean.len()
++            for k in 0..clean.len() { pick_indices[first + k] = clean[k] }
++            for k in 0..dirty.len() { pick_indices[split + k] = dirty[k] }
++            if dirty.len() == 1 && clean.len() == 0 || k2_sole_cause(cs.result.issues.view_of()) {
++                let why = k2_dirty_choice_refusal(mut disk, owner, pin, mut cs, mut h)
++                for i in dirty { r.choices[i].refusal = .Some(why.clone()) }
++            } else if clean.len() != 0 {
++                pending.push((split, end))
+             } else {
+-                let mid = first + (end - first) / 2
++                let mid = split + (end - split) / 2
+                 pending.push((mid, end))
+-                pending.push((first, mid))
++                pending.push((split, mid))
+             }
++            pending.push((first, split))
+             continue
+         }
+         let ctx = try { k2_close_inputs(mut cs, q, blood.query.member_product(selection.plan.picks[pick_indices[first]].id, .Test))? } catch {
+diff --git a/compiler/query/session.blood b/compiler/query/session.blood
+index e4b7b77e..68a61f6f 100644
+--- a/compiler/query/session.blood
++++ b/compiler/query/session.blood
+@@ -356,6 +356,14 @@ pub fn QuerySession.generated(mut cs: QuerySession, product: blood_core.Product)
+     .None
+ }
+
++/// Whether this evaluation settled `product` without a refusal of its own or of anything it waits on.
++/// A dirty session releases nothing, but it says which of its roots are worth asking again.
++pub fn QuerySession.settled_clean(cs: QuerySession, product: blood_core.Product) -> bool {
++    if cs.released is .Some(_) { return false }
++    let .Some(rows) = cs.reader.wave.computed.get_view(product) else { return false }
++    for row in rows.view_of() { if refused(row.answer) is .Some(_) { break false } } else { true }
++}
++
+ /// The evaluation's counters plus what the session read after it: a report that replays
+ /// evidence counts those cache pages, blobs and K2 pages too.
+ pub fn QuerySession.ledger(cs: QuerySession) -> QueryStats {
+--
+2.52.0.windows.1

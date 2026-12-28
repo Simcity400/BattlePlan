@@ -1,0 +1,143 @@
+/// The hours of the battle window: when one is wanted, what is worked out for it beside the frames, and when it is whole. The window itself, its pictures on the card and the pointer over it are NS10's
+/// (`map.windows.simulated`); this is what stands between them and the state.
+///
+/// In each picture while the simulator is shown, at step 9 of the turn:
+///
+///     if play(a.state, Simulating.art()) is .Some(now) && theatre.ask(now) is .Some(scene) {
+///         let asks = pictures.asks(a.state.simulator().setup(), catalogue)
+///         let steps = Simulating.stage(a.state.simulator(), scene, asks)
+///         a.do_simulator_steps(move steps, mut queue)
+///     }
+///     if move Simulating.staged() is .Some(staged) {
+///         pictures.arrive(mut windows, card, mut uploads, staged.read, staged.setup, catalogue)?  // first, also with an empty list
+///         let _ = theatre.arrive(staged.scene, staged.made)
+///     }
+///
+/// and in each picture of another page `theatre.leave()`. An hour that arrives after that is not taken any more, by `theatre.arrive` itself.
+///
+/// | | In a frame |
+/// |---|---|
+/// | `play` | 30 ns, no memory |
+/// | `Simulating.stage` | begins the hour of a scene; `asks` are the pictures that are not on the card yet, read by whoever has the files, beside the window's texts. Copies the setup, some us, once for each hour shown |
+/// | `Simulating.staged` | the window that has become whole since the last call: nothing nearly always, 20 ns, no memory |
+///
+/// Every scene that `theatre.ask` has given comes back by `staged`, with the window or with the reason: until then the theatre asks for no other one.
+namespace app.simulator.host
+
+/// A window on its way: two jobs work on it when pictures are missing, and it is handed over once both are done. `bench`, `report`: what the scene was asked of, one each or none, so that another lab or another round
+/// of battles meanwhile changes nothing about it. `arrived`: one or none, for an `Option` that large is copied by whoever looks into it.
+linear struct Staging { scene: map.windows.simulated.Scene, bench: Vec<KeptBench>, report: Vec<Shared<naval.setup.Report>>, arrived: Vec<Arrived>, read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)>, waits_for_pictures: bool }
+/// `setup`: the battle as it was when the hour was asked for.
+struct Arrived { made: Result<map.windows.simulated.Shown, map.windows.host.Unshown>, setup: naval.setup.Setup }
+fn Staging.release(move staging: Staging) {
+    let Staging { bench, report, .. } = move staging
+    for one in move bench { one.release() }
+    for one in move report { one.release() }
+}
+
+/// What the window would show now, for `theatre.ask`. Nothing on another page or tab, without a report that has hours, and before the ships are read (`art`). Another lab has another number, so pictures of other
+/// mods are asked for anew.
+pub fn play(state: settings.app.App, art: Option<u64>) -> Option<map.windows.simulated.Play> from { state } {
+    let .Some(lab) = art else { return .None }
+    if !(state.page() is .Simulator) { return .None }
+    let own: view settings.simulator.Simulator = state.simulator()
+    if own.view().tab != settings.simulator.Tab.Battle { return .None }
+    let .Some(report) = own.report() else { return .None }
+    if report.hours.is_empty() { return .None }
+    .Some(play_of(own, report.hours.len(), lab))
+}
+priv fn play_of(own: settings.simulator.Simulator, hours: u64, lab: u64) -> map.windows.simulated.Play from { own } { map.windows.simulated.Play { name: own.setup().name, hours, hour: own.view().hour, report: own.editions().report, art: lab } }
+
+/// A window that is whole, with the pictures that were read for it.
+pub struct Staged {
+    pub scene: map.windows.simulated.Scene
+    pub made: Result<map.windows.simulated.Shown, map.windows.host.Unshown>
+    /// Without those that may be there in a moment, so that the next hour asks for them again.
+    pub read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)>
+    /// The battle whose countries' flags the texts name.
+    pub setup: naval.setup.Setup
+}
+
+/// Takes the place of an hour that is still on its way: nobody waits for that one any more.
+fn Host.begin_hour(host: Host, state: settings.simulator.Simulator, scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk>) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    let setup = state.setup().to_owned()
+    let report = host.report_of(state, scene.report)
+    let bench = Vec.new_linear<KeptBench>()
+    if move host.bench() is .Some(own) { bench.push_linear(move own) }
+    let staging = Staging { scene: scene.clone(), bench: move bench, report: move report, arrived: [], read: [], waits_for_pictures: false }
+    if staging.bench.is_empty() || staging.report.is_empty() {
+        // Whoever asks has both. If not, the scene is answered all the same.
+        staging.arrived.push(Arrived { made: .Err(map.windows.host.Unshown.Refused(NOT_LOADED.clone())), setup })
+    } else {
+        if !asks.is_empty() {
+            staging.waits_for_pictures = true
+            steps.push(.Files { role: staging.bench[0].role, job: .Pictures { scene: scene.clone(), asks: asks.clone() } })
+        }
+        steps.push(.Beside(Box.new(Job.Stage { scene: scene.clone(), setup })))
+    }
+    let next = Vec.new_linear<Staging>()
+    next.push_linear(move staging)
+    let before = host.stages.with { mut all => std.mem.replace(mut all, move next) }
+    for one in move before { one.release() }
+    steps
+}
+fn take_arrived(mut all: Vec<Staging>, scene: map.windows.simulated.Scene, move arrived: Vec<Arrived>) { for at in 0..all.len() { if all[at].scene == scene && all[at].arrived.is_empty() { all[at].arrived.append_move(std.mem.take(mut arrived)) } } }
+fn take_pictures(mut all: Vec<Staging>, scene: map.windows.simulated.Scene, move read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)>) {
+    for at in 0..all.len() {
+        if all[at].scene != scene { continue }
+        all[at].read.append_move(std.mem.take(mut read))
+        all[at].waits_for_pictures = false
+    }
+}
+/// Nobody reads the pictures any more that a window waits for. It is shown without them, and the next hour asks for them again.
+fn Host.forgo_pictures(host: Host) { host.stages.with { mut all => for at in 0..all.len() { all[at].waits_for_pictures = false } } }
+fn Host.whole_hour(host: Host) -> Option<Staged> {
+    let found = host.stages.with { mut all => if all.is_empty() || all[0].arrived.is_empty() || all[0].waits_for_pictures { Vec.new_linear<Staging>() } else { std.mem.replace(mut all, Vec.new_linear<Staging>()) } }
+    let staged: Option<Staged> = .None
+    for one in move found { staged = .Some(one.handed_over()) }
+    staged
+}
+priv fn Staging.handed_over(move staging: Staging) -> Staged {
+    let (scene, read) = (staging.scene.clone(), std.mem.take(mut staging.read))
+    let arrived = std.mem.take(mut staging.arrived)
+    staging.release()
+    let Arrived { made, setup } = move (arrived.pop() catch { std.NotFound {} => Arrived { made: .Err(map.windows.host.Unshown.Refused(NOT_LOADED.clone())), setup: naval.setup.Setup.usual() } })
+    Staged { scene, made, read, setup }
+}
+
+/// What the window shows in the hour of a scene, or why it can't. For the job, never in a frame.
+fn Host.hour_of(host: Host, scene: map.windows.simulated.Scene, setup: naval.setup.Setup) -> Result<map.windows.simulated.Shown, map.windows.host.Unshown> {
+    let (bench, report) = host.stages.with { mut all => asked_of(all, scene) }
+    // Overtaken by another hour meanwhile: nobody looks at the answer.
+    if bench.is_empty() || report.is_empty() {
+        for one in move bench { one.release() }
+        for one in move report { one.release() }
+        return .Err(map.windows.host.Unshown.Refused(STOPPED.clone()))
+    }
+    host.stager.acquire(1)
+    let kept = host.take_texts(scene.art)
+    let (words, no_words) = host.words_of(scene.art)
+    let made: Result<map.windows.simulated.Shown, map.windows.host.Unshown> = if words.is_empty() { .Err(.Failed(no_words)) } else {
+        words[0].with { texts => bench[0].bench.with { own => report[0].with { fought => stage_with(mut kept, texts, own, fought, setup, scene.hour) } } }
+    }
+    for one in move words { one.release() }
+    host.put_texts(move kept)
+    host.stager.release(1)
+    for one in move bench { one.release() }
+    for one in move report { one.release() }
+    made
+}
+priv fn asked_of(all: [Staging], scene: map.windows.simulated.Scene) -> (Vec<KeptBench>, Vec<Shared<naval.setup.Report>>) {
+    let (bench, report) = (Vec.new_linear<KeptBench>(), Vec.new_linear<Shared<naval.setup.Report>>())
+    for at in 0..all.len() {
+        if all[at].scene != scene { continue }
+        for i in 0..all[at].bench.len() { bench.push_linear(all[at].bench[i].share()) }
+        for i in 0..all[at].report.len() { report.push_linear(all[at].report[i].share()) }
+    }
+    (bench, report)
+}
+priv fn stage_with(mut kept: Vec<KeptTexts>, words: content.texts.localisation.Localisation, own: Bench, report: naval.setup.Report, setup: naval.setup.Setup, hour: u64) -> Result<map.windows.simulated.Shown, map.windows.host.Unshown> {
+    if kept.is_empty() { return .Err(map.windows.host.Unshown.Failed(NOT_LOADED.clone())) }
+    kept[0].texts.stage(words, own, report, setup, hour)
+}

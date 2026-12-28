@@ -1,0 +1,57 @@
+/// The countries of the game as the hour's capture knows them, for tables that are read country by country.
+///
+///     let went = try roster.look(game)                                          // behind the closed gate
+///     objects.rests_on(roster.number())                                         // another country, another slot: nothing that was kept stands
+///     objects.look_at(roster.keys(), { key => .. })?                            // reads under `Known.OfCountries`
+///
+/// **Why a piece needn't read who the countries are.** Within an hour the capture has checked every slot once and answers from that (`Known`). What it answers is in no log, so a piece that rests on it would never hear of another country. The roster compares
+/// all of those answers with the ones of the hour before, and when one is another one everything that rests on it goes.
+namespace collector.world
+
+pub struct Roster {
+    priv lists: [engine.memory.List; 2]
+    /// By slot, from 1 on: the country whose object lies there, also when the slot is another one's. The first is the one that stands for nobody.
+    priv slots: Vec<Option<engine.memory.Country>>
+    priv keys: Vec<u64>
+    priv number: u64
+}
+pub fn Roster.new() -> Roster { Roster { lists: [engine.memory.List {}, engine.memory.List {}], slots: [], keys: [], number: 0 } }
+/// Goes up whenever any country is another one.
+pub fn Roster.number(roster: Roster) -> u64 { roster.number }
+/// The countries in slots of their own, each as twice its slot.
+pub fn Roster.keys(roster: Roster) -> [u64] from { roster } { roster.keys.view_of() }
+
+pub fn Roster.look(mut roster: Roster, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // A refusal on the way leaves no slots, so that the next look finds all of them other ones.
+    let slots = std.mem.take(mut roster.slots)
+    let countries = engine.country.CountryReader.new(game)?
+    let is_other = roster.lists != countries.arrays() || slots.len() != countries.count().to_u64()
+    if is_other { slots.clear() }
+    for slot in 0..countries.count().to_u64() {
+        let now: Option<engine.memory.Country> = if slot == 0 { (try countries.reserved()).ok() } else { countries.read_physical_at(slot.to_u32())? }
+        if slot == slots.len() { slots.push(now); continue }
+        if slots[slot] == now { continue }
+        slots[slot] = now
+        is_other = true
+    }
+    if is_other {
+        roster.lists = countries.arrays()
+        roster.number += 1
+        roster.keys.clear()
+        for slot in 1..slots.len() { if slots[slot] is .Some(country) && country.canonical_slot.to_u64() == slot { roster.keys.push(slot * 2) } }
+        // Nobody at all is for the plain walk to name.
+        if roster.keys.is_empty() { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    }
+    roster.slots = move slots
+}
+/// The country behind such a key.
+pub fn country_of(countries: engine.country.CountryReader, key: u64) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    countries.at((key / 2).to_u32())? ?? { fail engine.memory.Refused { why: "country slot is empty" } }
+}
+
+/// What the capture knows of the countries, and nothing else that it knows: any other answer would be missing in the log of a piece. So no `..` here, which would hand every other question on.
+pub layer engine.memory.Known.OfCountries(): engine.memory.Known needs { engine.memory.Known } {
+    fn countries(game_state: u64) -> Option<engine.memory.CountryLists> { engine.memory.Known.countries(game_state) }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { engine.memory.Known.country_in(slot) }
+    fn reserved_country(game_state: u64) -> Option<engine.memory.ReservedCountry> { engine.memory.Known.reserved_country(game_state) }
+}

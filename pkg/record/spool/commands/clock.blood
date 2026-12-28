@@ -1,0 +1,164 @@
+/// Fast clock-only reading of command packets along a line of history.
+///
+/// Unpacks only the spans and speeds (skipping actors, events, and clock actions) in parallel across chunks of packets,
+/// producing the exact same timelines and span completeness as `index_line` for `CampaignClock`.
+namespace record.spool.commands
+
+pub struct ClockTimeline {
+    pub key: WorldKey
+    pub hours: (i32, i32)
+    pub load_from_qpc: Option<u64>
+    pub frequency: u64
+    pub spans: Vec<record.records.Span>
+}
+
+pub struct ClockIndex {
+    pub recorded: bool
+    pub timelines: Vec<ClockTimeline>
+}
+
+priv struct WorldPlan { piece: u64, branch: u64, key: WorldKey, places: Vec<u64> }
+priv struct UnpackedPacket { has_kinds: bool, spans: Vec<record.records.Span> }
+priv struct BuiltWorld { piece: u64, first_packet_from: Option<u64>, last_packet_to: Option<u64>, timeline: ClockTimeline }
+
+/// Reads only what the Campaign Clock needs along a line, unpacking command packets in parallel.
+/// Returns `.None` when `stop` is asked.
+pub fn index_line_clock(sessions: [record.records.Session], controls: [record.records.Control], pieces: [LinePiece], fallback_branch: u64, stop: record.write.Stop) -> Option<ClockIndex> needs { codec.zstd.Library, std.tasks.Tasks } fails { record.Invalid } {
+    if stop.is_asked() { return .None }
+    let branch_plans: Vec<(u64, (i32, i32), Option<u64>)> = if pieces.is_empty() {
+        [(fallback_branch, (std.i32.MIN, std.i32.MAX), .None)]
+    } else {
+        [(pieces[at].branch, command_hours(pieces, at), pieces[at].load_session) for at in 0..pieces.len()]
+    }
+    let worlds: Vec<WorldPlan> = []
+    for piece in 0..branch_plans.len() {
+        if stop.is_asked() { return .None }
+        let branch = branch_plans[piece].0
+        let packets = packets_for(controls, branch)?
+        for place in packets {
+            let n = worlds.len()
+            if n == 0 || worlds[n - 1].piece != piece || worlds[n - 1].key != place.key {
+                worlds.push(WorldPlan { piece, branch, key: place.key, places: [place.at] })
+            } else {
+                worlds[n - 1].places.push(place.at)
+            }
+        }
+    }
+    if worlds.is_empty() { return .Some(ClockIndex { recorded: false, timelines: [] }) }
+    let jobs: Vec<u64> = []
+    for world in worlds {
+        for place in world.places {
+            if controls[place] is .PlayerCommands { packet, .. } && packet.head.branch == world.branch { jobs.push(place) }
+        }
+    }
+    let unpacked: Vec<UnpackedPacket> = []
+    if !jobs.is_empty() {
+        let chunk_size = std.num.max((jobs.len() + 15) / 16, 4)
+        let chunks: Vec<(u64, u64)> = []
+        let at: u64 = 0
+        while at < jobs.len() {
+            let end = std.num.min(at + chunk_size, jobs.len())
+            chunks.push((at, end))
+            at = end
+        }
+        let made = std.tasks.par_map(chunks) { range => try unpack_clock_chunk(controls, jobs.view_of()[range.0..range.1], stop) }
+        for result in move made {
+            match move result {
+                .Err(why) => fail why
+                .Ok(.None) => return .None
+                .Ok(.Some(part)) => {
+                    for own in move part { unpacked.push(move own) }
+                }
+            }
+        }
+    }
+    let unpacker = codec.zstd.Unpacker.new()
+    let scratch: Vec<u8> = []
+    let built: Vec<BuiltWorld> = Vec.with_capacity(worlds.len())
+    let next_job: u64 = 0
+    for world in worlds {
+        if stop.is_asked() { return .None }
+        let (next, to, has_kinds): (u64, Option<u64>, bool) = (0, .None, false)
+        let (first_packet_from, last_packet_to): (Option<u64>, Option<u64>) = (.None, .None)
+        let spans: Vec<record.records.Span> = []
+        for place in world.places {
+            let .PlayerCommands { packet, .. } = controls[place] else { continue }
+            let head = packet.head
+            let is_whole = head.ordinal == next && head.lost == 0 && !(to is .Some(prev) && prev != head.from_qpc)
+            to = .Some(head.to_qpc)
+            if head.ordinal == std.u64.MAX { fail invalid("command packet ordinal overflow") }
+            next = head.ordinal + 1
+            if head.branch != world.branch {
+                if !has_kinds && packet.has_kinds(mut unpacker, mut scratch)? { has_kinds = true }
+                continue
+            }
+            let own = std.mem.replace(mut unpacked[next_job], UnpackedPacket { has_kinds: false, spans: [] })
+            next_job += 1
+            if own.has_kinds { has_kinds = true }
+            if spans.is_empty() {
+                if !is_whole { first_packet_from = .None } else if head.ordinal == 0 { first_packet_from = .Some(head.from_qpc) }
+            }
+            if !own.spans.is_empty() || last_packet_to.is_some() { last_packet_to = if is_whole { .Some(head.to_qpc) } else { .None } }
+            for given in own.spans {
+                let span = given
+                span.complete = span.complete && is_whole && has_kinds
+                let before = spans.len()
+                if before > 0 && spans[before - 1].to_qpc > span.from_qpc { fail invalid("overlapping command coverage intervals") }
+                spans.push(span)
+            }
+        }
+        for i in 1..std.num.max(spans.len(), 1) {
+            if spans[i - 1].hour > spans[i].hour { fail invalid("command clock reversed within a live world") }
+        }
+        let .Some(sat) = sessions.find_index({ session => session.id == world.key.session && session.qpc_frequency != 0 }) else { fail invalid("command session frequency missing") }
+        built.push(BuiltWorld {
+            piece: world.piece, first_packet_from, last_packet_to
+            timeline: ClockTimeline { key: world.key, hours: branch_plans[world.piece].1, load_from_qpc: .None, frequency: sessions[sat].qpc_frequency, spans }
+        })
+    }
+    for i in 1..built.len() {
+        if built[i].piece > built[i - 1].piece {
+            if branch_plans[built[i].piece].2 is .Some(session) {
+                built[i].timeline.load_from_qpc = load_from_clock(built[i - 1], built[i], session)
+            }
+        }
+    }
+    let timelines: Vec<ClockTimeline> = Vec.with_capacity(built.len())
+    for own in move built {
+        let BuiltWorld { timeline, .. } = move own
+        timelines.push(move timeline)
+    }
+    .Some(ClockIndex { recorded: true, timelines })
+}
+
+priv fn unpack_clock_chunk(controls: [record.records.Control], places: [u64], stop: record.write.Stop) -> Option<Vec<UnpackedPacket>> needs { codec.zstd.Library } fails { record.Invalid } {
+    let unpacker = codec.zstd.Unpacker.new()
+    let scratch: Vec<u8> = []
+    let out: Vec<UnpackedPacket> = Vec.with_capacity(places.len())
+    for place in places {
+        if stop.is_asked() { return .None }
+        let .PlayerCommands { packet, .. } = controls[place] else { continue }
+        let spans: Vec<record.records.Span> = []
+        let has_kinds = packet.unpack_clock(mut unpacker, mut scratch, mut spans)?
+        out.push(UnpackedPacket { has_kinds, spans })
+    }
+    .Some(out)
+}
+
+priv fn load_from_clock(before: BuiltWorld, after: BuiltWorld, session: u64) -> Option<u64> {
+    let (b, a): (view ClockTimeline, view ClockTimeline) = (before.timeline, after.timeline)
+    if b.key.session != session || a.key.session != session || b.key.capture != a.key.capture || b.key.world >= a.key.world { return .None }
+    let .Some(ended) = before.last_packet_to else { return .None }
+    let .Some(began) = after.first_packet_from else { return .None }
+    if ended < began || a.spans.is_empty() || b.spans.is_empty() { return .None }
+    let resumed = a.spans[0]
+    if resumed.hour != a.hours.0 || b.spans[b.spans.len() - 1].to_qpc > resumed.from_qpc { return .None }
+    let (first, last) = b.hours
+    if first > last { return .None }
+    let from = b.spans.view_of().partition_point({ span => span.hour < first })
+    let to = b.spans.view_of().partition_point({ span => span.hour <= last })
+    if from >= to { return .None }
+    let end = b.spans[to - 1]
+    let is_adjacent = resumed.hour == end.hour || resumed.hour == end.hour.saturating_add(1)
+    if end.hour == last && is_adjacent { .Some(end.to_qpc) } else { .None }
+}

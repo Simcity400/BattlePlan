@@ -1,0 +1,398 @@
+/// The recorded day, played: the game's memory at the addresses that it had, and every call of a hook that both collectors have, at the place where today's looked at it.
+namespace parity_collector
+
+extern service Ground {
+    /// The next events come from this thread, with these registers at the hook.
+    fn calls(thread: u32, registers: [u64]) = "cp_calls"
+    fn events() -> u64 = "cp_events"
+    fn take(mut out: [collector.core.Event]) -> u64 = "cp_take"
+    fn lay(address: u64, changes: [u8], poison: u32, is_late: u32) -> u32 = "cp_lay"
+    fn put(address: u64, value: u64) -> u32 = "cp_put"
+    fn foresee(address: u64, changes: [u8]) -> u32 = "cp_foresee"
+    fn take_back() = "cp_take_back"
+    fn shut(number: u32) = "cp_shut"
+    /// Nothing of the game lies in the caches any more. This thread has just laid the hour, so without it far more lies there than in the game, whose hour other processors have worked on.
+    fn cold() = "cp_cold"
+    fn reads(address: u64, length: u64) = "cp_reads"
+    fn strange(mut out: [u64]) -> u64 = "cp_strange"
+    /// A hook reads this. What today's app hasn't read by then is noted, and `ahead` tells behind the hour what became of it.
+    fn reads_ahead(hook: u32, address: u64, length: u64) = "cp_reads_ahead"
+    fn ahead(mut out: [u64]) -> u32 = "cp_ahead"
+    /// The next label that somebody has read under in the hour, with its reads, bytes, lines of 64 bytes, and those that nobody else has read. 0 behind the last one, and in a program that `wrong.py plant` hasn't prepared.
+    fn counted(mut out: [u64]) -> u32 = "cp_counted"
+    /// From now on the core says that this family's hooks don't stand.
+    fn refuse(family: u32) = "cp_refuse"
+    /// native/sampler.c: where this thread spends its time while the phase isn't 0.
+    fn look_begin() -> u32 = "cp_look_begin"
+    fn phase(now: u32) = "cp_phase"
+    fn look_end(mut out: [u32]) -> u64 = "cp_look_end"
+    fn cycles() -> u64 = "cp_cycles"
+}
+
+priv struct Moment { call: u64, is_after: bool }
+priv struct Called { line: u64, call: engine.trace.Call, thread: u32, frame: u64, result: u64, kept: Option<collector.core.Call> }
+struct Plan { calls: Vec<Called>, moments: Map<u64, Vec<Moment>>, lines: Vec<Line>, counts: Vec<u64>, missing: Vec<str>, is_out: Vec<bool>, gains: [Option<u64>; 2], gained: Map<u64, (u64, u64)>, waiting: Vec<(u64, collector.core.Call)>, has_round: bool, own: Map<u32, u64>, passed: u64 }
+
+/// Functions whose way back has no mark, and which argument they give back: where they were told to write.
+priv const GIVES_BACK: (str, u64) = ("apply_building_damage", 1)
+/// Two places where the game writes what a doctrine's track gains in a day. Today's app takes it from the register there and never reads it again; ours reads the word in the track.
+priv const GAINS: [exe.Rva; 2] = [exe.Rva { at: 0x104c825 }, exe.Rva { at: 0x104c82c }]
+priv const EFFECTIVE_DAILY: u64 = 0x48
+/// Moves the days of an air war's history on, whose windows its first argument names. Today's app counts the calls and never looks at the windows again, so the trace lacks where they stand afterwards: this one moves them as the game does
+/// (0x15b2820), each by one place, and the one above it when it comes round.
+priv const MOVES_ON: str = "advance_air_history"
+/// Calls of the feed whose way back is told by their family going in once more.
+priv const TIED: [str; 2] = ["war_tied", "annex_done"]
+
+/// Of this one today's feed reads only when the family of politics, which has the hook, has gone out: until then the trace hasn't got what it finds.
+priv const LATE: str = "targeted_selection"
+/// A design that a command makes. Today's app looks at it only when the command is over, and where another design lay before the trace still has the head of that one until then.
+priv const MADE: str = "design_publish"
+priv const MAKES: str = "design_create"
+
+/// A call of a thread whose way back has no mark in the trace. It is over when the thread comes to another hook with as much of its stack given back.
+priv struct Open { call: u64, stack: u64 }
+/// The calls of a thread that are over by now come back behind the last thing that the thread has done.
+priv fn Plan.come_back(mut plan: Plan, mut open: Map<u32, Vec<Open>>, thread: u32, stack: u64, last: u64) {
+    let .Some(all) = open.remove(thread) else { return }
+    while all.len() > 0 && all[all.len() - 1].stack <= stack {
+        let one = all.pop() catch { std.NotFound { .. } => break }
+        plan.moments.push_entry(last, Moment { call: one.call, is_after: true })
+    }
+    if !all.is_empty() { let _ = open.insert(thread, move all) }
+}
+
+/// Whether a thread is inside of a call of this name.
+priv fn Plan.is_inside(plan: Plan, inside: Map<u32, Vec<Option<u64>>>, thread: u32, name: str) -> bool {
+    let .Some(all) = inside.get_cloned(thread) else { return false }
+    all.any({ one => if one is .Some(call) { plan.lines[plan.calls[call].line].name == name } else { false } })
+}
+
+/// Where in the trace each call is looked at: behind the mark that its family has gone in or, without one, at the hook; and behind the mark that the game's function is back or, without one, behind the last thing that its thread did in it.
+/// With `has_foresight` each byte that somebody reads later on holds what he will find first, until then.
+fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureMode, has_foresight: bool) -> Plan needs { Ground, collector.slots.Native } fails { Failure } {
+    let lines = lines()
+    let places: Map<u64, u64> = Map.new()
+    let missing: Vec<str> = []
+    for i in 0..lines.len() {
+        if located.find(exe.Rva { at: lines[i].site }) is .Some(address) { let _ = places.insert(address, i) } else { missing.push("${lines[i].name} is withheld in this build") }
+    }
+    // As `collector.core.place_hooks` has it: politics stays for the sake of the watches, and nobody plays what it tells.
+    let is_out = [line.hook.family() != .PoliticsChanges && collector.capture.is_unheard(line.hook.family(), mode) for line in lines]
+    for line in lines {
+        let number = std.arena.Ordinal.index(line.hook.family())
+        let word: collector.slots.Slot = if number < 64 { .FamiliesUnheard } else { .FamiliesUnheardBehind }
+        if collector.capture.is_unheard(line.hook.family(), mode) { word.store(word.load() | 1u64 << (number & 63)) }
+    }
+    for i in 0..lines.len() { if is_out[i] { Ground.refuse(std.arena.Ordinal.index(lines[i].hook.family()).to_u32()) } }
+    let plan = Plan { calls: [], moments: Map.new(), counts: Vec.filled(lines.len(), 0u64), lines: move lines, missing: move missing, is_out: move is_out, gains: [located.find(GAINS[0]), located.find(GAINS[1])], gained: Map.new(), waiting: [], has_round: false, own: Map.new(), passed: 0 }
+    let trace = engine.trace.File.open(file.clone()) catch { halt => fail Failure { text: halt.text() } }
+    let hooks: Map<u32, u64> = Map.new()
+    let gaining: Map<u32, u64> = Map.new()
+    let stood: Vec<bool> = Vec.filled(plan.lines.len(), false)
+    // For each thread its newest call whose function wasn't called yet, and the calls that it is inside of.
+    let newest: Map<u32, Option<u64>> = Map.new()
+    let inside: Map<u32, Vec<Option<u64>>> = Map.new()
+    let waiting: Map<u32, u64> = Map.new()
+    let tied: Map<u32, u64> = Map.new()
+    let open: Map<u32, Vec<Open>> = Map.new()
+    let last: Map<u32, u64> = Map.new()
+    let to_come: Map<u32, u64> = Map.new()
+    let made: Map<u32, Vec<u64>> = Map.new()
+    loop {
+        let next = trace.next() catch { halt => fail Failure { text: halt.text() } }
+        let .Some(step) = next else { break }
+        if has_foresight {
+            let all = true
+            step.each_read() { address, changes => if Ground.foresee(address, changes) == 0 { all = false } }
+            if !all { fail Failure { text: "a block of the game's memory is taken here, or there is no memory" } }
+        }
+        if step.kind is .Hook | .FamilyIn | .FamilyOut | .OriginalCalled | .OriginalReturned {
+            if waiting.lookup(step.thread) is .Some(call) {
+                let place = if step.kind == .FamilyIn { step.number } else { plan.calls[call].frame }
+                plan.moments.push_entry(place, Moment { call, is_after: false })
+                let _ = waiting.remove(step.thread)
+                let name = plan.lines[plan.calls[call].line].name.clone()
+                if TIED[0] == name || TIED[1] == name { let _ = tied.insert(step.thread, call) }
+            } else if step.kind == .FamilyIn && step.body.len() >= 1 && step.body[0] == 1 {
+                if tied.lookup(step.thread) is .Some(call) {
+                    plan.moments.push_entry(step.number, Moment { call, is_after: true })
+                    let _ = tied.remove(step.thread)
+                }
+            } else if step.kind == .FamilyOut {
+                if to_come.remove(step.thread) is .Some(call) { plan.moments.push_entry(step.number, Moment { call, is_after: true }) }
+            }
+        }
+        match step.kind {
+            .Site => {
+                let address = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+                for i in 0u64..2 { if plan.gains[i] == .Some(address) { let _ = gaining.insert(step.what, i) } }
+                if places.lookup(address) is .Some(line) {
+                    let _ = hooks.insert(step.what, line)
+                    stood[line] = true
+                }
+            }
+            .Hook => {
+                let own = hooks.lookup(step.what)
+                let call = step.hook_call() catch { halt => fail Failure { text: halt.text() } }
+                if gaining.lookup(step.what) is .Some(which) { let _ = plan.gained.insert(step.number, (call.rsi.wrapping_add(call.r14).wrapping_add(EFFECTIVE_DAILY), if which == 0 { call.rax } else { call.r15 })) }
+                // The newest call of the thread was never marked as calling its function.
+                if newest.lookup(step.thread) is .Some(.Some(unmarked)) { open.push_entry(step.thread, Open { call: unmarked, stack: plan.calls[unmarked].call.rsp }) }
+                plan.come_back(mut open, step.thread, call.rsp, last.lookup(step.thread) ?? 0)
+                if own is .Some(line) {
+                    plan.calls.push(Called { line, call, thread: step.thread, frame: step.number, result: 0, kept: .None })
+                    let _ = waiting.insert(step.thread, plan.calls.len() - 1)
+                    let _ = newest.insert(step.thread, .Some(plan.calls.len() - 1))
+                } else { let _ = newest.insert(step.thread, .None) }
+            }
+            .OriginalCalled => {
+                inside.push_entry(step.thread, newest.lookup(step.thread) ?? .None)
+                let _ = newest.insert(step.thread, .None)
+            }
+            .OriginalReturned => {
+                let open = inside.index_of_opt(step.thread) ?? { fail Failure { text: "a function came back that was never called" } }
+                let last = inside.pop_at(open) catch { std.NotFound { .. } => fail Failure { text: "a function came back that was never called" } }
+                if last is .Some(call) {
+                    plan.calls[call].result = answer_of(step.body)
+                    let name = plan.lines[plan.calls[call].line].name.clone()
+                    if name == MAKES { for one in made.remove(step.thread) ?? [] { plan.moments.push_entry(step.number, Moment { call: one, is_after: true }) } }
+                    if name == LATE { let _ = to_come.insert(step.thread, call) }
+                    else if name == MADE && plan.is_inside(inside, step.thread, MAKES) { made.push_entry(step.thread, call) }
+                    else { plan.moments.push_entry(step.number, Moment { call, is_after: true }) }
+                }
+            }
+            .GateClosed => {
+                // Nobody is inside of anything that is hooked.
+                let threads = newest.keys()
+                for thread in threads {
+                    if newest.lookup(thread) is .Some(.Some(unmarked)) { open.push_entry(thread, Open { call: unmarked, stack: plan.calls[unmarked].call.rsp }) }
+                    let _ = newest.insert(thread, .None)
+                    plan.come_back(mut open, thread, std.u64.MAX, last.lookup(thread) ?? 0)
+                }
+            }
+            _ => {}
+        }
+        if step.kind != .Loose { let _ = last.insert(step.thread, step.number) }
+    }
+    plan.find_own()?
+    for i in 0..stood.len() { if !stood[i] { plan.missing.push("${plan.lines[i].name} isn't hooked by today's app") } }
+    plan
+}
+
+/// What the game's function answered: the trace has as many bytes as its answer is long, one for yes or no and four for a number.
+priv fn answer_of(body: [u8]) -> u64 {
+    let answer: u64 = 0
+    for i in 0..std.num.min(body.len(), 8) { answer |= body[i].to_u64() << (i * 8).to_u32() }
+    answer
+}
+
+/// The game's threads as this one plays them: what each has in our numbers of a thread. 0 is the thread that reads.
+struct Threads { now: u32, numbers: Map<u32, Vec<u64>> }
+/// As many as slots.c has room for.
+priv const LOCALS: u32 = 128
+fn Threads.turn_to(mut threads: Threads, thread: u32) needs { collector.slots.Native } {
+    if threads.now == thread { return }
+    let kept = [collector.slots.Native.local_load(i) for i in 0u32..LOCALS]
+    let _ = threads.numbers.insert(threads.now, move kept)
+    let next = threads.numbers.lookup(thread) ?? Vec.filled(LOCALS.to_u64(), 0u64)
+    for i in 0u32..LOCALS { collector.slots.Native.local_store(i, next[i.to_u64()]) }
+    threads.now = thread
+}
+
+/// What `before` finds in the two words that it leaves for `after`: whatever the stack held.
+priv fn registers_of(call: engine.trace.Call) -> [u64; 16] {
+    [call.r15, call.r14, call.r13, call.r12, call.r11, call.r10, call.r9, call.r8, call.rdi, call.rsi, call.rbp, call.rbx, call.rdx, call.rcx, call.rax, call.flags]
+}
+
+/// Which call made a watch blind: from then on it can't say who was touched since the last hour, and whoever asks it reads everything. `sees` holds which of them still can.
+struct Blind { is_asked: bool, tables: Vec<(str, collector.timing.Marks)>, sees: Vec<bool>, since: u32, text: str }
+fn Blind.new(is_asked: bool) -> Blind { Blind { is_asked, tables: watches(), sees: [], since: 0, text: "" } }
+/// An hour is over, and `since` is its look.
+fn Blind.begin(mut blind: Blind, since: u32) {
+    blind.since = since
+    blind.sees = Vec.filled(blind.tables.len(), true)
+}
+priv fn Blind.look(mut blind: Blind, number: u64, name: str) needs { collector.timing.Marking } {
+    if !blind.is_asked { return }
+    for i in 0..blind.sees.len() {
+        if !blind.sees[i] || collector.timing.Marking.vouches(std.arena.Ordinal.index(blind.tables[i].1).to_u32(), blind.since) != 0 { continue }
+        blind.sees[i] = false
+        blind.text.push("V $number $name ${blind.tables[i].0}\n")
+    }
+}
+
+/// Does what the plan has for a place.
+fn Plan.play(mut plan: Plan, number: u64, mut threads: Threads, mut blind: Blind) needs { Hooked, Ground } fails { Failure } {
+    if plan.gained.lookup(number) is .Some(gained) { if Ground.put(gained.0, gained.1) == 0 { fail Failure { text: "place $number: a track that nobody has read" } } }
+    let .Some(moments) = plan.moments.remove(number) else { return }
+    for moment in moments {
+        let line = plan.calls[moment.call].line
+        if plan.is_out[line] { continue }
+        threads.turn_to(plan.calls[moment.call].thread)
+        let went = if blind.is_asked {
+            provide { Ahead(line.to_u32()) } { if moment.is_after { plan.after(moment.call, line) } else { plan.before(moment.call, line) } }
+        } else if moment.is_after { plan.after(moment.call, line) } else { plan.before(moment.call, line) }
+        if !went { fail Failure { text: "${plan.lines[line].name} at $number refused" } }
+        blind.look(number, plan.lines[line].name)
+    }
+}
+/// Behind the gate, before anybody looks: the notes whose callbacks read the game then.
+fn Plan.play_notes(mut plan: Plan) needs { Hooked, Ground } fails { Failure } {
+    for i in 0..plan.waiting.len() {
+        let call = plan.waiting[i].0
+        let line = plan.calls[call].line
+        if !call_before(line, mut plan.waiting[i].1) { fail Failure { text: "${plan.lines[line].name} refused behind the gate" } }
+        // What it tells is told as from the thread that came by.
+        Ground.calls(plan.calls[call].thread, [])
+        tell_reported(plan.waiting[i].1)
+    }
+    plan.waiting.clear()
+}
+/// The two daily rounds whose calls the DLL leaves out (the PASS lines): the function, and the end of the address that it goes back to, for a program lies at a multiple of 64 KB. The DLL finds them by the loop that they end.
+priv const OPINION_ROUND: (u64, u64) = (0xd8f350, 0x14fa)
+priv const POOL_ROUND: (u64, u64) = (0xcc0d40, 0xd22e)
+priv fn Plan.passes(mut plan: Plan, site: u64, caller: u64) -> bool needs { collector.timing.Marking } {
+    let here = (site, caller & 0xffff)
+    if here == OPINION_ROUND { plan.has_round = true }
+    if here == POOL_ROUND {
+        collector.observe.changes.raids.AIR_SITES.touch_every()
+        collector.observe.changes.air_bases.AIR_BASES.touch_every()
+    }
+    here == OPINION_ROUND || here == POOL_ROUND
+}
+/// The DLL lets a call pass that writes to the calling thread's own store of variables (the OWN lines of hooks.def). Where a thread's block lies the trace doesn't say. But of the functions that set a variable all but the one that
+/// may set a kept one take the store from the thread's own block, so any other call tells it. A thread that is told two is a mistake of ours, and nothing is played.
+priv const KEEPS: u64 = 0xae5a
+priv fn Plan.find_own(mut plan: Plan) fails { Failure } {
+    for one in plan.calls {
+        if plan.lines[one.line].name != "get_mutable_value" || one.call.stack[0] & 0xffff == KEEPS { continue }
+        let known = plan.own.lookup(one.thread) ?? one.call.rdx
+        if known != one.call.rdx { fail Failure { text: "thread ${one.thread} has two stores of its own" } }
+        let _ = plan.own.insert(one.thread, known)
+    }
+}
+priv fn Plan.is_own(plan: Plan, call: u64, line: u64) -> bool {
+    let .Some(own) = plan.own.lookup(plan.calls[call].thread) else { return false }
+    let name = plan.lines[line].name.clone()
+    let given = plan.calls[call].call
+    name == "get_mutable_value" && given.rdx == own || name == "erase_variable" && given.rcx == own || name == "release_variables" && given.rcx == own + 0x10
+}
+/// Whether the game went over all opinions since this was asked last.
+fn Plan.take_round(mut plan: Plan) -> bool { std.mem.replace(mut plan.has_round, false) }
+priv fn Plan.before(mut plan: Plan, call: u64, line: u64) -> bool needs { Hooked, Ground } {
+    let given = plan.calls[call].call
+    if plan.passes(plan.lines[line].site, given.stack[0]) { return true }
+    if plan.is_own(call, line) {
+        plan.passed += 1
+        return true
+    }
+    plan.counts[line] += 1
+    let registers = registers_of(given)
+    let seen: [u64; 17] = [0; 17]
+    for i in 0u64..16 { seen[i] = registers[i] }
+    seen[16] = given.rsp
+    Ground.calls(plan.calls[call].thread, seen)
+    let arguments: [u64; 8] = [given.rcx, given.rdx, given.r8, given.r9, given.stack[5], given.stack[6], given.stack[7], given.stack[8]]
+    let made = collector.core.Call.made(plan.lines[line].hook, given.stack[0], arguments)
+    made.stack = given.rsp
+    if collector.core.registers_of(std.arena.Ordinal.index(plan.lines[line].hook).to_u32()) is .Some(named) {
+        made.arguments = [0; 8]
+        for i in 0..named.len() { made.arguments[i] = registers[std.arena.Ordinal.index(named[i])] }
+    }
+    match plan.lines[line].asks {
+        .Neither => true
+        .Notice => {
+            made.arguments = [given.rcx, given.rdx, given.r8, given.r9, 0, 0, 0, 0]
+            let notice = collector.core.Notice.made(move made, registers, given.rsp)
+            let went = give_notice(line, mut notice)
+            tell_reported(notice.call)
+            went
+        }
+        _ => {
+            made.takes_words()
+            if reads_later(line) {
+                plan.waiting.push((call, move made))
+                return true
+            }
+            let went = call_before(line, mut made)
+            plan.calls[call].kept = .Some(move made)
+            went
+        }
+    }
+}
+priv fn move_on(windows: u64) needs { engine.memory.Memory, Ground } {
+    for level in 0u64..engine.air.MenuHistory.LEVELS {
+        let window = engine.memory.read<u64>(windows.wrapping_add(engine.parts.LoopHistory.DAILY_WINDOW.offset - 8 + level * 8)) ?? 0
+        let place = window.wrapping_add(engine.parts.LoopHistoryWindow.CAPACITY.offset)
+        let around = window.wrapping_add(engine.parts.LoopHistoryWindow.WRAPPED.offset)
+        let (stands, flags) = (engine.memory.read<u64>(place) ?? 0, engine.memory.read<u64>(around) ?? 0)
+        let (capacity, current) = (stands & 0xffff_ffff, (stands >> 32) + 1)
+        if capacity == 0 || current > capacity { return }
+        let _ = Ground.put(place, capacity | (if current == capacity { 0u64 } else { current }) << 32)
+        if current < capacity { return }
+        let _ = Ground.put(around, flags & ~0xffu64 | 1)
+    }
+}
+priv fn Plan.after(mut plan: Plan, call: u64, line: u64) -> bool needs { Hooked, Ground } {
+    if MOVES_ON == plan.lines[line].name { move_on(plan.calls[call].call.rcx) }
+    let .Some(made) = std.mem.replace(mut plan.calls[call].kept, .None) else { return true }
+    Ground.calls(plan.calls[call].thread, [])
+    made.result = plan.calls[call].result
+    if made.result == 0 && GIVES_BACK.0 == plan.lines[line].name { made.result = made.arguments[GIVES_BACK.1] }
+    let went = call_after(line, mut made)
+    tell_reported(made)
+    went
+}
+priv fn tell_reported(call: collector.core.Call) needs { collector.core.Words } { if call.reported() is .Some(fields) { collector.core.tell_event(call.hook, fields) } }
+
+/// Lays what was read at a place over what is there.
+fn lay(step: engine.trace.Step, poison: u32) needs { Ground } fails { Failure } {
+    if step.refusals() != 0 { fail Failure { text: "place ${step.number}: a read that the game refused can't be played here" } }
+    let is_late: u32 = if step.kind == .Late { 1 } else { 0 }
+    let all = true
+    step.each_read() { address, changes => if Ground.lay(address, changes, poison, is_late) == 0 { all = false } }
+    if !all { fail Failure { text: "place ${step.number}: a block of the game's memory is taken here, or there is no memory" } }
+}
+
+const NO_EVENT: collector.core.Event = collector.core.Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 }
+fn events_told() -> Vec<collector.core.Event> needs { Ground } {
+    let events: Vec<collector.core.Event> = Vec.filled(Ground.events(), NO_EVENT)
+    let _ = Ground.take(mut events[..])
+    events
+}
+
+/// The memory below as a hook reads it.
+layer Ahead(hook: u32): engine.memory.Memory needs { engine.memory.Memory, Ground } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        Ground.reads_ahead(hook, address, width)
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        Ground.reads_ahead(hook, address, to.len())
+        engine.memory.Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for object in objects { for part in parts { if object != 0 { Ground.reads_ahead(hook, object.wrapping_add(part.from), part.length) } } }
+        engine.memory.Memory.rows(objects, parts, stride, mut to)
+    }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 {
+        for one in spans { Ground.reads_ahead(hook, one.address, one.length.to_u64()) }
+        engine.memory.Memory.spans(spans, mut to)
+    }
+}
+
+/// The memory below, and what of it nobody has ever read.
+layer Checked: engine.memory.Memory needs { engine.memory.Memory, Ground } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        Ground.reads(address, width)
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        Ground.reads(address, to.len())
+        engine.memory.Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for object in objects { for part in parts { if object != 0 { Ground.reads(object.wrapping_add(part.from), part.length) } } }
+        engine.memory.Memory.rows(objects, parts, stride, mut to)
+    }
+}

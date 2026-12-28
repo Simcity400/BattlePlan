@@ -1,0 +1,55 @@
+namespace engine.land
+
+priv const FRONT_HANDLE: u64 = 0x7_0000_0042
+priv const FRONT_REGISTRY: u64 = 0x8000
+
+/// A front with two sections. The first has two pairs of provinces, 4 against 8 and 8 against 4, the second none.
+priv fn fronts() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0xa000)
+    made.put_registry(FRONT_REGISTRY)
+    made.put_reference(FRONT_REGISTRY, FRONT_HANDLE, 0x3000)
+    made.put_u64(0x3000, Front.VTABLE_RVA.at)
+    made.put_u64(0x3000 + Front.HANDLE.offset, FRONT_HANDLE)
+    made.put_list(0x3000 + Front.SECTIONS.offset, 0x3800, 2)
+    for (slot, section, id, count) in [(0x3800u64, 0x4000u64, 9u32, 2u32), (0x3808, 0x4100, 3, 0)] {
+        made.put_u64(slot, section)
+        made.put_u64(section, FrontSection.VTABLE_RVA.at)
+        made.put_u32(section + FrontSection.ID.offset, id)
+        made.put_u64(section + FrontSection.FRONT.offset, 0x3000)
+        made.put_list(section + FrontSection.PAIRS.offset, 0x5000, count)
+    }
+    for (province, id) in [(0x6000u64, 4u32), (0x7000, 8)] {
+        made.put_u64(province, engine.world.Province.VTABLE_RVA.at)
+        made.put_u32(province + engine.world.Province.ID.offset, id)
+    }
+    for (slot, province) in [(0x5000u64, 0x6000u64), (0x5008, 0x7000), (0x5010, 0x7000), (0x5018, 0x6000)] { made.put_u64(slot, province) }
+    made
+}
+priv struct FrontAnswer { rows: Vec<FrontRow>, sections: Vec<FrontSectionRow>, pairs: Vec<u32> }
+priv fn front_of(made: engine.ship.MadeGame, handles: [u64]) -> Result<FrontAnswer, engine.memory.Refused> {
+    let rows: Vec<FrontRow> = []
+    let sections: Vec<FrontSectionRow> = []
+    let pairs: Vec<u32> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try Front.walk(handles, mut rows, mut sections, mut pairs) }
+    match read {
+        .Ok(_) => .Ok(FrontAnswer { rows: move rows, sections: move sections, pairs: move pairs })
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "a front keeps its sections, those without pairs too, and which side a province is on" {
+    let answer = front_of(fronts(), [FRONT_HANDLE])?
+    assert answer.rows.view_of() == [FrontRow { front: FRONT_HANDLE, section_start: 0, section_len: 2 }][..]
+    assert answer.sections.view_of() == [FrontSectionRow { id: 9, pair_start: 0, pair_len: 4 }, FrontSectionRow { id: 3, pair_start: 4, pair_len: 0 }][..]
+    assert answer.pairs.view_of() == [4u32, 8, 8, 4][..]
+}
+
+test "a plan bound to a front that is gone gives no row, and hides no other front" {
+    let stale = 0x8_0000_0042u64
+    assert front_of(fronts(), [FRONT_HANDLE, stale])?.rows.len() == 1
+    for at in [0x3000u64, 0x3000 + Front.HANDLE.offset, 0x4000, 0x4000 + FrontSection.FRONT.offset, 0x6000] {
+        let made = fronts()
+        made.put_u64(at, 0)
+        assert front_of(made, [FRONT_HANDLE]).is_err()
+    }
+}

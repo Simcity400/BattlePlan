@@ -1,0 +1,128 @@
+/// How task forces move: their way, their fights, and what their speed is made of.
+namespace oracle.rest.pass_inputs
+
+/// Two groups, "TaskForceMapMotion" and "TaskForceMapMotion fresh".
+fn compare_motion(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let rows: Result<Vec<record.tables.domains.weather.TaskForceMapMotionRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.TaskForceMapMotion) { mut report => try compare_ways(captured, rows, save, mut report) }
+    let _ = report.attempt("TaskForceMapMotion fresh", { mut report => try compare_fresh(captured.frame.hour, rows, save, mut report) })
+}
+
+priv fn compare_ways(captured: oracle.Captured, read: Result<Vec<record.tables.domains.weather.TaskForceMapMotionRow>, record.Invalid>, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    report.check_set("TaskForceMapMotion TaskForces census", oracle.numbers_of(rows.len(), { at => rows[at].task_force }), oracle.numbers_of(forces.len(), { at => forces[at].id }))
+    // Who takes part in a naval battle of the save. The Rust app looks through all battles for each task force.
+    let fighting: std.BTreeSet<u64> = std.BTreeSet.new()
+    save.naval_combats.for_each { _, combat =>
+        for unit in combat.attackers { let _ = fighting.insert(unit) }
+        for unit in combat.defenders { let _ = fighting.insert(unit) }
+    }
+    for row in rows {
+        let label = "TaskForceMapMotion ${row.task_force}"
+        if row.combat_role > 2 { fail oracle.invalid("$label combat role ${row.combat_role} is outside 0..=2") }
+        check_provinces([row.target], provinces.view_of(), label)?
+        check_provinces(row.path, provinces.view_of(), label)?
+        check_provinces(row.alternate_path, provinces.view_of(), label)?
+        let .Some(saved) = save.task_forces.get_view(row.task_force) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        report.check({ => "$label.path" }, row.path.view_of(), saved.path.view_of())
+        report.check({ => "$label.target" }, unless(row.target, 0), saved.target)
+        report.check({ => "$label.alternate_path" }, row.alternate_path.view_of(), saved.alternate_path.view_of())
+        let progress = oracle.raw(saved.movement_progress) ?? 0
+        if report.recorded(row.movement_numerator, "TaskForceMapMotion.movement_numerator", { => "$label.movement_numerator" }) is .Some(kept) {
+            if kept is .Some(value) { report.check({ => "$label.movement_numerator" }, value, progress) } else { report.difference("$label.movement_numerator: guarded read refusal", "unavailable", progress) }
+        }
+        compare_truth(row.retreat, saved.retreat, "retreat", label, mut report)
+        compare_truth(row.withdrawal, saved.withdrawal, "withdrawal", label, mut report)
+        if report.recorded(row.naval_transfer, "TaskForceMapMotion.naval_transfer", { => "$label.naval_transfer" }) is .Some(kept) {
+            if kept is .Some(value) { if value > 1 { fail oracle.invalid("$label.naval_transfer presence byte $value is outside 0..=1") } } else { report.difference("$label.naval_transfer: guarded read refusal", "unavailable", "required runtime operand") }
+        }
+        if report.recorded(row.combat_links, "TaskForceMapMotion.combat_links", { => "$label.combat_links" }) is .Some(kept) {
+            if kept is .Some(links) { compare_fights(row, links, save, fighting.contains(row.task_force), label, mut report)? } else { report.difference("$label.combat_links: guarded read refusal", "unavailable", "required runtime combat identities") }
+        }
+    }
+    report.check({ => "TaskForceMapMotion saved task-force census" }, rows.len(), save.task_forces.len())
+    report.compared("TaskForceMapMotion", rows.len())
+    report.limitation("the unit save writer saves retreat and withdraw only as zero/nonzero truth, not raw nonzero byte identity", "TaskForceMapMotion retreat/withdrawal raw bytes")
+    report.limitation(
+        "the unit save writer does not serialize the transfer pointer; saved combat transfer references do not prove this task force's pointer presence",
+        "TaskForceMapMotion.naval_transfer runtime presence"
+    )
+    report.limitation(
+        "the unit save writer omits the ordered combat-reference vector; saved participant arrays cannot certify the first combat or first reached native type-2 combat, and unit joining establishes no global singleton invariant",
+        "TaskForceMapMotion.combat_links runtime ordering and selection"
+    )
+}
+priv fn check_provinces(ids: [u32], provinces: [record.tables.domains.world.ProvinceRow], label: str) fails { record.Invalid } {
+    for id in ids { if id != 0 && oracle.found(provinces.len(), { at => provinces[at].id.to_u64() }, id.to_u64()).is_none() { fail oracle.invalid("$label names unknown province $id") } }
+}
+/// A byte that the save only has as yes or no.
+priv fn compare_truth(byte: record.rows.Recorded<Option<u8>>, saved: bool, field: str, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(byte, "TaskForceMapMotion.$field", { => "$label.$field" }) else { return }
+    if kept is .Some(value) { report.check({ => "$label.$field" }, value != 0, saved) } else { report.difference("$label.$field: guarded read refusal", "unavailable", saved) }
+}
+/// `links` are the first battle of the task force and its first naval one, 0 where there is none.
+priv fn compare_fights(row: record.tables.domains.weather.TaskForceMapMotionRow, links: [u64; 2], save: content.save.Save, is_fighting: bool, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let (first, naval) = (links[0], links[1])
+    if first == 0 && naval == 0 {
+        report.check({ => "$label.combat_role" }, row.combat_role, 0)
+        report.check({ => "$label.combat_links empty saved naval membership" }, is_fighting, false)
+        return
+    }
+    if first == 0 { fail oracle.invalid("$label.combat_links has a naval identity without a first combat") }
+    report.check({ => "$label.combat_role has first combat" }, row.combat_role != 0, true)
+    report.limitation(
+        "the unit attack-side test checks the current logical owner in the first attacker's owner-country set via canonical country membership; the naval participant save writer saves participant units but omits that set, so saved participant side cannot certify combat_role",
+        "$label.combat_role"
+    )
+    if naval == 0 { report.check({ => "$label.combat_links no saved naval membership" }, is_fighting, false) } else if save.naval_combats.get_view(naval) is .Some(combat) {
+        report.check({ => "$label.combat_links selected saved naval membership" }, takes_part(combat, row.task_force), true)
+    } else { report.difference("$label.combat_links selected saved naval identity", naval, "absent") }
+    if first == naval { return }
+    if save.naval_combats.get_view(first) is .Some(combat) {
+        report.difference("$label.combat_links first naval selection", links, [first, first])
+        report.check({ => "$label.combat_links first saved naval membership" }, takes_part(combat, row.task_force), true)
+    } else {
+        report.limitation("the save does not identify the first combat as naval and omits the per-unit combat order that selects its role", "$label.combat_role runtime first-combat selection")
+    }
+}
+priv fn takes_part(combat: content.save.units.NavalCombat, unit: u64) -> bool { combat.attackers.contains(unit) || combat.defenders.contains(unit) }
+
+priv fn compare_fresh(hour: i32, read: Result<Vec<record.tables.domains.weather.TaskForceMapMotionRow>, record.Invalid>, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let (without_speed, without_range) = (0u64, 0u64)
+    for row in rows {
+        let label = "TaskForceMapMotion ${row.task_force}.fresh"
+        let .Some(kept) = report.recorded(row.fresh, "TaskForceMapMotion.fresh", { => label.clone() }) else { continue }
+        let .Some(packet) = oracle.there(kept) else {
+            report.difference(label, "unavailable", "required current-hour task-force packet")
+            continue
+        }
+        if !report.packet_fresh({ => label.clone() }, packet.sample_hour, hour) { continue }
+        if packet.base_speed.is_none() { report.difference("$label.base_speed", "unavailable", OPERAND) }
+        if packet.terrain_class.is_none() { report.difference("$label.terrain_class", "unavailable", OPERAND) }
+        if packet.exiled.is_none() { report.difference("$label.exiled", "unavailable", OPERAND) }
+        if packet.strategic_redeployment.is_none() { report.difference("$label.strategic_redeployment", "unavailable", OPERAND) }
+        if packet.speed_modifier.is_none() { without_speed += 1 }
+        if packet.modified_range.is_none() { without_range += 1 }
+        if packet.exiled is .Some(value) {
+            if save.task_forces.get_view(row.task_force) is .Some(saved) { report.check({ => "$label.exiled truth" }, value != 0, saved.exile) } else { report.difference("$label.exiled saved task force", "present", "absent") }
+        }
+        report.limitation(
+            "base speed and terrain selector come from the stored task-force stat object; common speed and raw modified range combine actual-location, weather, owner, ship, leader, HQ and fuel getters before route terrain or distance scaling. Saved ships and equipment do not certify these live caches or composed results",
+            label.clone()
+        )
+        report.limitation(
+            "The unit writer saves task-force exile only as nonzero truth; arbitrary nonzero exile byte identity remains unverified. No task-force serializer law is proved for strategic movement, so that exact raw operand needs a matched VM witness",
+            "$label.simulation bytes"
+        )
+    }
+    if without_speed != 0 { report.incomplete("TaskForceMapMotion.fresh.speed_modifier", "modifier operand not certified for $without_speed task forces") }
+    if without_range != 0 { report.incomplete("TaskForceMapMotion.fresh.modified_range", "modifier operand not certified for $without_range task forces") }
+    report.compared("TaskForceMapMotion.fresh", rows.len())
+}
+priv const OPERAND: str = "required runtime operand"

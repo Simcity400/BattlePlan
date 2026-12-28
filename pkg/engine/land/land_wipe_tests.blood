@@ -1,0 +1,91 @@
+namespace engine.land
+
+priv const DIVISION: u64 = 0x8000_0001_0000_1269
+priv const TRIGGER: u64 = 0x8000_0002_0000_003e
+priv const OTHER: u64 = 0x8000_0003_0000_003e
+
+/// A battle at 0x2000 whose attacker, at 0x3000, has just lost the division at 0x8000. The division still fights in the
+/// battle at 0x6000.
+priv fn wiped() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0xc000)
+    made.put_program(engine.world.GameState.SINGLETON_RVA, 0x1000)
+    made.put_i32(0x1000 + engine.world.GameState.CURRENT_HOUR.offset, 80)
+    for (battle, handle) in [(0x2000u64, TRIGGER), (0x6000u64, OTHER)] {
+        made.put_u64(battle, engine.army.LandCombat.VTABLE_RVA.at)
+        made.put_u64(battle + engine.army.LandCombat.HANDLE.offset, handle)
+    }
+    made.put_u64(0x2000 + engine.army.LandCombat.ATTACKER.offset, 0x3000)
+    made.put_u64(0x2000 + engine.army.LandCombat.DEFENDER.offset, 0x4000)
+    made.put_u64(0x2000 + engine.army.LandCombat.PROVINCE.offset, 0x7000)
+    for side in [0x3000u64, 0x4000] {
+        made.put_u64(side, engine.army.LandCombatant.VTABLE_RVA.at)
+        made.put_u64(side + engine.army.LandCombatant.COMBAT.offset, 0x2000)
+    }
+    made.put_u8(0x3000 + engine.army.LandCombatant.IS_ATTACKER.offset, 1)
+    made.put_list(0x4000 + SIDE_COUNTRIES.offset, 0x9000, 2)
+    made.put_u32(0x9000, 0x8000_0007)
+    for (province, id) in [(0x5000u64, 42u32), (0x7000u64, 55u32)] {
+        made.put_u64(province, engine.world.Province.VTABLE_RVA.at)
+        made.put_u32(province + engine.world.Province.ID.offset, id)
+    }
+    made.put_u64(0x8000, engine.army.Army.VTABLE_RVA.at)
+    made.put_u64(0x8000 + engine.army.Unit.HANDLE.offset, DIVISION)
+    made.put_u32(0x8000 + engine.army.Unit.LOGICAL_OWNER.offset, 0x8000_0009)
+    made.put_u64(0x8000 + engine.army.Unit.LOCATION.offset, 0x5000)
+    made.put_list(0x8000 + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, 0xb000, 1)
+    made.put_u64(0xb000, 0x6000)
+    made
+}
+priv fn wipe_words(made: engine.ship.MadeGame, side: u64) -> Result<Vec<u64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try read_wipe(side) }
+}
+priv fn read_wipe(side: u64) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(plan) = WipePlan.read(side, 0x8000)? else { return [] }
+    let words: Vec<u64> = []
+    plan.copy_to() { word => words.push(word) }?
+    // The hook writes one word in front of the plan's own.
+    assert plan.words == words.len() + 1
+    words
+}
+
+test "a wipe names the first country of the other side, and its battle apart from those that go on" {
+    assert wipe_words(wiped(), 0x3000)?.view_of() == [7u64, 80, DIVISION, 0x8000_0009, 0x8000_0007, 42, 55, TRIGGER, 1, OTHER][..]
+}
+
+test "a side without a country falls back to the one that the link of slot 0 leads to" {
+    let made = wiped()
+    made.put_list(0x4000 + SIDE_COUNTRIES.offset, 0, 0)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0xa000, 4)
+    made.put_u32(0xa000, 5)
+    made.put_u32(0xa004, 6)
+    made.put_u32(0xa008, 0)
+    assert wipe_words(made, 0x3000)?[4] == 2
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0, 0)
+    assert wipe_words(made, 0x3000)?[4] == 0
+}
+
+test "the battle of the wipe is not one of those that go on, and must have left the division's list" {
+    let made = wiped()
+    made.put_list(0x8000 + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, 0, 0)
+    let words = wipe_words(made, 0x3000)?
+    assert words.len() == 9 && words[7] == TRIGGER && words[8] == 0
+    made = wiped()
+    made.put_u64(0xb000, 0x2000)
+    assert why(wipe_words(made, 0x3000)) == "combat wipe triggering reference was not removed"
+    made = wiped()
+    made.take_away(0x9002, 1)
+    assert why(wipe_words(made, 0x3000)) == "combat wipe field unreadable"
+}
+
+test "a defender and a border war are read alike, a battle at sea is passed over" {
+    let made = wiped()
+    made.put_list(0x3000 + SIDE_COUNTRIES.offset, 0x9000, 1)
+    assert wipe_words(made, 0x4000)?[4] == 0x8000_0007
+    made.put_u64(0x2000, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    for side in [0x3000u64, 0x4000] { made.put_u64(side, engine.parts.LandBorderWarCombatant.VTABLE_RVA.at) }
+    assert wipe_words(made, 0x3000)?[7] == TRIGGER
+    made.put_u64(0x3000, engine.ship.NavalCombatant.VTABLE_RVA.at)
+    assert wipe_words(made, 0x3000)?.len() == 0
+    made.put_u64(0x3000, engine.army.Army.VTABLE_RVA.at)
+    assert why(wipe_words(made, 0x3000)) == "combat wipe class unsupported"
+}

@@ -1,0 +1,62 @@
+unit = "map-under-4"
+folders = ["pkg/map/view", "pkg/map/units", "pkg/map/layers", "pkg/map/lines", "pkg/map/models/drawn.blood"]
+compare = "python apps/parity/M2/flight.py --run OURS GAME USER RECORDING HOUR 'dense;X,Z' FOLDER DXC WGPU [--late] [--over] [--cores 4] [--quiet]"
+build = "python tools/blood.py build parity_map_under_4.main --final -o OURS"
+inputs = """
+The flight of map-smooth.toml. New: `--over` lays the interface over the map as in the stills, without flags that nobody has read; `--late` (late.blood) lets sixteen parts of the still map come
+one after the other into a map that is seen, while the wheel goes down and up. Behind each course the picture at rest has to be the one that a view draws by itself, to the last texel: planes are
+left out there with smoke and buildings, for they follow their way from where they were."""
+
+[[case]]
+name = "flight"
+kind = "limit"
+what = "every picture of the thread that draws under 8 ms, 95 of 100 under 4; with four processors under 16.7"
+
+[[case]]
+name = "late"
+kind = "limit"
+what = "the same behind each part that comes late, and no layer that has missed a part which it reads"
+
+[[case]]
+name = "targets"
+kind = "equal"
+compare = "python apps/parity/M2/targets.py --run OURS GAME USER RECORDING HOUR 'X,Z,HEIGHT;..' FOLDER DXC WGPU [wrong]"
+what = "the first picture behind new targets, and behind another quality, is the one that stood there before, to the last texel. `wrong` plants the fault: 2 of 8 places are found, 98,790 and 10,617 texels"
+
+[judged_again]
+state = "03044f8edd (targets); the flights one state earlier, see there"
+targets = """
+long8 60820000 at 2700,1500,100; 2760,1420,60; 3200,1720,100; 3300,1700,100; 3130,1400,130; 2880,1472 at 90, 330 and 1000: 0 of 2,073,600 texels differ at all of them, and 0 behind another quality (9,587 before f5cac4decf). The first picture took 1.9 to 6.0 ms.
+uk8 60816500 at four places: 0 as well, but none of them shows a hundred figures."""
+figures = """
+26 December 2026, 13:05 to 13:18, a crowded computer; cadaba75df (the same but for the first picture of another quality, and with curves of plans kept, which was taken back: it saved nothing).
+Milliseconds of the thread that draws, longest picture / 95 of 100 under:
+                              cold          warm          playing       late parts
+uk8 60816500                 7.8 / 3.6     5.7 / 3.2     8.0 / 5.2     7.5 / 3.5
+uk8, once more               7.0 / 3.3     5.5 / 2.8     6.2 / 4.3
+uk8, b8c3fe132a beside it    5.1 / 3.2     4.7 / 3.1     6.3 / 4.7
+long8 60820000               8.6 / 5.5     8.2 / 5.2     6.0 / 3.7     7.2 / 3.1
+At rest at five heights, and behind the late parts at three, 0 texels differ."""
+open = """
+long8 near the ground: 95 of 100 at 5.2 to 5.5, three cold pictures and two warm ones over 8 with 800 to 1,900 figures.
+Time that passed: the first picture behind a late part with many textures (trains, map buildings, towns) stood for 0.5 to 1.9 s although its thread ran 3 to 6 ms, in both recordings. The course puts such
+a part on the card in one go and on the thread that draws.
+Orders while uk8 plays: 1.8 to 2.0 ms an hour as before."""
+
+[judged]
+state = "0d48a8e6c6 with clocks in it (blood/map-under-4-probe), compiler 41cda90. The three commits behind it (64fafc5a18, 37a268e446, b801c0a343) and the course `late` were NOT flown."
+figures = """
+26 December 2026, 09:35 to 10:12, a computer that others filled and the real game played on; milliseconds of the thread that draws, 1920 x 1080. Longest picture / 95 of 100 under:
+                              cold          warm          playing
+long8 60820000               9.3 / 5.1     7.7 / 4.6     7.7 / 4.1
+uk8 60816500                 6.5 / 3.7     5.9 / 3.4     7.4 / 4.6
+uk8, interface over the map  8.4 / 4.3     7.0 / 3.9     7.6 / 4.9
+long6 60820000 (older form)  7.5 / 4.8     7.2 / 5.0     6.3 / 3.4
+fixture8 60759400            5.0 / 3.3     5.0 / 3.3     5.4 / 3.3    holds
+long8, four processors       6.5 / 3.8     7.1 / 4.2     5.7 / 3.4    holds (its limit is 16.7)
+At rest at five heights 0 texels differ in long8 and in uk8, both also at 330 behind the course that plays."""
+open = """
+The 9.3 of long8 and the 6.5 of uk8 are `ModelsView.bind`: all pictures of all materials of a pass tied at its first draw, 2.6 to 3.2 ms in one picture. b801c0a343 ties them for 1 ms a picture.
+95 of 100 near the ground over dense fronts. Middle of 38 warm pictures of long8 with 1,200 to 2,000 figures, 5.2 ms: writing the commands down 1.3, the head of the picture 0.9, moving the figures
+0.7, finding those in view 0.7, table and smoke 0.5. The rows of the figures are 0.17 of it, not the cause that was suspected. That the head goes into many small copies is a guess.
+Orders while uk8 plays: 1.9 ms an hour, of it curves 1.0, rows 0.5, putting them 0.3."""

@@ -1,0 +1,40 @@
+/// Flows that stay as they were look like flows that are laid out from nothing.
+namespace widget.flow
+
+priv fn flow_look(p: FlowPlaced) -> u64 {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((p.group, p.rect, p.is_receded, p.name.clone()), mut d)
+    draw.marks.Keyed.feed((p.printed.clone(), p.spoken.clone(), p.area, p.ring), mut d)
+    draw.marks.Keyed.feed(flow_part_stamp(p, draw.marks.Stamp { bits: 0 }).bits, mut d)
+    d.finish()
+}
+test "flows that stay as they were look like some laid out from nothing" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let laid: Option<Layout> = .None
+        let order: Vec<End> = []
+        for turn in 1..9u64 {
+            let flow = trade(["Anna", "Bert", "Carl", "Dora"])
+            // From the third turn on another one sends the most, and the nodes change places.
+            if turn >= 3 { flow.edges[3].amount = widget.family.counted(900) }
+            if turn >= 6 { flow.nodes[0].name = widget.family.named("Berta") }
+            let own = Given { now: flow, stamp: draw.marks.Stamp { bits: turn / 2 }, order: order.clone(), is_playing: turn == 3 || turn == 4 }
+            let list = widget.core.ListState {}
+            if turn == 7 { list.hover = .Some(Target.Node(.Node(value.RowKey.of("l1"))).key()) }
+            let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 700.0, 400.0), measure: .None, foot: .None, list, across: 0.0 }
+            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+                let (_, fresh) = lay_flow(own, room, .None, kit.cx())
+                let (_, kept) = lay_flow(own, room, laid, kit.cx())
+                assert fresh.order == kept.order && fresh.strip == kept.strip && fresh.starts == kept.starts && fresh.present == kept.present
+                for own in [(fresh.nodes.clone(), kept.nodes.clone()), (fresh.links.clone(), kept.links.clone())] {
+                    let (a, b) = (own.0.clone(), own.1.clone())
+                    for p in mut a { p.enter = .None }
+                    for p in mut b { p.enter = .None }
+                    assert [flow_look(p) for p in a] == [flow_look(p) for p in b]
+                }
+                order = kept.order.clone()
+                laid = .Some(kept)
+            }
+        }
+    }
+}

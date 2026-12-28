@@ -1,0 +1,67 @@
+namespace facts.kit
+
+test "whoever opens the recording anew keeps the steps before an hour, but none where something was damaged" {
+    for is_damaged in [false, true] {
+        let lines = Lines.nothing(200)
+        let points = Points.new(0, 191, .Some(0))
+        points.put(7, .Value(3))
+        points.is_damaged = is_damaged
+        lines.take_blocks(move points, 0)
+        assert lines.blocks.len() == 3 && !lines.lost && lines.is_damaged == is_damaged
+        lines.forget(130)
+        assert lines.blocks.len() == (if is_damaged { 0u64 } else { 2 }) && !lines.is_damaged
+    }
+}
+
+test "a line that has one reason throughout a block keeps it beside blocks that were drawn with other reasons" {
+    let lines = Lines.nothing(200)
+    lines.frame = Frame { first: 0, last: 191, shift: 0 }
+    lines.steps = 192
+    for (first, words) in [(0i32, ["Nobody was there", "No time"]), (128, ["No time", "Orders are unknown"])] {
+        let points = Points.new(first, first + 63, .Some(0))
+        let whys: Vec<u32> = [points.why(text) for text in words]
+        // One line holds a reason in every hour, the other has it in one.
+        points.put(7, .Missing(whys[1]))
+        points.put(8, .Missing(whys[0]))
+        points.hour = first + 5
+        points.put(8, .Value(3))
+        lines.take_blocks(move points, first.to_i64() / 64)
+    }
+    let said: Vec<(u64, str)> = []
+    for key in [7u64, 8] { lines.each_step(key, { step, _, why => if step % 64 == 1 { said.push((step, lines.reasons[why.to_u64()].clone())) } }) }
+    assert said == [(1, "No time"), (129, "Orders are unknown"), (1, "Nobody was there"), (129, "No time")]
+}
+
+test "point 118: a whole step of one hour keeps the reason of an AtLeast figure while coarser steps do not" {
+    let points = Points.new(0, 63, .Some(0))
+    let missed = points.why("Production in missed hours is not counted")
+    let other = points.why("Another reason")
+    points.hour = 4
+    points.put(7, .AtLeast { units: 100, why: missed })
+    points.hour = 5
+    points.put(7, .Missing(other))
+    let blocks = points.into_blocks(0)
+    assert blocks.len() == 1
+    let line = blocks[0].line(7) ?? 999
+    let (sum4, why4) = blocks[0].step(line, 4)
+    assert sum4.is_partial() && why4 == missed
+    let (sum5, why5) = blocks[0].step(line, 5)
+    assert why5 == other && (sum5.flags & value.series.MISSING) != 0
+    // Coarsening into 2-hour steps must not carry the AtLeast reason into VARIED.
+    let coarse = joined(blocks, 0, 1, 0, 32)
+    let cline = coarse.line(7) ?? 999
+    let (csum, cwhy) = coarse.step(cline, 2)
+    assert cwhy == other && (csum.flags & VARIED) == 0
+}
+
+test "Points.note_read merges loss, permanent damage and latest unread message" {
+    let out = Points.new(0, 10, .None)
+    out.note_read(true, .Some("holders vanished"), false)
+    assert out.lost && !out.is_damaged && out.unread == .Some("holders vanished")
+    // A readable stretch preserves earlier loss and unread message.
+    out.note_read(false, .None, false)
+    assert out.lost && !out.is_damaged && out.unread == .Some("holders vanished")
+    // Permanent damage coexists with loss and the requested column's unread message wins.
+    out.note_read(false, .Some("column unreadable"), true)
+    assert out.lost && out.is_damaged && out.unread == .Some("column unreadable")
+}

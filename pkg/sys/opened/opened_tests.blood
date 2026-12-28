@@ -1,0 +1,45 @@
+namespace sys.opened
+
+priv fn refusal(path: str, how: How) -> Option<Refused> needs { Native, std.sys.Fs } {
+    let opened = try write_alone(path, how)
+    match move opened {
+        .Ok(file) => {
+            std.sys.Fs.close_quiet(move file)
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+}
+
+test "one writes and the others read" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("opened")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, moved) = (std.path.join(folder.path(), "a file \u{e4}.battleplan"), std.path.join(folder.path(), "another.battleplan"))
+        assert refusal(path, .Existing) is .Some(.File(_))
+        let file = write_alone(path, .New)?
+        let told = try while_open(file, path, moved)
+        std.sys.Fs.close(move file)?
+        told?
+        // Nobody writes it any more.
+        assert refusal(moved, .Either).is_none() && refusal(moved, .Existing).is_none()
+    }
+}
+
+priv fn while_open(file: std.os.Fd, path: str, moved: str) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.write_at(file, 0, b"one")?
+    assert refusal(path, .New) is .Some(.File(_)) && refusal(path, .Existing) is .Some(.Busy { .. })
+    assert std.sys.Fs.read(path)? == b"one".to_vec()
+    assert is_at(file, path) && path_of(file) is .Some(now) && now.ends_with("a file \u{e4}.battleplan")
+    std.sys.Fs.rename(path, moved)?
+    assert !is_at(file, path) && is_at(file, moved) && path_of(file) is .Some(now) && now.ends_with("another.battleplan")
+    let _ = std.sys.Fs.write_at(file, 3, b" two")?
+    assert place_of(file, path) is .Some(now) && now.ends_with("another.battleplan")
+    assert !is_thrown_away("C:\\a\\Recycle.Bin\\b") && is_thrown_away("C:\\\u{24}RECYCLE.BIN\\S-1-5\\b.battleplan")
+    let .Some(reader) = read_again(file) else { fail std.sys.IoError { kind: .NotFound, path: moved.clone() } }
+    let is_one = are_same(file, reader)
+    let read = std.bytes.Bytes.new()
+    let count = try std.sys.Fs.read_at(reader, 0, 7, mut read)
+    std.sys.Fs.close(move reader)?
+    assert is_one && count? == 7 && read.view_of() == b"one two"
+}

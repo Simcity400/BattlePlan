@@ -1,0 +1,236 @@
+/// One window with details as a turn leads it: when it can appear, where its places are, how it is scrolled and what it asks for beside the frames. Letters are six pixels wide
+/// (`facts_tests.blood`).
+namespace app.details
+
+priv fn with_look(work: (app.bars.Look) -> ()) needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    work(app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Solid })
+}
+priv const ROOM: draw.marks.Rect = draw.marks.Rect { x0: 0.0, y0: 0.0, x1: 1280.0, y1: 800.0 }
+priv fn opened(kind: Kind, height: f32) -> settings.details.Window {
+    let rect = settings.details.Area { x: 100.0, y: 50.0, w: kind.size().0, h: height }
+    settings.details.Window { shown: settings.details.Shown { recording: settings.campaigns.RecordingId { text: "r" }, revision: "v1", branch: 5 }, id: settings.details.DetailId { number: 3 }, endpoint: kind.window(), subject: "faction#12", title: kind.title(), from: .Chrome, rect, home: rect, fit: kind.fit(), hour: 1000, stamp: 0, parent: .None, pauses: false, clock: .Playhead, seen: false, late: false }
+}
+priv fn lay(mut h: Held, window: settings.details.Window, look: app.bars.Look) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } { h.lay_out(window, look, 1, .None, { tag => .Some("Land of $tag") }) }
+/// A faction with so many lines, of which the second opens something.
+priv fn lines_of(count: u64) -> Told {
+    let rows: Vec<widget.core.TipRow> = [line("Line $at", "$at") for at in 0..count]
+    let told = told_facts("Axis", 1000, move rows, .None)
+    told.links.push((1, Link { kind: .Technology, subject: "infantry_weapons", title: "Technology", hour: 1000 }))
+    told
+}
+
+test "the work of a window is about the branch that it shows, whatever number the line of its hours has" {
+    // Each job of each window was thrown away while the branch was compared with the line's own number: no window of the game ever opened.
+    let window = opened(.Organisation, 480.0)
+    let line = record.hour.Line { id: 0x9e37_79b9_7f4a, branch: record.hour.Branch { id: 5, tip: 5 }, stretches: [], joins: [], gaps: [], live: false }
+    let question = Question { ticket: 1, shown: window.shown.clone(), hour: 1000 }
+    assert question.is_of(line) && !question.is_of(record.hour.Line { id: 5, branch: record.hour.Branch { id: 6, tip: 6 }, ..line })
+}
+test "a window is laid out when it has something to say, or has been waited for too long" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Faction, 480.0)
+            let held = Held.of(window, .Faction)
+            lay(mut held, window, look)
+            assert !held.is_ready() && held.facts.is_empty()
+            window.late = true
+            lay(mut held, window, look)
+            assert held.is_ready() && held.name() == "Faction"
+            // Then what it was waited for, once.
+            held.told = [lines_of(3)]
+            held.changes += 1
+            lay(mut held, window, look)
+            let revision = held.revision
+            lay(mut held, window, look)
+            assert held.name() == "Axis" && held.revision == revision && held.rect.y1 < 530.0
+        }
+    }
+}
+test "the keyboard goes from the whole window to its button and then from line to line, and every line takes focus" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Faction, 480.0)
+            let held = Held.of(window, .Faction)
+            held.told = [lines_of(3)]
+            lay(mut held, window, look)
+            held.place(ROOM, look)
+            let acts: Vec<Option<draw.acts.DetailAct>> = [held.act_at(place.key) for place in held.layer.places]
+            assert acts == [.Some(.Body), .Some(.Title), .Some(.Close), .Some(.Row(0)), .Some(.Row(1)), .Some(.Row(2))]
+            assert [place.sense.clicks for place in held.layer.places] == [true, true, true, true, true, true]
+            assert [place.sense.stops for place in held.layer.places] == [true, false, true, true, true, true]
+            assert held.layer.cover == .Some(held.rect) && held.act_at(draw.marks.Key.of("another")) is .None
+            // Dragged out of the room, what is outside can't be hit.
+            held.place(draw.marks.Rect { x0: 0.0, y0: 0.0, x1: 300.0, y1: 800.0 }, look)
+            assert held.layer.cover == .Some(draw.marks.Rect { x1: 300.0, ..held.rect })
+        }
+    }
+}
+test "a line that is out of sight comes into sight when the keyboard goes there" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Faction, 200.0)
+            let held = Held.of(window, .Faction)
+            held.told = [lines_of(30)]
+            lay(mut held, window, look)
+            held.place(ROOM, look)
+            assert held.rect.y1 == 250.0 && held.most() > 0.0
+            assert held.act_at(held.layer.places[held.layer.places.len() - 1].key) == .Some(.Rail)
+            let .Some(last) = held.spot(.Row(29)) else { assert false; return }
+            assert held.seen_at(last).is_empty()
+            held.reveal(.Row(29))
+            assert !held.seen_at(last).is_empty() && held.scroll.at > 0.0 && held.scroll.at <= held.most()
+            held.reveal(.Row(0))
+            assert held.scroll.at < 10.0
+            // With less to say it is not left behind its end.
+            held.reveal(.Row(29))
+            held.told = [lines_of(2)]
+            held.changes += 1
+            lay(mut held, window, look)
+            assert held.scroll.at == 0.0 && held.most() == 0.0
+        }
+    }
+}
+test "a commander's window opens as wide as its columns need, and turns to another one from the top" {
+    let window = opened(.Dossier, 820.0)
+    let held = Held.of(window, .Dossier)
+    assert held.resized(window, .One) is .None && held.resized(window, .One) is .None && !held.is_resizing
+    assert held.resized(window, .Two) == .Some(settings.details.Area { x: 100.0, y: 50.0, w: 900.0, h: 640.0 }) && held.is_resizing
+    assert held.resized(window, .Two) is .None && !held.is_resizing
+    let wide = Held.of(window, .Dossier)
+    assert wide.resized(window, .Two) is .Some(_)
+    held.scroll = widget.core.PageScroll.resting(40.0)
+    held.waits = false
+    held.turn_to("faction#12")
+    assert held.scroll.at == 40.0 && !held.waits
+    held.turn_to("77")
+    assert held.scroll.at == 0.0 && held.waits && held.career.state is .Busy
+}
+test "one piece of work is out at a time, and what comes late is shown until the right one is there" {
+    let window = opened(.Technology, 440.0)
+    let held = Held.of(window, .Technology)
+    let tickets: u64 = 0
+    let .Some(job) = held.next_job(mut tickets) else { assert false; return }
+    assert job.question.ticket == 1 && job.question.shown.branch == 5 && job.question.hour == 1000 && job.needs_files() && held.next_job(mut tickets) is .None
+    held.hour = 1010
+    assert held.next_job(mut tickets) is .None
+    held.take([lines_of(1)])
+    assert held.waits && held.told.len() == 1
+    let .Some(second) = held.next_job(mut tickets) else { assert false; return }
+    assert second.question.hour == 1010
+    held.take([lines_of(2)])
+    assert !held.waits && held.told[0].facts.rows.len() == 2 && held.next_job(mut tickets) is .None
+    // Factions are asked in the turn.
+    let faction = Held.of(opened(.Faction, 480.0), .Faction)
+    assert faction.next_job(mut tickets) is .None
+}
+
+priv fn was_clicked(told: [ui.route.Told], wanted: draw.marks.Key) -> bool {
+    for one in told { if one is .Clicked { key, .. } && key == wanted { return true } }
+    false
+}
+priv fn button_at(at: draw.marks.Point, pressed: bool) -> window.input.Event {
+    .Button { at: window.input.Point { x: at.x, y: at.y }, button: .Primary, pressed, mods: window.input.Mods {} }
+}
+test "a detail button takes a click only when both ends are inside its visible box" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Faction, 480.0)
+            let held = Held.of(window, .Faction)
+            held.told = [lines_of(3)]
+            lay(mut held, window, look)
+            held.place(ROOM, look)
+            let close = held.layer.places[2]
+            let inside = draw.marks.Point { x: close.rect.x0 + 1.0, y: close.rect.centre().y }
+            let beside = draw.marks.Point { x: close.rect.x0 - 5.0, y: inside.y }
+            let outside = draw.marks.Point { x: close.rect.x0 - 1.0, y: inside.y }
+            let layers = [held.layer.clone()]
+            for ends in [(beside, beside), (outside, inside), (inside, outside), (inside, inside)] {
+                let router = ui.route.Router.new()
+                let told: Vec<ui.route.Told> = []
+                router.turn(layers, [button_at(ends.0, true)], 1.0, mut told)
+                router.turn(layers, [button_at(ends.1, false)], 1.1, mut told)
+                assert was_clicked(told, close.key) == (ends == (inside, inside))
+            }
+        }
+    }
+}
+test "Tab goes through a commander's column choices between the gear and close in either direction" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Dossier, 820.0)
+            let held = Held.of(window, .Dossier)
+            held.career = Career { state: .Ready, dossier: [a_commander()] }
+            held.is_menu_open = true
+            lay(mut held, window, look)
+            held.place(ROOM, look)
+            let layers = [held.layer.clone(), held.menu.clone()]
+            let router = ui.route.Router.new()
+            let told: Vec<ui.route.Told> = []
+            router.focus(layers, .Some(draw.acts.DetailAct.Gear.key(window.id.number)), mut told)
+            let order: Vec<draw.acts.DetailAct> = [.OneColumn, .TwoColumns, .Close, .TwoColumns, .OneColumn, .Gear]
+            for i in 0..order.len() {
+                router.turn(layers, [.Key { key: .Tab, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift: i >= 3 } }], 1.0, mut told)
+                assert router.has_keys(order[i].key(window.id.number))
+            }
+        }
+    }
+}
+test "a fact row keeps its ring after pointer focus" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Faction, 480.0)
+            let held = Held.of(window, .Faction)
+            held.told = [lines_of(3)]
+            lay(mut held, window, look)
+            held.place(ROOM, look)
+            let row = held.layer.places[3]
+            let router = ui.route.Router.new()
+            let told: Vec<ui.route.Told> = []
+            let layers = [held.layer.clone()]
+            for pressed in [true, false] { router.turn(layers, [button_at(row.rect.centre(), pressed)], 1.0, mut told) }
+            assert was_clicked(told, row.key)
+            router.focus(layers, .Some(row.key), mut told)
+            assert held.pointed(1.0, router).ring == .Some(.Row(0))
+        }
+    }
+}
+
+test "a faction at a gap shows only its own hour" {
+    provide { value.missing.Met.Nowhere } {
+        let held = Held.of(opened(.Faction, 480.0), .Faction)
+        held.say_missing("no sample", true)
+        assert held.name().is_empty() && held.told[0].facts.rows.is_empty() && held.told[0].facts.hour == .Some(held.hour)
+        held.say_missing("no subject", false)
+        assert held.name() == "Faction" && held.told[0].facts.rows.len() == 1
+    }
+}
+test "a held dossier pin button is disabled and unactionable in the accessibility tree" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let window = opened(.Dossier, 820.0)
+            let held = Held.of(window, .Dossier)
+            held.career = Career { state: .Ready, dossier: [a_commander()] }
+            held.lay_out(window, look, 1, .Some("no page"), { _ => .None })
+            held.place(ROOM, look)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("App", 1280.0, 800.0, 1.0)
+            held.say(mut spoken, 1.0)
+            let (found_held, found_close) = (false, false)
+            for node in spoken.whole().nodes {
+                if node.label == "Can’t pin: no page" {
+                    found_held = true
+                    assert node.disabled && node.actions.is_empty()
+                }
+                if node.label == "Close" {
+                    found_close = true
+                    assert !node.disabled && node.actions.contains(.Click)
+                }
+            }
+            assert found_held && found_close
+        }
+    }
+}

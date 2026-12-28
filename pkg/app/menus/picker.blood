@@ -1,0 +1,372 @@
+/// A list to choose from that can be searched: countries, factions, designs.
+namespace app.menus
+
+pub const NO_MATCHING_COUNTRIES: str = "No Matching Countries"
+pub const NO_MATCHING_CHOICES: str = "No Matches"
+pub const FIND_COUNTRY: str = "Find A Country"
+priv const LOADING_COUNTRIES: str = "Loading Countries"
+priv const NO_COUNTRIES: str = "No Countries At This Date"
+priv const COUNTRIES_UNAVAILABLE: str = "Countries Unavailable"
+priv const PICKED_NOT_AT_THIS_DATE: str = "Not At This Date"
+priv const CLEAR_COUNTRIES: str = "Clear Selection"
+/// The key of the entry that stands for no choice.
+priv const NOTHING: str = "__unset__"
+
+/// `name`: nothing when nobody knows it, `missing` says why then, and the tag stands in its place. `said`: as a screen reader says it. `words`: what a search looks
+/// through, in small letters. `note`: a second line. `ordinal`: its place among the chosen ones, from 1. `is_fixed`: it stands above the list and is no
+/// result of a search. `is_ruled`: a line below it.
+@derive(Eq)
+pub struct Entry {
+    pub key: str
+    pub name: Option<str>
+    pub said: str
+    pub words: str
+    pub missing: Option<str> = .None
+    pub tag: Option<str> = .None
+    pub art: Option<value.Art> = .None
+    pub icon: Option<draw.icons.Icon> = .None
+    pub swatch: Option<widget.core.Paint> = .None
+    pub note: Option<str> = .None
+    pub is_chosen: bool = false
+    pub ordinal: Option<u64> = .None
+    pub is_fixed: bool = false
+    pub is_ruled: bool = false
+}
+/// A country with its flag. The arguments are those of `dash.countries.Country`: `display_name()`, `label()`, `name_missing` and `art`.
+///
+///     [Entry.country(own.tag, own.display_name(), own.label(), own.name_missing, own.art, chosen.contains(own.tag)) for own in listed if own.is_selectable]
+pub fn Entry.country(tag: str, name: Option<str>, label: str, missing: Option<str>, art: Option<str>, is_chosen: bool) -> Entry {
+    let small = game.text.lower(tag)
+    let words = if name is .Some(own) { "${game.text.lower(own)} $small" } else { small }
+    Entry { key: tag.clone(), name: name.clone(), said: label.clone(), words, missing: missing.clone(), tag: .Some(tag.clone()), art: .Some(flag_art(art, tag)), is_chosen }
+}
+/// One above the list with a meaning of its own: `Entry.fixed("every", "All Countries", .Globe, false)`.
+pub fn Entry.fixed(key: str, label: str, icon: draw.icons.Icon, is_chosen: bool) -> Entry { Entry { key: key.clone(), name: .Some(label.clone()), said: label.clone(), words: game.text.lower(label), icon: .Some(icon), is_chosen, is_fixed: true } }
+/// The one that stands for no choice, heard as `Picked.Nothing`.
+pub fn Entry.nothing(label: str, icon: draw.icons.Icon, is_chosen: bool) -> Entry { Entry.fixed(NOTHING, label, icon, is_chosen) }
+/// The picture of a flag, or the one for a flag that wasn't recorded.
+pub fn flag_art(handle: Option<str>, tag: str) -> value.Art { if handle is .Some(own) { value.Art.of(own, tag) } else { value.Art.missing(tag, value.FLAG_NOT_RECORDED) } }
+
+/// `find`: the name of its search. `is_multi`: a press adds or takes away, and it stays open. `loading`: what is being read. `failed`: what is not there, and why;
+/// `can_retry` for a button to try again. `gone`: chosen ones that are not offered at this date. `wants_keys`: the search has the keyboard when it opens. `head`: a line above
+/// the list, and the keys of the chosen ones, which come first when it opens.
+pub struct Picker {
+    pub find: str
+    pub most_height: f32
+    pub empty: str
+    pub no_match: str = "No Matches"
+    pub is_multi: bool = false
+    pub loading: Option<str> = .None
+    pub failed: Option<(str, str)> = .None
+    pub can_retry: bool = false
+    pub gone: Vec<str> = []
+    pub wants_keys: bool = true
+    pub head: Option<(str, Vec<str>)> = .None
+}
+/// One of countries, with the words that all of them have. `failed`: why they can't be read.
+pub fn Picker.of_countries(most_height: f32, is_loading: bool, failed: Option<str>) -> Picker {
+    Picker {
+        find: FIND_COUNTRY.clone(), most_height, empty: NO_COUNTRIES.clone(), no_match: NO_MATCHING_COUNTRIES.clone(), loading: if is_loading { .Some(LOADING_COUNTRIES.clone()) } else { .None },
+        failed: if failed is .Some(why) { .Some((COUNTRIES_UNAVAILABLE.clone(), why.clone())) } else { .None }, can_retry: failed is .Some(_),
+    }
+}
+
+/// What was done in one. `Again`: try to read it again. `Details`: all that is known of why it failed.
+@derive(Eq)
+pub enum Picked { Nothing, Choose(str), Again, Details(app.bars.FailureDetail) }
+
+struct PickRow { key: draw.marks.Key, entry: str }
+/// What a picker keeps. `rows`: what it lists now, the first `lead` of them above the list. `order`: which come first, as they were chosen when it opened.
+/// `sole`: the only result of a search, which Enter takes. `unmet`: names that aren't there, told when the surface is drawn. `seen`: the last build that it was in.
+struct PickerHeld {
+    key: draw.marks.Key
+    is_multi: bool
+    query: str = ""
+    order: Vec<str> = []
+    rows: Vec<PickRow> = []
+    lead: u64 = 0
+    sole: bool = false
+    page: u64 = 1
+    row_height: f32 = 0.0f32
+    list_height: f32 = 0.0f32
+    reveals: bool = false
+    failure: Option<ui.controls.Status> = .None
+    unmet: Vec<(str, str)> = []
+    seen: u64 = 0
+}
+fn search_key(picker: draw.marks.Key) -> draw.marks.Key { picker.child("search") }
+priv fn rows_key(picker: draw.marks.Key) -> draw.marks.Key { picker.child("listbox") }
+
+/// Where a key takes the keyboard among `count` rows, around the end but for whole pages.
+priv fn move_index(key: window.input.Key, now: Option<u64>, count: u64, page: u64) -> Option<u64> {
+    if count == 0 { return .None }
+    let step = std.num.max(page, 1)
+    match key {
+        .Down => .Some(if now is .Some(at) { (at + 1) % count } else { 0 })
+        .Up => .Some(if now is .Some(at) { (at + count - 1) % count } else { count - 1 })
+        .Home => .Some(0)
+        .End => .Some(count - 1)
+        .PageDown => .Some(if now is .Some(at) { std.num.min(at + step, count - 1) } else { 0 })
+        .PageUp => .Some(if now is .Some(at) { at.saturating_sub(step) } else { 0 })
+        _ => .None
+    }
+}
+/// How far a list has to be scrolled for a row to be seen.
+priv fn reveal_scroll(index: u64, top: f32, view: f32, height: f32) -> f32 {
+    let (from, to) = (index.to_f32() * height, index.to_f32() * height + height)
+    if from < top { from } else if to > top + view { (to - view).max(0.0) } else { top }
+}
+/// Which entries are listed for what is typed, in their order, and how many of them stand above the list.
+priv fn listed_entries(entries: [Entry], query: str, order: Vec<str>) -> (Vec<u64>, u64) {
+    let needle = game.text.lower("${game.text.trim(query)}")
+    let terms: Vec<str> = ["$term" for term in game.text.words(needle)]
+    let (fixed, found): (Vec<u64>, Vec<(u64, u64)>) = ([], [])
+    let is_leading = true
+    for i in 0..entries.len() {
+        if !terms.is_empty() && (entries[i].is_fixed || terms.any({ term => !entries[i].words.contains(term) })) { continue }
+        if entries[i].is_fixed && is_leading {
+            fixed.push(i)
+            continue
+        }
+        is_leading = false
+        let place = if terms.is_empty() { order.find_index({ key => key == entries[i].key }) ?? std.u64.MAX } else { 0 }
+        found.push((place, i))
+    }
+    let lead = fixed.len()
+    if terms.is_empty() && !order.is_empty() { found.sort_by { a, b => a.0.cmp(b.0) } }
+    for one in found { fixed.push(one.1) }
+    (fixed, lead)
+}
+
+/// Puts one into a menu. What is typed is looked for in it as is, and up, down, page up and down go through the results; only those in sight are built. Heard as
+/// `Heard.Picked`; `is_multi` and its owner decide whether the menu closes by it.
+///
+///     acts.on(m.picker(FLAG, Picker.of_countries(m.kit.c.picker_list_max_height, false, .None), entries), .Flag)
+///
+/// `entries` are only lent: 250 countries cost 60 us to go through and 40 us to build what is in sight. A key typed builds the surface anew, so whoever makes them keeps
+/// them from build to build.
+pub fn Menu.picker(mut m: Menu, key: draw.marks.Key, picker: Picker, entries: [Entry]) -> draw.marks.Key needs { draw.text.Measure } {
+    let (search, list) = (search_key(key), rows_key(key))
+    let row_height = m.kit.menu.picker_row_height
+    let page = (picker.most_height / row_height).floor().max(1.0).to_u64()
+    let list_height = picker.most_height.min(page.to_f32() * row_height)
+    let held = m.b.pickers.find_index { own => own.key == key }
+    let p = held ?? m.b.pickers.len()
+    // One that comes back into a menu which showed something else meanwhile begins anew.
+    let now = m.b.builds
+    let is_fresh = if held is .None { true } else { m.b.pickers[p].seen + 1 < now }
+    if is_fresh {
+        let own = PickerHeld { key, is_multi: picker.is_multi, order: if picker.head is .Some(head) { head.1.clone() } else { [] }, reveals: !picker.is_multi }
+        if held is .None { m.b.pickers.push(own) } else {
+            m.b.pickers[p] = own
+            if m.b.field_at(search) is .Some(f) { m.b.fields[f].field.set_text("") }
+        }
+        m.b.form.scroll_to(list, 0.0)
+        if picker.wants_keys && !m.is_first { m.b.grabs = .Some(search) }
+    }
+    m.b.pickers[p].seen = now
+    if picker.wants_keys { m.wants_keys(search) }
+    let padding = ui.flex.Edges { left: m.kit.c.picker_search_inset, right: m.kit.c.picker_search_inset, top: m.kit.c.picker_search_inset, bottom: m.kit.c.picker_search_margin_bottom }
+    m.boxed(ui.flex.Style { padding, ..ui.flex.column(0.0) }, { mut m => { let _ = m.search(search, Search { name: picker.find.clone(), placeholder: picker.find.clone(), is_plain: true }) } })
+    let query = m.text_in(search)
+    if query != m.b.pickers[p].query {
+        m.b.pickers[p].query = query.clone()
+        m.b.pickers[p].reveals = false
+        m.b.form.scroll_to(list, 0.0)
+    }
+    let is_searching = !game.text.trim(query).is_empty()
+    let (listed, lead) = listed_entries(entries, query, m.b.pickers[p].order)
+    let count = listed.len() - lead
+    if m.b.pickers[p].reveals && !is_searching && count > 0 {
+        m.b.pickers[p].reveals = false
+        let chosen = listed.find_index { i => entries[i].is_chosen }
+        if chosen is .Some(at) { m.b.form.scroll_to(list, at.saturating_sub(lead).saturating_sub((page - 1) / 2).to_f32() * row_height) }
+    }
+    m.b.pickers[p].is_multi = picker.is_multi
+    m.b.pickers[p].rows = [PickRow { key: key.child(entries[i].key), entry: entries[i].key.clone() } for i in listed]
+    m.b.pickers[p].lead = lead
+    m.b.pickers[p].sole = is_searching && listed.len() == 1
+    m.b.pickers[p].page = page
+    m.b.pickers[p].row_height = row_height
+    m.b.pickers[p].list_height = list_height
+    m.b.pickers[p].failure = .None
+    let at = p.to_u32()
+    let is_empty = listed.is_empty()
+
+    // The line above the list: how many are found, or its name, and how many are chosen.
+    let results: Option<u64> = if is_searching && count > 0 { .Some(count) } else { .None }
+    let chosen_count: u64 = if picker.head is .Some(head) { head.1.len() } else { 0 }
+    if (is_empty || picker.loading is .Some(_)) && chosen_count > 0 { m.picker_head(key, at, picker, results, lead) }
+    if !picker.is_multi && !picker.gone.is_empty() { m.picker_gone(key, picker.gone) }
+    if picker.failed is .Some(failed) {
+        let shown = ui.controls.failure(failed.0, if picker.can_retry { app.bars.TRY_AGAIN } else { "" }, failed.1)
+        m.status_as(key.child("error"), shown, false, .Retry(at), .Detail(at))
+        m.b.pickers[p].failure = .Some(shown)
+    }
+    if picker.loading is .Some(loading) { m.picker_note(key, ui.controls.Status { tone: .Busy, title: loading.clone() }) } else if is_empty && picker.failed is .None { m.picker_note(key, ui.controls.Status { tone: .Quiet, title: if is_searching { picker.no_match.clone() } else { picker.empty.clone() } }) } else if !is_empty {
+        m.boxed(ui.flex.Style { max_width: .Px(m.kit.c.country_menu_width), ..ui.flex.column(0.0) }) { mut m =>
+            for i in 0..lead {
+                m.picker_row(at, i, entries[listed[i]])
+                if entries[listed[i]].is_ruled { m.separator() }
+            }
+            if lead > 0 && count > 0 && !entries[listed[lead - 1]].is_ruled { m.separator() }
+            if count > 0 { m.picker_head(key, at, picker, results, lead) }
+            m.list(list, count, row_height, list_height, { mut m, i => m.picker_row(at, i + lead, entries[listed[i + lead]]) })
+        }
+    }
+    if picker.is_multi && !picker.gone.is_empty() { m.picker_gone(key, picker.gone) }
+    key
+}
+priv fn chosen_words(count: u64) -> str { "$count Chosen" }
+fn Menu.picker_head(mut m: Menu, key: draw.marks.Key, at: u32, picker: Picker, results: Option<u64>, lead: u64) needs { draw.text.Measure } {
+    let .Some(head) = picker.head else { return }
+    let title: str = if results is .Some(n) { if n == 1 { "1 Result" } else { "$n Results" } } else { head.0.clone() }
+    let count = head.1.len()
+    let size = draw.controls.IconButtonSize { hit: m.kit.c.picker_remove_size, glyph: m.kit.c.popover_small_icon_size }
+    m.boxed(ui.flex.Style { min_height: .Px(size.hit), padding: ui.flex.sides(m.kit.c.picker_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.menu_item_gap) }) { mut m =>
+        m.label(title, m.kit.c.group_font, m.kit.c.group_ink)
+        if count > 0 {
+            m.text(chosen_words(count), .LabelStrong, m.kit.c.shell_tint_ink)
+            if picker.is_multi && lead == 0 { let _ = m.icon_button_as(key.child("clear selection"), IconButton { icon: .Close, label: CLEAR_COUNTRIES.clone(), size: .Some(size) }, .Unpick(at)) }
+        }
+    }
+}
+fn Menu.picker_gone(mut m: Menu, key: draw.marks.Key, gone: Vec<str>) needs { draw.text.Measure } {
+    let names = std.text.join(app.bars.shown_names(gone, m.kit.c.recording_details_names_count.to_u64()), ", ")
+    m.status(key.child("gone"), ui.controls.Status { tone: .Warning, title: PICKED_NOT_AT_THIS_DATE.clone(), quantity: .Some(chosen_words(gone.len())), reason: .Some(names) }, false)
+}
+fn Menu.picker_note(mut m: Menu, key: draw.marks.Key, status: ui.controls.Status) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.picker_row_pad_x, m.kit.c.picker_empty_pad_y), justify: .Middle, ..ui.flex.row(0.0) }, { mut m => m.status(key.child("empty"), status, false) })
+}
+/// A flag in the box of flags, any other picture as large as it can be in it.
+fn Menu.choice_art(mut m: Menu, art: value.Art, width: f32, height: f32) { if art.is_flag() || art.why_missing() is .Some(_) { m.flag(art, width, height) } else { m.inline_art(art, width, width.min(m.kit.menu.picker_row_height)) } }
+fn Menu.picker_row(mut m: Menu, picker: u32, at: u64, entry: Entry) needs { draw.text.Measure } {
+    let p = picker.to_u64()
+    let (key, is_lit) = (m.b.pickers[p].rows[at].key, m.b.pickers[p].sole)
+    // Up and Down belong to the picker while one of its rows has the keyboard.
+    let sense = ui.route.Sense { keeps: ui.route.Keeps { down: true }, ..ui.route.Sense.CLICK }
+    let unmet = m.entry_row(key, entry, is_lit, sense, .Pick { picker, at })
+    if unmet is .Some(own) { m.b.pickers[p].unmet.push(own.clone()) }
+}
+/// A row like those of a picker that stands by itself, for a few things that need no search. `is_lit`: what belongs to it is open below.
+fn Menu.entry(mut m: Menu, key: draw.marks.Key, entry: Entry, is_lit: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let _ = m.entry_row(key, entry, is_lit, ui.route.Sense.CLICK, .Press)
+    key
+}
+/// Answers the name in it that nobody knows, and why.
+fn Menu.entry_row(mut m: Menu, key: draw.marks.Key, entry: Entry, is_lit: bool, sense: ui.route.Sense, does: Does) -> Option<(str, str)> needs { draw.text.Measure } {
+    let unmet: Option<(str, str)> = .None
+    let (pad, height) = (m.kit.c.picker_row_pad_x, m.kit.menu.picker_row_height)
+    let base = ui.flex.row(m.kit.c.picker_row_gap)
+    let style = if entry.note is .Some(_) { ui.flex.Style { min_height: .Px(height), padding: ui.flex.sides(pad, m.kit.menu.pad_y), ..base } } else { ui.flex.Style { height: .Px(height), padding: ui.flex.sides(pad, 0.0), ..base } }
+    let node = m.open_hit(key, .Face(.Row { is_chosen: entry.is_chosen, is_danger: false }), is_lit, true, sense, style)
+    let role = draw.controls.row_font(entry.is_chosen)
+    let ink = m.kit.c.row_ink
+    if entry.art is .Some(art) { m.choice_art(art, m.kit.c.picker_row_flag_width, m.kit.c.picker_row_flag_height) } else if entry.icon is .Some(icon) {
+        let colour = if entry.is_chosen { plain(m.kit.c.shell_tint_ink) } else if is_lit { plain(m.kit.c.overlay_ink) } else { lit_by(m.kit.c.overlay_quiet_ink, m.kit.c.overlay_ink) }
+        m.boxed(centred(ui.flex.fixed(m.kit.c.picker_row_flag_width, m.kit.c.picker_row_flag_height)), { mut m => m.icon_as(icon, m.kit.c.picker_icon_size, colour, false) })
+    }
+    if entry.name is .Some(name) {
+        if entry.missing is .Some(why) {
+            unmet = .Some(("Choice Names", why.clone()))
+            m.label_as(name, role, plain(ink), true)
+        } else if entry.note is .Some(note) {
+            m.boxed(grow(ui.flex.column(0.0))) { mut m =>
+                m.label(name, role, ink)
+                m.label(note, .Label, m.kit.c.overlay_quiet_ink)
+            }
+        } else { m.label(name, role, ink) }
+        if entry.tag is .Some(tag) { m.text(tag, .LabelStrong, if entry.is_chosen { m.kit.c.shell_tint_ink } else { m.kit.c.overlay_quiet_ink }) }
+    } else {
+        if entry.missing is .Some(why) { unmet = .Some(("Country Names", why.clone())) }
+        m.label(entry.tag ?? entry.key.clone(), .BodyStrong, ink)
+    }
+    if entry.swatch is .Some(paint) {
+        let size = m.kit.c.picker_icon_size
+        m.add(ui.flex.fixed(size, size), .Swatch { sample: .Paint(paint, .Solid), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) })
+    }
+    if entry.ordinal is .Some(place) { m.text("$place", .LabelStrong, m.kit.c.shell_tint_ink) }
+    m.check(entry.is_chosen)
+    m.close_hit()
+    let said = ui.spoken.pressed(entry.said, entry.is_chosen, .Open)
+    if entry.ordinal is .Some(place) { said.value = .Some("$place") }
+    let _ = m.done(key, node, does, true, said, .None, true)
+    unmet
+}
+
+/// One of those that are chosen, in the list below a picker for several. Without a `name` its key stands there. `detail`: a word at its end.
+struct ChosenItem { key: str, name: Option<str>, detail: Option<str> = .None, art: Option<value.Art> = .None }
+/// The cross of an item, heard as `Heard.Pressed`.
+fn removed_key(list: draw.marks.Key, item: str) -> draw.marks.Key { list.child(("remove", item.clone())) }
+/// What is chosen, each with a cross that takes it away. Only those in sight are built.
+fn Menu.chosen_list(mut m: Menu, key: draw.marks.Key, chosen: [ChosenItem]) needs { draw.text.Measure } {
+    if chosen.is_empty() { return }
+    let height = m.kit.c.picker_chosen_row_height
+    let most = (m.kit.c.picker_follow_list_max_height / height).floor().max(1.0) * height
+    let size = draw.controls.IconButtonSize { hit: m.kit.c.picker_remove_size, glyph: m.kit.c.popover_small_icon_size }
+    m.list(key, chosen.len(), height, most, { mut m, at =>
+        let item: view ChosenItem = chosen[at]
+        let shown: str = item.name.clone() ?? item.key.clone()
+        m.boxed(ui.flex.Style { height: .Px(height), padding: ui.flex.sides(m.kit.c.picker_chosen_pad_x, 0.0), ..ui.flex.row(m.kit.c.picker_chosen_gap) }) { mut m =>
+            if item.art is .Some(art) { m.choice_art(art, m.kit.c.picker_chosen_flag_width, m.kit.c.picker_chosen_flag_height) }
+            m.label(shown, .Body, m.kit.c.row_ink)
+            if item.detail is .Some(detail) { m.text(detail, .LabelStrong, m.kit.c.overlay_quiet_ink) }
+            let _ = m.icon_button(removed_key(key, item.key), IconButton { icon: .Close, label: "Remove $shown", size: .Some(size) })
+        }
+    })
+}
+
+// What is done in one.
+
+fn Surfaces.pick(mut s: Surfaces, i: u64, p: u64, at: u64) {
+    if at >= s.all[i].body.pickers[p].rows.len() { return }
+    let entry = s.all[i].body.pickers[p].rows[at].entry.clone()
+    if entry == NOTHING { return s.pick_nothing(i, p) }
+    let (surface, key) = (s.all[i].key, s.all[i].body.pickers[p].key)
+    s.push(surface, .Picked { key, what: .Choose(entry) })
+}
+fn Surfaces.pick_nothing(mut s: Surfaces, i: u64, p: u64) {
+    let (surface, key) = (s.all[i].key, s.all[i].body.pickers[p].key)
+    s.push(surface, .Picked { key, what: .Nothing })
+    if !s.all[i].body.pickers[p].is_multi { return }
+    // Those that were chosen don't stand above the others any more.
+    s.all[i].body.pickers[p].order.clear()
+    s.all[i].body.form.scroll_to(rows_key(key), 0.0)
+    s.all[i].body.revision += 1
+    s.wants = .Some(search_key(key))
+}
+fn Surfaces.pick_details(mut s: Surfaces, i: u64, p: u64) {
+    let (surface, key) = (s.all[i].key, s.all[i].body.pickers[p].key)
+    if s.all[i].body.pickers[p].failure is .Some(status) { if app.bars.FailureDetail.of(status) is .Some(detail) { s.push(surface, .Picked { key, what: .Details(detail) }) } }
+}
+/// A key in the search or on a row of a picker. The rows go around, whole pages stop at the ends.
+fn Surfaces.picker_key(mut s: Surfaces, i: u64, to: draw.marks.Key, key: window.input.Key) {
+    for p in 0..s.all[i].body.pickers.len() {
+        let own = s.all[i].body.pickers[p].key
+        let count = s.all[i].body.pickers[p].rows.len()
+        if to == search_key(own) {
+            if key is .Down && count > 0 { s.go_to_row(i, p, 0) }
+            if key is .Enter {
+                let is_sole = s.all[i].body.pickers[p].sole
+                if is_sole { s.pick(i, p, 0) }
+                if !is_sole || s.all[i].body.pickers[p].is_multi { s.wants = .Some(to) }
+            }
+            return
+        }
+        let now = s.all[i].body.pickers[p].rows.find_index { row => row.key == to }
+        if now is .None { continue }
+        if move_index(key, now, count, s.all[i].body.pickers[p].page) is .Some(next) { s.go_to_row(i, p, next) }
+        return
+    }
+}
+/// Gives a row the keyboard, and scrolls to it if it has to.
+fn Surfaces.go_to_row(mut s: Surfaces, i: u64, p: u64, at: u64) {
+    let own: view PickerHeld = s.all[i].body.pickers[p]
+    let (list, row, lead, view, height) = (rows_key(own.key), own.rows[at].key, own.lead, own.list_height, own.row_height)
+    if at >= lead {
+        let top = s.all[i].body.form.scroll_state(list).0
+        let to = reveal_scroll(at - lead, top, view, height)
+        if to != top { s.all[i].body.form.scroll_to(list, to) }
+    }
+    s.wants = .Some(row)
+}

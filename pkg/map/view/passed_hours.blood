@@ -1,0 +1,98 @@
+/// Hours that playing passes over. While the campaign plays faster than an hour a picture, no picture shows most hours, but what the game writes over the
+/// map in them is to rise all the same (Rust: the updates that `animated_map_text` gets of every hour).
+namespace map.view
+
+/// The columns and layers of such an hour: the texts and what they need, nothing else. Made when the first hour is passed over.
+struct PassedHours {
+    columns: Vec<map.hour.HourColumns> = []
+    layers: map.layers.run.Layers
+    /// The one cell that says whether anything happened, and the columns of the layers.
+    events: map.hour.Chosen
+    chosen: map.hour.Chosen
+    /// What the layers were chosen for. One, or none.
+    asked: Vec<map.layers.run.MapOptions> = []
+    impacts: Vec<map.models.Impact> = []
+}
+
+fn PassedHours.new() -> PassedHours { PassedHours { layers: map.layers.run.Layers.nothing(), events: map.hour.Chosen.nothing(), chosen: map.hour.Chosen.nothing() } }
+
+/// Whether hours lie between two pictures whose texts are to rise too: never in a drag, nor behind a jump.
+fn passes_over(before: Option<ShownHour>, now: ShownHour, how: Went, jumps: bool) -> bool {
+    if jumps || how == .Anew { return false }
+    if before is .Some(last) { now.hour > last.hour + 1 } else { false }
+}
+
+/// What one passed hour writes over the map, or why nobody knows.
+struct PassedTold { at: record.file.RunHour, text: Result<map.names.MapText, str> }
+/// What the hours behind `from_` and before `until` write. Whoever works out an hour beside the pictures brings those that no picture shows along (`NextHour.work`).
+struct PassedRun { from_: i32, until: i32, told: Vec<PassedTold> }
+
+/// Goes through the hours behind `from_` and before `until`. An hour without an event costs a look at one cell, one with some a small layer: 0.1 ms.
+fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, from_: i32, until: i32) -> PassedRun needs { SlotWork } {
+    let told: Vec<PassedTold> = []
+    let held: view Held = source.held
+    own.choose(held.history, ask)
+    let hour = from_ + 1
+    while hour < until {
+        let now = hour
+        hour += 1
+        let moment = try map.hour.Moment.of(source.line, now)
+        let .Ok(at) = moment else { continue }
+        if !show(source, at, own.events, mut own.columns[0]) {
+            told.push(PassedTold { at: at.at, text: .Err(STILL_READ.clone()) })
+            continue
+        }
+        let found = try map.names.has_events(own.columns[0].look(held.history))
+        if found != .Ok(true) { continue }
+        if !show(source, at, own.chosen, mut own.columns[0]) {
+            told.push(PassedTold { at: at.at, text: .Err(STILL_READ.clone()) })
+            continue
+        }
+        own.layers.build(map.layers.run.Scene { hour: own.columns[0].look(held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground }, .Every)
+        let .Some(slot) = own.layers.slot(.MapText) else { continue }
+        told.push(PassedTold { at: at.at, text: if slot.fault is .Some(refused) { .Err(refused.why.clone()) } else { .Ok(slot.out.map_text[0].clone()) } })
+    }
+    PassedRun { from_, until, told }
+}
+priv const STILL_READ: str = "The recording is still being read"
+
+/// Hands the texts on. What comes down in those hours goes to the table.
+fn PassedHours.tell(mut own: PassedHours, run: PassedRun, world: map.world.World, sight: Sight, mut texts: map.names.FloatingTexts, mut table: map.models.TableShown, time: f32) {
+    let (parts, basis): (view map.world.Parts, view map.world.Basis) = (world.parts, world.basis())
+    if parts.letters.is_empty() || parts.sprites.is_empty() { return }
+    for one in run.told {
+        match one.text {
+            .Err(why) => { let _ = texts.miss(one.at, false, why) }
+            .Ok(text) => {
+                // What cannot be shown is counted by the texts themselves.
+                let _ = try texts.receive(text, map.names.TextsGiven { world, at: one.at, jumped: false }, { province => sight.shows(basis, province) }, mut own.impacts)
+                if !parts.table.is_empty() { table.strikes.explode(parts.table[0], own.impacts, time) }
+            }
+        }
+    }
+}
+
+/// Reads the columns of a passed hour. While the recording is still being read only the memory is asked: no picture waits for the file.
+priv fn show(source: Source, at: map.hour.Moment, chosen: map.hour.Chosen, mut out: map.hour.HourColumns) -> bool needs { SlotWork } {
+    if !source.held.awaits_columns() {
+        map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut out)
+        return true
+    }
+    out.begin(at)
+    source.held.history.at(chosen, mut out)
+    out.has(chosen)
+}
+
+priv fn PassedHours.choose(mut own: PassedHours, history: map.hour.History, ask: HourAsk) {
+    if own.asked.len() == 1 && own.asked[0] == ask.options { return }
+    own.asked = [ask.options.to_owned()]
+    let set = map.layers.run.LayerSet.only(.MapText, ask.options, ask.camera, ask.world.basis().limits)
+    let events = map.hour.Wanted.nothing()
+    map.names.events_wanted(mut events)
+    let wanted = set.wanted(.Every)
+    wanted.add_all(events)
+    own.columns = [map.hour.HourColumns.of(history, wanted)]
+    own.events = own.columns[0].choose(events)
+    own.chosen = own.columns[0].choose(wanted)
+    own.layers.adopt(set, own.columns[0])
+}

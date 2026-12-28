@@ -1,0 +1,195 @@
+/// Receiver-specific evidence for a game we have never seen. The catalogue
+/// uses the old method numbers as labels only. Every live address comes
+/// from RTTI, a verified call, or a unique function found in this image.
+namespace exe.linux
+
+priv const REGISTRATION: u32 = 0x3613d60
+priv const CONSTRUCTOR: u32 = 0x20dc0e0
+priv const UPDATE: u32 = 0x20f7b80
+priv const SESSION_START: u32 = 0x45b6d20
+priv const BEGIN_SESSION: u32 = 0x2157bb0
+/// The hourly update of 1.20.2.1, as proofs.blood names it.
+priv const UPDATE_LABEL: u32 = 0x20f7c10
+
+priv struct Proofs {
+    methods: Map<u32, u32>
+    names: Map<u32, str>
+    counters: Map<u32, u32>
+    /// Where the program keeps the address of the game's state.
+    root: Option<u32>
+    /// Where a session that begins notes what time it is.
+    session: Option<u32>
+    /// Each DLC still has its own bit in the word of DLC features.
+    has_dlc_bits: bool
+}
+
+priv fn empty_proofs() -> Proofs { Proofs { methods: Map.new(), names: Map.new(), counters: Map.new(), root: .None, session: .None, has_dlc_bits: false } }
+
+priv fn method_at(file: exe.elf.File, owner: str, adjustment: u32, slot: u64) -> Option<u32> {
+    let first = file.table_named(owner)?
+    if adjustment == 0 { return (try file.slot(first.vtable, slot)).ok() }
+    let found: Option<u32> = .None
+    for table in file.tables() {
+        if table.class != first.class || table.offset != adjustment { continue }
+        if found.is_some() { return .None }
+        found = .Some((try file.slot(table.vtable, slot)).ok()?)
+    }
+    found
+}
+
+priv fn target_at(program: exe.program.Program, start: u32, field: u32) -> Option<u32> {
+    if field > std.u32.MAX - start { return .None }
+    (try exe.elf.relative(program, start + field)).ok()
+}
+
+priv fn same_body(program: exe.program.Program, start: u32, len: u32, hash: u64) -> bool {
+    let .Ok((first, end)) = try program.function_at(start) else { return false }
+    first == start && end - first == len && (try code_hash(program, first, end)).ok() == .Some(hash)
+}
+
+/// The normalized code covers the range test, index, dispatch and cases.
+/// Check the actual relative entries too. A changed table can exchange two
+/// load keys without changing a single instruction.
+priv fn same_case(program: exe.program.Program, start: u32, field: u32, index: u32, expected: u32) -> bool {
+    let .Some(table) = target_at(program, start, field) else { return false }
+    let address = table.to_u64() + index.to_u64() * 4
+    if address > std.u32.MAX.to_u64() || !program.is_read_only(address.to_u32(), 4) { return false }
+    let .Ok(delta) = try program.u32_at(address.to_u32()) else { return false }
+    table.to_i64() + delta.to_i32().to_i64() == start.to_i64() + expected.to_i64()
+}
+
+/// Signed and unsigned conversions can have the same normalized wrapper.
+/// Follow its actual call and, for scanf, the actual format string as well.
+priv fn same_format(program: exe.program.Program, start: u32, converter: u32) -> bool {
+    for (id, len, hash, field, size, signature) in PROOF_FORMATS {
+        if id != converter { continue }
+        if !same_body(program, start, len, hash) { return false }
+        if field == 0 { return true }
+        let .Some(leaf) = target_at(program, start, field) else { return false }
+        if !same_body(program, leaf, size, signature) { return false }
+        for (owner, offset, expected) in PROOF_SPECIFIERS {
+            if owner != id { continue }
+            let .Some(text) = target_at(program, leaf, offset) else { return false }
+            let .Ok(actual) = try program.text(text) else { return false }
+            if actual != expected { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn verified_body(file: exe.elf.File, id: u32, start: u32, game: Option<u32>, mut encodings: Map<u32, u32>) -> bool {
+    let program = file.program
+    for (method, owner, adjustment, slot) in PROOF_INHERITED {
+        if method == id && method_at(file, owner, adjustment, slot) != .Some(start) { return false }
+    }
+    for (method, field) in PROOF_ROOTS {
+        if method == id && (game.is_none() || target_at(program, start, field) != game) { return false }
+    }
+    for (owner, field, index, expected) in PROOF_SWITCHES {
+        if owner == id && !same_case(program, start, field, index, expected) { return false }
+    }
+    for (owner, field, converter) in PROOF_ENCODINGS {
+        if owner != id { continue }
+        let .Some(at) = target_at(program, start, field) else { return false }
+        if encodings.lookup(at) is .Some(known) {
+            if known != converter { return false }
+        } else {
+            if !same_format(program, at, converter) { return false }
+            encodings.insert(at, converter)
+        }
+    }
+    true
+}
+
+priv fn reader_proofs(file: exe.elf.File, finder: Finder) -> Proofs {
+    let proofs = empty_proofs()
+    if finder.layout.is_some() { return proofs }
+    let program = file.program
+    if find_code(finder, program, REGISTRATION) is .Ok(registration) {
+        proofs.names = (try exe.keywords.native_spellings(program, registration.at)).ok() ?? Map.new()
+    }
+    if find_data(finder, program, 0x45b6a70) is .Ok(root) { proofs.root = .Some(root.at) }
+    if find_data(finder, program, DLC_WORD) is .Ok(word) { proofs.has_dlc_bits = keeps_dlc_bits(program, word.at) }
+    let encodings: Map<u32, u32> = Map.new()
+    for (id, owner, adjustment, slot, parent, field, len, hash) in PROOF_METHODS {
+        let start: u32 = 0
+        if !owner.is_empty() {
+            let .Some(method) = method_at(file, owner, adjustment, slot) else { continue }
+            start = method
+        } else if parent != 0 {
+            let .Some(caller) = proofs.methods.lookup(parent) else { continue }
+            let .Some(target) = target_at(program, caller, field) else { continue }
+            start = target
+        } else {
+            let .Some(starts) = finder.starts.get_view((len, hash)) else { continue }
+            if starts.len() != 1 { continue }
+            start = starts[0]
+        }
+        if same_body(program, start, len, hash) && verified_body(file, id, start, proofs.root, mut encodings) { proofs.methods.insert(id, start) }
+    }
+    // Every additional route into a shared helper must agree with the first.
+    for (caller, field, callee) in PROOF_CALLS {
+        let .Some(start) = proofs.methods.lookup(caller) else { continue }
+        if target_at(program, start, field) != proofs.methods.lookup(callee) { let _ = proofs.methods.remove(caller) }
+    }
+    let begins = proofs.methods.remove(BEGIN_SESSION)
+    if begins.is_none() && called_place(program, proofs, BEGIN_SESSION) is .Ok(place) { begins = .Some(place.at) }
+    if begins is .Some(start) {
+        proofs.session = load_signal(deeds_of(program, start, UNKNOWN, proofs.root))
+        if proofs.session.is_some() { proofs.methods.insert(BEGIN_SESSION, start) }
+    }
+    for (data, token, name) in PROOF_COUNTERS {
+        if token != 0 && proofs.names.lookup(token) != .Some(name.clone()) { continue }
+        if counter_address(program, proofs, data) is .Some(at) { proofs.counters.insert(data, at) }
+    }
+    proofs
+}
+
+priv fn counter_width(data: u32) -> u64 { if data == SESSION_START { 8 } else { 4 } }
+
+/// The getter or direct load in the save path, the setter reached by
+/// that key, and the typed allocator must all name exactly the same word.
+priv fn counter_address(program: exe.program.Program, proofs: Proofs, data: u32) -> Option<u32> {
+    // The load signal is written once, by the code that `session` was read from. A known reader of it may contradict that.
+    let found: Option<u32> = if data == SESSION_START { .Some(proofs.session?) } else { .None }
+    for (word, id, field) in PROOF_DATA {
+        if word != data { continue }
+        if data == SESSION_START && !proofs.methods.contains(id) { continue }
+        let at = target_at(program, proofs.methods.lookup(id)?, field)?
+        if found.is_some() && found != .Some(at) { return .None }
+        found = .Some(at)
+    }
+    let address = found?
+    let width = counter_width(data)
+    if address.to_u64() % width != 0 || !program.is_writable_virtual(address, width) { return .None }
+    .Some(address)
+}
+
+priv fn counter_place(proofs: Proofs, native: u32) -> Result<Found, exe.sites.Missing> {
+    let .Some(at) = proofs.counters.lookup(native) else { return .Err(.Changed) }
+    for other in proofs.counters.keys_view() {
+        if native == other { continue }
+        let .Some(address) = proofs.counters.lookup(other) else { continue }
+        if at.to_u64() < address.to_u64() + counter_width(other) && address.to_u64() < at.to_u64() + counter_width(native) {
+            return .Err(.Ambiguous)
+        }
+    }
+    .Ok(Found { at, start: 0, end: 0 })
+}
+
+priv fn site_place(finder: Finder, file: exe.elf.File, proofs: Proofs, kind: Kind, native: u32) -> Result<Found, exe.sites.Missing> {
+    let program = file.program
+    if kind == .Data {
+        if finder.layout.is_none() {
+            for (word, _, _) in PROOF_COUNTERS { if word == native { return counter_place(proofs, native) } }
+        }
+        return find_data(finder, program, native)
+    }
+    let normal = find_code(finder, program, native)
+    if finder.layout.is_none() && normal is .Err(.Changed) {
+        if native == CONSTRUCTOR { return constructor_place(file) }
+        if native == UPDATE { return update_place(program, proofs) }
+    }
+    normal
+}

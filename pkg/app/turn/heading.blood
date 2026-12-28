@@ -1,0 +1,197 @@
+/// What the header and the menus say of the campaign that is shown: the country, the list of all countries, what it was recorded with. Worked out when the campaign, its names or the state are
+/// others, or the hour leaves those in which nothing of it changes; else a turn costs some comparisons.
+namespace app.turn
+
+/// Step 5, first of all: everything that follows from the state and the hour and that more than one owner is told.
+fn App.follow_head(mut a: App) needs { Drawing } {
+    let role = a.state.campaigns().shown_role()
+    let place: Option<u64> = if role is .Some(own) { a.place_of(own) } else { .None }
+    let hour: i32 = if a.state.sample() is .Some(sample) { sample.hour() } else { 0 }
+    let edition: u64 = if place is .Some(at) { a.own.held[at].edition } else { 0 }
+    if a.head.role != role || a.head.edition != edition || !a.head.held.holds(hour) {
+        a.head.role = role
+        a.head.edition = edition
+        a.read_countries(place, hour)
+        a.head.at = .None
+    }
+    // Hundreds of texts for menus that are closed nearly always.
+    let wants_choices = !a.head.has_choices && (a.ui.surfaces.is_any_open(.None) || a.state.location() is .Settings(_))
+    if wants_choices { a.make_choices() }
+    if a.head.at == .Some(a.state.changes()) { return }
+    a.head.at = .Some(a.state.changes())
+    a.choose_country(place, hour)
+    a.tell_recorded(place)
+}
+priv fn App.read_countries(mut a: App, place: Option<u64>, hour: i32) {
+    // While there are none this is asked in every turn, and nothing is another then.
+    if !a.head.countries.is_empty() { a.head.stamp += 1 }
+    a.head.countries = []
+    a.head.held = record.hour.Held.NEVER
+    a.head.has_choices = false
+    a.head.choices = []
+    a.head.entries = []
+    a.head.coloured = []
+    a.head.flags = []
+    a.head.flags_version = 0
+    let .Some(at) = place else { return }
+    let .Some(listed) = a.list_at(at, hour) else { return }
+    // Which of them the user has chosen as the flag of a recording is asked of this list, by the tag.
+    for country in listed.countries { if country.art is .Some(art) { a.head.flags.push(app.bars.Flag { tag: country.tag.clone(), art: art.clone() }) } }
+    a.head.flags_version = version_of(a.head.flags)
+    a.head.countries = listed.countries
+    a.head.held = listed.held
+    a.head.stamp += 1
+}
+fn version_of(flags: [app.bars.Flag]) -> u64 {
+    let d = draw.marks.Digest.new()
+    for flag in flags {
+        d.text(flag.tag)
+        d.text(flag.art)
+    }
+    d.stamp().bits
+}
+/// Of the history that is shown of a campaign.
+priv fn App.list_at(a: App, at: u64, hour: i32) -> Option<dash.countries.Listed> { a.own.held[at].list_at(a.id_shown(at)?, hour) }
+priv fn App.has_list(a: App, at: u64) -> bool { if a.id_shown(at) is .Some(id) { a.own.held[at].has_list(id) } else { false } }
+priv fn App.id_shown(a: App, at: u64) -> Option<u64> { .Some(a.own.held[at].campaign.lines[a.line_shown(at)?].id) }
+priv fn App.make_choices(mut a: App) {
+    a.head.has_choices = true
+    for country in a.head.countries {
+        let entry = app.menus.Entry.country(country.tag, country.display_name(), country.label(), country.name_missing, country.art, false)
+        a.head.coloured.push(app.pages.ColouredCountry { entry: entry.clone(), title: country.title(), holder: country.holder_key(), colour: if country.colour is .Some(own) { .Some(draw.style.Srgb8 { r: own[0], g: own[1], b: own[2] }) } else { .None } })
+        if country.is_selectable { a.head.choices.push(app.bars.CountryChoice { slot: country.slot, entry: entry.clone() }) }
+        a.head.entries.push(entry)
+    }
+}
+/// The country in the header: the one that was picked, even when nobody holds its slot any more, else the player's.
+priv fn App.choose_country(mut a: App, place: Option<u64>, hour: i32) {
+    a.head.country = []
+    a.head.failed = .None
+    a.head.is_pending = false
+    let (.Some(role), .Some(shown)) = (a.state.campaigns().shown_role(), a.state.campaigns().shown()) else { return }
+    let is_choosing = a.state.is_choosing_header(role)
+    let is_read = place is .Some(at) && a.has_list(at)
+    a.head.failed = if place is .Some(at) { a.why_no_countries(at) } else { .None }
+    a.head.is_pending = !is_read && a.head.failed is .None || is_choosing
+    let followed = a.state.followed(role)
+    if is_choosing && a.state.header(role) is .Some(header) { followed = header.asked() }
+    let found: Option<dash.countries.Country> = .None
+    let is_gone = false
+    match followed {
+        .Country(pick) => {
+            found = a.at_slot(pick.slot)
+            if found is .Some(country) && bare(country.tag) != bare(pick.tag) { found = .None }
+            if found is .None { found = .Some(dash.countries.Country { tag: pick.tag.clone(), slot: pick.slot }) }
+        }
+        .Gone(pick) => {
+            is_gone = true
+            found = .Some(dash.countries.Country { tag: pick.tag.clone(), slot: pick.slot })
+        }
+        .Player => if shown.branch.player_slot is .Some(slot) { found = a.at_slot(slot) }
+    }
+    let _ = hour
+    let .Some(country) = found else { return }
+    let no_art = if country.art is .Some(_) { "" } else { a.own.art.trouble() ?? value.missing.NOT_RECORDED.clone() }
+    a.head.country = [app.bars.HeadCountry { tag: country.tag.clone(), title: country.title(), label: country.label(), art: country.art.clone(), no_art, is_gone, slot: .Some(country.slot) }]
+}
+priv fn App.at_slot(a: App, slot: u32) -> Option<dash.countries.Country> {
+    if place_of_slot(a.head.countries, slot) is .Some(i) { .Some(a.head.countries[i].clone()) } else { .None }
+}
+/// Apart: the compiler takes a closure in a function with the whole app for one that keeps something.
+priv fn place_of_slot(countries: [dash.countries.Country], slot: u32) -> Option<u64> { countries.find_index({ country => country.slot == slot }) }
+/// `GER#5` without the slot: a tag that two countries share says whose it is.
+fn bare(tag: str) -> str {
+    let end: Option<u64> = try tag.find("#")
+    if end is .Some(at) { "${tag[..at]}" } else { tag.clone() }
+}
+/// Why nobody can say which countries there are.
+fn App.why_no_countries(a: App, at: u64) -> Option<str> {
+    if a.has_list(at) { return .None }
+    if a.own.held[at].no_content is .Some(why) { return .Some(dash.countries.unread(why)) }
+    let line = a.line_shown(at)?
+    let why = a.own.held[at].campaign.of_line(line).tenures.refused()?
+    .Some(dash.countries.unread(why))
+}
+/// What it was recorded with, for the page about it, and what it does not hold.
+priv fn App.tell_recorded(mut a: App, place: Option<u64>) {
+    a.head.recorded = []
+    let .Some(at) = place else { return }
+    let .Some(own) = a.own.held[at].campaign.recorded_with(a.own.held[at].told) else { return }
+    a.head.recorded = [app.bars.Recorded { game_version: own.game_version.clone(), format: .Some(own.format), recorder: own.recorder.clone(), mods: own.mods.clone(), dlc: own.dlc.clone(), histories: own.histories, unheld: a.own.held[at].unheld.groups().to_vec() }]
+}
+
+/// Everything else that only the state decides, worked out when it is another one: which rows are on lists of other widgets, which windows are offered, what the shortcuts are called, which files
+/// are being brought up to date.
+fn App.follow_state(mut a: App) needs { Drawing } {
+    let place: Option<u64> = if a.state.campaigns().shown_role() is .Some(role) { a.place_of(role) } else { .None }
+    // An opening says nothing about how far it is: H1 has no such number.
+    if a.said.upgrades.len() != a.own.opening.len() || !a.own.opening.is_empty() {
+        let upgrades: Vec<app.bars.Upgrading> = []
+        for under in a.own.opening { if under.is_follow { upgrades.push(app.bars.Upgrading { role: under.role }) } }
+        a.said.upgrades = upgrades
+    }
+    a.follow_choosable()
+    if a.said.at == .Some(a.state.changes()) { return }
+    a.said.at = .Some(a.state.changes())
+    let around = widget.family.Around { withheld: app.details.withheld(place is .Some(_)) }
+    for placement in a.state.pages().placements() { collect_rows(placement, mut around.collected) }
+    if around != a.said.around { a.said.around = around }
+    let keys = dash.page.ExpandKeys { expand: chord_text(settings.keys.expand_key(a.state.keymap(), false)), restore: chord_text(settings.keys.expand_key(a.state.keymap(), true)) }
+    a.said.expand_keys = keys
+    a.follow_presets(place)
+}
+/// The rows that a widget shows because the user has collected them.
+priv fn collect_rows(placement: settings.pages.Placement, mut out: Vec<str>) {
+    placement.options.for_each({ option, held => if held is .Rows(rows) { for key in rows { out.push(widget.family.collected_key(placement.view.kind, option, key)) } } })
+}
+priv fn chord_text(chord: Option<settings.keys.Chord>) -> Option<str> { if chord is .Some(own) { .Some(own.text()) } else { .None } }
+
+/// The countries for the open menu of a widget that reads another campaign or stands at an hour of its own: those of its hour, called as they were called then. With no such menu a turn costs a
+/// comparison, else some; the list is made anew only when the hour leaves those in which it stays the same.
+priv fn App.follow_choosable(mut a: App) {
+    let .Some((placement, role, hour)) = chooser_at(a.state) else {
+        if !a.said.choosable.is_empty() { a.said.choosable = [] }
+        return
+    }
+    let changes = a.state.changes()
+    if a.said.choosable.any({ own => own.placement == placement && own.role == role && own.changes == changes && own.held.holds(hour) }) { return }
+    let made = Choosable { placement, role, hour, countries: [], shown: .None, is_pending: true, failed: .None, changes }
+    if a.place_of(role) is .Some(at) {
+        made.failed = a.why_no_countries(at)
+        if a.list_at(at, hour) is .Some(listed) {
+            let slot: Option<u32> = if a.state.followed(role).selection() is .Some(pick) { .Some(pick.slot) } else if a.state.campaigns().shown_in(role) is .Some(shown) { shown.branch.player_slot } else { .None }
+            if slot is .Some(own) { if place_of_slot(listed.countries, own) is .Some(i) { made.shown = .Some(listed.countries[i].tag.clone()) } }
+            made.held = listed.held
+            made.countries = listed.countries
+            made.is_pending = false
+        }
+        if made.failed is .Some(_) { made.is_pending = false }
+    }
+    a.said.choosable = [made]
+}
+/// The widget whose menu of countries is open, the campaign that it reads and its hour there. Nothing when it reads what the header stands for.
+fn chooser_at(state: settings.app.App) -> Option<(settings.pages.PlacementId, settings.campaigns.Role, i32)> {
+    let .Open { placement, popover } = state.frames().state() else { return .None }
+    if !(popover is .Countries) { return .None }
+    let own = state.pages().placement(placement)?
+    let now: i32 = if state.sample() is .Some(sample) { sample.hour() } else { 0 }
+    let role = state.role_for(own.reads)
+    let read = state.read_by(own.reads)
+    let hour: i32 = if read is .Some(there) { dash.groups.shown_hour(own.time, there.1 ?? now, there.0.extent) } else { 0 }
+    if state.campaigns().shown_role() == .Some(role) && hour == now { .None } else { .Some((placement, role, hour)) }
+}
+/// The recording's own presets for the timeline of ideas, one for each category that its files name. Only while a page is laid out, for the list of widgets.
+priv fn App.follow_presets(mut a: App, place: Option<u64>) needs { Drawing } {
+    if !is_arranging(a.state) { return }
+    let .Some(at) = place else { return }
+    if !a.is_named(at) { return }
+    let .Some(line) = a.line_shown(at) else { return }
+    let key = a.own.held[at].edition
+    if a.own.held[at].presets_of == .Some(key) { return }
+    a.own.held[at].presets_of = .Some(key)
+    let made = presets_of(a.own.held[at], line, a.state.settings().value().show_hidden)
+    a.state.set_recording_presets(made)
+}
+priv fn presets_of(held: Held, line: u64, shows_hidden: bool) -> Vec<settings.pages.PresetEntry> needs { record.file.Reading, std.tasks.Tasks } {
+    provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], shows_hidden) } { dash.kinds.idea_presets(dash.kinds.idea_categories()) }
+}

@@ -1,0 +1,9 @@
+folders = ["pkg/views/production", "pkg/widget/bars", "pkg/facts/kit"]
+
+
+[[allowed]]
+where = "production.produced-models as Ships Produced, view Mix: which group is opened into its types, the order of types and designs, and the main design of a type (long8, history 7, 60801000)"
+ours = "a group's production cost is added up with its scale: Screen Ships are 68.0 % of 1,205,311 IC, so the group is opened (Screen Ships: Light Hull, Screen Ships: Cruiser)"
+rust = "the digits are added up without their scale, so Screen Ships count as 61.2 % and the group stays shut"
+why = "native-production/src/produced_tree.rs:533, :691 and :720 add `Fixed::units`, and `Fixed::new` takes zeros off the end: 28,599.1525 IC counts a tenth of 28,599.15251. Counted from the app's own `data read production.produced-models` at that hour. A test in pkg/views/production holds it."
+approved = true

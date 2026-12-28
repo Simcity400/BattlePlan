@@ -1,0 +1,21 @@
+{
+ "about": "An open that is refused leaves recording, hour and page as they were",
+ "from": ["agent_contract.rs a_failed_open_leaves_the_recording_hour_and_page_as_they_were"],
+ "recordings": {"first": "two-days", "second": "agent-kept"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(first)", "--hour", "17"]],
+  [["app", "show", "page:overview"]],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "before = it"],
+  [["app", "open", "$(second)", "--branch", "999"], "fails branch.unknown"],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "it == before"],
+  [["app", "open", "$(second)", "--branch", "-1"], "fails branch.unknown"],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "it == before"],
+  [["app", "open", "$(second)", "--hour", "999"], "fails hour.outside"],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "it == before"],
+  [["app", "open", "$(second)", "--join", "7:8"], "fails join.invalid"],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "it == before"],
+  [["app", "open", "$(second)", "--join", "x"], "fails join.invalid"],
+  [["app", "state", "--fields", "recording,playhead,location,page"], "it == before"]
+ ]
+}

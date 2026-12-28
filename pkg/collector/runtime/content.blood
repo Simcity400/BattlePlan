@@ -1,0 +1,38 @@
+/// Whether the game runs with the DLC and mods that the recorder took for granted.
+namespace collector.runtime
+
+/// What the recorder found on the disk before the game was asked. Made once, in `collector.capture.open`, and kept until the game's own lists were read.
+pub struct Expectation { priv expected: collector.workers.content.Expected, priv launcher: record.identity.Roster }
+
+/// Out of `collector.json`. Fails when it can't be understood: then there is no recording.
+pub fn Expectation.of(session: collector.core.Session) -> Expectation fails { collector.core.Failure } { expected_of(session.config)? }
+
+/// The core hands the layers and notes on as they came, for only this folder knows what they mean.
+fn expected_of(config: collector.core.Config) -> Expectation fails { collector.core.Failure } {
+    let layers: Vec<Option<collector.workers.content.MountLayer>> = std.json.decode(std.json.encode(config.mount_layers)) catch { std.json.Bad { .. } => fail not_understood() }
+    let notes: Vec<collector.workers.content.OrderNote> = std.json.decode(std.json.encode(config.content_order_notes)) catch { std.json.Bad { .. } => fail not_understood() }
+    let at: u64 = 0
+    let session = record.records.Session.take(config.session_start, mut at) catch { record.Invalid { why } => fail collector.core.Failure { why: "collector session start invalid: $why" } }
+    if at != config.session_start.len() { fail collector.core.Failure { why: "collector session start invalid: it goes on behind its end" } }
+    Expectation {
+        expected: collector.workers.content.Expected { mounts: config.expected_mounts.clone(), layers, mod_descriptors: config.mod_descriptors.clone(), notes }
+        launcher: session.identity.roster()
+    }
+}
+priv fn not_understood() -> collector.core.Failure { collector.core.Failure { why: "collector JSON config invalid" } }
+
+/// Holds the game's lists against it and writes `content.json`, by which the recorder names the difference. `took` are the ticks that reading the lists cost.
+/// Once a session, behind `reading_is_over` and before the first hour is handed over, for the answer stands in the head of the recording:
+///
+///     let roster = collector.workers.content.Roster.read(.Some(hour))                       // behind the gate
+///     collector.core.reading_is_over()
+///     if !collector.spool.verify(expectation.check(roster, took)) { return .Failed }        // the writer is lost
+///
+/// The answer never ends a recording: `.Unverified` says that nobody knows the files, and the hours are right all the same.
+/// A `content.json` that can't be written is told in `progress` and changes nothing.
+pub fn Expectation.check(expectation: Expectation, roster: collector.workers.content.Roster, took: i64) -> record.identity.Verification needs { collector.core.Core, std.sys.Fs } {
+    let verification = collector.workers.content.verify(roster, expectation.launcher, expectation.expected)
+    let text = collector.workers.content.diagnostics(roster, took, expectation.expected.mounts, verification)
+    if !collector.core.write_content(text) { collector.core.step("content_status_failed: content.json can't be written", .None) }
+    verification
+}

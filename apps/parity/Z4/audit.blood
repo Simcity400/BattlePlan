@@ -1,0 +1,117 @@
+/// A run is addressed by number as well as hour. Two loads can cover the same dates.
+namespace parity_z4
+
+/// The schema, not a missing extent, says which tables a full recording omits.
+priv fn excluded(table: record.tables.Table, refusal: record.hour.TableRefused) -> bool {
+    match refusal {
+        .NotRecorded { capture: mode, .. } => mode == .Full && !table.is_recorded_in(mode)
+        .Unavailable { reason, .. } => table.retired_refusal() == .Some(reason.clone())
+        _ => false
+    }
+}
+
+/// The identity of a missing first interval is known. Its values are not.
+priv fn first_interval(table: record.tables.Table, refusal: record.hour.TableRefused) -> bool {
+    let .Unavailable { reason: why, .. } = refusal else { return false }
+    match table {
+        .OperationCompletions => why == "operation completions were not followed in the game without a break"
+        .CountryPowerDaily | .CountryPowerChanges | .CountryPowerDailyCosts | .GovernmentChanges
+            | .PowerDayParts | .PowerSpendDays | .PowerSpendPayments | .PowerSpendGains => why == "politics observation restarted"
+        .DivisionEquipmentDeletions => why == "equipment destruction first/branch interval is partial"
+        .DivisionEvents => why == "division equipment deletions: not available (equipment destruction first/branch interval is partial)"
+        .NavalResultSources => why == "naval result sources first/branch interval is partial"
+        .AirLossEvents | .BuildingBombingDamage | .NuclearStrikes | .MarketEvents
+            | .CombatEngagementRefreshes => why == "event ledger first/branch/recovery interval is partial"
+        .LandCombatResults | .DestroyedDivisions | .LandCombatEdges | .LandCombatResultObservers
+            | .LandDivisionDamage => why == "land events before first sample/load/gap unknown"
+        .DivisionKills => why == "Division damage has not been recorded yet in this branch"
+        _ => false
+    }
+}
+
+/// A failure decoding a complete table also comes back as Unavailable. Require the
+/// collector's reason, even when two readers hit the same damage.
+priv fn declared(run: record.file.Run, table: record.tables.Table, hour: i32, refusal: record.hour.TableRefused) -> bool {
+    if !table.is_recorded_in(.Full) && excluded(table, refusal) { return true }
+    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return false }
+    let .Unavailable { reason: why, .. } = refusal else { return false }
+    if why == "" { return false }
+    match directory.standing_at(hour) {
+        .Unavailable { reason } | .Withheld { reason } => run.word(reason) == why
+        _ => false
+    }
+}
+
+/// Rows born at this hour, with the same column and key order as a state table. Earlier
+/// entries belong to the recording's own history. audit also reads those and their changes.
+priv fn log_rows(on: record.file.Recording, table: record.tables.Table, at: record.file.RunHour) -> Result<record.hour.TableRows, record.hour.TableRefused> needs { record.file.Reading, std.tasks.Tasks } {
+    let held = record.derive.held_of_log(on, table, at)
+    let name = table.name()
+    match held.stand {
+        .Complete => {
+            let every: Vec<u16> = [i.to_u16() for i in 0..table.columns().len()]
+            let (places, columns) = record.derive.Held.cells_of(held, every)
+            let keys = held.keys.clone()
+            for i in 0..places.len() { keys[places[i].to_u64()] = held.keys[i] }
+            .Ok(record.hour.TableRows { keys, rows: places, columns })
+        }
+        .Unavailable { reason } => .Err(.Unavailable { table: name, reason: reason.clone() })
+        .NotRecorded { capture } => .Err(.NotRecorded { table: name, capture })
+        .Truncated { missing } => .Err(.Truncated { table: name, missing })
+    }
+}
+
+priv fn checked_rows(on: record.file.Recording, run: record.file.Run, tables: [record.tables.Table], hour: i32) -> Vec<Result<record.hour.TableRows, record.hour.TableRefused>> needs { record.file.Reading, std.tasks.Tasks } fails { Problem } {
+    let rows = record.hour.rows(on, record.hour.Kept.nothing(), run, tables, hour)
+    for i in 0..tables.len() {
+        let table = tables[i]
+        if table.is_log() { rows[i] = log_rows(on, table, record.file.RunHour { run: run.directory.run, hour }) }
+        if rows[i] is .Err(refusal) && !declared(run, table, hour, refusal) {
+            fail Problem { why: refusal.told_at(hour) }
+        }
+    }
+    rows
+}
+
+priv fn audit(path: str, sample: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
+    defer on.close()
+    if on.container.damaged_roots != 0 { fail Problem { why: "the recording has damaged revisions" } }
+    let chosen: Set<i32> = Set.new()
+    if sample != "all" {
+        for word in sample.split(",") { let _ = chosen.insert(whole_number(word)?.to_i32()) }
+    }
+    let tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
+    let (frames, checked) = (0u64, 0u64)
+    for run in on.runs {
+        let number = run.directory.run
+        let .Some(branch) = on.records.branch_of(number) else { fail Problem { why: "no branch for run $number" } }
+        let .Some(place) = on.records.branches.find_index({ one => one.branch == branch }) else { fail Problem { why: "no session for run $number" } }
+        let session = on.records.branches[place].session
+        for hour in run.directory.first..=run.directory.through {
+            let all = sample == "all" || chosen.contains(hour) || hour == run.directory.first || hour == run.directory.through
+            let read = if all { checked_rows(on, run, tables, hour)? } else { checked_rows(on, run, [.Clock, .Campaign], hour)? }
+            let clocks = typed<record.tables.domains.world.ClockRow>(read[0], hour)?
+            let campaigns = typed<record.tables.domains.world.CampaignRow>(read[1], hour)?
+            if clocks.len() != 1 || clocks[0].hour != hour { fail Problem { why: "run $number hour $hour: missing or wrong Clock" } }
+            if campaigns.len() != 1 || campaigns[0].id.is_empty() { fail Problem { why: "run $number hour $hour: missing Campaign" } }
+            if all {
+                for i in 0..tables.len() {
+                    let table = tables[i]
+                    if table.is_log() {
+                        let log = record.hour.log_at(on, .Recorded(table.id()), record.file.RunHour { run: number, hour }, 0, std.u64.MAX)
+                        if log.standing is .Unreadable(damage) { fail Problem { why: "hour $hour ${table.name()}: ${damage.told_of(table.name(), hour)}" } }
+                    }
+                    if read[i] is .Err(refused) { std.sys.Stdio.write_out("declared ${refused.told_at(hour)}\n")? }
+                }
+                checked += 1
+            }
+            frames += 1
+            std.sys.Stdio.write_out("frame $number $branch $session $hour ${clocks[0].seed} ${clocks[0].play_session_started_at} ${hex_bytes(campaigns[0].id)} ${read.len()}\n")?
+        }
+    }
+    if checked == 0 { fail Problem { why: "no recorded hour" } }
+    std.sys.Stdio.write_out("audited v2 $frames $checked ${tables.len()}\n")?
+}

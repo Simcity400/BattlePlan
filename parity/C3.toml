@@ -1,0 +1,96 @@
+folders = ["pkg/content/gui", "pkg/content/map", "pkg/content/texts", "pkg/content/sound", "pkg/content/weather"]
+
+[[case]]
+kind = "models"
+inputs = "every .mesh and .anim, and every seventh .mesh cut short and with one and two bytes changed"
+compares = "shapes, materials, skins, skeletons, collisions, levels of detail; the joints of animations at frames and between them, blended, on their models"
+
+[[case]]
+kind = "provinces"
+inputs = "definition.csv, adjacencies.csv, unitstacks.txt, weatherpositions.txt, buildings.txt, provinces.bmp; 400 damaged pieces of each table; 6,000 made-up maps"
+compares = "rows, areas of land and sea, middles, boxes, state centres and distances of 3,000 sets of provinces, which provinces touch"
+
+[[case]]
+kind = "sounds"
+inputs = "every sound file description"
+compares = "sounds, effects, falloffs, categories, compressors, notes; which battle sounds play for how many units"
+
+[[case]]
+kind = "texts"
+inputs = "every text in ten languages; 60,000 made-up numbers with formats; 12,000 sets of texts that name each other; 9,000 damaged pieces of the files; lines with 18 signs that may count as a space"
+compares = "the text, filled in, bare, with icons and colours and scripts, its notes, what is withheld; every character that counts as a letter"
+
+[[case]]
+kind = "scripts"
+inputs = "what is read with the game's tables and key names"
+compares = "terrain, continents, adjacency rules, ambient objects, cities, railways, map modes, strategic locations, movement map, province graph and 300 raids, states, strategic regions, war goals, division names, scripted texts, weather rules and effects, particles, music, every mesh, animation, light and entity"
+
+[[case]]
+kind = "windows"
+inputs = "every .gui file, with and without a screen size, six windows on their own, 6,000 damaged pieces of the files"
+compares = "every field of every element, refusals, inherited fields, every way to look an element up, tooltips and sprites of buttons and icons"
+
+[[case]]
+kind = "sprites"
+inputs = "every .gfx file, every font, every 29th texture, sprites laid over the others, 8,000 damaged pieces of the files"
+compares = "sprites, objects, fonts, glyphs, colours, refusals, summaries, what a name stands for"
+
+[[case]]
+kind = "shaders"
+inputs = "every .shader with its includes; 11,297 flags as they are and with a byte changed; the trains"
+compares = "both readings of an effect, the whole text for the compiler of each technique, constants, flags as pictures, wagons and which train a country has"
+
+[[case]]
+kind = "bare"
+inputs = "windows, shaders and sprites again, without the tables of the game's program"
+compares = "what is refused then, and in which words"
+
+[[case]]
+kind = "rest"
+inputs = "what no other kind reaches"
+compares = "aliases of entities, materials of models, map pictures, neighbours of states, scripted texts read one by one, playlists, sound over height, temperature ranges, the input of the temperature simulation"
+
+[[case]]
+kind = "small"
+inputs = "675 small made-up games of 24 provinces (small.py), each with something else in it: every file once missing, once empty and once cut short, 83 made by hand (names that begin with a digit, maps that name files which are not there, odd weather, pictures of one bit a pixel, colours that no line names), 300 damaged at random; 150 visual mods over the first of them, and four that declare a window of the game again. Resources are damaged only here: key names come from them, and these games take theirs from the whole game"
+compares = "all that scripts, sounds, windows, sprites and shaders tell, the map's pictures, places, texts and temperatures; every failure with its cause; what a visual mod's broken file gives way to; what the reads leave to tell, game by game"
+
+[[case]]
+kind = "recorded-HOW, alone-HOW"
+inputs = "a recording's own mount, with the installed game and without it (alone). HOW: exact; build (its facts belong to another build of the game); none (it has none); unproven and allunproven (every second layer, or all, not proved to be loaded); short (every second layer absent, the others in another order); damaged (eight bytes of the facts changed)"
+compares = "which layer each reader names first where nothing is to be had; which texts are withheld and why; and then all that texts (two languages), scripts, rest, sounds, windows, sprites with every texture, shaders, provinces and models tell; what the reads leave to tell"
+
+[[allowed]]
+case = "small"
+line = "`look adds made_window`: compare.py holds both lines (ALLOWED)"
+lines = 1
+reason = "A visual mod declares a window of the game again in a .gui file of its own. Rust looks for the window's files among the recorded ones (`gui window index`) and so shows the game's declaration when it is asked for this one window, but the mod's when it reads all files. Ours looks among the files that are shown, says that the window is declared twice, and gives the same answer both ways. Met by the flag shield of the top bar and the resource icons, only where such a mod declares those windows again."
+approved = true
+agreed = "the lead, 2026-12-25, 04:15: a window that a visual mod declares again is shown as the mod says, both ways"
+
+[[allowed]]
+case = "scripts"
+line = "map/railways.txt: a railway whose count runs more than 65,536 past the end of the file"
+lines = 0
+shown = "pkg/content/map/map_tests.blood: a railway of 65537 provinces runs past the end of the file"
+reason = "No case has one, because Rust would ask for gigabytes. The game reads the last word again as often as the count says, and both sides do so. A map has at most 65,536 provinces, so beyond that ours refuses the file by name instead of growing until the program ends (the lead, 24 December, 15:09: a count from a file is checked before memory is asked for)."
+approved = true
+agreed = "the lead, 2026-12-25, 04:15: refused by name"
+
+[[allowed]]
+case = "texts"
+line = "`logged`, `refused` and `duplicate` lines of files that the game never opens, and their numbers in `language`: compare.py leaves them out of Rust's answer (read_by_name)"
+lines = 0
+shown = "pkg/content/texts/texts_tests.blood: of the text files the game reads those whose path says the language, whatever they hold"
+reason = "Rust reads every .yml below localisation and looks for the language's header inside. The game opens a file only if its path below localisation says the language, `l_english`, in these letters, and ends with `.yml` (build of the notes: CMapApplication::startup 142107f00 calls 1422b2af0 and 1422b7620 with the flag for all files at 0; LoadLocalisationFolder 1422b3200 asks String_FindSubstring 142551dd0 for the name that 142421cb0 gives; the ending by 142551c80). So Rust shows texts that a player never saw, as those of `english/r56_bundeslaender.yml` and `english/SAD_I_english.yml` in The Road to 56, reads ten times the bytes, and counts the faults of nine other languages in a warning of the aircraft window. The game's own files hold no text of a language under another one's name, so of the game alone only the numbers of faults differ."
+approved = true
+agreed = "the lead, 2026-12-28, 01:32: as in the game, whose answer goes before the Rust app's"
+
+[[allowed]]
+case = "texts"
+line = "`made N` where N is a multiple of five and every text but the known ones is withheld (the key is empty): 761 of 108,212 lines on the game's own files"
+lines = 761
+shown = "a build in which `withheld` no longer asks `literal_name` and `defines` asks only for a key withheld by itself, as in Rust localisation.rs:179-195: 0 of 108,212 lines differ, first opening and from the cache"
+reason = "When a changed file withholds every text that is not proved, Rust still answers that a key is not defined, so a caller takes a generic key, a short name or a title in its place, as if the campaign had had no text of its own. Ours answers that the campaign may have had it, and the caller refuses by name. A word that is a name and no key (a player's own name for a division) can have no text in a file, so ours shows it where Rust withholds it."
+approved = true
+agreed = "the lead, 2026-12-28, 15:53"

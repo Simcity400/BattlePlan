@@ -1,0 +1,375 @@
+/// The lanes of a keeper: which order goes where, which comes next, and that none waits for another lane.
+namespace app.turn
+
+priv fn an_order(number: u64) -> KeeperWork { .FilmPictures { number, wants: [], data: "" } }
+/// One that was given when no change had been asked for yet.
+priv fn at_first(move work: KeeperWork) -> Ordered { Ordered { since: Since {}, work: move work } }
+
+priv layer WindowReadOnce(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) == 0 { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "a dashboard window keeps its question through an interrupted hour and a Workshop update" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, shade.Loader } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-window-retry")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$root/game/events")?
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/user")?
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\":[],\"enabled_mods\":[]}")?
+        let path = "$root/game/events/a.txt"
+        std.sys.Fs.write(path, b"add_namespace = made")?
+        let (stops, memory) = (Stops.new(), content.layers.Memory.new())
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }
+        let files = campaign.content.Files.installed(places, stops.files, mut memory)?
+        defer files.close()
+        let own = campaign.content.Content.nothing(files)
+        defer own.close()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let path_of = "pkg/record/vectors/following.recording"
+        let on = record.file.Recording.open_newest(path_of, mut unpacker)?
+        // The navy window first resolves the country's slot through World.go_to. Give it a real numeric column to read.
+        for run in mut on.runs { for table in mut run.directory.tables { if table.table == .Recorded(200) { table.table = .Recorded(facts.kit.COUNTRY_LINKS.id) } } }
+        let opened = campaign.open.Campaign.of(move on, mut unpacker)?
+        defer opened.close()
+        let line: view record.hour.Line = opened.lines[0]
+        let shown = settings.details.Shown { recording: settings.campaigns.RecordingId { text: "test" }, revision: "", branch: line.branch.id }
+        let question = app.details.Question { ticket: 1, shown, hour: 1_200 }
+        let job = app.details.Job { question, wants_files: true, kind: .Navy, subject: "ENG" }
+        let mint = settings.machine.Mint.new()
+        let ask = OpeningAsk { role: settings.campaigns.Role { number: 0 }, token: mint.next(), opening: campaign.open.Opening { path: path_of, joins: std.BTreeMap.new<str, str>() }, places }
+        let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(.None))
+        defer store.close()
+        defer artwork.close()
+        let shades = Shades { store, artwork }
+        let inbox = Inbox.new()
+        defer inbox.close()
+        let bench = app.details.work.Bench.new()
+        defer bench.close()
+        let countries = campaign.content.Countries.unknown("test")
+        let left = Shared.new_atomic<i64>(0)
+        defer Shared.release_atomic(move left)
+        let since = opened.recording.container.asked()
+        let first = provide { shade.Com, WindowReadOnce(left) } { window_work(ask, move job, false, mut bench, opened.recording, files, mut own, countries, line, stops, shades, inbox) }
+        assert (try opened.recording.container.answered(since)) is .Err(_)
+        let .Some(again) = move first else { assert false; return }
+        assert !again.is_done && again.question.ticket == 1
+        std.sys.Fs.write(path, b"add_namespace =")?
+        let layers = files.layers()?
+        assert (try layers.read("events/a.txt")) is .Err(_)
+        let simulator = app.simulator.host.Host.new()
+        defer simulator.close()
+        let pictures = campaign.art.Pictures.new()
+        let scene = map.windows.simulated.Scene { title: "Battle", hour: 1, report: 1, art: 1 }
+        let images = app.simulator.host.FilesJob.Pictures { scene, asks: [] }
+        let (flags, stage) = provide { shade.Com } {
+            (try images.run(files, mut pictures, mut own, shades, stops.files, inbox), try simulator.do_window(1, files, shades, stops.files, inbox))
+        }
+        let second = provide { shade.Com } { window_work(ask, move again, false, mut bench, opened.recording, files, mut own, countries, line, stops, shades, inbox) }
+        let .Some(retry) = move second else { assert false; return }
+        assert !retry.is_done && retry.question.ticket == 1 && flags is .Err(_) && stage is .Err(_) && inbox.waiting() == 0
+        std.sys.Fs.write(path, b"add_namespace = made")?
+        let reopened = campaign.content.Files.installed(ask.places, stops.files, mut memory)?
+        defer reopened.close()
+        let fresh = campaign.content.Content.nothing(reopened)
+        defer fresh.close()
+        let complete = provide { shade.Com } { window_work(ask, move retry, false, mut bench, opened.recording, reopened, mut fresh, countries, line, stops, shades, inbox) }
+        assert complete is .None && inbox.waiting() == 1
+        provide { shade.Com } { images.run(reopened, mut pictures, mut fresh, shades, stops.files, inbox)? }
+        assert inbox.waiting() == 2
+    }
+}
+
+test "a page's pictures go before those that somebody asked for earlier, and all others in their order" {
+    let lane = LaneOwn { book: campaign.content.NameBook.new() }
+    assert lane.next(Since {}) is .None
+    // Before the page's parts are there only pictures begin.
+    lane.waiting = [at_first(.BattleWindow(1)), at_first(.Pictures { wants: [], data: "" })]
+    let begins = lane.next(Since {}) == .Some(1)
+    lane.waiting = [at_first(.BattleWindow(1))]
+    assert begins && lane.next(Since {}) is .None
+    lane.has_begun = true
+    assert lane.next(Since {}) == .Some(0)
+    lane.awaits_parts = true
+    assert lane.next(Since {}) is .None
+    lane.awaits_parts = false
+    lane.waiting = [at_first(an_order(1)), at_first(.Pictures { wants: [], data: "left" }), at_first(an_order(2)), at_first(.Pictures { wants: [], data: "shown" }), at_first(an_order(3))]
+    let took: Vec<str> = []
+    while lane.next(Since {}) is .Some(at) {
+        let .Ok(Ordered { work: order, .. }) = move (try lane.waiting.remove(at)) else { break }
+        match move order {
+            .Pictures { data, .. } => took.push(data)
+            .FilmPictures { number, .. } => took.push("$number")
+            _ => took.push("?")
+        }
+    }
+    assert std.text.join(took, " ") == "shown left 1 2 3"
+}
+
+/// Everything that lies in a list now.
+priv fn held_in(list: std.sync.Channel<LaneWork>) -> str {
+    let out: Vec<str> = []
+    while move list.try_recv() is .Ok(work) {
+        match move work {
+            .Order(order) => {
+                let told = match order.work { .FilmPictures { number, .. } => "film $number", .Pictures { data, .. } => "pictures $data", .Search { ticket, .. } => "search $ticket", .BattleWindow(ticket) => "window $ticket", .Release(_) => "release", _ => "?" }
+                out.push(if order.since == (Since {}) { told } else { "$told behind ${order.since.mount} and ${order.since.state}" })
+            }
+            .End => out.push("end")
+            other => {
+                out.push("other")
+                other.discard()
+            }
+        }
+    }
+    std.text.join(out, ", ")
+}
+test "what a page asks of the game's files stands in no row behind the keeper's own work" {
+    let (orders, lists, work, stops) = (std.sync.Channel.unbounded<KeeperWork>(), LaneLists.new(), std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Shared.new(Stops.new()))
+    let reached = Reached.of(orders, lists, work, stops)
+    reached.keep(.Release([]))
+    reached.keep(an_order(7))
+    reached.keep(.BattleWindow(8))
+    let own: Vec<str> = []
+    while orders.try_recv() is .Ok(order) { own.push("rank ${order.rank()}") }
+    let told = "${std.text.join(own, ", ")}; ${held_in(lists.pictures)}; ${held_in(lists.windows)}; ${held_in(lists.texts)}; ${held_in(lists.feeds)}"
+    // Whatever is asked behind other files or another state says so.
+    reached.keep(.Anew(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }))
+    reached.keep(.Pictures { wants: [], data: "new" })
+    let behind = held_in(lists.pictures)
+    while orders.try_recv() is .Ok(_) {}
+    lists.end()
+    let ends = [Lane.Texts, .Pictures, .Feeds, .Windows].all({ lane => held_in(lists.of(lane)) == "end" })
+    reached.stop()
+    orders.release()
+    lists.close()
+    work.close_drain { move left => left.discard() }
+    stops.release()
+    assert told == "rank 5; film 7; window 8; ; " && behind == "pictures new behind 1 and 0" && ends
+}
+
+/// Runs a lane beside `sees`, and ends it.
+priv fn beside(given: LaneGiven, lane: () -> (), sees: () -> ()) needs { std.tasks.Tasks } {
+    scope {
+        let task = fork { lane() }
+        sees()
+        given.lists.end()
+        task.join_ok()
+    }
+}
+/// The number of the next film whose pictures came; 0 after a second without one.
+priv fn next_film(inbox: Inbox) -> u64 needs { std.tasks.Tasks, std.sys.Fs, wgpu.Gpu } {
+    for _ in 0..200 {
+        while move inbox.next_made() is .Some(made) {
+            match move made {
+                .Campaign(piece) => {
+                    let Piece { what, .. } = move piece
+                    match move what {
+                        .FilmPictures { number, .. } => return number
+                        other => other.discard()
+                    }
+                }
+                other => other.discard()
+            }
+        }
+        let _ = try std.tasks.sleep(std.time.millis(5))
+    }
+    0
+}
+test "pictures come while nobody has begun a feed or a window, before the parts are read, and what is not done when the files are closed is done with the next ones" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, shade.Loader } {
+        provide { std.sys.MemFs } { std.sys.Fs.write("r.battleplan", file)?
+        let mint = settings.machine.Mint.new()
+        let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
+        let ask = OpeningAsk { role: settings.campaigns.Role { number: 0 }, token: mint.next(), opening: campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new<str, str>() }, places }
+        let stops = Stops.new()
+        let own = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let .Some(told) = own.records() else { assert false; return }
+        let (memory, unpacker, records) = (content.layers.Memory.new(), own.recording.container.unpacker(), told.to_owned())
+        let files = campaign.content.Files.open(own.recording, records, ask.places, stops.files, mut memory, mut unpacker)
+        let (orders, lists, inbox, host) = (std.sync.Channel.unbounded<KeeperWork>(), LaneLists.new(), Inbox.new(), app.simulator.host.Host.new())
+        let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(.None))
+        let given = LaneGiven { since: Since {}, ask, on: own.recording, files, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+        tell(lists.windows, .Order(at_first(.BattleWindow(1))))
+        let seen = std.sync.Atomic.new(0u64)
+        provide { shade.Com } {
+            beside(given, { => do_lane(.Pictures, given) }, { =>
+                tell(lists.pictures, .Order(at_first(an_order(7))))
+                seen.store(next_film(inbox), .Release)
+            })
+            // One that the lane was told of behind the end of these files.
+            tell(lists.pictures, .Order(at_first(an_order(8))))
+        }
+        let (left, others) = (held_in(lists.pictures), held_in(lists.windows))
+        artwork.close()
+        store.close()
+        host.close()
+        lists.close()
+        orders.release()
+        files.close()
+        unpacker.close()
+        own.close()
+        inbox.close()
+        assert seen.load(.Acquire) == 7 && left == "film 8" && others == "window 1, end"
+        }
+    }
+}
+
+/// What has come from a campaign's tasks: the way to them, the numbers of the searches that were answered, with a `-` where that was no answer, and those of the pictures.
+priv linear struct Heard { reached: Vec<Reached>, searched: Vec<str>, pictures: Vec<u64>, contents: u64 }
+priv fn Heard.nothing() -> Heard { Heard { reached: Vec.new_linear(), searched: [], pictures: [], contents: 0 } }
+priv fn Heard.take(mut heard: Heard, move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
+    match move made {
+        .Campaign(piece) => {
+            let Piece { what, .. } = move piece
+            match move what {
+                .Reachable(reached) => heard.reached.push_linear(move reached)
+                .Searched { ticket, result } => heard.searched.push(if result is .Err(.Stopped) { "-$ticket" } else { "$ticket" })
+                .Pictures(loaded) => for one in move loaded { heard.pictures.push(one.want.source) }
+                .Content { own, .. } => {
+                    heard.contents += 1
+                    own.close()
+                }
+                other => other.discard()
+            }
+        }
+        other => other.discard()
+    }
+}
+/// Hears for up to so many times five milliseconds, until `enough`.
+priv fn Heard.hear(mut heard: Heard, inbox: Inbox, rounds: u64, enough: (Heard) -> bool) needs { std.tasks.Tasks, std.sys.Fs, wgpu.Gpu } {
+    for _ in 0..rounds {
+        while move inbox.next_for_now() is .Some(made) { heard.take(move made) }
+        while move inbox.next_made() is .Some(made) { heard.take(move made) }
+        if enough(heard) { return }
+        let _ = try std.tasks.sleep(std.time.millis(5))
+    }
+}
+/// The first page of a log, as a page asks for it.
+priv fn a_search(own: campaign.open.Campaign) -> Option<campaign.open.SearchJob> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let log: facts.all.Dataset = .EventChoices
+    let board = campaign.open.Board.nothing()
+    board.search_beside()
+    board.ask([campaign.open.WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask: facts.kit.PageAsk { limit: 40 } }] } }])
+    let _ = own.turn(0, campaign.open.PageHour { hour: own.lines[0].through() }, mut board)
+    board.search_job(own, true)
+}
+test "live recording: a search about a newer state waits for the files of that state, and one about an older state ends without an answer" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, shade.Loader } {
+        provide { std.sys.MemFs } { std.sys.Fs.write("r.battleplan", file)?
+        let mint = settings.machine.Mint.new()
+        let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
+        let ask = OpeningAsk { role: settings.campaigns.Role { number: 0 }, token: mint.next(), opening: campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new<str, str>() }, places }
+        let stops = Stops.new()
+        let own = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let jobs: Vec<campaign.open.SearchJob> = []
+        // The choices of a run are told once it has ended.
+        for run in mut own.recording.runs { run.directory.finished = true }
+        provide { campaign.making.NothingRead } {
+            own.want([.EventChoices], [])
+            let missing = own.missing()
+            while move (try campaign.open.make(own.recording, mut missing, stops.recording)) is .Ok(.Some(made)) { let _ = own.take(move made) }
+            for _ in 0..2 { if move a_search(own) is .Some(job) { jobs.push(move job) } }
+        }
+        let is_asked = jobs.len() == 2
+        let .Some(told) = own.records() else { assert false; return }
+        let (memory, unpacker, records) = (content.layers.Memory.new(), own.recording.container.unpacker(), told.to_owned())
+        let files = campaign.content.Files.open(own.recording, records, ask.places, stops.files, mut memory, mut unpacker)
+        let (orders, lists, inbox, host) = (std.sync.Channel.unbounded<KeeperWork>(), LaneLists.new(), Inbox.new(), app.simulator.host.Host.new())
+        let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(.None))
+        // These files have seen one state, and the app has gone over to the next one already.
+        let given = LaneGiven { since: Since { state: 1 }, ask, on: own.recording, files, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+        let number: u64 = 2
+        for job in move jobs {
+            tell(lists.feeds, .Order(Ordered { since: Since { state: number }, work: .Search { ticket: number, job: move job, searcher: campaign.open.Searcher.nothing(), shows_hidden: false } }))
+            number = 0
+        }
+        let answered = std.sync.Channel.unbounded<str>()
+        provide { shade.Com } {
+            beside(given, { => do_lane(.Feeds, given) }, { =>
+                lists.begin()
+                let heard = Heard.nothing()
+                heard.hear(inbox, 400, { so_far => !so_far.searched.is_empty() })
+                // Time enough for the other one, were it not to wait.
+                heard.hear(inbox, 40, { so_far => so_far.searched.len() > 1 })
+                let _ = answered.send(std.text.join(heard.searched, " "))
+                let Heard { reached, .. } = move heard
+                for one in move reached { one.stop() }
+            })
+        }
+        let (first, left) = (answered.try_recv().ok() ?? "nothing", held_in(lists.feeds))
+        answered.release()
+        artwork.close()
+        store.close()
+        host.close()
+        lists.close()
+        orders.release()
+        files.close()
+        unpacker.close()
+        own.close()
+        inbox.close()
+        assert is_asked
+        assert first == "-0"
+        assert left == "search 2 behind 0 and 2"
+        }
+    }
+}
+test "other files of the game: each picture that is asked for behind the change comes" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, shade.Loader } {
+        provide { std.sys.MemFs } { std.sys.Fs.write("r.battleplan", file)?
+        let mint = settings.machine.Mint.new()
+        let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
+        let ask = OpeningAsk { role: settings.campaigns.Role { number: 0 }, token: mint.next(), opening: campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new<str, str>() }, places }
+        let (inbox, host, findings) = (Inbox.new(), app.simulator.host.Host.new(), campaign.open.SessionFindings.nothing())
+        let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(.None))
+        let shades = Shades { store, artwork }
+        let heard = Heard.nothing()
+        let is_reached = false
+        provide { shade.Com } {
+            scope {
+                let tending = fork { tend_campaign(ask, shades, findings, host, inbox) }
+                heard.hear(inbox, 2_000, { so_far => !so_far.reached.is_empty() && so_far.contents > 1 })
+                is_reached = !heard.reached.is_empty()
+                if is_reached {
+                    // The keeper may be reading, closing the files of before or asleep when the pictures are asked for.
+                    for number in 1..=20u64 {
+                        heard.reached[0].keep(.Anew(ask.places.clone()))
+                        if number % 4 == 0 { let _ = try std.tasks.sleep(std.time.millis(1)) }
+                        heard.reached[0].keep(.Pictures { wants: [campaign.art.Want { handle: "flag/1/GER", size: [16, 16], source: number }], data: "" })
+                        heard.hear(inbox, 200, { so_far => so_far.pictures.contains(number) })
+                    }
+                    // Of two changes one behind the other only the last one's files are opened, and a picture between them is asked no more.
+                    heard.reached[0].keep(.Anew(ask.places.clone()))
+                    heard.reached[0].keep(.Pictures { wants: [campaign.art.Want { handle: "flag/1/GER", size: [16, 16], source: 99 }], data: "" })
+                    heard.reached[0].keep(.Anew(ask.places.clone()))
+                    heard.reached[0].keep(.Pictures { wants: [campaign.art.Want { handle: "flag/1/GER", size: [16, 16], source: 21 }], data: "" })
+                    heard.hear(inbox, 200, { so_far => so_far.pictures.contains(21) })
+                }
+                for one in move std.mem.replace(mut heard.reached, Vec.new_linear()) { one.stop() }
+                tending.join_ok()
+            }
+        }
+        let Heard { reached, pictures, .. } = move heard
+        for one in move reached { one.stop() }
+        artwork.close()
+        store.close()
+        host.close()
+        findings.close()
+        inbox.close()
+        pictures.sort()
+        pictures.retain({ number => number != 99 })
+        assert is_reached
+        assert pictures == [number for number in 1..=21u64]
+        }
+    }
+}

@@ -1,0 +1,72 @@
+/// Why a recording, or a part of it, cannot be read. The words are the ones the app shows.
+namespace record.file
+
+@derive(Eq)
+pub enum Refused {
+    DevelopmentBuild
+    OlderFormat { format: u32 }
+    NewerFormat
+    NotARecording
+    NoRevision
+    /// The game was not saved yet since the recording began, so there is no state that will stay.
+    NotSaved
+    Damaged { what: str, detail: str }
+    UnknownCodec { tag: u8 }
+    /// The recorder's own records contradict each other.
+    Inconsistent { why: str }
+    /// The file could not be opened at all.
+    Unopened { detail: str }
+    /// A read of the open file failed.
+    Unreadable { detail: str }
+    /// The file ended before the bytes that were asked for.
+    CutShort
+    /// The recorder has written the file anew since it was opened, so the places held of it are no longer true.
+    Superseded { revision: u64 }
+}
+
+pub fn Refused.text(refused: Refused) -> str {
+    match refused {
+        .DevelopmentBuild => "This recording was made by a development build of BattlePlan and can't be opened"
+        .OlderFormat { format } => older_format(format)
+        .NewerFormat => "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it"
+        .NotARecording => "This file is not a BattlePlan recording"
+        .NoRevision => "The recording holds no whole revision: it was cut short before its first commit"
+        .NotSaved => "The recording holds no saved revision yet"
+        .Damaged { what, detail } => "The recording is damaged: $what $detail"
+        .UnknownCodec { tag } => "The recording uses codec $tag, which this BattlePlan cannot read"
+        .Inconsistent { why } => why.clone()
+        .Unopened { detail } => detail.clone()
+        .Unreadable { detail } => "The recording could not be read: $detail"
+        .CutShort => "The recording could not be read: unexpected end of file"
+        .Superseded { revision } => "The recorder rewrote the recording after its revision $revision was opened; open its newest revision"
+    }
+}
+
+/// Whether it is what was written that is wrong, so that it is the same whenever somebody looks. Everything else is a recording that was
+/// written anew, or a drive that is gone and may come back.
+pub fn Refused.is_damage(refused: Refused) -> bool {
+    match refused {
+        .Superseded { .. } | .Unopened { .. } | .Unreadable { .. } | .CutShort => false
+        _ => true
+    }
+}
+
+/// The refusal with the name of its kind in front, as the app tells it once a recording is open.
+pub fn Refused.named_text(refused: Refused) -> str {
+    match refused {
+        .Damaged { .. } => "damaged recording: ${refused.text()}"
+        .UnknownCodec { .. } => "codec not in this build: ${refused.text()}"
+        .NoRevision => "no whole revision: ${refused.text()}"
+        _ => refused.text()
+    }
+}
+
+priv fn older_format(format: u32) -> str {
+    match format {
+        5 => "This recording was made with an older BattlePlan nightly. The last version that opens it is 0.1.1-nightly.20261217.5470"
+        _ => "This recording was made with an older BattlePlan test build that this version can't open"
+    }
+}
+
+@cold
+pub fn damaged(what: str, detail: str) -> Refused { .Damaged { what: what.clone(), detail: detail.clone() } }

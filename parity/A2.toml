@@ -1,0 +1,15 @@
+unit = "A2"
+folders = ["pkg/app/menus"]
+note = "Written ahead: there are no cases yet, and nothing was compared. The places to look at first stand in the unit's notes."
+
+[[allowed]]
+where = "hover cards while a notice shows at the lower edge or the theme editor is open"
+why = "menu/host.rs notes every surface that takes the pointer as an open popover, and components/mod.rs shows no card while one is open: after a widget was reset no card shows for six seconds. Ours shows them; only menus and dialogs hide them."
+approved = true
+agreed = "2026-12-25"
+
+[[allowed]]
+where = "Recording Details Not Recorded entries after parallel dashboard widget builds (E243, N139)"
+why = "Rust crates/unheld/src/lib.rs:105 keeps CURRENT in a thread_local entered only on the UI thread (shell/frame.rs:6), while crates/dashboard-engine/src/page.rs:1060 builds multi-widget frames on rayon UPDATE_POOL worker threads without entering reader.unheld, silently dropping unheld::report calls until a single-widget rebuild runs on the UI thread. On fixture8 page:overview at 60759748, Blood run18 reports both real missing-data groups (Pauses & Speed / Name / Player · 17 Jan 1936 · 05:00 for the unattributed Unpaused row, and Ships Produced for Ireland); expanding Pauses & Speed in Rust 5cab099c3a reproduces the exact same Name / Pauses & Speed / Player · 17 Jan 1936 · 05:00 group character-for-character."
+approved = true
+agreed = "2026-12-28"

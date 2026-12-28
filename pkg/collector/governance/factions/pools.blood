@@ -1,0 +1,230 @@
+/// What a faction has together: its power projection and influence, and the resources that its members give (Rust: `faction_pools.rs`). The totals are read once and then followed by the events of the hooks. The resources are read
+/// again whenever the game has summed them up.
+///
+/// **A refresh** is a call of one of the four functions that work something out for all members of a faction. Each gets a number, which the recording keeps: an account whose influence was summed up in the last refresh needs no total,
+/// for the total follows from the accounts.
+namespace collector.governance.factions
+
+struct Pools {
+    /// Rising by their numbers. The first is what belongs to no faction, with the number 0.
+    all: Vec<Pool>
+    look: Option<u32>
+    /// How many refreshes have had a number. It goes on in another world, for Rust counts since the game was started.
+    refreshes: u64
+    /// Those under way in the hour that is played.
+    running: Vec<Running>
+    /// Why the game's own pool can't be read.
+    why: Option<str>
+    is_changed: bool
+    has_new_amounts: bool
+    projections: collector.projection.Rows<record.tables.domains.wars.FactionProjectionRow>
+    resources: collector.projection.Rows<record.tables.domains.wars.FactionResourceRow>
+}
+struct Pool {
+    id: u64
+    address: u64
+    /// By `PROJECTION`, `INFLUENCE` and `EFFECTS`.
+    totals: [i64; 3]
+    /// What was added to the influence since the game summed it up.
+    awards: i64
+    /// The last refresh of each `Phase`, and how many members the first two of them went through.
+    numbers: [u64; 4]
+    members: [u32; 2]
+    /// The accounts that the influence was last known to follow from.
+    summed_up: Vec<u32>
+    amounts: Vec<engine.world.StoredAmount>
+    why_no_totals: Option<str>
+    why_no_amounts: Option<str>
+}
+@derive(Copy, Eq)
+struct Refresh { faction: u64, number: u64, members: u32 }
+fn Refresh.none() -> Refresh { Refresh { faction: 0, number: 0, members: 0 } }
+/// `refresh`: `.None` for a faction that nobody has read yet.
+priv struct Running { thread: u32, phase: Phase, refresh: Option<Refresh> }
+
+/// `refreshes`: how many there were before.
+fn Pools.new(refreshes: u64) -> Pools {
+    Pools { all: [], look: .None, refreshes, running: [], why: .None, is_changed: true, has_new_amounts: true, projections: collector.projection.Rows.new(), resources: collector.projection.Rows.new() }
+}
+priv fn Pools.place(pools: Pools, address: u64) -> Option<u64> {
+    for i in 0..pools.all.len() { if pools.all[i].address == address && pools.all[i].id != 0 { return .Some(i) } }
+    .None
+}
+priv fn phase_of(fields: [u64; 6]) -> Phase { std.arena.Ordinal.of(fields[0] >> 8 & 0xff) }
+
+fn Pools.begins(mut pools: Pools, thread: u32, fields: [u64; 6]) {
+    let refresh: Option<Refresh> = .None
+    if pools.place(fields[1]) is .Some(at) {
+        let count = fields[2].to_i64()
+        if count >= 0 {
+            pools.refreshes += 1
+            refresh = .Some(Refresh { faction: pools.all[at].id, number: pools.refreshes, members: count.to_u64().to_u32() })
+        } else { pools.all[at].why_no_totals = .Some("faction projection writer lane invalid") }
+    }
+    pools.running.push(Running { thread, phase: phase_of(fields), refresh })
+}
+/// The place of the refresh that is under way on a thread, among those that are.
+priv fn Pools.under_way(pools: Pools, thread: u32, phase: Phase) -> Option<u64> {
+    let at = pools.running.len()
+    while at > 0 {
+        at -= 1
+        if pools.running[at].thread == thread && pools.running[at].phase == phase { return .Some(at) }
+    }
+    .None
+}
+fn Pools.current(pools: Pools, thread: u32, phase: Phase) -> Option<Refresh> { pools.running[pools.under_way(thread, phase)?].refresh }
+fn Pools.ends(mut pools: Pools, thread: u32, fields: [u64; 6]) {
+    let phase = phase_of(fields)
+    let .Some(at) = pools.under_way(thread, phase) else { return }
+    let done = pools.running[at].refresh
+    let _ = pools.running.try_remove(at)
+    let .Some(refresh) = done else { return }
+    let which = std.arena.Ordinal.index(phase)
+    if which >= 2 { return }
+    for pool in mut pools.all {
+        if pool.id != refresh.faction { continue }
+        pool.numbers[which] = refresh.number
+        pool.members[which] = refresh.members
+    }
+    pools.is_changed = true
+}
+/// A refresh of which only the end counts.
+fn Pools.passes(mut pools: Pools, fields: [u64; 6]) {
+    let .Some(at) = pools.place(fields[1]) else { return }
+    pools.refreshes += 1
+    pools.all[at].numbers[std.arena.Ordinal.index(phase_of(fields))] = pools.refreshes
+    pools.is_changed = true
+}
+/// A total was stored, or something was added to it.
+fn Pools.stores(mut pools: Pools, fields: [u64; 6], is_award: bool) {
+    let .Some(at) = pools.place(fields[1]) else { return }
+    let which = fields[0] >> 8 & 0xff
+    let value = fields[2].to_i64()
+    if which == INFLUENCE { pools.all[at].awards = if is_award { pools.all[at].awards.wrapping_add(value) } else { 0 } }
+    pools.all[at].totals[which] = if is_award { pools.all[at].totals[which].wrapping_add(value) } else { value }
+    pools.is_changed = true
+}
+/// Whether this was the last time that a faction's members were sorted, and all of them were.
+fn Pools.is_last_ranking(pools: Pools, faction: u64, number: u64, members: u32) -> bool {
+    pools.all.any({ pool => pool.id == faction && pool.numbers[1] == number && pool.members[1] == members })
+}
+
+/// Behind the closed gate, after the events of the hour were played.
+fn Pools.read(mut pools: Pools, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    pools.running.clear()
+    let touches = collector.governance.Touches.since(POOLS, if at.is_forced { .None } else { pools.look })
+    let is_anew = !touches.is_vouched
+    let has_system = !pools.all.is_empty() && pools.all[0].id == 0
+    pools.why = .None
+    if is_anew || !has_system {
+        let system = withheld.reading(.FactionResources, { => try system_of(at.game, "faction system resource owner unavailable", "faction system resource owner vtable mismatch") })
+        match system {
+            .Ok(address) => pools.visit(KnownFaction { address, id: 0 }, is_anew, false, mut withheld)
+            .Err(refused) => pools.why = .Some(refused.why.clone())
+        }
+    } else {
+        let address = pools.all[0].address
+        pools.visit(KnownFaction { address, id: 0 }, false, !touches.keys.is_empty(), mut withheld)
+    }
+    for faction in known { pools.visit(faction, is_anew, !touches.keys.is_empty(), mut withheld) }
+    let before = pools.all.len()
+    pools.all.retain { pool => pool.id == 0 || known.any({ faction => faction.id == pool.id }) }
+    if pools.all.len() != before {
+        pools.is_changed = true
+        pools.has_new_amounts = true
+    }
+    pools.look = .Some(at.look)
+}
+/// `is_summed_up`: the amounts may be others than those that were read.
+priv fn Pools.visit(mut pools: Pools, faction: KnownFaction, is_anew: bool, is_summed_up: bool, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    let at = std.slice.partition_point(pools.all) { one => one.id < faction.id }
+    let is_there = at < pools.all.len() && pools.all[at].id == faction.id
+    let is_fresh = is_anew || !is_there || pools.all[at].address != faction.address
+    // The place is at most the length, where alone an insert fails.
+    if !is_there { let _ = try pools.all.insert(at, Pool { id: faction.id, address: faction.address, totals: [0; 3], awards: 0, numbers: [0; 4], members: [0; 2], summed_up: [], amounts: [], why_no_totals: .None, why_no_amounts: .None }) }
+    pools.all[at].address = faction.address
+    if is_fresh || pools.all[at].why_no_totals.is_some() {
+        pools.all[at].read_totals()
+        pools.is_changed = true
+    }
+    if !is_fresh && !is_summed_up && pools.all[at].why_no_amounts.is_none() { return }
+    let place = faction.address.wrapping_add(if faction.id == 0 { engine.country.FactionSystem.EXTRACTED_RESOURCES.offset } else { engine.country.Faction.EXTRACTED_RESOURCES.offset })
+    if !is_fresh && pools.all[at].why_no_amounts.is_none() {
+        if withheld.reading(.FactionResources, { => read_amounts(place, mut pools.all[at].amounts) }) is .Some(has_changed) {
+            if has_changed { pools.has_new_amounts = true }
+            return
+        }
+    }
+    let done = withheld.reading(.FactionResources, { => try engine.world.StrategicResourcePool.read_into(place, mut pools.all[at].amounts) })
+    pools.all[at].why_no_amounts = if done is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    pools.has_new_amounts = true
+}
+priv fn Pool.read_totals(mut pool: Pool) needs { engine.memory.Game } {
+    pool.numbers = [0; 4]
+    pool.members = [0; 2]
+    pool.awards = 0
+    pool.why_no_totals = .None
+    if pool.id == 0 { return }
+    let bytes: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(pool.address.wrapping_add(engine.country.Faction.POWER_PROJECTION_TOTAL.offset), mut bytes) {
+        pool.why_no_totals = .Some("faction projection totals unreadable")
+        return
+    }
+    pool.totals = [std.bytes.load_i64_le(bytes, 0), std.bytes.load_i64_le(bytes, 8), std.bytes.load_i64_le(bytes, 16)]
+}
+/// Reads the amounts of a pool whose resources are known, all in one go. Whether one is another now, or `.None` when the pool isn't as it was.
+priv fn read_amounts(place: u64, mut amounts: Vec<engine.world.StoredAmount>) -> Option<bool> needs { engine.memory.Game } {
+    let header: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(place, mut header) { return .None }
+    let .Ok(list) = (try engine.world.StrategicResourcePool.from_header(header, amounts.len().to_u32())) else { return .None }
+    if amounts.is_empty() { return .Some(false) }
+    let bytes = Vec.zeroed_u8(amounts.len() * engine.world.StrategicResourcePool.VALUE_STRIDE)
+    if !engine.memory.read_bytes(list.data, mut bytes) { return .None }
+    let has_changed = false
+    for i in 0..amounts.len() {
+        let raw = std.bytes.load_i64_le(bytes, i * engine.world.StrategicResourcePool.VALUE_STRIDE)
+        if amounts[i].raw == raw { continue }
+        amounts[i].raw = raw
+        has_changed = true
+    }
+    .Some(has_changed)
+}
+
+/// `has_new_accounts`: the accounts that the influence follows from may be others.
+fn Pools.tell_projections(mut pools: Pools, moment: collector.projection.Moment, is_forced: bool, why: Option<str>, accounts: Accounts, has_new_accounts: bool) -> collector.projection.Told<record.tables.domains.wars.FactionProjectionRow> {
+    let refusal = why.clone()
+    for pool in pools.all { if refusal.is_none() && pool.why_no_totals.is_some() { refusal = pool.why_no_totals.clone() } }
+    let is_changed = pools.is_changed || has_new_accounts
+    pools.is_changed = false
+    if stands_on(mut pools.projections, moment, refusal, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.wars.FactionProjectionRow> = []
+    if refusal.is_none() { for pool in mut pools.all { if pool.id != 0 { rows.push(pool.row(accounts)) } } }
+    tell_rows(mut pools.projections, .FactionProjection, moment, is_forced, refusal, move rows)
+}
+/// The influence follows from the accounts when the last refresh went through as many members as there are accounts that name it. Which these are stays in the row afterwards, as in Rust.
+priv fn Pool.row(mut pool: Pool, accounts: Accounts) -> record.tables.domains.wars.FactionProjectionRow {
+    let is_derived = false
+    if accounts.summed_up(pool.id, pool.numbers[0]) is .Some(found) {
+        if found.len() == pool.members[0].to_u64() {
+            is_derived = true
+            pool.summed_up = found.clone()
+        }
+    }
+    record.tables.domains.wars.FactionProjectionRow {
+        faction: pool.id, projection_raw: pool.totals[PROJECTION], influence_raw: if is_derived { 0 } else { pool.totals[INFLUENCE] }, effects_raw: pool.totals[EFFECTS], influence_phase: if is_derived { pool.numbers[0] } else { 0 }
+        influence_members: pool.members[0], influence_awards_raw: pool.awards, rank_phase: pool.numbers[1], rank_members: pool.members[1], projection_phase: pool.numbers[2], influence_share_phase: pool.numbers[3]
+        influence_accounts: pool.summed_up.clone()
+    }
+}
+fn Pools.tell_resources(mut pools: Pools, moment: collector.projection.Moment, is_forced: bool, why: Option<str>) -> collector.projection.Told<record.tables.domains.wars.FactionResourceRow> {
+    let refusal = if why.is_some() { why.clone() } else { pools.why.clone() }
+    for pool in pools.all { if refusal.is_none() && pool.why_no_amounts.is_some() { refusal = pool.why_no_amounts.clone() } }
+    let is_changed = pools.has_new_amounts
+    pools.has_new_amounts = false
+    if stands_on(mut pools.resources, moment, refusal, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.wars.FactionResourceRow> = []
+    if refusal.is_none() {
+        for pool in pools.all { for i in 0..pool.amounts.len() { rows.push(record.tables.domains.wars.FactionResourceRow { faction: pool.id, ordinal: i.to_u32(), token: pool.amounts[i].token, raw: pool.amounts[i].raw }) } }
+    }
+    tell_rows(mut pools.resources, .FactionResources, moment, is_forced, refusal, move rows)
+}

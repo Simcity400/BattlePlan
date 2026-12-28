@@ -1,0 +1,113 @@
+/// The export dialog and the list of widgets, Add Widgets. Both are surfaces of `app.menus.Surfaces`, which lays them out, draws their controls and says them; what is drawn by hand in
+/// them, the line of time and what lies on the preview, is here. One `Dialogs` for the main window. A turn goes:
+///
+///     surfaces.put_layers(.Over, mut layers); dialogs.put_places(given, look, mut layers)
+///     router.turn(layers, events, now, mut told)
+///     surfaces.hear(told, layers, mut router, now)
+///     dialogs.hear(mut surfaces, told, given, look, router, now, mut wishes)       // carry the wishes out HERE: a pull on the preview's line changes its hour
+///     ..the preview is drawn for `job.preview_hour()`, if `Configuring.preview` is `.Stale` now..
+///     surfaces.begin(look, window, now, dt)
+///     dialogs.show(mut surfaces, given, look, router, window, now, dt)             // `given.film` holds the picture of THIS turn
+///     surfaces.finish(layers, mut router, mut told)
+///     surfaces.build(look, router, { room, mut out => if !dialogs.draw(room, mut out, look) { ..the next owner.. } })
+///     dialogs.say(mut spoken, given, look)                                         // only while a reader or a script listens
+///
+/// **The preview's drag** (design-drag.md, 7): the hour that is asked in a turn is the one that this turn shows. So the dialog never asks for a preview itself, as Rust's does a frame
+/// later; whoever runs the turn steps `.Export(.Preview)` right after the wishes, has the picture drawn and steps `.PreviewShown`. Another hour neither builds nor lays out anything in the
+/// dialog but the line, its plate and the words below the picture.
+///
+/// The times are what a call may cost on 4 cores; nobody has measured one.
+namespace app.dialogs
+
+/// What they remember while they are open: how the line of the preview is zoomed and held, which widget of the frame is pulled, what plays, which part is shown in a narrow window; in
+/// the list of widgets the filter, what was just added and what was on the page when it opened.
+pub struct Dialogs { priv export: ExportHeld, priv adding: AddingHeld }
+pub fn Dialogs.new() -> Dialogs { Dialogs { export: ExportHeld.new(), adding: AddingHeld.new() } }
+
+/// Their surfaces, for a script and for `Surfaces.is_any_open`. `Exported` is the notice that an export behind the window is done.
+@derive(Copy, Eq)
+pub enum DialogSurface { Export, AddWidgets, Exported }
+pub fn DialogSurface.key(surface: DialogSurface) -> draw.marks.Key {
+    let number: u8 = match surface {
+        .Export => 0
+        .AddWidgets => 1
+        .Exported => 2
+    }
+    draw.marks.Key.of(("dialog", number))
+}
+
+// A turn.
+
+/// Adds the places that lie on the preview and on its line to the layer of the export dialog, as they were drawn last. 1 us while it is open, no memory once the list has its room.
+pub fn Dialogs.put_places(d: Dialogs, given: Given, look: app.bars.Look, mut layers: Vec<ui.route.Layer>) { if Form.of(given) is .Some(f) { d.export.put_places(f, look, mut layers) } }
+/// Takes what was done in them, after `Surfaces.hear`, and says in `wishes` what the rest of the app has to do, all of it events for `App.step`. Also what follows by itself: the next hour
+/// while the preview plays, and the keys that count in the whole dialog, for undo and redo.
+///
+/// 0.3 us when neither is open, 3 us in a turn in which the line is pulled.
+pub fn Dialogs.hear(mut d: Dialogs, mut s: app.menus.Surfaces, told: [ui.route.Told], given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { draw.text.Measure, sys.maths.C64 } {
+    d.export.hear(mut s, told, given, look, router, now, mut wishes)
+    d.adding.hear(mut s, told, given, look, now, mut wishes)
+}
+/// A screen reader moved the preview's hour or an end of the film up or down, as `Bars.adjust`. `false`: none of these has the key.
+pub fn Dialogs.adjust(mut d: Dialogs, key: draw.marks.Key, by: i32, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) -> bool {
+    let .Some(f) = Form.of(given) else { return false }
+    d.export.is_open && f.is_set_up() && d.export.line.adjust(key, by, f, look.c(), mut wishes)
+}
+/// Says those that are open, between `Surfaces.begin` and `finish`, with the menus that hang on them. The state of the app says what is open: `App.export` and the panel of the page's draft.
+///
+/// 0.3 us when neither is, 2 us for one that rests or shows another hour. Built and laid out: 0.4 ms for the export dialog, 0.5 ms for the list of widgets, whose rows out of sight are left out.
+pub fn Dialogs.show(mut d: Dialogs, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64, dt: f32) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if Form.of(given) is .Some(f) { d.export.show(mut s, f, look, router, window, now, dt) } else { d.export.close(s) }
+    if Browse.of(given) is .Some(b) { d.adding.show(mut s, b, look, router, window, now) } else { d.adding.close(s, given) }
+    d.adding.redraw(mut s)
+}
+/// Draws what they draw themselves, for `Surfaces.build`. `false`: the room belongs to somebody else.
+///
+/// Its share of a drag frame: 20 us and no memory; the line 8, its plate 6, the words below the picture 4. While a widget of the frame is pulled, 40 us.
+pub fn Dialogs.draw(mut d: Dialogs, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) -> bool needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } { d.export.draw(room, mut out, look) || d.adding.draw(room, mut out, look) }
+/// Says what they draw themselves: the line and its ends as sliders, the picture, and each widget in it as a button. A group whose stamp is that of before is skipped.
+pub fn Dialogs.say(d: Dialogs, mut spoken: ui.spoken.Page, given: Given, look: app.bars.Look) { if Form.of(given) is .Some(f) { d.export.say(mut spoken, f, look) } }
+/// In how many seconds they look different by themselves, beside what `Surfaces.next_turn` knows: at once while the preview plays or the line glides, later when `Added` goes, and each
+/// second while an export says how long it still takes.
+pub fn Dialogs.next_turn(d: Dialogs, now: f64) -> Option<f32> {
+    let export: Option<f32> = if !d.export.is_open { .None } else if d.export.line.plays_since.is_some() || d.export.line.is_easing { .Some(0.0) } else if !d.export.left.is_empty() { .Some(1.0) } else { .None }
+    let adding = d.adding.next_turn(now)
+    if export is .Some(own) { .Some(own.min(adding ?? own)) } else { adding }
+}
+
+/// Whether the preview plays: it goes on when the dialogs hear, so they have to hear in every turn meanwhile, also when nobody touches anything.
+pub fn Dialogs.is_playing(d: Dialogs) -> bool { d.export.is_open && d.export.line.plays_since.is_some() }
+
+// What others ask of them. Each is a look at what `show` has left, under 0.1 us, and takes no memory.
+
+/// The pointer over the line, the widgets in the preview and their edges; nothing when it is not on them.
+pub fn Dialogs.cursor(d: Dialogs, router: ui.route.Router, given: Given, look: app.bars.Look) -> Option<window.Cursor> {
+    let .Some(f) = Form.of(given) else { return .None }
+    if !d.export.is_open || !f.is_set_up() || d.export.laid.is_empty() { return .None }
+    let seen = d.export.view.cursor(router, f, d.export.laid[0])
+    if seen.is_some() { seen } else { d.export.line.cursor(router, look) }
+}
+/// Whether the preview's line is pulled or the pointer lies on it: the card is asked to stay awake then (design-drag.md, 8), as for the timeline of the top bar.
+pub fn Dialogs.wants_card(d: Dialogs, router: ui.route.Router) -> bool { d.export.is_open && d.export.line.is_used(router) }
+/// The keyboard goes to the search of the list of widgets, for the shortcut that finds something. `false`: it is not open.
+pub fn Dialogs.find(d: Dialogs, mut s: app.menus.Surfaces) -> bool {
+    if d.adding.is_open { s.focus(search_key()) }
+    d.adding.is_open
+}
+/// The key of a widget in the preview; `settings.export.MAP_TILE` is the map.
+pub fn tile_key(id: settings.pages.PlacementId) -> draw.marks.Key { DialogSurface.Export.key().child(("tile", id.number)) }
+
+/// A widget that is shown as it would look, in the list of widgets. `slot`: the view's place in `Catalogue.views`; `dash.stack.preview(slot)` is the number of the widget. Boxes in points of
+/// the window; `clip` is what the list and the menus over it leave of it.
+@derive(Copy, Eq)
+pub struct WidgetPreview { pub slot: u64, pub rect: draw.marks.Rect, pub clip: draw.marks.Rect, pub opacity: f32 }
+/// Those in sight now, for `dash.page.Shown.previews`, after `Surfaces.finish`. The list is filled anew: 1 us, no memory once it has its room, including while the dialog
+/// fades away. The picture of the map is not among them, the dialog shows it itself.
+///
+///     dialogs.put_previews(surfaces, given, mut previews)
+///     // [dash.page.Preview { id: dash.stack.preview(one.slot.to_u32()), view: catalogue.views[one.slot].view, .. } for one in previews], in pixels
+pub fn Dialogs.put_previews(d: Dialogs, s: app.menus.Surfaces, given: Given, mut into: Vec<WidgetPreview>) { d.adding.put_previews(s, given, mut into) }
+/// Where such a widget was pressed in this turn, after `hear`: it goes down there, as on a page. Once.
+pub fn Dialogs.pressed_preview(mut d: Dialogs) -> Option<(u64, draw.marks.Point)> { std.mem.replace(mut d.adding.pressed, .None) }
+/// The newest of the widgets that were added while the list of widgets was open, once, after it has closed: `if dialogs.added() is .Some(id) { edit.reveal(id) }`.
+pub fn Dialogs.added(mut d: Dialogs) -> Option<settings.pages.PlacementId> { std.mem.replace(mut d.adding.newest, .None) }

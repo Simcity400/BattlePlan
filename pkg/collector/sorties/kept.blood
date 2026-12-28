@@ -1,0 +1,310 @@
+namespace collector.sorties
+
+/// The kept picture of the sorties. A mission is a piece, what a country has at a base is one, a base's own part one, and so are a few regions' weather and a few countries with what they have over every region. What is kept of each is what the readers of
+/// `pkg/engine` have made of it, by the key of its piece.
+///
+/// **Who is asked for** goes by the wings, their bases and the countries that they fly for, and is worked out anew in every hour (`Sorties.read`). It is never part of what a piece rests on: that is the key alone, and what was read.
+struct Kept {
+    priv picture: collector.raw.Picture
+    /// By the regions' numbers, `REGIONS` to a piece, and by the countries' slots, `SLOTS` to a piece.
+    priv weather: Vec<Weather>
+    priv countries: Vec<Countries>
+    /// The missions, and the place of each by its key. A place that nobody has any more is given out again.
+    flown: Vec<Flown>
+    priv places: Map<u64, u32>
+    priv free: Vec<u32>
+    priv shares: Map<u64, Result<Option<engine.raids.MapAirSortieInputsContainer>, engine.memory.Refused>>
+    priv specials: Map<u64, Result<Option<record.tables.domains.air.AirSortieSpecialBaseRow>, engine.memory.Refused>>
+}
+/// A mission as it is in the game, the provinces that it reaches, and what aircraft its wing has; or why it can't be read.
+struct Flown { failure: Option<str>, operands: engine.raids.MapAirSortieInputsMission, reached: Vec<u32>, map_flags: u64 }
+priv fn Flown.unread(why: str) -> Flown {
+    let operands = engine.raids.MapAirSortieInputsMission { coverage_raw: 0, reassignment_penalty_raw: 0, last_target_province: 0, reached: engine.memory.List {}, region_pointer: 0, cas_ratio_raw: .None, interception_alert_gate: .None, current_type: .None }
+    Flown { failure: .Some(why.clone()), operands: move operands, reached: [], map_flags: 0 }
+}
+/// How many regions the game has weather for, or why nobody knows, and what it does to sorties over each of these. Of the first region, which is none, nothing is asked.
+struct Weather { count: Result<u32, engine.memory.Refused>, modifiers: Vec<Result<i64, engine.memory.Refused>> }
+priv struct Countries { count: Result<u32, engine.memory.Refused>, countries: Vec<CountryThere> }
+/// Who stands in a slot.
+@derive(Copy, Eq)
+enum InSlot { Nobody, Unreadable, Someone }
+/// What a country does to sorties everywhere, and over each region where it has anything. `map`: whether the list of these regions could be read to its end.
+struct CountryThere { who: InSlot, everywhere: Result<i64, engine.memory.Refused>, map: Result<(), engine.memory.Refused>, over: Vec<Over> }
+struct Over { place: u64, area: u32, raw: Result<i64, engine.memory.Refused> }
+
+/// What a piece is about stands in the top bits of its key, and the object or the number below it. An address of the game has 47 bits at most, and 8 divides it.
+priv const OF_WEATHER: u64 = 1 << 60
+priv const OF_COUNTRIES: u64 = 2 << 60
+priv const OF_MISSION: u64 = 3 << 60
+priv const OF_SHARE: u64 = 4 << 60
+priv const OF_BASE: u64 = 5 << 60
+priv const KINDS: u64 = 15 << 60
+priv const REGIONS: u32 = 16
+priv const SLOTS: u32 = 4
+
+fn Kept.new() -> Kept { Kept { picture: collector.raw.Picture.new("AirMissionInputs, AirSortieBaseCountries, AirSortieModifiers and AirSortieSpecialBases"), weather: [], countries: [], flown: [], places: Map.new(), free: [], shares: Map.new(), specials: Map.new() } }
+priv fn unknown<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+priv const NOT_KEPT: str = "air sortie inputs weren't asked for"
+
+/// The key for an object and a number that belongs to it.
+priv fn key_of(kind: u64, object: u64, number: u64) -> u64 fails { engine.memory.Refused } {
+    if object % 8 != 0 || object >= 1 << 47 || number >= 1 << 16 { fail engine.memory.Refused { why: "air base object isn't one" } }
+    kind | object >> 3 << 16 | number
+}
+
+/// Of an hour that begins with nothing, nothing older stays.
+fn Kept.begin(mut kept: Kept) {
+    if kept.picture.len() != 0 { return }
+    kept.flown.clear()
+    kept.places.clear()
+    kept.free.clear()
+    kept.shares.clear()
+    kept.specials.clear()
+}
+/// Everybody was asked for: what nobody has named is gone.
+fn Kept.end(mut kept: Kept) {
+    for key in kept.picture.gone() {
+        let kind = key & KINDS
+        if kind == OF_MISSION { if kept.places.remove(key) is .Some(place) { kept.free.push(place) } }
+        else if kind == OF_SHARE { let _ = kept.shares.remove(key) }
+        else if kind == OF_BASE { let _ = kept.specials.remove(key) }
+    }
+}
+
+/// A mission, by its address. Its wing lies around it, and the wing's pool says what the aircraft are. Answers its place in `flown`, which holds as long as it is asked for in every hour.
+fn Kept.look_at_mission(mut kept: Kept, mission: u64) -> u32 needs { engine.memory.Game } {
+    let key = OF_MISSION | mission
+    let read: Option<Result<Flown, engine.memory.Refused>> = .None
+    let seen = kept.picture.piece(key) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read = .Some(try read_flown(mission))
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    let place = kept.places.lookup(key) ?? kept.room_for(key)
+    if seen == .Same { return place }
+    if move read is .Some(found) {
+        kept.flown[place.to_u64()] = match move found {
+            .Ok(flown) => flown
+            .Err(refused) => Flown.unread(refused.why)
+        }
+    }
+    place
+}
+priv fn Kept.room_for(mut kept: Kept, key: u64) -> u32 {
+    let place = kept.flown.len().to_u32()
+    if (try kept.free.pop()) is .Ok(left) { place = left } else { kept.flown.push(Flown.unread(NOT_KEPT)) }
+    let _ = kept.places.insert(key, place)
+    place
+}
+priv fn read_flown(mission: u64) -> Flown needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "air mission operands unreadable"
+    let pool = engine.memory.read<u64>(mission - engine.parts.AirWing.MISSION.offset + engine.parts.AirWing.POOL.offset) ?? { fail engine.memory.Refused { why: unreadable } }
+    let mask = engine.memory.read<u32>(mission + engine.parts.AirMission.ENABLED_MASK.offset) ?? { fail engine.memory.Refused { why: unreadable } }
+    let spotting = engine.raids.SpottingFactors.new()
+    let read = engine.raids.MapAirSortieInputs.read_missions([mission], .None, mut spotting)?
+    let kinds = engine.raids.MapAirSortieInputs.definition_air_flags([pool])
+    let reached: Vec<u32> = []
+    let .Ok(operands) = try read.pop() else { fail engine.memory.Refused { why: unreadable } }
+    if mask & record.tables.domains.air.AIR_MISSION_REACHED_IDS != 0 { engine.raids.MapAirSortieInputs.read_reached(operands.reached, mut reached)? }
+    let map_flags = match kinds[0] {
+        .Ok(flags) => flags & record.tables.domains.air.AIR_MISSION_MAP_FLAGS
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    Flown { failure: .None, operands: move operands, reached: move reached, map_flags }
+}
+
+/// What the country in a slot has at a base. Answers the key.
+fn Kept.look_at_share(mut kept: Kept, game: u64, base: u64, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = key_of(OF_SHARE, base, slot.to_u64())?
+    let read: Option<Result<Option<engine.raids.MapAirSortieInputsContainer>, engine.memory.Refused>> = .None
+    let seen = kept.picture.piece(key) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read = .Some(try read_share(game, base, slot))
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    if seen != .Same { if move read is .Some(found) { kept.shares.insert(key, move found) } }
+    key
+}
+priv fn read_share(game: u64, base: u64, slot: u32) -> Option<engine.raids.MapAirSortieInputsContainer> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    engine.raids.MapAirSortieInputs.read_container(engine.raids.MapAirSortieInputs.country_containers(base)?, slot, countries)?
+}
+/// `.None` when it has nothing there.
+fn Kept.share(kept: Kept, key: u64) -> Option<engine.raids.MapAirSortieInputsContainer> fails { engine.memory.Refused } {
+    match kept.shares.get_view(key) {
+        .Some(.Ok(found)) => found
+        .Some(.Err(refused)) => fail engine.memory.Refused { why: refused.why.clone() }
+        .None => fail engine.memory.Refused { why: NOT_KEPT }
+    }
+}
+
+/// What is special about a base. Its kind, and whether it stands in a state, say what is looked at, so both go into the key. Answers that.
+fn Kept.look_at_base(mut kept: Kept, handle: u64, base: engine.raids.BaseReference) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if base.kind < 0 || base.kind > 0xff { fail engine.memory.Refused { why: "air base kind isn't one" } }
+    let key = key_of(OF_BASE, base.object, base.kind.to_u64() << 1 | (if base.state.is_some() { 1u64 } else { 0 }))?
+    let read: Option<Result<Option<record.tables.domains.air.AirSortieSpecialBaseRow>, engine.memory.Refused>> = .None
+    let seen = kept.picture.piece(key) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            // The handle leads to this object as long as the object says so itself.
+            let _ = engine.memory.read<u64>(base.object + engine.parts.AirBase.HANDLE.offset)
+            read = .Some(try read_special(handle, base))
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    if seen != .Same { if move read is .Some(found) { kept.specials.insert(key, move found) } }
+    key
+}
+/// A base for rockets has places for them, and one on a ship an admiral, a stance and a task force that may fight.
+priv fn read_special(handle: u64, base: engine.raids.BaseReference) -> Option<record.tables.domains.air.AirSortieSpecialBaseRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = record.tables.domains.air.AirSortieSpecialBaseRow { base: handle, rocket_slots: .None, carrier_stance: .None, leader_modifier_raw: 0, task_force_combats: .None, task_force_region: .None }
+    if base.kind == 1 && base.state.is_some() {
+        if engine.raids.MapAirRocketSlots.state_rocket_slots(base.object)? is .Some(slots) { row.rocket_slots = .Some(slots.to_i32()) }
+    } else if base.state.is_none() && base.kind != 2 {
+        if engine.raids.MapAirCarrierOperands.read(base.object, handle)? is .Some(deck) {
+            row.carrier_stance = deck.carrier_stance
+            row.leader_modifier_raw = deck.leader_modifier.raw
+            row.task_force_combats = deck.task_force_combats
+            row.task_force_region = deck.task_force_region
+        }
+    }
+    if row.rocket_slots.is_some() || row.carrier_stance.is_some() || row.leader_modifier_raw != 0 || row.task_force_combats.is_some() { .Some(row) } else { .None }
+}
+fn Kept.special(kept: Kept, key: u64) -> Option<record.tables.domains.air.AirSortieSpecialBaseRow> fails { engine.memory.Refused } {
+    match kept.specials.get_view(key) {
+        .Some(.Ok(found)) => found
+        .Some(.Err(refused)) => fail engine.memory.Refused { why: refused.why.clone() }
+        .None => fail engine.memory.Refused { why: NOT_KEPT }
+    }
+}
+
+/// The weather over all regions, flown over or not.
+fn Kept.look_at_weather(mut kept: Kept, game: u64) needs { engine.memory.Game } {
+    let (at, count): (u64, u32) = (0, 1)
+    while at.to_u32() * REGIONS < count {
+        if at == kept.weather.len() { kept.weather.push(Weather { count: unknown(NOT_KEPT), modifiers: [] }) }
+        look_at_regions(mut kept.picture, game, at.to_u32() * REGIONS, mut kept.weather[at])
+        count = kept.weather[at].count.clone().ok() ?? 0
+        at += 1
+    }
+    kept.weather.truncate(at)
+}
+priv fn look_at_regions(mut picture: collector.raw.Picture, game: u64, first: u32, mut part: Weather) needs { engine.memory.Game } {
+    let _ = picture.piece(OF_WEATHER | first.to_u64()) { mut log =>
+        part.modifiers.clear()
+        provide { engine.memory.Memory.Noting() } {
+            let read = try weather_of(game)
+            part.count = .Ok(0)
+            match read {
+                .Ok(regions) => {
+                    part.count = .Ok(regions.count)
+                    for area in first..std.num.min(first + REGIONS, regions.count) {
+                        if area == 0 {
+                            part.modifiers.push(unknown(NOT_KEPT))
+                            continue
+                        }
+                        let slot = try engine.raids.MapAirSortieInputs.weather_slot(regions, area)
+                        let .Ok(modifier) = slot else {
+                            if slot is .Err(refused) { part.modifiers.push(unknown(refused.why)) }
+                            part.count = .Ok(area + 1)
+                            break
+                        }
+                        part.modifiers.push(match modifier {
+                            .Ok(known) => .Ok(known.raw)
+                            .Err(refused) => unknown(refused.why)
+                        })
+                    }
+                }
+                .Err(refused) => part.count = unknown(refused.why)
+            }
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+priv fn weather_of(game: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { engine.raids.MapAirSortieInputs.weather_regions_from_manager(engine.raids.MapAirSortieInputs.weather_manager(game)?)? }
+/// The prefix actually visited, including the first unreadable slot for the menu's status row.
+fn Kept.regions(kept: Kept) -> u32 fails { engine.memory.Refused } {
+    if kept.weather.is_empty() { fail engine.memory.Refused { why: NOT_KEPT } }
+    match kept.weather[kept.weather.len() - 1].count {
+        .Ok(count) => count
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+fn Kept.weather_over(kept: Kept, area: u32) -> i64 fails { engine.memory.Refused } {
+    if area >= kept.regions()? { fail engine.memory.Refused { why: "weather region outside its array" } }
+    match kept.weather[(area / REGIONS).to_u64()].modifiers[(area % REGIONS).to_u64()] {
+        .Ok(raw) => raw
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+
+/// What every country does to sorties, everywhere and over single regions.
+fn Kept.look_at_countries(mut kept: Kept, game: u64) needs { engine.memory.Game } {
+    let (at, count): (u64, u32) = (0, 1)
+    while at.to_u32() * SLOTS < count {
+        if at == kept.countries.len() { kept.countries.push(Countries { count: unknown(NOT_KEPT), countries: [] }) }
+        look_at_slots(mut kept.picture, game, at.to_u32() * SLOTS, mut kept.countries[at])
+        count = kept.countries[at].count.clone().ok() ?? 0
+        at += 1
+    }
+    kept.countries.truncate(at)
+}
+priv fn look_at_slots(mut picture: collector.raw.Picture, game: u64, first: u32, mut part: Countries) needs { engine.memory.Game } {
+    let _ = picture.piece(OF_COUNTRIES | first.to_u64()) { mut log =>
+        part.countries.clear()
+        provide { engine.memory.Memory.Noting() } {
+            let read = try engine.country.CountryReader.new(game)
+            match read {
+                .Ok(countries) => {
+                    part.count = .Ok(countries.count())
+                    for slot in first..std.num.min(first + SLOTS, countries.count()) {
+                        let own = country_there(countries, slot)
+                        let missing = own.who == .Unreadable && (try countries.pointer_at(slot)).is_err()
+                        part.countries.push(move own)
+                        if missing {
+                            part.count = .Ok(slot + 1)
+                            break
+                        }
+                    }
+                }
+                .Err(refused) => part.count = unknown(refused.why)
+            }
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+priv fn country_there(countries: engine.country.CountryReader, slot: u32) -> CountryThere needs { engine.memory.Game } {
+    let own = CountryThere { who: .Nobody, everywhere: unknown(NOT_KEPT), map: .Ok(()), over: [] }
+    // Slot 0 stands for nobody.
+    if slot == 0 { return own }
+    let read = try countries.at(slot)
+    match read {
+        .Ok(.Some(country)) => {
+            if country.id.to_i32() <= 0 { return own }
+            own.who = .Someone
+            let everywhere = try engine.raids.MapAirSortieInputs.country_modifier(country.pointer)
+            own.everywhere = match everywhere {
+                .Ok(known) => .Ok(known.raw)
+                .Err(refused) => unknown(refused.why)
+            }
+            own.map = try push_over(country.pointer, mut own.over)
+        }
+        .Ok(.None) => {}
+        .Err(_) => own.who = .Unreadable
+    }
+    own
+}
+priv fn push_over(country: u64, mut over: Vec<Over>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.raids.MapAirCountryRegionModifier.country_map(country)?.visit() { place, area, modifiers =>
+        let efficiency = try modifiers.efficiency()
+        over.push(Over { place, area, raw: match efficiency {
+            .Ok(known) => .Ok(known.raw)
+            .Err(refused) => unknown(refused.why)
+        } })
+    }?
+}
+fn Kept.slots(kept: Kept) -> u32 { if !kept.countries.is_empty() && kept.countries[kept.countries.len() - 1].count is .Ok(count) { count } else { 0 } }
+priv fn Countries.at(part: Countries, slot: u32) -> view CountryThere from { part } { part.countries[(slot % SLOTS).to_u64()] }
+/// `slot` lies below `slots`.
+fn Kept.country(kept: Kept, slot: u32) -> view CountryThere from { kept } { kept.countries[(slot / SLOTS).to_u64()].at(slot) }

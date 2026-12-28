@@ -1,0 +1,40 @@
+# A task force leaves a base, or gets another owner, while its ship waits there and nothing else changes.
+writers DockyardRepairs
+run 1 60759371
+hour
+FactionMembers is complete
+Subjects is complete
+RelationLinks is complete
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+Countries 1 canonical_slot=1
+Countries 2 canonical_slot=2
+WarRelations 1@32+2 start_hour=60759000
+NavalBases 7 country=1
+NavalRepairBases 7 allocated_dockyards=2
+NavalRepairCountries 1 num_used_dockyards=2
+NavalRepairQueue 7@32+0 ship=9
+NavalRepairQueue 7@32+1 ship=8
+Ships 9 task_force=70 strength=5
+Ships 8 task_force=71 strength=5
+TaskForces 70 roster_owner=1 province=7
+TaskForces 71 roster_owner=1 province=7
+Provinces 7 controller=1
+Provinces 9 controller=2
+ShipModels 9 variant=33 counter=[01 08 90 03]
+ShipModels 8 variant=34 counter=[01 08 90 03]
+CountryProductionModifiers 1 power_raw=100000 factory_speed=[c0 9a 0c c0 9a 0c c0 9a 0c c0 9a 0c] trees=[03 03 a8 01 01 00 00 00 03 d6 01 01 00 00 00 03 d7 01 01 00 00 00]
+hour
+TaskForces 70 province=9
+hour
+TaskForces 70 province=7
+hour
+TaskForces 71 roster_owner=2
+hour
+TaskForces 71 gone
+hour
+TaskForces 71 roster_owner=1 province=7
+hour
+Ships 8 task_force=70
+hour
+TaskForces 70 province=9

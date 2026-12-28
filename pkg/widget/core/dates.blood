@@ -1,0 +1,119 @@
+/// Dates whose day, month and year stay where they are while time passes, and the chips and stamps made of them.
+namespace widget.core
+
+/// A shaped part of a date and where it begins.
+pub struct DatePart { pub line: draw.text.Line, pub x: f32 }
+pub struct LaidDate { pub label: str, pub parts: Vec<DatePart>, pub width: f32 }
+
+/// The room every day and every month needs in this type. It is the same for all dates, so whoever writes a new date in
+/// every hour keeps it.
+pub fn Cx.date_rooms(cx: Cx, role: draw.style.TypeRole) -> value.date.SlotWidths needs { draw.text.Measure } {
+    value.date.SlotWidths.measure(cx.width("0 0", role) - cx.width("00", role), { _, text => cx.width(text, role) })
+}
+/// `behind`: what follows the day and the month.
+pub fn Cx.lay_date(cx: Cx, hour: i32, behind: value.date.Behind, role: draw.style.TypeRole, rooms: value.date.SlotWidths) -> LaidDate needs { draw.text.Measure } {
+    let .Some(slots) = value.date.place_slots(hour, behind, rooms, { _, text => cx.width(text, role) }) else { return cx.plain_date(value.date.format_day(hour), role) }
+    let out = LaidDate { label: std.text.join([part.text.clone() for part in slots.parts], " "), parts: [], width: slots.width }
+    for part in slots.parts { out.parts.push(DatePart { line: cx.shape(part.text, role, .None), x: part.x }) }
+    out
+}
+priv fn Cx.plain_date(cx: Cx, move label: str, role: draw.style.TypeRole) -> LaidDate needs { draw.text.Measure } {
+    let line = cx.shape(label, role, .None)
+    let width = line.width
+    LaidDate { label, parts: [DatePart { line, x: 0.0 }], width }
+}
+
+/// A date on a plate, on the axis of a chart or a timeline.
+pub struct DateChip { pub date: LaidDate, pub rect: draw.marks.Rect }
+/// The chip around `x`, moved into `room` where it would stick out.
+pub fn DateChip.place(date: LaidDate, x: f32, room: draw.marks.Rect, cx: Cx) -> DateChip {
+    let st = cx.styles.date_chip
+    let width = (date.width + st.pad + st.pad).ceil()
+    let y = (room.centre().y - st.height * 0.5).round()
+    DateChip { date: date.clone(), rect: draw.marks.Rect.from_size(held_in(x - width * 0.5, width, room), y, width, st.height) }
+}
+/// The chip beginning a little before `x`, for a date that time runs away from.
+pub fn DateChip.place_after(date: LaidDate, x: f32, room: draw.marks.Rect, cx: Cx) -> DateChip {
+    let chip = DateChip.place(date, x, room, cx)
+    let width = chip.rect.width()
+    let left = held_in(x - cx.styles.date_chip.height * 0.5, width, room)
+    chip.rect = chip.rect.with_x(left, left + width)
+    chip
+}
+priv fn held_in(left: f32, width: f32, room: draw.marks.Rect) -> f32 { left.round().min(room.x1 - width).max(room.x0) }
+/// The span that others keep free of.
+pub fn DateChip.clearance(chip: DateChip, cx: Cx) -> (f32, f32) { (chip.rect.x0 - cx.styles.date_chip.clear, chip.rect.x1 + cx.styles.date_chip.clear) }
+pub fn DateChip.is_clear_of(chip: DateChip, hover: Option<DateChip>, cx: Cx) -> bool {
+    let .Some(other) = hover else { return true }
+    let (left, right) = other.clearance(cx)
+    chip.rect.x1 <= left || chip.rect.x0 >= right
+}
+/// The chip at the nearest place that keeps clear of what is there and still touches `x`; the year alone where the whole
+/// date has none.
+pub fn DateChip.place_clear(date: LaidDate, hour: i32, x: f32, room: draw.marks.Rect, avoid: [(f32, f32)], cx: Cx) -> Option<DateChip> needs { draw.text.Measure } {
+    let whole = DateChip.place(date, x, room, cx)
+    if moved_clear(whole, x, room, avoid, cx) is .Some(chip) { return .Some(chip) }
+    let .Some(on) = game.time.game_date(hour) else { return .None }
+    moved_clear(DateChip.place(cx.plain_date("${on.year}", cx.styles.date_chip.font), x, room, cx), x, room, avoid, cx)
+}
+priv fn moved_clear(chip: DateChip, x: f32, room: draw.marks.Rect, avoid: [(f32, f32)], cx: Cx) -> Option<DateChip> {
+    let clear = cx.styles.date_chip.clear
+    let width = chip.rect.width()
+    let own = chip.rect.x0
+    if is_free(own, width, clear, avoid) { return .Some(chip.clone()) }
+    let (low, high) = ((x - width).max(room.x0).ceil(), x.min(room.x1 - width).floor())
+    let nearest: Option<f32> = .None
+    for span in avoid {
+        for edge in [(span.0 - clear - width).floor(), (span.1 + clear).ceil()] {
+            if !(edge >= low && edge <= high) || !is_free(edge, width, clear, avoid) { continue }
+            if nearest is .Some(best) { if (edge - own).abs() >= (best - own).abs() { continue } }
+            nearest = .Some(edge)
+        }
+    }
+    let .Some(left) = nearest else { return .None }
+    .Some(DateChip { rect: draw.marks.Rect { x0: left, x1: left + width, ..chip.rect }, ..chip.clone() })
+}
+priv fn is_free(left: f32, width: f32, clear: f32, avoid: [(f32, f32)]) -> bool {
+    for span in avoid { if !(left + width + clear <= span.0 || left - clear >= span.1) { return false } }
+    true
+}
+
+/// Whose date it is: that of the page or that under the pointer.
+@derive(Copy, Eq)
+pub enum ChipLook { Playhead, Hover }
+pub fn DateChip.draw(chip: DateChip, mut out: draw.marks.Out, key: draw.marks.Key, look: ChipLook, cx: Cx) {
+    let st = cx.styles.date_chip
+    let (plate, edge, ink) = match look {
+        .Playhead => (cx.ink(st.playhead_plate), cx.ink(st.playhead_edge), cx.ink(st.playhead_ink))
+        .Hover => (draw.marks.Rgba.from_colour(cx.tokens.colour.get(st.hover_plate).over(cx.tokens.colour.get(st.hover_ground))), cx.ink(st.hover_edge), cx.ink(st.hover_ink))
+    }
+    let r = chip.rect
+    out.rect(key.child("plate"), r, draw.marks.RectStyle.filled(plate).with_radius(st.radius).with_stroke(cx.hairline(), edge))
+    for i in 0..chip.date.parts.len() {
+        let part = chip.date.parts[i]
+        out.text(key.child(("text", i)), draw.marks.Point { x: (r.x0 + st.pad + part.x).round(), y: baseline(r.y0, r.height(), part.line) }, part.line, ink)
+    }
+}
+
+/// The type of the date that is written into pictures and films.
+pub const STAMP_ROLE: draw.style.TypeRole = .FigureStrong
+/// How much of a picture's height the date takes.
+pub fn date_stamp_height(cx: Cx) -> f32 { cx.letters(STAMP_ROLE).line_height + cx.styles.frame.plate_pad + cx.styles.frame.plate_pad + cx.space(.Lg) + cx.space(.Lg) }
+/// The date and hour in the lower left or right corner of a picture.
+pub fn draw_date_stamp(mut out: draw.marks.Out, hour: i32, picture: draw.marks.Rect, left: bool, cx: Cx) needs { draw.text.Measure } {
+    let f = cx.styles.frame
+    let label = value.date.format_date_time(hour)
+    let date = if game.time.game_date(hour) is .Some(_) { cx.lay_date(hour, value.date.Behind { year: true, time: true }, STAMP_ROLE, cx.date_rooms(STAMP_ROLE)) } else { cx.plain_date(label.clone(), STAMP_ROLE) }
+    let line = cx.letters(STAMP_ROLE).line_height
+    let inset = cx.space(.Lg)
+    let width = date.width.ceil() + f.plate_pad + f.plate_pad
+    let x = if left { picture.x0 + inset } else { picture.x1 - inset - width }
+    let plate = draw.marks.Rect.of(x, picture.y1 - inset - line - f.plate_pad - f.plate_pad, x + width, picture.y1 - inset).rounded()
+    let key = draw.marks.Key.of("date stamp")
+    out.rect(key.child("plate"), plate, draw.marks.RectStyle.filled(cx.ink(f.state_plate)).with_radius(cx.radius(.Control)))
+    for i in 0..date.parts.len() {
+        let part = date.parts[i]
+        out.text(key.child(("part", i)), draw.marks.Point { x: (plate.x0 + f.plate_pad + part.x).round(), y: baseline(plate.y0 + f.plate_pad, line, part.line) }, part.line, cx.ink(f.state_title_ink))
+    }
+    let _ = out.say_in(draw.acts.Said { key, role: .Status, bounds: plate, name: label }, region_key())
+}

@@ -1,0 +1,70 @@
+/// A storm: changes drawn from a seed, the same ones as in the Rust app (`measure::Session::storm`).
+namespace gate
+
+/// How often each kind of change comes.
+@derive(Copy, Eq)
+struct Mix { near: u32 = 0, far: u32 = 0, page: u32 = 0, place: u32 = 0 }
+/// `page`: the one that is shown on the pages' side after it, also while the map is there.
+struct Change { kind: Slot, event: settings.app.AppEvent, shows: Wanted, page: Option<settings.pages.PageId> }
+
+/// SplitMix64.
+@overflow(wrap)
+fn next_random(mut state: u64) -> u64 {
+    state = state + 0x9E37_79B9_7F4A_7C15
+    let mixed = state
+    mixed = (mixed ^ (mixed >> 30)) * 0xBF58_476D_1CE4_E5B9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94D0_49BB_1331_11EB
+    mixed ^ (mixed >> 31)
+}
+
+/// Where the hour goes from `hour`: at most a day away, or anywhere.
+fn seek_target(extent: game.time.Extent, hour: i32, roll: u64, is_near: bool) -> i32 {
+    let (first, last, now) = (extent.first.to_i64(), extent.last.to_i64(), hour.to_i64())
+    let span = last - first
+    let step = 1 + (roll >> 1).to_i64() % (if is_near { std.num.min(span, 24) } else { span })
+    let (is_forward, is_back) = (now + step <= last, now - step >= first)
+    let to = if is_forward && ((roll & 1) == 0 || !is_back) { now + step } else if is_back { now - step } else { first + step }
+    to.to_i32()
+}
+
+/// All changes of a storm that begins in the picture of `begin`: its hour, and its page or the map. Each begins where the one before it has led. `pages`: those between which it switches.
+///
+/// Refused where none of the kinds asked for can be done.
+fn storm(name: str, seed: u64, count: u32, mix: Mix, extent: game.time.Extent, begin: Wanted, pages: [settings.pages.PageId]) -> Vec<Change> fails { NotMeasured } {
+    let changes: Vec<Change> = []
+    let state = seed
+    let (hour, page, is_map) = (begin.hour ?? extent.first, begin.page.clone(), begin.is_map == .Some(true))
+    let has_span = extent.last > extent.first
+    for _ in 0..count {
+        let others = [other.clone() for other in pages if is_map || page != .Some(other.clone())]
+        let open: [(Slot, u32); 4] = [
+            (.Near, if has_span { mix.near } else { 0 }), (.Far, if has_span { mix.far } else { 0 }), (.Page, if is_map || others.is_empty() { 0 } else { mix.page }), (.Place, mix.place),
+        ]
+        let total: u64 = 0
+        for one in open { total += one.1.to_u64() }
+        if total == 0 { fail NotMeasured { why: "The storm \u{201c}$name\u{201d} has no transition it can make here: give it a mix, and another page for page switches." } }
+        let pick = next_random(mut state) % total
+        let kind = Slot.Nothing
+        for one in open {
+            if kind != .Nothing { continue }
+            if pick < one.1.to_u64() { kind = one.0 } else { pick -= one.1.to_u64() }
+        }
+        let roll = next_random(mut state)
+        match kind {
+            .Near | .Far => {
+                hour = seek_target(extent, hour, roll, kind is .Near)
+                changes.push(Change { kind, event: .Playback(.Seek(hour)), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() })
+            }
+            .Page => {
+                let to = others[roll % others.len()].clone()
+                page = .Some(to.clone())
+                changes.push(Change { kind, event: .Pages(.Show(to.clone())), shows: Wanted { hour: .Some(hour), page: .Some(to), is_map: .Some(false) }, page: page.clone() })
+            }
+            _ => {
+                is_map = !is_map
+                changes.push(Change { kind, event: .Go(if is_map { .Map } else { .Analytics }), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() })
+            }
+        }
+    }
+    changes
+}

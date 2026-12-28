@@ -1,0 +1,335 @@
+/// The menu of countries: one that a widget is about, several, the first few, a group; and the rows of other options that have no place in the header.
+namespace app.menus.widgets
+
+/// The keys of entries that are no country.
+priv const DEFAULT_ENTRY: str = "__default__"
+priv const NONE_ENTRY: str = "__none__"
+priv const EVERY_ENTRY: str = "__every__"
+
+fn country_of(chooser: Chooser, tag: str) -> Option<view dash.countries.Country> from { chooser } {
+    let at = chooser.countries.find_index({ own => own.tag == tag })?
+    .Some(chooser.countries[at])
+}
+/// Its name, or its tag where the country is not there at the hour.
+fn title_of(chooser: Chooser, tag: str) -> str { if country_of(chooser, tag) is .Some(own) { own.title() } else { tag.clone() } }
+/// Its flag; nothing for one that is not there at the hour.
+priv fn flag_of(chooser: Chooser, tag: str) -> Option<value.Art> { if country_of(chooser, tag) is .Some(own) { .Some(app.menus.flag_art(own.art, tag)) } else { .None } }
+/// The chosen ones that are not there at the hour. While nobody is known none is missing.
+priv fn gone_in(chooser: Chooser, chosen: [str]) -> Vec<str> { if chooser.countries.is_empty() { [] } else { [tag.clone() for tag in chosen if country_of(chooser, tag) is .None] } }
+priv fn country_entries(chooser: Chooser, chosen: [str], mut out: Vec<app.menus.Entry>) {
+    for own in chooser.countries { if own.is_selectable { out.push(app.menus.Entry.country(own.tag, own.display_name(), own.label(), own.name_missing, own.art, chosen.any({ tag => tag == own.tag }))) } }
+}
+/// A picker of countries with the words that all of them have.
+priv fn country_picker(chooser: Chooser, most_height: f32) -> app.menus.Picker { app.menus.Picker.of_countries(most_height, chooser.is_pending && chooser.countries.is_empty(), if chooser.failed is .Some(why) { .Some(why.to_owned()) } else { .None }) }
+/// Whether the view can show the first few by itself.
+priv fn ranks(entry: settings.pages.ViewEntry) -> bool { entry.options.any({ own => own.name == views.shared.TOP }) }
+
+fn WidgetMenus.countries(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let options = country_options(given.kinds, entry, of.placement)
+    if options.is_empty() { return padded(mut m, { mut m => m.note(NO_COUNTRY_CHOICE) }) }
+    let has_several = options.any({ at => entry.options[at].kind is .Countries })
+    // Whom to pick out among several is asked below them.
+    let primary = [at for at in options if !(has_several && entry.options[at].kind is .Country && entry.options[at].name == views.shared.FOLLOW)]
+    let is_split = primary.len() > 1
+    let height = if is_split { m.kit.c.picker_split_list_max_height } else if has_several { m.kit.c.picker_multi_list_max_height } else { m.kit.c.picker_list_max_height }
+    for i in 0..primary.len() {
+        let option: view settings.widgets.OptionEntry = entry.options[primary[i]]
+        if i > 0 { m.separator() }
+        if is_split { m.caption(option.label) }
+        match option.kind {
+            .Countries => w.several(mut m, of, given, entry, option, height)
+            .Country => w.one_country(mut m, of, given, option, height, i == 0)
+            .Row { unset } => w.some_rows(mut m, of, given, option, (unset, false), height, i == 0)
+            .Rows { unset } => w.some_rows(mut m, of, given, option, (unset, true), height, i == 0)
+            _ => {}
+        }
+    }
+}
+/// `wants_keys`: its search has the keyboard when the menu opens.
+priv fn WidgetMenus.one_country(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, height: f32, wants_keys: bool) needs { draw.text.Measure } {
+    let chosen = chosen_countries(of.placement.options, option.name)
+    let takes_every = given.kinds.accepts_every_country(of.placement.view, option.name)
+    let is_every = takes_every && of.placement.options.get_cloned(option.name) == .Some(settings.widgets.OptionValue.NoCountry)
+    let key = of.key.child(("country picker", option.name.clone()))
+    let at = w.kept_entries(key, of.stamp, { mut out =>
+        out.push(app.menus.Entry.nothing(if option.name == settings.pages.COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY }, if takes_every { .Target } else { .Globe }, chosen.is_empty() && !is_every))
+        if takes_every { out.push(app.menus.Entry.fixed(EVERY_ENTRY, EVERY_COUNTRY, .Globe, is_every)) }
+        country_entries(given.chooser, chosen, mut out)
+    })
+    let picker = country_picker(given.chooser, height)
+    picker.gone = gone_in(given.chooser, chosen)
+    picker.wants_keys = wants_keys
+    let made = m.picker(key, picker, w.entries[at].entries)
+    w.on(made, .Pick(.Country(option.name.clone())))
+}
+/// The rows of an option that is no country, such as divisions. `how`: what no choice means, and whether several can be chosen.
+priv fn WidgetMenus.some_rows(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, how: (settings.widgets.Unset, bool), height: f32, wants_keys: bool) needs { draw.text.Measure } {
+    let .Some(choices) = choices_in(given.kinds, of.placement.view, option.name) else { return }
+    let (unset, is_multi) = how
+    let chosen = chosen_rows(of.placement.options, option.name)
+    let key = of.key.child(("row picker", option.name.clone()))
+    let nothing: Option<(str, draw.icons.Icon)> = .None
+    if !is_multi { nothing = .Some((if unset is .Follow { automatic_words(choices) ?? unset_summary(.Follow, option.label) } else { CLEAR_COUNTRY }, draw.icons.Icon.Globe)) }
+    let at = w.row_entries(of, key, option.name, choices.group, chosen, RowsWanted { unset: nothing, is_bounded: true })
+    let picker = rows_picker(of, option.name, choices.find, height, is_multi, chosen, .None)
+    picker.wants_keys = wants_keys
+    if is_multi && picker.loading is .None { w.grows = true }
+    let made = m.picker(key, picker, w.entries[at].entries)
+    w.on(made, .Pick(.Rows { option: option.name.clone(), is_multi }))
+    if !is_multi || chosen.is_empty() { return }
+    m.separator()
+    let items: Vec<app.menus.ChosenItem> = []
+    for own in chosen {
+        if found_row(of, option.name, own) is .Some(row) { items.push(app.menus.ChosenItem { key: own.clone(), name: .Some(row.label.clone()), detail: row.group.clone(), art: row.art.clone() }) } else { items.push(app.menus.ChosenItem { key: own.clone(), name: .None, detail: .Some(NOT_AT_THIS_HOUR) }) }
+    }
+    let list = of.key.child(("chosen rows", option.name.clone()))
+    m.chosen_list(list, items)
+    for own in chosen { w.on(app.menus.removed_key(list, own), set_one(set_option(option.name, .Rows(without(chosen, own))))) }
+}
+
+// Several countries.
+
+priv const MODES: [(Mode, str); 3] = [(.Top, TOP_COUNTRIES), (.Choose, CHOOSE_COUNTRIES), (.Groups, GROUPS)]
+priv fn grouped(is_ever: bool, move group: settings.pages.Group) -> settings.pages.Change { .Countries(if is_ever { .Ever(group) } else { .Group(group) }) }
+priv fn WidgetMenus.several(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, option: settings.widgets.OptionEntry, height: f32) needs { draw.text.Measure } {
+    let chosen = chosen_countries(of.placement.options, option.name)
+    let mode = w.mode ?? (if of.placement.countries.group() is .Some(_) { Mode.Groups } else if chosen.is_empty() && ranks(entry) { Mode.Top } else { Mode.Choose })
+    // From here on it stays, also when the last country is taken away.
+    w.mode = .Some(mode)
+    let segments = app.menus.Segments { name: CHOOSE_BY.clone(), labels: [one.1.clone() for one in MODES], chosen: MODES.find_index({ one => one.0 == mode }), is_full: true }
+    padded(mut m, { mut m => w.on(m.segments(of.key.child("choose by"), segments), .Mode) })
+    match mode {
+        .Groups => w.group_choice(mut m, of, given, height)
+        .Top => w.top_countries(mut m, of, given, entry)
+        .Choose => w.chosen_ones(mut m, of, given, entry, option, chosen, height)
+    }
+}
+/// Another way to choose them. The menu finds its place anew by it.
+fn WidgetMenus.choose_mode(mut w: WidgetMenus, at: u64, of: Of, mut deeds: Vec<Deed>) {
+    if at >= MODES.len() { return }
+    let mode = MODES[at].0
+    w.mode = .Some(mode)
+    w.grows = false
+    w.revision += 1
+    if mode is .Top { of.placement.options.for_each { name, value => if value is .Countries(tags) { if !tags.is_empty() { deeds.push(.Change(set_option(name, .Countries([])))) } } } }
+    if !(mode is .Groups) && of.placement.countries.group() is .Some(_) { deeds.push(.Change(.Countries(.Follow))) }
+}
+priv fn note_all(mut m: app.menus.Menu) needs { draw.text.Measure } { padded(mut m, { mut m => m.note(ALL_SHOWN) }) }
+priv fn WidgetMenus.country_adder(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: str, chosen: [str], height: f32) needs { draw.text.Measure } {
+    if !given.chooser.countries.is_empty() { w.grows = true }
+    m.space(m.kit.c.menu_item_gap)
+    let key = of.key.child(("country picker", option.clone()))
+    let at = w.kept_entries(key, of.stamp, { mut out => country_entries(given.chooser, chosen, mut out) })
+    let picker = country_picker(given.chooser, height)
+    picker.is_multi = true
+    picker.gone = gone_in(given.chooser, chosen)
+    let made = m.picker(key, picker, w.entries[at].entries)
+    w.on(made, .Pick(.Countries(option.clone())))
+}
+priv fn WidgetMenus.chosen_ones(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, option: settings.widgets.OptionEntry, chosen: [str], height: f32) needs { draw.text.Measure } {
+    if w.is_adding { w.country_adder(mut m, of, given, option.name, chosen, height) } else if chosen.is_empty() && !ranks(entry) { note_all(mut m) }
+    if !chosen.is_empty() {
+        if w.is_adding { m.separator() }
+        let items: Vec<app.menus.ChosenItem> = []
+        for tag in chosen {
+            if country_of(given.chooser, tag) is .Some(own) {
+                let name = own.display_name()
+                let detail: Option<str> = if name is .Some(_) { .Some(tag.clone()) } else { .None }
+                items.push(app.menus.ChosenItem { key: tag.clone(), name, detail, art: .Some(app.menus.flag_art(own.art, tag)) })
+            } else { items.push(app.menus.ChosenItem { key: tag.clone(), name: .None, detail: .Some(app.bars.NOT_AT_THIS_DATE) }) }
+        }
+        let list = of.key.child(("chosen countries", option.name.clone()))
+        m.chosen_list(list, items)
+        for tag in chosen { w.on(app.menus.removed_key(list, tag), set_one(set_option(option.name, .Countries(without(chosen, tag))))) }
+    }
+    if !w.is_adding { padded(mut m, { mut m => w.on(m.button(of.key.child("add country"), app.menus.Button { label: ADD_COUNTRY, kind: .Quiet, icon: .Some(.Plus) }), .Adding) }) }
+}
+
+// The first few.
+
+priv fn WidgetMenus.top_countries(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    w.top_choice(mut m, of, given, entry)
+    let resolved = given.app.pages().catalogue().resolved(of.placement)
+    if option_of(entry, views.shared.FOLLOW) is .Some(follow) { if follow.kind is .Country { w.always_show(mut m, of, given, follow, resolved) } }
+}
+/// How many they are.
+priv fn WidgetMenus.top_choice(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let resolved = given.app.pages().catalogue().resolved(of.placement)
+    if option_of(entry, views.shared.TOP) is .Some(option) {
+        let (key, follows) = (of.key.child("top countries"), inherit(given, of.placement, option))
+        m.caption_edited(key, option.label, tip_of(follows))
+        if tip_of(follows) is .Some(_) { w.on(app.menus.undo_key(key), set_one(.UseDefault(option.name.clone()))) }
+        let current: Option<u32> = .None
+        if option.kind is .Count { default, .. } { current = default }
+        if resolved.get_view(option.name) is .Some(value) { if value is .Count(own) { current = own } }
+        let counts = given.kinds.top_choices(of.placement.view)
+        let labels = ["$n" for n in counts]
+        labels.push(ALL_COUNTRIES.clone())
+        let changes = [set_option(option.name, .Count(.Some(n))) for n in counts]
+        changes.push(set_option(option.name, .Count(.None)))
+        let at: Option<u64> = if current is .None { .Some(counts.len()) } else { counts.find_index({ n => current == .Some(n) }) }
+        let segments = app.menus.Segments { name: option.label.clone(), labels, chosen: at, is_full: true }
+        padded(mut m, { mut m => w.on(m.segments(key.child("control"), segments), .Each(changes.clone())) })
+        if current is .Some(most) { note_more(mut m, of, most) }
+    } else { padded(mut m, { mut m => m.note(ALL_SHOWN) }) }
+}
+/// Says when the view shows another number of rows than was chosen.
+priv fn note_more(mut m: app.menus.Menu, of: Of, most: u32) needs { draw.text.Measure } {
+    let .Some(shown) = of.facts.drawn.shown else { return }
+    if shown != most { padded(mut m, { mut m => m.note(widget.core.shown_more(most, shown)) }) }
+}
+/// The country that is picked out among the first few.
+priv fn WidgetMenus.always_show(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, follow: settings.widgets.OptionEntry, resolved: std.BTreeMap<str, settings.widgets.OptionValue>) needs { draw.text.Measure } {
+    let follows = inherit(given, of.placement, follow)
+    let is_own = if follows is .Some(own) { own.is_overridden } else { true }
+    let (is_none, pinned): (bool, Vec<str>) = (false, [])
+    if resolved.get_view(follow.name) is .Some(value) {
+        if value is .NoCountry { is_none = true }
+        if value is .Country(tag) { if tag is .Some(own) { pinned.push(own.clone()) } }
+    }
+    let is_following = !is_none && pinned.is_empty()
+    let (icon, label): (Option<draw.icons.Icon>, str) = (.None, "")
+    if is_none {
+        icon = .Some(.Minus)
+        label = NONE.clone()
+    } else if is_following {
+        icon = .Some(.Target)
+        label = if given.chooser.shown is .Some(tag) { title_of(given.chooser, tag.to_owned()) } else { SELECTED_COUNTRY }
+    } else { label = title_of(given.chooser, pinned[0]) }
+    let key = of.key.child("always show")
+    m.caption_edited(key, follow.label, tip_of(follows))
+    if tip_of(follows) is .Some(_) { w.on(app.menus.undo_key(key), set_one(.UseDefault(follow.name.clone()))) }
+    padded(mut m) { mut m =>
+        w.on(m.button(key.child("pick"), app.menus.Button { label: label.clone(), icon }), .Follow)
+        if is_following && given.chooser.shown is .None { m.note(NO_COUNTRY_SELECTED) }
+    }
+    if !w.follows.contains(of.id) { return }
+    let list = key.child("picker")
+    let at = w.kept_entries(list, of.stamp, { mut out =>
+        if follows is .Some(own) { out.push(app.menus.Entry { name: .Some("Default"), tag: .Some(own.label.clone()), is_ruled: true, ..app.menus.Entry.fixed(DEFAULT_ENTRY, use_default(own.label), .Undo, !is_own) }) }
+        out.push(app.menus.Entry.nothing(SELECTED_COUNTRY, .Target, is_own && is_following))
+        out.push(app.menus.Entry.fixed(NONE_ENTRY, NONE, .Minus, is_own && is_none))
+        country_entries(given.chooser, pinned, mut out)
+    })
+    m.space(m.kit.c.menu_item_gap)
+    let made = m.picker(list, country_picker(given.chooser, m.kit.c.picker_follow_list_max_height), w.entries[at].entries)
+    w.on(made, .Pick(.Follow(follow.name.clone())))
+}
+fn WidgetMenus.unfold_follow(mut w: WidgetMenus, id: settings.pages.PlacementId) {
+    if w.follows.contains(id) { w.follows.retain({ own => own != id }) } else { w.follows.push(id) }
+    w.revision += 1
+}
+
+// Groups.
+
+priv fn war_of(countries: settings.pages.Countries) -> Option<str> {
+    let .Some(group) = countries.group() else { return .None }
+    if group is .War(tag) { .Some(tag.clone()) } else { .None }
+}
+/// The human players, the factions at the hour, and those at war with a country.
+priv fn WidgetMenus.group_choice(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, most_height: f32) needs { draw.text.Measure } {
+    let root = of.key.child("country groups")
+    let (current, is_ever) = (of.placement.countries.group(), of.placement.countries is .Ever(_))
+    let factions: Vec<dash.groups.Faction> = []
+    if of.factions() is .Some(read) {
+        if factions_in(read) is .Some(all) { factions = all.to_owned() }
+        if read is .Err(why) {
+            let shown = ui.controls.failure(GROUPS_UNAVAILABLE, "", why)
+            m.status(root.child("failed"), shown, false)
+            if app.bars.FailureDetail.of(shown) is .Some(detail) { w.on(ui.controls.toggle_key(root.child("failed")), .Detail(detail)) }
+        }
+    } else { m.status(root.child("loading"), ui.controls.Status { tone: .Busy, title: LOADING_GROUPS.clone() }, false) }
+    let war = war_of(of.placement.countries)
+    let is_choosing = w.is_choosing_war
+    let is_war_open = war is .Some(_) || is_choosing
+    w.group_rows(mut m, of, given, factions, if is_war_open { m.kit.c.picker_follow_list_max_height } else { most_height })
+    if is_war_open {
+        w.war_picker(mut m, of, given, root.child("war countries"), if war is .Some(tag) { [tag.clone()] } else { [] })
+    } else if of.factions() is .Some(_) { w.grows = true }
+    let .Some(group) = current else { return }
+    if group is .Top(_) { return }
+    m.caption(MEMBERS)
+    let changes: Vec<settings.pages.Change> = [grouped(false, group.to_owned()), grouped(true, group.to_owned())]
+    let segments = app.menus.Segments { name: MEMBERS.clone(), labels: [dash.groups.AT_HOUR.clone(), dash.groups.EVER.clone()], tips: [dash.groups.AT_HOUR_HINT.clone(), dash.groups.EVER_HINT.clone()], chosen: .Some(if is_ever { 1 } else { 0 }), is_full: true }
+    padded(mut m, { mut m => w.on(m.segments(root.child("members"), segments), .Each(changes.clone())) })
+}
+/// The people, the factions of the hour, and who is at war. `most_height`: higher they aren't, but scroll.
+priv fn WidgetMenus.group_rows(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, factions: [dash.groups.Faction], most_height: f32) needs { draw.text.Measure } {
+    let root = of.key.child("country groups")
+    let (current, is_ever) = (of.placement.countries.group(), of.placement.countries is .Ever(_))
+    let (is_war, is_choosing) = (war_of(of.placement.countries) is .Some(_), w.is_choosing_war)
+    let height = m.kit.menu.picker_row_height
+    let seen = (most_height / height).floor().max(1.0) * height
+    let is_longer = (factions.len() + 1).to_f32() * height > seen
+    m.walk({ mut m =>
+        m.scroll(root, seen) { mut m =>
+            let padding = ui.flex.Edges { left: 0.0f32, right: if is_longer { m.kit.frame.rail_width + m.kit.frame.rail_gap } else { 0.0f32 }, top: 0.0f32, bottom: 0.0f32 }
+            m.boxed(ui.flex.Style { padding, ..ui.flex.column(0.0) }) { mut m =>
+                w.group_row(mut m, root.child(0u64), settings.pages.Group.Humans, app.menus.Entry.fixed(dash.groups.HUMANS, dash.groups.HUMANS, .Person, false), current, is_ever)
+                for at in 0..factions.len() {
+                    let own: view dash.groups.Faction = factions[at]
+                    let entry = app.menus.Entry.fixed(own.name, own.name, .Shield, false)
+                    if own.leader is .Some(tag) { entry.art = flag_of(given.chooser, tag.clone()) }
+                    w.group_row(mut m, root.child(at + 1), settings.pages.Group.Faction(own.id.clone()), entry, current, is_ever)
+                }
+            }
+        }
+        m.separator()
+        w.on(m.entry(root.child("war"), app.menus.Entry.fixed(dash.groups.WAR, dash.groups.WAR, .Swords, is_war), is_choosing), .War)
+    })
+}
+/// Whose enemies are meant.
+priv fn WidgetMenus.war_picker(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, list: draw.marks.Key, chosen: Vec<str>) needs { draw.text.Measure } {
+    m.space(m.kit.c.menu_item_gap)
+    let at = w.kept_entries(list, of.stamp, { mut out => country_entries(given.chooser, chosen, mut out) })
+    let picker = country_picker(given.chooser, m.kit.c.picker_follow_list_max_height)
+    let made = m.picker(list, picker, w.entries[at].entries)
+    w.on(made, .Pick(.War))
+}
+priv fn WidgetMenus.group_row(mut w: WidgetMenus, mut m: app.menus.Menu, key: draw.marks.Key, move group: settings.pages.Group, move entry: app.menus.Entry, current: Option<view settings.pages.Group>, is_ever: bool) needs { draw.text.Measure } {
+    entry.is_chosen = if current is .Some(own) { own == group } else { false }
+    let is_chosen = entry.is_chosen
+    w.on(m.entry(key, entry, false), .Group(if is_chosen { [] } else { [grouped(is_ever, group)] }))
+}
+/// Who is at war: with the country that the page shows, if there is one, else with one that is chosen below.
+fn WidgetMenus.press_war(mut w: WidgetMenus, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    if war_of(of.placement.countries) is .Some(_) { return }
+    if given.chooser.shown is .Some(tag) { return deeds.push(.Change(grouped(of.placement.countries is .Ever(_), .War(tag.to_owned())))) }
+    w.is_choosing_war = !w.is_choosing_war
+    w.revision += 1
+}
+
+/// What was chosen in a picker.
+fn WidgetMenus.pick(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, how: PickOf, what: app.menus.Picked, of: Of, mut deeds: Vec<Deed>) {
+    let key: Option<str> = .None
+    match what {
+        .Again => return deeds.push(.Wish(.RetryCountries))
+        .Details(detail) => return deeds.push(.Wish(.ShowDetail(detail.clone())))
+        .Choose(own) => key = .Some(own.clone())
+        .Nothing => {}
+    }
+    match how {
+        .Rows { option, is_multi } => {
+            if is_multi { return deeds.push(.Change(set_option(option, .Rows(if key is .Some(own) { toggled(chosen_rows(of.placement.options, option), own) } else { [] })))) }
+            deeds.push(.Change(set_option(option, .Row(key))))
+            w.end(mut s, surface, of, mut deeds)
+        }
+        .Country(option) => {
+            deeds.push(.Change(set_option(option, if key == .Some(EVERY_ENTRY) { .NoCountry } else { .Country(key) })))
+            w.end(mut s, surface, of, mut deeds)
+        }
+        .Countries(option) => {
+            if of.placement.countries.group() is .Some(_) { deeds.push(.Change(.Countries(.Follow))) }
+            deeds.push(.Change(set_option(option, .Countries(if key is .Some(own) { toggled(chosen_countries(of.placement.options, option), own) } else { [] }))))
+        }
+        .Follow(option) => {
+            deeds.push(.Change(if key == .Some(DEFAULT_ENTRY) { .UseDefault(option.clone()) } else if key == .Some(NONE_ENTRY) { set_option(option, .NoCountry) } else { set_option(option, .Country(key)) }))
+            w.unfold_follow(of.id)
+        }
+        .War => if key is .Some(tag) { if war_of(of.placement.countries) != .Some(tag.clone()) {
+            w.is_choosing_war = false
+            w.revision += 1
+            deeds.push(.Change(grouped(of.placement.countries is .Ever(_), .War(tag))))
+        } }
+    }
+}

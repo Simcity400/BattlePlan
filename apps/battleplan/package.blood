@@ -1,0 +1,16 @@
+/// BattlePlan: the window, hidden sessions, scripts and every command of `battleplan-cli`.
+Package {
+    name: "battleplan"
+    entry: "battleplan.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi { windows: Link { c_sources: ["native/program.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] } }
+    deps: [
+        Dep { name: "shipped", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "value" }
+        Dep { name: "record", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "update", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "map", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler] }
+        Dep { name: "app", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+    ]
+}

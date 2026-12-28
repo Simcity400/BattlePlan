@@ -1,0 +1,13 @@
+namespace codec.jpeg
+
+test "small files read as the app's libjpeg reads them" {
+    provide { std.sys.Host } {
+        for case in codec.small("jpeg")? {
+            try {
+                let opened = open(case.bytes)?
+                let d = opened.decode(case.bytes)?
+                assert case.answer.starts_with("${d.width} ${d.height} ${d.components} ${d.cmyk} ") && case.gives(d.samples)
+            } catch { codec.Refused { why } => assert case.refused(why) }
+        }
+    }
+}

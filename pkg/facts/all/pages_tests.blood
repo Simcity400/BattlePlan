@@ -1,0 +1,173 @@
+/// Which rows a page of a log shows.
+namespace facts.all
+
+priv fn division_events_in(run: u32, hours: [i32]) -> Found {
+    let found = Found.nothing(run)
+    let log = facts.kit.LogRows.nothing()
+    let rows: Vec<facts.land.DivisionEvent> = []
+    for hour in hours {
+        log.born.push(facts.kit.Birth { hour, id: 0 })
+        log.chosen.push(facts.kit.Chosen { column: facts.land.DIVISION_LOG_COUNTRY.to_u32(), value: 7, row: rows.len().to_u32(), since: hour })
+        rows.push(facts.land.DivisionEvent {
+            division: 5, kind: 0, word: 1, date: hour, owner: .Some(7), killer: .None, deaths: .None, killer_division: 0, after: .None
+            name: 0, naming: 0, tag: 0, literal: 0, key: 0, unit: 0, unit_name: 0, custom: -1, place: 0
+        })
+    }
+    found.division_events = .Some(facts.land.DivisionEvents { log, rows, texts: [] })
+    found
+}
+
+test "division pages and country counts follow the battles log across loads and stop at a new history" {
+    let line = record.hour.Line {
+        id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, gaps: [], live: false
+        stretches: [
+            record.hour.Stretch { run: 0, first: 10, last: 20, read_from: 10, began: 10 }
+            record.hour.Stretch { run: 2, first: 21, last: 30, read_from: 20, began: 20 }
+            record.hour.Stretch { run: 3, first: 31, last: 40, read_from: 30, began: 30 }
+        ]
+        joins: [
+            record.hour.Join { parent: 0, child: 2, hour: 20, carried: true, rereads: true }
+            record.hour.Join { parent: 2, child: 3, hour: 30, carried: true, rereads: true }
+        ]
+    }
+    // Run 1 is a sibling. Events at 25 in run 0 and 32 in run 2 belong to futures the player left.
+    let found: Vec<Found> = [division_events_in(0, [12, 25]), division_events_in(1, [21]), division_events_in(2, [20, 27, 32]), division_events_in(3, [31])]
+    let column = facts.land.DIVISION_LOG_COUNTRY
+    for (hour, count) in [(20i32, 1u64), (21, 2), (30, 3), (31, 4)] {
+        assert count_log(found, line, .DivisionLog, column, hour) == .Some([(7u64, count)])
+    }
+    let runs = runs_of(.DivisionLog, line, 31)
+    assert runs == runs_of(.LandBattlesLog, line, 31)
+    let places: Vec<u64> = [0, 2, 3]
+    let source = FoundLog { dataset: .DivisionLog, found: found.view_of(), places: places.view_of() }
+    let ask = facts.kit.PageAsk { limit: 2, offset: 1, filter: .Some(facts.kit.Filter.of(column, [7])) }
+    let page = provide { Hiding(false) } { source.page(runs, [], ask, record.file.RunHour { run: 3, hour: 31 }, .None) }
+    assert page.total == 4 && [(row.position, row.run, row.born) for row in page.rows] == [(2u64, 2u32, 27), (1, 2, 20)]
+    line.joins[0].carried = false
+    assert count_log(found, line, .DivisionLog, column, 31) == .Some([(7u64, 3u64)])
+    line.joins[1].carried = false
+    assert count_log(found, line, .DivisionLog, column, 31) == .Some([(7u64, 1u64)])
+}
+
+/// Two events: one that the game's files hide, and one of which they say nothing of the kind.
+priv layer Hiding(is_all_shown: bool): facts.kit.Content {
+    fn event_hidden(token: str) -> Result<bool, str> { if token == "hidden.1" { .Ok(true) } else { .Err("The file of $token cannot be read") } }
+    fn shows_hidden() -> bool { is_all_shown }
+}
+/// One run in which the hidden event fires first and the other an hour later.
+priv fn with_two_events() -> Found needs { facts.kit.Content } {
+    let found = Found.nothing(3)
+    let choices = facts.politics.ChoiceEvents.nothing()
+    choices.texts = [std.bytes.of_str("hidden.1"), std.bytes.of_str("shown.1")]
+    for at in 0..2u32 {
+        choices.events.push(facts.politics.ChoiceEvent {
+            at: 10 + at.to_i32(), hour: 10 + at.to_i32(), what: .CountryEvent, generation: 1, sequence: at.to_u64(), read: 10, instance: .Some(at + 1), receiver: facts.politics.FoundSide { state: 0, slot: 5 }
+            sender: facts.politics.FoundSide { state: 1, slot: 0 }, text: .Some(at), number: .None, window: 0, scopes: .None
+        })
+    }
+    let feed = facts.politics.FoundFeed.nothing()
+    feed.texts = choices.texts.clone()
+    let nobody = facts.politics.FeedSide { state: 1, at: 0 }
+    for at in 0..2u32 {
+        feed.log.born.push(facts.kit.Birth { hour: 10 + at.to_i32(), id: at.to_u64() })
+        feed.rows.push(facts.politics.FeedRow { date: 10 + at.to_i32(), guarantee: .None, kind: 8, event: facts.politics.FeedWord { code: facts.politics.EVENT_TITLE, a: at, b: std.u32.MAX, c: 0 }, actor: nobody, target: nobody, first: 0, last: 0 })
+    }
+    found.choice_log = .Some(facts.politics.choice_log(choices, facts.politics.ChoiceSpan { run: 3, first: 10, last: 20, ends: false }, facts.politics.Waiting.nothing()))
+    found.choices = .Some(choices)
+    found.feed = .Some(feed)
+    found
+}
+/// The rows of a page and how many it counts. `is_sifted`: it has an order of its own, so it goes through all rows.
+priv fn page_rows(found: [Found], dataset: Dataset, is_sifted: bool) -> (Vec<u32>, u64) needs { facts.kit.Content } {
+    let runs: [facts.kit.RunHours; 1] = [facts.kit.RunHours { run: 3, first: 10, last: 20, from: 10 }]
+    let ask = facts.kit.PageAsk { limit: 40 }
+    if is_sifted { ask.sift.order = .Some(facts.kit.LogOrder { column: 0, descending: true }) }
+    let places: Vec<u64> = [0]
+    let source = FoundLog { dataset, found, places: places.view_of() }
+    let at = record.file.RunHour { run: 3, hour: 15 }
+    let every: Option<facts.kit.Every> = if is_sifted { .Some(source.every(runs, ask, at)) } else { .None }
+    let page = source.page(runs, [], ask, at, every)
+    // What is not on the page may not lie in its answer either: names are asked for all rows of that.
+    assert page.answer.keys.len() == page.rows.fold(0u64, { sum, row => sum + row.count.to_u64() })
+    ([row.row for row in page.rows], page.total)
+}
+test "an event that the game hides is on no page of the choices and of the feed, unless the user wants to see it" {
+    for dataset in [Dataset.EventChoices, Dataset.Feed] {
+        provide { Hiding(false) } {
+            let found = [with_two_events()]
+            assert page_rows(found, dataset, false) == ([1u32], 2) && page_rows(found, dataset, true) == ([1u32], 1)
+        }
+        provide { Hiding(true) } {
+            let found = [with_two_events()]
+            assert page_rows(found, dataset, false) == ([1u32, 0], 2) && page_rows(found, dataset, true) == ([1u32, 0], 2)
+        }
+    }
+}
+test "an event that the game hides is on no newest page of the choices either" {
+    let runs: Vec<facts.kit.RunHours> = [facts.kit.RunHours { run: 3, first: 10, last: 20, from: 10 }]
+    for (is_all_shown, rows) in [(false, [1u32].to_vec()), (true, [1u32, 0].to_vec())] {
+        provide { Hiding(is_all_shown) } {
+            let newest = NewestLog { dataset: .EventChoices, line: 1, hour: 15, from: 10, is_all: true, found: [with_two_events()], runs: runs.clone() }
+            let .Some(page) = newest.page([], facts.kit.PageAsk { limit: 40 }, record.file.RunHour { run: 3, hour: 15 }) else { assert false; return }
+            assert [row.row for row in page.rows] == rows && page.total == 2 && page.answer.keys.len() == page.rows.fold(0u64, { sum, row => sum + row.count.to_u64() })
+        }
+    }
+}
+
+test "a page of construction projects takes over the rows that stay, and holds no longer than one of its projects stays as it is" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let found = Found.nothing(0)
+        let projects = facts.production.three_projects()
+        found.construction_log = .Some(facts.production.project_log(projects, facts.production.ProjectSpan { run: 0, first: 10, last: 20, ends: true }, facts.production.OpenProjects.nothing()))
+        found.construction = .Some(move projects)
+        let (all, places): (Vec<Found>, Vec<u64>) = ([move found], [0])
+        let runs = [facts.kit.RunHours { run: 0, first: 10, last: 20, from: 10 }]
+        let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(facts.production.PROJECT_COUNTRY, [5])) }
+        let alone = FoundLog { dataset: .ConstructionLog, found: all.view_of(), places: places.view_of() }
+        let before = OlderRows.of(alone.page(runs, [], ask, record.file.RunHour { run: 0, hour: 10 }, .None), false)
+        // One project goes on at 16 and nobody begins one then.
+        assert before.page.rows.len() == 2 && before.page.answer.held.until == 16
+        // Forwards, over the change and the birth, and back again.
+        for hour in [11i32, 15, 16, 17, 18, 20, 17, 12] {
+            let at = record.file.RunHour { run: 0, hour }
+            let wanted = alone.page(runs, [], ask, at, .None)
+            let told = (FoundLog { dataset: .ConstructionLog, found: all.view_of(), places: places.view_of(), older: .Some(before) }).page(runs, [], ask, at, .None)
+            assert told.answer.shows_the_same(wanted.answer) && told.rows == wanted.rows && told.answer.held == wanted.answer.held && told.answer.rows_kept == wanted.answer.rows_kept
+            before = OlderRows.of(move told, false)
+        }
+        // A wrong price in the older page comes along with the project that stays, and not with the one that went on.
+        let planted = alone.page(runs, [], ask, record.file.RunHour { run: 0, hour: 15 }, .None)
+        for price in mut planted.answer.figures[facts.production.LEVEL_COST].units { price = 7 }
+        let wrong = OlderRows.of(move planted, false)
+        let after = (FoundLog { dataset: .ConstructionLog, found: all.view_of(), places: places.view_of(), older: .Some(wrong) }).page(runs, [], ask, record.file.RunHour { run: 0, hour: 16 }, .None)
+        let prices: Vec<(u32, bool)> = [(row.row, after.answer.figures[facts.production.LEVEL_COST].units[row.first.to_u64()] == 7) for row in after.rows]
+        assert prices.len() == 2 && prices.contains((0u32, false)) && prices.contains((1u32, true))
+    }
+}
+
+test "a raid that changed often says what its last change says" {
+    let found = Found.nothing(0)
+    let words: Vec<str> = ["raid_type", "", "Sidi Barrani", "no outcome"]
+    let first = facts.intelligence.RaidSaid { date: 10, state: .Preparing, why: .None, preparation: 5, victim: .Some(3), nobody: .None, word: .Some(0), place: .None }
+    let log = facts.kit.LogRows.nothing()
+    log.born.push(facts.kit.Birth { hour: 10, id: 0 })
+    for hour in [12i32, 14, 16] { log.amended.push(facts.kit.Amended { run: 0, row: 0, hour }) }
+    let changes: Vec<facts.intelligence.RaidSaid> = [
+        facts.intelligence.RaidSaid { date: 12, preparation: 9, ..first }
+        facts.intelligence.RaidSaid { date: 14, state: .InProgress, place: .Some(2), ..first }
+        facts.intelligence.RaidSaid { date: 16, state: .Untold, why: .Some(3), victim: .None, ..first }
+    ]
+    found.raid_log = .Some(facts.intelligence.RaidLog { log, rows: [(7, first)], changes: facts.kit.HeldList.of(changes), words, start: facts.intelligence.OpenRaids.nothing() })
+    let (all, places): (Vec<Found>, Vec<u64>) = ([move found], [0])
+    let source = FoundLog { dataset: .RaidLog, found: all.view_of(), places: places.view_of() }
+    let runs = [facts.kit.RunHours { run: 0, first: 10, last: 20, from: 10 }]
+    for own in [(11i32, 10i64, 5i64, true, false), (13, 12, 9, true, false), (15, 14, 5, true, true), (19, 16, 5, false, false)] {
+        let (hour, date, preparation, has_victim, has_place) = own
+        let page = provide { facts.kit.Plain(.Ok(12)) } { source.page(runs, [], facts.kit.PageAsk { limit: 9 }, record.file.RunHour { run: 0, hour }, .None) }
+        assert page.rows.len() == 1
+        let figures: Vec<i64> = [column.units[0] for column in page.answer.figures]
+        assert figures[facts.intelligence.RAID_DATE] == date && figures[facts.intelligence.RAID_RAIDER] == 7 && figures[facts.intelligence.RAID_PREPARATION] == preparation
+        assert (page.answer.figures[facts.intelligence.RAID_VICTIM].said[0] == 0) == has_victim && (page.answer.ids[1] is .Word(_)) == has_place
+        assert (page.answer.ids[2] is .Said(_)) == (hour == 19)
+    }
+}

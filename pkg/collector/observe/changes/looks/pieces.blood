@@ -1,0 +1,89 @@
+/// What a look has read, in pieces with the key of whom each belongs to, and the same of the look before.
+namespace collector.observe.changes.looks
+
+priv struct Lot { keys: Vec<u64>, ends: Vec<u64>, bytes: Vec<u8> }
+priv fn Lot.new() -> Lot { Lot { keys: [], ends: [], bytes: [] } }
+priv fn Lot.clear(mut lot: Lot) {
+    lot.keys.clear()
+    lot.ends.clear()
+    lot.bytes.clear()
+}
+priv fn Lot.piece(lot: Lot, i: u64) -> [u8] from { lot } { lot.bytes.view_of()[(if i == 0 { 0 } else { lot.ends[i - 1] })..lot.ends[i]] }
+
+struct Pieces { priv now: Lot, priv before: Lot, stands: bool }
+fn Pieces.new() -> Pieces { Pieces { now: Lot.new(), before: Lot.new(), stands: false } }
+fn Pieces.forget(mut pieces: Pieces) { pieces.stands = false }
+/// For a test: whom the pieces of this look belong to.
+fn Pieces.keys(pieces: Pieces) -> Vec<u64> { pieces.now.keys.clone() }
+
+/// A new piece begins. One key may have several.
+fn Pieces.begin(mut pieces: Pieces, key: u64) {
+    pieces.now.keys.push(key)
+    pieces.now.ends.push(pieces.now.bytes.len())
+}
+fn Pieces.push_bytes(mut pieces: Pieces, bytes: [u8]) {
+    let from = pieces.now.bytes.len()
+    pieces.now.bytes.resize_u8(from + bytes.len(), 0)
+    sys.bytes.copy(mut pieces.now.bytes[from..], bytes)
+    pieces.now.ends[pieces.now.ends.len() - 1] = pieces.now.bytes.len()
+}
+fn Pieces.push_u32(mut pieces: Pieces, value: u32) {
+    let bytes: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, value)
+    pieces.push_bytes(bytes)
+}
+fn Pieces.push_u64(mut pieces: Pieces, value: u64) {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, value)
+    pieces.push_bytes(bytes)
+}
+/// So many bytes of the game.
+fn Pieces.read(mut pieces: Pieces, address: u64, length: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if length == 0 { return }
+    engine.memory.push_bytes(address, length, mut pieces.now.bytes, "what a look wants to see can't be read")?
+    pieces.now.ends[pieces.now.ends.len() - 1] = pieces.now.bytes.len()
+}
+
+/// What was read last is what the coming pieces are held against.
+fn Pieces.begin_look(mut pieces: Pieces) {
+    std.mem.swap(mut pieces.now, mut pieces.before)
+    pieces.now.clear()
+}
+/// Touches everybody of whom something is another one than at the look before, is new, or is gone. False when it couldn't be read: then all are touched, as at the first look.
+fn Pieces.tell(mut pieces: Pieces, watch: collector.timing.Watch, is_read: bool) -> bool needs { collector.timing.Marking } {
+    if !is_read || !pieces.stands {
+        watch.touch_every()
+        pieces.stands = is_read
+        return is_read
+    }
+    if std.slice.eq(pieces.now.keys, pieces.before.keys) { pieces.touch_in_place(watch) } else { pieces.touch_by_key(watch) }
+    true
+}
+priv fn Pieces.touch_in_place(pieces: Pieces, watch: collector.timing.Watch) needs { collector.timing.Marking } {
+    if std.slice.eq(pieces.now.ends, pieces.before.ends) && std.slice.eq(pieces.now.bytes, pieces.before.bytes) { return }
+    for i in 0..pieces.now.keys.len() { if !std.slice.eq(pieces.now.piece(i), pieces.before.piece(i)) { watch.touch_also(pieces.now.keys[i]) } }
+}
+/// The pieces stand in another order, or are more or fewer: each key's are held against its own, in their order.
+priv fn Pieces.touch_by_key(pieces: Pieces, watch: collector.timing.Watch) needs { collector.timing.Marking } {
+    let now = by_key(pieces.now.keys)
+    let before = by_key(pieces.before.keys)
+    let a: u64 = 0
+    let b: u64 = 0
+    while a < now.len() || b < before.len() {
+        let key = if a == now.len() { before[b].0 } else if b == before.len() { now[a].0 } else { std.num.min(now[a].0, before[b].0) }
+        let is_same = true
+        while (a < now.len() && now[a].0 == key) || (b < before.len() && before[b].0 == key) {
+            let here = a < now.len() && now[a].0 == key
+            let there = b < before.len() && before[b].0 == key
+            if !here || !there || !std.slice.eq(pieces.now.piece(now[a].1), pieces.before.piece(before[b].1)) { is_same = false }
+            if here { a += 1 }
+            if there { b += 1 }
+        }
+        if !is_same { watch.touch_also(key) }
+    }
+}
+priv fn by_key(keys: Vec<u64>) -> Vec<(u64, u64)> {
+    let order: Vec<(u64, u64)> = [(keys[i], i) for i in 0..keys.len()]
+    order.sort()
+    order
+}

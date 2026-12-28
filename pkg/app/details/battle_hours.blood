@@ -1,0 +1,185 @@
+/// What a battle was like in each of its hours: the divisions or ships in it, tactics and weather. It is read beside the frames, some days at a time, and each piece
+/// brings only the hours that are new. The Rust app hands over a copy of all hours with every piece.
+///
+/// Reading needs nothing but the recording (`HoursAsked.read_on`). The game's words for tactics and kinds of damage are looked up by the window, which has the campaign's texts at hand.
+namespace app.details
+
+/// The ships of a battle at sea in one hour, or why they are not known.
+struct ShipsHour { hour: i32, ships: Result<Vec<record.tables.domains.land.NavalCombatShipRow>, str> }
+/// Some hours of one battle, in their order. An hour in which the battle wasn't fought is left out of all three lists. `is_last`: no other piece follows. `failed`: why there is
+/// nothing more to come.
+struct HoursPiece {
+    forces: Vec<facts.land.ForcesHour> = []
+    ships: Vec<ShipsHour> = []
+    weather: Vec<(i32, Result<facts.world.Condition, str>)> = []
+    is_last: bool = false
+    failed: Option<str> = .None
+}
+
+/// All hours that have come. `tactics`: the names of the tactics by the game's words, `nameless`: words that have none yet. `lanes`: the names of the kinds of damage at sea, by their
+/// place in `facts.naval.LANE_KEYS`.
+struct BattleHours {
+    forces: facts.land.LandForces
+    ships: facts.naval.BattleShips
+    weather: facts.world.BattleWeather
+    tactics: Map<str, str>
+    nameless: Vec<str>
+    lanes: Vec<Option<str>>
+    is_whole: bool
+}
+fn BattleHours.nothing() -> BattleHours { BattleHours { forces: facts.land.LandForces.nothing(), ships: facts.naval.BattleShips.nothing(), weather: facts.world.BattleWeather.nothing(), tactics: Map.new(), nameless: [], lanes: [], is_whole: false } }
+/// Puts the new hours behind the others.
+fn BattleHours.take(mut hours: BattleHours, move piece: HoursPiece) {
+    let HoursPiece { forces, ships, weather, is_last, .. } = move piece
+    for own in move forces {
+        for side in 0..2u64 { if tactic_at(own, side) is .Some(word) { hours.note_word(word) } }
+        hours.forces.push(move own)
+    }
+    for own in ships {
+        match own.ships {
+            .Ok(rows) => hours.ships.push(own.hour, rows)
+            .Err(why) => hours.ships.not_read(own.hour, why)
+        }
+    }
+    for own in weather { hours.weather.push(own.0, own.1) }
+    if is_last { hours.is_whole = true }
+}
+/// Lent, because a match on the field would copy the lists of divisions.
+fn both_sides(hour: facts.land.ForcesHour) -> Option<view [facts.land.SideHour; 2]> from { hour } { if hour.sides is .Ok(both) { .Some(both) } else { .None } }
+priv fn tactic_at(hour: facts.land.ForcesHour, side: u64) -> Option<str> {
+    let .Some(both) = both_sides(hour) else { return .None }
+    both[side].tactic.clone()
+}
+priv fn BattleHours.note_word(mut hours: BattleHours, word: str) { if hours.tactics.get_cloned(word) is .None && !hours.nameless.contains(word) { hours.nameless.push(word.clone()) } }
+/// Looks up what the game calls the tactics that have come since the last time, and the kinds of damage until they are found. True: there are new names. A word without a name stands for itself.
+fn BattleHours.name_words(mut hours: BattleHours, is_at_sea: bool) -> bool needs { facts.kit.Content } {
+    let is_new = !hours.nameless.is_empty()
+    for word in std.mem.replace(mut hours.nameless, []) {
+        let name = known_text(word) ?? word.clone()
+        hours.tactics.insert(word.clone(), name)
+    }
+    // The window may be read before the campaign has its names.
+    if is_at_sea && hours.lanes.is_empty() {
+        let found: Vec<Option<str>> = [lane_text(key) for key in facts.naval.LANE_KEYS]
+        if found.any({ own => own is .Some(_) }) {
+            hours.lanes = found
+            is_new = true
+        }
+    }
+    is_new
+}
+/// The line that the game writes for a kind of damage, `By light guns: 1,234 (56%)`. Its two numbers have to be given, else there is no text; `title_words` leaves them out again.
+priv fn lane_text(key: str) -> Option<str> needs { facts.kit.Content } {
+    let fills: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "NUM", with: .Fixed5(0) }, facts.rules.Fill { name: "RATIO", with: .Fixed5(0) }]
+    // Of a mod's line with other blanks what can be read of it. A key without a text comes back as it is.
+    let line = facts.kit.text_with(key, fills)
+    let own = line.measured()?
+    if own.text() == key { .None } else { .Some(own.text().to_owned()) }
+}
+/// The game's text of a key, if it is there whole.
+priv fn known_text(key: str) -> Option<str> needs { facts.kit.Content } { if facts.kit.text_of(key) is .Known(text) { .Some(text.text().to_owned()) } else { .None } }
+/// A tactic by the name that the game gives it, or by its word.
+fn BattleHours.tactic(hours: BattleHours, word: str) -> str { hours.tactics.get_cloned(word) ?? word.clone() }
+/// A kind of damage without what the game's text fills in, or its key.
+fn BattleHours.lane(hours: BattleHours, lane: u64) -> str {
+    if lane < hours.lanes.len() { if hours.lanes[lane] is .Some(name) { return title_words(name) } }
+    if lane < facts.naval.LANE_KEYS.len() { facts.naval.LANE_KEYS[lane].clone() } else { value.missing.BLANK.clone() }
+}
+
+/// How far a window has come with them. `Never`: the recording has no hour of it to read, as of a battle that is known from its result alone.
+@derive(Eq)
+enum HoursState { Wanted, Coming, Never, There, Failed(str) }
+
+// Reading them.
+
+/// So many hours make a piece, as in the Rust app.
+priv const HOURS_A_PIECE: i32 = 48
+priv const REGION_UNKNOWN: str = "The battle's strategic region is not in the recording's map definitions"
+priv const NOT_READ: str = "The hour was not read"
+/// The hours of one battle that are asked for, and how far they are read. `area`: the strategic region that its weather is of. `tables`: what the last hour was read from, so that the next one
+/// reads only what has changed.
+struct HoursAsked { combat: u64, is_at_sea: bool, area: Option<u32>, line: record.hour.Line, next: i32, last: i32, tables: facts.kit.Tables, is_done: bool = false }
+fn HoursAsked.of(combat: u64, is_at_sea: bool, area: Option<u32>, line: record.hour.Line, span: game.model.battle_link.HourSpan) -> HoursAsked { HoursAsked { combat, is_at_sea, area, line: line.clone(), next: span.first, last: span.last, tables: facts.kit.Tables.none() } }
+fn HoursAsked.again(asked: HoursAsked) -> HoursAsked { HoursAsked { combat: asked.combat, is_at_sea: asked.is_at_sea, area: asked.area, line: asked.line.clone(), next: asked.next, last: asked.last, tables: facts.kit.Tables.none(), is_done: asked.is_done } }
+
+/// The next piece, or nothing when all were read or `is_stopped` said so. An hour that can't be read says why in its place; only a file that was written anew ends all of it.
+///
+/// Beside the frames. 0.1 ms an hour of a large battle.
+fn HoursAsked.read_on(mut asked: HoursAsked, on: record.file.Recording, kept: record.hour.Kept, is_stopped: () -> bool) -> Option<HoursPiece> needs { record.file.Reading, std.tasks.Tasks } {
+    if asked.is_done { return .None }
+    let piece = HoursPiece {}
+    let fields = facts.world.weather_reads()
+    if !asked.is_at_sea { for field in facts.land.forces_reads() { fields.push(field) } }
+    let wanted = facts.kit.wanted(fields)
+    let last = std.num.min(asked.next.saturating_add(HOURS_A_PIECE - 1), asked.last)
+    while asked.next <= last {
+        if is_stopped() { return .None }
+        let read = try asked.read_hour(on, kept, wanted, mut piece)
+        if read is .Err(refused) {
+            asked.is_done = true
+            piece.is_last = true
+            piece.failed = .Some(refused.text())
+            return .Some(piece)
+        }
+        if asked.next == asked.last {
+            asked.is_done = true
+            piece.is_last = true
+            break
+        }
+        asked.next += 1
+    }
+    .Some(piece)
+}
+priv fn HoursAsked.read_hour(mut asked: HoursAsked, on: record.file.Recording, kept: record.hour.Kept, wanted: [facts.kit.Wanted], mut piece: HoursPiece) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let hour = asked.next
+    let at = match asked.line.place(hour) {
+        .At(own) => own
+        .Gap(gap) => return asked.leave_out(if gap.reason.is_empty() { NOT_READ } else { gap.reason }, mut piece)
+        .Outside { .. } | .Beyond { .. } => return asked.leave_out(NOT_READ, mut piece)
+    }
+    asked.tables.bring(on, kept, wanted, at)?
+    let weather: Result<facts.world.Condition, str> = if asked.area is .Some(area) { facts.world.condition_at(asked.tables.at(facts.kit.WEATHER_REGIONS), area) } else { .Err(REGION_UNKNOWN) }
+    if !asked.is_at_sea {
+        if facts.land.forces_at(asked.tables, asked.combat) is .Some(forces) {
+            piece.forces.push(forces)
+            piece.weather.push((hour, weather))
+        }
+        return
+    }
+    let ships = ships_at(on, kept, at, asked.combat)
+    let was_fought = if ships is .Ok(rows) { !rows.is_empty() } else { true }
+    if was_fought { piece.weather.push((hour, weather)) }
+    piece.ships.push(ShipsHour { hour, ships })
+}
+/// An hour that nobody read: it is there, with the reason in all of its parts.
+priv fn HoursAsked.leave_out(asked: HoursAsked, why: str, mut piece: HoursPiece) {
+    let hour = asked.next
+    piece.weather.push((hour, .Err(why.clone())))
+    if asked.is_at_sea {
+        piece.ships.push(ShipsHour { hour, ships: .Err(why.clone()) })
+        return
+    }
+    let members = "${facts.land.MEMBERS_NOT_RECORDED}: $why"
+    piece.forces.push(facts.land.ForcesHour { hour, sides: .Err("${facts.land.DETAILS_NOT_RECORDED}: $why"), members: .Err(members.clone()), progress: .Err("${game.model.land_battle.PROGRESS_NOT_RECORDED}: $members") })
+}
+priv const SHIP_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .NavalCombatShips, columns: "*" }]
+/// All ships of one battle, by side and place. Those of a table that lacks some rows are taken as they are, as in the Rust app.
+priv fn ships_at(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, combat: u64) -> Result<Vec<record.tables.domains.land.NavalCombatShipRow>, str> needs { record.file.Reading, std.tasks.Tasks } {
+    let (frame, _) = record.derive.read_frame(on, kept, SHIP_READS, at)
+    if frame.is_complete(.NavalCombatShips) {
+        // The number of the battle stands above the side and the place, which have 33 bits.
+        let first = record.file.Key { high: combat >> 31, low: (combat & 0x7fff_ffff) << 33 }
+        let last = record.file.Key { high: first.high, low: first.low | 0x1_ffff_ffff }
+        return match (try frame.between<record.tables.domains.land.NavalCombatShipRow>(first, last)) {
+            .Ok(rows) => .Ok(rows)
+            .Err(refused) => .Err(refused.why)
+        }
+    }
+    let .Some(held) = frame.table(.NavalCombatShips) else { return .Err(NOT_READ) }
+    if held.stand is .Unavailable { reason } { return .Err(reason.clone()) }
+    if !held.stand.has_rows() { return .Err("NavalCombatShips is not recorded at this hour") }
+    match (try frame.available<record.tables.domains.land.NavalCombatShipRow>()) {
+        .Ok(there) => .Ok([row.clone() for row in there.rows if row.combat == combat])
+        .Err(refused) => .Err(refused.why)
+    }
+}

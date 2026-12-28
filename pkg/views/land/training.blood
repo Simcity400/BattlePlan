@@ -1,0 +1,173 @@
+/// The divisions that a country trains: a row for each order, and below it one for each division.
+///
+/// In a frame: nothing while the answer stands; else the names of the country's rows, which stay known.
+namespace views.land
+
+fn training_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "training-queue", view: "default", title: "Training Queue", label: "Table", family: .Table, offers: [views.shared.country_option()], prompt: country_prompt("Choose a country to see its training queue.") } }
+
+/// The columns of `land.training` by their places among its figures and its texts.
+const PARALLEL: u64 = 0
+const TRAINED: u64 = 1
+const EQUIPPED: u64 = 2
+const MEN: u64 = 3
+const MEN_NEEDED: u64 = 4
+const ORDINAL: u64 = 5
+const WAVES: u64 = 6
+const IS_CLOSED: u64 = 7
+const ITEMS_HELD: u64 = 8
+const ITEMS_NEEDED: u64 = 9
+const ROW_ABOVE: u64 = 1
+const TRAINEE: u64 = 2
+const ORDER_PRIORITY: u64 = 3
+const IN_EXILE: u64 = 4
+const LOCATION: u64 = 5
+priv const EQUIPMENT_LABEL: str = "Equipment"
+
+/// The rows of the chosen country with what they are called, by their places among each other. `above`: the key of the order or the division
+/// that a row belongs to.
+struct Queue { answer: view facts.kit.Answer, names: view facts.kit.Names, rows: view [u32], keys: view [str], above: view [Option<str>] }
+fn Queue.figure(queue: Queue, column: u64, place: u64) -> value.Value<value.number.Fixed> from {} { views.shared.figure_at(queue.answer, column, queue.rows[place].to_u64(), NOT_AT_THIS_HOUR) }
+fn Queue.text(queue: Queue, column: u64, place: u64) -> value.Value<value.Text> from {} { views.shared.text_at(queue.names, column, place, NOT_AT_THIS_HOUR) }
+fn Queue.exact(queue: Queue, column: u64, place: u64) -> Option<i64> { exact_at(queue.answer, column, queue.rows[place].to_u64()) }
+/// By the place that the game gives them; those without one come last.
+priv fn Queue.compare(queue: Queue, a: u64, b: u64) -> Ordering {
+    let (first, second) = (queue.exact(ORDINAL, a), queue.exact(ORDINAL, b))
+    let is_after: (u8, u8) = (if first is .None { 1 } else { 0 }, if second is .None { 1 } else { 0 })
+    is_after.0.cmp(is_after.1).then((first ?? 0).cmp(second ?? 0)).then(std.Ord.cmp(queue.keys[a], queue.keys[b]))
+}
+/// The rows below one of them, or the orders themselves.
+priv fn Queue.below(queue: Queue, key: Option<str>) -> Vec<u64> from {} {
+    let places = places_below(queue.above, key)
+    places.sort_by { a, b => queue.compare(a, b) }
+    places
+}
+/// The places of those that stand below a key, or below nothing.
+fn places_below(above: [Option<str>], key: Option<str>) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for place in 0..above.len() { if above[place] == key { places.push(place) } }
+    places
+}
+/// The divisions of an order, those that have trained least first. One of which that is not known comes last.
+priv fn Queue.divisions(queue: Queue, order: u64) -> Vec<u64> from {} {
+    let places = queue.below(.Some(queue.keys[order].clone()))
+    // The order among equals stays.
+    places.sort_by { a, b =>
+        let (first, second) = (queue.figure(TRAINED, a).figure(), queue.figure(TRAINED, b).figure())
+        if first is .None || second is .None { compare_known(second, first) } else { compare_known(first, second) }
+    }
+    places
+}
+
+/// The columns of the table.
+priv struct QueueColumns { who: widget.table.Col<widget.table.Who>, trained: widget.table.Col<widget.table.Figure>, equipped: widget.table.Col<widget.table.Figure>, men: widget.table.Col<widget.table.Figure>, priority: widget.table.Col<widget.table.Words> }
+priv fn QueueColumns.put(mut table: widget.table.Builder) -> QueueColumns {
+    let absent = no_figure(NOT_AT_THIS_HOUR)
+    let who = table.names("division", "Division")
+    table.pin(who)
+    let trained = percent_column("training", "Training", .None, absent, mut table)
+    let equipped = percent_column("equipment", EQUIPMENT_LABEL, .None, absent, mut table)
+    let men = table.figures_as("manpower", "Manpower", .Integer, .OutOf)
+    table.fill(men, absent)
+    let priority = table.words("priority", "Priority")
+    table.columns[priority.at].visibility = .Hidden
+    table.sort(trained, .Ascending)
+    QueueColumns { who, trained, equipped, men, priority }
+}
+/// The cells of an order or a division. `note`: what stands behind its name.
+priv fn Queue.line(queue: Queue, place: u64, columns: QueueColumns, note: Option<value.Text>, tag: Option<str>) -> widget.table.Line from {} {
+    let line = widget.table.Line.new(queue.keys[place])
+    line.put(columns.who, widget.table.Who { name: queue.text(TRAINEE, place), art: queue.names.arts[0][place].clone(), note: note.clone() })
+    line.put(columns.trained, progress_cell(queue.figure(TRAINED, place)))
+    line.put(columns.equipped, progress_cell(queue.figure(EQUIPPED, place)))
+    line.put(columns.men, widget.table.Figure { amount: queue.figure(MEN, place), of: .Some(queue.figure(MEN_NEEDED, place)) })
+    line.put(columns.priority, widget.table.Words { text: queue.text(ORDER_PRIORITY, place) })
+    line.info.country = tag.clone()
+    line
+}
+/// Without a bar where the row has no such figure.
+priv fn progress_cell(points: value.Value<value.number.Fixed>) -> widget.table.Figure { if points is .Absent { gap: .NotApplicable, .. } { widget.table.Figure { amount: points.clone() } } else { percent_cell(points) } }
+
+fn training(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, 0, mut work)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let above: Vec<Option<str>> = [above_of(names, ROW_ABOVE, place) for place in 0..rows.len()]
+    let queue = Queue { answer, names, rows: rows.view_of(), keys: keys.view_of(), above: above.view_of() }
+    let table = widget.table.Builder.new(on.hour())
+    let columns = QueueColumns.put(mut table)
+    table.spec.bars = .All
+    table.spec.density = .Comfortable
+    warn_of(answer.population, "training order", "are not listed", mut table)
+    let tag = chosen_tag(options)
+    let (count, is_first): (i64, bool) = (0, true)
+    for order in queue.below(.None) {
+        let divisions = queue.divisions(order)
+        count += divisions.len().to_i64()
+        let trained: Vec<value.Value<value.number.Fixed>> = [queue.figure(TRAINED, place) for place in divisions]
+        let note: Option<value.Text> = if queue.exact(PARALLEL, order) is .Some(ordered) { own_text(order_note(ordered, trained)) } else { .None }
+        let line = queue.line(order, columns, note, tag)
+        line.info.tips = queue.order_tips(order)
+        line.info.is_branch = true
+        // The first order is open until somebody chooses.
+        line.info.is_open = is_first
+        is_first = false
+        table.push(move line)
+        for place in divisions {
+            let own = queue.line(place, columns, .None, tag)
+            own.info.tips = queue.division_tips(place)
+            own.info.parent = .Some(keys[order].clone())
+            table.push(move own)
+        }
+    }
+    if is_first { table.spec.empty = .Some(widget.table.NoRows { message: "No Divisions In Training" }) }
+    if count > 0 { table.spec.end_note = .Some(value.format.counted(count, "Division", "Divisions")) }
+    views.shared.built(move table)?
+}
+/// "3 Divisions · 12%–40%": how many an order trains at once, and how far they are.
+fn order_note(divisions: i64, trained: [value.Value<value.number.Fixed>]) -> str {
+    let count = value.format.counted(divisions, "Division", "Divisions")
+    let known: Vec<value.number.Fixed> = []
+    for own in trained { if own.figure() is .Some(x) { known.push(x) } }
+    if known.is_empty() { return count }
+    let (low, high) = (known[0], known[0])
+    for x in known { if x < low { low = x }; if x > high { high = x } }
+    let first: str = (try value.format.format_shown(low, .Progress)).ok() ?? ""
+    let last: str = (try value.format.format_shown(high, .Progress)).ok() ?? ""
+    if first.is_empty() || last.is_empty() { count } else if first == last { "$count · $first" } else { "$count · $first–$last" }
+}
+priv fn Queue.order_tips(queue: Queue, place: u64) -> Vec<widget.table.TipLine> from {} {
+    let tips: Vec<widget.table.TipLine> = [widget.table.TipLine { divider: true, ..widget.table.TipLine.amount("Parallel divisions in training", queue.figure(PARALLEL, place), .Integer) }]
+    let waves = queue.figure(WAVES, place)
+    let is_endless = if waves.figure() is .Some(x) { x.is_negative() } else { false }
+    tips.push(if is_endless { widget.table.TipLine.words("Serial waves remaining", own_words("Continuous")) } else { widget.table.TipLine.amount("Serial waves remaining", waves, .Integer) })
+    tips.push(widget.table.TipLine.words("Location", queue.text(LOCATION, place)))
+    tips.push(widget.table.TipLine.words("Equipment priority", queue.text(ORDER_PRIORITY, place)))
+    if queue.names.texts[IN_EXILE][place] is .Some(exile) { tips.push(widget.table.TipLine.words("Government in exile", exile)) }
+    if (queue.exact(IS_CLOSED, place) ?? 0) != 0 { tips.push(widget.table.TipLine.words("Closed", own_words("Yes"))) }
+    tips
+}
+/// What a division has of the equipment that it needs, or why that is not known.
+priv fn Queue.division_tips(queue: Queue, place: u64) -> Vec<widget.table.TipLine> from {} {
+    let needs = queue.below(.Some(queue.keys[place].clone()))
+    if needs.is_empty() {
+        if queue.figure(EQUIPPED, place) is .Absent { gap: .NotRecorded, reason } { return [widget.table.TipLine { divider: true, ..widget.table.TipLine.words(EQUIPMENT_LABEL, value.not_recorded(reason)) }] }
+        return []
+    }
+    let tips: Vec<widget.table.TipLine> = []
+    for need in needs { tips.push(widget.table.TipLine { divider: tips.is_empty(), ..widget.table.TipLine.words(text_in(queue.text(TRAINEE, need)) ?? EQUIPMENT_LABEL, items_told(queue.figure(ITEMS_HELD, need), queue.figure(ITEMS_NEEDED, need))) }) }
+    tips
+}
+/// "40 / 120", or "120 needed" with the reason why nobody knows what is there.
+fn items_told(held: value.Value<value.number.Fixed>, needed: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let .Some(all) = whole_items(needed) else { return no_words(NOT_AT_THIS_HOUR) }
+    if whole_items(held) is .Some(own) { return own_words("$own / $all") }
+    if held is .Absent { gap: .NotRecorded, reason } { if own_text("$all needed") is .Some(text) { return .Part { value: text, reason: reason.clone(), bound: .Partial } } }
+    no_words(NOT_AT_THIS_HOUR)
+}
+priv fn whole_items(figure: value.Value<value.number.Fixed>) -> Option<str> {
+    let .Some(x) = figure.figure() else { return .None }
+    let .Some(count) = whole_of(x) else { return .None }
+    let words: Option<str> = try value.format.format_shown(value.number.Fixed.integer(count), .Integer)
+    words
+}

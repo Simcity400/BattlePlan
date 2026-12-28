@@ -1,0 +1,55 @@
+/// Why the system refuses a file, for people to read. `std.sys.IoError` keeps only a kind, and one kind stands for
+/// several of Windows' numbers.
+namespace sys.files
+
+pub shareable extern service Native {
+    /// Opens a file as Rust's standard library does, a long path in Windows' long form, and reads it to its end. The
+    /// system's number for what fails first, or 0.
+    fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
+    /// The system's words for a number, in the user's language. Answers how many bytes they take.
+    fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
+    // For `listing.blood`, which knows the forms.
+    fn open_folder(path: [u8], mut told: [u64]) -> u64 = "sys_open_folder"
+    fn list_on(folder: u64, volume: u64, mut to: [u8], mut told: [u64]) -> u32 = "sys_list_on"
+    fn shut_folder(folder: u64) = "sys_shut_folder"
+    fn open_file(path: [u8], mut told: [u64]) -> u64 = "sys_open_file"
+    fn file_state(file: u64, mut told: [u64]) -> u32 = "sys_file_state"
+    fn read_on(file: u64, mut to: [u8]) -> u64 = "sys_read_on"
+    fn shut_file(file: u64) = "sys_shut_file"
+    // For `drive.blood`. None of them asks the drive itself, but for `has_link`, which asks the drives before it.
+    fn drive_of(path: [u8], mut name: [u8], mut told: [u64]) -> u32 = "sys_drive_of"
+    fn has_link(path: [u8]) -> u32 = "sys_drive_has_link"
+    fn hanging(drive: [u8], change: i32) -> u32 = "sys_drive_hanging"
+    fn answers(drive: [u8]) = "sys_drive_answers"
+    fn send(work: std.ffi.CFn<fn(u64) -> u64>, given: u64) -> u32 = "sys_drive_send"
+    @c_symbol("sys_files_ask") fn asker() -> std.ffi.CFn<fn(u64) -> u64>
+    /// A fresh private directory name needs entropy. Zero means leave the cache alone.
+    @target(os = "linux") fn file_nonce() -> u64 = "sys_file_nonce"
+    /// Move one leaf between verified directories without displacing a later arrival.
+    @target(os = "linux") fn move_leaf(from_dir: i32, to_dir: i32, leaf: [u8]) -> i32 = "sys_move_leaf"
+    // Windows' own, for `names.blood`.
+    @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn info(handle: u64, kind: u32, @ptr mut into: [u8], size: u32) -> i32 = "GetFileInformationByHandleEx"
+    @target(os = "windows") fn set_info(handle: u64, kind: u32, @ptr data: [u32], size: u32) -> i32 = "SetFileInformationByHandle"
+    @target(os = "windows") fn true_name(handle: u64, mut into: [u16], how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os = "windows") fn find(@ptr path: [u16], @ptr mut into: [u8]) -> u64 = "FindFirstFileW"
+    @target(os = "windows") fn end_find(handle: u64) -> i32 = "FindClose"
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+}
+
+/// As Rust prints an `io::Error` of the system.
+pub fn system_words(code: u32) -> str needs { Native } {
+    let bytes = [0u8; 4096]
+    let count = Native.words(code, mut bytes)
+    "${std.text.from_utf8_lossy(bytes[..count])} (os error ${code.to_i32()})"
+}
+/// Why this file can't be read, or nothing if it can be by now, or while its drive does not answer.
+pub fn why_unreadable(path: str) -> Option<str> needs { Native } {
+    let drive = Drive.of_recording(path)
+    let read: Result<u32, std.sys.IoError> = if drive.is_kept() { .Ok(Native.refusal(path)) } else {
+        try answer_of<u32>(drive, path, NAMED_WAIT_NS, Native.asker(), { move reply, move turn => boxed(Question.Refusal { path: path.clone(), reply, turn }) }, { move _ => () })
+    }
+    let .Ok(code) = read else { return .None }
+    if code == 0 { .None } else { .Some(system_words(code)) }
+}

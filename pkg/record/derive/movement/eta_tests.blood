@@ -1,0 +1,45 @@
+namespace record.derive.movement
+
+priv fn halves() -> MovementRules { MovementRules { organisation: .Some(OrganisationDefines { threshold: 50_000, penalty: -40_000 }) } }
+priv fn factor(held: i64, most: i64, attacks: bool) -> Option<i64> fails { record.Invalid } { organisation_factor(.Ok((held, most)), { => .Ok(attacks) }, halves())? }
+
+test "only a tired attacker is slowed down" {
+    assert factor(80, 100, true)? is .None
+    assert factor(50, 100, true)? is .None
+    assert factor(25, 100, false)? is .None
+    // Half of the threshold is left: half of the penalty counts.
+    assert factor(25, 100, true)? == .Some(80_000)
+    assert factor(0, 100, true)? == .Some(60_000)
+}
+
+test "without the game's rules an attacker's speed is unknown, anybody else's is not" {
+    let rules = MovementRules {}
+    let held: Result<(i64, i64), record.Invalid> = .Ok((25, 100))
+    assert organisation_factor(held, { => .Ok(false) }, rules)? is .None
+    let answer = try organisation_factor(held, { => .Ok(true) }, rules)
+    assert answer is .Err(refused) && refused.why == "the content's organisation speed defines failed to load"
+}
+
+test "enemy planes slow down, and never speed up" {
+    assert air_term(.None)? == 0
+    assert air_term(.Some(AirOperands { friendly: 5, enemy: 0, impact: -100_000, scale: 100_000 }))? == 0
+    assert air_term(.Some(AirOperands { friendly: 100, enemy: 300, impact: -40_000, scale: 100_000 }))? == -30_000
+    assert air_term(.Some(AirOperands { friendly: 100, enemy: 300, impact: -40_000, scale: 100_000, defense: 50_000 }))? == 0
+}
+
+test "supply days, grace and special forces weigh together" {
+    let operands = SupplyOperands { grace_maximum: 100_000, grace_remaining: 0, ratio: 40_000, days: 5, supply_days: 10, supply_grace: 7 }
+    let none = SupplyFactors {}
+    // Six tenths are missing for half of the days.
+    assert supply_severity(operands, none, { => .Err(record.Invalid { why: "not asked" }) })? == 30_000
+    assert supply_severity(operands, SupplyFactors { special_forces: [-50_000, 0] }, { => .Ok(100_000) })? == 15_000
+    assert attrition_supply_severity(operands, 40_000, none, { => .Ok(0) })? == 0
+    assert attrition_supply_severity(operands, 80_000, none, { => .Ok(0) })? == 25_000
+    let answer = try supply_severity(operands, SupplyFactors { special_forces: [-50_000, 0] }, { => .Err(record.Invalid { why: "nobody counted" }) })
+    assert answer is .Err(refused) && refused.why == "nobody counted"
+}
+
+test "a retreat goes before a withdrawal" {
+    assert retreat_term(true, true, 3, 4, 9) == 7 && retreat_term(false, true, 3, 4, 9) == 9 && retreat_term(false, false, 3, 4, 9) == 0
+    assert snow_lies(0, 5, 3) && !snow_lies(-5, 5, 3) && !snow_lies(9, 0, 0)
+}

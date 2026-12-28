@@ -1,0 +1,54 @@
+namespace facts.rules
+
+test "what is written as one text is read back in its order" {
+    let out: str = ""
+    put_number(mut out, 4_294_967_352)
+    put_text(mut out, "Gro\u{df}e 1:")
+    put_bytes(mut out, [0, 255, 16])
+    put_text_or_none(mut out, .None)
+    put_text_or_none(mut out, .Some(""))
+    put_bytes_or_none(mut out, .Some([7]))
+    put_text_or_why(mut out, .Err("no game"))
+    let at: u64 = 0
+    let number = take_number(out, mut at)?
+    let text = take_text(out, mut at)?
+    let bytes = take_bytes(out, mut at)?
+    let (nothing, empty) = (take_text_or_none(out, mut at)?, take_text_or_none(out, mut at)?)
+    let held = take_bytes_or_none(out, mut at)?
+    let why = take_text_or_why(out, mut at)?
+    take_end(out, at)?
+    assert number == 4_294_967_352 && text == "Gro\u{df}e 1:" && bytes == [0u8, 255, 16]
+    assert nothing is .None && empty == .Some("") && held == .Some([7u8]) && why == .Err("no game")
+}
+
+test "a text that was cut or is another one is refused" {
+    for wrong in ["", "5:abcd", "x:a", "2:a\u{e9}", "3"] {
+        let at: u64 = 0
+        let read: Result<str, game.Refused> = try take_text(wrong, mut at)
+        assert read is .Err(_)
+    }
+    for wrong in ["3:abc", "2:0g"] {
+        let at: u64 = 0
+        let read: Result<Vec<u8>, game.Refused> = try take_bytes(wrong, mut at)
+        assert read is .Err(_)
+    }
+    let at: u64 = 0
+    let large: Result<u32, game.Refused> = try take_small("4294967296 ", mut at)
+    assert large is .Err(_)
+}
+
+test "whom an event was about is read back from the text that a row keeps" {
+    let about = Occurrence { scopes: [
+        OccurrenceScope { holds: .Country(12), root: 0, from: 1, prev: 0, names: .Some(["Germany", "the German Reich", "German"]) }
+        OccurrenceScope { holds: .CountryState { country: 3, state: 64 }, root: 0, from: 1, prev: 1, names: .None }
+        OccurrenceScope { holds: .State(9), root: 0, from: 0, prev: 0, names: .None }
+        OccurrenceScope { holds: .Character(70_000), root: 1, from: 2, prev: 3, names: .None }
+        OccurrenceScope { holds: .Unproven("no scope: 4"), root: 0, from: 0, prev: 0, names: .None }
+    ] }
+    let text = about.spelled()
+    let again = Occurrence.read(text)?
+    assert again == about
+    let cut: Result<Occurrence, game.Refused> = try Occurrence.read(text[..text.len() - 1])
+    let longer: Result<Occurrence, game.Refused> = try Occurrence.read("$text+")
+    assert cut is .Err(_) && longer is .Err(_)
+}

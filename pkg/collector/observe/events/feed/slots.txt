@@ -1,0 +1,20 @@
+EventFeedAids what the hooks of the event feed need and can't work out themselves
+EventFeedNoRoom whether something that a hook of the event feed wrote down found no memory
+EventFeedNumbers how many wars and detours the event feed has told apart
+EventFeedNameWriters how many functions that change a country's names are under way
+EventFeedNameChanges how many of them have begun
+thread EventFeedCause why the game does what it does on this thread: route, outer route, flags and reason
+thread EventFeedConference the conference in which it does so
+thread EventFeedAlly the ally for whom, the number that stood there and its own
+thread EventFeedAllyLife which of that ally's lives
+thread EventFeedDetour the innermost detour under way, 0 for none
+thread EventFeedDetourKind its kind
+thread EventFeedPassStatus whose pass has begun and wasn't told yet, 0 for none
+thread EventFeedPassKind over which list, and how long that was
+thread EventFeedReenable whose timers for taking a decision again are being counted down, 0 for none
+thread EventFeedReactivated the decision whose days were just set again
+thread EventFeedReactivatedDays to how many
+thread EventFeedDelayedOwner the country whose coming events are being counted down, 0 for none
+thread EventFeedDelayedCursor how far that has come
+thread EventFeedDelayedFire the event that fires at that place
+thread EventFeedDelayedBad whether that count can't be trusted any more

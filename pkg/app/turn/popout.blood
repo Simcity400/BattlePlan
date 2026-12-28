@@ -1,0 +1,668 @@
+/// The map's window of its own. The state decides that there is one (`settings.map.PopOut`), the desktop opens it, and while the map's place is `PopOut` the one live map is drawn there and not
+/// in the main window. Everything in it is a second set of what the main window has: a router, bars (`Bars.new(true)`), menus, a picture on the same card; sheets, letters and pictures lie in the
+/// one store of the card.
+///
+/// In a turn: `popped_has_opened` and the others (step 1), `hear_popped` (3, behind the main window), `show_popped` (5), `popped_box` (6, `map_box` asks it), `show_popped_menus` and
+/// `build_popped` (8, 9), `draw_popped` (11, behind the main window's picture), `tell_popped` (12). Each is one comparison while there is no such window.
+///
+/// Without a window of the system (a hidden session, a script) it is a picture of a fixed size, as in the Rust app, so that `Shoot { is_popout }` and the scripts have something to look at.
+namespace app.turn
+
+/// The size to which it comes back from being maximised, and the one of a picture without a window: both as in the Rust app.
+priv const OPENS_AT: window.Size = window.Size { width: 800, height: 600 }
+priv const PICTURE_SIZE: window.Size = window.Size { width: 640, height: 360 }
+const ONE_MONITOR: str = "Only one monitor is connected."
+const NO_PLACING: str = "This desktop doesn\u{2019}t let BattlePlan move windows between monitors."
+const NO_POPOUT_TO_SHOOT: str = "No pop-out window is open to shoot"
+
+/// The window. `token`: under which the state knows it. `is_open`: the desktop has opened it. `is_shown`: it opens hidden and is shown with its first picture. `on_card`: one, or none before the first
+/// picture and behind a lost card. `drawn`: how many pictures there were, for scripts.
+linear struct Popped {
+    token: settings.machine.Token
+    shape: window.Shape
+    native: Option<wgpu.Window> = .None
+    is_open: bool = false
+    is_shown: bool = false
+    has_reader: bool = false
+    is_reader_new: bool = false
+    cursor: window.Cursor = .Default
+    drawn: u64 = 0
+    on_card: Vec<PoppedOnCard>
+}
+/// `surface`: none without a window. `next`: the window's picture that is drawn into next.
+linear struct PoppedOnCard { surface: Vec<wgpu.Surface>, picture: draw.card.Picture, health: SurfaceHealth, next: Option<wgpu.Texture>, size: window.Size, is_set_up: bool }
+fn PoppedOnCard.close(move own: PoppedOnCard) needs { wgpu.Gpu } {
+    let PoppedOnCard { surface, picture, next, .. } = move own
+    if next is .Some(texture) { texture.release() }
+    picture.close()
+    for one in move surface { one.close() }
+}
+fn Popped.close(move own: Popped) needs { wgpu.Gpu } {
+    let Popped { on_card, .. } = move own
+    for one in move on_card { one.close() }
+}
+/// Whether a picture of it would be seen.
+priv fn Popped.is_seen(own: Popped) -> bool { own.is_open && !own.shape.minimised && !own.shape.covered && own.shape.size.width > 0 && own.shape.size.height > 0 }
+
+/// What lies in the window and who hears in it. It stays when the window goes, because its sheets stay in the card's store. `dress`: for this window's scale, one or none. `cut`: why the map can't be
+/// whole on the full screen. `ring`: the control of the map that has the keyboard, in points of this window.
+struct PoppedUi {
+    bars: app.bars.Bars
+    surfaces: app.menus.Surfaces
+    menus: app.menus.Menus
+    bar_menus: app.bars.BarMenus
+    router: ui.route.Router
+    spoken: ui.spoken.Page
+    drawing: draw.card.Drawing
+    layers: Vec<ui.route.Layer> = []
+    told: Vec<ui.route.Told> = []
+    hearing: Vec<ui.route.Told> = []
+    wishes: Vec<app.bars.Wish> = []
+    steps: Vec<draw.card.Step> = []
+    news: Vec<draw.card.News> = []
+    dress: Vec<app.pages.Dress> = []
+    pill: Vec<draw.text.PillLook> = []
+    dressed_at: Option<DressedFor> = .None
+    plate: app.bars.Plate = .Nothing
+    is_plate_open: bool = false
+    cut: Option<str> = .None
+    ring: Option<draw.marks.Rect> = .None
+    wants_let_go: bool = false
+    /// As `Ui.is_escape_kept`.
+    is_escape_kept: bool = false
+    /// How many windows the desktop was asked to open and has not answered for: only the last one counts, the others were asked to close meanwhile.
+    unanswered: u32 = 0
+}
+fn PoppedUi.new() -> PoppedUi {
+    PoppedUi {
+        bars: app.bars.Bars.new(true), surfaces: app.menus.Surfaces.new(), menus: app.menus.Menus.new(), bar_menus: app.bars.BarMenus.new(), router: ui.route.Router.new(), spoken: ui.spoken.Page.new()
+        drawing: draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.TRANSPARENT), glass: true, clock: 0.0 }
+    }
+}
+fn PoppedUi.lose_card(mut ui: PoppedUi) {
+    ui.bars.lose_card()
+    ui.surfaces.lose_card()
+}
+/// The desktop has answered once more.
+fn PoppedUi.is_last_answer(mut ui: PoppedUi) -> bool {
+    ui.unanswered = ui.unanswered.saturating_sub(1)
+    ui.unanswered == 0
+}
+/// The next window begins as if nobody had touched the last one.
+priv fn PoppedUi.start_over(mut own: PoppedUi) {
+    for menu in [app.bars.BarMenu.Speed, .MapSettings] { own.surfaces.close(menu.key()) }
+    own.router = ui.route.Router.new()
+    own.layers = []
+    own.told = []
+    own.wishes = []
+    own.cut = .None
+    own.ring = .None
+    own.wants_let_go = false
+    own.dressed_at = .None
+}
+
+// What the state asks for.
+
+fn App.do_popout(mut a: App, effect: settings.map.PopOutEffect, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    match effect {
+        .Make { token } => a.make_popped(token, mut queue)
+        .NextMonitor { token } => queue.push(.PopOut(a.move_popped(token)))
+        .Drop { token } => if !a.own.popped.is_empty() && a.own.popped[0].token == token { a.drop_popped() }
+    }
+    a.clock.is_due = true
+}
+priv fn App.make_popped(mut a: App, token: settings.machine.Token, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    a.drop_popped()
+    a.ui.popped.start_over()
+    let shape = window.Shape { size: if a.is_windowed { OPENS_AT } else { PICTURE_SIZE }, minimised: false, maximised: false, full_screen: false, covered: false, focused: a.is_windowed, screen: .None, ..a.shell.shape }
+    a.own.popped.push_linear(Popped { token, shape, is_open: !a.is_windowed, on_card: Vec.new_linear() })
+    if !a.is_windowed { return queue.push(.PopOut(.Made(settings.map.Answer { token }))) }
+    // On the screen beside that of the app, where there is one.
+    let at: Option<window.Place> = if a.shell.shape.placeable { place_on(a.shell.screens, next_monitor(a.shell.screens.len(), a.shell.shape.screen)) } else { .None }
+    a.ui.popped.unanswered += 1
+    Errands.ask(.Open { window: POPOUT, wish: window.Wish { title: app.base.POPOUT_TITLE, size: OPENS_AT, at, maximised: true } })
+}
+/// The screen after this one, around the end; none where there is only one. `at`: nothing when nobody knows on which the window is.
+fn next_monitor(count: u64, at: Option<u32>) -> Option<u64> {
+    if count < 2 { return .None }
+    .Some(if at is .Some(own) { (own.to_u64() + 1) % count } else { 0 })
+}
+priv fn place_on(screens: [window.Screen], at: Option<u64>) -> Option<window.Place> {
+    let own = at?
+    .Some(window.Place { x: screens[own].area.x, y: screens[own].area.y })
+}
+/// To the next screen, maximised there.
+priv fn App.move_popped(a: App, token: settings.machine.Token) -> settings.map.PopOutEvent needs { Drawing } {
+    if !a.is_windowed || a.own.popped.is_empty() { return .NotMoved(settings.campaigns.Failed { token, why: ONE_MONITOR }) }
+    if !a.own.popped[0].shape.placeable { return .NotMoved(settings.campaigns.Failed { token, why: NO_PLACING }) }
+    let .Some(at) = place_on(a.shell.screens, next_monitor(a.shell.screens.len(), a.own.popped[0].shape.screen)) else { return .NotMoved(settings.campaigns.Failed { token, why: ONE_MONITOR }) }
+    Errands.ask(.Restore(POPOUT))
+    Errands.ask(.Place { window: POPOUT, at })
+    Errands.ask(.Maximise(POPOUT))
+    .Moved(settings.map.Answer { token })
+}
+/// The window goes, with what it has on the card.
+fn App.drop_popped(mut a: App) needs { Drawing } {
+    if a.own.popped.is_empty() { return }
+    let all = std.mem.replace(mut a.own.popped, Vec.new_linear())
+    for one in move all { one.close() }
+    a.ui.popped.wants_let_go = false
+    Errands.ask(.Hold { window: POPOUT, on: false })
+    Errands.ask(.Close(POPOUT))
+}
+/// It can't be drawn any more: the state hears why and lets go of it.
+fn App.lose_popped(mut a: App, why: str) needs { Drawing } {
+    if a.own.popped.is_empty() { return }
+    let token = a.own.popped[0].token
+    let _ = a.act(.PopOut(.Lost(settings.campaigns.Failed { token, why: "${app.base.POPOUT_STOPPED}: $why" })))
+}
+/// The card was lost: another one draws the window again.
+fn App.popped_loses_card(mut a: App) needs { wgpu.Gpu } {
+    a.ui.popped.lose_card()
+    if a.own.popped.is_empty() { return }
+    let all = std.mem.replace(mut a.own.popped[0].on_card, Vec.new_linear())
+    for one in move all { one.close() }
+}
+
+// Step 1: what the desktop says of it.
+
+fn App.popped_has_opened(mut a: App, native: wgpu.Window, shape: window.Shape, mut turn: Turn) needs { Drawing } {
+    if !a.ui.popped.is_last_answer() { return }
+    // Meanwhile nobody wants it any more.
+    if a.own.popped.is_empty() || a.state.popout().awaited() != .Some(a.own.popped[0].token) { return Errands.ask(.Close(POPOUT)) }
+    a.own.popped[0].native = .Some(native)
+    a.own.popped[0].shape = shape
+    a.own.popped[0].is_open = true
+    let token = a.own.popped[0].token
+    if a.put_popped_on_card() is .Err(fault) {
+        if fault.lost { return a.card_is_lost(fault.why) }
+        turn.events.push(.PopOut(.NotMade(settings.campaigns.Failed { token, why: fault.why.clone() })))
+        return a.drop_popped()
+    }
+    turn.events.push(.PopOut(.Made(settings.map.Answer { token })))
+}
+fn App.popped_not_opened(mut a: App, why: str, mut turn: Turn) needs { Drawing } {
+    if !a.ui.popped.is_last_answer() || a.own.popped.is_empty() || a.own.popped[0].is_open { return }
+    let token = a.own.popped[0].token
+    a.drop_popped()
+    turn.events.push(.PopOut(.NotMade(settings.campaigns.Failed { token, why: why.clone() })))
+}
+/// The system has closed it. A word about the window before this one comes while this one is still being opened.
+fn App.popped_is_gone(a: App, mut turn: Turn) { if !a.own.popped.is_empty() && a.own.popped[0].is_open { turn.events.push(.PopOut(.Close)) } }
+fn App.popped_is_shaped(mut a: App, shape: window.Shape) {
+    if a.own.popped.is_empty() { return }
+    let before = a.own.popped[0].shape
+    if before.size != shape.size && !a.own.popped[0].on_card.is_empty() { a.own.popped[0].on_card[0].is_set_up = false }
+    if before.focused && !shape.focused { a.ui.popped.wants_let_go = true }
+    a.own.popped[0].shape = shape
+}
+fn App.popped_reader(mut a: App, is_there: bool) {
+    if a.own.popped.is_empty() { return }
+    a.own.popped[0].has_reader = is_there
+    a.own.popped[0].is_reader_new = is_there
+}
+
+/// Whether the map is in it and somebody can see it.
+fn App.shows_popped(a: App) -> bool { !a.own.popped.is_empty() && a.own.popped[0].is_seen() && a.state.map_place() == .Some(.PopOut) }
+fn App.is_popped_moving(a: App) -> bool { a.shows_popped() && (a.ui.popped.bars.is_moving() || a.ui.popped.surfaces.is_moving()) }
+/// In how many seconds something in it looks different by itself.
+fn App.popped_due(a: App) -> Option<f64> {
+    if !a.shows_popped() { return .None }
+    let next = a.ui.popped.router.due(a.clock.now)
+    for one in [a.ui.popped.bars.next_turn(), a.ui.popped.surfaces.next_turn(a.clock.now)] { if one is .Some(seconds) { next = sooner(next, .Some(seconds.to_f64().max(0.0))) } }
+    next
+}
+
+// Step 3.
+
+/// What was done in it since the last turn, round after round up to each button, as in the main window. The map gets every key that nobody else has a use for, also while no place has the keyboard.
+fn App.hear_popped(mut a: App, move input: Vec<window.input.Event>, reader: [window.access.Request]) needs { Drawing } {
+    if !a.shows_popped() { return }
+    let is_due = a.ui.popped.router.due(a.clock.now) is .Some(due) && due <= 0.0
+    if input.is_empty() && reader.is_empty() && a.ui.popped.told.is_empty() && !a.ui.popped.wants_let_go && !is_due { return }
+    app.base.tidy(mut input)
+    let zoom = settings.choices.interface_zoom(a.state.interface_scale())
+    if zoom != 1.0 { for at in 0..input.len() { let own = unzoomed(input[at], zoom); input[at] = own } }
+    let from: u64 = 0
+    loop {
+        let rest: Vec<window.input.Event> = input[from..].to_vec()
+        let count = ui.route.next_turn(rest)
+        let round: Vec<window.input.Event> = []
+        for at in 0..std.num.min(count, rest.len()) { if !a.is_popped_shortcut(rest[at]) { round.push(rest[at].clone()) } }
+        a.hear_popped_round(round)
+        from += std.num.max(count, 1)
+        if from >= input.len() || !a.shows_popped() { break }
+    }
+    if a.shows_popped() && !a.ui.popped.told.is_empty() { a.hear_popped_round([]) }
+    if a.ui.popped.wants_let_go { a.let_go_popped() }
+    for request in reader { a.hear_popped_reader(request) }
+}
+/// The keyboard has gone to another window.
+priv fn App.let_go_popped(mut a: App) {
+    a.ui.popped.wants_let_go = false
+    a.ui.popped.router.let_go(mut a.ui.popped.told)
+    if a.state.map_place() == .Some(.PopOut) && !a.own.maps.live.is_empty() { a.own.maps.live[0].let_go() }
+    a.clock.is_due = true
+}
+/// The full screen, the keys that play, and Ctrl with the wheel. No other shortcut of the app counts here, as in the Rust app: the others are the map's own.
+priv fn App.is_popped_shortcut(mut a: App, event: window.input.Event) -> bool needs { Drawing } {
+    if event is .Wheel { by, unit, mods } { return mods.ctrl && a.zoom(by.y, unit, .None) }
+    let .Key { key, physical, pad, pressed, repeat, mods } = event else { return false }
+    if !pressed || a.state.input().is_recording() { return false }
+    let .Some(chord) = settings.keys.Chord.of(app.base.key_of(key, physical, pad), app.base.mods_of(mods)) else { return false }
+    if is_chord_among(a.state.keymap().chords(.FullScreen), chord) {
+        if !repeat { a.set_popped_full_screen(!a.own.popped[0].shape.full_screen) }
+        return true
+    }
+    if !a.own.popped[0].shape.focused || a.ui.popped.surfaces.is_any_open(.None) || a.state.input().grab() == .Some(.Map(1)) { return false }
+    if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().keeps_play_keys { return false }
+    let .Some(action) = a.state.keymap().action([.Playback], chord) else { return false }
+    if !repeat && played_by(action) is .Some(wanted) { let _ = a.act(wanted) }
+    true
+}
+priv fn is_chord_among(chords: [settings.keys.Chord], chord: settings.keys.Chord) -> bool { chords.any({ held => held == chord }) }
+/// What a key that plays does.
+fn played_by(action: settings.keys.Action) -> Option<settings.app.AppEvent> {
+    match action {
+        .Play => .Some(.Playback(.Toggle))
+        .SpeedUp => .Some(.Speeds(.Up))
+        .SpeedDown => .Some(.Speeds(.Down))
+        .Speed(level) => .Some(.Speeds(.Level(level)))
+        _ => .None
+    }
+}
+/// The places, from the lowest to the highest, as they were drawn last.
+priv fn App.list_popped(mut a: App) {
+    a.ui.popped.layers.clear()
+    a.ui.popped.surfaces.put_layers(.Page, mut a.ui.popped.layers)
+    let below = ui.route.Layer.new(draw.marks.Key.of("map window"))
+    let above = ui.route.Layer.new(app.bars.above_key())
+    a.ui.popped.bars.put_places(mut below, mut above)
+    if a.own.maps.is_popped && a.own.maps.box is .Some(_) && a.own.maps.is_wanted() { below.places.push(ui.route.Place { key: map_layer(), rect: a.own.maps.area, sense: ui.route.Sense.INNER }) }
+    a.ui.popped.layers.push(below)
+    if above.cover is .Some(_) || !above.places.is_empty() { a.ui.popped.layers.push(above) }
+    a.ui.popped.surfaces.put_layers(.Over, mut a.ui.popped.layers)
+}
+priv fn App.hear_popped_round(mut a: App, events: [window.input.Event]) needs { Drawing } {
+    a.list_popped()
+    let was_on_control = is_on_control(a.ui.popped.router)
+    a.ui.popped.router.turn(a.ui.popped.layers, events, a.clock.now, mut a.ui.popped.told)
+    if shows(events, was_on_control, a.ui.popped.router) { a.clock.is_due = true }
+    a.ui.popped.hearing = std.mem.replace(mut a.ui.popped.told, [])
+    a.ui.popped.is_escape_kept = a.ui.popped.bars.holds_escape(a.ui.popped.surfaces.popups)
+    a.hear_popped_owners(events)
+    if !a.shows_popped() { return }
+    a.hear_popped_map(events)
+    // The map has the keyboard whenever nobody else has it.
+    if a.ui.popped.router.focused is .None && a.own.maps.is_popped { a.ui.popped.router.focus_quietly(a.ui.popped.layers, map_layer(), mut a.ui.popped.told) }
+}
+priv fn App.hear_popped_owners(mut a: App, events: [window.input.Event]) needs { Drawing } {
+    if a.ui.popped.dress.is_empty() { return }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } {
+        a.ui.popped.surfaces.hear(a.ui.popped.hearing, a.ui.popped.layers, mut a.ui.popped.router, a.clock.now)
+        a.ui.popped.surfaces.overhear(events, a.ui.popped.router)
+    } } }
+    a.hear_popped_plate()
+    a.ui.popped.menus.hear(mut a.ui.popped.surfaces, menus_given(a.state, a.ui.popped.bars, a.head, a.page), mut a.ui.popped.wishes)
+    a.ui.popped.bar_menus.hear(mut a.ui.popped.surfaces, bar_menus_given(a.state, a.ui.popped.bars, a.asked, a.head), mut a.ui.popped.wishes)
+    a.carry_out_popped()
+    if a.own.popped.is_empty() { return }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } {
+        a.ui.popped.bars.hear_popped(
+            a.ui.popped.hearing, popped_given(a.state, a.ui.popped.surfaces, a.own.popped[0].shape, a.ui.bars.campaign_flag(), a.ui.popped.cut, a.ui.popped.ring), a.ui.popped.dress[0].look(a.design, a.drawings, .Full), a.ui.popped.router, a.clock.now
+            mut a.ui.popped.wishes,
+        )
+    } } }
+    a.carry_out_popped()
+}
+priv fn popped_given(state: settings.app.App, surfaces: app.menus.Surfaces, shape: window.Shape, flag: Option<view value.Art>, cut: Option<str>, ring: Option<draw.marks.Rect>) -> app.bars.PoppedGiven from { state, surfaces, flag, cut } {
+    app.bars.PoppedGiven { app: state, popups: surfaces.popups, shape, flag, map_cut: words(cut), ring }
+}
+/// Its wishes: whatever has to do with a window or a menu counts for this one, all else for the app.
+priv fn App.carry_out_popped(mut a: App) needs { Drawing } {
+    if a.ui.popped.wishes.is_empty() { return }
+    let all = std.mem.replace(mut a.ui.popped.wishes, [])
+    for wish in move all {
+        match move wish {
+            .Window(what) => a.grant_popped_window(what)
+            .Toggle { menu, opener, anchor } => if !a.ui.popped.menus.toggle(mut a.ui.popped.surfaces, menu, opener, anchor, a.state) { let _ = a.ui.popped.surfaces.toggle(menu.key(), .Some(opener), .None) }
+            .Close(menu) => a.ui.popped.surfaces.close(menu.key())
+            .Focus(to) => a.ui.popped.router.focus(a.ui.popped.layers, to, mut a.ui.popped.told)
+            .KeysInto { .. } => {}
+            other => a.grant(move other)
+        }
+    }
+    a.clock.is_due = true
+}
+priv fn App.grant_popped_window(mut a: App, what: app.bars.WindowWish) needs { Drawing } {
+    match what {
+        .Minimise => Errands.ask(.Minimise(POPOUT))
+        .Maximise => Errands.ask(.Maximise(POPOUT))
+        .Restore => Errands.ask(.Restore(POPOUT))
+        .Drag => Errands.ask(.Drag(POPOUT))
+        .DragEdge(edge) => Errands.ask(.DragEdge { window: POPOUT, edge })
+        .FullScreen(on) => a.set_popped_full_screen(on)
+    }
+}
+priv fn App.set_popped_full_screen(mut a: App, on: bool) needs { Drawing } {
+    if a.own.popped.is_empty() { return }
+    if !a.is_windowed { a.own.popped[0].shape.full_screen = on }
+    Errands.ask(.FullScreen { window: POPOUT, on })
+    a.clock.is_due = true
+}
+/// The buttons of what stands in the map's place. Where the map is somewhere else there is none.
+priv fn App.hear_popped_plate(mut a: App) {
+    if !(a.ui.popped.plate is .Status { .. }) { a.ui.popped.is_plate_open = false; return }
+    for press in app.pages.plate_presses(mut a.ui.popped.surfaces, plate_key()) { if hear_plate_press(press, a.ui.popped.plate, mut a.ui.popped.wishes) { a.ui.popped.is_plate_open = !a.ui.popped.is_plate_open } }
+}
+priv fn App.hear_popped_map(mut a: App, events: [window.input.Event]) needs { Drawing } {
+    if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { return }
+    let all = std.mem.replace(mut a.ui.popped.hearing, [])
+    for told in all {
+        let .Some(what) = meant_for_map(told, a.ui.popped.surfaces.is_any_open(.None)) else { continue }
+        if a.ui.popped.is_escape_kept && a.own.popped[0].shape.full_screen && is_escape(what) || a.tell_map(what) { continue }
+        match what {
+            .Tab { back } => a.ui.popped.router.leave(a.ui.popped.layers, back, mut a.ui.popped.told)
+            // One that neither the plate nor the map has a use for leaves the full screen.
+            .Key { key: pressed, repeat, .. } => if pressed is .Escape && !repeat && a.own.popped[0].shape.full_screen { a.set_popped_full_screen(false) }
+            _ => {}
+        }
+    }
+    a.ui.popped.hearing = all
+    a.steer_map(events)
+    a.tell_map_changes()
+}
+/// What the map hears of it: what is meant for it, and the keys that go to nobody.
+fn meant_for_map(told: ui.route.Told, is_covered: bool) -> Option<ui.route.Inner> {
+    match told {
+        .Into { key, what } => if key == map_layer() { .Some(what.clone()) } else { .None }
+        .Key { to, key, mods, repeat } => if to is .None && !is_covered { .Some(.Key { key, mods, repeat }) } else { .None }
+        _ => .None
+    }
+}
+priv fn App.hear_popped_reader(mut a: App, request: window.access.Request) needs { Drawing } {
+    a.clock.is_due = true
+    let .Some((group, key, _)) = a.ui.popped.spoken.who(request.node) else { return }
+    if request.given is .Text(text) && a.ui.popped.surfaces.write_in(key, text) { return }
+    if request.given is .TextSelection(marks) && a.ui.popped.surfaces.mark_in(key, marks) {
+        if a.ui.popped.surfaces.take_focus_for(key) {
+            a.list_popped()
+            a.ui.popped.router.focus(a.ui.popped.layers, .Some(key), mut a.ui.popped.told)
+            if !a.ui.popped.told.is_empty() { a.hear_popped_round([]) }
+        }
+        return
+    }
+    if a.map_is_asked(group, key, request.action) { return }
+    a.list_popped()
+    a.ui.popped.hearing = []
+    if a.ui.popped.router.asked(a.ui.popped.layers, key, pressed_as(key, request.action), mut a.ui.popped.hearing, a.ui.popped.spoken.expanded(request.node)) { return a.hear_popped_owners([]) }
+    let by = app.menus.steps_of(request.action)
+    if by != 0 { let _ = a.ui.popped.surfaces.adjust(key, by) }
+}
+
+// Steps 5 and 6.
+
+/// The bar on top or, on the full screen, the controls, and with them the room for the map. Before the map's first half, which has to know its box.
+fn App.show_popped(mut a: App) needs { Drawing } {
+    if !a.shows_popped() { return }
+    // Without a window its picture has the pixels of the main one.
+    if !a.is_windowed { a.own.popped[0].shape.scale = a.shell.shape.scale }
+    a.restyle_popped()
+    if a.ui.popped.dress.is_empty() { return }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } {
+        a.ui.popped.bars.show_popped(
+            popped_given(a.state, a.ui.popped.surfaces, a.own.popped[0].shape, a.ui.bars.campaign_flag(), a.ui.popped.cut, a.ui.popped.ring), a.ui.popped.dress[0].look(a.design, a.drawings, .Full), a.ui.popped.router, a.clock.now, a.clock.dt,
+        )
+    } } }
+}
+/// The theme at this window's scale, made anew whenever the main window's is, or when the window has gone to a screen of another scale.
+priv fn App.restyle_popped(mut a: App) needs { Drawing } {
+    let scale = a.own.popped[0].shape.scale * settings.choices.interface_zoom(a.state.interface_scale())
+    let now = DressedFor { changes: a.state.changes(), system: a.system, scale }
+    if a.ui.popped.dressed_at == .Some(now.clone()) { return }
+    let is_kept = a.ui.popped.dressed_at is .Some(_)
+    a.ui.popped.dressed_at = .Some(now)
+    let own = a.drawn_settings()
+    if is_kept && !a.ui.popped.dress.is_empty() && a.ui.popped.dress[0].fits(own, a.system, scale) { return }
+    let made = try app.pages.Dress.of(own, a.design, a.system, scale)
+    let .Ok(dress) = made else { return }
+    a.ui.popped.pill = [draw.text.PillLook.of(dress.tokens)]
+    // The bare ground of the theme and nothing on it, as in the Rust app.
+    a.ui.popped.drawing.ground = draw.card.GroundLook.plain(app.pages.window_ground(own.theme(), dress.tokens, [], .None).canvas)
+    a.ui.popped.dress = [dress]
+    a.clock.is_due = true
+}
+/// Where the map lies in this window, for `map_box`: below the bar, or all of it on the full screen.
+fn App.popped_box(a: App, sample: game.time.Sample) -> Option<MapBox> {
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() { return .None }
+    let (shape, scale) = (a.own.popped[0].shape, a.ui.popped.dress[0].scale)
+    let bar = bar_height(a.ui.popped.bars.page_area().y0 * scale, shape)
+    let box = draw.Area.of(0, bar, shape.size.width, shape.size.height)
+    let area = shrunk(draw.marks.Rect.of(0.0, bar.to_f32(), shape.size.width.to_f32(), shape.size.height.to_f32()), scale)
+    let rate: Option<f64> = if shape.screen is .Some(at) && at.to_u64() < a.shell.screens.len() && a.shell.screens[at.to_u64()].rate > 0.0 { .Some(a.shell.screens[at.to_u64()].rate) } else { .None }
+    .Some(MapBox { at: .PopOut, box, area, sample, is_led: shape.focused, follows: true, scale: shape.scale, rate })
+}
+/// In whole pixels, and one line of the map is always left.
+fn bar_height(pixels: f32, shape: window.Shape) -> u32 { if shape.full_screen { 0 } else { std.num.min(pixels.round().max(0.0).to_u32(), shape.size.height.saturating_sub(1)) } }
+
+// Steps 8 and 9.
+
+/// What stands in the place of the map, or over it while it loads, and the two menus that hang on the controls of the full screen. `Menus.show` and `BarMenus.show` say what belongs to the main
+/// window as well, such as the question before changes are thrown away; so each is asked only while its own menu is open here.
+fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
+    a.ui.popped.plate = app.bars.map_plate(a.state, .PopOut)
+    let box = loading_over(a.ui.popped.plate, a.map_loads(still))
+    let scale = a.ui.popped.dress[0].scale
+    let size = a.own.popped[0].shape.size
+    let window_ = shrunk(draw.marks.Rect.from_size(0.0, 0.0, size.width.to_f32(), size.height.to_f32()), scale)
+    let (now, dt) = (a.clock.now, a.clock.dt)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } { provide { campaign.art.Shelved(a.own.art) } {
+        let look = a.ui.popped.dress[0].look(a.design, a.drawings, .Full)
+        a.ui.popped.surfaces.begin(look, window_, now, dt)
+        app.pages.show_plate(mut a.ui.popped.surfaces, plate_key(), a.ui.popped.bars.page_area(), a.ui.popped.plate, a.ui.popped.is_plate_open, a.state.settings().value().typography.word_wrap)
+        if box is .Some(own) { a.ui.popped.surfaces.status(plate_key(), a.ui.popped.bars.page_area(), own) }
+        if a.ui.popped.surfaces.is_open(app.bars.BarMenu.Speed.key()) { a.ui.popped.menus.show_on_map(mut a.ui.popped.surfaces, menus_given(a.state, a.ui.popped.bars, a.head, a.page)) }
+        if a.ui.popped.surfaces.is_open(app.bars.BarMenu.MapSettings.key()) { a.ui.popped.bar_menus.show_on_map(mut a.ui.popped.surfaces, bar_menus_given(a.state, a.ui.popped.bars, a.asked, a.head), look) }
+        a.ui.popped.bars.show_tips(mut a.ui.popped.surfaces, a.state, look, a.ui.popped.router)
+        a.ui.popped.surfaces.finish(a.ui.popped.layers, mut a.ui.popped.router, mut a.ui.popped.told)
+    } } } }
+}
+fn App.build_popped(mut a: App) needs { Drawing } {
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } { provide { campaign.art.Shelved(a.own.art) } {
+        let look = a.ui.popped.dress[0].look(a.design, a.drawings, .Full)
+        a.ui.popped.bars.build_popped(popped_given(a.state, a.ui.popped.surfaces, a.own.popped[0].shape, a.ui.bars.campaign_flag(), a.ui.popped.cut, a.ui.popped.ring), look, a.ui.popped.router)
+        build_plain(mut a.ui.popped.surfaces, look, a.ui.popped.router)
+    } } } }
+}
+/// None of the surfaces here has anything that a dialog or a page draws itself. Apart, because a function with the whole app may hold no closure.
+priv fn build_plain(mut surfaces: app.menus.Surfaces, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { surfaces.build(look, router, { room, mut out => }) }
+
+// Step 11.
+
+/// Its own picture and surface, on the card that the main window has.
+priv fn App.put_popped_on_card(mut a: App) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu } {
+    if a.own.screen.is_empty() || !a.own.popped[0].on_card.is_empty() { return .Ok(()) }
+    match move opened_beside(a.own.screen[0], a.own.popped[0].native, a.own.popped[0].shape.size) {
+        .Ok(own) => {
+            a.own.popped[0].on_card.push_linear(move own)
+            .Ok(())
+        }
+        .Err(fault) => .Err(fault)
+    }
+}
+priv fn opened_beside(s: Screen, native: Option<wgpu.Window>, size: window.Size) -> Result<PoppedOnCard, wgpu.CardFault> needs { wgpu.Gpu } {
+    let picture = match move (try draw.card.Picture.open(s.card, s.store, std.num.max(size.width, 1), std.num.max(size.height, 1))) {
+        .Ok(own) => own
+        .Err(fault) => return .Err(fault)
+    }
+    let surface = Vec.new_linear<wgpu.Surface>()
+    if native is .Some(own) {
+        match move (try s.card.new_surface(own)) {
+            .Ok(one) => surface.push_linear(move one)
+            .Err(fault) => {
+                picture.close()
+                for one in move surface { one.close() }
+                return .Err(fault)
+            }
+        }
+    }
+    .Ok(PoppedOnCard { surface: move surface, picture: move picture, health: SurfaceHealth.new(), next: .None, size, is_set_up: false })
+}
+/// Room for its next picture. It never waits for the beat of the screen, as in the Rust app: the main window does that for both.
+priv fn App.get_popped_room(mut a: App) needs { Drawing } {
+    if a.own.popped[0].on_card[0].surface.is_empty() { return }
+    if a.own.popped[0].on_card[0].next is .Some(texture) {
+        if a.own.popped[0].on_card[0].is_set_up { return }
+        // It has the size of the window before this one.
+        texture.release()
+        a.own.popped[0].on_card[0].next = .None
+    }
+    let size = a.own.popped[0].shape.size
+    if !a.own.popped[0].on_card[0].is_set_up || a.own.popped[0].on_card[0].size != size {
+        let made = try a.own.popped[0].on_card[0].set_up(a.own.screen[0].card, a.own.screen[0].format, size)
+        if made is .Err(fault) {
+            if fault.lost { return a.card_is_lost(fault.why) }
+            let remedy = a.own.popped[0].on_card[0].health.refused(fault.why, a.clock.now)
+            return a.help_popped(remedy)
+        }
+        a.own.popped[0].on_card[0].health.is_well()
+    }
+    let given = try a.own.popped[0].on_card[0].surface[0].acquire(a.own.screen[0].card)
+    if given is .Err(fault) && fault.lost { return a.card_is_lost(fault.why) }
+    let remedy = a.own.popped[0].on_card[0].health.after(given, a.clock.now)
+    if given is .Ok(.Ready { texture, .. }) { a.own.popped[0].on_card[0].next = .Some(texture) }
+    a.help_popped(remedy)
+}
+priv fn PoppedOnCard.set_up(mut own: PoppedOnCard, card: wgpu.Card, format: wgpu.TextureFormat, size: window.Size) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let offer = own.surface[0].offer(card)?
+    own.surface[0].configure(card, wgpu.SurfaceAsk { width: size.width, height: size.height, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST, present: offer.present(false), latency: 1 })?
+    own.size = size
+    own.is_set_up = true
+}
+priv fn App.help_popped(mut a: App, remedy: Remedy) needs { Drawing } {
+    match remedy {
+        // Each of its pictures takes a texture anew: if that asked for the next one, picture would follow picture for as long as the window is open.
+        .Draw => return
+        .Skip => {}
+        .DrawThenAnew | .Anew => a.own.popped[0].on_card[0].is_set_up = false
+        .Reopen => {
+            let .Some(native) = a.own.popped[0].native else { return }
+            match move (try a.own.screen[0].card.new_surface(native)) {
+                .Ok(surface) => {
+                    let before = std.mem.replace(mut a.own.popped[0].on_card[0].surface, Vec.new_linear())
+                    for one in move before { one.close() }
+                    a.own.popped[0].on_card[0].surface.push_linear(move surface)
+                    a.own.popped[0].on_card[0].is_set_up = false
+                }
+                .Err(fault) => if fault.lost { a.card_is_lost(fault.why) } else { a.lose_popped(fault.why) }
+            }
+        }
+        .End(why) => a.lose_popped(why)
+    }
+    a.clock.is_due = true
+}
+/// Its picture, behind that of the main window, which has used the card's frame by then.
+fn App.draw_popped(mut a: App, still: MapStill) -> Drew needs { Drawing } {
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() {
+        // Nobody sees it: what was before counts no more.
+        if !a.own.popped.is_empty() && !a.own.popped[0].on_card.is_empty() { a.own.popped[0].on_card[0].health.is_well() }
+        return .Hidden
+    }
+    if a.own.screen.is_empty() { return .NoCard }
+    if a.put_popped_on_card() is .Err(fault) {
+        if fault.lost { a.card_is_lost(fault.why) } else { a.lose_popped(fault.why) }
+        return .NoCard
+    }
+    a.get_popped_room()
+    if a.own.screen.is_empty() || a.own.popped.is_empty() || a.own.popped[0].on_card.is_empty() { return .NoCard }
+    let is_window = !a.own.popped[0].on_card[0].surface.is_empty()
+    if is_window && a.own.popped[0].on_card[0].next is .None { return .NoRoom }
+    let refused: Vec<str> = []
+    a.ui.popped.drawing.clock = a.clock.now
+    a.ui.popped.drawing.glass = a.ui.popped.dress[0].tier is .Full
+    let (step, size) = (MapStep.of(still, a.map_area(true), false, a.is_apart(POPOUT)), a.own.popped[0].shape.size)
+    a.shell.apart_pictures += 1
+    let sent = try send_popped(mut a.own.screen[0], mut a.own.popped[0].on_card[0], mut a.ui.popped, mut a.own.maps, step, a.own.text, size, a.shell.apart_pictures, mut refused)
+    if sent is .Err(fault) {
+        a.own.maps.lost()
+        a.lose_controls()
+        if fault.lost { a.card_is_lost(fault.why) } else { a.post(.Fact(app.bars.ABOUT_FRAME), "The pop-out map couldn\u{2019}t be drawn: ${fault.why}", .ByUser) }
+        return .NoCard
+    }
+    for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
+    a.read_controls()
+    a.own.popped[0].drawn += 1
+    a.show_popped_window()
+    .Sent
+}
+priv fn App.show_popped_window(mut a: App) needs { Drawing } {
+    if a.own.popped[0].is_shown { return }
+    a.own.popped[0].is_shown = true
+    Errands.ask(.Show(POPOUT))
+    Errands.ask(.ToFront(POPOUT))
+}
+priv fn send_popped(mut s: Screen, mut own: PoppedOnCard, mut ui: PoppedUi, mut maps: Maps, step: MapStep, text: glyph.Text, size: window.Size, number: u64, mut refused: Vec<str>) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    if own.picture.target().width != size.width || own.picture.target().height != size.height {
+        let next = draw.card.Picture.open(s.card, s.store, size.width, size.height)?
+        std.mem.replace(mut own.picture, move next).close()
+    }
+    let of_bars = ui.bars.send(mut s.store, s.card, mut s.ring, mut s.frame, text)?
+    maps.send_live(step, s.card, mut s.ring, mut s.frame)?
+    let of_menus = ui.surfaces.send(mut s.store, s.card, mut s.ring, mut s.frame, text)?
+    for list in [of_bars, of_menus] { for why in list { refused.push(why.clone()) } }
+    ui.steps.clear()
+    ui.news.clear()
+    if !step.is_apart { ui.surfaces.steps(.Page, mut ui.steps) }
+    if step.area is .Some(area) { ui.steps.push(.Other { number: MAP_STEP, area }) }
+    if !step.is_apart {
+        ui.bars.steps(.Above, mut ui.steps)
+        ui.surfaces.steps(.Over, mut ui.steps)
+    }
+    maps.put_live_news(step, MAP_STEP, mut ui.news)
+    let _ = own.picture.draw(s.card, mut s.ring, mut s.frame, mut s.store, ui.drawing, ui.steps, ui.news, { number, card, mut ring, mut frame => if number == MAP_STEP { maps.paint_live(step, card, mut ring, mut frame)? } })?
+    if own.next is .Some(texture) { own.picture.show(s.card, mut s.frame, texture) }
+    if step.is_apart { s.draw_controls(mut ui.steps, mut ui.news, ui.bars, ui.surfaces, mut maps, step, size, ui.drawing.clock, number)? }
+    let sent = s.frame.send(mut s.card, mut s.ring)?
+    maps.sent_live(step, sent)
+    if own.next is .Some(texture) {
+        own.next = .None
+        let shown = try own.surface[0].present(s.card)
+        texture.release()
+        if shown is .Err(fault) { fail fault }
+    }
+}
+
+// Step 12.
+
+/// The pointer's shape in it, and whom a reader hears.
+fn App.tell_popped(mut a: App) needs { Drawing } {
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
+    let cursor = a.ui.popped.surfaces.cursor(a.ui.popped.router)
+    if cursor is .None { cursor = a.map_cursor(a.ui.popped.router) }
+    if cursor is .None { cursor = a.ui.popped.bars.cursor(a.ui.popped.router, a.ui.popped.dress[0].look(a.design, a.drawings, .Full)) }
+    let shape = cursor ?? .Default
+    if shape != a.own.popped[0].cursor {
+        a.own.popped[0].cursor = shape
+        a.point_window(POPOUT, shape)
+        a.point_controls(POPOUT, shape)
+    }
+    if !a.own.popped[0].has_reader { return }
+    a.say_popped()
+    let changed = a.ui.popped.spoken.finish(a.ui.popped.router.focused)
+    let tree: Option<window.access.Tree> = if a.own.popped[0].is_reader_new { .Some(a.ui.popped.spoken.whole()) } else { changed }
+    a.own.popped[0].is_reader_new = false
+    if tree is .Some(own) { Errands.ask(.Speak { window: POPOUT, tree: own }) }
+}
+priv fn App.say_popped(mut a: App) needs { Drawing } {
+    let (size, scale) = (a.own.popped[0].shape.size, a.ui.popped.dress[0].scale)
+    a.ui.popped.spoken.begin(app.base.POPOUT_TITLE, size.width.to_f32() / scale, size.height.to_f32() / scale, scale)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } {
+        a.ui.popped.bars.say_popped(mut a.ui.popped.spoken, popped_given(a.state, a.ui.popped.surfaces, a.own.popped[0].shape, a.ui.bars.campaign_flag(), a.ui.popped.cut, a.ui.popped.ring), a.ui.popped.dress[0].look(a.design, a.drawings, .Full), a.ui.popped.router)
+    } } }
+    if a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && a.own.maps.is_wanted() { a.own.maps.live[0].say(mut a.ui.popped.spoken, map_layer(), a.own.maps.area) }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.ui.popped.pill[0]) } {
+        a.ui.popped.surfaces.say(mut a.ui.popped.spoken, a.ui.popped.router)
+    } } }
+}

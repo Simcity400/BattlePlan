@@ -1,0 +1,71 @@
+{
+ "about": "The four simulator commands agree with the MCP server on identical fleets. Check the catalogue, the two populated sides, one completed battle and the unchanged baseline in a one-fleet search.",
+ "from": [],
+ "stack": "vanilla",
+ "steps": [
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  {"serve": "mcp", "words": ["--groups", "simulator", "--data", "$(run)/data"]},
+  {"tell": "mcp", "message": {"id": "simulator_catalogue", "method": "tools/call", "params": {"name": "simulator_catalogue", "arguments": {"fields": ["enemies"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'simulator_catalogue' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'simulator catalogue'",
+   "via_server = told.result"]},
+  {"run": ["simulator", "catalogue", "--fields", "enemies", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "reply = parsed(out)",
+   "reply.command == 'simulator catalogue' and reply.ok is True and reply.schemaVersion == 3",
+   "it = reply.result",
+   "it == via_server",
+   "len(it.enemies) > 1 and all(label and side.nations for label, side in it.enemies)",
+   "any(nation.tag == 'ENG' for label, side in it.enemies for nation in side.nations)",
+   "len(it.enemies) == 14"]},
+  {"tell": "mcp", "message": {"id": "simulator_setup", "method": "tools/call", "params": {"name": "simulator_setup", "arguments": {"setup": "GER:1936 vs ENG:1936"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'simulator_setup' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'simulator setup'",
+   "via_server = told.result"]},
+  {"run": ["simulator", "setup", "GER:1936 vs ENG:1936", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "reply = parsed(out)",
+   "reply.command == 'simulator setup' and reply.ok is True and reply.schemaVersion == 3",
+   "it = reply.result",
+   "it == via_server",
+   "code = it.code",
+   "code.startswith('BPN1.') and len(code) > 5",
+   "sides = it.held.Battle.sides",
+   "[side.nations[0].tag for side in sides] == ['GER','ENG']",
+   "all(any(force.ships for force in side.nations[0].forces) for side in sides)",
+   "[sum(len(force.ships) for force in side.nations[0].forces) for side in sides] == [11,69]"]},
+  {"tell": "mcp", "message": {"id": "simulator_run", "method": "tools/call", "params": {"name": "simulator_run", "arguments": {"setup": "GER:1936 vs ENG:1936", "battles": 1}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'simulator_run' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'simulator run'",
+   "via_server = told.result"]},
+  {"run": ["simulator", "run", "GER:1936 vs ENG:1936", "--battles", "1", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "reply = parsed(out)",
+   "reply.command == 'simulator run' and reply.ok is True and reply.schemaVersion == 3",
+   "it = reply.result",
+   "it == via_server",
+   "it.code == code and it.report.finished is True and not it.report.problems",
+   "it.report.battles == 1 and sum(it.report.wins) + it.report.draws == 1 and it.report.meanHours > 0",
+   "it.report.wins == [0,1] and it.report.meanHours == 72 and len(it.report.sinkings) == 25"]},
+  {"tell": "mcp", "message": {"id": "simulator_search", "method": "tools/call", "params": {"name": "simulator_search", "arguments": {"setup": "GER:1936 vs ENG:1936", "goal": "win-chance", "fleets": 1}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'simulator_search' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'simulator search'",
+   "via_server = told.result"]},
+  {"run": ["simulator", "search", "GER:1936 vs ENG:1936", "--goal", "win-chance", "--fleets", "1", "--data", "$(run)/data"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "reply = parsed(out)",
+   "reply.command == 'simulator search' and reply.ok is True and reply.schemaVersion == 3",
+   "it = reply.result",
+   "it == via_server",
+   "it.tried == 1 and it.battles > 0 and len(it.best) == 1",
+   "it.best[0].code == code and it.best[0].changes == []",
+   "it.best[0].score == it.yours and it.yours.cost > 0 and len(it.best[0].against) == 1",
+   "it.battles == 840 and it.yours.win == 0"]},
+  {"close": "mcp"}
+ ]
+}

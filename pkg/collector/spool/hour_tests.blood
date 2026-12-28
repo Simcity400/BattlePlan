@@ -1,0 +1,157 @@
+namespace collector.spool
+
+priv const CAMPAIGN: str = "0f0e0d0c-0b0a-4908-8706-050403020100"
+priv const FIRST: i32 = 60_000
+
+fn a_head(hour: i32, stretch: u64) -> Head { Head { campaign: std.bytes.of_str(CAMPAIGN), hour, load_signal: 5, world: 1, lost_before: 0, qpc: 1_000 + (hour - FIRST).to_u64() * 10, stretch } }
+
+priv fn a_clock(hour: i32) -> record.tables.domains.world.ClockRow fails { record.Invalid } {
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    clock.play_session_started_at = 5
+    clock
+}
+
+/// An hour of which only the clock is told.
+fn an_hour(head: Head) -> Hour fails { record.Invalid } {
+    let hour = Hour.new(head.clone(), .Full)
+    let clocks: collector.projection.Told<record.tables.domains.world.ClockRow> = .Whole([a_clock(head.hour)?])
+    hour.tell(.Clock, move clocks, { move rows => .Clock(rows) })
+    hour
+}
+
+/// Some rows of a table and `missing` more. Which rows they are doesn't matter where nothing is written.
+priv fn tell_part(mut hour: Hour, table: record.tables.Table, count: u64, missing: u32) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ClockRow> = []
+    for _ in 0..count { rows.push(a_clock(1)?) }
+    let told: collector.projection.Told<record.tables.domains.world.ClockRow> = if missing == 0 { .Whole(rows) } else { .Partial { rows, missing } }
+    hour.tell(table, move told, { move own => .Clock(own) })
+}
+priv fn tell_nothing(mut hour: Hour, table: record.tables.Table, why: Option<str>) {
+    let told: collector.projection.Told<record.tables.domains.world.ClockRow> = if why is .Some(reason) { .Unavailable(reason.clone()) } else { .NotRead }
+    hour.tell(table, move told, { move own => .Clock(own) })
+}
+
+test "an hour holds what the units tell, and a table told twice or withheld is unavailable by name" {
+    let hour = an_hour(a_head(FIRST, 1))?
+    assert hour.given(.Clock) is .Whole(rows) && rows.len() == 1
+    assert hour.given(.Focus) is .NotRead && hour.untold().contains(.Focus) && !hour.untold().contains(.Clock)
+    let derived: record.tables.Table = std.arena.Ordinal.of(422)
+    assert derived.is_derived() && hour.given(derived) is .Unavailable { reason } && reason == "table was not acquired" && !hour.untold().contains(derived)
+    let same: collector.projection.Told<record.tables.domains.world.ClockRow> = .Same { on: FIRST - 3 }
+    hour.tell(.Focus, move same, { move rows => .Clock(rows) })
+    assert hour.given(.Focus) is .Same { since } && since == FIRST - 3
+    let again: collector.projection.Told<record.tables.domains.world.ClockRow> = .Same { on: FIRST }
+    hour.tell(.Focus, move again, { move rows => .Clock(rows) })
+    assert hour.given(.Focus) is .Unavailable { reason } && reason == "Focus: two parts of the collector told this table in one hour"
+    tell_nothing(mut hour, .Ships, .None)
+    hour.withhold([(.Ships, "a site"), (.Ships, "another"), (.Fleets, "a hook")])
+    assert hour.given(.Ships) is .Unavailable { reason } && reason == "a site"
+    assert hour.given(.Fleets) is .Unavailable { reason } && reason == "a hook"
+}
+
+test "a table that was looked at without a time says so, and one that nobody looked at or could read has none" {
+    let hour = an_hour(a_head(FIRST, 1))?
+    tell_nothing(mut hour, .Ships, .None)
+    tell_nothing(mut hour, .Fleets, .Some("no memory"))
+    tell_part(mut hour, .CountryIntel, 1, 0)?
+    tell_part(mut hour, .AirStatistics, 1, 0)?
+    hour.withhold([(.AirStatistics, "a site"), (.Divisions, "a hook")])
+    let times: Vec<u64> = Vec.filled(record.tables.TABLE_COUNT, 0)
+    times[std.arena.Ordinal.index(record.tables.Table.Clock)] = 7
+    times[std.arena.Ordinal.index(record.tables.Table.Ships)] = 9
+    hour.took(123, times)
+    assert hour.given.metrics.total_ns == 123
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Clock)] == 7
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Ships)] == 0
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Fleets)] == 0
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Focus)] == 0
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.CountryIntel)] == record.frame.NOT_TIMED
+    assert hour.is_read(.Clock) && !hour.is_read(.Ships) && !hour.is_read(.Fleets) && hour.is_read(.CountryIntel) && hour.is_read(.AirStatistics) && !hour.is_read(.Divisions)
+    // Withheld only after somebody had read it, and before anybody did.
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.AirStatistics)] == record.frame.NOT_TIMED
+    assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Divisions)] == 0
+}
+
+test "a daily table is asked for again as long as each look brings more, and the next day anew" {
+    let again = Again.new()
+    let rows = [3u64, 5, 5]
+    let answers: Vec<bool> = []
+    for i in 0..rows.len() {
+        let hour = an_hour(a_head(FIRST + i.to_i32(), 1))?
+        tell_part(mut hour, .CountryIntel, rows[i], 2)?
+        answers.push(again.asks(hour) == .Some(.CountryIntel))
+    }
+    assert answers == [true, true, false]
+    let next_day = an_hour(a_head(FIRST + 24, 1))?
+    tell_part(mut next_day, .CountryIntel, 5, 2)?
+    assert again.asks(next_day) == .Some(.CountryIntel)
+    let whole = an_hour(a_head(FIRST + 25, 1))?
+    tell_part(mut whole, .CountryIntel, 7, 0)?
+    assert again.asks(whole).is_none() && again.lacking.is_empty()
+}
+
+test "a daily table that couldn't be read at all is asked for after one hour, two, four and eight, until it was read" {
+    let again = Again.new()
+    let asked: Vec<i32> = []
+    let is_asked = true
+    for i in 0..20i32 {
+        let hour = an_hour(a_head(FIRST + i, 1))?
+        tell_nothing(mut hour, .OperativeMemberships, if is_asked { .Some("no memory") } else { .None })
+        is_asked = again.asks(hour) == .Some(.OperativeMemberships)
+        if is_asked { asked.push(i) }
+    }
+    // Asked for at the end of an hour, so each is read in the one behind it.
+    assert asked == [0, 2, 6, 14]
+    let whole = an_hour(a_head(FIRST + 20, 1))?
+    tell_part(mut whole, .OperativeMemberships, 7, 0)?
+    assert again.asks(whole).is_none() && again.lacking.is_empty()
+}
+
+test "a table of the session is asked for once a day until it is whole, and a withheld one never" {
+    let again = Again.new()
+    let first = an_hour(a_head(FIRST, 1))?
+    tell_nothing(mut first, .LexicalTokens, .Some("no memory"))
+    assert again.asks(first) == .Some(.LexicalTokens)
+    let second = an_hour(a_head(FIRST + 1, 1))?
+    tell_nothing(mut second, .LexicalTokens, .Some("no memory"))
+    assert again.asks(second).is_none()
+    let asked: Vec<i32> = []
+    for i in 2..30i32 {
+        let hour = an_hour(a_head(FIRST + i, 1))?
+        tell_nothing(mut hour, .LexicalTokens, .None)
+        if again.asks(hour).is_some() { asked.push(i) }
+    }
+    assert asked == [24]
+    let withheld = an_hour(a_head(FIRST + 30, 1))?
+    tell_nothing(mut withheld, .LexicalTokens, .Some("no memory"))
+    withheld.withhold([(.LexicalTokens, "a site")])
+    assert again.asks(withheld).is_none() && again.lacking.is_empty()
+}
+
+test "two tables that lack rows are asked for one after the other, and a new stretch forgets both" {
+    let again = Again.new()
+    let hour = an_hour(a_head(FIRST, 1))?
+    tell_part(mut hour, .CountryIntel, 3, 1)?
+    tell_part(mut hour, .AirStatistics, 3, 1)?
+    let one = again.asks(hour)
+    let other = again.asks(an_hour(a_head(FIRST + 1, 1))?)
+    assert one.is_some() && other.is_some() && one != other
+    assert again.asks(an_hour(a_head(FIRST + 2, 2))?).is_none() && again.lacking.is_empty()
+}
+
+test "the core's words for an hour that was read late are told apart" { assert lateness_of(0).is_none() && lateness_of(1) == .Some(.Newer) && lateness_of(2) == .Some(.HalfDone) }
+
+test "an unproved value masks a single column and an unproved row key refuses its table" {
+    let hour = an_hour(a_head(FIRST, 1))?
+    tell_part(mut hour, .States, 1, 0)?
+    let limits = ColumnLimits.of([
+        exe.sites.MissingColumn { table: 0, number: 2, name: "Clock.play_time", reason: "one own reader" }
+        exe.sites.MissingColumn { table: 5, number: 0, name: "States.id", reason: "no own reader" }
+    ])
+    hour.limit_columns(limits)
+    assert hour.given(.Clock) is .Whole(rows) && rows.len() == 1
+    assert hour.given.withheld[0] == 2
+    assert hour.given(.States) is .Unavailable { reason } && reason == "States.id: no own reader"
+    assert hour.given(.Countries) is .NotRead && hour.given.withheld[2] == 0
+}

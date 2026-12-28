@@ -1,0 +1,172 @@
+/// The daily costs of today, which the game may still change. A batch is what the game took from one country in one go; it is
+/// counted for good when its day is over.
+namespace derived.politics.power
+
+/// The country, the recorder's stretch of counting, the day and the number of the change that took the costs.
+@derive(Copy, Eq, std.Ord, std.Hash)
+struct BatchKey { country: u32, epoch: u64, day: i32, sequence: u64 }
+
+/// What a batch took for one item.
+@derive(Copy, Eq)
+struct CostPart {
+    spent: record.rows.Recorded<i64>
+    payments: i64
+    covered: bool
+    /// The place of its first cost among the costs of the day.
+    first: u32
+    read: i32
+}
+
+struct CostBatch {
+    holder: u32
+    /// The recorder didn't see the change that took these costs, so they stand for one unnamed sum.
+    is_unmatched: bool
+    /// By the numbers of the items.
+    parts: std.BTreeMap<u32, CostPart>
+}
+
+/// The costs of an item within a batch, added up.
+@derive(Copy)
+struct CostSum { sum: game.number.Wide, payments: i64, first: u32 }
+
+fn CostSum.part(own: CostSum, covered: bool, read: i32) -> CostPart {
+    let spent = as_recorded(own.sum)
+    CostPart { spent, payments: own.payments, covered: covered && spent != .NotRecorded, first: own.first, read }
+}
+
+/// Whether a part has just this sum of just as many costs.
+fn CostSum.is_of(own: CostSum, part: CostPart) -> bool { part.payments == own.payments && part.spent is .Value(spent) && wide(spent) == own.sum }
+
+fn add_cost(mut sums: std.BTreeMap<u32, CostSum>, ordinal: u32, cost: record.tables.domains.politics.CountryPowerDailyCostRow) {
+    let held = sums.get_cloned(ordinal) ?? CostSum { sum: wide(0), payments: 0, first: cost.ordinal }
+    sums.insert(ordinal, CostSum { sum: held.sum.wrapping_add(wide(cost.cost_raw)), payments: held.payments + 1, first: std.num.min(held.first, cost.ordinal) })
+}
+
+fn total_of(costs: [record.tables.domains.politics.CountryPowerDailyCostRow]) -> game.number.Wide {
+    let total = wide(0)
+    for cost in costs { total = total.wrapping_add(wide(cost.cost_raw)) }
+    total
+}
+
+/// The sum of a batch, if all its parts are known.
+fn CostBatch.total(batch: CostBatch) -> Option<game.number.Wide> {
+    let total = wide(0)
+    let is_known = true
+    batch.parts.for_each { _, part => if part.spent is .Value(spent) { total = total.wrapping_add(wide(spent)) } else { is_known = false } }
+    if is_known { .Some(total) } else { .None }
+}
+
+fn CostBatch.row(batch: CostBatch, key: BatchKey, ordinal: u32, part: CostPart) -> record.tables.derived.PowerDayPartRow {
+    record.tables.derived.PowerDayPartRow {
+        holder: batch.holder, currency: POLITICAL, ordinal, day: key.day, spent: part.spent, payments: part.payments, covered: part.covered, sequence: .Some(key.sequence), cost_ordinal: .Some(part.first), read: part.read
+    }
+}
+
+/// The batches, and lists of them by country and by the slot of the holder, in the order in which they came.
+struct Batches {
+    all: std.BTreeMap<BatchKey, CostBatch>
+    by_country: Map<u32, Vec<BatchKey>>
+    by_holder: Map<u32, Vec<BatchKey>>
+    /// Holders and items whose row has to be written anew, by `holder_item`.
+    dirty: std.BTreeSet<u64>
+}
+
+fn Batches.new() -> Batches { Batches { all: std.BTreeMap.new(), by_country: Map.new(), by_holder: Map.new(), dirty: std.BTreeSet.new() } }
+
+fn holder_item(holder: u32, ordinal: u32) -> u64 { holder.to_u64() << 32 | ordinal.to_u64() }
+
+priv fn Batches.mark(mut batches: Batches, batch: CostBatch) { for ordinal in batch.parts.keys_cloned() { let _ = batches.dirty.insert(holder_item(batch.holder, ordinal)) } }
+
+/// The keys of the batches of a country.
+fn Batches.of_country(batches: Batches, country: u32) -> Vec<BatchKey> { batches.by_country.lookup(country) ?? [] }
+
+fn Batches.of_holder(batches: Batches, holder: u32) -> Vec<BatchKey> { batches.by_holder.lookup(holder) ?? [] }
+
+fn Batches.has_day(batches: Batches, country: u32, day: i32) -> bool { batches.of_country(country).any { key => key.day == day } }
+
+/// Puts a batch in the place of the one with its key. One without parts is none.
+fn Batches.put(mut batches: Batches, key: BatchKey, move batch: CostBatch) {
+    let _ = batches.remove(key)
+    if batch.parts.is_empty() { return }
+    batches.mark(batch)
+    batches.by_country.push_entry(key.country, key)
+    batches.by_holder.push_entry(batch.holder, key)
+    batches.all.insert(key, move batch)
+}
+
+priv fn drop_key(mut lists: Map<u32, Vec<BatchKey>>, of: u32, key: BatchKey) {
+    let keys = lists.take_or(of, [])
+    keys.retain { held => held != key }
+    if !keys.is_empty() { lists.insert(of, move keys) }
+}
+
+fn Batches.remove(mut batches: Batches, key: BatchKey) -> Option<CostBatch> {
+    let .Some(batch) = batches.all.remove(key) else { return .None }
+    batches.mark(batch)
+    drop_key(mut batches.by_country, key.country, key)
+    drop_key(mut batches.by_holder, batch.holder, key)
+    .Some(batch)
+}
+
+/// Nobody knows any more what the batch took.
+fn Batches.lose(mut batches: Batches, key: BatchKey) {
+    let .Some(held) = batches.all.remove(key) else { return }
+    batches.mark(held)
+    let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+    held.parts.for_each { ordinal, part => parts.insert(ordinal, CostPart { spent: .NotRecorded, covered: false, ..part }) }
+    batches.all.insert(key, CostBatch { holder: held.holder, is_unmatched: held.is_unmatched, parts })
+}
+
+/// Notes where the costs of each item begin now.
+fn Batches.reorder(mut batches: Batches, key: BatchKey, sums: std.BTreeMap<u32, CostSum>) {
+    let .Some(held) = batches.all.remove(key) else { return }
+    let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+    held.parts.for_each { ordinal, part =>
+        let own = part
+        if sums.get_cloned(ordinal) is .Some(sum) && sum.first != part.first {
+            own.first = sum.first
+            let _ = batches.dirty.insert(holder_item(held.holder, ordinal))
+        }
+        parts.insert(ordinal, own)
+    }
+    batches.all.insert(key, CostBatch { holder: held.holder, is_unmatched: held.is_unmatched, parts })
+}
+
+/// The row of an item of today: the parts of it in all batches of the holder, as one.
+fn day_part(holder: u32, ordinal: u32, parts: [(BatchKey, CostPart)]) -> record.tables.derived.PowerDayPartRow {
+    let (first_key, first) = parts[0]
+    let sum: Option<game.number.Wide> = .Some(wide(0))
+    let row = record.tables.derived.PowerDayPartRow {
+        holder, currency: POLITICAL, ordinal, day: first_key.day, spent: .NotRecorded, payments: 0, covered: true, sequence: .Some(first_key.sequence), cost_ordinal: .Some(first.first), read: first.read
+    }
+    let (sequence, cost_ordinal) = (first_key.sequence, first.first)
+    for (key, part) in parts {
+        sum = if sum is .Some(so_far) && part.spent is .Value(spent) { .Some(so_far.wrapping_add(wide(spent))) } else { .None }
+        row.payments = row.payments.saturating_add(part.payments)
+        row.covered = row.covered && part.covered
+        if key.sequence > sequence || (key.sequence == sequence && part.first > cost_ordinal) {
+            sequence = key.sequence
+            cost_ordinal = part.first
+        }
+        row.read = std.num.min(row.read, part.read)
+    }
+    if sum is .Some(total) { row.spent = as_recorded(total) }
+    row.covered = row.covered && row.spent != .NotRecorded
+    row.sequence = .Some(sequence)
+    row.cost_ordinal = .Some(cost_ordinal)
+    row
+}
+
+/// The rows of today's costs that have to be written, and the keys of those that have to go.
+fn Batches.take_changes(mut batches: Batches) -> (Vec<record.tables.derived.PowerDayPartRow>, Vec<uint.U128>) {
+    let rows: Vec<record.tables.derived.PowerDayPartRow> = []
+    let gone: Vec<uint.U128> = []
+    for own in batches.dirty.to_vec_cloned() {
+        let (holder, ordinal) = ((own >> 32).to_u32(), own.to_u32())
+        let parts: Vec<(BatchKey, CostPart)> = []
+        for key in batches.of_holder(holder) { if batches.all.get_view(key) is .Some(batch) && batch.parts.get_cloned(ordinal) is .Some(part) { parts.push((key, part)) } }
+        if parts.is_empty() { gone.push(part_key(holder, POLITICAL, ordinal)) } else { rows.push(day_part(holder, ordinal, parts)) }
+    }
+    batches.dirty.clear()
+    (rows, gone)
+}

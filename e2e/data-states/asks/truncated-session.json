@@ -1,0 +1,18 @@
+{
+ "about": "A session whose collector could not read some tables whole says at its end how many hours and which tables, and is no less a whole recording",
+ "from": ["recording_lifecycle.rs a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized"],
+ "folders": {"here": "session-ended"},
+ "only": "windows",
+ "steps": [
+  {"write": "$(here)/recordings/sessions/session-1/bin/collector.json", "json": "$({**read_json(here + '/recordings/sessions/session-1/bin/collector.json'), 'output_dir': native(here + '/recordings/sessions/session-1'), 'replay_dir': native(here + '/recordings')})"},
+  {"write": "$(here)/recordings/sessions/session-1/status.json", "json": {"session": "$(read_json(here + '/recordings/sessions/session-1/bin/collector.json').session_id)", "hours": 48, "truncated_hours": 3, "truncated_table_hours": {"Provinces": 1, "CountryLinks": 3}}},
+  [["dev", "finalize", "$(here)/recordings/sessions/session-1", "--out", "$(here)/recordings"],
+    "reply is None or reply.ok is not False",
+    "published = [name for name in listing(here + '/recordings') if name.endswith('.battleplan')]",
+    "len(published) == 1",
+    "recovered = here + '/recordings/' + published[0]"],
+  {"check": [
+    "ended = read_json(here + '/recordings/sessions/session-1/completed.json')",
+    "any('3 of 48 recorded hours have a table the collector could not read whole: CountryLinks in 3, Provinces in 1;' in warning for warning in ended.warnings) and ended.partial is False"]}
+ ]
+}

@@ -1,0 +1,1 @@
+idea_categories = { zz_category = { slot = { a } } zz_category_two = { slot = b } }

@@ -1,0 +1,88 @@
+/// What the commands make of their texts, and of what the lab answers. The game itself is opened by nobody here.
+namespace app.agent.simulator
+
+priv fn whys(move told: Result<Vec<naval.setup.Shared>, agent.Failure>) -> str {
+    match move told {
+        .Ok(held) => if held.is_empty() { "neither" } else { match held[0] { .Battle(battle) => "a battle ${battle.name}", .Fleet(_) => "a fleet", .Design(_) => "a design" } }
+        .Err(refused) => "${refused.code}: ${refused.message}"
+    }
+}
+test "a text is a code, a file, or something that the game has to tell" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-saved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let battle = naval.setup.Setup { name: "Denmark Strait", ..naval.setup.Setup.usual() }
+        let code = battle.code()?
+        assert whys(try saved(code)) == "a battle Denmark Strait" && whys(try saved("  $code\n")) == "a battle Denmark Strait"
+        assert whys(try saved("BPN9.x")) == "simulator.setup: this code was made with a newer BattlePlan"
+        for text in ["GER:1936", "GER:1936 vs ENG:1936", "battle 3", "$code vs $code", "a.json vs b.json", ""] { assert whys(try saved(text)) == "neither" }
+        // As a code has it, and as a battle by itself. The ending doesn't matter for a file that is there.
+        let (whole, plain) = (folder.join("whole.txt")?, folder.join("plain.JSON")?)
+        std.sys.Fs.write(whole, std.bytes.of_str(game.json.to_text<naval.setup.Shared>(.Battle(battle.clone()))))?
+        std.sys.Fs.write(plain, std.bytes.of_str(game.json.to_text<naval.setup.Setup>(battle)))?
+        assert whys(try saved(whole)) == "a battle Denmark Strait" && whys(try saved(plain)) == "a battle Denmark Strait"
+        let missing = folder.join("missing.json")?
+        // In the system's own words, as Rust tells it.
+        let refused = whys(try saved(missing))
+        assert refused.starts_with("simulator.setup: $missing: ") && refused.ends_with("(os error 2)")
+        std.sys.Fs.write(missing, std.bytes.of_str("[1"))?
+        assert whys(try saved(missing)).starts_with("simulator.setup: $missing: ")
+    }
+}
+test "a country goes by its tag and a year, or by its tag at the first start" {
+    assert navy_named("GER:1936", [1939]) == .Some(("GER", 1936)) && navy_named("GER", [1936, 1939]) == .Some(("GER", 1936))
+    assert navy_named("GER:", [1936]) is .None && navy_named("GER:x", [1936]) is .None && navy_named("GER", []) is .None
+}
+test "a ready-made enemy is found in large and small letters" {
+    let known = naval.setup.Catalogue.usual()
+    known.enemies = [("Germany 1936: main fleet", naval.setup.Side.usual()), ("Japan 1936: raiders", naval.setup.Side.usual())]
+    assert ready_made(known, "japan 1936: Raiders") == .Some(1) && ready_made(known, "japan") is .None
+}
+
+priv const USUAL: naval.setup.Limits = naval.setup.Limits { production: 5, year: 1936, navy_experience: 7, rewards: 1, admiral_level: 3 }
+priv fn limits_told(most: [(str, str)], highest: Option<i32>) -> str {
+    match (try limited(USUAL, most, highest)) {
+        .Ok(own) => "${own.production} ${own.year} ${own.navy_experience} ${own.rewards} ${own.admiral_level}"
+        .Err(refused) => "${refused.code}: ${refused.message}"
+    }
+}
+test "limits are whole numbers, and no admiral stands above the game's highest level" {
+    assert limits_told([], .None) == "5 1936 7 1 3"
+    assert limits_told([("production", "20000"), ("experience", "2"), ("year", "1940"), ("admiral", "9")], .Some(10)) == "2000000000 1940 200000 1 9"
+    assert limits_told([("rewards", "2")], .None) == "simulator.setup: --most takes whole numbers for production, experience, year and admiral, not rewards=2."
+    assert limits_told([("year", "1940.5")], .None) == "simulator.setup: --most takes whole numbers for production, experience, year and admiral, not year=1940.5."
+    assert limits_told([("admiral", "11")], .Some(10)) == "simulator.setup: --most admiral=11 is above 10, the highest level of an admiral in the game's files."
+    // One of the battle stands above it, and files that tell no costs refuse nothing.
+    assert limits_told([("admiral", "3")], .Some(2)) == "5 1936 7 1 3" && limits_told([("admiral", "99")], .None) == "5 1936 7 1 99"
+}
+test "what isn't named is as usual: the goal, what may change, how many" {
+    assert goal_of(.None) == .Trade && goal_of(.Some("trade")) == .Trade && goal_of(.Some("cheapest-win")) == .CheapestWin
+    assert free_of([]) == naval.setup.Free.usual() && free_of(["doctrine"]) == naval.setup.Free { numbers: false, designs: false, orders: false, doctrine: true, research: false, admiral: false, spirits: false }
+    assert count_or(.None, 500) == 500 && count_or(.Some(3), 500) == 3 && count_or(.Some(-1), 500) == 500 && count_or(.Some(4_294_967_296), 500) == 500
+}
+test "a report is told without its hours, unless all of it is asked for" {
+    let report = naval.setup.Report { battles: 256, losses: [[1.0f32, 2.0f32]], ..game.json.Serde.blank<naval.setup.Report>() }
+    let (short, whole) = (report_json(report.clone(), false), report_json(report, true))
+    for name in HEAVY { assert short.get_view(name) is .None && whole.get_view(name) is .Some(_) }
+    assert game.json.u64_at(short, "battles") == .Some(256) && whole.get_view("losses") is .Some(.List { items }) && items.len() == 1
+}
+test "only the lists that are named are told" {
+    let all = game.json.object([("a", game.json.of_u64(1)), ("b", game.json.of_u64(2)), ("recorded", game.json.of_u64(3))])
+    assert sys.json.text(only(all.clone(), [])) == "{\"a\":1,\"b\":2,\"recorded\":3}" && sys.json.text(only(all, ["recorded", "a"])) == "{\"a\":1,\"recorded\":3}"
+}
+test "a side without ships that can fight has no search" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let asked = naval.setup.Request { setup: naval.setup.Setup.usual(), side: 1, goal: .Trade, free: naval.setup.Free.usual(), limits: USUAL, enemies: [], admirals: [], fleets: 1 }
+        let none = naval.setup.Progress { done: true, problems: ["Your fleet has no ships that can fight."], ..naval.setup.Progress.usual() }
+        assert (try progress_json(none, asked)) is .Err(refused) && refused.code == "simulator.noShips" && refused.message == "Your fleet has no ships that can fight."
+        let score = naval.setup.Score.usual()
+        let side = naval.setup.Side { radar: 7, ..naval.setup.Side.usual() }
+        let found = naval.setup.Progress { tried: 9, battles: 40, yours: .Some(score), best: [naval.setup.Found { side, score, against: [("Enemy On Screen", score)], changes: [], experience: 5 }], done: true, ..naval.setup.Progress.usual() }
+        let told = progress_json(found, asked)?
+        let .Some(.List { items }) = told.get_view("best") else { assert false; return }
+        let code = game.json.text_at(items[0], "code") ?? ""
+        // The code is that of the whole battle, with the fleet in its place.
+        assert items.len() == 1 && naval.setup.Shared.of_code(code)? is .Battle(battle) && battle.sides[1].radar == 7 && battle.sides[0].radar == 0
+        assert game.json.u64_at(told, "tried") == .Some(9) && game.json.u64_at(told, "battles") == .Some(40) && items[0].get_view("against") is .Some(.List { items: each }) && each.len() == 1
+    }
+}

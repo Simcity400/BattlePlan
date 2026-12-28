@@ -1,0 +1,28 @@
+/// Which hours of a campaign are known, for a view that draws bars by month out of a table and needs of the lines beside it nothing but where they are broken.
+///
+/// The lines of the losses of a month go through every change of the game's combat log. Whether they can be told in an hour is decided by how some tables stand then, so this asks for the same
+/// columns without a single row: what is damaged is still found and named, and nothing has to be gone through hour by hour.
+namespace facts.all
+
+/// `which` of a `LinesQuestion` that asks for no line, only for the hours in which there could be one.
+pub fn no_line() -> facts.kit.Which { .Of([]) }
+/// Whether a question asks for that alone. It rests on no finding, so it is answered before any is made.
+pub fn LinesQuestion.asks_lights(question: LinesQuestion) -> bool { question.dataset.tells_lights(question.which) }
+fn Dataset.tells_lights(dataset: Dataset, which: facts.kit.Which) -> bool {
+    let is_nobody = match which { .Of(slots) => slots.is_empty(), _ => false }
+    is_nobody && dataset is .MenLostMonths | .SpendingMonths { .. }
+}
+
+/// What is known of the hours of a dataset, and none of its lines. `of`: one of `tells_lights`.
+pub struct LightsDrawing { of: Dataset, reads: Vec<facts.kit.Field> }
+fn LightsDrawing.new(of: Dataset) -> LightsDrawing { LightsDrawing { of, reads: if of is .MenLostMonths { facts.land.men_lost_line_reads() } else { facts.production.months_line_reads() } } }
+/// No row has this key.
+priv const NO_ROW: record.file.Key = record.file.Key { high: std.u64.MAX, low: std.u64.MAX }
+impl facts.sweep.Drawing for LightsDrawing {
+    fn looks_at(drawing: LightsDrawing) -> Vec<facts.kit.Field> { drawing.reads.clone() }
+    fn rows_of(_drawing: LightsDrawing, table: u16) -> Option<facts.kit.KeyRange> { .Some(facts.kit.KeyRange { table, first: NO_ROW, last: NO_ROW }) }
+    fn put_lines(mut drawing: LightsDrawing, _found: Found, _entry: Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let why = if drawing.of is .MenLostMonths { facts.land.men_refused(past.tables) } else { facts.production.months_refused(past.tables) }
+        if why is .Some(own) { out.blind(own.why) } else { let _ = out.lit() }
+    }
+}

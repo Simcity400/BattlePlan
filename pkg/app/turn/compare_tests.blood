@@ -1,0 +1,317 @@
+namespace app.turn
+
+priv layer CmpCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = works.send(move work) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+
+priv fn cmp_app(folder: str, session: settings.choices.Folders) -> App needs { Drawing } {
+    let places = app.base.Places {
+        config: folder.clone(), lasting: folder.clone(), data: folder.clone(), content_cache: folder.clone(), documents: settings.files.Documents.under(folder), roots: [folder.clone()], is_own_data: true, recorder: "$folder/recorder.json"
+        shared: record.settings.FolderStore { path: "$folder/folders.json", recorder: "$folder/recorder.json", default_recordings: "$folder/recordings" }
+    }
+    let start = settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .Some("off"), content_ready: false, launch: .None
+        session: session.clone(), set_aside: settings.choices.Folders.none(), paths: if std.os.target() is .Windows { .Windows } else { .Unix }, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    }
+    let ready = Ready.of(
+        start, move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
+        Beginning { size: window.Size { width: 1500, height: 950 }, scale: 1.0, version: "1.0.0", shared: SharedNow { stamp: .None, folders: .None } },
+    )
+    App.open(move ready, false)
+}
+
+priv fn cmp_last_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
+    let last: Option<OpeningAsk> = .None
+    while move works.try_recv() is .Ok(work) { if move work is .Campaign(ask) { last = .Some(ask.take()) } }
+    last
+}
+
+priv fn cmp_write_rec(path: str, exe: [u8]) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.Invalid } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2)]))?
+    let identity = record.identity.Identity {
+        game_version: "1.19.5.0", exe_hash: std.crypto.sha256(exe), exe_size: exe.len(), vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1
+        language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+    }
+    let records = record.records.CampaignRecords.none()
+    records.sessions = [record.records.Session {
+        id: 1, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity
+    }]
+    records.branches = [record.records.BranchStart { id: 1, session: 1, loaded_hour: .None, first_hour: 60_000, parent: .Unknown, reason: .SessionStart }]
+    records.cursors = [record.records.JournalCursor { source: "j", capture: 1, session: 1, segments: 1, finished: false }]
+    writer.chain(record.write.RECORDS_NAME, record.session.encode_records(records, [record.session.RunStarted { run: 0, branch: 1, why: 0, first_hour: 60_000 }])?)?
+    let state = record.session.RecorderState.outside(b"cmp-fixture")
+    state.saved = .Now
+    let bytes = state.encode()
+    let resume = std.bytes.Bytes.new()
+    resume.push_u32_le(1)
+    resume.push_byte(0)
+    for length in [0u64, 0, bytes.len()] { resume.push_u64_le(length) }
+    resume.push_bytes(bytes)
+    writer.put_named("recorder.resume", resume.view_of())?
+    writer.runs[at].states[0].stand(.Complete)
+    writer.end_hour(at, 60_000)?
+    writer.commit()?
+}
+
+priv fn cmp_open(mut own: App, role: settings.campaigns.Role, rec_path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> settings.machine.Token needs { Drawing, record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
+    let campaign_own = campaign.open.Campaign.start(campaign.open.Opening { path: rec_path.clone(), joins: std.BTreeMap.new<str, str>() }, record.write.Stop.new())?
+    let _ = own.act(.Open(settings.paths.Path.of(rec_path)))
+    let .Some(ask) = cmp_last_opening(works) else {
+        campaign_own.close()
+        assert false
+        let mint = settings.machine.Mint.new()
+        return mint.next()
+    }
+    let (stops, lists) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
+    let q0: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: role, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut q0)
+    lists.close()
+    stops.release()
+    let about = Box.new(campaign_own.about(campaign.open.ToldByContent {}))
+    let line = campaign_own.lines[0].id
+    own.take_piece(Piece { of: role, token: ask.token, what: .Started(CampaignStarted { campaign: move campaign_own, about, line: .Some(line), is_rewritten: false, begun: [] }) }, mut q0)
+    own.drain(move q0)
+    ask.token
+}
+
+priv fn cmp_found_by_keeper(identity: record.identity.Identity, bytes: Vec<u8>, places: content.layers.ResolveOptions) -> Option<content.layers.Finding> needs { content.Reading } fails { content.Failure } {
+    let mount = mounted_for_map(identity, bytes, places)?
+    while (try mount.compare_some(content.layers.Stop.new())) is .Ok(true) {}
+    let finding = mount.finding()
+    let _ = mount.close()
+    finding
+}
+
+test "n140: a hidden session takes in a keeper's comparison finding between commands without advancing time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-hidden-hears")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        cmp_write_rec(rec_path, b"matched build")?
+        let (identity, bytes, places) = a_changed_game("$root/install")?
+        let on_map = mounted_for_map(identity, bytes, places)?
+        errdefer { let _ = on_map.close() }
+        let finding = cmp_found_by_keeper(identity, bytes, places)?
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        let (inbox, bell, closing, is_over) = (Inbox.new(), std.sync.Channel.unbounded<bool>(), Closing.new(), std.sync.Atomic.new(false))
+        defer inbox.close()
+        defer bell.release()
+        defer closing.close()
+        let (desk, door) = (app.agent.Desk.new(app.agent.Place { kind: .Session, session: "t", out: "" }), app.agent.instance.Door.new(bell.sink()))
+        defer desk.close()
+        defer door.close()
+        let (before_now, before_frames, after_now, after_frames): (f64, u64, f64, u64) = (0.0, 0, 0.0, 0)
+        let (has_finding, heard, waiting, unpaused): (bool, bool, u64, bool) = (false, false, 99, false)
+        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = cmp_app("$root/app", settings.choices.Folders.none())
+            defer own.close()
+            let token = cmp_open(mut own, role, rec_path, works, orders, making)?
+            own.own.held[0].gives_way = .Some(true)
+            while orders.try_recv() is .Ok(_) {}
+            before_now = own.clock.now
+            before_frames = own.counted.frames
+            if finding is .Some(found) { inbox.put(.Campaign(Piece { of: role, token, what: .Compared(found) })) }
+            let around = Around { inbox, desk, door, closing, is_over: .Some(is_over) }
+            // A script holds the desk across its turn and shot. Ending a map round in between must not request a new picture.
+            assert desk.begin(.Command, "script")
+            own.clock.is_due = false
+            let signs = MapSigns.new(0)
+            signs.is_read.store(true, .Release)
+            let _ = own.next_hidden_want(around, MapStill { signs: .Some(signs), until: .Some(.Read) }, is_over)
+            signs.close()
+            desk.finish(std.sys.Clock.now())
+            assert inbox.waiting() == 1 && !own.clock.is_due
+            scope {
+                let stopper = fork {
+                    std.sys.Clock.sleep(std.time.millis(150))
+                    is_over.store(true, std.sync.Ordering.Release)
+                }
+                let _ = own.next_hidden_want(around, MapStill.none(), is_over)
+                stopper.join_ok()
+            }
+            after_now = own.clock.now
+            after_frames = own.counted.frames
+            has_finding = own.own.maps.has_finding && own.own.held[0].finding is .Some(_)
+            waiting = inbox.waiting()
+            while orders.try_recv() is .Ok(order) { if order is .GiveWay(false) { unpaused = true } }
+            own.tell_finding(on_map)
+            heard = told_on_map(on_map) == (true, false)
+        } }
+        let _ = on_map.close()
+        assert has_finding && waiting == 0 && unpaused && heard && after_now == before_now && after_frames == before_frames
+    }
+}
+
+test "n140: App.tell_finding keeps has_finding when a mount of other folders refuses it and tells the matching mount next" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-tell-refused")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        cmp_write_rec(rec_path, b"matched build")?
+        let (identity, bytes, places) = a_changed_game("$root/install_a")?
+        let (_, _, other_places) = a_changed_game("$root/install_b")?
+        let other_mount = mounted_for_map(identity, bytes, other_places)?
+        errdefer { let _ = other_mount.close() }
+        let matching_mount = mounted_for_map(identity, bytes, places)?
+        errdefer { let _ = matching_mount.close() }
+        let finding = cmp_found_by_keeper(identity, bytes, places)?
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        let (kept_after_refusal, other_uncompared, heard_matching, cleared_after_hear): (bool, bool, bool, bool) = (false, false, false, false)
+        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = cmp_app("$root/app", settings.choices.Folders.none())
+            defer own.close()
+            let token = cmp_open(mut own, role, rec_path, works, orders, making)?
+            let queue: Vec<settings.app.AppEvent> = []
+            if finding is .Some(found) { own.take_piece(Piece { of: role, token, what: .Compared(found) }, mut queue) }
+            own.drain(move queue)
+            assert own.own.maps.has_finding
+            own.tell_finding(other_mount)
+            kept_after_refusal = own.own.maps.has_finding
+            other_uncompared = told_on_map(other_mount) == (false, true)
+            own.tell_finding(matching_mount)
+            heard_matching = told_on_map(matching_mount) == (true, false)
+            cleared_after_hear = !own.own.maps.has_finding
+            // An already-compared mount must clear has_finding so rounds never spin.
+            own.own.maps.has_finding = true
+            own.tell_finding(matching_mount)
+            cleared_after_hear = cleared_after_hear && !own.own.maps.has_finding
+        } }
+        let _ = other_mount.close()
+        let _ = matching_mount.close()
+        assert kept_after_refusal && other_uncompared && heard_matching && cleared_after_hear
+    }
+}
+
+test "n140: a game folder silent after two seconds reloads or retries the map when it answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-slow-folder")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        cmp_write_rec(rec_path, b"matched build")?
+        let (identity, bytes, places) = a_changed_game("$root/install")?
+        let finding = cmp_found_by_keeper(identity, bytes, places)?
+        let game = "$root/install/steamapps/common/Game"
+        let user = "$root/install/user"
+        let session = settings.choices.Folders { game: .Some(settings.paths.Path.of(game)), user: .Some(settings.paths.Path.of(user)), recordings: .None }
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        let (inbox, bell, closing, is_over) = (Inbox.new(), std.sync.Channel.unbounded<bool>(), Closing.new(), std.sync.Atomic.new(false))
+        defer inbox.close()
+        defer bell.release()
+        defer closing.close()
+        let (desk, door) = (app.agent.Desk.new(app.agent.Place { kind: .Session, session: "t", out: "" }), app.agent.instance.Door.new(bell.sink()))
+        defer desk.close()
+        defer door.close()
+        let (reloaded_open, cleared_stale, retried_failed): (bool, bool, bool) = (false, false, false)
+        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = cmp_app("$root/app", session)
+            defer own.close()
+            assert own.state.folders().game == .Some(settings.paths.Path.of(game))
+            let token = cmp_open(mut own, role, rec_path, works, orders, making)?
+            let _ = own.act(.Go(.Map))
+            assert own.own.maps.is_wanted()
+            // Simulate a slow game folder that was marked silent before answering.
+            own.books.answering = app.base.Answering.new()
+            assert own.books.answering.heard(game, .Silent)
+            own.books.used = own.usable()
+            assert own.resolving().game_dir == ""
+            let q0: Vec<settings.app.AppEvent> = []
+            if finding is .Some(found) { own.take_piece(Piece { of: role, token, what: .Compared(found) }, mut q0) }
+            own.drain(move q0)
+            let load_before = own.own.maps.load
+            inbox.put(.FolderAnswered { folder: game.clone(), reach: .There })
+            let around = Around { inbox, desk, door, closing, is_over: .Some(is_over) }
+            scope {
+                let stopper = fork {
+                    std.sys.Clock.sleep(std.time.millis(150))
+                    is_over.store(true, std.sync.Ordering.Release)
+                }
+                let _ = own.next_hidden_want(around, MapStill.none(), is_over)
+                stopper.join_ok()
+            }
+            reloaded_open = own.resolving().game_dir == game && own.own.maps.load > load_before
+            cleared_stale = own.own.held[0].finding is .None
+            // Also when the map had failed for want of the silent game folder, answering retries it.
+            assert own.books.answering.heard(game, .Silent)
+            own.books.used = own.usable()
+            own.map_has_failed(app.bars.NO_GAME)
+            assert own.state.map().is_failed() && !own.own.maps.is_wanted()
+            let q1: Vec<settings.app.AppEvent> = []
+            own.folder_answered(game, .There, mut q1)
+            own.drain(move q1)
+            retried_failed = !own.state.map().is_failed() && own.own.maps.is_wanted() && own.resolving().game_dir == game
+        } }
+        assert app.base.PATIENCE == 2_000_000_000
+        assert reloaded_open
+        assert cleared_stale
+        assert retried_failed
+    }
+}
+
+test "a map that only a preview wanted and that can't be read is not asked for again before the next command" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-no-game")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        cmp_write_rec(rec_path, b"matched build")?
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        let (wanted, had_folders, leaves_after): (bool, bool, bool) = (false, true, true)
+        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = cmp_app("$root/app", settings.choices.Folders.none())
+            defer own.close()
+            let _ = cmp_open(mut own, role, rec_path, works, orders, making)?
+            // As a turn leaves it when the list of widgets has asked for its picture of the map.
+            own.asked.is_game_read = true
+            own.own.maps.is_for_films = true
+            own.own.maps.load += 1
+            wanted = own.leaves_round(MapStill.none())
+            had_folders = own.map_ask() is .Some(_)
+            leaves_after = own.leaves_round(MapStill.none())
+        } }
+        // `run_with_maps` asks in a loop: a hidden session would hear no command any more.
+        assert wanted && !had_folders && !leaves_after
+    }
+}

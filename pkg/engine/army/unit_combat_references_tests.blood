@@ -1,0 +1,61 @@
+namespace engine.army
+
+const FIGHTING: u64 = 0x1000
+const HIS_BATTLES: u64 = 0x2000
+const ON_LAND: u64 = 0x3000
+const AT_BORDER: u64 = 0x3400
+const AT_SEA: u64 = 0x3800
+const LAND_HANDLE: u64 = 0xffff_fffe_0000_1b59
+const BORDER_HANDLE: u64 = 0x8000_0001_0000_1b5a
+const SEA_HANDLE: u64 = 0x7fff_ffff_0000_1b5b
+
+fn fighting_scene() -> Scene {
+    let scene = Scene.new(0x1000, 0x7000)
+    for (at, handle, table, body) in [
+        (ON_LAND, LAND_HANDLE, LandCombat.VTABLE_RVA, LandCombat.BODY_VTABLE_RVA)
+        (AT_BORDER, BORDER_HANDLE, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA)
+        (AT_SEA, SEA_HANDLE, engine.ship.NavalCombat.VTABLE_RVA, NAVAL_BODY_VTABLE_RVA)
+    ] {
+        scene.table(at, table)
+        scene.table(at + 0x10, body)
+        scene.u64(at + 0x18, handle)
+    }
+    scene.registry(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, 0x6000, [(LAND_HANDLE, ON_LAND + 0x10), (BORDER_HANDLE, AT_BORDER + 0x10), (SEA_HANDLE, AT_SEA + 0x10)])
+    scene.pointers(FIGHTING + 0x1a8, HIS_BATTLES, [ON_LAND, AT_BORDER, AT_SEA, ON_LAND])
+    scene
+}
+fn battles_met(move image: engine.memory.Image, header: [u8; 16], mut references: Vec<MapCombatReference>) -> u64 fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let identities = CombatIdentities.new()
+        push_unit_combat_references(FIGHTING, header, mut references, mut identities)?
+    }
+}
+fn battle_header(scene: Scene) -> [u8; 16] {
+    let header: [u8; 16] = [0; 16]
+    for i in 0..16 { header[i] = scene.bytes[FIGHTING + 0x1a8 - scene.base + i] }
+    header
+}
+
+test "a unit's battles keep their order, their whole handles and their repetitions" {
+    let scene = fighting_scene()
+    let met: Vec<MapCombatReference> = [MapCombatReference { combat: 1, kind: 1 }]
+    assert battles_met(scene.image(), battle_header(scene), mut met)? == 4
+    assert met == [
+        MapCombatReference { combat: 1, kind: 1 }, MapCombatReference { combat: LAND_HANDLE, kind: 0 }, MapCombatReference { combat: BORDER_HANDLE, kind: 1 }
+        MapCombatReference { combat: SEA_HANDLE, kind: 2 }, MapCombatReference { combat: LAND_HANDLE, kind: 0 }
+    ]
+}
+
+test "a list that ends early or has changed since gives no battles at all" {
+    let scene = fighting_scene()
+    let met: Vec<MapCombatReference> = []
+    assert why(try battles_met(scene.torn([HIS_BATTLES + 8]), battle_header(scene), mut met)) == "unit combat-reference pointer unreadable or null"
+    let changed = "unit combat-reference vector changed or unreadable"
+    let before = battle_header(scene)
+    before[8] = 9
+    assert why(try battles_met(scene.image(), before, mut met)) == changed
+    assert why(try battles_met(scene.torn([FIGHTING + 0x1a8]), battle_header(scene), mut met)) == changed
+    assert met.len() == 0
+    // An empty list is not looked at again.
+    assert battles_met(scene.torn([FIGHTING + 0x1a8]), [0; 16], mut met)? == 0
+}

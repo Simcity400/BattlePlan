@@ -1,0 +1,120 @@
+/// The rows of the eleven tables, made out of the store by their places. `.None`: there is no such row any more.
+namespace collector.combat.log
+
+/// All places of a table that have a row now.
+fn Store.push_places(store: Store, table: u64, mut places: Vec<Place>) {
+    if table == BATTLES || table >= SIDES {
+        let (ids, at) = (store.by_battle.keys_view(), store.by_battle.values_view())
+        for i in 0..ids.len() { if store.battles[at[i]].ref_count > 0 { push_battle_places(store.battles[at[i]], ids[i].to_u64(), table, mut places) } }
+        return
+    }
+    for group in store.groups { if group.address != 0 { group.push_places(table, mut places) } }
+}
+priv fn Group.push_places(group: Group, table: u64, mut places: Vec<Place>) {
+    let owner = group.owner()
+    if table == GROUPS { return places.push(Place { owner, kind: group.reference.to_u32(), ordinal: 0 }) }
+    if table == MONTHS { for kind in 0..group.months.len() { for i in 0..group.months[kind].len() { places.push(Place { owner, kind: kind.to_u32(), ordinal: i.to_u32() }) } } }
+    else if table == ENEMY {
+        let months: [Month] = group.months[ENEMY_KIND.to_u64()].view_of()
+        for i in 0..months.len() { for j in 0..months[i].month.enemy.len() { places.push(Place { owner, kind: i.to_u32(), ordinal: j.to_u32() }) } }
+    } else {
+        let count = if table == MANPOWER { group.manpower.len() } else if table == TEMPLATES { group.templates.len() } else { group.references.len() }
+        for i in 0..count { places.push(Place { owner, kind: 0, ordinal: i.to_u32() }) }
+    }
+}
+priv fn push_battle_places(battle: engine.land.CombatLogHistoryBattle, owner: u64, table: u64, mut places: Vec<Place>) {
+    if table == BATTLES { return places.push(Place { owner, kind: 0, ordinal: 0 }) }
+    for side in 0u64..2 {
+        let (pools, modifiers, countries) = lengths_of(side_of(battle, side))
+        if table == SIDES { places.push(Place { owner, kind: side.to_u32(), ordinal: 0 }) }
+        else if table == EQUIPMENT { for kind in 0u64..3 { for i in 0..pools[kind] { places.push(Place { owner, kind: (side << 8 | kind).to_u32(), ordinal: i.to_u32() }) } } }
+        else { for i in 0..(if table == MODIFIERS { modifiers } else { countries }) { places.push(Place { owner, kind: side.to_u32(), ordinal: i.to_u32() }) } }
+    }
+}
+
+fn Store.group_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogGroupRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    if store.groups[at].reference.to_u32() != place.kind { return .None }
+    .Some(record.tables.domains.economy.CombatLogGroupRow { country: store.groups[at].country, group: store.groups[at].reference, ordinal: store.groups[at].ordinal })
+}
+fn Store.month_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogMonthRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    let (kind, i) = (place.kind.to_u64(), place.ordinal.to_u64())
+    if i >= store.groups[at].months[kind].len() { return .None }
+    .Some(record.tables.domains.economy.CombatLogMonthRow {
+        country: store.groups[at].country, group: place.owner.to_u32(), kind: place.kind.to_u8(), ordinal: place.ordinal
+        reason: store.groups[at].months[kind][i].month.reason, date: store.groups[at].months[kind][i].month.date, allow_zero: store.groups[at].months[kind][i].month.allow_zero
+    })
+}
+fn Store.enemy_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogEnemyEquipmentRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    let (month, i) = (place.kind.to_u64(), place.ordinal.to_u64())
+    let months: [Month] = store.groups[at].months[ENEMY_KIND.to_u64()].view_of()
+    if month >= months.len() || i >= months[month].month.enemy.len() { return .None }
+    let one = months[month].month.enemy[i]
+    .Some(record.tables.domains.economy.CombatLogEnemyEquipmentRow { country: store.groups[at].country, group: place.owner.to_u32(), month: place.kind, ordinal: place.ordinal, variant: one.variant, amount_raw: one.amount_raw })
+}
+fn Store.manpower_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogManpowerRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    let i = place.ordinal.to_u64()
+    if i >= store.groups[at].manpower.len() { return .None }
+    let month = store.groups[at].manpower[i].month
+    .Some(record.tables.domains.economy.CombatLogManpowerRow {
+        country: store.groups[at].country, group: place.owner.to_u32(), ordinal: place.ordinal, reason: month.reason, date: month.date, losses_0: month.losses[0], losses_1: month.losses[1], losses_2: month.losses[2]
+    })
+}
+fn Store.template_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogTemplateRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    let i = place.ordinal.to_u64()
+    if i >= store.groups[at].templates.len() { return .None }
+    let month = store.groups[at].templates[i].month
+    .Some(record.tables.domains.economy.CombatLogTemplateRow { country: store.groups[at].country, group: place.owner.to_u32(), ordinal: place.ordinal, template: month.template, date: month.date, wins: month.wins, total: month.total })
+}
+fn Store.reference_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogReferenceRow> {
+    let at = store.by_owner.lookup(place.owner)?
+    let i = place.ordinal.to_u64()
+    if i >= store.groups[at].references.len() { return .None }
+    .Some(record.tables.domains.economy.CombatLogReferenceRow { country: store.groups[at].country, group: place.owner.to_u32(), ordinal: place.ordinal, battle: store.groups[at].references[i].id, attacker: store.groups[at].references[i].attacker })
+}
+
+/// Where a battle stands that some log names.
+priv fn Store.named_battle(store: Store, place: Place) -> Option<u64> {
+    let at = store.by_battle.lookup(place.owner.to_u32())?
+    if store.battles[at].ref_count > 0 { .Some(at) } else { .None }
+}
+fn Store.battle_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogBattleRow> {
+    let at = store.named_battle(place)?
+    .Some(record.tables.domains.economy.CombatLogBattleRow { id: place.owner.to_u32(), reference_count: store.battles[at].ref_count, date: store.battles[at].date, province: store.battles[at].province, flags: store.battles[at].flags })
+}
+fn Store.side_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogBattleSideRow> {
+    let at = store.named_battle(place)?
+    let side = side_of(store.battles[at], place.kind.to_u64())
+    let pool_flags: u8 = 0
+    for kind in 0u64..3 {
+        let pool = pool_of(side, kind)
+        if pool.serialized { pool_flags |= (1u64 << (kind * 2)).to_u8() }
+        if pool.allow_zero { pool_flags |= (2u64 << (kind * 2)).to_u8() }
+    }
+    .Some(record.tables.domains.economy.CombatLogBattleSideRow { battle: place.owner.to_u32(), side: place.kind.to_u8(), manpower: side.manpower, air_factor_raw: side.air_factor_raw, leader: side.leader, pool_flags })
+}
+fn Store.equipment_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogBattleEquipmentRow> {
+    let at = store.named_battle(place)?
+    let (side, kind, i) = (place.kind.to_u64() >> 8, place.kind.to_u64() & 0xff, place.ordinal.to_u64())
+    let pool = pool_of(side_of(store.battles[at], side), kind)
+    if i >= pool.equipment.len() { return .None }
+    .Some(record.tables.domains.economy.CombatLogBattleEquipmentRow { battle: place.owner.to_u32(), side: side.to_u8(), kind: kind.to_u8(), ordinal: place.ordinal, variant: pool.equipment[i].variant, amount_raw: pool.equipment[i].amount_raw })
+}
+fn Store.modifier_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogBattleModifierRow> {
+    let at = store.named_battle(place)?
+    let side = side_of(store.battles[at], place.kind.to_u64())
+    let i = place.ordinal.to_u64()
+    if i >= side.modifiers.len() { return .None }
+    .Some(record.tables.domains.economy.CombatLogBattleModifierRow { battle: place.owner.to_u32(), side: place.kind.to_u8(), ordinal: place.ordinal, modifier: side.modifiers[i].modifier, hours: side.modifiers[i].hours })
+}
+fn Store.country_row(store: Store, place: Place) -> Option<record.tables.domains.economy.CombatLogBattleCountryRow> {
+    let at = store.named_battle(place)?
+    let side = side_of(store.battles[at], place.kind.to_u64())
+    let i = place.ordinal.to_u64()
+    if i >= side.countries.len() { return .None }
+    .Some(record.tables.domains.economy.CombatLogBattleCountryRow { battle: place.owner.to_u32(), side: place.kind.to_u8(), ordinal: place.ordinal, country: side.countries[i] })
+}

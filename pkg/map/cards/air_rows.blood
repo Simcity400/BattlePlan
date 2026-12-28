@@ -1,0 +1,143 @@
+/// The rows that the card of a region tells of in the air's map mode, and no others: whose planes and radars find somebody there, night and weather, and the mines of its sea.
+namespace map.cards
+
+/// Small tables with all of their rows.
+const AIR_SMALL: Vec<record.derive.Wanted> = record.derive.gathered([
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .Subjects, columns: "" }, record.derive.Reads { table: .WarRelations, columns: "" }, record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "controlled_state_count air_modifiers owned_state_count mines_effect_reduction co_belligerents zero_war directed_wars forward_visibility" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask weather_suspend" }, record.derive.Reads { table: .RadarCoverage, columns: "*" }
+    record.derive.Reads { table: .AirReferenceWitnesses, columns: "*" }, record.derive.Reads { table: .VolunteerHosts, columns: "host" }, record.derive.Reads { table: .AceRangeInputs, columns: "*" }, record.derive.Reads { table: .Capitulation, columns: "capitulated" }
+    record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }, record.derive.Reads { table: .NavalAccidentReports, columns: "*" }
+])
+/// Read where somebody laid mines in the region or a ship hit one, for how much we know of whose fleet.
+const FLEET_INTEL: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .CountryIntel, columns: "navy" }])
+const WING_LISTS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }, record.derive.Reads { table: .AirWings, columns: "mission_region" }])
+
+priv const GROUND: record.derive.Wanted = record.derive.wanted_of(.Provinces, "state controller port_sea")
+priv const DARKNESS: record.derive.Wanted = record.derive.wanted_of(.WeatherProvinces, "clock.local_hour clock.night_factor clock.source")
+priv const AIR_SKY: record.derive.Wanted = record.derive.wanted_of(.WeatherRegions, "air_detection")
+priv const REGISTERED: record.derive.Wanted = record.derive.wanted_of(.AirRegionalMissions, "ordinal")
+priv const WINGS: record.derive.Wanted = record.derive.wanted_of(.AirWings, "*")
+priv const FLIGHTS: record.derive.Wanted = record.derive.wanted_of(.AirMissionInputs, "*")
+priv const CARRIERS: record.derive.Wanted = record.derive.wanted_of(.Ships, "task_force")
+priv const CARRIER_FORCES: record.derive.Wanted = record.derive.wanted_of(.TaskForces, "province mission")
+priv const OVERRIDES: record.derive.Wanted = record.derive.wanted_of(.AirSortieModifiers, "raw")
+priv const BASES: record.derive.Wanted = record.derive.wanted_of(.AirBases, "*")
+priv const RANGES: record.derive.Wanted = record.derive.wanted_of(.RaidCountryInputs, "*")
+priv const ACES: record.derive.Wanted = record.derive.wanted_of(.CountryCommandPower, "*")
+priv const NO_INTEL: record.derive.Wanted = record.derive.wanted_of(.CountryIntel, "navy")
+priv const NO_TUPLES: record.derive.Wanted = record.derive.wanted_of(.RelationTuples, "first_country second_country")
+/// All that are read by their keys, for the tests.
+const AIR_NAMED: Vec<record.derive.Wanted> = [GROUND, DARKNESS, AIR_SKY, REGISTERED, WINGS, FLIGHTS, CARRIERS, CARRIER_FORCES, OVERRIDES, BASES, RANGES, ACES, NO_INTEL, NO_TUPLES, SUPREMACY, ROSTERS, RESERVED, SEA_WORDS]
+
+/// What stays from card to card.
+struct AirRows { near: OwnRows }
+fn AirRows.new() -> AirRows { AirRows { near: OwnRows.new() } }
+
+/// As `SeaRows.bring`. `Straits` says here that there are mines, whose effect the scripts tell.
+fn AirRows.bring(mut own: AirRows, given: CardGiven, province: u32, area: u32) -> SeaBrought needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    let ours = given.vision.seen.ours
+    if ours == 0 { return .Nothing }
+    if own.near.named != .Some(at) {
+        own.near.names = CountryWords.new()
+        own.near.named = .Some(at)
+    }
+    own.near.add_whole(given, AIR_SMALL)
+    let _ = own.near.lists.fill_wanted(given.on, given.kept, at, WING_LISTS)
+    let wings = wings_in(own.near.lists.frame, area) catch { _ => return .Nothing }
+    let members = members_in(given.world, area) catch { _ => return .Nothing }
+    let numbers = own.near.rows.links.raws_of(ours)
+    own.near.add(given, [
+        record.derive.RowsAsked.of(DARKNESS, members), record.derive.RowsAsked.of(AIR_SKY, [area.to_u64()]), record.derive.RowsAsked.of(REGISTERED, wings), record.derive.RowsAsked.of(WINGS, wings)
+        record.derive.RowsAsked { wanted: OVERRIDES, keys: [map.reads.air.OVERRIDE_KEYS] }, roster_asked(ours), record.derive.RowsAsked.nothing_of(RESERVED), record.derive.RowsAsked.nothing_of(SUPREMACY)
+        record.derive.RowsAsked.nothing_of(NO_TUPLES)
+    ])
+    // Our planes: what each does, and where it stands.
+    let (flying, bases, slots): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for wing in wings {
+        let .Some(row) = row_in<record.tables.domains.air.AirWingRow>(own.near.rows.frame, wing) else { continue }
+        if !std.slice.any(numbers, { raw => raw == row.owner }) { continue }
+        flying.push(wing)
+        bases.push(row.air_base)
+        if own.near.rows.links.slot(record.derive.air.effective_country(row)) is .Some(slot) { slots.push(slot.to_u64()) }
+    }
+    // The register of the bases, and with it the list of those that are told of by their number alone, is made for them.
+    let listed: Vec<u64> = if flying.is_empty() { [] } else { (try unnamed_bases(own.near.rows.frame)).ok() ?? [] }
+    own.near.add(given, [record.derive.RowsAsked.of(BASES, listed), record.derive.RowsAsked.of(RANGES, slots), record.derive.RowsAsked.of(ACES, slots)])
+    let ships: Vec<u64> = []
+    for base in bases {
+        let .Some(row) = row_in<record.tables.domains.air.AirReferenceWitnessRow>(own.near.rows.frame, base) else { continue }
+        // As `AirRegistry.read` does: a base that is told of by its number alone has the rest in the list of the bases. No ship is asked for as number 0.
+        if row.base_kind is .Some(_) { ships.push(row.host ?? 0) } else if row_in<record.tables.domains.air.AirBaseRow>(own.near.rows.frame, base) is .Some(listed) { ships.push(listed.host) }
+    }
+    own.near.add(given, [record.derive.RowsAsked.of(FLIGHTS, flying), record.derive.RowsAsked.of(CARRIERS, ships)])
+    let forces: Vec<u64> = []
+    for ship in ships { if row_in<record.tables.domains.naval.ShipRow>(own.near.rows.frame, ship) is .Some(row) { forces.push(row.task_force) } }
+    own.near.add(given, [record.derive.RowsAsked.of(CARRIER_FORCES, forces)])
+
+    // The ground of the region, of the states whose radars reach there, and below our carriers.
+    let ground = members.clone()
+    ground.push(province.to_u64())
+    for id in radar_ground(given.world, own.near.rows.frame, area) { ground.push(id) }
+    for force in forces { if row_in<record.tables.domains.naval.TaskForceRow>(own.near.rows.frame, force) is .Some(row) { ground.push(row.province.to_u64()) } }
+    let tokens: Vec<u64> = []
+    for key in record.derive.modifiers.AIR_MAP.keys { if row_in<record.tables.domains.politics.ModifierDefinitionRow>(own.near.rows.frame, key.to_u64()) is .Some(row) { tokens.push(row.token.to_u64()) } }
+    own.near.add(given, [record.derive.RowsAsked.of(GROUND, ground), record.derive.RowsAsked.of(SEA_WORDS, tokens)])
+    let miners = miners_in(own.near.rows.frame, area) catch { _ => return .Nothing }
+    let .Some(raws) = miners else {
+        own.near.add(given, [record.derive.RowsAsked.nothing_of(NO_INTEL)])
+        return .Card
+    }
+    own.near.add_whole(given, FLEET_INTEL)
+    let slots: Vec<u32> = []
+    for raw in raws { if own.near.rows.links.slot(raw) is .Some(slot) { slots.push(slot) } }
+    own.near.bring_names(given, slots)
+    .Straits
+}
+/// The list of a country's allies, enemies and donors.
+fn roster_asked(country: u32) -> record.derive.RowsAsked {
+    let (high, low) = ((country >> 30).to_u64(), country.to_u64() << 34)
+    record.derive.RowsAsked { wanted: ROSTERS, keys: [(record.file.Key { high, low }, record.file.Key { high, low: low | 0x3_ffff_ffff })] }
+}
+priv fn members_in(world: map.world.World, area: u32) -> Vec<u64> fails { content.Refused } {
+    let .Some(own) = world.basis().regions.get_view(area) else { fail refused("strategic region content is missing") }
+    [id.to_u64() for id in own.provinces]
+}
+/// The wings with a mission in the region. Refused where one is registered that is not there.
+priv fn wings_in(frame: record.derive.Frame, area: u32) -> Vec<u64> fails { record.Invalid } {
+    let (missions, over) = (frame.column(.AirRegionalMissions, "ordinal")?, frame.loose_column(.AirWings, "mission_region")?)
+    let wings: Vec<u64> = []
+    for at in 0..missions.len() {
+        let wing = missions.keys()[at].low
+        let .Some(place) = over.find(wing) else { fail record.Invalid { why: "a registered wing is not there" } }
+        if over.optional(place)? == .Some(area.to_i64()) { wings.push(wing) }
+    }
+    wings
+}
+/// The bases that are told of by their number alone: what they are stands in the list of the bases.
+priv fn unnamed_bases(frame: record.derive.Frame) -> Vec<u64> fails { record.Invalid } {
+    let kinds = frame.loose_column(.AirReferenceWitnesses, "base_kind")?
+    let bases: Vec<u64> = []
+    for at in 0..kinds.len() { if kinds.optional(at)? is .None { bases.push(kinds.keys()[at].low) } }
+    bases
+}
+/// The provinces of the states that have a radar which reaches into the region.
+priv fn radar_ground(world: map.world.World, frame: record.derive.Frame, area: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let ways = ways_of(world) catch { _ => return out }
+    for row in (try frame.complete<record.tables.domains.presentation.RadarCoverageRow>()).ok() ?? [] {
+        let .Some(state) = row.state else { continue }
+        if !row.provinces.any({ id => ways.areas.get_cloned(id) == .Some(area) }) { continue }
+        if ways.state_provinces.get_view(state) is .Some(members) { for id in members.view_of() { out.push(id.to_u64()) } }
+    }
+    out
+}
+/// The numbers of those who have mines in the region. Nothing where nobody has, and no ship hit one.
+priv fn miners_in(frame: record.derive.Frame, area: u32) -> Option<Vec<u32>> fails { record.Invalid } {
+    let (raws, is_hit): (Vec<u32>, bool) = ([], false)
+    for row in frame.complete<record.tables.domains.naval.NavalRegionalMineRow>()? { if row.kind != 0 && row.area == area && row.amount != 0 { raws.push(row.country) } }
+    for row in frame.complete<record.tables.domains.naval.NavalAccidentReportRow>()? { if row.kind == 1 && row.area == area { is_hit = true } }
+    if raws.is_empty() && !is_hit { .None } else { .Some(raws) }
+}

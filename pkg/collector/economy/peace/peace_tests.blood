@@ -1,0 +1,97 @@
+namespace collector.economy.peace
+
+priv const GAME: u64 = 0x10000
+priv const CONFERENCE: u64 = 0x20000
+priv const HEAD: u64 = 0x21000
+priv const LISTS: u64 = 0x22000
+priv const ROSTER: u64 = 0x23000
+
+/// A conference that is over: this country won against number 9, and nobody asked for anything.
+priv fn world(winner: u32) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, GAME)
+    made.put_32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 91)
+    made.put_list(GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset, ROSTER, [CONFERENCE])
+    for word in 0u64..80 { made.put_64(CONFERENCE + word * 8, 0) }
+    made.put_64(CONFERENCE, engine.parts.PeaceConference.VTABLE_RVA.at)
+    made.put_64(CONFERENCE + engine.parts.PeaceConference.REFERENCE.offset, 0x500)
+    made.put_8(CONFERENCE + engine.parts.PeaceConference.FINALIZED.offset, 1)
+    for (place, at, country) in [(engine.parts.PeaceConference.WINNERS.offset, LISTS, winner), (engine.parts.PeaceConference.LOSERS.offset, LISTS + 8, 9u32)] {
+        made.put_64(CONFERENCE + place, at)
+        made.put_32(CONFERENCE + place + 8, 1)
+        made.put_32(CONFERENCE + place + 12, 1)
+        made.put_32(at, country)
+    }
+    made.put_64(CONFERENCE + engine.parts.PeaceConference.HISTORY.offset, HEAD)
+    for word in 0u64..8 { made.put_64(HEAD + word * 8, 0) }
+    made.put_64(HEAD + engine.memory.TreeNode.LEFT.offset, HEAD)
+    made.put_8(HEAD + engine.memory.TreeNode.NIL.offset, 1)
+    made
+}
+priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+
+/// The game carries the conference out, as the hook sees it.
+priv fn carried_out(made: collector.observe.changes.Made) needs { collector.slots.Native } {
+    let _ = SETTLED.with { mut shelf => provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { shelf.settle(CONFERENCE) } }
+}
+priv fn hour(mut peace: Peace, made: collector.observe.changes.Made, hour: i32, is_unbroken: bool, stretch: collector.projection.Stretch) -> PeaceTables needs { Tested } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        peace.read(at, [], collector.observe.changes.HourOfEvents { world: 1, is_unbroken, is_hooked: true }, mut times)
+        peace.tell(at, stretch, mut times)
+    }
+}
+priv fn row(sequence: u64, winner: u32, hour: i32) -> record.tables.domains.wars.PeaceSettlementRow {
+    record.tables.domains.wars.PeaceSettlementRow { sequence, conference: .Some(0x500), hour: .Some(hour), winners: [winner], losers: [9], actions: [], transfers: [], subjects: [], failure: .None, omitted: 0 }
+}
+
+test "a settlement is told once, and one that nobody could record is told as missing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert open()
+        let peace = Peace.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let nobody = collector.observe.changes.Made.new()
+        nobody.put_64(GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset, 0)
+        nobody.put_64(GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset + 8, 0)
+        let first = hour(mut peace, nobody, 1, false, stretch)
+        assert first.settlements == .Whole([]) && first.bids == .Whole([])
+        peace.settled()
+        // Two in one hour lie on one shelf, each with its own part of the lists.
+        carried_out(world(3))
+        carried_out(world(4))
+        let second = hour(mut peace, world(5), 2, true, stretch)
+        assert second.settlements == .Changed { on: 1, rows: [row(0, 3, 91), row(1, 4, 91)], gone: [], kept: [] }
+        // What is asked for in a conference stands in every hour in which it runs. This one is over already.
+        assert second.bids == .Changed { on: 1, rows: [row(0, 5, 2)], gone: [], kept: [] }
+        peace.settled()
+        // The frame with the next one is lost, and another conference ends before the hour after it.
+        carried_out(world(6))
+        let _ = hour(mut peace, nobody, 3, true, stretch)
+        peace.forget()
+        carried_out(world(7))
+        let fourth = hour(mut peace, nobody, 4, false, collector.projection.Stretch.from_hour(1, 4))
+        assert fourth.settlements == .Partial { rows: [], missing: 2 }
+        peace.settled()
+        carried_out(world(8))
+        assert hour(mut peace, nobody, 5, true, stretch).settlements == .Whole([row(4, 8, 91)])
+        peace.settled()
+        assert hour(mut peace, nobody, 6, true, stretch).settlements is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        close()
+        assert hour(mut peace, nobody, 7, true, stretch).settlements == .Unavailable("peace finalizer hook is not enabled")
+    }
+}
+
+test "a conference that can't be read is a row that says why" {
+    let shelf = Shelf.new()
+    let broken = world(3)
+    broken.put_64(CONFERENCE + engine.parts.PeaceConference.HISTORY.offset + 8, 7)
+    let hourless = world(3)
+    hourless.put_64(engine.world.GameState.SINGLETON_RVA.at, 0)
+    for made in [broken, hourless] { provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { shelf.settle(CONFERENCE) } }
+    let rows = shelf.rows()
+    assert rows.len() == 2
+    // What was read before the fault stands.
+    assert rows[0].winners == [3] && rows[0].failure == .Some(std.bytes.of_str("peace history size mismatch"))
+    assert rows[1].hour == .None && rows[1].failure == .Some(std.bytes.of_str("peace finalizer hour unreadable"))
+}

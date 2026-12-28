@@ -379,6 +379,188 @@ class DesktopPerfGateTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("not run here: timed release gate (--tree-only)", buf.getvalue())
 
+    def test_drag_with_one_previous_hour_picture_fails_and_names_frame_and_layer(self):
+        base = sample_baseline()
+        ops_ok, mem_ok = steady(OPS), steady(MEM)
+        clean_frames = [{"frame": i, "askedHour": 100 + i, "shownHour": 100 + i, "layers": {"borders": 100 + i, "counters": 100 + i}} for i in range(188)]
+        clean_measure = {
+            "steps": {
+                "map_drag_warm": {"sweeps": [{"presentMs": {"p50": 8.0}, "settledAfterMs": 10.0, "frames": clean_frames}]},
+                "export_scrub": {"drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 16, "distinctShownHoursDuringDrag": 16, "settleAfterUpMs": 12.0, "frames": clean_frames[:16]}},
+            }
+        }
+        regs_ok, _, rows_ok, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(clean_measure))
+        self.assertEqual(regs_ok, [])
+        self.assertIn("204 frames", MOD.format_table(rows_ok))
+
+        stale_frames = copy.deepcopy(clean_frames)
+        stale_frames[32] = {"frame": 32, "askedHour": 132, "shownHour": 131, "layers": {"borders": 132, "counters": 131}}
+        stale_measure = {"steps": {"map_drag_warm": {"sweeps": [{"presentMs": {"p50": 8.0}, "settledAfterMs": 10.0, "frames": stale_frames}]}}}
+        regs_bad, _, rows_bad, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(stale_measure))
+        self.assertEqual(len(regs_bad), 1, regs_bad)
+        self.assertIn("frame 32", regs_bad[0])
+        self.assertIn("asked hour 132", regs_bad[0])
+        self.assertIn("shown 131", regs_bad[0])
+        self.assertIn("counters=131", regs_bad[0])
+        self.assertIn("WRONG HOUR", MOD.format_table(rows_bad))
+
+        layer_only = copy.deepcopy(clean_frames)
+        layer_only[12] = {"frame": 12, "askedHour": 112, "shownHour": 112, "layers": {"borders": 112, "counters": 111}}
+        regs_layer, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.combine_drag_frames([
+            MOD.extract_drag_frames(clean_measure),
+            MOD.extract_drag_frames({"steps": {"map_drag_warm": {"sweeps": [{"frames": layer_only}]}}}),
+        ]))
+        self.assertEqual(len(regs_layer), 1, regs_layer)
+        self.assertIn("trial 2", regs_layer[0])
+        self.assertIn("frame 12", regs_layer[0])
+        self.assertIn("counters=111", regs_layer[0])
+
+        absent = copy.deepcopy(clean_frames)
+        absent[19] = {"frame": 19, "askedHour": 119, "shownHour": 119, "layers": {"borders": 119}}
+        regs_absent, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames({"steps": {"map_drag_warm": {"sweeps": [{"frames": absent}]}}}))
+        self.assertEqual(len(regs_absent), 1, regs_absent)
+        self.assertIn("frame 19", regs_absent[0])
+        self.assertIn("counters=missing", regs_absent[0])
+
+        agg_ok = {
+            "steps": {
+                "map_drag_cold": {"sweeps": [{"frames": 188, "widgetFrames": 188, "exact": 188, "blank": 0, "lagFramesUnknown": 0, "presentMs": {"p50": 10.0}, "settledAfterMs": 20.0}]},
+                "export_scrub": {"drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 8, "distinctShownHoursDuringDrag": 4, "finalTargetHour": 200, "finalShownHour": 200, "settleAfterUpMs": 42.5, "frameMs": {"p50": 7.5}}},
+            }
+        }
+        regs_agg_ok, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(agg_ok))
+        self.assertEqual(regs_agg_ok, [], regs_agg_ok)
+
+        agg_bad = copy.deepcopy(agg_ok)
+        agg_bad["steps"]["map_drag_cold"]["sweeps"][0].update(exact=187, widgets=[{"widget": "factories", "exactShare": 0.99, "maxLagFrames": 1}])
+        regs_agg_bad, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(agg_bad))
+        self.assertEqual(len(regs_agg_bad), 1, regs_agg_bad)
+        self.assertIn("1 of 188 widget frames not at asked hour", regs_agg_bad[0])
+        self.assertIn("factories", regs_agg_bad[0])
+
+        bare_frames = {"steps": {"map_drag_cold": {"sweeps": [{"frames": 48, "presentMs": {"p50": 10.0}, "settledAfterMs": 20.0}]}}}
+        bare_checked = MOD.combine_drag_frames([MOD.extract_drag_frames(bare_frames)])
+        self.assertEqual(bare_checked["checked_frames"], 0)
+        regs_bare, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=bare_checked)
+        self.assertEqual(len(regs_bare), 1, regs_bare)
+        self.assertIn("missing exact-hour drag evidence", regs_bare[0])
+
+        for observed in (1, 47, 49):
+            sweep = {"frames": 48, "widgetFrames": observed, "exact": observed, "blank": 0, "lagFramesUnknown": 0}
+            report = {"steps": {"map_drag_warm": {"sweeps": [sweep]}}}
+            result = MOD.combine_drag_frames([MOD.extract_drag_frames(report)])
+            self.assertEqual(result["checked_frames"], 0)
+            self.assertIn("widget observations", result["faults"][0])
+
+        null_final = {"steps": {"export_scrub": {"drag": {"steps": 16, "finalTargetHour": 200, "finalShownHour": None}}}}
+        null_checked = MOD.combine_drag_frames([MOD.extract_drag_frames(null_final)])
+        self.assertEqual(null_checked["checked_frames"], 0)
+        regs_null, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=null_checked)
+        self.assertEqual(len(regs_null), 1, regs_null)
+        self.assertIn("missing final drag hour evidence", regs_null[0])
+
+        wrong_final = {"steps": {"export_scrub": {"drag": {"steps": 16, "finalTargetHour": 200, "finalShownHour": 199}}}}
+        regs_wrong_final, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(wrong_final))
+        self.assertEqual(len(regs_wrong_final), 1, regs_wrong_final)
+        self.assertIn("final target hour 200, shown 199", regs_wrong_final[0])
+
+        regs_empty, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames={})
+        self.assertEqual(len(regs_empty), 1, regs_empty)
+        self.assertIn("no drag frame evidence verified", regs_empty[0])
+
+        missing_measure = {"steps": {"map_drag_cold": {"sweeps": [{"presentMs": {"p50": 10.0}, "settledAfterMs": 20.0}]}}}
+        regs_missing, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames(missing_measure))
+        self.assertEqual(len(regs_missing), 1, regs_missing)
+        self.assertIn("missing exact-hour drag evidence", regs_missing[0])
+
+    def test_main_timed_pass_unpacks_memory_metrics_and_handles_aggregate_sweeps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rec = root / "rec.battleplan"
+            rec.write_bytes(b"rec")
+            exe = root / "battleplan.exe"
+            exe.write_bytes(b"exe")
+            sha = MOD.sha256_of(rec)
+            base = {
+                "schema": 2, "noise_pct": 0.10, "noise_spreads": 3.0, "mem_noise_pct": 0.05,
+                "recording": {"size": "1920x1080", "sha256": sha, "pages_sha256": "pages-sha"},
+                "operation": [{"name": name, "label": label, "baseline_ms": 10.0, "spread_ms": 1.0, "target_ms": target} for name, label, target in MOD.TIMING_OPERATIONS],
+                "memory": [{"name": name, "label": label, "baseline_mib": 100.0, "spread_mib": 1.0} for name, label in MOD.MEMORY_METRICS],
+            }
+            base_path = root / "baseline.toml"
+            base_path.write_text(MOD.format_toml(base), encoding="utf-8")
+            fake_measure = {
+                "gpu": {"name": "TestGPU", "deviceType": "DiscreteGpu", "backend": "Vulkan"},
+                "steps": {
+                    "map_drag_cold": {"sweeps": [{"frames": 188, "widgetFrames": 188, "exact": 188, "blank": 0, "lagFramesUnknown": 0, "presentMs": {"p50": 10.0}, "settledAfterMs": 10.0}]},
+                    "export_scrub": {"drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 8, "distinctShownHoursDuringDrag": 4, "finalTargetHour": 200, "finalShownHour": 200, "settleAfterUpMs": 10.0, "frameMs": {"p50": 10.0}}},
+                },
+            }
+            fake_ops = {name: 10.0 for name, _, _ in MOD.TIMING_OPERATIONS}
+            fake_mem = {name: 100.0 for name, _ in MOD.MEMORY_METRICS if name != "peak_private_ws_mib"}
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}, clear=False), \
+                 mock.patch.object(MOD, "gate_pages", return_value=("start", "a", "b")), \
+                 mock.patch.object(MOD, "pages_digest", return_value="pages-sha"), \
+                 mock.patch.object(MOD, "resolve_game_folders", return_value=(None, None)), \
+                 mock.patch.object(MOD, "run_timing_pass", return_value=fake_measure), \
+                 mock.patch.object(MOD, "extract_timing_metrics", return_value=(fake_ops, 100 * MOD.MIB)), \
+                 mock.patch.object(MOD, "run_memory_pass", return_value=(fake_mem, 100 * MOD.MIB)), \
+                 redirect_stdout(buf):
+                code = MOD.main(["--exe", str(exe), "--recording", str(rec), "--baseline", str(base_path), "--trials", "1"])
+            self.assertEqual(code, 0, buf.getvalue())
+
+    def test_t134_map_click_withheld_window_and_unfinished_first_open_fail(self):
+        base = sample_baseline()
+        ops_ok, mem_ok = steady(OPS), steady(MEM)
+        withheld = {"steps": {"map_interactions": {"click": {"coldMs": 12.0, "warmMs": 8.0, "coldOpened": False, "warmOpened": True, "opened": False}}}}
+        ops_w, _ = MOD.extract_timing_metrics(withheld)
+        self.assertIsNone(ops_w["map_click_cold"])
+        self.assertIsNone(ops_w["map_click_warm"])
+        click_status = MOD.combine_map_clicks([MOD.extract_map_click(withheld)])
+        regs, _, rows, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, map_click=click_status)
+        self.assertEqual(len(regs), 1, regs)
+        self.assertIn("map_click_window", regs[0])
+        self.assertIn("NO WINDOW", MOD.format_table(rows))
+        opened = {"steps": {"map_interactions": {"click": {"coldMs": 12.0, "warmMs": 8.0, "coldOpened": True, "warmOpened": True, "opened": True}}}}
+        ops_o, _ = MOD.extract_timing_metrics(opened)
+        self.assertEqual((ops_o["map_click_cold"], ops_o["map_click_warm"]), (12.0, 8.0))
+        regs_ok, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, map_click=MOD.combine_map_clicks([MOD.extract_map_click(opened)]))
+        self.assertEqual(regs_ok, [])
+        for bad in ({"ms": 15.0, "done": False}, {"ms": 15.0, "pending": 2}, {"picturedMs": 15.0, "done": False}):
+            ops_bad, _ = MOD.extract_timing_metrics({"steps": {"recording_first_open": bad}})
+            self.assertIsNone(ops_bad["recording_first_open"], bad)
+        ops_good, _ = MOD.extract_timing_metrics({"steps": {"recording_first_open": {"picturedMs": 420.0, "done": True, "pending": 0}}})
+        self.assertEqual(ops_good["recording_first_open"], 420.0)
+
+    def test_t138_mislabeled_percentiles_timeouts_failed_drill_and_true_peak_memory(self):
+        bad_measure = {
+            "steps": {
+                "dashboard_seeks": {"cold": {"p50": 10.0, "timedOut": 1}, "warm": {"p50": 10.0, "p95": 15.0, "timedOut": 0}},
+                "dashboard_play_warm": {"runs": [{"startMs": 5.0, "frameMs": {"p50": 12.0, "p95": 4.0, "max": 3.0}}]},
+                "dashboard_interactions": {"drill": {"coldMs": 10.0, "warmMs": 8.0, "drilled": False}},
+                "export_scrub": {"jumpsSummary": {"p50": 20.0, "timedOut": 2}, "warmJumpsSummary": {"p50": 10.0, "p95": 12.0}},
+            }
+        }
+        ops_bad, _ = MOD.extract_timing_metrics(bad_measure)
+        self.assertIsNone(ops_bad["dashboard_seek_cold_p50"])
+        self.assertEqual(ops_bad["dashboard_seek_warm_p50"], 10.0)
+        self.assertIsNone(ops_bad["dashboard_play_frame_p50"])
+        self.assertIsNone(ops_bad["dashboard_play_frame_p95"])
+        self.assertIsNone(ops_bad["dashboard_drill_cold"])
+        self.assertIsNone(ops_bad["dashboard_drill_warm"])
+        self.assertIsNone(ops_bad["export_preview_scrub_cold_p50"])
+        self.assertEqual(ops_bad["export_preview_scrub_warm_p50"], 10.0)
+        self.assertEqual(MOD.peak_reading([100.0, 102.0, 350.0])[0], 350.0)
+        self.assertIsNone(MOD.peak_reading([100.0, None, 350.0])[0])
+        ops_trials = [{name: 10.0 + i for name, _, _ in MOD.TIMING_OPERATIONS} for i in range(3)]
+        mem_trials = [{name: (500.0 if name == "peak_private_ws_mib" and i == 0 else 100.0 + i) for name, _ in MOD.MEMORY_METRICS} for i in range(3)]
+        m_ops, m_mem, _, _, _ = MOD.summarize_trials(ops_trials, mem_trials, [], [], [])
+        self.assertEqual(len(m_ops), len(MOD.TIMING_OPERATIONS))
+        self.assertEqual(len(m_mem), len(MOD.MEMORY_METRICS))
+        self.assertEqual(m_mem["peak_private_ws_mib"][0], 500.0)
+        self.assertEqual(m_mem["library_private_ws_mib"][0], 101.0)
+
 
 if __name__ == "__main__":
     unittest.main()

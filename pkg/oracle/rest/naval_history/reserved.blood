@@ -1,0 +1,174 @@
+/// The theatres of the country that the game keeps in reserve. The save leaves them out, unless that country stands a second time in the game's
+/// table of countries. What hangs on them is then in the recording alone.
+namespace oracle.rest.naval_history
+
+/// The kinds in the handles of a theatre and of a group of orders.
+priv const THEATRE: u32 = 67
+priv const UNSAVED_THEATRE: str = "the game omits actual country slot zero; this certified reserved theatre has no serialized payload"
+
+/// `omitted` are the theatres that the save doesn't have. `census` says, where the two differ, whether the reserved country should be in the
+/// save and whether it is.
+priv struct Reserved { omitted: std.BTreeSet<u64>, census: Option<(bool, bool)> }
+fn theatre_countries(saved: content.save.naval_history.Pack) -> view std.BTreeMap<Vec<u8>, content.save.naval_history.TheatreCountry> from { saved } fails { record.Invalid } {
+    let .Some(countries) = oracle.there(saved.theatre_countries) else { fail oracle.invalid("save lacks theatre country roster") }
+    countries
+}
+priv fn naming_rows(captured: oracle.Captured) -> Vec<record.tables.domains.presentation.ReservedCountryNamingRow> { (try captured.frame.complete<record.tables.domains.presentation.ReservedCountryNamingRow>()).ok() ?? [] }
+/// How many theatres the recording says the reserved country has.
+fn certified_count(captured: oracle.Captured) -> Option<u32> {
+    let rows = naming_rows(captured)
+    if rows.len() != 1 { return .None }
+    if rows[0].land_theatre_count is .Value(count) { count } else { .None }
+}
+priv fn reserved_theatres(captured: oracle.Captured, saved: content.save.naval_history.Pack, emissions: Option<Vec<content.save.countries.SavedCountryEmission>>) -> Reserved fails { record.Invalid } {
+    let nothing = Reserved { omitted: std.BTreeSet.new(), census: .None }
+    let read: Result<Vec<record.tables.domains.land.LandTheatreRow>, record.Invalid> = try captured.frame.complete()
+    let .Ok(theatres) = read else { return nothing }
+    if theatres.all({ row => row.owner != 0 }) && certified_count(captured).is_none() { return nothing }
+    let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("reserved theatre partition requires one reserved naming row") }
+    let naming: view record.tables.domains.presentation.ReservedCountryNamingRow = rows[0]
+    let .Value(certificate) = naming.land_theatre_count else { fail oracle.invalid("reserved theatre certificate was not recorded") }
+    let .Some(count) = certificate else { fail oracle.invalid("reserved theatre certificate was refused") }
+    let handles = own_handles(theatres, count)?
+    let aliases = aliases_of(naming, emissions)?
+    let countries = theatre_countries(saved)?
+    let is_saved = countries.contains(naming.tag)
+    if is_saved != (aliases > 0) { nothing.census = .Some((aliases > 0, is_saved)) }
+    if !is_saved && aliases == 0 {
+        countries.for_each { _, country => for theatre in country.land { let _ = handles.remove(theatre.id) } }
+        nothing.omitted = handles
+    }
+    nothing
+}
+/// The handles of the reserved country's theatres, `count` of them, numbered from 0 on.
+priv fn own_handles(theatres: [record.tables.domains.land.LandTheatreRow], count: u32) -> std.BTreeSet<u64> fails { record.Invalid } {
+    let handles: std.BTreeSet<u64> = std.BTreeSet.new()
+    let ordinals: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in theatres {
+        if row.owner != 0 { continue }
+        if row.id.to_u32() != THEATRE || row.id >> 32 == 0 { fail oracle.invalid("reserved theatre has an invalid full handle") }
+        let is_new = ordinals.insert(row.ordinal)
+        if !handles.insert(row.id) || !is_new { fail oracle.invalid("reserved theatre has a duplicate handle or ordinal") }
+    }
+    let is_shared = theatres.any({ row => row.owner != 0 && handles.contains(row.id) })
+    if ordinals.len() != count.to_u64() || !is_dense(ordinals) || is_shared { fail oracle.invalid("reserved theatre rows do not match their atomic count certificate") }
+    handles
+}
+/// Whether these are 0, 1, 2 and so on.
+priv fn is_dense(ordinals: std.BTreeSet<u32>) -> bool {
+    let next: u64 = 0
+    let is_whole = true
+    ordinals.for_each { ordinal =>
+        if ordinal.to_u64() != next { is_whole = false }
+        next += 1
+    }
+    is_whole
+}
+/// How often the reserved country stands in the game's table of countries besides its first place, which the save leaves out.
+priv fn aliases_of(naming: record.tables.domains.presentation.ReservedCountryNamingRow, emissions: Option<Vec<content.save.countries.SavedCountryEmission>>) -> u64 fails { record.Invalid } {
+    let unproven = "reserved theatre partition requires the authenticated physical country array"
+    let .Some(kept) = oracle.read_of(naming.country_array) else { fail oracle.invalid(unproven) }
+    let .Some(physical) = oracle.there(kept) else { fail oracle.invalid(unproven) }
+    if physical.is_empty() || physical[0] != 0 { fail oracle.invalid(unproven) }
+    let aliases: u64 = 0
+    for at in 1..physical.len() { if physical[at] == 0 { aliases += 1 } }
+    if oracle.there(emissions) is .Some(own) {
+        let admitted: u64 = 0
+        for emission in own.view_of() { if emission.identity.actual == .Reserved && emission.identity.tag == naming.tag { admitted += 1 } }
+        if admitted != aliases { fail oracle.invalid("reserved theatre aliases differ from the admitted full-save census") }
+    } else if aliases > 1 { fail oracle.invalid("repeated reserved country save tags require admitted full-save occurrences") }
+    aliases
+}
+
+/// The theatres that the save leaves out, as a group of its own: what it answers is whether that went through.
+fn note_omitted(captured: oracle.Captured, saved: content.save.naval_history.Pack, tells_census: bool, mut omitted: std.BTreeSet<u64>, mut report: oracle.Report) -> bool {
+    report.attempt("reserved land theatre serialization") { mut report => try find_omitted(captured, saved, tells_census, mut omitted, mut report) }
+}
+priv fn find_omitted(captured: oracle.Captured, saved: content.save.naval_history.Pack, tells_census: bool, mut omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let own = reserved_theatres(captured, saved, report.country_emissions)?
+    if tells_census && own.census is .Some((actual, expected)) { report.difference("reserved country physical save census", actual, expected) }
+    omitted = own.omitted
+}
+/// The groups of orders in these theatres that the save doesn't have.
+fn omitted_groups(captured: oracle.Captured, saved: content.save.naval_history.Pack, theatres: std.BTreeSet<u64>) -> std.BTreeSet<u64> {
+    let groups: std.BTreeSet<u64> = std.BTreeSet.new()
+    if theatres.len() == 0 { return groups }
+    let .Some(countries) = oracle.there(saved.theatre_countries) else { return groups }
+    let rows: Vec<record.tables.domains.land.OrdersGroupRow> = (try captured.frame.complete<record.tables.domains.land.OrdersGroupRow>()).ok() ?? []
+    for row in rows { if theatres.contains(row.theatre) { let _ = groups.insert(row.handle) } }
+    countries.for_each { _, country => for theatre in country.land { for group in theatre.definitions { let _ = groups.remove(group.id) } } }
+    groups
+}
+
+/// Refuses members of an omitted group whose ordinals are not 0, 1, 2 and so on. The key of such a table is the group and the ordinal.
+fn check_omitted_ordinals(table: str, count: u64, key: (u64) -> (u64, u32), omitted: std.BTreeSet<u64>) fails { record.Invalid } {
+    for group in oracle.runs(count, { at => key(at).0 }) {
+        if !omitted.contains(group.parent) { continue }
+        for at in group.from..group.to { if key(at).1.to_u64() != at - group.from { fail oracle.invalid("reserved $table ordinals are not contiguous") } }
+    }
+}
+fn check_theatre_ordinals(groups: [record.tables.domains.land.OrdersGroupRow], theatres: std.BTreeSet<u64>) fails { record.Invalid } {
+    let ordinals: std.BTreeMap<(u64, bool), std.BTreeSet<u32>> = std.BTreeMap.new()
+    for group in groups {
+        if !theatres.contains(group.theatre) { continue }
+        if group.handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { fail oracle.invalid("reserved orders group has an invalid full handle") }
+        let .Some(ordinal) = group.theatre_ordinal else { continue }
+        let own = ordinals.remove((group.theatre, group.is_army_group != 0)) ?? std.BTreeSet.new()
+        if !own.insert(ordinal) { fail oracle.invalid("reserved orders groups have duplicate theatre roster ordinals") }
+        ordinals.insert((group.theatre, group.is_army_group != 0), own)
+    }
+    let is_whole = true
+    ordinals.for_each { _, own => if !is_dense(own) { is_whole = false } }
+    if !is_whole { fail oracle.invalid("reserved orders group theatre roster ordinals are not contiguous") }
+}
+priv const LOST_MEMBER: str = "reserved group member unit is absent from the complete division census; its parent cannot be independently joined"
+/// The divisions are only asked for by the groups that the save leaves out.
+fn check_member_units(captured: oracle.Captured, members: [record.tables.domains.land.OrdersGroupMemberRow], omitted: std.BTreeSet<u64>) fails { record.Invalid } {
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    for member in members { if omitted.contains(member.group) && oracle.found(divisions.len(), { at => divisions[at].id }, member.unit).is_none() { fail oracle.invalid(LOST_MEMBER.clone()) } }
+}
+
+/// The divisions in the armies of the reserved country that the save leaves out. Refuses rows that contradict each other. `emissions` are
+/// the countries of the save by their places in the game's table. Who: the count of divisions in `oracle.rest.combat_log`.
+pub fn omitted_regular_group_units(captured: oracle.Captured, saved: content.save.naval_history.Pack, emissions: Option<Vec<content.save.countries.SavedCountryEmission>>) -> std.BTreeSet<u64> fails { record.Invalid } {
+    let units: std.BTreeSet<u64> = std.BTreeSet.new()
+    let own = reserved_theatres(captured, saved, emissions)?
+    if own.omitted.len() == 0 { return units }
+    let omitted = omitted_groups(captured, saved, own.omitted)
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    check_theatre_ordinals(groups, own.omitted)?
+    let armies: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in groups { if omitted.contains(row.handle) && row.is_army_group == 0 { let _ = armies.insert(row.handle) } }
+    if armies.len() == 0 { return units }
+    let members: Vec<record.tables.domains.land.OrdersGroupMemberRow> = captured.frame.complete()?
+    check_omitted_ordinals("OrdersGroupMembers", members.len(), { at => (members[at].group, members[at].ordinal) }, armies)?
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    let countries = theatre_countries(saved)?
+    if oracle.numbers_of(members.len(), { at => members[at].unit }).len() != members.len() { fail oracle.invalid("recorded orders group membership duplicates a unit") }
+    for member in members {
+        if !armies.contains(member.group) { continue }
+        let .Some(at) = oracle.found(divisions.len(), { at => divisions[at].id }, member.unit) else { fail oracle.invalid(LOST_MEMBER.clone()) }
+        if divisions[at].orders_group != member.group { fail oracle.invalid("omitted regular-group members disagree with division parents") }
+        let _ = units.insert(member.unit)
+    }
+    for division in divisions { if armies.contains(division.orders_group) && !units.contains(division.id) { fail oracle.invalid("division parent names an omitted regular group without reciprocal member membership") } }
+    countries.for_each { _, country => for theatre in country.land { for group in theatre.definitions { for unit in group.members { let _ = units.remove(unit) } } } }
+    units
+}
+
+priv fn theatre(owner: u32, ordinal: u32, id: u32) -> record.tables.domains.land.LandTheatreRow { record.tables.domains.land.LandTheatreRow { id: oracle.handle(THEATRE, id), owner, ordinal, volunteers_theatre: 0 } }
+test "the theatres of the reserved country are as many as the recording says" {
+    assert own_handles([theatre(0, 1, 5), theatre(0, 0, 6), theatre(3, 0, 7)], 2)?.len() == 2
+    assert (try own_handles([theatre(0, 1, 5)], 1)) is .Err(hole) && hole.why == "reserved theatre rows do not match their atomic count certificate"
+    assert (try own_handles([theatre(0, 0, 5), theatre(0, 0, 6)], 2)) is .Err(twice) && twice.why == "reserved theatre has a duplicate handle or ordinal"
+    assert (try own_handles([record.tables.domains.land.LandTheatreRow { id: 67, ..theatre(0, 0, 5) }], 1)) is .Err(null) && null.why == "reserved theatre has an invalid full handle"
+}
+test "omitted groups are numbered without a hole" {
+    let keys: [(u64, u32); 4] = [(5, 0), (5, 1), (9, 0), (9, 2)]
+    let omitted: std.BTreeSet<u64> = std.BTreeSet.new()
+    let _ = omitted.insert(5)
+    check_omitted_ordinals("X", 4, { at => keys[at] }, omitted)?
+    let _ = omitted.insert(9)
+    assert (try check_omitted_ordinals("X", 4, { at => keys[at] }, omitted)) is .Err(refused) && refused.why == "reserved X ordinals are not contiguous"
+}

@@ -1,0 +1,36 @@
+/// Something that has to be closed in the end and that several tasks use, one at a time. `std.sync.Mutex` holds such a thing too, but whatever has that in it may not be lent to a
+/// forked task; what waits in a channel may. What holds one is not declared `linear` (it is by what it holds): the declaration alone keeps a struct from being lent there.
+namespace sys.turns
+
+pub struct One<T> { priv own: std.sync.Channel<T> }
+
+pub fn One.new<T: ?Discard + std.Portable>(move it: T) -> One<T> {
+    let one = One { own: std.sync.Channel.unbounded<T>() }
+    one.put(move it)
+    one
+}
+priv fn One.put<T: ?Discard + std.Portable>(one: One<T>, move it: T) {
+    // A channel without a limit that nobody closes takes everything.
+    match move one.own.send(move it) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => one.put(move item) }
+}
+priv fn One.take<T: ?Discard + std.Portable>(one: One<T>) -> T {
+    match move (try one.own.recv()) {
+        .Ok(it) => it
+        .Err(_) => {
+            assert false
+            one.take()
+        }
+    }
+}
+/// Waits until nobody else has it. Never from within `f`.
+pub fn One.with<T: ?Discard + std.Portable, R: ?Discard>(one: One<T>, f: (mut T) -> R) -> R {
+    let it = one.take()
+    let answer = f(mut it)
+    one.put(move it)
+    answer
+}
+/// When no task uses it any more.
+pub fn One.close<T: ?Discard + std.Portable>(move one: One<T>, f: (move T) -> ()) {
+    let One { own } = move one
+    own.close_drain { move it => f(move it) }
+}

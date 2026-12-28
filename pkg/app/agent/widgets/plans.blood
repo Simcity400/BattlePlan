@@ -1,0 +1,301 @@
+/// What `dev widgets` pictures, cut into jobs, and what came of each. Memory only.
+namespace app.agent.widgets
+
+/// Where the pointer rests in a widget, by name and as parts of its width and height.
+const HOVER_POINTS: [(str, f32, f32); 2] = [("a", 0.4f32, 0.3f32), ("b", 0.5f32, 0.55f32)]
+/// After how many seconds a playing widget is pictured: the second time counts from the first.
+const PLAYING_AT: [(str, f64); 2] = [("a", 2.5), ("b", 0.7)]
+
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+enum State { Default, Compact, Hover, Expanded, Playing }
+const EVERY_STATE: [State; 5] = [.Default, .Compact, .Hover, .Expanded, .Playing]
+fn State.name(state: State) -> str {
+    match state {
+        .Default => "default"
+        .Compact => "compact"
+        .Hover => "hover"
+        .Expanded => "expanded"
+        .Playing => "playing"
+    }
+}
+priv fn State.place(state: State) -> u64 { EVERY_STATE.find_index({ own => own == state }) ?? 0 }
+/// The pictures of one widget in this state, by the names of their frames.
+priv fn State.frames(state: State, hovers: u64) -> Vec<Option<str>> {
+    match state {
+        .Hover => [Option<str>.Some(HOVER_POINTS[at].0.clone()) for at in 0..std.num.min(hovers, HOVER_POINTS.len())]
+        .Playing => [Option<str>.Some(own.0.clone()) for own in PLAYING_AT]
+        _ => [.None]
+    }
+}
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+enum Scheme { Dark, Light }
+fn Scheme.name(scheme: Scheme) -> str { if scheme == .Dark { "dark" } else { "light" } }
+
+/// A job as it goes to a session: one page at one hour in one colour scheme.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+struct Plan {
+    /// Its number in the run, and that of the folder for its pictures.
+    job: u64
+    recording: str
+    branch: u64
+    hour: i32
+    /// The country in the header, the player's if none is named.
+    country: Option<str>
+    scheme: Scheme
+    /// Every widget at its least size instead of where it usually lies.
+    is_least: bool
+    page: str
+    /// The widgets that are pictured, by their numbers. All of the page if there is none.
+    placements: Vec<u32>
+    states: Vec<State>
+    /// How many of `HOVER_POINTS`.
+    hovers: u64
+    size: [u32; 2]
+    scale: f32
+}
+/// A widget by its number on its page.
+@derive(Eq, game.json.Serde)
+struct Named { placement: u32, title: str, kind: str, view: str }
+/// One picture that a session took, or why there is none that shows what it should. `path`: in the session's folder. `card`: whether a hover card was there. `hour`: only while time plays.
+@derive(Eq, game.json.Serde)
+struct Picture { placement: u32, state: State, frame: Option<str>, path: Option<str>, size: Option<[u32; 2]>, body: str, reason: Option<str>, card: Option<bool>, hour: Option<i32>, country: Option<str> }
+/// What a session answers to a job, also to one that broke off: then it stands in the details of its refusal.
+@derive(Eq, game.json.Serde)
+struct Pictured { country: Option<str>, widgets: Vec<Named>, files: Vec<Picture> }
+
+struct PageInfo { id: str, title: str, widgets: Vec<Named> }
+/// An hour, and a country other than the player's. `label` stands in the names of files; the first view of a run has none.
+@derive(Eq)
+struct View { country: Option<str>, hour: i32, label: Option<str> }
+struct Job { plan: Plan, view: u64, page: u64 }
+
+// The names of folders and files.
+
+/// A title in small letters with strokes between its words, 40 letters at most and cut between two words.
+fn slug(text: str) -> str {
+    let out: str = ""
+    for letter in game.text.lower(text).chars() { if std.text.is_alphanumeric(letter) { out.push_char(letter) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") } }
+    out = without_strokes(out)
+    if std.text.char_count(out) > 40 {
+        let (short, count): (str, u64) = ("", 0)
+        for letter in out.chars() {
+            if count == 40 { break }
+            short.push_char(letter)
+            count += 1
+        }
+        let words = short.split("-")
+        let cut = short.len() - words[words.len() - 1].len()
+        out = without_strokes(if cut > 1 { "${short[..cut]}" } else { short })
+    }
+    if out.is_empty() { "widget" } else { out }
+}
+priv fn without_strokes(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '-' { end -= 1 }
+    "${text[..end]}"
+}
+/// `economy-03-factories`.
+fn folder_name(page: str, placement: u32, title: str) -> str { "${slug(page)}-${if placement < 10 { "0" } else { "" }}$placement-${slug(title)}" }
+/// `hover-a-eng-dark.png`.
+fn file_name(state: State, frame: Option<str>, label: Option<str>, scheme: Scheme) -> str {
+    let name = state.name()
+    if frame is .Some(own) { name = "$name-$own" }
+    if label is .Some(own) { name = "$name-$own" }
+    "$name-${scheme.name()}.png"
+}
+
+// Cutting it into jobs.
+
+/// The hour and the player's country first, then each other country, then each other hour. What is named twice counts once.
+fn views_of(hour: i32, countries: [str], also: [i32]) -> Vec<View> {
+    let views: Vec<View> = [View { country: .None, hour, label: .None }]
+    let labels: Vec<str> = []
+    for tag in countries {
+        let named = game.text.trim(tag).to_owned()
+        let country = game.text.upper(named).clone()
+        let label = game.text.lower(country).clone()
+        if country.is_empty() || labels.contains(label) { continue }
+        labels.push(label.clone())
+        views.push(View { country: .Some(country), hour, label: .Some(label) })
+    }
+    for other in also {
+        let label = hour_label(other)
+        if labels.contains(label) { continue }
+        labels.push(label.clone())
+        views.push(View { country: .None, hour: other, label: .Some(label) })
+    }
+    views
+}
+/// `1939-9-1-12`.
+fn hour_label(hour: i32) -> str { if app.data.date(hour) is .Some(date) { date.replace(".", "-") } else { "$hour" } }
+
+/// What stands in every plan of a run. `placements`: for each page the widgets that were named, none for all.
+struct Common { recording: str, branch: u64, schemes: Vec<Scheme>, states: Vec<State>, size: [u32; 2], scale: f32, placements: Vec<Vec<u32>> }
+/// The jobs in the order in which the manifest tells them. Everything is pictured in the first scheme; the others show pages, hover cards and least sizes, other views no least sizes and
+/// nothing that plays.
+fn jobs_of(common: Common, pages: [PageInfo], views: [View]) -> Vec<Job> {
+    let jobs: Vec<Job> = []
+    let first = common.schemes[0]
+    common.add(mut jobs, pages, views, 0, first, [.Default, .Hover, .Playing, .Expanded], 2)
+    for scheme in common.schemes.view_of()[1..] { common.add(mut jobs, pages, views, 0, scheme, [.Default, .Hover], 2) }
+    for scheme in common.schemes { common.add(mut jobs, pages, views, 0, scheme, [.Compact], 0) }
+    for view in 1..views.len() { common.add(mut jobs, pages, views, view, first, [.Default, .Hover, .Expanded], 1) }
+    jobs
+}
+priv fn Common.add(common: Common, mut jobs: Vec<Job>, pages: [PageInfo], views: [View], view: u64, scheme: Scheme, wanted: [State], hovers: u64) {
+    let states: Vec<State> = [state for state in wanted if common.states.contains(state)]
+    if states.is_empty() { return }
+    for page in 0..pages.len() {
+        let plan = Plan {
+            job: jobs.len(), recording: common.recording.clone(), branch: common.branch, hour: views[view].hour, country: views[view].country.clone(), scheme, is_least: wanted[0] == .Compact, page: pages[page].id.clone()
+            placements: common.placements[page].clone(), states: states.clone(), hovers, size: common.size, scale: common.scale
+        }
+        jobs.push(Job { plan, view, page })
+    }
+}
+
+/// The jobs of one page at one view, which one session does one after the other: it has everything of the page at hand then.
+struct Group { page: u64, view: u64, jobs: Vec<u64> }
+/// The groups with those first that take longest, so that no session is left with one of them at the end.
+fn grouped(jobs: [Job], pages: [PageInfo]) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for at in 0..jobs.len() {
+        let (page, view) = (jobs[at].page, jobs[at].view)
+        if groups.find_index({ group => group.page == page && group.view == view }) is .Some(held) { groups[held].jobs.push(at) } else { groups.push(Group { page, view, jobs: [at] }) }
+    }
+    groups.sort_by_key { group => group.order(pages) }
+    groups
+}
+/// The heavier, the smaller: by what the pages of the app are known to take, then by the number of widgets.
+priv fn Group.order(group: Group, pages: [PageInfo]) -> (u64, u64, u64, u64) {
+    let is_extra = group.view > 0
+    let weight: u64 = match pages[group.page].id {
+        "army" => if is_extra { 4 } else { 0 }
+        "economy" => if is_extra { 2 } else { 1 }
+        "politics" => if is_extra { 7 } else { 3 }
+        "overview" => if is_extra { 9 } else { 5 }
+        "diplomacy" => if is_extra { 9 } else { 6 }
+        _ => if is_extra { 9 } else { 8 }
+    }
+    (weight, std.u64.MAX - pages[group.page].widgets.len(), group.page, group.view)
+}
+
+/// A part of a job: only these of its states.
+@derive(Eq)
+struct Phase { job: u64, states: Vec<State> }
+/// In which order a session does a group, so that the page changes as little as possible in between: the page as it is, in all schemes and sizes, then what is expanded, then the other views,
+/// and at the end what plays, for that leaves the hour. The first job is cut in parts for it.
+fn phases_of(group: Group, jobs: [Job], first: Scheme) -> Vec<Phase> {
+    let base: Option<u64> = .None
+    let (others, compacts, extras): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for at in group.jobs {
+        let plan: view Plan = jobs[at].plan
+        if jobs[at].view > 0 { extras.push(at) } else if plan.is_least { compacts.push(at) } else if plan.scheme == first && base is .None { base = .Some(at) } else { others.push(at) }
+    }
+    let phases: Vec<Phase> = []
+    let is_alone = others.is_empty() && compacts.is_empty() && extras.is_empty()
+    if base is .Some(at) { if is_alone { add_phase(mut phases, jobs, at, EVERY_STATE) } else { add_phase(mut phases, jobs, at, [.Default, .Hover]) } }
+    for at in others { add_phase(mut phases, jobs, at, EVERY_STATE) }
+    // Of the least sizes the scheme that is still shown comes first.
+    let shown: Option<Scheme> = if others.is_empty() { .None } else { .Some(jobs[others[others.len() - 1]].plan.scheme) }
+    for at in compacts { if shown is .None || shown == .Some(jobs[at].plan.scheme) { add_phase(mut phases, jobs, at, EVERY_STATE) } }
+    for at in compacts { if shown is .Some(own) && own != jobs[at].plan.scheme { add_phase(mut phases, jobs, at, EVERY_STATE) } }
+    if base is .Some(at) && !is_alone { add_phase(mut phases, jobs, at, [.Expanded]) }
+    for at in extras { add_phase(mut phases, jobs, at, EVERY_STATE) }
+    if base is .Some(at) && !is_alone { add_phase(mut phases, jobs, at, [.Playing]) }
+    phases
+}
+priv fn add_phase(mut phases: Vec<Phase>, jobs: [Job], job: u64, wanted: [State]) {
+    let states: Vec<State> = [state for state in jobs[job].plan.states if wanted.any({ own => own == state })]
+    if !states.is_empty() { phases.push(Phase { job, states }) }
+}
+
+// What came of a job.
+
+/// A picture in its place. `from_`: where the session has left it, until it is moved to `file`, which is named from the run's folder on. No `body`: nobody has looked at the widget.
+@derive(Eq)
+struct Placed {
+    placement: u32
+    state: State
+    frame: Option<str> = .None
+    from_: Option<str> = .None
+    file: Option<str> = .None
+    size: Option<[u32; 2]> = .None
+    body: Option<str> = .None
+    reason: Option<str> = .None
+    card: Option<bool> = .None
+    hour: Option<i32> = .None
+    country: Option<str> = .None
+}
+@derive(Eq)
+struct Done { job: u64, country: Option<str> = .None, widgets: Vec<Named> = [], files: Vec<Placed> = [], error: Option<str> = .None, seconds: f64 = 0.0 }
+
+/// A job at work, phase after phase. `failed`: why its states could not be pictured.
+struct Held { job: u64, told: Option<Pictured> = .None, failed: Vec<(State, str)> = [], seconds: f64 = 0.0 }
+/// Takes in what a phase brought.
+fn Held.take(mut held: Held, states: [State], move told: Option<Pictured>, error: Option<str>) {
+    if error is .Some(why) { for state in states { if !held.failed.any({ own => own.0 == state }) { held.failed.push((state, why.clone())) } } }
+    let .Some(next) = move told else { return }
+    let .Some(own) = std.mem.replace(mut held.told, .None) else {
+        held.told = .Some(next)
+        return
+    }
+    for picture in next.files { own.files.push(picture.clone()) }
+    if own.widgets.is_empty() { own.widgets = next.widgets.clone() }
+    if own.country is .None { own.country = next.country.clone() }
+    held.told = .Some(own)
+}
+/// All reasons, each once.
+priv fn Held.error(held: Held) -> Option<str> {
+    let reasons: Vec<str> = []
+    for own in held.failed { if !reasons.contains(own.1) { reasons.push(own.1.clone()) } }
+    if reasons.is_empty() { .None } else { .Some(std.text.join(reasons, "; ")) }
+}
+priv const NOT_THERE: str = "it wasn't on the page in its session"
+/// What a job owed, picture by picture: those that are there, and why the others aren't. Behind them what came besides, such as the further views of a widget that shows several.
+fn Held.settled(held: Held, jobs: [Job], pages: [PageInfo], views: [View]) -> Done {
+    let job: view Job = jobs[held.job]
+    let page: view PageInfo = pages[job.page]
+    let told = held.told.clone() ?? Pictured { country: .None, widgets: [], files: [] }
+    let naming = Naming { page: page.id.clone(), known: page.widgets.clone(), seen: told.widgets.clone(), label: views[job.view].label.clone(), scheme: job.plan.scheme }
+    let is_used: Vec<bool> = Vec.filled(told.files.len(), false)
+    let files: Vec<Placed> = []
+    let placements: Vec<u32> = if job.plan.placements.is_empty() { [widget.placement for widget in page.widgets] } else { job.plan.placements.clone() }
+    for placement in placements {
+        for state in job.plan.states {
+            for frame in state.frames(job.plan.hovers) {
+                if told.files.find_index({ own => own.placement == placement && own.state == state && own.frame == frame }) is .Some(at) {
+                    is_used[at] = true
+                    files.push(naming.placed(told.files[at]))
+                    continue
+                }
+                let why = held.failed.find_index({ own => own.0 == state })
+                files.push(Placed { placement, state, frame: frame.clone(), reason: .Some(if why is .Some(at) { held.failed[at].1.clone() } else { NOT_THERE }) })
+            }
+        }
+    }
+    let besides: Vec<u64> = [at for at in 0..told.files.len() if !is_used[at]]
+    besides.sort_by_key { at => told.files[at].order() }
+    for at in besides { files.push(naming.placed(told.files[at])) }
+    Done { job: held.job, country: told.country.clone(), widgets: told.widgets.clone(), files, error: held.error(), seconds: held.seconds }
+}
+priv fn Picture.order(picture: Picture) -> (u32, u64, str) { (picture.placement, picture.state.place(), picture.frame.clone() ?? "") }
+
+/// What the files of a job are called after. `known`: the widgets that the page usually has; `seen`: those that the session had.
+priv struct Naming { page: str, known: Vec<Named>, seen: Vec<Named>, label: Option<str>, scheme: Scheme }
+priv fn Naming.title(naming: Naming, placement: u32) -> str {
+    if naming.known.find_index({ own => own.placement == placement }) is .Some(at) { return naming.known[at].title.clone() }
+    if naming.seen.find_index({ own => own.placement == placement }) is .Some(at) { return naming.seen[at].title.clone() }
+    "widget"
+}
+priv fn Naming.placed(naming: Naming, picture: Picture) -> Placed {
+    let file = "${folder_name(naming.page, picture.placement, naming.title(picture.placement))}/${file_name(picture.state, picture.frame, naming.label, naming.scheme)}"
+    let has_file = picture.path.is_some()
+    Placed {
+        placement: picture.placement, state: picture.state, frame: picture.frame.clone(), from_: picture.path.clone(), file: if has_file { .Some(file) } else { .None }, size: if has_file { picture.size } else { .None }
+        body: .Some(picture.body.clone()), reason: picture.reason.clone(), card: picture.card, hour: picture.hour, country: picture.country.clone()
+    }
+}

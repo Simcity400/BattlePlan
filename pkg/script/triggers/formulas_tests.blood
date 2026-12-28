@@ -1,0 +1,135 @@
+/// Formulas and reasons that no script of the game told apart from a slightly wrong one when they were compared with the Rust app: a case for each.
+namespace script.triggers
+
+/// Runs with an evaluator in the made-up game with these rows.
+priv fn within(rows: Rows, facts: Facts, run: (mut Evaluator, Given) -> str) -> str {
+    let world = World.of(rows.clone())
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let e = Evaluator.new()
+    run(mut e, Given { world, facts, words, battle: .None, code })
+}
+/// Hans (77) serves Germany, which has a seed of 7, and commands as 5.
+priv fn led_rows() -> Rows {
+    let rows = sample_rows()
+    let hans: record.tables.domains.intelligence.CharacterRow = blank(0, 77)
+    hans.country = 11
+    hans.name_token_id = token_called("Hans").to_i32()
+    rows.characters.push(hans)
+    let seeds: record.tables.domains.politics.ScriptVariablesRow = blank(1, 11)
+    seeds.seed = .Value(.Some(7))
+    rows.script_variables.push(seeds)
+    let leader: record.tables.domains.intelligence.UnitLeaderRow = blank(5, 1)
+    leader.character_id = 77
+    leader.owner = 11
+    rows.unit_leaders.push(leader)
+    rows
+}
+
+test "random numbers begin with the seed of the scope's store, 13 times its own number and 17 times that of FROM" {
+    assert within(led_rows(), sample_facts(), { mut e, given =>
+        let told: Vec<str> = []
+        for before in [Option<Scope>.None, .Some(.Country(ENG)), .Some(.State(3))] {
+            let _ = e.evaluate(given, sample_items("always = yes"), Scopes { r#from: before, ..Scopes.of(.Country(GER)) })
+            told.push(match e.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "nothing" })
+        }
+        std.text.join(told, " ")
+    }) == "${7u32 + 31 * 13 + 31 * 17} ${7u32 + 31 * 13 + 62 * 17} ${7u32 + 31 * 13 + 3 * 59 * 17}"
+}
+
+test "a character who names himself keeps what his scope carried" {
+    let hans = content.script.scopes.Scope.Character("Hans")
+    let own = Scopes.of(.Character(77))
+    assert !own.entered(hans, .Character(77)).bare && own.entered(hans, .Character(78)).bare && own.entered(.Country("GER"), .Country(GER)).bare
+}
+
+test "a trigger in the wrong scope is only unknown where a commander's scope came before" {
+    let commander = Scope.Leader((5u64 << 32) | 1)
+    let asked: Vec<str> = []
+    for scopes in [
+        Scopes.of(.State(1)), Scopes { root: commander, ..Scopes.of(.State(1)) }, Scopes { root: .CountryLeader { country: GER, leader: 1 }, ..Scopes.of(.State(1)) }
+        Scopes { prev: .Some(commander), ..Scopes.of(.State(1)) }, Scopes { root: commander, bare: true, ..Scopes.of(.State(1)) }
+    ] { asked.push(within(led_rows(), sample_facts(), { mut e, given => answer(e.evaluate(given, sample_items("has_trait = first_trait"), scopes)) })) }
+    let left = "trigger has_trait in a scope entered from a unit leader's is not reproduced"
+    assert std.text.join(asked, "; ") == "no; $left; $left; $left; no"
+}
+
+test "a variable of a number that is not whole has its fraction in its name" {
+    assert key_at(150_000) == "x1_50000" && key_at(200_000) == "x2" && key_at(-150_000) == "x${(-1i32).to_u32()}_${(-50_000i32).to_u32()}"
+}
+/// The name that `x@y` has while y is this number.
+priv fn key_at(y: i64) -> str {
+    within(led_rows(), sample_facts(), { mut e, given =>
+        let ger = Scopes.of(.Country(GER))
+        e.begin_description(given, ger)
+        e.store_temp(std.bytes.of_str("y"), y)
+        match (try e.temp_destination(given, [], "var", "x@var:y", ger, .None)) { .Ok(key) => lossy(key), .Err(why) => why.message.clone() }
+    })
+}
+
+test "how long an invasion has to be prepared" {
+    let row: record.tables.domains.land.InvasionPreparationRow = record.rows.Row.blank(below(1, 1))
+    row.country_term = 10_000
+    row.relation_term = .Some(5_000)
+    row.leader_applies = 1
+    row.leader_term = .Some(-20_000)
+    row.days_term = 50_000
+    // 95 percent of 10.5 days, and 110 percent with the bonus: only whole days count.
+    assert required_invasion_hours(row, 10) == 9 * 24
+    row.relation_bonus = .Some(15_000)
+    assert required_invasion_hours(row, 10) == 11 * 24
+    row.leader_applies = 0
+    assert required_invasion_hours(row, 10) == 13 * 24
+}
+
+test "giving up: the offset of the highest limit, and a country without cores" {
+    let row: record.tables.domains.politics.CapitulationRow = blank(0, 11)
+    let country: record.tables.domains.wars.CountryGameScoreInputRow = blank(0, 11)
+    country.land_count = .Some(7)
+    let limits = SurrenderLimits { base: 80_000, minimum: 20_000, reduction: 30_000, no_cores: 50_000 }
+    row.cached_total_core_weight = .Value(.Some(100))
+    row.cached_held_core_weight = .Value(.Some(60))
+    row.cached_total_territory_weight = .Value(.Some(100))
+    row.cached_held_territory_weight = .Value(.Some(90))
+    row.surrender_limit_modifier = .Value(.Some(0))
+    row.forced_surrender_limit_modifier = .Value(.Some(0))
+    row.max_surrender_limit_offset = .Value(.Some(40_000))
+    row.selected_collaboration = .Value(.Some(0))
+    // 40 percent are lost, and the limit is 60 instead of 80.
+    assert (surrender(row, country, limits) ?? -1) == 66_666
+    row.max_surrender_limit_offset = .Value(.Some(0))
+    row.cached_total_core_weight = .Value(.Some(0))
+    // 10 percent of the land are lost, and half the limit is left.
+    assert (surrender(row, country, limits) ?? -1) == 25_000
+}
+
+test "a saved target that is a country gives it to every reader" {
+    let row: record.tables.domains.politics.GlobalSavedEventTargetRow = blank(0, 1)
+    row.name = std.bytes.of_str("friend")
+    row.country = 1
+    for reader in [Reader.CountrySelector, .Context, .Variable, .Text] { assert read_saved(row, reader) == .Country(1) }
+    row.state = 4
+    assert read_saved(row, .CountrySelector) == .Country(1) && read_saved(row, .Text) == .State(4)
+}
+
+test "a trait that a role holds with another definition than the content gives its name" {
+    let traits = content.military.leader_traits.LeaderTraits.default()
+    let row: record.tables.domains.intelligence.CharacterRoleTraitRow = record.rows.Row.blank(below(77, 0))
+    row.tokens = [111, 112]
+    row.definitions = [4, 9]
+    let rows = [row]
+    let notes = Notes.new()
+    assert holds_leader_trait(mut notes, rows, .All, traits, "first_trait", 4, .Some(111)) ?? false
+    assert !(holds_leader_trait(mut notes, rows, .All, traits, "first_trait", 5, .Some(113)) ?? true)
+    assert (try holds_leader_trait(mut notes, rows, .All, traits, "first_trait", 5, .Some(111))) is .Err(why) && why.message.contains("holds trait first_trait's token as definition 4, which the content's country-leader traits do not give that name")
+}
+
+test "a count that wraps leaves the answer open" {
+    let rows = sample_rows()
+    rows.country_counter_inputs[0].owned_states = .Value(.Some([1, 2]))
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let ger = Scope.Country(GER)
+    assert asked_of(world, facts, "any_owned_state = { count = -5 lost_rule = yes }", ger) == "yes"
+    assert asked_of(world, facts, "any_owned_state = { count = -2147483648 lost_rule = yes }", ger) == "scripted trigger lost_rule: its file ends early"
+}

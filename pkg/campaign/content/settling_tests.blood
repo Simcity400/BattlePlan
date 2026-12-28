@@ -1,0 +1,280 @@
+/// What nobody waits for comes behind the parts of a page.
+namespace campaign.content
+
+/// Whether the cache folder has the words of the installed program, which are searched for once.
+priv fn has_words(root: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.list("$root/cache/layers") ?? []).any({ one => one.name.starts_with("words-") }) }
+
+/// An installed game without mods, and what a recording of it names.
+priv fn recorded_game(root: str) -> (record.identity.Identity, Vec<u8>) needs { Reading } fails { content.Failure, std.sys.IoError } {
+    put("$root/game/hoi4.exe", "exe")?
+    put("$root/game/common/ideas/a.txt", "ideas = { }")?
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let options = content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None }
+    let (mount, found) = content.layers.gather(options)?
+    let nobody = record.identity.Roster { dlc: [], mods: [] }
+    let identity = record.identity.Identity {
+        game_version: "1", exe_hash: std.crypto.sha256("exe"), exe_size: 3, vanilla_hash: found.vanilla_hash, dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "1", collector_hash: [0; 32]
+        verification: .Verified { launcher: nobody.clone(), memory: nobody }
+    }
+    let written = try content.layers.write_pack(mount, mounted_as(identity), found.language, found.withheld, .Err("no tables"), "no equipment")
+    let _ = mount.close()
+    let bytes = written?
+    (identity, bytes)
+}
+
+test "a price and a Lua rule need the campaign's definitions even on the first opening" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-historical-prices")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let decisions = "$root/game/common/decisions/prices.txt"
+        let rules = "$root/game/common/defines/rules.lua"
+        let original = "choices = { fee = { cost = 25 } free = { cost = 0 } }"
+        put("$root/game/common/decisions/categories/choices.txt", "choices = { }")?
+        put(decisions, original)?
+        put(rules, "NDefines = { Group = { rate = 2, cap = 3 } }")?
+        let (identity, bytes) = recorded_game(root)?
+        let stop = content.layers.Stop.new()
+        for step in ["pending", "before", "unseen", "indexed", "restored"] {
+            if step == "unseen" {
+                put(decisions, original.replace("25", "321"))?
+                put(rules, "NDefines = { Group = { rate = 26, cap = 3 } }")?
+            }
+            if step == "restored" {
+                put(decisions, original)?
+                put(rules, "NDefines = { Group = { rate = 2, cap = 3 } }")?
+            }
+            let memory = content.layers.Memory.new()
+            let places = content.layers.ResolveOptions {
+                game_dir: "$root/game", user_dir: "$root/user", compares_later: step == "pending"
+                cache_dir: if step == "unseen" { "$root/empty" } else { "$root/cache" }
+            }
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            defer files.close()
+            files.mounts[0].words = content.script.sample_words()
+            let grounds = files.grounds.with { held => held.clone() }
+            grounds.words = content.script.sample_words()
+            let before = std.mem.replace(mut files.grounds, std.sync.Shared.new(grounds))
+            before.release()
+            let own = Content.nothing(files)
+            defer own.close()
+            own.read(files, [.Decisions, .Defines], stop)?
+            let fee = try own.decision("fee")
+            let rate = try own.define_fixed5("Group", "rate")
+            if step is "before" | "restored" {
+                if fee is .Err(why) { std.r#test.fail_msg("$step: ${why.why}") }
+                assert fee is .Ok(.Some(offer)) && offer.cost is .Some(cost) && "$cost" == "25"
+                assert rate is .Ok(200000)
+            } else {
+                assert fee is .Err(why) && why.why.contains("withheld")
+                assert rate is .Err(why) && why.why.contains("withheld")
+            }
+            if step == "indexed" {
+                assert fee is .Err(why) && why.why.contains("prices.txt")
+                assert own.decision("free")? is .Some(_) && own.define_fixed5("Group", "cap")? == 300000
+            }
+            if step == "pending" {
+                assert !files.is_compared()
+                while files.settle(stop)? {}
+            }
+        }
+    }
+}
+
+test "all parts of a page are there before anything is kept, searched for or compared" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settling")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        for is_first in [true, false] {
+            let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            let own = Content.nothing(files)
+            let read = try own.read(files, ORDER, stop)
+            // The last part is read, as a page has it that asks for all of them, and nobody has waited for the rest.
+            let (is_whole, knew, waits, why) = (own.next() is .None, has_words(root), files.awaits_comparison(), files.lacking())
+            let doubted = files.mounts[0].names_told()
+            let is_found = files.finding() is .Some(_)
+            let (settled, turns): (Result<(), content.Failure>, u64) = (.Ok(()), 0)
+            let more = true
+            while more && turns < 99 {
+                turns += 1
+                match (try files.settle(stop)) {
+                    .Ok(is_more) => more = is_more
+                    .Err(failure) => {
+                        settled = .Err(failure.clone())
+                        more = false
+                    }
+                }
+            }
+            let (knows, still_waits, lacks, refused) = (has_words(root), files.awaits_comparison(), files.lacking(), files.refusal())
+            let doubts = files.mounts[0].names_told()
+            let is_found_then = files.finding() is .Some(_)
+            own.close()
+            files.close()
+            assert read is .Ok(_) && settled is .Ok(_) && refused is .None
+            assert is_whole && knew == !is_first && waits == is_first && (why is .Some(_)) == is_first
+            // Behind the first one: the words, the pieces, two for the comparison, and the names of texts, scripts and rules, each made and then written.
+            assert knows && !still_waits && lacks is .None && turns == (if is_first { 11 } else { 3 })
+            assert is_found == !is_first && is_found_then
+            // Names that nobody has compared yet are shown with a word about it, and for no longer than that.
+            assert doubted == (if is_first { .Some("Names come from today's game files") } else { .None }) && doubts is .None
+        }
+    }
+}
+
+/// Settles to the end, and says whether it was refused and whether that was because of other files.
+priv fn settled_whole(files: Files, stop: content.layers.Stop) -> (bool, bool) needs { Reading } {
+    for _ in 0..99 {
+        let more = try files.settle(stop)
+        if more is .Err(_) { return (true, files.have_turned_out_other()) }
+        if more is .Ok(false) { break }
+    }
+    (false, files.have_turned_out_other())
+}
+test "files whose names may not be told are compared all the same, for the map draws from them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settling-withheld")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let files = Files.mounted(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?, identity, .Some("withheld"), places, stop, mut memory)
+        let (why, is_early) = (files.refusal(), files.finding() is .Some(_))
+        let (is_refused, _) = settled_whole(files, stop)
+        let is_found = files.finding() is .Some(_)
+        files.close()
+        assert why == .Some("withheld") && !is_early && !is_refused && is_found
+    }
+}
+test "installed files that turn out to be others are said to be, for the map that has read them without comparing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settling-other")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes) = recorded_game(root)?
+        // What the campaign was named by is remembered when it is opened before the game changes.
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let late = content.layers.ResolveOptions { cache_dir: "$root/late", recorder_dir: "$root/cache", ..places.clone() }
+        let told: Vec<(bool, bool, bool, Option<str>)> = []
+        let memory = content.layers.Memory.new()
+        for turn in 0..3u64 {
+            if turn == 1 {
+                put("$root/game/common/ideas/a.txt", "ideas = { new = { } }")?
+                for one in std.sys.Fs.list("$root/cache")? { if one.name.starts_with("content-hashes") { std.sys.Fs.remove("$root/cache/${one.name}")? } }
+            }
+            let stop = content.layers.Stop.new()
+            let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, if turn == 0 { places } else { late }, stop, mut memory)
+            let waits = files.awaits_comparison()
+            let (is_refused, is_other) = settled_whole(files, stop)
+            told.push((waits, is_refused, is_other, files.mounts[0].names_told()))
+            // As the keeper does before it opens them anew.
+            if turn == 1 { memory.learn(files.mounts[0]) }
+            files.close()
+        }
+        assert told[0].0 && !told[0].1 && !told[0].2
+        assert told[1].0 && told[1].1 && told[1].2
+        // Whoever reads them anew compares first and withholds what the campaign had otherwise.
+        assert !told[2].0 && !told[2].1 && !told[2].2 && told[2].3 is .Some(why) && why.starts_with("Changed or missing definitions and texts are withheld")
+    }
+}
+test "withheld files that turn out to be others are compared once and not at every opening, also where nothing can be kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settling-unkept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let (stop, first) = (content.layers.Stop.new(), content.layers.Memory.new())
+        // The names of then are remembered, and then the game changes.
+        let known = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stop, mut first)
+        let _ = settled_whole(known, stop)
+        known.close()
+        put("$root/game/common/ideas/a.txt", "ideas = { new = { } }")?
+        for one in std.sys.Fs.list("$root/cache")? { if one.name.starts_with("content-hashes") { std.sys.Fs.remove("$root/cache/${one.name}")? } }
+        // A folder below a file can't be made, so nothing is kept from one opening to the next but what the memory holds.
+        put("$root/taken", "a file")?
+        let nowhere = content.layers.ResolveOptions { cache_dir: "$root/taken/cache", recorder_dir: "$root/cache", ..places.clone() }
+        let memory = content.layers.Memory.new()
+        let ended: Vec<bool> = []
+        for _ in 0..4 {
+            let files = Files.mounted(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?, identity, .Some("withheld"), nowhere, stop, mut memory)
+            let (is_refused, _) = settled_whole(files, stop)
+            files.teach(mut memory)
+            files.close()
+            ended.push(is_refused)
+        }
+        assert ended == [true, false, false, false]
+    }
+}
+
+priv layer LockedDefinesArchive: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .Read && path.ends_with("tweakergui_assets.zip") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+priv fn stored_zip(entries: [(str, str)]) -> Vec<u8> {
+    let (out, central) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for (name, body) in entries {
+        let (offset, name_bytes, body_bytes) = (out.len().to_u32(), std.bytes.of_str(name), std.bytes.of_str(body))
+        let (size, name_len) = (body_bytes.len().to_u32(), name_bytes.len().to_u16())
+        out.push_u32_le(0x04034b50u32); out.push_u16_le(20); out.push_u16_le(0); out.push_u16_le(0); out.push_u32_le(0); out.push_u32_le(0)
+        out.push_u32_le(size); out.push_u32_le(size); out.push_u16_le(name_len); out.push_u16_le(0)
+        out.push_bytes(name_bytes); out.push_bytes(body_bytes)
+        central.push_u32_le(0x02014b50u32); central.push_u16_le(3 << 8 | 20); central.push_u16_le(20); central.push_u16_le(0); central.push_u16_le(0)
+        central.push_u32_le(0); central.push_u32_le(0); central.push_u32_le(size); central.push_u32_le(size)
+        central.push_u16_le(name_len); central.push_u16_le(0); central.push_u16_le(0); central.push_u16_le(0); central.push_u16_le(0); central.push_u32_le(0); central.push_u32_le(offset)
+        central.push_bytes(name_bytes)
+    }
+    let (cd_offset, cd_size) = (out.len().to_u32(), central.len().to_u32())
+    out.push_bytes(central)
+    out.push_u32_le(0x06054b50u32); out.push_u16_le(0); out.push_u16_le(0)
+    out.push_u16_le(entries.len().to_u16()); out.push_u16_le(entries.len().to_u16())
+    out.push_u32_le(cd_size); out.push_u32_le(cd_offset); out.push_u16_le(0)
+    out.into_vec()
+}
+
+test "an unreadable defines file degrades without failing as changed or caching partial results" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-locked-defines")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$root/game")?
+        std.sys.Fs.write("$root/game/tweakergui_assets.zip", stored_zip([("common/defines/00_defines.lua", "NDefines = { NCountry = { BASE_STABILITY_PARTY_POPULARITY_FACTOR = 0.17 } }\n")]))?
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stop, mut memory)
+        let own = Content.nothing(files)
+        // A command answers with what it has; the app, which stays open, is refused and asks again.
+        own.is_sparing = true
+        let locked = provide { LockedDefinesArchive } { try own.read(files, [.Defines], stop) }
+        let staying = Content.nothing(files)
+        let is_asked_again = (try staying.read(files, [.Defines], stop)) is .Err(_)
+        staying.close()
+        let defines_degraded = (try own.with_defines({ _ => .Ok(true) })) is .Err(_)
+        let (unsound, changed) = (files.mounts[0].is_unsound(), files.mounts[0].has_changed())
+        own.close()
+        files.close()
+        assert locked is .Ok(_) && defines_degraded && unsound && !changed && is_asked_again
+        // Once the file is released, a fresh read sees the real defines cleanly.
+        let again_len = bytes.len()
+        let again_files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes), again_len)?), identity, places, stop, mut memory)
+        let again = Content.nothing(again_files)
+        let read_after = try again.read(again_files, [.Defines], stop)
+        let defines_ok = (try again.with_defines({ _ => .Ok(true) })) is .Ok(true)
+        let (after_unsound, after_changed) = (again_files.mounts[0].is_unsound(), again_files.mounts[0].has_changed())
+        again.close()
+        again_files.close()
+        assert read_after is .Ok(_) && defines_ok && !after_unsound && !after_changed
+    }
+}

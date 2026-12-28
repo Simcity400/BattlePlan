@@ -1,0 +1,75 @@
+/// The table `OperationCompletions`: what ended since the hour before. Nobody reads the game for it; a hook copies each operation as it ends.
+///
+/// Rust: `operation_outcomes.rs`, whose logs, lanes and rings are the core's events and notes here.
+namespace collector.intel
+
+struct Completions {
+    /// The highest number that a row has.
+    priv last: u64
+    /// The highest event that was heard.
+    priv heard: Option<u64>
+    priv interval: collector.observe.events.interval.Interval
+    priv rows: Vec<record.tables.domains.intelligence.OperationCompletionRow>
+    /// Why the operations of this hour aren't all.
+    priv lost: Option<str>
+    /// The pages of the notes that were read since the last frame was staged.
+    pages: Vec<u64>
+}
+priv const NO_NUMBER: str = "operation completion event sequence exhausted"
+priv const NO_HOOK: str = "operation completion hooks unavailable"
+priv const NOT_FOLLOWED: str = "operation completions were not followed in the game without a break"
+
+fn Completions.new(last: Option<u64>) -> Completions fails { engine.memory.Refused } {
+    let before = last ?? 0
+    if before == std.u64.MAX { fail engine.memory.Refused { why: NO_NUMBER } }
+    Completions { last: before, heard: .None, interval: collector.observe.events.interval.Interval.new(), rows: [], lost: .None, pages: [] }
+}
+/// The next hour says that it wasn't followed without a break, as in Rust: what was heard in a lost one isn't told again. The numbers go on.
+fn Completions.forget(mut completions: Completions) {
+    completions.interval = collector.observe.events.interval.Interval.new()
+    completions.rows.clear()
+    completions.lost = .None
+}
+
+/// Behind the closed gate.
+fn Completions.walk(mut completions: Completions, given: Given, events: [collector.core.Event]) needs { collector.memory.Keeping } {
+    completions.rows.clear()
+    completions.lost = .None
+    if !given.keeps(.OperationCompletions) { return }
+    for event in events {
+        if collector.timing.Hook.of(event.hook) != .OperationCompleted { continue }
+        if completions.heard is .Some(last) { if event.number <= last { continue } }
+        completions.heard = .Some(event.number)
+        let read = completions.hear(event)
+        if read is .Err(refused) && completions.lost.is_none() { completions.lost = .Some(refused.why.clone()) }
+    }
+}
+priv fn Completions.hear(mut completions: Completions, event: collector.core.Event) -> Result<(), engine.memory.Refused> needs { collector.memory.Keeping } {
+    if event.fields[0] & 0xff == COMPLETION_LOST {
+        // The recording has Rust's words and not the hook's, but their page has to be let go like any other.
+        if event.fields[1] != 0 { let _ = collector.observe.events.notes.Written.open(event.fields[1], mut completions.pages) }
+        return .Err(engine.memory.Refused { why: NOT_FOLLOWED })
+    }
+    let note = collector.observe.events.notes.Written.open(event.fields[4], mut completions.pages)
+    let text = try note.text()
+    let .Ok(description) = move text else { return .Err(engine.memory.Refused { why: NOT_FOLLOWED }) }
+    if completions.last == std.u64.MAX { return .Err(engine.memory.Refused { why: NO_NUMBER }) }
+    completions.last += 1
+    completions.rows.push(record.tables.domains.intelligence.OperationCompletionRow {
+        owner: event.fields[2].to_u32(), sequence: completions.last, id: event.fields[1], target: (event.fields[2] >> 32).to_u32(), definition_token: event.fields[3].to_u32()
+        completion_hour: (event.fields[3] >> 32).to_u32().to_i32(), terminal: (event.fields[0] >> 8).to_u8(), bonus: (event.fields[0] >> 16).to_u8(), detected: (event.fields[0] >> 24).to_u8()
+        description_required: description.len(), effect_description: move description, description_error: 0
+    })
+    .Ok(())
+}
+
+/// The gate is open again.
+fn Completions.tell(mut completions: Completions, given: Given, branch: u64) -> collector.projection.Told<record.tables.domains.intelligence.OperationCompletionRow> {
+    if !given.keeps(.OperationCompletions) { return .NotRead }
+    let gap = completions.interval.begin(given.at.world, branch, given.at.hour)
+    let rows = std.mem.take(mut completions.rows)
+    let why: Option<str> = if !given.hooks.operation_outcomes { .Some(NO_HOOK) } else if completions.lost is .Some(reason) { .Some(reason.clone()) } else if gap.is_some() { .Some(NOT_FOLLOWED) } else { .None }
+    if why is .Some(reason) { return collector.projection.whole_missed(.OperationCompletions, given.at.hour, given.at.is_forced, reason) }
+    collector.projection.whole(.Rows(rows.len()), move rows)
+}
+fn Completions.settle(mut completions: Completions) { completions.interval.settled() }

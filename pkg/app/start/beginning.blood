@@ -1,0 +1,138 @@
+/// What the app begins with: read from the disk on a task of its own, while the card and the window open.
+namespace app.start
+
+/// The notice when the file can't be read that holds the folders of both programs.
+pub const SHARED_FOLDERS: str = "shared folders"
+
+/// The four documents, the folders that the recorder shares, the widgets that there are (`Kinds.new`), the look, the letters. A document that can't be read is a notice and never fails a
+/// start. `aside`: from `Places.of`. `exit`: `Closing.exit`, for the folders of an old recorder are taken over here.
+///
+///     let ready = prepare(args, move places, aside, closing.exit(), size, scale, made, prepared)?
+///
+/// 40 to 60 ms; on this computer's own drives only, but for the search for the game's folders, which runs only when the user hasn't chosen them. Fails only when a recording was given on the
+/// command line whose path can't be made out.
+pub fn prepare(args: Args, move places: app.base.Places, aside: settings.choices.Folders, exit: record.settings.Exit, size: window.Size, scale: f32, made: update.Made, prepared: Prepared) -> app.turn.Ready needs { Program, app.base.Drives, publish.games.Native } fails { app.base.NotBegun } {
+    let notices: Vec<settings.machine.Notice> = []
+    let is_shown = !args.is_headless && args.script is .None
+    let session = args.session()
+    let shared = shared_folders(places.shared, exit, mut notices)
+    let sources = settings.files.Sources.new()
+    let saved = sources.open<settings.choices.Settings>(places.documents.settings)
+    let found_user: Option<settings.paths.Path> = .None
+    if saved is .Missing {
+        // The first start: the user is shown which folders are used.
+        let fresh = settings.choices.Settings.new()
+        fresh.review_folders = is_shown
+        saved = .Read(fresh)
+    }
+    if saved.document() is .Some(own) {
+        let settled = own.to_owned()
+        if shared.folders is .Some(folders) {
+            settled.folders.user = folders.user.clone()
+            settled.folders.recordings = folders.recordings.clone()
+        }
+        apply_scheme(mut settled, args.scheme)
+        if !places.is_own_data { found_user = find_missing(mut settled.folders, session, places) }
+        saved = saved.with_document(settled)
+    }
+    app.base.reached("settings")
+    // A damaged settings document must not look like a request to clear the recorder's user folder on the next edit.
+    let shared_fallback: Option<settings.choices.Folders> = if saved.document().is_none() { shared.folders.clone() } else { .None }
+    let used = session.over(if saved.document() is .Some(own) { own.folders.without(aside) } else { (shared_fallback ?? settings.choices.Folders.none()).without(aside) })
+    if used.user is .None && found_user != aside.user { used.user = found_user.clone() }
+    // The note is deleted even when something else is opened: it counts for one start.
+    let again: Option<str> = if args.is_headless { .None } else { take_reopening(places.lasting, made.version) }
+    let launch = args.launch()?
+    let dev = dev_ask(args, launch is .None)
+    if launch is .None && dev.held is .Some(held) { launch = held.launch() }
+    if launch is .None && again is .Some(recording) { launch = .Some(settings.app.Launch.of(settings.paths.Path.of(recording))) }
+
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let shelf = app.dialogs.Shelf.of(kinds, catalogue)
+    app.base.reached("widgets there are")
+    let design = draw.style.Design.built_in()
+    let system = app.pages.SystemLook.read(true, window.system.has_animations())
+    // No font of the computer is read here, unless the theme names one: the first letter that Inter lacks finds its own (an arrow, a Chinese name).
+    let text = glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read()))
+    app.base.reached("letters")
+    let start = settings.app.Start {
+        catalogue: move catalogue
+        pages: sources.open<settings.pages.PagesDocument>(places.documents.layouts)
+        settings: saved
+        shared_fallback
+        notes: sources.open<settings.campaigns.CampaignNotes>(places.documents.notes)
+        simulator: sources.open<settings.simulator.Shelf>(places.documents.simulator)
+        updates_off: updates_off(made, places.lasting)
+        content_ready: used.game is .Some(_) && used.user is .Some(_)
+        launch
+        session
+        set_aside: aside.clone()
+        paths: settings.paths.PathSyntax.here()
+        grid: settings.pages.GridMetrics { row: design.grid.row, gap: design.grid.gap, least: design.grid.least }
+        channel: .Some(channel_at_start(made, places.lasting))
+    }
+    app.turn.Ready.of(move start, move places, move kinds, move shelf, move text, move design, system, app.turn.Beginning { size, scale, version: made.version.clone(), shared, found_user, sources, notices, dev, prepared: prepared.clone() })
+}
+/// Overrides the opened colour scheme when a session host asks for light or dark explicitly.
+fn apply_scheme(mut settings: settings.choices.Settings, scheme: Option<settings.choices.Scheme>) {
+    if scheme is .Some(own) { settings.appearance.scheme = own }
+}
+/// What a developer has asked for. `may_resume`: no recording was given, so the one of the last run is opened again.
+priv fn dev_ask(args: Args, may_resume: bool) -> app.turn.DevAsk needs { std.sys.Fs, std.sys.Stdio } {
+    let ask = app.turn.DevAsk { styles: whole(args.dev_styles), theme: whole(args.dev_theme), session: whole(args.dev_session) }
+    if ask.session is .Some(path) && may_resume {
+        match (try app.turn.DevHeld.read(path)) {
+            .Ok(held) => if held is .Some(own) && own.launch() is .Some(_) { ask.held = held }
+            .Err(refused) => std.sys.Stdio.eprintln("battleplan: ${app.turn.ABOUT_DEV_SESSION}: starting afresh: ${refused.why}")
+        }
+    }
+    ask
+}
+/// One that can't be made whole is taken as it was given, and whoever reads it says so.
+priv fn whole(path: Option<str>) -> Option<str> needs { std.sys.Fs } { if path is .Some(own) { .Some((try resolved(own)).ok() ?? own.clone()) } else { .None } }
+/// The folders that the recorder and the app have in common. One that nobody has chosen for the recordings is the usual one.
+priv fn shared_folders(store: record.settings.FolderStore, exit: record.settings.Exit, mut notices: Vec<settings.machine.Notice>) -> app.turn.SharedNow needs { std.sys.Fs, std.sys.Stdio, sys.places.Native, sys.files.Native } {
+    let stamp = store.stamp()
+    match (try store.read(exit)) {
+        .Ok(read) => {
+            for warning in read.warnings { std.sys.Stdio.eprintln("battleplan: $warning") }
+            let folders = settings.files.shared_folders(read.folders)
+            folders.recordings = .Some(settings.paths.Path.of(store.effective_recordings(read.folders)))
+            app.turn.SharedNow { stamp, folders: .Some(folders) }
+        }
+        .Err(refused) => {
+            notices.push(settings.machine.Notice.fact(SHARED_FOLDERS, "Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. ${refused.why}"))
+            let folders = settings.choices.Folders.none()
+            folders.recordings = .Some(settings.paths.Path.of(store.default_recordings))
+            app.turn.SharedNow { stamp: .None, folders: .Some(folders) }
+        }
+    }
+}
+/// Looks for the game's folder and the player's where none is known, or the game isn't in the chosen one any more. Answers the player's folder when it was found here. One over a network is
+/// not looked at: it may be silent for long, and whoever asks it later has a task for that.
+priv fn find_missing(mut folders: settings.choices.Folders, session: settings.choices.Folders, places: app.base.Places) -> Option<settings.paths.Path> needs { std.sys.Fs, std.sys.Env, sys.files.Native, app.base.Drives, publish.games.Native } {
+    if session.game is .None && folders.game is .Some(own) && !app.base.is_over_network(own.text) && !publish.games.is_game_installed(own.text) { folders.game = .None }
+    let (lacks_game, lacks_user) = (folders.game is .None && session.game is .None, folders.user is .None && session.user is .None)
+    if !lacks_game && !lacks_user { return .None }
+    let found = publish.games.find_folders(.Some(places.config.clone()))
+    if lacks_game { folders.game = if_safe(found.game, places.roots) }
+    if !lacks_user { return .None }
+    if_safe(found.user, places.roots)
+}
+/// Not a folder in which the app keeps its own data.
+priv fn if_safe(folder: Option<str>, roots: [str]) -> Option<settings.paths.Path> needs { std.sys.Fs, sys.files.Native } {
+    let .Some(own) = folder else { return .None }
+    if app.base.holds_own_data(roots, own) is .Some(_) { .None } else { .Some(settings.paths.Path.of(own)) }
+}
+/// Why this installation can't update itself.
+priv fn updates_off(made: update.Made, lasting: str) -> Option<str> needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native } {
+    if made.build(made.source()).disabled() is .Some(why) { return .Some(why) }
+    if (try update.install.Target.current(lasting).package(made)) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+}
+/// The one that somebody has chosen, else that of this build.
+priv fn channel_at_start(made: update.Made, lasting: str) -> settings.choices.Channel needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, sys.errors.Native } {
+    let chosen: Option<update.Channel> = .None
+    match (try update.load_channel(lasting)) { .Ok(held) => chosen = held, .Err(refused) => std.sys.Stdio.eprintln(refused.why) }
+    if (chosen ?? made.build(made.source()).channel()) is .Nightly { .Nightly } else { .Stable }
+}

@@ -1,0 +1,71 @@
+/// Verifies `write_reading_lost` cuts a recording at `through_hour` and marks politics power coverage Unavailable from `cut_hour`.
+namespace parity_t1_made
+
+priv fn write_base_fixture(path: str, through: i32) needs { record.write.Writing } fails { Failed } {
+    let fd = fresh(path)?
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail refused(why) }
+    let done = try {
+        let at = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() }) catch { why => fail refused(why) }
+        let clock = writer.declare(at, record.write.table_of(.Recorded(0), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)])) catch { why => fail refused(why) }
+        let cap = writer.declare(at, record.write.table_of(.Recorded(290), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)])) catch { why => fail refused(why) }
+        let cov = writer.declare(at, record.write.table_of(.Recorded(479), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)])) catch { why => fail refused(why) }
+        for hour in 0..through + 1 {
+            if clock is .State(place) {
+                if hour == 0 {
+                    writer.runs[at].states[place.to_u64()].stand(.Complete)
+                    let _ = writer.runs[at].states[place.to_u64()].born_to_fill(record.file.Key { high: 0, low: 0 }) catch { why => fail refused(why) }
+                }
+                writer.runs[at].states[place.to_u64()].set(0, 0, .Number(hour.to_i64())) catch { why => fail refused(why) }
+            }
+            if cap is .State(place) {
+                if hour == 0 {
+                    writer.runs[at].states[place.to_u64()].stand(.Complete)
+                    let _ = writer.runs[at].states[place.to_u64()].born_to_fill(record.file.Key { high: 0, low: 701 }) catch { why => fail refused(why) }
+                }
+                writer.runs[at].states[place.to_u64()].set(0, 0, .Number(15)) catch { why => fail refused(why) }
+            }
+            if cov is .State(place) {
+                if hour == 0 {
+                    writer.runs[at].states[place.to_u64()].stand(.Complete)
+                    let _ = writer.runs[at].states[place.to_u64()].born_to_fill(record.file.Key { high: 0, low: 701 }) catch { why => fail refused(why) }
+                }
+                writer.runs[at].states[place.to_u64()].set(0, 0, .Number(1)) catch { why => fail refused(why) }
+            }
+            if hour == 0 {
+                for place in [clock, cap, cov] { writer.end_table(at, place, hour) catch { why => fail refused(why) } }
+            }
+            writer.end_hour(at, hour) catch { why => fail refused(why) }
+        }
+        writer.finish_run(0, []) catch { why => fail refused(why) }
+        writer.commit() catch { why => fail refused(why) }
+    }
+    writer.close()
+    (move done)?
+}
+
+test "reading-lost cuts to two days and marks politics power coverage Unavailable from hour 12" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        assert (try write_base_fixture("base.battleplan", 60)).is_ok()
+        assert (try write_reading_lost("base.battleplan", "reading-lost.battleplan", 12, 47)).is_ok()
+        let .Ok(container) = try open("reading-lost.battleplan") else { assert false; return }
+        defer container.close()
+        assert container.runs.len() == 1
+        let .Ok(run) = try container.read_run(container.runs[0]) else { assert false; return }
+        assert run.directory.first == 0 && run.directory.through == 47
+        let (saw_clock, saw_cap, saw_cov) = (false, false, false)
+        for table in run.directory.tables {
+            let name = container.root.table_name(table.table)
+            if name == "Clock" {
+                saw_clock = true
+                assert table.standings.len() == 1 && table.standings[0].standing == .Complete
+            } else if name == "PoliticsCaptureCoverage" {
+                saw_cap = true
+                assert table.standings.len() == 2 && table.standings[0].from == 0 && table.standings[0].standing == .Complete && table.standings[1].from == 12 && table.standings[1].standing is .Unavailable { .. }
+            } else if name == "PowerSpendCoverage" {
+                saw_cov = true
+                assert table.standings.len() == 2 && table.standings[0].from == 0 && table.standings[0].standing == .Complete && table.standings[1].from == 12 && table.standings[1].standing is .Unavailable { .. }
+            }
+        }
+        assert saw_clock && saw_cap && saw_cov
+    }
+}

@@ -1,0 +1,147 @@
+/// For the theme editor: which marks of the widgets use a colour, and which colour is under the pointer. Asked only while it inspects.
+namespace dash.page
+
+/// The marks of a widget with the colours they are drawn in, by the keys they have in its sheet; nothing for one out of sight.
+pub fn Page.painted(page: Page, at: u64) -> Vec<draw.marks.Painted> {
+    if page.is_blank() || at >= page.listed.len() || page.leaves[page.at].tiles[at].is_hidden { return [] }
+    page.leaves[page.at].tiles[at].bodies.own().kept.sheet.painted()
+}
+/// Where such a mark shows in the window, cut to its widget, and how round its corners are.
+pub fn Page.painted_bounds(page: Page, at: u64, key: draw.marks.Key) -> Option<(draw.marks.Rect, f32)> needs { sys.maths.C } {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    if tile.is_hidden { return .None }
+    let (rect, radius) = tile.bodies.own().kept.sheet.painted_bounds(key)?
+    let place = rect.moved(tile.spot.x0, tile.spot.y0)
+    if place.clipped(.Some(tile.spot)).is_empty() { .None } else { .Some((place, radius)) }
+}
+/// The marks of a widget that look different with another look: `probe` is the look of the page with the asked colours changed
+/// (`Tokens.probing`), `design` the design it was made of. Builds the widget once more in the other look and then again in its own, so that it
+/// stays as it is: as dear as two first builds, so the editor keeps the answer until the page or the question changes. `live`: the look
+/// of the page.
+pub fn Page.probed(mut page: Page, at: u64, probe: widget.core.Cx, live: widget.core.Cx, design: draw.style.Design) -> Vec<draw.marks.Key> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() || at >= page.listed.len() { return [] }
+    let own = page.at
+    if page.leaves[own].tiles[at].is_hidden { return [] }
+    let alt = if probe.look == live.look { widget.core.Cx { look: live.look ^ 1, ..probe } } else { probe }
+    let before = page.painted(at)
+    page.leaves[own].tiles[at].draw_as(alt, design)
+    let after = page.painted(at)
+    page.leaves[own].tiles[at].draw_as(live, design)
+    draw.marks.repainted(before, after)
+}
+priv fn Tile.draw_as(mut tile: Tile, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    tile.tell(cx)
+    tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
+}
+
+/// What was counted of a widget. `asked`: how often its questions had to be put to the recording, because the answers it had did not hold for the
+/// hour or the options; 0 for one that is out of sight, nothing for one whose campaign is not open. `changed`: how often its sheet became another
+/// one. `next`: the hour whose picture lies ready; nothing while time stands or goes faster than the frames, and where that hour shows the same.
+/// `source`: what it reads, in words; widgets that share their answers have the same. `counted`: what the page says under it.
+@derive(Eq)
+pub struct ReadCounts { pub asked: Option<u64> = .None, pub changed: u64 = 0, pub next: Option<i32> = .None, pub source: Option<str> = .None, pub counted: Option<str> = .None }
+/// What a widget has instead of its picture and what it waits for, for reports.
+pub fn Page.waits_for(page: Page, at: u64) -> str {
+    if page.is_blank() || at >= page.leaves[page.at].tiles.len() { return "" }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    let asked: Vec<str> = []
+    for field in page.leaves[page.at].fields { if tile.role == .Some(field.role) { for one in field.board.waits_for(tile.key()) { asked.push(one.clone()) } } }
+    let body = if tile.given.body is .Held { .. } { "held" } else if tile.given.body is .UpdatingAnalytics { .. } { "analytics" } else { "loading" }
+    "$body, ${if tile.is_asking { "asking" } else { "not asking" }}, ${if tile.absent is .Some(_) { "something else stands there" } else { "nothing else" }}: ${std.text.join(asked, ", ")}"
+}
+/// For reports: the widget whose sheet took longest to lay out in the last turn, and how long, in nanoseconds.
+pub fn Page.dearest(page: Page) -> (str, u64) {
+    let most: (str, u64) = ("", 0)
+    if page.is_blank() { return most }
+    for tile in page.leaves[page.at].tiles { if tile.last > most.1 { most = (tile.head.title.clone(), tile.last) } }
+    most
+}
+/// For reports, after `build`. `at`: a place in `Page.widgets`.
+pub fn Page.read_counts(page: Page, at: u64) -> ReadCounts {
+    if page.is_blank() || at >= page.leaves[page.at].tiles.len() { return ReadCounts {} }
+    let leaf: view Leaf = page.leaves[page.at]
+    let tile: view Tile = leaf.tiles[at]
+    let counts = ReadCounts { changed: tile.changed, counted: if tile.given.counted is .Some(phrases) { .Some(widget.core.phrases_text(phrases)) } else { .None } }
+    for of in 0..leaf.fields.len() {
+        if !leaf.fields[of].is_open || tile.role != .Some(leaf.fields[of].role) { continue }
+        let board: view campaign.open.Board = leaf.fields[of].board
+        let shown: view campaign.open.Shown = board.shown(tile.key())
+        counts.asked = .Some(board.asked(tile.key()))
+        if !tile.is_hidden && !tile.is_next_same && shown.next == tile.next_hour { counts.next = shown.next }
+        let source = tile.questions.text()
+        if tile.is_asking && !source.is_empty() { counts.source = .Some(source) }
+    }
+    counts
+}
+/// Which countries a widget's header says it shows, also before there is a picture: `Top 10`, `Ireland`. Nothing for one that has no such choice.
+pub fn Page.country_label(page: Page, at: u64) -> Option<str> {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    if page.leaves[page.at].tiles[at].given.frame.country is .Some(chip) { .Some(chip.label.clone()) } else { .None }
+}
+/// Whether this widget has resolved options on its tile (kept in sync across both `Page.read` and `Page.played`).
+pub fn Page.has_effective(page: Page, at: u64) -> bool { !page.is_blank() && at < page.listed.len() && page.leaves[page.at].tiles[at].options is .Some(_) }
+/// One resolved option of this widget as last answered for its tile, read from `tile.options`.
+pub fn Page.effective_option(page: Page, kinds: dash.kinds.Kinds, at: u64, name: str) -> Option<settings.widgets.OptionValue> {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    let .Some(options) = lent(tile.options) else { return .None }
+    if options.value(name) is .Some(held) { return .Some(held) }
+    if name == views.shared.HIGHLIGHT {
+        if tile.view is .Some(view_at) && kinds.sheet(view_at).looks().any({ own => own.name == views.shared.HIGHLIGHT }) { return .Some(.Toggle(options.look.emphasis)) }
+    }
+    .None
+}
+/// One dataset source asked by a widget on the page, with its country row narrowing (e.g. `GER#`) when narrowed to a single country.
+@derive(Eq)
+pub struct SourceAsked { pub instance: str, pub rows: Option<str> = .None }
+priv fn dataset_instance(dataset: facts.all.Dataset) -> str {
+    let own = dataset.descriptor()
+    if own.choices.is_empty() { own.name.clone() } else { "${own.name}?${own.choices}" }
+}
+priv fn rows_of_which(which: facts.kit.Which, followed: Option<str>) -> Option<str> {
+    if which is .Of(_) { if followed is .Some(tag) { return .Some("$tag#") } }
+    .None
+}
+/// All distinct dataset sources currently asked by widgets on the shown page.
+pub fn Page.sources(page: Page) -> Vec<SourceAsked> {
+    let out: Vec<SourceAsked> = []
+    if page.is_blank() { return out }
+    for tile in page.leaves[page.at].tiles {
+        if !tile.is_asking { continue }
+        let followed = tile.followed()
+        for own in tile.questions.rows {
+            let item = SourceAsked { instance: dataset_instance(own.dataset), rows: rows_of_which(own.which, followed.clone()) }
+            if !out.contains(item) { out.push(item) }
+        }
+        for own in tile.questions.lines {
+            let item = SourceAsked { instance: dataset_instance(own.dataset), rows: rows_of_which(own.which, followed.clone()) }
+            if !out.contains(item) { out.push(item) }
+        }
+        for own in tile.questions.pages {
+            let item = SourceAsked { instance: dataset_instance(own.dataset), rows: .None }
+            if !out.contains(item) { out.push(item) }
+        }
+        for own in tile.questions.spans {
+            let item = SourceAsked { instance: dataset_instance(own.dataset), rows: .None }
+            if !out.contains(item) { out.push(item) }
+        }
+    }
+    out
+}
+/// How often the page was arranged anew, a widget moved, and another campaign or a page without a widget of the one before was shown, since the window came. For tests and scripts, as the Rust app
+/// counts them.
+@derive(Copy, Eq)
+pub struct PageCounts { pub arranged: u64 = 0, pub placed: u64 = 0, pub generation: u64 = 0 }
+pub fn Page.counts(page: Page) -> PageCounts { page.counted }
+/// What the last turn asked of all campaigns of the page, and how many answers were new.
+pub fn Page.turned(page: Page) -> (u64, u64) {
+    let (asked, made): (u64, u64) = (0, 0)
+    if page.is_blank() { return (asked, made) }
+    for field in page.leaves[page.at].fields {
+        if !field.is_open { continue }
+        asked += field.did.asked
+        made += field.did.made
+    }
+    (asked, made)
+}

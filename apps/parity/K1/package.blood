@@ -1,0 +1,16 @@
+/// Our side of the comparison of unit K1: what the collector's readers copy, keep and tell, beside the Rust collector's own code.
+Package {
+    name: "parity_k1"
+    entry: "parity_k1.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    // `Marking` stands on C, so whoever provides it needs this.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

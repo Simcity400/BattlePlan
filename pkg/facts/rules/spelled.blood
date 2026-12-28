@@ -1,0 +1,105 @@
+/// Small things written as one text and read back: what a row keeps as an id, or a finding as bytes, to be named by later. Things that are
+/// equal are written alike. A number ends with a blank, a text begins with its length, something that may be missing with `-` or `+`.
+namespace facts.rules
+
+const NOT_WRITTEN_SO: str = "This is not one of the app's own written things"
+
+pub fn put_number(mut out: str, number: u64) { out.push("$number ") }
+pub fn put_text(mut out: str, text: str) {
+    out.push("${text.len()}:")
+    out.push(text)
+}
+/// Bytes that need not be a text, in two letters each.
+pub fn put_bytes(mut out: str, bytes: [u8]) {
+    let hex = std.bytes.Bytes.new()
+    for byte in bytes { hex.push_hex(byte.to_u64(), 2, .Lower) }
+    put_text(mut out, hex.to_str() ?? "")
+}
+/// Whether something follows.
+pub fn put_mark(mut out: str, is_there: bool) { out.push(if is_there { "+" } else { "-" }) }
+
+pub fn take_number(text: str, mut at: u64) -> u64 fails { game.Refused } {
+    let end = std.bytes.find_byte(text, at, text.len(), ' ')
+    if end == text.len() { fail game.Refused { why: NOT_WRITTEN_SO } }
+    let number = std.num.parse_u64(text[at..end]) catch { _ => fail game.Refused { why: NOT_WRITTEN_SO } }
+    at = end + 1
+    number
+}
+pub fn take_small(text: str, mut at: u64) -> u32 fails { game.Refused } {
+    let number = take_number(text, mut at)?
+    if number > std.u32.MAX.to_u64() { fail game.Refused { why: NOT_WRITTEN_SO } }
+    number.to_u32()
+}
+pub fn take_text(text: str, mut at: u64) -> str fails { game.Refused } {
+    let colon = std.bytes.find_byte(text, at, text.len(), ':')
+    if colon == text.len() { fail game.Refused { why: NOT_WRITTEN_SO } }
+    let length = std.num.parse_u64(text[at..colon]) catch { _ => fail game.Refused { why: NOT_WRITTEN_SO } }
+    let from = colon + 1
+    if length > text.len() - from || !is_boundary(text, from + length) { fail game.Refused { why: NOT_WRITTEN_SO } }
+    at = from + length
+    text[from..from + length].clone()
+}
+/// Whether a letter begins there, so that a text may be cut.
+priv fn is_boundary(text: str, at: u64) -> bool { at == text.len() || text.byte(at) & 0xc0 != 0x80 }
+pub fn take_bytes(text: str, mut at: u64) -> Vec<u8> fails { game.Refused } {
+    let hex = take_text(text, mut at)?
+    if hex.len() % 2 != 0 { fail game.Refused { why: NOT_WRITTEN_SO } }
+    let bytes: Vec<u8> = Vec.with_capacity(hex.len() / 2)
+    for place in 0..hex.len() / 2 {
+        let (.Some(high), .Some(low)) = (hex_digit(hex.byte(place * 2)), hex_digit(hex.byte(place * 2 + 1))) else { fail game.Refused { why: NOT_WRITTEN_SO } }
+        bytes.push(high * 16 + low)
+    }
+    bytes
+}
+priv fn hex_digit(letter: u8) -> Option<u8> {
+    if letter >= '0' && letter <= '9' { return .Some(letter - '0') }
+    if letter >= 'a' && letter <= 'f' { return .Some(letter - 'a' + 10) }
+    .None
+}
+pub fn take_mark(text: str, mut at: u64) -> bool fails { game.Refused } {
+    if at >= text.len() || (text.byte(at) != '+' && text.byte(at) != '-') { fail game.Refused { why: NOT_WRITTEN_SO } }
+    let is_there = text.byte(at) == '+'
+    at += 1
+    is_there
+}
+/// The letter that says which kind of thing follows.
+pub fn take_letter(text: str, mut at: u64) -> u8 fails { game.Refused } {
+    if at >= text.len() { fail game.Refused { why: NOT_WRITTEN_SO } }
+    let letter = text.byte(at)
+    at += 1
+    letter
+}
+/// For a letter that stands for nothing.
+pub fn unknown_letter() -> game.Refused { game.Refused { why: NOT_WRITTEN_SO } }
+/// Everything has to be read.
+pub fn take_end(text: str, at: u64) fails { game.Refused } { if at != text.len() { fail game.Refused { why: NOT_WRITTEN_SO } } }
+
+pub fn put_text_or_none(mut out: str, text: Option<str>) {
+    put_mark(mut out, text is .Some(_))
+    if text is .Some(held) { put_text(mut out, held) }
+}
+pub fn take_text_or_none(text: str, mut at: u64) -> Option<str> fails { game.Refused } {
+    if !take_mark(text, mut at)? { return .None }
+    let held = take_text(text, mut at)?
+    .Some(held)
+}
+pub fn put_bytes_or_none(mut out: str, bytes: Option<Vec<u8>>) {
+    put_mark(mut out, bytes is .Some(_))
+    if bytes is .Some(held) { put_bytes(mut out, held) }
+}
+pub fn take_bytes_or_none(text: str, mut at: u64) -> Option<Vec<u8>> fails { game.Refused } {
+    if !take_mark(text, mut at)? { return .None }
+    let held = take_bytes(text, mut at)?
+    .Some(held)
+}
+pub fn put_text_or_why(mut out: str, text: Result<str, str>) {
+    match text {
+        .Ok(held) => { put_mark(mut out, true); put_text(mut out, held) }
+        .Err(why) => { put_mark(mut out, false); put_text(mut out, why) }
+    }
+}
+pub fn take_text_or_why(text: str, mut at: u64) -> Result<str, str> fails { game.Refused } {
+    let known = take_mark(text, mut at)?
+    let held = take_text(text, mut at)?
+    if known { .Ok(held) } else { .Err(held) }
+}

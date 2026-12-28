@@ -1,0 +1,220 @@
+namespace bgpu_c.any
+
+/// A device that does nothing, behind a handle.
+priv fn opened_noop() -> u64 needs { Library } {
+    // Without names, as pkg/wgpu opens every card. With them nothing is kept.
+    let how = bgpu_types.InstanceDescriptor { flags: bgpu_types.InstanceFlags.DISCARD_HAL_LABELS }
+    how.backend_options.noop.enable = true
+    let instance = bgpu_core.Instance.new("test", how)
+    defer bgpu_core.Instance.close(move instance)
+    let .Ok(adapter) = move try { instance.request_adapter(bgpu_core.AdapterRequest {}, bgpu_types.Backends.NOOP)? } else { return 0 }
+    defer bgpu_core.Adapter.close(move adapter)
+    let .Ok(core) = move try { adapter.request_device(bgpu_types.DeviceDescriptor {})? } else { return 0 }
+    boxed<Made>(DEVICES, move Made { core: move core, faults: [], born: Native.broken() }, |move m: Made| { close_made(move m) })
+}
+
+priv fn views_of(device: u64) -> i64 needs { Library } {
+    let .Some(core) = device_at(device) else { return -1 }
+    defer bgpu_core.Device.close(move core)
+    core.get_internal_counters().texture_views.read()
+}
+
+/// A kept list that clears a picture whose view nobody else has.
+priv fn kept_clear(device: u64) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let size = bgpu_types.Extent3d { width: 4, height: 4 }
+    let picture = core.create_texture(bgpu_types.TextureDescriptor { size, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage: bgpu_types.TextureUsages.RENDER_ATTACHMENT })
+    let view = core.create_view(picture, bgpu_types.TextureViewDescriptor {})
+    let encoder = core.create_command_encoder("")
+    let color = bgpu_core.RenderPassColorAttachment { view, depth_slice: .None, resolve_target: .None, load: .Clear(bgpu_types.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), store: .Store }
+    let pass = encoder.begin_render_pass(bgpu_core.RenderPassDescriptor { label: "", color_attachments: [.Some(color)] })
+    pass.end(mut encoder)
+    bgpu_core.RenderPass.close(move pass)
+    // What is released before the list is finished does not end it.
+    core.drop_view(view)
+    core.drop_texture(picture)
+    let finished = encoder.finish_to_keep("")
+    bgpu_core.CommandEncoder.close(move encoder)
+    match finished {
+        .Kept(id) => placed(.Kept, device, id.raw())
+        .Once(_) => 0
+    }
+}
+
+test "buffer and texture handles leave the paper card its low bit" {
+    provide { Native } {
+        let first = placed(.Buffer, 9, bgpu_core.RawId {})
+        let second = placed(.Texture, 9, bgpu_core.RawId {})
+        let out: [u64; 5] = [0; 5]
+        assert Native.release(first, Kind.Buffer.number(), mut out) == 1
+        assert Native.release(second, Kind.Texture.number(), mut out) == 1
+        assert first != 0 && second != 0 && first & 1 == 0 && second & 1 == 0
+    }
+}
+
+test "a refused submission to a second card gives the borrowed commands back to their owner" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (device, other) = (opened_noop(), opened_noop())
+        let before = views_of(device)
+        let kept = kept_clear(device)
+        let commands = again(kept)
+        let sent = submit(other, [commands])
+        release_commands(commands)
+        release(kept, .Kept)
+        let _ = poll(device, true, .None)
+        let left = views_of(device)
+        release_device(other)
+        release_device(device)
+        assert device != 0 && other != 0 && commands != 0 && sent == 0 && before == left
+    } }
+}
+
+test "the resource totals include an open encoder, a pass and recorded work on another card" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let before = held()
+        let (device, other) = (opened_noop(), opened_noop())
+        let ask = CNamed { next: 0, label: CText { at: 0, length: 0 } }
+        let pending = create_encoder(device, ask)
+        let pass = begin_compute(pending, CComputePassDescriptor { next: 0, label: ask.label, timestamps: 0 })
+        let encoder = create_encoder(other, ask)
+        let commands = finish(encoder, ask)
+        release_encoder(encoder)
+        let during = held()
+        release_pass(pass)
+        release_encoder(pending)
+        release_commands(commands)
+        release_device(other)
+        release_device(device)
+        assert during.contains("command encoder") && during.contains("pass encoder") && during.contains("command buffer")
+        assert held() == before
+    } }
+}
+
+test "a command buffer of a kept list goes when it is released, sent or not" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let device = opened_noop()
+        let (before, views) = (Native.held(Kind.Lent.number()), views_of(device))
+        let seen: Vec<bool> = []
+        for is_sent in [true, false] {
+            let kept = kept_clear(device)
+            let places: Vec<u64> = []
+            for _ in 0..4 {
+                let commands = again(kept)
+                seen.push(commands != 0 && Native.held(Kind.Lent.number()) == before + 1)
+                seen.push(held().contains("command buffer of a kept list"))
+                if is_sent { seen.push(submit(device, [commands]) != 0) }
+                release_commands(commands)
+                // A second time it names nothing any more.
+                release_commands(commands)
+                places.push(commands & 0xffff_ffff)
+            }
+            seen.push(Native.held(Kind.Lent.number()) == before && places.all(|place: u64| -> bool { place == places[0] }))
+            seen.push(views_of(device) == views + 1)
+            release(kept, .Kept)
+            let _ = poll(device, true, .None)
+            seen.push(views_of(device) == views)
+        }
+        release_device(device)
+        assert device != 0 && seen.len() == 26 && seen.all(|good: bool| -> bool { good })
+    } }
+}
+
+test "a new card stays usable after an earlier trap and a failed surface configure keeps its prior device" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, std.tasks.PoolTasks } {
+        // Trigger a prior library trap so Native.broken() > 0.
+        Native.begins(c"wgpuPriorTrap")
+        let broken_now = during<u32>(c"wgpuAfterPrior", || Native.broken())
+        assert broken_now > 0
+
+        // 1. take_fault on an invalid handle must not report lost merely because broken > 0.
+        let invalid_fault = CFault { kind: 0, lost: 0, message: CText { at: 0, length: 0 } }
+        take_fault(0, mut invalid_fault)
+        if invalid_fault.message.at != 0 { Native.free(invalid_fault.message.at) }
+        assert invalid_fault.kind == NO_ERROR && invalid_fault.lost == 0
+
+        // 2. A fresh device created after the trap waits out a busy box instead of failing immediately.
+        let fresh = opened_noop()
+        assert fresh != 0
+        let held_flag = std.sync.Shared.new(std.sync.Atomic.new(0u32))
+        let done_flag = std.sync.Shared.new(std.sync.Atomic.new(0u32))
+        let checks = std.tasks.par_map([0u64, 1u64], { (n: u64) -> bool =>
+            if n == 0 {
+                let .Some(pair) = claimed<Made>(fresh, DEVICES) else { return false }
+                let (lease, hand) = move pair
+                held_flag.with(|a: std.sync.Atomic<u32>| { a.store(1u32, .Release) })
+                let spins: u32 = 0
+                while spins < 4000 {
+                    Native.pause(spins)
+                    spins += 1
+                }
+                std.hot.box_restore<Hand<Made>>(move lease, move hand)
+                true
+            } else {
+                while held_flag.with(|a: std.sync.Atomic<u32>| -> u32 { a.load(.Acquire) }) == 0 { Native.pause(0) }
+                let got = device_at(fresh)
+                let ok = match move got {
+                    .Some(core) => {
+                        bgpu_core.Device.close(move core)
+                        true
+                    }
+                    .None => false
+                }
+                done_flag.with(|a: std.sync.Atomic<u32>| { a.store(1u32, .Release) })
+                ok
+            }
+        })
+        std.sync.Shared.release(move held_flag)
+        std.sync.Shared.release(move done_flag)
+        assert checks == [true, true]
+
+        // 3. A failed surface configure must leave the surface bound to its previous device.
+        let other = opened_noop()
+        assert other != 0
+        let how = bgpu_types.InstanceDescriptor { backends: bgpu_types.Backends.NOOP, flags: bgpu_types.InstanceFlags.DISCARD_HAL_LABELS }
+        how.backend_options.noop.enable = true
+        let inst = bgpu_core.Instance.new("surf-test", how)
+        let .Ok(raw_surf) = move try { inst.create_surface(bgpu_core.WindowHandle { display: .Some(.Xlib { display: 1, screen: 0 }), window: .Xlib { window: 7 } })? } else {
+            bgpu_core.Instance.close(move inst)
+            release_device(other)
+            release_device(fresh)
+            assert false
+            return
+        }
+        let surf = boxed<Shown>(WINDOWS, move Shown { core: move raw_surf, device: fresh }, |move s: Shown| { close_shown(move s) })
+        configure(surf, CSurfaceConfiguration { next: 0, device: other, format: 22, usage: 16, width: 0, height: 0, view_format_count: 0, view_formats: 0, alpha: 0, present: 1 })
+        let after_device: u64 = match move window_at(surf) {
+            .Some(shown) => {
+                let d = shown.device
+                close_shown(move shown)
+                d
+            }
+            .None => 0
+        }
+        release_surface(surf)
+        bgpu_core.Instance.close(move inst)
+        assert after_device == fresh
+
+        // 4. Another trap invalidates the devices born before it, while a newly opened device stays healthy.
+        Native.begins(c"wgpuSecondTrap")
+        let _ = during<u32>(c"wgpuAfterSecond", || Native.broken())
+        let stale_gone = match move device_at(fresh) {
+            .Some(core) => {
+                bgpu_core.Device.close(move core)
+                false
+            }
+            .None => true
+        }
+        let stale_fault = CFault { kind: 0, lost: 0, message: CText { at: 0, length: 0 } }
+        take_fault(fresh, mut stale_fault)
+        if stale_fault.message.at != 0 { Native.free(stale_fault.message.at) }
+        let newer = opened_noop()
+        let newer_fault = CFault { kind: 0, lost: 0, message: CText { at: 0, length: 0 } }
+        take_fault(newer, mut newer_fault)
+        if newer_fault.message.at != 0 { Native.free(newer_fault.message.at) }
+        release_device(newer)
+        release_device(other)
+        release_device(fresh)
+        assert stale_gone && stale_fault.lost == 1 && newer != 0 && newer_fault.kind == NO_ERROR && newer_fault.lost == 0
+    } }
+}

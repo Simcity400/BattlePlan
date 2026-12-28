@@ -1,0 +1,34 @@
+/// Decides when a column gets a new full state: a read of an hour takes the state and every change since, so the longer an epoch
+/// lasts, the more each of its hours costs. The rates are part of the rule and are never measured on the computer that writes,
+/// so that a recording gives the same bytes everywhere.
+namespace record.layout
+
+/// What reading takes, in tenths of a nanosecond.
+priv const A_BYTE: u64 = 7
+priv const A_CHANGE: u64 = 50
+
+/// How many tenths of a nanosecond, summed over the hours of an epoch, one stored byte of a new state is worth at least: 33
+/// microseconds. A treatment asks for more when the states would take too much of the file (`record.write.treat`).
+pub const KAPPA: u64 = 330_000
+
+@derive(Copy)
+pub struct Cutter {
+    /// What the hours since the last state cost beyond it.
+    owed: u64
+    /// Bytes and changes since the last state.
+    bytes: u64
+    changes: u64
+    /// What another state may cost before it pays off.
+    limit: u64
+}
+
+/// Begins at a state that takes `state_bytes` in the file.
+pub fn Cutter.after(state_bytes: u64, kappa: u64) -> Cutter { Cutter { owed: 0, bytes: 0, changes: 0, limit: state_bytes.saturating_mul(kappa) } }
+
+/// Adds an hour with what changed in it. True when a new epoch begins with it.
+pub fn Cutter.hour(mut cutter: Cutter, bytes: u64, changes: u64) -> bool {
+    cutter.bytes += bytes
+    cutter.changes += changes
+    cutter.owed = cutter.owed.saturating_add(cutter.bytes * A_BYTE + cutter.changes * A_CHANGE)
+    cutter.owed >= cutter.limit
+}

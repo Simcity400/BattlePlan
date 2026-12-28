@@ -1,0 +1,118 @@
+/// The game's fixed numbers (whole numbers of 1/100,000), read from text in the several ways it does.
+namespace content.parser
+
+pub const FIXED_SCALE: i64 = 100_000
+
+/// How scripts are read: whole part and five digits, each by `%i`.
+@overflow(wrap)
+pub fn script_fixed5(bytes: [u8]) -> Option<i64> {
+    let bytes = c_string(bytes)
+    let whole: i64 = match scan_i64(bytes) { .Stored(value) => value, .End => 0, .NoMatch => return .None }
+    let dot = std.bytes.find_byte(bytes, 0, bytes.len(), '.')
+    if dot == bytes.len() { return .Some(whole * FIXED_SCALE) }
+    let fraction: [u8; 5] = b"00000"
+    for at in 0u64..5 { if dot + 1 + at < bytes.len() { fraction[at] = bytes[dot + 1 + at] } }
+    let start: u64 = 0
+    while start < 5 && fraction[start] == '0' { start += 1 }
+    let part: i64 = match scan_i64(fraction[start..]) { .Stored(value) => value, .End => 0, .NoMatch => 0 }
+    if whole < 0 { part = - part }
+    let raw = whole * FIXED_SCALE + part
+    .Some(if whole == 0 && bytes.len() > 0 && bytes[0] == '-' { - raw } else { raw })
+}
+
+/// As written by hand: digits behind the fifth are cut, everything else must fit.
+pub fn authored_fixed5(bytes: [u8]) -> i64 fails { content.Failure } {
+    let dot = std.bytes.find_byte(bytes, 0, bytes.len(), '.')
+    let digits = bytes.len() > dot + 6 && all_digits(bytes[dot + 1..])
+    Decimal.parse(if digits { bytes[..dot + 6] } else { bytes })?.raw
+}
+
+/// The reading of the game's own number type: every byte behind the point counts as a digit.
+pub fn decimal_fixed5(bytes: [u8]) -> i64 { parse_fixed5_string(c_string(bytes)) }
+
+pub fn decimal_i32(bytes: [u8]) -> i32 {
+    let value = atoll(c_string(bytes))
+    if value > std.i32.MAX.to_i64() { std.i32.MAX } else if value < std.i32.MIN.to_i64() { std.i32.MIN } else { value.to_i32() }
+}
+
+priv fn atoll(bytes: [u8]) -> i64 {
+    let text = trim(bytes)
+    let (negative, at) = sign(text)
+    let magnitude: u64 = 0
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+        magnitude = magnitude.saturating_mul(10).saturating_add((text[at] - '0').to_u64())
+        at += 1
+    }
+    let bound = std.i64.MAX.to_u64() + (if negative { 1 } else { 0 })
+    let signed = (if magnitude < bound { magnitude } else { bound }).to_i64()
+    if negative { 0i64.wrapping_sub(signed) } else { signed }
+}
+
+@overflow(wrap)
+pub fn parse_fixed5_string(bytes: [u8]) -> i64 {
+    let whole = atoll(bytes)
+    let dot = std.bytes.find_byte(bytes, 0, bytes.len(), '.')
+    let after = if dot == bytes.len() { bytes[dot..] } else { bytes[dot + 1..] }
+    let fraction: i64 = 0
+    for byte in after { fraction = fraction * 10 + (byte.to_i8().to_i64() - 0x30) }
+    for _ in after.len()..5 { fraction = fraction * 10 }
+    if bytes.len() > 0 && bytes[0] == '-' && whole == 0 || whole < 0 { fraction = - fraction }
+    let part: i64 = if fraction * 100_000 < -0x7fff_ffff_ffff_fffe { 0xffff_ffff } else { fraction * 10_000_000_000 / 10_000_000_000 }
+    whole * FIXED_SCALE + part
+}
+
+@derive(Copy, Eq)
+pub enum IntOperand {
+    Integer(i32)
+    Unreadable
+    Constant(i64)
+    Empty
+    Scoped
+}
+
+/// What stands where a script may give a number, a constant or the name of a variable.
+pub fn int_operand(text: [u8], quoted: bool) -> IntOperand {
+    if number_token(text, quoted) { return match scan_i32(text) { .Stored(value) => .Integer(value), .End => .Integer(0), .NoMatch => .Unreadable } }
+    if text.len() == 0 { return .Empty }
+    for byte in text { if !(byte >= '0' && byte <= '9') && !(byte is '-' | '+' | '.') { return .Scoped } }
+    .Constant(parse_fixed5_string(text))
+}
+
+/// A number of a save, exact, with the text it came from.
+@derive(Eq)
+pub struct Decimal { pub raw: i64, pub fractional_digits: u32, pub lexeme: Vec<u8> }
+
+priv fn all_digits(bytes: [u8]) -> bool {
+    for byte in bytes { if byte < '0' || byte > '9' { return false } }
+    true
+}
+
+pub fn Decimal.parse(bytes: [u8]) -> Decimal fails { content.Failure } {
+    let (negative, from) = sign(bytes)
+    let unsigned = bytes[from..]
+    let dot = std.bytes.find_byte(unsigned, 0, unsigned.len(), '.')
+    let integer = unsigned[..dot]
+    let fraction = if dot < unsigned.len() { unsigned[dot + 1..] } else { unsigned[dot..] }
+    if integer.len() == 0 || !all_digits(integer) || !all_digits(fraction) || dot < unsigned.len() && fraction.len() == 0 {
+        fail content.Failure.content("save scalar is not a decimal number")
+    }
+    let magnitude = game.number.Wide.ZERO
+    let ten = game.number.Wide.from_i64(10)
+    for digit in integer { magnitude = grown(magnitude, ten, digit - '0')? }
+    magnitude = grown(magnitude, game.number.Wide.from_i64(FIXED_SCALE), 0)?
+    for at in 5..fraction.len() {
+        if fraction[at] != '0' { fail content.Failure.content("save scalar has nonzero precision below one engine /100000 unit; refusing to round") }
+    }
+    let part: i64 = 0
+    for at in 0u64..5 { part = part * 10 + (if at < fraction.len() { (fraction[at] - '0').to_i64() } else { 0 }) }
+    magnitude = magnitude.checked_add(game.number.Wide.from_i64(part)) catch { std.Overflow {} => fail too_big() }
+    let exact = if negative { game.number.Wide.ZERO.wrapping_sub(magnitude) } else { magnitude }
+    let raw = exact.to_i64() catch { std.Overflow {} => fail content.Failure.content("save scalar exceeds the engine i64 representation") }
+    if fraction.len() > std.u32.MAX.to_u64() { fail content.Failure.content("decimal precision exceeds u32") }
+    Decimal { raw, fractional_digits: fraction.len().to_u32(), lexeme: bytes.to_vec() }
+}
+priv fn grown(magnitude: game.number.Wide, factor: game.number.Wide, digit: u8) -> game.number.Wide fails { content.Failure } {
+    let product = magnitude.checked_mul(factor) catch { std.Overflow {} => fail too_big() }
+    product.checked_add(game.number.Wide.from_i64(digit.to_i64())) catch { std.Overflow {} => fail too_big() }
+}
+priv fn too_big() -> content.Failure { content.Failure.content("save decimal exceeds integer representation") }

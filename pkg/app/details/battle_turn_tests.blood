@@ -1,0 +1,250 @@
+/// A battle's window as a turn leads it: its size, where the keyboard stops, what is dragged and what the game's window hears of the pointer. Letters are six pixels wide
+/// (`facts_tests.blood`).
+namespace app.details
+
+priv fn an_app() -> settings.app.App { app_with(settings.pages.Catalogue.new()) }
+priv fn app_with(move catalogue: settings.pages.Catalogue) -> settings.app.App {
+    let (app, _) = settings.app.App.new(settings.app.Start {
+        catalogue, pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+priv fn held_battle(window: settings.details.Window) -> Held {
+    let held = Held.of(window, .LandBattle)
+    held.battles = [BattleHeld.of(.LandBattle, settings.choices.BattleView.new())]
+    held.battles[0].take_told(BattleTold { link: [a_link(100, 196)], course: [a_course()] })
+    held
+}
+priv fn turn_battle(mut held: Held, window: settings.details.Window, app: settings.app.App, look: app.bars.Look, dt: f32) -> Option<settings.details.Area> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    held.follow_battle(window, Given { app, room: ROOM, is_shown: true, map: draw.marks.Key.of("map"), countries: 1 }, look, .Free, dt, 1.0, { _, slot => .Some(CountryNamed { name: "Land $slot" }) })
+}
+
+test "a battle's window appears when it has the size that the game's window needs" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            let .Some(area) = turn_battle(mut held, window, own, look, 0.016) else { assert false; return }
+            assert held.is_resizing && !held.is_ready() && area.w > 0.0 && area.h > 300.0
+            window.rect = area
+            assert turn_battle(mut held, window, own, look, 0.016) is .None && held.is_ready() && held.battles[0].title == "Sedan"
+            // The game says how large its window is; what the user looks at keeps its middle.
+            held.battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)), extent: .Some([600.0, 400.0]) })
+            window.seen = true
+            assert turn_battle(mut held, window, own, look, 0.016) is .Some(_) && held.is_resizing
+        }
+    }
+}
+test "the keyboard stops at the controls of a battle's window and at none of its sections" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            if turn_battle(mut held, window, own, look, 0.016) is .Some(area) { window.rect = area }
+            let _ = turn_battle(mut held, window, own, look, 0.016)
+            held.place_battle(ROOM, .None, look)
+            let stops: Vec<Option<draw.acts.DetailAct>> = [held.act_at(place.key) for place in held.layer.places if place.sense.stops]
+            assert stops == [.Some(.Body), .Some(.ShowDetails), .Some(.ShowMap), .Some(.Panel), .Some(.Close), .Some(.Play), .Some(.Scrub)]
+            let folds: Vec<ui.route.Sense> = [place.sense for place in held.layer.places if held.act_at(place.key) == .Some(.Fold(.Course))]
+            assert folds.len() == 1 && folds[0].clicks && !folds[0].stops
+            // With its menu open the rows of that lie in a layer of their own, inside the pane.
+            assert held.menu.places.is_empty() && !held.has_menu()
+        }
+    }
+}
+test "a screen reader hears every figure of a battle once, in a window that is called a battle" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            if turn_battle(mut held, window, own, look, 0.016) is .Some(area) { window.rect = area }
+            let _ = turn_battle(mut held, window, own, look, 0.016)
+            held.place_battle(ROOM, .None, look)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("BattlePlan", 1500.0, 950.0, 1.0)
+            held.say(mut spoken, 1.0)
+            let ids: Vec<u64> = []
+            let is_named = false
+            for node in spoken.whole().nodes {
+                ids.push(node.id.number)
+                if node.role is .Dialog { is_named = node.label == "Land Battle" }
+            }
+            ids.sort()
+            assert is_named
+            for at in 1..ids.len() { assert ids[at - 1] != ids[at] }
+            let read: Vec<str> = [spot.name.clone() for spot in held.spots if spot.act is .Body]
+            assert read.len() > 3 && read.contains("Attacker") && read.contains("Defender")
+        }
+    }
+}
+test "a spoken line keeps its identity and keyboard target when the fold above opens" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let windows = DetailWindows.new()
+        let spoken = ui.spoken.Page.new()
+        let router = ui.route.Router.new()
+        let told: Vec<ui.route.Told> = []
+        let seen: Vec<window.access.NodeId> = []
+        let focused = true
+        for expanded in [false, true] {
+            let held = Held.of(opened(.LandBattle, 300.0), .LandBattle)
+            let body = draw.acts.DetailAct.Body.key(held.id.number)
+            held.rect = ROOM
+            held.placed_for = .Some(draw.marks.Stamp.of(expanded))
+            held.layer.places.push(ui.route.Place { key: body, rect: ROOM, sense: ui.route.Sense.CLICK })
+            let rect = draw.marks.Rect.of(0.0, 0.0, 100.0, 20.0)
+            held.spots.push(Spot { act: .Fold(.Course), role: .Button, name: "Course", rect, expanded: .Some(expanded) })
+            if expanded { held.spots.push(Spot { act: .Body, role: .Row, name: "Losses", rect }) }
+            held.spots.push(Spot { act: .Fold(.Forces), role: .Button, name: "Forces", rect })
+            held.spots.push(Spot { act: .Body, role: .Row, name: "Divisions", rect })
+            held.key_spots()
+            spoken.begin("BattlePlan", 1280.0, 800.0, 1.0)
+            held.say(mut spoken, 1.0)
+            windows.open = [held]
+            for node in spoken.whole().nodes {
+                if node.label != "Divisions" { continue }
+                seen.push(node.id)
+                let .Some((group, key, _)) = spoken.who(node.id) else { focused = false; continue }
+                let target = windows.focus_key(group, key)
+                focused = focused && router.asked([windows.open[0].layer.clone()], target, .Focus, mut told) && router.focused == .Some(body)
+            }
+        }
+        windows.close()
+        assert seen.len() == 2 && seen[0] == seen[1] && focused
+    }
+}
+test "the line of time is dragged by whole hours, and the arrows lead through it" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            if turn_battle(mut held, window, own, look, 0.016) is .Some(area) { window.rect = area }
+            let _ = turn_battle(mut held, window, own, look, 0.016)
+            let .Some(places) = held.battles[0].transport_places(look.cx) else { assert false; return }
+            held.battles[0].scrub(places.track.x1 + 50.0, look.cx)
+            assert held.battles[0].hour(0) == 196
+            held.battles[0].scrub(places.track.x0, look.cx)
+            assert held.battles[0].hour(0) == 100
+            held.key_battle(.Body, .Right, window.input.Mods {}, false)
+            held.key_battle(.Body, .Right, window.input.Mods { shift: true }, false)
+            assert held.battles[0].hour(0) == 125
+            held.key_battle(.Play, .Space, window.input.Mods {}, true)
+            assert !held.battles[0].is_playing()
+            held.key_battle(.Scrub, .Space, window.input.Mods {}, true)
+            assert held.battles[0].is_playing()
+            // Two seconds of a battle that lasts four days.
+            let _ = turn_battle(mut held, window, own, look, 2.0)
+            assert held.battles[0].hour(0) == 141
+        }
+    }
+}
+test "a game's window hears a press where it was, and its end wherever that is" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            if turn_battle(mut held, window, own, look, 0.016) is .Some(area) { window.rect = area }
+            let _ = turn_battle(mut held, window, own, look, 0.016)
+            let .Some(arranged) = held.battles[0].arranged else { assert false; return }
+            held.battles[0].point(.Some(draw.marks.Point { x: arranged.game.x0 + 5.0, y: arranged.game.y0 + 7.0 }), .Some(true), 0.0, window.input.Mods {})
+            assert held.battles[0].pointer.is_held && held.battles[0].pointer.presses == [(true, [5.0f32, 7.0f32])]
+            // Nobody holds the button any more.
+            held.point_at_game(ui.route.Router.new(), 1.0)
+            assert !held.battles[0].pointer.is_held && held.battles[0].pointer.presses.len() == 2 && !held.battles[0].pointer.presses[1].0 && held.battles[0].pointer.at is .None
+        }
+    }
+}
+
+test "a battle from a comparison never asks the displayed map for its game window" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            window.shown.other = .Some(settings.campaigns.Role { number: 1 })
+            let held = held_battle(window)
+            let given = Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map") }
+            let seen: Vec<i32> = []
+            let _ = held.follow_battle(window, given, look, .Compared, 0.016, 1.0, { hour, _ => seen.push(hour); .None })
+            assert !seen.is_empty() && seen[0] == held.battles[0].hour(window.hour) && seen[0] != window.hour
+            held.battles[0].fill_ask(window.id, look.scale)
+            let shown = held.battles[0].game_note() is .Some(.Said(why)) && why.contains("Show this campaign")
+            let windows = DetailWindows.new()
+            windows.is_shown = true
+            windows.open.push(move held)
+            let separate = windows.borrow() is .None && windows.battle_count() == 0 && windows.next_sea() is .None
+            windows.close()
+            assert separate && shown
+        }
+    }
+}
+
+priv fn turn_battle_in(mut held: Held, window: settings.details.Window, room: draw.marks.Rect, app: settings.app.App, look: app.bars.Look, dt: f32) -> Option<settings.details.Area> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    held.follow_battle(window, Given { app, room, is_shown: true, map: draw.marks.Key.of("map"), countries: 1 }, look, .Free, dt, 1.0, { _, slot => .Some(CountryNamed { name: "Land $slot" }) })
+}
+
+test "a battle overflow combo and fold disclosure tell their real expanded states when opened and closed" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let narrow_w = (look.cx.styles.chrome.battle_land_width * look.cx.styles.chrome.battle_narrow_ratio + 200.0).floor()
+            let narrow = draw.marks.Rect.of(0.0, 0.0, narrow_w, 950.0)
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            if turn_battle_in(mut held, window, narrow, own, look, 0.016) is .Some(area) { window.rect = area }
+            let _ = turn_battle_in(mut held, window, narrow, own, look, 0.016)
+            held.place_battle(narrow, .None, look)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("BattlePlan", 1500.0, 950.0, 1.0)
+            held.say(mut spoken, 1.0)
+            let fold_key = draw.acts.DetailAct.Fold(.Course).key(held.id.number)
+            let .Some(fold_id) = spoken.node_of(fold_key) else { assert false; return }
+            assert spoken.expanded(fold_id) == .Some(true)
+            let over_key = draw.acts.DetailAct.Overflow(.Course).key(held.id.number)
+            let .Some(over_id) = spoken.node_of(over_key) else { assert false; return }
+            assert spoken.expanded(over_id) == .Some(false)
+            let has_combo = false
+            for node in spoken.whole().nodes { if node.id == over_id && node.role is .ComboBox && node.expanded == .Some(false) { has_combo = true } }
+            assert has_combo
+            let _ = held.battles[0].press(.Overflow(.Course))
+            let _ = turn_battle_in(mut held, window, narrow, own, look, 0.016)
+            held.place_battle(narrow, .None, look)
+            spoken.begin("BattlePlan", 1500.0, 950.0, 1.0)
+            held.say(mut spoken, 1.0)
+            assert spoken.expanded(over_id) == .Some(true)
+            let _ = held.battles[0].press(.Overflow(.Course))
+            let _ = turn_battle_in(mut held, window, narrow, own, look, 0.016)
+            held.place_battle(narrow, .None, look)
+            spoken.begin("BattlePlan", 1500.0, 950.0, 1.0)
+            held.say(mut spoken, 1.0)
+            assert spoken.expanded(over_id) == .Some(false)
+            // Folding Course toggles its disclosure expanded state too.
+            let _ = held.battles[0].press(.Fold(.Course))
+            let _ = turn_battle_in(mut held, window, narrow, own, look, 0.016)
+            held.place_battle(narrow, .None, look)
+            spoken.begin("BattlePlan", 1500.0, 950.0, 1.0)
+            held.say(mut spoken, 1.0)
+            let .Some(closed_fold) = spoken.node_of(fold_key) else { assert false; return }
+            assert spoken.expanded(closed_fold) == .Some(false)
+        }
+    }
+}
+test "waiting_for with runs_on still waits for a battle's hours to arrive, not its tooltip delay" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let windows = DetailWindows.new()
+        windows.is_shown = true
+        let held = held_battle(opened(.LandBattle, 300.0))
+        held.battles[0].tip_waits = true
+        windows.open.push(move held)
+        assert !windows.waiting_for(true).is_empty()
+        windows.open[0].battles[0].take_hours(HoursPiece { is_last: false })
+        assert !windows.waiting_for(true).is_empty()
+        windows.open[0].battles[0].take_hours(HoursPiece { is_last: true })
+        assert windows.waiting_for(true).is_empty() && !windows.waiting_for(false).is_empty()
+        windows.close()
+    }
+}

@@ -1,0 +1,123 @@
+/// A drag that begins with the first picture, as a user makes it, while the history is filled beside it.
+namespace parity_looks_over
+
+priv struct Drag {
+    hours_a_picture: i32
+    pictures: u64
+    next_at: u64
+    opened_at: u64
+    first: i32
+    last: i32
+    moment: map.hour.Moment
+    direction: i32
+    /// For each picture when it began after the first one, how long its hour took, and whether that came from memory.
+    seen: Vec<(u64, u64, bool)>
+}
+
+priv const PICTURE_NS: u64 = 16_000_000
+
+priv fn Drag.show_while(mut drag: Drag, done: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>, on: record.file.Recording, history: map.hour.History, mut pair: map.hour.Pair, chosen: map.hour.Chosen) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+    while !done.load(.Acquire) && drag.seen.len() < drag.pictures {
+        let now = std.perf.now_ns()
+        if now < drag.next_at {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        let hour = drag.moment.at.hour + drag.direction * drag.hours_a_picture
+        if hour > drag.last || hour < drag.first { drag.direction = -drag.direction }
+        drag.moment.at.hour = std.num.min(std.num.max(drag.moment.at.hour + drag.direction * drag.hours_a_picture, drag.first), drag.last)
+        map.hour.show(on, history, map.hour.Near.nothing(), drag.moment, chosen, mut pair.spare)
+        std.mem.swap(mut pair.spare, mut pair.shown)
+        let took = std.perf.now_ns() - now
+        let is_held = pair.shown.came_from_memory(chosen)
+        if !is_held { stop.store(true, .Release) }
+        drag.seen.push((now - drag.opened_at, took, is_held))
+        drag.next_at = std.num.max(drag.next_at + PICTURE_NS, now + took)
+    }
+}
+
+priv enum Beside {
+    Ahead(map.hour.SeedAhead)
+    Followed(map.hour.Followed)
+    Plan(map.hour.FillPlan)
+    Piece(map.hour.FillPiece)
+}
+
+fn drag(path: str, columns: str, share: u64, hours_a_picture: i32, pictures: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    let wanted = columns_of(columns)?
+    let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+    let on = opened(path)?
+    defer on.close()
+    on.hold_epochs()
+    let (run, moment) = begins_at(on)
+    let (t1, c1) = (std.perf.now_ns(), sys.process.process_ns())
+    let (history, first_shown) = map.hour.History.at_first(on, wanted, moment)
+    let (t2, c2) = (std.perf.now_ns(), sys.process.process_ns())
+    out.push_str("open ${(t1 - t0) / 1_000} us / ${(c1 - c0) / 1_000_000} ms of all threads, first hour ${(t2 - t1) / 1_000} us / ${(c2 - c1) / 1_000_000} ms\n")
+    let pair = map.hour.Pair.of(history, wanted)
+    pair.shown = move first_shown
+    let chosen = pair.shown.choose(wanted)
+    let opened_at = std.perf.now_ns()
+    let own: view record.file.RunDirectory = on.runs[run].directory
+    let drag = Drag { hours_a_picture, pictures, next_at: opened_at, opened_at, first: own.first, last: own.through, moment, direction: 1, seen: [] }
+    let plans: Vec<map.hour.FillPlan> = []
+    let (is_followed, filled_at, spent): (bool, u64, u64) = (false, 0, 0)
+    let ahead: u64 = 0
+    while filled_at == 0 {
+        let (done, stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let (asked, direction) = (drag.moment.at, drag.direction)
+        let (read, _) = map.world.beside(
+            { =>
+                let one = if ahead < map.hour.HOURS_BESIDE.len() { Beside.Ahead(history.look_ahead(on, asked, direction, map.hour.HOURS_BESIDE[ahead])) } else if !is_followed { Beside.Followed(history.follow(on)) } else if plans.is_empty() { Beside.Plan(history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share }], asked, direction)) } else { Beside.Piece(plans[0].next_piece(history, on, stop)) }
+                done.store(true, .Release)
+                one
+            },
+            { =>
+                drag.show_while(done, stop, on, history, mut pair, chosen)
+                true
+            }
+        )
+        let _ = std.sync.Atomic.into_inner(move done)
+        let _ = std.sync.Atomic.into_inner(move stop)
+        match move read {
+            .Ahead(more) => {
+                let _ = history.take_ahead(more)
+                ahead += 1
+            }
+            .Followed(followed) => {
+                let _ = history.take(followed)
+                is_followed = true
+            }
+            .Plan(plan) => {
+                let _ = history.begin_fill(mut plan)
+                plans.push(plan)
+            }
+            .Piece(piece) => {
+                let _ = history.take_piece(mut plans[0], piece)
+                plans[0].turn_to(drag.moment.at, drag.direction)
+            }
+        }
+        if !plans.is_empty() && plans[0].is_done() {
+            filled_at = std.perf.now_ns() - opened_at
+            spent = sys.process.process_ns() - c2
+        }
+    }
+    let (never, no_stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    drag.show_while(never, no_stop, on, history, mut pair, chosen)
+    let _ = std.sync.Atomic.into_inner(move never)
+    let _ = std.sync.Atomic.into_inner(move no_stop)
+    let mem = sys.process.memory()
+    out.push_str("filled at ${filled_at / 1_000_000} ms with ${spent / 1_000_000} ms of all threads; history ${history.memory() / 1_048_576} MB, rss ${mem.private_working_set / 1_048_576} MB; ${history.unheld.len()} unheld\n")
+    let parts: Vec<str> = []
+    for (from, to) in [(0u64, 100u64), (100, 500), (500, 1_000), (1_000, 2_000), (2_000, 100_000)] {
+        let times: Vec<u64> = [one.1 for one in drag.seen if from * 1_000_000 <= one.0 && one.0 < to * 1_000_000]
+        if times.is_empty() { continue }
+        times.sort()
+        parts.push("from $from ms ${times.len()}h p50=${times[times.len() / 2] / 1_000}us max=${times[times.len() - 1] / 1_000}us")
+    }
+    let read: Vec<str> = ["${one.0 / 1_000_000}:${one.1 / 1_000}us" for one in drag.seen if !one.2]
+    let slow: Vec<str> = ["${one.0 / 1_000_000}:${one.1 / 1_000}us" for one in drag.seen if one.2 && one.1 > 4_000_000]
+    out.push_str("drag $hours_a_picture h a picture: ${str.join(parts, "; ")}; from the file ${read.len()} [${str.join(read, " ")}]; from memory above 4 ms ${slow.len()} [${str.join(slow, " ")}]\n")
+    out
+}

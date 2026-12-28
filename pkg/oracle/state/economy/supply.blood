@@ -1,0 +1,144 @@
+/// Lorries at the hubs, supply that was cut off, and supply from bases abroad.
+namespace oracle.state.economy
+
+/// Three groups, one for each table. Answers whether all went through.
+fn compare_supply(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) -> bool {
+    let owners: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    save.states.for_each { _, state => if state.owner is .Some(tag) { let _ = owners.insert(tag.clone()) } }
+    let whole = true
+    if !report.attempt("economy HubMotorization", { mut report => try compare_motorization(captured, save, owners, countries, mut report) }) { whole = false }
+    if !report.attempt("economy DisruptedSupply", { mut report => try compare_disrupted(captured, save, owners, countries, mut report) }) { whole = false }
+    if !report.attempt("economy ForeignHomebases", { mut report => try compare_foreign(captured, save, owners, countries, mut report) }) { whole = false }
+    whole
+}
+
+priv const STATELESS: str = "the supply writer saves a country's supply block only while the country owns a state, so the live supply rows of a country that owns none have no save counterpart"
+/// Whether the game had no reason to save the country's supply.
+priv fn is_unsaved(systems: std.BTreeMap<Vec<u8>, content.save.economy.Supply>, owners: std.BTreeSet<Vec<u8>>, tag: Vec<u8>) -> bool { !systems.contains(tag) && !owners.contains(tag) }
+
+impl oracle.Debug for record.tables.domains.land.HubMotorizationRow {
+    fn debug(value: Self, mut out: str) {
+        out.push("HubMotorizationRow { owner: ${value.owner}, actor: ${value.actor}, node_index: ${value.node_index}, map_entry_index: ${value.map_entry_index}, province: ${value.province}, node_type: ${value.node_type}, level: ${value.level} }")
+    }
+}
+priv fn compare_motorization(captured: oracle.Captured, save: content.save.Save, owners: std.BTreeSet<Vec<u8>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.HubMotorizationRow> = captured.frame.complete()?
+    let .Some(systems) = oracle.there(save.economy.supply) else {
+        report.difference("HubMotorization", rows.len(), "save supply root absent")
+        report.compared("HubMotorization", 0)
+        return
+    }
+    let left: std.BTreeMap<(Vec<u8>, u32, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let owner = countries.required_tag(rows[at].owner)?
+        let _ = countries.required_tag(rows[at].actor)?
+        let key = (owner.to_owned(), rows[at].node_index, rows[at].map_entry_index)
+        if left.contains(key) { fail oracle.invalid("duplicate motorization source position") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    systems.for_each { tag, supply =>
+        for expected in supply.motorization {
+            let label = "${std.text.from_utf8_lossy(tag)}.motorization[${expected.node_index}/${expected.map_entry_index}]"
+            let .Some(at) = left.remove((tag.clone(), expected.node_index, expected.map_entry_index)) else {
+                report.difference(label, "absent", "present")
+                continue
+            }
+            count += 1
+            report.equal({ => "$label.province" }, rows[at].province, expected.province)
+            report.equal({ => "$label.node_type" }, rows[at].node_type, expected.node_type)
+            report.equal({ => "$label.actor" }, countries.required_tag(rows[at].actor)?, expected.actor)
+            report.equal({ => "$label.level" }, rows[at].level, expected.level)
+        }
+    }
+    left.for_each { key, at =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.motorization[${key.1}/${key.2}]"
+        if is_unsaved(systems, owners, key.0) { report.limitation(STATELESS, label) } else { report.difference(label, rows[at], "absent") }
+    }
+    report.compared("HubMotorization", count)
+    report.limitation("hub rows capture explicit actor settings, not derived effective motorization or disabled-for-allies; save country tags cannot certify equivalent raw actor alias bits", "HubMotorization")
+}
+
+priv fn compare_disrupted(captured: oracle.Captured, save: content.save.Save, owners: std.BTreeSet<Vec<u8>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.DisruptedSupplyRow> = captured.frame.complete()?
+    let .Some(systems) = oracle.there(save.economy.supply) else {
+        report.difference("DisruptedSupply", rows.len(), "save supply root absent")
+        report.compared("DisruptedSupply", 0)
+        return
+    }
+    let left: std.BTreeMap<(Vec<u8>, u32, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].province, rows[at].node_type)
+        if left.contains(key) { fail oracle.invalid("duplicate full disrupted supply key") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    systems.for_each { tag, supply =>
+        let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+        for expected in supply.disrupted {
+            let (province, node_type) = (expected.province.to_u32(), expected.node_type.to_u32())
+            if !seen.insert((province, node_type)) { fail oracle.invalid("duplicate full disrupted supply key in save") }
+            let label = "${std.text.from_utf8_lossy(tag)}.disrupted_supply[${expected.province}/${expected.node_type}]"
+            let .Some(at) = left.remove((tag.clone(), province, node_type)) else {
+                report.difference(label, "absent", "present")
+                continue
+            }
+            count += 1
+            report.equal({ => "$label.value" }, rows[at].value, expected.value.raw)
+        }
+    }
+    left.for_each { key, _ =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.disrupted_supply[${key.1}/${key.2}]"
+        if is_unsaved(systems, owners, key.0) { report.limitation(STATELESS, label) } else { report.difference(label, "present", "absent") }
+    }
+    report.compared("DisruptedSupply", count)
+}
+
+priv fn compare_foreign(captured: oracle.Captured, save: content.save.Save, owners: std.BTreeSet<Vec<u8>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.ForeignHomebaseRow> = captured.frame.complete()?
+    let .Some(systems) = oracle.there(save.economy.supply) else {
+        report.difference("ForeignHomebases", rows.len(), "save supply root absent")
+        report.compared("ForeignHomebases", 0)
+        return
+    }
+    let left: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].ordinal)
+        if left.contains(key) { fail oracle.invalid("duplicate foreign homebase source position") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    systems.for_each { tag, supply =>
+        for expected in supply.foreign_homebases {
+            let label = "${std.text.from_utf8_lossy(tag)}.foreign_homebase[${expected.ordinal}]"
+            let .Some(at) = left.remove((tag.clone(), expected.ordinal)) else {
+                report.difference(label, "absent", "present")
+                continue
+            }
+            count += 1
+            compare_homebase(rows[at], expected, label, mut report)
+        }
+    }
+    left.for_each { key, _ =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.foreign_homebase[${key.1}]"
+        if is_unsaved(systems, owners, key.0) { report.limitation(STATELESS, label) } else { report.difference(label, "present", "absent") }
+    }
+    report.compared("ForeignHomebases", count)
+    report.limitation(
+        "foreign homebase serializer omits added_penalty; source is serialized under add and compares through its first NUL; the other captured fields compare literally, including native array order and duplicate provinces",
+        "ForeignHomebases"
+    )
+}
+priv fn compare_homebase(row: record.tables.domains.land.ForeignHomebaseRow, saved: content.save.economy.ForeignHomebase, label: str, mut report: oracle.Report) {
+    report.equal({ => "$label.province" }, row.province, saved.province)
+    report.equal({ => "$label.inner_province" }, row.province, saved.inner_province)
+    let base: u8 = if saved.base { 1 } else { 0 }
+    report.equal({ => "$label.base" }, row.base, base)
+    report.equal_text({ => "$label.source (save add)" }, row.source, saved.source)
+    report.equal({ => "$label.supply" }, row.supply, saved.supply.raw)
+    report.equal({ => "$label.start" }, row.start, saved.start.raw)
+    report.equal({ => "$label.penalty" }, row.penalty, saved.penalty.raw)
+    report.equal({ => "$label.duration" }, row.duration, saved.duration.raw)
+    report.equal({ => "$label.hours" }, row.hours, saved.hours.raw)
+    report.equal({ => "$label.decay" }, row.decay, saved.decay.raw)
+}

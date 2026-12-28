@@ -1,0 +1,54 @@
+/// Who holds which slot, for a sweep that names the countries of what happens. Looked up anew only when that may have changed.
+namespace facts.sweep
+
+@derive(Copy, Eq, Ord)
+priv struct Place { id: u32, slot: u32 }
+
+pub struct Holders {
+    /// Slots that somebody holds, in their order.
+    slots: Vec<u32>
+    /// By the country's number in the game. One that stands under two tags in one slot is here twice.
+    places: Vec<Place>
+    /// Why countries cannot be told, if so.
+    pub refused: Option<str>
+}
+pub fn Holders.nothing() -> Holders { Holders { slots: [], places: [], refused: .None } }
+
+/// True when something is another than before.
+pub fn Holders.follow(mut holders: Holders, past: Past) -> bool {
+    if !past.whole && !past.moved(facts.kit.TAG_HOLDERS) && !past.moves(facts.kit.TAG_HOLDERS).stood { return false }
+    let table: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+    holders.refused = if table.complete() { .None } else { .Some(table.stand.refused("Countries are").why) }
+    if holders.refused is .Some(_) { return true }
+    holders.slots = facts.kit.held_slots(table)
+    let places: Vec<Place> = []
+    for row in table.rows() {
+        let key = table.key(row)
+        if (key.high >> 32).to_u32() != std.u32.MAX && (key.low >> 32).to_u32() != std.u32.MAX { places.push(Place { id: key.low.to_u32(), slot: (key.low >> 32).to_u32() }) }
+    }
+    places.sort()
+    holders.places = places
+    true
+}
+pub fn Holders.held(holders: Holders, slot: u32) -> bool {
+    let at = holders.slots.view_of().partition_point({ own => own < slot })
+    at < holders.slots.len() && holders.slots[at] == slot
+}
+/// The numbers of the countries in a slot, in their order.
+pub fn Holders.ids_of(holders: Holders, slot: u32) -> Vec<u32> {
+    let ids: Vec<u32> = [place.id for place in holders.places if place.slot == slot]
+    ids.dedup()
+    ids
+}
+/// Every slot that somebody holds, in their order.
+pub fn Holders.slots(holders: Holders) -> Vec<u32> { holders.slots.clone() }
+/// The slots in which a country stands, in their order.
+pub fn Holders.slots_of(holders: Holders, id: u32) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    let at = holders.places.view_of().partition_point({ place => place.id < id })
+    while at < holders.places.len() && holders.places[at].id == id {
+        slots.push(holders.places[at].slot)
+        at += 1
+    }
+    slots
+}

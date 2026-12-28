@@ -1,0 +1,110 @@
+/// Which world a text's world goes on from. A dashboard that plays asks for the next hour with one world at hand: read from nothing it stood still for
+/// 22 to 65 ms on a long campaign.
+namespace campaign.content
+
+priv fn waits(hour: i32) -> Waiting {
+    let at = record.file.RunHour { run: 1, hour }
+    Waiting { at, floor: 6_000, name: "$hour", asked: .About(.Country(1)), key: "key", text: "[ROOT.GetName]", tables: script.triggers.TableSet.of([.CountryLinks, .Countries]) }
+}
+test "a late text reply leaves the new save's request at the very same hour in flight" {
+    let telling = Telling.for_mount(7)
+    defer telling.close()
+    let apart = telling.apart()
+    defer apart.close()
+    assert apart.mount == telling.mount && !apart.is_beside
+    let earlier = record.file.RevisionPlace { number: 1, length: 661, digest: (2, 3) }
+    let current = record.file.RevisionPlace { number: 2, length: 1470, digest: (4, 5) }
+    let waiting = waits(4000)
+    telling.kept.with { mut kept =>
+        let _ = kept.find(current, waiting.name, 4000)
+        kept.wait_for(waiting.clone())
+    }
+    assert telling.due() is .Some(_)
+    let old = Stood { held: record.hour.Held.EVER, answer: .Ok("old") }
+    let rewritten = record.file.RevisionPlace { digest: (8, 9), ..current }
+    for (mount, revision) in [(7u64, earlier), (7u64, rewritten), (6u64, current)] {
+        assert telling.take(TextsTold { mount, revision, order: 1, is_last: true, texts: [(waiting.clone(), old.clone())] }) is .None
+    }
+    let still_waiting = telling.kept.with { mut kept => !kept.waiting.is_empty() && kept.find(current, waiting.name, 4000) is .None }
+    assert still_waiting && telling.due() is .None
+    let here = Stood { held: record.hour.Held.EVER, answer: .Ok("new") }
+    assert telling.take(TextsTold { mount: 7, revision: current, order: 1, is_last: true, texts: [(waiting.clone(), here)] }) == .Some(true)
+    let received = telling.kept.with { mut kept => kept.find(current, waiting.name, 4000) }
+    assert received is .Some(stood) && stood.answer == .Ok("new")
+}
+
+test "a world goes on from the one that is there as long as most of its tables stand still, and many are read side by side" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let telling = Telling.new()
+        defer telling.close()
+        let (reader, held) = (facts.kit.WorldReader.new(), record.hour.Kept.nothing())
+        // The first one has nothing to go on from, and there is room for another one beside it.
+        for (hour, goes_on) in [(6_500i32, false), (6_501, true), (6_502, true)] {
+            telling.kept.with { mut kept => kept.wait_for(waits(hour)) }
+            let wanted = telling.wanted(4)
+            assert wanted.waiting == 1 && wanted.worlds.len() == 1 && wanted.worlds[0].at.hour == hour && wanted.worlds[0].goes_on == goes_on
+            for read in move reader.read(on, held, move wanted) {
+                let at = read.at
+                assert read.world.hour() == hour
+                let coming: Vec<script.triggers.World> = [move read.world]
+                telling.kept.with { mut kept =>
+                    let _ = kept.waiting.remove((at.run, at.hour))
+                    if coming.try_remove(0) is .Some(world) { kept.worlds.push(Standing { at, world, names: script.texts.Names.nothing() }) }
+                }
+            }
+        }
+        assert telling.kept.with({ mut kept => kept.worlds.len() }) == 1
+        // Of the tables of these three hours only those of the first were read: this recording has them in no hour, and that never changes.
+        assert telling.did() == TellingDid { worlds: 3, tables: 2 }
+        for hour in [6_700i32, 6_600, 6_650, 6_800] { telling.kept.with { mut kept => kept.wait_for(waits(hour)) } }
+        let many = telling.wanted(3)
+        assert many.waiting == 4 && many.worlds.len() == 3
+        for at in 0..3u64 { assert many.worlds[at].at.hour == [6_600i32, 6_650, 6_700][at] }
+        assert reader.read(on, held, move many).len() == 3
+    }
+}
+
+priv fn made_telling() -> (Telling, record.file.RevisionPlace) {
+    let (telling, revision) = (Telling.beside(), record.file.RevisionPlace { number: 1, length: 661, digest: (2, 3) })
+    telling.kept.with { mut kept => { let _ = kept.find(revision, "", 0) } }
+    (telling, revision)
+}
+priv fn Telling.waits_at(telling: Telling, hour: i32, name: str) { telling.kept.with { mut kept => kept.wait_for(Waiting { name: name.clone(), is_sent: kept.page.ordered.contains(name), ..waits(hour) }) } }
+test "an order names all that is waited for, and what is still on its way is not ordered again" {
+    let (telling, revision) = made_telling()
+    defer telling.close()
+    assert !telling.awaits() && telling.due() is .None
+    telling.waits_at(4000, "a")
+    telling.waits_at(4001, "b")
+    let first = telling.due()
+    assert first is .Some(due) && due.order == 1 && [one.name.clone() for one in due.texts] == ["a", "b"] && telling.due() is .None && telling.awaits()
+    telling.waits_at(4002, "c")
+    assert telling.due() is .Some(more) && more.order == 2 && [one.name.clone() for one in more.texts] == ["a", "b", "c"]
+    // The first piece of the second order: everything is asked for again, and what is still on its way needs no order.
+    let stood = Stood { held: record.hour.Held.EVER, answer: .Ok("told") }
+    assert telling.take(TextsTold { mount: 0, revision, order: 2, is_last: false, texts: [(Waiting { name: "c", ..waits(4002) }, stood)] }) == .Some(true) && !telling.awaits()
+    telling.waits_at(4000, "a")
+    assert telling.awaits() && telling.due() is .None
+    // What comes too late of the first order ends nothing.
+    assert telling.take(TextsTold { mount: 0, revision, order: 1, is_last: true, texts: [] }) == .Some(false) && telling.awaits()
+    // Nobody could tell the rest: it is waited for no longer, and ordered when somebody asks for it once more.
+    assert telling.take(TextsTold { mount: 0, revision, order: 2, is_last: true, texts: [] }) == .Some(false) && !telling.awaits()
+    telling.waits_at(4000, "a")
+    assert telling.due() is .Some(again) && again.order == 3 && again.texts.len() == 1
+}
+test "the hours that a page shows first are told first" {
+    let (telling, _) = made_telling()
+    defer telling.close()
+    for hour in [6_700i32, 6_600, 6_650, 6_800] { telling.waits_at(hour, "$hour") }
+    telling.kept.with { mut kept =>
+        assert [own.0.hour for own in kept.first_waiting(3)] == [6_600i32, 6_650, 6_700]
+        kept.is_newest_first = true
+        assert [own.0.hour for own in kept.first_waiting(3)] == [6_800i32, 6_700, 6_650]
+    }
+}

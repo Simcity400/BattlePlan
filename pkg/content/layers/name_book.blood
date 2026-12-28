@@ -1,0 +1,130 @@
+/// The index of the names that one state of a layer gave (`Mount.remember_some`), read by place: after an update a few of its thousands of files are others, and
+/// only their names are wanted.
+///
+///     the letters `BPNAMES6`, the key, how long the list is as it lies and unpacked, and a checksum of it
+///     the list, packed: each file with its path, a digest of its bytes, and where its names lie, how many they are and a checksum of them
+///     the names of one file after the other, packed, and behind them a digest of what each definition says
+namespace content.layers
+
+priv const NAMES_MARK: str = "BPNAMES6"
+priv const NAMES_HEAD: u64 = 64
+
+/// Half of a file's digest: enough to tell a file from every other one.
+fn half_of(digest: [u8; 32]) -> (u64, u64) { (std.bytes.load_u64_le(digest, 0), std.bytes.load_u64_le(digest, 8)) }
+
+/// The files of a layer as it was then. An index of form 4 was read whole; of a newer one `book` is its file.
+struct NameBook { book: str = "", files: Vec<BookedFile> = [] }
+struct BookedFile { path: Vec<u8>, digest: (u64, u64), sum: u64 = 0, names: BookedNames }
+enum BookedNames { Here(Definitions), At(NamePlace) }
+@derive(Copy, content.kept.Keep)
+priv struct NamePlace { from: u64, stored: u64, raw: u64, count: u64 }
+@derive(content.kept.Keep)
+priv struct ListedFile { path: Vec<u8>, place: NamePlace }
+
+fn NameBook.write(path: str, key: [u8; 32], rows: [IndexedNames]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (names, digests): (Vec<u8>, Vec<u8>) = ([], [])
+    let files: Vec<ListedFile> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let from = names.len()
+        let own = std.bytes.Bytes.new()
+        content.kept.Keep.put(row.definitions.keys, mut own)
+        let raw = own.len()
+        if !row.definitions.keys.is_empty() {
+            names.push_bytes(codec.lz4.compress(own.view_of()))
+        }
+        let stored = names.len() - from
+        // One digest for each name, or none at all.
+        for mark in row.definitions.marks { push_word(mut names, mark) }
+        files.push(ListedFile { path: row.path.clone(), place: NamePlace { from, stored, raw, count: row.definitions.keys.len() } })
+        for part in [row.digest.0, row.digest.1, std.hash.xxh64(names[from..], 0)] { push_word(mut digests, part) }
+    }
+    let list = std.bytes.Bytes.new()
+    content.kept.Keep.put(files, mut list)
+    list.push_bytes(digests)
+    let packed = codec.lz4.compress(list.view_of())
+    let out: Vec<u8> = Vec.with_capacity(NAMES_HEAD + packed.view_of().len() + names.len())
+    out.push_str(NAMES_MARK)
+    out.push_bytes(key)
+    for word in [packed.view_of().len(), list.len(), std.hash.xxh64(packed.view_of(), 0)] { push_word(mut out, word) }
+    out.push_bytes(packed)
+    out.push_bytes(names)
+    std.sys.Fs.write_atomic(path, out)?
+}
+/// The list alone. None for an index of another key, a cut one, and one whose list is damaged or names a place outside of the file.
+fn NameBook.open(path: str, key: [u8; 32]) -> Option<NameBook> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .None }
+    let read = try read_list(file, key)
+    std.sys.Fs.close_quiet(move file)
+    let .Ok(files) = move read else { return .None }
+    .Some(NameBook { book: path.clone(), files })
+}
+priv fn read_list(file: std.os.Fd, key: [u8; 32]) -> Vec<BookedFile> needs { std.sys.Fs } fails { std.Malformed } {
+    let head = piece_of_file(file, 0, NAMES_HEAD)?
+    if !std.bytes.starts_with(head, NAMES_MARK) || head[8..40] != key { fail cut_off(0) }
+    let (stored, raw, sum) = (std.bytes.load_u64_le(head, 40), std.bytes.load_u64_le(head, 48), std.bytes.load_u64_le(head, 56))
+    let list = names_unpacked(piece_of_file(file, NAMES_HEAD, stored)?, raw, sum)?
+    let at: u64 = 0
+    let files: Vec<ListedFile> = content.kept.Keep.take(list, mut at)?
+    if list.len() - at != files.len() * 24 { fail cut_off(at) }
+    let begin = NAMES_HEAD + stored
+    let length = std.sys.Fs.size(file) catch { std.sys.IoError { .. } => fail cut_off(at) }
+    if begin > length { fail cut_off(at) }
+    let room = length - begin
+    let out: Vec<BookedFile> = Vec.with_capacity(files.len())
+    for one in move files {
+        let ListedFile { path, place } = move one
+        if place.from > room || place.stored > room - place.from || place.count > (room - place.from - place.stored) / 8 { fail cut_off(at) }
+        place.from += begin
+        out.push(BookedFile { path, digest: (std.bytes.load_u64_le(list, at), std.bytes.load_u64_le(list, at + 8)), sum: std.bytes.load_u64_le(list, at + 16), names: .At(place) })
+        at += 24
+    }
+    out
+}
+/// So many bytes of the file from there on. The system is asked before anything is made for them: a damaged file may name any number.
+priv fn piece_of_file(file: std.os.Fd, from: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.Malformed } {
+    let length = std.sys.Fs.size(file) catch { std.sys.IoError { .. } => fail cut_off(from) }
+    if from > length || count > length - from { fail cut_off(from) }
+    let out = std.bytes.Bytes.with_capacity(count)
+    while out.len() < count {
+        let got = std.sys.Fs.read_at(file, from + out.len(), count - out.len(), mut out) catch { std.sys.IoError { .. } => fail cut_off(from) }
+        if got == 0 { fail cut_off(from) }
+    }
+    out.into_vec()
+}
+/// The packer makes a byte into 255 at most.
+priv fn names_unpacked(packed: [u8], raw: u64, sum: u64) -> Vec<u8> fails { std.Malformed } {
+    if std.hash.xxh64(packed, 0) != sum || raw / 256 > packed.len() { fail cut_off(0) }
+    let out = Vec.zeroed_u8(raw)
+    let made = lz4.decompress_block_slice(packed, mut out) catch { _ => fail cut_off(0) }
+    if made != raw { fail cut_off(0) }
+    out
+}
+/// The names of these files, in their order. None if one of them cannot be read: then nobody knows what the campaign had.
+fn NameBook.names(own: NameBook, places: [u64]) -> Option<Vec<Definitions>> needs { std.sys.Fs } {
+    if places.is_empty() { return .Some([]) }
+    if own.book.is_empty() { return .Some([if own.files[at].names is .Here(all) { all.clone() } else { Definitions.default() } for at in places]) }
+    let file = std.sys.Fs.open(own.book, .Read) catch { std.sys.IoError { .. } => return .None }
+    let read = try own.names_in(file, places)
+    std.sys.Fs.close_quiet(move file)
+    (move read).ok()
+}
+priv fn NameBook.names_in(own: NameBook, file: std.os.Fd, places: [u64]) -> Vec<Definitions> needs { std.sys.Fs } fails { std.Malformed } {
+    let out: Vec<Definitions> = Vec.with_capacity(places.len())
+    for at in places {
+        let .At(place) = own.files[at].names else { fail cut_off(at) }
+        if place.count == 0 {
+            out.push(Definitions.default())
+            continue
+        }
+        if place.count > std.u32.MAX.to_u64() { fail cut_off(at) }
+        let bytes = piece_of_file(file, place.from, place.stored + place.count * 8)?
+        if std.hash.xxh64(bytes, 0) != own.files[at].sum { fail cut_off(at) }
+        let packed: [u8] = bytes[..place.stored]
+        let names = names_unpacked(packed, place.raw, std.hash.xxh64(packed, 0))?
+        let read: u64 = 0
+        let keys: Vec<str> = content.kept.Keep.take(names, mut read)?
+        if read != names.len() || keys.len() != place.count { fail cut_off(at) }
+        out.push(Definitions { keys, marks: [std.bytes.load_u64_le(bytes, place.stored + each * 8) for each in 0..place.count] })
+    }
+    out
+}

@@ -1,0 +1,27 @@
+[package]
+name = "designs-parity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+app-details.workspace = true
+app-state.workspace = true
+catalogue.workspace = true
+catalogue-native.workspace = true
+content-reader-layers.workspace = true
+dataset.workspace = true
+native-land.workspace = true
+native-politics.workspace = true
+playback-frames.workspace = true
+replay-combat.workspace = true
+replay-data.workspace = true
+replay-frame.workspace = true
+serde_json.workspace = true
+viewer-foundation.workspace = true
+viewer-game-windows.workspace = true
+viewer-gpu.workspace = true
+viewer-native-gui.workspace = true
+viewer-window-host.workspace = true

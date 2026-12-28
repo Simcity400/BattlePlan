@@ -1,0 +1,13 @@
+/// Our side of the comparison of the game's windows that stand by themselves: designers, divisions, organisations, events.
+Package {
+    name: "parity_designs"
+    entry: "parity_designs.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }, Dep { name: "game" }, Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

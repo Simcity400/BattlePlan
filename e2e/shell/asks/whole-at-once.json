@@ -1,0 +1,31 @@
+{
+ "about": "Whatever is done, everything that can be read afterwards stands in the picture of that very turn, whatever still moves: what the window lists right behind an act, before any time has passed, is what it lists once all is still. Takes over names_tests `whatever is done ..`, which needs more memory than any computer of ours has",
+ "from": [],
+ "ours": true,
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  [["app", "open", "$(campaign)", "--timeout", "100"]],
+  [["app", "show", "analytics"]],
+  {"check": ["nodes_of = lambda seen: sorted(compact([node.role, node.name, node.value, node.actions]) for node in seen.nodes)", "gone_from = lambda one, other: [own for own in one if own not in other][:6]"]},
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  [["app", "ui", "--limit", "0"], "tile = [node.name for node in it.nodes if node.name.startswith('Expand ')][0][7:]", "len(it.nodes) > 100"],
+  {"for": "act", "in": [["click", "Settings"], ["click", "Key Bindings"], ["click", "Naval Simulator"], ["show", "analytics"]], "do": [
+   [["app", "$*(act)"]],
+   [["app", "wait", "--pictured", "--timeout", "60"]]]},
+  {"for": "act", "in": [
+     ["click", "Expand $(tile)"], ["key", "Escape"], ["click", "Hide Sidebar"], ["click", "Show Sidebar"], ["click", "Configure $(tile)"], ["key", "Escape"], ["click", "Edit Layout"], ["click", "Discard"],
+     ["click", "Settings"], ["click", "Key Bindings"], ["click", "Naval Simulator"], ["show", "analytics"]], "do": [
+   [["app", "$*(act)", "--no-settle"]],
+   [["app", "ui", "--limit", "0"], "first = nodes_of(it)"],
+   [["app", "wait", "--seconds", "0.6"]],
+   [["app", "ui", "--limit", "0"], "last = nodes_of(it)", "(act, gone_from(first, last), gone_from(last, first)) == (act, [], [])"]]},
+  [["app", "resize", "760x900"]],
+  [["app", "wait", "--seconds", "0.6"]],
+  {"for": "act", "in": [["click", "Open Sidebar"], ["key", "Escape"]], "do": [
+   [["app", "$*(act)", "--no-settle"]],
+   [["app", "ui", "--limit", "0"], "first = nodes_of(it)"],
+   [["app", "wait", "--seconds", "0.6"]],
+   [["app", "ui", "--limit", "0"], "last = nodes_of(it)", "(act, gone_from(first, last), gone_from(last, first)) == (act, [], [])"]]}
+ ]
+}

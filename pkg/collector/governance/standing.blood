@@ -1,0 +1,107 @@
+/// Rows that stand for as long as the bytes do from which a reader made them. The reader is the one that walks the game itself, and it runs in the walk of a kept picture (`collector.raw.Picture`): every byte that it reads counts as looked at, so when one of
+/// them is another one it goes again, and else nobody does.
+///
+///     let is_other = subjects.read(grounds.number) { mut log =>
+///         provide { engine.memory.Memory.Noting() } {
+///             let read = ..                                  // the ordinary reader
+///             log.add(collector.raw.Noted.taken())
+///             if ..failed.. { log.fail_tables(1) }           // what couldn't be read stands in no log
+///             read
+///         }
+///     }
+///
+/// `Whole` for a table that is one piece, `EachCountry` for one of which every country is another. **The reader may use nothing that is kept**, but for the countries as the hour knows them: `Grounds` has a number for these, and with another number nothing stands.
+/// Whatever else it needs is made a `Whole` of its own, and `EachCountry.forget` follows when that is another one.
+namespace collector.governance
+
+priv const ALL: u64 = 0
+
+pub struct Whole<T> {
+    priv picture: collector.raw.Picture
+    priv grounds: u64
+    priv found: Option<T>
+    /// What was found isn't what was told last.
+    priv is_other: bool
+    /// Somebody has looked since the last telling.
+    priv is_looked: bool
+}
+pub fn Whole.new<T>(name: str) -> Whole<T> { Whole { picture: collector.raw.Picture.new(name), grounds: 0, found: .None, is_other: true, is_looked: false } }
+pub fn Whole.each_picture<T>(mut whole: Whole<T>, visit: (mut collector.raw.Picture) -> ()) { visit(mut whole.picture) }
+pub fn Whole.forget<T>(mut whole: Whole<T>) {
+    whole.picture.forget()
+    whole.found = .None
+    whole.is_other = true
+    whole.is_looked = false
+}
+/// Behind the closed gate and behind the pass. True: it was read again, and may be what it was.
+pub fn Whole.read<T: std.Storable>(mut whole: Whole<T>, grounds: u64, read: (mut collector.raw.Log) -> T from {}) -> bool needs { engine.memory.Memory } {
+    if whole.grounds != grounds || whole.found.is_none() { whole.picture.forget() }
+    whole.grounds = grounds
+    whole.is_looked = true
+    let found: Vec<T> = []
+    let seen = whole.picture.piece(ALL) { mut log => found.push(read(mut log)) }
+    if seen == .Same { return false }
+    for one in move found { whole.found = .Some(move one) }
+    whole.is_other = true
+    true
+}
+pub fn Whole.found<T>(whole: Whole<T>) -> Option<view T> from { whole } { if whole.found is .Some(one) { .Some(one) } else { .None } }
+/// Whether somebody has looked since the last time that this was asked.
+pub fn Whole.take_look<T>(mut whole: Whole<T>) -> bool { std.mem.replace(mut whole.is_looked, false) }
+pub fn Whole.is_other<T>(whole: Whole<T>) -> bool { whole.is_other }
+/// It was told. `has_rows`: the table has them now, so it needn't be told again as long as they stand.
+pub fn Whole.is_told<T>(mut whole: Whole<T>, has_rows: bool) { whole.is_other = !has_rows }
+
+/// What vouches for a table that is told by these: anything but nothing, for whether its rows stand is known by `is_other`.
+pub const STANDS: [u64; 1] = [1]
+
+pub struct EachCountry<T> {
+    priv picture: collector.raw.Picture
+    priv grounds: u64
+    /// By the slots of the countries.
+    priv rows: Vec<Option<T>>
+    /// The slots that were read in this hour.
+    priv read_now: Vec<u64>
+    priv is_other: bool
+}
+pub fn EachCountry.new<T>(name: str) -> EachCountry<T> { EachCountry { picture: collector.raw.Picture.new(name), grounds: 0, rows: [], read_now: [], is_other: true } }
+pub fn EachCountry.each_picture<T>(mut each: EachCountry<T>, visit: (mut collector.raw.Picture) -> ()) { visit(mut each.picture) }
+pub fn EachCountry.forget<T>(mut each: EachCountry<T>) {
+    each.picture.forget()
+    each.rows.clear()
+    each.read_now.clear()
+    each.is_other = true
+}
+/// Behind the closed gate and behind the pass. Reads every country of the census that isn't what it was. True: nothing had stood, and all were read.
+pub fn EachCountry.read<T: std.Storable>(mut each: EachCountry<T>, grounds: Grounds, read: (engine.memory.Country, mut collector.raw.Log) -> T from {}) -> bool needs { engine.memory.Memory } {
+    if each.grounds != grounds.number || each.rows.is_empty() { each.forget() }
+    each.grounds = grounds.number
+    each.read_now.clear()
+    let found: Vec<(u64, T)> = []
+    let others = each.picture.again() { slot, mut log => if grounds.census.country(slot) is .Some(country) { found.push((slot, read(country, mut log))) } }
+    let is_new = others.is_none()
+    if is_new {
+        each.picture.forget()
+        each.rows.clear()
+        for _ in 0..grounds.census.len() { each.rows.push(.None) }
+        for slot in 0..grounds.census.len() {
+            let .Some(country) = grounds.census.country(slot) else { continue }
+            let _ = each.picture.piece(slot) { mut log => found.push((slot, read(country, mut log))) }
+        }
+    }
+    // A comparison walks those besides that are the same.
+    let walked = others ?? []
+    for (slot, row) in move found {
+        if !is_new && !walked.any({ one => one.0 == slot }) { continue }
+        each.rows[slot] = .Some(move row)
+        each.read_now.push(slot)
+        each.is_other = true
+    }
+    is_new
+}
+/// A place for each slot, `.None` where no country has its own.
+pub fn EachCountry.rows<T>(each: EachCountry<T>) -> [Option<T>] from { each } { each.rows.view_of() }
+/// The slots that were read in this hour.
+pub fn EachCountry.read_now<T>(each: EachCountry<T>) -> [u64] from { each } { each.read_now.view_of() }
+pub fn EachCountry.is_other<T>(each: EachCountry<T>) -> bool { each.is_other }
+pub fn EachCountry.is_told<T>(mut each: EachCountry<T>, has_rows: bool) { each.is_other = !has_rows }

@@ -1,0 +1,79 @@
+/// The lines that both sides write: words with a space between them, floats as their bits, names with `%xx` for unusual bytes.
+namespace parity_designs
+
+priv const DIGITS: str = "0123456789abcdef"
+
+pub fn word(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte is '_' | '.' | '/' | ':' | '-' | ',' | '=' { out.push_byte(byte) } else {
+            out.push_byte('%')
+            put_hex(mut out, byte)
+        }
+    }
+    if bytes.is_empty() { "%" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+priv fn put_hex(mut out: std.bytes.Bytes, byte: u8) {
+    out.push_byte(DIGITS.byte((byte >> 4).to_u64()))
+    out.push_byte(DIGITS.byte((byte & 15).to_u64()))
+}
+
+/// One line in the making.
+struct Line { bytes: std.bytes.Bytes }
+fn Line.new(what: str) -> Line {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(what)
+    Line { bytes }
+}
+fn Line.raw(mut line: Line, text: str) {
+    line.bytes.push_byte(' ')
+    line.bytes.push_str(text)
+}
+fn Line.w(mut line: Line, bytes: [u8]) { line.raw(word(bytes)) }
+fn Line.s(mut line: Line, text: str) { line.raw(word(std.bytes.of_str(text))) }
+fn Line.n(mut line: Line, value: u64) { line.raw("$value") }
+fn Line.i(mut line: Line, values: [i32]) { for value in values { line.raw("$value") } }
+fn Line.b(mut line: Line, value: bool) { line.raw(if value { "1" } else { "0" }) }
+fn Line.f(mut line: Line, values: [f32]) {
+    for value in values {
+        line.bytes.push_byte(' ')
+        let bits = if value.is_nan() { 0x7fc0_0000u32 } else { value.to_bits() }
+        for at in [24u32, 16u32, 8u32, 0u32] { put_hex(mut line.bytes, (bits >> at).to_u8()) }
+    }
+}
+fn Line.hex(mut line: Line, bytes: [u8]) {
+    line.bytes.push_byte(' ')
+    if bytes.is_empty() { line.bytes.push_byte('-') }
+    for byte in bytes { put_hex(mut line.bytes, byte) }
+}
+fn Line.done(line: Line) -> str { std.text.from_utf8_lossy(line.bytes.view_of()) }
+fn Line.or_none(mut line: Line, text: Option<str>) { if text is .Some(own) { line.s(own) } else { line.raw("~") } }
+
+/// A number for a text, as sixteen digits (FNV-1a).
+fn digest(text: str) -> str {
+    let held: u64 = 0xcbf2_9ce4_8422_2325
+    let bytes: [u8] = text
+    for byte in bytes { held = (held ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3u64) }
+    let out = std.bytes.Bytes.new()
+    for at in 0u32..8 { put_hex(mut out, (held >> (56 - at * 8)).to_u8()) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+/// The text that `word` made a word of.
+fn unword(word: str) -> str {
+    if word == "%" { return "" }
+    let bytes: [u8] = word
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] == '%' && at + 2 < bytes.len() {
+            out.push_byte(digit(bytes[at + 1]) * 16 + digit(bytes[at + 2]))
+            at += 3
+        } else {
+            out.push_byte(bytes[at])
+            at += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+priv fn digit(byte: u8) -> u8 { if byte >= 'a' { byte - 'a' + 10 } else { byte - '0' } }
+fn unword_or_none(word: str) -> Option<str> { if word == "~" { .None } else { .Some(unword(word)) } }

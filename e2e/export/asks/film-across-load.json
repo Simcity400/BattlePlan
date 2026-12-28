@@ -1,0 +1,45 @@
+{
+ "about": "Hold the date fixed on two histories that diverged at the last load. The pinned preview after a switch and the decoded movie interrupted by a switch belong to the requested history in both directions.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "load = lambda branch: [{'app': {'Campaign': [0, {'ChooseBranch': branch}]}}, {'seek': 60820000}, 1]",
+    "edit = {'app': {'Export': {'Edit': {'from': 60820000, 'to': 60820004, 'hours_per_second': 5, 'skip_gaps': False, 'cut_card_seconds': 1, 'width': 640, 'height': 360, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': True, 'audio': False, 'output': {'Loop': 'Gif'}, 'at': 60820000, 'loop_fps': 10}}}}",
+    "previews = {}",
+    "films = {}"]},
+  {"for": "trial", "in": [[5, 5], [7, 7], [5, 7], [7, 5]], "do": [
+    {"fresh": "$(str(trial[0]) + '-' + str(trial[1]))"},
+    {"settings": "$(changed(changed(defaults.settings, 'folders.game', game), 'appearance.smooth_numbers', False))"},
+    {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+    {"pages": {"ledger": [
+      {"view": "army-size/race", "cell": ["0", 0, "1/2", 14], "time": {"Pin": 60820000}},
+      {"view": "army-casualties/default", "cell": ["1/2", 0, "1/2", 14], "options": {"country": {"Country": "GER"}}}]}},
+    {"check": [
+      "target = trial[1]",
+      "other = 7 if target == 5 else 5",
+      "fresh = trial[0] == target",
+      "stem = run + '/' + str(trial[0]) + '-' + str(target)"]},
+    {"play": [
+      {"opened": "$(campaign)"}, "$(load(trial[0]))", "settle", 3,
+      "$([] if fresh else load(target))", {"app": {"ExportOf": {"Page": "ledger"}}}, 3, "$(edit)", 4, "settle", "$(edit)", 4, "settle", 3,
+      {"app": {"Export": {"Destination": "$(stem).gif"}}}, 2, {"snapshot": "ready"}, {"shot": "$(stem).png"},
+      {"app": {"Export": "Start"}}, 1, "$([] if fresh else load(other))", {"snapshot": "during"}, "settle", 3],
+     "size": "1280x720", "points": true,
+     "so": [
+      "ready.app.shown.branch == target and ready.app.playback.hour == ready.exportPreview.shownHour == 60820000",
+      "ready.exportPreview.state == 'shown' and ready.exportPreview.size == [640, 360]",
+      "fresh or (during.app.export.state == 'running' and during.app.shown.branch == other)",
+      "it.app.export.state == 'done'",
+      "part = picture(stem + '.png').part(box(ready, 'Preview', 'Image'), 2)",
+      "frames = film(stem + '.gif')",
+      "len(frames) > 1",
+      "fresh or apart(previews[target], part) == 0",
+      "fresh or (len(films[target]) == len(frames) and all(a == b and apart(x, y) == 0 for (a, x), (b, y) in zip(films[target], frames)))",
+      "previews = {**previews, target: part}",
+      "films = {**films, target: frames}"]}]},
+  {"check": ["apart(previews[5], previews[7]) > 0", "apart(films[5][0][1], films[7][0][1]) > 0"]}
+ ]
+}

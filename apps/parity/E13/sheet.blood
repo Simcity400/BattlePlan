@@ -1,0 +1,111 @@
+/// The lines of the comparison, one for each row. `research.rs` writes the same ones.
+namespace parity_e13
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+trait E13Cells { fn e13_cells(value: Self, mut out: str) }
+impl E13Cells for u8 { fn e13_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E13Cells for i8 { fn e13_cells(value: i8, mut out: str) { out.push(" $value") } }
+impl E13Cells for u16 { fn e13_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E13Cells for i16 { fn e13_cells(value: i16, mut out: str) { out.push(" $value") } }
+impl E13Cells for u32 { fn e13_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E13Cells for i32 { fn e13_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E13Cells for u64 { fn e13_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E13Cells for i64 { fn e13_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E13Cells for str { fn e13_cells(value: str, mut out: str) { out.push(" "); out.push(value) } }
+impl E13Cells for bool { fn e13_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A reader that only says whether it could.
+impl E13Cells for () { fn e13_cells(_value: (), mut out: str) { out.push(" 0") } }
+impl<T: E13Cells> E13Cells for Option<T> { fn e13_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e13_cells(mut out) } else { out.push(" -") } } }
+impl<T: E13Cells> E13Cells for Result<T, engine.memory.Refused> {
+    fn e13_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e13_cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<A: E13Cells, B: E13Cells> E13Cells for (A, B) {
+    fn e13_cells(value: (A, B), mut out: str) {
+        value.0.e13_cells(mut out)
+        value.1.e13_cells(mut out)
+    }
+}
+impl<A: E13Cells, B: E13Cells, C: E13Cells> E13Cells for (A, B, C) {
+    fn e13_cells(value: (A, B, C), mut out: str) {
+        value.0.e13_cells(mut out)
+        value.1.e13_cells(mut out)
+        value.2.e13_cells(mut out)
+    }
+}
+impl<A: E13Cells, B: E13Cells, C: E13Cells, D: E13Cells> E13Cells for (A, B, C, D) {
+    fn e13_cells(value: (A, B, C, D), mut out: str) {
+        value.0.e13_cells(mut out)
+        value.1.e13_cells(mut out)
+        value.2.e13_cells(mut out)
+        value.3.e13_cells(mut out)
+    }
+}
+impl<A: E13Cells, B: E13Cells, C: E13Cells, D: E13Cells, E: E13Cells> E13Cells for (A, B, C, D, E) {
+    fn e13_cells(value: (A, B, C, D, E), mut out: str) {
+        value.0.e13_cells(mut out)
+        value.1.e13_cells(mut out)
+        value.2.e13_cells(mut out)
+        value.3.e13_cells(mut out)
+        value.4.e13_cells(mut out)
+    }
+}
+impl E13Cells for engine.memory.List { fn e13_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E13Cells for engine.memory.Country { fn e13_cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl E13Cells for engine.memory.Outcome {
+    fn e13_cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+
+fn add<T: E13Cells>(mut out: str, value: T) { value.e13_cells(mut out) }
+/// Several values of one line.
+fn all<T: E13Cells>(mut out: str, values: [T]) { for value in values { value.e13_cells(mut out) } }
+/// How many there are, and each of them.
+struct Every<T> { of: Vec<T> }
+fn every<T: std.Copy>(of: [T]) -> Every<T> { Every { of: of.to_vec() } }
+impl<T: E13Cells> E13Cells for Every<T> {
+    fn e13_cells(value: Every<T>, mut out: str) {
+        out.push(" ${value.of.len()} [")
+        all(mut out, value.of)
+        out.push(" ]")
+    }
+}
+struct Text { of: Vec<u8> }
+fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
+impl E13Cells for Text { fn e13_cells(value: Text, mut out: str) { put_text(mut out, value.of) } }
+
+/// A line of one value.
+fn say<T: E13Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.e13_cells(mut out)
+    out.push("\n")
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+
+/// What came of a reader that fills a list from its start.
+fn filled(result: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if result is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }

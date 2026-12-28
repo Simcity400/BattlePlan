@@ -1,0 +1,85 @@
+namespace map.raids
+
+test "a province's counter of offers that can be launched runs over at 256" {
+    assert tint_of(0, 0) == .No && tint_of(1, 0) == .Yes && tint_of(0, 1) == .Unknown
+    assert tint_of(255, 0) == .Yes && tint_of(256, 0) == .No && tint_of(257, 0) == .Yes
+    // One that nobody knows of may be the one that brings the counter back to nothing.
+    assert tint_of(255, 1) == .Unknown && tint_of(254, 1) == .Yes && tint_of(256, 1) == .Unknown
+}
+
+test "a third of a number, and what stands for no number" {
+    assert third(300_000) == 100_000 && third(-299_999) == -99_999
+    assert third(std.i64.MAX) == 0xffff_ffff && third(std.i64.MIN) == 0xffff_ffff && third(std.i64.MIN + 1) == 0xffff_ffff
+}
+
+test "bounds hold at both ends, and none is no bound" {
+    assert is_within(3, .None, .None) && is_within(3, .Some(3), .Some(3))
+    assert !is_within(2, .Some(3), .None) && !is_within(4, .None, .Some(3))
+}
+
+test "places by their owner" {
+    let owned = Owned { list: [(1, 7), (3, 2), (3, 9), (4, 1)], unlinked: [] }
+    assert owned.of(3).to_vec() == [(3, 2), (3, 9)]
+    assert owned.of(2).is_empty() && owned.of(5).is_empty() && owned.of(1).len() == 1
+}
+
+priv fn building_at(location: u32, kind: u32) -> record.tables.domains.economy.BuildingRow {
+    let row: record.tables.domains.economy.BuildingRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.location = location
+    row.building_type = kind
+    row
+}
+test "a building of one of the kinds in a province" {
+    let rows = [building_at(3, 1), building_at(5, 2), building_at(5, 4), building_at(9, 2)]
+    assert has_building(rows, 5, [4]) && has_building(rows, 9, [1, 2])
+    assert !has_building(rows, 5, [1]) && !has_building(rows, 4, [1, 2, 4]) && !has_building(rows, 5, []) && !has_building([], 5, [2])
+}
+
+test "a province has one line for each way to travel, and recorded ways are forgotten without the others" {
+    let room = LaunchRoom.new()
+    let (air, sea, land) = (room.line(12, .None), room.line(12, .Some(.Naval)), room.line(12, .Some(.Land)))
+    assert air != sea && sea != land && air != land
+    assert room.line(12, .Some(.Naval)) == sea && room.line(13, .Some(.Naval)) != sea
+    assert room.target(40) == 0 && room.target(41) == 1 && room.target(40) == 0
+    room.cells[air.to_u64()].push(500)
+    room.cells[sea.to_u64()].push(700)
+    room.cells[land.to_u64()].push(NO_WAY)
+    room.forget_recorded()
+    assert room.cells[air.to_u64()] == [500] && room.cells[sea.to_u64()].is_empty() && room.cells[land.to_u64()].is_empty()
+    // What stands for no distance is shorter than every one.
+    assert NOT_ASKED < NO_WAY && NO_WAY < LOST && LOST < 0
+}
+
+test "the same reason is told once for all starts that nobody knows" {
+    let starts = Starts { kind: 0, list: [], words: [""], fault: "", is_by_air: true, is_certain: true }
+    starts.lose("the port is not known")
+    starts.lose("the port is not known")
+    starts.lose("the state is not known")
+    assert starts.list.len() == 2 && starts.words == ["", "the port is not known", "the state is not known"]
+    assert starts.list[0].valid == .Unknown && starts.words[starts.list[1].lost.to_u64()] == "the state is not known"
+}
+
+priv fn ready_with(move limits: Vec<Result<i64, str>>, move order: Vec<u32>, farthest: i64) -> KindReady {
+    KindReady {
+        force: 0, starts: 0, resources: .True, units: .True, bypass: .False, farthest, limits, order, best: [], is_certain: true, doubts: [], are_doubts_listed: [], answers: Map.new()
+    }
+}
+test "a kind of raid gets as far as its best unit and its own limit let it" {
+    assert ready_with([.Ok(400), .Ok(900)], [1, 0], NO_LIMIT).reach() == 900
+    assert ready_with([.Ok(400), .Ok(900)], [1, 0], 600).reach() == 600
+    // Without a unit that surely may do it nobody gets anywhere.
+    assert ready_with([.Err("a wing's ace has no AceRangeInputs row")], [], NO_LIMIT).reach() == NOBODY
+}
+
+test "which words of a trigger ask for the place that is raided" {
+    assert names_place(b"target_state") && names_place(b"var:target_province.x") && names_place(b"target_leader") && !names_place(b"target")
+    assert is_scope_word(b"FROM", b"from") && is_scope_word(b"GER", b"ger") && is_scope_word(b"D01", b"d01")
+    assert !is_scope_word(b"ger", b"ger") && !is_scope_word(b"my_own_trigger", b"my_own_trigger")
+}
+
+priv fn table_of(table: record.tables.Table, first: i32, until: i32) -> Source { Source { wanted: whole(table), for_scripts: false, held: record.hour.Held { from: first, until }, is_used: true } }
+test "rows are in hand for the hours in which nothing of them changes" {
+    let sources = Sources { list: [table_of(.NavalBases, 10, 20), table_of(.RaidPathDistances, 30, 31)] }
+    assert sources.has(.NavalBases, 10) && sources.has(.NavalBases, 19) && !sources.has(.NavalBases, 20)
+    assert !sources.has(.RaidPathDistances, 10) && sources.has(.RaidPathDistances, 30) && !sources.has(.Ships, 30)
+}

@@ -1,0 +1,90 @@
+namespace app.agent
+
+priv layer NoOutput(errors: std.sync.Channel<str>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "stdout" } }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = errors.send(std.text.from_utf8_lossy(bytes)) }
+    fn eprintln(line: str) { let _ = errors.send(line.clone()) }
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+test "an unwritable reply has words on stderr and a failing exit" {
+    let errors = std.sync.Channel.unbounded<str>()
+    let exit = provide { NoOutput(errors) } { print_reply(agent.Reply.ok(.Null), "schema", false) }
+    let why = errors.try_recv().ok() ?? ""
+    errors.release()
+    assert exit != 0 && why.contains("stdout") && why.contains(std.sys.IoKind.Denied.message())
+}
+
+test "a failed cleanup turn tells the caller what the desk refused" {
+    let desk = Desk.new(a_window())
+    desk.answer(.Failed(agent.Failure.failed("gpu.lost", "the graphics device was lost")))
+    let own = Operator { seen: bare(800, 600), place: a_window(), memory: Memory.nothing(), is_leased: false, acts: [.Redraw] }
+    provide { Through(desk) } { own.finish() }
+    desk.shut()
+    desk.close()
+    assert own.warnings.len() == 1 && own.warnings[0].code == "gpu.lost" && own.warnings[0].message == "the graphics device was lost"
+}
+
+test "the library names a file that vanished between listing and reading its size" {
+    provide { std.sys.MemFs } {
+        let entry = settings.library.Entry { id: settings.campaigns.RecordingId { text: "" }, name: "lost", path: settings.paths.Path.of("lost.battleplan"), unread: .None }
+        let shown = entry_json(entry)
+        assert (game.json.text_at(shown, "unread") ?? "").contains("lost.battleplan")
+    }
+}
+
+test "the list command distinguishes a missing session folder from an unreadable one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign } {
+        let below = std.r#test.TempDir.with_prefix("sessions")?.keep()
+        let vars = std.sys.EnvMap.from([("BATTLEPLAN_AGENT_DIR", below.clone())])?
+        let folder = game.text.join_path(below, "sessions")
+        provide { Taken(move vars) } {
+            let list = agent.request.Request.new(command_of("session list"), game.json.object([]))
+            assert session_list(list).result.is_ok()
+            std.sys.Fs.write(folder, [1u8])?
+            let listed = session_list(list)
+            std.sys.Fs.remove_tree(below)?
+            assert listed.result is .Err(why) && why.code == "agent.folder" && why.message.contains(folder)
+        }
+    }
+}
+
+test "the session host reports a failed cleanup in its log and exit code" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        let below = std.r#test.TempDir.with_prefix("host-cleanup")?.keep()
+        let folder = agent.sessions.folder(below, "test")
+        std.sys.Fs.make_dir_all(agent.sessions.run_folder(folder, 1))?
+        let record = game.text.join_path(folder, agent.sessions.RECORD)
+        std.sys.Fs.create_dir(record)?
+        std.sys.Fs.write(game.text.join_path(record, "keep"), [1u8])?
+        let hosted = Hosted.open(Hosting { id: "test", agent: below.clone(), run: 1 })?
+        let errors = std.sync.Channel.unbounded<str>()
+        let exit = provide { NoOutput(errors) } { hosted.end(0) }
+        let why = errors.try_recv().ok() ?? ""
+        errors.release()
+        std.sys.Fs.remove_tree(below)?
+        assert exit != 0 && why.contains(folder)
+    }
+}
+
+test "listing or stopping one session skips unrelated damaged records" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign } {
+        let root = std.r#test.TempDir.with_prefix("agent-selection")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let below = root.path()
+        let (good, bad) = (agent.sessions.folder(below, "good"), agent.sessions.folder(below, "bad"))
+        std.sys.Fs.make_dir_all(good)?
+        std.sys.Fs.make_dir_all(bad)?
+        std.sys.Fs.write(game.text.join_path(bad, agent.sessions.RECORD), b"{")?
+        provide { Taken(std.sys.EnvMap.from([("BATTLEPLAN_AGENT_DIR", below.clone())])?) } {
+            let list = command_of("session list")
+            let reply = session_list(agent.request.Request.new(list, game.json.object([("id", game.json.of_text("good"))])))
+            assert reply.result is .Ok(body) && sys.json.text(body).contains("\"gone\"")
+            let stop = agent.request.Request.new(command_of("session stop"), game.json.object([("id", game.json.of_texts(["good"]))]))
+            assert sys.json.text(session_stop(stop)?).contains("\"cleaned\":[\"good\"]") && !app.data.is_folder(good)
+            assert session_list(agent.request.Request.new(list, game.json.object([]))).result is .Err(why) && why.code == "agent.folder"
+            assert app.data.is_folder(bad)
+        }
+    }
+}

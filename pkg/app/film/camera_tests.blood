@@ -1,0 +1,87 @@
+/// The way between framings, and the ground of a country on a small map: four provinces in a row over land, a fifth beyond a strait.
+namespace app.film
+
+priv fn place(x: f32, z: f32, height: f32) -> settings.map.Place { settings.map.Place { x, z, height } }
+priv fn two() -> Vec<settings.export.KeyFraming> { [settings.export.KeyFraming { hour: 0, place: place(100.0f32, 0.0f32, 100.0f32) }, settings.export.KeyFraming { hour: 10, place: place(200.0f32, 50.0f32, 400.0f32) }] }
+
+test "a camera stands before its first framing and behind its last, and is halfway in the middle" {
+    provide { sys.maths.C64 } {
+        assert scripted(two(), -3) == .Some(place(100.0f32, 0.0f32, 100.0f32))
+        assert scripted(two(), 12) == .Some(place(200.0f32, 50.0f32, 400.0f32))
+        let .Some(middle) = scripted(two(), 5) else { assert false; return }
+        // Halfway between 100 and 400 for the eye is 200.
+        assert middle.x == 150.0f32 && middle.z == 25.0f32 && (middle.height - 200.0f32).abs() < 0.001f32
+        assert scripted([], 5) is .None
+    }
+}
+test "a loop that jumps to its start glides back in its last second" {
+    provide { sys.maths.C64 } {
+        let extent = game.time.Extent { first: 0, last: 10 }
+        let config = settings.export.ExportConfig { output: .Loop(.Gif), hours_per_second: 2.0, ..settings.export.ExportConfig.new(extent) }
+        let camera = settings.export.CameraSpec { mode: .Scripted, framings: two(), ..settings.export.CameraSpec.new() }
+        let job = settings.export.Job { recording: settings.campaigns.RecordingId { text: "a" }, branch: 1, extent, target: .Map, config, destination: .None, framed: settings.export.Framed { camera, ..settings.export.Framed.new() } }
+        // Five seconds long: at four it is still on its way, at five it is back.
+        assert camera_on_its_way(job, 10.0, 4.0) == .Some(place(200.0f32, 50.0f32, 400.0f32))
+        let .Some(back) = camera_on_its_way(job, 10.0, 5.0) else { assert false; return }
+        assert back.x == 100.0f32 && back.z == 0.0f32 && (back.height - 100.0f32).abs() < 0.001f32
+    }
+}
+
+priv fn province(id: u32, x: f32, move links: Vec<map.input.LandLink>) -> map.input.LandProvince { map.input.LandProvince { id, box: [x, 0.0f32, x + 10.0f32, 10.0f32], links } }
+priv fn by_land(to: u32) -> map.input.LandLink { map.input.LandLink { to, is_strait: false } }
+priv fn row() -> Land {
+    let provinces: Vec<map.input.LandProvince> = [
+        province(2, 0.0f32, [by_land(3)]), province(3, 10.0f32, [by_land(2), by_land(4)]), province(4, 20.0f32, [by_land(3), by_land(6)]),
+        province(6, 30.0f32, [by_land(4), map.input.LandLink { to: 7, is_strait: true }]), province(7, 40.0f32, [map.input.LandLink { to: 6, is_strait: true }]),
+    ]
+    Land.of(provinces)
+}
+priv fn held(move controllers: Vec<u32>) -> Room { Room { controllers, open: [], seen: [] } }
+priv fn land_of(move controllers: Vec<u32>, other: Option<u32>) -> Option<[f32; 4]> {
+    let room = held(move controllers)
+    territory_of(row(), mut room, 1, other)
+}
+
+test "a front is where land meets an enemy's land, and a strait is none" {
+    assert front_of(row(), held([1, 1, 2, 2, 1]), 1, [2]) == .Some([10.0f32, 0.0f32, 30.0f32, 10.0f32])
+    assert front_of(row(), held([1, 1, 1, 1, 2]), 1, [2]) is .None
+    assert front_of(row(), held([1, 1, 2, 2, 1]), 1, []) is .None
+}
+test "a country is its largest piece, and of two alike the one with the lowest number" {
+    assert land_of([1, 2, 1, 1, 1], .None) == .Some([20.0f32, 0.0f32, 40.0f32, 10.0f32])
+    assert land_of([1, 2, 2, 1, 2], .None) == .Some([0.0f32, 0.0f32, 10.0f32, 10.0f32])
+    assert land_of([2, 2, 2, 2, 2], .None) is .None
+    // A lone province of the sea with a lower number has no ground.
+    assert land_of([2, 2, 2, 1, 2], .Some(5)) is .None
+    assert land_of([2, 2, 2, 1, 2], .Some(9)) == .Some([30.0f32, 0.0f32, 40.0f32, 10.0f32])
+}
+
+priv fn seen(x: f32, is_front: bool) -> Result<Ground, NoGround> { .Ok(Ground { box: [x, 0.0f32, x, 0.0f32], is_front }) }
+priv fn lost(why: str) -> Result<Ground, NoGround> { .Err(NoGround { why: why.clone() }) }
+priv fn followed(first: i32, last: i32) -> Followed {
+    let out = Followed { hours: [hour for hour in first..last + 1], seen: [], radius: 1, count: 0, size: [0, 0], fits: [] }
+    out.forget()
+    out
+}
+test "the hours around the shown one are asked first, then those before it" {
+    let own = followed(0, 9)
+    assert own.lacks(5, 3) == [4, 5, 6]
+    own.take([4, 5, 6], [seen(4.0f32, false), lost("gone"), seen(6.0f32, false)])
+    assert own.lacks(5, 5) == [2, 3, 7, 8, 9]
+    assert !own.is_whole() && own.count == 3
+}
+test "over an hour without ground the camera sees what it saw before, and at first what comes" {
+    let own = followed(0, 4)
+    own.take([0, 1, 2, 3], [lost("a"), seen(1.0f32, false), lost("b"), lost("b")])
+    assert own.held_target(0) is .At(at) && at == 1
+    assert own.held_target(3) is .At(before) && before == 1
+    own.take([4], [seen(4.0f32, true)])
+    assert own.is_whole() && own.held_target(3) is .At(still) && still == 1
+}
+test "the line of the dialog has a stretch for each front and each reason" {
+    let own = followed(60_000_000, 60_000_005)
+    own.take(own.hours.clone(), [seen(0.0f32, true), seen(1.0f32, true), lost("gone"), lost("gone"), lost("other"), seen(2.0f32, true)])
+    let bands = own.bands()
+    assert [(band.first - 60_000_000, band.last - 60_000_000) for band in bands] == [(0, 1), (5, 5), (2, 3), (4, 4)]
+    assert bands[0].said.starts_with("Front · ") && bands[2].said == "gone"
+}

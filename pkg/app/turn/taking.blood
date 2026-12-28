@@ -1,0 +1,227 @@
+/// Step 1 of a turn: what the desktop has said and what the other tasks have made goes to its owner. Everything is moved, nothing is read or worked out here.
+namespace app.turn
+
+/// Takes everything out of the inbox that belongs to the next turn: what the window heard and what the other tasks have made. In a turn that moves the hour only one of the pieces that have
+/// nothing to do with the hour is taken in and the others stay for the next turns; the ones that a drag shows are taken at once.
+///
+/// Without news 0.2 us and no memory; a piece at most 0.1 ms, which is what whoever makes them has to keep to: he cuts his work so.
+pub fn App.take_in(mut a: App, inbox: Inbox, still: MapStill) -> Turn needs { Drawing } {
+    let turn = Turn {}
+    while inbox.next_told() is .Some(told) { a.hear_desktop(told, mut turn) }
+    let queue: Vec<settings.app.AppEvent> = []
+    while move inbox.next_for_now() is .Some(made) { a.take(move made, mut queue) }
+    // What is left lies in the inbox, so nobody sleeps before it was taken.
+    let is_quiet = !a.is_hour_moving()
+    while move inbox.next_made() is .Some(made) {
+        a.take(move made, mut queue)
+        if !is_quiet { break }
+    }
+    if !queue.is_empty() { a.drain(move queue) } else { a.cancel_unawaited_files() }
+    a.take_map_answers(still)
+    a.finish_lending()
+    a.begin_films()
+    turn
+}
+/// Whether time plays or the user pulls the playhead.
+fn App.is_hour_moving(a: App) -> bool { a.state.playback() is .Scrubbing(_) || (a.state.sample() is .Some(sample) && sample.playing) }
+
+/// One piece to its owner.
+priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    match move made {
+        .Campaign(piece) => a.take_piece(move piece, mut queue)
+        .Card(opened) => a.take_card(move opened)
+        .CardSoon(hand) => a.own.maps.take_early(move hand)
+        .Events(events) => for event in move events { a.take_event(event, mut queue) }
+        .Library(answer) => a.take_listing(move answer, mut queue)
+        .Saved { document, token, result, shared, file } => a.is_saved(document, token, result, shared, file, mut queue)
+        .Filed { destination, event, warning } => a.is_filed(destination, event, warning, mut queue)
+        .FolderAnswered { folder, reach } => a.folder_answered(folder, reach, mut queue)
+        // It comes every other second and nearly always says the same: no reason for a picture.
+        .Shared(seen) => if !a.shared_read(seen, mut queue) { return }
+        .Detected(found) => a.has_detected(found, mut queue)
+        .IsGame { folder, is_there } => a.game_looked_for(folder, is_there)
+        .Looked { of, news } => a.has_looked(of, news, mut queue)
+        .WatchBegan(ticket) => if a.books.watch_ticket == ticket {
+            if move std.mem.replace(mut a.books.first_list, .None) is .Some(job) {
+                a.counted.lists += 1
+                Errands.send(.Library(move job))
+            } else {
+                // Watching an already listed folder must cover changes since that listing.
+                let _ = a.step(.Library(.Refresh), mut queue)
+            }
+        }
+        .Changed { folder } => if !a.hears_dev_change(folder) && a.books.watched == .Some(folder) {
+            a.counted.heard += 1
+            let _ = a.step(.Library(.Refresh), mut queue)
+        }
+        .Unwatched { ticket, why } => if a.books.watch_ticket == ticket {
+            a.books.unwatched = std.mem.replace(mut a.books.watched, .None)
+            if why is .Some(reason) { a.job_has_failed(.Fact(app.bars.ABOUT_WATCHER), reason) }
+        }
+        .Dev(read) => a.take_dev_read(read.view().to_owned())
+        .Ground { image, result } => a.take_ground(image, move result)
+        .Fonts(fonts) => a.take_fonts(fonts)
+        .Encoders { backend, found } => {
+            a.asked.encoders_of = .Some(backend)
+            a.asked.encoders = [found]
+        }
+        .CacheSize { visit, result } => if visit == a.asked.diagnostics_visit {
+            a.asked.cache = .Some(match result {
+                .Ok((bytes, unreadable)) => .Measured { bytes, unreadable, visit }
+                .Err(why) => .Failed { why, visit }
+            })
+        }
+        .GameSettings(own) => a.take_game_settings(own.view())
+        .GameKeys(read) => {
+            a.asked.keys = [read]
+            a.follow_game_keys(mut queue)
+        }
+        .Mods(read) => match move read {
+            .Ok(list) => {
+                a.asked.mods = [list]
+                a.asked.mods_failed = .None
+            }
+            .Err(why) => a.asked.mods_failed = .Some(why)
+        }
+        .Pictures(loaded) => if a.state.campaigns().shown().is_none() { for one in move loaded { a.asked.pictures.push(one) } }
+        .Film { number, token, end, bytes } => a.film_has_ended(number, token, move end, bytes, mut queue)
+        .Found(found) => a.found_for_film(move found)
+        .Hand { ticket, opened } => a.take_hand(ticket, move opened)
+        .Failed { about, why } => a.job_has_failed(about, why)
+        .Controls(done) => a.take_controls(move done)
+        .Simulated(news) => a.take_news(move news, mut queue)
+        .BattleWindow(done) => a.take_stage_work(move done)
+        .Played(done) => a.has_played(move done, mut queue)
+        .Picked { ticket, picked } => a.is_picked(ticket, picked)
+    }
+    a.clock.is_due = true
+}
+/// The game's own keys go into the shortcuts. The buttons of its map come with the map.
+fn App.follow_game_keys(mut a: App, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if a.asked.keys.is_empty() { return }
+    let read = app.base.game_keys(first(a.own.maps.buttons), .Some(a.asked.keys[0]))
+    if a.state.game_keys() != read { let _ = a.step(.GameKeys(read), mut queue) }
+}
+/// An answer of a job. What a folder couldn't be listed for is doubt about its drive as well.
+priv fn App.take_event(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if event is .Library(.NotListed(failed)) && a.state.library().awaited() == .Some(failed.token) && a.state.library().folder() is .Some(folder) { a.books.answering.doubt(folder.text) }
+    let may_finish = event is .Edits(.Done(_)) | .FolderChecked(_)
+    let _ = a.step(event, mut queue)
+    if may_finish { a.refresh_saving() }
+}
+priv fn App.job_has_failed(mut a: App, about: settings.machine.About, why: str) needs { Drawing } {
+    a.post(about, why, if why == ROOT_GONE { .BySender } else { .ByUser })
+}
+priv fn forget_name(mut names: Vec<str>, name: str) { names.retain({ own => own != name }) }
+priv fn forget_ground(mut grounds: Vec<app.pages.GroundPicture>, name: str) { grounds.retain({ held => held.name != name }) }
+/// A picture behind everything was read. One that no theme shows any more is forgotten.
+priv fn App.take_ground(mut a: App, image: str, move result: Result<app.pages.GroundPicture, str>) needs { Drawing } {
+    forget_name(mut a.asked.grounds_asked, image)
+    if !images_of(a.shown_theme()).contains(image) { return }
+    let about: settings.machine.About = .Fact(app.bars.ABOUT_BACKDROP)
+    match move result {
+        .Ok(picture) => {
+            forget_ground(mut a.asked.grounds, image)
+            a.asked.grounds.push(picture)
+            a.end_notice(about)
+            a.is_ground_new = true
+        }
+        .Err(why) => a.post(about, why, .BySender)
+    }
+}
+priv fn App.take_fonts(mut a: App, fonts: glyph.InstalledFonts) {
+    a.own.text.take_installed(fonts)
+    a.asked.families = a.own.text.installed_families() ?? []
+    // A theme that names one of them is drawn with it from now on.
+    a.dressed_at = .None
+}
+
+/// What the desktop has told. Input goes into the turn; everything about the window itself counts at once.
+priv fn App.hear_desktop(mut a: App, told: window.Told, mut turn: Turn) needs { Drawing } {
+    match told {
+        .Input { window: whose, event } => {
+            if app.base.is_by_hand(event) { a.shell.by_hand = a.clock.now }
+            if whose == CONTROLS { a.hear_controls(event, mut turn) } else if whose == POPOUT { turn.popped.push(event.clone()) } else { turn.input.push(event.clone()) }
+        }
+        .Opened { window: whose, native, shape } => if whose == MAIN {
+            a.native = .Some(card_window(native))
+            a.said.goes_at_once = .None
+            a.said.goes_judged = .None
+            a.is_shaped(shape)
+            a.begin_on_paper()
+        } else if whose == POPOUT { a.popped_has_opened(card_window(native), shape, mut turn) } else if whose == CONTROLS { a.controls_have_opened() }
+        .Shaped { window: whose, shape } => if whose == MAIN { a.is_shaped(shape) } else if whose == POPOUT { a.popped_is_shaped(shape) }
+        .Redraw(whose) => if whose == MAIN || whose == POPOUT { turn.is_asked = true }
+        // Only the window below can be closed, not its controls alone.
+        .CloseAsked(whose) => if whose != CONTROLS {
+            if whose == MAIN { a.said.closings += 1 }
+            turn.events.push(if whose == POPOUT { .PopOut(.Close) } else { .Leave(.Close) })
+        }
+        .Closed(whose) => if whose == MAIN { a.exits = true } else if whose == POPOUT { a.popped_is_gone(mut turn) } else if whose == CONTROLS { a.controls_are_gone() }
+        .NotOpened { window: whose, why } => if whose == POPOUT { a.popped_not_opened(why, mut turn) } else if whose == CONTROLS { a.controls_not_opened(why) }
+        .Dropped { window: whose, path } => if whose == MAIN { let _ = a.take_file(path) }
+        .Theme { dark } => a.system.is_dark = dark
+        .Screens(screens) => {
+            if a.shell.screens != screens { a.asked.is_game_asked = false }
+            a.shell.screens = screens.clone()
+        }
+        .ReaderCame(whose) => if whose == MAIN {
+            a.shell.has_reader = true
+            a.shell.is_reader_new = true
+            // What was said before he came is no news to him.
+            a.ui.announcement = .None
+        } else if whose == POPOUT { a.popped_reader(true) }
+        .ReaderLeft(whose) => if whose == MAIN { a.shell.has_reader = false } else if whose == POPOUT { a.popped_reader(false) }
+        .ReaderAsks { window: whose, request } => if whose == MAIN { turn.reader.push(request.clone()) } else if whose == POPOUT { turn.popped_reader.push(request.clone()) }
+        .Picked { ticket, picked } => a.is_picked(ticket, picked)
+        .Laid(whose) => if whose == MAIN { a.is_laid() }
+        .Refused { ask, why } => a.post(.Fact(app.bars.ABOUT_FRAME), refused_words(ask, why), .ByUser)
+        .Tray(_) => {}
+    }
+    a.clock.is_due = true
+}
+/// The window as the card's library names it.
+priv fn card_window(native: window.Native) -> wgpu.Window {
+    match native {
+        .Windows { instance, window: own } => .Windows { instance, window: own }
+        .X11 { display, window: own } => .X11 { display, window: own }
+        .Wayland { display, surface } => .Wayland { display, surface }
+    }
+}
+/// Waits until the desktop has opened the app's window, or can't, and orders the card for it. The task that draws does this first of all: the card takes far longer than anything else of a
+/// start, so it doesn't wait until there is an app. What the desktop has said till then, for `App.hear_early`.
+pub fn first_window(inbox: Inbox, cards: std.sync.Channel<CardOrder>) -> Vec<window.Told> {
+    let early: Vec<window.Told> = []
+    loop {
+        let _ = inbox.wait(.None)
+        while inbox.next_told() is .Some(told) {
+            early.push(told.clone())
+            match told {
+                .Opened { window: whose, native, .. } => if whose == MAIN {
+                    let _ = cards.send(.Open(.Some(card_window(native))))
+                    return early
+                }
+                .NotOpened { window: whose, .. } | .Closed(whose) => if whose == MAIN { return early }
+                _ => {}
+            }
+        }
+    }
+}
+/// What `first_window` has heard, once there is an app. A window that couldn't be opened ends it.
+pub fn App.hear_early(mut a: App, early: Vec<window.Told>) needs { Drawing } {
+    let turn = Turn {}
+    for told in early {
+        if told is .NotOpened { window: whose, why } && whose == MAIN { a.stop("${app.base.NOT_DRAWN}: $why") }
+        a.hear_desktop(told, mut turn)
+    }
+    for event in turn.events { let _ = a.act(event) }
+    // The first turn takes the card over, and a click that closes the window doesn't wait for it.
+    a.judge_going()
+}
+/// The window has another size, another scale or another place, or can't be seen any more.
+fn App.is_shaped(mut a: App, shape: window.Shape) {
+    if shape.size != a.shell.shape.size && !a.own.screen.is_empty() { a.own.screen[0].is_set_up = false }
+    if !shape.focused && a.shell.shape.focused { a.ui.wants_let_go = true }
+    a.shell.shape = shape
+    a.clock.is_due = true
+}

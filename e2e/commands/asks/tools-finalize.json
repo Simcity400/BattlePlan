@@ -1,0 +1,28 @@
+{
+ "about": "Recover the stopped spool through MCP. Compare the published hours and all factory rows with the uninterrupted recording.",
+ "from": [],
+ "only": "windows",
+ "folders": {
+  "here": "session-stopped"
+ },
+ "steps": [
+  {"write": "$(here)/recordings/sessions/session-1/bin/collector.json", "json": "$({**read_json(here + '/recordings/sessions/session-1/bin/collector.json'), 'output_dir': native(here + '/recordings/sessions/session-1'), 'replay_dir': native(here + '/recordings')})"},
+  {"check": ["not any(name.endswith('.battleplan') for name in listing(here + '/recordings'))"]},
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_finalize", "method": "tools/call", "params": {"name": "dev_finalize", "arguments": {"args": ["$(here)/recordings/sessions/session-1", "--out", "$(here)/recordings"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_finalize' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev finalize'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "published = [name for name in listing(here + '/recordings') if name.endswith('.battleplan')]",
+   "len(published) == 1",
+   "recovered = here + '/recordings/' + published[0]"]},
+  {"close": "mcp"},
+  [["recording", "info", "$(recovered)"], "it.span.first.hour == 0 and it.span.last.hour == 47"],
+  [["data", "read", "$(here)/whole.battleplan", "world.factories", "--hour", "47", "--limit", "0"],
+   "expected = it.readings",
+   "len(expected[0].rows) > 0"],
+  [["data", "read", "$(recovered)", "world.factories", "--hour", "47", "--limit", "0"], "it.readings == expected"]
+ ]
+}

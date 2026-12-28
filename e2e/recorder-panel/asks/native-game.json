@@ -1,0 +1,50 @@
+{
+ "about": "With the Linux game installed and no Proton the recorder is not running and says so, what it can't be asked is refused by name, and a start that fails leaves no session behind. The Rust test goes on with the files its recorder leaves for others (.native-recorder.json and its lock); ours is asked through its pipe, which commands/record holds. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "from": ["#1949 a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture"],
+ "only": "linux",
+ "steps": [
+  [["schema", "record", "stop"], "confirm = ['--confirm'] if it.commands[0].args.properties.confirm else []"],
+  {"check": [
+    "home = run + '/home'"]},
+  {"write": "$(home)/Steam/steamapps/common/Hearts of Iron IV/hoi4", "text": "native"},
+  {"run": ["record", "status"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.result.recorder == 'notRunning'"]},
+  {"run": ["record", "stop", "$*(confirm)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.error.code == 'recorder.notRunning'"]},
+  {"run": ["record", "start", "$*(confirm)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "'native Linux' in told_.error.message"]},
+  {"run": ["dev", "record", "--out", "--once", "$*(confirm)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.error.code == 'dev.outRequired'"]},
+  {"run": ["dev", "oracle"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.error.code == 'dev.failed' and 'dev oracle' in told_.error.message"]},
+  {"for": "more", "in": [["--game-dir", "--once"], ["--user-dir", ""], ["--cache-dir"], ["--out", "$(home)/captures"]], "do": [
+    {"run": ["dev", "record", "$*(confirm)", "--out", "$(home)/captures", "$*(more)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+     "so": [
+      "told_ = parsed(out)",
+      "told_.error['class'] == 'usage' and exit != 0"]}]},
+  {"folder": "$(home)/Paradox Interactive/Hearts of Iron IV"},
+  {"run": ["dev", "record", "--out", "$(home)/captures", "--game-dir", "$(home)/Steam/steamapps/common/Hearts of Iron IV", "--user-dir", "$(home)/Paradox Interactive/Hearts of Iron IV", "--once", "$*(confirm)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.error.code == 'recorder.nativeLayout'",
+    "listing(home + '/captures/sessions') == []"]},
+  {"run": ["record", "start", "$*(confirm)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "'ELF' in told_.error.message"]},
+  {"run": ["record", "status"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "told_ = parsed(out)",
+    "told_.result.recorder == 'notRunning'"]}
+ ]
+}

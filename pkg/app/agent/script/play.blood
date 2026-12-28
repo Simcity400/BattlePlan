@@ -1,0 +1,580 @@
+/// How a script is played: step after step, each with the turns it needs.
+namespace app.agent.script
+
+/// So often is looked whether what a press goes to stands still.
+priv const PRESS_TURNS: u32 = 8
+/// How long a run without a window rests between two looks.
+priv const REST_MS: i64 = 16
+/// In how many turns a click of the system has to come back.
+priv const DELIVERY_TURNS: u64 = 120
+priv const DRAWS_ALWAYS: str = "A \u{201c}draw\u{201d} step is for the headless driver; a window draws and presents every frame it turns"
+priv const POPOUT_SHOT_HEADLESS: str = "A pop-out shot is taken in a headless run, where the pop-out draws offscreen"
+priv const POPOUT_HEADLESS: str = "A \u{201c}popout-lost\u{201d} step is for the headless driver; a window\u{2019}s pop-out is lost by the system"
+priv const MEASURES_HEADLESS: str = "A measurement step runs only with --headless, where the script paces the frames it times."
+priv const CLICK_LOST: str = "A native click did not come back to the window"
+priv const UNCONFIRMED_ON_DISK: str = "Saved, but not confirmed on disk"
+priv const CLOSED: str = "BattlePlan closed before its script began."
+
+/// Plays it to its end, then writes what is wanted, without a window: there the app goes on. Stops at the first step that can't be done; all reasons come in one text. As long as the
+/// script takes.
+pub fn play(script: Script, wanted: Wanted, desk: app.agent.Desk, faults: Faults) needs { app.agent.Outside, Files } fails { NotPlayed } {
+    if !desk.begin(.Command, "script") { fail NotPlayed { why: CLOSED } }
+    let played = provide { app.agent.Through(desk) } { try played_over(script, wanted, faults) }
+    desk.finish(std.sys.Clock.now())
+    played?
+}
+/// The same over any `Frames`.
+fn played_over(script: Script, wanted: Wanted, faults: Faults) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    let first = app.agent.Frames.turn(app.agent.Turn { is_only_look: true }) catch { refused => fail NotPlayed { why: refused.message.clone() } }
+    let own = Player { seen: move first, place: app.agent.Frames.place() }
+    let played = try own.run(script, wanted.shot.is_some(), faults)
+    // A window that was closed under its script has ended like any other.
+    if own.has_closed() { return }
+    if own.is_windowed() {
+        if played is .Err(_) && own.has_waiting() && !own.has_closed() { let _ = try own.turn(0.0) }
+        return played?
+    }
+    let reasons: Vec<str> = []
+    note(mut reasons, played)
+    note(mut reasons, try own.report())
+    // What a step that failed has left goes to the app, before it saves everything and ends.
+    if own.has_waiting() { note(mut reasons, try own.turn(0.0)) }
+    note(mut reasons, try own.act(.Finish))
+    if wanted.shot is .Some(path) { note(mut reasons, try own.shoot(path, false, false)) }
+    if wanted.snapshot is .Some(path) { note(mut reasons, try own.write_snapshot(path, false)) }
+    if !reasons.is_empty() { fail NotPlayed { why: std.text.join(reasons, "; ") } }
+}
+priv fn note(mut reasons: Vec<str>, done: Result<(), NotPlayed>) { if done is .Err(refused) { reasons.push(refused.why.clone()) } }
+
+/// One script at work. `events`, `input` and `reader` wait for the next turn.
+priv struct Player {
+    /// The app after its last turn.
+    seen: app.agent.Seen
+    place: app.agent.Place
+    events: Vec<settings.app.AppEvent> = []
+    input: Vec<window.input.Event> = []
+    reader: Vec<window.access.Request> = []
+    pointer: window.input.Point = window.input.Point { x: 0.0f32, y: 0.0f32 }
+    is_drawing: bool = true
+    scratch: Option<str> = .None
+    has_measured: bool = false
+    /// What was read of standard input behind the last line.
+    held: Vec<u8> = []
+}
+priv fn Player.is_windowed(own: Player) -> bool { own.place.kind == .Window }
+/// Whether the window has gone: nobody takes a turn any more. Without a window the script goes on until its step is done, also while the app leaves.
+priv fn Player.has_closed(own: Player) -> bool { own.is_windowed() && own.seen.is_leaving }
+priv fn Player.has_waiting(own: Player) -> bool { !own.events.is_empty() || !own.input.is_empty() || !own.reader.is_empty() }
+
+priv fn Player.run(mut own: Player, script: Script, has_shot: bool, faults: Faults) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    for step in script.steps {
+        if step.guarded_name() is .Some(name) && !own.place.is_own_data { fail NotPlayed { why: "$NEEDS_DATA: \u{201c}$name\u{201d} was refused." } }
+        own.take(step, faults)?
+        if own.seen.is_leaving { break }
+    }
+    if own.has_waiting() { own.turn(0.0)? }
+    if has_shot && !own.is_drawing && !own.is_windowed() { own.draw_once()? }
+}
+
+// Turns.
+
+priv fn Player.want(mut own: Player, move turn: app.agent.Turn) needs { app.agent.Frames } fails { NotPlayed } {
+    match move (try app.agent.Frames.turn(move turn)) {
+        .Ok(seen) => own.seen = move seen
+        .Err(refused) => {
+            // Nobody serves the desk any more.
+            if refused.code == app.agent.cancelled().code { own.seen.is_leaving = true }
+            fail NotPlayed { why: refused.message.clone() }
+        }
+    }
+    // What the app itself refuses is a notice, as for a user.
+    if own.seen.refused is .Some(why) && why.code != app.agent.REFUSED { fail NotPlayed { why: why.message.clone() } }
+}
+/// One turn with everything that waits for it.
+priv fn Player.turn(mut own: Player, seconds: f64) needs { app.agent.Frames } fails { NotPlayed } {
+    let (events, input, reader) = (std.mem.take(mut own.events), std.mem.take(mut own.input), std.mem.take(mut own.reader))
+    own.want(app.agent.Turn { seconds, events: move events, input: move input, reader: move reader, draws: own.is_drawing })?
+}
+/// Does something to the app right away, without a turn.
+priv fn Player.act(mut own: Player, move act: app.agent.Act) needs { app.agent.Frames } fails { NotPlayed } { own.want(app.agent.Turn { acts: [move act], is_only_look: true })? }
+priv fn Player.look(mut own: Player, move look: app.agent.Look) needs { app.agent.Frames } fails { NotPlayed } { own.want(app.agent.Turn { is_only_look: true, look: move look })? }
+priv fn Player.app(mut own: Player) -> settings.app.App needs { app.agent.Frames } fails { NotPlayed } {
+    own.look(app.agent.Look { is_app_wanted: true })?
+    own.seen.app.pop() catch { _ => fail NotPlayed { why: "the app did not tell its state" } }
+}
+/// Lets a window go on for so long.
+priv fn Player.pass(mut own: Player, seconds: f64) needs { app.agent.Frames, std.sys.Clock } fails { NotPlayed } {
+    if own.has_waiting() && !own.has_closed() { own.turn(0.0)? }
+    let end = app.agent.until(seconds)
+    while !app.agent.is_past(end) && !own.has_closed() {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        let ms = std.num.min((left / 1_000_000).to_i64(), REST_MS)
+        if ms > 0 { std.sys.Clock.sleep(std.time.millis(ms)) }
+        if own.has_closed() { break }
+        own.turn(0.0)?
+    }
+}
+/// Draws the window once although nothing changed.
+priv fn Player.draw_once(mut own: Player) needs { app.agent.Frames } fails { NotPlayed } {
+    let was_drawing = own.is_drawing
+    own.is_drawing = true
+    let drawn = try own.redraw()
+    own.is_drawing = was_drawing
+    drawn?
+}
+priv fn Player.redraw(mut own: Player) needs { app.agent.Frames } fails { NotPlayed } {
+    own.act(.Redraw)?
+    own.turn(0.0)?
+}
+
+// Waiting.
+
+/// What a step waits for.
+priv enum Awaits { Nothing, Label(str), Snapshot(UntilSnapshotStep), Map(MapWork, MapHeld) }
+priv fn Player.has_come(mut own: Player, awaits: Awaits) -> bool needs { app.agent.Frames } fails { NotPlayed } {
+    match awaits {
+        .Nothing => false
+        .Label(label) => own.place_of(label)?.is_some()
+        .Snapshot(until) => {
+            let now = own.snapshot_at(until.at)?
+            now is .Some(held) && sys.json.text(held) == sys.json.text(until.wanted.value)
+        }
+        .Map(work, held) => {
+            own.look(app.agent.Look { map_work: .Some(work) })?
+            own.seen.map_work.contains(held)
+        }
+    }
+}
+/// Rests until something has come, so many seconds at most. Whether it has.
+priv fn Player.rest(mut own: Player, seconds: f64, awaits: Awaits) -> bool needs { app.agent.Frames, std.sys.Clock } fails { NotPlayed } {
+    let began = std.sys.Clock.now()
+    let last = began
+    while !own.has_come(awaits)? {
+        if last.saturating_sub(began).to_f64() / 1e9 >= seconds || own.has_closed() { return false }
+        std.sys.Clock.sleep(std.time.millis(REST_MS))
+        let now = std.sys.Clock.now()
+        own.turn(now.saturating_sub(last).to_f64() / 1e9)?
+        last = now
+    }
+    true
+}
+priv fn Player.snapshot(mut own: Player) -> std.json.Value needs { app.agent.Frames } fails { NotPlayed } {
+    own.look(app.agent.Look { is_snapshot_wanted: true })?
+    own.seen.snapshot.pop() catch { _ => fail NotPlayed { why: "the app did not tell its snapshot" } }
+}
+priv fn Player.snapshot_at(mut own: Player, at: str) -> Option<std.json.Value> needs { app.agent.Frames } fails { NotPlayed } {
+    let whole = own.snapshot()?
+    pointed(whole, at)
+}
+/// What stands at `/map/showing/0`, a JSON Pointer; nothing where there is nothing.
+fn pointed(value: std.json.Value, at: str) -> Option<std.json.Value> {
+    if at.is_empty() { return .Some(value.clone()) }
+    if !at.starts_with("/") { return .None }
+    let parts = at.split("/")
+    pointed_by(value, parts[1..])
+}
+priv fn pointed_by(value: std.json.Value, parts: [str]) -> Option<std.json.Value> {
+    if parts.is_empty() { return .Some(value.clone()) }
+    if value.is_array() {
+        let place = index_of(parts[0])?
+        return pointed_by(value.at_view(place)?, parts[1..])
+    }
+    let key = parts[0].replace("~1", "/").replace("~0", "~")
+    pointed_by(value.get_view(key)?, parts[1..])
+}
+/// A place in a list: digits without a sign and without a nought before them.
+priv fn index_of(text: str) -> Option<u64> {
+    if text.starts_with("+") || (text.starts_with("0") && text.len() != 1) { return .None }
+    let number: Option<u64> = try std.num.parse_u64(text)
+    number
+}
+
+// What a hand goes to.
+
+/// What the app shows under a name now.
+priv fn Player.labelled(mut own: Player, label: str) -> Option<app.agent.Labelled> needs { app.agent.Frames } fails { NotPlayed } {
+    own.look(app.agent.Look { labelled: .Some(label.clone()) })?
+    own.seen.labelled.clone()
+}
+priv fn Player.place_of(mut own: Player, label: str) -> Option<window.input.Point> needs { app.agent.Frames } fails { NotPlayed } { place_in(own.labelled(label)?) }
+priv fn place_in(found: Option<app.agent.Labelled>) -> Option<window.input.Point> { if found is .Some(own) { own.at } else { .None } }
+/// Where a press on it goes, or why it would reach nothing or something else.
+fn pressable(label: str, found: Option<app.agent.Labelled>) -> window.input.Point fails { NotPlayed } {
+    let .Some(at) = place_in(found) else { fail NotPlayed { why: "Nothing on screen is labelled \u{201c}$label\u{201d}." } }
+    if found is .Some(own) {
+        if !own.is_on_screen { fail NotPlayed { why: "\u{201c}$label\u{201d} is not on screen: it is outside the window, so a press would press nothing." } }
+        if own.cover is .Some(cover) { fail NotPlayed { why: "\u{201c}$label\u{201d} is covered by $cover, so a press would reach that instead." } }
+    }
+    at
+}
+priv fn Player.press(mut own: Player, label: str) needs { app.agent.Frames } fails { NotPlayed } {
+    let found = own.labelled(label)?
+    for _ in 0..PRESS_TURNS {
+        own.turn(0.0)?
+        let now = own.labelled(label)?
+        let stands_still = place_in(now).is_some() && place_in(now) == place_in(found)
+        found = now
+        if stands_still { break }
+    }
+    let at = pressable(label, found)?
+    for event in clicked(at, .Primary) { own.input.push(event.clone()) }
+}
+/// Presses it as a screen reader does.
+priv fn Player.reader_click(mut own: Player, label: str) needs { app.agent.Frames } fails { NotPlayed } {
+    let found = own.labelled(label)?
+    for _ in 0..PRESS_TURNS {
+        if found.is_some() { break }
+        own.turn(0.0)?
+        found = own.labelled(label)?
+    }
+    let .Some(target) = found else { fail NotPlayed { why: "Nothing in the accessibility tree is labelled \u{201c}$label\u{201d}." } }
+    own.reader.push(window.access.Request { node: target.node, action: .Click, given: .Nothing })
+}
+priv fn egui_point(at: window.input.Point) -> str { "[${game.text.fixed_f32(at.x, 1)} ${game.text.fixed_f32(at.y, 1)}]" }
+priv fn shown_f32(number: f32) -> str {
+    let out: str = ""
+    game.text.push_display_f32(mut out, number)
+    out
+}
+/// Lets the system itself click there, and waits until the window has it back. For the scale of the interface, which our own events do not pass through.
+priv fn Player.system_click(mut own: Player, label: str) needs { app.agent.Outside, app.agent.Frames } fails { NotPlayed } {
+    if !own.is_windowed() { fail NotPlayed { why: "os-click \u{201c}$label\u{201d} needs a window; the headless driver has none" } }
+    let found = own.labelled(label)?
+    let tries: u32 = 0
+    loop {
+        own.turn(0.0)?
+        let now = own.labelled(label)?
+        let stands_still = place_in(now).is_some() && place_in(now) == place_in(found)
+        found = now
+        if stands_still || tries >= PRESS_TURNS { break }
+        tries += 1
+    }
+    let at = pressable(label, found)?
+    let (zoom, factor) = (own.seen.zoom, own.seen.scale)
+    let sent = window.input.Point { x: at.x * (factor * zoom), y: at.y * (factor * zoom) }
+    say("os-click \u{201c}$label\u{201d}: drawn zoom ${shown_f32(zoom)}, scale factor ${shown_f32(factor)}, ${egui_point(at)} points sent as ${egui_point(sent)} physical pixels")?
+    own.act(.SystemClick(sent))?
+    for _ in 0..DELIVERY_TURNS + 1 {
+        own.turn(0.0)?
+        if own.seen.released is .Some(back) { return say("os-click \u{201c}$label\u{201d}: the release came back at ${egui_point(back)} points")? }
+    }
+    fail NotPlayed { why: "$CLICK_LOST: os-click \u{201c}$label\u{201d} was posted at ${egui_point(sent)} physical pixels and no release came back within $DELIVERY_TURNS drawn frames." }
+}
+
+fn button_of(press: Option<Press>) -> window.input.Button { if press == .Some(.Secondary) { .Secondary } else { .Primary } }
+priv fn point(x: f32, y: f32) -> window.input.Point { window.input.Point { x, y } }
+/// The pointer goes there, and its button goes down or up.
+fn moved_and(at: window.input.Point, button: window.input.Button, is_down: bool) -> Vec<window.input.Event> { [.Moved(at), .Button { at, button, pressed: is_down, mods: window.input.Mods {} }] }
+fn clicked(at: window.input.Point, button: window.input.Button) -> Vec<window.input.Event> {
+    let events = moved_and(at, button, true)
+    events.push(.Button { at, button, pressed: false, mods: window.input.Mods {} })
+    events
+}
+/// What the simple steps of keys and pointer come to, or nothing for a step that is none of them. `height`: that of the window, in points.
+fn input_of(step: Step, height: f32) -> Option<Vec<window.input.Event>> fails { NotPlayed } {
+    match step {
+        .Click(own) => .Some(clicked(point(own.x, own.y), button_of(own.button)))
+        .Down(own) => .Some(moved_and(point(own.x, own.y), button_of(own.button), true))
+        .Up(own) => .Some(moved_and(point(own.x, own.y), button_of(own.button), false))
+        .Move(own) => .Some([.Moved(point(own.x, own.y))])
+        .Leave => .Some([.Left])
+        .Text(text) => .Some([.Text(text.clone())])
+        .Focus(on) => .Some([.Focused(on)])
+        .Key(own) => {
+            let .Some(key) = window.input.Key.named(own.name) else { fail NotPlayed { why: "\u{201c}${own.name}\u{201d} isn\u{2019}t a key name." } }
+            let mods = window.input.Mods { ctrl: own.ctrl ?? false, shift: own.shift ?? false }
+            .Some([app.agent.key_event(key, mods, true), app.agent.key_event(key, mods, false)])
+        }
+        .Wheel(own) => {
+            let mods = window.input.Mods { ctrl: own.ctrl }
+            let named = match own.unit ?? .Point { .Point => "point", .Line => "line", .Page => "page" }
+            let (by, unit) = app.agent.turned_by(point(own.dx, own.dy), named, height)
+            .Some([.Moved(point(own.x, own.y)), .Wheel { by, unit, mods }])
+        }
+        _ => .None
+    }
+}
+
+// The steps.
+
+priv fn Player.take(mut own: Player, step: Step, faults: Faults) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    if input_of(step, own.seen.points()[1])? is .Some(events) {
+        for event in events { own.input.push(event.clone()) }
+        return
+    }
+    if step.measure() is .Some(asked) { return own.measure(asked.0, asked.1)? }
+    let is_windowed = own.is_windowed()
+    match step {
+        .App(happening) => own.events.push(happening.event.clone())
+        .Scheme(scheme) => {
+            let now = own.app()?
+            let chosen = now.settings().value().to_owned()
+            chosen.appearance.scheme = scheme
+            own.events.push(.Settings(chosen))
+        }
+        .Frames(turns) => {
+            if is_windowed { return own.pass(turns.count.to_f64() * turns.dt)? }
+            for _ in 0..turns.count { own.turn(turns.dt)? }
+        }
+        .Wait(milliseconds) => { let _ = own.rest(milliseconds.to_f64() / 1000.0, .Nothing)? }
+        .Settle => if !is_windowed {
+            own.turn(0.0)?
+            own.act(.Settle)?
+            while own.seen.is_settling && !own.seen.is_leaving { own.act(.Settle)? }
+            own.turn(0.0)?
+        }
+        .ReleaseCaches => own.act(.ReleaseCaches)?
+        .Shot(path) => own.shoot(path, false, true)?
+        .PopoutShot(path) => {
+            if is_windowed { fail NotPlayed { why: POPOUT_SHOT_HEADLESS } }
+            own.shoot(path, true, true)?
+        }
+        .Snapshot(path) => own.write_snapshot(path, true)?
+        // A window is hidden by its user alone.
+        .Hide => if !is_windowed { own.act(.Hide(true))? }
+        .Unhide => if !is_windowed { own.act(.Hide(false))? }
+        .DeviceLost => {
+            own.act(.LoseCard)?
+            while own.seen.is_settling && !own.has_closed() {
+                // Take in the new device without sending the input queued for the script's next turn.
+                std.sys.Clock.sleep(std.time.millis(REST_MS))
+                own.want(app.agent.Turn {})?
+                if own.has_closed() { return }
+                own.act(.LoseCard)?
+            }
+        }
+        .PopoutLost => {
+            if is_windowed { fail NotPlayed { why: POPOUT_HEADLESS } }
+            own.act(.LosePopout)?
+        }
+        .Timeout(turns) => if !is_windowed { own.act(.MissPictures(turns))? }
+        .Draw(on) => {
+            if is_windowed { fail NotPlayed { why: DRAWS_ALWAYS } }
+            if on && !own.is_drawing { own.act(.Redraw)? }
+            own.is_drawing = on
+        }
+        .FullScreen(on) => own.act(.FullScreen(on))?
+        .Resize(size) => app.agent.Frames.resize(agent.sessions.Size { width: size[0], height: size[1] }, .None) catch { refused => fail NotPlayed { why: refused.message.clone() } }
+        .Press(label) => own.press(label)?
+        .ReaderClick(label) => own.reader_click(label)?
+        .SystemClick(label) => own.system_click(label)?
+        .DownOn(label) => {
+            own.pointer = pressable(label, own.labelled(label)?)?
+            for event in moved_and(own.pointer, .Primary, true) { own.input.push(event.clone()) }
+        }
+        .MoveBy(by) => {
+            own.pointer = point(own.pointer.x + by.dx, own.pointer.y + by.dy)
+            own.input.push(.Moved(own.pointer))
+        }
+        .UpHere => for event in moved_and(own.pointer, .Primary, false) { own.input.push(event.clone()) }
+        .RetryWidget(at) => own.act(.RetryWidget(at))?
+        .Until(until) => own.wait_turns(until.label, until.frames)?
+        .RestUntil(until) => if !own.rest(until.seconds, .Label(until.label.clone()))? { own.check_stays("\u{201c}${until.label}\u{201d} did not appear within ${agent.registry.shown(until.seconds)} seconds of rest.")? }
+        .UntilSnapshot(until) => if !own.rest(until.seconds, .Snapshot(until.clone()))? {
+            let now = own.snapshot_at(until.at)?
+            own.check_stays("${until.at} is ${sys.json.text(now ?? .Null)} after ${agent.registry.shown(until.seconds)} seconds of rest, not ${sys.json.text(until.wanted.value)}.")?
+        }
+        .UntilMap(until) => if !own.rest(until.seconds, .Map(until.held, until.seen))? {
+            own.check_stays("The map\u{2019}s held ${work_name(until.held)} were not ${held_name(until.seen)} within ${agent.registry.shown(until.seconds)} seconds.")?
+        }
+        .Say(text) => say(text)?
+        .WaitInput => own.hear()?
+        .Scratch(folder) => own.scratch = .Some(folder.clone())
+        .Rename(paths) => {
+            let now = own.app()?
+            own.confine(paths.from_, now)?
+            own.confine(paths.to, now)?
+            std.sys.Fs.rename(paths.from_, paths.to) catch { refused => fail NotPlayed { why: app.agent.at_path(paths.from_, refused) } }
+        }
+        .ReplaceOnOpen(path) => {
+            let now = own.app()?
+            own.confine(path, now)?
+            own.act(.ReplaceOnOpen { path: path.clone(), scratch: own.scratch.clone() })?
+        }
+        .Catalogue(path) => own.write_catalogue(path)?
+        .HoldFiles => own.act(.HoldFiles(true))?
+        .ReleaseFiles => own.act(.HoldFiles(false))?
+        .HoldPool => own.act(.HoldPool(true))?
+        .ReleasePool => own.act(.HoldPool(false))?
+        .HoldSaves => own.act(.HoldSaves(true))?
+        .ReleaseSaves => own.act(.HoldSaves(false))?
+        .HoldPreviews => own.act(.HoldPreviews)?
+        .HoldMap(work) => own.act(.HoldMap { work, on: true })?
+        .ReleaseMap(work) => own.act(.HoldMap { work, on: false })?
+        .SlowMapReads(milliseconds) => own.act(.SlowMapReads { ms: milliseconds })?
+        .FinishBudget(milliseconds) => own.act(.FinishWithin { ms: milliseconds })?
+        .AnswerWait(milliseconds) => own.act(.AnswerWithin { ms: milliseconds })?
+        .Scramble(seed) => own.act(.Scramble(seed))?
+        .FailWrites(count) => faults.fail_writes(count)
+        .UnconfirmWrites(count) => faults.unconfirm_writes(count)
+        .FailJobs(count) => faults.fail_jobs(count)
+        // The rest was done above.
+        _ => {}
+    }
+}
+/// A wait that came to nothing is no fault of the script when the window was closed: then the script just ends.
+priv fn Player.check_stays(own: Player, why: str) fails { NotPlayed } { if !own.has_closed() { fail NotPlayed { why: why.clone() } } }
+priv fn work_name(work: MapWork) -> str { match work { .Trains => "Trains", .Layers => "Layers" } }
+priv fn held_name(held: MapHeld) -> str { match held { .Reached => "Reached", .Stopped => "Stopped", .Awaited => "Awaited" } }
+
+/// Takes turns until something of this name is there.
+priv fn Player.wait_turns(mut own: Player, label: str, turns: u32) needs { app.agent.Frames, std.sys.Clock } fails { NotPlayed } {
+    if !own.is_windowed() {
+        let taken: u32 = 0
+        while own.place_of(label)?.is_none() {
+            if own.has_closed() { return }
+            if taken >= turns { fail NotPlayed { why: "\u{201c}$label\u{201d} did not appear within $turns frames." } }
+            taken += 1
+            own.turn(1.0 / 60.0)?
+        }
+        return
+    }
+    let start = own.seen.frames_drawn
+    while own.place_of(label)?.is_none() {
+        if own.has_closed() { return }
+        let drawn = own.seen.frames_drawn.saturating_sub(start)
+        if drawn >= turns.to_u64() {
+            fail NotPlayed { why: "\u{201c}$label\u{201d} did not appear within $turns frames (waited through $drawn drawn frames)." }
+        }
+        own.act(.Redraw)?
+        own.turn(0.0)?
+        std.sys.Clock.sleep(std.time.millis(REST_MS))
+    }
+}
+/// A step that measures is T4's: it takes its own turns while the desk waits, and the first of them has the events and the input that steps before it have left. Its answer goes into the
+/// report at the end.
+priv fn Player.measure(mut own: Player, name: str, given: std.json.Value) needs { app.agent.Frames } fails { NotPlayed } {
+    if own.is_windowed() { fail NotPlayed { why: MEASURES_HEADLESS } }
+    own.has_measured = true
+    let act: app.agent.Act = .Measure { name: name.clone(), given: given.clone() }
+    // These three only look at the clock.
+    if name == "measure" || name == "lap" || name == "startup-report" { return own.act(move act)? }
+    let (events, input, reader) = (std.mem.take(mut own.events), std.mem.take(mut own.input), std.mem.take(mut own.reader))
+    own.want(app.agent.Turn { acts: [move act], events: move events, input: move input, reader: move reader, draws: own.is_drawing })?
+    while own.seen.is_settling && !own.seen.is_leaving { own.want(app.agent.Turn { acts: [.Measure { name: name.clone(), given: given.clone() }], draws: own.is_drawing })? }
+}
+/// Prints what was measured, on one line.
+priv fn Player.report(mut own: Player) needs { app.agent.Outside, app.agent.Frames } fails { NotPlayed } {
+    if !own.has_measured { return }
+    own.act(.Measure { name: "report", given: .Null })?
+    for told in own.seen.measured { say(sys.json.text(told))? }
+}
+
+// Files, standard input and output.
+
+priv fn Player.confine(own: Player, path: str, now: settings.app.App) needs { Files } fails { NotPlayed } { if Files.refused(path, own.scratch, now) is .Some(why) { fail NotPlayed { why: why.clone() } } }
+/// `is_step`: a step names the path; at the end the command line did, which may write wherever the app may.
+priv fn Player.write(mut own: Player, path: str, bytes: [u8], is_step: bool) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    let now = own.app()?
+    if is_step { own.confine(path, now)? }
+    if Files.write(path, bytes, now)? is .Some(warning) { std.sys.Stdio.eprintln("battleplan: $UNCONFIRMED_ON_DISK: $path: $warning") }
+}
+priv fn Player.shoot(mut own: Player, path: str, is_popout: bool, is_step: bool) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    if own.is_windowed() { own.turn(0.0)? } else if is_step && !own.is_drawing { own.draw_once()? }
+    let (image, _) = app.agent.Frames.shoot(app.agent.Shoot { is_popout }) catch { refused => fail NotPlayed { why: refused.message.clone() } }
+    let file = app.agent.png_of(image) catch { refused => fail NotPlayed { why: "$path: ${refused.message}" } }
+    own.write(path, file, is_step)?
+}
+priv fn Player.write_snapshot(mut own: Player, path: str, is_step: bool) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    let text = sys.json.text(own.snapshot()?)
+    own.write(path, std.bytes.of_str(std.json.format_pretty(text) ?? text), is_step)?
+}
+priv fn Player.write_catalogue(mut own: Player, path: str) needs { app.agent.Outside, app.agent.Frames, Files } fails { NotPlayed } {
+    if own.is_windowed() { fail NotPlayed { why: MEASURES_HEADLESS } }
+    let now = own.app()?
+    own.confine(path, now)?
+    let countries = own.snapshot_at("/countries/list")?
+    let text = sys.json.text(catalogue_json(now.pages().catalogue(), countries ?? .Null))
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.format_pretty(text) ?? text)) catch { refused => fail NotPlayed { why: app.agent.at_path(path, refused) } }
+}
+/// The views that can be added with the kinds of their options, and the countries of the picker, which stand in the snapshot.
+fn catalogue_json(catalogue: settings.pages.Catalogue, countries: std.json.Value) -> std.json.Value {
+    let views: Vec<std.json.Value> = []
+    for entry in catalogue.views {
+        let options = [game.json.object([("kind", game.json.of_text(kind_name(option.kind))), ("name", game.json.of_text(option.name))]) for option in entry.options if app.agent.is_view_option(option.name)]
+        views.push(game.json.object([("kind", game.json.of_text(entry.view.kind)), ("options", game.json.list(move options)), ("title", game.json.of_text(entry.title)), ("view", game.json.of_text(entry.view.view))]))
+    }
+    let all: Vec<std.json.Value> = []
+    if countries.is_array() {
+        for at in 0..countries.len() {
+            if countries.at_view(at) is .Some(country) { all.push(game.json.object([(key.clone(), game.json.copy_at(country, key)) for key in ["name", "slot", "tag"]])) }
+        }
+    }
+    game.json.object([("countries", game.json.list(move all)), ("views", game.json.list(move views))])
+}
+priv fn kind_name(kind: settings.widgets.OptionKind) -> str {
+    match kind {
+        .Choice { .. } => "choice"
+        .Toggle { .. } => "toggle"
+        .Count { .. } => "count"
+        .Number { .. } => "number"
+        .Country => "country"
+        .Countries => "countries"
+        .Row { .. } => "row"
+        .Rows { .. } => "rows"
+        .Keys => "keys"
+        .Text { .. } => "text"
+    }
+}
+
+/// Writes a line for whoever started the script.
+priv fn say(text: str) needs { std.sys.Stdio } fails { NotPlayed } { std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { refused => fail NotPlayed { why: refused.kind.message() } } }
+
+/// Standard input is read on a thread of its own, which nobody joins: a window goes on meanwhile, and the app may end while nobody says anything.
+pub shareable extern service Callbacks { @c_symbol("app_script_hears") fn hears() -> std.ffi.CFn<fn(u64) -> u32> }
+/// What was read behind the end of the line, or why nothing can be read.
+priv struct Line { rest: Vec<u8>, refused: Option<str> = .None }
+priv struct Question { held: Vec<u8>, teller: sys.threads.Teller<Line> }
+@c_fn("app_script_hears")
+pub fn hears(key: u64) -> u32 {
+    let Question { held, teller } = std.hot.box_into_inner<Question>(key)
+    let line = provide { std.sys.SystemStdio } { after_line(held) }
+    let _ = teller.tell(move line)
+    teller.close()
+    0
+}
+/// Reads to the end of a line, or of everything.
+fn after_line(held: [u8]) -> Line needs { std.sys.Stdio } {
+    let read = std.bytes.Bytes.new()
+    read.push_bytes(held)
+    let from: u64 = 0
+    loop {
+        while from < read.len() {
+            from += 1
+            if read.view_of()[from - 1] == '\n' { return Line { rest: read.view_of()[from..].to_vec() } }
+        }
+        match (try std.sys.Stdio.read_in(mut read)) {
+            .Ok(count) => if count == 0 { return Line { rest: [] } }
+            .Err(refused) => { return Line { rest: [], refused: .Some(refused.kind.message()) } }
+        }
+    }
+}
+/// Waits for a line on standard input, or for its end.
+priv fn Player.hear(mut own: Player) needs { app.agent.Outside, app.agent.Frames } fails { NotPlayed } {
+    let (heard, teller) = sys.threads.line<Line>(1)
+    if move sys.threads.alone(Callbacks.hears(), Question { held: std.mem.take(mut own.held), teller }) is .Some(question) {
+        let Question { teller: unused, .. } = move question
+        unused.close()
+    }
+    let done = try own.wait_line(heard)
+    heard.close()
+    done?
+}
+priv fn Player.wait_line(mut own: Player, heard: sys.threads.Heard<Line>) needs { app.agent.Frames } fails { NotPlayed } {
+    // Without a window nothing moves until the line is there.
+    let within: Option<u64> = if own.is_windowed() { .Some(16_000_000) } else { .None }
+    loop {
+        match move heard.next_within(.None, within) {
+            .Said(line) => {
+                if line.refused is .Some(why) { fail NotPlayed { why: why.clone() } }
+                own.held = line.rest.clone()
+                return
+            }
+            .Over => { return }
+            .Quiet => {
+                if own.has_closed() { return }
+                own.turn(0.0)?
+            }
+        }
+    }
+}

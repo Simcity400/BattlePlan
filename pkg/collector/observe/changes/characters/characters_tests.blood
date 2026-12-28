@@ -1,0 +1,23 @@
+namespace collector.observe.changes.characters
+
+test "a part leads to who plays it, and one that nobody plays to everybody" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(0x10000 + engine.equipment.Advisor.CHARACTER.offset, 0x5000)
+    made.put_64(0x20000 + engine.equipment.Advisor.CHARACTER.offset, 0)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([CHARACTERS, IDENTITIES])
+        for (role, key) in [(0x10000u64, 0x5000u64), (0x20000, collector.observe.changes.EVERY), (0x30000, collector.observe.changes.EVERY)] {
+            advisor_role_changed(role)
+            assert collector.observe.changes.taken(CHARACTERS, mut look) == [key]
+        }
+        let map = 0x5000 + engine.equipment.Character.ADVISOR_MAP_HEAD.offset
+        advisor_map_changed(map, .Part)
+        let before = look
+        assert collector.observe.changes.taken(IDENTITIES, mut look) == [] && !CHARACTERS.is_same(0x5000, before)
+        advisor_map_changed(map, .Character)
+        assert collector.observe.changes.taken(IDENTITIES, mut look) == [0x5000]
+        advisor_map_changed(0, .Part)
+        assert collector.observe.changes.taken(CHARACTERS, mut look) == [collector.observe.changes.EVERY]
+        collector.observe.changes.end([CHARACTERS, IDENTITIES])
+    }
+}

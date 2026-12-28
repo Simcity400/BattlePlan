@@ -1,0 +1,82 @@
+/// Which windows with details there are, and what is known of each before anything is read for it.
+namespace app.details
+
+/// What a window shows. Up to `Entity` they are BattlePlan's own; the others are windows of the game that stand by themselves.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Kind { LandBattle, NavalBattle, Sinking, Dossier, Faction, Navy, Project, Technology, Entity, Designer, Organisation, Event, Division }
+/// The kind by the name that views, saved pages and scripts have for it (`widget.family.Open.window`, `settings.details.Window.endpoint`): `battle:land`,
+/// `leaders:dossier`, `game:event`. Nothing for any other name. A few comparisons of texts, so a window keeps the answer.
+pub fn Kind.named(window: str) -> Option<Kind> {
+    for kind in Kind.ALL { if kind.window() == window { return .Some(kind) } }
+    .None
+}
+const Kind.ALL: [Kind; 13] = [.LandBattle, .NavalBattle, .Sinking, .Dossier, .Faction, .Navy, .Project, .Technology, .Entity, .Designer, .Organisation, .Event, .Division]
+pub fn Kind.window(kind: Kind) -> str {
+    match kind {
+        .LandBattle => "battle:land"
+        .NavalBattle => "battle:naval"
+        .Sinking => "battle:sinking"
+        .Dossier => "leaders:dossier"
+        .Faction => "wars:faction"
+        .Navy => "naval:management"
+        .Project => "research:special-project"
+        .Technology => "research:technology"
+        .Entity => "research:entity"
+        .Designer => "game:equipment-designer"
+        .Organisation => "game:industrial-organisation"
+        .Event => "game:event"
+        .Division => "game:division-designer"
+    }
+}
+/// Its title as long as its content gives it none: `Land Battle`, `General Career`, `Special Project`.
+pub fn Kind.title(kind: Kind) -> str {
+    match kind {
+        .LandBattle => "Land Battle"
+        .NavalBattle => "Naval Battle"
+        .Sinking => "Ship Sunk"
+        .Dossier => "General Career"
+        .Faction => "Faction"
+        .Navy => "Navy"
+        .Project => "Special Project"
+        .Technology => "Technology"
+        .Entity => "Stats"
+        .Designer => "Equipment Designer"
+        .Organisation => "Military Industrial Organisation"
+        .Event => "Event"
+        .Division => "Division Designer"
+    }
+}
+fn Kind.is_battle(kind: Kind) -> bool { kind is .LandBattle | .NavalBattle | .Sinking }
+/// Whether it is a window of facts: a title, a date and lines.
+fn Kind.is_facts(kind: Kind) -> bool { kind is .Faction | .Navy | .Project | .Technology | .Entity }
+/// Whether it is one of the game's own windows that stands by itself.
+pub fn Kind.is_of_game(kind: Kind) -> bool { kind is .Designer | .Organisation | .Event | .Division }
+/// How large it opens, in points, and where: battles and the game's windows in the middle, the others at what was clicked.
+pub fn Kind.size(kind: Kind) -> (f32, f32) {
+    match kind {
+        .LandBattle | .NavalBattle | .Sinking => (1080.0, 709.0)
+        .Dossier => (560.0, 820.0)
+        .Faction => (400.0, 480.0)
+        .Navy => (800.0, 560.0)
+        .Project => (440.0, 600.0)
+        .Technology => (400.0, 440.0)
+        .Entity => (380.0, 440.0)
+        .Designer | .Organisation => (960.0, 720.0)
+        .Event => (620.0, 660.0)
+        .Division => (1000.0, 640.0)
+    }
+}
+pub fn Kind.fit(kind: Kind) -> settings.details.Fit { if kind.is_battle() || kind.is_of_game() { .Centred } else { .Anchored } }
+/// Whether the campaign stands still while it is open. Only battles do that: they have a time of their own.
+pub fn Kind.stops_clock(kind: Kind) -> bool { kind.is_battle() }
+/// Whether it goes with the campaign's clock. Battles, events and the designers stay at the hour they were opened at; the others do as the widget or the
+/// window that they were opened from.
+pub fn Kind.clock(kind: Kind, source: settings.details.Clock) -> settings.details.Clock { if kind.is_battle() || kind is .Event | .Division | .Designer { .Fixed } else { source } }
+
+/// The windows that no row offers to open, for `widget.family.Around.withheld` and `dash.page.Shown.around`: none while a campaign is open to read
+/// from (`can_read`), else all that can't do without one. Ask when a campaign opens or closes, not in a frame.
+pub fn withheld(can_read: bool) -> Vec<str> {
+    if can_read { return [] }
+    let kinds: [Kind; 7] = [.Designer, .Organisation, .Event, .Division, .Faction, .Navy, .Project]
+    [kind.window() for kind in kinds]
+}

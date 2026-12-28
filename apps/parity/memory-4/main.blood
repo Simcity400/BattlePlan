@@ -1,0 +1,203 @@
+/// What an open campaign holds, and who of its owners, when one group of datasets after the other was asked for and made as the app's maker does. No window and none of the game's files.
+///
+///     RECORDING HOUR|- OF [all]
+///
+///     GROUP|n|private MB|most MB|directories|columns|findings|histories|ms of all processors       OF datasets at a time; a group is let go of as a page is that somebody leaves
+///     HOUR|n|hour|us|digest                                                                         the group's rows at some hours, near the shown one and where nothing is held
+///     FINDING|name|MB|MB in the file's form                                                         at the end, the dearest first, those of a megabyte or more
+///
+///     hands RECORDING COUNT      what the campaign takes with so many more hands on its file, as the map, the maker and the keeper each have one, opened at once
+///
+///     HANDS|n|private MB|ms|ms of all processors|digest      the digest is of all epochs that the last hand names, and has to be that of a build that reads them for each hand
+///
+///     logs RECORDING             pages of every log at some hours, newest rows and older ones, with their names and what is said of them
+///
+///     LOG|name|hour|offset|rows of all|names|digest
+///
+/// `all`: with the columns of all hours held, as before they were held near the shown one alone. The digests of both have to be the same.
+namespace parity_memory_4
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+priv const MB: u64 = 1_048_576
+priv const HALF_A_YEAR: i32 = 4_380
+bundle Needs = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs, sys.process.Native, sys.heap.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() == 2 && args[0] == "logs" {
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, sys.heap.Native } { go_through_logs(args[1])? }
+            return 0
+        }
+        if args.len() < 3 { fail failed("RECORDING HOUR|- OF [all], hands RECORDING COUNT or logs RECORDING") }
+        let of = std.num.parse_u64(args[2]) catch { _ => fail failed("${args[2]} is no number") }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, sys.heap.Native } { if args[0] == "hands" { weigh_hands(args[1], of)? } else { go_through(args[0], args[1], of, args.len() > 3)? } }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn go_through(path: str, said_hour: str, of: u64, holds_all: bool) needs { Needs } fails { Failed } {
+    let never = record.write.Stop.new()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    own.show_line(line)
+    let hour: i32 = if said_hour == "-" { own.lines[line].through() } else { std.num.parse_i32(said_hour) catch { _ => fail failed("$said_hour is no hour") } }
+    say("LINES|${own.lines.len()}|${own.lines[line].stretches.len()}")?
+    let all = facts.all.every_dataset()
+    let (from, number): (u64, u64) = (0, 0)
+    while from < all.len() {
+        let until = std.num.min(from + of, all.len())
+        let group: Vec<facts.all.Dataset> = [all[at] for at in from..until]
+        let cpu = sys.process.process_ns()
+        own.want(group, [])
+        if !holds_all { let _ = own.look_at(line, hour) }
+        make_all(mut own, never)?
+        sys.heap.return_freed()
+        let (whole, held) = (sys.process.memory(), own.memory())
+        say("GROUP|$number|${whole.private / MB}|${whole.peak_private / MB}|${held.directories / MB}|${held.columns / MB}|${held.findings / MB}|${held.histories / MB}|${(sys.process.process_ns() - cpu) / 1_000_000}")?
+        list_hours(own, line, hour, group, number)?
+        from = until
+        number += 1
+    }
+    list_findings(own)?
+}
+priv const PAGES: [u64; 3] = [0, 40, 700]
+priv fn go_through_logs(path: str) needs { Needs } fails { Failed } {
+    let never = record.write.Stop.new()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    own.show_line(line)
+    let logs: Vec<facts.all.Dataset> = [dataset for dataset in facts.all.every_dataset() if dataset.descriptor().shape == .Log]
+    own.want(logs, [])
+    make_all(mut own, never)?
+    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    for hour in [last, last - HALF_A_YEAR, first + (last - first) / 2, first + 500] {
+        if hour < first { continue }
+        for dataset in logs { for offset in PAGES { tell_page(own, line, hour, dataset, offset)? } }
+    }
+}
+priv fn tell_page(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, offset: u64) needs { Needs } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    let ask = facts.kit.PageAsk { offset, limit: 40, tells_changes: true }
+    let bytes: Vec<u8> = []
+    let (total, count): (u64, u64) = (0, 0)
+    provide { campaign.making.NothingRead } {
+        own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] }, mut given) catch { why => fail failed(why.text()) }
+        let page = given.pages[0].page.clone()
+        total = page.total
+        for row in page.rows {
+            for number in [row.position, row.run.to_u64(), row.row.to_u64(), row.born.to_u64(), row.id, row.first.to_u64(), row.count.to_u64(), (row.amended ?? -1).to_u64()] { bytes.push_u64_le(number) }
+        }
+        for key in page.answer.keys { bytes.push_u64_le(key.high); bytes.push_u64_le(key.low) }
+        for text in page.answer.words { bytes.append_copy(std.bytes.of_str(text)) }
+        for column in page.answer.figures { for units in column.units { bytes.append_copy(std.bytes.of_str("$units ")) }; for said in column.said { bytes.push_u64_le(said.to_u64()) } }
+        let rows: Vec<u32> = Vec.from_fn(page.answer.keys.len()) { at => at.to_u32() }
+        let names = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+        for column in names.texts { for text in column { if text is .Some(told) { count += 1; tell_value(mut bytes, told) } else { bytes.push(0) } } }
+        for column in names.arts { for art in column { if art is .Some(told) { count += 1; bytes.append_copy(std.bytes.of_str("${told.handle} ${told.short};")) } else { bytes.push(0) } } }
+        for column in names.lists { for list in column { for told in list { count += 1; tell_value(mut bytes, told) }; bytes.push(1) } }
+    }
+    say("LOG|${dataset.descriptor().name}|$hour|$offset|$total|$count|${std.bytes.load_u64_le(std.hash.blake3(bytes), 0)}")?
+}
+priv fn tell_value(mut bytes: Vec<u8>, told: value.Value<value.Text>) {
+    match told {
+        .Known(text) => bytes.append_copy(std.bytes.of_str("=${text.text()};"))
+        .Part { value: text, reason, .. } => bytes.append_copy(std.bytes.of_str("~${text.text()} ${reason.text()};"))
+        .Absent { reason, .. } => bytes.append_copy(std.bytes.of_str("-${reason.text()};"))
+    }
+}
+priv fn weigh_hands(path: str, count: u64) needs { Needs } fails { Failed } {
+    let never = record.write.Stop.new()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail failed(why.text()) }
+    defer own.close()
+    make_all(mut own, never)?
+    say_hands(0, 0, 0, 0)?
+    let hands = std.sync.Channel.unbounded<campaign.open.Hand>()
+    defer hands.close_drain { move left => left.close() }
+    let (clock, cpu, known) = (std.time.Timer.start(), sys.process.process_ns(), own.known())
+    let opened = std.tasks.par_map(Vec.from_fn(count) { at => at }) { _ =>
+        match move (try campaign.open.Hand.open(known, never)) {
+            .Ok(hand) => match move hands.send(move hand) {
+                .Ok(_) => true
+                .Err(.Full { item }) | .Err(.Closed { item }) => { item.close(); false }
+            }
+            .Err(_) => false
+        }
+    }
+    let (ms, worked) = (clock.elapsed_ns() / 1_000_000, (sys.process.process_ns() - cpu) / 1_000_000)
+    if opened.any({ is_there => !is_there }) { fail failed("a hand did not open") }
+    let last = hands.recv() catch { _ => fail failed("no hand") }
+    let digest = try digest_of(last.recording)
+    match move hands.send(move last) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    say_hands(count, ms, worked, digest?)?
+}
+priv fn say_hands(count: u64, ms: u64, worked: u64, digest: u64) needs { Needs } fails { Failed } {
+    sys.heap.return_freed()
+    say("HANDS|$count|${sys.process.memory().private / MB}, ${sys.process.memory().peak_private / MB} at most|$ms|$worked|$digest")?
+}
+priv fn digest_of(on: record.file.Recording) -> u64 needs { Needs } fails { Failed } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let bytes: Vec<u8> = []
+    for run in on.runs { for table in run.directory.tables { for column in table.columns {
+        for place in on.container.every_epoch(column, mut unpacker) catch { why => fail failed(why.text()) } {
+            bytes.push_u64_le(place.entry.first.to_i64().to_u64())
+            bytes.push_u64_le(place.entry.last.to_i64().to_u64())
+            for part in place.parts { bytes.push_u64_le(part.section.extent.offset); bytes.push_u64_le(part.through.to_i64().to_u64()) }
+        }
+    } } }
+    std.bytes.load_u64_le(std.hash.blake3(bytes), 0)
+}
+priv fn make_all(mut own: campaign.open.Campaign, never: record.write.Stop) needs { Needs } fails { Failed } {
+    let missing = own.missing()
+    loop {
+        let piece = provide { campaign.making.NothingRead } { try campaign.open.make(own.recording, mut missing, never) }
+        match move piece {
+            .Ok(.Some(made)) => { let _ = own.take(move made) }
+            .Ok(.None) => return
+            .Err(why) => fail failed(why.text())
+        }
+    }
+}
+priv fn list_findings(own: campaign.open.Campaign) needs { std.sys.Stdio } fails { Failed } {
+    let told: Vec<(u64, u64, str)> = []
+    for finding in facts.all.FINDINGS {
+        let (bytes, packed): (u64, u64) = (0, 0)
+        for found in own.held_findings() {
+            let one = found.only([finding])
+            bytes += one.memory()
+            if one.bytes_of(finding) is .Some(written) { packed += written.len() }
+        }
+        if bytes >= MB { told.push((bytes / MB, packed / MB, facts.all.name_of(finding))) }
+    }
+    told.sort_by { a, b => b.0.cmp(a.0) }
+    for (bytes, packed, name) in told { say("FINDING|$name|$bytes|$packed")? }
+}
+/// The rows of a group at some hours. One whose columns are not held has to answer the same.
+priv fn list_hours(own: campaign.open.Campaign, line: u64, hour: i32, group: [facts.all.Dataset], number: u64) needs { Needs } fails { Failed } {
+    let first = own.lines[line].stretches[0].first
+    for at in [hour, hour - 100, hour - HALF_A_YEAR + 1, hour - 3 * HALF_A_YEAR, first] {
+        let asked = std.num.max(at, first)
+        let (given, clock) = (facts.all.Answers.nothing(), std.time.Timer.start())
+        provide { campaign.making.NothingRead } { own.answers(line, asked, facts.all.Questions.of(group), mut given) catch { why => fail failed(why.text()) } }
+        let us = clock.elapsed_ns() / 1_000
+        let bytes: Vec<u8> = []
+        for one in given.of {
+            bytes.push_u64_le(one.answer.keys.len())
+            for key in one.answer.keys { bytes.push_u64_le(key.high); bytes.push_u64_le(key.low) }
+            for text in one.answer.words { bytes.append_copy(std.bytes.of_str(text)) }
+            for column in one.answer.figures {
+                for units in column.units { bytes.append_copy(std.bytes.of_str("$units ")) }
+                for said in column.said { bytes.push_u64_le(said.to_u64()) }
+            }
+        }
+        say("HOUR|$number|$asked|$us|${std.bytes.load_u64_le(std.hash.blake3(bytes), 0)}")?
+    }
+}

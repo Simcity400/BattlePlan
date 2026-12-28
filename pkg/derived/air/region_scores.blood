@@ -1,0 +1,135 @@
+/// The daily air scores, summed up over the days: for every region, and for every country in every region. The game works
+/// scores out once a day, so a row stands from the day on which it changed until the next change.
+namespace derived.air
+
+const SCORES: u64 = derived.kit.columns(.RaidAirScores, "friendly enemy")
+priv const FRIENDLY: u64 = derived.kit.column(.RaidAirScores, "friendly")
+priv const ENEMY: u64 = derived.kit.column(.RaidAirScores, "enemy")
+
+/// The day of an hour of the recording.
+fn day_of(hour: i32) -> i32 { game.number.div_euclid(hour.to_i64(), record.tables.STAGGER_PERIOD.to_i64()).to_i32() }
+
+/// What a value of every day from `day` to `now` adds to a total.
+fn total_before(total: i64, daily: i64, day: i32, now: i32) -> game.number.Wide {
+    let days = game.number.Wide.from_i64(std.num.max(now.saturating_sub(day), 0).to_i64())
+    game.number.Wide.from_i64(total).wrapping_add(game.number.Wide.from_i64(daily).wrapping_mul(days))
+}
+
+fn total_or_refuse(total: game.number.Wide, refusal: str) -> i64 fails { record.Invalid } { if (try total.to_i64()) is .Ok(held) { held } else { fail record.Invalid { why: refusal.clone() } } }
+
+/// The scores as they stand since a day, and their sums over the days before it.
+@derive(Copy)
+priv struct ScoreDay { day: i32, friendly: i64, enemy: i64, friendly_total: i64, enemy_total: i64 }
+
+/// The row of AirRegionActivity or AirOwnerDays, if it is there and whole.
+priv fn read_score_day(rows: record.columnar.table.Table, key: uint.U128) -> Option<ScoreDay> {
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let numbers: [i64; 5] = [0; 5]
+    for column in 0u64..5 { if derived.kit.number(rows, slot, column) is .Some(held) { numbers[column] = held } else { return .None } }
+    .Some(ScoreDay { day: numbers[0].to_i32(), friendly: numbers[1], enemy: numbers[2], friendly_total: numbers[3], enemy_total: numbers[4] })
+}
+
+/// Puts the scores that hold from this day on, if they are others than before.
+priv fn note_scores(table: record.tables.Table, key: uint.U128, friendly: i64, enemy: i64, day: i32, refusal: str, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let (friendly_total, enemy_total) = (0i64, 0i64)
+    if read_score_day(out.table(table), key) is .Some(held) {
+        if held.friendly == friendly && held.enemy == enemy { return }
+        friendly_total = total_or_refuse(total_before(held.friendly_total, held.friendly, held.day, day), refusal)?
+        enemy_total = total_or_refuse(total_before(held.enemy_total, held.enemy, held.day, day), refusal)?
+    } else if friendly == 0 && enemy == 0 { return }
+    out.set(table, key, [.Number(day.to_i64()), .Number(friendly), .Number(enemy), .Number(friendly_total), .Number(enemy_total)])
+}
+
+priv fn read_score(rows: record.columnar.table.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
+    if derived.kit.number(rows, slot, column) is .Some(held) { held } else { fail record.Invalid { why: "RaidAirScores' scores are not recorded and the row cannot say so" } }
+}
+
+/// The two scores of a country in a region.
+fn read_scores(rows: record.columnar.table.Table, slot: u64) -> (i64, i64) fails { record.Invalid } { (read_score(rows, slot, FRIENDLY)?, read_score(rows, slot, ENEMY)?) }
+
+/// The same with scores below nothing taken as nothing.
+priv fn read_gains(rows: record.columnar.table.Table, slot: u64) -> (i64, i64) fails { record.Invalid } {
+    let (friendly, enemy) = read_scores(rows, slot)?
+    (std.num.max(friendly, 0), std.num.max(enemy, 0))
+}
+
+pub struct AirRegionActivity {
+    rebuild: bool
+    /// The scores of every country in every region, by the key of their row.
+    parts: Map<u64, (i64, i64)>
+    sums: Map<u32, (i64, i64)>
+}
+
+pub fn AirRegionActivity.new() -> AirRegionActivity { AirRegionActivity { rebuild: false, parts: Map.new(), sums: Map.new() } }
+
+@overflow(wrap)
+priv fn AirRegionActivity.add(mut writer: AirRegionActivity, area: u32, friendly: i64, enemy: i64, mut dirty: Vec<uint.U128>) {
+    let held = writer.sums.lookup(area) ?? (0i64, 0i64)
+    let sum = (held.0 + friendly, held.1 + enemy)
+    if sum == (0i64, 0i64) { let _ = writer.sums.remove(area) } else { let _ = writer.sums.put(area, sum) }
+    dirty.push(uint.U128.from_u64(area.to_u64()))
+}
+
+@overflow(wrap)
+priv fn AirRegionActivity.set(mut writer: AirRegionActivity, key: u64, scores: Option<(i64, i64)>, mut dirty: Vec<uint.U128>) {
+    let before = if scores is .Some(now) { writer.parts.replace(key, now) } else { writer.parts.remove(key) }
+    if before == scores { return }
+    if before is .Some(old) { writer.add(key.to_u32(), 0 - old.0, 0 - old.1, mut dirty) }
+    if scores is .Some(new) { writer.add(key.to_u32(), new.0, new.1, mut dirty) }
+}
+
+impl derived.kit.Writer for AirRegionActivity {
+    fn plan(_writer: AirRegionActivity) -> derived.kit.Plan {
+        derived.kit.Plan { name: "AirRegionActivity", tables: [.State(.AirRegionActivity)], reads: [derived.kit.Read { table: .RaidAirScores, columns: SCORES, watch: .Changed, required: true }] }
+    }
+    fn start(mut writer: AirRegionActivity) { writer = AirRegionActivity.new() }
+    fn hour(mut writer: AirRegionActivity, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild
+        let dirty: Vec<uint.U128> = []
+        let rows = hour.table(.RaidAirScores)
+        if is_whole { writer = AirRegionActivity.new() } else { for gone in hour.changes(.RaidAirScores).deleted { writer.set(gone.key.low_u64(), .None, mut dirty) } }
+        let slots = if is_whole { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_once(.RaidAirScores, SCORES) }
+        for slot in slots { writer.set(rows.key(slot.to_u64()).low_u64(), .Some(read_gains(rows, slot.to_u64())?), mut dirty) }
+        for key in out.asked(.AirRegionActivity, move dirty, is_whole) {
+            let (friendly, enemy) = writer.sums.lookup(key.low_u64().to_u32()) ?? (0i64, 0i64)
+            note_scores(.AirRegionActivity, key, friendly, enemy, day_of(hour.hour), "A region's summed air scores pass a 64-bit total", mut out)?
+        }
+    }
+    fn save(_writer: AirRegionActivity, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirRegionActivity, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirRegionActivity's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirRegionActivity, _hour: derived.kit.Hour) {}
+}
+
+/// Holds nothing: the rows say what the scores were.
+pub struct AirOwnerDays {}
+
+pub fn AirOwnerDays.new() -> AirOwnerDays { AirOwnerDays {} }
+
+priv const OWNER_REFUSAL: str = "An owner's summed air scores pass a 64-bit total"
+
+impl derived.kit.Writer for AirOwnerDays {
+    fn plan(_writer: AirOwnerDays) -> derived.kit.Plan {
+        derived.kit.Plan { name: "AirOwnerDays", tables: [.State(.AirOwnerDays)], reads: [derived.kit.Read { table: .RaidAirScores, columns: SCORES, watch: .Changed, required: true }] }
+    }
+    fn start(mut _writer: AirOwnerDays) {}
+    fn hour(mut _writer: AirOwnerDays, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let day = day_of(hour.hour)
+        let rows = hour.table(.RaidAirScores)
+        if !hour.fresh { for gone in hour.changes(.RaidAirScores).deleted { note_scores(.AirOwnerDays, gone.key, 0, 0, day, OWNER_REFUSAL, mut out)? } }
+        let slots = if hour.fresh { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_once(.RaidAirScores, SCORES) }
+        let held: Vec<uint.U128> = if hour.fresh { derived.kit.keys_of(out.table(.AirOwnerDays)) } else { [] }
+        for slot in slots {
+            let (friendly, enemy) = read_gains(rows, slot.to_u64())?
+            note_scores(.AirOwnerDays, rows.key(slot.to_u64()), friendly, enemy, day, OWNER_REFUSAL, mut out)?
+        }
+        held.sort_unstable()
+        for key in held { if rows.find(key) == derived.kit.NONE { note_scores(.AirOwnerDays, key, 0, 0, day, OWNER_REFUSAL, mut out)? } }
+    }
+    fn save(_writer: AirOwnerDays, mut _out: std.bytes.Bytes) {}
+    fn load(mut _writer: AirOwnerDays, bytes: [u8]) fails { record.Invalid } { derived.kit.check_nothing_saved(bytes, "AirOwnerDays'")? }
+    fn prime(mut _writer: AirOwnerDays, _hour: derived.kit.Hour) {}
+}

@@ -1,0 +1,31 @@
+/// The window of a battle comes and goes over 145 and 100 milliseconds.
+namespace app.details
+
+test "a battle's window fades in from the moment it has its size" {
+    provide { sys.maths.C64 } {
+        with_cx { cx =>
+            let c = Coming {}
+            // Waiting for its size it stays unseen, however long that takes.
+            c.step(false, 1.0, false, cx)
+            c.step(false, 9.0, false, cx)
+            assert c.shade == 0.0 && c.below == cx.styles.chrome.modal_in_offset && !c.is_moving()
+            c.step(true, 10.0, false, cx)
+            // The picture in which it comes can be read.
+            assert c.shade == draw.style.SEEN_FROM && c.is_moving()
+            c.step(true, 10.05, false, cx)
+            let first = c.shade
+            assert first > draw.style.SEEN_FROM && first < 1.0 && c.below < cx.styles.chrome.modal_in_offset && c.below > 0.0
+            c.step(true, 10.1, false, cx)
+            assert c.shade > first
+            c.step(true, 10.2, false, cx)
+            assert c.shade == 1.0 && c.below == 0.0 && c.is_over && !c.is_moving()
+            // Another size later on doesn't begin it again.
+            c.step(false, 11.0, false, cx)
+            assert c.shade == 1.0 && !c.is_moving()
+            // Whoever wants less motion sees it there at once.
+            let still = Coming {}
+            still.step(true, 1.0, true, cx)
+            assert still.shade == 1.0 && still.is_over
+        }
+    }
+}

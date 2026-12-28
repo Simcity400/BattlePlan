@@ -1,0 +1,145 @@
+/// People in politics: the characters of a country, the leaders of its parties, its civil wars and whom it could hire.
+namespace oracle.rest.politics
+
+/// The group "politics" with one group inside for each of the seven tables.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("politics", { mut report => try compare_tables(captured, save, mut report) }) }
+priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let _ = report.attempt_table(.CountryCharacters) { mut report => try compare_records(captured, .CountryCharacters, save.characters.character_status, countries, mut report) }
+    let _ = report.attempt_table(.CountryRetiredCharacters) { mut report => try compare_records(captured, .CountryRetiredCharacters, save.characters.retired_character_status, countries, mut report) }
+    let _ = report.attempt_table(.PartyLeaders) { mut report => try compare_leaders(captured, save, countries, mut report) }
+    let _ = report.attempt_table(.CountryCivilWars) { mut report => try compare_civil_wars(captured, save, countries, mut report) }
+    let _ = report.attempt_table(.AdvisorTokens) { mut report => try compare_tokens(captured, save.characters, mut report) }
+    let _ = report.attempt_table(.AvailableAdvisors) { mut report => try compare_available(captured, save.characters, countries, mut report) }
+    let _ = report.attempt_table(.FactionAdvisors) { mut report => try compare_faction_slots(captured, save, mut report) }
+}
+
+fn character_handle(id: u32) -> u64 { oracle.handle(game.values.native.character.REFERENCE_TYPE, id) }
+
+/// The rows of each country, by its tag. The key of such a table is the country and then the ordinal.
+priv fn by_country(count: u64, key: (u64) -> (u32, u32), countries: oracle.Countries, table: str) -> std.BTreeMap<Vec<u8>, oracle.Group> fails { record.Invalid } {
+    let groups: std.BTreeMap<Vec<u8>, oracle.Group> = std.BTreeMap.new()
+    for group in oracle.runs(count, { at => key(at).0.to_u64() }) {
+        let tag = countries.required_tag(key(group.from).0)?
+        if groups.contains(tag) { fail oracle.invalid("$table records two country references for ${oracle.shown(tag)}") }
+        for at in group.from..group.to { if key(at).1.to_u64() != at - group.from { fail oracle.invalid("$table ordinals are not contiguous from zero within a country") } }
+        groups.insert(tag.to_owned(), group)
+    }
+    groups
+}
+priv fn nobody() -> oracle.Group { oracle.Group { parent: 0, from: 0, to: 0 } }
+
+/// The characters of each country, as a set. Two tables have rows of this type.
+priv fn compare_records(captured: oracle.Captured, table: record.tables.Table, saved: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let name = table.name()
+    let rows: Vec<record.tables.domains.intelligence.CountryCharacterRow> = captured.frame.complete_in(table)?
+    let left = by_country(rows.len(), { at => (rows[at].country, rows[at].ordinal) }, countries, name)?
+    saved.for_each { tag, statuses =>
+        let label = "$name ${oracle.text_of(tag)}"
+        let own = left.remove(tag) ?? nobody()
+        let actual: std.BTreeSet<u64> = std.BTreeSet.new()
+        for at in own.from..own.to {
+            if rows[at].character is .Some(id) { let _ = actual.insert(character_handle(id)) } else { report.difference("$label[${rows[at].ordinal}]", "null record", "the writer dereferences every record") }
+        }
+        let expected = oracle.numbers_of(statuses.len(), { at => statuses[at].character })
+        expected.for_each { id => if !actual.contains(id) { report.difference("$label character", "absent", id >> 32) } }
+        actual.for_each { id => if !expected.contains(id) { report.difference("$label character", id >> 32, "absent") } }
+    }
+    left.for_each { tag, own => report.difference("$name ${oracle.text_of(tag)}", own.len(), "country absent from save") }
+    report.limitation(
+        "each record list is written through a map keyed by the character reference (the country character save writer), so the native record order (sorted by name token) and duplicate records are not compared; the records compare as a set",
+        name.clone()
+    )
+    report.compared(name, rows.len())
+}
+
+priv fn compare_civil_wars(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryCivilWarRow> = captured.frame.complete()?
+    let left = by_country(rows.len(), { at => (rows[at].country, rows[at].ordinal) }, countries, "CountryCivilWars")?
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let label = "CountryCivilWars ${oracle.text_of(tag)}"
+            let own = left.remove(tag) ?? nobody()
+            let actual: Vec<Vec<u8>> = []
+            for at in own.from..own.to {
+                let .Some(target) = countries.tag(rows[at].target)? else { fail oracle.invalid("$label records a null reference") }
+                actual.push(target.to_owned())
+            }
+            report.scalar_checks += 1
+            if actual != country.civil_war_targets { report.difference(label, texts_of(actual), texts_of(country.civil_war_targets)) }
+        }
+    }
+    left.for_each { tag, own => report.difference("CountryCivilWars ${oracle.text_of(tag)}", own.len(), "country absent from save") }
+    report.compared("CountryCivilWars", rows.len())
+}
+priv fn texts_of(names: [Vec<u8>]) -> Vec<str> { [oracle.text_of(name) for name in names] }
+
+/// The leaders of each party, the first the one that would rule. By the tag of the country and the word of the party.
+priv fn compare_leaders(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.PartyLeaderRow> = captured.frame.complete()?
+    let left = leaders_by_party(captured, rows, countries)?
+    let keys = oracle.state.characters.leader_role_keys(captured)?
+    let unjoined: Vec<str> = []
+    let compared: u64 = 0
+    save.governance.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.politics) is .Some(politics) {
+            politics.leaders.for_each { party, expected =>
+                let label = "PartyLeaders ${oracle.text_of(tag)} ${oracle.text_of(party)}"
+                let own = left.remove((tag.clone(), party.clone())) ?? []
+                report.equal({ => "$label count" }, own.len(), expected.len())
+                let count = std.num.min(own.len(), expected.len())
+                compared += count
+                for at in 0..count { compare_leader(rows[own[at]], expected[at], save.characters.manager, keys, "$label[$at]", mut unjoined, mut report) }
+                for at in count..own.len() { report.difference("$label[$at]", rows[own[at]].character, "absent") }
+                for at in count..expected.len() { report.difference("$label[$at]", "absent", expected[at].character.0) }
+            }
+        }
+    }
+    left.for_each { key, own => report.difference("PartyLeaders ${oracle.text_of(key.0)} ${oracle.text_of(key.1)}", own.len(), "party absent from save") }
+    if !unjoined.is_empty() { report.limitation("the party writer saves no leader id and a null character has no serialized role, so its leader_id is unverified", std.text.join(unjoined, ", ")) }
+    report.compared("PartyLeaders", compared)
+}
+priv fn leaders_by_party(captured: oracle.Captured, rows: [record.tables.domains.politics.PartyLeaderRow], countries: oracle.Countries) -> std.BTreeMap<(Vec<u8>, Vec<u8>), Vec<u64>> fails { record.Invalid } {
+    let parties: Vec<record.tables.domains.politics.PoliticalPartyRow> = captured.frame.complete()?
+    let words: std.BTreeMap<(u32, u32), Vec<u8>> = std.BTreeMap.new()
+    for party in parties {
+        if words.contains((party.country, party.id)) { fail oracle.invalid("duplicate PoliticalParties key") }
+        words.insert((party.country, party.id), party.token.clone())
+    }
+    let leaders: std.BTreeMap<(Vec<u8>, Vec<u8>), Vec<u64>> = std.BTreeMap.new()
+    let numbers: std.BTreeMap<Vec<u8>, u32> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        if numbers.get_cloned(tag) is .Some(number) { if number != rows[at].country { fail oracle.invalid("PartyLeaders records two country references for ${oracle.shown(tag)}") } } else { numbers.insert(tag.to_owned(), rows[at].country) }
+        let .Some(word) = words.get_view((rows[at].country, rows[at].party)) else { fail oracle.invalid("PartyLeaders party ${rows[at].party} of ${oracle.shown(tag)} has no PoliticalParties row") }
+        let own = leaders.remove((tag.to_owned(), word.to_owned())) ?? []
+        if rows[at].ordinal.to_u64() != own.len() { fail oracle.invalid("PartyLeaders ordinals are not contiguous from zero within a party") }
+        own.push(at)
+        leaders.insert((tag.to_owned(), word.to_owned()), own)
+    }
+    leaders
+}
+/// `keys` are the ideologies under which each character leads, in the order in which the save has its roles.
+priv fn compare_leader(row: record.tables.domains.politics.PartyLeaderRow, saved: content.save.governance.PartyLeader, manager: Option<content.save.characters.Manager>, keys: std.BTreeMap<u64, Vec<i32>>, label: str, mut unjoined: Vec<str>, mut report: oracle.Report) {
+    let is_somebody = saved.character != (0, 0)
+    let is_same = if row.character is .Some(id) { is_somebody && saved.character == (id, game.values.native.character.REFERENCE_TYPE) } else { !is_somebody }
+    if !is_same {
+        let expected: Option<u32> = if is_somebody { .Some(saved.character.0) } else { .None }
+        report.difference("$label.character", row.character, expected)
+    }
+    if !is_somebody {
+        unjoined.push("$label.leader_id")
+        return
+    }
+    let handle = character_handle(saved.character.0)
+    if oracle.there(manager) is .Some(own) && own.characters.get_view(handle) is .Some(character) && keys.get_view(handle) is .Some(ideologies) && row.role is .Some(role) && ideologies.len() == character.country_leaders.len() {
+        let place = ideologies.view_of().partition_point({ one => one < role })
+        if place < ideologies.len() && ideologies[place] == role {
+            let leader: view content.save.characters.CountryLeader = character.country_leaders[place]
+            report.equal({ => "$label.role" }, leader.ideology, saved.ideology)
+            report.equal({ => "$label.leader_id" }, row.leader_id, leader.id ?? -1)
+            return
+        }
+    }
+    report.difference("$label.role", row.role, "no matching saved role position")
+}

@@ -1,0 +1,28 @@
+{
+ "about": "Pin the shown campaign, inspect Unpin, open and dismiss the flag picker and unload the campaign",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/library/good.battleplan"]},
+  [["app", "settings", "--set", "folders.recordings=$(run)/library"]],
+  [["app", "show", "analytics"]],
+  [["app", "click", "good"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": ["has(it.nodes, name='good, shown campaign', role='button')"]},
+  [["app", "click", "good, shown campaign", "--role", "button", "--button", "secondary"]],
+  [["app", "ui", "--all", "--limit", "0"], "all(has(it.nodes, name=name) for name in ['Pin Campaign', 'Rename', 'Change Flag', 'Unload'])"],
+  [["app", "click", "Pin Campaign"]],
+  [["app", "click", "good, shown campaign", "--role", "button", "--button", "secondary"]],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='Unpin Campaign') and not has(it.nodes, name='Pin Campaign')"],
+  [["app", "click", "Change Flag"]],
+  [["app", "ui", "--all", "--limit", "0"],
+    "has(it.nodes, role='text-input', name='Find A Country')",
+    "all(has(it.nodes, role='button', name=name) for name in ['Zedland (ZZA)', 'Bexmark (ZZB)'])"],
+  [["app", "key", "Escape"]],
+  [["app", "ui", "--all", "--limit", "0"], "not has(it.nodes, name='Find A Country')"],
+  [["app", "click", "good, shown campaign", "--role", "button", "--button", "secondary"]],
+  [["app", "click", "Unload"]],
+  [["app", "state", "--fields", "recording"], "it.recording is None"]
+ ]
+}

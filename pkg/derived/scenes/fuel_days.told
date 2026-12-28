@@ -1,0 +1,21 @@
+60000000 FuelDays complete
+60000001 FuelDays complete
+  + 7 read_hour=60000001 gained=? burned=? received_army=? received_air=? received_navy=? other=? gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=2 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
+  + 8 read_hour=60000001 gained=10 burned=5 received_army=4 received_air=5 received_navy=6 other=3 gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=0 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
+  + 9 read_hour=60000001 gained=100 burned=50 received_army=4 received_air=5 received_navy=6 other=3 gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=0 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
+60000002 FuelDays complete
+  ~ 7 read_hour=60000002
+  ~ 8 read_hour=60000002 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1
+  ~ 9 read_hour=60000002 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1
+60000005 FuelDays complete
+  - 7
+60000030 FuelDays complete
+  ~ 8 read_hour=60000030 left_out=2
+  ~ 9 read_hour=60000030 gained=110 burned=50 received_army=4 received_air=5 received_navy=6 other=3 left_out=0
+60000031 FuelDays complete
+  ~ 8 read_hour=60000031 awards_reason="Applied fuel observation continuity boundary missing or later than this window" continuity_start_hour=60000025
+  ~ 9 read_hour=60000031 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1 awards_reason="" continuity_start_hour=60000001
+60000032 FuelDays complete
+  ~ 8 read_hour=60000032 awards_reason="Applied fuel window does not match this supplying read" continuity_start_hour=60000001
+  ~ 9 read_hour=60000032 awards_reason="lost"
+60000032 saved 333 6ec98afe1f75fca5

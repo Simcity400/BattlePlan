@@ -1,0 +1,307 @@
+/// A window of facts: a title with a date, and lines with a name and a value, some of them with a picture, the columns of a small table or a bar of shares.
+/// Factions, navies, special projects, technologies and the things that texts name are all shown so.
+///
+/// It is laid out once for its facts and its width, with all its texts. Pointing at a line and scrolling only draw anew what is in sight.
+namespace app.details
+
+/// The columns of the lines that are rows of a table, from the left: where each begins and how wide it is; where the bars begin, and where the names end.
+struct FactsColumns { cells: Vec<(f32, f32)>, mix: f32, label: f32 }
+/// A part of a bar of shares, and what the legend below it says.
+struct MixPart { from: f32, to: f32, colour: draw.marks.Rgba, corners: draw.marks.Corners }
+struct MixName { line: u64, x: f32, name: draw.text.Line, figure: draw.text.Line, colour: draw.marks.Rgba }
+/// One line as it is laid out. `lead`: the room above it. `is_under`: the value stands below the name, because both have no room beside each other. `values`: each with its
+/// left edge, `cells`: with the number of their column before that.
+struct FactsLine {
+    lead: f32
+    left: f32
+    right: f32
+    value_width: f32
+    is_under: bool
+    is_link: bool
+    is_ruled: bool
+    has_rule: bool
+    art_by_value: bool
+    label: Vec<draw.text.Line>
+    label_x: f32
+    label_ink: draw.style.ColourRole
+    aside: Vec<draw.text.Line>
+    aside_x: f32
+    cells: Vec<(u64, f32, draw.text.Line)>
+    values: Vec<(f32, draw.text.Line)>
+    value_ink: draw.style.ColourRole
+    mix: Vec<MixPart>
+    names: Vec<MixName>
+    spoken: str
+}
+/// `edges`: where each line begins and the last one ends, from the upper edge of all lines. `content`: how high all of them are.
+struct FactsLaid { width: f32, title: Vec<draw.text.Line>, date: Vec<draw.text.Line>, dated: Option<str>, is_stacked: bool, left: f32, close: draw.marks.Rect, header: f32, lines: Vec<FactsLine>, edges: Vec<f32>, content: f32 }
+
+/// The names over a table's columns.
+priv fn heads(row: widget.core.TipRow) -> bool { row.divider && !row.cells.is_empty() }
+priv fn cell_role(row: widget.core.TipRow) -> draw.style.TypeRole { if heads(row) { .LabelStrong } else { .Body } }
+priv fn facts_label_role(row: widget.core.TipRow) -> draw.style.TypeRole { if row.strong { .BodyStrong } else { cell_role(row) } }
+priv fn value_role(row: widget.core.TipRow) -> draw.style.TypeRole { if row.tip is .Figure(_) { .DataStrong } else { cell_role(row) } }
+
+/// One or none.
+priv fn columns_of(rows: [widget.core.TipRow], width: f32, cx: widget.core.Cx) -> Vec<FactsColumns> needs { draw.text.Measure } {
+    let count: u64 = 0
+    for row in rows { count = std.num.max(count, row.cells.len()) }
+    if count == 0 { return [] }
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let figures: f32 = 0.0
+    for row in rows { if !row.cells.is_empty() && !heads(row) { figures = figures.max(cx.width(row.tip.text(), value_role(row))) } }
+    let mix = width - f.body_pad_x - figures.ceil() - f.title_gap - c.detail_mix_width
+    let x = mix
+    let cells: Vec<(f32, f32)> = []
+    for back in 0..count {
+        let at = count - 1 - back
+        let room: f32 = 0.0
+        for row in rows { if at < row.cells.len() { room = room.max(cx.width(row.cells[at], cell_role(row))) } }
+        x -= c.dossier_column_gap + room.ceil()
+        cells.push((x, room.ceil()))
+    }
+    cells.reverse()
+    [FactsColumns { cells, mix, label: x - c.dossier_column_gap }]
+}
+
+/// The names and figures below a bar, as many beside each other as have room.
+priv fn names_of(mix: [widget.core.TipShare], left: f32, right: f32, cx: widget.core.Cx) -> Vec<MixName> needs { draw.text.Measure, sys.maths.C64 } {
+    let l = cx.styles.legend
+    let out: Vec<MixName> = []
+    let (line, x): (u64, f32) = (0, left)
+    for share in mix {
+        let name = cx.shape(share.name, .Label, .None)
+        let figure = cx.shape(share.figure, .LabelFigure, .None)
+        let width = l.swatch + l.swatch_gap + name.width + l.swatch_gap + figure.width
+        if x > left && x + width > right {
+            line += 1
+            x = left
+        }
+        out.push(MixName { line, x, name, figure, colour: share.paint.colour(cx.tokens) })
+        x += width + l.entry_gap
+    }
+    out
+}
+/// Each part as wide as its share. One that would hardly be seen gets a little from the widest.
+priv fn parts_of_mix(mix: [widget.core.TipShare], x0: f32, x1: f32, cx: widget.core.Cx) -> Vec<MixPart> needs { sys.maths.C64 } {
+    let out: Vec<MixPart> = []
+    let total: u64 = 0
+    for share in mix { total = total.saturating_add(share.amount) }
+    if mix.is_empty() || total == 0 { return out }
+    let last = mix.len() - 1
+    let gap = cx.hairline()
+    let room = (x1 - x0 - gap * last.to_f32()).max(0.0)
+    let least = gap + gap
+    let widths: Vec<f32> = [(share.amount.to_f64() / total.to_f64()).to_f32() * room for share in mix]
+    let (short, widest): (f32, u64) = (0.0, 0)
+    for at in 0..widths.len() {
+        short += (least - widths[at]).max(0.0)
+        if widths[at] >= widths[widest] { widest = at }
+    }
+    for at in 0..widths.len() { widths[at] = widths[at].max(least) }
+    widths[widest] -= short
+    let x = x0
+    for at in 0..mix.len() {
+        let corners: draw.marks.Corners = if at == 0 && at == last { .Round } else if at == 0 { .RoundLeft } else if at == last { .RoundRight } else { .Square }
+        out.push(MixPart { from: x, to: x + widths[at], colour: mix[at].paint.colour(cx.tokens), corners })
+        x += widths[at] + gap
+    }
+    out
+}
+/// What a reader says of a line behind its name.
+priv fn said_of(row: widget.core.TipRow, value: str) -> str {
+    let parts: Vec<str> = []
+    if row.aside is .Some(aside) { parts.push(aside.1.clone()) }
+    for cell in row.cells { if !cell.is_empty() { parts.push(cell.clone()) } }
+    if !value.is_empty() { parts.push(value.clone()) }
+    if !row.mix.is_empty() { parts.push(std.text.join(["${share.name} ${share.figure}" for share in row.mix], ", ")) }
+    std.text.join(parts, " · ")
+}
+
+/// `height` comes back beside the line.
+priv fn line_of(rows: [widget.core.TipRow], at: u64, width: f32, is_link: bool, columns: [FactsColumns], cx: widget.core.Cx) -> (FactsLine, f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let row: view widget.core.TipRow = rows[at]
+    let line = c.detail_row_height
+    let lead: f32 = if at > 0 && row.strong && !row.indent { f.body_pad_bottom } else { 0.0 }
+    let has_art = row.art is .Some(_)
+    let left = f.body_pad_x + (if row.indent { f.title_gap } else { 0.0 }) + (if has_art { f.chip_flag_w + f.country_gap } else { 0.0 })
+    let right = width - f.body_pad_x - (if is_link { f.chevron_size + f.control_gap } else { 0.0 })
+    let room = (right - left).max(0.0)
+    let value = row.tip.text()
+    let is_missing = row.tip.is_missing()
+    let (label_font, value_font) = (facts_label_role(row), value_role(row))
+    let (label_width, value_width) = (cx.width(row.label, label_font), cx.width(value, value_font))
+    let is_single = !row.cells.is_empty() || !row.mix.is_empty()
+    let is_under = !is_single && !value.is_empty() && !row.label.is_empty() && label_width + f.title_gap + value_width > room
+    let label: Vec<draw.text.Line> = if !is_single && label_width > room { cx.wrap(row.label, label_font, room) } else { [] }
+    let broken: Vec<draw.text.Line> = if !is_single && value_width > room { cx.wrap(value, value_font, room) } else { [] }
+    let names: Vec<MixName> = if row.cells.is_empty() { names_of(row.mix, left, right, cx) } else { [] }
+    let first = std.num.max(label.len(), 1)
+    let count = if is_under { first + std.num.max(broken.len(), 1) } else { std.num.max(first, broken.len()) }
+    let below: f32 = if names.is_empty() { 0.0 } else { f.body_pad_bottom + c.detail_mix_height + (names[names.len() - 1].line + 1).to_f32() * cx.styles.legend.row_height + f.body_pad_bottom }
+
+    let is_ruled = !row.cells.is_empty()
+    let is_noted = !columns.is_empty() && !is_ruled && row.indent
+    let is_named = row.strong || (value.is_empty() && !is_noted) || (row.indent && (has_art || is_ruled))
+    let art_by_value = has_art && !row.indent && !value.is_empty()
+    let label_x = if art_by_value { f.body_pad_x } else { left }
+    let (label_end, mix_from): (f32, f32) = if is_ruled && !columns.is_empty() { (columns[0].label, columns[0].mix) } else { (right, left) }
+    if label.is_empty() && !row.label.is_empty() { label.push(cx.shape(row.label, label_font, .Some((label_end - label_x).max(0.0)))) }
+    let used: f32 = 0.0
+    for own in label { used = used.max(own.width) }
+    let aside: Vec<draw.text.Line> = []
+    let aside_x = label_x + used + f.title_gap
+    if row.aside is .Some(more) { if !more.1.is_empty() { aside.push(cx.shape(more.1, .Body, .Some((label_end - aside_x).max(0.0)))) } }
+    let cells: Vec<(u64, f32, draw.text.Line)> = []
+    for own in columns { for i in 0..std.num.min(row.cells.len(), own.cells.len()) { if !row.cells[i].is_empty() { cells.push((i, own.cells[i].0, cx.shape(row.cells[i], cell_role(row), .Some(own.cells[i].1.max(0.0))))) } } }
+    let values: Vec<(f32, draw.text.Line)> = []
+    if !value.is_empty() && (!is_missing || row.label != value) {
+        if broken.is_empty() { broken.push(cx.shape(value, value_font, .Some(room))) }
+        let is_right = !is_under && !row.label.is_empty()
+        for own in move broken { values.push((if is_right { right - own.width } else { left }, own)) }
+    }
+    let mix = if is_ruled { parts_of_mix(row.mix, mix_from, mix_from + c.detail_mix_width, cx) } else { parts_of_mix(row.mix, left, right, cx) }
+    let value_ink: draw.style.ColourRole = if is_missing { .TextTertiary } else if is_link { .Accent } else if heads(row) || !names.is_empty() { .TextSecondary } else { .TextPrimary }
+    let next_begins = at + 1 < rows.len() && rows[at + 1].strong && !rows[at + 1].indent && !row.strong
+    let spoken = said_of(row, value)
+    (FactsLine {
+        lead, left, right, value_width, is_under, is_link, is_ruled, has_rule: row.divider || next_begins, art_by_value, label, label_x, label_ink: if is_named { .TextPrimary } else { .TextSecondary },
+        aside, aside_x, cells, values, value_ink, mix, names, spoken,
+    }, lead + count.to_f32() * line + below)
+}
+
+/// `is_linked`: whether a line opens something.
+fn FactsLaid.of(title: str, facts: widget.core.Tooltip, width: f32, cx: widget.core.Cx, is_linked: u64 -> bool) -> FactsLaid needs { draw.text.Measure, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let close = draw.marks.Rect.from_size(width - f.header_pad_right - f.control_height, half(f.header_height - f.control_height), f.control_height, f.control_height)
+    let left = f.header_pad_left + (if facts.art is .Some(_) { f.chip_flag_w + f.country_gap } else { 0.0 })
+    let room = (close.x0 - left - f.title_gap).max(0.0)
+    let dated: Option<str> = if facts.hour is .Some(hour) { .Some(value.date.format_day(hour)) } else { .None }
+    let date: Vec<draw.text.Line> = []
+    if dated is .Some(words) { date.push(cx.shape(words, f.summary_font, .Some(room))) }
+    let lines = cx.wrap(title, f.title_font, room)
+    let is_stacked = !date.is_empty() && (lines.len() > 1 || !lines.is_empty() && lines[0].width + date[0].width + f.title_gap > room)
+    let more = lines.len().saturating_sub(1) + (if is_stacked { 1 } else { 0 })
+    let columns = columns_of(facts.rows, width, cx)
+    let y = f.body_pad_top
+    let edges: Vec<f32> = [y]
+    let own: Vec<FactsLine> = []
+    for at in 0..facts.rows.len() {
+        let (line, height) = line_of(facts.rows, at, width, is_linked(at), columns, cx)
+        y += height
+        edges.push(y)
+        own.push(line)
+    }
+    FactsLaid { width, title: lines, date, dated, is_stacked, left, close, header: f.header_height + more.to_f32() * c.detail_row_height, lines: own, edges, content: y + f.body_pad_bottom }
+}
+/// Where its lines are seen in a window that may be `height` high. The window is no higher than they need.
+fn FactsLaid.body(laid: FactsLaid, height: f32) -> draw.marks.Rect { draw.marks.Rect.of(0.0, laid.header, laid.width, height.min(laid.header + laid.content)) }
+fn FactsLaid.most(laid: FactsLaid, height: f32) -> f32 { (laid.content - laid.body(height).height()).max(0.0) }
+/// How far it has to be scrolled for a line to be seen, when it is at `scroll`.
+fn FactsLaid.reveal(laid: FactsLaid, height: f32, scroll: f32, at: u64) -> f32 {
+    if at + 1 >= laid.edges.len() { return scroll }
+    scroll.max(laid.edges[at + 1] - laid.body(height).height()).min(laid.edges[at])
+}
+/// The box of a line, as far as it is seen.
+priv fn FactsLaid.line_at(laid: FactsLaid, at: u64, body: draw.marks.Rect, scroll: f32) -> draw.marks.Rect {
+    draw.marks.Rect.of(0.0, (body.y0 + laid.edges[at] + laid.lines[at].lead - scroll).max(body.y0), laid.width, (body.y0 + laid.edges[at + 1] - scroll).min(body.y1))
+}
+/// Everything in it that can be pressed or is read out, in the order in which the keyboard goes. The lines stand where they are before the window is scrolled.
+fn FactsLaid.put_spots(laid: FactsLaid, title: str, facts: widget.core.Tooltip, header_height: f32, mut into: Vec<Spot>) {
+    into.push(Spot { act: .Title, rect: draw.marks.Rect.of(0.0, 0.0, laid.close.x0, laid.header), role: .Label, name: title.clone(), value: laid.dated.clone() })
+    // The whole corner closes it, and not only the button that is seen.
+    into.push(Spot { act: .Close, rect: draw.marks.Rect.of(laid.close.x0, 0.0, laid.width, header_height), role: .Button, name: "Close", can_press: true })
+    for at in 0..laid.lines.len() {
+        let line: view FactsLine = laid.lines[at]
+        let rect = draw.marks.Rect.of(0.0, laid.header + laid.edges[at] + line.lead, laid.width, laid.header + laid.edges[at + 1])
+        into.push(Spot { act: .Row(at.to_u32()), rect, role: if line.is_link { .Link } else { .ListItem }, name: facts.rows[at].label.clone(), value: .Some(line.spoken.clone()), can_press: line.is_link, scrolls: true })
+    }
+}
+
+/// `revision`: another number for everything that was laid out anew. Its marks have the names of the Rust app's.
+fn FactsLaid.draw(laid: FactsLaid, mut out: draw.marks.Out, facts: widget.core.Tooltip, height: f32, scroll: f32, pointed: Pointed, revision: u64, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let body = laid.body(height)
+    let close = pointed.live(.Close)
+    let pictures: u64 = if facts.art is .Some(_) { draw.icons.Atlas.revision() } else { 0 }
+    out.part(draw.marks.Key.of("detail head"), draw.marks.Stamp.of(((revision, cx.look, pictures), body.y1, (close.hovered, close.ring)))) { mut out => laid.draw_head(mut out, facts, body.y1, close, cx) }
+    let clip = out.clip(draw.marks.Rect.of(body.x0, body.y0, body.x1, (body.y1 - f.body_pad_bottom).max(body.y0)))
+    out.set_clip(clip)
+    for at in 0..laid.lines.len() {
+        if laid.line_at(at, body, scroll).is_empty() { continue }
+        let act: draw.acts.DetailAct = .Row(at.to_u32())
+        let live = pointed.live(act)
+        let y = body.y0 + laid.edges[at] - scroll
+        let shown: u64 = if facts.rows[at].art is .Some(_) { draw.icons.Atlas.revision() } else { 0 }
+        let key = draw.marks.Key.of(("detail row", at))
+        out.part(key, draw.marks.Stamp.of(((revision, cx.look, shown), y, (live.hovered, live.ring)))) { mut out => laid.draw_line(mut out, key, facts, at, y, live, cx) }
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    out.part(draw.marks.Key.of("detail rail"), draw.marks.Stamp.of(((revision, cx.look), body.y1, scroll))) { mut out => draw_rail(mut out, body, scroll, laid.content, cx) }
+}
+priv fn FactsLaid.draw_head(laid: FactsLaid, mut out: draw.marks.Out, facts: widget.core.Tooltip, bottom: f32, close: draw.controls.Live, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    draw_plate(mut out, draw.marks.Key.of("detail plate"), draw.marks.Rect.of(0.0, 0.0, laid.width, bottom), .Popup, cx.radius(c.overlay_radius), true, cx)
+    if facts.art is .Some(art) { widget.core.draw_flag(mut out, draw.marks.Key.of("detail title art"), draw.marks.Rect.from_size(f.header_pad_left, half(f.header_height - f.chip_flag_h), f.chip_flag_w, f.chip_flag_h), art, cx) }
+    let row = c.detail_row_height
+    let first = half(f.header_height - row)
+    let title = draw.marks.Key.of("detail title")
+    for at in 0..laid.title.len() { put_line(mut out, title.child(at), laid.left, first + at.to_f32() * row, row, laid.title[at], f.title_ink, cx) }
+    for date in laid.date {
+        let more = laid.title.len().saturating_sub(1) + (if laid.is_stacked { 1 } else { 0 })
+        put_line(mut out, draw.marks.Key.of("detail date"), if laid.is_stacked { laid.left } else { laid.close.x0 - f.title_gap - date.width }, first + more.to_f32() * row, row, date, f.summary_ink, cx)
+    }
+    draw_icon_button(mut out, draw.marks.Key.of("detail close"), laid.close, .Close, close, cx)
+    out.rect(draw.marks.Key.of("detail header rule"), draw.marks.Rect.of(0.0, laid.header - cx.hairline(), laid.width, laid.header), draw.marks.RectStyle.filled(cx.ink(.Hairline)))
+}
+/// `from`: where the line begins, with the room above it.
+priv fn FactsLaid.draw_line(laid: FactsLaid, mut out: draw.marks.Out, k: draw.marks.Key, facts: widget.core.Tooltip, at: u64, from: f32, live: draw.controls.Live, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let l = cx.styles.legend
+    let own: view FactsLine = laid.lines[at]
+    let row = c.detail_row_height
+    let y = from + own.lead
+    let bottom = from + laid.edges[at + 1] - laid.edges[at]
+    let all = draw.marks.Rect.of(half(f.body_pad_x), y, laid.width - half(f.body_pad_x), bottom)
+    if own.is_link {
+        if live.hovered { out.rect(k.child("hover"), all, draw.marks.RectStyle.filled(cx.ink(c.row_hover_band)).with_radius(cx.radius(c.control_radius))) }
+        widget.core.draw_icon(mut out, k.child("link"), draw.marks.Rect.from_size(laid.width - f.body_pad_x - f.chevron_size, y + half(row - f.chevron_size), f.chevron_size, f.chevron_size), .ChevronRight, cx.ink(.Accent), cx)
+    }
+    let value_top = if own.is_under { y + std.num.max(own.label.len(), 1).to_f32() * row } else { y }
+    if facts.rows[at].art is .Some(art) {
+        let high = if art.is_flag() { f.chip_flag_h } else { f.chip_flag_w }
+        let is_right = !own.is_under && !facts.rows[at].label.is_empty()
+        let before = if own.art_by_value && is_right { own.right - own.value_width } else { own.left }
+        let top = if own.art_by_value { value_top } else { y }
+        widget.core.draw_flag(mut out, k.child("art"), draw.marks.Rect.from_size(before - f.country_gap - f.chip_flag_w, top + half(row - high), f.chip_flag_w, high), art, cx)
+    }
+    for i in 0..own.label.len() { put_line(mut out, k.child(i), own.label_x, y + i.to_f32() * row, row, own.label[i], own.label_ink, cx) }
+    for aside in own.aside { put_line(mut out, k.child("aside").child(0u64), own.aside_x, y, row, aside, .TextSecondary, cx) }
+    for cell in own.cells { put_line(mut out, k.child(("cell", cell.0)).child(0u64), cell.1, y, row, cell.2, .TextSecondary, cx) }
+    for i in 0..own.values.len() { put_line(mut out, k.child("value").child(i), own.values[i].0, value_top + i.to_f32() * row, row, own.values[i].1, own.value_ink, cx) }
+    if !own.mix.is_empty() {
+        let top = if own.is_ruled { y + half(row - c.detail_mix_height) } else { y + row + f.body_pad_bottom }
+        let radius = cx.radius(l.swatch_radius).min(half(c.detail_mix_height))
+        for i in 0..own.mix.len() {
+            let part: view MixPart = own.mix[i]
+            out.rect(k.child("mix").child(i), draw.marks.Rect.of(part.from, top, part.to, top + c.detail_mix_height), draw.marks.RectStyle.filled(part.colour).with_radius(radius).with_corners(part.corners))
+        }
+        for i in 0..own.names.len() {
+            let name: view MixName = own.names[i]
+            let line = top + c.detail_mix_height + half(f.body_pad_bottom) + name.line.to_f32() * l.row_height
+            let key = k.child(("class", i))
+            out.rect(key, draw.marks.Rect.from_size(name.x, line + half(l.row_height - l.swatch), l.swatch, l.swatch), cx.sample_style(name.colour, cx.radius(l.swatch_radius).min(l.swatch_radius_max)))
+            let x = name.x + l.swatch + l.swatch_gap
+            put_line(mut out, key.child("name"), x, line, l.row_height, name.name, .TextSecondary, cx)
+            put_line(mut out, key.child("figure"), x + name.name.width + l.swatch_gap, line, l.row_height, name.figure, .TextPrimary, cx)
+        }
+    }
+    if live.ring { draw_ring(mut out, k, all, cx) }
+    if own.has_rule { out.rect(k.child("divider"), draw.marks.Rect.of(f.body_pad_x, bottom - cx.hairline(), laid.width - f.body_pad_x, bottom), draw.marks.RectStyle.filled(cx.ink(.Hairline))) }
+}

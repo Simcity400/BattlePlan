@@ -1,0 +1,145 @@
+/// Follows the rivers through their picture, as the game does: from each spring downstream, then from each mouth and fork that touches a
+/// river which is there already. Whether a pixel is taken decides where the next river ends, so the order of all steps is the game's.
+namespace map.lines
+
+/// A spring in the picture. 1 and 2 are where a river flows into another one and where it leaves one.
+priv const SPRING: u8 = 0
+priv const LAST_JUNCTION: u8 = 2
+/// From 3 to 99: the water itself, the greater the wider.
+priv const FIRST_WATER: u8 = 3
+priv const LAST_WATER: u8 = 99
+const LEAST_RIVER_POINTS: u64 = 3
+
+@inline
+priv fn is_water(index: u8) -> bool { index >= FIRST_WATER && index <= LAST_WATER }
+
+/// A river from where the walk began. `mark` is the pixel that it began at: 0 for a spring, else 1 or 2.
+struct River {
+    points: Vec<[f32; 2]>
+    widths: Vec<u8>
+    mark: u8
+}
+
+struct TracedRivers {
+    rivers: Vec<River> = []
+    /// Rivers with too few points, which the game leaves out.
+    too_small: u32 = 0
+    /// Rivers that end in themselves or in another one.
+    circular: u32 = 0
+    springs: u32 = 0
+    junctions: u32 = 0
+    junctions_used: u32 = 0
+    /// Pixels of water that no walk came to.
+    unreachable: u32 = 0
+}
+
+/// The picture of the rivers with what was walked already.
+priv struct RiverPicture { width: u32, height: u32, indices: [u8], is_taken: Vec<bool> }
+
+/// The pixels to the west, east, south and north. At the end of the picture that is the pixel itself.
+priv fn RiverPicture.around(picture: RiverPicture, at: (u32, u32)) -> [(u32, u32); 4] {
+    let (x, y) = at
+    [(x.saturating_sub(1), y), (std.num.min(x + 1, picture.width - 1), y), (x, std.num.min(y + 1, picture.height - 1)), (x, y.saturating_sub(1))]
+}
+
+@inline
+priv fn RiverPicture.place(picture: RiverPicture, at: (u32, u32)) -> u64 { at.1.to_u64() * picture.width.to_u64() + at.0.to_u64() }
+
+/// The place on the map of a pixel, whose rows count from the north.
+priv fn RiverPicture.point(picture: RiverPicture, at: (u32, u32)) -> [f32; 2] { [at.0.to_f32(), picture.height.to_f32() - 1.0f32 - at.1.to_f32()] }
+
+priv fn RiverPicture.touches_taken(picture: RiverPicture, at: (u32, u32)) -> bool {
+    for next in picture.around(at) { if is_water(picture.indices[picture.place(next)]) && picture.is_taken[picture.place(next)] { return true } }
+    false
+}
+
+/// Walks from a mark until there is no way on. Whether the river ends where water was taken already.
+priv fn RiverPicture.walk(mut picture: RiverPicture, start: (u32, u32), mut river: River) -> bool {
+    let carried = river.mark
+    if river.mark != SPRING {
+        // A river that touches another one begins in the middle of that one.
+        for next in picture.around(start) {
+            if next == start { continue }
+            let index = picture.indices[picture.place(next)]
+            if !is_water(index) || !picture.is_taken[picture.place(next)] { continue }
+            carried = index
+            river.points.push(picture.point(next))
+            river.widths.push(index)
+            break
+        }
+    }
+    river.points.push(picture.point(start))
+    river.widths.push(carried)
+    let guard = river.mark
+    let (previous, current) = (start, start)
+    loop {
+        let goes_on = false
+        let remembered = current
+        for next in picture.around(current) {
+            if next == previous { continue }
+            let place = picture.place(next)
+            let index = picture.indices[place]
+            if !is_water(index) { continue }
+            previous = remembered
+            if !picture.is_taken[place] {
+                picture.is_taken[place] = true
+                river.points.push(picture.point(next))
+                river.widths.push(index)
+                current = next
+                guard = index
+                goes_on = true
+                break
+            }
+            remembered = next
+            if guard > LAST_JUNCTION { return true }
+        }
+        if !goes_on { return false }
+    }
+}
+
+priv fn TracedRivers.walk_from(mut traced: TracedRivers, mut picture: RiverPicture, start: (u32, u32), mark: u8) {
+    let river = River { points: [], widths: [], mark }
+    if picture.walk(start, mut river) { traced.circular += 1 }
+    if river.points.len() < LEAST_RIVER_POINTS { traced.too_small += 1 } else { traced.rivers.push(river) }
+}
+
+fn TracedRivers.of(image: content.image.Indexed) -> TracedRivers fails { content.Failure } {
+    if image.width == 0 || image.height == 0 { fail content.Failure.invalid("the river bitmap needs a nonzero width and height") }
+    let count = image.width.to_u64() * image.height.to_u64()
+    if image.indices.len() != count { fail content.Failure.invalid("the river bitmap holds ${image.indices.len()} indices for ${image.width} x ${image.height} pixels") }
+    let picture = RiverPicture { width: image.width, height: image.height, indices: image.indices, is_taken: Vec.filled(count, false) }
+    let traced = TracedRivers {}
+    let marks: Vec<(u32, u32)> = []
+    // The game's own way to sort leaves marks of one kind in an order of its own. It is the one that it sorts trees with.
+    let order: Vec<map.ground.TreeEntry> = []
+    for row in 0u32..image.height {
+        let y = image.height - 1 - row
+        for x in 0u32..image.width {
+            let index = image.indices[y.to_u64() * image.width.to_u64() + x.to_u64()]
+            if index > LAST_JUNCTION { continue }
+            if index == SPRING {
+                traced.springs += 1
+                traced.walk_from(mut picture, (x, y), SPRING)
+            } else {
+                order.push(map.ground.TreeEntry { palette: index, distance: 0.0f32, bucket: marks.len().to_u32() })
+                marks.push((x, y))
+            }
+        }
+    }
+    traced.junctions = marks.len().to_u32()
+    map.ground.sort_trees(mut order)
+    let is_done = Vec.filled(order.len(), false)
+    let ready: Vec<u64> = []
+    loop {
+        ready.clear()
+        for at in 0..order.len() { if !is_done[at] && picture.touches_taken(marks[order[at].bucket.to_u64()]) { ready.push(at) } }
+        if ready.is_empty() { break }
+        for at in ready {
+            is_done[at] = true
+            traced.junctions_used += 1
+            traced.walk_from(mut picture, marks[order[at].bucket.to_u64()], order[at].palette)
+        }
+    }
+    for at in 0..count { if is_water(image.indices[at]) && !picture.is_taken[at] { traced.unreachable += 1 } }
+    traced
+}

@@ -1,0 +1,166 @@
+/// The window of an event: what a row of the feed or of the event choices hands to whoever draws it as the game does.
+///
+/// It travels as one text, the subject of a detail, so that a saved page or an agent can open the same window again. The Rust app writes
+/// the same text.
+///
+/// Where a row is opened before all of its texts are told, the subject also says which rows of the log they are (`EventSource`). Then the window asks for them
+/// itself until it has them all, and afterwards its subject is the one that the row has by then.
+namespace facts.politics
+
+/// The kind of detail that opens it.
+pub const EVENT_DETAIL: str = "game:event"
+priv const EVENT_SUBJECT: str = "event:"
+priv const FIELD_ENDS: u8 = 0x1f
+priv const ITEM_ENDS: u8 = 0x1e
+
+/// `text`: what the option says, or why nobody knows.
+@derive(Eq)
+pub struct EventOption { pub text: Result<str, str>, pub is_chosen: bool }
+/// Each `Err` is the reason that stands in its place. `is_offered`: the options that the window offered were recorded. `picture`: a
+/// sprite's name. `note`: said instead of the options. `seen`: the countries that saw a piece of news, by name.
+@derive(Eq)
+pub struct EventShown {
+    pub is_news: bool
+    pub is_offered: bool
+    pub title: Result<str, str>
+    pub description: Result<str, str>
+    pub picture: Result<str, str>
+    pub options: Vec<EventOption>
+    pub note: Option<str>
+    pub seen: Vec<str>
+    /// Only while something of it still waits.
+    pub source: Option<EventSource> = .None
+}
+/// Of the feed: the country through whose eyes it is told. `EventChoices`: a row says it itself.
+@derive(Copy, Eq)
+pub enum EventLog { Feed { side: Option<u32> }, Choices }
+/// The rows that the texts of an event come from: first that of the event, then those that its window may be among. They are called as they were in the hour of the window.
+@derive(Eq)
+pub struct EventSource { pub log: EventLog, pub rows: Vec<facts.kit.RowNamed> }
+/// What the window of an event says that nobody can tell now: what still waited stays without a text, for `why`.
+pub fn EventShown.given_up(event: EventShown, why: str) -> EventShown {
+    let own = EventShown { source: .None, ..event.clone() }
+    for text in mut own.options { text.text = without_waiting(text.text, why) }
+    own.title = without_waiting(own.title, why)
+    own.description = without_waiting(own.description, why)
+    own.picture = without_waiting(own.picture, why)
+    own
+}
+priv fn without_waiting(text: Result<str, str>, why: str) -> Result<str, str> { if text is .Err(own) && facts.rules.is_not_yet(own) { .Err(why.clone()) } else { text.clone() } }
+/// The text that `of` reads. It begins with `event:n` for news and `event:c` for a country's event, an `o` behind it where options were
+/// offered; fields are parted by U+001F, items in a list by U+001E. Both are dropped where they stand in a text.
+pub fn EventShown.subject(event: EventShown) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(EVENT_SUBJECT)
+    out.push_str(if event.is_news { "n" } else { "c" })
+    if event.is_offered { out.push_str("o") }
+    if event.source is .Some(source) { out.push_str(source.spelled()) }
+    for text in [event.title.clone(), event.description.clone(), event.picture.clone()] {
+        out.push_byte(FIELD_ENDS)
+        put_marked(mut out, text)
+    }
+    out.push_byte(FIELD_ENDS)
+    for at in 0..event.options.len() {
+        if at > 0 { out.push_byte(ITEM_ENDS) }
+        out.push_str(if event.options[at].is_chosen { "*" } else { " " })
+        put_marked(mut out, event.options[at].text)
+    }
+    out.push_byte(FIELD_ENDS)
+    for at in 0..event.seen.len() {
+        if at > 0 { out.push_byte(ITEM_ENDS) }
+        put_without(mut out, event.seen[at], true)
+    }
+    if event.note is .Some(note) {
+        out.push_byte(FIELD_ENDS)
+        put_without(mut out, note, false)
+    }
+    out.to_str() ?? ""
+}
+/// A text behind a `+`, or behind a `-` the reason why there is none.
+priv fn put_marked(mut out: std.bytes.Bytes, text: Result<str, str>) {
+    match text {
+        .Ok(own) => { out.push_str("+"); put_without(mut out, own, true) }
+        .Err(why) => { out.push_str("-"); put_without(mut out, why, true) }
+    }
+}
+/// A text without the letters that part fields, and without those that part items if there may be any.
+priv fn put_without(mut out: std.bytes.Bytes, text: str, items: bool) {
+    let from: u64 = 0
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        if byte != FIELD_ENDS && !(items && byte == ITEM_ENDS) { continue }
+        out.push_str(text[from..at])
+        from = at + 1
+    }
+    out.push_str(text[from..])
+}
+priv const SOURCE_BEGINS: str = "?"
+/// `?f5:3.700.12,2.700.14`: of the feed, for the country in slot 5, by position, birth and which of that hour. `?f-:`: for none. `?c:0.700.3`: a choice.
+priv fn EventSource.spelled(source: EventSource) -> str {
+    let log: str = match source.log { .Feed { side } => if side is .Some(slot) { "f$slot" } else { "f-" }, .Choices => "c" }
+    let rows = ["${own.position}.${own.born}.${own.nth}" for own in source.rows]
+    "$SOURCE_BEGINS$log:${std.text.join(rows, ",")}"
+}
+/// The same way back. Nothing for a text that names no rows.
+priv fn source_of(text: str) -> Option<EventSource> {
+    let parts = parted(text, ':')
+    if parts.len() != 2 { return .None }
+    let log: EventLog = if parts[0] == "c" { .Choices } else if parts[0] == "f-" { .Feed { side: .None } } else {
+        if !parts[0].starts_with("f") { return .None }
+        let slot: Option<u32> = try std.num.parse_u32(parts[0][1..])
+        .Feed { side: .Some(slot?) }
+    }
+    let rows: Vec<facts.kit.RowNamed> = []
+    for row in parted(parts[1], ',') {
+        let numbers = parted(row, '.')
+        if numbers.len() != 3 { return .None }
+        let position: Option<u64> = try std.num.parse_u64(numbers[0])
+        let born: Option<i32> = try std.num.parse_i32(numbers[1])
+        let nth: Option<u32> = try std.num.parse_u32(numbers[2])
+        rows.push(facts.kit.RowNamed { position: position?, born: born?, nth: nth? })
+    }
+    .Some(EventSource { log, rows })
+}
+/// Which log a window with this subject asks, for whoever has it made ready; nothing for one that has all of its texts. Next to nothing.
+pub fn awaited_log(subject: str) -> Option<EventLog> {
+    if !subject.starts_with(EVENT_SUBJECT) { return .None }
+    let end = std.bytes.find_byte(subject, 0, subject.len(), FIELD_ENDS)
+    let mark = std.bytes.find_byte(subject, 0, end, SOURCE_BEGINS.byte(0))
+    if mark == end { return .None }
+    .Some((source_of(subject[mark + 1..end])?).log)
+}
+/// Nothing for a text that is no event.
+///
+///     facts.politics.EventShown.of(asked.subject) ?? fail NoEvent {}
+pub fn EventShown.of(subject: str) -> Option<EventShown> {
+    if !subject.starts_with(EVENT_SUBJECT) { return .None }
+    let fields = parted(subject[EVENT_SUBJECT.len()..], FIELD_ENDS)
+    if fields.len() < 6 || fields.len() > 7 { return .None }
+    let mark = std.bytes.find_byte(fields[0], 0, fields[0].len(), SOURCE_BEGINS.byte(0))
+    let kind = "${fields[0][..mark]}"
+    let (is_news, is_offered) = if kind == "n" { (true, false) } else if kind == "c" { (false, false) } else if kind == "no" { (true, true) } else if kind == "co" { (false, true) } else { return .None }
+    let source: Option<EventSource> = if mark == fields[0].len() { .None } else { .Some(source_of(fields[0][mark + 1..])?) }
+    let options: Vec<EventOption> = []
+    for item in parted(fields[4], ITEM_ENDS) {
+        if item.is_empty() { continue }
+        // Behind the mark a text begins, never the middle of a letter.
+        if item.byte(0) >= 0x80 { return .None }
+        options.push(EventOption { text: marked("${item[1..]}")?, is_chosen: item.starts_with("*") })
+    }
+    .Some(EventShown {
+        is_news, is_offered, title: marked(fields[1])?, description: marked(fields[2])?, picture: marked(fields[3])?, options
+        note: if fields.len() == 7 { .Some(fields[6].clone()) } else { .None }, seen: [item.clone() for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()], source
+    })
+}
+priv fn parted(text: str, by: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at) != by { continue }
+        parts.push("${text[from..at]}")
+        from = at + 1
+    }
+    parts.push("${text[from..]}")
+    parts
+}
+priv fn marked(field: str) -> Option<Result<str, str>> { if field.starts_with("+") { .Some(.Ok("${field[1..]}")) } else if field.starts_with("-") { .Some(.Err("${field[1..]}")) } else { .None } }

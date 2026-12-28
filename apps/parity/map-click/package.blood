@@ -1,0 +1,8 @@
+/// What the state of the shown hour costs that map, windows, cards and scripts read: made from nothing, from the state of another hour, and looked up in.
+Package {
+    name: "parity_map_click"
+    entry: "parity_map_click.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "map", caps: [.Env, .Fs, .Clock, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

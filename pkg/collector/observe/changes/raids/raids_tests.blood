@@ -1,0 +1,31 @@
+namespace collector.observe.changes.raids
+
+priv const ORIGIN: u64 = 0x10000
+
+test "an origin leads to its state, one without a state to none, and one that can't be read to all" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(ORIGIN + engine.parts.ResourceOrigin.STATE.offset, 0x30000)
+    made.put_32(0x30000 + engine.world.State.ID.offset, 42)
+    made.put_64(ORIGIN + 0x1000 + engine.parts.ResourceOrigin.STATE.offset, 0)
+    made.put_64(ORIGIN + 0x2000 + engine.parts.ResourceOrigin.STATE.offset, 0x40000)
+    let every: Vec<u64> = [collector.observe.changes.EVERY]
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([RAID_STATES, PANEL_STATES])
+        let origins: Vec<(u64, Vec<u64>)> = [(ORIGIN, [42]), (ORIGIN + 0x1000, []), (ORIGIN + 0x2000, every.clone()), (ORIGIN + 0x3000, every.clone())]
+        for (at, touched) in origins {
+            let call = collector.observe.changes.call_of(.DestroyResourceOrigin, [at])
+            call.takes_words()
+            assert destroy_resource_origin_before(mut call)
+            let since = look
+            assert collector.observe.changes.taken(RAID_STATES, mut since) == touched && collector.observe.changes.taken(PANEL_STATES, mut look) == touched
+        }
+        // The third argument is the state that an origin is made for, or 0.
+        let states: Vec<(u64, Vec<u64>)> = [(0, []), (0x30000, [42]), (0x50000, every.clone())]
+        for (state, touched) in states {
+            let call = collector.observe.changes.call_of(.ConstructResourceOrigin, [ORIGIN, 0, state])
+            call.takes_words()
+            assert construct_resource_origin_before(mut call) && collector.observe.changes.taken(RAID_STATES, mut look) == touched
+        }
+        collector.observe.changes.end([RAID_STATES, PANEL_STATES])
+    }
+}

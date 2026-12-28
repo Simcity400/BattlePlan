@@ -1,0 +1,215 @@
+/// The catalogue's national spirits and advisors, admirals' traits, medals, aces, the sea and the parts of ships that can break.
+namespace simulator.lab
+
+/// With this expansion organisations take the place of the designers among the ideas.
+priv const ORGANISATIONS: str = "Arms Against Tyranny"
+
+/// For each idea, in small letters, the conditions under which a country can have it. Of several definitions the first with any counts.
+fn allowed_ideas(layers: content.layers.Layers) -> Map<str, Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let read = std.tasks.par_map(content.layers.script_files(layers, "common/ideas/", ".txt")?) { path => try allowed_of(layers, path) }
+    let allowed: Map<str, Vec<content.parser.Item>> = Map.new()
+    for file in move read {
+        match move file {
+            .Ok(found) => { for (token, limit) in move found { if !allowed.contains(token) { allowed.insert(token, limit) } } }
+            .Err(failure) => fail failure
+        }
+    }
+    allowed
+}
+priv fn allowed_of(layers: content.layers.Layers, path: [u8]) -> Vec<(str, Vec<content.parser.Item>)> needs { content.Reading } fails { content.Failure } { allowed_in(simulator.loadout.history.document(layers, path)?) }
+fn allowed_in(items: [content.parser.Item]) -> Vec<(str, Vec<content.parser.Item>)> {
+    let found: Vec<(str, Vec<content.parser.Item>)> = []
+    for root in items {
+        if !root.keyword_is("ideas") { continue }
+        if root.value.items() is .Some(groups) { for group in groups { if group.value.items() is .Some(ideas) { for idea in ideas { take_allowed(idea, mut found) } } } }
+    }
+    found
+}
+priv fn take_allowed(idea: content.parser.Item, mut found: Vec<(str, Vec<content.parser.Item>)>) {
+    let token = content.politics.word(idea)
+    if token.is_empty() { return }
+    if idea.value.items() is .Some(fields) && simulator.loadout.history.field(fields, "allowed") is .Some(limit) { found.push((token, content.politics.entries(limit))) }
+}
+
+/// Every spirit and advisor that does something for a navy. `allowed` is what `allowed_ideas` found.
+fn Shelves.spirits(shelves: Shelves, allowed: Map<str, Vec<content.parser.Item>>, mut asked: Map<str, bool>, mut notes: Vec<str>) -> Vec<naval.setup.Spirit> {
+    let own: view simulator.loadout.Content = shelves.own
+    let (tokens, gap) = own.library.ideas.tokens()
+    if gap is .Some(cause) { notes.push("Some spirits could not be read: ${cause.text()}") }
+    let has_organisations = shelves.conditions.owns(ORGANISATIONS)
+    let spirits: Vec<naval.setup.Spirit> = []
+    for one in tokens {
+        let token = one.clone()
+        let found: Option<view content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
+        let .Some(idea) = found else { continue }
+        if idea.designer && has_organisations { continue }
+        let .Some(detail) = shelves.spirit(token, mut asked) else { continue }
+        let category: Option<view content.politics.ideas.IdeaCategory> = own.library.ideas.tags.resolve(idea.group) ?? .None
+        let is_navy = if category is .Some(held) { held.kind == .Some("navy_spirit") } else { false }
+        // Only the spirits of the navy are paid for with its experience.
+        let cost: f64 = 0.0
+        if is_navy {
+            if category is .Some(held) { cost = held.cost ?? 0.0 }
+            cost = idea.cost ?? cost
+        }
+        let countries: Vec<str> = if allowed.get_view(std.text.ascii_lower_str(token)) is .Some(limit) { shelves.conditions.countries(limit.view_of()) ?? [] } else { [] }
+        // What the conditions don't say is told by the name: `GER_`.
+        if countries.is_empty() && !is_navy && shelves.home_of(token) is .Some(tag) { countries.push(tag) }
+        let name = shelves.wording.first([idea.name.clone() ?? token.clone(), token.clone()])
+        let icon = facts.shared.first_sprite(idea.sprite_candidates(.None), "").handle
+        spirits.push(naval.setup.Spirit { item: shelves.wording.named(token, name, detail, .Some(icon)), slot: idea.group.clone(), cost: (cost * 100000.0).to_i64(), countries })
+    }
+    for official in own.library.officials {
+        let token = official.role.idea_token.clone()
+        let .Some(detail) = shelves.spirit(token, mut asked) else { continue }
+        let icon: Option<str> = if official.portrait is .Some(name) && name.starts_with("GFX_") { .Some(facts.shared.sprite(name, "").handle) } else { .None }
+        let countries: Vec<str> = []
+        if shelves.home_of(official.role.character) is .Some(tag) { countries.push(tag) }
+        let name = shelves.wording.first([official.role.character.clone(), token.clone()])
+        spirits.push(naval.setup.Spirit { item: shelves.wording.named(token, name, detail, icon), slot: official.role.slot.clone(), cost: 0, countries })
+    }
+    spirits
+}
+/// The country whose tag stands before the first `_`.
+priv fn Shelves.home_of(shelves: Shelves, name: str) -> Option<str> {
+    let end = name.find("_") ?? return .None
+    let tag = "${name[..end]}"
+    if std.slice.any(shelves.conditions.tags, { known => known == tag }) { .Some(tag) } else { .None }
+}
+/// What a spirit gives: its modifiers, those against single countries, then what it does for ships. None if a navy has nothing of it.
+priv fn Shelves.spirit(shelves: Shelves, token: str, mut asked: Map<str, bool>) -> Option<Vec<naval.setup.Line>> {
+    let .Some(held) = shelves.own.spirit(token) else { return .None }
+    let fitted: Vec<naval.setup.Line> = []
+    for bonus in held.equipment { fitted.append_move(shelves.fitted(bonus, mut asked)) }
+    let is_naval = !fitted.is_empty() || !held.targeted.is_empty()
+    for block in held.modifiers { if !is_naval && !simulator.loadout.gathered(block).is_empty() { is_naval = true } }
+    if !is_naval { return .None }
+    let lines: Vec<naval.setup.Line> = []
+    for block in held.modifiers { lines.append_move(shelves.wording.modifiers(block)) }
+    for targeted in held.targeted { lines.append_move(shelves.wording.against(targeted)) }
+    lines.append_move(fitted)
+    .Some(lines)
+}
+
+/// What a kind of terrain or a trait changes, for `who` or for all.
+priv fn Shelves.adjusted(shelves: Shelves, who: Option<str>, attack: i64, defence: i64, movement: i64) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    for (key, value) in [("STAT_ADJUSTER_ATTACK", attack), ("STAT_ADJUSTER_DEFENCE", defence), ("STAT_ADJUSTER_MOVEMENT", movement)] {
+        if value == 0 { continue }
+        let line = shelves.wording.percent(shelves.wording.name(key), value)
+        lines.push(if who is .Some(name) { about(name, line) } else { line })
+    }
+    lines
+}
+/// Bonuses for one type of ship: what it adjusts, then its modifiers.
+priv fn Shelves.about_ships(shelves: Shelves, key: str, attack: i64, defence: i64, movement: i64, modifiers: content.script.modifiers.Modifiers) -> Vec<naval.setup.Line> {
+    let who = shelves.wording.name(key)
+    let lines = shelves.adjusted(.Some(who.clone()), attack, defence, movement)
+    for line in move shelves.wording.modifiers(modifiers) { lines.push(about(who, line)) }
+    lines
+}
+
+fn Shelves.parts(shelves: Shelves) -> Vec<naval.setup.Named> {
+    let parts: Vec<naval.setup.Named> = []
+    shelves.own.units.parts.for_each { key, part =>
+        let detail = shelves.wording.penalties(part.penalties)
+        detail.append_move(shelves.wording.modifiers(part.modifiers))
+        parts.push(shelves.wording.named(key, .None, detail, .None))
+    }
+    parts
+}
+/// The kinds of sea.
+fn Shelves.terrains(shelves: Shelves) -> Vec<naval.setup.Named> {
+    let terrains: Vec<naval.setup.Named> = []
+    for category in shelves.own.terrain.categories {
+        if !category.naval { continue }
+        let token = lower(category.name)
+        let common = category.common_adjuster
+        let detail = shelves.wording.modifiers(category.modifiers)
+        detail.append_move(shelves.adjusted(.None, common.attack, common.defence, common.movement))
+        for at in 0..std.num.min(category.classes.len(), category.class_adjusters.len()) {
+            let class = lower(category.classes[at].0)
+            if !shelves.ships.contains(class) { continue }
+            let held = category.class_adjusters[at]
+            detail.append_move(shelves.about_ships(class, held.attack, held.defence, held.movement, category.classes[at].1))
+        }
+        let icon = facts.shared.sprite("GFX_adjuster_${token}_bg", "").handle
+        terrains.push(shelves.wording.named(token, .None, detail, .Some(icon)))
+    }
+    terrains
+}
+/// The medals that do something for a ship, by their names.
+fn Shelves.medals(shelves: Shelves) -> Vec<naval.setup.Named> {
+    let medals: Vec<naval.setup.Named> = []
+    shelves.own.medals.for_each { name, medal =>
+        if !simulator.loadout.gathered(medal.ship).is_empty() {
+            let icon: Option<str> = if medal.icon is .Some(own) { sprite_named(own) } else { .None }
+            medals.push(shelves.wording.named(name, .None, shelves.wording.modifiers(medal.ship), icon))
+        }
+    }
+    medals.sort_by_key { one => one.name.clone() }
+    medals
+}
+/// The aces that do something for a wing at sea, by their names.
+fn Shelves.aces(shelves: Shelves) -> Vec<naval.setup.Ace> {
+    let aces: Vec<naval.setup.Ace> = []
+    shelves.own.aces.for_each { name, ace =>
+        let sum = simulator.loadout.gathered(ace.effect)
+        if !sum.is_empty() { aces.push(naval.setup.Ace { item: shelves.wording.named(name, .None, shelves.wording.modifiers(ace.effect), .None), fighter: sum.of(.AceSpeed) != 0 }) }
+    }
+    aces.sort_by_key { one => one.item.name.clone() }
+    aces
+}
+
+/// What the files of traits say that `content.names.unit_leader` doesn't keep. Keys are in small letters.
+struct TraitKinds {
+    /// The kinds of leaders that can have a trait, such as `navy`. A trait that doesn't say it is not there. Of several definitions the
+    /// last counts.
+    kinds: std.BTreeMap<str, Vec<str>>
+    /// Those that the battle window does not show.
+    unseen: std.BTreeSet<str>
+}
+fn TraitKinds.of(files: [Vec<content.parser.Item>]) -> TraitKinds {
+    let read = TraitKinds { kinds: std.BTreeMap.new(), unseen: std.BTreeSet.new() }
+    for file in files {
+        for root in file {
+            if !root.keyword_is("leader_traits") { continue }
+            if root.value.items() is .Some(items) { for item in items { read.take(item) } }
+        }
+    }
+    read
+}
+priv fn TraitKinds.take(mut read: TraitKinds, item: content.parser.Item) {
+    let key = content.politics.word(item)
+    if key.is_empty() { return }
+    let .Some(fields) = item.value.items() else { return }
+    if says(fields, "trait_type", "personality_trait") || says(fields, "show_in_combat", "no") { let _ = read.unseen.insert(key.clone()) }
+    if simulator.loadout.history.field(fields, "type") is .Some(kinds) { read.kinds.insert(key, [std.text.ascii_lower_str(kind) for kind in simulator.loadout.history.words(kinds)]) }
+}
+priv fn says(fields: [content.parser.Item], name: str, wanted: str) -> bool { if simulator.loadout.history.word_at(fields, name) is .Some(held) { std.text.eq_ignore_ascii_case(held, wanted) } else { false } }
+
+/// The traits that an admiral can have. `terrains` are the kinds of sea.
+fn Shelves.traits(shelves: Shelves, read: TraitKinds, terrains: [naval.setup.Named]) -> Vec<naval.setup.Named> {
+    let traits: Vec<naval.setup.Named> = []
+    for held in shelves.own.leaders.traits.iter() {
+        let token = std.text.ascii_lower_str(held.name)
+        let kinds = read.kinds.get_cloned(token) ?? []
+        let is_navy = kinds.any({ kind => kind == "navy" })
+        if !is_navy && !kinds.any({ kind => kind == "all" }) { continue }
+        // For everybody, and what is not shared; the others are for generals.
+        let detail = shelves.wording.modifiers(held.blocks[0])
+        detail.append_move(shelves.wording.modifiers(held.blocks[1]))
+        for adjuster in held.adjusters {
+            let is_sea = std.slice.any(terrains, { terrain => std.text.eq_ignore_ascii_case(terrain.key, adjuster.key) })
+            if is_sea || is_navy && std.text.eq_ignore_ascii_case(adjuster.key, "night") { detail.append_move(shelves.adjusted(.Some(shelves.wording.name(adjuster.key)), adjuster.attack, adjuster.defence, adjuster.movement)) }
+        }
+        for unit in held.sub_units {
+            if !shelves.ships.contains(std.text.ascii_lower_str(unit.adjuster.key)) { continue }
+            detail.append_move(shelves.about_ships(unit.adjuster.key, unit.adjuster.attack, unit.adjuster.defence, unit.adjuster.movement, unit.block))
+        }
+        if !is_navy && detail.is_empty() { continue }
+        let name = shelves.wording.first([held.name.clone(), token.clone()])
+        traits.push(shelves.wording.named(token, name, detail, .Some(facts.shared.trait_picture(held.name).handle)))
+    }
+    traits
+}

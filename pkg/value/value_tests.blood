@@ -1,0 +1,63 @@
+/// One case for each rule of recorded values. What they are worth against the Rust app: apps/parity/W1.
+namespace value
+
+priv fn figure(units: i64, scale: u8) -> value.number.Fixed { value.number.Fixed.from_i64(units, scale) ?? value.number.Fixed.ZERO }
+priv fn known(units: i64) -> Value<value.number.Fixed> { .Known(figure(units, 0)) }
+priv fn partly(units: i64, bound: Bound) -> Value<value.number.Fixed> { part(figure(units, 0), Reason.of("why"), bound) }
+priv fn lost(gap: Gap) -> Value<value.number.Fixed> { .Absent { gap, reason: Reason.of("lost") } }
+
+test "a reason is never blank" {
+    assert Reason.of(" \u{a0}").text() == "No value"
+    assert (try Text.of("\u{a0}")).is_err()
+    assert text_or(.Some(" "), Reason.of("no name")) == not_recorded(Reason.of("no name"))
+}
+test "0 is a value and nothing is not" {
+    assert known(0).kind() is .Zero && known(0).is_zero()
+    assert partly(0, .AtLeast).is_nothing() && !partly(0, .AtLeast).is_zero()
+    assert !lost(.NotRecorded).is_nothing()
+}
+test "a sum with a missing part is a part itself" {
+    assert sum([known(2), known(3)])? == known(5)
+    assert sum([known(2), lost(.NotRecorded)])? == part(figure(2, 0), Reason.of("lost"), .Partial)
+    assert sum([known(2), partly(3, .AtLeast)])? == partly(5, .AtLeast)
+    assert sum([known(2), lost(.NotApplicable)])? == known(2)
+    assert sum([known(2), lost(.Pending)])? == lost(.Pending)
+    assert sum([lost(.NotApplicable), lost(.NotRecorded)])? == lost(.NotRecorded)
+    assert sum([])? == known(0)
+}
+test "the largest of nothing is nothing" {
+    assert largest<value.number.Fixed>([]) is .None
+    assert largest([known(-3), known(-5)]) == .Some(known(-3))
+}
+test "a share of nothing does not apply, of an unknown whole it is not recorded" {
+    assert share(known(1), known(0))? == not_applicable(Reason.of("The total is zero."))
+    assert share(known(1), partly(0, .Partial))? == not_recorded(Reason.of("why"))
+    let half = value.number.Ratio.of(figure(1, 0), figure(2, 0))? ?? value.number.Ratio.ZERO
+    assert share(partly(1, .AtLeast), known(2))? == part(half, Reason.of("why"), .AtLeast)
+    assert ratio(partly(1, .AtLeast), known(-2))? is .Part { bound: .Partial, .. }
+}
+test "a missing value is last in both directions" {
+    assert known(1).compare(lost(.NotRecorded), .Ascending) is .Less
+    assert known(1).compare(lost(.NotRecorded), .Descending) is .Less
+    assert known(1).compare(known(2), .Descending) is .Greater
+}
+test "names order by their numbers, then by their letters, then small before large" {
+    assert natural("Div 9", "Div 10") is .Less
+    assert natural("div 009", "Div 9 b") is .Less
+    assert natural("a", "A") is .Less && natural("A", "b") is .Less
+    assert natural("1st", "First") is .Less
+    assert compare_tie("", 1u64, "a", 2u64) is .Greater
+    assert compare_tie("a", 1u64, "a", 2u64) is .Less
+}
+test "a ranking without a place for anybody is empty" {
+    let rows: Vec<u64> = [0, 1, 2]
+    assert !keep_places(mut rows, { row => row == 1 }, { row => row == 2 })
+    assert rows == [1, 2]
+    assert keep_places(mut rows, { row => row == 1 }, { _ => false }) && rows.is_empty()
+    assert !keep_places(mut rows, { _ => true }, { _ => false })
+}
+test "a missing picture says why" {
+    let flag = Art.missing("Flag of Spain", FLAG_NOT_RECORDED)
+    assert flag.is_flag() && flag.why_missing() == .Some("Flag Not Recorded")
+    assert Art.of("x/flag-chain/1/SPR", "").is_flag() && !Art.of("icon:pin", "pin").is_flag()
+}

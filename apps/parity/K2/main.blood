@@ -1,0 +1,137 @@
+/// usage: parity_k2 walk GAME TRACE CAPTURES SEEDS RATE OUT
+///        parity_k2 made CASE OUT
+///        parity_k2 cost CASE GAME
+///        parity_k2 owners CASE OUT
+///        parity_k2 balance CASE OUT
+///        parity_k2 roster CASE OUT
+///        parity_k2 commands GAME CASE OUT
+///        parity_k2 facts CASE OUT
+/// `workers.rs` and the files beside it say what is written.
+namespace parity_k2
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            if args.len() == 7 && args[0] == "walk" { write_file(args[6], walk(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?)?)? }
+            else if args.len() == 3 && args[0] == "made" {
+                let (text, speeds) = made(read_file(args[1])?)
+                std.sys.Stdio.eprintln(speeds)
+                write_file(args[2], text)?
+            }
+            else if args.len() == 3 && args[0] == "cost" { provide { Costs, Nothing, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, engine.memory.Native } { cost(read_file(args[1])?, args[2])? } }
+            else if args.len() == 3 && args[0] == "owners" { write_file(args[2], owners(read_file(args[1])?))? }
+            else if args.len() == 3 && args[0] == "balance" { provide { collector.workers.balance.Balances } { write_file(args[2], balance(read_file(args[1])?))? } }
+            else if args.len() == 3 && args[0] == "roster" { write_file(args[2], rosters(read_file(args[1])?))? }
+            else if args.len() == 4 && args[0] == "commands" { write_file(args[3], commands(args[1], read_file(args[2])?)?)? }
+            else if args.len() == 3 && args[0] == "facts" { write_file(args[2], facts(read_file(args[1])?))? }
+            else { fail Failure { text: "usage: parity_k2 walk GAME TRACE CAPTURES SEEDS RATE OUT | owners CASE OUT | made CASE OUT | cost CASE GAME | balance CASE OUT | roster CASE OUT | commands GAME CASE OUT | facts CASE OUT" } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } }
+}
+priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+/// Reads a case file front to back.
+@derive(Copy)
+struct Cursor { at: u64 }
+fn Cursor.word(mut cursor: Cursor, bytes: [u8]) -> u32 {
+    cursor.at += 4
+    std.bytes.load_u32_le(bytes, cursor.at - 4)
+}
+fn Cursor.long(mut cursor: Cursor, bytes: [u8]) -> u64 {
+    cursor.at += 8
+    std.bytes.load_u64_le(bytes, cursor.at - 8)
+}
+fn Cursor.signed(mut cursor: Cursor, bytes: [u8]) -> i64 { cursor.long(bytes).to_i64() }
+fn Cursor.bytes(mut cursor: Cursor, bytes: [u8]) -> Vec<u8> {
+    let count = cursor.word(bytes).to_u64()
+    cursor.at += count
+    bytes[cursor.at - count..cursor.at].to_vec()
+}
+fn Cursor.text(mut cursor: Cursor, bytes: [u8]) -> str { cursor.bytes(bytes).to_str() ?? "not a text" }
+
+/// The base at which the made-up games lie.
+const MODULE: u64 = 0x1_4000_0000
+/// A made-up game, page by page. Where it has none an open one reads zeros, as those of the battles do.
+struct World { is_open: bool, places: Map<u64, u64>, pages: Vec<Vec<u8>> }
+fn World.new() -> World { World { is_open: false, places: Map.new(), pages: [] } }
+/// Applies the changes that stand next in the case.
+fn World.take(mut world: World, bytes: [u8], mut cursor: Cursor) {
+    let count = cursor.word(bytes)
+    for _ in 0..count {
+        let at = cursor.long(bytes)
+        world.put(at, cursor.bytes(bytes))
+    }
+}
+fn World.put(mut world: World, at: u64, given: [u8]) {
+    for i in 0..given.len() {
+        let page = (at + i) / 4096
+        if !world.places.contains(page) {
+            world.places.insert(page, world.pages.len())
+            world.pages.push(Vec.zeroed_u8(4096))
+        }
+        let place = world.places.lookup(page) ?? 0
+        world.pages[place][(at + i) % 4096] = given[i]
+    }
+}
+/// Eight bytes, or 0 where there is nothing.
+fn World.word(world: World, at: u64) -> u64 {
+    let bytes: [u8; 8] = [0; 8]
+    if world.copy_to(at, mut bytes) { std.bytes.load_u64_le(bytes, 0) } else { 0 }
+}
+fn World.copy_to(world: World, address: u64, mut to: [u8]) -> bool {
+    let done: u64 = 0
+    while done < to.len() {
+        let at = address.wrapping_add(done)
+        let count = std.num.min(4096 - at % 4096, to.len() - done)
+        if world.places.lookup(at / 4096) is .Some(place) { sys.bytes.copy(mut to[done..done + count], world.pages[place][at % 4096..at % 4096 + count]) }
+        else if !world.is_open || at < 0x1_0000 { return false }
+        else { for i in done..done + count { to[i] = 0 } }
+        done += count
+    }
+    true
+}
+layer Made(world: view World): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if world.copy_to(address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { world.copy_to(address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !world.copy_to(objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+/// The game's program: where its parts lie, and what it says of itself.
+struct Program { located: exe.sites.Located, words: exe.keywords.KeywordTables, commands: exe.commands.CommandTables }
+fn read_program(path: str, base: u64) -> Program needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+    let game = read_file(path)?
+    let identity = exe.build.Identity.of(game)
+    let located = exe.sites.Located.from_file(game, identity.sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    try {
+        let program = exe.program.Program.parse(move game)?
+        Program { located: move located, words: exe.keywords.KeywordTables.decode(program, identity)?, commands: exe.commands.CommandTables.decode(program)? }
+    } catch { exe.Invalid { why } => fail Failure { text: "the game's program: $why" } }
+}

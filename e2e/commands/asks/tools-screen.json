@@ -1,0 +1,44 @@
+{
+ "about": "Wait for Scoreboard, scroll it out of view and check the clipped rectangle from the CLI. Decode the saved screenshot and compare it with a second shot.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "session": "tools",
+ "drawn": true,
+ "steps": [
+  [["session", "start", "tools", "--size", "960x600", "--scale", "1"]],
+  [["app", "open", "$(campaign)", "--hour", "30"], "it.playhead.hour == 30"],
+  [["app", "show", "analytics"], "it.location == 'analytics' and has(it.page.widgets, title='Scoreboard')"],
+  {"serve": "mcp", "words": ["--groups", "app,session"]},
+  {"for": "wait", "in": [
+   {"condition": {"shown": "Scoreboard"}, "met": true},
+   {"condition": {"gone": "Scoreboard"}, "met": false},
+   {"condition": {"shown": "Never shown"}, "met": false},
+   {"condition": {"gone": "Never shown"}, "met": true}
+  ], "do": [
+   {"tell": "mcp", "message": {"id": "app_wait", "method": "tools/call", "params": {"name": "app_wait", "arguments": "$({'session': 'tools', 'timeout': 0, **wait.condition})"}}},
+   {"answer": "mcp", "so": [
+    "it.jsonrpc == '2.0' and it.id == 'app_wait' and it.result.resultType == 'complete'",
+    "told.command == 'app wait' and told.ok is wait.met and it.result.isError is (not wait.met)",
+    "(told.error is None and told.result.met is True) if wait.met else told.error.code == 'timeout'"]}
+  ]},
+  [["app", "ui", "--limit", "0"], "place = one(it.nodes, name='Scoreboard').box", "place[3] > 100"],
+  {"tell": "mcp", "message": {"id": "app_scroll", "method": "tools/call", "params": {"name": "app_scroll", "arguments": {"session": "tools", "target": "at:$(round(place[2] + 4, 1)),$(round(place[1] + 8, 1))", "by": -6}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_scroll' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app scroll'",
+   "told.result.settled is True"]},
+  [["app", "ui", "--all", "--limit", "0"], "one(it.nodes, name='Scoreboard').box[3] < place[3] - 100"],
+  {"tell": "mcp", "message": {"id": "app_shot", "method": "tools/call", "params": {"name": "app_shot", "arguments": {"session": "tools", "maxEdge": 480}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_shot' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app shot'",
+   "shot = told.result",
+   "shot.size == [480,300] and shot.bytes == len(raw(shot.path))",
+   "image = picture(shot.path)",
+   "image.size == shot.size and varied(image.texels)"]},
+  [["app", "shot", "--max-edge", "480"], "not same_path(it.path, shot.path) and picture(it.path) == image"],
+  {"close": "mcp"}
+ ]
+}

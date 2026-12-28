@@ -1,0 +1,62 @@
+/// The cells of the map that have to be filled again, a bit for each.
+namespace map.modes
+
+struct CellMarks {
+    columns: u64
+    rows: u64
+    /// Words of a row.
+    wide: u64
+    words: Vec<u64>
+}
+
+fn CellMarks.of(grid: Grid) -> CellMarks {
+    let wide = (grid.columns.to_u64() + 63) / 64
+    CellMarks { columns: grid.columns.to_u64(), rows: grid.rows.to_u64(), wide, words: Vec.filled(wide * grid.rows.to_u64(), 0u64) }
+}
+
+fn CellMarks.clear(mut marks: CellMarks) { for at in 0..marks.words.len() { marks.words[at] = 0 } }
+
+/// Marks the cells of a province and `halo` cells around them. The map goes round from east to west.
+fn CellMarks.around(mut marks: CellMarks, own: CellBox, halo: u32) {
+    if own.left > own.right { return }
+    let (left, halo_wide) = (own.left.to_u64(), halo.to_u64())
+    let count = std.num.min((own.right - own.left).to_u64() + 1 + 2 * halo_wide, marks.columns)
+    let first = (left + marks.columns - halo_wide % marks.columns) % marks.columns
+    let top = own.top.to_u64().saturating_sub(halo_wide)
+    let bottom = std.num.min(own.bottom.to_u64() + halo_wide, marks.rows - 1)
+    for row in top..bottom + 1 {
+        marks.run(row, first, std.num.min(count, marks.columns - first))
+        if first + count > marks.columns { marks.run(row, 0, first + count - marks.columns) }
+    }
+}
+
+/// Marks `count` cells of a row from `first` on. They lie in the row.
+priv fn CellMarks.run(mut marks: CellMarks, row: u64, first: u64, count: u64) {
+    if count == 0 { return }
+    let start = row * marks.wide
+    let last = first + count - 1
+    let (from_, to) = (first / 64, last / 64)
+    let head = std.u64.MAX << (first % 64)
+    let tail = std.u64.MAX >> (63 - last % 64)
+    if from_ == to {
+        marks.words[start + from_] = marks.words[start + from_] | (head & tail)
+        return
+    }
+    marks.words[start + from_] = marks.words[start + from_] | head
+    for at in from_ + 1..to { marks.words[start + at] = std.u64.MAX }
+    marks.words[start + to] = marks.words[start + to] | tail
+}
+
+/// Writes the numbers of the marked cells, row by row.
+fn CellMarks.list(marks: CellMarks, mut out: Vec<u32>) {
+    out.clear()
+    for row in 0..marks.rows {
+        for at in 0..marks.wide {
+            let left = marks.words[row * marks.wide + at]
+            while left != 0 {
+                out.push((row * marks.columns + at * 64 + left.trailing_zeros()).to_u32())
+                left = left & (left - 1)
+            }
+        }
+    }
+}

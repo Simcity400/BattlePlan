@@ -1,0 +1,19 @@
+{
+ "about": "Every view that the app offers, by its name, group and title, and how each begins when it is added: options, title, time, zoom and size, as the Rust program has them. The other tables read this from defaults.json and never ask the program",
+ "from": [],
+ "session": "default",
+ "steps": [
+  [["app", "page", "overview", "--views"],
+    "offered = it.views",
+    "{view.view: view.title for view in offered} == defaults.titles and len(offered) == len(defaults.titles)",
+    "{name: [view.view for view in offered if view.category == name] for name in defaults.categories} == defaults.categories"],
+  {"play": [2, {"app": {"Pages": "AddPage"}}, {"app": {"Pages": "Back"}}, {"app": {"Pages": "Edit"}}, {"app": {"Pages": "Picker"}}, "$*([{'app': {'Pages': {'Add': {'kind': view.view.split('/')[0], 'view': view.view.split('/')[1]}}}} for view in offered])", {"app": {"Pages": "Back"}}, {"app": {"Pages": "Done"}}, 3],
+   "so": [
+    "placed = it.documents.layouts.pages[-1].layouts[0].placements",
+    "name_of = lambda each: each.view.kind + '/' + each.view.view",
+    "sorted([name_of(each) for each in placed]) == sorted(defaults.titles)",
+    "begins = {name_of(each): {part: value for part, value in each.items() if part not in ('id', 'cell')} for each in placed}",
+    "[view for view in begins if begins[view] != defaults.placements[view]] == []",
+    "[name_of(each) for each in placed if [each.cell.w, each.cell.h] != defaults.sizes[name_of(each)]] == []"]}
+ ]
+}

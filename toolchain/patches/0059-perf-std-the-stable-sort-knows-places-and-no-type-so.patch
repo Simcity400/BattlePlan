@@ -1,0 +1,1008 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:12:33 +1100
+Subject: [PATCH 59/85] perf(std): the stable sort knows places and no type, so
+ a program has it once
+
+sort_by was some twenty functions for each type that a program sorts: 432 kinds,
+20,900 functions and 28 MB of code in one large application. The merges now sort
+places and ask a closure what stands there; only the last swaps know the type.
+sort by Ord keeps its direct body, now for items of any size (twice as fast from
+33 items of 48 bytes on), and sort_by_key no longer carries a second unstable
+sort for lists of over four billion items.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ std/slice.blood | 663 +++++++++++++++++++++---------------------------
+ std/sort.blood  |  41 +--
+ 2 files changed, 295 insertions(+), 409 deletions(-)
+
+diff --git a/std/slice.blood b/std/slice.blood
+index 8f847cbd..87106fd2 100644
+--- a/std/slice.blood
++++ b/std/slice.blood
+@@ -213,79 +213,82 @@ priv fn order_cmp<T, O: SortOrder<T>>(ord: O, a: T, b: T, cmp: |T, T| -> Orderin
+     if SortOrder.is_direct(ord) { SortOrder.cmp_ord(ord, a, b) } else { cmp(a, b)? }
+ }
+
+-/// Sorts `xs` in place by `std.Ord.cmp`, keeping equal items in order, with zero element copies.
+-/// Shares the single sort core with [[std.slice.sort_by]], specialized to direct `std.Ord.cmp`
+-/// (zero indirect closure calls, zero heap allocations up to [[SORT_STACK_MAX]] items or on
+-/// already-sorted / strictly-descending slices).
++/// Sorts `xs` in place by `std.Ord.cmp`, keeping equal items in order, with zero element copies: up to
++/// [[SORT_ORD_INSERT_MAX]] items where they stand, more by [[sort_direct]], without a call for each comparison.
+ pub fn std.slice.sort<T: std.Ord>(mut xs: [T]) {
+-    if xs.len < 2 { return };
+-    sort_core<T, UseOrd<T>>(mut xs, UseOrd<T> {}, |_a: T, _b: T| -> Ordering { Ordering.Equal })
++    let n: u64 = xs.len;
++    if n < 2 { return };
++    if n <= SORT_ORD_INSERT_MAX {
++        slice_insertion_sort_by<T, UseOrd<T>>(mut xs, 0, n, UseOrd<T> {}, |_a: T, _b: T| -> Ordering { Ordering.Equal });
++        return
++    };
++    if n <= std.u32.MAX_U64 { sort_direct<T>(mut xs); return };
++    std.slice.sort_by<T>(mut xs, |a: T, b: T| -> Ordering { std.Ord.cmp(a, b) })
+ }
+
+ /// Sorts `xs` in place by `cmp`, keeping equal items in their order. At or below
+-/// [[SORT_STACK_MAX]] items it allocates nothing, merging `u8` indices in two 256-byte stack
+-/// arrays (`O(n log n)` comparisons and `O(n)` moves). Above it, one pair of `n`-index `u32`
+-/// planes is allocated via [[std.slice.sort_indexed_by]] (falling back stably to
+-/// [[slice_insertion_sort_by]] above `std.u32.MAX`). A `cmp` that fails stops the sort with
++/// [[SORT_STACK_MAX]] items it allocates nothing, merging `u8` places in two 256-byte stack
++/// arrays (`O(n log n)` comparisons and `O(n)` moves). Above it, one pair of `n`-place `u32`
++/// planes is allocated via [[std.slice.sort_indexed_by]]. A `cmp` that fails stops the sort with
+ /// `xs` untouched for `xs.len <= std.u32.MAX`.
++///
++/// The work is done by [[sort_places_u8]] and [[sort_places_u32]], which know places and no type: a program has them
++/// once, not once for each type that it sorts.
+ pub fn std.slice.sort_by<T>(mut xs: [T], cmp: |T, T| -> Ordering fails E) fails E {
+-    sort_core<T, UseClosure<T>>(mut xs, UseClosure<T> {}, cmp)?
+-}
+-
+-/// Single shared stable sort dispatch for direct `std.Ord` (`UseOrd`) and closure comparators (`UseClosure`).
+-priv fn sort_core<T, O: SortOrder<T>>(mut xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) fails E {
+-    if xs.len <= SORT_STACK_MAX {
+-        sort_by_stack<T, O>(mut xs, ord, cmp)?
+-    } else {
+-        sort_indexed_by_with<T, O>(mut xs, ord, cmp)?
+-    }
++    let n: u64 = xs.len;
++    if n < 2 { return };
++    if n > SORT_STACK_MAX { std.slice.sort_indexed_by<T>(mut xs, cmp)?; return };
++    let perm: [u8; 256] = [0u8; 256];
++    let found: PlaceRun = sort_places_u8(mut perm, n, |a: u64, b: u64| -> Ordering { cmp(xs[a], xs[b])? })?;
++    if found is PlaceRun.Up { return };
++    if found is PlaceRun.Down { reverse_items<T>(mut xs); return };
++    apply_perm_u8_by<T>(mut xs, mut perm, n)
+ }
+
+ /// [[std.slice.sort_by]] above [[SORT_STACK_MAX]] items (up to `std.u32.MAX` items). It allocates
+-/// one pair of `n`-index `u32` planes and merges those: indices move, never items, so an item is
++/// one pair of `n`-place `u32` planes and merges those: places move, never items, so an item is
+ /// swapped once, in the final cycle pass. A `cmp` that fails stops the sort with `xs` untouched.
+-/// Slices longer than `std.u32.MAX` fall back stably to [[slice_insertion_sort_by]] so `u32`
+-/// index casts and `2 * n` sizing can never wrap.
++/// Slices longer than `std.u32.MAX` are sorted stably where they stand, so `u32` places and
++/// `2 * n` sizing can never wrap.
+ pub fn std.slice.sort_indexed_by<T>(mut xs: [T], cmp: |T, T| -> Ordering fails E) fails E {
+-    sort_indexed_by_with<T, UseClosure<T>>(mut xs, UseClosure<T> {}, cmp)?
+-}
+-
+-/// Returns `true` if `xs` is already sorted, or reverses strictly descending `xs` in place
+-/// (clearing `desc` on equal adjacent items so reversal stays stable).
+-@overflow(wrap)
+-priv fn finish_trivial_by<T, O: SortOrder<T>>(mut xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) -> bool fails E {
+-    let n: u64 = xs.len;
+-    let asc: bool = true;
+-    let desc: bool = true;
+-    let ti: u64 = 1;
+-    if SortOrder.is_direct(ord) {
+-        while ti < n && (asc || desc) {
+-            if SortOrder.cmp_ord(ord, xs[ti], xs[ti - 1]) is Ordering.Less { asc = false } else { desc = false };
+-            ti = ti + 1
+-        }
+-    } else {
+-        while ti < n && (asc || desc) {
+-            if cmp(xs[ti], xs[ti - 1])? is Ordering.Less { asc = false } else { desc = false };
+-            ti = ti + 1
+-        }
+-    };
+-    if asc { return true };
+-    if desc {
+-        for rk in 0..(n >> 1) { slice_swap_raw<T>(xs, rk, n - 1 - rk) };
+-        return true
+-    };
+-    false
+-}
+-
+-priv fn sort_indexed_by_with<T, O: SortOrder<T>>(mut xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) fails E {
+     let n: u64 = xs.len;
+     if n < 2 { return };
+     if n > std.u32.MAX_U64 {
+-        slice_insertion_sort_by<T, O>(mut xs, 0, n, ord, cmp)?;
++        for i in 1..n {
++            let j: u64 = i;
++            while j > 0 && cmp(xs[j], xs[j - 1])? is Ordering.Less { slice_swap_raw<T>(xs, j, j - 1); j = j - 1 }
++        };
+         return
+     };
+-    if finish_trivial_by<T, O>(mut xs, ord, cmp)? { return };
+-    sort_indexed_core<T, O>(mut xs, n, ord, cmp)?
++    let planes: buf<u32> = std.buf.new<u32>();
++    let (found, base) = sort_places_u32(mut planes, n, |a: u64, b: u64| -> Ordering { cmp(xs[a], xs[b])? })?;
++    if found is PlaceRun.Up { return };
++    if found is PlaceRun.Down { reverse_items<T>(mut xs); return };
++    apply_perm_u32_range<T>(mut xs, mut planes.slice_mut(base, base + n), 0, n)
++}
++
++/// How the items at the places `0..n` already stand, which decides whether anything has to be moved.
++@derive(Copy)
++priv enum PlaceRun {
++    /// Sorted already.
++    Up,
++    /// Strictly downwards: one reversal, and equal items can't change their order, as there are none.
++    Down,
++    /// Neither: the places have been sorted instead.
++    Moved,
++}
++
++/// Reads the items once and stops at the first pair that says neither.
++@overflow(wrap)
++priv fn place_run(n: u64, at: |u64, u64| -> Ordering fails E) -> PlaceRun fails E {
++    let up: bool = true;
++    let down: bool = true;
++    let i: u64 = 1;
++    while i < n && (up || down) {
++        if at(i, i - 1)? is Ordering.Less { up = false } else { down = false };
++        i = i + 1
++    };
++    if up { PlaceRun.Up } else if down { PlaceRun.Down } else { PlaceRun.Moved }
+ }
+
+ /// Applies the global `u32` permutation `perm[lo..hi]` to `xs[lo..hi]` in place via cycle swaps,
+@@ -308,10 +311,49 @@ priv fn apply_perm_u32_range<T>(mut xs: [T], mut perm: [u32], lo: u64, hi: u64)
+     }
+ }
+
++/// [[merge_idx]] on random runs by `std.Ord.cmp` itself, where a call for each comparison would cost more than the comparison.
++@overflow(wrap)
++priv fn merge_idx_ord<T: std.Ord>(mut w: [u32], src_at: u64, dst_at: u64, lo: u64, mid: u64, hi: u64, xs: [T]) {
++    if lo >= mid || mid >= hi || hi > w.len || src_at > w.len - hi || dst_at > w.len - hi { return };
++    let sm: u64 = src_at + mid;
++    let i: u64 = src_at + lo;
++    let j: u64 = sm;
++    let k: u64 = dst_at + lo;
++    let il: u64 = sm - 1;
++    let jr: u64 = src_at + hi - 1;
++    let kr: u64 = dst_at + hi - 1;
++    while i < il && j < jr {
++        let ai: u64 = w[i].to_u64(); let bj: u64 = w[j].to_u64();
++        let sr: u64 = if std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater { 1u64 } else { 0u64 };
++        w[k] = (if sr != 0 { bj } else { ai }).to_u32();
++        j += sr; i += sr ^ 1u64; k += 1;
++        let ail: u64 = w[il].to_u64(); let bjr: u64 = w[jr].to_u64();
++        let sl: u64 = if std.Ord.cmp(xs[ail], xs[bjr]) is Ordering.Greater { 1u64 } else { 0u64 };
++        w[kr] = (if sl != 0 { ail } else { bjr }).to_u32();
++        il -= sl; jr -= sl ^ 1u64; kr -= 1;
++    };
++    while i <= il && j <= jr {
++        let ai: u64 = w[i].to_u64(); let bj: u64 = w[j].to_u64();
++        let sr: u64 = if std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater { 1u64 } else { 0u64 };
++        w[k] = (if sr != 0 { bj } else { ai }).to_u32();
++        j += sr; i += sr ^ 1u64; k += 1;
++    };
++    while i <= il && k <= kr {
++        w[k] = w[i];
++        i = i + 1;
++        k = k + 1;
++    };
++    while j <= jr && k <= kr {
++        w[k] = w[j];
++        j = j + 1;
++        k = k + 1;
++    }
++}
++
+ /// Merges contiguous sorted runs of width `init_size` within `t0..t1` inside two-plane `w`
+ /// (identity-initialized on `t0..t1`) and returns whether the finished indices sit in plane A.
+ @overflow(wrap)
+-priv fn merge_tile_ord<T, O: SortOrder<T>>(mut w: [u32], n: u64, t0: u64, t1: u64, init_size: u64, xs: [T], ord: O) -> bool {
++priv fn merge_tile_ord<T: std.Ord>(mut w: [u32], n: u64, t0: u64, t1: u64, init_size: u64, xs: [T]) -> bool {
+     let from_a: bool = true;
+     let size: u64 = init_size;
+     let tlen: u64 = t1 - t0;
+@@ -323,7 +365,7 @@ priv fn merge_tile_ord<T, O: SortOrder<T>>(mut w: [u32], n: u64, t0: u64, t1: u6
+         while lo < t1 {
+             let mid: u64 = if lo + size < t1 { lo + size } else { t1 };
+             let hi: u64 = if lo + step < t1 { lo + step } else { t1 };
+-            if mid < hi && src_at + mid < w.len && !(SortOrder.cmp_ord(ord, xs[w[src_at + mid - 1].to_u64()], xs[w[src_at + mid].to_u64()]) is Ordering.Greater) {
++            if mid < hi && src_at + mid < w.len && !(std.Ord.cmp(xs[w[src_at + mid - 1].to_u64()], xs[w[src_at + mid].to_u64()]) is Ordering.Greater) {
+                 let p: u64 = src_at + lo;
+                 let q: u64 = dst_at + lo;
+                 let end_p: u64 = src_at + hi;
+@@ -331,7 +373,11 @@ priv fn merge_tile_ord<T, O: SortOrder<T>>(mut w: [u32], n: u64, t0: u64, t1: u6
+                     while p < end_p { w[q] = w[p]; p = p + 1; q = q + 1 }
+                 }
+             } else {
+-                merge_idx<T, O>(mut w, src_at, dst_at, lo, mid, hi, false, xs, ord, |_a: T, _b: T| -> Ordering { Ordering.Equal });
++                if mid < hi {
++                    merge_idx_ord<T>(mut w, src_at, dst_at, lo, mid, hi, xs)
++                } else {
++                    for p in lo..hi { w[dst_at + p] = w[src_at + p] }
++                }
+             };
+             lo = lo + step;
+         };
+@@ -341,44 +387,14 @@ priv fn merge_tile_ord<T, O: SortOrder<T>>(mut w: [u32], n: u64, t0: u64, t1: u6
+     from_a
+ }
+
+-/// Core indexed merge sort for `2 <= n <= std.u32.MAX` after the already-sorted check.
++/// Stably sorts the places `0..n` (`2 <= n <= std.u32.MAX`) by what `at` says of the items there. `planes` becomes two planes
++/// of `n` places each, and the answer tells which one, by its first place, holds the finished order. Untouched when the items
++/// already run one way.
+ @overflow(wrap)
+-priv fn sort_indexed_core<T, O: SortOrder<T>>(mut xs: [T], n: u64, ord: O, cmp: |T, T| -> Ordering fails E) fails E {
+-    if n < 2 || n > std.u32.MAX_U64 || xs.len < n { return };
+-    if SortOrder.is_direct(ord) && std.mem.size_of<T>() <= 16 && n >= SORT_STACK_MAX {
+-        let lo0: u64 = 0;
+-        while lo0 < n {
+-            let hi0: u64 = if lo0 + SORT_STACK_MAX < n { lo0 + SORT_STACK_MAX } else { n };
+-            if hi0 - lo0 > 1 { sort_stack_direct_u8<T, O>(mut xs[lo0..hi0], ord) };
+-            lo0 = lo0 + SORT_STACK_MAX;
+-        };
+-        let planes: buf<u32> = std.buf.filled<u32>(2 * n, 0u32);
+-        {
+-            let w: [u32] = planes.slice_mut(0, 2 * n);
+-            for i in 0..n { w[i] = i.to_u32() };
+-            let t0: u64 = 0;
+-            while t0 < n {
+-                let t1: u64 = if t0 + 16384 < n { t0 + 16384 } else { n };
+-                let in_a: bool = merge_tile_ord<T, O>(mut w, n, t0, t1, SORT_STACK_MAX, xs, ord);
+-                if in_a {
+-                    apply_perm_u32_range<T>(mut xs, mut w[0..n], t0, t1)
+-                } else {
+-                    apply_perm_u32_range<T>(mut xs, mut w[n..2 * n], t0, t1);
+-                    if n > 16384 { for i in t0..t1 { w[i] = i.to_u32() } }
+-                };
+-                t0 = t0 + 16384;
+-            };
+-            if n <= 16384 { return };
+-            let in_a: bool = merge_tile_ord<T, O>(mut w, n, 0, n, 16384, xs, ord);
+-            if in_a {
+-                apply_perm_u32_range<T>(mut xs, mut w[0..n], 0, n)
+-            } else {
+-                apply_perm_u32_range<T>(mut xs, mut w[n..2 * n], 0, n)
+-            };
+-        };
+-        return
+-    };
+-    let planes: buf<u32> = std.buf.filled<u32>(2 * n, 0u32);
++priv fn sort_places_u32(mut planes: buf<u32>, n: u64, at: |u64, u64| -> Ordering fails E) -> (PlaceRun, u64) fails E {
++    let found: PlaceRun = place_run(n, at)?;
++    if !(found is PlaceRun.Moved) { return (found, 0u64) };
++    planes = std.buf.filled<u32>(2 * n, 0u32);
+     let from_a: bool = true;
+     {
+         let w: [u32] = planes.slice_mut(0, 2 * n);
+@@ -388,7 +404,7 @@ priv fn sort_indexed_core<T, O: SortOrder<T>>(mut xs: [T], n: u64, ord: O, cmp:
+         let lo0: u64 = 0;
+         while lo0 < n {
+             let hi0: u64 = if lo0 + run < n { lo0 + run } else { n };
+-            pred_hits = pred_hits + insertion_sort_idx<T, O>(mut w, lo0, hi0, xs, ord, cmp)?;
++            pred_hits = pred_hits + insertion_sort_idx(mut w, lo0, hi0, at)?;
+             lo0 = lo0 + run;
+         };
+         // High tail-hit or tie rate signals nearly sorted or heavy-duplicate runs where cached
+@@ -403,16 +419,66 @@ priv fn sort_indexed_core<T, O: SortOrder<T>>(mut xs: [T], n: u64, ord: O, cmp:
+             while lo < n {
+                 let mid: u64 = if lo + size < n { lo + size } else { n };
+                 let hi: u64 = if lo + step < n { lo + step } else { n };
+-                merge_idx<T, O>(mut w, src_at, dst_at, lo, mid, hi, predictable, xs, ord, cmp)?;
++                merge_idx(mut w, src_at, dst_at, lo, mid, hi, predictable, at)?;
+                 lo = lo + step;
+             };
+             from_a = !from_a;
+             size = step;
+         };
+     };
+-    let base: u64 = if from_a { 0 } else { n };
+-    let perm: [u32] = planes.slice_mut(base, base + n);
+-    apply_perm_u32_range<T>(mut xs, mut perm, 0, n)
++    (PlaceRun.Moved, if from_a { 0u64 } else { n })
++}
++
++/// Answers whether `xs` already runs up, or strictly down and is reversed by this: [[place_run]] by `std.Ord.cmp` itself.
++@overflow(wrap)
++priv fn finish_run_ord<T: std.Ord>(mut xs: [T]) -> bool {
++    let up: bool = true;
++    let down: bool = true;
++    let i: u64 = 1;
++    while i < xs.len && (up || down) {
++        if std.Ord.cmp(xs[i], xs[i - 1]) is Ordering.Less { up = false } else { down = false };
++        i = i + 1
++    };
++    if down && !up { reverse_items<T>(mut xs) };
++    up || down
++}
++
++/// [[std.slice.sort]] of `33 <= n <= std.u32.MAX` items, compared where they stand and not through a call.
++@overflow(wrap)
++priv fn sort_direct<T: std.Ord>(mut xs: [T]) {
++    let n: u64 = xs.len;
++    if finish_run_ord<T>(mut xs) { return };
++    if n <= SORT_STACK_MAX { sort_stack_direct_u8<T>(mut xs); return };
++    let lo0: u64 = 0;
++    while lo0 < n {
++        let hi0: u64 = if lo0 + SORT_STACK_MAX < n { lo0 + SORT_STACK_MAX } else { n };
++        if hi0 - lo0 > 1 { sort_stack_direct_u8<T>(mut xs[lo0..hi0]) };
++        lo0 = lo0 + SORT_STACK_MAX;
++    };
++    let planes: buf<u32> = std.buf.filled<u32>(2 * n, 0u32);
++    {
++        let w: [u32] = planes.slice_mut(0, 2 * n);
++        for i in 0..n { w[i] = i.to_u32() };
++        let t0: u64 = 0;
++        while t0 < n {
++            let t1: u64 = if t0 + 16384 < n { t0 + 16384 } else { n };
++            let in_a: bool = merge_tile_ord<T>(mut w, n, t0, t1, SORT_STACK_MAX, xs);
++            if in_a {
++                apply_perm_u32_range<T>(mut xs, mut w[0..n], t0, t1)
++            } else {
++                apply_perm_u32_range<T>(mut xs, mut w[n..2 * n], t0, t1);
++                if n > 16384 { for i in t0..t1 { w[i] = i.to_u32() } }
++            };
++            t0 = t0 + 16384;
++        };
++        if n <= 16384 { return };
++        let in_a: bool = merge_tile_ord<T>(mut w, n, 0, n, 16384, xs);
++        if in_a {
++            apply_perm_u32_range<T>(mut xs, mut w[0..n], 0, n)
++        } else {
++            apply_perm_u32_range<T>(mut xs, mut w[n..2 * n], 0, n)
++        };
++    };
+ }
+
+ /// Applies the `u8` index map `perm[0..n]` to `xs` in place via cycle swaps (zero copies).
+@@ -454,163 +520,34 @@ priv fn apply_perm_u8_by<T>(mut xs: [T], mut perm: [u8; 256], n: u64) {
+     }
+ }
+
+-/// Builds stably sorted initial runs of length `16` into `a[0..256]` using two register-packed
+-/// `u64` words (`lo_w`, `hi_w`), avoiding stack byte-shift loops, per-step bounds checks, and
+-/// AVX2 `vzeroupper` transitions. Returns whether the input looks nearly sorted.
++/// Stable merge of the places `src[lo..mid]` and `src[mid..hi]` into `dst[lo..hi]`, from both ends at once and without a branch that
++/// waits on a comparison.
+ @overflow(wrap)
+-priv fn sort_runs_u8_256<T, O: SortOrder<T>>(mut a: [u8; 256], xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) -> bool fails E {
+-    if xs.len < 256 { return true };
+-    let in_order: u64 = 0;
+-    let lo0: u64 = 0;
+-    while lo0 < 256 {
+-        let lo_w: u64 = lo0;
+-        let hi_w: u64 = 0u64;
+-        let off: u64 = 1;
+-        while off < 8 {
+-            let ki: u64 = lo0 + off;
+-            let l: u64 = 0;
+-            let r: u64 = off;
+-            while l < r {
+-                let m: u64 = (l + r) >> 1;
+-                let em: u64 = (lo_w >> ((m << 3) & 63)) & 255;
+-                if order_cmp<T, O>(ord, xs[ki], xs[em], cmp)? is Ordering.Less { r = m } else { l = m + 1 }
+-            };
+-            if l < off {
+-                let sh: u64 = (l << 3) & 63;
+-                let mask: u64 = (1u64 << sh) - 1;
+-                let keep: u64 = lo_w & mask;
+-                lo_w = keep | (ki << sh) | ((lo_w ^ keep) << 8);
+-            } else {
+-                in_order = in_order + 1;
+-                lo_w = lo_w | (ki << ((off << 3) & 63));
+-            };
+-            off = off + 1;
+-        };
+-        while off < 16 {
+-            let ki: u64 = lo0 + off;
+-            let l: u64 = 0;
+-            let r: u64 = off;
+-            while l < r {
+-                let m: u64 = (l + r) >> 1;
+-                let w: u64 = if m < 8 { lo_w } else { hi_w };
+-                let em: u64 = (w >> ((m << 3) & 63)) & 255;
+-                if order_cmp<T, O>(ord, xs[ki], xs[em], cmp)? is Ordering.Less { r = m } else { l = m + 1 }
+-            };
+-            if l < off {
+-                let sh: u64 = (l << 3) & 63;
+-                let mask: u64 = (1u64 << sh) - 1;
+-                if l < 8 {
+-                    hi_w = (hi_w << 8) | (lo_w >> 56);
+-                    let keep: u64 = lo_w & mask;
+-                    lo_w = keep | (ki << sh) | ((lo_w ^ keep) << 8);
+-                } else {
+-                    let keep: u64 = hi_w & mask;
+-                    hi_w = keep | (ki << sh) | ((hi_w ^ keep) << 8);
+-                }
+-            } else {
+-                in_order = in_order + 1;
+-                hi_w = hi_w | (ki << ((off << 3) & 63));
+-            };
+-            off = off + 1;
+-        };
+-        let b0: u64 = lo0 & 240;
+-        a[b0] = lo_w.to_u8();
+-        a[b0 + 1] = (lo_w >> 8).to_u8();
+-        a[b0 + 2] = (lo_w >> 16).to_u8();
+-        a[b0 + 3] = (lo_w >> 24).to_u8();
+-        a[b0 + 4] = (lo_w >> 32).to_u8();
+-        a[b0 + 5] = (lo_w >> 40).to_u8();
+-        a[b0 + 6] = (lo_w >> 48).to_u8();
+-        a[b0 + 7] = (lo_w >> 56).to_u8();
+-        a[b0 + 8] = hi_w.to_u8();
+-        a[b0 + 9] = (hi_w >> 8).to_u8();
+-        a[b0 + 10] = (hi_w >> 16).to_u8();
+-        a[b0 + 11] = (hi_w >> 24).to_u8();
+-        a[b0 + 12] = (hi_w >> 32).to_u8();
+-        a[b0 + 13] = (hi_w >> 40).to_u8();
+-        a[b0 + 14] = (hi_w >> 48).to_u8();
+-        a[b0 + 15] = (hi_w >> 56).to_u8();
+-        lo0 = lo0 + 16;
+-    };
+-    in_order > 64
+-}
+-
+-/// General register-packed initial run builder for `n < 256` (`run <= 16`).
+-@overflow(wrap)
+-priv fn sort_runs_u8_small<T, O: SortOrder<T>>(mut a: [u8; 256], n: u64, run: u64, xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) -> bool fails E {
+-    let in_order: u64 = 0;
+-    let lo0: u64 = 0;
+-    while lo0 < n {
+-        let hi0: u64 = if lo0 + run < n { lo0 + run } else { n };
+-        let rlen: u64 = hi0 - lo0;
+-        let lo_w: u64 = lo0 & 255;
+-        let hi_w: u64 = 0u64;
+-        let off: u64 = 1;
+-        while off < rlen {
+-            let ki: u64 = lo0 + off;
+-            let l: u64 = 0;
+-            let r: u64 = off;
+-            while l < r {
+-                let m: u64 = (l + r) >> 1;
+-                let w: u64 = if m < 8 { lo_w } else { hi_w };
+-                let em: u64 = (w >> ((m << 3) & 63)) & 255;
+-                if order_cmp<T, O>(ord, xs[ki], xs[em], cmp)? is Ordering.Less { r = m } else { l = m + 1 }
+-            };
+-            if l < off {
+-                let sh: u64 = (l << 3) & 63;
+-                let mask: u64 = (1u64 << sh) - 1;
+-                if l < 8 {
+-                    hi_w = (hi_w << 8) | (lo_w >> 56);
+-                    let keep: u64 = lo_w & mask;
+-                    lo_w = keep | (ki << sh) | ((lo_w ^ keep) << 8);
+-                } else {
+-                    let keep: u64 = hi_w & mask;
+-                    hi_w = keep | (ki << sh) | ((hi_w ^ keep) << 8);
+-                }
+-            } else {
+-                in_order = in_order + 1;
+-                if off < 8 { lo_w = lo_w | (ki << ((off << 3) & 63)) }
+-                else { hi_w = hi_w | (ki << ((off << 3) & 63)) }
+-            };
+-            off = off + 1;
+-        };
+-        let p: u64 = 0;
+-        while p < rlen {
+-            let w: u64 = if p < 8 { lo_w } else { hi_w };
+-            a[(lo0 + p) & 255] = ((w >> ((p << 3) & 63)) & 255).to_u8();
+-            p = p + 1;
+-        };
+-        lo0 = lo0 + run;
++priv fn merge_u8_by(src: [u8; 256], mut dst: [u8; 256], lo: u64, mid: u64, hi: u64, at: |u64, u64| -> Ordering fails E) fails E {
++    let i: u64 = lo; let il: u64 = mid - 1;
++    let j: u64 = mid; let jr: u64 = hi - 1;
++    let k: u64 = lo; let kr: u64 = hi - 1;
++    while i < il && j < jr {
++        let a: u64 = src[i & 255].to_u64(); let b: u64 = src[j & 255].to_u64();
++        let right: u64 = if at(a, b)? is Ordering.Greater { 1u64 } else { 0u64 };
++        dst[k & 255] = (if right != 0 { b } else { a }).to_u8();
++        j = j + right; i = i + (right ^ 1u64); k = k + 1;
++        let y: u64 = src[il & 255].to_u64(); let z: u64 = src[jr & 255].to_u64();
++        let left: u64 = if at(y, z)? is Ordering.Greater { 1u64 } else { 0u64 };
++        dst[kr & 255] = (if left != 0 { y } else { z }).to_u8();
++        il = il - left; jr = jr - (left ^ 1u64); kr = kr - 1
+     };
+-    in_order > (n >> 2)
+-}
+-
+-/// Stable cached forward index merge of `src[lo..mid]` and `src[mid..hi]` into `dst[lo..hi]`
+-/// for wide `T` and fallible closure comparators (direct `Ord` with `size_of<T>() <= 8` routes to
+-/// [[sort_stack_direct_u8]]).
+-@overflow(wrap)
+-priv fn merge_u8_by<T, O: SortOrder<T>>(src: [u8; 256], mut dst: [u8; 256], lo: u64, mid: u64, hi: u64, xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) fails E {
+-    let i: u64 = lo;
+-    let j: u64 = mid;
+-    let k: u64 = lo;
+-    let ai: u64 = src[i & 255].to_u64();
+-    let bj: u64 = src[j & 255].to_u64();
+-    loop {
+-        if order_cmp<T, O>(ord, xs[ai], xs[bj], cmp)? is Ordering.Greater {
+-            dst[k & 255] = bj.to_u8(); k = k + 1; j = j + 1;
+-            if j >= hi { break };
+-            bj = src[j & 255].to_u64()
+-        } else {
+-            dst[k & 255] = ai.to_u8(); k = k + 1; i = i + 1;
+-            if i >= mid { break };
+-            ai = src[i & 255].to_u64()
+-        }
++    while i <= il && j <= jr {
++        let a: u64 = src[i & 255].to_u64(); let b: u64 = src[j & 255].to_u64();
++        let right: u64 = if at(a, b)? is Ordering.Greater { 1u64 } else { 0u64 };
++        dst[k & 255] = (if right != 0 { b } else { a }).to_u8();
++        j = j + right; i = i + (right ^ 1u64); k = k + 1
+     };
+-    while i < mid { dst[k & 255] = src[i & 255]; i = i + 1; k = k + 1 };
+-    while j < hi { dst[k & 255] = src[j & 255]; j = j + 1; k = k + 1 }
++    while i <= il { dst[k & 255] = src[i & 255]; i = i + 1; k = k + 1 };
++    while j <= jr { dst[k & 255] = src[j & 255]; j = j + 1; k = k + 1 }
+ }
+
+-/// Branchlessly stably sorts a small direct-`Ord` slice (`n <= 256`, `size_of<T>() <= 8`) without
++/// Branchlessly stably sorts a small direct-`Ord` slice (`n <= 256`) without
+ /// requiring `Copy` or touching `xs` before the final cycle permutation: builds 8-element runs by
+ /// branchless pairwise rank counting (`r_i += g`, `r_j -= g`, ties keeping original order), then
+ /// runs bottom-up bidirectional merges with 1-step index lookahead (overlapping `src[i + 1]` with
+@@ -618,7 +555,7 @@ priv fn merge_u8_by<T, O: SortOrder<T>>(src: [u8; 256], mut dst: [u8; 256], lo:
+ /// directions (`a -> b` and `b -> a`) remain inline in this function so `a` and `b` stay
+ /// non-escaping stack allocas and adding no extra helper symbol preserves `order_cmp` inlining.
+ @overflow(wrap)
+-priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
++priv fn sort_stack_direct_u8<T: std.Ord>(mut xs: [T]) {
+     let n: u64 = xs.len;
+     if n < 2 || n > 256 { return };
+     let a: [u8; 256] = [0u8; 256];
+@@ -629,40 +566,40 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+         let r0: u64 = 0; let r1: u64 = 1; let r2: u64 = 2; let r3: u64 = 3;
+         let r4: u64 = 4; let r5: u64 = 5; let r6: u64 = 6; let r7: u64 = 7;
+         let g: u64 = 0u64;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[1]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r1 = r1 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[2]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r2 = r2 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r3 = r3 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r4 = r4 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r5 = r5 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[0], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[0], s[1]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r1 = r1 - g;
++        g = if std.Ord.cmp(s[0], s[2]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r2 = r2 - g;
++        g = if std.Ord.cmp(s[0], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r3 = r3 - g;
++        g = if std.Ord.cmp(s[0], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r4 = r4 - g;
++        g = if std.Ord.cmp(s[0], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r5 = r5 - g;
++        g = if std.Ord.cmp(s[0], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[0], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r0 = r0 + g; r7 = r7 - g;
+         a[(lo0 + r0) & 255] = (lo0 + 0).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[1], s[2]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r2 = r2 - g;
+-        g = if SortOrder.cmp_ord(ord, s[1], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r3 = r3 - g;
+-        g = if SortOrder.cmp_ord(ord, s[1], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r4 = r4 - g;
+-        g = if SortOrder.cmp_ord(ord, s[1], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r5 = r5 - g;
+-        g = if SortOrder.cmp_ord(ord, s[1], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[1], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[1], s[2]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r2 = r2 - g;
++        g = if std.Ord.cmp(s[1], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r3 = r3 - g;
++        g = if std.Ord.cmp(s[1], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r4 = r4 - g;
++        g = if std.Ord.cmp(s[1], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r5 = r5 - g;
++        g = if std.Ord.cmp(s[1], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[1], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r1 = r1 + g; r7 = r7 - g;
+         a[(lo0 + r1) & 255] = (lo0 + 1).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[2], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r3 = r3 - g;
+-        g = if SortOrder.cmp_ord(ord, s[2], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r4 = r4 - g;
+-        g = if SortOrder.cmp_ord(ord, s[2], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r5 = r5 - g;
+-        g = if SortOrder.cmp_ord(ord, s[2], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[2], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[2], s[3]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r3 = r3 - g;
++        g = if std.Ord.cmp(s[2], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r4 = r4 - g;
++        g = if std.Ord.cmp(s[2], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r5 = r5 - g;
++        g = if std.Ord.cmp(s[2], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[2], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r2 = r2 + g; r7 = r7 - g;
+         a[(lo0 + r2) & 255] = (lo0 + 2).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[3], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r4 = r4 - g;
+-        g = if SortOrder.cmp_ord(ord, s[3], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r5 = r5 - g;
+-        g = if SortOrder.cmp_ord(ord, s[3], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[3], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[3], s[4]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r4 = r4 - g;
++        g = if std.Ord.cmp(s[3], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r5 = r5 - g;
++        g = if std.Ord.cmp(s[3], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[3], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r3 = r3 + g; r7 = r7 - g;
+         a[(lo0 + r3) & 255] = (lo0 + 3).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[4], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r5 = r5 - g;
+-        g = if SortOrder.cmp_ord(ord, s[4], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[4], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[4], s[5]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r5 = r5 - g;
++        g = if std.Ord.cmp(s[4], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[4], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r4 = r4 + g; r7 = r7 - g;
+         a[(lo0 + r4) & 255] = (lo0 + 4).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[5], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r5 = r5 + g; r6 = r6 - g;
+-        g = if SortOrder.cmp_ord(ord, s[5], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r5 = r5 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[5], s[6]) is Ordering.Greater { 1u64 } else { 0u64 }; r5 = r5 + g; r6 = r6 - g;
++        g = if std.Ord.cmp(s[5], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r5 = r5 + g; r7 = r7 - g;
+         a[(lo0 + r5) & 255] = (lo0 + 5).to_u8();
+-        g = if SortOrder.cmp_ord(ord, s[6], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r6 = r6 + g; r7 = r7 - g;
++        g = if std.Ord.cmp(s[6], s[7]) is Ordering.Greater { 1u64 } else { 0u64 }; r6 = r6 + g; r7 = r7 - g;
+         a[(lo0 + r6) & 255] = (lo0 + 6).to_u8();
+         a[(lo0 + r7) & 255] = (lo0 + 7).to_u8();
+         lo0 = lo0 + 8
+@@ -675,7 +612,7 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+             let rp: u64 = (rl >> ((p << 3) & 63)) & 7;
+             let q: u64 = p + 1;
+             while q < rlen {
+-                let g: u64 = if SortOrder.cmp_ord(ord, xs[lo0 + p], xs[lo0 + q]) is Ordering.Greater { 1u64 } else { 0u64 };
++                let g: u64 = if std.Ord.cmp(xs[lo0 + p], xs[lo0 + q]) is Ordering.Greater { 1u64 } else { 0u64 };
+                 rp = rp + g;
+                 rl = rl - (g << ((q << 3) & 63));
+                 q = q + 1
+@@ -693,7 +630,7 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+             while lo < n {
+                 let mid: u64 = if lo + size < n { lo + size } else { n };
+                 let hi: u64 = if lo + step < n { lo + step } else { n };
+-                if mid >= hi || !(SortOrder.cmp_ord(ord, xs[a[(mid - 1) & 255].to_u64()], xs[a[mid & 255].to_u64()]) is Ordering.Greater) {
++                if mid >= hi || !(std.Ord.cmp(xs[a[(mid - 1) & 255].to_u64()], xs[a[mid & 255].to_u64()]) is Ordering.Greater) {
+                     let p: u64 = lo;
+                     while p < hi { b[p & 255] = a[p & 255]; p = p + 1 }
+                 } else {
+@@ -709,14 +646,14 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+                         let ni: u64 = i + 1; let nj: u64 = j + 1;
+                         let ai1: u64 = a[ni & 255].to_u64();
+                         let bj1: u64 = a[nj & 255].to_u64();
+-                        let tr: bool = SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater;
++                        let tr: bool = std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater;
+                         b[kk & 255] = (if tr { bj } else { ai }).to_u8();
+                         i = if tr { i } else { ni }; j = if tr { nj } else { j };
+                         ai = if tr { ai } else { ai1 }; bj = if tr { bj1 } else { bj };
+                         let nil: u64 = iljr - 1; let njr: u64 = iljr - 256;
+                         let ail1: u64 = a[nil & 255].to_u64();
+                         let bjr1: u64 = a[(njr >> 8) & 255].to_u64();
+-                        let tl: bool = SortOrder.cmp_ord(ord, xs[ail], xs[bjr]) is Ordering.Greater;
++                        let tl: bool = std.Ord.cmp(xs[ail], xs[bjr]) is Ordering.Greater;
+                         b[(kk >> 8) & 255] = (if tl { ail } else { bjr }).to_u8();
+                         iljr = if tl { nil } else { njr };
+                         ail = if tl { ail1 } else { ail }; bjr = if tl { bjr } else { bjr1 };
+@@ -727,7 +664,7 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+                     let k: u64 = kk & 255;
+                     if i <= il && j <= jr {
+                         loop {
+-                            let tr: bool = SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater;
++                            let tr: bool = std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater;
+                             b[k & 255] = (if tr { bj } else { ai }).to_u8();
+                             k = k + 1;
+                             let sr: u64 = if tr { 1u64 } else { 0u64 };
+@@ -748,7 +685,7 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+             while lo < n {
+                 let mid: u64 = if lo + size < n { lo + size } else { n };
+                 let hi: u64 = if lo + step < n { lo + step } else { n };
+-                if mid >= hi || !(SortOrder.cmp_ord(ord, xs[b[(mid - 1) & 255].to_u64()], xs[b[mid & 255].to_u64()]) is Ordering.Greater) {
++                if mid >= hi || !(std.Ord.cmp(xs[b[(mid - 1) & 255].to_u64()], xs[b[mid & 255].to_u64()]) is Ordering.Greater) {
+                     let p: u64 = lo;
+                     while p < hi { a[p & 255] = b[p & 255]; p = p + 1 }
+                 } else {
+@@ -764,14 +701,14 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+                         let ni: u64 = i + 1; let nj: u64 = j + 1;
+                         let ai1: u64 = b[ni & 255].to_u64();
+                         let bj1: u64 = b[nj & 255].to_u64();
+-                        let tr: bool = SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater;
++                        let tr: bool = std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater;
+                         a[kk & 255] = (if tr { bj } else { ai }).to_u8();
+                         i = if tr { i } else { ni }; j = if tr { nj } else { j };
+                         ai = if tr { ai } else { ai1 }; bj = if tr { bj1 } else { bj };
+                         let nil: u64 = iljr - 1; let njr: u64 = iljr - 256;
+                         let ail1: u64 = b[nil & 255].to_u64();
+                         let bjr1: u64 = b[(njr >> 8) & 255].to_u64();
+-                        let tl: bool = SortOrder.cmp_ord(ord, xs[ail], xs[bjr]) is Ordering.Greater;
++                        let tl: bool = std.Ord.cmp(xs[ail], xs[bjr]) is Ordering.Greater;
+                         a[(kk >> 8) & 255] = (if tl { ail } else { bjr }).to_u8();
+                         iljr = if tl { nil } else { njr };
+                         ail = if tl { ail1 } else { ail }; bjr = if tl { bjr } else { bjr1 };
+@@ -782,7 +719,7 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+                     let k: u64 = kk & 255;
+                     if i <= il && j <= jr {
+                         loop {
+-                            let tr: bool = SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater;
++                            let tr: bool = std.Ord.cmp(xs[ai], xs[bj]) is Ordering.Greater;
+                             a[k & 255] = (if tr { bj } else { ai }).to_u8();
+                             k = k + 1;
+                             let sr: u64 = if tr { 1u64 } else { 0u64 };
+@@ -806,60 +743,67 @@ priv fn sort_stack_direct_u8<T, O: SortOrder<T>>(mut xs: [T], ord: O) {
+     if from_a { apply_perm_u8_by<T>(mut xs, mut a, n) } else { apply_perm_u8_by<T>(mut xs, mut b, n) }
+ }
+
+-/// Zero-allocation stable sort for `n <= 256` on stack `u8` index planes; `xs` is untouched if `cmp` fails.
++/// Stably sorts the places `0..n` (`2 <= n <= 256`) by what `at` says of the items there, into `a` and without allocating.
++/// `a` says nothing when the items already run one way. Runs of eight come from counting how many items each one follows,
++/// a register of eight counters and no branch that waits on a comparison; then they are merged from below.
+ @overflow(wrap)
+-priv fn sort_by_stack<T, O: SortOrder<T>>(mut xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) fails E {
+-    let n: u64 = xs.len;
+-    if n < 2 { return };
+-    if SortOrder.is_direct(ord) && n <= SORT_ORD_INSERT_MAX {
+-        slice_insertion_sort_by<T, O>(mut xs, 0, n, ord, cmp)?;
+-        return
+-    };
+-    if finish_trivial_by<T, O>(mut xs, ord, cmp)? { return };
+-    if SortOrder.is_direct(ord) && std.mem.size_of<T>() <= 16 {
+-        sort_stack_direct_u8<T, O>(mut xs, ord);
+-        return
+-    };
+-    let a: [u8; 256] = [0u8; 256]; let b: [u8; 256] = [0u8; 256];
+-    let run: u64 = n;
+-    while run > SORT_STACK_RUN { run = (run + 1) >> 1 };
+-    let check_mid: bool = if n == 256 && run == 16 {
+-        sort_runs_u8_256<T, O>(mut a, xs, ord, cmp)?
+-    } else {
+-        sort_runs_u8_small<T, O>(mut a, n, run, xs, ord, cmp)?
++priv fn sort_places_u8(mut a: [u8; 256], n: u64, at: |u64, u64| -> Ordering fails E) -> PlaceRun fails E {
++    let found: PlaceRun = place_run(n, at)?;
++    if !(found is PlaceRun.Moved) { return found };
++    let lo0: u64 = 0;
++    while lo0 < n {
++        let len: u64 = if lo0 + 8 < n { 8 } else { n - lo0 };
++        let ranks: u64 = 0x0706050403020100u64;
++        let p: u64 = 0;
++        while p < len {
++            let rank: u64 = (ranks >> ((p << 3) & 63)) & 7;
++            let q: u64 = p + 1;
++            while q < len {
++                let after: u64 = if at(lo0 + p, lo0 + q)? is Ordering.Greater { 1u64 } else { 0u64 };
++                rank = rank + after;
++                ranks = ranks - (after << ((q << 3) & 63));
++                q = q + 1
++            };
++            a[(lo0 + rank) & 255] = (lo0 + p).to_u8();
++            p = p + 1
++        };
++        lo0 = lo0 + 8
+     };
+-    let from_a: bool = true; let size: u64 = run;
++    if n <= 8 { return PlaceRun.Moved };
++    let b: [u8; 256] = [0u8; 256];
++    let from_a: bool = true; let size: u64 = 8;
+     while size < n {
+         let step: u64 = size << 1; let lo: u64 = 0;
+         while lo < n {
+             let mid: u64 = if lo + size < n { lo + size } else { n };
+             let hi: u64 = if lo + step < n { lo + step } else { n };
+             if from_a {
+-                if mid <= lo || mid >= hi || (check_mid && !(order_cmp<T, O>(ord, xs[a[(mid - 1) & 255].to_u64()], xs[a[mid & 255].to_u64()], cmp)? is Ordering.Greater)) {
++                if mid >= hi || !(at(a[(mid - 1) & 255].to_u64(), a[mid & 255].to_u64())? is Ordering.Greater) {
+                     for p in lo..hi { b[p & 255] = a[p & 255] }
+                 } else {
+-                    merge_u8_by<T, O>(a, mut b, lo, mid, hi, xs, ord, cmp)?
++                    merge_u8_by(a, mut b, lo, mid, hi, at)?
+                 }
+             } else {
+-                if mid <= lo || mid >= hi || (check_mid && !(order_cmp<T, O>(ord, xs[b[(mid - 1) & 255].to_u64()], xs[b[mid & 255].to_u64()], cmp)? is Ordering.Greater)) {
++                if mid >= hi || !(at(b[(mid - 1) & 255].to_u64(), b[mid & 255].to_u64())? is Ordering.Greater) {
+                     for p in lo..hi { a[p & 255] = b[p & 255] }
+                 } else {
+-                    merge_u8_by<T, O>(b, mut a, lo, mid, hi, xs, ord, cmp)?
++                    merge_u8_by(b, mut a, lo, mid, hi, at)?
+                 }
+             };
+             lo = lo + step
+         };
+         from_a = !from_a; size = step
+     };
+-    if from_a { apply_perm_u8_by<T>(mut xs, mut a, n) } else { apply_perm_u8_by<T>(mut xs, mut b, n) }
++    if !from_a { a = b };
++    PlaceRun.Moved
+ }
+
+ /// Branchless binary-insertion-sorts initial index run `lo..hi` directly into `w[lo..hi]` (no
+ /// separate identity-fill pass), keeping equal items in order. Returns tail-hit plus tie count so
+-/// `sort_indexed_core` detects both nearly sorted and heavy-duplicate inputs.
++/// [[sort_places_u32]] detects both nearly sorted and heavy-duplicate inputs.
+ @overflow(wrap)
+-priv fn insertion_sort_idx<T, O: SortOrder<T>>(mut w: [u32], lo: u64, hi: u64, xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) -> u64 fails E {
+-    if hi > w.len || hi > xs.len || lo >= hi { return 0 };
++priv fn insertion_sort_idx(mut w: [u32], lo: u64, hi: u64, at: |u64, u64| -> Ordering fails E) -> u64 fails E {
++    if hi > w.len || lo >= hi { return 0 };
+     w[lo] = lo.to_u32();
+     let hits: u64 = 0;
+     let prev_ok: bool = true;
+@@ -867,7 +811,7 @@ priv fn insertion_sort_idx<T, O: SortOrder<T>>(mut w: [u32], lo: u64, hi: u64, x
+     while i < hi {
+         let r: u64 = i;
+         if prev_ok {
+-            if !(order_cmp<T, O>(ord, xs[i], xs[w[i - 1].to_u64()], cmp)? is Ordering.Less) {
++            if !(at(i, w[i - 1].to_u64())? is Ordering.Less) {
+                 w[i] = i.to_u32();
+                 hits = hits + 1;
+                 i = i + 1;
+@@ -881,7 +825,7 @@ priv fn insertion_sort_idx<T, O: SortOrder<T>>(mut w: [u32], lo: u64, hi: u64, x
+         while size > 0 {
+             let half: u64 = size >> 1;
+             let m: u64 = base + half;
+-            let o: Ordering = order_cmp<T, O>(ord, xs[i], xs[w[m].to_u64()], cmp)?;
++            let o: Ordering = at(i, w[m].to_u64())?;
+             hits = hits + (if o is Ordering.Equal { 1u64 } else { 0u64 });
+             let go: u64 = if o is Ordering.Less { 0u64 } else { 1u64 };
+             let mask: u64 = 0u64 - go;
+@@ -910,13 +854,13 @@ priv fn insertion_sort_idx<T, O: SortOrder<T>>(mut w: [u32], lo: u64, hi: u64, x
+ /// `predictable` indicates ordered or duplicate-heavy runs, and bidirectional branchless merge
+ /// on random distinct runs to halve branch mispredictions.
+ @overflow(wrap)
+-priv fn merge_idx<T, O: SortOrder<T>>(mut w: [u32], src_at: u64, dst_at: u64, lo: u64, mid: u64, hi: u64, predictable: bool, xs: [T], ord: O, cmp: |T, T| -> Ordering fails E) fails E {
++priv fn merge_idx(mut w: [u32], src_at: u64, dst_at: u64, lo: u64, mid: u64, hi: u64, predictable: bool, at: |u64, u64| -> Ordering fails E) fails E {
+     if lo >= hi || hi > w.len || src_at > w.len - hi || dst_at > w.len - hi { return };
+     let sb: u64 = src_at + lo;
+     let se: u64 = src_at + hi;
+     let db: u64 = dst_at + lo;
+     let de: u64 = dst_at + hi;
+-    if mid <= lo || mid >= hi || (predictable && !(order_cmp<T, O>(ord, xs[w[src_at + mid - 1].to_u64()], xs[w[src_at + mid].to_u64()], cmp)? is Ordering.Greater)) {
++    if mid <= lo || mid >= hi || (predictable && !(at(w[src_at + mid - 1].to_u64(), w[src_at + mid].to_u64())? is Ordering.Greater)) {
+         let p: u64 = sb;
+         let q: u64 = db;
+         while p < se { w[q] = w[p]; p = p + 1; q = q + 1 };
+@@ -932,7 +876,7 @@ priv fn merge_idx<T, O: SortOrder<T>>(mut w: [u32], src_at: u64, dst_at: u64, lo
+         let au: u64 = ai.to_u64();
+         let bu: u64 = bj.to_u64();
+         loop {
+-            if order_cmp<T, O>(ord, xs[au], xs[bu], cmp)? is Ordering.Greater {
++            if at(au, bu)? is Ordering.Greater {
+                 w[k] = bj;
+                 k = k + 1;
+                 j = j + 1;
+@@ -955,46 +899,27 @@ priv fn merge_idx<T, O: SortOrder<T>>(mut w: [u32], src_at: u64, dst_at: u64, lo
+     let il: u64 = sm - 1;
+     let jr: u64 = se - 1;
+     let kr: u64 = de - 1;
+-    if SortOrder.is_direct(ord) {
+-        while i < il && j < jr {
+-            let ai: u64 = w[i].to_u64(); let bj: u64 = w[j].to_u64();
+-            let sr: u64 = if SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater { 1u64 } else { 0u64 };
+-            w[k] = (if sr != 0 { bj } else { ai }).to_u32();
+-            j += sr; i += sr ^ 1u64; k += 1;
+-            let ail: u64 = w[il].to_u64(); let bjr: u64 = w[jr].to_u64();
+-            let sl: u64 = if SortOrder.cmp_ord(ord, xs[ail], xs[bjr]) is Ordering.Greater { 1u64 } else { 0u64 };
+-            w[kr] = (if sl != 0 { ail } else { bjr }).to_u32();
+-            il -= sl; jr -= sl ^ 1u64; kr -= 1;
+-        };
+-        while i <= il && j <= jr {
+-            let ai: u64 = w[i].to_u64(); let bj: u64 = w[j].to_u64();
+-            let sr: u64 = if SortOrder.cmp_ord(ord, xs[ai], xs[bj]) is Ordering.Greater { 1u64 } else { 0u64 };
+-            w[k] = (if sr != 0 { bj } else { ai }).to_u32();
+-            j += sr; i += sr ^ 1u64; k += 1;
+-        }
+-    } else {
+-        while i < il && j < jr {
+-            let ai: u64 = w[i].to_u64();
+-            let bj: u64 = w[j].to_u64();
+-            let take_r: bool = cmp(xs[ai], xs[bj])? is Ordering.Greater;
+-            w[k] = (if take_r { bj } else { ai }).to_u32();
+-            let sr: u64 = if take_r { 1u64 } else { 0u64 };
+-            j = j + sr; i = i + (sr ^ 1u64); k = k + 1;
+-            let ail: u64 = w[il].to_u64();
+-            let bjr: u64 = w[jr].to_u64();
+-            let take_l: bool = cmp(xs[ail], xs[bjr])? is Ordering.Greater;
+-            w[kr] = (if take_l { ail } else { bjr }).to_u32();
+-            let sl: u64 = if take_l { 1u64 } else { 0u64 };
+-            il = il - sl; jr = jr - (sl ^ 1u64); kr = kr - 1;
+-        };
+-        while i <= il && j <= jr {
+-            let ai: u64 = w[i].to_u64();
+-            let bj: u64 = w[j].to_u64();
+-            let take_r: bool = cmp(xs[ai], xs[bj])? is Ordering.Greater;
+-            w[k] = (if take_r { bj } else { ai }).to_u32();
+-            let sr: u64 = if take_r { 1u64 } else { 0u64 };
+-            j = j + sr; i = i + (sr ^ 1u64); k = k + 1;
+-        }
++    while i < il && j < jr {
++        let ai: u64 = w[i].to_u64();
++        let bj: u64 = w[j].to_u64();
++        let take_r: bool = at(ai, bj)? is Ordering.Greater;
++        w[k] = (if take_r { bj } else { ai }).to_u32();
++        let sr: u64 = if take_r { 1u64 } else { 0u64 };
++        j = j + sr; i = i + (sr ^ 1u64); k = k + 1;
++        let ail: u64 = w[il].to_u64();
++        let bjr: u64 = w[jr].to_u64();
++        let take_l: bool = at(ail, bjr)? is Ordering.Greater;
++        w[kr] = (if take_l { ail } else { bjr }).to_u32();
++        let sl: u64 = if take_l { 1u64 } else { 0u64 };
++        il = il - sl; jr = jr - (sl ^ 1u64); kr = kr - 1;
++    };
++    while i <= il && j <= jr {
++        let ai: u64 = w[i].to_u64();
++        let bj: u64 = w[j].to_u64();
++        let take_r: bool = at(ai, bj)? is Ordering.Greater;
++        w[k] = (if take_r { bj } else { ai }).to_u32();
++        let sr: u64 = if take_r { 1u64 } else { 0u64 };
++        j = j + sr; i = i + (sr ^ 1u64); k = k + 1;
+     };
+     while i <= il && k <= kr {
+         w[k] = w[i];
+@@ -3585,9 +3510,7 @@ priv fn stable_radix_run<T: RadixWord + std.Copy + std.Ord>(mut xs: [T]) {
+     let n: u64 = xs.len;
+     if n < 2u64 { return };
+     if n >= 256u64 && n <= std.u32.MAX_U64 {
+-        if finish_trivial_by<T, UseOrd<T>>(mut xs, UseOrd<T> {}, |_a: T, _b: T| -> Ordering { Ordering.Equal }) {
+-            return
+-        };
++        if finish_run_ord<T>(mut xs) { return };
+         let scratch: buf<T> = std.buf.filled<T>(n, RadixWord.zero_word());
+         let sc: [T] = scratch.slice_mut(0, n);
+         if std.mem.size_of<T>() == 4u64 {
+@@ -3596,7 +3519,7 @@ priv fn stable_radix_run<T: RadixWord + std.Copy + std.Ord>(mut xs: [T]) {
+             radix_lsd8_run_u32<T, UseStableRadix<T>>(mut xs, mut sc, n, UseStableRadix<T> {})
+         }
+     } else {
+-        sort_core<T, UseOrd<T>>(mut xs, UseOrd<T> {}, |_a: T, _b: T| -> Ordering { Ordering.Equal })
++        std.slice.sort<T>(mut xs)
+     }
+ }
+
+diff --git a/std/sort.blood b/std/sort.blood
+index c73ef546..704b5677 100644
+--- a/std/sort.blood
++++ b/std/sort.blood
+@@ -22,24 +22,6 @@ impl<K: std.Ord> std.Ord for KeyIdx32<K> {
+     @inline fn unordered(v: Self) -> bool { std.Ord.unordered(v.key) }
+ }
+
+-/// Key paired with its original `u64` slot index for slices longer than `std.u32.MAX`.
+-@derive(Copy)
+-priv struct KeyIdx64<K> { key: K, idx: u64 }
+-
+-impl<K: std.Eq> std.Eq for KeyIdx64<K> {
+-    @inline fn eq(a: Self, b: Self) -> bool { std.Eq.eq(a.key, b.key) && a.idx == b.idx }
+-}
+-
+-impl<K: std.Ord> std.Ord for KeyIdx64<K> {
+-    @inline fn cmp(a: Self, b: Self) -> Ordering {
+-        match std.Ord.cmp(a.key, b.key) {
+-            Ordering.Equal => if a.idx < b.idx { Ordering.Less } else if a.idx > b.idx { Ordering.Greater } else { Ordering.Equal },
+-            ord => ord,
+-        }
+-    }
+-    @inline fn unordered(v: Self) -> bool { std.Ord.unordered(v.key) }
+-}
+-
+ /// Branchless strict-weak comparison `(a.key, a.idx) < (b.key, b.idx)` returning `1` or `0`.
+ @inline priv fn pair_lt32<K: std.Ord>(a: KeyIdx32<K>, b: KeyIdx32<K>) -> u64 {
+     let o: Ordering = std.Ord.cmp(a.key, b.key)
+@@ -192,26 +174,6 @@ priv fn permute_key_idx32<T, K: std.Ord>(mut xs: [T], mut pairs: Vec<KeyIdx32<K>
+     apply_perm_idx32<T, K>(mut xs, mut ps)
+ }
+
+-/// Cold `u64`-indexed fallback for slices longer than `std.u32.MAX`.
+-@cold @overflow(wrap)
+-priv fn sort_by_key_idx64<T, K: std.Ord>(mut xs: [T], key: |T| -> K from { key } fails E) fails E {
+-    let n: u64 = xs.len; let pairs: Vec<KeyIdx64<K>> = Vec.with_capacity<KeyIdx64<K>>(n); let sorted: bool = true
+-    for i in 0..n {
+-        let k: K = key(xs[i])?; pairs.push(KeyIdx64<K> { key: move k, idx: i })
+-        if sorted && i > 0 && std.Ord.cmp(pairs[i].key, pairs[i - 1].key) is Ordering.Less { sorted = false }
+-    }
+-    if sorted { return }
+-    pairs.sort_unstable()
+-    let ps: [KeyIdx64<K>] = std.buf.slice_mut<KeyIdx64<K>>(mut pairs.items, 0, n)
+-    for i in 0..n {
+-        let cur: u64 = i; let next: u64 = ps[cur].idx
+-        if next != i {
+-            while next != i { slice_swap_raw<T>(xs, cur, next); ps[cur].idx = cur; cur = next; next = ps[cur].idx }
+-            ps[cur].idx = cur
+-        }
+-    }
+-}
+-
+ @inline priv fn sort_type_id_lo<T: ?Discard>() -> u64 = @intrinsic("type_id_lo");
+ @inline priv fn sort_type_id_hi<T: ?Discard>() -> u64 = @intrinsic("type_id_hi");
+ @inline priv fn sort_slice_ptr<T: ?Discard>(s: [T]) -> u64 = @intrinsic("rt_slice_ptr");
+@@ -713,7 +675,8 @@ pub fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: |T| -> K from { key
+         if sorted { return }
+         permute_key_idx32<T, K>(mut xs, mut pairs)
+     } else {
+-        sort_by_key_idx64<T, K>(mut xs, key)?
++        // Over four billion items: the key is asked for at each comparison, so that no program holds a second sort for a list that nobody has.
++        std.slice.sort_indexed_by<T>(mut xs, |a: T, b: T| -> Ordering { std.Ord.cmp(key(a)?, key(b)?) })?
+     }
+ }
+
+--
+2.52.0.windows.1

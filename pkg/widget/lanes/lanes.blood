@@ -1,0 +1,146 @@
+/// Lanes along an axis of dates: each shows what something was from one hour to another, as a colour. This file has what lanes
+/// are made of, when they are refused, and which places of a body can be pointed at.
+namespace widget.lanes
+
+/// What stands in a lane for a while: a figure on the scale, a category, or shares of several categories.
+@derive(Eq)
+pub enum Tile { Level(value.Value<value.number.Fixed>), Category(str), Parts(Vec<(str, value.Value<value.number.Fixed>)>) }
+/// `end`: its last hour, or nothing while it goes on.
+@derive(Eq)
+pub struct Run { pub start: i32, pub end: Option<i32>, pub tile: Tile }
+/// Two sides against each other for a while, below a lane that is opened.
+@derive(Eq)
+pub struct Score { pub start: i32, pub end: Option<i32>, pub friendly: value.Value<value.number.Fixed>, pub enemy: value.Value<value.number.Fixed> }
+/// `is_section`: it is only a heading over the lanes below it. Runs and scores are in the order they start.
+@derive(Eq)
+pub struct Lane { pub key: value.RowKey, pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None, pub is_section: bool = false, pub runs: Vec<Run> = [], pub scores: Vec<Score> = [] }
+/// Hours that the recording does not hold, both included.
+@derive(Copy, Eq)
+pub struct Gap { pub first: i32, pub last: i32 }
+/// All that is said of lanes besides themselves. `start` and `end`: the first and the last hour of the axis. `ends`: words for
+/// the ends of the scale. `scores`: what is counted on both sides below an opened lane. `ships`: of each side at this hour.
+@derive(Eq)
+pub struct Spec {
+    pub scale: widget.heat.Scale
+    pub categories: Vec<widget.heat.Category> = []
+    pub start: i32
+    pub end: i32
+    pub gaps: Vec<Gap> = []
+    pub empty: Option<value.body.Empty> = .None
+    pub legend: widget.core.LegendAt = .Top
+    pub ends: Option<(str, str)> = .None
+    pub drill: Option<widget.core.Drillable> = .None
+    pub hidden: Vec<str> = []
+    pub scores: Option<str> = .None
+    pub ships: Option<(value.Value<value.number.Fixed>, value.Value<value.number.Fixed>)> = .None
+}
+/// Lanes as they are at an hour: nothing in them is later.
+@derive(Eq)
+pub struct Lanes { pub hour: i32, pub spec: Spec, pub lanes: Vec<Lane> }
+
+pub const NO_NAME: str = "This recording does not hold this name."
+pub const WINDOW: str = "the displayed hour lies outside the lanes' time window, or the window is reversed"
+pub const GAPS: str = "the recording gaps are not held once each, in order, inside the window"
+pub const DUPLICATE_KEY: str = "two lanes share one key"
+pub const HEADING: str = "a heading holds runs or scores"
+pub const RUN_SPAN: str = "a run starts before the window, after the displayed hour, or ends before it starts or after the displayed hour"
+pub const OVERLAP: str = "a run starts before the lane's previous run has ended"
+pub const UNKNOWN_CATEGORY: str = "a tile names a category the view does not declare"
+pub const PARTS_OVER: str = "a tile's parts are negative, repeated, or add up to more than the whole"
+pub const UNSCORED: str = "a score names no unit, or the lanes hold scores without one"
+
+pub fn Lanes.check(own: Lanes) fails { widget.heat.Refused } {
+    let spec = own.spec
+    spec.scale.check()?
+    widget.heat.check_categories(spec.categories)?
+    if spec.start > spec.end || own.hour < spec.start || own.hour > spec.end { fail widget.heat.Refused { why: WINDOW.clone() } }
+    for i in 0..spec.gaps.len() {
+        let gap = spec.gaps[i]
+        if gap.first > gap.last || gap.first < spec.start || gap.last > spec.end || i > 0 && spec.gaps[i - 1].last >= gap.first { fail widget.heat.Refused { why: GAPS.clone() } }
+    }
+    if spec.scores is .Some(unit) { if widget.heat.is_blank(unit) { fail widget.heat.Refused { why: UNSCORED.clone() } } }
+    let keys: Set<str> = Set.new()
+    for lane in own.lanes {
+        let row: Option<str> = .Some(lane.key.text.clone())
+        if !keys.insert(lane.key.text.clone()) { fail widget.heat.Refused { why: DUPLICATE_KEY.clone(), row } }
+        if lane.is_section && !(lane.runs.is_empty() && lane.scores.is_empty()) { fail widget.heat.Refused { why: HEADING.clone(), row } }
+        if spec.scores is .None && !lane.scores.is_empty() { fail widget.heat.Refused { why: UNSCORED.clone(), row } }
+        let before: Option<(i32, Option<i32>)> = .None
+        for run in lane.runs {
+            if span_fault(own, run.start, run.end, before) is .Some(why) { fail widget.heat.Refused { why, row } }
+            if tile_fault(spec, run.tile) is .Some(why) { fail widget.heat.Refused { why, row } }
+            before = .Some((run.start, run.end))
+        }
+        before = .None
+        for score in lane.scores {
+            if span_fault(own, score.start, score.end, before) is .Some(why) { fail widget.heat.Refused { why, row } }
+            before = .Some((score.start, score.end))
+        }
+    }
+}
+priv fn span_fault(own: Lanes, start: i32, end: Option<i32>, before: Option<(i32, Option<i32>)>) -> Option<str> {
+    let is_after = if end is .Some(last) { last < start || last > own.hour } else { false }
+    if start < own.spec.start || start > own.hour || is_after { return .Some(RUN_SPAN.clone()) }
+    let .Some(last) = before else { return .None }
+    if last.1 is .Some(ended) { if ended < start { return .None } }
+    .Some(OVERLAP.clone())
+}
+priv fn tile_fault(spec: Spec, tile: Tile) -> Option<str> {
+    match tile {
+        .Level(figure) => spec.scale.refusal(figure)
+        .Category(key) => if widget.heat.category_named(spec.categories, key) is .Some(_) { .None } else { .Some(UNKNOWN_CATEGORY.clone()) }
+        .Parts(parts) => {
+            let sum = value.number.Fixed.ZERO
+            for i in 0..parts.len() {
+                if widget.heat.category_named(spec.categories, parts[i].0) is .None { return .Some(UNKNOWN_CATEGORY.clone()) }
+                for k in 0..i { if parts[k].0 == parts[i].0 { return .Some(PARTS_OVER.clone()) } }
+                let .Some(x) = parts[i].1.figure() else { continue }
+                if x.is_negative() { return .Some(PARTS_OVER.clone()) }
+                sum = sum.checked_add(x) catch { std.Overflow {} => return .Some(PARTS_OVER.clone()) }
+            }
+            if sum > value.number.Fixed.integer(1) { .Some(PARTS_OVER.clone()) } else { .None }
+        }
+    }
+}
+pub fn Lanes.is_opened(own: Lanes) -> bool { if own.spec.drill is .Some(drill) { !drill.trail.is_empty() } else { false } }
+pub fn Lanes.position(own: Lanes, key: str) -> Option<u64> { own.lanes.find_index({ lane => lane.key.text == key }) }
+
+/// A place that can be pointed at. `Hole`: a stretch of a lane without a run, named by its first hour.
+@derive(Eq)
+pub enum Target { Lane(str), Readout(str), Run(str, i32), Hole(str, i32), Remove(str), Legend(str) }
+pub fn Target.key(target: Target) -> draw.marks.Key {
+    let digest = widget.family.place_digest(match target { .Lane(_) => 0, .Readout(_) => 1, .Run(_, _) => 2, .Hole(_, _) => 3, .Remove(_) => 4, .Legend(_) => 5 })
+    match target {
+        .Lane(own) | .Readout(own) | .Remove(own) | .Legend(own) => digest.text(own)
+        .Run(own, start) | .Hole(own, start) => { digest.text(own); digest.u32(start.to_u32()) }
+    }
+    widget.family.finish_place(digest)
+}
+pub fn Target.lane(target: Target) -> Option<str> { match target { .Lane(own) | .Readout(own) | .Remove(own) => .Some(own.clone()), .Run(own, _) | .Hole(own, _) => .Some(own.clone()), .Legend(_) => .None } }
+
+/// A lane that is held with the mouse. `grab`: how far below its top.
+@derive(Eq)
+pub struct Drag { pub lane: str, pub from: draw.marks.Point, pub at: draw.marks.Point, pub grab: f32, pub is_moved: bool }
+/// What somebody does with lanes. Whoever keeps the widget keeps it beside it. `at`: where the pointer is. `order`: the lanes in
+/// an order of their own, until the option of the widget says it.
+@derive(Eq, Default)
+pub struct State { pub at: Option<draw.marks.Point> = .None, pub drag: Option<Drag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, priv revision: u64 = 0 }
+pub fn State.new() -> State { State {} }
+/// The lanes of this hour. `next`: those of the next one, if there is one; a list, because looking into an `Option` copies all
+/// that is in it. `stamp`: another one for other lanes.
+pub struct Given { pub now: Lanes, pub next: Vec<Lanes> = [], pub stamp: draw.marks.Stamp }
+/// For `WidgetGiven.data`: another one as soon as anything looks different. It has the sizes in it, so that nothing is looked up
+/// beyond its end should a stamp stand for other data.
+pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp { draw.marks.Stamp.of((given.stamp.bits, state.revision, given.now.lanes.len(), given.next.len())) }
+/// Forgets an order that is not one of these lanes any more, or that is their own. Whoever keeps the widget calls it with the
+/// data of every build.
+pub fn State.follow(mut state: State, own: Lanes) {
+    let .Some(keys) = state.order else { return }
+    let is_held = keys.len() == own.lanes.len()
+    let is_other = false
+    for i in 0..keys.len() {
+        if own.position(keys[i]) is .None { is_held = false }
+        if is_held { if keys[i] != own.lanes[i].key.text { is_other = true } }
+    }
+    if !is_held || !is_other { state.order = .None }
+}

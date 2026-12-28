@@ -1,0 +1,143 @@
+Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
+commit     0602584c70 on blood/Z8 (joined branch with W4 merged in): check, lint, tests, answers, the self-test with the card on the RTX 5090.
+           After it only words changed. The pairs are those of c47aa843b7: since then blood/pkg/pace and blood/apps/parity/Z8 are the same to
+           the letter, and in perf/ only the judging of rows called _p50 without a goal at the 95th percentile has changed. No pair is of such a row
+           The rows marked "before" and the free machine were timed with older programs (ours22 and rust22 of the third repair, those of
+           e3754e4fee) and not again: nothing they use has changed. Their raw files are of the form before and `judge` refuses them now
+reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py. Every operation calls the app's own code: its reader, its PNG
+           library, its allocator, wgpu. Only the loop around the drag (oracle/src/drag.rs) imitates the app's: ask a helper, wait for it
+           a millisecond, show what is there
+compiler   the pin of blood/toolchain/pin.toml. The self-test and the answers are those of programs built as --final builds them, which comes
+           with P1: FRESH=1 python tools/blood.py build z8.main --lto thin. The pairs were timed with FRESH=1 alone: they prove the method,
+           those of P1 and P2 say how fast the foundations are. Our patched compiler accepted the unit and ran its tests at c47aa843b7
+reader     four independent ones (twelve findings, nine, seven, six). All are answered. The changed lines of the last two rounds are unread
+
+JUDGING
+python perf/pace.py prove
+    339 checks: the harness counts right
+    Each made-up run breaks one rule or one condition of a row, or leaves it open, and that one and no other has to be named; `run`,
+    `chain` and `judge` are called as a user calls them, on made-up programs; 1,000 made-up runs hold the true ratio in 95.3 percent
+Rows called _p50 are judged by the median of their inputs, because their baseline is the median (lead, 25 December). Three runs each by the
+commands, with the verdict of `judge` and what the mean of the same rounds says
+    map_pan_cold_p50, Rust 5 ms seven times and 300 once, Blood 3 each time                              NOT met, by the mean MET
+    dashboard_seek_warm_p50, nearly free at one input of three, 1.1 times the goal at the others (*)     NOT met, by the mean MET
+    dashboard_storm_seek_near_p50, nearly free at 42 inputs of 125, 1.1 times the goal at the others (*) NOT met, by the mean MET
+    map_pan_warm_p50, Blood 0.6 ms seven times and 15 once, Rust 15 seven times and 45 once              MET, by the mean NOT met
+    dashboard_seek_warm_p50, a quarter of the goal at two inputs of three, five times the goal at one    MET, by the mean NOT met
+    dashboard_storm_seek_near_p50, a quarter of the goal at 84 inputs of 125, five times at the others   MET, by the mean NOT met
+    (*) in the run with the cache emptied, half of that in the others
+    dashboard_play_frame_p50, Rust ten times slower in a quarter of its frames, each time in others: 0.200 of Rust, as by its baseline; the
+    median of each input's own mean would say 0.062
+The fourth reader's cases, his own scripts at c47aa843b7 (z8-review4/holes4.py and holes4b.py, on Boat), before and now
+    dashboard_storm_change (goal 6.378 ms), the last 60 changes of 300 at 60 ms      MET at 2.995 ms, now NOT met at 15.400, the mean of all
+    the same, the first 60 at 40 ms                                                  MET at 2.927, now NOT met at 11.003
+    map_storm_change (goal 7.918), the first 40 of 200 at 60 ms                      MET at 3.689, now NOT met at 15.838
+    dashboard_drag_settle (goal 11.928), three sweeps of 1.2 ms and one of 16        MET at 5.280, now NOT met at 17.156, the slowest
+    map_drag_settle (goal 201.999), three sweeps of 20 ms and one of 300             MET at 99.014, now NOT met at 330.011
+    map_seek_warm_p50 (goal 7.029), a wait 2.2 ms longer than its helper worked and  MET with "all that passed" 6.200, now open with 8.399
+    the card 2.2 ms behind the clock: 8.4 ms pass
+    100 or 0.4 ms added to an opening of 14 or 150 ms or a frame of 0.7, and nothing "found", now NOT found, and the run counts for nothing
+    or half of it is read back
+    a told wait 200 ms longer in all starts but one of each run                      MET without a word, now MET and "200.000 ms at the median"
+  The third reader's: the first opening of each start 4 s, and the sixth jump of 60 ms, are NOT met as before
+
+KNOWN WORK
+python perf/pace.py prove --card --program COMMAND, on this computer with others at work (99 to 100 percent busy at c47aa843b7, not measured since)
+    the program of the final tree, Blood, RTX 5090: "418 checks: the harness counts right"
+    the program of the final tree, Rust, RTX 5090: "418 checks: the harness counts right"
+    one unit of own work, a helper's two and another's one, and one on the card behind the clock: the chain 4 units, with what the wait took
+    longer 5, which is what passes; one unit and a wait for one on the card: 2 and 2
+    a lock that a helper holds for 38 us is found in 58 to 60 of 60 rounds; 20 rounds of 23 ms of plain work, interrupted 3 to 56 times
+    each by others, count as no wait at all; one unit of work while a helper does three that nobody waits for reads as one
+On the free machine under Wine 9 eight bounds (Blood) and seven (Rust) of 336 are missed: nanoseconds, not cycles, and handing work to a thread is itself a wait there
+
+COST of the harness itself, thread time at the median and at the 95th, 2,001 times each, 18 threads (z8-work/edit3/cost.c), before in brackets
+    while nobody times (this stays in the app): hand, wait and mark 0.1 and 0.1 us (0.20 and 0.20); aside, begin and end 0.5 and 0.7 (0.4 and 0.5)
+    while a turn is timed: hand, wait and mark 45.0 and 48.5 (39.9 and 44.1), between the stages and in none of them; a mark without a wait
+    7.7 and 12.5 (7.1 and 8.6); an empty round reads 0.3 us
+    Rust has nothing to compare with: measure.rs takes Instant::now at both ends of a turn. It keeps nothing that ours leaves out
+
+PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust [95 percent interval]; control Rust to Rust
+  timed for this record, each run once
+    a PNG of a window, 0.9 MB, chain             1.889 [1.879, 1.900]   control 0.998 [0.995, 1.001]   96 pairs, counted
+        added: 1.092 ms read as 1.084 ms [1.040 ms, 1.129 ms]; 2.056 ms read as 2.121 ms [2.026 ms, 2.216 ms]
+  held against a row, by operations that stand in for it: every one stays open, because its number is not the row's and nobody tells of
+  the card. What it showed is named beside it. In none of the 2,184 rounds of Blood in the five runs that count did the
+  thread wait for more than 20 us without saying so
+    recording_first_open, the opening with an hour of the far columns, with the options for T4 (--rust-count 1 --starts 5 --pairs 1
+    --count 20), three runs, the second with the cache emptied: 18.0, 18.6 and 17.3 ms at the 95th, goal 1,000; of 100 ms added 102.4,
+    103.4 and 102.8 read back; memory beside Rust's fails, 3.6 to 3.7 times private and 3.6 committed, at most 1.7 and 2.0
+    map_drag_cold_p50, a frame that reads 346 near columns of an hour of Spain from the file, three runs of 12 starts, the second with
+    the cache emptied: 19.9, 21.2 and 19.2 ms at the 95th, goal 4. The second counts for nothing: of 1.920 ms added 2.039 [1.762, 2.317]
+    were read back, and the upper end may be 2.304. The rule is the one of before, 12 starts are too few for that run
+    Rust showed the exact hour in 57, 31 and 60 percent of its frames
+  The control is within 3 percent in one of these six. These rows are judged by Blood's length alone
+  WHAT IS LEFT OUT of told waits, as the verdicts print it now: in the drag 1.3 ms at the median and 55 and 41 ms in half of the starts at
+  the worst place, in the opening 8.7 and 88.8. Looked into (z8-work/leftout.py): 21 and 23 percent of Blood's drag frames and 1 percent
+  of Rust's waited more than 20 ms longer than their helpers worked, with the cache emptied 19 and 13. Most likely it is the full computer:
+  on the free machine, with the programs of before, 95 of 100 such frames passed in 32.6 to 35.7 ms and half of them in 28.0 to 29.9.
+  Blood spreads a frame over eight helpers and waits for the last, so it is held up as soon as one of them loses the processor
+  before, counted
+    a small PNG, 436x24, thread                  1.771 [1.752, 1.790]   control 0.997 [0.988, 1.006]   600 pairs
+        added: 10.00 us read as 10.79 us [10.11 us, 11.48 us]; 10.00 us read as 10.54 us [9.25 us, 11.84 us]
+    400 layers on the card, card                 1.000 [0.998, 1.001]   control 1.000 [0.998, 1.003]   144 pairs
+        added: 350.60 us read as 347.21 us [336.34 us, 358.08 us]; 350.72 us read as 345.40 us [339.38 us, 351.42 us]
+    12 columns of 6 tables at an hour, thread    6.420 [6.306, 6.535]   control 0.997 [0.988, 1.006]   400 pairs
+        added: 10.00 us read as 9.66 us [8.78 us, 10.55 us]; 122.93 us read as 123.47 us [118.02 us, 128.93 us]
+    the same with the cache emptied, thread      3.867 [3.783, 3.952]   control 0.997 [0.986, 1.007]   168 pairs
+        added: 22.59 us read as 22.78 us [18.58 us, 26.99 us]; 147.40 us read as 152.97 us [144.00 us, 161.94 us]
+    opening and an hour of Spain, chain          1.125 [1.093, 1.158]   control 0.993 [0.982, 1.005]   448 pairs
+        added: 1.138 ms read as 1.196 ms [1.089 ms, 1.303 ms]; 1.429 ms read as 1.577 ms [1.459 ms, 1.695 ms]
+In every pair of every run the answers were equal.
+
+FREE CORES
+perf/alone.py, one Boat machine of its own, 8 whole cores, held to four of them by the command itself, 0.2 percent busy.
+What passed, median and 95th in ms; in brackets the first turns after the start, median and slowest
+    opening Spain and the far columns: Rust 30.4, 51.8 (29.8, 80.0); Blood 33.0, 50.4 (33.6, 66.0), with the cache emptied 41.5, 85.6
+    (39.7, 123.9), again 61.6, 124.7 (63.9, 159.9)
+    a frame of the drag: Rust 1.07, 2.44 with another hour in 475 of 576 rounds; Blood 28.0, 32.6 (28.7, 36.2), with the cache emptied
+    28.5, 35.7 (29.7, 40.2), again 29.9, 35.6 (28.9, 36.1), always the exact one
+    even there the waits took longer than the longest helper worked, in the best of six starts by 2.5 ms in a frame of the drag and by
+    4.6 to 10.7 in an opening: the chain alone is too short, which is why Blood is held against its rows with that time as well
+
+ANSWERS
+476 of 476 equal on Boat with the programs of the final tree:
+    fixture8-none: 68 answers equal, 5 different ones, 60 without any
+    fixture8-mixed: 68 answers equal, 5 different ones, 0 without any
+    fixture8-twelve: 68 answers equal, 43 different ones, 0 without any
+    fixture8-far: 68 answers equal, 43 different ones, 0 without any
+    fixture8-near: 68 answers equal, 43 different ones, 0 without any
+    long8-far: 68 answers equal, 43 different ones, 0 without any
+    long8-near: 68 answers equal, 43 different ones, 0 without any
+every value and every standing of 99 and of 346 columns at 20 hours of fixture8 and long8, by opening, from kept sections and as frames
+of a drag; columns that no recording has, alone and among others; every pixel of two pictures
+
+WRONG VALUES
+for the rows of the median, all 13 found (z8-work/wrong_py9.py): the mean, the middle between two inputs, the median of each turn or of each
+input's own mean, Rust by its mean, all that passed by the mean, a goal at the 95th percentile taken for a median, a verdict without its reason
+for the lines of the repair before, all 18 found: 12 in perf/pace*.py and 2 in perf/operations.toml (z8-work/wrong_py8.py, on Boat), 4 in pace.c
+(z8-work/linux9/clocks9.py: an awaited send told as any other, any other as awaited, an awaited one missing in the card's time, or in ticks;
+the last was missed at first, and the self-test now reads that time back)
+from the repairs before, not run again: 223 of 224, of them 60 of 61 in the programs, 154 in perf/pace*.py and 9 in perf/operations.toml. Not
+found is number 63: the system is not asked once more behind the harness's own counting of threads. At worst that leaves a row open
+
+TESTS
+python tools/blood.py test pkg/pace, the first line at 0602584c70, the others at c47aa843b7, the folder being the same
+    test: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+    test patched: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+    test scrub: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+    test guard: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+check: ok with the pinned compiler, at c47aa843b7 with the patched one too. lint of the two folders: 0 findings
+
+NOT PROVED
+A row called _p50 does not see inputs or first turns that are slow, as long as they are fewer than half: its baseline doesn't either. The rows of
+the mean and of the 95th percentile see them where there are such, and in every row the first and the slowest round beside Rust's.
+None of the 59 operations was timed whole in Blood: the app does not exist yet. The Rust app has not been linked with pace.c (T4), so
+a row that is met has been seen on made-up runs only.
+A helper's work for later frames that the Rust app does not say to be aside makes Rust's chain too long. `run` prints how much of each
+chain others did in waits; nothing else notices it on a full computer.
+How much longer than their work the waits took is the best start of all runs of a row: a wait that is long in some starts only is taken
+for the neighbours', and the verdict prints how much that is and where. The free machine sees those in the time that passes, all but the ones for the card or its driver.
+That a send was awaited is the app's own word (`card_awaited`). Said of the send that the clock ended with, it hides that much of a wait.
+On a full Boat machine the clocks miss 7 to 10 of 74 bounds as they are, none about the card: only Windows' own word counts.
+catch_unwind: the harness's Rust original, measure.rs, has none.

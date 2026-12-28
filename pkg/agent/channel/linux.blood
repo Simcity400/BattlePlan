@@ -1,0 +1,260 @@
+namespace agent.channel
+
+@derive(Copy)
+@repr(C)
+priv struct PollFd { fd: i32, events: i16, revents: i16 }
+
+priv const POLLIN: i16 = 1
+priv const POLLOUT: i16 = 4
+priv const EFD_NONBLOCK: i32 = 0x800
+priv const EFD_CLOEXEC: i32 = 0x80000
+priv const MSG_DONTWAIT: i32 = 0x40
+priv const MSG_NOSIGNAL: i32 = 0x4000
+priv const LINUX_EINTR: i32 = 4
+priv const LINUX_EAGAIN: i32 = 11
+priv const LINUX_ETIMEDOUT: i32 = 110
+priv const LINUX_ECANCELED: i32 = 125
+
+pub shareable extern service Linux {
+    @target(os = "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    @target(os = "linux") fn eventfd(init: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd"
+    @target(os = "linux") fn poll(@ptr mut fds: [PollFd], nfds: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+    @target(os = "linux") fn send_raw(socket: i32, @ptr bytes: [u8], length: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
+    @target(os = "linux") fn write_fd(fd: i32, @ptr bytes: [u8], count: u64) -> i64 = "write"
+}
+
+priv fn new_linux_event() -> u64 needs { Linux } fails { Broken } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let fd = Linux.eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) catch { std.os.Errno { code } => fail refused(code) }
+    (fd + 1).to_u64()
+}
+priv fn set_linux_event(event: u64) needs { Linux } {
+    if !(std.os.target() is .Linux) || event == 0 { return }
+    let one: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Linux.write_fd((event - 1).to_i32(), one, 8)
+}
+priv fn close_linux_event(event: u64) needs { std.os.Libc } {
+    if !(std.os.target() is .Linux) || event == 0 { return }
+    std.os.close_quiet(std.os.from_raw((event - 1).to_i32()))
+}
+priv fn event_fd_of(event: Option<u64>) -> i32 {
+    if event is .Some(raw) && raw > 0 { (raw - 1).to_i32() } else { -1 }
+}
+
+priv fn refused(code: i32) -> Broken {
+    // `ECONNREFUSED`: the socket of a program that has gone still lies there, and nobody listens at it.
+    let kind: Kind = match code { 2 | 111 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
+    Broken { kind, code: code.to_u32(), why: "${(std.os.Errno { code }).message()} (os error $code)" }
+}
+/// The same for an error that the library has sorted.
+priv fn lost(error: std.sys.IoError) -> Broken {
+    refused(match error.kind { .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .BrokenPipe => std.os.EPIPE, .Invalid => std.os.EINVAL, .TimedOut => std.os.ETIMEDOUT, .WouldBlock => std.os.EAGAIN, .Other { code } => code, _ => std.os.EIO })
+}
+
+/// Immediate non-blocking poll of `socket` beside optional `stop_fd` and `evict_fd`.
+priv fn poll_once(socket: i32, events: i16, stop_fd: i32, evict_fd: i32, timeout_ms: i32) -> i32 needs { Linux } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { return 1 }
+    let fds: Vec<PollFd> = [PollFd { fd: socket, events, revents: 0 }]
+    if stop_fd >= 0 { fds.push(PollFd { fd: stop_fd, events: POLLIN, revents: 0 }) }
+    if evict_fd >= 0 { fds.push(PollFd { fd: evict_fd, events: POLLIN, revents: 0 }) }
+    let count = fds.len()
+    let ready = Linux.poll(mut fds, count, timeout_ms)?
+    if ready == 0 { fail std.os.Errno { code: LINUX_ETIMEDOUT } }
+    for i in 1..fds.len() { if fds[i].revents != 0 { fail std.os.Errno { code: LINUX_ECANCELED } } }
+    if fds[0].revents != 0 { return 1 }
+    fail std.os.Errno { code: LINUX_EINTR }
+}
+
+/// Polls `socket` for `events` while watching `stop_fd` and `evict_fd`, retrying on `EINTR` until `milliseconds` elapses.
+priv fn poll_socket(socket: i32, events: i16, stop_fd: i32, evict_fd: i32, milliseconds: i32) -> i32 needs { Linux, std.sys.Clock } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { return 1 }
+    let deadline: Option<u64> = if milliseconds >= 0 { .Some(std.sys.Clock.now().saturating_add(milliseconds.to_u64().saturating_mul(1_000_000))) } else { .None }
+    loop {
+        let wait_ms: i32 = if deadline is .Some(until) {
+            let now = std.sys.Clock.now()
+            if now >= until { 0 } else { std.num.clamp((until - now + 999_999) / 1_000_000, 1, 0x7fff_ffff).to_i32() }
+        } else { -1 }
+        match (try poll_once(socket, events, stop_fd, evict_fd, wait_ms)) {
+            .Ok(n) => return n
+            .Err(std.os.Errno { code }) => {
+                if code == LINUX_EINTR { continue }
+                fail std.os.Errno { code }
+            }
+        }
+    }
+}
+
+/// The folder where only this user puts sockets.
+priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let user = std.os.current_euid() ?? 0
+    let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let folder = if given.starts_with("/") { given } else {
+        let made = sys.files.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "battleplan-$user")
+        match (try std.sys.Fs.create_dir_mode(made, 0o700)) {
+            .Ok(_) => {}
+            .Err(std.sys.IoError { kind, .. }) => { if kind != .Exists { fail Broken { kind: .Other, why: "Couldn’t prepare $made: ${kind.message()}" } } }
+        }
+        made
+    }
+    let about = std.os.lstat(folder) catch { std.os.Errno { code } => fail Broken { kind: .Other, code: code.to_u32(), why: "Couldn’t read $folder: ${refused(code).why}" } }
+    let mode = std.sys.stat_mode(about).to_u32()
+    if mode & 0o170000 != 0o040000 || std.sys.stat_uid(about) != user || mode & 0o077 != 0 {
+        fail Broken { kind: .Denied, why: "The runtime folder $folder can be entered by other users, so BattlePlan won't serve agents there" }
+    }
+    folder
+}
+
+priv fn socket_path(kind: str, parts: [Vec<u8>]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let path = sys.files.join(runtime()?, "battleplan-${digest(parts)}.$kind")
+    if path.len() > 107 { fail Broken { kind: .Invalid, why: "The socket path $path is longer than a socket path may be" } }
+    path
+}
+
+priv fn bind_socket(name: str, stopper: Stopper) -> Stream needs { std.os.Libc, Linux } fails { Broken } {
+    if !(std.os.target() is .Linux) { fail Broken { kind: .Other, why: "only Linux has these sockets" } }
+    if (try std.os.lstat(name)) is .Ok(about) {
+        if std.sys.stat_mode(about).to_u32() & 0o170000 != 0o140000 || std.sys.stat_uid(about) != (std.os.current_euid() ?? 0) {
+            fail Broken { kind: .InUse, why: "$name isn't a socket this user made" }
+        }
+        std.os.unlink(name) catch { std.os.Errno { code } => fail refused(code) }
+    }
+    let socket = std.os.unix_listen(name, 128) catch { std.os.Errno { code } => fail refused(code) }
+    let kept = provide { std.mem.Arena } { try Linux.chmod(std.ffi.CStr.from_str(name) ?? c"", 0o600) }
+    if kept is .Err(std.os.Errno { code }) {
+        std.os.close_quiet(move socket)
+        fail refused(code)
+    }
+    Stream { pipe: .None, socket: .Some(socket), stopper: .Some(stopper.share()) }
+}
+
+priv fn accept_socket(listener: Listener) -> Stream needs { System, std.sys.Net } fails { Broken } {
+    if listener.socket is .Some(socket) {
+        let fd = socket.borrow().raw_fd()
+        let stop_fd = event_fd_of(.Some(listener.stopper.event()))
+        std.sys.Net.set_nonblocking(socket, true) catch { error => fail lost(error) }
+        loop {
+            let _ = wait_for(.Poll { socket: fd, events: POLLIN, stop_fd, evict_fd: -1, milliseconds: -1 }, .None) catch { std.os.Errno { code } => {
+                if code == LINUX_ECANCELED { fail stopped() }
+                fail refused(code)
+            } }
+            match move (try std.os.unix_accept(socket)) {
+                .Ok(came) => return Stream { pipe: .None, socket: .Some(came), stopper: .Some(listener.stopper.share()) }
+                .Err(std.os.Errno { code }) => {
+                    if code == LINUX_EAGAIN || code == LINUX_EINTR { continue }
+                    fail refused(code)
+                }
+            }
+        }
+    }
+    fail Broken { kind: .Other, why: "nobody listens" }
+}
+
+/// Which file a socket's name leads to, by its device and number. Nothing for a pipe, or when it has gone.
+fn socket_file(name: str) -> Option<(u64, u64)> needs { std.os.Libc } {
+    if !(std.os.target() is .Linux) { return .None }
+    let .Ok(about) = try std.os.lstat(name) else { return .None }
+    .Some((std.sys.stat_dev(about), std.sys.stat_ino(about)))
+}
+/// Takes the name away with its listener, so that nobody calls one that has ended. Another program may have it by now: that one's stays.
+fn take_name_away(name: str, made: Option<(u64, u64)>) needs { std.os.Libc, Linux } {
+    if !(std.os.target() is .Linux) || made.is_none() || socket_file(name) != made { return }
+    if (try std.os.unlink(name)) is .Err(error) && error.code != std.os.ENOENT {
+        let message = std.bytes.of_str("Couldn't remove the agent socket $name: ${error.message()}\n")
+        let _ = Linux.write_fd(2, message, message.len())
+    }
+}
+
+/// Writes all of `bytes`, aborting immediately on `stopper` once the socket buffer fills.
+priv fn deliver(socket: std.os.Fd, bytes: [u8], stopper: Option<view Stopper>) needs { System } fails { Broken } {
+    if !(std.os.target() is .Linux) { return }
+    let fd = socket.borrow().raw_fd()
+    let stop_fd = if stopper is .Some(s) { event_fd_of(.Some(s.event())) } else { -1 }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let part = bytes[at..]
+        match (try Linux.send_raw(fd, part, part.len(), MSG_NOSIGNAL | MSG_DONTWAIT)) {
+            .Ok(went) => {
+                if went <= 0 { fail Broken { kind: .Other, why: "failed to write whole buffer" } }
+                at += went.to_u64()
+            }
+            .Err(std.os.Errno { code }) => {
+                if code == LINUX_EINTR { continue }
+                if code != LINUX_EAGAIN { fail refused(code) }
+                if stopper is .Some(s) && s.is_stopped() { fail stopped() }
+                let _ = wait_for(.Poll { socket: fd, events: POLLOUT, stop_fd, evict_fd: -1, milliseconds: -1 }, .None) catch { std.os.Errno { code } => {
+                    if code == LINUX_ECANCELED { fail stopped() }
+                    fail refused(code)
+                } }
+            }
+        }
+    }
+}
+
+priv fn deliver_bounded(socket: std.os.Fd, bytes: [u8], stopper: Option<view Stopper>, mut limit: WriteLimit) needs { System, std.sys.Clock } fails { Broken } {
+    if !(std.os.target() is .Linux) { return }
+    let fd = socket.borrow().raw_fd()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let stopping = stopper is .Some(s) && s.is_stopped()
+        let ms = write_wait(mut limit, stopping)?
+        let part = bytes[at..]
+        match (try Linux.send_raw(fd, part, part.len(), MSG_NOSIGNAL | MSG_DONTWAIT)) {
+            .Ok(went) => {
+                if went <= 0 { fail Broken { kind: .Other, why: "failed to write whole buffer" } }
+                at += went.to_u64()
+            }
+            .Err(std.os.Errno { code }) => {
+                if code == LINUX_EINTR { continue }
+                if code != LINUX_EAGAIN { fail refused(code) }
+                let stop_fd = if !stopping && stopper is .Some(s) { event_fd_of(.Some(s.event())) } else { -1 }
+                let _ = wait_for(.Poll { socket: fd, events: POLLOUT, stop_fd, evict_fd: -1, milliseconds: ms.to_i32() }, .None) catch { std.os.Errno { code } => {
+                    if code == LINUX_ECANCELED { continue }
+                    if code == LINUX_ETIMEDOUT { fail timed_out() }
+                    fail refused(code)
+                } }
+            }
+        }
+    }
+}
+
+priv fn connect_socket(name: str, stopper: Option<view Stopper>) -> Stream needs { std.os.Libc, std.sys.Net, Callbacks, sys.threads.Native } fails { Broken } {
+    let socket = match move (try std.os.unix_connect_nonblocking(name)) {
+        .Ok(socket) => {
+            std.sys.Net.set_nonblocking(socket, false) catch { error => {
+                std.os.close_quiet(move socket)
+                fail lost(error)
+            } }
+            socket
+        }
+        // Too many wait there already, so we wait as well.
+        .Err(std.os.Errno { code }) => {
+            if code != std.os.EAGAIN { fail refused(code) }
+            std.os.from_raw(wait_for(.Room { name: name.clone() }, stopper) catch { std.os.Errno { code } => {
+                if stopper is .Some(stopper) && stopper.is_stopped() { fail stopped() }
+                fail refused(code)
+            } })
+        }
+    }
+    Stream { pipe: .None, socket: .Some(socket), stopper: if stopper is .Some(stopper) { .Some(stopper.share()) } else { .None } }
+}
+
+/// What comes, or nothing at the end. Respects optional `stop_event`, `evict_event` and `within_ms`.
+priv fn receive_part(socket: std.os.Fd, most: u64, stop_event: Option<u64>, evict_event: Option<u64>, within_ms: Option<u32>) -> Vec<u8> needs { System, std.sys.Net } fails { ReadEnd } {
+    let fd = socket.borrow().raw_fd()
+    let (stop_fd, evict_fd) = (event_fd_of(stop_event), event_fd_of(evict_event))
+    let ready = try poll_once(fd, POLLIN, stop_fd, evict_fd, 0)
+    if ready is .Err(std.os.Errno { code }) {
+        if code == LINUX_ECANCELED { fail .Stopped }
+        if code != LINUX_ETIMEDOUT && code != LINUX_EINTR { fail .Failed(refused(code)) }
+        if within_ms == .Some(0) { fail .TimedOut }
+        let ms: i32 = if within_ms is .Some(ms) { std.num.min(ms, 0x7fff_ffff).to_i32() } else { -1 }
+        let _ = wait_for(.Poll { socket: fd, events: POLLIN, stop_fd, evict_fd, milliseconds: ms }, .None) catch { std.os.Errno { code } => {
+            if code == LINUX_ECANCELED { fail .Stopped }
+            if code == LINUX_ETIMEDOUT { fail .TimedOut }
+            fail .Failed(refused(code))
+        } }
+    }
+    let came = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(socket, mut came, std.num.min(most, 65_536)) catch { error => fail .Failed(lost(error)) }
+    came.into_vec()
+}

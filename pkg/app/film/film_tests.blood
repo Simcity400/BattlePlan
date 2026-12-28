@@ -1,0 +1,377 @@
+/// What a film decides without a card and without a recording: memory, stretches that are measured, words of refusals, names of what is left. The numbers were worked out by hand from the sums of
+/// the Rust app.
+namespace app.film
+
+priv layer SilentDrive: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _count: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.TimedOut, "") }
+    ..
+}
+test "a film refuses a picture whose battle history the drive never answered" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        for hour in 1000..1040 {
+            let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+            writer.end_hour(run, hour.to_i32())?
+        }
+        writer.commit()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 3, hour: 1010 }
+        let graphics = content.settings.map_display.MapGraphics.default()
+        let options = map.layers.run.MapOptions {
+            mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+            overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+        }
+        let limits = map.layers.run.Limits {
+            counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+            bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+            names: 260.0f32, snow_grade: 700.0f32
+        }
+        let (held, _) = map.view.Held.at_first(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, limits, map.hour.Moment { at, read_from: 1000 })
+        let ask = map.view.PastAsk { countries: [], at: .Some(at) }
+        let stop = content.layers.Stop.new()
+        let answer = provide { SilentDrive } { try learn_hour(mut held, on, ask, stop) }
+        assert answer is .Err(refused) && held.why_unread() == .Some(refused.why.clone()) && held.lacks_shown(on, ask)
+        assert learn_hour(mut held, on, ask, stop)? && !held.lacks_shown(on, ask)
+        // A memory refusal must end the step with a reason. The outer loop otherwise asks forever.
+        let .Some(step) = held.next() else { assert false; return }
+        let short = read_step(mut held, stop) { own => own.read_if(on, step, { _ => false }) }
+        assert short is .Some(why) && why.contains("memory") && held.next() == .Some(step)
+        let cancelled = content.layers.Stop.new()
+        let calls: u64 = 0
+        let stopped = read_step(mut held, cancelled) { own =>
+            calls += 1
+            cancelled.request()
+            own.read_if(on, step, { _ => false })
+        }
+        assert stopped is .None && calls == 1 && held.next() == .Some(step)
+        let resumed = read_step(mut held, stop) { own =>
+            calls += 1
+            own.read_if(on, step, { _ => calls > 2 })
+        }
+        assert resumed is .None && calls == 3 && held.told().is_empty()
+    }
+}
+
+priv fn an_ask(size: [u32; 2], taken: Vec<Taken>, painters: u64) -> MemoryAsk { MemoryAsk { size, taken: taken.clone(), painters, maps: [], graphics: content.settings.map_display.MapGraphics.default(), sizes: smaller(size) } }
+
+test "the two halves of a film hear each other, and each hears when the other has gone" {
+    let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
+    let (is_told, is_answered) = (reel_tells.send(.Taken).is_ok(), film_tells.send(.Through { notes: ["one"] }).is_ok())
+    let (at_film, at_reel) = (film_hears.try_recv(), reel_hears.try_recv())
+    let is_quiet = film_hears.try_recv() is .Err(.Empty) && reel_hears.try_recv() is .Err(.Empty)
+    film_tells.release()
+    film_hears.release()
+    let (has_nobody, is_left) = (reel_hears.try_recv() is .Err(.Closed), reel_tells.send(.Taken).is_err())
+    reel_tells.release()
+    reel_hears.release()
+    assert is_told && is_answered && is_quiet && has_nobody && is_left
+    assert at_film is .Ok(.Taken) && at_reel is .Ok(.Through { notes }) && notes == ["one"]
+}
+test "a film that is closed without a word is a failure with a reason, unless it was given up" {
+    let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
+    let halt = Halt.new()
+    let _ = film_tells.send(.Through { notes: [] })
+    film_tells.release()
+    let (last, gone) = (try next_word(reel_hears, halt), try next_word(reel_hears, halt))
+    halt.ask()
+    let given_up = try next_word(reel_hears, halt)
+    film_hears.release()
+    reel_tells.release()
+    reel_hears.release()
+    drop_halt(std.sync.Shared.new(move halt))
+    assert last is .Ok(.Through { .. })
+    assert gone is .Err(ended) && ended.why is .Some(own) && own.why == FILM_GONE
+    assert given_up is .Err(none) && none.why is .None
+}
+test "a film orders the flags and pictures of its widgets from whoever has the game's files" {
+    let (shelf, flag) = (campaign.art.Shelf.new(), facts.shared.sprite("GFX_infantry_equipment", "").handle)
+    let can_load = shelf.show(.Some(art_source("one.battleplan")), true)
+    provide { campaign.art.Shelved(shelf) } { let _ = draw.icons.Atlas.sprite(flag, [32, 32]) }
+    let orders = shelf.orders()
+    let trouble = shelf.trouble()
+    shelf.close()
+    assert can_load && orders.len() == 1 && orders[0].handle == flag && trouble is .None
+}
+test "a loop is packed by as many threads as have work and memory" {
+    let (page, webp, gif): (MemoryAsk, app.film.encoder.LoopKind, app.film.encoder.LoopKind) = (an_ask([1080, 1080], [.Loop], 2), .WebP { quality: 75.0f32, frame_bytes: .None }, .Gif { colours: 128 })
+    assert loop_threads(page, [gif], [480, 480], 0) == 1 && loop_threads(page, [gif], [480, 480], 6) == 6
+    let large = page.at([3840, 2160])
+    let threads = loop_threads(large, [webp], [3840, 2160], 32)
+    assert threads < 32 && loop_threads(large, [webp, gif], [3840, 2160], 32) <= threads
+}
+test "a page in 1080p has room with every encoder" {
+    let admitted = admit(an_ask([1920, 1080], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2))?
+    assert admitted.withheld.is_empty()
+}
+test "FFmpeg has no room beside a film in 2160p, and Windows' own encoder has" {
+    // 33,177,600 for the picture, 2 × 12,441,600 for the planes and as much for two that are read, two painters of 34,825,248, 881,500,000 for FFmpeg and 64,000,000 that stay free.
+    let admitted = admit(an_ask([3840, 2160], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2))?
+    assert admitted.withheld.len() == 1 && admitted.withheld[0].0 is .Ffmpeg
+    assert admitted.withheld[0].1 == "A 3840 × 2160 export through FFmpeg needs about 1098 MB of memory, over the export's budget of 1000 MB; 2560 × 1440 fits"
+    let left = admitted.of(app.film.encoder.Allowed { backends: [.MediaFoundation, .Ffmpeg], ffmpeg: .Some("ffmpeg.exe") })
+    assert left.backends == [.MediaFoundation] && left.ffmpeg == .Some("ffmpeg.exe")
+}
+test "where nothing has room the first reason is told, and a size that fits" {
+    let ask = an_ask([3840, 2160], [.Video(.Ffmpeg)], 2)
+    assert (try admit(ask)) is .Err(refused) && refused.why.starts_with("A 3840 × 2160 export through FFmpeg")
+    assert fitting(ask) == [2560, 1440] && fitting(ask.at([1280, 720])) == [1280, 720]
+}
+test "smaller sizes keep the shape and are even" {
+    assert smaller([3840, 2160]) == [[2560, 1440], [1920, 1080], [1280, 720]]
+    assert smaller([1080, 1350]) == [[720, 900]]
+    assert smaller([640, 360]).is_empty()
+}
+test "a map is drawn finely up to 1440p, and with one sample beyond" {
+    let chosen = content.settings.map_display.MapGraphics { samples: 4, full_resolution: false, ..content.settings.map_display.MapGraphics.default() }
+    let (small, large) = (map_graphics([2560, 1440], chosen), map_graphics([3840, 2160], chosen))
+    assert small.samples == 4 && !small.full_resolution
+    assert large.samples == 1 && large.full_resolution
+}
+
+test "a long film is measured at three places, and a short one whole" {
+    assert windows(6000, 30) == [(970, 1030), (2970, 3030), (4970, 5030)]
+    assert windows(180, 30) == [(0, 180)] && windows(181, 30).len() == 3
+    // The last sample ends with the film at the latest.
+    let last = windows(181, 30)[2]
+    assert last.1 <= 181 && last.1 - last.0 == 60
+    assert window_of([], 12) == .Some(0) && window_of([(0, 10), (20, 30)], 25) == .Some(1) && window_of([(0, 10), (20, 30)], 15) is .None
+}
+test "a loop that is too large says so with its size" {
+    assert loop_over(20.0, .Gif { colours: 64 }, [480, 480]) == "This loop is over 20 MB as a GIF at 480 × 480"
+    assert loop_over(20.0, .WebP { quality: 75.0f32, frame_bytes: .None }, [360, 360]) == "This loop is over 20 MB as a WebP at 360 × 360"
+}
+test "a loop is packed as its quality asks, or as a limit wants it" {
+    let config = settings.export.ExportConfig { output: .Loop(.Gif), quality: .High, ..settings.export.ExportConfig.new(game.time.Extent { first: 0, last: 100 }) }
+    assert loop_kind(config, .None) == .Some(.Gif { colours: palette_of(.High) })
+    let packing = app.dialogs.Packing { format: .Gif, colours: .Some(32), smallest: [240, 240] }
+    assert loop_kind(config, .Some(packing)) == .Some(.Gif { colours: 32 })
+    let webp = settings.export.ExportConfig { output: .Loop(.Webp), ..config }
+    assert loop_kind(webp, .Some(app.dialogs.Packing { format: .Webp, frame_bytes: .Some(1234.9), smallest: [240, 240] })) == .Some(.WebP { quality: webp_quality(.High), frame_bytes: .Some(1234) })
+    assert loop_kind(settings.export.ExportConfig { output: .Video, ..config }, .None) is .None
+}
+test "what is left of a film lies beside its place and says how far it goes" {
+    assert partial_name("C:/films/war.mp4", 60_000_123) == "C:/films/war (partial through hour 60000123).mp4"
+    assert megabytes_of(21_540_000.0) == "21.5 MB"
+}
+test "rows come back without room between them, and opaque" {
+    let shot = Shot { frame: FilmFrame { index: 0, seconds: 0.0, shows: .Hour { hour: 1, fraction: 0.0, begins: true } }, row: 12, bytes: [1, 2, 3, 0, 5, 6, 7, 8, 99, 99, 99, 99, 11, 12, 13, 14, 15, 16, 17, 18, 99, 99, 99, 99] }
+    assert tight(shot, [2, 2]) == [1, 2, 3, 255, 5, 6, 7, 255, 11, 12, 13, 255, 15, 16, 17, 255]
+}
+test "a gap's card tells its hour, and what was crossed or how far it goes" {
+    let gap = FilmGap { first: 60_000_000, last: 60_000_005, is_outside: false }
+    let date = value.date.format_date_time(60_000_002)
+    assert gap_detail(60_000_002, gap, .None) == "$date · ${value.date.format_hour_span(60_000_000, 60_000_005)}"
+    assert gap_detail(60_000_002, FilmGap { last: 60_000_000, ..gap }, .None) == date
+    assert gap_detail(60_000_002, gap, .Some(Cut { from: 59_999_999, to: 60_000_006 })) == "$date · Recording Gap Skipped · ${value.date.format_hour_span(59_999_999, 60_000_006)}"
+}
+priv fn a_job(output: settings.export.Output) -> settings.export.Job {
+    let extent = game.time.Extent { first: 60_000_000, last: 60_001_000 }
+    let config = settings.export.ExportConfig { output, size_limit: .Some(20.0), ..settings.export.ExportConfig.new(extent) }
+    settings.export.Job { recording: settings.campaigns.RecordingId { text: "one" }, branch: 1, extent, target: .Map, config, destination: .None, framed: settings.export.Framed.new() }
+}
+test "a need is measured once for all sizes, rates and qualities, and anew for other hours" {
+    let job = a_job(.Video)
+    let other = job.clone()
+    other.config.width = 1280
+    other.config.height = 720
+    other.config.quality = .Max
+    other.config.size_limit = .Some(50.0)
+    other.framed.preview = .Some(60_000_400)
+    assert need_key(job) is .Some(_) && need_key(job) == need_key(other)
+    other.config.to = 60_000_500
+    assert need_key(job) != need_key(other)
+    assert need_key(a_job(.Picture)) is .None
+    let free = job.clone()
+    free.config.size_limit = .None
+    assert need_key(free) is .None
+}
+test "a map in a widget goes with the film, stands at its own hour, or says that this one was not recorded" {
+    let recorded = [game.time.Extent { first: 100, last: 200 }, game.time.Extent { first: 201, last: 300 }, game.time.Extent { first: 340, last: 400 }]
+    assert tile_time(.Follow, recorded) is .Goes && tile_time(.Campaign, recorded) == .Stands(400)
+    assert tile_time(.Pin(100), recorded) == .Stands(100) && tile_time(.Pin(201), recorded) == .Stands(201) && tile_time(.Pin(340), recorded) == .Stands(340)
+    // A range ends at the last hour that there is, but one that begins behind it was made for another campaign.
+    assert tile_time(.Range(settings.pages.Hours { from: 150, to: 900 }), recorded) == .Stands(400)
+    let outside: TileTime = .Absent(.Unavailable { message: value.missing.BLANK.clone() })
+    assert tile_time(.Range(settings.pages.Hours { from: 500, to: 900 }), recorded) == outside
+    assert tile_time(.Pin(99), recorded) == outside && tile_time(.Pin(401), recorded) == outside
+    let gap: TileTime = .Absent(.NotRecorded { reason: .None, span: .Some(value.body.Span { first: 301, last: 339 }) })
+    assert tile_time(.Pin(301), recorded) == gap && tile_time(.Pin(339), recorded) == gap
+}
+test "an hour in a hole is told with the hole, and one outside of the history isn’t" {
+    let recorded = [game.time.Extent { first: 100, last: 200 }, game.time.Extent { first: 240, last: 300 }]
+    assert absence(recorded, 100) is .None && absence(recorded, 200) is .None && absence(recorded, 240) is .None
+    let hole: Option<value.body.Body> = .Some(.NotRecorded { reason: .None, span: .Some(value.body.Span { first: 201, last: 239 }) })
+    assert absence(recorded, 201) == hole && absence(recorded, 239) == hole
+    assert absence(recorded, 99) == .Some(.Unavailable { message: value.missing.BLANK.clone() }) && absence(recorded, 301) == absence(recorded, 99)
+}
+test "a hand at the camera or the hour asks for no other painter, another size or widget does" {
+    let job = a_job(.Picture)
+    let moved = job.clone()
+    moved.framed.place = .Some(settings.map.Place { x: 100.0, z: 200.0, height: 300.0 })
+    moved.framed.pending = moved.framed.place
+    moved.framed.camera.framings = [settings.export.KeyFraming { hour: 60_000_010, place: settings.map.Place { x: 1.0, z: 2.0, height: 3.0 } }]
+    moved.framed.hour = 60_000_020
+    moved.config.at = 60_000_020.5
+    moved.config.quality = .Max
+    moved.config.crop = settings.export.Crop { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }
+    assert is_same_picture(job, moved) && is_same_picture(moved, job)
+    let (wider, stamped, nearer) = (job.clone(), job.clone(), job.clone())
+    wider.config.width = 640
+    stamped.config.date_stamp = !job.config.date_stamp
+    nearer.framed.camera.zoom = 3.0
+    assert !is_same_picture(job, wider) && !is_same_picture(job, stamped) && !is_same_picture(job, nearer)
+}
+test "only a user’s own pictures are answered from the app’s folder" {
+    provide { std.sys.Host, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("stored")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mine = campaign.art.Want { handle: campaign.art.stored("mine.png", "M").handle, size: [16, 16], source: 4 }
+        let flag = campaign.art.Want { handle: "flag-chain/1/GER", size: [16, 16], source: 4 }
+        let (stored, others) = stored_pictures(folder.join("data")?, [flag.clone(), mine.clone()])
+        assert others == [flag]
+        assert stored.len() == 1 && stored[0].want == mine
+        assert stored[0].image is .Err(gone) && gone.reason.contains("mine.png is missing")
+    }
+}
+test "a camera that only comes nearer follows the same one" {
+    let camera = settings.export.CameraSpec { mode: .Follow, follow: .Territory, country: .Some("GER"), country_slot: .Some(3), ..settings.export.CameraSpec.new() }
+    let (nearer, front, other) = (camera.clone(), camera.clone(), camera.clone())
+    nearer.zoom = 2.0
+    front.follow = .Front
+    other.country_slot = .Some(4)
+    assert follows_same(camera, nearer) && !follows_same(camera, front) && !follows_same(camera, other)
+}
+test "a picture that was written reads back as it was drawn, and another one doesn't" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("still")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("one.png")?
+        let pixels: Vec<u8> = [if at % 4 == 3 { 255u8 } else { (at * 7 % 256).to_u8() } for at in 0..96u64]
+        std.sys.Fs.write(path, codec.png.write(6, 4, .Rgba, pixels, .Balanced, false)?)?
+        assert wrong_picture(path, [6, 4], pixels) is .None
+        assert wrong_picture(path, [4, 6], pixels) is .Some(turned) && turned.ends_with("did not read back as the frame that was drawn")
+        std.sys.Fs.write(path, std.bytes.of_str("GIF89a12"))?
+        assert wrong_picture(path, [6, 4], pixels) is .Some(broken) && broken.contains("could not be read back")
+        assert wrong_loop(path, "GIF89a", 8) is .None && wrong_loop(path, "GIF89a", 9) is .Some(_) && wrong_loop(path, "RIFF", 8) is .Some(_)
+    }
+}
+priv fn folders_named(user: str) -> settings.choices.Folders { settings.choices.Folders { game: .Some(settings.paths.Path.of("C:/game")), user: if user.is_empty() { .None } else { .Some(settings.paths.Path.of(user)) }, ..settings.choices.Folders.none() } }
+test "a film in a session reads the game where the session has it, though its settings name no folder" {
+    let root = if std.os.target() is .Windows { "C:/" } else { "/" }
+    let film = app.agent.Film { data: .Some("${root}session"), cache: .Some("${root}shared"), ..job_for(.Picture { hour: 5.0 }) }
+    let places = provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { Data.of(film)? }
+    assert places.cache == "${root}shared" && places.config.starts_with("${root}session")
+    for (saved, session, user) in [("", "C:/player", "C:/player"), ("C:/saved", "", "C:/saved"), ("C:/saved", "C:/player", "C:/player")] {
+        let chosen = settings.choices.Settings.new()
+        chosen.folders = folders_named(saved)
+        let (own, _) = settings.app.App.new(settings.app.Start {
+            catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Read(chosen), notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+            session: if session.is_empty() { settings.choices.Folders.none() } else { folders_named(session) }, set_aside: settings.choices.Folders.none(), paths: .Windows
+            grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+        })
+        let read = resolving(film, own, places, "1.0.0")
+        assert read.user_dir == user && read.game_dir == "C:/game" && read.cache_dir.starts_with("${root}shared")
+        let away = app.agent.Film { usable: .Some(folders_named("")), ..film.clone() }
+        let limited = resolving(away, own, places, "1.0.0")
+        assert limited.user_dir.is_empty() && limited.game_dir == "C:/game" && own.folders().user.is_some()
+        away.usable = .Some(settings.choices.Folders.none())
+        assert resolving(away, own, places, "1.0.0").game_dir.is_empty()
+    }
+}
+test "how a film ended is told apart from what is left of it" {
+    provide { std.sys.Host } {
+        let partials = Vec.new_linear<Partial>()
+        let refused = FilmEnd.never_ran("no program")
+        let has_path = refused.path() is .Some(_)
+        let told = refused.told(mut partials)
+        let is_empty = partials.is_empty()
+        Vec.drain_with(move partials) { move own => own.discard() }
+        assert !has_path && is_empty && told is .Failed(why) && why.why == "no program" && why.fault is .Export
+    }
+    let film = app.agent.Filmed { path: "C:/a.gif", size: [320, 180], frames: 12, fps: .Some(12), backend: .None, left_out: [], warnings: [] }
+    let ended: FilmEnd = .Finished(film)
+    assert ended.path() == .Some("C:/a.gif")
+    provide { std.sys.Host } { ended.drop() }
+}
+test "a command that is taken back tells whatever reads for it to stop, and one that isn't lets it end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let (cancel, stops) = (agent.channel.Cancel.new(), app.turn.Stops.new())
+        let asker = app.agent.Asker { stop: .Some(cancel) }
+        while_wanted(asker, stops, { => std.sys.Clock.sleep(std.time.millis(1)) })
+        assert !stops.files.requested()
+        cancel.set()
+        // Whoever reads would go on for ten seconds.
+        while_wanted(asker, stops, { => for _ in 0..1000 { if !stops.files.requested() { std.sys.Clock.sleep(std.time.millis(10)) } } })
+        assert stops.files.requested() && stops.recording.is_asked()
+    }
+}
+
+test "a map export refuses a game folder without the game executable" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("no-game")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (no_game, with_game) = ("${folder.path()}/no-game", "${folder.path()}/with-game")
+        std.sys.Fs.make_dir_all(no_game)?
+        std.sys.Fs.make_dir_all(with_game)?
+        std.sys.Fs.write("$with_game/hoi4.exe", [])?
+        let places = content.layers.ResolveOptions { game_dir: no_game.clone(), user_dir: no_game.clone(), cache_dir: no_game.clone(), program: "1.0.0", recorder_dir: no_game.clone() }
+        let empty = try check_map_folders(content.layers.ResolveOptions { game_dir: "", ..places.clone() })
+        let without_exe = try check_map_folders(content.layers.ResolveOptions { user_dir: "", ..places.clone() })
+        let ok = try check_map_folders(content.layers.ResolveOptions { game_dir: with_game, ..places })
+        assert empty is .Err(first) && first.why.contains("game folder")
+        assert without_exe is .Err(second) && second.why.contains("game folder")
+        assert ok is .Ok(_)
+    }
+}
+
+test "a film drains already-drawn frames before telling the reel that reading failed" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let readback = Readback.open(card, [4, 4], false)?
+        let f0 = FilmFrame { index: 0, seconds: 0.0, shows: .Hour { hour: 100, fraction: 0.0, begins: true } }
+        let f1 = FilmFrame { index: 1, seconds: 0.1, shows: .Hour { hour: 101, fraction: 0.0, begins: false } }
+        readback.record_same(f0)
+        readback.record_same(f1)
+        let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
+        let broke: Option<app.agent.NotFilmed> = .Some(app.agent.NotFilmed { why: "reading lost" })
+        // Encoder queue is full: nothing fails yet while drawn frames still sit in readback.
+        let unused = AHEAD
+        let held = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let broke_after_held = broke is .Some(_)
+        // Free one slot: first drawn frame goes to the reel, failure still waits behind the second.
+        unused -= 1
+        let one = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let broke_after_one = broke is .Some(_)
+        // Free another slot: second drawn frame goes to the reel, then failure is raised (and no .Through is sent).
+        unused -= 1
+        let ended = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let m0 = reel_hears.try_recv()
+        let m1 = reel_hears.try_recv()
+        let m2 = reel_hears.try_recv()
+        readback.close()
+        film_hears.release()
+        film_tells.release()
+        reel_hears.release()
+        reel_tells.release()
+        assert held is .Ok((false, false, true)) && broke_after_held
+        assert one is .Ok((true, false, true)) && broke_after_one
+        assert ended is .Err(why) && why.why == "reading lost"
+        assert m0 is .Ok(.Shot { shot: s0, .. }) && s0.frame.index == 0
+        assert m1 is .Ok(.Shot { shot: s1, .. }) && s1.frame.index == 1
+        assert m2 is .Err(.Empty)
+    }
+}
+
+test "map stills open with installed fonts rather than built-in Inter alone" {
+    provide { std.sys.Host } {
+        assert stills_fonts() is .Installed(_)
+    }
+}

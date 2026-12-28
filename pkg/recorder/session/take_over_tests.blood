@@ -1,0 +1,309 @@
+/// A recorder comes to a game in which another one has left its collector, and sessions that nobody has looked at yet.
+namespace recorder.session
+
+priv const GAME: ProcessOf = ProcessOf { pid: 4, start_time: 9 }
+/// What the helper finds of an installation, as recorder `version` is told of it.
+priv fn found_by(version: str) -> GatheredNews fails { publish.Failed } {
+    let identity = publish.made.a_session(1).identity.clone()
+    identity.recorder_version = version.clone()
+    let encoded = std.bytes.Bytes.new()
+    record.records.put_identity(mut encoded, identity) catch { invalid => fail failed(invalid.why) }
+    GatheredNews { refusal: .None, identity: encoded.into_vec(), lines: [], order_notes: game.json.list([]), expected_mounts: [], mount_layers: game.json.list([]), mod_descriptors: [], scripted_maps: .Null }
+}
+/// Recorder `version` with a collector of its own.
+priv fn recorder_of(version: str, collector: u8) -> Recorder { Recorder { itself: ProcessOf { pid: 7, start_time: collector.to_u64() }, version: version.clone(), library: "", library_hash: [collector; 32] } }
+
+test "a recorder of another version goes on with the session that is there, and nobody takes the collector out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("versions")?.keep()
+        let (first, second) = (recorder_of("1", 1), recorder_of("2", 2))
+        let (session, events) = begin_session(root, path_in(root, "recordings"), GAME, first, found_by("1")?, Demands.usual())?
+        defer events.close()
+        write_active(root, first.itself, session.configured.start, session.folder, collector_path(session.folder), session.configured.text("detach_event")?, session.configured.text("done_event")?)?
+        let left = inherited(root, GAME, [collector_path(session.folder)], second)?
+        let is_taken = if left is .TakeOver(orphan) { orphan.session == session.folder && orphan.configured.start.identity.recorder_version == "1" } else { false }
+        assert is_taken
+        assert !events.detach.is_set()? && !is_there(session.configured.cancel_file(session.folder))
+        // One that was asked to leave writes no more: that session is ended, and another one begins.
+        events.detach.set()?
+        let asked = inherited(root, GAME, [collector_path(session.folder)], second)?
+        assert asked is .Restart(_, why) && why.contains("already asked")
+        // From then on whoever asks for the end finds the recorder that is at it.
+        if asked is .Restart(orphan, _) { orphan.names_recorder(root, second.itself)? }
+        let active = read_status(path_in(root, ACTIVE_FILE)) ?? .Null
+        assert recorder_in(active) == .Some(second.itself) && names_session(active, session.folder)
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "another recorder in the same game begins a session with a number of its own, and the same one goes on with its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("numbers")?.keep()
+        let numbers: Vec<u64> = []
+        let starts: Vec<record.records.Session> = []
+        for (version, collector) in [("1", 1u8), ("1", 1), ("2", 2), ("2", 2), ("1", 1)] {
+            let (session, events) = begin_session(root, path_in(root, "recordings"), GAME, recorder_of(version, collector), found_by(version)?, Demands.usual())?
+            events.close()
+            numbers.push(session.configured.start.id)
+            starts.push(session.configured.start.clone())
+        }
+        assert numbers[0] == numbers[1] && numbers[0] == numbers[4] && numbers[2] == numbers[3] && numbers[0] != numbers[2]
+        // The recording that the first one wrote goes on for all of them.
+        let records = record.records.CampaignRecords.none()
+        records.sessions.push(starts[0].clone())
+        let history = record.session.CampaignHistory.of(std.bytes.of_str(publish.made.CAMPAIGN), starts[0].identity, records, [])?
+        assert (try history.tracker_for(starts[2])).is_ok()
+        // Under the usual number the campaign would have to go on in another file.
+        let twin = starts[2].clone()
+        twin.id = starts[0].id
+        assert (try history.tracker_for(twin)).is_err()
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+/// A session of a game that is this very program, whose collector never was ready. `asks`: `dev detach` was there; `has_hours`: something lies in its journal all the same. What is
+/// known of it afterwards, its record, and its folder once everything is over.
+priv struct CalledOff { was_asked: bool, record: Option<std.json.Value>, is_active: bool, left: Vec<str> }
+priv fn called_off(root: str, control: Control, asks: bool, has_hours: bool) -> CalledOff needs { System } fails { publish.Failed } {
+    let process = publish.games.Process.open(std.sys.Process.pid(), .Look)?
+    defer process.close()
+    let target = ProcessOf.of(process)
+    let (demands, folders) = (Demands.usual(), sys.process.Folders.under("$root/config", "$root/local"))
+    let made = Recording { root: root.clone(), target: path_in(root, "recordings"), user: "$root/user", loads: .All, version: "1" }
+    let recorder = recorder_of("1", 1)
+    let around = Around { process, probe: .None, made, demands, folders, control, recorder, target }
+    let (session, events) = begin_session(root, made.target, target, recorder, found_by("1")?, demands)?
+    defer events.close()
+    let active = path_in(root, ACTIVE_FILE)
+    write_active(root, recorder.itself, session.configured.start, session.folder, collector_path(session.folder), session.configured.text("detach_event")?, session.configured.text("done_event")?)?
+    if has_hours {
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 40, load: 0, players: 1 }]) catch { record.Invalid { why } | record.frame.Refused { why } => fail failed(why) }
+        publish.made.write_journal(path_in(session.folder, publish.made.CAMPAIGN), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+    }
+    if asks { std.sys.Fs.write(path_in(session.folder, STOP_REQUEST), b"1") catch { refused => fail refused_at(session.folder, refused) } }
+    // The collector has let go.
+    events.done.set()?
+    let known = Known { started: false, was_asked: false, last_load: .None, leaving: .None, status: .None }
+    around.heed(session, mut known)
+    if known.leaving is .Some(leaving) { leaving.finish()? }
+    let listed = std.sys.Fs.list(session.folder) catch { refused => fail refused_at(session.folder, refused) }
+    let left = [entry.name.clone() for entry in listed]
+    left.sort()
+    CalledOff { was_asked: known.was_asked, record: read_status(path_in(session.folder, COMPLETED_FILE)), is_active: is_there(active), left }
+}
+test "whoever asks for the end while the collector is still on its way has it, with a whole record of nothing" {
+    // The tests' own program is no game for Windows that could have loaded a collector.
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("called-off")?.keep()
+        let control = Control.new()
+        let (first, second, third) = (try called_off(path_in(root, "asked"), control, true, false), try called_off(path_in(root, "unasked"), control, false, false), try called_off(path_in(root, "hours"), control, true, true))
+        control.close()
+        let asked = first?
+        let record = asked.record ?? .Null
+        assert asked.was_asked && !asked.is_active && asked.left == [COMPLETED_FILE.clone(), STOP_REQUEST.clone()]
+        assert game.json.bool_at(record, "partial") == .Some(false) && has_list(record, "issues") && list_at(record, "issues").is_empty() && is_true(record, "nothing_recorded")
+        assert is_true(record, "detach_requested") && is_true(record, "drain_complete") && is_true(record, "detached") && !is_true(record, "unload_pending") && !is_true(record, "cleanup_pending")
+        // Nobody asked: the next try begins, and what is left of this one is ended as before.
+        let unasked = second?
+        assert !unasked.was_asked && unasked.record.is_none() && unasked.is_active
+        // Hours are never thrown away with it.
+        let hours = third?
+        assert hours.was_asked && hours.record.is_none() && hours.left.contains("bin")
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+/// A helper that writes down its orders and answers the first with the file `1`, the second with `2`.
+priv const ANSWERS: str = r#"
+while read -r line; do n=$((n+1)); printf '%s\n' "$line" >> "$1/orders"; cat "$1/$n"; done
+"#
+/// What came of a wait for the installation: the last answer or the failure, with what the helper was sent for each time, what was said, and whether anybody waited for the campaign.
+priv struct Awaited { came: Result<Option<GatheredNews>, publish.Failed>, asked: Vec<Option<content.layers.Running>>, printed: str, waited: bool }
+/// `sees`: what the game has mounted when the helper is sent, after each of its answers, and from the last on. `answers` are the helper's. `at_campaign`: what the game has mounted from the moment on
+/// in which a campaign is loaded.
+priv fn awaited(root: str, sees: [Option<content.layers.Running>], at_campaign: Option<content.layers.Running>, answers: [News]) -> Awaited needs { System } fails { publish.Failed } {
+    std.sys.Fs.make_dir_all(root) catch { refused => fail refused_at(root, refused) }
+    for at in 0..answers.len() { std.sys.Fs.write(path_in(root, "${at + 1}"), std.bytes.of_str(news_line(answers[at]))) catch { refused => fail refused_at(root, refused) } }
+    let process = publish.games.Process.open(std.sys.Process.pid(), .Look)?
+    defer process.close()
+    let target = ProcessOf.of(process)
+    let control = Control.new()
+    defer control.close()
+    let (demands, folders) = (Demands.usual(), sys.process.Folders.under("$root/config", "$root/local"))
+    let made = Recording { root: root.clone(), target: path_in(root, "recordings"), user: "$root/user", loads: .All, version: "1" }
+    let around = Around { process, probe: .None, made, demands, folders, control, recorder: recorder_of("1", 1), target }
+    let order = GatherOrder { program: "", running: "", installation: Installation { game_dir: "", user_dir: "", cache_dir: "", why: .None }, recorder_version: "1", mounted: sees[0].clone() }
+    let crew = Crew.start(HelperProgram { path: .Some("/bin/bash"), args: ["-c", ANSWERS.clone(), "answers", root.clone()], stalls: 60 * SECOND }, order)?
+    let (looks, waited) = (std.sync.Atomic<u64>.new(0u64), std.sync.Atomic<bool>.new(false))
+    let came: Result<Option<GatheredNews>, publish.Failed> = .Ok(.None)
+    let printed = provide { std.sys.Stdio.Capture } {
+        came = try await_installation(around, mut crew, { =>
+            let look = looks.fetch_add(1, .AcqRel) + 1
+            if waited.load(.Acquire) { at_campaign.clone() } else { sees[std.num.min(look, sees.len() - 1)].clone() }
+        }, { =>
+            waited.store(true, .Release)
+            .Ok(true)
+        })
+        std.sys.Stdio.Capture.stdout_text() ?? ""
+    }
+    crew.close()
+    let orders = text_in(path_in(root, "orders")) ?? ""
+    let asked: Vec<Option<content.layers.Running>> = []
+    for line in game.text.lines(orders) { if order_in(line.to_owned()) is .Some(.Gather(own)) { asked.push(own.mounted.clone()) } }
+    Awaited { came, asked, printed, waited: waited.load(.Acquire) }
+}
+test "a game that was still filling its lists at the first look is gathered as it runs once they are whole" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("filling")?.keep()
+        // The game mounts its own folder first, then its DLC and mods one by one.
+        let half = content.layers.Running { mounts: ["F:/game"], dlc: [], mods: [] }
+        let whole = content.layers.Running { mounts: ["F:/m/mine", "F:/game/dlc/dlc001_one", "F:/game"], dlc: [content.layers.RunningLayer { descriptor: "dlc/dlc001_one/dlc001.dlc", name: "One" }], mods: [content.layers.RunningLayer { descriptor: "mod/mine.mod", name: "Mine" }] }
+        let poor = found_by("1")?
+        poor.expected_mounts = half.mounts.clone()
+        poor.lines = ["found the half"]
+        let rich = found_by("1")?
+        rich.expected_mounts = whole.mounts.clone()
+        rich.mod_descriptors = ["mine.mod"]
+        rich.lines = ["found the whole"]
+        let (seen_half, seen_whole) = (Option.Some(half), Option.Some(whole))
+        // The lists are whole when the helper has answered, or only later.
+        let soon = awaited(path_in(root, "soon"), [seen_half.clone(), seen_whole.clone()], seen_whole.clone(), [.Gathered(poor.clone()), .Gathered(rich.clone())])?
+        assert soon.came == .Ok(.Some(rich.clone())) && soon.asked == [seen_half.clone(), seen_whole.clone()]
+        assert soon.printed.contains("found the whole") && !soon.printed.contains("found the half")
+        let late = awaited(path_in(root, "late"), [seen_half.clone()], seen_whole.clone(), [.Gathered(poor.clone()), .Gathered(rich.clone())])?
+        assert late.came == .Ok(.Some(rich.clone())) && late.asked == [seen_half.clone(), seen_whole.clone()]
+        // Lists that can't be read at the campaign are no word for what was seen before.
+        let unread = awaited(path_in(root, "unread"), [seen_half.clone()], .None, [.Gathered(poor.clone()), .Gathered(rich.clone())])?
+        assert unread.came == .Ok(.Some(rich.clone())) && unread.asked == [seen_half.clone(), .None]
+        // What failed for half a list says nothing of the whole one, and what fails for the whole one is told before anybody loads a campaign.
+        let failed_half = awaited(path_in(root, "failed-half"), [seen_half.clone(), seen_whole.clone()], seen_whole.clone(), [.Ungathered("no such thing"), .Gathered(rich.clone())])?
+        assert failed_half.came == .Ok(.Some(rich.clone())) && failed_half.asked.len() == 2
+        let failed_whole = awaited(path_in(root, "failed-whole"), [seen_whole.clone()], seen_whole.clone(), [.Ungathered("no such thing")])?
+        assert failed_whole.came is .Err(refused) && refused.why == "no such thing"
+        assert failed_whole.asked.len() == 1 && !failed_whole.waited
+        // Nobody looks twice for the same, also where the launcher's settings were gathered because the game had no lists yet.
+        for (name, first) in [("same", seen_whole.clone()), ("none", .None)] {
+            let once = awaited(path_in(root, name), [first.clone(), seen_whole.clone()], seen_whole.clone(), [.Gathered(rich.clone())])?
+            assert once.came == .Ok(.Some(rich.clone())) && once.asked == [first.clone()] && once.waited
+        }
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+test "nothing is tried again once somebody has asked for the end" {
+    provide { std.sys.Host } {
+        for why in ["recording cancelled while hooks were placed", "recording cancelled while waiting for campaign output", "the session left by a recorder that stopped waits for a save in /r; record again once it ends", GAME_CLAIMED] {
+            let failed = Failed { trouble: trouble(why, false), why: why.clone() }
+            if came_to(failed, false) is .Err(again) { assert again.tries_again() } else { assert false }
+            if came_to(failed, true) is .Ok(captured) { assert captured.was_asked && captured.detach_requested && captured.recordings.is_empty() } else { assert false }
+        }
+        // What is not tried again is told also then.
+        let started = Failed { trouble: trouble("the spool is torn", true), why: "the spool is torn" }
+        assert came_to(started, true) is .Err(_)
+    }
+}
+
+test "a session whose recorder stopped is told before anybody has looked at it, without hours, and then no more" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("unended")?.keep()
+        let places = a_left_session(root)?
+        assert waiting_campaigns(places.session).is_empty()
+        assert unended_campaigns(places.session) == [WaitingCampaign { campaign: publish.made.CAMPAIGN.clone(), recovered: true, is_ended: false, target: places.recordings.clone(), hours: .None, first_hour: .None, last_hour: .None }]
+        std.sys.Fs.write(path_in(places.session, WAITING_FILE), std.bytes.of_str("{}"))?
+        assert unended_campaigns(places.session).is_empty()
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "what an ended program left half written goes, and nothing else" {
+    assert written_by("standing.4711.3.tmp") == .Some(4711) && written_by(".tmp.4711.3") == .Some(4711)
+    for name in ["standing.tmp", "a.b.tmp", "4711.3.tmp", ".tmp.4711", ".tmp.x.3", "a.4711.x.tmp", "a.-1.3.tmp", "a.99999999999.3.tmp", "a.4711.3"] { assert written_by(name).is_none() }
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("cache")?.keep()
+        let inner = path_in(root, "recorder")
+        std.sys.Fs.make_dir_all(inner)?
+        // No program has the highest number.
+        let kept = [path_in(root, "hashes.bin"), path_in(inner, "x.${std.sys.Process.pid()}.0.tmp"), path_in(inner, "notes.tmp")]
+        for path in kept { std.sys.Fs.write(path, b"x")? }
+        for path in [path_in(root, "hashes.bin.4294967294.1.tmp"), path_in(inner, ".tmp.4294967294.2")] { std.sys.Fs.write(path, b"x")? }
+        assert clear_below(root) == 2 && clear_below(root) == 0
+        for path in kept { assert is_there(path) }
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+/// As the task that records does it: it hears the helper, sleeps, and hears again.
+priv fn waits_like_a_recording(over: std.sync.Atomic<bool>) needs { System } {
+    let helper = try HelperProgram { path: .Some("/bin/sh"), args: ["-c", "read line"], stalls: 60 * SECOND }.start()
+    match move helper {
+        .Ok(own) => {
+            while !over.load(.Acquire) {
+                let _ = own.hear(50 * MILLISECOND)
+                std.sys.Clock.sleep(std.time.nanos(COLLECTOR_POLL))
+            }
+            own.close()
+        }
+        .Err(_) => ()
+    }
+}
+test "recordings that wait keep no place of the pool, so that a computer with two processors has both for the others" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let (over, turns) = (std.sync.Atomic<bool>.new(false), std.sync.Atomic<u64>.new(0u64))
+        // More of them than there are places: were one kept by each, nobody else would get a turn.
+        let many = std.tasks.Tasks.width() + 2
+        // A task can't ask the system for the environment.
+        let variables = std.sys.Env.snapshot()
+        let took: u64 = scope {
+            let waiting = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..many { waiting.push_linear(fork { provide { std.sys.Env.Fixed(variables.clone()) } { waits_like_a_recording(over) } }) }
+            std.sys.Clock.sleep(std.time.millis(300))
+            let began = std.sys.Clock.now()
+            waiting.push_linear(fork { let _ = turns.fetch_add(1, .AcqRel) })
+            while turns.load(.Acquire) == 0 && std.sys.Clock.now() - began < 5 * SECOND { std.sys.Clock.sleep(std.time.millis(1)) }
+            let took = std.sys.Clock.now() - began
+            over.store(true, .Release)
+            for task in move waiting { std.tasks.Task.join_ok(move task) }
+            took
+        }
+        assert took < SECOND
+    }
+}
+
+/// A disk that keeps nothing for certain.
+priv layer NothingReachesTheDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { fail std.sys.IoError { kind: .Other { code: 5 }, path: "the disk" } }
+    ..
+}
+test "a session that the power ended says once which hour is missing, and only then can it be saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        // Also when the recorder itself had been there at the end and could not reach the disk.
+        for was_there in [false, true] {
+            let root = std.r#test.TempDir.with_prefix("power")?.keep()
+            let places = a_left_session(root)?
+            let last = path_in(path_in(places.session, publish.made.CAMPAIGN), "columnar.0.2.h4j")
+            let bytes = std.sys.Fs.read(last)?
+            std.sys.Fs.write(last, bytes[..bytes.len() - 40].to_vec())?
+            if was_there { publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([("replays", game.json.of_texts(["/r/another.battleplan"])), ("waiting", game.json.list([])), (UNFINISHED, game.json.of_texts([publish.made.CAMPAIGN]))]))? }
+            let order = EndOrder {
+                root: root.clone(), session: places.session.clone(), settings: "$root/settings.json", installation: Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
+                process_exited: true, collector_loaded: .Some(false), restart: .None
+            }
+            let exit = record.settings.Exit.new()
+            defer exit.close()
+            let refused = provide { NothingReachesTheDisk } { try end_session(order, exit) }
+            assert refused is .Err(_)
+            assert awaiting_finalization(places.session, publish.made.CAMPAIGN)? && why_awaited(places.session).contains("aren\u{2019}t in the recording yet")
+            for row in waiting_campaigns(places.session) { assert !row.is_ended }
+            let ended = end_session(order, exit)?
+            let words: Vec<str> = if ended is .Told(told) { told.clone() } else { [] }
+            assert words.len() == 1 && words[0].contains("was being recorded when the game or the computer stopped")
+            let rows = waiting_campaigns(places.session)
+            assert rows.len() == 1 && rows[0].is_ended && rows[0].recovered && rows[0].hours == .Some(459) && !awaiting_finalization(places.session, publish.made.CAMPAIGN)?
+            let completed = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+            assert texts_at(completed, "warnings").contains(words[0]) && !is_unfinished(completed) && texts_at(completed, "replays").len() == if was_there { 1u64 } else { 0 }
+            assert end_session(order, exit)? == .Settled
+            std.sys.Fs.remove_tree(root)?
+        }
+    }
+}

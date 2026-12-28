@@ -1,0 +1,17 @@
+/// Where a run is cut into stretches, and that nothing of it is lost there.
+namespace facts.sweep
+
+priv fn section(offset: u64, raw: u32) -> record.file.Extent { record.file.Extent { offset, stored: raw / 4, raw, codec: .Zstd, check: 0 } }
+test "a run is cut where the largest column begins an epoch, into stretches with about as many bytes, and a short one not at all" {
+    let all: Vec<(i32, record.file.Extent)> = [(at * 100, section(at.to_u64() * 1_000_000, 500_000)) for at in 0..8i32]
+    let begins: Vec<i32> = [at * 100 for at in 0..8i32]
+    assert cut_evenly(0, all.clone(), begins, 4) == [0, 200, 400, 600]
+    assert cut_evenly(0, all.clone(), begins, 1) == [0] && cut_evenly(0, all.clone(), [0], 4) == [0]
+    // More threads than epochs.
+    assert cut_evenly(0, all.clone(), begins, 100) == begins
+    // Columns of a bundle share a section, which counts once.
+    let twice = all.clone()
+    for own in all { twice.push(own) }
+    assert cut_evenly(0, move twice, begins, 4) == [0, 200, 400, 600]
+    assert cut_evenly(0, [(0, section(0, 90_000)), (100, section(1_000_000, 90_000))], [0, 100], 16) == [0]
+}

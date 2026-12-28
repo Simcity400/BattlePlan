@@ -1,0 +1,89 @@
+/// Repair and refit of ships, and what task forces are made of.
+namespace record.tables.domains.naval
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct NavalRepairCountryRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub max_factories_for_repair: i32
+    pub max_allowed_dockyards_to_repair: i32
+    pub num_used_dockyards: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRepairFleetRow {
+    @record.rows.Row(key_shift: 0) pub fleet: u64
+    pub automated_homebase: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRepairTaskForceRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub repair_mode: i32
+    pub repair_split: u8
+    pub repair_target: u32
+    pub auto_reinforcement: u8
+    pub refit_variant: u64
+    pub refit_after_repair: u64
+    pub composition_token: u32
+    pub merge_after_repair: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct NavalTaskForceCompositionRow {
+    @record.rows.Row(key_shift: 40) pub task_force: u64
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub sub_unit: i32
+    pub role: i32
+    pub definition: i32
+    pub amount: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct NavalRepairBaseRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub priority: i32
+    pub allocated_dockyards: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRepairQueueRow {
+    @record.rows.Row(key_shift: 32) pub province: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub ship: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRefitShipRow {
+    @record.rows.Row(key_shift: 0) pub ship: u64
+    pub line: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRefitProgressRow {
+    @record.rows.Row(key_shift: 0) pub line: u64
+    pub progress_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct NavalRepairChildRow {
+    @record.rows.Row(key_shift: 32) pub task_force: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub child: u64
+}
+
+/// Where the production line of a refit stands in `lines`, the whole table of `NavalRefitProgress`.
+pub fn NavalRefitShipRow.resolve_line(row: NavalRefitShipRow, lines: [NavalRefitProgressRow]) -> Option<u64> {
+    if row.line == 0 { return .None }
+    let at = lines.partition_point { line => line.line < row.line }
+    if at < lines.len() && lines[at].line == row.line { .Some(at) } else { .None }
+}

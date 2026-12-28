@@ -1,0 +1,119 @@
+/// What a read of one hour has to unpack and replay, for the columns that the map reads and for those of the pages: sections, raw
+/// bytes and changes, in the middle and at the worst of many hours. Counts say on every computer which of two layouts reads less.
+namespace parity_r4
+
+priv struct Weight {
+    sections: Vec<u64>
+    bytes: Vec<u64>
+    /// The bytes that belong to the epochs asked for. The rest only lies in the same sections.
+    asked: Vec<u64>
+    changes: Vec<u64>
+}
+
+fn weigh_hours(path: str, count: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let map = Weight { sections: [], bytes: [], asked: [], changes: [] }
+    let page = Weight { sections: [], bytes: [], asked: [], changes: [] }
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        let hours = run.through.to_i64() - run.first.to_i64() + 1
+        let wanted = std.num.max(count * hours.to_u64() / hours_of(container.runs), 1)
+        let times: Vec<i32> = [(run.first.to_i64() + hours * (2 * at.to_i64() + 1) / (2 * wanted.to_i64())).to_i32() for at in 0..wanted]
+        weigh_run(container, directory, times, mut map, mut page, mut unpacker)?
+    }
+    map.tell("map", mut out)
+    page.tell("pages", mut out)
+    0
+}
+
+priv fn hours_of(runs: [record.file.RunRef]) -> u64 {
+    let hours: u64 = 0
+    for run in runs { hours += (run.through.to_i64() - run.first.to_i64() + 1).to_u64() }
+    hours
+}
+
+priv fn weigh_run(container: record.file.Container, directory: record.file.RunDirectory, times: [i32], mut map: Weight, mut page: Weight, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let seen: Vec<Map<u64, u64>> = Vec.from_fn(times.len() * 2) { _ => Map.new() }
+    let changes: Vec<u64> = Vec.filled(times.len() * 2, 0u64)
+    let asked: Vec<u64> = Vec.filled(times.len() * 2, 0u64)
+    let slots: Map<u64, Vec<u64>> = Map.new()
+    let bases: Map<u64, record.file.Extent> = Map.new()
+    for table in directory.tables {
+        if table.shape != .State { continue }
+        for column in table.columns {
+            let reader = record.layout.reader_of(record.file.Column { table: table.table, field: column.field })
+            if reader == .Nobody { continue }
+            let epochs = container.epochs_between(column, directory.first, directory.first, directory.through, mut unpacker)?
+            for at in 0..times.len() {
+                for epoch in epochs {
+                    if epoch.entry.first > times[at] || epoch.entry.last < times[at] { continue }
+                    for side in 0..2u64 {
+                        if (side == 0 && reader == .Page) || (side == 1 && reader == .Map) { continue }
+                        for part in epoch.parts {
+                            if part.after > times[at] { continue }
+                            let is_new = !seen[at * 2 + side].contains(part.section.extent.offset)
+                            asked[at * 2 + side] += own_bytes(container, part.section, is_new, mut slots, mut unpacker)?
+                            seen[at * 2 + side].insert(part.section.extent.offset, part.section.extent.raw.to_u64())
+                            // What it builds on is unpacked as well.
+                            if part.section.extent.codec == .ZstdOn {
+                                if !bases.contains(part.section.extent.offset) { bases.insert(part.section.extent.offset, record.file.base_of(part.section.extent, container.stored(part.section.extent)?)?) }
+                                if bases.get_cloned(part.section.extent.offset) is .Some(base) { seen[at * 2 + side].insert(base.offset, base.raw.to_u64()) }
+                            }
+                            let span = std.num.max(part.through.to_i64() - part.after.to_i64(), 1).to_u64()
+                            let due = std.num.min((times[at].to_i64() - part.after.to_i64()).to_u64(), span)
+                            changes[at * 2 + side] += part.changes.to_u64() * due / span
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    for at in 0..times.len() {
+        map.add(seen[at * 2], asked[at * 2], changes[at * 2])
+        page.add(seen[at * 2 + 1], asked[at * 2 + 1], changes[at * 2 + 1])
+    }
+}
+
+/// The bytes of a pack's slot. A bundle counts whole, once for each hour.
+priv fn own_bytes(container: record.file.Container, section: record.file.SectionRef, is_new: bool, mut slots: Map<u64, Vec<u64>>, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(slot) = section.slot else { return section.extent.raw.to_u64() }
+    if !slots.contains(section.extent.offset) {
+        let raw = container.section(section.extent, mut unpacker)?
+        let lengths: Vec<u64> = []
+        if record.file.SectionKind.of(raw)? == .Pack {
+            let at: u16 = 0
+            loop {
+                let .Ok(held) = try record.file.slice_pack(raw, at) else { break }
+                lengths.push(held.len())
+                at += 1
+            }
+        }
+        slots.insert(section.extent.offset, lengths)
+    }
+    let lengths = slots.get_cloned(section.extent.offset) ?? []
+    if lengths.is_empty() { if is_new { section.extent.raw.to_u64() } else { 0 } } else { lengths[slot.to_u64()] }
+}
+
+priv fn Weight.add(mut weight: Weight, seen: Map<u64, u64>, asked: u64, changes: u64) {
+    let bytes: u64 = 0
+    for raw in seen.values_view() { bytes += raw }
+    weight.sections.push(seen.len())
+    weight.bytes.push(bytes)
+    weight.asked.push(asked)
+    weight.changes.push(changes)
+}
+
+priv fn middle_and_worst(mut numbers: Vec<u64>) -> str {
+    if numbers.is_empty() { return "-" }
+    numbers.sort()
+    "${numbers[numbers.len() / 2]} / ${numbers[numbers.len() * 19 / 20]}"
+}
+
+priv fn Weight.tell(mut weight: Weight, who: str, mut out: std.bytes.Bytes) {
+    let hours = weight.sections.len()
+    out.push_str("$who, $hours hours, middle / 19 of 20: sections ${middle_and_worst(mut weight.sections)}, raw bytes ${middle_and_worst(mut weight.bytes)}, asked ${middle_and_worst(mut weight.asked)}, changes ${middle_and_worst(mut weight.changes)}\n")
+}

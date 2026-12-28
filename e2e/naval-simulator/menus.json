@@ -1,0 +1,29 @@
+{
+ "about": "The menus of the page's own bar: battles saved, named and deleted, and codes copied, pasted and refused",
+ "stack": "vanilla",
+ "steps": [
+  ["app", "show", "simulator", "--timeout", "900"],
+  {"keep": "page"},
+  ["app", "click", "Saved Battles"],
+  {"keep": "none-saved"},
+  ["app", "click", "Save"],
+  {"keep": "no-name"},
+  ["app", "click", "Battle Name"],
+  ["app", "type", "Zed Clash"],
+  ["app", "click", "Save"],
+  {"keep": "saved"},
+  ["app", "click", "Delete Zed Clash"],
+  {"keep": "deleted"},
+  ["app", "key", "Escape"],
+  ["app", "click", "Share"],
+  {"keep": "share"},
+  ["app", "click", "Copy Battle Code"],
+  {"keep": "copied"},
+  ["app", "click", "Share"],
+  ["app", "click", "Paste A Code"],
+  ["app", "type", "BPN1.notacode"],
+  {"keep": "a-code"},
+  ["app", "click", "Use Code"],
+  {"keep": "refused"}
+ ]
+}

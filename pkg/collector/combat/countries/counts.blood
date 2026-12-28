@@ -1,0 +1,158 @@
+/// `CountryCounterInputs`: what the counters on the map say of each country, with whom it stands and what is between it and the reserved country (Rust: `country_counters.rs`, `country_counters/carry.rs`).
+namespace collector.combat.countries
+
+priv const COUNTERS: collector.timing.Watch = collector.observe.changes.countries.COUNTERS
+
+/// Reads the countries whose counters may have changed, and of each country the name of its flagship. `is_same_list`: the game's list of countries is that of the hour before. `cells` gets what the reserved country holds against each of them.
+fn read_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.projection.At, is_same_list: bool, mut unwatched: Unwatched, mut cells: Cells) needs { collector.core.Reading } {
+    let since = counts.begins()
+    let made = try engine.country.CountryReader.new(at.game)
+    let why: str = if made is .Err(refused) { refused.why.clone() } else { "" }
+    let countries: Option<engine.country.CountryReader> = made.ok()
+    if countries is .Some(reader) {
+        if (try walk_counts(mut counts, at, if is_same_list { since } else { .None }, reader, countries, mut unwatched, mut cells)) is .Err(refused) { counts.outcome = .Unavailable(refused.why.clone()) }
+    } else {
+        unwatched.forget()
+        // The reserved country against itself also counts when the others can't be read.
+        cells.look(.None, 0)
+        counts.outcome = .Unavailable(why)
+    }
+}
+priv fn walk_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.projection.At, since: Option<u32>, reader: engine.country.CountryReader, countries: Option<engine.country.CountryReader>, mut unwatched: Unwatched, mut cells: Cells) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    unwatched.look(countries, mut cells)?
+    let arrays = reader.arrays()
+    let context: [u64; 4] = [arrays[0].data, arrays[0].count.to_u64(), arrays[1].data, arrays[1].count.to_u64()]
+    let some: Option<Vec<engine.memory.Country>> = if since is .Some(look) && context == counts.context { touched_ones(counts, look, unwatched) } else { .None }
+    let is_whole_walk = some.is_none()
+    if !is_whole_walk { counts.has_all() }
+    let rows: Vec<engine.country.CounterInputsRow> = []
+    let rosters = engine.country.CounterRosters { capture_sent_expeditionaries: true }
+    let effects = engine.country.EffectRosters {}
+    let read = move some ?? all_of(reader)?
+    if is_whole_walk { engine.country.Country.walk_counter_inputs_with_effect_rosters(reader, mut rows, mut rosters, mut effects)? }
+    else { engine.country.Country.walk_counter_inputs_of(read, mut rows, mut rosters, mut effects)? }
+    let references = engine.equipment.ScopedResolver.new()
+    let name: Vec<u8> = []
+    if !is_whole_walk { look_at_flagships(mut counts, read, mut references, mut name) }
+    for i in 0..read.len() {
+        let country = read[i]
+        let words = unwatched.words_of(country.canonical_slot)
+        let has_name = flagship_name(rows[i].pride_of_the_fleet, mut references, mut name)
+        let allies: Vec<u32> = []
+        let forward = engine.country.ForwardZeroObservation.new()
+        let sides = engine.country.RelationStatus.co_belligerent_inputs(reader, country, mut allies, mut forward)
+        let sight = engine.country.RelationStatus.forward_zero_visibility_inputs(reader, mut forward)
+        let is_sound = words.is_some() && is_whole(rows[i]) && are_whole(sides, sight)
+        let row = counts_row(rows[i], rosters, effects, if has_name { .Some(name.clone()) } else { .None })
+        if sides.targets.is_ok() { row.co_belligerents = .Value(.Some(move allies)) }
+        if sides.zero_war is .Ok(war) { row.zero_war = .Value(.Some(war)) }
+        if sides.zero_subject is .Ok(subject) { row.zero_subject = .Value(.Some(subject_row(subject))) }
+        if sight.value is .Ok(seen) { row.forward_visibility = .Value(.Some(sight_row(seen))) }
+        if is_whole_walk { counts.takes(country, words ?? [0; 3], is_sound, move row) } else { counts.put(country, words ?? [0; 3], is_sound, move row) }
+    }
+    counts.ends(at.look, context, 0)
+}
+priv fn all_of(reader: engine.country.CountryReader) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let all: Vec<engine.memory.Country> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { all.push(country) } }
+    all
+}
+/// Those that don't stay as they were: a hook has told of them, one of their three pointers is another one, or something of them was missing. `.None`: nobody vouches for the others.
+priv fn touched_ones(counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, look: u32, unwatched: Unwatched) -> Option<Vec<engine.memory.Country>> needs { collector.timing.Marking } {
+    let keys: Vec<u64> = []
+    if !COUNTERS.touched(look, mut keys) { return .None }
+    keys.sort()
+    let some: Vec<engine.memory.Country> = []
+    for one in counts.all {
+        let country = one.country
+        if !one.is_sound || unwatched.words_of(country.canonical_slot) != .Some(one.words) || (try keys.binary_search(country.id.to_u64())).is_ok() { some.push(country) }
+    }
+    .Some(some)
+}
+/// Nobody vouches for the name of a ship, so a country that stays may still have another one. Not those of `read`, which stand in the order of `counts.all`: their rows are made anew, and each changes once.
+priv fn look_at_flagships(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, read: [engine.memory.Country], mut references: engine.equipment.ScopedResolver, mut name: Vec<u8>) needs { engine.memory.Game } {
+    let next: u64 = 0
+    for at in 0..counts.all.len() {
+        if next < read.len() && read[next] == counts.all[at].country {
+            next += 1
+            continue
+        }
+        let ship = counts.all[at].row.pride_of_the_fleet
+        if ship == 0 { continue }
+        let slot = counts.all[at].country.canonical_slot
+        let has_name = flagship_name(ship, mut references, mut name)
+        rename_flagship(mut counts, slot, has_name, name)
+    }
+}
+/// Puts the name of a ship into `name`. False: there is no such ship, or its name can't be read.
+priv fn flagship_name(handle: u64, mut references: engine.equipment.ScopedResolver, mut name: Vec<u8>) -> bool needs { engine.memory.Game } {
+    name.clear()
+    if handle == 0 { return false }
+    let found = (try references.resolve(handle)).ok()
+    if found is .Some(.Some(pointer)) { (try engine.ship.Ship.cached_name(pointer, handle, mut name)).is_ok() } else { false }
+}
+fn rename_flagship(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, slot: u32, has_name: bool, name: [u8]) {
+    let at = counts.place_of(slot).to_u64()
+    let is_same = if counts.all[at].row.pride_name is .Value(.Some(known)) { has_name && known.view_of() == name } else { !has_name }
+    if is_same { return }
+    counts.all[at].row.pride_name = .Value(if has_name { .Some(name.to_vec()) } else { .None })
+    counts.changed.push(slot)
+}
+
+/// Whether all of a country could be read. A country without any production has no policies, and that is no failure.
+priv fn is_whole(row: engine.country.CounterInputsRow) -> bool {
+    let has_policies = if row.policy_reason is .Some(why) { why == engine.country.CountryRosters.POLICY_STATUS_NULL && row.mio_policies.is_none() } else { row.mio_policies.is_some() }
+    has_policies && row.roster_reason.is_none() && row.neighbor_reason.is_none() && row.state_rosters.is_some() && row.leader_rosters.is_some() && row.neighbors.is_some()
+        && row.attack_modifiers.is_some() && row.movement_modifiers.is_some() && row.recruitment_modifiers.is_some() && row.air_modifiers.is_some() && row.air_combat_modifiers.is_some()
+        && row.mines_effect_reduction.is_some() && row.naval_detection.is_some()
+}
+priv fn are_whole(sides: engine.country.CoBelligerentInputs, sight: engine.country.ReverseZeroVisibilityCapture) -> bool needs { exe.sites.Sites } {
+    let has_subject = if sides.zero_subject is .Ok(subject) { subject.read_refusal().is_none() } else { false }
+    has_subject && sides.targets.is_ok() && sides.zero_war.is_ok() && sight.value.is_ok() && sight.failures.all({ why => why.is_none() })
+}
+
+fn subject_row(subject: engine.country.ZeroSubjectInputs) -> record.tables.base.ZeroSubjectInputs { record.tables.base.ZeroSubjectInputs { relation_type: subject.relation_type, parties: subject.parties } }
+fn sight_row(seen: engine.country.ReverseZeroVisibilityInputs) -> record.tables.domains.presentation.ReverseZeroVisibilityInputs {
+    record.tables.domains.presentation.ReverseZeroVisibilityInputs {
+        target: seen.target, war: seen.war, subject: if seen.subject is .Some(subject) { .Some(subject_row(subject)) } else { .None }, military_access: seen.military_access
+    }
+}
+
+priv fn within<T: std.Clone>(span: engine.country.RosterSpan, list: [T]) -> Vec<T> { list[span.start..span.start + span.count].to_vec() }
+priv fn within_if<T: std.Clone>(span: Option<engine.country.RosterSpan>, list: [T]) -> record.rows.Recorded<Option<Vec<T>>> { .Value(if span is .Some(at) { .Some(within(at, list)) } else { .None }) }
+/// The row with what lies in the country itself. What is between it and others is missing yet.
+priv fn counts_row(read: engine.country.CounterInputsRow, rosters: engine.country.CounterRosters, effects: engine.country.EffectRosters, move pride_name: Option<Vec<u8>>) -> record.tables.domains.presentation.CountryCounterInputRow {
+    let (owned, controlled, core): (Option<engine.country.RosterSpan>, Option<engine.country.RosterSpan>, Option<engine.country.RosterSpan>) = (.None, .None, .None)
+    if read.state_rosters is .Some(spans) {
+        owned = .Some(spans[0])
+        controlled = .Some(spans[1])
+        core = .Some(spans[2])
+    }
+    let (army, navy): (Option<engine.country.RosterSpan>, Option<engine.country.RosterSpan>) = (.None, .None)
+    if read.leader_rosters is .Some(spans) {
+        army = .Some(spans[0])
+        navy = .Some(spans[1])
+    }
+    let air: [Option<i64>; 7] = read.air_combat_modifiers ?? [.None; 7]
+    record.tables.domains.presentation.CountryCounterInputRow {
+        country: read.country, pride_of_the_fleet: read.pride_of_the_fleet, owned_state_count: read.owned_state_count, controlled_state_count: read.controlled_state_count, first_division: read.first_division
+        owned_states: within_if(owned, rosters.states), controlled_states: within_if(controlled, rosters.states), core_states: within_if(core, rosters.states)
+        army_leaders: within_if(army, rosters.leaders), navy_leaders: within_if(navy, rosters.leaders), sent_expeditionaries: within_if(read.sent_expeditionaries, rosters.leaders)
+        mio_policies: within_if(read.mio_policies, effects.policies), neighbors: within_if(read.neighbors, effects.neighbors)
+        co_belligerents: .Value(.None), zero_war: .Value(.None), zero_subject: .Value(.None), forward_visibility: .Value(.None), pride_name: .Value(move pride_name)
+        movement: .Value(record.rows.Nothing {}), attack: .Value(record.rows.Witnessed { value: .None }), directed_wars: .Value(.None)
+        attack_modifiers: .Value(if read.attack_modifiers is .Some(two) { .Some(record.tables.base.CountryAttackModifiers { land_night_attack: two[0], land_bunker_effectiveness_factor: two[1] }) } else { .None })
+        movement_modifiers: .Value(if read.movement_modifiers is .Some(ten) { .Some(movement_of(ten)) } else { .None })
+        combat_width_factor: .Value(if read.movement_modifiers is .Some(ten) { ten[6] } else { .None })
+        recruitment_modifiers: .Value(read.recruitment_modifiers), air_modifiers: .Value(read.air_modifiers), mines_effect_reduction: .Value(read.mines_effect_reduction), naval_detection: .Value(read.naval_detection)
+        air_combat_modifiers_known: .Value(read.air_combat_modifiers.is_some()), air_superiority_efficiency: .Value(air[0]), air_intercept_efficiency: .Value(air[1]), air_cas_efficiency: .Value(air[2])
+        air_nav_efficiency: .Value(air[3]), air_attack_factor: .Value(air[4]), air_defence_factor: .Value(air[5]), air_strategic_bomber_defence_factor: .Value(air[6])
+    }
+}
+/// The seventh is `combat_width_factor`, which has a column of its own.
+priv fn movement_of(ten: [Option<i64>; 10]) -> record.tables.base.CountryMovementModifiers {
+    record.tables.base.CountryMovementModifiers {
+        army_speed_factor: ten[0], army_armor_speed_factor: ten[1], attrition: ten[2], winter_attrition_factor: ten[3], heat_attrition_factor: ten[4], out_of_supply_factor: ten[5]
+        special_forces_out_of_supply_factor: ten[7], army_attack_speed_factor: ten[8], army_retreat_speed_factor: ten[9]
+    }
+}

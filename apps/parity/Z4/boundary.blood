@@ -1,0 +1,251 @@
+/// A pause does not stop the game from executing orders. Keep the particular
+/// objects on which a result could depend. These links never prove the result.
+namespace parity_z4
+
+priv struct Boundary {
+    overlords: Map<u32, u32> = Map.new()
+    battles: Set<u64> = Set.new()
+    divisions: Set<u64> = Set.new()
+    groups: Set<(u32, u32)> = Set.new()
+    provinces: Set<u32> = Set.new()
+    states: Set<(u32, u32)> = Set.new()
+    enemies: Set<(u32, u32)> = Set.new()
+    losses: Map<u32, i64> = Map.new()
+    war_lists: Set<u32> = Set.new()
+    recounted: Set<u32> = Set.new()
+    route_states: Set<(u32, u32)> = Set.new()
+    route_rivers: Set<(u32, u32)> = Set.new()
+}
+
+priv fn event_for(ctx: SharedContext, country: u32) -> bool {
+    ctx.ordered is .Ok(ordered) && country != 0 && ordered.has(country, "CSelectEventOptionCommand")
+}
+
+priv fn observe_boundary(
+    mut changed: Boundary, a: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    b: [Result<record.hour.TableRows, record.hour.TableRefused>], ordered: Result<Ordered, str>, hour: i32
+) fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    if a[record.tables.Table.Subjects.id().to_u64()] is .Ok(subjects) {
+        for place in subjects.rows {
+            let row: record.tables.domains.politics.SubjectRow = subjects.typed(place.to_u64(), mut cells)?
+            if row.cancel == 0 { let _ = changed.overlords.insert(row.subject, row.overlord) }
+        }
+    }
+    let wars = record.tables.Table.CountryWars.id().to_u64()
+    if a[wars] is .Ok(before) && b[wars] is .Ok(after) {
+        for place in before.rows {
+            let at = place.to_u64()
+            let .Some(other) = after.row_of(before.keys[at]) else { continue }
+            let old: record.tables.domains.politics.CountryWarRow = before.typed(at, mut cells)?
+            let fresh: record.tables.domains.politics.CountryWarRow = after.typed(other, mut cells)?
+            if old.ordered is .Value(.Some(left)) && fresh.ordered is .Value(.Some(right)) && left.entries != right.entries {
+                let previous = left.entries.clone()
+                let current = right.entries.clone()
+                previous.sort_unstable()
+                current.sort_unstable()
+                if previous == current && (ordered.is_err() || (ordered is .Ok(list) && list.has(old.country, "CSelectEventOptionCommand"))) {
+                    let _ = changed.war_lists.insert(old.country)
+                }
+            }
+        }
+    }
+    let battle = record.tables.Table.LandCombats.id().to_u64()
+    let .Ok(ending) = a[battle] else { return }
+    let .Ok(starting) = b[battle] else { return }
+    for place in ending.rows {
+        let at = place.to_u64()
+        if starting.row_of(ending.keys[at]).is_some() { continue }
+        let old: record.tables.domains.land.LandCombatRow = ending.typed(at, mut cells)?
+        let participants: Vec<record.tables.domains.land.DivisionRow> = []
+        let possible = ordered.is_err()
+        for unit in old.attackers {
+            if sampled<record.tables.domains.land.DivisionRow>(a, .Divisions, unit, mut cells)? is .Some(row) {
+                if ordered is .Ok(list) && cancelled(list, row.roster_owner) { possible = true }
+                participants.push(row)
+            }
+        }
+        if !possible || participants.len() != old.attackers.len() { continue }
+        for unit in old.defenders {
+            if sampled<record.tables.domains.land.DivisionRow>(a, .Divisions, unit, mut cells)? is .Some(row) { participants.push(row) }
+        }
+        if participants.len() != old.attackers.len() + old.defenders.len() { continue }
+        let cleared = true
+        for row in participants {
+            if !left_battle(a, b, row.id, old.id, mut cells)? { cleared = false; break }
+        }
+        if !cleared { continue }
+        let _ = changed.battles.insert(old.id)
+        let _ = changed.provinces.insert(old.province)
+        for row in participants {
+            let _ = changed.divisions.insert(row.id)
+            let _ = changed.groups.insert((row.roster_owner, (row.orders_group >> 32).to_u32()))
+            for province in [old.province, row.province] {
+                if sampled<record.tables.domains.world.ProvinceRow>(a, .Provinces, province.to_u64(), mut cells)? is .Some(where_at) {
+                    let _ = changed.states.insert((where_at.state, row.roster_owner))
+                }
+            }
+        }
+        for attacker in participants[..old.attackers.len()] {
+            for defender in participants[old.attackers.len()..] {
+                let _ = changed.enemies.insert((attacker.roster_owner, defender.roster_owner))
+                let _ = changed.enemies.insert((defender.roster_owner, attacker.roster_owner))
+            }
+        }
+    }
+    let log = record.tables.Table.CombatLogManpower.id().to_u64()
+    if a[log] is .Ok(before) && b[log] is .Ok(after) {
+        for place in after.rows {
+            let at = place.to_u64()
+            if before.row_of(after.keys[at]).is_some() { continue }
+            let row: record.tables.domains.economy.CombatLogManpowerRow = after.typed(at, mut cells)?
+            if row.reason != 0 || row.date != hour || !changed.groups.contains((row.country, row.group)) { continue }
+            let prior = changed.losses.lookup(row.country) ?? 0
+            let _ = changed.losses.insert(row.country, prior + row.losses_0.to_i64())
+        }
+    }
+}
+
+priv fn left_battle(
+    a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    unit: u64, battle: u64, mut cells: record.rows.Cells
+) -> bool fails { record.Invalid } {
+    let .Some(old) = sampled<record.tables.domains.land.DivisionMovementRow>(a, .DivisionMovement, unit, mut cells)? else { return false }
+    let .Some(fresh) = sampled<record.tables.domains.land.DivisionMovementRow>(b, .DivisionMovement, unit, mut cells)? else { return false }
+    let .Value(.Some(before)) = old.combat_references else { return false }
+    let .Value(.Some(after)) = fresh.combat_references else { return false }
+    before.entries.len() == 1 && before.entries[0].combat == battle && after.entries.is_empty() && fresh.combat_count == 0
+}
+
+priv fn ended_battle(changed: Boundary, table: record.tables.Table, key: record.file.Key) -> bool {
+    match table {
+        .LandCombats | .LandCombatDetails | .LandCombatProgress | .LandCombatSides => changed.battles.contains(key.low)
+        .LandCombatModifiers => changed.battles.contains(key.high << 63 | key.low >> 1)
+        .LandCombatDivisions | .LandCombatDivisionModifiers => changed.battles.contains(key.high << 31 | key.low >> 33)
+        .NavalProvinceCombats => changed.provinces.contains(key.low.to_u32())
+        .MovementStateTerms => changed.states.contains((key.high.to_u32(), (key.low >> 32).to_u32()))
+        .RiverRelations => changed.enemies.contains(((key.low >> 32).to_u32(), key.low.to_u32()))
+        _ => false
+    }
+}
+
+priv fn new_battle_log(changed: Boundary, table: record.tables.Table, rows: record.hour.TableRows, at: u64, hour: i32, mut cells: record.rows.Cells) -> bool fails { record.Invalid } {
+    match table {
+        .CombatLogEquipment => {
+            let row: record.tables.domains.economy.CombatLogEquipmentRow = rows.typed(at, mut cells)?
+            changed.groups.contains((row.country, row.group))
+        }
+        .CombatLogManpower => {
+            let row: record.tables.domains.economy.CombatLogManpowerRow = rows.typed(at, mut cells)?
+            row.date == hour && changed.groups.contains((row.country, row.group))
+        }
+        .CombatLogMonths => {
+            let row: record.tables.domains.economy.CombatLogMonthRow = rows.typed(at, mut cells)?
+            row.date == hour && changed.groups.contains((row.country, row.group))
+        }
+        _ => false
+    }
+}
+
+/// Sound sources are numbered afresh when the game drops a battle. Account
+/// for a surviving source once, with all its fields except the ordinal.
+priv fn judge_sounds(a: record.hour.TableRows, b: record.hour.TableRows, changed: Boundary) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let matched: Set<u32> = Set.new()
+    for place in a.rows {
+        let old: record.tables.domains.presentation.BattleSoundRow = a.typed(place.to_u64(), mut cells)?
+        let seen = false
+        for other in b.rows {
+            if matched.contains(other) { continue }
+            let fresh: record.tables.domains.presentation.BattleSoundRow = b.typed(other.to_u64(), mut cells)?
+            let aligned = record.tables.domains.presentation.BattleSoundRow { ordinal: old.ordinal, ..fresh }
+            if aligned != old { continue }
+            let _ = matched.insert(other)
+            if old.ordinal != fresh.ordinal { add(mut found, "ordinal", .Right("same sound source"), told_key(a.keys[place.to_u64()])) }
+            seen = true
+            break
+        }
+        if seen { continue }
+        let ended = !old.provinces.is_empty()
+        for province in old.provinces {
+            if !changed.provinces.contains(province) { ended = false }
+        }
+        let verdict: Verdict = if ended { .Open("need the sound when these battles closed") } else { .Wrong(", no matching source") }
+        add(mut found, "only in ending", verdict, told_key(a.keys[place.to_u64()]))
+    }
+    for place in b.rows {
+        if !matched.contains(place) { add(mut found, "only in starting", .Wrong(""), told_key(b.keys[place.to_u64()])) }
+    }
+    finish_judged(found)
+}
+
+/// Restrict event choices and battle consequences to the countries, groups
+/// and divisions present in the changed inputs. Other fields still disagree.
+priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext, mut cells: record.rows.Cells) -> Option<Verdict> fails { record.Invalid } {
+    let SharedCell { key, ha, hb, .. } = cell
+    if ctx.changed.divisions.contains(key.low) {
+        let possible = match table {
+            .Divisions => column == "hit_points"
+            .DivisionLandInputs => column == "manpower"
+            .DivisionMovement => column is "combat_count" | "combat_role" | "combat_province" | "combat_references" | "target" | "path" | "path_total" | "numerator" | "movement_priority"
+            .DivisionStatus => column is "combat_movement" | "entrenchment_cap" | "strength_factor" | "attack_stats" | "movement_stats" | "career_counter"
+            .DivisionPanelStats => column.starts_with("panel_stats[") || column == "suppression"
+            _ => false
+        }
+        if possible { return .Some(.Open("this division left a battle that ended; need its final losses and movement order")) }
+    }
+    let country = (key.low & 0xffff_ffff).to_u32()
+    let overlord = ctx.changed.overlords.lookup(country) ?? 0
+    match table {
+        .CountryWars if column == "ordered" => {
+            if ctx.changed.war_lists.contains(country) { return .Some(.Open("same enemies, need the wartime list rebuild for country $country")) }
+        }
+        .AirCountryRelations if column == "other" => {
+            let owner = (key.high << 30 | key.low >> 34).to_u32()
+            if ctx.changed.war_lists.contains(owner) { return .Some(.Open("country $owner reordered its war lists; need the intervening rebuild")) }
+        }
+        .States if column == "manpower_locked" || column == "manpower_available" => {
+            let old: record.tables.domains.world.StateRow = a.typed(ha, mut cells)?
+            let fresh: record.tables.domains.world.StateRow = b.typed(hb, mut cells)?
+            if old.manpower_locked is .Value(locked) && fresh.manpower_locked is .Value(now)
+                && old.manpower_available.to_i64() + locked.to_i64() == fresh.manpower_available.to_i64() + now.to_i64()
+                && (event_for(ctx, old.controller) || event_for(ctx, old.owner)) {
+                return .Some(.Open("state manpower balances; need the controller's event choice and its effect on recruitment"))
+            }
+        }
+        .CountryFactories if column.ends_with("_total_raw") || column.ends_with("_owned_raw") || column.ends_with("_controlled_raw") || column.ends_with("_damaged_raw") => {
+            if event_for(ctx, country) || event_for(ctx, overlord) {
+                return .Some(.Open("need the factory recalculation after an event choice by this country or its overlord"))
+            }
+        }
+        .NavalCombatShips if column == "weapon_context" => {
+            let old: record.tables.domains.land.NavalCombatShipRow = a.typed(ha, mut cells)?
+            let fresh: record.tables.domains.land.NavalCombatShipRow = b.typed(hb, mut cells)?
+            if old.ship == fresh.ship && event_for(ctx, old.owner) {
+                let aligned = record.tables.domains.land.NavalShipWeaponContext { sources: fresh.weapon_context.sources.clone(), ..old.weapon_context.clone() }
+                if aligned == fresh.weapon_context { return .Some(.Open("need the ship owner's event choice and resulting modifier sources")) }
+            }
+        }
+        .WarRelations if column == "first_casualties" || column == "second_casualties" => {
+            let first = (key.low >> 32).to_u32()
+            let side = if column == "first_casualties" { first } else { country }
+            let delta = b.columns[cell.column].numbers[hb].wrapping_sub(a.columns[cell.column].numbers[ha])
+            if ctx.changed.enemies.contains((first, country)) && ctx.changed.losses.lookup(side) == .Some(delta) {
+                return .Some(.Open("casualties balance with this hour's group losses; need the order that closed the battle"))
+            }
+        }
+        .WarParticipation if column == "equipment_damage" => {
+            let row: record.tables.domains.wars.WarParticipationRow = b.typed(hb, mut cells)?
+            let first = ctx.changed.overlords.lookup(row.first_country) ?? row.first_country
+            if ctx.changed.enemies.contains((row.first_country, row.second_country)) || ctx.changed.enemies.contains((first, row.second_country)) {
+                return .Some(.Open("need final equipment damage from this side of the closed battle"))
+            }
+        }
+        .Autonomy if column == "score" => {
+            if ctx.changed.losses.contains(overlord) { return .Some(.Open("need the subject's contribution when its overlord's battle ended")) }
+        }
+        _ => {}
+    }
+    .None
+}

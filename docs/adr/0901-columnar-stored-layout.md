@@ -16,7 +16,7 @@ An hour's table section encodes the partial-read slots when applicable, then cha
 
 Consumers see both the changed-slot write masks and a mask without `NOOP` operations. Fill targets may be absent from the changed-slot list, so report them separately along with each slot's filled columns. A common fill targets the same rows as the preceding fill, so update the masks without rebuilding the union in that case. Shared scratch storage decodes and applies one inserted column at a time.
 
-[Leaf encoding](../../crates/replay-columnar/src/leaf.rs) · [Manifest](../../crates/replay-columnar/src/manifest.rs) · [Capture refusals](../../crates/replay-columnar/src/lib.rs)
+[Leaf encoding](../../pkg/record/columnar/leaf/read.blood) · [Manifest](../../pkg/record/columnar/section/manifest.blood) · [Section status](../../pkg/record/columnar/section/status.blood)
 
 ## Columnar streams preserve missing data and bound replay work
 
@@ -46,4 +46,4 @@ Log ordinals are 64-bit. A batch of forgets is validated atomically, normalized 
 
 The journal walk keeps state and last-hour changes for synthetic journal construction and grammar tests. Recordings are read through the columnar unit reader. Older journals hold a prefix of the schema's columns and the remaining columns of inserted rows are unrecorded. For a truncated read, the walk reports live rows actually read and new rows, with a reused slot appearing once. Resampling can reset the sample hour even when the table still holds the same rows.
 
-[Unit encoder](../../crates/replay-columnar/src/unit.rs) · [Unit reader](../../crates/replay-columnar/src/unit/reader.rs) · [List events](../../crates/replay-columnar/src/unit/lists.rs) · [Numeric streams](../../crates/replay-columnar/src/unit/reader/numbers.rs) · [Restores](../../crates/replay-columnar/src/unit/restore.rs) · [Log reader](../../crates/replay-columnar/src/unit/reader/logs.rs) · [Journal walk](../../crates/replay-columnar/src/walk.rs)
+[Columnar store](../../pkg/record/columnar/store/store.blood) · [Bulk tables](../../pkg/record/columnar/table/bulk.blood) · [List events](../../pkg/record/columnar/table/lists.blood)

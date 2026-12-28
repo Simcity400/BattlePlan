@@ -1,0 +1,208 @@
+namespace collector.naval.counters
+
+/// Two countries with a fleet each, and three task forces of two ships in each of those. Each task force has a mission, a way and a place in one of three regions.
+priv const FLEET: u64 = 0x20_0000
+priv const TASK: u64 = 0x30_0000
+priv const SHIP: u64 = 0x40_0000
+priv const REGION: u64 = 0x50_0000
+priv const PLACE: u64 = 0x51_0000
+priv const LAND: u64 = 0x52_0000
+priv const WEATHER: u64 = 0x53_0000
+priv const STATS: u64 = 0x54_0000
+priv const LISTS: u64 = 0x60_0000
+priv const TASKS: u64 = 6
+priv fn task_at(i: u64) -> u64 { TASK + i * 0x1000 }
+priv fn fleet_at(i: u64) -> u64 { FLEET + i * 0x1000 }
+priv fn region_at(id: u64) -> u64 { REGION + id * 0x400 }
+priv fn place_at(id: u64) -> u64 { PLACE + id * 0x400 }
+/// Room of its own for each list of each task force.
+priv fn list_at(i: u64, which: u64) -> u64 { LISTS + i * 0x1000 + which * 0x100 }
+priv fn country_sum(i: u64) -> u64 { collector.naval.made_country(1 + i.to_u32()) + 0x5b8 }
+priv fn weather_sum(id: u64) -> u64 { WEATHER + 0x1000 + id * engine.world.WeatherManagerRegionWeather.STRIDE + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset }
+priv fn duty_at(i: u64) -> u64 { task_at(i) + engine.ship.TaskForce.NAVAL_MISSION.offset }
+
+priv fn put_land(mut made: collector.naval.MadeGame) {
+    let template = LAND + 0x8000
+    let (speed, range, factor) = (game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR)
+    made.put_64(template, engine.world.StrategicRegion.TEMPLATE_VTABLE_RVA.at)
+    made.put_64(template + 0x130, LAND)
+    made.zeros(LAND, 0x200)
+    made.put_64(LAND, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_8(LAND + 0x10, 1)
+    made.put_64(LAND + 0x1b8, LAND + 0x1000)
+    made.put_8(LAND + 0x1c8, 1)
+    made.zeros(LAND + 0x1000, 0x20)
+    made.put_8(LAND + 0x1000, 1)
+    made.put_32(LAND + 0x1004, 2)
+    made.zeros(LAND + 0x2000, 0x100)
+    made.list(LAND + 0x198, LAND + 0x2000, 1)
+    made.modifiers(LAND + 0x2038, LAND + 0x3000, [(speed, 50_000), (range, 25_000), (factor, 10_000)])
+    made.modifiers(LAND + 0xb8, LAND + 0x4000, [(speed, -20_000), (range, -20_000), (factor, -5_000)])
+    let ids: Vec<u64> = [0]
+    let places: Vec<u64> = [0]
+    for id in 1u64..4 {
+        made.put_64(region_at(id), engine.world.StrategicRegion.VTABLE_RVA.at)
+        made.put_32(region_at(id) + engine.world.StrategicRegion.ID.offset, id.to_u32())
+        made.put_64(region_at(id) + engine.world.StrategicRegion.TEMPLATE.offset, template)
+        made.put_64(place_at(id), engine.world.Province.VTABLE_RVA.at)
+        made.put_32(place_at(id) + engine.world.Province.ID.offset, id.to_u32())
+        made.put_64(place_at(id) + engine.world.Province.STRATEGIC_REGION.offset, region_at(id))
+        ids.push(region_at(id))
+        places.push(place_at(id))
+    }
+    made.pointers(collector.naval.MADE_STATE + engine.world.GameState.STRATEGIC_REGIONS.offset, REGION + 0x8000, ids)
+    made.pointers(collector.naval.MADE_STATE + engine.world.GameState.PROVINCES.offset, PLACE + 0x8000, places)
+    made.put_64(collector.naval.MADE_STATE + engine.world.GameState.WEATHER_MANAGER.offset, WEATHER)
+    made.put_64(WEATHER, engine.world.WeatherManager.VTABLE_RVA.at)
+    made.list(WEATHER + engine.world.WeatherManager.REGIONS.offset, WEATHER + 0x1000, 4)
+    for id in 0u64..4 {
+        let record = WEATHER + 0x1000 + id * engine.world.WeatherManagerRegionWeather.STRIDE
+        made.put_64(record, engine.world.WeatherManagerRegionWeather.VTABLE_RVA.at)
+        made.put_32(record + engine.world.WeatherManagerRegionWeather.ID.offset, id.to_u32())
+        made.modifiers(weather_sum(id), LISTS + 0x8000 + id * 0x100, [(speed, -100 * id.to_i64())])
+    }
+}
+priv fn sea() -> collector.naval.MadeGame {
+    let made = collector.naval.MadeGame.new()
+    let keys = [game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR]
+    made.countries(3)
+    made.definitions(keys)
+    // What a lack of fuel takes from speed and range.
+    made.put_64(0x33df978, (-50_000i64).to_u64())
+    made.put_64(0x33dfa08, (-20_000i64).to_u64())
+    put_land(mut made)
+    made.zeros(STATS, 0x800)
+    made.put_64(STATS, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+    made.put_64(STATS + 0x1a8, 700_001)
+    for i in 0u64..2 {
+        let fleet = fleet_at(i)
+        made.zeros(fleet, 0x140)
+        made.put_64(fleet, engine.ship.Fleet.VTABLE_RVA.at)
+        made.put_64(fleet + engine.ship.Fleet.HANDLE.offset, (i + 1) << 32 | 61)
+        made.put_64(fleet + engine.ship.Fleet.OWNER.offset, collector.naval.made_country(1 + i.to_u32()))
+        made.pointers(fleet + engine.ship.Fleet.TASK_FORCES.offset, fleet + 0x800, [task_at(i * 3), task_at(i * 3 + 1), task_at(i * 3 + 2)])
+        made.pointers(fleet + engine.ship.Fleet.MISSION_REGIONS.offset, fleet + 0x900, [region_at(2), region_at(1), region_at(3)])
+        made.pointers(collector.naval.made_country(1 + i.to_u32()) + engine.country.Country.FLEETS.offset, fleet + 0xa00, [fleet])
+        made.modifiers(country_sum(i), LISTS + 0x9000 + i * 0x100, [(keys[0], 500), (keys[1], 7)])
+    }
+    for i in 0..TASKS {
+        let task = task_at(i)
+        made.zeros(task, 0x780)
+        made.put_64(task, engine.ship.TaskForce.VTABLE_RVA.at)
+        made.put_64(task + engine.ship.TaskForce.SECONDARY_BASE.offset, engine.ship.TaskForce.SECONDARY_VTABLE_RVA.at)
+        made.put_64(task + engine.army.Unit.HANDLE.offset, (i + 1) << 32 | 52)
+        made.put_64(task + engine.ship.TaskForce.FLEET.offset, fleet_at(i / 3))
+        made.put_32(task + engine.army.Unit.ROSTER_OWNER.offset, 1 + (i / 3).to_u32())
+        made.put_32(task + engine.army.Unit.LOGICAL_OWNER.offset, 1 + (i / 3).to_u32())
+        made.put_64(task + engine.army.Unit.STAT_BLOCK.offset, STATS)
+        made.text(task + engine.ship.TaskForce.CACHED_NAME.offset, "Home")
+        made.put_64(duty_at(i), engine.parts.NavalMission.VTABLE_RVA.at)
+        made.put_64(duty_at(i) + engine.parts.NavalMission.TASK_FORCE.offset, task)
+        made.pointers(duty_at(i) + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, list_at(i, 0), [region_at(1), region_at(3)])
+        for (step, id) in [(0u64, 3u32), (1, 1), (2, 2)] { made.put_32(list_at(i, 1) + step * 4, id) }
+        made.list(task + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, list_at(i, 1), 2)
+        made.zeros(list_at(i, 2), engine.army.UnitSupplyInputsOrigin.STRIDE)
+        made.list(task + engine.army.UnitSupplyInputs.ORIGINS.offset, list_at(i, 2), 1)
+        let ships = [SHIP + i * 0x2000, SHIP + i * 0x2000 + 0x1000]
+        made.pointers(task + engine.ship.TaskForce.SHIPS.offset, list_at(i, 3), ships)
+        for k in 0u64..2 {
+            made.put_64(ships[k], engine.ship.Ship.VTABLE_RVA.at)
+            made.put_64(ships[k] + engine.ship.Ship.TASK_FORCE.original, task)
+            made.put_32(ships[k] + engine.ship.Ship.CLASS_DATABASE_ID.offset, 2 + k.to_u32())
+        }
+    }
+    made
+}
+
+/// One of the things that happen at sea.
+priv fn change(mut made: collector.naval.MadeGame, what: u64, which: u64, value: u64) needs { collector.timing.Marking } {
+    let i = which % TASKS
+    let (task, fleet) = (task_at(i), fleet_at(which % 2))
+    let some = (value % 4).to_u32()
+    match what {
+        0 => made.put_64(task + engine.army.Unit.RECEIVED_SUPPLY_RATIO.offset, value)
+        1 => made.text(task + engine.ship.TaskForce.CACHED_NAME.offset, if value & 1 == 0 { "Home" } else { "Atlantic" })
+        2 => made.put_8(duty_at(i) + 0x31, some.to_u8())
+        3 => made.list(duty_at(i) + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, list_at(i, 0), some % 3)
+        4 => made.put_64(task + engine.army.Unit.LOCATION.offset, if some == 0 { 0 } else { place_at(some.to_u64()) })
+        5 => made.put_64(task + engine.army.Unit.MOVEMENT_TARGET.offset, if some == 0 { 0 } else { place_at(some.to_u64()) })
+        6 => made.list(task + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, list_at(i, 1), some)
+        7 => {
+            made.put_64(task + engine.ship.TaskForce.CURRENT_FUEL_USAGE.offset, 100)
+            made.put_64(task + engine.ship.TaskForce.FUEL.offset, value % 200)
+        }
+        8 => {
+            made.modifiers(country_sum(which % 2), LISTS + 0x9000 + (which % 2) * 0x100, [(game.values.modifier_keys.NAVAL_SPEED_FACTOR, value.to_i64()), (game.values.modifier_keys.NAVAL_RANGE, 7)])
+            collector.observe.changes.leaders.MODIFIER_TREES.touch_also(collector.naval.made_country(1 + (which % 2).to_u32()))
+        }
+        9 => made.modifiers(weather_sum(1 + which % 3), LISTS + 0x8000 + (1 + which % 3) * 0x100, [(game.values.modifier_keys.NAVAL_SPEED_FACTOR, 0 - value.to_i64())])
+        10 => made.put_32(task + engine.ship.TaskForce.MISSION.offset, some)
+        11 => made.put_32(fleet + engine.ship.Fleet.COLOR_COMPONENTS.offset + 4, value.to_u32())
+        12 => made.list(fleet + engine.ship.Fleet.MISSION_REGIONS.offset, fleet + 0x900, some)
+        13 => made.list(fleet + engine.ship.Fleet.TASK_FORCES.offset, fleet + 0x800, some)
+        14 => made.put_64(task + engine.army.Unit.HANDLE.offset, (value + 100) << 32 | 52)
+        15 => made.put_64(list_at(i, 2) + engine.army.UnitSupplyInputsOrigin.RECEIVED.offset, value)
+        // The arrow of one that is under way, by far the most of it.
+        _ => made.put_64(task + engine.ship.TaskForce.WAY_DONE, value)
+    }
+}
+
+test "what the kept picture tells of counters, ways and arrivals is what a walk through the game does, hour by hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.leaders.MODIFIER_TREES
+        let _ = collector.observe.changes.begin([watch])
+        let made = sea()
+        let (kept, walked) = (Counters.new(), Counters.new())
+        let seed: u64 = 3
+        let (quiet, copied, arrived): (u64, u64, u64) = (0, 0, 0)
+        for hour in 1i32..240 {
+            for _ in 0u64..(if hour % 4 == 0 { 0u64 } else { (hour % 3).to_u64() + 1 }) {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                change(mut made, (seed >> 40) % 24, seed >> 33 & 0xffff, seed >> 52)
+            }
+            // The game lays the weather of the regions down elsewhere, where it is another one. What lies at the old place stays as it was.
+            if hour % 60 == 8 {
+                let rows = WEATHER + 0x1_0000 + hour.to_u64() * 0x4000
+                for id in 0u64..4 {
+                    let record = rows + id * engine.world.WeatherManagerRegionWeather.STRIDE
+                    made.put_64(record, engine.world.WeatherManagerRegionWeather.VTABLE_RVA.at)
+                    made.put_32(record + engine.world.WeatherManagerRegionWeather.ID.offset, id.to_u32())
+                    made.modifiers(record + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, rows + 0x3000 + id * 0x100, [(game.values.modifier_keys.NAVAL_SPEED_FACTOR, 0 - hour.to_i64() * 1000)])
+                }
+                made.list(WEATHER + engine.world.WeatherManager.REGIONS.offset, rows, 4)
+            }
+            // For one hour a mission is something else, and nobody can tell of the counters.
+            let is_broken = hour % 61 == 30
+            for i in 0..TASKS { made.put_64(duty_at(i), if is_broken { 1 } else { engine.parts.NavalMission.VTABLE_RVA.at }) }
+            if hour % 83 == 0 {
+                // The frame of the hour before was lost.
+                kept.forget()
+                walked.forget()
+            }
+            let at = collector.naval.made_hour(hour, collector.timing.Marking.look())
+            let times = collector.timing.TableTimes.new()
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                kept.pieces.picture.compare_by_reading()
+                kept.read(at, true, .None, watch, mut times)
+                walked.walk_the_game(at, .Ok(()))
+            }
+            assert kept.is_walked == is_broken
+            let cost = kept.pieces.picture.cost()
+            if !is_broken && cost.walked == 0 { quiet += 1 }
+            copied += cost.copied
+            let stretch = collector.projection.Stretch.from_hour(1, 1)
+            provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let (mine, theirs) = (kept.tell(at, stretch, mut times), walked.tell(at, stretch, mut times))
+                assert mine.task_forces == theirs.task_forces
+                assert mine.fleets == theirs.fleets
+                assert mine.missions == theirs.missions
+                assert mine.motion == theirs.motion
+                if theirs.motion is .Changed { rows, .. } { for row in rows { if row.fresh is .Value(shown) && shown is .Some(fresh) && fresh.speed_modifier.is_some() && fresh.modified_range.is_some() { arrived += 1 } } }
+            }
+            kept.pieces.picture.settled()
+        }
+        // Hours in which nothing but an arrow moved cost no walk, and arrivals were really worked out.
+        assert quiet > 60 && copied > 60 && arrived > 100
+        collector.observe.changes.end([watch])
+    }
+}

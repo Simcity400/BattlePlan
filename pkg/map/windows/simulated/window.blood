@@ -1,0 +1,329 @@
+/// The window itself: from plain values to the elements of the game's file (Rust: viewer-game-windows/naval_battle.rs).
+namespace map.windows.simulated
+
+priv const TRAIT_ENTRY: str = "unit_leader_trait_entry"
+priv const UNKNOWN_TRAIT: str = "GFX_trait_unknown"
+priv const UNKNOWN_LEADER: str = "GFX_leader_unknown"
+priv const NO_LEADER: str = "UNIT_LEADER_NO_LEADER"
+priv const SHIP_ICON: str = "GFX_navalcombat_ship_icon_"
+priv const UNKNOWN_SHIP: str = "GFX_navalcombat_ship_icon_unknown"
+/// More traits than these are moved over one another.
+priv const TRAITS_SHOWN: i32 = 5
+/// The small flag beside a number: its size, how much room it takes there, and how far below the number's top it lies.
+priv const TEXT_FLAG: [f32; 2] = [10.0, 7.0]
+priv const FLAG_ADVANCE: i32 = 12
+priv const FLAG_DROP: i32 = 5
+/// How pale the warning of too many carrier planes is while there are not too many.
+priv const FAINT: f32 = 0.5
+/// What only a recorded battle has. The two flags are hidden because the app lays its own over them.
+priv const UNUSED: [str; 6] = ["close", "progress_defender", "leader_attacker_ships_count", "leader_defender_ships_count", "flag_attacker", "flag_defender"]
+/// The parts of an entry that are there only sometimes. All but the last tell what the picture tells, which is about the ships.
+priv const PARTS: [str; 7] = ["icon_hidden", "escape_progress", "escape_icon_left", "escape_icon_right", "bar_str", "bar_org", "pride"]
+priv const BOXES: [map.windows.naval_combat.Column; 7] = [.Screen, .Battle, .Carrier, .Hidden, .Visible, .Reserve, .Sunk]
+
+pub struct BattleWindow { pub form: map.windows.host.Form }
+pub fn BattleWindow.new() -> BattleWindow { BattleWindow { form: map.windows.host.Form.new() } }
+/// Writes an hour. Entries keep their places in their boxes, so an hour of playback lays out and paints only what differs.
+///
+///     let window = BattleWindow.new()                                             // when the page opens
+///     match window.show(given, shown, pictures, view_)? { .New => panel.show(window.form), .Same => (), .Waits => ask(window.form.take_wanted()) }
+///
+/// `Theatre.turn` does this for the page; a comparison and a picture without the page call it themselves. Its rows are called as in Rust, `battle_window/top_wnd/left_wnd/grid_screen:0`.
+/// Hovers of ships and planes stand beside the window, those of sunken ships and of everything above and below at the pointer.
+///
+/// Budget: 0.5 ms the first time, 0.15 ms for another hour with thirty entries of which ten are others, 50 us for the same hour again.
+pub fn BattleWindow.show(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, pictures: Pictures, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    window.form.begin(given, WINDOW, view_)
+    window.write_header(given, shown, pictures)
+    for at in 0..shown.hovers.len() { if hover_of(shown.hovers[at].1) is .Some(own) { window.form.hover(shown.hovers[at].0, own) } }
+    window.form.lights(DISENGAGE)
+    window.form.lay(given)
+
+    window.form.tell(map.windows.host.Told { title: .Some(shown.title.clone()) })
+    for side in 0u64..2 {
+        let own: view SideShown = shown.sides[side]
+        if portrait_of(own, pictures) is .Some(portrait) {
+            let at = window.form.place(given, "header_container/leader_${part_of(side)}")
+            window.form.picture(at, portrait)
+        }
+        if pictures.lit_flag(own.flag) is .Some(flag) {
+            let path = "header_container/flag_${part_of(side)}"
+            let at = std.slice.find_index(shown.hovers, { hover => hover.0 == path })
+            window.form.lit_picture(path, flag, if at is .Some(found) { hover_of(shown.hovers[found].1) } else { .None })
+        }
+        window.write_traits(given, own, side)
+        for column in BOXES { window.write_box(given, column, side.to_u8(), entries_of(own, column), shown, pictures) }
+    }
+    window.write_weather(given, shown.weather)
+    window.form.finish(given)?
+}
+
+/// None for one that says nothing: then the element has the words of its file.
+fn hover_of(texts: map.windows.land_combat.texts.HoverTexts) -> Option<map.windows.host.Hover> {
+    if texts.text.is_empty() && texts.later.is_empty() { return .None }
+    .Some(map.windows.host.Hover { title: texts.text.clone(), later: if texts.later.is_empty() { .None } else { .Some(texts.later.clone()) } })
+}
+priv fn portrait_of(side: SideShown, pictures: Pictures) -> Option<map.windows.host.Still> { if side.admiral.is_empty() { .None } else { pictures.still(side.admiral[0].portrait, .Portrait) } }
+
+// Above and below the boxes
+
+priv fn BattleWindow.write_header(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, pictures: Pictures) {
+    for name in UNUSED { window.form.hide("header_container/$name") }
+    window.form.text(given, "header_container/naval_battle_title", shown.title)
+    if window.form.first_sprite(given, skies(shown)) is .Some(sky) { window.form.sprite(given, "header_container/terrain_background", sky) } else { window.form.hide("header_container/terrain_background") }
+    window.form.change("header_container/progress_attacker") { mut own => own.progress = .Some(shown.balance) }
+    window.form.change(DISENGAGE) { mut own => own.enabled = .Some(!shown.is_fleeing) }
+    for side in 0u64..2 {
+        let own: view SideShown = shown.sides[side]
+        let (who, wing) = (part_of(side), wing_of(side))
+        window.form.change("header_container/carrier_penalty_$who") { mut control => control.color = .Some([1.0, 1.0, 1.0, if own.is_crowded { 1.0f32 } else { FAINT }]) }
+        if portrait_of(own, pictures) is .None { window.form.sprite(given, "header_container/leader_$who", UNKNOWN_LEADER) }
+        if own.admiral.is_empty() {
+            window.form.hide("header_container/${who}_stats")
+            window.form.text(given, "header_container/leader_${who}_name", if given.texts.get(NO_LEADER) is .Some(nobody) { nobody.to_owned() } else { "" })
+        } else {
+            window.form.text(given, "header_container/leader_${who}_name", own.admiral[0].name)
+            for at in 0..SKILLS.len() { window.form.text(given, "header_container/${who}_stats/leader_stat_${SKILLS[at].1}_text", "${own.admiral[0].skills[at]}") }
+        }
+        window.write_figures(given, own.figures, wing)
+    }
+}
+/// The picture of the sea by its names, the best first: one of a battle before one of the sea alone.
+fn skies(shown: Shown) -> Vec<str> {
+    let active: Vec<str> = [own.0.clone() for own in shown.weather]
+    let weather = map.windows.naval_combat.weather_suffix(active)
+    let names = map.windows.naval_combat.picture_names(.Some(shown.terrain.clone()), shown.night, weather, true)
+    let alone = map.windows.naval_combat.picture_names(.Some(shown.terrain.clone()), shown.night, weather, false)
+    for name in move alone { names.push(name) }
+    names
+}
+priv fn BattleWindow.write_figures(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: Figures, wing: str) {
+    window.form.text(given, "header_container/${wing}_wnd/stat_light_gun", own.light_guns)
+    window.form.text(given, "header_container/${wing}_wnd/stat_heavy_gun", own.heavy_guns)
+    window.form.text(given, "header_container/${wing}_wnd/stat_torpedo", own.torpedoes)
+    window.form.text(given, "header_container/${wing}_wnd/stat_depth_charges", own.depth_charges)
+    window.form.text(given, "header_container/${wing}_wnd/stat_anti_air", own.anti_air)
+    window.form.text(given, "header_container/${wing}_wnd/stat_positioning", own.positioning)
+    window.form.text(given, "${wing}_wnd_capital_screening_efficiency", own.capital_screening)
+    window.form.text(given, "${wing}_wnd_carrier_screening_efficiency", own.carrier_screening)
+}
+
+/// A small picture in a grid: a trait, or a weather.
+priv struct Badge { sprite: str, frame: i32, hover: Option<map.windows.host.Hover> }
+/// Puts badges into the slots of a grid. `entry` is their window in the files, `part` the picture in it. An interface without that window shows none.
+priv fn BattleWindow.write_badges(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, grid: str, entry: str, part: str, badges: Vec<Badge>) needs { sys.maths.C, sys.maths.C64 } {
+    if badges.is_empty() || given.interface.number(entry) is .None { return }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$grid:$at", of: .Window(entry.clone()) } for at in 0..badges.len()]
+    window.form.rows(given, grid, asks) { at, mut row =>
+        row.sprite(given, part, badges[at].sprite)
+        row.frame(part, badges[at].frame)
+        if badges[at].hover is .Some(own) { row.hover(part, own.clone()) }
+    }
+}
+priv fn BattleWindow.write_traits(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, side: SideShown, at: u64) needs { sys.maths.C, sys.maths.C64 } {
+    let badges: Vec<Badge> = []
+    for admiral in side.admiral {
+        for (name, texts) in admiral.traits { badges.push(Badge { sprite: window.form.first_sprite(given, ["GFX_trait_$name"]) ?? UNKNOWN_TRAIT, frame: 1, hover: hover_of(texts) }) }
+    }
+    let grid = "header_container/traits_grid_${part_of(at)}"
+    window.write_badges(given, grid, TRAIT_ENTRY, "Background", badges)
+    if !badges.is_empty() { window.form.overlap(grid, TRAITS_SHOWN) }
+}
+priv fn BattleWindow.write_weather(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, weather: Vec<(str, map.windows.land_combat.texts.HoverTexts)>) needs { sys.maths.C, sys.maths.C64 } {
+    let badges: Vec<Badge> = []
+    for (name, texts) in weather {
+        // Its picture stands in the game's texts, as `SPRITE:FRAME`.
+        let .Some(written) = given.texts.get("${short_weather(name)}_icon") else { continue }
+        let .Some((sprite, frame)) = icon_of(written) else { continue }
+        if window.form.first_sprite(given, [sprite.clone()]) is .None { continue }
+        badges.push(Badge { sprite, frame, hover: hover_of(texts) })
+    }
+    window.write_badges(given, "header_container/modifier_grid", map.windows.naval_combat.MODIFIER_ENTRY, "icon", badges)
+}
+priv const WEATHER: str = "weather_"
+/// `rain_light` of `weather_rain_light`.
+fn short_weather(name: str) -> str {
+    let rest: view str = name
+    while rest.starts_with(WEATHER) { rest = rest[WEATHER.len()..] }
+    "$rest"
+}
+/// The sprite and its frame, the first being 1. None for a frame that is no number.
+fn icon_of(written: str) -> Option<(str, i32)> {
+    let colon = std.bytes.find_byte(written, 0, written.len(), ':')
+    if colon >= written.len() { return .Some(("$written", 1)) }
+    let frame: Option<i32> = try std.num.parse_i32(game.text.trim(written[colon + 1..]))
+    if frame is .Some(own) { .Some(("${written[..colon]}", own)) } else { .None }
+}
+
+// The boxes
+
+/// What one entry stands for.
+@derive(Copy)
+enum Entry { Ships(view ShipRow), Planes(view PlaneRow) }
+/// The entries of a side in one box, planes above ships.
+fn entries_of(side: SideShown, column: map.windows.naval_combat.Column) -> Vec<Entry> from { side } {
+    let out: Vec<Entry> = []
+    if column == .Carrier {
+        for at in 0..side.planes.len() {
+            let own: view PlaneRow = side.planes[at]
+            out.push(.Planes(own))
+        }
+    }
+    for at in 0..side.ships.len() {
+        let own: view ShipRow = side.ships[at]
+        if own.column == column { out.push(.Ships(own)) }
+    }
+    out
+}
+fn Entry.title(entry: Entry) -> str { match entry { .Ships(own) => own.title.clone(), .Planes(own) => own.title.clone() } }
+priv fn Entry.hover(entry: Entry) -> Option<map.windows.host.Hover> { match entry { .Ships(own) => hover_of(own.hover), .Planes(own) => hover_of(own.hover) } }
+fn Entry.layout(entry: Entry, side: u8) -> map.windows.land_combat.host.NavalLayout {
+    match entry {
+        .Ships(own) => if own.column == .Sunk { .Sunk } else { .Ship }
+        .Planes(_) => if side == 0 { .AirLeft } else { .AirRight }
+    }
+}
+/// The sprite of its picture. Ships always have one, planes only if the game has one of theirs.
+priv fn Entry.icon(entry: Entry, form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Option<str> {
+    match entry {
+        .Ships(own) => .Some(if own.is_unknown { UNKNOWN_SHIP } else { form.first_sprite(given, ["$SHIP_ICON${own.sprite}"]) ?? UNKNOWN_SHIP })
+        .Planes(own) => form.first_sprite(given, own.icons)
+    }
+}
+/// The frame of the picture, the first being 1: which way it looks.
+fn Entry.frame(entry: Entry, side: u8) -> i32 {
+    let is_leaving = match entry { .Ships(own) => own.is_leaving, .Planes(_) => false }
+    1 + map.windows.naval_combat.icon_frame(side, is_leaving).to_i32()
+}
+/// What stands left and right of the picture. The number stands on the side of the enemy.
+fn Entry.labels(entry: Entry, side: u8) -> [str; 2] {
+    match entry {
+        .Ships(own) => if own.is_unknown { ["", ""] } else if side == 0 { ["", "${own.count}"] } else { ["${own.count}", ""] }
+        .Planes(own) => {
+            let number = "\u{11}${if own.is_grounded { "R" } else { "W" }}${own.flying}/${own.full}\u{11}!"
+            if side == 0 { [number, ""] } else { ["", number] }
+        }
+    }
+}
+/// The handle of the flag beside the number.
+fn Entry.flag(entry: Entry) -> Option<str> { match entry { .Ships(own) => if own.is_unknown { .None } else { own.flag.clone() }, .Planes(own) => own.flag.clone() } }
+/// Whether one of `PARTS` is there.
+fn Entry.shows(entry: Entry, side: u8, part: str) -> bool {
+    let own: view ShipRow = match entry { .Ships(ships) => ships, .Planes(_) => return false }
+    let is_fleeing = own.escape is .Some(_)
+    match part {
+        "icon_hidden" => own.column == .Hidden
+        "escape_progress" => is_fleeing
+        "escape_icon_left" => is_fleeing && side == 0
+        "escape_icon_right" => is_fleeing && side != 0
+        "bar_str" | "bar_org" => own.column != .Sunk && !own.is_unknown
+        "pride" => own.has_pride && !own.is_unknown
+        _ => false
+    }
+}
+
+/// Fills an entry in, and answers how large it is.
+priv fn Entry.write(entry: Entry, mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, side: u8, shown: Shown, flag: Option<map.windows.host.Still>) -> [i32; 2] {
+    let size = row.size_of(given, map.windows.naval_combat.ENTRY) ?? [0, 0]
+    let icon = entry.icon(row, given)
+    if icon is .Some(name) {
+        if sprite_size(given, name) is .Some(own) { size = own }
+        row.sprite(given, "icon", name)
+        row.frame("icon", entry.frame(side))
+        if entry.shows(side, "pride") && shown.pride_color is .Some(color) { row.change("icon") { mut own => own.color = .Some(color) } }
+    } else { row.hide("icon") }
+    for part in PARTS { if !entry.shows(side, part) { row.hide(part) } }
+    let escape: Option<i32> = .None
+    if entry is .Ships(own) {
+        escape = own.escape
+        row.change("bar_str") { mut bar => bar.progress = .Some(own.strength) }
+        row.change("bar_org") { mut bar => bar.progress = .Some(own.organisation) }
+        if escape is .Some(percent) { row.change("escape_progress") { mut bar => bar.progress = .Some(percent) } }
+    }
+    let labels = entry.labels(side)
+    row.text(given, "desc_left", labels[0])
+    row.text(given, "desc_right", labels[1])
+
+    let layout = entry.layout(side)
+    let corner: Option<[i32; 2]> = .None
+    row.within(given) { window, mut instance, mut walk =>
+        // What can't be fitted stays where the file has it, as in the app.
+        let refused: Vec<(str, str)> = []
+        size = map.windows.naval_combat.fit(mut instance, given, window, layout, size, escape is .Some(_), { part => !entry.shows(side, part) }, mut walk, mut refused)
+        corner = make_room(mut instance, given, window, side, layout, size[0])
+    }
+    if flag is .Some(own) && corner is .Some(at) { row.picture(.Some([at[0].to_f32(), at[1].to_f32(), TEXT_FLAG[0], TEXT_FLAG[1]]), own) }
+
+    if entry.hover() is .Some(own) {
+        row.hover("icon", own.clone())
+        for part in PARTS { if part != "pride" && entry.shows(side, part) { row.hover(part, own.clone()) } }
+    }
+    if entry.shows(side, "pride") && hover_of(shown.pride) is .Some(own) { row.hover("pride", own) }
+    size
+}
+priv fn sprite_size(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
+    let id = given.pictures.art.find(name)?
+    let info = given.pictures.art.sprite(id)?
+    .Some(info.extent())
+}
+/// Moves the number of planes aside for the flag, and answers where the flag of an entry goes, counted from its corner. The number of ships leaves room by itself.
+@overflow(wrap)
+priv fn make_room(mut instance: map.gui.files.Instance, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, side: u8, layout: map.windows.land_combat.host.NavalLayout, width: i32) -> Option<[i32; 2]> {
+    let (left, right) = (window.named_path("desc_left")?, window.named_path("desc_right")?)
+    let from = window.element(left).text_box()?.position[0]
+    let to = window.element(right).text_box()?.position[0]
+    let label = if side == 0 { left } else { right }
+    let own = window.element(label).text_box()?
+    let art = given.pictures.art
+    let font = art.font(art.find_font(own.font)?)
+    let space: i32 = if font.glyph(' ') is .Some(blank) { blank.advance } else { 0 }
+    let (x, moved): (i32, i32) = match layout {
+        .Ship | .Sunk => if side == 0 { (from, 0) } else { (width + to - FLAG_ADVANCE, 0) }
+        .AirLeft => (width - to + space, FLAG_ADVANCE + space * 2)
+        .AirRight => (from - FLAG_ADVANCE, 0 - FLAG_ADVANCE - space)
+    }
+    instance.control(window, label) { mut control =>
+        let before = control.offset ?? [0, 0]
+        control.offset = .Some([before[0] + moved, before[1]])
+    }
+    .Some([x, own.position[1] + FLAG_DROP])
+}
+
+/// Fills one box in. Its entries stand below one another, each in the middle; sunken ships stand in the slots of their grid.
+priv fn BattleWindow.write_box(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, column: map.windows.naval_combat.Column, side: u8, entries: Vec<Entry>, shown: Shown, pictures: Pictures) needs { sys.maths.C, sys.maths.C64 } {
+    if entries.is_empty() { return }
+    let grid = column.grid(side)
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$grid:$at", of: .Window(map.windows.naval_combat.ENTRY.clone()), place: .Later } for at in 0..entries.len()]
+    let sizes: Vec<[i32; 2]> = Vec.filled(entries.len(), [0, 0])
+    window.form.rows(given, grid, asks) { at, mut row =>
+        sizes[at] = entries[at].write(mut row, given, side, shown, pictures.still(entries[at].flag(), .SmallFlag))
+        if column.is_told_beside() { row.tells_beside("") }
+    }
+    let placed = try window.places(given, grid, column, sizes)
+    match move placed {
+        .Ok(places) => {
+            window.form.place_rows(grid, places)
+            for at in 0..places.len() { window.form.say("$grid:$at", grid, .Ok(entries[at].title())) }
+        }
+        .Err(refused) => window.form.fail_with(.Failed(refused.why))
+    }
+}
+/// Where the entries of a box lie in its grid, each with its size. None as long as the window or its pictures are not here, and for a box that the installed window lacks.
+priv fn BattleWindow.places(window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, grid: str, column: map.windows.naval_combat.Column, sizes: Vec<[i32; 2]>) -> Vec<([i32; 2], [i32; 2])> fails { content.Refused } {
+    let .Some(around) = window.form.window() else { return [] }
+    let .Some(holder) = window.form.holder(grid) else { return [] }
+    let .Some(element) = window.form.element(grid) else { return [] }
+    let .Some(number) = given.interface.number(map.windows.naval_combat.ENTRY) else { return [] }
+    let root = given.interface.window(number)
+    let .Some(container) = root.container() else { return [] }
+    let frame = map.gui.files.container_frame(container, .Some(map.windows.host.VIEWPORT), root.path) catch { map.gui.files.NoParent { why } => fail content.Refused { why } }
+    if column != .Sunk {
+        let entries: Vec<(map.gui.files.Frame, [i32; 2])> = [(frame, size) for size in sizes]
+        return map.windows.naval_combat.rectangles(around, holder.path, holder.content, entries) catch { map.gui.files.Refusals { all } => fail content.Refused { why: map.windows.host.refusals_text(all) } }
+    }
+    let .Some(own) = element.grid() else { fail content.Refused { why: "${element.path} is not a gridBoxType" } }
+    let items: Vec<map.gui.files.GridItem> = Vec.filled(sizes.len(), map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None })
+    let laid = map.gui.files.grid_layout(own, holder.content, items, holder.position, element.path) catch { map.gui.files.NoParent { why } => fail content.Refused { why } }
+    // The slots are those of entries as the file has them; each then lies there as large as it is.
+    [(laid.items[at], sizes[at]) for at in 0..laid.items.len()]
+}

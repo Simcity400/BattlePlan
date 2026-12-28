@@ -1,0 +1,71 @@
+namespace facts.all
+
+test "a page asks each question once, and every widget knows where its own stand" {
+    let reach = facts.kit.Reach { trailing: .Some(168), across: 400 }
+    let first = Questions { rows: [Question { dataset: .Score }, Question { dataset: .Fuel }], lines: [LinesQuestion { dataset: .Score, reach }], spans: [SpansQuestion { dataset: .Fuel }] }
+    // The same rows at another hour, of other countries or with other lists are another question.
+    let second = Questions {
+        rows: [Question { dataset: .Fuel }, Question { dataset: .Fuel, hour: .Some(5) }, Question { dataset: .Fuel, which: facts.kit.Which.countries([3]) }, Question { dataset: .Fuel, lists: [[1]] }, Question { dataset: .Score }]
+        lines: [LinesQuestion { dataset: .Score, reach: facts.kit.Reach { across: 300, ..reach } }, LinesQuestion { dataset: .Score, reach }]
+        pages: [PageQuestion { dataset: .Fuel, ask: facts.kit.PageAsk { limit: 20 } }]
+        spans: [SpansQuestion { dataset: .Fuel, hour: .Some(5) }, SpansQuestion { dataset: .Fuel }]
+    }
+    let (all, places) = joined([first, Questions {}, second])
+    assert all.rows.len() == 5 && all.lines.len() == 2 && all.pages.len() == 1 && all.spans.len() == 2
+    assert places.len() == 3 && places[1].rows.is_empty()
+    assert places[0].rows == [0u64, 1] && places[2].rows == [1u64, 2, 3, 4, 0]
+    assert places[0].lines == [0u64] && places[2].lines == [1u64, 0] && places[2].pages == [0u64] && places[2].spans == [1u64, 0]
+    assert all.datasets() == [Dataset.Score, Dataset.Fuel]
+}
+test "equal questions have equal words, and others have others" {
+    let own = Questions.of([.ProductionLines, .Autonomy])
+    assert own.text() == "production.lines diplomacy.autonomy" && Questions {}.text() == ""
+    own.rows[0].which = .Of([5, 7])
+    own.rows[1].hour = .Some(90)
+    own.pages.push(PageQuestion { dataset: .Feed, ask: facts.kit.PageAsk { limit: 40 } })
+    own.lines.push(LinesQuestion { dataset: .Army { count: .Owner, parts: .Without }, reach: facts.kit.Reach { across: 256, trailing: .Some(720) } })
+    let words = std.text.split(own.text(), " ")
+    assert words[0] == "production.lines?slots=5,7" && words[1] == "diplomacy.autonomy?hour=90" && words.len() == 4
+    assert words[2].contains("lines=256&trailing=720") && !words[2].contains("drawn") && words[3].ends_with("?page=0:40")
+    own.lines[0].parts = [2, 4]
+    assert std.text.split(own.text(), " ")[2] == "${words[2]}&drawn=2,4"
+}
+test "a part for some countries tells whoever asks for fewer, and nobody who asks for one more" {
+    let (both, one, other): (Focus, Focus, Focus) = (.Slots([5, 6]), .Slots([6]), .Slots([5, 9]))
+    assert both.covers(one) && !one.covers(both) && !both.covers(other) && both.covers(both) && !both.covers(.Opponents) && !Focus.Opponents.covers(one)
+    assert both.with(other) == .Some(.Slots([5, 6, 9])) && one.with(.Division(6)) is .None && Focus.Division(6).with(.Division(6)) == .Some(.Division(6))
+}
+priv fn first_forty(filter: facts.kit.Filter) -> PageQuestion { PageQuestion { dataset: .EventChoices, ask: facts.kit.PageAsk { limit: 40, filter: .Some(filter.clone()) } } }
+test "whose rows a question is about stands in the question, whatever dataset it asks" {
+    let some = facts.kit.Which.countries([9, 5])
+    assert Question { dataset: .Score, which: some.clone() }.focus() == .Some(.Slots([5, 9])) && SpansQuestion { dataset: .Politics(.Ideas), which: some.clone() }.focus() == .Some(.Slots([5, 9]))
+    assert Question { dataset: .Score }.focus() is .None && Question { dataset: .Score, which: facts.kit.Which.countries([]) }.focus() is .None
+    assert first_forty(facts.kit.Filter.of_countries(6, [9, 5])).focus() == .Some(.Slots([5, 9])) && first_forty(facts.kit.Filter.of_fighters(6, [7])).focus() == .Some(.Slots([7])) && first_forty(facts.kit.Filter.of(6, [9])).focus() is .None
+}
+priv fn told_part(dataset: Dataset, slots: [u32]) -> Found {
+    let found = Found.nothing(0)
+    found.parts.push(PartHeld.new(dataset.findings(), 7, .Slots(slots.to_vec()), [], [], [(dataset, 0, 0)], []))
+    found
+}
+test "no two breakdowns of any one finding put each other out, whichever comes first and whomever they are about" {
+    let every = every_dataset()
+    let (pairs, lost): (u64, Vec<str>) = (0, [])
+    for one in every {
+        let own = one.part_findings(.Slots([5]))
+        if own.is_empty() { continue }
+        for other in every {
+            if other == one || !other.part_findings(.Slots([5])).any({ finding => own.contains(finding) }) { continue }
+            pairs += 1
+            for slots in [[5u32].to_vec(), [6u32].to_vec()] {
+                let held: Vec<Found> = [told_part(one, [5])]
+                held[0].take_in(told_part(other, slots))
+                if !has_part_for(held, one, 7, .Slots([5])) || !has_part_for(held, other, 7, .Slots(slots.clone())) { lost.push("${one.descriptor().name} ${other.descriptor().name}") }
+            }
+        }
+    }
+    assert lost.is_empty() && pairs > 8
+    // What tells all of an earlier one takes its place, so that no country is kept twice.
+    let held: Vec<Found> = [told_part(.Politics(.Focus), [5])]
+    held[0].take_in(told_part(.Politics(.Focus), [5, 6]))
+    assert held[0].parts.len() == 1 && has_part_for(held, .Politics(.Focus), 7, .Slots([5])) && !has_part_for(held, .Politics(.Focus), 7, .Slots([7]))
+}

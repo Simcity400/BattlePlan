@@ -1,0 +1,585 @@
+/// The controls. Each has a key of its owner's and answers it, so that it can be handed on: `acts.on(m.button(key, ..), act)`. Each says itself to a
+/// screen reader, shows that it is pointed at, held or has the keyboard, and has its tip. One that is `.Held(reason)` is pale, does nothing and has the
+/// reason as its tip.
+namespace app.menus
+
+pub const CLEAR_SEARCH: str = "Clear Search"
+pub const NO_KEY: str = "No Key"
+/// What the buttons of a stepper say before its name; scripts name them by it.
+pub const DECREASE: str = "Decrease"
+pub const INCREASE: str = "Increase"
+
+/// What a control looks like as a whole. `Bare`: only what is in it.
+@derive(Copy, Eq)
+pub enum Face {
+    Bare
+    Row { is_chosen: bool, is_danger: bool }
+    Button(draw.controls.Kind)
+    /// Nothing until it is pointed at.
+    Ghost { is_danger: bool }
+    Field
+    Card { is_chosen: bool }
+    Tile { is_chosen: bool, is_filled: bool }
+    /// An entry of the sidebar, and one of a dialog with pages.
+    Nav { is_current: bool }
+    NavItem { is_current: bool }
+    /// A day. `is_now`: with a ring; `is_between`: in the chosen stretch; `is_gap`: hatched.
+    Cell { is_chosen: bool, is_now: bool, is_between: bool, is_gap: bool }
+    /// A colour to choose, or that there is none.
+    Swatch(Option<draw.marks.Rgba>)
+    /// Around the caps of a shortcut.
+    Keys
+}
+/// A control made by hand. `said`: what a screen reader is told of it, from `ui.spoken`. `is_lit`: it looks as if it were pointed at. `shortcut`: only said.
+/// `cursor`: how the pointer looks over it. `reveals`: without a tip of its own it shows the whole of a text in it that is cut.
+pub struct Hit { pub face: Face = .Bare, pub said: window.access.Node, pub sense: ui.route.Sense = ui.route.Sense.CLICK, pub availability: draw.controls.Availability = .Open, pub tip: Option<Tip> = .None, pub is_lit: bool = false, pub shortcut: Option<str> = .None, pub cursor: Option<window.Cursor> = .None, pub reveals: bool = false }
+
+/// Begins the box of a control; what is added until `close_hit` lies in it.
+fn Menu.open_hit(mut m: Menu, key: draw.marks.Key, skin: Skin, is_lit: bool, is_open: bool, sense: ui.route.Sense, style: ui.flex.Style) -> u32 {
+    m.rule = .None
+    let is_held = !is_open || m.off > 0
+    let piece = Piece { what: .Hit { skin, is_held, is_lit }, ink: plain(.TextPrimary), within: last_of(m.hits), reveal: last_of(m.rows) }
+    let node = m.b.form.place(key, if is_held { ui.route.Sense.HOVER } else { sense }, style, piece)
+    m.enter(node)
+    m.hits.push(node)
+    if skin is .Face(face) { if face is .Row { .. } { if m.walks && !is_held { m.b.walk.push(key) } } }
+    node
+}
+fn Menu.close_hit(mut m: Menu) {
+    m.hits.truncate(m.hits.len() - 1)
+    m.leave()
+}
+/// Says what a control is there for, what is read out of it and what its tip is.
+fn Menu.done(mut m: Menu, key: draw.marks.Key, node: u32, does: Does, is_open: bool, move said: window.access.Node, tip: Option<Tip>, reveals: bool) -> draw.marks.Key {
+    m.b.acts.push(Acted { key, node, does, is_held: !is_open || m.off > 0, reveals })
+    let within = last_of(m.groups)
+    m.b.said.push(SaidHere { key, node, own: said, within })
+    if tip is .Some(own) { if !own.text.is_empty() { m.b.tips.push((key, own.clone())) } }
+    key
+}
+/// The reason why something can't be used, as its tip.
+priv fn held_tip(availability: draw.controls.Availability) -> Option<Tip> { if availability is .Held(why) { if why.is_empty() { .None } else { .Some(Tip { text: why.clone() }) } } else { .None } }
+priv fn tip_or(availability: draw.controls.Availability, label: str) -> Option<Tip> { if held_tip(availability) is .Some(tip) { .Some(tip) } else { .Some(Tip { text: label.clone() }) } }
+/// A colour and the one of a control that is used.
+priv fn lit_by(usual: draw.style.ColourRole, lit: draw.style.ColourRole) -> Ink { Ink { usual, lit: .Some(lit) } }
+
+/// A box that can be pressed, with anything in it. Texts in it are not said by themselves.
+///
+///     acts.on(m.hit(KEY, Hit { face: .Card { is_chosen }, said: ui.spoken.choice(name, is_chosen, .Open) }, ui.flex.column(gap), { mut m => m.text(name, .BodyStrong, c.overlay_ink) }), .Pick(at))
+pub fn Menu.hit(mut m: Menu, key: draw.marks.Key, hit: Hit, style: ui.flex.Style, build: (mut Menu) -> ()) -> draw.marks.Key {
+    let is_open = hit.availability.is_open()
+    let node = m.open_hit(key, .Face(hit.face), hit.is_lit, is_open, hit.sense, style)
+    // A card names what it is about before any actions on that card.
+    let said = hit.said.clone()
+    if hit.shortcut is .Some(keys) { add_to(mut said.description, keys) }
+    let tip = if held_tip(hit.availability) is .Some(why) { Option.Some(why) } else { hit.tip.clone() }
+    let _ = m.done(key, node, .Press, is_open, said, tip, hit.reveals)
+    let last = m.b.acts.len() - 1
+    m.b.acts[last].cursor = hit.cursor
+    build(mut m)
+    m.close_hit()
+    key
+}
+/// The control beside this label already says its name. The label only supplies a pointer tip.
+pub fn Menu.hint_label(mut m: Menu, key: draw.marks.Key, label: str, role: draw.style.TypeRole, tip: str) needs { draw.text.Measure } {
+    let _ = m.open_hit(key, .Face(.Bare), false, true, ui.route.Sense.HOVER, ui.flex.row(0.0))
+    m.label(label, role, m.kit.c.overlay_ink)
+    m.close_hit()
+    m.tip(key, Tip { text: tip.clone() })
+}
+priv fn add_to(mut words: str, more: str) {
+    if !words.is_empty() { words.push(" · ") }
+    words.push(more)
+}
+/// Adds to what is said of a control that was built already: why a value is odd, what a field refuses.
+pub fn Menu.describe(mut m: Menu, key: draw.marks.Key, text: str) {
+    for i in 0..m.b.said.len() { if m.b.said[i].key == key { add_to(mut m.b.said[i].own.description, text) } }
+}
+/// Gives a control that was built already another tip, or one for the first time.
+pub fn Menu.tip(mut m: Menu, key: draw.marks.Key, tip: Tip) { m.b.tips.push((key, tip.clone())) }
+
+// Buttons.
+
+/// `spoken`: the full name for a screen reader when several buttons have the same short label.
+pub struct Button { pub label: str, pub kind: draw.controls.Kind = .Secondary, pub size: draw.controls.ButtonSize = .Small, pub icon: Option<draw.icons.Icon> = .None, pub availability: draw.controls.Availability = .Open, pub spoken: Option<str> = .None }
+fn Menu.glyph(m: Menu) -> f32 { draw.controls.icon_button_size(m.kit.c, m.kit.density).glyph }
+fn Menu.small_button(m: Menu) -> draw.controls.ControlSize { draw.controls.button_size(m.kit.c, m.kit.density, .Small) }
+/// The ink of what stands on a button.
+fn Menu.button_ink(m: Menu, kind: draw.controls.Kind) -> Ink { if kind is .Quiet { lit_by(m.kit.c.quiet_ink, m.kit.c.button_ink) } else { plain(draw.controls.ink(m.kit.c, kind)) } }
+///     acts.on(m.button(KEY.child("save"), Button { label: "Save", kind: .Primary, size: .Regular }), .Save)
+pub fn Menu.button(mut m: Menu, key: draw.marks.Key, button: Button) -> draw.marks.Key needs { draw.text.Measure } { m.button_as(key, button, .Press) }
+fn Menu.button_as(mut m: Menu, key: draw.marks.Key, button: Button, does: Does) -> draw.marks.Key {
+    let is_open = button.availability.is_open()
+    let size = draw.controls.button_size(m.kit.c, m.kit.density, button.size)
+    let glyph = if button.size is .Regular { m.kit.c.nav_action_glyph_size } else { m.glyph() }
+    let ink = m.button_ink(button.kind)
+    let style = centred(ui.flex.Style { height: .Px(size.height), min_width: .Px(size.height), padding: ui.flex.sides(size.pad_x, 0.0), ..ui.flex.row(m.kit.c.edit_button_gap) })
+    let node = m.open_hit(key, .Face(.Button(button.kind)), false, is_open, ui.route.Sense.CLICK, style)
+    if button.icon is .Some(icon) { m.icon_as(icon, glyph, if button.kind is .Secondary { plain(m.kit.c.quiet_ink) } else { ink }, !is_open) }
+    let words = m.piece(.Words { role: m.kit.c.button_font, counts: .None }, ink)
+    words.is_dim = !is_open
+    let label = m.words(ui.flex.Style { min_width: .Px(0.0) }, button.label, .One, words, .Label)
+    m.b.labels.push(label)
+    m.close_hit()
+    let name = button.spoken ?? button.label
+    m.done(key, node, does, is_open, if button.kind is .Link { ui.spoken.link(name) } else { ui.spoken.button(name, button.availability) }, held_tip(button.availability), is_open)
+}
+/// The row at the end of a dialog: its buttons stand on the right and go into a second row when they have to.
+pub fn Menu.buttons(mut m: Menu, build: (mut Menu) -> ()) {
+    let gap = m.kit.c.button_gap
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(m.kit.menu.compact_pad), bottom: .Px(0.0f32) }
+    m.boxed(ui.flex.Style { justify: .End, wraps: true, gap_y: gap, margin, ..ui.flex.row(gap) }, { mut m => build(mut m) })
+}
+pub fn Menu.link(mut m: Menu, key: draw.marks.Key, label: str) -> draw.marks.Key needs { draw.text.Measure } { m.button_as(key, Button { label: label.clone(), kind: .Link }, .Press) }
+/// `label` is its tip as well. `size`: that of the surface unless said. `is_pressed`: a button that stays pressed. `cue`: something about it is worth a look:
+/// it has a dot, and these words in its tip.
+pub struct IconButton { pub icon: draw.icons.Icon, pub label: str, pub is_danger: bool = false, pub size: Option<draw.controls.IconButtonSize> = .None, pub is_pressed: Option<bool> = .None, pub cue: Option<str> = .None, pub availability: draw.controls.Availability = .Open }
+pub fn Menu.icon_button(mut m: Menu, key: draw.marks.Key, button: IconButton) -> draw.marks.Key { m.icon_button_as(key, button, .Press) }
+fn Menu.icon_button_as(mut m: Menu, key: draw.marks.Key, button: IconButton, does: Does) -> draw.marks.Key {
+    let is_open = button.availability.is_open()
+    let size = button.size ?? draw.controls.icon_button_size(m.kit.c, m.kit.density)
+    let (usual, used) = (m.kit.c.overlay_quiet_ink, if button.is_danger { m.kit.c.negative_ink } else { m.kit.c.overlay_ink })
+    let ink = lit_by(usual, used)
+    let face: Face = .Ghost { is_danger: button.is_danger }
+    if button.is_pressed is .Some(on) {
+        face = .Nav { is_current: on }
+        if on && is_open { ink = plain(used) }
+    }
+    let node = m.open_hit(key, .Face(face), false, is_open, ui.route.Sense.CLICK, centred(ui.flex.fixed(size.hit, size.hit)))
+    m.icon_as(button.icon, size.glyph, ink, !is_open)
+    if button.cue is .Some(_) {
+        let dot = m.kit.c.speed_dot_size
+        let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Auto }
+        m.add(ui.flex.Style { position: .Loose, inset, width: .Px(dot), height: .Px(dot) }, .Plate(Plate { fill: tint(m.kit.c.speed_dot_mark), radius: dot }))
+    }
+    m.close_hit()
+    let said = if button.is_pressed is .Some(on) { ui.spoken.pressed(button.label, on, button.availability) } else { ui.spoken.button(button.label, button.availability) }
+    let words = if button.cue is .Some(cue) { "${button.label} · $cue" } else { button.label.clone() }
+    m.done(key, node, does, is_open, said, tip_or(button.availability, words), false)
+}
+/// A round one in the colour of what matters most, such as play. `size` is that of the button, `glyph` that of the icon.
+pub fn Menu.round_button(mut m: Menu, key: draw.marks.Key, icon: draw.icons.Icon, label: str, size: f32, glyph: f32) -> draw.marks.Key {
+    let node = m.open_hit(key, .Face(.Button(.Primary)), false, true, ui.route.Sense.CLICK, centred(ui.flex.fixed(size, size)))
+    m.icon_as(icon, glyph, m.button_ink(.Primary), false)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.button(label, .Open), .Some(Tip { text: label.clone() }), false)
+}
+/// An icon that only says something, also to the keyboard.
+pub fn Menu.sign(mut m: Menu, key: draw.marks.Key, icon: draw.icons.Icon, label: str) {
+    let size = draw.controls.icon_button_size(m.kit.c, m.kit.density)
+    let node = m.open_hit(key, .Face(.Bare), false, true, ui.route.Sense { stops: true }, centred(ui.flex.fixed(size.hit, size.hit)))
+    m.icon_as(icon, size.glyph, plain(m.kit.c.overlay_quiet_ink), false)
+    m.close_hit()
+    let _ = m.done(key, node, .Nothing, true, ui.spoken.words(.Label, label), .Some(Tip { text: label.clone(), with_keys: true }), false)
+}
+/// A word in the place of a control, at which the keyboard stops as well: `None` where a column has nothing to switch.
+fn Menu.state_word(mut m: Menu, key: draw.marks.Key, word: str) needs { draw.text.Measure } {
+    let node = m.open_hit(key, .Face(.Bare), false, true, ui.route.Sense { stops: true }, centred(ui.flex.row(0.0)))
+    m.text(word, .Body, m.kit.c.overlay_quiet_ink)
+    m.close_hit()
+    let _ = m.done(key, node, .Nothing, true, ui.spoken.words(.Label, word), .None, false)
+}
+/// A small one that holds a value, such as `100%`; the value fades over into the next.
+pub fn Menu.pill(mut m: Menu, key: draw.marks.Key, text: str, label: str, is_open: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let node = m.open_hit(key, .Pill { is_open }, false, true, ui.route.Sense.CLICK, centred(ui.flex.Style { height: .Px(m.kit.c.pill_height), padding: ui.flex.sides(m.kit.c.pill_pad_x, 0.0), ..ui.flex.row(0.0) }))
+    let (role, ink) = (m.kit.c.pill_font, m.kit.c.overlay_quiet_ink)
+    m.crossfade(key.child("digits"), text, role, ink)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.button(label, .Open), .None, false)
+}
+/// A colour that can be changed.
+pub fn Menu.colour_button(mut m: Menu, key: draw.marks.Key, size: f32, colour: Option<draw.marks.Rgba>, label: str) -> draw.marks.Key {
+    let node = m.open_hit(key, .Face(.Swatch(colour)), false, true, ui.route.Sense.CLICK, ui.flex.fixed(size, size))
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.button(label, .Open), .None, false)
+}
+/// Something to take hold of, heard as `Heard.Gripped`; with the keyboard Alt and an arrow, as `Heard.Chord`.
+pub fn Menu.grip(mut m: Menu, key: draw.marks.Key, label: str, availability: draw.controls.Availability) -> draw.marks.Key {
+    let size = draw.controls.icon_button_size(m.kit.c, m.kit.density)
+    let is_open = availability.is_open()
+    let node = m.open_hit(key, .Face(.Ghost { is_danger: false }), false, is_open, ui.route.Sense.BOTH, centred(ui.flex.fixed(size.hit, size.hit)))
+    m.icon_as(.Grip, m.kit.menu.icon, lit_by(m.kit.c.overlay_quiet_ink, m.kit.c.overlay_ink), !is_open)
+    m.close_hit()
+    m.done(key, node, .Grip, is_open, ui.spoken.button(label, availability), held_tip(availability), false)
+}
+
+// What opens something. `is_open` is what its owner knows: `surfaces.is_open(MENU)`.
+
+/// A button that shows a value and opens a menu of its owner's. `width`: at least. `is_quiet`: without a box around it. `warn`: an odd value, and why.
+pub struct Trigger { pub label: str, pub shown: str, pub is_open: bool, pub width: f32 = 0.0f32, pub is_quiet: bool = false, pub role: Option<draw.style.TypeRole> = .None, pub flag: Option<value.Art> = .None, pub warn: Option<str> = .None, pub availability: draw.controls.Availability = .Open }
+pub fn Menu.trigger(mut m: Menu, key: draw.marks.Key, trigger: Trigger) -> draw.marks.Key needs { draw.text.Measure } { m.trigger_as(key, trigger, .Press) }
+fn Menu.trigger_as(mut m: Menu, key: draw.marks.Key, trigger: Trigger, does: Does) -> draw.marks.Key {
+    let is_open = trigger.availability.is_open()
+    let (size, glyph) = (m.small_button(), m.glyph())
+    let padding = ui.flex.sides(size.pad_x, 0.0)
+    let said = ui.spoken.combo(trigger.label, trigger.shown, trigger.is_open, trigger.availability)
+    if trigger.is_quiet {
+        let node = m.open_hit(key, .Face(.Button(.Quiet)), trigger.is_open, is_open, ui.route.Sense.CLICK, ui.flex.Style { height: .Px(size.height), padding, ..ui.flex.row(m.kit.c.menu_item_gap) })
+        let words = m.piece(.Words { role: trigger.role ?? .Body, counts: .None }, m.ink(m.kit.c.overlay_ink))
+        let _ = m.words(ui.flex.Style { shrink: 0.0 }, trigger.shown, .One, words, .Label)
+        m.icon_as(.ChevronDown, glyph, plain(m.kit.c.overlay_quiet_ink), !is_open)
+        m.close_hit()
+        return m.done(key, node, does, is_open, said, held_tip(trigger.availability), false)
+    }
+    let style = ui.flex.Style { height: .Px(size.height), min_width: .Px(trigger.width), padding, shrink: 1.0, ..ui.flex.row(m.kit.c.edit_button_gap) }
+    let node = m.open_hit(key, .Face(.Button(.Secondary)), trigger.is_open, is_open, ui.route.Sense.CLICK, style)
+    if trigger.flag is .Some(art) { m.flag(art, m.kit.c.picker_row_flag_width, m.kit.c.picker_row_flag_height) }
+    m.label_as(trigger.shown, trigger.role ?? m.kit.c.button_font, plain(m.kit.c.button_ink), !is_open)
+    if trigger.warn is .Some(_) { m.icon_as(.Alert, glyph, plain(m.kit.c.warning_ink), false) }
+    m.icon_as(.ChevronDown, glyph, plain(m.kit.c.quiet_ink), !is_open)
+    m.close_hit()
+    if trigger.warn is .Some(why) {
+        add_to(mut said.description, why)
+        return m.done(key, node, does, is_open, said, .Some(Tip { text: why.clone() }), false)
+    }
+    m.done(key, node, does, is_open, said, held_tip(trigger.availability), is_open)
+}
+/// A whole row that opens or closes what is below it. `trailing`: what stands before its arrow. `spoken`: the full name when the label alone is ambiguous.
+pub fn Menu.disclosure(mut m: Menu, key: draw.marks.Key, label: str, is_open: bool, height: Height, trailing: (mut Menu) -> (), spoken: Option<str> = .None) -> draw.marks.Key needs { draw.text.Measure } {
+    let row = draw.controls.row_size(m.kit.c, m.kit.density)
+    let least = row.height
+    if height is .Tight {
+        let pad = row.pad_y.min(m.kit.space(.Xs))
+        least = row.tight - pad - pad
+    }
+    let is_menu = m.kit.density is .Menu
+    let style = ui.flex.Style { min_height: .Px(least), padding: ui.flex.sides(if is_menu { row.pad_x } else { 0.0 }, 0.0), grow: 1.0, shrink: 1.0, ..ui.flex.row(row.gap) }
+    let node = m.open_hit(key, .Face(.Row { is_chosen: is_open && is_menu, is_danger: false }), false, true, ui.route.Sense.CLICK, style)
+    m.boxed(grow(ui.flex.row(0.0)), { mut m => m.label_as(label, row.label, plain(m.kit.c.overlay_ink), false) })
+    trailing(mut m)
+    m.icon_as(if is_open { .ChevronDown } else { .ChevronRight }, m.glyph(), plain(m.kit.c.quiet_ink), false)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.disclosure(spoken ?? label, is_open), .None, false)
+}
+/// The same as a small button, and as the title of a dialog.
+pub fn Menu.disclosure_button(mut m: Menu, key: draw.marks.Key, label: str, is_open: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let size = m.small_button()
+    let ink = m.button_ink(.Quiet)
+    let node = m.open_hit(key, .Face(.Button(.Quiet)), false, true, ui.route.Sense.CLICK, centred(ui.flex.Style { height: .Px(size.height), padding: ui.flex.sides(size.pad_x, 0.0), ..ui.flex.row(m.kit.c.edit_button_gap) }))
+    let words = m.piece(.Words { role: m.kit.c.button_font, counts: .None }, ink)
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, label, .One, words, .Label)
+    m.icon_as(if is_open { .ChevronUp } else { .ChevronDown }, m.glyph(), ink, false)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.disclosure(label, is_open), .None, false)
+}
+pub fn Menu.title_toggle(mut m: Menu, key: draw.marks.Key, label: str, text: str, is_open: bool, style: ui.flex.Style) -> draw.marks.Key needs { draw.text.Measure } {
+    let node = m.open_hit(key, .Face(.Ghost { is_danger: false }), is_open, true, ui.route.Sense.CLICK, style)
+    let words = m.piece(.Words { role: .BodyStrong, counts: .None }, plain(m.kit.c.overlay_ink))
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, text, .One, words, .Label)
+    m.icon_as(if is_open { .ChevronUp } else { .ChevronDown }, m.glyph(), plain(m.kit.c.overlay_quiet_ink), false)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.disclosure(label, is_open), .None, false)
+}
+/// A tab that is only written; whoever shows it draws the line below the current one.
+pub fn Menu.tab(mut m: Menu, key: draw.marks.Key, label: str, is_current: bool, height: f32) -> draw.marks.Key needs { draw.text.Measure } {
+    let node = m.open_hit(key, .Face(.Bare), false, true, ui.route.Sense.CLICK, centred(ui.flex.Style { height: .Px(height), ..ui.flex.row(0.0) }))
+    let words = m.piece(.Words { role: if is_current { .BodyStrong } else { .Body }, counts: .None }, plain(if is_current { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink }))
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, label, .One, words, .Label)
+    m.focus_ring(m.kit.c.chip_radius)
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.tab(label, is_current), .None, false)
+}
+/// The ring of the control that it lies in while that has the keyboard, for one whose face draws none.
+pub fn Menu.focus_ring(mut m: Menu, radius: draw.style.RadiusRole) {
+    let ring = m.piece(.Focus(m.kit.tokens.radius.get(radius)), plain(.TextPrimary))
+    let _ = m.put(ALL_OVER, ring)
+}
+/// An entry of a list of pages, with anything in it.
+pub fn Menu.nav_row(mut m: Menu, key: draw.marks.Key, label: str, is_current: bool, availability: draw.controls.Availability, style: ui.flex.Style, build: (mut Menu) -> ()) -> draw.marks.Key {
+    let is_open = availability.is_open()
+    let node = m.open_hit(key, .Face(.NavItem { is_current }), false, is_open, ui.route.Sense.CLICK, style)
+    build(mut m)
+    m.close_hit()
+    m.done(key, node, .Press, is_open, ui.spoken.pressed(label, is_current, availability), held_tip(availability), is_open)
+}
+
+// Values.
+
+/// Pressed, it is heard as `Heard.Pressed`; what it becomes is `value.flipped()`, and it shows that at once.
+///
+///     acts.on(m.switch(KEY.child("fog"), .from_bool(map.fog), "Fog Of War", .Open), .Fog(!map.fog))
+pub fn Menu.switch(mut m: Menu, key: draw.marks.Key, value: draw.controls.Toggle, label: str, availability: draw.controls.Availability) -> draw.marks.Key {
+    let size = draw.controls.switch_size(m.kit.c)
+    let is_open = availability.is_open()
+    let node = m.open_hit(key, .Face(.Bare), false, is_open, ui.route.Sense.CLICK, ui.flex.fixed(size.width, size.height))
+    if m.walks && is_open && m.off == 0 { m.walks_to(key) }
+    let knob = m.b.toward(key.child("knob"), value is .On, m.kit.tokens.motion.control, false)
+    let face = m.piece(.Switch { value, knob }, plain(.TextPrimary))
+    let _ = m.put(ui.flex.fixed(size.width, size.height), face)
+    m.close_hit()
+    m.done(key, node, .Press, is_open, ui.spoken.toggle(label, value, availability), held_tip(availability), false)
+}
+
+/// `icons`: instead of the words, which are still said. `tips`: one for each, empty for none; for one that is `held` the reason. `is_full`: as wide
+/// as there is room. `wraps`: into more rows.
+pub struct Segments { pub name: str, pub labels: Vec<str>, pub chosen: Option<u64>, pub tips: Vec<str> = [], pub held: Vec<u64> = [], pub icons: Vec<draw.icons.Icon> = [], pub is_full: bool = false, pub wraps: bool = false }
+/// One of a few, all in sight. Another one is heard as `Heard.Chose`; the arrows choose as well. The mark glides from the last to the next.
+pub fn Menu.segments(mut m: Menu, key: draw.marks.Key, segments: Segments) -> draw.marks.Key needs { draw.text.Measure } {
+    if segments.name.is_empty() { m.segment_track(key, segments) } else { m.named(key, .RadioGroup, segments.name, { mut m => m.segment_track(key, segments) }) }
+    key
+}
+fn Menu.segment_track(mut m: Menu, key: draw.marks.Key, segments: Segments) {
+    m.slide(key, segments.chosen)
+    let face = draw.controls.segment_size(m.kit.c, m.kit.density)
+    let row = m.b.rows.len().to_u32()
+    let align: ui.flex.Align = if segments.is_full { .Stretch } else { .Start }
+    let style = ui.flex.Style { padding: ui.flex.sides(face.track_pad, face.track_pad), align_self: .Some(align), wraps: segments.wraps, gap_y: face.gap, ..ui.flex.row(face.gap) }
+    m.rule = .None
+    let ground = m.piece(.Track(row), plain(.TextPrimary))
+    let track = m.b.form.add_as(key.child("track"), style, ground)
+    m.b.rows.push(RowHeld { key, open: [], chosen: segments.chosen, track })
+    m.enter(track)
+    for at in 0..segments.labels.len() {
+        let is_chosen = segments.chosen == .Some(at)
+        let is_open = !segments.held.contains(at)
+        let has_icon = at < segments.icons.len()
+        let tip: str = if at < segments.tips.len() { segments.tips[at].clone() } else { "" }
+        let availability: draw.controls.Availability = if is_open { .Open } else { .Held(tip.clone()) }
+        let base = centred(ui.flex.Style { width: if has_icon { .Px(m.kit.c.catalogue_switch_width) } else { .Auto }, height: .Px(face.face), padding: ui.flex.sides(if has_icon { 0.0 } else { face.pad_x }, 0.0), ..ui.flex.row(0.0) })
+        if segments.is_full { base = if segments.wraps { ui.flex.Style { grow: 1.0, ..base } } else { grow(base) } }
+        let own = key.child(at)
+        let node = m.open_hit(own, .Segment { is_chosen, row }, false, is_open, ui.route.Sense.CLICK, base)
+        let ink = if is_chosen { plain(m.kit.c.tab_selected_ink) } else { lit_by(m.kit.c.tab_ink, m.kit.c.tab_selected_ink) }
+        if has_icon { m.icon_as(segments.icons[at], m.kit.c.catalogue_switch_glyph_size, ink, !is_open) } else {
+            let words = m.piece(.Words { role: m.kit.c.tab_font, counts: .None }, ink)
+            words.is_dim = !is_open
+            let _ = m.words(ui.flex.Style { shrink: 0.0 }, segments.labels[at], .One, words, .Label)
+        }
+        m.close_hit()
+        let _ = m.done(own, node, .Segment { row, at }, is_open, ui.spoken.choice(segments.labels[at], is_chosen, availability), .Some(Tip { text: tip }), false)
+        if is_open && m.off == 0 { m.b.rows[row.to_u64()].open.push((own, at)) }
+    }
+    m.leave()
+}
+/// Notes from where the mark of a row glides when another one is chosen than in the last build.
+fn Menu.slide(mut m: Menu, key: draw.marks.Key, chosen: Option<u64>) {
+    let note = key.child("chosen")
+    let was = m.b.number(note)
+    let now: u64 = if chosen is .Some(at) { at + 1 } else { 0 }
+    m.b.set_number(note, now)
+    if was == now { return }
+    let held = m.b.slides.find_index { own => own.key == key }
+    let from: Option<draw.marks.Rect> = .None
+    if held is .Some(i) {
+        from = .Some(m.b.slides[i].at)
+        let _ = m.b.slides.try_remove(i)
+    } else if was > 0 { if m.was(key.child("track")) is .Some(track) && m.was(key.child(was - 1)) is .Some(old) { from = .Some(old.moved(-track.x0, -track.y0)) } }
+    if m.is_first || m.kit.is_reduced || now == 0 { return }
+    if from is .Some(rect) { m.b.slides.push(Slide { key, from: rect, at: rect, since: m.b.now }) }
+}
+
+/// One of many, in a list that opens. `shown`: instead of the name of the chosen one. `find`: with a search of this name over the list. `rules`: a line below these.
+/// `warn` and `held`: why one is odd, and why one can't be chosen now.
+pub struct Select { pub label: str, pub names: Vec<str>, pub chosen: Option<u64>, pub width: f32 = 0.0f32, pub shown: Option<str> = .None, pub find: Option<str> = .None, pub rules: Vec<u64> = [], pub warn: Vec<(u64, str)> = [], pub held: Vec<(u64, str)> = [] }
+/// Opens its list by itself. Another one is heard as `Heard.Chose`, with its place in `names`.
+pub fn Menu.select(mut m: Menu, key: draw.marks.Key, select: Select) -> draw.marks.Key needs { draw.text.Measure } {
+    let shown: str = ""
+    if select.shown is .Some(words) { shown = words.clone() } else if select.chosen is .Some(at) { if at < select.names.len() { shown = select.names[at].clone() } }
+    let at = m.b.selects.len().to_u32()
+    m.b.selects.push(SelectHeld { key, select: select.clone() })
+    let is_open = m.b.opened == .Some(key)
+    m.trigger_as(key, Trigger { label: select.label.clone(), shown, is_open, width: select.width }, .Open(at))
+}
+
+/// `Plain`: a slider of one width with its number beside it. `Wide`: as wide as there is room. `Bare`: the same without the number. `Typed`: the number is a
+/// field.
+@derive(Copy, Eq)
+pub enum RangeForm { Plain, Wide, Bare, Typed }
+/// `unit`: behind a number that is typed, and what may be typed with it.
+pub struct Range { pub label: str, pub number: f64, pub low: f64, pub high: f64, pub step: f64, pub form: RangeForm = .Plain, pub unit: str = "", pub availability: draw.controls.Availability = .Open }
+fn Menu.hold_range(mut m: Menu, key: draw.marks.Key, range: Range, snaps: bool) -> u32 {
+    let thumb = draw.controls.slider_size(m.kit.c, m.kit.density).thumb
+    m.b.ranges.push(RangeHeld { key, number: range.number, low: range.low, high: range.high.max(range.low), step: range.step.max(std.f64.EPSILON), unit: range.unit.clone(), snaps, thumb })
+    (m.b.ranges.len() - 1).to_u32()
+}
+/// A slider, heard as `Heard.Moved` on one of its steps for as long as it is held; by the arrows a step, by Home and End to its ends. `words`: a number as it is
+/// shown and said.
+///
+///     acts.on(m.range(KEY, Range { label: "Volume", number: volume, low: 0.0, high: 100.0, step: 5.0 }, { x => "${x.to_i32()}%" }), .Volume)
+///
+/// In a frame in which it is pulled the surface is built anew, because its number is another one: as dear as the surface.
+pub fn Menu.range(mut m: Menu, key: draw.marks.Key, range: Range, words: (f64) -> str) -> draw.marks.Key needs { draw.text.Measure } {
+    let size = draw.controls.slider_size(m.kit.c, m.kit.density)
+    let is_open = range.availability.is_open()
+    let is_wide = range.form is .Wide || range.form is .Bare
+    let at = m.hold_range(key, range, true)
+    let share = ((range.number - range.low) / (range.high - range.low).max(std.f64.EPSILON)).to_f32()
+    let style = ui.flex.Style { width: if is_wide { .Auto } else { .Px(size.width) }, height: .Px(size.height), min_width: .Px(size.thumb + size.thumb), grow: if is_wide { 1.0 } else { 0.0 }, shrink: 1.0 }
+    let node = m.open_hit(key, .Face(.Bare), false, is_open, ui.route.Sense.SLIDER, style)
+    let thumb = m.piece(.Thumb(share), plain(.TextPrimary))
+    let _ = m.put(grow(ui.flex.Style { height: .Px(size.height) }), thumb)
+    m.close_hit()
+    let said = words(range.number)
+    let _ = m.done(key, node, .Slide(at), is_open, ui.spoken.slider(range.label, window.access.Range { value: range.number, least: .Some(range.low), most: .Some(range.high), step: .Some(range.step) }, said, range.availability), held_tip(range.availability), false)
+    if range.form is .Typed {
+        m.number_field(key.child("typed"), at, range)
+        return key
+    }
+    if range.form is .Bare || said.is_empty() { return key }
+    let widest = m.width(words(range.low), .Data).max(m.width(words(range.high), .Data)).max(size.readout)
+    m.boxed(ui.flex.Style { min_width: .Px(widest), justify: .End, ..ui.flex.row(0.0) }, { mut m => m.text(said, .Data, m.kit.c.quiet_ink) })
+    key
+}
+/// A number between a minus and a plus, which go to the next step. What is typed may lie between two steps, but not outside of the ends. `form` counts for
+/// nothing here.
+pub fn Menu.stepper(mut m: Menu, key: draw.marks.Key, range: Range) -> draw.marks.Key needs { draw.text.Measure } {
+    let at = m.hold_range(key, range, false)
+    let is_open = range.availability.is_open()
+    let _ = m.icon_button_as(key.child("less"), IconButton { icon: .Minus, label: "$DECREASE ${range.label}", availability: draw.controls.Availability.held_if(!is_open || range.number <= range.low, "") }, .Step { range: at, by: -1.0 })
+    m.number_field(key.child("typed"), at, range)
+    let _ = m.icon_button_as(key.child("more"), IconButton { icon: .Plus, label: "$INCREASE ${range.label}", availability: draw.controls.Availability.held_if(!is_open || range.number >= range.high, "") }, .Step { range: at, by: 1.0 })
+    key
+}
+/// The field for a number alone, as wide as its longest one.
+pub fn Menu.number(mut m: Menu, key: draw.marks.Key, range: Range) -> draw.marks.Key needs { draw.text.Measure } {
+    let at = m.hold_range(key, range, false)
+    m.number_field(key.child("typed"), at, range)
+    key
+}
+fn Menu.number_field(mut m: Menu, key: draw.marks.Key, at: u32, range: Range) needs { draw.text.Measure } {
+    let size = draw.controls.field_size(m.kit.c, m.kit.density)
+    let own: view RangeHeld = m.b.ranges[at.to_u64()]
+    let (low, high, now) = (number_text(own.entered(own.low)), number_text(own.entered(own.high)), number_text(own.entered(own.number)))
+    let digits = m.width(low, .Data).max(m.width(high, .Data))
+    let width = digits + m.width(range.unit, .Data) + size.pad_x + size.pad_x + m.kit.menu.gap
+    let field = Field { name: range.label.clone(), saved: now, unit: .Some(range.unit.clone()), availability: range.availability.clone() }
+    m.boxed(ui.flex.Style { width: .Px(width.ceil()), ..ui.flex.row(0.0) }, { mut m => m.input(key, field, .Number(at)) })
+}
+
+// Fields. A surface keeps what is typed in them, with the caret and what can be taken back.
+
+/// `saved`: what stands in it while nobody writes; as long as the keyboard is in it, it holds what was typed. `refused`: why that can't be used. `is_title`: a name
+/// that looks like a title until it is pointed at. `unit`: behind it. `is_lit`: it looks as if one wrote in it.
+pub struct Field { pub name: str, pub saved: str, pub placeholder: str = "", pub icon: Option<draw.icons.Icon> = .None, pub unit: Option<str> = .None, pub refused: Option<str> = .None, pub is_title: bool = false, pub is_lit: bool = false, pub availability: draw.controls.Availability = .Open }
+/// Every change is heard as `Heard.Wrote`, its end as `Heard.Left`.
+///
+///     acts.on(m.field(NAME, Field { name: "Name", saved: page.label.clone() }), .Name)
+///     // .Name => if one is .Left { text, how, .. } && !(how is .Escape) { rename(text) }
+pub fn Menu.field(mut m: Menu, key: draw.marks.Key, field: Field) -> draw.marks.Key {
+    m.input(key, field, .Text)
+    key
+}
+/// Finds the field that was there before, or makes a new one. While nobody writes in it, it holds `saved`.
+fn Menu.hold_field(mut m: Menu, key: draw.marks.Key, box: draw.marks.Key, writing: Writing, saved: Option<str>, placeholder: str, is_title: bool) -> u32 {
+    let style = m.kit.tokens.type_scale.get(if is_title { m.kit.c.heading_font } else { m.kit.c.field_font })
+    let at = m.b.field_at(key) ?? m.b.fields.len()
+    if at == m.b.fields.len() { m.b.fields.push(FieldHeld { key, box, slot: 0, field: ui.field.Field.new(saved ?? ""), style, writing }) }
+    m.b.fields[at].writing = writing
+    m.b.fields[at].style = style
+    m.b.fields[at].placeholder = placeholder.clone()
+    m.b.fields[at].is_title = is_title
+    if saved is .Some(text) { if !m.b.fields[at].has_keys { m.b.fields[at].field.set_text(text) } }
+    at.to_u32()
+}
+/// The room for the letters of a field, which the keyboard and the pointer reach.
+fn Menu.slot(mut m: Menu, key: draw.marks.Key, at: u32, name: str, height: f32, availability: draw.controls.Availability) {
+    let is_held = !availability.is_open() || m.off > 0
+    let letters = m.piece(.Typing(at), plain(.TextPrimary))
+    let node = m.b.form.place(key, if is_held { ui.route.Sense.HOVER } else { ui.route.Sense.FIELD }, grow(ui.flex.Style { height: .Px(height) }), letters)
+    m.b.fields[at.to_u64()].slot = node
+    let _ = m.done(key, node, .Write(at), !is_held, ui.spoken.field(name, m.b.fields[at.to_u64()].field.text, availability), held_tip(availability), false)
+}
+fn Menu.input(mut m: Menu, key: draw.marks.Key, field: Field, writing: Writing) {
+    let size = draw.controls.field_size(m.kit.c, m.kit.density)
+    let box = key.child("field")
+    let is_refused = field.refused is .Some(_)
+    let at = m.hold_field(key, box, writing, .Some(field.saved.clone()), field.placeholder, field.is_title)
+    let style = ui.flex.Style { height: .Px(size.height), min_width: .Px(0.0), padding: ui.flex.sides(size.pad_x, 0.0), grow: 1.0, shrink: 1.0, ..ui.flex.row(m.kit.menu.gap) }
+    let face = Piece { what: .Hit { skin: .Field { is_refused, is_title: field.is_title && !is_refused }, is_held: false, is_lit: field.is_lit }, ink: plain(.TextPrimary), reveal: last_of(m.rows) }
+    m.rule = .None
+    // The box of a title is a place of its own: a press beside the letters goes into them.
+    let node = if field.is_title && m.off == 0 { m.b.form.place(box, ui.route.Sense { clicks: true }, style, face) } else { m.b.form.add_as(box, style, face) }
+    if field.is_title { m.b.acts.push(Acted { key: box, node, does: .Enter(at), is_held: m.off > 0, reveals: false }) }
+    m.enter(node)
+    let glyph = m.kit.c.picker_icon_size
+    if field.icon is .Some(icon) { m.icon_as(icon, glyph, plain(m.kit.c.overlay_quiet_ink), false) }
+    m.slot(key, at, field.name, size.height, field.availability)
+    if field.is_title { m.icon_as(.Edit, glyph, plain(m.kit.c.overlay_quiet_ink), false) }
+    if is_refused { m.icon_as(.Alert, glyph, plain(m.kit.c.negative_ink), false) }
+    if field.unit is .Some(unit) {
+        let words = m.piece(.Words { role: m.kit.c.speed_unit_font, counts: .None }, plain(m.kit.c.overlay_quiet_ink))
+        let _ = m.words(ui.flex.Style { shrink: 0.0 }, unit, .One, words, .Label)
+    }
+    m.leave()
+    if field.refused is .Some(why) { m.describe(key, why) }
+}
+/// `shortcut`: what brings the keyboard here, shown while it is empty. `is_plain`: with the box of a field, as in menus.
+pub struct Search { pub name: str, pub placeholder: str, pub shortcut: Option<settings.keys.Chord> = .None, pub is_plain: bool = false }
+/// A field with a glass and a cross that empties it. It keeps its text until the surface closes: `m.text_in(key)`. Up, Down and Enter in it are heard as `Heard.Chord`: what is found
+/// is walked with them.
+pub fn Menu.search(mut m: Menu, key: draw.marks.Key, search: Search) -> draw.marks.Key {
+    let box = key.child("search")
+    let at = m.hold_field(key, box, .Search, .None, search.placeholder, false)
+    let is_holding = !m.b.fields[at.to_u64()].field.text.is_empty()
+    let height = m.kit.c.catalogue_search_height
+    let style = ui.flex.Style { height: .Px(height), min_width: .Px(0.0), padding: ui.flex.sides(m.kit.c.catalogue_search_pad_x, 0.0), ..ui.flex.row(m.kit.c.catalogue_search_gap) }
+    let node = m.open_hit(box, .Search { is_holding, is_plain: search.is_plain }, false, true, ui.route.Sense { clicks: true }, style)
+    m.b.acts.push(Acted { key: box, node, does: .Enter(at), is_held: m.off > 0, reveals: false })
+    m.icon_as(.Search, m.kit.c.catalogue_search_icon_size, Ink { usual: m.kit.c.overlay_quiet_ink, typed: .Some(m.kit.c.shell_tint_ink) }, false)
+    m.slot(key, at, search.name, height, .Open)
+    if search.shortcut is .Some(chord) { m.describe(key, chord.text()) }
+    if is_holding {
+        let size = m.kit.c.catalogue_clear_size
+        let clear = key.child("clear")
+        let cross = m.open_hit(clear, .Face(.Bare), false, true, ui.route.Sense.CLICK, centred(ui.flex.fixed(size, size)))
+        let plate = m.piece(.Drawing(round_dot(m.kit.c.row_selected_band, size)), plain(.TextPrimary))
+        let disc = m.put(centred(ui.flex.Style { width: .Px(size), height: .Px(size), ..ui.flex.row(0.0) }), plate)
+        m.enter(disc)
+        m.icon_as(.Close, m.kit.c.catalogue_clear_glyph_size, lit_by(m.kit.c.overlay_quiet_ink, m.kit.c.overlay_ink), false)
+        m.leave()
+        m.close_hit()
+        let _ = m.done(clear, cross, .Clear(at), true, ui.spoken.button(CLEAR_SEARCH, .Open), .None, false)
+    } else if search.shortcut is .Some(chord) {
+        let caps = draw.controls.keycap_size(m.kit.c, .Menu)
+        let parts = chord.parts()
+        m.boxed(ui.flex.row(caps.gap)) { mut m => for part in parts { m.cap(part, .Menu, false, false, 1.0) } }
+    }
+    m.close_hit()
+    key
+}
+/// A shortcut that can be changed. `is_faint`: it is about to go.
+pub fn Menu.key_group(mut m: Menu, key: draw.marks.Key, chord: settings.keys.Chord, name: str, lit: [bool], opacity: f32) -> draw.marks.Key needs { draw.text.Measure } {
+    let caps = draw.controls.keycap_size(m.kit.c, .Regular)
+    let node = m.open_hit(key, .Face(.Keys), false, true, ui.route.Sense.CLICK, ui.flex.row(caps.gap))
+    let parts = chord.parts()
+    for at in 0..parts.len() { m.cap(parts[at], .Regular, at < lit.len() && lit[at], true, opacity) }
+    m.close_hit()
+    m.done(key, node, .Press, true, ui.spoken.button(name, .Open), .None, false)
+}
+/// The box that waits for a new one, which `Menu.takes_chords` belongs to. `held`: the keys that are down so far. Its cross is heard under `none_key(key)`.
+pub fn Menu.key_field(mut m: Menu, key: draw.marks.Key, held: [str], placeholder: str, refused: Option<str>, opacity: f32) -> draw.marks.Key needs { draw.text.Measure } {
+    let caps = draw.controls.keycap_size(m.kit.c, .Regular)
+    let size = draw.controls.field_size(m.kit.c, m.kit.density)
+    let style = ui.flex.Style { width: .Px(caps.field_width), height: .Px(size.height), padding: ui.flex.sides(size.pad_x.min(caps.pad_x), 0.0), ..ui.flex.row(caps.gap) }
+    // Whatever is pressed may be the new shortcut, so the keyboard doesn't go anywhere by it.
+    let sense = ui.route.Sense { keeps: ui.route.Keeps { across: true, down: true, tab: true, escape: true }, ..ui.route.Sense.CLICK }
+    let node = m.open_hit(key, .KeyField { is_refused: refused is .Some(_) }, false, true, sense, style)
+    if refused is .Some(_) { m.icon_as(.Alert, m.kit.c.catalogue_clear_glyph_size, plain(m.kit.c.warning_ink), false) }
+    if held.is_empty() {
+        let words = m.piece(.Words { role: m.kit.c.field_font, counts: .None }, plain(m.kit.c.quiet_ink))
+        words.opacity = opacity
+        let _ = m.words(ui.flex.Style { shrink: 0.0 }, placeholder, .One, words, .Label)
+    } else {
+        for part in held { m.cap(part, .Regular, false, false, 1.0) }
+        m.text("…", m.kit.c.field_font, m.kit.c.quiet_ink)
+    }
+    m.filler()
+    let cross_size = m.kit.c.catalogue_clear_size
+    let cross = m.open_hit(none_key(key), .Face(.Bare), false, true, ui.route.Sense.CLICK, centred(ui.flex.fixed(cross_size, cross_size)))
+    m.icon_as(.Close, m.kit.c.catalogue_clear_glyph_size, lit_by(m.kit.c.overlay_quiet_ink, m.kit.c.overlay_ink), false)
+    m.close_hit()
+    m.close_hit()
+    let said = ui.spoken.field(placeholder, "", .Open)
+    if refused is .Some(why) { add_to(mut said.description, why) }
+    let _ = m.done(key, node, .Press, true, said, if refused is .Some(why) { .Some(Tip { text: why.clone() }) } else { .None }, false)
+    let _ = m.done(none_key(key), cross, .Press, true, ui.spoken.button(NO_KEY, .Open), .None, false)
+    key
+}
+pub fn none_key(key: draw.marks.Key) -> draw.marks.Key { key.child("none") }
+/// The box of a field with something else in it that opens a menu, as a date does.
+pub fn Menu.field_face(mut m: Menu, key: draw.marks.Key, said: window.access.Node, is_open: bool, style: ui.flex.Style, build: (mut Menu) -> ()) -> draw.marks.Key {
+    let node = m.open_hit(key, .Face(.Field), is_open, true, ui.route.Sense.CLICK, style)
+    build(mut m)
+    m.close_hit()
+    m.done(key, node, .Press, true, said.clone(), .None, false)
+}

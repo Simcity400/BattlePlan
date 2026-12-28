@@ -1,0 +1,13 @@
+{
+ "about": "Settings that cannot be saved say so and offer another try, and the change still counts for this session",
+ "from": ["acceptance.rs a_failed_settings_write_shows_the_failure_and_its_retry"],
+ "steps": [
+  {"folder": "$(config)/settings.json"},
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')"]},
+  {"play": [1, [{"app": {"Go": "Map"}}], 1, 1, {"app": {"Settings": "$(light)"}}, 1, "settle", 1, {"press": "Settings"}, 2], "ends": 1,
+   "so": [
+    "said.startswith('battleplan: BattlePlan closed, but its last save failed')",
+    "it.app.writes.settings.state == 'failed' and on(it, 'Try Again')",
+    "it.app.settings.appearance.scheme == 'Light'"]}
+ ]
+}

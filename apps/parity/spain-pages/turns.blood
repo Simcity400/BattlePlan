@@ -1,0 +1,251 @@
+/// The pages as the app has them, with their board, and somebody beside the frames who does what the page sends him. Every turn of the task that draws is timed by its own thread.
+///
+///     RECORDING GAME USER CACHE HOUR turns [PAGE ..]
+///
+///     TURN|page|what for|ms of its thread|ms|questions that were worked out        a turn of 8 ms or more
+///     WORK|page|what|ms        beside the frames, where it takes 100 ms or more
+///     WAITS|page|widget        still, when nobody has anything to do
+///     PAGE|page|longest turn, ms of its thread|turns of 8 ms or more|of so many|first pictures ms|all pictures ms|half a year away: all pictures ms|widgets that still wait|charts drawn beside|pages of logs beside
+///
+/// It ends with 1 when a turn takes 8 ms or more of its thread, or when a widget waits for something that nobody makes. `first pictures`: since the page was asked for, with its findings and its part of
+/// the game's files. The turn holds all that the campaign is asked for the page and all pictures made of it; laying them out and drawing them is not in it.
+///
+///     RECORDING GAME USER CACHE HOUR shows HOURS [planted | anew] [PAGE ..]
+///
+///     SHOWS|page|hour|widget|state|what is written in it: how many|digest
+///
+/// says what every widget has in it once nobody has anything to do for its page any more, at so many hours spread over the campaign up to HOUR, in tiles so high that all rows of a table that a screen
+/// ever shows are in them. Two programs are held against each other by these lines: one from before a change and one from after it. `planted`: a letter is put to one word of each widget. `anew`: with `Campaign.renew` where
+/// `Campaign.renew_for` makes only what may have asked.
+///
+///     STALE|page|hour|widget|words that only the page has|words that only a new one has|the first of each
+///
+/// At the first of these hours the page stands as somebody sees it who opened it while everything was still made. A page that is made from nothing at that moment has to say the same; it ends with 1
+/// where one says something else.
+namespace parity_spain_pages
+
+priv const TOO_LONG: u64 = 8_000
+/// Hours that are played after the first look: more than the longest step of a chart.
+priv const PLAYED: i32 = 300
+priv const PLAYED_A_SECOND: f64 = 24.0
+
+/// Letters that are all as wide: only what is measured beside the pictures asks for any.
+layer draw.text.Plain.Sevens(): draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { let _ = (style.size, max_width is .Some(_)); let line = glyph.ShapedText { glyphs: [], width: 0.0, ascent: 10.0, descent: 3.0, truncated: false }; line.width = 7.0 * words.len().to_f32(); line }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { let _ = style.size; 7.0 * words.len().to_f32() }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { let _ = style.size; let most: f32 = 0.0; for one in words { most = most.max(7.0 * one.len().to_f32()) }; most }
+}
+
+/// Who works beside the frames.
+struct Beside { on: view record.file.Recording, telling: view campaign.content.Telling, drawing: view campaign.content.Telling, countries: view campaign.content.Countries, listed: view dash.countries.Countries, given: view Given, meter: sys.process.Meter, all_anew: bool = false, no_groups: Vec<dash.groups.Known> = [] }
+/// What a page did so far. `naming`: another number whenever names came later.
+struct Tally { name: str, longest: u64 = 0, turns: u64 = 0, late: u64 = 0, charts: u64 = 0, logs: u64 = 0, naming: u64 = 1, ticket: u64 = 0, sent: Vec<campaign.open.Missing> = [] }
+
+/// How many hours are told of, 0 for whoever times turns.
+@derive(Copy)
+struct Telling { hours: u64 = 0, is_planted: bool = false, all_anew: bool = false }
+fn turned_through(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, tells: Telling, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    // Who held which slot comes with the first piece of all.
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter(), all_anew: tells.all_anew }
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
+    let (page, icons, around) = (dash.page.Page.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let (is_late, ticket) = (false, 0u64)
+    for own_page in given.catalogue.pages {
+        let name = own_page.id.text.clone()
+        if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
+        let placements: [settings.pages.Placement] = own_page.placements.view_of()
+        // Two beside each other, all in the window: more than anybody sees at once.
+        let step: f32 = if tells.hours > 0 { 3_000.0 } else { 420.0 }
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of((at % 2).to_f32() * 720.0, (at / 2).to_f32() * step, (at % 2).to_f32() * 720.0 + 700.0, (at / 2).to_f32() * step + step - 20.0) for at in 0..placements.len()]
+        let height = (placements.len() / 2 + 1).to_f32() * step
+        let place = settings.pages.ShownPage { page: own_page.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+        page.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }, widget.core.Cx { tokens, styles, drawings })
+        let clock = std.time.Timer.start()
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, placements, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        let tally = Tally { name: name.clone(), ticket }
+        own.want(datasets, [])
+        tally.sent = [own.missing()]
+        if tells.hours > 0 {
+            let first = given.branch.extent.first
+            for number in 1..=tells.hours {
+                let at = (first.to_i64() + (hour.to_i64() - first.to_i64()) * number.to_i64() / tells.hours.to_i64()).to_i32()
+                let _ = settled(mut page, mut own, mut known, beside, mut tally, at, clock, "for its words")?
+                provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), draw.icons.Atlas.Empty() } { let _ = page.build(dash.page.Moment.resting(at), draw.marks.Fades.NONE, widget.core.Cx { tokens, styles, drawings }, design) }
+                let words = say_all(mut page, name, at, tells.is_planted)?
+                if number > 1 { continue }
+                let other = dash.page.Page.new()
+                other.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }, widget.core.Cx { tokens, styles, drawings })
+                let _ = settled(mut other, mut own, mut known, beside, mut tally, at, clock, "from nothing")?
+                provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), draw.icons.Atlas.Empty() } { let _ = other.build(dash.page.Moment.resting(at), draw.marks.Fades.NONE, widget.core.Cx { tokens, styles, drawings }, design) }
+                if say_stale(mut other, name, at, words)? { is_late = true }
+            }
+            ticket = tally.ticket
+            continue
+        }
+        let looked = settled(mut page, mut own, mut known, beside, mut tally, hour, clock, "the first look")?
+        let away = std.time.Timer.start()
+        let half = settled(mut page, mut own, mut known, beside, mut tally, std.num.max(hour - HALF_A_YEAR, given.branch.extent.first), away, "half a year away")?
+        let _ = settled(mut page, mut own, mut known, beside, mut tally, hour, away, "back again")?
+        for step in 1..=PLAYED {
+            let at = std.num.min(hour - PLAYED + step, given.branch.extent.last - 1)
+            let moment = dash.page.Moment { position: at.to_f64(), hours_per_second: PLAYED_A_SECOND, is_playing: true }
+            let _ = turn_of(mut page, own, known, beside, mut tally, moment, "while it plays")?
+            let _ = work_of(mut page, mut own, mut known, beside, mut tally)?
+        }
+        let last = settled(mut page, mut own, mut known, beside, mut tally, hour, away, "after a pause")?
+        ticket = tally.ticket
+        if tally.longest >= TOO_LONG || last.waiting > 0 { is_late = true }
+        for id in page.waiting() { if page.at(id) is .Some(at) { say("WAITS|$name|${page.widgets()[at].title}|${page.waits_for(at)}")? } }
+        say("PAGE|$name|${told(tally.longest)}|${tally.late}|${tally.turns}|${looked.first}|${looked.all}|${half.all}|${last.waiting}|${tally.charts}|${tally.logs}")?
+    }
+    if is_late { fail failed("a turn that draws takes 8 ms or more, or a widget waits for nothing") }
+}
+/// What is written in a widget: its state and why, what agents are told of it, and every mark that a reader is told, in their order.
+fn words_in(mut page: dash.page.Page, at: u64) -> Vec<str> needs { Reads } {
+    let words: Vec<str> = [if page.body(at) is .Some(body) { "${body.kind().name()} ${body.reason() ?? ""}" } else { "none" }]
+    provide { value.missing.Met.Nowhere, draw.icons.Atlas.Empty() } { for own in page.drawn_facts(at) { words.push("${own.subject}: ${own.fact}") } }
+    for mark in page.marks_said(at) { words.push("${mark.said.name} = ${if mark.said.value is .Some(value) { value.spoken.clone() } else { "" }}") }
+    words
+}
+priv fn say_all(mut page: dash.page.Page, name: str, hour: i32, is_planted: bool) -> Vec<Vec<str>> needs { Reads } fails { Failed } {
+    let all: Vec<Vec<str>> = []
+    for at in 0..page.widgets().len() {
+        let title = page.widgets()[at].title.clone()
+        let state = if page.body(at) is .Some(body) { body.kind().name() } else { "none" }
+        let words = words_in(mut page, at)
+        all.push(words.clone())
+        if is_planted { let last = words.len() - 1; words[last].push("x") }
+        say("SHOWS|$name|$hour|$title|$state|${words.len()}|${std.bytes.load_u64_le(std.hash.blake3(std.bytes.of_str(std.text.join(words, "\n"))), 0)}")?
+    }
+    all
+}
+/// Whether some widget of a new page says something else than the one before it said.
+priv fn say_stale(mut other: dash.page.Page, name: str, hour: i32, before: [Vec<str>]) -> bool needs { Reads } fails { Failed } {
+    let is_stale = false
+    for at in 0..std.num.min(other.widgets().len(), before.len()) {
+        let now = words_in(mut other, at)
+        if now == before[at] { continue }
+        is_stale = true
+        let gone: Vec<str> = [word.clone() for word in before[at] if !now.contains(word)]
+        let come: Vec<str> = [word.clone() for word in now if !before[at].contains(word)]
+        let title = other.widgets()[at].title.clone()
+        say("STALE|$name|$hour|$title|${gone.len()} of ${before[at].len()}|${come.len()} of ${now.len()}|${std.text.join(gone.slice(0, std.num.min(gone.len(), 6)), " ~ ")}|${std.text.join(come.slice(0, std.num.min(come.len(), 6)), " ~ ")}")?
+    }
+    is_stale
+}
+struct Settled { first: u64, all: u64, waiting: u64 }
+/// Turns at one hour until nobody has anything to do for the page any more.
+fn settled(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, hour: i32, clock: std.time.Timer, why: str) -> Settled needs { Reads } fails { Failed } {
+    let (first, all): (Option<u64>, u64) = (.None, 0)
+    let before: u64 = std.u64.MAX
+    loop {
+        let waiting = turn_of(mut page, own, known, beside, mut tally, dash.page.Moment.resting(hour), why)?
+        if waiting != before { all = clock.elapsed_ms(); before = waiting }
+        if first is .None && waiting < page.widgets().len() { first = .Some(clock.elapsed_ms()) }
+        if !work_of(mut page, mut own, mut known, beside, mut tally)? && !page.is_making() { return Settled { first: first ?? 0, all, waiting } }
+    }
+}
+/// A turn of the task that draws. How many widgets wait after it.
+fn turn_of(mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, moment: dash.page.Moment, why: str) -> u64 needs { Reads } fails { Failed } {
+    turn_for(mut page, own, known, beside, mut tally, moment, .Player, why)?
+}
+fn track_of(beside: Beside, tally: Tally, follow: dash.countries.Follow) -> dash.page.Track from { beside, follow } {
+    let given: view Given = beside.given
+    let player: Option<u32> = given.branch.player_slot
+    dash.page.Track {
+        kinds: given.kinds, catalogue: given.catalogue, role: ROLE, era: 1, line: given.line, branch: given.branch.id, extent: given.branch.extent, follow, player, is_choosing: false, countries: .Some(beside.listed), groups: beside.no_groups.view_of()
+        naming: tally.naming, searches_beside: true, lines_beside: true
+    }
+}
+/// The same with another country in the header.
+fn turn_for(mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, moment: dash.page.Moment, follow: dash.countries.Follow, why: str) -> u64 needs { Reads } fails { Failed } {
+    let given: view Given = beside.given
+    let track = track_of(beside, tally, follow)
+    let (clock, cpu) = (std.time.Timer.start(), beside.meter.thread_ns())
+    let turned = provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), campaign.content.Recorded(known, beside.countries, beside.drawing, own.recording, own.lines[given.line], false) } { page.read(track, own, moment) }
+    let took = (beside.meter.thread_ns() - cpu) / 1000
+    if turned == .Rewritten { fail failed("the recording was written anew") }
+    tally.turns += 1
+    if took >= TOO_LONG { tally.late += 1; say("TURN|${tally.name}|$why ${moment.hour()}|${told(took)}|${told(clock.elapsed_ns() / 1000)}|${page.turned().0}")? }
+    tally.longest = std.num.max(tally.longest, took)
+    page.waiting().len()
+}
+/// One round of what is to be done beside the frames: a piece of what is missing, the charts, a page of a log, texts, and parts of the game's files. No when there is nothing.
+fn work_of(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally) -> bool needs { Reads } fails { Failed } { work_with(mut page, mut own, mut known, beside, mut tally, true)? }
+/// `with_lanes`: also the charts and the page of a log, for which the app has somebody of their own.
+fn work_with(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, with_lanes: bool) -> bool needs { Reads } fails { Failed } {
+    // What the turn asked in vain only has to be named anew; what a finding asked in vain has to be made once more (`App.take_content`).
+    let did = read_lacked(mut own, mut known, beside, mut tally, false)?
+    let stop = record.write.Stop.new()
+    let line = own.lines[beside.given.line].clone()
+    let cpu = beside.meter.thread_ns()
+    let lines: Option<campaign.open.LinesJob> = if with_lanes { page.lines_job(ROLE, own, tally.ticket + 1) } else { .None }
+    let search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = if with_lanes { page.search_job(ROLE, own, tally.ticket + 2, true) } else { .None }
+    let texts = beside.drawing.due()
+    let took = (beside.meter.thread_ns() - cpu) / 1000
+    if took >= TOO_LONG { tally.late += 1; say("TURN|${tally.name}|what is sent|${told(took)}||")? }
+    tally.longest = std.num.max(tally.longest, took)
+    tally.ticket += 2
+    let (clock, what): (std.time.Timer, str) = (std.time.Timer.start(), if lines is .Some(_) { "charts" } else if search is .Some(_) { "a page of a log" } else { "a piece" })
+    let done: Result<(), Failed> = provide { campaign.content.Recorded(known, beside.countries, beside.telling, beside.on, line, false) } {
+        try {
+            if move lines is .Some(own_job) {
+                did = true
+                let (job, drawn) = (own_job, std.sync.Channel.unbounded<facts.all.DrawnChart>())
+                let done = try job.draw(beside.on, stop, drawn)
+                while move drawn.try_recv() is .Ok(chart) { tally.charts += 1; page.drew(ROLE, tally.ticket - 1, own, .Some(campaign.open.DrawnLines.of(job.of_state(), move chart))) }
+                drawn.release()
+                if done is .Err(why) { fail failed(why.text()) }
+            }
+            if move search is .Some((job, held)) {
+                let searcher = held
+                did = true
+                tally.logs += 1
+                let found = searcher.search(beside.on, move job, stop, { => true }) catch { why => fail failed(why.text()) }
+                page.searched(ROLE, tally.ticket, own, .Some((move found, move searcher)))
+            }
+            for missing in mut tally.sent {
+                let piece = campaign.open.make(beside.on, mut missing, stop) catch { why => fail failed(why.text()) }
+                if move piece is .Some(made) { did = true; let _ = own.take(move made) }
+            }
+        }
+    }
+    done?
+    if clock.elapsed_ms() >= 100 { say("WORK|${tally.name}|$what|${clock.elapsed_ms()}")? }
+    if texts is .Some(due) {
+        did = true
+        for told_texts in texts_told(known, beside, own.held_columns(), due) { if beside.drawing.take(told_texts) is .Some(true) { own.hold_for_texts(told_texts.tables); own.name_anew(); tally.naming += 1 } }
+    }
+    if read_lacked(mut own, mut known, beside, mut tally, true)? { did = true }
+    did
+}
+/// As `App.is_named_anew`.
+priv fn texts_told(known: campaign.content.Content, beside: Beside, held: record.hour.Kept, due: campaign.content.TextsDue) -> Vec<campaign.content.TextsTold> needs { Reads } {
+    let pieces: Vec<campaign.content.TextsTold> = []
+    let _ = known.tell_due(beside.telling, beside.on, held, due, { => true }) { move piece => pieces.push(move piece) }
+    pieces
+}
+/// Reads what somebody asked of the game's files in vain. `is_made`: findings asked it.
+priv fn read_lacked(mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, is_made: bool) -> bool needs { Reads } fails { Failed } {
+    let lacked = known.surprises()
+    if lacked.is_empty() { return false }
+    let reading = std.time.Timer.start()
+    known.read_lacked(beside.given.files, lacked, beside.given.stop) catch { failure => fail failed(failure.why) }
+    tally.naming += 1
+    own.name_anew()
+    if is_made {
+        if beside.all_anew { own.renew() } else { own.renew_for(lacked) }
+        tally.sent = [own.missing()]
+    }
+    if reading.elapsed_ms() >= 100 { say("WORK|${tally.name}|parts of the game's files|${reading.elapsed_ms()}")? }
+    true
+}

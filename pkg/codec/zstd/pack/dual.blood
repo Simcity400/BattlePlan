@@ -1,0 +1,256 @@
+/// Effort 3: a table of short matches and one of long ones, four positions judged per branch, and
+/// the best of the repeat, the long and the short match found there by estimated bits saved.
+namespace codec.zstd.pack
+
+/// Four bytes of a word as a hash (the shift is in the constant).
+priv const KEY4: u64 = 0x9e37_79b1_0000_0000
+priv const DMUL: u32 = 0x9e37_79b1u32
+/// Where the short candidates of a step wait for the choice.
+priv const Q_SCR: u64 = Q_NUM + 64
+/// Worth in quarter bits: a matched byte, less a new distance (and four a bit of it), less a repeat,
+/// less a byte waited for.
+priv const DLIT: u64 = 28
+priv const DNEW: u64 = 46
+priv const DREP: u64 = 28
+priv const DWAIT: u64 = 8
+
+/// Which loop a source of `1 << span` bytes gets. The first three keep positions in 16 bits and look
+/// at the source itself; the others keep 24 bits of position under 8 of hash.
+priv fn dual_kind(span: u64) -> u64 { if span <= DLOW { 0 } else if span <= DLOW2 { 1 } else if span <= 16 { 2 } else if span <= DMID { 3 } else if span <= DHIGH { 4 } else { 5 } }
+/// Sources under this many bytes are searched place by place.
+priv const DTINY: u64 = 140
+priv const DLOW: u64 = 11
+priv const DLOW2: u64 = 14
+priv const DMID: u64 = 17
+priv const DHIGH: u64 = 18
+// How fast steps grow without a match, for each loop, and whether the two in the middle, where size is
+// ahead and time is not, ask the long table twice.
+priv const DV0: u64 = 6
+priv const DV1: u64 = 6
+priv const DV2: u64 = 6
+priv const DV3: u64 = 6
+priv const DV4: u64 = 7
+priv const DT2: bool = false
+priv const DT3: bool = true
+// What the short table hashes; the vector code of the large ones knows only four bytes.
+priv const DK0: u64 = KEY4
+priv const DK1: u64 = KEY4
+priv const DK2: u64 = KEY4
+priv fn dual_key(kind: u64) -> u64 { if kind == 0 { DK0 } else if kind == 1 { DK1 } else if kind == 2 { DK2 } else { KEY4 } }
+/// Sizes of the short and the long table, as powers of two.
+priv const DS0: u64 = 11
+priv const DS1: u64 = 13
+priv const DS2: u64 = 14
+priv const DS3: u64 = 14
+priv const DS4: u64 = 15
+priv const DS5: u64 = 16
+priv const DL0: u64 = 10
+priv const DL1: u64 = 12
+priv const DL2: u64 = 13
+priv const DL3: u64 = 15
+priv const DL4: u64 = 16
+priv const DL5: u64 = 17
+priv fn dual_small(kind: u64) -> u64 { if kind == 0 { DS0 } else if kind == 1 { DS1 } else if kind == 2 { DS2 } else if kind == 3 { DS3 } else if kind == 4 { DS4 } else { DS5 } }
+priv fn dual_long(kind: u64) -> u64 { if kind == 0 { DL0 } else if kind == 1 { DL1 } else if kind == 2 { DL2 } else if kind == 3 { DL3 } else if kind == 4 { DL4 } else { DL5 } }
+@overflow(wrap)
+priv fn dual_bytes(kind: u64) -> u64 { ((1u64 << dual_small(kind)) + (1u64 << dual_long(kind))) * (if kind >= 3 { 4u64 } else { 2 }) }
+
+/// What stood in the slot of hash `h` of the table at `t`, which now names `p`.
+@inline(always) @overflow(wrap)
+priv fn dual_put(mut m: [u8], t: u64, h: u64, p: u64, log: u64, tagged: bool) -> u64 {
+    let old: u64 = dual_get(m, t, h, log, tagged)
+    if tagged { w32(mut m, t + (h >> (64 - log)) * 4, dual_entry(h, p, log)) } else { w16(mut m, t + (h >> (64 - log)) * 2, p) }
+    old
+}
+@inline(always) @overflow(wrap)
+priv fn dual_get(m: [u8], t: u64, h: u64, log: u64, tagged: bool) -> u64 {
+    if tagged { r32(m, t + (h >> (64 - log)) * 4) } else { r16(m, t + (h >> (64 - log)) * 2) }
+}
+@inline(always) @overflow(wrap)
+priv fn dual_entry(h: u64, p: u64, log: u64) -> u64 { (((h >> (32 - log)) & 0xff00_0000) + p) & 0xffff_ffff }
+@inline(always) @overflow(wrap)
+priv fn dual_like(src: [u8], e: u64, x: u64, h: u64, p: u64, log: u64, tagged: bool) -> u64 {
+    if tagged { bit((e ^ dual_entry(h, p, log)) < 0x0100_0000) } else { bit(load4(src, e) == x.to_u32()) }
+}
+
+/// Enters the four places from `p` on in the short table, whose old entries go to `Q_SCR`. Bit `i` says
+/// that the one of place `i` may stand for a match. In small sources, by looking at the source: the
+/// branch that follows waits for this, and here plain code is sooner done than vectors.
+@inline(always) @overflow(wrap)
+priv fn dual_plain(src: [u8], mut m: [u8], x: u64, p: u64, log: u64, key: u64) -> u64 {
+    let e0: u64 = dual_put(mut m, Q_T, x * key, p, log, false)
+    let e1: u64 = dual_put(mut m, Q_T, (x >> 8) * key, p + 1, log, false)
+    let e2: u64 = dual_put(mut m, Q_T, (x >> 16) * key, p + 2, log, false)
+    let e3: u64 = dual_put(mut m, Q_T, (x >> 24) * key, p + 3, log, false)
+    w64(mut m, Q_SCR, e0 | (e1 << 32))
+    w64(mut m, Q_SCR + 8, e2 | (e3 << 32))
+    bit(load4(src, e0) == x.to_u32()) | (bit(load4(src, e1) == (x >> 8).to_u32()) << 1) | (bit(load4(src, e2) == (x >> 16).to_u32()) << 2) | (bit(load4(src, e3) == (x >> 24).to_u32()) << 3)
+}
+/// The same for large sources, by the tags. Two places of one step do not see each other.
+@inline(always) @overflow(wrap)
+priv fn dual_wide(mut m: [u8], near: [u8], p: u64, log: u64) -> u64 {
+    let w: simd<u32, 4> = std.simd.u32x4.from_array([load4(near, 0), load4(near, 1), load4(near, 2), load4(near, 3)])
+    let h: simd<u32, 4> = w * std.simd.u32x4.splat(DMUL)
+    let i: [u32; 4] = std.simd.u32x4.to_array(h >> (32 - log).to_u32())
+    // The mask never bites; hidden like this it lets the checks below be proved away.
+    let mask: u64 = (1u64 << log) - 1
+    let c0: u64 = Q_T + (i[0].to_u64().black_box() & mask) * 4
+    let c1: u64 = Q_T + (i[1].to_u64().black_box() & mask) * 4
+    let c2: u64 = Q_T + (i[2].to_u64().black_box() & mask) * 4
+    let c3: u64 = Q_T + (i[3].to_u64().black_box() & mask) * 4
+    let old: simd<u32, 4> = std.simd.u32x4.from_array([load4(m, c0), load4(m, c1), load4(m, c2), load4(m, c3)])
+    let new: simd<u32, 4> = ((h << log.to_u32()) & std.simd.u32x4.splat(0xff00_0000u32)) + std.simd.u32x4.splat(p.to_u32()) + std.simd.u32x4.from_array([0u32, 1u32, 2u32, 3u32])
+    let e: [u32; 4] = std.simd.u32x4.to_array(new)
+    w32(mut m, c0, e[0].to_u64())
+    w32(mut m, c1, e[1].to_u64())
+    w32(mut m, c2, e[2].to_u64())
+    w32(mut m, c3, e[3].to_u64())
+    std.simd.u32x4.store(old, mut m, Q_SCR)
+    (((old ^ new) >> 24u32) == std.simd.u32x4.splat(0)).bitmask().to_u64()
+}
+
+@overflow(wrap) @inline(never)
+priv fn seed_dual(src: [u8], mut m: [u8], lo: u64, to: u64, kind: u64) {
+    let sl: u64 = dual_small(kind)
+    let ll: u64 = dual_long(kind)
+    let tl: u64 = Q_T + ((if kind >= 3 { 4u64 } else { 2 }) << sl)
+    for p: u64 in lo..to {
+        if p + 8 > src.len { break }
+        let x: u64 = r64(src, p)
+        let _ = dual_put(mut m, Q_T, x * dual_key(kind), p, sl, kind >= 3)
+        let _ = dual_put(mut m, tl, x * KEY8, p, ll, kind >= 3)
+    }
+}
+
+/// Finds matches from `from` on, as `parse_fast` does.
+priv fn parse_dual(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) {
+    let k: u64 = p.kind
+    if k == 0 { dual_0(src, mut m, p, f, from, to) } else if k == 1 { dual_1(src, mut m, p, f, from, to) } else if k == 2 { dual_2(src, mut m, p, f, from, to) } else if k == 3 { dual_3(src, mut m, p, f, from, to) } else if k == 4 { dual_4(src, mut m, p, f, from, to) } else { dual_5(src, mut m, p, f, from, to) }
+}
+@overflow(wrap) @inline(never)
+priv fn dual_0(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS0, DL0, false, DK0, true, DV0) }
+@overflow(wrap) @inline(never)
+priv fn dual_1(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS1, DL1, false, DK1, true, DV1) }
+@overflow(wrap) @inline(never)
+priv fn dual_2(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS2, DL2, false, DK2, DT2, DV2) }
+@overflow(wrap) @inline(never)
+priv fn dual_3(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS3, DL3, true, KEY4, DT3, DV3) }
+@overflow(wrap) @inline(never)
+priv fn dual_4(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS4, DL4, true, KEY4, true, DV4) }
+@overflow(wrap) @inline(never)
+priv fn dual_5(src: [u8], mut m: [u8], p: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { dual_loop(src, mut m, p, f, from, to, DS5, DL5, true, KEY4, true, DV4) }
+
+/// How many of the 32 bytes at `at` and `q` agree before the first that does not.
+@inline(always) @overflow(wrap)
+priv fn agree32(src: [u8], at: u64, near: [u8], i: u64) -> u64 {
+    let u: u32 = (std.simd.u8x32.load(src, at) != std.simd.u8x32.load(near, i)).bitmask()
+    (u.to_u64() | (1u64 << 32)).trailing_zeros()
+}
+
+/// A step enters four positions in the short table and, with `twice`, two in the long one, where it looks
+/// up the first and the third: a long repeat shows at one of its first four positions all the same.
+@overflow(wrap) @inline(always)
+priv fn dual_loop(src: [u8], mut m: [u8], pl: Quick, state: Found, from: u64, to: u64, sl: u64, ll: u64, tagged: bool, key: u64, twice: bool, speed: u64) -> (u64, u64, u64) {
+    let n: u64 = src.len
+    let width: u64 = if tagged { 4 } else { 2 }
+    let tl: u64 = Q_T + (width << sl)
+    if m.len < tl + ((if tagged { 4u64 } else { 2 }) << ll) || to > n || from > to { return quick_done(src, mut m, pl, state, from, from) }
+    if from + DTINY > to { return if tagged { quick_done(src, mut m, pl, state, from, to) } else { fast_tail(src, mut m, pl, state, from, umax(from, 1), to, sl, key) } }
+    let f: Found = state
+    let win: u64 = 1u64 << (pl.wlog & 63)
+    let lim: u64 = to - 48
+    let full: u64 = pl.seq + pl.seqs * 16
+    let anchor: u64 = from
+    let wall: u64 = from + pl.lits
+    let most: u64 = umin(lim, wall - 8)
+    let p: u64 = umax(from, 1)
+    while p <= most {
+        let near: [u8] = src[p..(p + 48)]
+        let x0: u64 = r64(near, 0)
+        let x1: u64 = r64(near, 1)
+        let x2: u64 = r64(near, 2)
+        let sm: u64 = if tagged { dual_wide(mut m, near, p, sl) } else { dual_plain(src, mut m, x0, p, sl, key) }
+        let l0: u64 = dual_put(mut m, tl, x0 * KEY8, p, ll, tagged)
+        if twice { let _ = dual_put(mut m, tl, x1 * KEY8, p + 1, ll, tagged) }
+        // Bit `i` says that byte `i` repeats at the last distance; right after a match, where that cannot
+        // go on, at the one before it if four bytes do.
+        let ea: u64 = dual_same(near, src, p - f.a)
+        let other: u64 = if p == anchor && p > f.b { dual_same(near, src, p - f.b) } else { 0 }
+        let next: bool = (other & 15) == 15
+        let g: u64 = ea & (ea >> 1)
+        let rm: u64 = (g & (g >> 2) & 15) | bit(next)
+        if (sm | rm) == 0 {
+            p = p + 4 + ((p - anchor) >> speed)
+            continue
+        }
+        // The first repeat, and the first long match or else the first short one. What is not there compares
+        // a place with itself and counts for nothing.
+        let room: u64 = umin(win, p)
+        let ir: u64 = (rm | 16).trailing_zeros() & 3
+        let dr: u64 = sel(next, f.b, f.a)
+        let lr: u64 = (((~sel(next, other, ea) | (1u64 << 32)) >> ir)).trailing_zeros()
+        let kr: u64 = sel(rm != 0, ((DBASE + lr * DLIT - DREP - ir * DWAIT) << 8) | (lr << 2) | ir, 0)
+        let best: u64 = kr
+        let d: u64 = dr
+        let d0: u64 = if tagged { (p - l0) & 0x00ff_ffff } else { p - l0 }
+        if dual_like(src, l0, x0, x0 * KEY8, p, ll, tagged) != 0 && d0 - 1 < room {
+            // A long match right here: only a repeat can be better.
+            let k0: u64 = dual_worth(src, near, p, 0, d0, true, DNEW + 4 * hb(d0))
+            d = sel(k0 > best, d0, d)
+            best = umax(best, k0)
+        } else {
+            if twice {
+                // A long repeat has a short one at its start, so only now is the long table asked again.
+                let l2: u64 = dual_get(m, tl, x2 * KEY8, ll, tagged)
+                let d2: u64 = if tagged { (p + 2 - l2) & 0x00ff_ffff } else { p + 2 - l2 }
+                let k2: u64 = dual_worth(src, near, p, 2, d2, dual_like(src, l2, x2, x2 * KEY8, p + 2, ll, tagged) != 0 && d2 - 1 < room, DNEW + 4 * hb(d2))
+                d = sel(k2 > best, d2, d)
+                best = umax(best, k2)
+            }
+            let i: u64 = (sm | 16).trailing_zeros() & 3
+            let far: u64 = p + i - r32(m, Q_SCR + i * 4)
+            let d1: u64 = if tagged { far & 0x00ff_ffff } else { far }
+            let k1: u64 = dual_worth(src, near, p, i, d1, d1 - 1 < room && sm != 0, DNEW + 4 * hb(d1))
+            d = sel(k1 > best, d1, d)
+            best = umax(best, k1)
+        }
+        // A tag may be right by chance: a match under four bytes is none, however near.
+        if best <= DBASE << 8 || (best & 0xfc) < 16 {
+            p = p + 4
+            continue
+        }
+        let q: u64 = p + (best & 3)
+        let len: u64 = (best >> 2) & 63
+        let at: u64 = q - d
+        if len + (best & 3) >= 32 { len = if tagged { extend(src, at, q, 28) } else { fast_extend(src, at, q, 28) } }
+        let k: u64 = if at < 8 { 0 } else { umin((r64(src, at - 8) ^ r64(src, q - 8)).leading_zeros() >> 3, q - anchor) }
+        let end: u64 = umin(q + len, to)
+        quick_match(src, mut m, mut f, anchor, q - k - anchor, end - (q - k), d)
+        wall = wall + (end - (q - k))
+        most = umin(lim, wall - 8)
+        anchor = end
+        p = end
+        if f.seq == full { return quick_done(src, mut m, pl, f, end, end) }
+        if p <= lim {
+            let y: u64 = r64(src, p - 2)
+            let _ = dual_put(mut m, Q_T, y * key, p - 2, sl, tagged)
+            let _ = dual_put(mut m, tl, y * KEY8, p - 2, ll, tagged)
+        }
+    }
+    if !tagged && wall >= to && p + 8 <= to { return fast_tail(src, mut m, pl, f, anchor, p, to, sl, key) }
+    quick_done(src, mut m, pl, f, anchor, umin(to, wall))
+}
+priv const DBASE: u64 = 1024
+@inline(always)
+priv fn sel(c: bool, a: u64, b: u64) -> u64 { if c { a } else { b } }
+/// Which of 32 bytes agree.
+@inline(always) @overflow(wrap)
+priv fn dual_same(near: [u8], src: [u8], at: u64) -> u64 { (std.simd.u8x32.load(near, 0) == std.simd.u8x32.load(src, at)).bitmask().to_u64() }
+/// What the match at distance `d` from place `i` of `near`, which is `src` from `p` on, is worth: the
+/// quarter bits saved over `DBASE`, then six bits of length, then `i`. Less than any other if not `ok`.
+@inline(always) @overflow(wrap)
+priv fn dual_worth(src: [u8], near: [u8], p: u64, i: u64, d: u64, ok: bool, cost: u64) -> u64 {
+    let at: u64 = p + i - sel(ok, d, 0)
+    let len: u64 = agree32(src, at, near, i)
+    sel(ok, ((DBASE + len * DLIT - cost - i * DWAIT) << 8) | (len << 2) | i, 0)
+}

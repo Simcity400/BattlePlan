@@ -1,0 +1,134 @@
+/// Hands a command line to `battleplan` beside this program and ends as that one ends. `battleplan` is a program with windows, so no shell waits for it: this one does. A variable tells it
+/// that it is to answer a command.
+namespace battleplan_cli
+
+priv const SHIM: str = "BATTLEPLAN_CLI_SHIM"
+/// What a shell gets when `battleplan` isn't there or can't be started.
+priv const NOT_STARTED: u8 = 4
+
+pub shareable extern service Console {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn code_page() -> u32 = "GetConsoleCP"
+    @target(os = "windows") fn handle_interrupts(handler: std.ffi.CFn<fn(u32) -> i32>, adds: i32) -> i32 = "SetConsoleCtrlHandler"
+    @target(os = "windows") @c_symbol("battleplan_cli_interrupted") fn interrupted() -> std.ffi.CFn<fn(u32) -> i32>
+    @target(os = "windows") fn standard(which: u32) -> u64 = "GetStdHandle"
+    @target(os = "windows") fn set_inherited(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    @target(os = "windows") fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") fn duplicate(from_process: u64, handle: u64, to_process: u64, mut copy: u64, access: u32, inherits: i32, options: u32) -> i32 = "DuplicateHandle"
+    @target(os = "windows") fn set_variable(@ptr name: [u16], @ptr text: [u16]) -> i32 = "SetEnvironmentVariableW"
+    @target(os = "windows") fn create(name: u64, @ptr mut line: [u16], process: u64, thread: u64, inherits: i32, flags: u32, variables: u64, folder: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW"
+    @target(os = "windows") fn create_job(security: u64, name: u64) -> u64 = "CreateJobObjectW"
+    @target(os = "windows") fn limit_job(job: u64, kind: u32, @ptr limits: [u8], length: u32) -> i32 = "SetInformationJobObject"
+    @target(os = "windows") fn put_in_job(job: u64, process: u64) -> i32 = "AssignProcessToJobObject"
+    @target(os = "windows") fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
+    @target(os = "windows") fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+}
+/// What handing over takes from outside.
+bundle Handing = { Console, sys.errors.Native, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+
+struct NoStart { why: str }
+priv fn no_start(code: u32) -> NoStart needs { sys.errors.Native } { NoStart { why: sys.errors.text(code) } }
+
+/// Runs `battleplan` with these words. On Linux it takes this program's place, so this comes back only when it could not be started.
+fn hand_over(words: [str]) -> u8 needs { Handing } {
+    let own: Option<str> = try std.sys.Process.self_path()
+    let folder: str = if own is .Some(path) { game.text.parent_path(path) ?? "" } else { "" }
+    if folder.is_empty() {
+        std.sys.Stdio.eprintln("battleplan-cli: could not locate battleplan beside this executable.")
+        return NOT_STARTED
+    }
+    let is_windows = std.os.target() is .Windows
+    let target = game.text.join_path(folder, if is_windows { "battleplan.exe" } else { "battleplan" })
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target))
+    let is_there = if found is .Some(stat) { stat.kind == .File } else { false }
+    if !is_there {
+        std.sys.Stdio.eprintln("battleplan-cli: $target was not found beside this executable.")
+        return NOT_STARTED
+    }
+    let ended = try launch(target, words, true)
+    match ended {
+        .Ok(code) => code
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("battleplan-cli: could not start $target: ${refused.why}")
+            NOT_STARTED
+        }
+    }
+}
+
+/// Only the app needs to know that it is answering a console command. A developer tool goes
+/// straight to the recorder on both systems: the app itself asks this CLI to run that tool.
+fn launch(target: str, words: [str], marks_cli: bool) -> u8 needs { Handing } fails { NoStart } {
+    if std.os.target() is .Windows { return wait_for(target, words, marks_cli)? }
+    let line: Vec<str> = [target.clone()]
+    for word in words { line.push(word.clone()) }
+    let variables = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes()) catch { std.Malformed { .. } => std.sys.EnvMap.empty() }
+    if marks_cli { variables = (move variables).set(SHIM, "1") catch { std.Malformed { .. } => std.sys.EnvMap.empty() } }
+    std.sys.exec_replace(target, line, variables) catch { std.os.Errno { code } => fail no_start(code.to_u32()) }
+    NOT_STARTED
+}
+
+/// `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE` and `STD_ERROR_HANDLE`.
+priv const STANDARD: [u32; 3] = [0xffff_fff6, 0xffff_fff5, 0xffff_fff4]
+priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv const FOREVER: u32 = 0xffff_ffff
+/// Windows: starts it with this program's own input and output and waits until it has ended.
+///
+/// `std.sys.spawn_io` won't do: it puts what it starts into a job that lets nobody out, and a hidden session that a command starts has to outlive the command.
+priv fn wait_for(target: str, words: [str], marks_cli: bool) -> u8 needs { Handing } fails { NoStart } {
+    if !(std.os.target() is .Windows) { fail NoStart { why: "only Windows starts a program so" } }
+    // Whoever reads the same console gets its interrupts as well and answers them, by saving a recording for one. This program only has to be there still when the other one has ended.
+    if Console.code_page() != 0 && Console.handle_interrupts(Console.interrupted(), 1) == 0 { fail no_start(Console.last_error()) }
+    // `STARTUPINFOW`: its size first, `STARTF_USESTDHANDLES` in the upper half of the eighth word, the three handles last.
+    let startup: [u64; 13] = [0; 13]
+    startup[0] = 104
+    startup[7] = 0x100u64 << 32
+    // It gets copies. The originals stay here, so nothing that it starts itself holds them open.
+    let here = Console.this_process()
+    for at in 0..STANDARD.len() {
+        let handle = Console.standard(STANDARD[at])
+        if handle == 0 || handle == NO_HANDLE { continue }
+        let _ = Console.set_inherited(handle, 1, 0)
+        let copy: u64 = 0
+        // `DUPLICATE_SAME_ACCESS`.
+        if Console.duplicate(here, handle, here, mut copy, 0, 1, 2) == 0 { fail no_start(Console.last_error()) }
+        startup[10 + at] = copy
+    }
+    if marks_cli && Console.set_variable(wide(SHIM), wide("1")) == 0 { fail no_start(Console.last_error()) }
+    // `PROCESS_INFORMATION`: the process, its thread, and both their numbers.
+    let made: [u64; 3] = [0; 3]
+    let line = wide(std.sys.win_build_command_line(target, words.to_vec()))
+    let is_made = Console.create(0, mut line, 0, 0, 1, 0, 0, 0, startup, mut made) != 0
+    let refusal = if is_made { 0 } else { Console.last_error() }
+    for at in 10..13 { if startup[at] != 0 { let _ = Console.close(startup[at]) } }
+    if !is_made { fail no_start(refusal) }
+    let _ = Console.close(made[1])
+    // Held until this program ends, however it does.
+    let _job = tied_to_this(made[0])
+    let _ = Console.wait(made[0], FOREVER)
+    let code: u32 = 1
+    let _ = Console.exit_code(made[0], mut code)
+    // The number of a crash has more than eight bits, and a shell gets all of them.
+    if code > 255 { std.sys.ProcSys._exit(code.to_i32()) }
+    (code & 0xff).to_u8()
+}
+/// Puts a program into a job that ends it with this one, but lets out what it starts to go on alone. Where that can't be, it is not tied: no reason not to run it.
+priv fn tied_to_this(process: u64) -> u64 needs { Console } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let job = Console.create_job(0, 0)
+    if job == 0 { return 0 }
+    // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`: its flags stand at 16, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (0x2800).
+    let limits: [u8; 144] = [0; 144]
+    limits[17] = 0x28
+    if Console.limit_job(job, 9, limits, 144) != 0 && Console.put_in_job(job, process) != 0 { return job }
+    let _ = Console.close(job)
+    0
+}
+priv fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+/// Whether an interrupt of the console ends here: Ctrl+C and Ctrl+Break do. Windows asks on a thread of its own.
+@c_fn("battleplan_cli_interrupted")
+pub fn interrupted(kind: u32) -> i32 { if kind < 2 { 1 } else { 0 } }

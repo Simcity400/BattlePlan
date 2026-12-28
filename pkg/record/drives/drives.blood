@@ -1,0 +1,288 @@
+/// Reading a recording that lies on a share or a stick. `Patient` stands between the program and the disk: a file on a disk of this computer is
+/// read as ever, and every question to another drive runs on a thread that may wait, while whoever asked gets its answer or, after
+/// a while (`sys.files.WAIT_NS`), the refusal `.TimedOut`. So no picture and no closing ever hangs on a drive, whatever part of the program reads.
+///
+///     provide { record.drives.Patient(sys.files.WAIT_NS, sys.files.NAMED_WAIT_NS), record.drives.Callbacks } { .. }      once, in `main`, around everything but what writes recordings
+///
+/// What is asked this way: opening to read, reading, a file's size and dates, whether it is there, its true name, what a folder holds, making a folder, and
+/// closing. Writing goes to the drive directly: it belongs to a thread of its own, and half a write is worse than a slow one. A program that writes
+/// recordings goes without this layer: what it reads decides what stays in the file for good (`publish.live`), and nobody waits for it.
+namespace record.drives
+
+/// The most that one question reads. A slow connection brings this much within the time that a question has.
+const PIECE: u64 = 262_144
+
+/// An open file on such a drive. `raws`: the number that the program knows it by, and behind it one for each time that the drive was away and came
+/// back: no file stays open through that. The last is the one to read by. All stay until the file is closed, because somebody may still read by one.
+priv struct Held { raws: Vec<i32>, path: str, drive: sys.files.Drive, id: (u64, u64) }
+/// A file that was just opened.
+priv linear struct Made { file: std.os.Fd, id: (u64, u64) }
+priv fn Made.shut(move made: Made) needs { std.sys.Fs } {
+    let Made { file, .. } = move made
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// A path without links.
+priv struct TrueName { path: str }
+
+priv linear enum Job {
+    Open { path: str, reply: std.sync.Sink<Result<Made, std.sys.IoError>> }
+    Read { raw: i32, at: u64, count: u64, reply: std.sync.Sink<Result<Vec<u8>, std.sys.IoError>> }
+    About { raw: i32, reply: std.sync.Sink<Result<std.sys.Stat, std.sys.IoError>> }
+    Look { path: str, is_followed: bool, reply: std.sync.Sink<Result<std.sys.Stat, std.sys.IoError>> }
+    IsThere { path: str, reply: std.sync.Sink<Result<bool, std.sys.IoError>> }
+    List { path: str, reply: std.sync.Sink<Result<Vec<std.sys.DirEntry>, std.sys.IoError>> }
+    Name { path: str, reply: std.sync.Sink<Result<TrueName, std.sys.IoError>> }
+    /// True when it is there now.
+    MakeFolder { path: str, reply: std.sync.Sink<Result<bool, std.sys.IoError>> }
+}
+priv linear struct Errand { job: Job, turn: sys.files.Turn }
+
+pub shareable extern service Callbacks {
+    @c_symbol("record_drives_ask") fn asker() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("record_drives_shut") fn shutter() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@c_fn("record_drives_ask")
+fn ask(given: u64) -> u64 {
+    let Errand { job, turn } = std.hot.box_into_inner<Errand>(given)
+    provide { std.sys.SystemFs, sys.files.Native } {
+        let is_told = match move job {
+            .Open { path, reply } => {
+                let made = try open_known(path)
+                let told = sys.files.is_told(made)
+                match move reply.send(move made) {
+                    .Ok(_) => ()
+                    // Nobody waits any more.
+                    .Err(.Full { item }) | .Err(.Closed { item }) => match move item { .Ok(own) => own.shut(), .Err(_) => () }
+                }
+                reply.release()
+                told
+            }
+            .Read { raw, at, count, reply } => told_to(move reply, try read_piece(raw, at, count))
+            .About { raw, reply } => told_to(move reply, try about(raw))
+            .Look { path, is_followed, reply } => told_to(move reply, if is_followed { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) } else { try std.sys.Fs.stat(path) })
+            .IsThere { path, reply } => told_to(move reply, try std.sys.Fs.exists(path))
+            .List { path, reply } => told_to(move reply, try std.sys.Fs.list(path))
+            .Name { path, reply } => told_to(move reply, try { TrueName { path: std.sys.Fs.resolve(path)? } })
+            .MakeFolder { path, reply } => told_to(move reply, try { std.sys.Fs.make_dir_all(path)?; true })
+        }
+        turn.end(is_told)
+    }
+    0
+}
+priv fn told_to<T: std.Portable>(move reply: std.sync.Sink<Result<T, std.sys.IoError>>, move got: Result<T, std.sys.IoError>) -> bool {
+    let told = sys.files.is_told(got)
+    let _ = reply.send(move got)
+    reply.release()
+    told
+}
+/// Closing waits for a drive as well, and nobody waits for a closing.
+@c_fn("record_drives_shut")
+fn shut(raw: u64) -> u64 {
+    provide { std.sys.SystemFs } { std.sys.Fs.close_quiet(std.os.from_raw(raw.to_i32())) }
+    0
+}
+priv fn open_known(path: str) -> Made needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    // Not the number of the drive: a share gets another one each time it comes back.
+    let own = std.sys.Fs.stat_fd(file)?
+    Made { file: move file, id: (own.inode, own.inode_hi) }
+}
+/// The number is lent: whoever has the file open closes it, behind every read.
+priv fn read_piece(raw: i32, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.os.from_raw(raw)
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    let done = try std.sys.Fs.read_at(file, at, count, mut bytes)
+    let _ = std.os.into_raw(move file)
+    let _ = done?
+    bytes.into_vec()
+}
+priv fn about(raw: i32) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.os.from_raw(raw)
+    let done = try std.sys.Fs.stat_fd(file)
+    let _ = std.os.into_raw(move file)
+    done?
+}
+
+priv fn packed(move job: Job, move turn: sys.files.Turn) -> Option<u64> {
+    match move std.hot.try_box_new_shared<Errand>(Errand { job: move job, turn: move turn }) {
+        .Ok(own) => .Some(own)
+        .Err(back) => {
+            let Errand { job: left, turn: own } = move back
+            own.drop_unsent()
+            match move left {
+                .Open { reply, .. } => reply.release()
+                .Read { reply, .. } => reply.release()
+                .About { reply, .. } | .Look { reply, .. } => reply.release()
+                .IsThere { reply, .. } | .MakeFolder { reply, .. } => reply.release()
+                .List { reply, .. } => reply.release()
+                .Name { reply, .. } => reply.release()
+            }
+            .None
+        }
+    }
+}
+priv fn answer_to<T: std.Portable>(drive: sys.files.Drive, path: str, wait_ns: u64, job: (move std.sync.Sink<Result<T, std.sys.IoError>>) -> Job) -> T needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let got = sys.files.answer_of<Result<T, std.sys.IoError>>(drive, path, wait_ns, Callbacks.asker(), { move reply, move turn => packed(job(move reply), move turn) }, { move _ => () })?
+    match move got { .Ok(answer) => move answer, .Err(why) => fail why }
+}
+priv fn opened(drive: sys.files.Drive, path: str, wait_ns: u64) -> Made needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let late: Vec<i32> = []
+    let got = try sys.files.answer_of<Result<Made, std.sys.IoError>>(drive, path, wait_ns, Callbacks.asker(), { move reply, move turn => packed(Job.Open { path: path.clone(), reply }, move turn) }, { move made =>
+        if move made is .Ok(own) {
+            let Made { file, .. } = move own
+            late.push(std.os.into_raw(move file))
+        }
+    })
+    for raw in late { send_shut(raw) }
+    match move got { .Ok(.Ok(made)) => move made, .Ok(.Err(why)) => fail why, .Err(why) => fail why }
+}
+priv fn true_name(drive: sys.files.Drive, path: str, wait_ns: u64) -> str from {} needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let found = answer_to<TrueName>(drive, path, wait_ns, { move reply => Job.Name { path: path.clone(), reply } })?
+    found.path.clone()
+}
+/// Piece by piece, each with the time of a question of its own, so a large file on a slow drive is no refusal.
+priv fn read_whole(drive: sys.files.Drive, path: str, wait_ns: u64) -> Vec<u8> needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let Made { file, .. } = opened(drive, path, wait_ns)?
+    let raw = std.os.into_raw(move file)
+    defer send_shut(raw)
+    let all: Vec<u8> = []
+    loop {
+        let piece = answer_to<Vec<u8>>(drive, path, wait_ns, { move reply => .Read { raw, at: all.len(), count: PIECE, reply } })?
+        if piece.is_empty() { return all }
+        all.append_copy(piece)
+    }
+}
+priv fn send_shut(raw: i32) needs { sys.files.Native, Callbacks } { let _ = sys.files.Native.send(Callbacks.shutter(), raw.to_u64()) }
+
+/// The drive of a path when it is one that has to be waited for. `follows`: the question goes through links, so they are looked for, as they always are for a
+/// recording. That costs a look at each folder of the path, so whoever asks for thousands of files goes without.
+priv fn loose_drive(path: str, follows: bool) -> Option<sys.files.Drive> needs { sys.files.Native } {
+    let drive = if follows || record.settings.is_recording(path) { sys.files.Drive.of_recording(path) } else { sys.files.Drive.of(path) }
+    if drive.is_kept() { .None } else { .Some(drive) }
+}
+
+/// See above. `wait_ns`: how long a question to an open file may take, `named_wait_ns`: one that is asked by name.
+pub layer Patient(wait_ns: u64, named_wait_ns: u64): std.sys.Fs needs { std.sys.Fs, sys.files.Native, Callbacks } {
+    let files: Shared<Mutex<Vec<Held>>> = Shared.new_mutex<Vec<Held>>([])
+    /// How many they are. Asked without the lock by everybody who reads from a disk of this computer.
+    let count: Shared<std.sync.Atomic<u64>> = Shared.new_atomic<u64>(0)
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        // Whoever writes has a thread of his own.
+        if !(how is .Read) { return std.sys.Fs.open(path, how)? }
+        let .Some(drive) = loose_drive(path, false) else { return std.sys.Fs.open(path, how)? }
+        let Made { file, id } = opened(drive, path, named_wait_ns)?
+        let raw = file.borrow().raw_fd()
+        Shared.with_mutex(files) { mut held => held.push(Held { raws: [raw], path: path.clone(), drive, id }) }
+        let _ = Shared.with(count) { own => own.fetch_add(1, .AcqRel) }
+        move file
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let .Some(own) = held_as(files, count, fd) else { return std.sys.Fs.read_at(fd, at, len, mut into)? }
+        let had = into.len()
+        while into.len() - had < len {
+            let (from, room) = (at + (into.len() - had), std.num.min(len - (into.len() - had), PIECE))
+            let piece = piece_of(files, own, from, room, wait_ns) catch { why => { into.truncate(had); fail why } }
+            if piece.is_empty() { break }
+            into.push_bytes(piece)
+        }
+        into.len() - had
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let .Some(own) = held_as(files, count, fd) else { return std.sys.Fs.size(fd)? }
+        stat_of(files, own, wait_ns)?.len
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let .Some(own) = held_as(files, count, fd) else { return std.sys.Fs.stat_fd(fd)? }
+        stat_of(files, own, wait_ns)?
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let .Some(own) = held_as(files, count, fd) else { std.sys.Fs.close(move fd)?; return }
+        Shared.with_mutex(files) { mut held => held.retain { one => one.raws[0] != own.raws[0] } }
+        let _ = Shared.with(count) { all => all.fetch_sub(1, .AcqRel) }
+        let _ = std.os.into_raw(move fd)
+        for raw in own.raws { send_shut(raw) }
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(path, false) else { return std.sys.Fs.stat(path)? }
+        answer_to<std.sys.Stat>(drive, path, named_wait_ns, { move reply => .Look { path: path.clone(), is_followed: false, reply } })?
+    }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let text = path.display_safe()
+        // A look at a folder costs Linux a microsecond and Windows twenty.
+        let .Some(drive) = loose_drive(text, !(std.os.target() is .Windows)) else { return std.sys.Fs.stat_follow_os(path)? }
+        answer_to<std.sys.Stat>(drive, text, named_wait_ns, { move reply => .Look { path: text.clone(), is_followed: true, reply } })?
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(path, false) else { return std.sys.Fs.exists(path)? }
+        answer_to<bool>(drive, path, named_wait_ns, { move reply => .IsThere { path: path.clone(), reply } })?
+    }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(dir, true) else { return std.sys.Fs.list(dir)? }
+        answer_to<Vec<std.sys.DirEntry>>(drive, dir, named_wait_ns, { move reply => .List { path: dir.clone(), reply } })?
+    }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(path, true) else { return std.sys.Fs.resolve(path)? }
+        true_name(drive, path, named_wait_ns)?
+    }
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(path, true) else { std.sys.Fs.make_dir_all(path)?; return }
+        let _ = answer_to<bool>(drive, path, named_wait_ns, { move reply => .MakeFolder { path: path.clone(), reply } })?
+    }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let .Some(drive) = loose_drive(path, false) else { return std.sys.Fs.read(path)? }
+        read_whole(drive, path, named_wait_ns)?
+    }
+    ..
+}
+/// The file when it was opened on such a drive.
+priv fn held_as(files: Shared<Mutex<Vec<Held>>>, count: Shared<std.sync.Atomic<u64>>, fd: std.os.Fd) -> Option<Held> {
+    let open = Shared.with(count) { own => own.load(.Acquire) }
+    if open == 0 { return .None }
+    let raw = fd.borrow().raw_fd()
+    Shared.with_mutex(files) { mut held =>
+        let place = held.find_index({ one => one.raws[0] == raw })
+        if place is .Some(at) { Option<Held>.Some(held[at].clone()) } else { Option<Held>.None }
+    }
+}
+priv fn piece_of(files: Shared<Mutex<Vec<Held>>>, own: Held, at: u64, count: u64, wait_ns: u64) -> Vec<u8> needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let first = try answer_to<Vec<u8>>(own.drive, own.path, wait_ns, { move reply => .Read { raw: own.last(), at, count, reply } })
+    let why = match move first { .Ok(bytes) => return bytes, .Err(refused) => refused }
+    let raw = open_again(own, why, wait_ns)?
+    let second = try answer_to<Vec<u8>>(own.drive, own.path, wait_ns, { move reply => .Read { raw, at, count, reply } })
+    settle(files, own, raw, second.is_ok())
+    match move second { .Ok(bytes) => move bytes, .Err(_) => fail why }
+}
+priv fn stat_of(files: Shared<Mutex<Vec<Held>>>, own: Held, wait_ns: u64) -> std.sys.Stat needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    let first = try answer_to<std.sys.Stat>(own.drive, own.path, wait_ns, { move reply => .About { raw: own.last(), reply } })
+    let why = match first { .Ok(told) => return told, .Err(refused) => refused.clone() }
+    let raw = open_again(own, why, wait_ns)?
+    let second = try answer_to<std.sys.Stat>(own.drive, own.path, wait_ns, { move reply => .About { raw, reply } })
+    settle(files, own, raw, second.is_ok())
+    match second { .Ok(told) => told, .Err(_) => fail why }
+}
+/// No file stays open when its drive goes. Once that is back the same file is opened again under its name; until then, and when another one has its
+/// name by now, the refusal stays the one that it was.
+priv fn open_again(own: Held, why: std.sys.IoError, wait_ns: u64) -> i32 needs { sys.files.Native, Callbacks } fails { std.sys.IoError } {
+    if why.kind is .TimedOut { fail why.clone() }
+    let made = try opened(own.drive, own.path, wait_ns)
+    let .Ok(there) = move made else { fail why.clone() }
+    let Made { file, id } = move there
+    let raw = std.os.into_raw(move file)
+    if id != own.id { send_shut(raw); fail why.clone() }
+    raw
+}
+/// The file is read by `raw` from now on when that can be read. Where it can't, it is no better than the one before. Several threads may have opened one
+/// at once: the first is for all.
+priv fn settle(files: Shared<Mutex<Vec<Held>>>, own: Held, raw: i32, is_right: bool) needs { sys.files.Native, Callbacks } {
+    let is_taken = is_right && Shared.with_mutex(files) { mut held =>
+        let place = held.find_index({ one => one.raws[0] == own.raws[0] })
+        let is_first = if place is .Some(at) { held[at].last() == own.last() } else { false }
+        if is_first { held[place ?? 0].raws.push(raw) }
+        is_first
+    }
+    if !is_taken { send_shut(raw) }
+}
+priv fn Held.last(held: Held) -> i32 { held.raws[held.raws.len() - 1] }

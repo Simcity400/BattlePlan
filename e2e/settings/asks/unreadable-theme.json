@@ -1,0 +1,17 @@
+{
+ "about": "A theme that nobody can read is imported, shown and saved as it was set, without a word against it",
+ "from": ["acceptance.rs an_unreadable_theme_imports_previews_and_saves_as_it_was_set"],
+ "steps": [
+  {"write": "$(run)/glaring.json", "json": {"name": "Glaring", "themeInputs": {"dark": {"mode": "dark", "canvas": "#ffffff", "accent": "#346bf1", "glow": "#346bf1"}, "light": {"mode": "light", "canvas": "#fcfcfc", "accent": "#1b4ed8", "glow": "#1b4ed8"}}}},
+  {"check": [
+    "draft = {'id': 'theme-9', 'name': 'Draft', 'dark': {'canvas': '#0f1114', 'accent': '#9aaef0', 'glow': '#9aaef0', 'series': {'0': '#101820', '1': '#101820'}, 'colours': {'text-primary': '#0f1114', 'accent': 'rgba(16,24,32,0.25)', 'table-hover': '#445566'}}, 'light': {'canvas': '#fcfcfc', 'accent': '#3a55b8', 'glow': '#3a55b8'}}"]},
+  {"play": [1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/glaring.json"}}}}}, 1, "settle", {"until": {"label": "Inspect", "frames": 120}}, 2, {"snapshot": "glaring_seen"}, [{"press": "Create Theme"}, 2, "settle", 2], {"app": {"Go": {"Settings": "Appearance"}}}, {"app": {"Theme": {"Begin": {"base": null, "draft": "$(draft)", "half": "Dark"}}}}, {"until": {"label": "Inspect", "frames": 120}}, 2, {"snapshot": "draft_seen"}, {"press": "Accent HEX"}, 2, {"key": "ctrl+A"}, {"text": "rgba(17,34,51,0.25)"}, {"key": "Enter"}, 2, "settle", 2, [{"press": "Create Theme"}, 2, "settle", 2]],
+   "so": [
+    "glaring_seen.fileFailure is None and draft_seen.themeInUse.id == 'theme-9'",
+    "all(notices(seen) == [] for seen in (glaring_seen, draft_seen, it))",
+    "on(glaring_seen, 'Colour-Blind Safe') and not on(draft_seen, 'Colour-Blind Safe')",
+    "themes = it.documents.settings.themes",
+    "one(themes, name='Glaring').dark.canvas == '#ffffff'",
+    "one(themes, name='Draft').dark.accent == '#112233' and one(themes, name='Draft').dark.series['1'] == '#101820'"]}
+ ]
+}

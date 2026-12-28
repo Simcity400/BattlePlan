@@ -1,0 +1,49 @@
+{
+ "about": "The sections of an expanded card fold one by one, stand open again at the next Expand, and what was folded in the tile is folded in the tile again",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "session": "cards",
+ "steps": [
+  [["session", "start", "cards", "--size", "1600x1000", "--idle", "60"]],
+  [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
+  {"check": [
+    "sections = lambda values: [(part.name, part['value']) for part in values if part.role == 'button' and part['value'] in ('Open', 'Folded')]",
+    "items = lambda values: len([part for part in values if part.role == 'list-item'])",
+    "counted = 0"]},
+  {"for": "view", "in": ["national-focus/default", "national-spirits/default", "doctrine-mastery/default", "faction-goals/default"], "do": [
+    {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
+    [["app", "page", "--new", "$(page_name)", "--no-settle"]],
+    [["app", "page", "$(page_name)", "--add", "$(view)", "--timeout", "120"]],
+    [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
+      "it.expanded is True and it.pictured is True and it.body == 'picture'",
+      "whole = sections(it['values'])",
+      "all(state == 'Open' for _, state in whole)",
+      "counted = counted + len(whole)",
+      "many = items(it['values'])"],
+    {"for": "section", "in": "$(whole)", "do": [
+      [["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]],
+      [["app", "widget", "$(title)", "--values", "--timeout", "120"],
+        "[name for name, state in sections(it['values']) if state == 'Folded'] == [section[0]]",
+        "items(it['values']) <= many"],
+      [["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]],
+      [["app", "widget", "$(title)", "--values", "--timeout", "120"], "sections(it['values']) == whole and items(it['values']) == many"]]},
+    {"for": "section", "in": "$(whole)", "do": [[["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]]]},
+    [["app", "widget", "$(title)", "--values", "--timeout", "120"], "all(state == 'Folded' for _, state in sections(it['values']))"],
+    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "small = sections(it['values'])"],
+    [["app", "wait", "--seconds", "1"]],
+    [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
+      "it.expanded is True and it.pictured is True and it.body == 'picture'",
+      "sections(it['values']) == whole and items(it['values']) == many"],
+    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "sections(it['values']) == small"],
+    [["app", "wait", "--seconds", "1"]],
+    {"for": "section", "in": "$(small[:1])", "do": [
+      [["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]],
+      [["app", "widget", "$(title)", "--values", "--timeout", "120"], "folded = sections(it['values'])", "folded != small"],
+      [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
+        "it.expanded is True and it.pictured is True and it.body == 'picture'",
+        "sections(it['values']) == whole"],
+      [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "sections(it['values']) == folded"]]}]},
+  {"check": ["counted > 0"]}
+ ]
+}

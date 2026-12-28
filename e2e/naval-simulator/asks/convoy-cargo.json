@@ -1,0 +1,29 @@
+{
+ "about": "Raiders close in faster on troops than on trade and faster still on an invasion, and meet every ship of both but only a part of a trade route",
+ "from": ["#2060 naval_simulator.rs raiders_close_in_faster_on_troops_and_faster_still_on_an_invasion_and_catch_all_of_them"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "raid = battle(fleet('ZZA', 'ConvoyRaiding', 'AlwaysEngage', {'Eel': 2}), fleet('ZZB', 'ConvoyEscort', 'AlwaysEngage', {'Picket': 1}), 'Hunting')",
+    "fights = {}"]},
+  {"for": "cargo", "in": ["Trade", "Troops", "Invasion"], "do": [
+    {"write": "$(run)/battles/$(cargo).json", "json": "$(changed(raid, 'sides.1.nations.0.convoys', [{'count': 30, 'cargo': cargo}]))"},
+    [["simulator", "run", "$(run)/battles/$(cargo).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, cargo: it.report}"]]},
+  {"check": [
+    "hourly = lambda cargo: [part[1] for part in fights[cargo].meeting.spotting[0] if part[0] == 'hourly'][0]",
+    "caught = lambda cargo: max([sum([token.count for token in hour.sides[1].tokens if token['class'] is None]) for hour in fights[cargo].hours])",
+    "hourly('Trade') < hourly('Troops') < hourly('Invasion')",
+    "fights['Invasion'].meeting.meanHours < fights['Trade'].meeting.meanHours",
+    "caught('Trade') < 30 and [caught('Troops'), caught('Invasion')] == [30, 30]"]}
+ ]
+}

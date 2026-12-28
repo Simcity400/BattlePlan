@@ -1,0 +1,210 @@
+/// Effort 4 on sources over 64 KB: tables of matches of 4, 8 and 16 bytes, every place outside a match
+/// looked up, and up to two places on a better match still wins. Like effort 5 it charges for what a
+/// sequence costs to read and writes no repeat but the first.
+namespace codec.zstd.pack
+
+// The tables hold 24 bits of place, counted on from frame to frame, under eight of hash. Between two frames the
+// recorder does other work and they leave the caches, so sources up to `L_SHORT` use but a part of each.
+priv const L_SHORT: u64 = 262_144
+priv const L_FOUR: u64 = T_LAZY
+priv const L_EIGHT: u64 = L_FOUR + (4u64 << l_log4(false))
+priv const L_LONG: u64 = L_EIGHT + (4u64 << l_log8(false))
+priv const L_END: u64 = L_LONG + (4u64 << l_log16(false))
+@inline(always) priv fn l_log4(short: bool) -> u64 { if short { 15 } else { 16 } }
+@inline(always) priv fn l_log8(short: bool) -> u64 { if short { 16 } else { 17 } }
+@inline(always) priv fn l_log16(short: bool) -> u64 { if short { 14 } else { 15 } }
+priv const KEY9: u64 = 0xc2b2_ae3d_27d4_eb4f
+/// Places after a match's start at which a better one may start.
+priv const L_WAIT: u64 = 2
+/// What a new distance takes off, as `P_NEW` in short sources.
+priv const L_NEW: u64 = 52
+
+/// The tag and slot of hash `h` in a table of `1 << log` entries.
+@inline(always) @overflow(wrap)
+priv fn lazy_tag(h: u64, log: u64) -> u64 { (h >> (32 - log)) & 0xff00_0000 }
+/// Enters value `v` in the table at `t`; returns how far back the value lies that stood there, or, if it
+/// was another hash's, more than any distance.
+@inline(always) @overflow(wrap)
+priv fn lazy_swap(mut m: [u8], t: u64, h: u64, log: u64, v: u64) -> u64 {
+    let at: u64 = t + (h >> (64 - log)) * 4
+    let tag: u64 = lazy_tag(h, log)
+    let old: u64 = r32(m, at)
+    w32(mut m, at, tag | v)
+    v - (old ^ tag)
+}
+@inline(always) @overflow(wrap)
+priv fn lazy_put(mut m: [u8], t: u64, h: u64, log: u64, v: u64) { w32(mut m, t + (h >> (64 - log)) * 4, lazy_tag(h, log) | v) }
+/// Hashes of 8 and 16 bytes; that of 4 is `x * KEY4`.
+@inline(always) @overflow(wrap)
+priv fn lazy_long(h: u64, y: u64) -> u64 { h ^ (y * KEY9) }
+@inline(always) @overflow(wrap)
+priv fn lazy_enter(src: [u8], mut m: [u8], q: u64, v: u64, short: bool) {
+    let near: [u8] = src[q..(q + 16)]
+    let x: u64 = r64(near, 0)
+    lazy_put(mut m, L_FOUR, x * KEY4, l_log4(short), v)
+    lazy_put(mut m, L_EIGHT, x * KEY8, l_log8(short), v)
+    lazy_put(mut m, L_LONG, lazy_long(x * KEY8, r64(near, 8)), l_log16(short), v)
+}
+/// What the match at distance `d` from place `q`, whose bytes `near` holds, is worth, in quarter bits over
+/// `P_BASE`; then its length up to 32, then `d`. 0 if `d` is over `room`.
+@inline(always) @overflow(wrap)
+priv fn lazy_new(src: [u8], near: [u8], q: u64, d: u64, room: u64) -> u64 {
+    let fine: bool = d - 1 < room
+    let len: u64 = agree32(src, q - sel(fine, d, 0), near, 0)
+    sel(fine, ((P_BASE + len * P_BYTE - L_NEW - 4 * hb(d + 3)) << 32) | (len << 24) | d, 0)
+}
+@inline(always) @overflow(wrap)
+priv fn lazy_rep(src: [u8], near: [u8], q: u64, d: u64) -> u64 {
+    let len: u64 = agree32(src, q - d, near, 0)
+    sel(len >= 3, ((P_BASE + len * P_BYTE - P_REP) << 32) | (len << 24) | d, 0)
+}
+@inline(always) @overflow(wrap)
+priv fn lazy_best(src: [u8], near: [u8], q: u64, rep: u64, d4: u64, d8: u64, d16: u64, room: u64) -> u64 {
+    umax(umax(lazy_rep(src, near, q, rep), lazy_new(src, near, q, d4, room)), umax(lazy_new(src, near, q, d8, room), lazy_new(src, near, q, d16, room)))
+}
+/// Whether the match at distance `d` from place `q` has the four bytes `y` at `q + reach`.
+@inline(always) @overflow(wrap)
+priv fn lazy_far(src: [u8], q: u64, d: u64, room: u64, reach: u64, y: u32) -> u64 {
+    bit(d - 1 < room) & bit(load4(src, q + reach - sel(d - 1 < room, d, 0)) == y)
+}
+
+/// Parses and codes `src[from..to]`; returns the number of sequences and of literals.
+@overflow(wrap) @inline(never)
+priv fn lazy(src: [u8], mut m: [u8], l: Lay, from: u64, to: u64, org: u64, bias: u64, win: u64, mut h: Reps) -> (u64, u64) {
+    let pen: Pen = Pen { seq: l.seq, run: l.run, lit: l.lit, at: from, a: h.a, b: h.b, c: h.c }
+    if src.len <= L_SHORT { lazy_short(src, mut m, mut pen, to, org, bias, win) } else { lazy_full(src, mut m, mut pen, to, org, bias, win) }
+    h = Reps { a: pen.a, b: pen.b, c: pen.c }
+    ((pen.seq - l.seq) >> 4, lit_rest(src, mut m, l, pen.at, to, pen.lit))
+}
+@overflow(wrap) @inline(never)
+priv fn lazy_short(src: [u8], mut m: [u8], mut pen: Pen, to: u64, org: u64, bias: u64, win: u64) { lazy_loop(src, mut m, mut pen, to, org, bias, win, true) }
+@overflow(wrap) @inline(never)
+priv fn lazy_full(src: [u8], mut m: [u8], mut pen: Pen, to: u64, org: u64, bias: u64, win: u64) { lazy_loop(src, mut m, mut pen, to, org, bias, win, false) }
+
+/// Finds matches from `pen.at` to `to` and codes them.
+@overflow(wrap) @inline(always)
+priv fn lazy_loop(src: [u8], mut m: [u8], mut pen: Pen, to: u64, org: u64, bias: u64, win: u64, short: bool) {
+    let n: u64 = src.len
+    if m.len < L_END || to > n || pen.at + 16 > to || n < 64 { return }
+    let t: Pen = pen
+    let q: u64 = umax(t.at, 1)
+    // The distance before the last serves right behind a match, where the last one cannot go on.
+    let near_d: u64 = if q == t.at && t.b <= q { t.b } else { 1 }
+    let last: u64 = umin(to - 4, n - 48)
+    while q <= last {
+        let near: [u8] = src[q..(q + 48)]
+        let x: u64 = r64(near, 0)
+        let v: u64 = q + bias
+        let room: u64 = umin(win, v - org)
+        let d4: u64 = lazy_swap(mut m, L_FOUR, x * KEY4, l_log4(short), v)
+        let d8: u64 = lazy_swap(mut m, L_EIGHT, x * KEY8, l_log8(short), v)
+        let d16: u64 = lazy_swap(mut m, L_LONG, lazy_long(x * KEY8, r64(near, 8)), l_log16(short), v)
+        if (bit(d4 - 1 < room) | bit(d8 - 1 < room) | bit(d16 - 1 < room) | bit(((r64(src, q - near_d) ^ x) & 0xff_ffff) == 0)) == 0 {
+            q = q + 1 + ((q - t.at) >> 7)
+            near_d = t.a
+            continue
+        }
+        let best: u64 = lazy_best(src, near, q, near_d, d4, d8, d16, room)
+        let at: u64 = q
+        let next: u64 = q + 1
+        let len: u64 = (best >> 24) & 63
+        if len < 32 {
+            while next <= at + L_WAIT && next <= last {
+                let near: [u8] = src[next..(next + 48)]
+                let x: u64 = r64(near, 0)
+                let v: u64 = next + bias
+                let room: u64 = umin(win, v - org)
+                let d4: u64 = lazy_swap(mut m, L_FOUR, x * KEY4, l_log4(short), v)
+                let d8: u64 = lazy_swap(mut m, L_EIGHT, x * KEY8, l_log8(short), v)
+                let d16: u64 = lazy_swap(mut m, L_LONG, lazy_long(x * KEY8, r64(near, 8)), l_log16(short), v)
+                // Only a match that reaches further can be better, or one at the last distance.
+                let reach: u64 = umax(len, 3) - 3
+                let y: u32 = load4(near, reach & 31)
+                if (lazy_far(src, next, d4, room, reach, y) | lazy_far(src, next, d8, room, reach, y) | lazy_far(src, next, d16, room, reach, y) | bit(load4(src, next - t.a) == x.to_u32())) != 0 {
+                    let here: u64 = lazy_best(src, near, next, t.a, d4, d8, d16, room)
+                    let better: bool = here > umax(best, P_BASE << 32) + ((P_LATE * (next - at)) << 32)
+                    best = sel(better, here, best)
+                    at = sel(better, next, at)
+                    len = (best >> 24) & 63
+                }
+                next = next + 1
+            }
+        }
+        if best < (P_BASE + 1) << 32 || len < 3 {
+            // The places after it were judged by the same measure.
+            q = next
+            near_d = t.a
+            continue
+        }
+        let d: u64 = best & 0xff_ffff
+        if len == 32 { len = extend(src, at - d, at, 32) }
+        let end: u64 = umin(at + len, to)
+        let start: u64 = at - back(src, at - d, at, umin(at - t.at, at - d))
+        pen_put(src, mut m, mut t, start - t.at, end - start, d, false)
+        near_d = t.b
+        q = end
+        if end <= last + 1 {
+            lazy_enter(src, mut m, end - 1, end - 1 + bias, short)
+            // At most sixteen places of a match's inside are entered.
+            let step: u64 = 1 + ((end - next) >> 4)
+            while next + 1 < end {
+                lazy_enter(src, mut m, next, next + bias, short)
+                next = next + step
+            }
+        }
+    }
+    pen = t
+}
+
+/// Enters positions `lo..to` of the history.
+@overflow(wrap) @inline(never)
+priv fn seed_lazy(src: [u8], mut m: [u8], lo: u64, to: u64, bias: u64) {
+    if m.len < L_END { return }
+    for q: u64 in lo..to {
+        if q + 16 > src.len { break }
+        if src.len <= L_SHORT { lazy_enter(src, mut m, q, q + bias, true) } else { lazy_enter(src, mut m, q, q + bias, false) }
+    }
+}
+
+/// When to cut a block and when to write tables: what a cut must save, in 1/256 bit; the smallest part;
+/// and what it is worth, in bits, to spare the reader a thousand cycles of table building. A block with
+/// tables of its own takes some 18,000.
+@derive(Copy)
+priv struct Cut { merge: u64, grain: u64, ease: u64 }
+
+/// Writes the coded block as the parts `split` chose, or whole. Returns the new end of `dst`, or 0.
+/// `kept` says whether the decoder now holds the block's distances.
+@overflow(wrap) @inline(never)
+priv fn block_parts(src: [u8], mut m: [u8], l: Lay, from: u64, to: u64, seqs: u64, lits: u64, cut: Cut, last: bool, mut ent: Ent, mut kept: bool, mut dst: [u8], at: u64) -> u64 {
+    let n: u64 = split(mut m, l, to - from, seqs, lits, cut.merge, cut.grain)
+    let e: Ent = ent
+    let op: u64 = at
+    let k: u64 = 0
+    let start: u64 = from
+    let sq: u64 = 0
+    let lp: u64 = 0
+    while k < n {
+        let end: u64 = from + r32(m, l.info + k * 16)
+        let ns: u64 = 0
+        let nl: u64 = 0
+        for i: u64 in 0..256u64 { nl = nl + r32(m, l.part + k * PART + i * 4) }
+        for i: u64 in 0..64u64 { ns = ns + r32(m, l.part + k * PART + 1024 + i * 4) }
+        if end > to || end <= start { break }
+        let body: u64 = block_counted(mut m, l, lp, nl, sq, ns, end - start, l.part + k * PART, cut.ease, mut e)
+        // A part left raw would hide its distances from the repeats that follow; then keep one block.
+        if body == 0 { break }
+        op = block_put(m, l, body, src, start, end - start, last && end == to, mut dst, op)
+        if op == 0 { return 0 }
+        start = end
+        sq = sq + ns
+        lp = lp + nl
+        k = r32(m, l.info + k * 16 + 12)
+    }
+    if start == to { ent = e; kept = true; return op }
+    // The parts written and dropped again have reused the banks that `ent` names.
+    if start != from { ent = Ent { hb: 2, ll: NONE, of: NONE, ml: NONE } }
+    // A block of one part was just found not to shrink.
+    let body: u64 = if n == 1 { 0 } else { block_counted(mut m, l, 0, lits, 0, seqs, to - from, 0, cut.ease, mut ent) }
+    kept = body != 0
+    block_put(m, l, body, src, from, to - from, last, mut dst, at)
+}

@@ -1,0 +1,231 @@
+/// What of a script's snapshot only the program knows, under the names of the Rust app (`app-runtime/src/snapshot.rs`), for `app.agent.seen.snapshot`. The scenes of the end-to-end tests ask for
+/// these fields by name. Made only when a script or a debugging agent asks for one: some ms.
+///
+/// Left out, because nothing here counts them: `intents`, `repaintCauses`, `dueFor`, `heldWhilePlaying`, `colourUsage`, `meter`, `filesTouchedOnFrame`, and of `resources` what Rust's readers count of their own caches.
+namespace app.turn
+
+/// How often things have happened since the app began. `frames`: turns that showed something. `idle`: turns with nothing to draw. `hidden`: turns while nobody could see the window. `maps`: how often
+/// the state has had a map made, brought back and taken away. `opened`, `released`, `stale`: campaigns, and those that came when nobody waited for them any more. `lists`: of the library's folder,
+/// `heard`: those that the system's word about it began. `losses`: of the card, with the last reason. `built`: widgets in the last turn. `asked_countries`: how often a campaign was asked for the
+/// countries of a history.
+struct Counted { frames: u64 = 0, idle: u64 = 0, hidden: u64 = 0, maps: MapsCounted = MapsCounted {}, opened: u64 = 0, released: u64 = 0, stale: u64 = 0, lists: u64 = 0, heard: u64 = 0, losses: u64 = 0, last_loss: Option<str> = .None, built: u64 = 0, asked_countries: u64 = 0, traced: Traced = Traced {} }
+/// What was done, in its order, only in a run without a window: nobody asks a window for it. `keys`: who was given each key that went down. `presses`, `releases`: the widgets under a button. `pages`:
+/// what the pages were asked for.
+struct Traced { keys: Vec<str> = [], presses: Vec<u32> = [], releases: Vec<u32> = [], pages: Vec<str> = [] }
+@derive(Copy, Eq)
+struct MapsCounted { opened: u64 = 0, revived: u64 = 0, destroyed: u64 = 0 }
+/// The state wants a map. `had`: one was shown until now. `parked`: one was kept, and whether it is of the same recording. A kept one that fits comes back, any other goes.
+fn MapsCounted.make(mut own: MapsCounted, had: bool, parked: Option<bool>) {
+    if had { own.destroyed += 1 }
+    if parked == .Some(true) {
+        own.revived += 1
+        return
+    }
+    if parked is .Some(_) { own.destroyed += 1 }
+    own.opened += 1
+}
+
+priv fn file_failure(state: settings.app.App) -> Option<str> { if state.files().state() is .Failed { why } { .Some(why.clone()) } else { .None } }
+priv fn text_or_null(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn hour_or_null(hour: Option<i32>) -> std.json.Value { if hour is .Some(own) { game.json.of_i64(own.to_i64()) } else { .Null } }
+priv fn seconds_or_null(seconds: Option<f64>) -> std.json.Value { if seconds is .Some(own) { game.json.of_f64(own) } else { .Null } }
+
+priv fn numbers_json(numbers: [u32]) -> std.json.Value { game.json.list([game.json.of_u64(own.to_u64()) for own in numbers]) }
+/// Behind the router, before anybody hears: whom each key goes to. A shortcut never comes here.
+fn App.trace_keys(mut a: App) {
+    if a.is_windowed { return }
+    for at in 0..a.ui.hearing.len() {
+        let .Some((to, key)) = key_told(a.ui.hearing[at]) else { continue }
+        let surface: str = if to is .Some(own) && a.is_page_shown() && a.page.at_key(own) is .Some(_) { "widget" } else if to == .Some(map_layer()) { "map" } else if a.own.windows.with_keys(a.ui.router) is .Some(_) { "detail" } else { "chrome" }
+        a.counted.traced.keys.push("$surface ${key.name()}")
+    }
+}
+/// The key that this tells of and who has it.
+fn key_told(told: ui.route.Told) -> Option<(Option<draw.marks.Key>, window.input.Key)> {
+    match told {
+        .Key { to, key, .. } => .Some((to, key))
+        .Into { key: to, what } => if what is .Key { key, .. } { .Some((.Some(to), key)) } else { .None }
+        _ => .None
+    }
+}
+/// What the pages were asked for, by its name.
+fn App.trace_pages(mut a: App, event: settings.app.AppEvent) {
+    if a.is_windowed { return }
+    if event is .Pages(own) { a.counted.traced.pages.push(name_of_pages(own)) }
+}
+fn name_of_pages(event: settings.pages.PagesEvent) -> str {
+    match event {
+        .Move(_, _, _) => "Move"
+        .Resize(_, _, _) => "Resize"
+        .MovePage(_, _) => "MovePage"
+        .Change(_, _) => "Change"
+        _ => "Other"
+    }
+}
+
+/// `still`: what the map is given.
+fn App.known_here(a: App, inbox: Inbox, still: MapStill, has_heading: bool) -> Vec<(str, std.json.Value)> needs { Errands } {
+    let lane = a.books.lane.seen()
+    [
+        ("map", a.map_snapshot(still))
+        ("frames", a.frames_snapshot())
+        ("files", game.json.object([("held", game.json.of_bool(lane.is_held)), ("queued", game.json.of_u64(lane.queued)), ("started", game.json.of_texts(lane.started)), ("skipped", game.json.of_texts(lane.skipped))]))
+        ("resources", a.resources_snapshot(inbox))
+        ("library", game.json.object([("watching", text_or_null(a.books.watched.clone())), ("lists", game.json.of_u64(a.counted.lists)), ("refreshesFromWatcher", game.json.of_u64(a.counted.heard))]))
+        ("copied", text_or_null(a.ui.copied.clone())), ("announcement", text_or_null(a.ui.announcement.clone())), ("fileFailure", text_or_null(file_failure(a.state)))
+        ("countries", if has_heading { a.countries_snapshot() } else { .Null }), ("flags", flags_snapshot_of(a.own.art))
+        ("themeInUse", a.theme_snapshot()), ("appearanceInUse", a.appearance_snapshot()), ("exportPreview", a.preview_snapshot())
+        ("visible", game.json.of_bool(a.shell.is_seen())), ("exit", game.json.of_bool(a.exits)), ("nextDue", seconds_or_null(a.next_due()))
+        ("keysGiven", game.json.of_texts(a.counted.traced.keys)), ("presses", numbers_json(a.counted.traced.presses)), ("releases", numbers_json(a.counted.traced.releases)), ("pagesSent", game.json.of_texts(a.counted.traced.pages))
+        ("countriesAsked", game.json.of_u64(a.counted.asked_countries)),
+    ]
+}
+priv fn App.frames_snapshot(a: App) -> std.json.Value {
+    let own: view Counted = a.counted
+    game.json.object([
+        ("drawn", game.json.of_u64(own.frames)), ("hidden", game.json.of_u64(own.hidden)), ("idle", game.json.of_u64(own.idle)), ("deviceLosses", game.json.of_u64(own.losses)), ("lastLoss", text_or_null(own.last_loss.clone()))
+        ("seconds", game.json.of_f64(a.clock.now)),
+    ])
+}
+priv fn App.resources_snapshot(a: App, inbox: Inbox) -> std.json.Value needs { Errands } {
+    let (running, saving) = Errands.running()
+    let own: view Counted = a.counted
+    let memory: Vec<std.json.Value> = []
+    for held in a.own.held {
+        let bytes = held.campaign.memory()
+        memory.push(game.json.object([("role", game.json.of_u64(held.role.number.to_u64())), ("directory", game.json.of_u64(bytes.directories)), ("kept", game.json.of_u64(bytes.columns)), ("facts", game.json.of_u64(bytes.findings))]))
+    }
+    let count = a.own.held.len()
+    game.json.object([
+        ("readers", game.json.of_u64(count)), ("readersOpened", game.json.of_u64(own.opened)), ("readersReleased", game.json.of_u64(own.released)), ("readersDroppedStale", game.json.of_u64(own.stale))
+        ("recordingReaders", game.json.of_u64(count)), ("recordingMemory", game.json.list(move memory)), ("inFlight", game.json.of_u64(running)), ("saving", game.json.of_u64(saving)), ("arrived", game.json.of_u64(inbox.waiting()))
+        ("opening", game.json.of_u64(a.own.opening.len())),
+    ])
+}
+/// `ending`: a map that nobody wants and that is still there until its round is over.
+priv fn App.map_snapshot(a: App, still: MapStill) -> std.json.Value {
+    let is_there = a.own.maps.is_wanted() && !a.own.maps.showing.is_empty()
+    let own = a.counted.maps
+    let place: std.json.Value = if a.state.map_place() is .Some(at) { game.json.of_text(place_name(at)) } else { .Null }
+    let drawn: u64 = if a.own.popped.is_empty() { 0 } else { a.own.popped[0].drawn }
+    let refused: Option<str> = .None
+    if is_there && !a.own.maps.live.is_empty() && a.own.maps.live[0].clock_refused() is .Some(why) { refused = .Some(why.to_owned()) }
+    let lacks: Option<Vec<str>> = .None
+    let (battles, waits, layers_refused): (std.json.Value, std.json.Value, std.json.Value) = (.Null, .Null, .Null)
+    if is_there && !a.own.maps.live.is_empty() {
+        let live: view map.input.LiveMap = a.own.maps.live[0]
+        if still.source is .Some(source) && live.land_battles(source) is .Some((count, is_indexed)) { battles = land_battles_json(count, is_indexed) }
+        if still.lent is .Some(lent) {
+            let missing = live.lacks(lent.given)
+            if a.own.maps.waiting_for_save() is .Some(why) { missing.push(why) }
+            waits = waits_json(missing)
+            lacks = .Some(missing)
+        }
+        if live.layers_refused() is .Some(why) { layers_refused = game.json.of_text(why.to_owned()) }
+    }
+    game.json.object([
+        ("landBattles", battles), ("waits", waits), ("unfinished", game.json.of_texts(unfinished(lacks, a.state.map_place()))), ("layersRefused", layers_refused)
+        ("showing", if is_there { a.showing_json() } else { .Null }), ("given", if has_map_given(!a.own.maps.showing.is_empty(), a.own.maps.is_parked) { a.given_json() } else { .Null }), ("camera", a.camera_json()), ("refused", text_or_null(refused))
+        ("opened", game.json.of_u64(own.opened)), ("revived", game.json.of_u64(own.revived)), ("destroyed", game.json.of_u64(own.destroyed)), ("ending", game.json.of_u64(map_ending_count(a.own.maps.is_used(), a.own.maps.live.is_empty(), still.signs is .Some(_))))
+        ("place", place), ("popoutDrawn", game.json.of_u64(drawn)), ("fullScreen", text_or_null(a.full_screen_name())),
+    ])
+}
+/// What the picture of the map lacks, for whoever waits for it: nothing where no map is shown in the window. `lacks`: of the map that draws; none before there is one.
+fn unfinished(lacks: Option<Vec<str>>, place: Option<settings.map.MapSurface>) -> Vec<str> {
+    if lacks is .Some(own) { return own.clone() }
+    if place is .Some(.Page) | .Some(.Widget(_)) { ["the map has no report yet"] } else { [] }
+}
+/// Whether the snapshot includes `map.given`: any active or failed map that still remembers the history it was given, until parked or destroyed.
+fn has_map_given(has_showing: bool, is_parked: bool) -> bool { has_showing && !is_parked }
+fn map_ending_count(is_used: bool, live_empty: bool, has_signs: bool) -> u64 { if is_used || (live_empty && !has_signs) { 0 } else { 1 } }
+fn land_battles_json(count: u64, is_indexed: bool) -> std.json.Value { game.json.object([("count", game.json.of_u64(count)), ("indexed", game.json.of_bool(is_indexed))]) }
+/// `side`: what the threads of the Rust app's layers still read. Ours have none of their own.
+fn waits_json(picture: [str]) -> std.json.Value { game.json.object([("picture", game.json.of_texts(picture)), ("side", game.json.list([]))]) }
+/// As the Rust app writes them down.
+fn place_name(at: settings.map.MapSurface) -> str {
+    match at {
+        .Page => "Page"
+        .PopOut => "PopOut"
+        .Battle => "Battle"
+        .Widget(id) => "Widget(PlacementId(${id.number}))"
+    }
+}
+/// Which window has the whole screen.
+priv fn App.full_screen_name(a: App) -> Option<str> {
+    if a.shell.shape.full_screen { return .Some("Main") }
+    if !a.own.popped.is_empty() && a.own.popped[0].shape.full_screen { .Some("PopOut") } else { .None }
+}
+priv fn App.showing_json(a: App) -> std.json.Value {
+    let shown: std.json.Value = .Null
+    if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().shown is .Some(own) && a.drawn_branch(own.branch) is .Some(branch) {
+        shown = game.json.object([("branch", game.json.of_u64(branch)), ("hour", game.json.of_i64(own.hour.to_i64())), ("stale", game.json.of_bool(own.is_stale || a.own.maps.is_behind))])
+    }
+    game.json.object([("recording", game.json.of_text(a.own.maps.showing[0].recording.text)), ("shown", shown)])
+}
+/// Which history it was given, with the stretches of its branch: run, first and last hour.
+fn App.given_json(a: App) -> std.json.Value {
+    let own: view settings.map.Showing = a.own.maps.showing[0]
+    let branch = if a.state.map().showing() is .Some(told) { told.branch } else { own.branch }
+    let joins = [(join.0.clone(), game.json.of_text(join.1)) for join in own.joins.entries_cloned()]
+    let pieces: Vec<std.json.Value> = []
+    for held in a.own.held {
+        if a.state.campaigns().shown_role() != .Some(held.role) { continue }
+        for line in held.campaign.lines {
+            if line.branch.id != branch { continue }
+            for stretch in line.stretches { pieces.push(game.json.list([game.json.of_u64(stretch.run.to_u64()), game.json.of_i64(stretch.first.to_i64()), game.json.of_i64(stretch.last.to_i64())])) }
+        }
+    }
+    game.json.object([("recording", game.json.of_text(own.recording.text)), ("revision", game.json.of_text(own.revision)), ("joins", game.json.object(move joins)), ("branch", game.json.of_u64(branch)), ("pieces", game.json.list(move pieces))])
+}
+priv fn App.camera_json(a: App) -> std.json.Value {
+    if a.own.maps.live.is_empty() || !a.own.maps.is_wanted() { return .Null }
+    let .Some(from) = a.own.maps.live[0].stands().drawn_from else { return .Null }
+    game.json.list([game.json.of_f32(from.x), game.json.of_f32(from.z), game.json.of_f32(from.height)])
+}
+/// The countries that the header offers.
+priv fn App.countries_snapshot(a: App) -> std.json.Value {
+    if a.head.countries.is_empty() { return .Null }
+    let hour: Option<i32> = if a.state.sample() is .Some(sample) { .Some(sample.hour()) } else { .None }
+    let list: Vec<std.json.Value> = []
+    for own in a.head.countries { list.push(game.json.object([("tag", game.json.of_text(own.tag)), ("slot", game.json.of_u64(own.slot.to_u64())), ("name", text_or_null(own.name.clone())), ("art", text_or_null(own.art.clone()))])) }
+    game.json.object([("hour", hour_or_null(hour)), ("shownHour", hour_or_null(hour)), ("list", game.json.list(move list))])
+}
+fn flags_snapshot_of(art: campaign.art.Shelf) -> std.json.Value {
+    let counts = art.counts
+    let (missing, standing_in) = art.reasons()
+    let reasons: Vec<(str, std.json.Value)> = [(one.0.clone(), game.json.of_u64(one.1)) for one in missing.entries_cloned()]
+    let fallbacks: Vec<(str, std.json.Value)> = [(one.0.clone(), game.json.of_u64(one.1)) for one in standing_in.entries_cloned()]
+    game.json.object([
+        ("loaded", game.json.of_u64(counts.loaded)), ("held", game.json.of_u64(art.held())), ("released", game.json.of_u64(counts.released))
+        ("placeholders", game.json.of_u64(counts.placeholders)), ("cpuNs", game.json.of_u64(counts.cpu_ns))
+        ("reasons", game.json.object(move reasons)), ("fallbacks", game.json.object(move fallbacks))
+        // The header shows the flag as it is. The Rust app makes a shield of it too, says `drawn`, and draws it nowhere.
+        ("headerShield", game.json.object([("art", .Null), ("state", game.json.of_text("none")), ("composed", game.json.of_u64(0))]))
+    ])
+}
+priv fn App.theme_snapshot(a: App) -> std.json.Value {
+    let theme = a.shown_theme()
+    game.json.object([("id", game.json.of_text(theme.id)), ("name", game.json.of_text(theme.name)), ("mode", game.json.of_text(if a.dress.tokens.mode is .Dark { "Dark" } else { "Light" }))])
+}
+priv fn App.appearance_snapshot(a: App) -> std.json.Value {
+    let own = a.dress.tokens.appearance
+    let opacity = game.json.to_value<settings.look.SurfaceOpacity>(a.shown_theme().style.opacity)
+    game.json.object([("opacity", opacity), ("glass", game.json.of_f32(own.glass)), ("chromeGlass", game.json.of_f32(own.chrome_glass)), ("cornerScale", game.json.of_f32(own.corners.scale)), ("glassDrawn", game.json.of_bool(a.dress.tier is .Full))])
+}
+/// The preview of the export dialog, while it is open.
+priv fn App.preview_snapshot(a: App) -> std.json.Value {
+    let .Configuring(own) = a.state.export().state() else { return .Null }
+    let job: view settings.export.Job = own.view().job
+    let widgets: Vec<std.json.Value> = []
+    for at in job.drawn() {
+        let placement: view settings.pages.Placement = job.framed.board.tiles[at].placement
+        widgets.push(game.json.object([("id", game.json.of_u64(placement.id.number.to_u64())), ("kind", game.json.of_text(placement.view.kind)), ("title", text_or_null(placement.title.clone())), ("zoom", game.json.of_u64(placement.zoom.to_u64()))]))
+    }
+    let state = match own.view().preview { .Stale => "stale", .Rendering(_) => "rendering", .Shown => "shown", .Failed(_) => "failed" }
+    let size = job.size()
+    let selected: std.json.Value = if a.state.export().selected() is .Some(id) { game.json.of_u64(id.number.to_u64()) } else { .Null }
+    game.json.object([
+        ("previewHour", game.json.of_i64(job.preview_hour().to_i64())), ("shownHour", if own.view().preview is .Shown { game.json.of_i64(job.preview_hour().to_i64()) } else { .Null }), ("state", game.json.of_text(state))
+        ("size", game.json.list([game.json.of_u64(size[0].to_u64()), game.json.of_u64(size[1].to_u64())])), ("widgets", game.json.list(move widgets)), ("selected", selected), ("from", game.json.of_i64(job.config.from.to_i64())), ("to", game.json.of_i64(job.config.to.to_i64())),
+    ])
+}

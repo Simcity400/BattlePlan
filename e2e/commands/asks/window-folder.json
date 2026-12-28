@@ -1,0 +1,13 @@
+{
+ "about": "On Linux, asking for the user window without --data when neither XDG_CONFIG_HOME nor HOME is set fails with window.folder",
+ "from": [],
+ "only": "linux",
+ "steps": [
+  {"run": ["app", "state", "--session", "window"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "HOME": null, "XDG_CONFIG_HOME": null, "XDG_DATA_HOME": null, "XDG_CACHE_HOME": null},
+   "so": [
+    "reply_ = parsed(out)",
+    "exit == 1 and reply_.ok is False",
+    "reply_.error.code == 'window.folder' and reply_.error['class'] == 'failed'",
+    "'HOME' in reply_.error.message"]}
+ ]
+}

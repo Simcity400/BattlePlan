@@ -1,0 +1,71 @@
+/// How much the state of a run takes at one hour: what a writer has to hold. No comparison, only numbers for its design.
+namespace parity_r4
+
+@derive(Copy)
+priv struct Held {
+    keys: u64
+    columns: u64
+    chunks: u64
+    chunk_bytes: u64
+    /// Chunks that changed within the last day, and the changes of that day.
+    moved: u64
+    changes: u64
+}
+
+pub fn state(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    for listed in container.runs {
+        let directory = {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            container.run_directory(listed, mut unpacker)?
+        }
+        let hour = directory.through
+        let told = std.tasks.par_map_dynamic(directory.tables, 1) { table => try table_state(container, table, directory.first, hour) }
+        let all = Held { keys: 0, columns: 0, chunks: 0, chunk_bytes: 0, moved: 0, changes: 0 }
+        let most: u64 = 0
+        let big: Vec<(u64, u64)> = []
+        let number: u64 = 0
+        for result in move told {
+            let held = (move result)?
+            all.keys += held.keys
+            all.columns += held.columns
+            all.chunks += held.chunks
+            all.chunk_bytes += held.chunk_bytes
+            all.moved += held.moved
+            all.changes += held.changes
+            most = std.num.max(most, held.keys)
+            big.push((held.chunk_bytes, number))
+            number += 1
+        }
+        out.push_str("run ${listed.run}, ${directory.through - directory.first + 1} hours: ${all.keys} keys (at most $most a table), ${all.columns} columns, ${all.chunks} chunks of ${all.chunk_bytes} bytes, ${all.moved} chunks with ${all.changes} changes in the last day\n")
+        big.sort()
+        big.reverse()
+        for i in 0..std.num.min(8u64, big.len()) {
+            let table = directory.tables[big[i].1]
+            out.push_str("    ${big[i].0} bytes, ${table.keys} keys: ${container.root.table_name(table.table)}\n")
+        }
+    }
+    0
+}
+
+priv fn table_state(container: record.file.Container, table: record.file.TableDirectory, first: i32, hour: i32) -> Held needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let held = Held { keys: table.keys.to_u64(), columns: 0, chunks: 0, chunk_bytes: 0, moved: 0, changes: 0 }
+    if table.shape == .Log { return held }
+    for column in table.columns {
+        let .Some(place) = container.epoch_at(column, first, hour, mut unpacker)? else { continue }
+        held.columns += 1
+        let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+        let told = record.write.Retold.after(column.kind, hour - 24)
+        let plane = sections.watch(place.entry, place.parts, hour, record.file.EVERY_CHUNK, mut told)?
+        let raw = record.write.encode_snapshot(plane, table.keys.to_u64())?
+        held.chunks += (table.keys.to_u64() + 1_023) / 1_024
+        held.chunk_bytes += raw.len()
+        held.moved += told.chunks_moved()
+        held.changes += told.len()
+    }
+    held
+}

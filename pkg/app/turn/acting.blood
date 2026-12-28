@@ -1,0 +1,406 @@
+/// How something is done to the app: an event goes in, the state answers with what has to be done outside, and that is done or sent off before the next event is heard. `App.act` is the only
+/// way: for the user's wishes, the answers of jobs, agents and scripts alike.
+///
+/// What comes of an event by itself goes behind the others that wait (`queue`), as in the Rust app, so that nothing is done to a state that the events before it have not made yet.
+namespace app.turn
+
+/// What came of an event. `Refused`: the user is to read why; the notice stands already, an agent hears it as `app.refused`. `Nothing`: it meant nothing in this state, or everything was so
+/// already.
+@derive(Eq)
+pub enum Outcome { Done, Nothing, Refused(str) }
+pub fn Outcome.why(outcome: Outcome) -> Option<str> { if outcome is .Refused(why) { .Some(why.clone()) } else { .None } }
+
+/// Does it, with all that follows from it: files are sent to the lane, recordings to their tasks, folders to whoever asks them; what can be done at once is done here, and events that come of
+/// it go in behind it. The hour that the picture shows is the one that stands when the turn's input has been heard.
+///
+/// A share code is unpacked here, before any other event: when it is refused, the EVENT that brought it is refused (the lead, 25 December, 11:23), so whoever sent it is told.
+///
+///     if own.act(.Simulator(.Import(code))) is .Refused(why) { .. }
+///
+/// `.Playback(.Seek(..))` 1 us and no memory; others some copies; a changed setting copies all settings, 0.1 ms. Nothing in it waits.
+pub fn App.act(mut a: App, event: settings.app.AppEvent) -> Outcome needs { Drawing } {
+    if event is .Leave(_) || (event is .Leaving(own) && own is .Stay) { a.books.reopen = .None }
+    // Whoever asks for the folder by hand may have made it anew, and a watch stays with the folder that it was opened on. What the watch itself has told goes through `step`.
+    if event is .Library(.Refresh) && a.books.first_list is .None { a.books.watched = .None }
+    let queue: Vec<settings.app.AppEvent> = []
+    let came = a.step(event, mut queue)
+    if came is .Refused(why) { queue.push(notice(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser)) }
+    if !(came is .Nothing) { a.clock.is_due = true }
+    a.drain(move queue)
+    came
+}
+priv fn notice(about: settings.machine.About, text: str, dismissal: settings.machine.Dismissal) -> settings.app.AppEvent { .Notice(.Post(settings.machine.Notice { about: about.clone(), text: text.clone(), dismissal })) }
+priv fn shown_loan(state: settings.app.App) -> (Option<settings.campaigns.Role>, Option<settings.details.Shown>) {
+    let shown: Option<settings.details.Shown> = if state.campaigns().shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
+    (state.campaigns().shown_role(), shown)
+}
+/// Puts it into the state and does what follows. A refusal is only answered here: whoever has asked for it tells the user.
+fn App.step(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
+    let was_loan = shown_loan(a.state)
+    a.trace_pages(event)
+    let covered = a.state.location() is .Settings(_)
+    let came = try a.state.step(event)
+    if shown_loan(a.state) != was_loan {
+        a.let_simulator_go()
+        a.finish_lending()
+    }
+    // Only a new request after that failure asks to watch the same folder again.
+    if event is .Library(.Refresh) | .Library(.Retry) && came.is_ok() { a.books.unwatched = .None }
+    // A command can put Settings over a focused widget without a round of input.
+    if !covered && a.state.location() is .Settings(_) && a.ui.focus_told is .Widget(_) {
+        a.ui.router.focus(a.ui.layers, .None, mut a.ui.told)
+    }
+    a.do_all(move came, mut queue)
+}
+fn outcome_of(undone: settings.machine.Undone) -> Outcome {
+    match undone {
+        .Refused { why } => .Refused(why.clone())
+        .Stale | .NotNow | .Unchanged => .Nothing
+    }
+}
+fn App.do_all(mut a: App, move came: Result<Vec<settings.app.AppEffect>, settings.machine.Undone>, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
+    match move came {
+        .Ok(effects) => {
+            let out: Outcome = .Done
+            for effect in move effects { if a.do_effect(move effect, mut queue) is .Refused(why) { out = .Refused(why) } }
+            out
+        }
+        .Err(undone) => outcome_of(undone)
+    }
+}
+/// What the state asks for as it begins: its first campaign, the list of recordings, updates.
+fn App.begin(mut a: App, move effects: Vec<settings.app.AppEffect>) needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    // Without a window nobody could answer the system's own for files: such a question is noted and refused.
+    if !a.is_windowed { a.books.given = [GivenFile { path: .None, refusal: .None }] }
+    Errands.order(.Follow(a.books.used.clone()))
+    Errands.send(.Flags)
+    a.ask_folders(true)
+    let _ = a.do_all(.Ok(move effects), mut queue)
+    a.drain(move queue)
+    a.show_art(false)
+    if a.dev.is_empty() { return }
+    Errands.send(.DevFollow(a.dev[0].ask.clone()))
+    if !a.dev[0].wanted.is_empty() && a.dev[0].wanted[0].location is .Some(location) { let _ = a.act(.Go(location)) }
+}
+/// Does what waits, in its order, and what comes of it behind that.
+fn App.drain(mut a: App, move queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    while !queue.is_empty() {
+        let event = queue.remove(0) catch { std.NotFound {} => break }
+        let _ = a.step(event, mut queue)
+    }
+    a.settle_state()
+}
+/// Takes the list of recordings over (`settings.app.App.listed`).
+fn App.take_listing(mut a: App, move answer: settings.library.LibraryAnswer, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let came = try a.state.listed(move answer)
+    let _ = a.do_all(move came, mut queue)
+}
+/// Takes an answer of the simulator's host over (`settings.app.App.simulated`). For NS12, whose jobs are cases of `Made`.
+pub fn App.take_simulated(mut a: App, move answer: settings.simulator.SimulatorAnswer, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
+    let came = try a.state.simulated(move answer)
+    a.clock.is_due = true
+    a.do_all(move came, mut queue)
+}
+/// What hangs on the state as a whole, after each run of events: folders that nobody has asked yet, openings that nobody waits for any more.
+priv fn App.settle_state(mut a: App) needs { Drawing } {
+    a.cancel_unawaited_files()
+    if a.books.asked_at != .Some(a.state.changes()) {
+        a.books.asked_at = .Some(a.state.changes())
+        a.ask_folders(false)
+        a.follow_folder()
+        a.want_installed_art()
+    }
+    if !a.own.opening.is_empty() { a.drop_unwanted() }
+}
+
+/// The same without doing it: over a copy of the state, for an agent that asks first whether it would be refused. 0.1 ms, for the copy.
+pub fn App.trial(a: App, event: settings.app.AppEvent) -> Outcome needs { Drawing } {
+    // The light copy has no ships, so the simulator would refuse with it what the app takes.
+    let copy: settings.app.App = if event is .Simulator(_) { a.state.clone() } else { a.state.light() }
+    match (try copy.step(event)) {
+        .Ok(effects) => {
+            for effect in effects {
+                if effect is .Simulator(.Unpack(text)) && (try copy.simulated(.Unpacked(unpacked(text)))) is .Err(.Refused { why }) { return .Refused(why) }
+            }
+            .Done
+        }
+        .Err(undone) => outcome_of(undone)
+    }
+}
+priv fn unpacked(code: str) -> Result<naval.setup.Shared, naval.setup.ShareError> needs { codec.zstd.Library } { try naval.setup.Shared.of_code(code) }
+
+/// Does one effect, or sends it off.
+fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
+    match move effect {
+        .Campaign(role, own) => a.do_campaign(role, move own, mut queue)
+        .Header(role, own) => if own is .Resolve { token, slot, at } { a.resolve_header(role, token, slot, at, mut queue) }
+        .Map(surface, own) => a.do_map(surface, own, mut queue)
+        .PopOut(own) => a.do_popout(own, mut queue)
+        .Files(own) => a.do_file(move own)
+        .Library(own) => {
+            if own is .List(_) {
+                a.ask_folders(true)
+                // Arm the watch before listing. The first word then starts this same list,
+                // rather than requesting a second one to cover the gap.
+                let before = a.books.watched.clone()
+                a.follow_folder()
+                if a.books.watched != before && a.books.watched.is_some() {
+                    a.books.first_list = .Some(move own)
+                    return .Done
+                }
+                a.counted.lists += 1
+            }
+            Errands.send(.Library(move own))
+        }
+        .Edits(run) => {
+            let far: Option<str> = .None
+            if a.state.folders().recordings is .Some(folder) && app.base.is_over_network(folder.text) { far = .Some(folder.text.clone()) }
+            Errands.say_saving(true)
+            Errands.send(.Edit { run, unchecked: far })
+        }
+        .Notes(write) => a.write(.Notes(Box.new(write.document)), write.token)
+        .Layouts(write) => a.write(.Layouts(Box.new(write.document)), write.token)
+        .Settings(write) => {
+            let token = write.token
+            a.follow_install(mut queue)
+            a.write(.Settings(Box.new(write.document)), token)
+        }
+        .CheckFolders { token, folders } => a.check_folders(token, folders)
+        .Export(own) => a.do_export(move own, mut queue)
+        .Update(own) => Errands.send(.Update { effect: own, reopen: a.books.reopen.clone() })
+        .Input(own) => a.do_input(own, mut queue)
+        .FollowInstall => a.follow_install(mut queue)
+        .RetryArt => {
+            a.show_art(true)
+            queue.push(.Notice(.Dismiss(.Fact(app.bars.ABOUT_FLAGS))))
+        }
+        .Simulator(own) => return a.do_simulator(move own, mut queue)
+        .Exit => {
+            a.give_up_opening(.None)
+            a.exits = true
+        }
+    }
+    .Done
+}
+priv fn App.do_file(mut a: App, move effect: settings.app.FilesEffect) needs { Drawing } {
+    match move effect {
+        .Import { token, from } => a.file(.Import { token, from })
+        .Export { token, theme, to } => a.file(.Export { token, theme: Box.new(theme), to, protection: a.protection() })
+        .Store { token, from } => a.file(.Store { token, from, largest: a.largest_picture(), protection: a.protection() })
+    }
+}
+/// How long a side of a picture may be that the card has to hold. Without a card what every card can.
+fn App.largest_picture(a: App) -> u32 { if a.own.screen.is_empty() { LEAST_TEXTURE } else { a.own.screen[0].card.limits.texture_side } }
+priv const LEAST_TEXTURE: u32 = 8192
+
+/// A shortcut has been found, or everything that was held counts as let go.
+priv fn App.do_input(mut a: App, effect: settings.app.InputEffect, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    match effect {
+        // Who gets what the pointer and the keyboard say is the router's business.
+        .Deliver { .. } | .Released { .. } => {}
+        .Grab(on) => Errands.ask(.Hold { window: a.grabbing_window(), on })
+        .Shortcut(action) => match action {
+            .Sidebar => if a.state.is_reviewing_folders() { a.ui.wants_sidebar = true }
+            .Search => {
+                a.ui.wants_search = true
+                // The letter that the shortcut is must not be typed into the search as well.
+                a.ui.typed_shortcut = a.letter_of(.Search)
+            }
+            .FullScreen => if a.state.page() is .Map && a.state.map_place() == .Some(.Page) { a.set_full_screen(!a.shell.shape.full_screen) }
+            .Expand => {
+                let at: Option<settings.pages.PlacementId> = if a.state.input().focus() is .Widget(placement) { .Some(placement) } else { a.state.expanded() }
+                if at is .Some(placement) { queue.push(.Expand(.Toggle(placement))) }
+            }
+            _ => {}
+        }
+    }
+}
+priv fn App.letter_of(a: App, action: settings.keys.Action) -> Option<u32> {
+    for chord in a.state.keymap().chords(action) { if chord.key is .Char(letter) && !chord.ctrl && !chord.alt { return .Some(letter) } }
+    .None
+}
+priv fn App.grabbing_window(a: App) -> window.Id { if a.state.map_place() == .Some(.PopOut) { POPOUT } else { MAIN } }
+fn App.set_full_screen(mut a: App, on: bool) needs { Drawing } {
+    // A hidden window is as large as somebody says, but for the rest it is one.
+    if !a.is_windowed { a.shell.shape.full_screen = on }
+    Errands.ask(.FullScreen { window: MAIN, on })
+    a.clock.is_due = true
+}
+
+/// The simulator's effects: codes and the document here, everything else by its host.
+priv fn App.do_simulator(mut a: App, move effect: settings.simulator.SimulatorEffect, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
+    match move effect {
+        .Unpack(code) => a.take_simulated(.Unpacked(unpacked(code)), mut queue)
+        .Pack(shared) => {
+            match (try shared.code()) {
+                .Ok(code) => {
+                    a.copy_text(code)
+                    queue.push(notice(.Fact(app.simulator.host.ABOUT_CODE), app.simulator.host.COPIED, .BySender))
+                    .Done
+                }
+                .Err(why) => a.take_simulated(.NotPacked(why.clone()), mut queue)
+            }
+        }
+        .Write(write) => {
+            a.write(.Simulator(Box.new(write.document)), write.token)
+            .Done
+        }
+        other => {
+            simulate(mut a, move other, mut queue)
+            .Done
+        }
+    }
+}
+/// Puts a text into the clipboard; a script reads it in the snapshot.
+fn App.copy_text(mut a: App, text: str) needs { Drawing } {
+    a.ui.copied = .Some(text.clone())
+    Errands.ask(.CopyText(text.clone()))
+}
+
+// Wishes.
+
+/// The wishes of bars, menus, dialogs and windows, in the order in which they were made. Each owner's are carried out before the next owner hears.
+///
+///     bars.hear(told, given, look, router, now, mut wishes)
+///     own.carry_out(mut wishes)
+pub fn App.carry_out(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
+    if wishes.is_empty() { return }
+    let all = std.mem.replace(mut wishes, [])
+    for wish in move all { a.grant(move wish) }
+}
+fn App.grant(mut a: App, move wish: app.bars.Wish) needs { Drawing } {
+    match move wish {
+        .Playback(event) => { let _ = a.act(.Playback(event)) }
+        .App(event) => { let _ = a.act(event.view()) }
+        .SeekExport(hour) => { let _ = a.act(.Export(.Seek(hour))) }
+        .Window(what) => a.grant_window(what)
+        .Toggle { menu, opener, anchor } => if !a.ui.menus.toggle(mut a.ui.surfaces, menu, opener, anchor, a.state) { let _ = a.ui.surfaces.toggle(menu.key(), .Some(opener), .None) }
+        .Close(menu) => a.ui.surfaces.close(menu.key())
+        .Focus(to) => a.ui.router.focus(a.ui.layers, to, mut a.ui.told)
+        .KeysInto { into, back } => a.ui.keys_into = .Some((into, back))
+        .PickRecording { instead_of } => a.pick(file_pick(app.bars.OPEN_RECORDING, "battleplan"), .Recording { instead_of })
+        .PickFolder(folder) => a.pick_folder(folder)
+        .PickImage(use_for) => a.pick(file_pick(app.pages.STORE_IMAGE, "png"), .Image(use_for))
+        .PickTheme => a.pick(file_pick(app.pages.IMPORT_THEME, "json"), .Theme)
+        .PickExport(theme) => {
+            let name = "${theme.view().name}.json"
+            a.pick(window.dialog.Pick { what: .SaveFile, title: app.pages.EXPORT_THEME, filter: .Some(window.dialog.Filter { name: "json", endings: ["json"] }), name }, .ExportTheme(theme.view().to_owned()))
+        }
+        .PickEncoder => a.pick(window.dialog.Pick { what: .File, title: app.pages.FFMPEG_PATH }, .Encoder)
+        .DetectFolders => Errands.send(.Detect)
+        .ForgetImage(name) => a.forget_image(name)
+        .RefreshMods => a.ask_mods()
+        .CopyReport => a.copy_text(a.told())
+        .OpenLink(link) => Errands.send(.OpenLink(link))
+        .Reveal(placement) => a.reveal(placement)
+        .Announce(text) => a.announce(text)
+        .Recover(role) => if app.menus.Recovery.of(a.state, role) is .Some(recovery) { a.grant(recovery.wish(role)) }
+        .UpdateAndReopen(role) => a.update_and_reopen(role)
+        .RetryMap => { let _ = a.act(.Map(a.state.map_place() ?? settings.map.MapSurface.Page, .Retry)) }
+        .RetryCountries => a.retry_countries()
+        .ShowDetail(detail) => a.ui.own_pages.show_failure(detail)
+        .Rename(path) => a.ui.menus.rename(mut a.ui.surfaces, path, a.state)
+        .CopyText(text) => a.copy_text(text)
+        .MoveDivider { divider, to } => a.move_divider(divider, to)
+        .ToggleAircraft => a.aircraft.is_open = !a.aircraft.is_open
+        .Aircraft(what) => a.do_aircraft(what)
+        .OpenRecorder => Errands.send(.OpenRecorder)
+        .StopAgent => a.ui.wants_agent_stop = true
+    }
+    a.clock.is_due = true
+}
+priv fn file_pick(title: str, ending: str) -> window.dialog.Pick { window.dialog.Pick { what: .File, title: title.clone(), filter: .Some(window.dialog.Filter { name: ending.clone(), endings: [ending.clone()] }) } }
+priv fn App.pick_folder(mut a: App, folder: app.bars.FolderWish) needs { Drawing } {
+    let start: Option<str> = if app.pages.folder_of(a.state.settings().value().folders, folder) is .Some(own) { .Some(own.text.clone()) } else { .None }
+    a.pick(window.dialog.Pick { what: .Folder, title: if folder is .Game { missing_game() } else { app.pages.folder_label(folder) }, start }, .Folder(folder))
+}
+priv fn App.grant_window(mut a: App, what: app.bars.WindowWish) needs { Drawing } {
+    match what {
+        .Minimise => Errands.ask(.Minimise(MAIN))
+        .Maximise => Errands.ask(.Maximise(MAIN))
+        .Restore => Errands.ask(.Restore(MAIN))
+        .Drag => Errands.ask(.Drag(MAIN))
+        .DragEdge(edge) => Errands.ask(.DragEdge { window: MAIN, edge })
+        .FullScreen(on) => a.set_full_screen(on)
+    }
+}
+/// A screen reader says it, and so does the snapshot.
+fn App.announce(mut a: App, text: str) {
+    a.ui.announcement = .Some(text.clone())
+    a.clock.is_due = true
+}
+/// Only when no setting and no draft of a theme names it any more.
+priv fn App.forget_image(mut a: App, name: str) needs { Drawing } {
+    let held = a.state.settings().value()
+    if held.uses_image(name) { return }
+    if a.state.theme().draft() is .Some(draft) && images_of(draft).contains(name) { return }
+    Errands.send(.Forget { image: name.clone() })
+}
+/// The pictures that a theme lies on.
+fn images_of(theme: settings.look.Theme) -> Vec<str> {
+    let out: Vec<str> = []
+    if theme.style.backdrop is .Image(name) { out.push(name.clone()) }
+    if theme.style.main is .Some(main) && main.backdrop is .Image(name) && !out.contains(name) { out.push(name.clone()) }
+    out
+}
+/// Installs the update that can read this recording, and has it opened again behind it.
+priv fn App.update_and_reopen(mut a: App, role: settings.campaigns.Role) needs { Drawing } {
+    let version: str = ""
+    if a.state.update().state() is .Downloaded(offered) { if offered.offer is .Update { version = offered.version.clone() } }
+    if a.state.update().state() is .InstallFailed { of, .. } { if of.offer is .Update { version = of.version.clone() } }
+    if version.is_empty() { return }
+    let .Some(slot) = a.state.campaigns().slot(role) else { return }
+    let .Failed { path, .. } = slot.state() else { return }
+    let again = (version, path.text.clone())
+    let _ = a.act(.Leave(.Restart))
+    if a.state.leaving() is .Asking { .. } { a.books.reopen = .Some(again) }
+}
+/// A line between two views of a widget was let go at this height of the window.
+priv fn App.move_divider(mut a: App, divider: app.bars.Divider, to: f32) needs { Drawing } {
+    let .Some(placement) = a.state.pages().placement(divider.owner) else { return }
+    let .Some(at) = place_of_placement(a.said.laid.placements, divider.owner) else { return }
+    let scale = a.dress.scale
+    let rect = a.said.laid.rects[at].moved(0.0, -a.said.laid.offset)
+    let least = a.dress.styles.view().frame.header_height
+    let .Some(laid) = dash.stack.lay(placement.stack, rect, least) else { return }
+    if dash.stack.resized(laid, divider.at, to * scale, least) is .Some(stack) { let _ = a.act(.Frames(.Set(divider.owner, .Stack(stack)))) }
+}
+priv fn App.do_aircraft(mut a: App, what: app.pages.AircraftAct) {
+    match what {
+        .Close => a.aircraft.is_open = false
+        .Query(text) => a.aircraft.query = text.clone()
+        .Origin(origin) => a.aircraft.origin = origin.clone()
+        .Installed(on) => a.aircraft.has_installed = on
+        .Retry => a.aircraft.failed = .None
+        .Flags(tags) => a.aircraft.tags = tags.clone()
+    }
+}
+
+/// A notice for the user, which stays until it is dismissed (`.ByUser`), replaced or ended. One with the same `about` takes the place of the earlier one.
+///
+///     own.post(.Fact(app.bars.ABOUT_EXPORT), why, .ByUser)
+pub fn App.post(mut a: App, about: settings.machine.About, text: str, dismissal: settings.machine.Dismissal) needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    let _ = a.step(notice(about, text, dismissal), mut queue)
+    a.clock.is_due = true
+}
+/// A notice that a job has raised is over.
+fn App.end_notice(mut a: App, about: settings.machine.About) needs { Drawing } {
+    if a.state.notices().about(about) is .None { return }
+    let queue: Vec<settings.app.AppEvent> = []
+    let _ = a.step(.Notice(.End(about.clone())), mut queue)
+}
+
+/// What a picked path is for. G3 and NS12 add theirs.
+@derive(Eq)
+pub enum Then {
+    Folder(app.bars.FolderWish)
+    Recording { instead_of: Option<settings.campaigns.Role> }
+    Theme
+    Image(settings.choices.ImageUse)
+    ExportTheme(settings.look.Theme)
+    Encoder
+    /// The file of a film or a picture.
+    Film { token: settings.machine.Token }
+}

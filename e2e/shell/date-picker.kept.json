@@ -1,0 +1,43 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "7bdc1ec64c929e07",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-26",
+   "files": {
+    "01-page.nodes.json": "dd12d8fe995f9d57f551eb4bb15fde439c56b979793e247ad6e872356de1df12",
+    "01-page.png": "de56e130f89429c8f4a4123f44ee374559015c9417fd64d33e3e367ded89e78e",
+    "01-page.state.json": "e05121bfd1b45df4f24d263bb0a30e30919332f352c8ed9453040051554aa373",
+    "02-open.nodes.json": "17ea3144b26910e8b5c36b39564b59c643b02fee57c94aa7c52a9a9013191c8d",
+    "02-open.png": "97ffa3f2f6d33945f4827e04c1135422efc8367b6144e7febbf4564c19de66e4",
+    "02-open.state.json": "e05121bfd1b45df4f24d263bb0a30e30919332f352c8ed9453040051554aa373",
+    "03-november.nodes.json": "7f41a3e39fb8edf3ce0779435bbb52a4f3b65f2bd7dae9beb5e15b899885d308",
+    "03-november.png": "64473ea8f12c21d8154408bd12867cc618fd3863e27acfda10a69922fb18155c",
+    "03-november.state.json": "e05121bfd1b45df4f24d263bb0a30e30919332f352c8ed9453040051554aa373",
+    "04-picked.nodes.json": "d86e4c9bf528e8920ab17ed54bff904ef072d468f633acad51ea172e612f8f15",
+    "04-picked.png": "3888e5bd13471d7f613a2d4cacb22918395a59f7f81e2badb96cadcd28546152",
+    "04-picked.state.json": "e05121bfd1b45df4f24d263bb0a30e30919332f352c8ed9453040051554aa373",
+    "05-applied.nodes.json": "d647c8386fe696f18b19dfffbd63c85e8679f9ca3c53f0ed7d945e40493fb807",
+    "05-applied.png": "ffddfbe07c769be1ec783ae64ed880446efe4d8ec9f6c61ec941f3aabb506a71",
+    "05-applied.state.json": "bbc52d1aa2e8e75ffb4940014030c4d2ca5a0f96ea72bf1936454ca43f124e0e",
+    "06-first-date.nodes.json": "cd6bbbb87e60102b25f385bb86fdcfc0a8b772a72820030a9f4a32b4cadf8753",
+    "06-first-date.png": "bb434284e7ab60788cc7a6a7a1574f5d57ef6cb049ad3651bf5692b859a37b21",
+    "06-first-date.state.json": "bbc52d1aa2e8e75ffb4940014030c4d2ca5a0f96ea72bf1936454ca43f124e0e",
+    "replies.json": "5b31a028dcbe79656c7b29403af80180b0f1b64356fb35240632d0147085ba9e"
+   },
+   "shows": {
+    "01-page.png": "the first of its kind, measured against nothing",
+    "02-open.png": "85,836 texels from 1212,48 to 1491,408",
+    "03-november.png": "29,171 texels from 1215,48 to 1489,408",
+    "04-picked.png": "4,366 texels from 1251,86 to 1478,338",
+    "05-applied.png": "68,167 texels from 231,48 to 1494,940",
+    "06-first-date.png": "143,100 texels from 231,48 to 1491,940"
+   }
+  }
+ }
+}

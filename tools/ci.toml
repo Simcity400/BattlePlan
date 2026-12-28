@@ -6,65 +6,33 @@ files = []
 [toolchain.comments]
 files = ["tools/comment-lint-requirements.txt"]
 
-[toolchain.workflows]
-files = []
-
 [toolchain.tools]
 files = ["tools/python-requirements.txt", "tools/comment-lint-requirements.txt"]
 
-[toolchain.rust]
-files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy.toml", ".clippy.toml", "vendor/**", "crates/test-unify/**"]
+[toolchain.blood]
+files = ["workspace.blood", "package.lock", "blood-lint.json", "toolchain/**", "libs/**", "tools/blood.py", "tools/blood/**", "tools/linux-setup.sh", ".github/actions/blood/**"]
 
 [pipeline]
-implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
+implementation = ["tools/ci.py", "tools/ci.toml", "tools/blood/graph.py", "tools/check_support.py", ".github/workflows/ci.yml"]
 
 [group.linux]
 runs-on = "ubuntu-24.04"
 setup = ["python"]
-lint-setup = ["rust", "apt-build"]
 
 [group.windows]
 runs-on = "windows-latest"
 setup = ["python"]
-lint-setup = ["rust"]
 
-[group.rust]
+[group.blood-linux]
+runs-on = "ubuntu-24.04"
+setup = ["python", "blood"]
+target = "linux"
+packages = "test"
+
+[group.blood-windows]
 runs-on = "windows-latest"
-setup = ["rust"]
-
-[group.rust-linux]
-runs-on = "ubuntu-24.04"
-setup = ["rust", "apt"]
-
-[group.cross]
-runs-on = "ubuntu-24.04"
-setup = ["rust", "cross"]
-
-[platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-shell", "app-state", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "game-values", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
-cfg = ['target_family = "unix"', 'target_os = "linux"', 'target_arch = "x86_64"', 'target_env = "gnu"']
-
-[platform.windows]
-roots = ["*"]
-skip-portable-of = "linux"
-cfg = ['target_family = "windows"', 'target_os = "windows"', 'target_arch = "x86_64"', 'target_env = "msvc"']
-
-[[job]]
-name = "machine-paths"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["**"]
-command = ["{python}", "tools/check-machine-paths.py"]
-
-[[job]]
-name = "game-content"
-group = "linux"
-tier = "check"
-toolchain = "python"
-base = true
-inputs = ["**"]
-command = ["{python}", "tools/check-game-content.py", "--against", "{base}"]
+setup = ["python", "blood"]
+target = "windows"
 
 [[job]]
 name = "agent-context"
@@ -76,43 +44,67 @@ inputs = ["AGENTS.md", "tools/agent-context-budget.json", "tools/check-agent-con
 command = ["{python}", "tools/check-agent-context.py", "--against", "{base}"]
 
 [[job]]
-name = "desktop-perf"
+name = "agent-schema"
 group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = [
-  "perf/desktop-baseline.toml",
-  "perf/desktop-pages.json",
-  "tools/check-desktop-perf.py",
-  "tools/local/memory_bench.py",
-  "crates/app-*/**",
-  "crates/catalogue-native/**",
-  "crates/content-reader*/**",
-  "crates/dashboard-*/**",
-  "crates/dataset/**",
-  "crates/engine-*/**",
-  "crates/map-keys/**",
-  "crates/native-*/**",
-  "crates/recorder-forms/**",
-  "crates/recording*/**",
-  "crates/replay*/**",
-  "crates/scene-*/**",
-  "crates/shader-pipeline/**",
-  "crates/video-export/**",
-  "crates/viewer*/**",
-  "crates/views/**",
-  "crates/widget-*/**",
-]
-command = ["{python}", "tools/check-desktop-perf.py", "--against", "{base}"]
+inputs = ["pkg/agent/schema-v3.json", "tools/check-agent-schema.py"]
+command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]
-name = "docs"
+name = "bgpu"
+group = "blood-linux"
+tier = "check"
+toolchain = "blood"
+inputs = ["vendor/bgpu/**", "tools/blood/bgpu.py"]
+command = ["{python}", "tools/blood.py", "bgpu", "proven"]
+ci-only = true
+
+[[job]]
+name = "blood-paths"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["**"]
-command = ["{python}", "tools/check-docs.py"]
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-blood-paths.py"]
+command = ["{python}", "tools/check-blood-paths.py"]
+
+[[job]]
+name = "blood-reach"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-blood-reach.py", "tools/blood-reach.txt"]
+command = ["{python}", "tools/check-blood-reach.py"]
+
+[[job]]
+name = "check-linux"
+group = "blood-linux"
+tier = "check"
+toolchain = "blood"
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "check"]
+ci-only = true
+
+[[job]]
+name = "check-windows"
+group = "blood-windows"
+tier = "check"
+toolchain = "blood"
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "check"]
+ci-only = true
+
+[[job]]
+name = "citations"
+group = "linux"
+tier = "check"
+kind = "files"
+toolchain = "python"
+inputs = ["pkg/**", "apps/**", "tools/**", "docs/**", "*.md"]
+shared = ["tools/check-citations.py", "tools/blood/source.py"]
+command = ["{python}", "tools/check-citations.py", "{files}"]
+whole = ["{python}", "tools/check-citations.py"]
 
 [[job]]
 name = "comments"
@@ -124,6 +116,112 @@ inputs = ["**"]
 command = ["{python}", "tools/check-comments.py", "--against", "{base}"]
 
 [[job]]
+name = "design-tokens"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["design/**", "pkg/draw/**", "tools/design.py", "tools/design_blood.py"]
+command = ["{python}", "tools/design.py", "check"]
+
+[[job]]
+name = "desktop-perf"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+package = "battleplan"
+inputs = ["perf/desktop-baseline.toml", "perf/desktop-pages.json", "tools/check-desktop-perf.py", "tools/local/memory_bench.py"]
+command = ["{python}", "tools/check-desktop-perf.py", "--against", "{base}"]
+
+[[job]]
+name = "docs"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["**"]
+command = ["{python}", "tools/check-docs.py"]
+
+[[job]]
+name = "e2e-list"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["e2e/**", "pkg/agent/schema-v3.json", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py", "tools/blood/started.py"]
+command = ["{python}", "tools/check-e2e-list.py"]
+
+[[job]]
+name = "faults"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/blood/faults.py", "tools/blood/source.py"]
+command = ["{python}", "tools/blood/faults.py"]
+
+[[job]]
+name = "game-content"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+inputs = ["**"]
+command = ["{python}", "tools/check-game-content.py", "--against", "{base}"]
+
+[[job]]
+name = "label-case"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-label-case.py", "tools/blood/source.py"]
+command = ["{python}", "tools/check-label-case.py"]
+
+[[job]]
+name = "lint"
+group = "blood-linux"
+tier = "check"
+kind = "packages"
+reach = "changed"
+toolchain = "blood"
+command = ["{python}", "tools/blood.py", "lint", "{packages}"]
+shards = 2
+ci-only = true
+
+[[job]]
+name = "lint-windows"
+group = "blood-windows"
+tier = "check"
+kind = "packages"
+reach = "changed"
+toolchain = "blood"
+command = ["{python}", "tools/blood.py", "lint", "{packages}"]
+shards = 2
+ci-only = true
+
+[[job]]
+name = "linux-native"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["apps/**/native/**", "pkg/**/native/**", "apps/**/package.blood", "pkg/**/package.blood", "apps/collector_linux/**", "pkg/engine/**", "pkg/collector/**", "pkg/record/tables/**", "pkg/exe/linux/readers.blood", "libs/glibc/**", "tools/blood/linux*.py", "tools/blood/witness.py", "tools/blood/native_paths.py", "tools/blood/join.py", "tools/blood/graph.py"]
+command = ["{python}", "tools/blood/linux_probe.py"]
+ci-only = true
+
+[[job]]
+name = "machine-paths"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["**"]
+command = ["{python}", "tools/check-machine-paths.py"]
+
+[[job]]
+name = "packages"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["packaging/**", "LICENSES/**", "libs/*.toml", "libs/wgpu-native/**", "pkg/**/LICENSE*", "vendor/bgpu/LICENSE", "vendor/bgpu/THIRD-PARTY-NOTICES.md", "pkg/collector/**", "pkg/engine/**", "pkg/exe/build/**", "pkg/publish/games/**", "pkg/recorder/native/**", "pkg/recorder/proton/**", "pkg/tray/program/**", "pkg/update/**", "tools/shipped.json", "tools/ci.py", "tools/package_release.py", "tools/release_linux.py", "tools/release_pack_windows.py", "tools/blood/linux.py", "tools/blood/packages.py"]
+command = ["{python}", "tools/blood/packages.py", "check"]
+
+[[job]]
 name = "patterns"
 group = "linux"
 tier = "check"
@@ -133,130 +231,84 @@ inputs = ["**"]
 command = ["{python}", "tools/check-patterns.py", "--against", "{base}"]
 
 [[job]]
-name = "design-tokens"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
-command = ["{python}", "tools/design.py", "check"]
-
-[[job]]
-name = "unread-family-styles"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["design/family-styles.json", "crates/**/*.rs", "tools/check-design-tokens.py"]
-command = ["{python}", "tools/check-design-tokens.py"]
-
-[[job]]
-name = "test-placement"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["crates/**/*.rs", "crates/*/Cargo.toml", "tools/check-unit-tests.py"]
-command = ["{python}", "tools/check-unit-tests.py"]
-
-[[job]]
-name = "label-case"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["crates/**/*.rs", "tools/check-label-case.py", "tools/check_support.py"]
-command = ["{python}", "tools/check-label-case.py"]
-
-[[job]]
-name = "ui-copy"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["crates/app-ui/src/**", "crates/app-shell/src/card_rows.rs", "crates/app-base/src/**", "crates/app-content/src/**", "crates/app-kit/src/**", "crates/app-render/src/map.rs", "crates/app-render/src/dashboard/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "crates/catalogue-native/src/**", "crates/dataset/src/**", "crates/views/src/**", "crates/widget-models/src/**", "crates/recorder-forms/src/**", "crates/native-*/src/**", "tools/check-ui-copy.py", "tools/check-label-case.py", "tools/ui-copy.allow", "crates/widget-*/src/**", "crates/app-details/src/**", "crates/app-details-ui/src/**", "crates/viewer-game-windows/src/**", "crates/viewer-window-host/src/**", "tools/ui-copy-disclaimers.json"]
-command = ["{python}", "tools/check-ui-copy.py"]
-
-[[job]]
-name = "visual-drawing"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["crates/**/*.rs", "Cargo.toml", "crates/*/Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py"]
-command = ["{python}", "tools/check-visual-drawing.py"]
-
-[[job]]
-name = "widget-literals"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py"]
-command = ["{python}", "tools/check-widget-literals.py"]
-
-[[job]]
-name = "workflows"
-group = "linux"
-tier = "check"
-toolchain = "workflows"
-inputs = [".github/**", "tools/check-workflows.py"]
-command = ["{python}", "tools/check-workflows.py"]
-
-[[job]]
-name = "suppressions"
-group = "linux"
-tier = "check"
-toolchain = "python"
-base = true
-inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py", "tools/check_support.py"]
-command = ["{python}", "tools/check-suppressions.py", "--against", "{base}"]
-
-[[job]]
-name = "citations"
-group = "linux"
-tier = "check"
-kind = "files"
-toolchain = "python"
-inputs = ["crates/**", "tools/**", "docs/**", "*.md"]
-shared = ["tools/check-citations.py", "tools/check_support.py"]
-command = ["{python}", "tools/check-citations.py", "{files}"]
-whole = ["{python}", "tools/check-citations.py"]
-
-[[job]]
-name = "build-dependencies"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-build-dependencies.py", "tools/check_support.py", "tools/dev_visual.py"]
-command = ["{python}", "tools/check-build-dependencies.py"]
-
-[[job]]
-name = "content-dependencies"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-content-dependencies.py"]
-command = ["{python}", "tools/check-content-dependencies.py"]
-
-[[job]]
 name = "recording-schema"
 group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/recording-format/schema-v1.json", "tools/check-recording-schema.py"]
+inputs = ["pkg/record/schema-v1.json", "tools/check-recording-schema.py"]
 command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
 
 [[job]]
-name = "agent-schema"
-group = "linux"
+name = "refused"
+group = "blood-linux"
 tier = "check"
-toolchain = "python"
-base = true
-inputs = ["crates/app-agent/schema-v3.json", "tools/check-agent-schema.py"]
-command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
+toolchain = "blood"
+inputs = ["pkg/**/refused.txt", "pkg/**/derive*.blood"]
+command = ["{python}", "tools/blood.py", "refused"]
+ci-only = true
 
 [[job]]
-name = "nextest-config"
+name = "ship-linux"
+group = "blood-linux"
+tier = "main"
+toolchain = "blood"
+package = "battleplan"
+programs = ["linux-app", "linux-cli"]
+command = ["{programs}/battleplan-cli", "schema"]
+ci-only = true
+
+[[job]]
+name = "ship-windows"
+group = "blood-windows"
+tier = "main"
+toolchain = "blood"
+package = "battleplan"
+programs = ["battleplan", "cli", "recorder", "collector"]
+inputs = ["apps/cli/**", "apps/recorder/**", "apps/collector/**", "e2e/commands/asks/help.json", "e2e/shell/asks/undrawn-end.json"]
+command = ["{python}", "tools/blood.py", "asks", "commands/help", "shell/undrawn-end", "--program", "{programs}/battleplan.exe"]
+ci-only = true
+
+[[job]]
+name = "smoke-tests"
+group = "windows"
+tier = "check"
+toolchain = "python"
+inputs = ["tools/smoke.ps1", "tools/smoke.tests.ps1", "tools/game-clock.ps1", "e2e/profile.json", "pkg/exe/build/build.blood", "pkg/record/file/container.blood"]
+command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/smoke.tests.ps1"]
+ci-only = true
+
+[[job]]
+name = "speed-rows"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = [".config/nextest.toml", "Cargo.toml", "crates/*/Cargo.toml", "tools/check-nextest-config.py"]
-command = ["{python}", "tools/check-nextest-config.py"]
+inputs = ["perf/*.py", "perf/*.toml", "pkg/gate/rows.blood"]
+command = ["{python}", "perf/pace.py", "table", "--check"]
+
+[[job]]
+name = "test-linux"
+group = "blood-linux"
+tier = "check"
+kind = "packages"
+reach = "above"
+toolchain = "blood"
+command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "{python}", "tools/blood.py", "test", "{packages}"]
+shards = 2
+ci-only = true
+after-draft = true
+
+[[job]]
+name = "test-windows"
+group = "blood-windows"
+tier = "check"
+kind = "packages"
+reach = "above"
+toolchain = "blood"
+command = ["{python}", "tools/blood.py", "test", "{packages}"]
+shards = 2
+ci-only = true
+after-draft = true
 
 [[job]]
 name = "tool-tests"
@@ -264,115 +316,37 @@ group = "windows"
 tier = "check"
 toolchain = "tools"
 inputs = ["tools/**", ".github/workflows/**", ".github/actions/**"]
-ci-only = true
 command = ["{python}", "tools/test-python.py"]
-
-[[job]]
-name = "smoke-tests"
-group = "windows"
-tier = "check"
-toolchain = "python"
-inputs = ["tools/smoke.ps1", "tools/smoke.tests.ps1", "tools/game-clock.ps1"]
 ci-only = true
-command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/smoke.tests.ps1"]
 
 [[job]]
-name = "shader-compiler-tests"
-group = "windows"
-tier = "check"
-toolchain = "python"
-inputs = ["tools/install-shader-compiler.ps1", "tools/install-shader-compiler.tests.ps1"]
-ci-only = true
-command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/install-shader-compiler.tests.ps1"]
-
-[[job]]
-name = "rust-clippy"
-group = "windows"
-tier = "check"
-kind = "crates"
-toolchain = "rust"
-platform = "windows"
-base = true
-shared = ["tools/check-clippy.py"]
-command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
-ci-only = true
-shards = 1
-warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
-
-[[job]]
-name = "design-tests"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["design/**", "tools/design.py", "tools/design_test.py"]
-package = "scene-style"
-ci-only = true
-command = ["{python}", "tools/design_test.py"]
-warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
-
-[[job]]
-name = "recording-schema-test"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["crates/recording-format/schema-v1.json"]
-package = "recording-format"
-ci-only = true
-command = ["cargo", "test", "-p", "recording-format", "--lib", "schema_tests"]
-warm = ["cargo", "test", "-p", "recording-format", "--lib", "--no-run"]
-
-[[job]]
-name = "release-signer"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["tools/release-signer/**"]
-manifest = "tools/release-signer/Cargo.toml"
-ci-only = true
-command = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target"]
-warm = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target", "--no-run"]
-
-[[job]]
-name = "rust-test"
-group = "rust"
-build = "cross"
-tier = "check"
-kind = "crates"
-toolchain = "rust"
-platform = "windows"
-archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "--target", "x86_64-pc-windows-msvc", "{packages}"]
-command = ["cargo", "nextest", "run", "--archive-file", "{archive}", "--workspace-remap", ".", "--profile", "hosted", "--no-fail-fast", "--no-tests=fail", "{packages}"]
-report = "target/nextest/hosted/junit.xml"
-shards = 1
-partition = { package = "app-shell", count = 2 }
-warm = ["cargo", "test", "--no-run", "--target", "x86_64-pc-windows-msvc", "{packages}"]
-widen = [".config/nextest.toml", ".github/actions/xwin/**", "tools/linux-setup.sh", "tools/ci-setup.sh", "tools/release_cache.py"]
-
-[[job]]
-name = "rust-linux"
-group = "rust-linux"
-tier = "check"
-kind = "crates"
-toolchain = "rust"
-platform = "linux"
-command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
-report = "target/nextest/hosted/junit.xml"
-shards = 1
-partition = { package = "app-shell", count = 1 }
-warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
-widen = [".config/nextest.toml", "tools/linux-setup.sh", "tools/ci-setup.sh"]
-
-[[job]]
-name = "rust-linux-clippy"
+name = "ui-copy"
 group = "linux"
 tier = "check"
-kind = "crates"
-toolchain = "rust"
-platform = "linux"
-base = true
-shared = ["tools/check-clippy.py"]
-command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
-ci-only = true
-shards = 1
-warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
-widen = ["tools/linux-setup.sh", "tools/ci-setup.sh"]
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-ui-copy.py", "tools/blood/source.py", "tools/ui-copy.allow", "tools/ui-copy-disclaimers.json"]
+command = ["{python}", "tools/check-ui-copy.py"]
+
+[[job]]
+name = "unread-family-styles"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["design/family-styles.json", "pkg/**/*.blood", "tools/check-design-tokens.py"]
+command = ["{python}", "tools/check-design-tokens.py"]
+
+[[job]]
+name = "widget-literals"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "tools/check-widget-literals.py", "tools/blood/source.py"]
+command = ["{python}", "tools/check-widget-literals.py"]
+
+[[job]]
+name = "workflows"
+group = "linux"
+tier = "check"
+toolchain = "tools"
+inputs = [".github/**", "tools/check-workflows.py"]
+command = ["{python}", "tools/check-workflows.py"]

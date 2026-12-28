@@ -1,0 +1,269 @@
+unit = "map-smooth"
+folders = ["pkg/map/view", "pkg/map/layers/run", "pkg/map/layers/forces", "pkg/map/lines", "pkg/map/models", "pkg/map/base", "pkg/map/units", "pkg/map/counters/naval"]
+compare = "python apps/parity/M2/flight.py --run OURS GAME USER RECORDING HOUR 'dense;X,Z' FOLDER DXC WGPU [--near] [--opens N] [--drags N] [--steps N] [--chooses MODE] [--clicks N|held] [--cores 4] [--quiet]"
+rust = "viewer --playback-cost RECORDING --from-hour HOUR --hours 900 --hour-step 1 --paused --zoom 1:6 --speed max --refresh-hz 60 --camera X,Z,3000 --width 1920 --height 1080 --out FOLDER (the app's own harness: a notch of the wheel every sixth picture, in and out; frames.jsonl has the thread's time, its scopes and bytes of each picture; its wall time counts the wait until a picture is whole and says nothing of lag)"
+build = "python tools/blood.py build parity_map_smooth.main --final -o OURS"
+inputs = """
+A flight over a frozen recording: with the wheel step by step and in one glide from the highest to the lowest camera and back, a pan by hand and by keys at 1500, 400
+and 100, jumps as the small map makes them with a zoom right behind. First in a new process with empty folders for everything that is kept, while the recording is
+still being read and before any model was, then the same once more. Then the campaign plays at five hours a second while the wheel goes down and up four times. The
+flight fails when ONE picture holds the thread that draws for 8 ms or more (16.7 with
+--cores 4), when more than five of a hundred take over 4, or when a picture at rest has one texel that a view would not draw by itself."""
+
+[[case]]
+name = "flight"
+kind = "limit"
+what = "what each picture of a camera that moves costs the thread that draws, cold, warm and while the time plays"
+courses = [
+    "uk8 60816500 dense;4300,1500 (uk): a country with a navy",
+    "long8 60820000 dense;4300,1500 (campaign): the front in winter",
+    "open8 60787541 dense;4300,1500 (campaign)",
+    "loads8 60790727 dense;4300,1500 (campaign)",
+]
+
+[[case]]
+name = "near"
+kind = "limit"
+what = """flight.py --near: a map that opens near the ground and plays a day a second from its first picture on, while the recording is still being read; then 24, 60, 168, 720 and 1,440 hours a second,
+while the wheel turns four notches in each picture down and up again. Besides the limits of `flight` no picture may read its hour from the file, and nothing that is shown may be more than 12
+pictures behind the hour that is asked for."""
+courses = [
+    "long8 60812000 3264,1600;4300,1500 (campaign): the reader's course, where every new hour was read from the file",
+    "uk8 60812000 dense;4300,1500 (uk): the sea, at 168 hours a second",
+    "long8 60820000 dense;4300,1500 (campaign): the front in winter",
+    "spain1 60762000 dense;4300,1500 (vanilla): a recording of format 1",
+]
+
+[[case]]
+name = "opened"
+kind = "limit"
+what = """flight.py --opens N and --drags N: a map that opens near the ground and plays N hours a second, or whose time line is dragged so fast, from its first picture on. No picture reads the file, and
+nothing in a picture is of an earlier hour than the rest for more than 12 pictures. As long as nobody has read the hour that is asked for the whole picture waits; for how many pictures is told."""
+courses = [
+    "long6 60812000 3264,1600;4300,1500 (campaign), --opens 24 and 1440: the course of the third round's reader, where some 20 layers stayed up to 8,208 hours behind the ground",
+    "long6 60812000 3264,1600;4300,1500 (campaign), --drags 60 and 1440: where 235 of 235 pictures read the file",
+]
+
+[[case]]
+name = "chosen"
+kind = "limit"
+what = """flight.py --opens N --chooses MODE: another map mode is picked in the 60th picture of a map that has just been opened near the ground, while its recording is still being read (N = 0: the time stands).
+In no picture is the ground without colours, the hour goes on, and the colours of the chosen mode come; after how many pictures is told. At rest behind it no texel differs from a view that begins with that mode."""
+courses = [
+    "long8 60812000 3264,1600;4300,1500 (campaign), --opens 0 --chooses ideology",
+    "long8 60812000 3264,1600;4300,1500 (campaign), --opens 24 --chooses strategic_navy",
+    "long6 60812000 3264,1600;4300,1500 (campaign), --opens 24 --chooses ideology",
+]
+
+[[case]]
+name = "stepped"
+kind = "limit"
+what = """flight.py --steps 24: a day on every twentieth picture from the first one on, while the camera comes down from 300 to 50. No step waits for its hour for more than 12 pictures; for how long a layer that
+only the lower camera asks for is missing is told, and which column it lacks."""
+courses = ["long8 and long6 60812000 3264,1600;4300,1500 (campaign)"]
+
+[[case]]
+name = "chart"
+kind = "values"
+what = "how far the nearest province of each sea region is from each port: `SeaChart` beside the game's own table (`content.units.naval_path.Distances`)"
+
+[[case]]
+name = "rest"
+kind = "pictures"
+what = "behind the flights, at five heights: the picture of a camera that came to rest there beside the one of a view that begins there"
+
+[[case]]
+name = "clicked"
+kind = "limit"
+what = """flight.py --opens N --clicks held, or --clicks 60: a division, a wing and an air base are marked for the first time, behind everything that was read or in the first second. What is drawn of them needs
+columns that nobody holds. No layer that was to be seen may be gone in a picture behind the click, no hour may wait for it, no file be read, and what was marked has to come. A click that asks for nothing new
+fails too, for it proves nothing."""
+courses = [
+    "long6 60812000 3264,1600;4300,1500 (campaign), --opens 24 and --opens 0, each with --clicks held and --clicks 60",
+    "long6 60812000 3264,1600;4300,1500 (campaign), --opens 24 --chooses strategic_air --clicks held: rings of wings and bases, stripes on the ground",
+    "uk8 60812000 dense;4300,1500 (uk), --opens 24 --clicks held",
+]
+
+[judged_sixth_round]
+state = """27 December, 03:51 to 05:58. Three programs, none of them the reported state: r1 (the mend of the click), r3 (and pictures that read anew build nothing that can wait, layers in pieces go every other
+picture), r4 (and stripes wait for their own columns alone). The reported state differs from r4 by one constant (a layer in pieces gives way at 6 pictures and not at 8) and by the course. It is NOT flown and its
+flight program is not built: the sandboxes had no place, this computer was closed. Before is r0: 8dd7e354cc with this course."""
+figures = """
+Milliseconds of the thread that draws, longest picture / 95 of 100; how many pictures behind the click lacked a layer that was to be seen; for how many the time stood; when what is marked was there. All
+long6 60812000, height 300, unless another recording is named.
+clicked in the 60th picture     before (r0)                                    now
+24 hours a second               7.5 / 4.1, 34 lacked up to 29, stood 34, 57    r1 8.7 / 4.0, 0, 0, 8     r3 7.2 / 4.2, 0, 0, 43 (computer full: the step `Runs` came late)
+the time stands                 7.3 / 3.0, 11 lacked up to 29, 11              r1 10.0 / 3.0, 0, 0, 6
+clicked when all was held       its reader: 3 to 17 pictures without an hour   r1, long6 at 24 and 0, air mode at 24, uk8 at 24: 0 lacked, stood 0. When what is marked comes was NOT seen: that course did
+                                                                               not ask for the columns, and with the mended course the recording was not held within 900 pictures. A unit test holds it.
+the round's own courses once more: r4 long8 at 24, ideology 7.9 / 4.7, colours after 22 pictures, never bare, stood 0. r1 long8 standing, ideology 8.0 / 3.7, after 21, never bare; long8 steps of a day 8.7 / 3.5, stood 0.
+uk8 --near, r1:  opened 10.4 / 4.4   at 24 6.1 / 4.3   60 6.0 / 4.2   168 7.5 / 4.3   720 8.8 / 5.6   1,440 12.1 / 6.1; behind 9, 12, 12, 12, 13, 14; a layer showed nothing for 54, 83, 16, 16, 20, 22 pictures (railways)
+uk8 --near, r3:  opened 13.9 / 4.8   at 24 6.7 / 4.9   60 6.2 / 4.7   168 7.7 / 4.9   720 11.1 / 6.0  1,440 10.5 / 6.4; behind 12, 13, 13, 15, 14, 14; a layer showed nothing for 49, 20, 24, 22, 22, 24 (the real game ran beside it)
+Old and new by turns, the time stands, three rounds, longest picture: r0 8.1, 7.2, 9.6; r1 10.0, 7.8, 9.7. The long one is the picture in which a plan is taken in while the counters with installations are due.
+In no flight a picture read its hour from the file. At rest 0 texels differ, but in r1's air mode at 2,900 (1,416,752: that course never asked for the marked columns); the air mode was not flown to its end again."""
+open = """
+(1) The flights of the reported state: map-smooth-work/r5.sh, once parity_map_smooth.main is built as r5.exe. (2) Behind 15 pictures over uk8 in r3: the constant was lowered for it, unproved. (3) Longest under 8 and
+95 of 100 under 4 are still not held: names 3.5 to 4.0 (720 hours a second and more), vision with other threads 5 to 12 of time passed, units 2 to 6.5 at a day step near the ground.
+(4) Compiler 14 refuses flight.blood:517 (`aliased_call_arguments`), which 13 builds."""
+
+[judged_fifth_round]
+state = "q6: parity_map_smooth.main --final of f3eff1ff68 (26 December, 23:32); behind it only a unit test and this record. The computer was shared: Windows could promise 6 to 16 GB, twice other programs were ended for want of memory"
+figures = """
+Milliseconds of the thread that draws, longest picture / 95 of 100. No picture read its hour from the file, none was without colours, no texel differs at rest at five heights (with the chosen mode too), a hasty
+step gives the whole hour. All cold; height 300, 60812000.
+chosen                       before (p4: the fourth round, flown over these courses)   now (q6)
+long8, the time stands       14.4 / 3.8, 236 pictures without colours                  8.5 / 4.3, the colours after 19 pictures
+long8 at 24, naval mode      not flown                                                12.1 / 5.2, after 12, the time never stood
+long6 at 24, ideology        not flown (its reader: 346 pictures without, and stood)    9.5 / 4.8, after 33, the time never stood
+stepped
+long8                        24.0, 27.7, 30.5 / 3.5 to 3.7, waited 18 pictures         11.4 / 4.4, waited 0, a layer missing for 4
+long6                        not flown (its reader: long8 and long6 waited 72 to 197)   9.1 / 3.6, waited 0, a layer missing for 60
+opened, 1,440 h/s, long8     11.6 / 5.2, waited 29                                    10.2 / 5.1, waited 0; q4 and q5 the same day 7.8 / 4.2 and 10.2 / 4.4, the latter waited 35
+near:      opened, 24 h/s    at 24          at 60          at 168         at 720         at 1,440       (and pictures behind)
+long8      10.2 / 4.0   6    6.3 / 4.6  9   5.9 / 3.9  9   7.3 / 3.6  9  12.4 / 4.2 10   9.2 / 4.9 10
+uk8        12.4 / 4.5   8    6.3 / 4.5 10   6.6 / 4.4 12  10.2 / 4.8 12  10.1 / 5.5 13  16.1 / 6.2 13
+long8, the time that PASSED, longest / 95 of 100: 53 / 21, 22 / 9, 396 / 15, 48 / 10, 52 / 14, 39 / 14: the computer was full, so this is no verdict.
+So: never bare ground, and no hour waits for a mode or for a height. NOT held: longest under 8 (one to three pictures in most flights), 95 of 100 under 4 (3.6 to 6.2), 12 pictures (13 at 720 and 1,440 over uk8)."""
+open = """
+What the pictures over 8 ms are: (1) the one or two behind the steps `Runs` and `begin_fill`: every column of the hour is read anew out of a memory that has another order (some 4 ms besides the layers); (2) units
+3 to 13 where a camera comes down over a front, or a day is stepped there: which step of `Units.build` it is was not measured; (3) the picture that turns to the naval mode: convoys 2.9, and what the whole map gets
+anew; (4) once in a flight the pass from 420 to 390: rails 1.5 and 5 to 7 in `go` that no layer explains, not taken apart.
+What is over 4: a picture without a layer costs 2.0 at rest and 2.5 to 3.0 with a new hour and a moving camera (writing the commands 1.3 to 1.7, reading the hour and handing it on some 1.0), and names (2.0 to 2.7),
+rails with trains (1.6 to 2.0), orders (1.6 to 2.4 over uk8) or the counters with installations (2.2) each take more than what is left.
+A chosen mode waits for what the rows and columns of its tables take to read (12 to 33 pictures here, 40 to 125 in earlier builds of the day)."""
+
+[judged_fourth_round]
+state = "j2: parity_map_smooth.main --final of 25b3f35232 (26 December, 17:30), compiler 41cda90; j1 = 688bf079f6 for the drag at 1,440"
+figures = """
+Milliseconds of the thread that draws, longest picture / 95 of 100; for how many pictures something was of an earlier hour than the rest of its picture (12 allowed). In every flight no picture read its
+hour from the file, no texel differs at rest at five heights, and a hasty step gives the whole hour. All cold; height 300, 60812000.
+near:                  opened, 24 h/s     at 24          at 60          at 168         at 720         at 1,440
+long6                   9.1 / 4.2   6     6.3 / 4.4   9   8.0 / 4.1  10   5.5 / 4.0  10   7.7 / 4.9  13  13.0 / 5.0  11
+uk8                    12.4 / 5.0   9     6.8 / 4.8  10   6.5 / 4.8  13   9.1 / 5.4  14   9.8 / 6.2  16  11.2 / 6.5  14
+long6, --cores 4       10.2 / 4.2   8     6.6 / 4.4   9   6.3 / 4.1  11   6.4 / 4.2  11   8.0 / 5.0  10  13.1 / 5.4  10   under 16.7
+long6 --opens 1440      9.6 / 4.8   7, and the whole picture waited 2 pictures for its hour (46 with j1: how long follows how busy the computer is)
+long6 --drags 60        7.8 / 4.8   0     then let go: 3.6 / 2.6
+long6 --drags 1440     15.0 / 10.0  0     (j1) every layer of a new day in each picture: names 2.8 in the middle, political 1.8, counters 1.4
+Before (its reader, 35078d956c): opened near and playing 186 (24) to 8,208 (1,440) hours between ground and layers for 406 to 464 pictures; a drag read the file in 235 of 235 pictures, 135 in the
+middle and 1,498 at most of time passed.
+So one hour in a picture and no file hold. NOT held: longest under 8, 95 of 100 under 4, and 12 pictures in five flights (13 to 16)."""
+open = """
+installations: 4 to 6 at many builds, at 720 and 1,440 hours a second at most of them. The words of buildings are looked through once for an era now, and that did not end it: which step it is was not measured.
+units 14 once at 1,440 (at 1,274 high), vision 5 to 14 of time passed behind the step `Runs`, aircraft 6 once.
+One of six flights (j2, long6 --near) ended with arena_out_of_memory in record.file.Trace.pick. The same flight went through afterwards: 3,217 MB of private memory at most, while the computer had 4,789 MB
+left. That it was the full computer is likely and not proved. Whoever reads a step without memory ends the program: nothing catches it."""
+
+[judged_third_round]
+state = "h4: parity_map_smooth.main --final of 26 December, 12:50, compiler 41cda90, without blood/first-seconds"
+figures = """
+Milliseconds of the thread that draws, longest picture / 95 of 100; then how many pictures the latest layer was behind at most. No picture read its hour from the file, and at rest no texel
+differs at five heights, in all six flights.
+near:                    opened near, 24 h/s     at 24             at 60             at 168           holds
+long8 60812000           7.3 / 4.2   459         6.2 / 4.8   7     5.7 / 4.3   9     5.3 / 4.4   10   no: opened near is far behind, 95 of 100
+uk8 60812000             9.0 / 4.4    87         5.8 / 4.7   11    7.6 / 4.8   12    9.6 / 4.5   12   no
+spain1 60762000          7.3 / 3.4   480         6.8 / 5.1   7     6.1 / 4.8   7     9.3 / 5.1    7   no
+long8, four processors   7.3 / 3.6   216         5.6 / 4.2   7     8.4 / 3.4   8     8.3 / 4.6    8   times yes (16.7), opened near no
+Before (the reader, eb74d454e0): opened near middle 119 and longest 451 of time passed, each of 61 hours from the file; at 24 to 168 with zoom longest 9.8 to 21.8.
+flight:                  cold         warm         playing at 5
+long8 60820000          14.6 / 3.3    6.5 / 3.5    6.9 / 3.3    no: one picture of 14.6 with nothing built in it
+uk8 60816500             6.0 / 3.3    6.1 / 3.3    7.7 / 5.3    no: 95 of 100 while it plays (the program an hour before: 6.1 / 3.9)
+fixture8 60760000 with the stack `modded`, whose map has other provinces: flies to its end (h2); it ended the program before."""
+open = """
+How far a map that opens near the ground is behind: until the step `Near` is taken (3 to 8 s here) what stands on the ground stays with the first hour. blood/first-seconds brings the first
+hours from memory and its plan the next ones; map-smooth-work/w5.py calls it.
+Single pictures of 8 to 9.6: `go` takes 4 to 6 ms besides the layers built (rails, buildings: what is handed on to the figures and lines). Not taken apart.
+The picture of 14.6: `draw` and sending, while models go to the card on the other thread."""
+
+[judged]
+state = "g4: the program of the commit before this record's, built with compiler 1ce40ab; open8 and loads8 with g3, one commit earlier"
+figures = """
+26 December 2026, on a computer that others filled; milliseconds of the thread that draws, 1920 x 1080. The pictures before the third of the cold flight belong to
+opening the map. Longest picture / 95 of 100 under:
+                          cold          warm         playing      holds
+uk8 60816500, before   52.4          (31 to 45)   47.3          no
+uk8 60816500            7.5 / 3.1     4.8 / 3.0    6.9 / 4.1    g3; g4 had one picture of 12.2 at 50 with nothing built in it, and 7.1 / 4.0 while playing
+long8 60820000         10.3 / 4.3     6.9 / 4.3    6.1 / 3.3    no: two pictures (below), and 95 of 100 with up to 2,000 figures in view
+open8 60787541          6.4 / 4.2     5.8 / 3.9    4.9 / 3.2    but for 4.2
+loads8 60790727         6.8 / 4.0     5.6 / 3.7    4.3 / 2.8    yes
+The layer naval_missions at its first build and at each return: 1.0 at most, 0.27 in the middle; before 31 to 52.
+At rest at five heights 0 texels differ, but for 4 of 2,073,600 at 330 over uk8 behind the course that plays, each by 1 of 255; the cause is not known.
+Chart: every port of uk8 60816500 and of the hours that the course plays through, with every sea region: no difference (a proof program that ends at the first).
+Unit tests: 267 of 267 in counters/naval, layers/run, layers/forces, view, units and lines."""
+open = """
+Two pictures of 9 to 10 ms when a cold camera comes down to the winter front of long8: `Choices.make_list` (units/template_choices.blood) goes through all designs of
+the viewing country for a template whose equipment nobody knows, 4 ms on a free computer, once for each such template.
+95 of 100 over a dense front near the ground: the rows of up to 2,000 figures are written anew in each picture (kept-lists). While uk8 plays: the plans, 1.7 at each hour.
+Once in some cold flights one picture near the ground with nothing built in it takes 7 to 12 ms in `draw`; the cause is not known.
+The time that PASSED was not judged (--quiet), nor four processors (--cores 4), nor the interface: they belong to the same course flown in the whole app."""
+[[wrong]]
+what = "the program of the fifth round (8dd7e354cc) with this course: a pair without an hour is made when the view needs columns that it has no room for"
+found = """long6, clicked in the 60th picture: at 24 hours a second 34 pictures lacked up to 29 layers and the time stood for 34; while it stands 11 pictures lacked them"""
+
+[[wrong]]
+what = "the same in the code of today: `Pair.of` in place of `Pair.grow`"
+found = "unit test: a first click takes nothing off the map and holds no hour up (held_tests.blood:350)"
+
+[[wrong]]
+what = "new columns of the view's own among those without which no hour is shown"
+found = "the same unit test, the same line"
+
+[[wrong]]
+what = "a course that asks for the view's columns only behind a step, so that behind the last one nobody asks"
+found = "its judge: what the click marks never came (uk8), and 1,416,752 texels at rest in the air mode (a mistake of the comparison, and it saw it)"
+
+[[wrong]]
+what = "the program of the fourth round (a72951a481): a plan under way keeps its needs, and a chosen mode is shown before its columns are there"
+found = """chosen, long8, the time stands: 236 pictures without colours (its reader: 3.6 to 7.7 s). stepped, long8: a day step waited 18 pictures here, 72 to 197 with its reader, and took 24.0 to 30.5 ms in one picture"""
+
+[[wrong]]
+what = "plans that do not turn: `next_piece_for` with the needs of the first picture"
+found = "unit tests: another mode, another height and another hour are all read first, also when a plan is under way; columns that somebody needs while a plan is under way get one of their own and come first"
+
+[[wrong]]
+what = "the words of the game looked through one by one for each era of the history"
+found = "clocks inside `Installations.build`, long8 --opens 1440: 4.1 to 5.2 ms of its 4.3 to 5.3 in 25 of 420 pictures (bonds under 0.1, places 0.1, harbours 0.3 to 0.5, facilities and headquarters 0.1)"
+
+[[wrong]]
+what = "the program of the third round (35078d956c): the ground goes on while the layers that lack columns stay; a step of a drag reads what the memory lacks from the file"
+found = "its reader's flights: 186 to 8,208 hours between ground and layers; 235 of 235 pictures of a drag read the file"
+
+[[wrong]]
+what = "the program of the second round (eb74d454e0 with c23df0e9dc), flown by its reader with a course like `near`: the near columns read from the file in the turn"
+found = "long8 60812000 at 24 hours a second: 61 of 61 new hours over 16.7 ms, middle 119, longest 451; at 24 to 168 with zoom the longest thread time 9.8 to 21.8"
+
+[[wrong]]
+what = "a layer whose columns are missing built all the same; two layers that are shown as one built in two pictures; the layer that is due longest passed over"
+found = "unit test: while the time runs every layer comes in its turn, those that are shown as one together, and none whose columns are missing"
+
+[[wrong]]
+what = "the places of countries left behind when an hour is refused (Territory.take_away)"
+found = "unit test: an hour that is refused behind one that was not is painted without a country"
+
+[[wrong]]
+what = "the program before the mends (e631a06a8d with the flight): railways and lists of borders in one picture, models sent in the turn, columns read from the file"
+found = "flight: 67.0 cold, 24.3 warm"
+
+[[wrong]]
+what = "f6: the models of all units of a front chosen in one picture"
+found = "flight: 8.4 cold"
+
+[[wrong]]
+what = "f7: every column of the hour read from the file again when the first more of the recording had come"
+found = "flight: 25.0 cold"
+
+[[wrong]]
+what = "f4, f6: a clock that stands for buildings that grow by it"
+found = "rest: 48,672 and 123,164 texels at 130 (a mistake of the comparison, and it saw it)"
+
+[[wrong]]
+what = "f8 (2236449e4e): the sea regions, their edges and the distances between ports worked out in the result of the layer naval_missions"
+found = "flight over uk8 60816500: 43.6, 49.9 and 52.4 cold; 33 to 47 while the time plays"
+
+[[wrong]]
+what = "g1: all layers of the hour built in one picture when the last of the recording had come, and installations in one piece"
+found = "flight over uk8 60816500: 11.0 and 8.2 cold"
+
+[[wrong]]
+what = "g3: the list of models for a template whose equipment nobody knows, in one picture"
+found = "flight over long8 60820000: 9.2 and 10.1 cold"
+

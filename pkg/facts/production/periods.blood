@@ -1,0 +1,252 @@
+/// What was produced in a day, a week or a month: the running total at the latest hour in which production was read, less what it was one such stretch
+/// before that. The rules are those of `Produced::window` (crates/native-production/src/produced.rs).
+///
+/// The hours are cut into stretches in which one rule holds for every line, and each line then goes through its own changes once. So a chart over a whole
+/// campaign costs little more than the running total that it is taken from.
+namespace facts.production
+
+/// How far a stretch may begin before the hour that `Measure.back` gives for the first shown one, because production was last read earlier (`UNREAD` in
+/// the Rust app).
+pub const PRODUCED_UNREAD_REACH: i32 = 168
+
+/// What `ProducedDrawing` meets along the hours it walks: when production was read, where nobody knows, and who stood in each slot.
+struct ProducedWalk {
+    last_hour: i32
+    /// The run that supplied the last reading on the line.
+    run: Option<u32>
+    /// `(hour, since, read)` whenever one of the two is another, and at a gap.
+    clocks: Vec<(i32, Option<i32>, Option<i32>)>
+    /// Hours, the first and the last included, in which production was read, with the latest gap before them.
+    read_spans: Vec<(i32, i32, i32)>
+    /// Hours at which a gap or a new run made everything before them useless.
+    gaps: Vec<i32>
+    /// Who stands in a slot since the last gap.
+    active_holders: Map<u32, Vec<u32>>
+    /// By slot, the hours in which other countries came to stand in it, and `NOBODY_STANDS` behind each in which it fell empty.
+    holder_history: Map<u32, Vec<(i32, i32)>>
+    /// Every hour in which that happened to any slot, in their order.
+    holder_events: Vec<i32>
+}
+priv const NOBODY_STANDS: i32 = std.i32.MAX
+fn ProducedWalk.empty() -> ProducedWalk {
+    ProducedWalk { last_hour: std.i32.MIN, run: .None, clocks: [], read_spans: [], gaps: [], active_holders: Map.new(), holder_history: Map.new(), holder_events: [] }
+}
+fn ProducedWalk.note_gap(mut walk: ProducedWalk, gap_hour: i32) {
+    if !walk.gaps.is_empty() && walk.gaps[walk.gaps.len() - 1] == gap_hour { return }
+    walk.gaps.push(gap_hour)
+    walk.active_holders = Map.new()
+    walk.clocks.push((gap_hour, .None, .None))
+}
+/// Both readings of a period must come from the same run. Its first reading can precede the
+/// first new count, so mark the hour the line actually shows, also when nothing was handed over.
+fn ProducedWalk.note_run(mut walk: ProducedWalk, run: u32, hour: i32) -> bool {
+    if walk.run == .Some(run) { return false }
+    let changed = walk.run.is_some()
+    walk.run = .Some(run)
+    if !changed { return false }
+    walk.note_gap(hour)
+    true
+}
+priv fn ProducedWalk.last_gap_at(walk: ProducedWalk, hour: i32) -> i32 {
+    let at = walk.gaps.view_of().partition_point({ g => g <= hour })
+    if at == 0 { std.i32.MIN } else { walk.gaps[at - 1] }
+}
+fn ProducedWalk.note_clock(mut walk: ProducedWalk, hour: i32, since: Option<i32>, read: Option<i32>) {
+    let gap = walk.last_gap_at(hour)
+    if walk.clocks.is_empty() || walk.clocks[walk.clocks.len() - 1].1 != since || walk.clocks[walk.clocks.len() - 1].2 != read { walk.clocks.push((hour, since, read)) }
+    if read != .Some(hour) { return }
+    let len = walk.read_spans.len()
+    if len > 0 && walk.read_spans[len - 1].2 == gap && walk.read_spans[len - 1].1 == hour - 1 { walk.read_spans[len - 1].1 = hour } else { walk.read_spans.push((hour, hour, gap)) }
+}
+/// `standing`: every slot in which countries stand. It is only to be told when somebody may have moved, and in the first hour behind a gap.
+fn ProducedWalk.note_holders(mut walk: ProducedWalk, hour: i32, standing: [(u32, Vec<u32>)]) {
+    let changed = false
+    let there: std.BTreeSet<u32> = std.BTreeSet.new()
+    for own in standing { let _ = there.insert(own.0) }
+    let gone: Vec<u32> = []
+    walk.active_holders.for_each { slot, _ => if !there.contains(slot) { gone.push(slot) } }
+    for slot in gone {
+        let _ = walk.active_holders.remove(slot)
+        walk.note_holder(slot, hour, NOBODY_STANDS)
+        changed = true
+    }
+    for (slot, countries) in standing {
+        let same = if walk.active_holders.get_view(slot) is .Some(held) { held == countries } else { false }
+        if same { continue }
+        walk.active_holders.insert(slot, countries.clone())
+        walk.note_holder(slot, hour, hour)
+        changed = true
+    }
+    if changed { walk.holder_events.push(hour) }
+}
+priv fn ProducedWalk.note_holder(mut walk: ProducedWalk, slot: u32, hour: i32, from: i32) {
+    let list = walk.holder_history.remove(slot) ?? []
+    list.push((hour, from))
+    walk.holder_history.insert(slot, list)
+}
+/// Whether production was read in an hour behind the gap.
+priv fn ProducedWalk.has_read(walk: ProducedWalk, hour: i32, gap: i32) -> bool {
+    if hour < gap { return false }
+    let at = walk.read_spans.view_of().partition_point({ span => span.0 <= hour })
+    if at == 0 { return false }
+    let span = walk.read_spans[at - 1]
+    span.2 == gap && hour <= span.1
+}
+/// Since when those who stand in a slot at an hour have stood there, or `NOBODY_STANDS`.
+priv fn ProducedWalk.holder_from(walk: ProducedWalk, slot: u32, hour: i32, gap: i32) -> i32 {
+    let .Some(list) = walk.holder_history.get_view(slot) else { return NOBODY_STANDS }
+    let at = list.view_of().partition_point({ one => one.0 <= hour })
+    if at == 0 { return NOBODY_STANDS }
+    let (told, from) = list[at - 1]
+    if told < gap { NOBODY_STANDS } else { from }
+}
+
+/// What the lines of an hour rest on besides their own totals. `is_whole`: production was read in the hour in which the period begins.
+@derive(Copy, Eq)
+struct PeriodClock { light: facts.kit.Light, has_read: bool, is_whole: bool, restarted: bool, gap: i32 }
+/// Hours, the last one included, in which one rule holds for every line and neither of the two hours that are compared falls back.
+@derive(Copy)
+struct PeriodSpan { first: i32, last: i32, clock: PeriodClock }
+/// `read`: for each hour from `first` on the latest one in which production was read; `back`: the one in which the period that ends there begins. Both are
+/// `NO_EARLIER` where there is none.
+struct Periods { first: i32, read: Vec<i32>, back: Vec<i32>, spans: Vec<PeriodSpan> }
+priv const NO_EARLIER: i32 = std.i32.MIN
+
+fn ProducedDrawing.periods(drawing: ProducedDrawing, total: facts.kit.Points, first: i32, last: i32) -> Periods {
+    let count = (last.to_i64() - first.to_i64() + 1).to_u64()
+    let periods = Periods { first, read: Vec.with_capacity(count), back: Vec.with_capacity(count), spans: [] }
+    let walk: view ProducedWalk = drawing.walk
+    let clock_at = walk.clocks.view_of().partition_point({ one => one.0 <= first })
+    let event = walk.holder_events.view_of().partition_point({ hour => hour <= first })
+    for hour in first..=last {
+        while clock_at < walk.clocks.len() && walk.clocks[clock_at].0 <= hour { clock_at += 1 }
+        let (since, read): (Option<i32>, Option<i32>) = if clock_at == 0 { (.None, .None) } else { (walk.clocks[clock_at - 1].1, walk.clocks[clock_at - 1].2) }
+        let gap = walk.last_gap_at(hour)
+        let has_read = if read is .Some(own) { walk.has_read(own, gap) } else { false }
+        let start: Option<i32> = if read is .Some(own) { drawing.measure.back(own) } else { .None }
+        let is_whole = if start is .Some(own) { walk.has_read(own, gap) } else { false }
+        let restarted = if since is .Some(counted) && start is .Some(own) { counted > own } else { false }
+        let clock = PeriodClock { light: total.light_at(hour), has_read, is_whole, restarted, gap }
+        periods.read.push(if has_read { read ?? NO_EARLIER } else { NO_EARLIER })
+        periods.back.push(if is_whole { start ?? NO_EARLIER } else { NO_EARLIER })
+        let has_moved = event < walk.holder_events.len() && walk.holder_events[event] <= hour
+        while event < walk.holder_events.len() && walk.holder_events[event] <= hour { event += 1 }
+        let (at, spans) = (periods.read.len() - 1, periods.spans.len())
+        if at > 0 && !has_moved && periods.spans[spans - 1].clock == clock && periods.read[at] >= periods.read[at - 1] && periods.back[at] >= periods.back[at - 1] {
+            periods.spans[spans - 1].last = hour
+        } else {
+            periods.spans.push(PeriodSpan { first: hour, last: hour, clock })
+        }
+    }
+    periods
+}
+/// Whether a period that ends in one of these hours begins before the first hour that was walked, so that the walk has to begin earlier.
+pub fn ProducedDrawing.lacks_before(drawing: ProducedDrawing, from: i32, first: i32, last: i32) -> bool {
+    let clocks: view Vec<(i32, Option<i32>, Option<i32>)> = drawing.walk.clocks
+    // The clock that stands at the first hour, and those behind it.
+    for at in std.num.max(clocks.view_of().partition_point({ one => one.0 <= first }), 1) - 1..clocks.len() {
+        if clocks[at].0 > last { break }
+        if clocks[at].2 is .Some(read) && drawing.measure.back(read) is .Some(start) && start < from { return true }
+    }
+    false
+}
+
+/// Where a line has come to: how many of the changes of its total lie at or before the hour itself, the hour of the last reading and the one in which the
+/// period begins. `out`: its place among the lines that are drawn, or `NOT_DRAWN` while it never held anything.
+@derive(Copy)
+priv struct PeriodLine { key: u64, total: u64, out: u64, now: u64, read: u64, back: u64 }
+priv const NOT_DRAWN: u64 = std.u64.MAX
+/// The numbers of the reasons in the lines that are drawn. `kept`, `in_period`: by the number that the total has for a reason, the same one, and what it
+/// means for a period.
+priv struct PeriodWhys { incomplete: u32, restarted: u32, kept: Vec<u32>, in_period: Vec<u32> }
+
+/// Puts in the lines over a day, a week or a month from the running totals that this drawing has drawn into `total`. The answer is how many readings were
+/// worked out for that.
+pub fn ProducedDrawing.put_periods(drawing: ProducedDrawing, mut total: facts.kit.Points, first: i32, last: i32, mut out: facts.kit.Points) -> u64 {
+    total.settle_single()
+    let periods = drawing.periods(total, first, last)
+    let kept: Vec<u32> = [out.why(text) for text in total.reasons]
+    let in_period: Vec<u32> = [if total.reasons[at] == TYPE_NOT_PLACED { out.why(PLACED_IN_PERIOD) } else { kept[at] } for at in 0..kept.len()]
+    let whys = PeriodWhys { incomplete: out.why(PERIOD_INCOMPLETE), restarted: out.why(PERIOD_RESTARTED), kept, in_period }
+    let lines: Vec<PeriodLine> = [PeriodLine { key: total.keys[at], total: at, out: NOT_DRAWN, now: 0, read: 0, back: 0 } for at in 0..total.keys.len()]
+    // The lines of a slot stand together.
+    lines.sort_by_key { line => line.key }
+    let worked: u64 = 0
+    for span in periods.spans {
+        out.hour = span.first
+        out.light(span.clock.light.renumbered(whys.kept))
+        if span.clock.light != .Lit { continue }
+        let from = span.first
+        while from <= span.last {
+            let through = std.num.min(span.last, out.block_through(from))
+            let (slot, stood): (Option<u32>, i32) = (.None, NOBODY_STANDS)
+            for at in 0..lines.len() {
+                if span.clock.is_whole && slot != .Some((lines[at].key >> 32).to_u32()) {
+                    slot = .Some((lines[at].key >> 32).to_u32())
+                    stood = drawing.walk.holder_from((lines[at].key >> 32).to_u32(), span.first, span.clock.gap)
+                }
+                worked += lines[at].draw(total.changes[lines[at].total], span.clock, stood, from, through, periods, whys, mut out)
+            }
+            from = through + 1
+        }
+    }
+    worked
+}
+/// One line through hours of one stretch, `stood` the hour since when its slot is held as it is. From each reading it goes on to the next hour in which
+/// something that the reading rests on is another.
+priv fn PeriodLine.draw(mut line: PeriodLine, changes: [facts.kit.Change], clock: PeriodClock, stood: i32, from: i32, through: i32, periods: Periods, whys: PeriodWhys, mut out: facts.kit.Points) -> u64 {
+    let worked: u64 = 0
+    let hour = from
+    while hour <= through {
+        let next = through + 1
+        let (read_hour, back_hour) = (periods.read[(hour - periods.first).to_u64()], periods.back[(hour - periods.first).to_u64()])
+        line.read = passed(changes, line.read, read_hour)
+        if line.read < changes.len() { next = std.num.min(next, turn(periods.read, periods.first, hour, through, changes[line.read].hour)) }
+        let now: facts.kit.Reading = if line.read == 0 { .Absent } else { changes[line.read - 1].reading }
+        let reading: facts.kit.Reading = match now {
+            .Absent => {
+                // Nothing at the last reading: it says so while the line is there by now.
+                line.now = passed(changes, line.now, hour)
+                if line.now < changes.len() { next = std.num.min(next, changes[line.now].hour) }
+                if line.now == 0 || changes[line.now - 1].reading == .Absent { .Absent } else { .Missing(whys.incomplete) }
+            }
+            .Missing(why) => .Missing(whys.kept[why.to_u64()])
+            .AtLeast { why, .. } => .Missing(whys.in_period[why.to_u64()])
+            .Value(units) => if !clock.is_whole || stood > back_hour {
+                if clock.is_whole && stood != NOBODY_STANDS { next = std.num.min(next, turn(periods.back, periods.first, hour, through, stood)) }
+                .Missing(whys.incomplete)
+            } else if clock.restarted { .Missing(whys.restarted) } else {
+                line.back = passed(changes, line.back, back_hour)
+                if line.back < changes.len() { next = std.num.min(next, turn(periods.back, periods.first, hour, through, changes[line.back].hour)) }
+                let before: facts.kit.Reading = if line.back == 0 { .Absent } else { changes[line.back - 1].reading }
+                match before {
+                    .Absent => .Value(units)
+                    .Value(own) => if (try units.checked_sub(own)) is .Ok(made) { .Value(made) } else { .Missing(out.why(produced_unknown(10))) }
+                    .Missing(why) => .Missing(whys.kept[why.to_u64()])
+                    .AtLeast { why, .. } => .Missing(whys.in_period[why.to_u64()])
+                }
+            }
+        }
+        worked += 1
+        if line.out == NOT_DRAWN && reading != .Absent { line.out = out.line(line.key) }
+        if line.out != NOT_DRAWN { out.put_at(line.out, hour, reading) }
+        hour = next
+    }
+    worked
+}
+/// How many changes lie at or before an hour, `at` the number for an earlier hour or, behind a load, a later one.
+priv fn passed(changes: [facts.kit.Change], at: u64, hour: i32) -> u64 {
+    if at > 0 && changes[at - 1].hour > hour { return changes[..at].partition_point({ change => change.hour <= hour }) }
+    let on = at
+    while on < changes.len() && changes[on].hour <= hour { on += 1 }
+    on
+}
+/// The first hour behind `hour` and up to `through` in which a series that never falls between them reaches `wanted`, or the one behind `through`. `first`:
+/// the hour of its first number. Mostly the series goes on by an hour an hour, and then one look is enough.
+priv fn turn(series: [i32], first: i32, hour: i32, through: i32, wanted: i32) -> i32 {
+    let (at, last) = ((hour - first).to_u64(), (through - first).to_u64())
+    if series[last] < wanted { return through + 1 }
+    let guess = at.to_i64() + (wanted.to_i64() - series[at].to_i64())
+    if guess > at.to_i64() && guess <= last.to_i64() && series[guess.to_u64()] >= wanted && series[guess.to_u64() - 1] < wanted { return first + guess.to_i32() }
+    first + (at + 1 + series[at + 1..last + 1].partition_point({ own => own < wanted })).to_i32()
+}

@@ -1,0 +1,11 @@
+/// Our side of unit G4's comparison.
+Package {
+    name: "parity_g4"
+    entry: "parity_g4.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "media", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "parity_c2", caps: [.Fs, .Scheduler, .Env, .Stdio] }, Dep { name: "game" }, Dep { name: "lua", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "window", allow_ffi: true }
+    ]
+}

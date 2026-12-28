@@ -1,0 +1,104 @@
+/// The event feed as its widget shows it, page by page: the same out of the finding that a recording holds, which has every row of the feed, and
+/// out of the short sweep that is made when it holds none. And how long somebody waits for the first page.
+namespace parity_f2
+
+priv struct Asked { limit: u32, offset: u64, kinds: facts.politics.FeedKinds, slots: Vec<u64>, search: str }
+priv fn every_ask() -> Vec<Asked> {
+    let (usual, all) = (facts.politics.FeedKinds.usual(), facts.politics.EVERY_FEED_KIND)
+    [
+        Asked { limit: 40, offset: 0, kinds: usual, slots: [], search: "" }, Asked { limit: 40, offset: 120, kinds: all, slots: [], search: "" }, Asked { limit: 40, offset: 0, kinds: all, slots: [1], search: "" }
+        Asked { limit: 25, offset: 10, kinds: usual, slots: [2, 5, 9], search: "" }, Asked { limit: 40, offset: 0, kinds: facts.politics.FeedKinds.of([.Peace, .WarStarted, .JoinedFaction]), slots: [], search: "" }
+        Asked { limit: 40, offset: 0, kinds: usual, slots: [], search: "war" }
+    ]
+}
+/// Opens the recording twice, once with the whole feed and once with its moments alone, and holds pages at some hours of every line against each
+/// other, with the names of their rows.
+fn check_moments(path: str, hours: u32, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = campaign.open.Campaign.open(path, [.Feed], mut unpacker) catch { why => fail Failed { message: why.text() } }
+        defer whole.close()
+        whole.prepare([.FeedMoments]) catch { why => fail Failed { message: why.text() } }
+        let short = campaign.open.Campaign.open(path, [.FeedMoments], mut unpacker) catch { why => fail Failed { message: why.text() } }
+        defer short.close()
+        let (pages, rows, differ): (u64, u64, u64) = (0, 0, 0)
+        for line in 0..whole.lines.len() {
+            let (first, last) = (whole.lines[line].stretches[0].first, whole.lines[line].through())
+            // Each page is asked from hour to hour, as somebody sees it who goes through time, and backwards.
+            for asked in every_ask() {
+                let (one, other) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+                for step in 0..hours {
+                    let hour = last - ((last.to_i64() - first.to_i64()) * step.to_i64() / std.num.max(hours.to_i64() - 1, 1)).to_i32()
+                    let (own, count) = page_text(whole, line, hour, asked, mut one)?
+                    let (short_one, _) = page_text(short, line, hour, asked, mut other)?
+                    pages += 1
+                    rows += count
+                    if own == short_one { continue }
+                    differ += 1
+                    if differ <= 3 { say("line $line hour $hour offset ${asked.offset}: with the whole feed\n$own\nwith its moments alone\n$short_one")? }
+                }
+            }
+        }
+        say("$pages pages with $rows rows, $differ differ")?
+        if differ > 0 { fail Failed { message: "the short sweep tells another feed" } }
+        if rows == 0 { fail Failed { message: "no page has a row" } }
+    }
+}
+priv fn page_text(opened: campaign.open.Campaign, line: u64, hour: i32, asked: Asked, mut given: facts.all.Answers) -> (str, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let ask = facts.kit.PageAsk { offset: asked.offset, limit: asked.limit, moments: .Some(asked.kinds.bits), sift: facts.kit.Sift { search: asked.search.clone() } }
+    if !asked.slots.is_empty() { ask.filter = .Some(facts.kit.Filter.of(7, asked.slots)) }
+    opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] }, mut given) catch { why => return ("refused ${why.text()}", 0) }
+    let places: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let names = opened.page_names(line, mut given, 0, places) catch { why => fail Failed { message: why.text() } }
+    let page: view facts.kit.Page = given.pages[0].page
+    let out: str = "${page.total} moments, bounded ${page.bounded}"
+    if page.answer.missing is .Some(missing) { out.push(" missing ${missing.why}") }
+    for gap in page.gaps { out.push("\n? ${gap.first} ${gap.last} ${gap.loaded} ${match gap.light { .Gap(place) | .Blind(place) => page.reasons[place.to_u64()].clone(), .Lit => "lit" }}") }
+    for row in page.rows {
+        out.push("\n# ${row.position} ${row.run} ${row.born} ${row.amended ?? -1}")
+        for place in row.first..row.first + row.count {
+            out.push("\n${feed_line(page.answer, place.to_u64(), .None)}")
+            for column in 0..names.texts.len() { out.push("\t${if names.texts[column][place.to_u64()] is .Some(text) { told_text(text) } else { "" }}") }
+            for column in 0..names.arts.len() { out.push("\t${if names.arts[column][place.to_u64()] is .Some(art) { art.handle.clone() } else { "" }}") }
+        }
+    }
+    (out, page.rows.len())
+}
+
+/// Opens the recording as the app does and waits for the first page of forty moments with its names, or, if `is_whole`, for the feed with every row.
+fn first_page(path: str, rounds: u32, image: str, is_whole: bool) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    let dataset: facts.all.Dataset = if is_whole { .Feed } else { .FeedMoments }
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let told: str = ""
+        for _ in 0..rounds {
+            let (began, worked) = (std.sys.Clock.now(), sys.process.process_ns())
+            let never = record.write.Stop.new()
+            let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+            defer opened.close()
+            let started = std.sys.Clock.now()
+            opened.want([dataset], [])
+            let missing = opened.missing()
+            while opened.readiness(dataset) != .Ready {
+                let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+                let .Some(piece) = move made else { break }
+                let _ = opened.take(move piece)
+            }
+            let ready = std.sys.Clock.now()
+            let given = facts.all.Answers.nothing()
+            let line = (opened.main_line() ?? campaign.open.LineIndex { index: 0 }).index
+            let ask = facts.kit.PageAsk { limit: 40 }
+            if !is_whole { ask.moments = .Some(facts.politics.FeedKinds.usual().bits) }
+            opened.answers(line, opened.lines[line].through(), facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] }, mut given) catch { why => fail Failed { message: why.text() } }
+            let places: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+            let _ = opened.page_names(line, mut given, 0, places) catch { why => fail Failed { message: why.text() } }
+            let ended = std.sys.Clock.now()
+            told.push("; ${(ended - began) / 1_000_000} ms (${(started - began) / 1_000_000} opened, ${(ready - started) / 1_000_000} found, ${(ended - ready) / 1_000} us asked), ${(sys.process.process_ns() - worked) / 1_000_000} ms of processor time")
+        }
+        say("${if is_whole { "every row" } else { "first page" }}$told")?
+    }
+}

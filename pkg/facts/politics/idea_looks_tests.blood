@@ -1,0 +1,147 @@
+namespace facts.politics
+
+layer AdvisorWords: facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked {
+        match key {
+            "character_1" => .Absent
+            "character_2" => .Failed("translation unreadable")
+            "real_name" => .Text("A. Name")
+            _ => .Absent
+        }
+    }
+    fn withheld(key: str) -> Option<str> { if key == "secret" { .Some("withheld") } else { .None } }
+}
+
+test "a character goes by his own word where his name is missing or unreadable, and by its key where it is withheld" {
+    provide { AdvisorWords } {
+        let seen = AdvisorSeen.nothing()
+        seen.literal = .Some("real_name")
+        let fallback = advisor_look("advisor_1", "seat", seen, .None, 1)
+        assert fallback.name is .Known(text) && text.text() == "A. Name"
+        seen.own = .Some("character_1")
+        let advisor = advisor_look("advisor_1", "seat", seen, .None, 1)
+        assert advisor.name is .Known(kept) && kept.text() == "character_1"
+        seen.own = .Some("secret")
+        assert advisor_look("advisor_1", "seat", seen, .None, 1).name == text_in_part("secret", "withheld")
+        seen.own = .Some("character_2")
+        assert advisor_look("advisor_1", "seat", seen, .None, 1).name == text_in_part("character_2", "translation unreadable")
+    }
+}
+
+test "a character can have a literal name in the recording or the authored definition" {
+    provide { AdvisorWords } {
+        let name = "René de Silva"
+        assert facts.kit.text_of(name) is .Known(word) && word.text() == name
+        assert facts.shared.text_found(name, []) == .Ok(.Some(name.clone())) && facts.shared.label(name) == name
+        assert facts.kit.text_of("Élodie") is .Known(word) && word.text() == "Élodie"
+        let leader = FactorKey { kind: 2, identity: [], number: 0, second: 0, saved: .Some(std.bytes.of_str(name)), script: .Some(std.bytes.of_str("character_1")) }
+        assert recorded_character(leader) is .Some(.Known(word)) && word.text() == name
+        let seen = AdvisorSeen.nothing()
+        seen.own = .Some(name.clone())
+        seen.literal = .Some("real_name")
+        assert advisor_look("advisor_1", "seat", seen, .None, 1).name is .Known(word) && word.text() == name
+        for key in ["character_1", "key-2.part"] { assert facts.kit.text_of(key) == facts.shared.plain_text(key) }
+    }
+}
+
+layer ChangedMod: facts.kit.Content {
+    fn text(_key: str) -> facts.kit.Looked { .Failed("changed mod") }
+    fn withheld(_key: str) -> Option<str> { .Some("changed mod") }
+    fn withheld_filled(_key: str, _fills: [facts.rules.Fill]) -> Option<str> { .Some("changed mod") }
+}
+
+test "a saved name survives a mod change in government, stability, events and labels" {
+    let name = "Ricardo Jiménez Oreamuno"
+    let given: Vec<facts.kit.TableAt> = [facts.kit.made_table([CHARACTER_NAME], .Complete, [(facts.kit.key(0, 44), [facts.kit.text(name)])])]
+    let tables = facts.kit.standing(300, [CHARACTER_NAME], move given)
+    provide { ChangedMod } {
+        let leader = FactorKey { kind: 2, identity: [], number: 0, second: 0, saved: .Some(std.bytes.of_str(name)), script: .None }
+        let expected = facts.shared.plain_text(name)
+        assert recorded_character(leader) == .Some(expected.clone())
+        assert leader_name(tables, 44) == expected
+        let seen = AdvisorSeen.nothing()
+        seen.own = .Some(name.clone())
+        assert advisor_look("advisor", "seat", seen, .None, 1).name == expected
+        assert facts.kit.text_in(name, "GER", 300) == (expected.clone(), false)
+        assert facts.shared.text_of_occurrence(name, 300, { => .None }) == (expected.clone(), false)
+        assert facts.shared.text_found(name, []) == .Ok(.Some(name.clone()))
+        assert facts.shared.label(name) == name
+        assert facts.shared.localised(.Some("GER"), "Küstenjäger III") == facts.shared.plain_text("Küstenjäger III")
+        assert facts.shared.state_name(9, .Some(b"North Coast"), .None) == facts.shared.plain_text("North Coast")
+        let port = facts.shared.PlaceQuery { province: 1, rename: .Some(std.bytes.of_str("Port Royal")) }
+        assert facts.shared.province_name(port) == facts.shared.plain_text("Port Royal")
+        assert event_description("test.1", .None, .Said("The day has come")) == facts.shared.plain_text("The day has come")
+        for key in ["GER_leader", "[GetName] of GER", r"$NAME$ of GER"] {
+            assert facts.kit.text_of(key) == text_in_part(key, "changed mod")
+        }
+    }
+}
+
+test "an unreadable event is told by its word, with the reason" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert event_title("test.1", .None).0 == text_in_part("test.1", "no game")
+    }
+}
+
+test "unknown country appearance and an absent advisor have reasons beside their words" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let country = CountryLook { tag: "GER", slot: 1, known: .Err("missing appearance") }
+        let idea = facts.rules.Idea { name_key: .Ok(.None), place: .Ok(facts.rules.IdeaPlace { law: false, slot: "seat" }) }
+        assert idea_name_of("advisor_1", idea, .Some(country.clone()), 2).0 == text_in_part("advisor_1", "Country appearance is unavailable (missing appearance)")
+        assert name_of_idea("advisor_1", country) == text_in_part("advisor_1", "missing appearance")
+        assert script_name("advisor_1", .None, AdvisorSeen.nothing(), .None, 2).0 is .Part { value: words, .. } && words.text() == "advisor_1"
+    }
+}
+
+/// A game in which scripts write every name, and their world is still being read: `why` is what it answers. The files with the focus "unread" aren't there yet either.
+layer ScriptedNames(why: str): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { .Failed("localisation $key: scripted text") }
+    fn scripted(_key: str) -> Option<str> { .Some("[Root.GetRoyalOrdnanceFactoriesName]") }
+    fn expand(_tag: str, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: $why") }
+    fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: $why") }
+    fn focus_details(token: str, _continuous: bool, _tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> {
+        if token == "unread" { return .Err(why.clone()) }
+        .Ok(.Some(facts.rules.FocusDetails { name_key: .Ok(token.clone()), days: .Ok(.None), icon: .Ok(.Sprite("GFX_goal_unknown")) }))
+    }
+    fn idea(_token: str) -> Result<Option<facts.rules.Idea>, str> { .Ok(.Some(facts.rules.Idea { name_key: .Ok(.Some("made_idea")), place: .Err("no place") })) }
+    fn character_info(_token: str) -> Result<Option<facts.rules.CharacterInfo>, str> { .Ok(.Some(facts.rules.CharacterInfo { name_key: .Ok(.Some("made_character")), small_portrait: .Ok(.None) })) }
+}
+
+test "no focus, idea or character is called by its key while the script that names it is still being read" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 1, hour: 9 }, [])
+    answer.words = ["royal_ordinance_focus", "unread", "ENG"]
+    for row in 0..2u32 {
+        answer.keys.push(facts.kit.RowKey { high: 1, low: row.to_u64() })
+        for id in [facts.kit.NameId.Word(row), .Word(2), .Number(0)] { answer.ids.push(id) }
+    }
+    let country: Option<CountryLook> = .Some(CountryLook { tag: "ENG", slot: 1, known: .Err("not asked") })
+    let seen = AdvisorSeen.nothing()
+    seen.literal = .Some("made_character")
+    provide { ScriptedNames(facts.rules.NOT_YET) } {
+        let names = focus_names(answer, [0, 1])
+        for row in 0..2u64 {
+            assert names.texts[0][row] is .Some(.Absent { gap: .Pending, .. })
+            // Letters stand in for a picture that isn't there, so they are none of the key's.
+            assert names.arts[0][row] is .Some(art) && art.short.is_empty()
+        }
+        assert idea_look("made_idea", .None, seen, country, 9).name is .Absent { gap: .Pending, .. }
+        assert advisor_look("advisor_1", "seat", seen, country, 9).name is .Absent { gap: .Pending, .. }
+    }
+    provide { ScriptedNames("no such scripted text") } {
+        assert focus_names(answer, [0]).texts[0][0] is .Some(.Part { value: name, .. }) && name.text() == "royal_ordinance_focus"
+        assert advisor_look("advisor_1", "seat", seen, country, 9).name is .Part { value: name, .. } && name.text() == "made_character"
+    }
+}
+
+test "main7: advisor keeps saved name when localisation has no entry" {
+    provide { AdvisorWords } {
+        let seen = AdvisorSeen.nothing()
+        seen.own = .Some("\u{0001}")
+        let advisor = advisor_look("advisor_1", "seat", seen, .None, 1)
+        assert advisor.name is .Known(text) && text.text() == "\u{0001}"
+        seen.own = .Some("character_1")
+        seen.literal = .Some("real_name")
+        let unlocalised = advisor_look("advisor_1", "seat", seen, .None, 1)
+        assert unlocalised.name is .Known(kept) && kept.text() == "character_1"
+    }
+}

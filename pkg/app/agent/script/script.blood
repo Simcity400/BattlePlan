@@ -1,0 +1,82 @@
+/// Scripts of our own tests: `battleplan --headless --script FILE`, and `--script` in a window. A script is a list of steps in JSON, which are done one after
+/// the other by a command's task over `app.agent.Frames`.
+///
+///     let script = Script.read(text)?                                                    // before the app starts: a wrong script starts nothing
+///     provide { app.agent.script.Guarded(exit, faults, ground) } {
+///         fork { ended = try play(script, Wanted { shot, snapshot }, desk, faults) }
+///     }
+///     // the task that draws serves the desk, as for agents; `desk.is_held()` until the script has ended
+///
+/// The desk of a run without a window has `Kind.Script`, that of a window `Kind.Window`: a desk of its own beside the one of the agents, whose calls the window answers between
+/// two steps. What such a desk wants may take another size of the window as well.
+namespace app.agent.script
+
+/// Why a script stops, for standard error.
+@derive(Eq)
+pub struct NotPlayed { pub why: str }
+
+pub const CONFINED: str = "A script step only touches files under the data folder or the scratch folder its script names first"
+pub const NEEDS_DATA: str = "Fixture and fault script steps need an explicit --data folder outside the default profile"
+
+/// The steps, read and in order.
+pub struct Script { priv steps: Vec<Step> }
+/// Refuses what is no step, a key that nobody knows, an event the app doesn't have, and a scratch folder that is not named first. Memory only.
+pub fn Script.read(text: str) -> Script fails { NotPlayed } {
+    let steps: Vec<Step> = game.json.from_bytes<Vec<Step>>(std.bytes.of_str(text)) catch { unread => fail NotPlayed { why: "The script isn\u{2019}t a list of steps this BattlePlan reads: ${unread.text()}" } }
+    for at in 0..steps.len() { if at > 0 && steps[at] is .Scratch(_) { fail NotPlayed { why: "A script names its scratch folder once, in its first step." } } }
+    Script { steps }
+}
+pub fn Script.is_empty(script: Script) -> bool { script.steps.is_empty() }
+
+/// What is written at the end of a run without a window, whatever became of the script: a picture and the snapshot.
+@derive(Eq)
+pub struct Wanted { pub shot: Option<str> = .None, pub snapshot: Option<str> = .None }
+
+/// The files that steps touch. `Guarded` is the one of the app, over `dash.files`; a test has one of its own. `now`: the app as it stands, which says what is open and
+/// which folders are the game's.
+pub service Files {
+    /// Why a step may not touch this path: it lies neither in the data folder nor in `scratch`, or nothing is ever written there.
+    fn refused(path: str, scratch: Option<str>, now: settings.app.App) -> Option<str>
+    /// Writes a file whole or not at all, as the app writes its own. The answer is a warning.
+    fn write(path: str, bytes: [u8], now: settings.app.App) -> Option<str> fails { NotPlayed }
+}
+
+/// What a script makes fail. There is one for a program; every task may ask it, and without a script the answer is always no. Whoever writes a file or does a
+/// job beside the frames asks right before, and only once: each question uses one up.
+///
+///     if faults.next_write() is .Some(failed) { fail dash.files.NotWritten { why: explain(failed) } }
+///     let warning = dash.files.write(exit, protection, path, bytes, lock, is_stopped, explain)?
+///     if faults.next_confirmation() is .Some(unconfirmed) { .Some(unconfirmed) } else { warning }
+///
+/// **A failed write** says what it says in the Rust app, which gives it as a full disk: "The drive is full." on the first line, which `explain` puts there for
+/// `kind` (`.System` with the system's number for it, 112 or on Linux 28), and `FAILED_WRITE` on the second. There the new file is written beside the old one and taken away again; here it is not begun. Nobody can tell the
+/// two apart: the old file stays in both.
+pub struct Faults { priv writes: Atomic<u32>, priv confirmations: Atomic<u32>, priv jobs: Atomic<u32> }
+/// Nothing fails.
+pub fn Faults.none() -> Faults { Faults { writes: Atomic.new(0u32), confirmations: Atomic.new(0u32), jobs: Atomic.new(0u32) } }
+/// Why this write fails. 1 ns, never in a frame all the same: a write isn't either.
+pub fn Faults.next_write(faults: Faults) -> Option<record.settings.Failed> {
+    if !use_up(faults.writes) { return .None }
+    .Some(record.settings.Failed { kind: .System(if std.os.target() is .Windows { 112 } else { 28 }), why: FAILED_WRITE.clone() })
+}
+/// Takes one of those that are left, if any is.
+priv fn use_up(left: Atomic<u32>) -> bool {
+    loop {
+        let held = left.load(std.sync.Ordering.Acquire)
+        if held == 0 { return false }
+        let (_, is_ours) = left.compare_exchange(held, held - 1, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+        if is_ours { return true }
+    }
+}
+// What the steps `fail-writes`, `unconfirm-writes` and `fail-jobs` say: so many from now on, whatever was left before.
+fn Faults.fail_writes(faults: Faults, count: u32) { faults.writes.store(count, std.sync.Ordering.Release) }
+fn Faults.unconfirm_writes(faults: Faults, count: u32) { faults.confirmations.store(count, std.sync.Ordering.Release) }
+fn Faults.fail_jobs(faults: Faults, count: u32) { faults.jobs.store(count, std.sync.Ordering.Release) }
+/// The words for a film or a picture: `"$path: ${FAILED_WRITE}."`.
+pub const FAILED_WRITE: str = "the write failed part way (injected by the script)"
+/// The warning of a write that is done but not confirmed.
+pub fn Faults.next_confirmation(faults: Faults) -> Option<str> { if use_up(faults.confirmations) { .Some(record.settings.unconfirmed(UNCONFIRMED)) } else { .None } }
+priv const UNCONFIRMED: str = "the script withheld the confirmation"
+priv const FAILED_JOB: str = "the script made this job fail"
+/// Why this job fails: "the script made this job fail".
+pub fn Faults.next_job(faults: Faults) -> Option<str> { if use_up(faults.jobs) { .Some(FAILED_JOB.clone()) } else { .None } }

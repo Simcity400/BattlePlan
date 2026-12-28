@@ -1,0 +1,505 @@
+/// The live map itself. The head of given.blood has the order of its calls in a turn. Every time below is what a call MAY cost on 4 cores; nothing was measured.
+namespace map.input
+
+/// What a picture of the map takes from outside.
+pub bundle MapTurning = { map.view.ViewWork, sys.maths.C64 }
+
+/// One for each place that shows a map by itself: the app's own, which goes from page to tile to pop-out as it is, and one for each film.
+///
+/// It holds M2's `View`, the counters, the windows that lie over the map, its controls, the selection, the camera's movement, walker and aircraft, and the painter of the interface.
+pub linear struct LiveMap {
+    /// One each, always. They lie in lists because one is lent the other while a picture is laid out.
+    view_: Vec<map.view.View>
+    over: Vec<Overlay>
+    format: wgpu.TextureFormat
+    /// No two maps of the program have the same one: by it the player of sounds tells whose picture is heard.
+    number: u64
+    eye: MapEye
+    choices: MapChoices
+    steering: map.input.steer.Steering = map.input.steer.Steering {}
+    ear: map.input.heard.Ear = map.input.heard.Ear {}
+    presses: map.input.heard.Presses = map.input.heard.Presses {}
+    plates: map.input.heard.Plates = map.input.heard.Plates {}
+    second: map.input.clicks.SecondButton = map.input.clicks.SecondButton {}
+    pulled: Option<[f32; 2]> = .None
+    selected: map.input.clicks.Selected
+    /// The last picture that can answer a click and the last click on it. Only that click can still be waiting for rows.
+    shown: Option<Shown> = .None
+    /// The same, also while a gap of the recording shows none.
+    last_shown: Option<Shown> = .None
+    click: u64 = 0
+    clicked: Option<HeldClick> = .None
+    details: Vec<map.raids.RaidDetails> = []
+    card: CardHeld = CardHeld {}
+    /// The province under the pointer in the last picture, of which world, and whether it lies in a region at sea.
+    sea_under: Option<(u64, u32, bool)> = .None
+    /// The control that has the keyboard, all where it can stop, and whether it was led there by keys.
+    focus: map.windows.land_combat.host.Focus
+    stops: Vec<map.windows.land_combat.host.Stop> = []
+    /// The panes, from the lowest up, that `stops` holds for.
+    stops_order: Vec<map.windows.land_combat.host.Pane> = []
+    has_ring: bool = false
+    pressed_keys: Vec<(map.windows.land_combat.host.FocusTarget, bool)> = []
+    /// Where the map lies in the window, in points, and how it was drawn last.
+    area: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 0.0f32, y1: 0.0f32 }
+    scale: f32 = 1.0f32
+    ui_scale: f32 = 1.0f32
+    text_scale: f32 = 1.0f32
+    seconds: f64 = 0.0
+    ambient: AmbientClock = AmbientClock {}
+    at: MapAt = .Page
+    capture: record.file.CaptureMode
+    partial: Option<str>
+    /// How many samples a pixel the card can take.
+    counts: Vec<u32>
+    picks: PickRoom
+    reads: map.view.OwnReads
+    reads_for: Option<(u64, u64)> = .None
+    /// Which additions to the game the campaign has, once an hour told it.
+    features: Option<u32> = .None
+    /// The flags of the hour's countries, which its windows show, and the number that they had there: nothing or one.
+    flags: Vec<(u64, map.gui.sprites.CountryFlags)> = []
+    cursors: Vec<map.units.Cursors> = []
+    /// What was wrong with what arrived, for the list of limitations, and the jobs that were refused.
+    faults: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    refusals: Vec<JobRefused> = []
+    unread: Option<Unread> = .None
+    /// How far the still map had come in the last turn, and whose portraits it has heard of.
+    still: map.windows.land_combat.host.StillStamp = map.windows.land_combat.host.StillStamp {}
+    names: NamesTold = NamesTold {}
+    /// Whether the hour stood when jobs were asked for last (`LiveMap.hour_stands`).
+    rests: bool = false
+    /// The hour whose state was asked for last.
+    stated: Option<record.file.RunHour> = .None
+    /// The hour that is made ready (`LiveMap.ask_ahead`), and what of it nobody has begun yet.
+    readied: Option<record.file.RunHour> = .None
+    unready: Vec<ReadyPart> = []
+    /// Whether nothing is missing that somebody waits for, so that the lanes may go ahead of him (`LiveMap.works_ahead`).
+    is_free: bool = true
+    /// What the first window of a battle needs was read ahead.
+    is_warmed: bool = false
+    /// Jobs that are under way, by their tickets.
+    under_way: Vec<UnderWay> = []
+    /// The designs of planes whose picture the open window lacks, and those that were answered.
+    designs: Vec<facts.kit.DesignPicture> = []
+    pictures: map.windows.land_combat.host.DesignPictures = map.windows.land_combat.host.DesignPictures {}
+    keymap: Vec<settings.keys.Keymap> = []
+    /// What is told: lines for the list of limitations, by reason and how often.
+    refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    air_refused: Vec<str> = []
+    notes: Vec<str> = []
+    hour_refused: Option<str> = .None
+    recent: map.counters.base.RecentSounds
+    voice: map.counters.base.VoiceGate
+    sounds: Vec<Heard> = []
+    /// Where the camera stood in the turn before, if the user has put it there, and which place the app was told last.
+    resting: Option<settings.map.Place> = .None
+    placed: Option<settings.map.Place> = .None
+    /// By how much the window shows less than the whole height of the game's picture, as the app was told last.
+    told_scale: Option<f32> = .None
+    /// The hour jumped since somebody last heard the map.
+    has_jumped: bool = false
+    /// When its first picture was there, whether everything is, and whether the first picture was (the cover is gone).
+    revealed: Option<f64> = .None
+    is_whole: bool = false
+    is_shown_whole: bool = false
+    /// Whether a film's picture still lacks what the scripts say of its hour. Anywhere else that comes into a map that is seen.
+    lacks_scripts: bool = false
+    is_reduced: bool = false
+    reveal: f32 = 0.0f32
+    /// Whether the picture differs from the one that was sent last, and whether something has to be looked at again at once.
+    is_new: bool = true
+    is_restless: bool = false
+    /// The plane that was chosen, and why it can't be flown.
+    plane: Option<str> = .None
+    plane_told: Vec<settings.map.AircraftStatus> = []
+    plane_refused: Option<str> = .None
+    /// What the interface was read for, and the size that it is wanted for.
+    window_size: Option<[i32; 2]> = .None
+    windows: map.gui.files.WindowSet = map.gui.files.WindowSet {}
+    limits: ListOfLimits = ListOfLimits {}
+    copied: Option<str> = .None
+    /// For whoever measures: `begin` before `go` and before `draw`, and `join` behind it.
+    pub laps: sys.marks.Laps = sys.marks.Laps.none()
+    caps: map.input.steer.KeyCaps = map.input.steer.KeyCaps {}
+    /// The figure of whoever walks: the infantry of the country that looks, for which history, hour and country it was chosen, or why there is none.
+    infantry: Option<map.units.EntityId> = .None
+    infantry_for: Option<(u64, i32, u32)> = .None
+    infantry_refused: Option<str> = .None
+    /// The figures of units under the pointer, and which of the game's pointers it is over the ground.
+    figures: FiguresUnder = FiguresUnder {}
+    march: PointerHeld = PointerHeld {}
+    /// The shape that the picture is wanted in, while its targets have another one.
+    wanted_shape: Option<map.view.ViewShape> = .None
+    /// The number of the next job. All jobs of the program count on from one clock that never goes back.
+    next_ticket: u64 = 0
+    /// Pictures that were asked for once behind the first one: those of windows that are closed at the start.
+    has_asked_later: bool = false
+    /// The same of the flags of all hours.
+    has_asked_flags: bool = false
+}
+/// A click may wait for visibility before it gets to the worker. It belongs to the picture it hit.
+/// `place`: of a click on an offer of raids, whose targets are taken when it is asked for and never kept from the hour of the click.
+struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.OfferPlace> = .None, question: Question }
+/// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
+struct Heard { effect: str, control: Option<u64>, order: u64 }
+@derive(Copy, Eq)
+enum AskedFor { Click, Raid, Card, Pointer, Window, Names, NextHour, State, Ready, ReadyCard, Warm, Scripts, Models, Passes, Shape, Sprites, Cursors }
+/// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
+@derive(Copy, Eq)
+struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }
+/// A job that could not be done, with what there was then. The same one is asked for again only when `holds` says no: when the hour is another one (for passes, the quality), or when the still map
+/// has more or the scripts have come.
+///
+/// `again`: when it is asked again all the same, in nanoseconds of `std.perf.now_ns`, because the file had only left a question open (`MapDone.unread`).
+struct JobRefused { asked: AskedFor, why: str, hour: Option<i32>, shape: map.view.ViewShape, still: map.windows.land_combat.host.StillStamp, again: Option<u64> = .None }
+/// The last question that the file has left open: since when there is one, and how many there were in a row.
+struct Unread { asked: AskedFor, why: str, since: u64, times: u32 }
+
+/// The clock of water and idle figures: it stands while the time stands and the user wants nothing to move by itself.
+@derive(Copy)
+struct AmbientClock { last: Option<(f64, bool)> = .None, value: f64 = 0.0 }
+fn AmbientClock.turn(mut clock: AmbientClock, now: f64, holds: bool) -> f32 {
+    if clock.last is .Some(before) { if !before.1 && !holds { clock.value += (now - before.0).max(0.0) } } else { clock.value = now }
+    clock.last = .Some((now, holds))
+    clock.value.to_f32()
+}
+
+/// What it begins with. `kept`: where the camera stood and what was shown when the map was open last (`settings.map.MapEffect.Create`). Without a place the camera stands at `opening`, where the
+/// game opens it, over the capital of the country that looks: that is read with the first hour, beside the pictures (`opening_at`), because `open` reads nothing. `format`: that of the picture which it draws into. `capture`: whether the recording holds everything or only what the map
+/// needs.
+@derive(Copy)
+pub struct MapBegins { pub kept: view settings.map.Kept, pub opening: settings.map.Place, pub format: wgpu.TextureFormat, pub capture: record.file.CaptureMode, pub partial: Option<view str> = .None }
+
+/// Opens it with the passes of the parts that its first picture needs (`map.view.PassSet.open`) and, if the recording was opened with it, with the hour that was read then (one, or none).
+///
+/// ```blood
+/// let live = LiveMap.open(card, given, source, MapBegins { kept, opening, format: .Bgra8Unorm, capture: .Full }, now, wants, move passes, [move first])?
+/// ```
+///
+/// Never in a frame, but on a task beside the turns: some ms for its targets, its lists and the painter of the interface. After it the first `go` draws.
+pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.Source, begins: MapBegins, now: MapNow, wants: MapWants, move passes: map.view.PassSet, move first: Vec<map.view.FirstHour>) -> LiveMap needs { map.world.Loading } fails { wgpu.CardFault } {
+    let basis = given.world.basis()
+    let kept: Option<settings.map.ViewerOptions> = begins.kept.options.clone()
+    let choices = MapChoices.new(kept ?? wants.options.to_owned(), wants, begins.capture, basis.settings.options)
+    let projection = projection_of(now)
+    let camera = camera_at(basis, begins.kept.place ?? begins.opening, projection)
+    let counts = map.view.sample_counts(card)
+    let shape = map.view.ViewShape.of(now.size, choices.options.graphics, counts)
+    let view_ = map.view.View.open(card, given, source.held.history, camera, shape, begins.format, move passes)?
+    // The app does, between two of its rounds (`LiveMap.options`).
+    view_.asks_held = true
+    for hour in move first { view_.slot.begin_with(move hour, source.held.history) }
+    let eye = MapEye { map: [camera], is_manual: begins.kept.place is .Some(_) }
+    match (try map.view.steering.CameraLaw.of(basis)) { .Ok(law) => eye.law.push(law), .Err(_) => {} }
+    let live = LiveMap {
+        view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, number: std.perf.now_ns(), eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture: begins.capture, counts
+        partial: if begins.partial is .Some(reason) { .Some(reason.to_owned()) } else { .None }
+        ui_scale: wants.interface_scale, resting: begins.kept.place, placed: begins.kept.place, picks: PickRoom.new(), reads: map.view.OwnReads.nothing(), recent: map.counters.base.RecentSounds.new(), voice: map.counters.base.VoiceGate.new()
+    }
+    live.view_.push_linear(move view_)
+    live.over.push_linear(Overlay.new())
+    let painted = try live.open_painter(given, card, now)
+    if painted is .Err(fault) {
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+        fail fault.clone()
+    }
+    live
+}
+/// Gives everything back, also with a card that is lost. Jobs that are under way are discarded when they come. Up to some ms: when nobody waits.
+pub fn LiveMap.close(move own: LiveMap, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let LiveMap { view_, over, .. } = move own
+    for one in move view_ { one.close(mut ring) }
+    for one in move over { one.close() }
+}
+/// Nobody sees it: its targets go back to the card, 20 to 200 MB, and it lets go of keys and pointer. The hour, the selection, open windows and the camera stay, and the next `go` asks for
+/// targets again, so it is there with the picture after that. For `settings.map.MapEffect.Park`. Under 0.1 ms.
+pub fn LiveMap.leave(mut own: LiveMap) needs { wgpu.Gpu } {
+    own.view_[0].leave()
+    own.let_go()
+    own.is_new = true
+    own.is_whole = false
+}
+/// Behind `leave`: what the map held for the game's scripts, to be dropped beside the turns (`View.give_up_scripts`).
+pub fn LiveMap.give_up_scripts(mut own: LiveMap) -> Vec<script.triggers.World> { own.view_[0].give_up_scripts() }
+
+/// The state begins with nothing when it takes a map that is there already, one that comes back or one that was loaded for a film: the modes and the chosen plane are told once more. For
+/// `settings.map.MapEffect.Create`.
+pub fn LiveMap.tell_again(mut own: LiveMap) {
+    own.choices.has_told_modes = false
+    own.plane_told = []
+}
+
+// Hearing. All of it only notes what was done: the next `go` carries it out in the order in which it came. Without memory once the lists have grown.
+
+/// What the router says for the map's place (`ui.route.Told.Into`). `area`: where that place lies, in points of the window. True: the map has a use for it; an Escape that it has none for
+/// may leave the full screen, and a key that it has none for may be a shortcut of the app.
+///
+/// A click on a counter, a battle or the ground asks the rows of the hour, so what it opens stands in the picture after its job (jobs.blood); the camera and all controls answer in this
+/// very picture.
+///
+/// ```blood
+/// live.hear(.Pressed { at, button: .Primary, mods }, area, seconds)
+/// if !live.hear(.Key { key: .Escape, mods, repeat: false }, area, seconds) { leave_full_screen() }
+/// if !live.hear(.Tab { back }, area, seconds) { router.leave(layers, back, mut told) }
+/// ```
+///
+/// Under 1 us each; a pointer that moves is worked out once a picture, by `go`.
+pub fn LiveMap.hear(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Rect, seconds: f64) -> bool { own.take_told(what, area, seconds) }
+/// Every event of the round as the window told it, while the map has the keyboard (`MapStands.has_steering`): the router tells of no key that goes up and of no pull at a pointer that is
+/// held, and walking, flying and panning live on them. 0.1 us each.
+pub fn LiveMap.steer(mut own: LiveMap, events: [window.input.Event], seconds: f64) { own.steering.hear(events, seconds) }
+/// Lets go of everything that is held, and of the pointer: the window lost the keyboard, a dialog opened. Nothing when nothing is held.
+pub fn LiveMap.let_go(mut own: LiveMap) {
+    own.steering.forget()
+    own.ear.let_go()
+    own.presses.forget()
+    own.second.forget()
+    own.pulled = .None
+    own.over[0].window.dragging = false
+}
+/// A screen reader or a script does something to a control that `say` has named. False: there is no such control, or it can't do that. 1 us.
+pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.access.Action) -> bool {
+    let found: Option<u64> = .None
+    for index in 0..own.stops.len() { if stop_key(own.stops[index]) == thing { found = .Some(index) } }
+    let .Some(at) = found else { return false }
+    let stop: view map.windows.land_combat.host.Stop = own.stops[at]
+    match action {
+        .Focus => {
+            let target = stop.target.clone()
+            own.focus.set(.Some(target))
+            own.has_ring = true
+            true
+        }
+        .Click | .ShowContextMenu => {
+            let (target, is_grey) = (stop.target.clone(), stop.is_unavailable())
+            own.focus.set(.Some(target.clone()))
+            if is_grey {
+                own.has_ring = true
+                return true
+            }
+            own.pressed_keys.push((target, action is .ShowContextMenu))
+            own.is_restless = true
+            true
+        }
+        _ => false
+    }
+}
+/// Puts the camera there at once (`app map --move`, a place that was saved). Nothing glides. Free.
+pub fn LiveMap.place(mut own: LiveMap, place: settings.map.Place) {
+    if own.eye.before_battle is .Some(_) { own.eye.before_battle = .Some((map.base.Placement.over([place.x, place.z], place.height), true)) } else { own.eye.wish = .Some(place) }
+    own.is_restless = true
+}
+/// Glides to a province, also to the one that was asked for last (`app map --frame`). Whether there is one: `basis.box_of(province) is .Some(_)`. Free.
+pub fn LiveMap.look_at(mut own: LiveMap, province: u32) {
+    // The controls do nothing for a province that they were told last, so that one is forgotten first.
+    own.over[0].controls.show_province(.None)
+    own.over[0].controls.show_province(.Some(province))
+    own.is_restless = true
+}
+
+/// Opens a window as a click on what it stands for does, for whoever has no pointer: programs that measure and compare.
+pub fn LiveMap.open_window(mut own: LiveMap, selection: map.reads.combat.Selection) {
+    own.new_click()
+    own.over[0].window.open(selection, .None)
+}
+/// Whether the last picture had a window of the game in it.
+pub fn LiveMap.has_window(own: LiveMap) -> bool { own.over[0].window.drawn() is .Some(_) }
+/// The recording has gone on, and the map has a hand on its newer state: what the file refused before or left open is asked once more. Camera, windows and what is chosen stay, and an open window
+/// is read again while it shows what it had. `partial`: why hours of it are missing, as `MapBegins.partial`. Free.
+pub fn LiveMap.has_grown(mut own: LiveMap, partial: Option<str>) {
+    own.partial = partial.clone()
+    own.refusals.retain({ held => held.asked is .Passes })
+    own.unread = .None
+    // A reply that brings pictures can arrive after the hand changed, with the same selection, hour and seek.
+    own.under_way.retain({ held => held.asked != .Window })
+    own.over[0].window.grown()
+    own.is_restless = true
+}
+
+// The picture.
+
+/// Goes to the hour, the camera and the choices, once a turn also while the map is only loaded. Far from the ground the card gets the first half of the picture at once (M2's `View.go`).
+/// An hour that the line doesn't have shows what it showed and says so (`clock_refused`).
+///
+/// | | |
+/// |---|---:|
+/// | nothing is new | 8 us: M2's 5, 1 for `wants`, 2 for its own clocks |
+/// | the pointer moves | 20 us: what lies under it, over some hundred hits |
+/// | a drag, far from the ground / near it | 1.05 / 1.5 ms: M2's own, and 10 us more |
+/// | another mode, country or size | up to 5 ms, once |
+///
+/// Fails with the card alone. Then `lost`, and if the card is lost: `close`, and open all of it on another one.
+pub fn LiveMap.go(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, wants: MapWants, mut card: wgpu.Card, mut ring: wgpu.Ring) -> map.view.Gone needs { MapTurning } fails { wgpu.CardFault } {
+    let windows = std.mem.replace(mut own.windows, map.gui.files.WindowSet {})
+    windows.fit(given.world.basis().interface, map.gui.sprites.extent_of(now.size, wants.interface_scale))
+    let result = try own.turn(for_windows(given, windows), source, now, wants, mut card, mut ring)
+    own.windows = move windows
+    result?
+}
+fn for_windows(given: map.view.MapGiven, windows: map.gui.files.WindowSet) -> map.view.MapGiven from { given, windows } {
+    map.view.MapGiven { world: given.world.with_windows(windows), ..given }
+}
+/// Writes the rest of the picture down. Beside it, on this thread, everything of the game's interface is laid over the ground: counters, icons, battles, raids, controls, open windows and the
+/// card under the pointer. Only behind a `go` that did not answer `.Same`.
+///
+/// What M23 adds to the ground, which the other thread writes meanwhile: 0.65 ms in a drag with 60 columns in view, 0.1 ms when only the camera moved, 30 us when neither did; a window whose
+/// hour is another one 0.3 ms more. The aim is that the ground takes longer, so that none of it shows. No memory after the first pictures.
+pub fn LiveMap.draw(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, card: wgpu.Card, mut ring: wgpu.Ring) needs { MapTurning } fails { wgpu.CardFault } {
+    let windows = std.mem.replace(mut own.windows, map.gui.files.WindowSet {})
+    let result = try own.lay_out(for_windows(given, windows), source, card, mut ring)
+    own.windows = move windows
+    result?
+}
+/// Puts what has to reach the card first into the window's frame, before `draw.card.Picture.draw`. Nothing new: nothing. Else some calls to the card, 20 us, and 0.1 ms for 5,000 sprites.
+pub fn LiveMap.send(mut own: LiveMap, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (pieces, work) = (Vec.new_linear<wgpu.Piece>(), Vec.new_linear<wgpu.CommandBuffer>())
+    own.view_[0].hand_over(mut pieces, mut work)
+    // The ground takes nothing from the sheets of the window and gives them nothing.
+    for commands in move work { frame.append_apart(move commands) }
+    let fault: Option<wgpu.CardFault> = .None
+    if own.over[0].is_new && !own.over[0].painters.is_empty() && !own.over[0].painters[0].is_sent() {
+        frame.record(card) { mut encoder =>
+            let written = try own.over[0].painters[0].write(card, mut ring, mut pieces, mut encoder)
+            if written is .Err(why) { fault = .Some(why.clone()) }
+            own.over[0].painters[0].draw_ahead(mut encoder)
+        }
+    }
+    for piece in move pieces { frame.hold(move piece) }
+    if fault is .Some(why) { fail why.clone() }
+}
+/// Draws ground and interface into the picture, whenever the callback of `Picture.draw` names the map's step (`draw.card.Step.Other`). `area`: the map's box in it, in pixels; only what lies
+/// in `frame.areas()` is drawn. 10 us for each of these, and the card finishes the colours of these pixels.
+///
+/// ```blood
+/// picture.draw(..) { number, card, mut ring, mut frame => if number == MAP { live.paint(given, card, mut frame, area) } }
+/// ```
+pub fn LiveMap.paint(own: LiveMap, given: map.view.MapGiven, card: wgpu.Card, mut frame: draw.Frame, area: draw.Area) needs { wgpu.Gpu } {
+    paint_places(own.view_[0], own.over[0], given.world, card, mut frame, area)
+}
+/// What the app itself writes over the map: the fade of the first picture, words while it loads, the box that is dragged, how to walk and to fly, the list of what the map leaves out
+/// (`map.report.paint_over`). Give the shapes to a painter whose step lies above the map's; in full screen, where the system draws the app's controls in a window of their own, above those.
+/// `area` and `look` in points of the interface, whose own scale lies in `look.scale`; `hear` and `go` count in points of the system. Clicks on it come through `hear`, as all that lies in the
+/// map's place.
+///
+/// Nothing is there most of the time: 0.1 us. The card for walking 20 us, the list 0.2 ms, each time that it is drawn.
+pub fn LiveMap.paint_over(mut own: LiveMap, mut s: ui.controls.Sketch, area: draw.marks.Rect, look: ui.controls.Look, mut letters: draw.shapes.Letters, seconds: f64) needs { glyph.shape.HarfBuzz, sys.maths.C } {
+    let over = own.over_now(area, seconds)
+    let held = OverPointer { at: own.ear.at, points: own.ui_scale / look.scale, zoom: look.scale / own.scale }
+    own.limits.paint(mut s, over, area, look, mut letters, held)
+}
+/// The frame was sent, or never reached the card: then the next picture brings everything.
+pub fn LiveMap.sent(mut own: LiveMap, sent: wgpu.Sent) {
+    own.view_[0].sent(sent)
+    own.over[0].is_new = false
+    own.is_new = false
+}
+/// What the last picture of the ground took: draws, bytes for the card.
+pub fn LiveMap.counted(own: LiveMap) -> map.view.ViewCounted { own.view_[0].counted() }
+pub fn LiveMap.lost(mut own: LiveMap) {
+    own.view_[0].lost()
+    if !own.over[0].painters.is_empty() { own.over[0].painters[0].lost() }
+    own.over[0].is_new = true
+    own.is_new = true
+}
+/// Finishes commands of the next picture while nobody waits (`View.finish_ahead`). Whether there is more to do. At most 1 ms; ask `Inbox.has_news` in between.
+pub fn LiveMap.finish_ahead(mut own: LiveMap, given: map.view.MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } { own.view_[0].finish_ahead(given, card)? }
+/// Lets hear what the picture does, its battles, the songs' chances and the clicks on the interface. For the one map that is heard, behind each `go`; `media.sound.Line.quiet` when none is.
+/// Without a sound 0.5 us, else 0.05 us for each figure that makes one.
+pub fn LiveMap.sound(mut own: LiveMap, given: map.view.MapGiven, mut line: media.sound.Line) needs { std.sys.Clock, sys.maths.C } { own.let_hear(given, mut line) }
+
+// What came of it.
+
+/// The next thing that the app has to know: another mode, a country that was clicked, where the camera came to rest, .. Behind each `go`, until there is none. What the user did is on the map
+/// already; the app's own answer comes with the next `wants`. Nothing: one comparison.
+pub fn LiveMap.next_change(mut own: LiveMap) -> Option<settings.map.ViewerChange> { take_first(mut own.choices.changes) }
+/// 20 ns.
+pub fn LiveMap.stands(own: LiveMap) -> MapStands { own.stand() }
+/// What whoever owns `map.view.Held` has to have in memory for this map: call `held.ask(live.options(), basis.limits)` and `held.ask_own(live.own_reads())` behind each `go`. As long as both
+/// are what `held` knows, that is some comparisons; without it each step of a drag reads from the file. The columns that the selection needs are among them (M15's `Chosen.wants`). Lent: free.
+pub fn LiveMap.options(own: LiveMap) -> view map.layers.run.MapOptions from { own } { own.choices.options }
+pub fn LiveMap.own_reads(own: LiveMap) -> view map.view.OwnReads from { own } { own.reads }
+/// 50 ns. While `holds_pointer` it is `.Plain(.None)`.
+pub fn LiveMap.cursor(own: LiveMap) -> PointerLook from { own } { own.look_of_pointer() }
+/// Names the map and each control that the keyboard reaches, for screen readers and agents (Rust: `map_access`): the bar of modes, the lists, the small map, the search and the buttons of an
+/// open window. `key`: that of the map's place, `area` as in `hear`. Unless a control is another one 0.2 us, else 20 us.
+///
+/// ```blood
+/// live.say(mut page, MAP, area)                                       // between `Page.begin` and `Page.finish`
+/// if page.who(request.target) is .Some((group, thing, stamp)) && group == MAP { let done = live.asked(thing, request.action) }
+/// ```
+pub fn LiveMap.say(own: LiveMap, mut page: ui.spoken.Page, key: draw.marks.Key, area: draw.marks.Rect) { own.speak(mut page, key, area) }
+
+// Questions for agents, scripts, plates and settings. None of them belongs into every picture: those that answer texts make them.
+
+/// The parts that are still read, by the names of the app's words. Some may come behind the first picture, when `is_loading` says no.
+pub fn LiveMap.loading(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.parts_loading(given) }
+/// Why the hour that was asked for can't be shown, and why there are no layers at all. Lent: free.
+pub fn LiveMap.clock_refused(own: LiveMap) -> Option<view str> from { own } { if own.hour_refused is .Some(why) { .Some(why) } else { .None } }
+pub fn LiveMap.layers_refused(own: LiveMap) -> Option<view str> from { own } { .None }
+/// The window of the game that has no room in the tile, by its name, or `""` for one without: for "Expand To Inspect". Lent: free.
+pub fn LiveMap.cut_by(own: LiveMap) -> Option<view str> from { own } { if own.limits.cut is .Some(name) { .Some(name) } else { .None } }
+/// The token of the mode that the picture shows, which is the one that was chosen as soon as its layers are there. A short text.
+pub fn LiveMap.mode_shown(own: LiveMap) -> Option<str> {
+    if own.view_[0].slot.shown is .None { return .None }
+    .Some(own.shown_options().mode.token())
+}
+/// What the picture shows, which lags behind what was chosen until the memory has the columns for it. Who clicks means what he sees.
+fn LiveMap.shown_options(own: LiveMap) -> view map.layers.run.MapOptions from { own } {
+    if own.view_[0].options_shown() is .Some(shown) { return shown }
+    own.choices.options
+}
+/// Why it still moves, in a sentence for agents ("The map is still moving to its place."). A comparison, and a text if it does.
+pub fn LiveMap.moving(own: LiveMap) -> Option<str> { own.what_moves() }
+/// Its first picture still grows clear. Everything can be read and nothing leaves its place.
+pub fn LiveMap.is_fading_in(own: LiveMap) -> bool { own.is_revealing() }
+/// What the pointer waits for: "the map's flags and pictures are loading", a card that is being written. Some comparisons.
+pub fn LiveMap.waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.what_waits(given) }
+/// Why the picture is not whole yet, as the report's `waiting` says it. Empty once it is.
+pub fn LiveMap.lacks(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.why_not_whole(for_windows(given, own.windows)) }
+/// None while the pointer is on nothing that has a card. Some texts.
+pub fn LiveMap.card(own: LiveMap) -> Option<MapCard> { own.shown_card() }
+/// How many battles on land the hour has, and whether who is told of them was followed from hour to hour. None: the layer is not there. A look.
+pub fn LiveMap.land_battles(own: LiveMap, source: map.view.Source) -> Option<(u64, bool)> {
+    let made = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history))
+    let .Some(battles) = made.engagements else { return .None }
+    .Some((battles.land.len(), battles.provenance == .Indexed))
+}
+/// The layers that refuse this hour, by name and with why, in the words of the app. A film stops with them, on the screen they stand among the limitations. Empty nearly always: some
+/// comparisons.
+pub fn LiveMap.refused_layers(own: LiveMap) -> Vec<str> {
+    let out = [told_refusal(own_layer, why) for (own_layer, why) in own.view_[0].slot.layers.refusals()]
+    // A film waits for whatever its picture lacks, and a recording that stays out of reach would let it wait for good.
+    if own.at is .Film(_) {
+        if own.unread is .Some(left) && left.times >= ASKS_OF_FILM { out.push("${job_name(left.asked)}: ${left.why}") }
+        for held in own.refusals {
+            if held.asked == .Sprites && held.again is .None { out.push("${job_name(held.asked)}: ${held.why}") }
+        }
+    }
+    out
+}
+/// The parts and shaders that are left out of every picture, for the notes behind a film. What visual mods lack: `mod_notes`. Texts.
+pub fn LiveMap.not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.parts_not_drawn(given) }
+/// Every line of "Data Limitations" in the app's words and order (app.rs, `warnings_with`). `sounds`: `media.sound.Line.status` of the line that this map is heard through. The hour has to
+/// be one that was shown with `MapWants.is_noted` or `is_told` (`has_told`), else one line says that not everything is listed. Up to 1 ms.
+pub fn LiveMap.limitations(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> Vec<str> needs { sys.maths.C } { own.list_limits(for_windows(given, own.windows), source, sounds) }
+/// Whether the picture was made with all that the list of limitations needs, out of the hours as they are held now. Behind each step of `Held` the values of the picture belong to the hours of before: the picture is
+/// right, but nobody can ask them any more, and the next turn reads them again. A look.
+pub fn LiveMap.has_told(own: LiveMap, history: map.hour.History) -> bool { own.shown_options().report && own.is_read_of(history) }
+fn LiveMap.is_read_of(own: LiveMap, history: map.hour.History) -> bool { own.view_[0].slot.pair.shown.is_of(history) }
+/// `app map --report`: what is shown, what is still waited for, each layer, the province under the camera, the counters, all limitations. Up to 2 ms.
+///
+/// ```blood
+/// let told = live.report(given, source, .None).json(app.map().feedback(), live.clock_refused(), live.layers_refused(), { hour => app.agent.hour_json(hour) })
+/// ```
+pub fn LiveMap.report(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } { own.report_all(for_windows(given, own.windows), source, sounds) }
+/// What it takes on the card, and beside it: for the snapshot of a script. A sum.
+pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { (own.view_[0].bytes(), 0) }
+/// What stands on the keys that move whoever walks, in the layout of the keyboard: for the card that says how. When the layout is another one.
+pub fn LiveMap.name_keys(mut own: LiveMap, caps: map.input.steer.KeyCaps) { own.caps = caps.clone() }
+/// A text that somebody wants on the clipboard: the list of limitations. Taken once.
+pub fn LiveMap.take_copy(mut own: LiveMap) -> Option<str> { std.mem.replace(mut own.copied, .None) }
+/// Shows the list of limitations open or closed (Rust: `diagnostics_open`).
+pub fn LiveMap.open_limits(mut own: LiveMap, is_open: bool) { own.limits.is_open = is_open }

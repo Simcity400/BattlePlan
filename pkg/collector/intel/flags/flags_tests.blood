@@ -1,0 +1,45 @@
+namespace collector.intel.flags
+
+priv fn flag(kind: u8, id: u32, token: u32, value: i16) -> record.tables.domains.politics.ScriptFlagRow { record.tables.domains.politics.ScriptFlagRow { scope_kind: kind, scope_id: id, token, set_hour: 5, value, remaining_days: -1 } }
+
+/// One hour of the game, whose frame is staged.
+priv fn play(mut flags: Flags, hour: i32, made: collector.intel.MadeGame) -> collector.projection.Told<record.tables.domains.politics.ScriptFlagRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let at = collector.intel.made_at(hour, collector.timing.Marking.look())
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { flags.walk(at) }
+    let told = flags.tell(collector.projection.Stretch.from_hour(1, 10).at(.ScriptFlags, hour), false)
+    flags.sight.settle()
+    told
+}
+
+/// Some hours of the game, for the test of `collector.intel`, which opens the watches.
+fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let made = collector.intel.MadeGame.new()
+    let flags = Flags.new()
+    let (own, theirs, of_state) = (collector.intel.made_flags(0), collector.intel.made_flags(1), collector.intel.made_flags(2))
+    made.put_flags(own, [(7, 1)])
+    made.put_flags(theirs, [(7, 2), (8, 3)])
+    assert play(mut flags, 10, made) == .Whole([flag(0, 0, 7, 1), flag(1, 1, 7, 2), flag(1, 1, 8, 3)])
+    // Nobody says that the country's flags are others, so nobody looks.
+    made.put_flags(theirs, [(7, 9)])
+    assert play(mut flags, 11, made) == .Same { on: 10 }
+    // The manager is touched, and with it one that nobody knows.
+    MANAGERS.touch_also(theirs)
+    MANAGERS.touch_also(0xdead0)
+    assert play(mut flags, 12, made) == .Changed { on: 11, rows: [flag(1, 1, 7, 9)], gone: [record.rows.Row.key(flag(1, 1, 8, 3))], kept: [] }
+    // One that can't be read costs the table this hour, and the next is told whole.
+    made.put_64(of_state, 0)
+    MANAGERS.touch_also(of_state)
+    assert play(mut flags, 13, made) == .Unavailable("flag manager vtable mismatch")
+    made.put_flags(of_state, [])
+    assert play(mut flags, 14, made) == .Whole([flag(0, 0, 7, 1), flag(1, 1, 7, 9)])
+    // A manager was made: all owners are gone through, and who wasn't touched keeps what he had.
+    let character = collector.intel.MADE_CHARACTER + engine.equipment.Character.FLAGS.offset
+    made.put_flags(character, [(3, 4)])
+    made.put_flags(own, [(7, 100)])
+    MANAGERS.touch_also(character)
+    OWNERS.touch_also(0)
+    assert play(mut flags, 15, made) == .Changed { on: 14, rows: [flag(3, 44, 3, 4)], gone: [], kept: [] }
+    // Nobody vouches any more, so all are read, and told as they were read.
+    MANAGERS.touch_every()
+    assert play(mut flags, 16, made) == .Changed { on: 15, rows: [flag(0, 0, 7, 100), flag(1, 1, 7, 9), flag(3, 44, 3, 4)], gone: [], kept: [] }
+}

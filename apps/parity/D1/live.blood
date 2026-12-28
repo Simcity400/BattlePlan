@@ -1,0 +1,40 @@
+/// The design source read while the app runs, with one thing changed at a time.
+namespace parity_d1
+
+pub fn live_answers(cases: str, tokens: str, styles: str, mut out: str) needs { sys.maths.C, sys.maths.C64 } {
+    for line in cases.lines() {
+        let words = line.split("\t")
+        let file = if words[1] == "0" { tokens.clone() } else { styles.clone() }
+        let changed = "${file[..number(words[2])]}${words[4]}${file[number(words[3])..]}"
+        put_line(mut out, words, 5, if words[1] == "0" { live_answer(changed, styles, words[0] != "changed") } else { live_answer(tokens, changed, false) })
+    }
+}
+priv fn live_answer(tokens: str, styles: str, whole: bool) -> str needs { sys.maths.C, sys.maths.C64 } {
+    let read = try draw.style.Design.read(tokens, styles)
+    if read is .Err(error) { return "refused: ${error.why}" }
+    let .Ok(made) = read else { return "" }
+    let (design, stale) = move made
+    let out = "[${std.text.join(["\"$item\"" for item in stale], ", ")}] "
+    for i in 0..2 {
+        let look = draw.style.Tokens.resolved(design, design.built[i], draw.style.Scale.from_factor(1.25) ?? draw.style.Scale.ONE)
+        let text = ""
+        put_familystyles(mut text, look.styles(design))
+        put_shown(mut out, text, whole)
+        text = ""
+        put_tokens(mut text, look)
+        put_shown(mut out, text, whole)
+        text = ""
+        put_theme(mut text, design.built[i])
+        put_shown(mut out, text, whole)
+        put_shown(mut out, bits(look.motion.settle.progress(0.05f32)), whole)
+    }
+    let text = ""
+    put_vec_builtintheme(mut text, design.themes)
+    put_shown(mut out, text, whole)
+    out
+}
+/// A long text by its digest, which is the key of the text and was compared by itself.
+priv fn put_shown(mut out: str, text: str, whole: bool) {
+    if whole { out.push(text) } else { out.push("${bits64(std.f64.from_bits(draw.marks.Key.of(text.clone()).bits))}") }
+    out.push(" ")
+}

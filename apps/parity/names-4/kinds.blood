@@ -1,0 +1,135 @@
+/// `names-4.exe kinds GAME USER CACHE OUT RECORDING now|later|settle WORDS`: every name that a definition gives for the words of a file, one a line. `settle` ends the opening as the app does,
+/// `later` asks before the installed files are compared, `now` compares them first.
+namespace parity_names_and_gaps
+
+fn kinds(args: Vec<str>, stop: content.layers.Stop, mut lines: Vec<str>) needs { All, record.file.Reading } fails { content.Failure } {
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), program: "parity", compares_later: args[6] != "now" }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[5].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail failed("no records") }
+    let (records, memory) = (told_of.to_owned(), content.layers.Memory.new())
+    let from = now_ms()
+    let files = campaign.content.Files.open(own.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    std.sys.Stdio.eprintln("files ${now_ms() - from} ms")
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, [facts.kit.ContentPart.Texts].to_vec(), stop)?
+    std.sys.Stdio.eprintln("files and texts ${now_ms() - from} ms, compared ${files.is_compared()}, refused ${files.refusal() ?? "no"}")
+    while known.next() is .Some(part) { known.read(files, [part], stop)? }
+    std.sys.Stdio.eprintln("all parts after ${now_ms() - from} ms")
+    let mods = campaign.content.told_by(files, known, records).mods
+    std.sys.Stdio.eprintln("the page says of mods: ${mods ?? "nothing"}")
+    if args[6] == "settle" {
+        let began = now_ms()
+        let done = try settled(files, stop, began)
+        std.sys.Stdio.eprintln("settled after ${now_ms() - from} ms from the start: ${if done is .Err(failure) { failure.why.clone() } else { "nothing changed" }}")
+        return
+    }
+    let bytes = std.sys.Fs.read(args[7]) catch { _ => fail failed("no words") }
+    let text = std.text.from_utf8_lossy(bytes)
+    let (book, telling, kept) = (campaign.content.NameBook.new(), campaign.content.Telling.new(), record.hour.Kept.nothing())
+    defer telling.close()
+    let countries = campaign.content.Countries.read(mut known, files, mut book, own.recording, kept, own.lines[0], stop)?
+    let none = game.values.lexicon.Spellings.new()
+    // Events are read when somebody asks: ask for all, read them, and ask once more below.
+    provide { campaign.content.Recorded(known, countries, telling, own.recording, own.lines[0], false) } { for key in text.lines() { if key.contains(".") { let _ = facts.kit.Content.event(key) } } }
+    provide { campaign.content.Recorded(known, countries, telling, own.recording, own.lines[0], false) } {
+        let _ = facts.kit.Content.event_hidden("denmark_occupation_event.4")
+        let _ = facts.kit.Content.static_modifier("weather_rain_light", "air_accidents")
+    }
+    let lacked = known.surprises()
+    known.read_lacked(files, lacked, stop)?
+    provide { campaign.content.Recorded(known, countries, telling, own.recording, own.lines[0], false) } {
+        for rule in ["LAG_DAYS_FOR_PAUSE", "LAG_DAYS_FOR_LOWER_SPEED"] {
+            lines.push("rule|$rule|${match facts.kit.Content.define_fixed5("NGame", rule) { .Ok(n) => "$n", .Err(why) => "!$why" }}")
+        }
+        for name in ["forest", "mountain"] {
+            lines.push("terrain|$name|${match facts.kit.Content.terrain_dominance(name) { .Ok(.Some(n)) => "$n", .Ok(.None) => "-", .Err(why) => "!$why" }}")
+        }
+        for name in ["infrastructure", "industrial_complex"] {
+            lines.push("building|$name|${match facts.kit.Content.building(name) { .Ok(.Some(own)) => own.name_key.clone(), .Ok(.None) => "-", .Err(why) => "!$why" }}")
+        }
+        lines.push("hidden|denmark_occupation_event.4|${match facts.kit.Content.event_hidden("denmark_occupation_event.4") { .Ok(b) => "$b", .Err(why) => "!$why" }}")
+        lines.push("static|weather_rain_light|${match facts.kit.Content.static_modifier("weather_rain_light", "air_accidents") { .Ok(n) => "$n", .Err(why) => "!$why" }}")
+        let ask = facts.rules.RankQuery { equipment: "anti_air_equipment", dlc_mask: 0, modules: [] }
+        lines.push("design|${ask.equipment}|${match facts.kit.Content.equipment_rank(ask) { .Ok(.Some(rank)) => "${rank.depth}", .Ok(.None) => "-", .Err(why) => "!$why" }}")
+        for key in text.lines() {
+            if key.is_empty() { continue }
+            lines.push("text|$key|${if facts.kit.text_of(key) is .Known(own) { own.text().to_owned() } else { "!" }}")
+            line_of(mut lines, "idea", key, idea_key(key))
+            line_of(mut lines, "idea slot", key, idea_place(key))
+            line_of(mut lines, "idea text", key, facts.kit.Content.idea_description_key(key))
+            line_of(mut lines, "idea by country", key, match facts.kit.Content.idea_name(facts.rules.IdeaQuery { token: key.clone(), tag: "GER", slot: 1, cosmetic_tag: "GER", name_tag: "GER", original_or_own_tag: "GER", civil_war: .Some(false) }) { .Ok(.Some(.Key(own))) => .Ok(.Some(own.clone())), .Ok(.Some(.Generated(own))) => .Ok(.Some("made: $own")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "operation", key, operation_key(key))
+            line_of(mut lines, "project", key, project_key(key))
+            line_of(mut lines, "project field", key, match facts.kit.Content.special_project(key, .Some("GER")) { .Ok(.Some(own)) => own.specialization_key, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "focus", key, facts.kit.Content.focus(key))
+            line_of(mut lines, "focus details", key, focus_key(key))
+            line_of(mut lines, "focus days", key, match facts.kit.Content.focus_details(key, false, .Some("GER")) { .Ok(.Some(own)) => match own.days { .Ok(.Some(days)) => .Ok(.Some("$days")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) }, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "continuous focus", key, match facts.kit.Content.focus_details(key, true, .Some("GER")) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "decision", key, facts.kit.Content.decision_name_key(key, "GER", "GER", "fascism"))
+            line_of(mut lines, "decision category", key, match facts.kit.Content.decision(key) { .Ok(.Some(own)) => .Ok(.Some("${own.category} ${own.state_in_title} ${if own.cost is .Some(cost) { "$cost" } else { "-" }}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "ability", key, facts.kit.Content.ability_name_key(key))
+            line_of(mut lines, "trait", key, facts.kit.Content.leader_trait_name_key(key, "GER"))
+            line_of(mut lines, "doctrine", key, choice(facts.kit.Content.doctrine_grand(key)))
+            line_of(mut lines, "doctrine folder", key, choice(facts.kit.Content.doctrine_folder(key)))
+            for track in 0..4u64 { line_of(mut lines, "doctrine track $track", key, facts.kit.Content.doctrine_track_name_key(key, track)) }
+            match facts.kit.Content.doctrine_sub(key) {
+                .Ok(.Some(own)) => {
+                    line_of(mut lines, "subdoctrine", key, own.choice.name_key)
+                    match own.rewards { .Ok(rewards) => lines.push("reward|$key|${std.text.join(["${reward.token} ${reward.name_key} ${match reward.threshold { .Ok(units) => "$units", .Err(why) => why.clone() }}" for reward in rewards], ", ")}"), .Err(why) => lines.push("reward|$key|!$why") }
+                }
+                .Ok(.None) => {}
+                .Err(why) => lines.push("subdoctrine|$key|!$why")
+            }
+            line_of(mut lines, "advisor", key, match facts.kit.Content.advisor_character(key) { .Ok(.Some(role)) => .Ok(.Some(role.character.clone())), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "character", key, match facts.kit.Content.character_info(key) { .Ok(.Some(info)) => info.name_key.clone(), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "technology", key, match facts.kit.Content.technology_details(key, .None) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "technology folder", key, match facts.kit.Content.technology_details(key, .None) { .Ok(.Some(own)) => own.folder, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "equipment archetype", key, facts.kit.Content.archetype(key))
+            line_of(mut lines, "equipment category", key, facts.kit.Content.category(key))
+            line_of(mut lines, "battalion", key, match facts.kit.Content.sub_unit(key) { .Ok(.Some(own)) => .Ok(.Some("${own.group ?? "-"} ${std.text.join(["${need.0} ${need.1}" for need in own.requirements], ", ")}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            match facts.kit.Content.event(key) {
+                .Ok(.Some(own)) => {
+                    line_of(mut lines, "event title", key, own.title_key)
+                    line_of(mut lines, "event text", key, own.description_key)
+                    for option in own.option_keys { line_of(mut lines, "event option", key, option) }
+                }
+                .Ok(.None) => {}
+                .Err(why) => lines.push("event|$key|!$why")
+            }
+            line_of(mut lines, "balance", key, match facts.kit.Content.power_balance(key) { .Ok(.Some(own)) => .Ok(.Some("${own.left ?? "-"} ${own.right ?? "-"} ${std.text.join([range.id.clone() for range in own.ranges], " ")}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "war goal", key, match facts.kit.Content.war_goal_name_prefix(key) { .Ok(own) => .Ok(.Some(own.clone())), .Err(why) => if why.contains("withheld") { .Err(why.clone()) } else { .Ok(.None) } })
+            line_of(mut lines, "faction template", key, facts.kit.Content.faction_template(key, none))
+            line_of(mut lines, "faction goal", key, match facts.kit.Content.faction_goal(key, none) { .Ok(.Some(own)) => kept_key(own.name), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "faction goal term", key, match facts.kit.Content.faction_goal_details(key, none) { .Ok(.Some(own)) => .Ok(.Some("${own.term ?? "-"} ${own.term_name ?? "-"}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "faction upgrade", key, match facts.kit.Content.faction_upgrade_name_key(key) { .Ok(own) => .Ok(own.clone()), .Err(why) => if why.contains("withheld") { .Err(why.clone()) } else { .Ok(.None) } })
+            line_of(mut lines, "faction upgrade group", key, match facts.kit.Content.faction_upgrade_group_name_key(key) { .Ok(own) => .Ok(own.clone()), .Err(why) => if why.contains("withheld") { .Err(why.clone()) } else { .Ok(.None) } })
+            for number in 1..4i32 { for ordered in [true, false] { line_of(mut lines, "division list $number $ordered", key, match facts.kit.Content.division_name_group(std.bytes.of_str(key), number, ordered) { .Ok(own) => .Ok(.Some(own.clone())), .Err(why) => if why.contains("withheld") { .Err(why.clone()) } else { .Ok(.None) } }) } }
+            let group = facts.kit.Content.unit_group(key)
+            if group.missing is .Some(why) { if why.contains("withheld") { lines.push("battalion group|$key|!$why") } } else { lines.push("battalion group|$key|${group.label}") }
+            line_of(mut lines, "idea group", key, facts.kit.Content.idea_category(key))
+            line_of(mut lines, "ideology", key, match facts.kit.Content.ideology(key) { .Ok(.Some(own)) => .Ok(.Some(own.name_key.clone())), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+        }
+        match facts.kit.Content.agency_upgrades() { .Ok(branches) => for branch in branches { for upgrade in branch.upgrades {
+            line_of(mut lines, "agency", upgrade.key, kept_key(upgrade.name_key))
+            line_of(mut lines, "agency levels", upgrade.key, match upgrade.levels { .Ok(levels) => .Ok(.Some("$levels")), .Err(why) => .Err(why.clone()) })
+        } }, .Err(why) => lines.push("agency||!$why") }
+        for number in 0..1200u64 {
+            let at = number.to_u32()
+            line_of(mut lines, "state", "$at", match facts.kit.Content.state(at) { .Ok(.Some(.Ok(key))) => .Ok(.Some(key.clone())), .Ok(.Some(.Err(why))) => .Err(why.clone()), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "area", "$at", area_key(at))
+            if facts.kit.Content.sub_units_moved() is .Some(why) { if number == 0 { lines.push("unit|0|!$why") } } else { line_of(mut lines, "unit", "$at", facts.kit.Content.sub_unit_name(at)) }
+            line_of(mut lines, "leader trait", "$at", match facts.kit.Content.leader_trait(at) { .Ok(.Some(own)) => .Ok(.Some(own.token.clone())), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+        }
+    }
+    let layers = files.layers() catch { refused => fail failed(refused.why) }
+    let doubts = layers.name_doubts()
+    for (name, reason) in doubts.catalogue(["common", "events", "map", "history/states"]).keys() { lines.push("withheld|$name|!$reason") }
+    let read: Result<(), content.Failure> = known.lend({ lent => try told_by_readers(layers, lent, text, mut lines) })
+    if read is .Err(failure) { std.sys.Stdio.eprintln("the readers of the map: ${failure.why}") }
+    std.sys.Stdio.eprintln("${lines.len()} lines")
+}

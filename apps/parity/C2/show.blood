@@ -1,0 +1,194 @@
+/// Our values in the words of `oracle.rs`.
+namespace parity_c2
+
+fn hex(bytes: [u8]) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(2 * bytes.len())
+    for byte in bytes {
+        out.push_byte(digits[(byte >> 4).to_u64()])
+        out.push_byte(digits[(byte & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn sha(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    hex(digest[..8])
+}
+fn one_line(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") }
+fn short(text: str) -> str {
+    let text = one_line(text)
+    if text.len() <= 400 { return text }
+    let end: u64 = 300
+    while !text.is_char_boundary(end) { end -= 1 }
+    "${text[..end]}.. ${text.len()} ${sha(text)}"
+}
+fn yes(flag: bool) -> str { if flag { "true" } else { "false" } }
+fn quoted(text: str) -> str {
+    let out = ""
+    content.push_quoted(mut out, text)
+    out
+}
+fn maybe(text: Option<str>) -> str { if text is .Some(text) { text.clone() } else { "-" } }
+fn some_quoted(text: Option<str>) -> str { if text is .Some(text) { "Some(${quoted(text)})" } else { "None" } }
+fn some_number(value: Option<u64>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+fn listed(texts: [str]) -> str {
+    let out = "["
+    for at in 0..texts.len() {
+        if at > 0 { out.push(", ") }
+        out.push(quoted(texts[at]))
+    }
+    out.push("]")
+    out
+}
+fn some_bytes(bytes: Option<Vec<u8>>) -> str {
+    let .Some(bytes) = bytes else { return "None" }
+    let out = "Some(["
+    for at in 0..bytes.len() {
+        if at > 0 { out.push(", ") }
+        out.push("${bytes[at]}")
+    }
+    out.push("])")
+    out
+}
+
+fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) { for item in items { push_item(mut out, item) } }
+fn push_item(mut out: std.bytes.Bytes, item: content.parser.Item) {
+    out.push_str("(")
+    if item.key is .Some(key) {
+        out.push_str(if item.key_quoted { "q" } else { "k" })
+        out.push_bytes(key)
+    } else {
+        out.push_str("-")
+    }
+    out.push_str(match item.operator { .Equals => "=", .Less => "<", .Greater => ">" })
+    out.push_str(match item.kind { .Bare => "a", .Quoted => "b", .Equals => "c", .Less => "d", .Greater => "e", .Open => "f", .Close => "g", .Other => "h", .End => "i", .Comment => "j", .Code => "k" })
+    match item.value {
+        .Scalar(text) => {
+            out.push_str(" ")
+            out.push_bytes(text)
+        }
+        .Block(items) => {
+            out.push_str("{")
+            push_items(mut out, items)
+            out.push_str("}")
+        }
+        .Tagged { tag, items } => {
+            out.push_str("#")
+            out.push_bytes(tag)
+            push_items(mut out, items)
+        }
+    }
+    out.push_str(")")
+}
+fn show_items(items: [content.parser.Item]) -> str {
+    let out = std.bytes.Bytes.new()
+    push_items(mut out, items)
+    let bytes = out.view_of()
+    "${items.len()} ${bytes.len()} ${sha(bytes)} ${one_line(std.text.from_utf8_lossy(bytes[..std.num.min(bytes.len(), 120)]))}"
+}
+fn kind_name(kind: content.parser.DiagnosticKind) -> str {
+    match kind { .ParseFailure => "ParseFailure", .Misread => "Misread", .Unsettled => "Unsettled", .Unsupported => "Unsupported", .Refused => "Refused", .Ambiguous => "Ambiguous", .Fallback => "Fallback", .Logged => "Logged", .Warning => "Warning" }
+}
+fn show_notes(notes: [content.script.native.Misread]) -> str {
+    let all: Vec<str> = []
+    for note in notes { all.push("${kind_name(note.kind)} ${note.text()}") }
+    "${notes.len()} ${short(std.text.join(all, "; "))}"
+}
+fn show_read(read: content.script.native.Read) -> str {
+    let spans: Vec<str> = []
+    for span in read.item_spans { spans.push("${span.0}-${span.1}") }
+    let own: Vec<str> = []
+    for at in 0..read.item_misreads.len() { if read.item_misreads[at].len() > 0 { own.push("$at:${read.item_misreads[at].len()}") } }
+    let cause = if read.unsettled is .Some(cause) { one_line(cause.text()) } else { "-" }
+    "${show_items(read.items)} | ${short(std.text.join(spans, " "))} | ${yes(read.has_variables)} | ${show_notes(read.misreads)} | ${short(std.text.join(own, " "))} | ${show_notes(read.unattributed_misreads)} | $cause"
+}
+fn token_kind(kind: content.parser.Kind) -> str {
+    match kind { .Bare => "Bare", .Quoted => "Quoted", .Equals => "Equals", .Less => "Less", .Greater => "Greater", .Open => "Open", .Close => "Close", .Other => "Other", .End => "End", .Comment => "Comment", .Code => "Code" }
+}
+fn show_tokens(lexed: content.script.native.Lexed) -> str {
+    let out = std.bytes.Bytes.new()
+    for token in lexed.tokens {
+        out.push_str("${token_kind(token.kind)} ${token.line} ${yes(token.quoted)} ${token.byte_end} ")
+        out.push_bytes(token.text)
+        out.push_str("\n")
+    }
+    "${lexed.tokens.len()} ${sha(out.view_of())}"
+}
+
+fn bit(flag: bool) -> str { if flag { "1" } else { "0" } }
+fn inner(v: Option<Box<content.script.scoped_variable.ScopedVariable>>) -> str { if v is .Some(v) { "[${show_variable(v.view())}]" } else { "-" } }
+fn show_variable(v: content.script.scoped_variable.ScopedVariable) -> str {
+    let chain: Vec<str> = []
+    for link in v.chain { chain.push(match link { .From => "From", .Root => "Root", .Prev => "Prev", .This => "This" }) }
+    let flags = "${bit(v.random)}${bit(v.ai_random)}${bit(v.global)}${bit(v.temp)}"
+    let target = if v.event_target is .Some(kind) { match kind { .Global => "Global", .Scoped => "Scoped" } } else { "-" }
+    let literal = if v.literal is .Some(value) { "$value" } else { "-" }
+    let state = if v.state is .Some(value) { "$value" } else { "-" }
+    let head = "${yes(v.parsed)} $literal t=${maybe(v.token)} u=${maybe(v.unset)} m=${maybe(v.mtth)} o=${maybe(v.mio)} s=${maybe(v.special_project)}"
+    let names = "$flags e=$target ${maybe(v.event_target_name)} c=${maybe(v.country)} st=$state p=${inner(v.prefix)} ch=${std.text.join(chain, ",")} n=${std.text.from_utf8_lossy(v.name)}"
+    "$head $names d=${inner(v.default)} at=${inner(v.target)} ${yes(v.num)} i=${inner(v.index)} ${yes(v.invalid_syntax)}"
+}
+
+fn show_formatted(v: content.script.localization_binding.FormattedLocalization) -> str {
+    match v { .Key(key) => "key ${hex(key)}", .Formatter { formatter, token } => "formatter ${hex(formatter)} ${hex(token)}", .Token(token) => "token ${hex(token)}" }
+}
+fn show_bound(bound: content.script.localization_binding.BoundLocalization) -> str {
+    let out = ""
+    for node in bound.nodes {
+        let arguments: Vec<str> = []
+        for argument in node.arguments {
+            let value = match argument.value { .Localization(text) => show_formatted(text), .Node(at) => "#$at" }
+            arguments.push("${hex(argument.name)}=$value")
+        }
+        out.push("(${show_formatted(node.key)} ${std.text.join(arguments, " ")})")
+    }
+    out
+}
+fn show_modifiers(m: content.script.modifiers.Modifiers) -> str {
+    let values: Vec<str> = []
+    for v in m.values { values.push("${v.key}/${v.name}/${v.text}/${v.value}") }
+    let children = ""
+    for child in m.children { children.push(show_modifiers(child)) }
+    let hidden = listed(m.hidden.to_vec_cloned())
+    let cause: Option<str> = if m.unheld.cause() is .Some(cause) { .Some("$cause") } else { .None }
+    "[${std.text.join(values, " ")} hidden {${hidden[1..hidden.len() - 1]}} tips ${listed(m.tooltips())} listed ${m.listed().len()} unheld ${some_quoted(cause)} children $children]"
+}
+fn ok_bool(answer: Result<bool, content.Refused>) -> str { match answer { .Ok(value) => "Ok(${yes(value)})", .Err(refused) => "Err(${quoted(refused.why)})" } }
+fn ok_number(answer: Result<Option<u64>, content.Refused>) -> str { match answer { .Ok(value) => "Ok(${some_number(value)})", .Err(refused) => "Err(${quoted(refused.why)})" } }
+fn ok_token(answer: Result<Option<u32>, content.Refused>) -> str {
+    match answer { .Ok(value) => if value is .Some(value) { "Ok(Some($value))" } else { "Ok(None)" }, .Err(refused) => "Err(${quoted(refused.why)})" }
+}
+fn said_items(answer: Result<Vec<content.parser.Item>, content.Refused>) -> str { match answer { .Ok(items) => show_items(items), .Err(refused) => "!${refused.why}" } }
+fn said_bool(answer: Result<bool, content.Refused>) -> str { match answer { .Ok(value) => yes(value), .Err(refused) => "!${refused.why}" } }
+fn show_unit(unit: content.script.sub_units.SubUnit) -> str { match unit { .Index(at) => "Index($at)", .Unknown => "Unknown", .Uncertain(why) => "Uncertain(${quoted(why)})" } }
+
+fn show_units(units: content.script.sub_units.SubUnits) -> str {
+    let out = ""
+    for name in units.registered() {
+        let text = std.text.from_utf8_lossy(name)
+        let group = match (try units.group(name)) { .Ok(group) => "Ok(${some_quoted(group)})", .Err(refused) => "Err(${quoted(refused.why)})" }
+        let category = match (try units.category(name)) { .Ok(mask) => "Ok($mask)", .Err(refused) => "Err(${quoted(refused.why)})" }
+        out.push("$text ${show_unit(units.get(text))} ${ok_bool(try units.artillery(name))} ${ok_bool(try units.special_forces(name))} ${ok_bool(try units.support(name))} $group $category ${ok_bool(try units.naval(name))}")
+        let wing = match (try units.air_wing(name)) { .Ok(wing) => "[${wing.sizes[0]}, ${wing.sizes[1]}, ${wing.sizes[2]}, ${wing.sizes[3]}] ${some_bytes(wing.first_requirement)}", .Err(refused) => "!${refused.why}" }
+        let own = match (try units.token_name(content.parser.Token.c_str(name))) { .Ok(name) => "Ok(${quoted(name)})", .Err(refused) => "Err(${quoted(refused.why)})" }
+        out.push(" $wing $own\n")
+    }
+    out.push("order ${hexes(units.in_content_order())}\n")
+    let categories = units.categories().to_vec_cloned()
+    out.push("categories ${hexes(categories)}\n")
+    for name in categories {
+        let spelling = match (try units.category_name(.Name(name.clone()))) { .Ok(name) => "Ok(${some_quoted(name)})", .Err(refused) => "Err(${quoted(refused.why)})" }
+        out.push("$spelling ")
+    }
+    out.push("\nmodifiers ${hexes(units.modifiers().to_vec_cloned())}\n")
+    let gap: Option<str> = if units.gap() is .Some(why) { .Some("$why") } else { .None }
+    let third = if units.name(3) is .Some(name) { match name { .Ok(name) => "Some(Ok(${quoted(name)}))", .Err(why) => "Some(Err(${quoted(why)}))" } } else { "None" }
+    out.push("gap ${some_quoted(gap)} ${show_unit(units.get("none"))} $third ${ok_bool(try units.support("none"))}\n")
+    for warning in units.warnings() { out.push("$warning\n") }
+    out
+}
+fn hexes(names: Vec<Vec<u8>>) -> str {
+    let all: Vec<str> = []
+    for name in names { all.push(hex(name)) }
+    std.text.join(all, " ")
+}

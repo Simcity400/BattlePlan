@@ -1,0 +1,114 @@
+/// What a user waits for when a page with one of these datasets is opened for the first time: the findings of all runs, what every line
+/// takes from run to run, and the answer at the last hour. The Rust side is `reference logs --cost on`.
+namespace parity_f2
+
+priv const OPENED: [facts.all.Dataset; 4] = [facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }, facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions, facts.all.Dataset.Feed]
+
+/// Those whose findings are dear.
+const SLOW: [facts.all.Dataset; 12] = [
+    facts.all.Dataset.FeedMoments, facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }, facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions, facts.all.Dataset.LandBattlesLog
+    facts.all.Dataset.LandBattleDetails, facts.all.Dataset.Naval(.BattlesLog), facts.all.Dataset.Projects, facts.all.Dataset.MarketLedger, facts.all.Dataset.ConstructionLog, facts.all.Dataset.LeaderCommands
+    facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+]
+
+/// The same for one dataset, each round as after a start of the app: nothing of the round before is at hand.
+fn start_cost(path: str, rounds: u32, image: str, name: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    let .Some(dataset) = facts.all.every_dataset().find({ own => own.descriptor().name == name }) else { fail Failed { message: "$name is no dataset" } }
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        for _ in 0..rounds {
+            let findings = campaign.open.SessionFindings.nothing()
+            defer findings.close()
+            say("$name:${opened_in(path, dataset, findings)?} ms elapsed/of processor time")?
+        }
+    }
+}
+
+/// The processor time of all threads together, and the memory above what the content's answers take.
+fn open_cost(path: str, rounds: u32, image: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        for dataset in OPENED {
+            let told: str = ""
+            let before = sys.process.memory()
+            for _ in 0..rounds {
+                let began = sys.process.process_ns()
+                ask_last(path, dataset)?
+                told.push(" ${(sys.process.process_ns() - began) / 1_000_000}")
+            }
+            say("${dataset.descriptor().name}:$told ms of processor time; ${sys.process.memory().peak_private.saturating_sub(before.private) / 1_000_000} MB at most so far")?
+        }
+    }
+}
+priv fn ask_last(path: str, dataset: facts.all.Dataset) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(path, [dataset], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let line = opened.lines.len() - 1
+    let hour = opened.lines[line].through()
+    let given = facts.all.Answers.nothing()
+    let is_log = dataset.descriptor().shape == .Log
+    let questions = if is_log { facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256 } }] } } else { facts.all.Questions.of([dataset]) }
+    opened.answers(line, hour, questions, mut given) catch { why => fail Failed { message: why.text() } }
+}
+
+/// What somebody waits for who opens a recording without findings: the first time, and again in the same session, when `SessionFindings` has them.
+/// Elapsed and processor time of the opening, whatever has to be made before the dataset can be asked, and the answer at the last hour; behind the plus the
+/// processor time of what is made afterwards: the rest of a log of which only the newest rows were shown, and the columns that make a drag quick. The Rust side is `reference logs --cost`: its
+/// first round with an empty cache folder is the first time, one with a filled folder the second. `only`: the name of one dataset, or nothing for all.
+fn session_cost(path: str, rounds: u32, image: str, only: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        for dataset in SLOW {
+            if !only.is_empty() && dataset.descriptor().name != only { continue }
+            let (first, again): (str, str) = ("", "")
+            for _ in 0..rounds {
+                let findings = campaign.open.SessionFindings.nothing()
+                defer findings.close()
+                first.push(opened_in(path, dataset, findings)?)
+                again.push(opened_in(path, dataset, findings)?)
+            }
+            say("${dataset.descriptor().name}: first$first; again$again (ms elapsed/of processor time)")?
+        }
+    }
+}
+/// Up to the answer, as somebody waits for it. What the page needs after that, such as the columns that a playback goes through, is not in it.
+priv fn opened_in(path: str, dataset: facts.all.Dataset, findings: campaign.open.SessionFindings) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let (began, worked) = (std.sys.Clock.now(), sys.process.process_ns())
+    let never = record.write.Stop.new()
+    let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let _ = findings.give(mut opened)
+    opened.want([dataset], [])
+    let missing = opened.missing()
+    while opened.readiness(dataset) != .Ready {
+        let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+        let .Some(piece) = move made else { break }
+        let _ = opened.take(move piece)
+    }
+    if opened.readiness(dataset) != .Ready { fail Failed { message: "${dataset.descriptor().name} was not made" } }
+    let line = (opened.main_line() ?? campaign.open.LineIndex { index: 0 }).index
+    let given = facts.all.Answers.nothing()
+    let ask = facts.kit.PageAsk { limit: 40 }
+    if dataset is .FeedMoments { ask.moments = .Some(facts.politics.FeedKinds.usual().bits) }
+    let is_log = dataset.descriptor().shape == .Log
+    let questions = if is_log { facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] } } else { facts.all.Questions.of([dataset]) }
+    opened.answers(line, opened.lines[line].through(), questions, mut given) catch { why => fail Failed { message: why.text() } }
+    if is_log {
+        let places: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+        let _ = opened.page_names(line, mut given, 0, places) catch { why => fail Failed { message: why.text() } }
+    }
+    let (elapsed, asked) = (std.sys.Clock.now() - began, sys.process.process_ns())
+    loop {
+        let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+        let .Some(piece) = move made else { break }
+        let _ = opened.take(move piece)
+    }
+    let told = " ${elapsed / 1_000_000}/${(asked - worked) / 1_000_000}+${(sys.process.process_ns() - asked) / 1_000_000}"
+    findings.keep(mut opened, .None)
+    told
+}

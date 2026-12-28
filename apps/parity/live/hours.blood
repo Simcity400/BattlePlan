@@ -1,0 +1,182 @@
+/// The hours that an open map holds across the saves of a recording that is being written: the steps of the app's rounds (`read_newer` and `StillHours.go_on` in app/turn/still.blood) without a
+/// picture.
+namespace parity_live
+
+linear struct MapKept { hand: campaign.open.Hand, held: map.view.Held, wanted: map.hour.Wanted, at: record.file.RunHour, went_on: u64 = 0, is_slow: bool = false, began_anew: u64 = 0, spent: i64 = 0, longest: i64 = 0 }
+fn MapKept.close(move own: MapKept) needs { std.sys.Fs } {
+    let MapKept { hand, .. } = move own
+    hand.close()
+}
+priv const CUTOFFS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32, bases: 900.0f32, map_objects: 1100.0f32
+    sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32, names: 260.0f32, snow_grade: 700.0f32
+    // As in the app: they are worked out of the columns, and most of the time of a load goes into them.
+    looks: .Some(record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 })
+}
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+priv fn at_hour(own: campaign.open.Campaign, is_last: bool) -> map.hour.Moment fails { publish.Failed } {
+    let .Some(campaign.open.LineIndex { index }) = own.main_line() else { fail failed("no history") }
+    let line: view record.hour.Line = own.lines[index]
+    map.hour.Moment.of(line, if is_last { line.through() } else { line.stretches[0].first }) catch { _ => fail failed("no hour for the map") }
+}
+/// As a load begins: the last hour first, everything else step by step.
+fn MapKept.open(own: campaign.open.Campaign) -> MapKept needs { publish.Outside } fails { publish.Failed } {
+    let out = MapKept.begun(own)?
+    out.read_rest()
+    out
+}
+/// The same with one step behind each look, so that the recorder comes in between, as it does while a long campaign is loaded.
+fn MapKept.open_slowly(own: campaign.open.Campaign) -> MapKept needs { publish.Outside } fails { publish.Failed } {
+    let out = MapKept.begun(own)?
+    out.is_slow = true
+    out
+}
+priv fn MapKept.begun(own: campaign.open.Campaign) -> MapKept needs { publish.Outside } fails { publish.Failed } {
+    let moment = at_hour(own, true)?
+    let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
+    let wanted = map.layers.run.LayerSet.of(options, camera, CUTOFFS).wanted(.Every)
+    let (held, _) = map.view.Held.at_first(hand.recording, options, camera, CUTOFFS, moment)
+    MapKept { hand: move hand, held, wanted, at: moment.at }
+}
+priv fn MapKept.read_on(mut own: MapKept) needs { publish.Outside } {
+    if !own.is_slow { return own.read_rest() }
+    if own.held.next() is .Some(step) { let _ = own.held.take(own.held.read(own.hand.recording, step)) }
+}
+/// To its end, or until the file is another one by now.
+fn MapKept.read_rest(mut own: MapKept) needs { publish.Outside } {
+    while own.held.next() is .Some(step) {
+        let news = own.held.read(own.hand.recording, step)
+        let is_unread = news.is_nothing()
+        let _ = own.held.take(news)
+        if is_unread { return }
+    }
+}
+/// Goes on to the state that the campaign has. False: the file could not be read to its end at it just then, and the map keeps what it has.
+fn MapKept.go_on(mut own: MapKept, to: campaign.open.Campaign) -> bool needs { publish.Outside } fails { publish.Failed } {
+    if own.hand.recording.container.revision() == to.recording.container.revision() || !(own.held.can_follow() || own.held.is_stuck()) {
+        own.read_on()
+        return true
+    }
+    let began = std.sys.Clock.now()
+    match move (try campaign.open.Hand.open(to.known(), record.write.Stop.new())) {
+        .Err(_) => return false
+        .Ok(hand) => {
+            let is_taken = false
+            if own.held.can_follow() {
+                let news = own.held.read(hand.recording, .Runs)
+                if news.is_nothing() {
+                    hand.close()
+                    return false
+                }
+                is_taken = own.held.take(news) is .Some(_)
+            } else {
+                let newer: Option<map.view.Held> = .None
+                if (try at_hour(to, true)) is .Ok(last) { newer = own.held.anew(hand.recording, last, { _ => true }) }
+                if move newer is .Some(one) {
+                    let _ = own.held.give_way(one)
+                    is_taken = true
+                }
+                if !is_taken {
+                    hand.close()
+                    return false
+                }
+                own.began_anew += 1
+            }
+            let left = std.mem.replace(mut own.hand, move hand)
+            left.close()
+            if !is_taken { fail failed("the hours of a newer state were not taken in") }
+        }
+    }
+    let took = (std.sys.Clock.now() - began).to_i64()
+    own.went_on += 1
+    if (try at_hour(to, true)) is .Ok(last) { own.at = last.at }
+    own.spent += took
+    own.longest = std.num.max(own.longest, took)
+    own.read_on()
+    own.follow_past(to)
+    let told = own.held.history.unheld.len()
+    if told > 0 { fail failed("the map gave up $told tables of a sound file: ${own.held.told()[0]}") }
+    true
+}
+/// What the hours before tell of battles, for every hour of the history, as somebody would ask who plays through all of it. The next save goes on with it.
+priv fn MapKept.follow_past(mut own: MapKept, to: campaign.open.Campaign) needs { publish.Outside } {
+    let .Some(campaign.open.LineIndex { index }) = to.main_line() else { return }
+    for stretch in to.lines[index].stretches {
+        let hour = stretch.first
+        while hour <= stretch.last {
+            let ask = map.view.PastAsk { countries: [], at: .Some(record.file.RunHour { run: stretch.run, hour }) }
+            if own.held.lacks_past(own.hand.recording, ask) { let _ = own.held.take(own.held.read_past(own.hand.recording, ask, std.u64.MAX)) } else { hour += 24 }
+        }
+    }
+}
+/// Every hour of the history against the file, and what the map remembers of many hours against a map that is opened now.
+fn MapKept.check_all(own: MapKept, to: campaign.open.Campaign) -> str needs { publish.Outside } fails { publish.Failed } {
+    let cells = own.check(to)?
+    let .Some(campaign.open.LineIndex { index }) = to.main_line() else { fail failed("no history") }
+    let line: view record.hour.Line = to.lines[index]
+    let hours: u64 = 0
+    let pair = map.hour.Pair.of(own.held.history, own.wanted)
+    let chosen = pair.shown.choose(own.wanted)
+    for stretch in line.stretches {
+        for hour in stretch.first..=stretch.last {
+            let moment = map.hour.Moment.of(line, hour) catch { _ => continue }
+            hours += 1
+            if !pair.go_held(own.hand.recording, own.held.history, moment, chosen) { fail failed("the map does not hold hour $hour") }
+            map.hour.show(own.hand.recording, own.held.history, own.held.near, moment, chosen, mut pair.shown)
+            let differs = pair.shown.differences(own.held.history, own.hand.recording, chosen, mut cells)
+            if !differs.is_empty() { fail failed("the map differs from the file at hour $hour: ${differs[0]}") }
+        }
+    }
+    let fresh = MapKept.open(to)?
+    fresh.follow_past(to)
+    let (known, other) = own.held.past.marks.told_otherwise(fresh.held.past.marks)
+    fresh.close()
+    if other > 0 { fail failed("the map remembers $other of $known hours of battles otherwise than one that is opened now") }
+    "$hours hours, $cells cells as in the file; $known hours of battles as in a map that is opened now"
+}
+/// Every column that the map reads at the first and the last hour, held against the file, and whether both come out of the memory alone.
+fn MapKept.check(own: MapKept, to: campaign.open.Campaign) -> u64 needs { publish.Outside } fails { publish.Failed } {
+    if own.hand.recording.container.revision() != to.recording.container.revision() { fail failed("the map is of another state than its campaign") }
+    let cells: u64 = 0
+    for is_last in [true, false] {
+        let moment = at_hour(to, is_last)?
+        let pair = map.hour.Pair.of(own.held.history, own.wanted)
+        let chosen = pair.shown.choose(own.wanted)
+        if !pair.go_held(own.hand.recording, own.held.history, moment, chosen) { fail failed("the map does not hold hour ${moment.at.hour}") }
+        map.hour.show(own.hand.recording, own.held.history, own.held.near, moment, chosen, mut pair.shown)
+        let differs = pair.shown.differences(own.held.history, own.hand.recording, chosen, mut cells)
+        if !differs.is_empty() { fail failed("the map differs from the file at hour ${moment.at.hour}: ${differs[0]}") }
+    }
+    let told = own.held.told()
+    if !told.is_empty() { fail failed("the map gave up: ${told[0]}") }
+    if cells == 0 { fail failed("the map read nothing") }
+    cells
+}
+fn MapKept.told(own: MapKept) -> str { "${own.went_on} times on to a newer state (${own.began_anew} begun anew), ${if own.went_on == 0 { 0i64 } else { own.spent / own.went_on.to_i64() / 1000 }} us each, the longest ${own.longest / 1000} us" }
+
+/// What a window, a card and a counter read of an hour, beside what the map holds.
+priv const SEEN_BY_WINDOWS: [record.derive.Reads; 3] = [record.derive.Reads { table: .LandCombats, columns: "province" }, record.derive.Reads { table: .Divisions, columns: "province" }, record.derive.Reads { table: .States, columns: "" }]
+/// Reads the last hour that the map has, or one so many hours before it, as a window over the map does: through the map's hand, and as an answer only when the file has left nothing open (`map.input.MapJob.run`). None: it is
+/// no answer.
+fn MapKept.window(own: MapKept, back: i32) -> Option<str> needs { publish.Outside } {
+    let since = own.hand.recording.container.asked()
+    let at = record.file.RunHour { hour: own.at.hour - back, ..own.at }
+    let (frame, _) = record.derive.read_frame(own.hand.recording, record.hour.Kept.nothing(), SEEN_BY_WINDOWS, at)
+    let says: str = ""
+    for wanted in SEEN_BY_WINDOWS { says.push(match (try frame.check_complete(wanted.table)) { .Ok(_) => "whole ", .Err(refused) => "${refused.why} " }) }
+    if (try own.hand.recording.container.answered(since)).is_ok() { .Some(says) } else { .None }
+}
+/// Whether the run of the map's last hour begins so many hours before it, or earlier.
+fn MapKept.has_hour(own: MapKept, back: i32) -> bool { if own.hand.recording.run(own.at.run) is .Some(run) { run.directory.first <= own.at.hour - back } else { false } }
+/// How much of the file the recorder may still lay out anew.
+fn MapKept.told_of_moves(own: MapKept) -> str needs { publish.Outside } {
+    let unpacker = own.hand.recording.container.unpacker()
+    defer unpacker.close()
+    let (length, from) = (own.hand.recording.container.length, own.hand.recording.container.moves_from(mut unpacker))
+    "${(length - std.num.min(from, length)) / 1_048_576} of ${length / 1_048_576} MB may still move"
+}

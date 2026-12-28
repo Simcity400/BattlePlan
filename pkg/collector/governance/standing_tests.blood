@@ -1,0 +1,110 @@
+/// Rows that stand by kept pictures, against a reader that goes every hour through a made-up game of numbers.
+namespace collector.governance
+
+priv const GAME: u64 = 0x1000
+priv const OWN: u64 = 0x2000
+priv const COUNT: u64 = 9
+priv struct Numbers { bytes: Vec<u8> }
+priv fn Numbers.put(mut numbers: Numbers, address: u64, value: u64) { numbers.bytes.put_u64_le(address - GAME, value) }
+priv fn Numbers.image(numbers: Numbers) -> engine.memory.Image { engine.memory.Image.at(GAME, numbers.bytes.clone()) }
+priv fn place_of(slot: u64) -> u64 { OWN + slot * 0x40 }
+/// Slot 0 belongs to nobody, and 4 to the country of slot 3.
+priv fn census_of(count: u64) -> Census {
+    let slots: Vec<Option<engine.memory.Country>> = [.None]
+    for slot in 1..count { slots.push(.Some(engine.memory.Country { pointer: place_of(slot), canonical_slot: if slot == 4 { 3u32 } else { slot.to_u32() }, id: slot.to_u32() })) }
+    Census { game: GAME, lists: .Some(engine.memory.CountryLists { slots: count.to_u32(), arrays: [engine.memory.List {}; 2] }), slots: move slots, reserved: .None }
+}
+/// A number, and one at the place that it names.
+priv fn read_two(address: u64) -> (u64, u64) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(first) = engine.memory.read<u64>(address) else { fail engine.memory.Refused { why: "first" } }
+    let .Some(second) = engine.memory.read<u64>(first) else { fail engine.memory.Refused { why: "second" } }
+    (first, second)
+}
+priv fn noted_two(address: u64, mut log: collector.raw.Log) -> Result<(u64, u64), engine.memory.Refused> needs { engine.memory.Memory } {
+    provide { engine.memory.Memory.Noting() } {
+        let read = try read_two(address)
+        log.add(collector.raw.Noted.taken())
+        if read is .Err(_) { log.fail_tables(1) }
+        read
+    }
+}
+
+test "rows by kept pictures are those of a walk through the game, and only what is another one is read" {
+    let numbers = Numbers { bytes: Vec.zeroed_u8(0x4000) }
+    for slot in 0u64..12 { numbers.put(place_of(slot), 0x4000 + slot * 8) }
+    let grounds = Grounds { census: census_of(COUNT), number: 1 }
+    let each: EachCountry<Result<(u64, u64), engine.memory.Refused>> = EachCountry.new("Each")
+    let whole: Whole<Result<(u64, u64), engine.memory.Refused>> = Whole.new("Whole")
+    let seed: u64 = 11
+    let quiet: u64 = 0
+    for hour in 0u64..300 {
+        let touched: Vec<u64> = []
+        for _ in 0..hour % 3 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let slot = (seed >> 33) % 12
+            if seed >> 40 & 1 == 0 { numbers.put(0x4000 + slot * 8, seed >> 20) } else { numbers.put(place_of(slot), 0x4000 + (seed >> 45) % 12 * 8) }
+            touched.push(slot)
+        }
+        // From 100 to 102 one can't be read.
+        if hour == 100 { numbers.put(place_of(2), 0x10) }
+        if hour == 103 { numbers.put(place_of(2), 0x4010) }
+        // Another country is there, and later on a frame is lost.
+        let is_other = hour == 150
+        if is_other {
+            grounds.census = census_of(COUNT + 1)
+            grounds.number = 2
+        }
+        let is_lost = hour == 200
+        // In 251 one country alone is asked for, so the others are gone and the one still stands. Nothing changes in 252.
+        let was_left_out = hour == 252
+        provide { engine.memory.Memory.Recorded(numbers.image()) } {
+            if is_lost {
+                each.forget()
+                whole.forget()
+            }
+            each.each_picture() { mut picture => picture.compare_by_reading() }
+            whole.each_picture() { mut picture => picture.compare_by_reading() }
+            if hour == 251 {
+                each.each_picture() { mut picture =>
+                    let _ = picture.piece(1) { mut log => let _ = noted_two(place_of(1), mut log) }
+                    picture.settled()
+                }
+                whole.each_picture() { mut picture => picture.settled() }
+                continue
+            }
+            let is_new = each.read(grounds) { country, mut log => noted_two(country.pointer, mut log) }
+            let has_read = whole.read(grounds.number) { mut log => noted_two(place_of(7), mut log) }
+            assert is_new == (hour == 0 || is_other || is_lost || was_left_out)
+            if is_new && !was_left_out { assert has_read }
+            for slot in 0..grounds.census.len() {
+                let country = grounds.census.country(slot)
+                assert country.is_some() == each.rows()[slot].is_some()
+                if country is .Some(own) { assert each.rows()[slot] == .Some(try read_two(own.pointer)) }
+            }
+            assert whole.found() is .Some(found) && found == (try read_two(place_of(7)))
+            if !is_new && touched.is_empty() && !(hour >= 100 && hour <= 103) {
+                assert each.read_now().is_empty() && !has_read
+                quiet += 1
+            }
+            if hour == 101 { assert each.read_now().any({ slot => slot == 2 }) }
+        }
+        assert whole.take_look() && !whole.take_look()
+        each.each_picture() { mut picture => picture.settled() }
+        whole.each_picture() { mut picture => picture.settled() }
+    }
+    assert quiet > 80
+}
+
+test "a census is another one when a country came, and answers other threads as the reader's own" {
+    let census = census_of(COUNT)
+    assert census.is_known() && census.country(0).is_none() && census.country(4).is_none() && census.country(COUNT).is_none() && !Census.nothing().is_known()
+    let grounds = Grounds.new()
+    provide { engine.memory.Known.Nothing } { assert grounds.look(GAME) && !grounds.look(GAME) && grounds.number == 1 }
+    provide { engine.memory.Known.Nothing } { provide { engine.memory.Known.Census(census) } {
+        assert grounds.look(GAME) && !grounds.look(GAME) && grounds.census == census && grounds.number == 2
+        // Of another game it knows nothing.
+        assert engine.memory.Known.countries(GAME + 1).is_none()
+    } }
+    let more = census_of(COUNT + 1)
+    provide { engine.memory.Known.Nothing } { provide { engine.memory.Known.Census(more) } { assert grounds.look(GAME) && grounds.number == 3 } }
+}

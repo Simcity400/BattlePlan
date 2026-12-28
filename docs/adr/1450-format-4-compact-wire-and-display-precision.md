@@ -12,7 +12,7 @@ Format 3 ([ADR 1449](1449-format-3-compact-recordings.md)) added key-major byte 
 
 ### 1. Format 4 (`FORMAT = 4`)
 
-- Bump `recording_format::FORMAT` from `3` to `4`. Pre-release Format 1–3 files (`format < FORMAT`) are refused by name as `Refused::OlderFormat`.
+- Format 4 names these encodings. See [ADR 1418](1418-recording-cutover-and-form-cache.md) for the formats the reader accepts.
 
 ### 2. Compact lossless row wire encodings
 
@@ -33,9 +33,8 @@ Format 3 ([ADR 1449](1449-format-3-compact-recordings.md)) added key-major byte 
 
 ## Links
 
-- [Header version](../../crates/recording-format/src/header.rs)
-- [Hour-delta codec](../../crates/recording-format/src/epoch.rs)
-- [Bundle column modes](../../crates/recording-format/src/bundle.rs)
-- [Varint and zigzag helpers](../../crates/replay-data/src/kit/codec.rs)
-- [Division status projection](../../crates/collector-divisions/src/extended/division_presentation.rs)
+- [Header version](../../pkg/record/file/container.blood)
+- [Hour-delta codec](../../pkg/record/file/epoch.blood)
+- [Bundle column modes](../../pkg/record/write/bundle.blood)
+- [Varint and zigzag helpers](../../pkg/record/codec/reader.blood)
 - [Recorded display precision](0903-recorded-display-precision.md)

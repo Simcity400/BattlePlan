@@ -1,0 +1,152 @@
+/// A small program of the kind that the native Linux game is, for the tests of what reads it.
+namespace exe.synthetic_elf
+
+pub const CODE: u32 = 0x1000
+pub const TEXTS: u32 = 0x2000
+/// Method tables and classes lie here in memory, and in the file 0x1000 bytes further in front, as in the game.
+pub const OBJECTS: u32 = 0x4000
+pub const ZEROS: u32 = 0x5000
+priv const CODE_SIZE: u32 = 0x1000
+priv const TEXTS_SIZE: u32 = 0x800
+priv const OBJECTS_SIZE: u32 = 0x400
+priv const ZEROS_SIZE: u32 = 0x100
+priv const SYMBOLS: u32 = 0x200
+priv const SYMBOL_TEXTS: u32 = 0x300
+priv const RELOCATIONS: u32 = 0x400
+priv const SORTED: u32 = 0x2800
+priv const FRAMES: u32 = 0x2a00
+priv const NAMES: u64 = 0x3400
+pub const HEADERS: u64 = 0x3600
+
+priv struct Relocation { place: u32, symbol: u32 }
+pub struct Synthetic { bytes: std.bytes.Bytes, functions: Vec<(u32, u32)>, relocations: Vec<Relocation> }
+
+pub fn Synthetic.new() -> Synthetic {
+    let image = Synthetic { bytes: std.bytes.Bytes.zeroed(HEADERS), functions: [], relocations: [] }
+    for i in CODE.to_u64()..(CODE + CODE_SIZE).to_u64() { image.bytes.set(i, 0xcc) }
+    image
+}
+/// Writes bytes where they lie in memory.
+pub fn Synthetic.put(mut image: Synthetic, rva: u32, bytes: [u8]) {
+    let at = (if rva >= OBJECTS { rva - 0x1000 } else { rva }).to_u64()
+    sys.bytes.copy(mut image.bytes.slice_mut(at, at + bytes.len()), bytes)
+}
+pub fn Synthetic.put_u32_le(mut image: Synthetic, rva: u32, value: u32) {
+    let bytes = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, value)
+    image.put(rva, bytes)
+}
+pub fn Synthetic.put_u64_le(mut image: Synthetic, rva: u32, value: u64) {
+    let bytes = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, value)
+    image.put(rva, bytes)
+}
+pub fn Synthetic.words(mut image: Synthetic, rva: u32, text: str) {
+    image.put(rva, text)
+    image.put(rva + text.len().to_u32(), [0u8])
+}
+/// A function that Linux's table of functions names.
+pub fn Synthetic.function(mut image: Synthetic, code: exe.synthetic_program.Code) {
+    image.put(code.at, code.bytes)
+    image.functions.push((code.at, code.here()))
+    image.functions.sort()
+}
+/// The description of a class, whose name comes to lie at `name_at`.
+pub fn Synthetic.class(mut image: Synthetic, class: u32, name_at: u32, name: str) {
+    image.put_u64_le(class + 8, name_at.to_u64())
+    image.words(name_at, name)
+}
+/// Says that a class is made of another one.
+pub fn Synthetic.derive(mut image: Synthetic, class: u32, base: u32) {
+    image.put_u64_le(class + 16, base.to_u64())
+    image.relocations.push(Relocation { place: class, symbol: 1 })
+}
+/// The same for a class with two bases. `form` is 2 if the first is public and lies at the start.
+pub fn Synthetic.derive_first_of_two(mut image: Synthetic, class: u32, base: u32, form: u64) {
+    image.put_u64_le(class + 16, 2u64 << 32)
+    image.put_u64_le(class + 24, base.to_u64())
+    image.put_u64_le(class + 32, form)
+    image.relocations.push(Relocation { place: class, symbol: 2 })
+}
+/// A method table. `offset` is where in the object its pointer lies.
+pub fn Synthetic.table(mut image: Synthetic, vtable: u32, class: u32, offset: u32, methods: [u32]) {
+    image.put_u64_le(vtable - 16, 0u64.wrapping_sub(offset.to_u64()))
+    image.put_u64_le(vtable - 8, class.to_u64())
+    for i in 0..methods.len() { image.put_u64_le(vtable + (i * 8).to_u32(), methods[i].to_u64()) }
+}
+
+priv struct Headers { names: str, rows: std.bytes.Bytes }
+priv fn put_header(mut headers: Headers, name: str, kind: u32, flags: u64, address: u32, offset: u64, size: u64) {
+    headers.rows.push_u32_le(headers.names.len().to_u32())
+    headers.rows.push_u32_le(kind)
+    headers.rows.push_u64_le(flags)
+    headers.rows.push_u64_le(address.to_u64())
+    headers.rows.push_u64_le(offset)
+    headers.rows.push_u64_le(size)
+    for _ in 0u64..3 { headers.rows.push_u64_le(0) }
+    headers.names.push("$name\0")
+}
+
+pub fn Synthetic.file(image: Synthetic) -> Vec<u8> {
+    let made = image.clone()
+    let one = "_ZTVN10__cxxabiv120__si_class_type_infoE"
+    let several = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"
+    made.words(SYMBOL_TEXTS + 1, one)
+    made.words(SYMBOL_TEXTS + 2 + one.len().to_u32(), several)
+    made.put_u32_le(SYMBOLS + 24, 1)
+    made.put_u32_le(SYMBOLS + 48, 2 + one.len().to_u32())
+    for i in 0..image.relocations.len() {
+        let at = RELOCATIONS + (i * 24).to_u32()
+        made.put_u64_le(at, image.relocations[i].place.to_u64())
+        made.put_u32_le(at + 8, 1)
+        made.put_u32_le(at + 12, image.relocations[i].symbol)
+        made.put_u64_le(at + 16, 16)
+    }
+    // What all functions share, and then 24 bytes for each of them.
+    made.put_u32_le(FRAMES, 20)
+    made.put(FRAMES + 8, b"\x01zR\0\x01\x78\x10\x01\x1b")
+    made.put(SORTED, b"\x01\x1b\x03\x3b")
+    made.put_u32_le(SORTED + 4, FRAMES - (SORTED + 4))
+    made.put_u32_le(SORTED + 8, image.functions.len().to_u32())
+    for i in 0..image.functions.len() {
+        let (start, end) = image.functions[i]
+        let at = FRAMES + 24 + (i * 24).to_u32()
+        made.put_u32_le(at, 20)
+        made.put_u32_le(at + 4, at + 4 - FRAMES)
+        made.put_u32_le(at + 8, start.wrapping_sub(at + 8))
+        made.put_u32_le(at + 12, end - start)
+        made.put_u32_le(SORTED + 12 + (i * 8).to_u32(), start.wrapping_sub(SORTED))
+        made.put_u32_le(SORTED + 16 + (i * 8).to_u32(), at - SORTED)
+    }
+
+    let headers = Headers { names: "\0", rows: std.bytes.Bytes.zeroed(64) }
+    put_header(mut headers, ".dynsym", 11, 2, SYMBOLS, SYMBOLS.to_u64(), 72)
+    put_header(mut headers, ".dynstr", 3, 2, SYMBOL_TEXTS, SYMBOL_TEXTS.to_u64(), 0x100)
+    put_header(mut headers, ".rela.dyn", 4, 2, RELOCATIONS, RELOCATIONS.to_u64(), image.relocations.len() * 24)
+    put_header(mut headers, ".text", 1, 6, CODE, CODE.to_u64(), CODE_SIZE.to_u64())
+    put_header(mut headers, ".rodata", 1, 2, TEXTS, TEXTS.to_u64(), TEXTS_SIZE.to_u64())
+    put_header(mut headers, ".eh_frame_hdr", 1, 2, SORTED, SORTED.to_u64(), 12 + image.functions.len() * 8)
+    put_header(mut headers, ".eh_frame", 1, 2, FRAMES, FRAMES.to_u64(), 24 + image.functions.len() * 24)
+    put_header(mut headers, ".data.rel.ro", 1, 3, OBJECTS, OBJECTS.to_u64() - 0x1000, OBJECTS_SIZE.to_u64())
+    // It has an address among the others, and takes no room there.
+    put_header(mut headers, ".tbss", 8, 0x403, OBJECTS + 8, 0x3008, 0x1000)
+    put_header(mut headers, ".bss", 8, 3, ZEROS, 0x3400, ZEROS_SIZE.to_u64())
+    put_header(mut headers, ".shstrtab", 3, 0, 0, NAMES, 0x200)
+    let count = headers.rows.len() / 64
+    sys.bytes.copy(mut made.bytes.slice_mut(NAMES, NAMES + headers.names.len()), headers.names)
+    sys.bytes.copy(mut made.bytes.slice_mut(0, 7), b"\x7fELF\x02\x01\x01")
+    made.bytes.put_u32_le(16, 0x003e0003)
+    made.bytes.put_u64_le(40, HEADERS)
+    made.bytes.put_u16_le(58, 64)
+    made.bytes.put_u16_le(60, count.to_u16())
+    made.bytes.put_u16_le(62, (count - 1).to_u16())
+    made.bytes.push_bytes(headers.rows)
+    made.bytes.into_vec()
+}
+pub fn Synthetic.read(image: Synthetic) -> exe.elf.File fails { exe.Invalid } { exe.elf.File.parse(image.file())? }
+
+/// A program that is one piece of code from its first byte on, for whoever tests how a few bytes are read.
+pub fn flat(bytes: [u8]) -> exe.program.Program fails { exe.Invalid } {
+    let headed = exe.program.Headed { rva: 0, size: bytes.len().to_u32(), file_offset: 0, file_size: bytes.len().to_u32(), is_executable: true, is_writable: false }
+    exe.program.Program.from_sections(bytes.to_vec(), [headed], 0)?
+}

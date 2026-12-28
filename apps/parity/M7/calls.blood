@@ -1,0 +1,270 @@
+/// The command `calls`: every public function of the unit once, on the real files and a real card.
+namespace parity_m7
+
+/// The still parts.
+struct Parts {
+    relief: map.world.Relief
+    borders: map.lines.Borders
+    rivers: map.lines.Rivers
+    rails: map.lines.Rails
+    trains: map.lines.Trains
+    buildings: map.buildings.Buildings
+    sprawl: map.buildings.Sprawl
+}
+
+priv fn load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let count = map.lines.Borders.programs(given)?.len() + map.lines.Rivers.programs(given)?.len() + map.lines.Rails.programs(given)?.len() + map.lines.Trains.programs(given)?.len()
+    let figures = map.buildings.Buildings.programs(given)?.len() + map.buildings.Sprawl.programs(given)?.len()
+    notes.push("$count shaders for lines and trains, $figures for buildings and houses")
+    let relief = map.world.Relief.load(given, mut uploads, mut notes)?
+    let borders = map.lines.Borders.load(given, mut uploads, mut notes)?
+    let rivers = map.lines.Rivers.load(given, mut uploads, mut notes)?
+    let rails = map.lines.Rails.load(given, mut uploads, mut notes)?
+    let trains = map.lines.Trains.load(given, mut uploads, mut notes)?
+    let buildings = map.buildings.Buildings.load(given, mut uploads, mut notes)?
+    let sprawl = map.buildings.Sprawl.load(given, mut uploads, mut notes)?
+    Parts { relief, borders, rivers, rails, trains, buildings, sprawl }
+}
+
+priv fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
+    parts.relief.release()
+    parts.borders.release()
+    parts.rivers.release()
+    parts.rails.release()
+    parts.trains.release()
+    parts.buildings.release()
+    parts.sprawl.release()
+}
+
+fn calls(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let passes = shade.Passes.open()
+    let done = try on_the_card(bench, mut card, passes, mut out)
+    passes.close()
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn loaded(bench: Bench, mut card: wgpu.Card, mut out: Vec<str>) -> Parts needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    let read = try load_or_say(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut out)
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    read?
+}
+
+priv fn load_or_say(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { map.world.Loading } fails { Broken } {
+    load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+priv fn on_the_card(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, mut out: Vec<str>) needs { All } fails { Broken } {
+    let parts = loaded(bench, mut card, mut out)?
+    let done = try pictures_or_say(bench, card, passes, parts, mut out)
+    parts.release()
+    done?
+}
+
+priv fn pictures_or_say(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut out: Vec<str>) needs { All } fails { Broken } {
+    pictures(bench, card, passes, parts, mut out) catch {
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+        map.hour.Withheld { why } => fail Broken { why }
+    }
+}
+
+/// An hour without trains.
+priv struct NoTrains {}
+impl map.lines.TrainRows for NoTrains {
+    fn are_whole(rows: NoTrains) -> bool { false }
+    fn first_country(rows: NoTrains, slot: u32) -> Option<u32> fails { map.hour.Withheld } { .None }
+    fn inventory(rows: NoTrains, country: u32, mut out: map.lines.TrainInventory) -> bool fails { map.hour.Withheld } { false }
+    fn check(rows: NoTrains) fails { map.hour.Withheld } {}
+    fn nodes(rows: NoTrains, country: u32, mut out: map.lines.SupplyNodes) fails { map.hour.Withheld } {}
+    fn variant(rows: NoTrains, id: u64) -> Option<(u32, u32)> { .None }
+    fn token(rows: NoTrains, token: u32) -> Result<str, str> { .Err("nothing is recorded") }
+    fn emits(rows: NoTrains, parent: u32, province: u32) -> bool fails { map.hour.Withheld } { false }
+    fn allows(rows: NoTrains, province: u32, access: [u8]) -> bool { false }
+    fn has_rail(rows: NoTrains, one: u32, other: u32) -> bool { false }
+    fn slot(rows: NoTrains, number: u32) -> Option<u32> { .None }
+    fn country(rows: NoTrains, slot: u32) -> Option<(u32, Vec<u8>)> { .None }
+    fn looks(rows: NoTrains, country: u32) -> Option<map.lines.CreatorLooks> { .None }
+    fn looks_are_whole(rows: NoTrains) -> bool { false }
+    fn reference(rows: NoTrains, slot: u32) -> Result<i32, str> { .Err("nothing is recorded") }
+    fn reserved_tag(rows: NoTrains) -> Result<str, str> { .Err("nothing is recorded") }
+}
+
+/// What an hour says of the lines.
+struct Hour {
+    classes: map.lines.BorderClasses
+    network: map.lines.RailNetwork
+    strips: map.lines.RailStrips
+    plan: map.lines.TrainPlan
+}
+
+/// Every province belongs to itself, and a railway runs between each two whose numbers follow one another.
+priv fn hour_of(bench: Bench, parts: Parts, step: u32) -> Hour needs { All } fails { map.hour.Withheld } {
+    let hour = Hour { classes: map.lines.BorderClasses.nothing(), network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing(), plan: map.lines.TrainPlan.nothing() }
+    let owners = Vec.from_fn(20000) { at => at.to_u32() / (step + 1) }
+    let zoned: Vec<u32> = [1, 2]
+    parts.borders.classify(map.lines.BorderAreas { owners, states: owners, zoned }, mut hour.classes)
+    hour.network.begin()
+    for one in 1u32..3000 {
+        hour.network.edge(one, one + 1, 1 + step.to_i32())
+        hour.network.edge(one + 1, one, 1)
+    }
+    hour.network.source(1)
+    hour.network.port(2)
+    hour.network.finish()
+    let heights = bench.basis.heights()
+    hour.strips.make(parts.rails, heights, hour.network)
+    hour.plan.make(parts.trains, parts.rails, heights, hour.network, NoTrains {}, 1)?
+    hour
+}
+
+priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut out: Vec<str>) needs { All } fails { shade.ShaderFault, wgpu.CardFault, map.hour.Withheld } {
+    let opening = map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: map.ground.Quality {} }
+    let lines = map.lines.LinesView.new()
+    let borders = map.lines.BordersView.open(parts.borders, parts.relief, opening)?
+    let rivers = map.lines.RiversView.open(parts.rivers, parts.relief, opening)?
+    let rails = map.lines.RailsView.open(parts.rails, parts.relief, opening)?
+    for own in borders.refusals { out.push("${own.pass}: ${own.why}") }
+    lines.borders.push(borders)
+    lines.rivers.push(rivers)
+    lines.rails.push(rails)
+    let shown = map.lines.TrainsShown {}
+    let fade = map.lines.RailFade {}
+    let towns = Towns { hour: map.buildings.BuildingsHour.nothing(), buildings: map.buildings.BuildingsShown {}, houses: map.buildings.SprawlShown {} }
+    let (constants, writes) = (map.base.Constants {}, map.base.Writes {})
+    let lights = map.ground.LightTiles.open(card)?
+    let size: [u32; 2] = [1920, 1080]
+    let camera = map.base.Camera.opening(bench.basis.size(), bench.basis.camera, size, .None)
+    let copies: Vec<f32> = []
+    map.ground.copies_in_view(camera, size, mut copies)
+    for step in 0u32..2 {
+        let hour = hour_of(bench, parts, step)?
+        let of = map.lines.LinesOf { borders: .Some(parts.borders), rivers: .Some(parts.rivers), rails: .Some(parts.rails) }
+        let outlines = map.lines.Outlines { picked: .Some(map.lines.Outline { provinces: [1, 2], color: [1.0f32, 1.0f32, 1.0f32, 1.0f32] }) }
+        let differs = lines.take(of, map.lines.LinesHour { classes: .Some(hour.classes), outlines, strips: .Some(hour.strips) })
+        let time = step.to_f32()
+        let alpha = fade.advance(camera, time, step == 0)
+        let given = map.lines.LinesGiven {
+            seen: map.ground.Seen { camera, size, copies, shadows: .None }, world_size: size, graphics: bench.ask.opening.options.graphics, interface: true, province_borders: true, time, rail_alpha: alpha
+        }
+        constants.begin()
+        constants.frames = constants.add_floats([0.0f32; 104])
+        constants.light_grid = constants.add_floats([0.0f32, 0.0f32, 0.0f32, 0.0f32])
+        let is_new = lines.prepare(of, given, card, mut constants, mut writes)?
+        constants.settle(card, mut writes)?
+        let lit = parts.relief.picture(.Nothing).view_
+        let pictures = map.ground.ViewPictures {
+            snow_mud: lit, unknown: lit, fog: lit, first: lit, second: lit, stripes: lit, light_places: lights.places.view_, light_data: lights.data.view_, shadow: lit, sea_bed_shadow: lit, light_depth: lit, sea_bed: lit
+        }
+        let is_tied = lines.bind(of, parts.relief, pictures, passes, constants, card)?
+        out.push("hour $step: taken $differs, prepared $is_new, tied $is_tied, moves ${lines.motion(true)[0] == .Still}")
+        draw(card, lines, of, constants)?
+        let figures = map.buildings.FiguresGiven { camera, size, time, copies, is_on: fade.shows(), jumps: true }
+        shown.take(hour.plan, step > 0)
+        shown.advance(parts.trains, hour.plan, figures)
+        let next = shown.next_arrival(parts.trains, hour.plan, map.models.Passing.of(camera, size), time)
+        out.push("trains ${shown.told(parts.trains, hour.plan).len()} ${next is .Some(_)} ${hour.plan.counts()[0]} ${fade.is_moving(camera)}")
+        told_hour(parts, hour, mut out)
+        // Buildings are only drawn from near.
+        let low = camera
+        low.height = 200.0f32
+        towns.show(parts, map.buildings.FiguresGiven { camera: low, size, time, copies, is_on: true, jumps: step == 0 }, step, mut out)
+        writes.forget()
+        lines.lost()
+        fade.hold(time)
+    }
+    for own in lines.rivers { if own.refusal(constants) is .Some(why) { out.push(why) } }
+    for own in lines.rails { if own.refusal(constants) is .Some(why) { out.push(why) } }
+    lines.release()
+    lights.release()
+    constants.release()
+}
+
+priv fn told_hour(parts: Parts, hour: Hour, mut out: Vec<str>) {
+    let strips = parts.borders.strips()
+    let edges: u64 = 0
+    for at in 0..strips.len() { if hour.classes.at(at).1 { edges += 1 } }
+    let samples: u64 = 0
+    for province in 0u32..3001 { if hour.strips.run(province) is .Some(run) { samples += run.samples } }
+    out.push("${strips.len()} strips, $edges at zones, $samples points of railways, ${hour.strips.bridges().len()} bridges, level ${hour.network.level(1, 2) ?? 0}, ${parts.rivers.ribbons} rivers")
+}
+
+/// The buildings of an hour, and as a view shows them.
+priv struct Towns {
+    hour: map.buildings.BuildingsHour
+    buildings: map.buildings.BuildingsShown
+    houses: map.buildings.SprawlShown
+}
+
+/// Every kind is built wherever it has a place: half of it at first, and in ruins an hour later.
+priv fn Towns.build(mut towns: Towns, buildings: map.buildings.Buildings, step: u32) -> u64 {
+    let facilities: u64 = 0
+    towns.hour.begin(buildings)
+    towns.hour.ports_are_whole = true
+    for at in 0..buildings.kinds.len() {
+        let found = buildings.kind_of(1, true, .Some(std.bytes.of_str(buildings.kinds[at].name)), true)
+        match found {
+            .Refused { why, .. } => towns.hour.refuse(why, 1)
+            .Kind(kind) => {
+                if buildings.is_facility(kind) { facilities += 1 }
+                let is_known: Option<bool> = if buildings.is_hidden_kind(kind) { .Some(step == 0) } else { .None }
+                let row = map.buildings.BuildingRow { token: 1, level: 5, healthy_level: if step == 0 { 5 } else { 0 }, partial_health: 0, is_known }
+                for location in 1u32..20000 { if buildings.lot(kind, location) is .Some(lot) { towns.hour.build(lot, row) } }
+            }
+        }
+    }
+    for at in 0..buildings.provinces().len() { towns.hour.see(at, .Some(255)) }
+    for at in 0..buildings.harbour_seas().len() { towns.hour.harbour(at, .Some(step == 0)) }
+    towns.hour.port(2)
+    let states: Vec<u32> = Vec.filled(20000, 1u32)
+    towns.hour.finish(buildings, states, .None)
+    facilities
+}
+
+priv fn Towns.show(mut towns: Towns, parts: Parts, given: map.buildings.FiguresGiven, step: u32, mut out: Vec<str>) needs { sys.maths.C } {
+    let facilities = towns.build(parts.buildings, step)
+    towns.buildings.take(parts.buildings, towns.hour, step > 0)
+    towns.houses.take(parts.sprawl, .Some(towns.hour), step > 0)
+    if step == 0 {
+        towns.buildings.visit(parts.buildings, towns.hour, given.camera, given.size)
+        towns.buildings.advance(parts.buildings, towns.hour, given)
+    } else {
+        let allowed: u32 = 8
+        towns.buildings.begin(parts.buildings, given)
+        towns.buildings.through(parts.buildings, towns.hour, 5000, mut allowed)
+        towns.buildings.finish(parts.buildings, towns.hour, mut allowed)
+    }
+    towns.houses.advance(parts.sprawl, given)
+    let drawn: u64 = 0
+    for place in 0..parts.buildings.places() { if parts.buildings.at(towns.hour, place.to_u32()).figure is .Some(_) { drawn += 1 } }
+    let sites = parts.buildings.sites(1, 1)
+    out.push("$drawn buildings of ${parts.buildings.places()}, ${towns.buildings.crowd.len()} in view, ${towns.houses.crowd.len()} houses, $facilities facilities, grows ${towns.buildings.is_growing()}, sites ${sites[0]} ${towns.hour.town(1) == .Stateless}")
+    for line in towns.hour.told(parts.buildings) { out.push(line.clone()) }
+    if step > 0 { towns.buildings.withdraw() }
+}
+
+/// Records the lines of a picture, which goes nowhere.
+priv fn draw(card: wgpu.Card, lines: map.lines.LinesView, of: map.lines.LinesOf, constants: map.base.Constants) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = wgpu.Extent { width: 64, height: 64 }
+    let scene = card.new_texture(wgpu.TextureAsk { label: "scene", size, format: map.base.SCENE_FORMAT, samples: 1, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    let depth = card.new_texture(wgpu.TextureAsk { label: "depth", size, format: map.base.DEPTH_FORMAT, samples: 1, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    let scene_view = card.new_view(scene, wgpu.ViewAsk { format: map.base.SCENE_FORMAT })?
+    let depth_view = card.new_view(depth, wgpu.ViewAsk { format: map.base.DEPTH_FORMAT })?
+    let encoder = card.encoder()
+    let pass = encoder.render("lines", [wgpu.ColorAttachment { view: scene_view, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: depth_view, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }))
+    lines.draw_on_land(of, constants, 0, mut pass)
+    lines.draw_on_sea(of, constants, 0, mut pass)
+    pass.end()
+    let recorded = encoder.finish()?
+    recorded.discard()
+    scene_view.release()
+    depth_view.release()
+    scene.release()
+    depth.release()
+}

@@ -1,0 +1,28 @@
+/// Which countries there are, for the kept pictures of this folder whose walks look countries up.
+namespace collector.economy
+
+/// What `engine.memory.Known` answers of the countries. The capture reads that anew at every hour, before any unit, and what it answers stands in no log. So a picture whose walks ask for a country rests on this as on a piece: it is forgotten when
+/// `goes_on` says no.
+struct Roster { priv lists: Option<engine.memory.CountryLists>, priv slots: Vec<Option<engine.memory.Country>>, priv reserved: Option<engine.memory.ReservedCountry> }
+fn Roster.nobody() -> Roster { Roster { lists: .None, slots: [], reserved: .None } }
+
+/// Brings it to the hour, and says whether every answer is the one of the hour before. No as long as the countries aren't known. Reads nothing of the game.
+fn Roster.goes_on(mut roster: Roster, game: u64) -> bool needs { engine.memory.Known } {
+    let lists = engine.memory.Known.countries(game)
+    let reserved = engine.memory.Known.reserved_country(game)
+    let count = if lists is .Some(own) { own.slots } else { 0 }
+    let goes_on = lists.is_some() && lists == roster.lists && reserved == roster.reserved
+    roster.lists = lists
+    roster.reserved = move reserved
+    if roster.slots.len() != count.to_u64() {
+        roster.slots = Vec.filled(count.to_u64(), .None)
+        goes_on = false
+    }
+    for slot in 0..count {
+        let country = engine.memory.Known.country_in(slot)
+        if roster.slots[slot.to_u64()] == country { continue }
+        roster.slots[slot.to_u64()] = country
+        goes_on = false
+    }
+    goes_on
+}

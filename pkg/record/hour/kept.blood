@@ -1,0 +1,240 @@
+/// Columns that somebody looks at for a while, held over whole runs or over some hours of them: an hour of them is copied together and nothing is unpacked or decoded. Any other hour is read
+/// from the file, with the same answer.
+/// What was made of an epoch is true for as long as the file has it in the same place, so nothing here can go out of date.
+namespace record.hour
+
+pub struct Kept {
+    /// The keys of the tables.
+    keys: record.file.Shelf
+    /// By run and then by column.
+    priv columns: Vec<KeptColumn>
+    /// The state of one hour, one or none (state.blood). It answers before the columns do.
+    state: Vec<HourState> = []
+}
+
+priv struct KeptColumn {
+    column: record.file.Column
+    /// The run as the file had it. Once it has grown there, its columns are read anew.
+    run: record.file.RunRef
+    /// In the order of their hours. An epoch that could not be read has none, and whoever asks for its hours is told why.
+    eras: Vec<record.held.Era>
+    /// Where the keys of its table lie, with the column that says which rows are there.
+    keys: Vec<record.file.Extent>
+}
+
+/// Hours of a run, both ends included.
+@derive(Copy, Eq)
+pub struct RunSpan { pub run: u32, pub first: i32, pub last: i32 }
+/// Whether two stretches of a run are one together.
+pub fn RunSpan.adjoins(own: RunSpan, other: RunSpan) -> bool { own.run == other.run && own.first.to_i64() <= other.last.to_i64() + 1 && other.first.to_i64() <= own.last.to_i64() + 1 }
+/// The hours that both have.
+pub fn RunSpan.both(own: RunSpan, other: RunSpan) -> Option<RunSpan> {
+    let (first, last) = (std.num.max(own.first, other.first), std.num.min(own.last, other.last))
+    if own.run != other.run || first > last { .None } else { .Some(RunSpan { run: own.run, first, last }) }
+}
+/// The hours for which a column is held, at most one stretch for each run.
+@derive(Eq)
+pub struct ColumnHours { pub column: record.file.Column, pub hours: Vec<RunSpan> }
+
+priv fn KeptColumn.order(own: KeptColumn, run: u32, column: record.file.Column) -> Ordering { own.run.run.cmp(run).then(own.column.number().cmp(column.number())) }
+
+/// The changes of a column weigh as much as this many full states before the next one. With fewer an hour is hardly quicker and all of it larger.
+priv const SHARE: u64 = 4
+
+pub fn Kept.nothing() -> Kept { Kept { keys: record.file.Shelf.empty(), columns: [] } }
+
+/// Whether the section of a table's keys is already held.
+pub fn Kept.has_key_section(kept: Kept, extent: record.file.Extent) -> bool { kept.keys.holds(extent) }
+
+/// The bytes it holds.
+pub fn Kept.bytes(kept: Kept) -> u64 {
+    let bytes = kept.keys.raw_bytes()
+    for own in kept.columns { for era in own.eras { bytes += era.memory() } }
+    bytes
+}
+
+/// These columns in the runs with these numbers, with the rows that are there, the ones that were read and their keys. For a task beside
+/// the frames, whose `Kept` then takes it in with `join`. The recording's epochs must be held.
+pub fn Kept.of(on: record.file.Recording, columns: [record.file.Column], runs: [u32]) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let hours: Vec<RunSpan> = [RunSpan { run, first: std.i32.MIN, last: std.i32.MAX } for run in runs]
+    Kept.of_hours(on, columns, hours, false)
+}
+/// The same for the epochs alone that answer for some hour of these. `join` puts them beside those that are held of the same columns. `goes_on`: other hours of these runs are held already, and
+/// with them the keys of the tables, which are those of the whole run.
+pub fn Kept.of_hours(on: record.file.Recording, columns: [record.file.Column], hours: [RunSpan], goes_on: bool) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let runs: Vec<u32> = [own.run for own in hours]
+    made(on, columns_in(on, columns, runs), hours, !goes_on, Kept.nothing())
+}
+
+/// The keys of these tables in the runs with these numbers and no cell, for whoever looks at them again and again.
+pub fn Kept.of_keys(on: record.file.Recording, tables: [record.file.TableId], runs: [u32]) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    Kept { keys: keys_shelf(on, tables, runs), columns: [] }
+}
+fn keys_shelf(on: record.file.Recording, tables: [record.file.TableId], runs: [u32]) -> record.file.Shelf needs { record.file.Reading, std.tasks.Tasks } {
+    let keys: Vec<record.file.Extent> = []
+    for run in runs { if on.run(run) is .Some(own) { for table in tables { if own.directory.table(table) is .Some(held) { for block in held.key_blocks { keys.push(block.section.extent) } } } } }
+    on.container.shelf(move keys)
+}
+
+/// The columns, each once, and what else a table of theirs is read by, before any epoch of them is read.
+priv fn columns_in(on: record.file.Recording, columns: [record.file.Column], runs: [u32]) -> Vec<KeptColumn> {
+    let all: Vec<KeptColumn> = []
+    for at in 0..on.runs.len() {
+        let run: view record.file.Run = on.runs[at]
+        if !runs.any({ number => number == run.directory.run }) { continue }
+        for column in columns {
+            let .Some(table) = run.directory.table(column.table) else { continue }
+            for field in [column.field, .Alive, .Read] {
+                if table.column(field) is .None { continue }
+                all.push(KeptColumn { column: record.file.Column { table: column.table, field }, run: on.container.runs[at].clone(), eras: [], keys: if field == .Alive { [block.section.extent for block in table.key_blocks] } else { [] } })
+            }
+        }
+    }
+    by_column(move all)
+}
+
+/// By run and column. Several of the same become one with the epochs of all, but where the file has the run in another place by now only the last counts.
+priv fn by_column(move all: Vec<KeptColumn>) -> Vec<KeptColumn> {
+    all.sort_by { a, b => a.order(b.run.run, b.column) }
+    let out: Vec<KeptColumn> = Vec.with_capacity(all.len())
+    for own in move all {
+        let last = out.len()
+        if last == 0 || out[last - 1].order(own.run.run, own.column) != .Equal { out.push(own); continue }
+        if out[last - 1].run == own.run { out[last - 1].take_eras(own) } else { out[last - 1] = own }
+    }
+    out
+}
+/// An epoch that both have stays once. Those of later hours come behind the others without a look at each.
+priv fn KeptColumn.take_eras(mut own: KeptColumn, move more: KeptColumn) {
+    let KeptColumn { eras, .. } = move more
+    if eras.is_empty() { return }
+    let is_behind = own.eras.is_empty() || own.eras[own.eras.len() - 1].last < eras[0].first
+    own.eras.append_move(eras)
+    if is_behind { return }
+    own.eras.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) }
+    let all = std.mem.replace(mut own.eras, [])
+    for era in move all {
+        let last = own.eras.len()
+        if last > 0 && own.eras[last - 1].first == era.first && own.eras[last - 1].last == era.last && own.eras[last - 1].origin == era.origin { continue }
+        own.eras.push(era)
+    }
+}
+
+/// Reads the epochs of the columns that answer for some of the hours, and `with_keys` the keys, but for what is held already in `beside`.
+priv fn made(on: record.file.Recording, move columns: Vec<KeptColumn>, hours: [RunSpan], with_keys: bool, beside: Kept) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let (epochs, owners): (Vec<record.held.Wanted>, Vec<u64>) = ([], [])
+    let unpacker = on.container.unpacker()
+    for at in 0..columns.len() {
+        let .Some(run) = on.run(columns[at].run.run) else { continue }
+        let .Some(table) = run.directory.table(columns[at].column.table) else { continue }
+        let .Some(column) = table.column(columns[at].column.field) else { continue }
+        let places = try on.container.every_epoch(column, mut unpacker)
+        let .Ok(all) = move places else { continue }
+        for place in move all {
+            if !hours.any({ span => span.run == columns[at].run.run && place.entry.first <= span.last && span.first <= place.entry.last }) { continue }
+            if beside.era_for(columns[at].run.run, columns[at].column, place, place.entry.first) is .Some(_) { continue }
+            epochs.push(record.held.Wanted { place, rows: table.rows(), share: SHARE })
+            owners.push(at)
+        }
+    }
+    unpacker.close()
+    let next: u64 = 0
+    for eras in move record.held.eras_of(on, epochs) {
+        if move eras is .Ok(own) { columns[owners[next]].eras.append_move(own) }
+        next += 1
+    }
+    for own in mut columns { own.eras.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) } }
+    let keys: Vec<record.file.Extent> = []
+    if with_keys { for own in columns { if beside.find(own.run.run, own.column) is .None { keys.append_copy(own.keys) } } }
+    Kept { keys: on.container.shelf(move keys), columns }
+}
+
+/// Takes in what `Kept.of` has made. Of a run and column that is here already the epochs come together, unless the run has grown: then it is replaced. Reads nothing and copies no cell, so it
+/// fits between two frames.
+pub fn Kept.join(mut kept: Kept, move more: Kept) {
+    let Kept { keys, columns, .. } = move more
+    let all = std.mem.replace(mut kept.columns, [])
+    all.append_move(columns)
+    kept.columns = by_column(move all)
+    kept.keys.join(move keys)
+}
+
+/// Lets go of everything but these hours of these columns, which stand in the order of `Column.number`. An epoch that answers for one of the hours stays whole.
+pub fn Kept.keep_hours(mut kept: Kept, wanted: [ColumnHours]) {
+    kept.columns.retain { own => !hours_for(own.column, own.run.run, wanted).is_empty() }
+    for own in mut kept.columns { own.keep_eras(hours_for(own.column, own.run.run, wanted)) }
+    let keys: Vec<record.file.Extent> = []
+    for own in kept.columns { keys.append_copy(own.keys) }
+    kept.keys.keep(move keys)
+}
+priv fn KeptColumn.keep_eras(mut own: KeptColumn, hours: Vec<RunSpan>) {
+    if own.eras.is_empty() || (hours.len() == 1 && hours[0].first <= own.eras[0].first && own.eras[own.eras.len() - 1].last <= hours[0].last) { return }
+    let all = std.mem.replace(mut own.eras, [])
+    for era in move all { if hours.any({ span => era.first <= span.last && span.first <= era.last }) { own.eras.push(era) } }
+}
+/// The hours of a run for which a column is wanted. What says which rows of a table are there, and which were read, is wanted wherever a column of the table is.
+priv fn hours_for(column: record.file.Column, run: u32, wanted: [ColumnHours]) -> Vec<RunSpan> {
+    let hours: Vec<RunSpan> = []
+    let is_shared = column.field is .Alive | .Read
+    let first = if is_shared { record.file.Column { table: column.table, field: .Alive } } else { column }
+    let at = wanted.partition_point({ own => own.column.number() < first.number() })
+    while at < wanted.len() && (if is_shared { wanted[at].column.table == column.table } else { wanted[at].column == column }) {
+        for span in wanted[at].hours { if span.run == run && !hours.contains(span) { hours.push(span) } }
+        at += 1
+    }
+    hours
+}
+
+/// Holds just these columns in all runs, for whoever has no frame waiting. What it holds already of a run that did not change stays.
+pub fn Kept.keep(mut kept: Kept, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
+    let whole: Vec<RunSpan> = [RunSpan { run: run.directory.run, first: std.i32.MIN, last: std.i32.MAX } for run in on.runs]
+    kept.hold(on, columns, whole)
+}
+/// The same for the epochs alone that answer for some of these hours. Whoever goes through a campaign says for each stretch where he is, and holds no more than that.
+pub fn Kept.hold(mut kept: Kept, on: record.file.Recording, columns: [record.file.Column], hours: [RunSpan]) needs { record.file.Reading, std.tasks.Tasks } {
+    kept.columns.retain { own => on.container.runs.contains(own.run) }
+    let wanted: Vec<ColumnHours> = [ColumnHours { column, hours: hours.to_vec() } for column in columns]
+    wanted.sort_by_key { own => own.column.number() }
+    kept.keep_hours(wanted)
+    let runs: Vec<u32> = []
+    for span in hours { if !runs.contains(span.run) { runs.push(span.run) } }
+    let more = made(on, columns_in(on, columns, runs), hours, true, kept)
+    kept.join(move more)
+}
+
+priv fn Kept.find(kept: Kept, run: u32, column: record.file.Column) -> Option<u64> {
+    let (low, high) = (0u64, kept.columns.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if kept.columns[middle].order(run, column) == .Less { low = middle + 1 } else { high = middle }
+    }
+    if low < kept.columns.len() && kept.columns[low].order(run, column) == .Equal { .Some(low) } else { .None }
+}
+
+/// Which era answers for an hour of an epoch.
+@derive(Copy)
+struct EraPlace { column: u64, era: u64 }
+
+fn Kept.era_for(kept: Kept, run: u32, column: record.file.Column, place: record.file.EpochPlace, hour: i32) -> Option<EraPlace> {
+    if kept.columns.is_empty() { return .None }
+    let .Some(at) = kept.find(run, column) else { return .None }
+    let eras: view Vec<record.held.Era> = kept.columns[at].eras
+    let (low, high) = (0u64, eras.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if eras[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    // Where one epoch closes and the next opens, both answer.
+    while low < eras.len() && eras[low].first <= hour {
+        if eras[low].origin == record.held.Origin.of(place) { return .Some(EraPlace { column: at, era: low }) }
+        low += 1
+    }
+    .None
+}
+
+fn Kept.plane(kept: Kept, at: EraPlace, kind: record.file.ColumnKind, hour: i32, listed: Option<Vec<u32>>, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } { kept.columns[at.column].eras[at.era].plane(kind, hour, listed, mut codes)? }
+
+/// The sections that a read needs besides.
+fn Kept.with(kept: Kept, on: record.file.Recording, move wanted: Vec<record.file.Extent>) -> record.file.Sections from { kept } needs { record.file.Reading, std.tasks.Tasks } {
+    on.container.sections_beside(kept.keys, move wanted)
+}

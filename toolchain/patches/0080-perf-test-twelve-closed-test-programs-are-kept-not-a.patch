@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:03:30 +1100
+Subject: [PATCH 80/85] perf(test): twelve closed test programs are kept, not
+ all
+
+---
+ compiler/query/close/cohort_link_tests.blood | 21 +++++++++++++++
+ compiler/query/session/snapshot_io.blood     | 27 ++++++++++++++++++++
+ 2 files changed, 48 insertions(+)
+
+diff --git a/compiler/query/close/cohort_link_tests.blood b/compiler/query/close/cohort_link_tests.blood
+index d00a2d1b..319b0da1 100644
+--- a/compiler/query/close/cohort_link_tests.blood
++++ b/compiler/query/close/cohort_link_tests.blood
+@@ -546,6 +546,27 @@ test "cohort link: a whole cohort closes from what was kept and only the changed
+     }
+ }
+
++test "the closed programs of tests that are kept are the newest, each with all its pieces" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs } {
++            std.sys.Fs.make_dir_all("/c")?
++            let n = CLOSE_KEPT_TESTS + 3
++            for i in 0u64..n {
++                for name in ["m-k$i.bin", "t-k$i-aa.bin", "u-k$i-0-bb.bin", "u-k$i-7-cc.bin"] {
++                    std.sys.Fs.write("/c/$name", b"x")?
++                    std.sys.Fs.set_times("/c/$name", std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: (1000 + i).to_i64() } })?
++                }
++            }
++            std.sys.Fs.write("/c/close-cache.lock", b"")?
++            close_prune_tests("/c")
++            for i in 0u64..n {
++                for name in ["m-k$i.bin", "t-k$i-aa.bin", "u-k$i-0-bb.bin", "u-k$i-7-cc.bin"] { assert std.sys.Fs.exists("/c/$name")? == (i >= 3) }
++            }
++            assert std.sys.Fs.exists("/c/close-cache.lock")?
++        }
++    }
++}
++
+ priv fn cohort_test_uid(k: u64) -> blood.link.UnitId {
+     blood.link.unit_id_content(blood.Hash { a: k, b: 0, c: 0, d: 0 })
+ }
+diff --git a/compiler/query/session/snapshot_io.blood b/compiler/query/session/snapshot_io.blood
+index 1b420a93..78857687 100644
+--- a/compiler/query/session/snapshot_io.blood
++++ b/compiler/query/session/snapshot_io.blood
+@@ -527,6 +527,7 @@ priv fn close_commit_pending_write(move pending: PendingCloseWrite, owner: blood
+     }
+     let new_tail_digest = manifest.tail_digest
+     let new_buckets = manifest.buckets.clone()
++    let of_tests = manifest.entry is .Tests
+     if !close_write_manifest_atomic(mpath, manifest) {
+         close_cleanup_paths(newly_written)
+         return
+@@ -541,4 +542,30 @@ priv fn close_commit_pending_write(move pending: PendingCloseWrite, owner: blood
+             let _ = try std.sys.Fs.remove(close_tail_path(disk_dir, key, prev.tail_digest))
+         }
+     }
++    if of_tests && old_manifest is .None && close_dir_is_dir(cdir) { close_prune_tests(cdir) }
++}
++
++/// How many test programs a cache keeps closed. A build has a few roots that stay; a selection of
++/// tests is a program of its own, and there are as many as somebody asks for.
++priv const CLOSE_KEPT_TESTS: u64 = 12
++
++/// Forget the test programs that were closed longest ago, every piece of them.
++priv fn close_prune_tests(cdir: str) needs { std.sys.Fs } {
++    let entries = (try std.sys.Fs.list(cdir)).ok() ?? return
++    let kept: Vec<(i64, str)> = []
++    for e in entries {
++        if !e.name.starts_with("m-") || !e.name.ends_with(".bin") { continue }
++        let st = (try std.sys.Fs.lstat("$cdir/${e.name}")).ok() ?? continue
++        kept.push((st.modified.ns, e.name[2..e.name.len - 4].clone()))
++    }
++    if kept.len() <= CLOSE_KEPT_TESTS { return }
++    kept.sort_by(|a: (i64, str), b: (i64, str)| -> Ordering { if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } })
++    let stay = Set.new<str>()
++    for i in 0..CLOSE_KEPT_TESTS { let _ = stay.insert(kept[i].1.clone()) }
++    for e in entries {
++        if e.name.len < 3 || !(e.name.starts_with("m-") || e.name.starts_with("t-") || e.name.starts_with("u-")) { continue }
++        let rest = e.name[2..e.name.len]
++        let end = for i in 0..rest.len { if rest.byte(i) == '-' || rest.byte(i) == '.' { break i } } else { rest.len }
++        if !stay.contains_str(rest[0..end]) { let _ = try std.sys.Fs.remove("$cdir/${e.name}") }
++    }
+ }
+--
+2.52.0.windows.1

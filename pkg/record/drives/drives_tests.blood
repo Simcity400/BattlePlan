@@ -1,0 +1,51 @@
+namespace record.drives
+
+/// A folder of this computer that is reached through a link is asked like a share.
+test "whatever is asked through Patient gets the answer that the drive itself gives" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, sys.files.Native, Callbacks, std.os.Libc, codec.zstd.Library, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.read("pkg/record/vectors/following.recording")?
+        let folder = std.r#test.TempDir.with_prefix("battleplan-patient")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (own, link) = (folder.join("own")?, folder.join("link")?)
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.Fs.write_atomic("$own/a.battleplan", file)?
+        std.os.symlink(own, link)?
+        let (known, away) = ("$own/a.battleplan", "$link/a.battleplan")
+        let (told, seen) = (std.sys.Fs.stat(known)?, record.settings.listing(own)?)
+        assert seen.len() == 1 && seen[0].length == told.len && seen[0].modified == told.modified.ns
+        provide { Patient(sys.files.WAIT_NS, sys.files.NAMED_WAIT_NS) } {
+            for path in [known.clone(), away.clone()] {
+                assert loose_drive(path, false).is_some() == (path == away)
+                let open = std.sys.Fs.open(path, .Read)?
+                defer std.sys.Fs.close_quiet(move open)
+                assert std.sys.Fs.size(open)? == file.len() && std.sys.Fs.stat_fd(open)?.inode == told.inode
+                // More than one question's worth, from many threads at once, and up to the end and behind it.
+                let places: Vec<u64> = [at * 1_000 for at in 0u64..32]
+                let right = std.tasks.par_map(places) { at =>
+                    let got = std.bytes.Bytes.new()
+                    got.push_str("before")
+                    let count = (try std.sys.Fs.read_at(open, at, file.len(), mut got)).ok() ?? 0
+                    let end = std.num.max(file.len(), at)
+                    count == end - at && got.view_of()[6..] == file[std.num.min(at, file.len())..]
+                }
+                assert right.all({ is_right => is_right })
+                assert std.sys.Fs.stat(path)? == told && std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$path.battleplan")?
+                let is_refused = match move (try std.sys.Fs.open("$path.battleplan", .Read)) { .Ok(other) => { std.sys.Fs.close_quiet(move other); false }, .Err(why) => why.kind is .NotFound }
+                assert is_refused
+                // Making a folder that is there does nothing, and one that isn't is made; a true name has no link in it.
+                let (parent, more) = (if path == away { link.clone() } else { own.clone() }, if path == away { "$link/more/deep" } else { "$own/other" })
+                std.sys.Fs.make_dir_all(parent)?
+                std.sys.Fs.make_dir_all(more)?
+                assert std.sys.Fs.exists(more)? && std.sys.Fs.resolve(path)? == std.sys.Fs.resolve(known)? && sys.files.canonical(path)? == sys.files.canonical(known)?
+                assert std.sys.Fs.read(path)? == file && (try std.sys.Fs.read("$path.battleplan")) is .Err(none) && none.kind is .NotFound && (try sys.files.canonical("$parent/none")) is .Err(_)
+                assert record.settings.campaign_of(path)? == record.settings.campaign_of(known)?
+                let unpacker = record.file.Unpacker.open()
+                defer unpacker.close()
+                let on = record.file.Recording.open_newest(path, mut unpacker)?
+                defer on.close()
+                assert on.runs.len() > 0 && record.settings.listing(own)? == seen
+            }
+        }
+    }
+}

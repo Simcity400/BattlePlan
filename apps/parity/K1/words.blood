@@ -1,0 +1,20 @@
+/// Which fixed keywords the collector finds proven in a game's file, on the one thread it has for that. `words.rs` asks the Rust app.
+namespace parity_k1
+
+priv fn words(file: Vec<u8>) -> str fails { Failure } {
+    let identity = exe.build.Identity.of(file)
+    let keywords = collector.core.keywords_of(file.clone(), identity) catch { exe.Invalid { why } => fail Failure { text: why } }
+    let located = exe.sites.Located.from_file(file, identity.sha256, 0x1_4000_0000) catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
+    let text = ""
+    provide { exe.sites.Sites.Installed(located, keywords.fixed_words()) } {
+        for i in 0..game.values.fixed_tokens.FixedToken.COUNT {
+            let token = game.values.fixed_tokens.FixedToken.at(i)
+            let id = exe.sites.proven(token) catch { exe.Invalid { why } => {
+                text.push("${token.id()} $why\n")
+                continue
+            } }
+            text.push("$id proven\n")
+        }
+    }
+    text
+}

@@ -1,0 +1,295 @@
+/// What the hooks see of battles on land, on the game's threads (Rust: `land_events.rs`). A hook reads what its event is made of and tells it; it remembers nothing of the calls around it. Which leader belongs
+/// to which battle, how a border war ended and who drove a division out is put together by the reader (`playing.blood`), who knows the thread and the order of every event. Rust keeps five cells for
+/// each thread for that.
+///
+/// What doesn't fit an event's numbers goes into a note, word for word as `engine.land` puts it. What couldn't be read is told as lost: that costs the tables their hour.
+namespace collector.combat.land
+
+/// The kinds of events, in the lowest byte of the first number. Behind the first eleven stand the note and how many words Rust's log would hold of it.
+const RESULT: u64 = 1
+/// The same for a border war, with the flags of its end in the next three bytes, its two sides and its handle.
+const BORDER: u64 = 2
+/// The two sides of a battle whose leaders come next, with the winner in the second byte, both sides and the handle.
+const DISPATCH: u64 = 3
+const LOSSES: u64 = 4
+const HISTORY: u64 = 5
+/// A division has nowhere to go: the division, where it stands and where it was driven to.
+const DESTRUCTION: u64 = 6
+const WIPE: u64 = 7
+const OPENED: u64 = 8
+/// What the game observed about a side: the note, how many facts, the battle and the side.
+const FACTS: u64 = 9
+/// How many words of Rust's log are gone, and the note that was begun.
+const LOST: u64 = 10
+const BORDER_INPUTS: u64 = 20
+const TERMINATED: u64 = 21
+const BORDER_ENDS: u64 = 22
+const LEADER: u64 = 23
+const DISPATCH_ENDS: u64 = 24
+const DESTRUCTION_UNREAD: u64 = 25
+const KILLER: u64 = 26
+const DESTRUCTION_ENDS: u64 = 27
+const EXITED: u64 = 28
+const HIT: u64 = 29
+/// In the first number of a `LEADER` and of a `KILLER`.
+const IS_READ: u64 = 1 << 8
+const IS_WINNER: u64 = 1 << 9
+/// In that of an `EXITED`: which of its numbers are there.
+const HAS_HOUR: u64 = 1 << 24
+const HAS_BEFORE: u64 = 1 << 25
+const HAS_AFTER: u64 = 1 << 26
+const HAS_MANPOWER: u64 = 1 << 27
+
+priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.tell(fields) }
+priv fn lost() needs { collector.observe.events.notes.Telling } { tell([LOST, 0, 0, 0, 0, 0]) }
+/// Tells a record that was written into a note, if all of it is there. Answers whether it is.
+priv fn tell_record(first: u64, mut note: collector.observe.events.notes.Note, is_whole: bool, words: u64, rest: [u64; 3]) -> bool needs { collector.observe.changes.Seeing } {
+    let text = note.close() ?? 0
+    if is_whole && text != 0 {
+        tell([first, text, words, rest[0], rest[1], rest[2]])
+        return true
+    }
+    tell([LOST, words, text, 0, 0, 0])
+    false
+}
+priv fn tell_result(first: u64, plan: engine.land.ResultPlan, rest: [u64; 3]) -> bool needs { collector.observe.changes.Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let count: u64 = 1
+    let copied = try plan.copy_to({ word =>
+        note.long(word)
+        count += 1
+    })
+    tell_record(first, mut note, copied.is_ok() && count == plan.words, plan.words, rest)
+}
+/// Whether this battle's leaders were written down just before, on this thread. Then the divisions' leaders needn't be read for it.
+priv fn was_dispatched(handle: u64) -> bool needs { collector.slots.Native } {
+    let last = collector.slots.Local.LandDispatched.load()
+    collector.slots.Local.LandDispatched.store(0)
+    handle != 0 && last == handle
+}
+priv fn without_known(plan: engine.land.ResultPlan) -> engine.land.ResultPlan needs { collector.slots.Native } { if was_dispatched(plan.combat()) { plan.without_candidates() } else { plan } }
+
+/// A battle is about to be ended.
+fn battle_ends(combat: u64) needs { collector.observe.changes.Seeing } {
+    if engine.memory.read<u64>(combat) == exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA) { return border_inputs(combat) }
+    match (try engine.land.ResultPlan.read(combat, .None)) {
+        .Ok(plan) => { let _ = tell_result(RESULT, without_known(plan), [0, 0, 0]) }
+        .Err(_) => lost()
+    }
+}
+/// A border war was begun to be ended before (`border_ends`), and now its sides say how.
+priv fn border_inputs(combat: u64) needs { collector.observe.changes.Seeing } {
+    let handle = engine.memory.read<u64>(combat.wrapping_add(engine.army.LandCombat.HANDLE.offset)) ?? 0
+    match (try engine.land.LandEvents.final_inputs(combat)) {
+        .Ok(inputs) => tell([BORDER_INPUTS, handle, inputs[0], inputs[1], inputs[2], inputs[3]])
+        .Err(_) => lost()
+    }
+}
+/// It has ended: what both sides have lost, what the game observed about them, and what the history calls the battle.
+fn battle_ended(combat: u64) needs { collector.observe.changes.Seeing } {
+    match (try engine.land.LossesPlan.read(combat)) {
+        .Ok(plan) => {
+            let note = collector.observe.events.notes.Note.new()
+            let count: u64 = 1
+            let copied = try plan.copy_to({ word =>
+                note.long(word)
+                count += 1
+            })
+            let _ = tell_record(LOSSES, mut note, copied.is_ok() && count == plan.words, plan.words, [0, 0, 0])
+            let (handle, sides) = plan.observer_sources()
+            for side in 0u64..2 { tell_facts(handle, side, sides[side]) }
+        }
+        .Err(_) => lost()
+    }
+    match (try engine.land.HistoryPlan.read(combat)) {
+        .Ok(plan) => {
+            let note = collector.observe.events.notes.Note.new()
+            let count: u64 = 1
+            let copied = try plan.copy_to({ word =>
+                note.long(word)
+                count += 1
+            })
+            let _ = tell_record(HISTORY, mut note, copied.is_ok() && count == plan.words, plan.words, [0, 0, 0])
+        }
+        .Err(_) => lost()
+    }
+}
+/// Rust's log holds each fact in 11 words.
+const FACT_WORDS: u64 = 11
+priv fn tell_facts(handle: u64, side: u64, pointer: u64) needs { collector.observe.changes.Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let count: u64 = 0
+    let read = try engine.land.CombatLogEvents.observer(pointer, { fact =>
+        note.long(fact.kind)
+        note.long(fact.item)
+        for value in fact.values { note.long(value) }
+        count += 1
+    })
+    let text = note.close() ?? 0
+    if text != 0 { tell([FACTS, text, count, handle, side, 0]) } else { tell([LOST, count * FACT_WORDS, 0, 0, 0, 0]) }
+    if read.is_err() { lost() }
+}
+
+/// The game begins to end a border war.
+fn border_ends(combat: u64) needs { collector.observe.changes.Seeing } {
+    let flags: [u8; 3] = [0; 3]
+    let sides: [u8; 16] = [0; 16]
+    let is_read = engine.memory.read_bytes(combat.wrapping_add(engine.parts.LandBorderWarCombat.END_FLAGS.offset), mut flags)
+    if !is_read || !engine.memory.read_bytes(combat.wrapping_add(engine.army.LandCombat.ATTACKER.offset), mut sides) {
+        // Rust counts it twice: nothing to remember, and nothing to tell.
+        lost()
+        lost()
+        tell([BORDER, 0, 0, 0, 0, 0])
+        return
+    }
+    let handle = engine.memory.read<u64>(combat.wrapping_add(engine.army.LandCombat.HANDLE.offset)) ?? 0
+    let first = BORDER | flags[0].to_u64() << 8 | flags[1].to_u64() << 16 | flags[2].to_u64() << 24
+    let rest: [u64; 3] = [std.bytes.load_u64_le(sides, 0), std.bytes.load_u64_le(sides, 8), handle]
+    if handle != 0 {
+        if (try engine.land.ResultPlan.read(combat, .Some((flags, [255, 255])))) is .Ok(plan) { if tell_result(first, without_known(plan), rest) { return } }
+        else { lost() }
+    } else { lost() }
+    tell([first, 0, 0, rest[0], rest[1], rest[2]])
+}
+/// Whether a side gives up, as the border war's end has just asked it.
+fn border_asked(side: u64, answer: u8, caller: u64) needs { collector.observe.changes.Seeing } {
+    for n in 0u64..2 {
+        if exe.sites.at(engine.land.LandEvents.BORDER_TERMINATE_RETURNS[n]) == .Some(caller) { return tell([TERMINATED | n << 8 | answer.to_u64() << 16, side, 0, 0, 0, 0]) }
+    }
+}
+fn border_ended() needs { collector.observe.events.notes.Telling } { tell([BORDER_ENDS, 0, 0, 0, 0, 0]) }
+
+/// The game tells the leaders of both sides that their battle is over. Answers its handle, 0 when that can't be read.
+fn dispatch_begins(combat: u64, loser: u64, winner: u64) -> u64 needs { collector.observe.changes.Seeing } {
+    let inputs = try engine.land.LandEvents.dispatch_inputs(combat, loser, winner)
+    let .Ok((header, won)) = inputs else {
+        lost()
+        tell([DISPATCH, 0, 0, 0, 0, 0])
+        return 0
+    }
+    let first = DISPATCH | won.to_u64() << 8
+    let rest: [u64; 3] = [header.sides[0], header.sides[1], header.handle]
+    let verdict: Option<([u8; 3], [u8; 2])> = if header.is_border_war { .Some(([0, 0, 0], [255, 255])) } else { .None }
+    if (try engine.land.ResultPlan.read_header(header, verdict)) is .Ok(plan) { if tell_result(first, plan.participants(), rest) { return header.handle } }
+    else { lost() }
+    tell([first, 0, 0, rest[0], rest[1], rest[2]])
+    header.handle
+}
+/// The leader of `side` was asked for, in the one of two places where the game asks for the winner's or for the loser's.
+fn leader_asked(side: u64, leader: u64, is_winner: bool) needs { collector.observe.changes.Seeing } {
+    let role = if is_winner { IS_WINNER } else { 0 }
+    match (try engine.land.LandEvents.leader_reference(leader)) {
+        .Ok(handle) => tell([LEADER | IS_READ | role, side, handle, 0, 0, 0])
+        .Err(_) => tell([LEADER | role, side, 0, 0, 0, 0])
+    }
+}
+fn dispatch_ends(handle: u64) needs { collector.slots.Native, collector.observe.events.notes.Telling } {
+    collector.slots.Local.LandDispatched.store(handle)
+    tell([DISPATCH_ENDS, 0, 0, 0, 0, 0])
+}
+
+/// A division has nowhere to go and is about to be destroyed.
+fn destruction_begins(army: u64, r#from: u64, to: u64) needs { collector.observe.changes.Seeing } {
+    if (try engine.land.DestructionPlan.read(r#from, to, army, 0)) is .Ok(plan) {
+        let note = collector.observe.events.notes.Note.new()
+        let count: u64 = 1
+        let copied = try plan.copy_to({ word =>
+            note.long(word)
+            count += 1
+        })
+        if tell_record(DESTRUCTION, mut note, copied.is_ok() && count == plan.words, plan.words, [army, r#from, to]) { return }
+    } else { lost() }
+    tell([DESTRUCTION_UNREAD, army, r#from, to, 0, 0])
+}
+/// Within that, the game names the division that did it.
+fn killer_named(r#from: u64, to: u64, army: u64, killer: u64) needs { collector.observe.changes.Seeing } {
+    match (try engine.land.LandEvents.killer_handle(killer)) {
+        .Ok(handle) => tell([KILLER | IS_READ, army, r#from, to, handle, 0])
+        .Err(_) => tell([KILLER, army, r#from, to, 0, 0])
+    }
+}
+fn destruction_ends() needs { collector.observe.events.notes.Telling } { tell([DESTRUCTION_ENDS, 0, 0, 0, 0, 0]) }
+/// A division is destroyed in a battle.
+fn wiped_out(combatant: u64, army: u64) needs { collector.observe.changes.Seeing } {
+    match (try engine.land.WipePlan.read(combatant, army)) {
+        .Ok(.Some(plan)) => {
+            let note = collector.observe.events.notes.Note.new()
+            let count: u64 = 1
+            let copied = try plan.copy_to({ word =>
+                note.long(word)
+                count += 1
+            })
+            let _ = tell_record(WIPE, mut note, copied.is_ok() && count == plan.words, plan.words, [0, 0, 0])
+        }
+        .Ok(.None) => {}
+        .Err(_) => lost()
+    }
+}
+
+/// A battle has begun.
+fn battle_begun(combat: u64) needs { collector.observe.changes.Seeing } {
+    let .Some(opening) = engine.land.LandEdgesOpening.read(combat) else { return }
+    let note = collector.observe.events.notes.Note.new()
+    let count: u64 = 1
+    opening.copy_to({ word =>
+        note.long(word)
+        count += 1
+    })
+    let _ = tell_record(OPENED, mut note, count == opening.words, opening.words, [0, 0, 0])
+}
+
+/// What was read of the divisions that the game is taking out of a battle, each with the place on the stack of the call that does it.
+priv const EXITS: collector.slots.Root<Vec<(u64, engine.land.LandEdgesExit)>> = collector.slots.Root.at(.LandExits)
+priv const EXITS_AT_ONCE: u64 = 64
+/// Before the hooks are placed. False: no memory.
+pub fn open() -> bool needs { collector.slots.Native } { EXITS.open(Vec.with_capacity(EXITS_AT_ONCE)) }
+pub fn close() needs { collector.slots.Native } { EXITS.close() }
+
+/// A division is about to leave a battle. False when nobody has called `open`.
+fn division_leaves(army: u64, combat: u64, call: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let .Some(seen) = engine.land.LandEdgesExit.before(army, combat) else { return true }
+    EXITS.with { mut exits => exits.push((call, seen)) }.is_some()
+}
+fn division_left(army: u64, call: u64) needs { collector.observe.changes.Seeing } {
+    let found: Option<engine.land.LandEdgesExit> = .None
+    let _ = EXITS.with { mut exits =>
+        for at in 0..exits.len() {
+            if exits[at].0 != call { continue }
+            found = .Some(exits[at].1)
+            let _ = try exits.swap_remove(at)
+            break
+        }
+    }
+    let .Some(exit) = found else { return }
+    let words: [u64; 10] = [0; 10]
+    let count: u64 = 0
+    exit.copy_to(army, { word =>
+        words[count] = word
+        count += 1
+    })
+    tell_exit(words)
+}
+/// The words: kind, battle, hour, what is withheld, side, division, its losses before and after, its people, and the damage that waited.
+priv fn tell_exit(words: [u64; 10]) needs { collector.observe.events.notes.Telling } {
+    let (hour, before, after, people) = (engine.land.LandEdges.unpack(words[2]), engine.land.LandEdges.unpack(words[6]), engine.land.LandEdges.unpack(words[7]), engine.land.LandEdges.unpack(words[8]))
+    let first = EXITED | words[3] << 8 | words[4] << 16
+    if hour.is_some() { first |= HAS_HOUR }
+    if before.is_some() { first |= HAS_BEFORE }
+    if after.is_some() { first |= HAS_AFTER }
+    if people.is_some() { first |= HAS_MANPOWER }
+    let counts = (before ?? 0).to_u32().to_u64() | (after ?? 0).to_u32().to_u64() << 32
+    tell([first | (hour ?? 0).to_u32().to_u64() << 32, words[1], words[5], words[9], counts, (people ?? 0).to_u32().to_u64()])
+}
+
+/// A division hits another one.
+fn division_hits(observer: u64, attacker: u64, target: u64, strength: i64) needs { collector.observe.changes.Seeing } {
+    if target == 0 || strength <= 0 { return }
+    let hit = engine.land.LandEdgesHit.read(observer, attacker, target, strength)
+    tell([HIT | hit.withheld.to_u64() << 8, hit.combat, hit.attacker, hit.target, hit.army, hit.strength.to_u64()])
+}
+
+/// Why nobody can tell the two questions at the end of a border war apart on this build, if so. K17 takes it for `Hooks.events` when the family stands.
+pub fn withheld_caller() -> Option<str> needs { exe.sites.Sites } {
+    let known = try exe.sites.require(engine.land.LandEvents.BORDER_TERMINATE_RETURNS)
+    if known is .Err(withheld) { .Some("land event caller withheld: ${withheld.reason}") } else { .None }
+}

@@ -1,0 +1,174 @@
+/// The pointer over a window: which button it is on, which one it holds, and what that sounds like.
+namespace map.gui.files
+
+/// Where the pointer is, and where it is for the clips, which a scaled window does not move with it.
+@derive(Copy, Eq)
+pub struct PointerPlace { pub at: [f32; 2], pub clip: [f32; 2] }
+pub fn PointerPlace.new(at: [f32; 2]) -> PointerPlace { PointerPlace { at, clip: at } }
+/// Seen from a window that lies at `origin`, drawn at a scale.
+pub fn PointerPlace.local(place: PointerPlace, origin: [f32; 2], scale: f32) -> PointerPlace {
+    PointerPlace { at: [(place.at[0] - origin[0]) / scale, (place.at[1] - origin[1]) / scale], clip: [(place.clip[0] - origin[0]) / scale, (place.clip[1] - origin[1]) / scale] }
+}
+/// Seen from a window that lies at a place of a holder. None where the holder is cut off.
+@overflow(wrap)
+pub fn PointerPlace.item(own: PointerPlace, holder: Holder, place: [i32; 2]) -> Option<PointerPlace> {
+    if holder.clip is .Some(bounds) && !(own.clip[0] >= bounds[0].to_f32() && own.clip[0] < bounds[2].to_f32() && own.clip[1] >= bounds[1].to_f32() && own.clip[1] < bounds[3].to_f32()) { return .None }
+    let k = holder.scale
+    .Some(PointerPlace {
+        at: [(own.at[0] - holder.origin[0]) / k - place[0].to_f32(), (own.at[1] - holder.origin[1]) / k - place[1].to_f32()]
+        clip: [own.clip[0] - (holder.logical[0] + place[0]).to_f32(), own.clip[1] - (holder.logical[1] + place[1]).to_f32()]
+    })
+}
+
+/// The pointer's button went down or up, where, and as which of the picture's events.
+@derive(Copy, Eq)
+pub struct PointerButton { pub down: bool, pub place: Option<PointerPlace>, pub order: u64 }
+/// What the pointer did since the last picture.
+@derive(Eq)
+pub struct PointerInput {
+    pub place: Option<PointerPlace>
+    pub buttons: Vec<PointerButton>
+    /// Whether the button is down now.
+    pub held: bool
+}
+/// The same with every place as a function makes it, or without those it leaves out.
+pub fn PointerInput.map(input: PointerInput, to: (PointerPlace) -> Option<PointerPlace>) -> PointerInput {
+    let out = PointerInput { place: .None, buttons: Vec.with_capacity(input.buttons.len()), held: input.held }
+    if input.place is .Some(own) { out.place = to(own) }
+    for button in input.buttons {
+        let place: Option<PointerPlace> = .None
+        if button.place is .Some(own) { place = to(own) }
+        out.buttons.push(PointerButton { place, ..button })
+    }
+    out
+}
+pub fn PointerInput.local(input: PointerInput, origin: [f32; 2], scale: f32) -> PointerInput { input.map({ own => .Some(own.local(origin, scale)) }) }
+pub fn PointerInput.item(input: PointerInput, holder: Holder, place: [i32; 2]) -> PointerInput { input.map({ own => own.item(holder, place) }) }
+pub fn PointerInput.filter(input: PointerInput, keep: ([f32; 2]) -> bool) -> PointerInput { input.map({ own => if keep(own.at) { .Some(own) } else { .None } }) }
+/// One of several windows sees only what is its own: where the button goes down decides who has the pointer until it goes up. `held` had it before.
+pub fn PointerInput.shared<T: std.Copy + Eq>(input: PointerInput, held: Option<T>, owner: ([f32; 2]) -> Option<T>, me: T) -> PointerInput {
+    let holder: Option<T> = held.clone()
+    let out = input.clone()
+    for button in mut out.buttons {
+        if button.down && holder.is_none() && button.place is .Some(own) { holder = owner(own.at) }
+        if holder is .Some(other) && other != me { button.place = .None }
+        if !button.down { holder = .None }
+    }
+    if out.held && holder is .Some(other) && other != me { out.place = .None }
+    out
+}
+
+/// One event of the pointer, or its place at the end of the picture, which has the order `STEP_LAST`.
+@derive(Copy, Eq)
+pub struct PointerStep { pub place: Option<PointerPlace>, pub press: bool, pub held: bool, pub order: u64 }
+pub const STEP_LAST: u64 = 0xffff_ffff_ffff_ffff
+
+@derive(Copy, Eq)
+pub enum PointerSound { Over, Down, Up, Click, Check, Uncheck }
+pub fn PointerSound.of(sound: PointerSound, sounds: content.gui.native.ButtonSounds) -> Option<Vec<u8>> {
+    match sound { .Over => sounds.over.clone(), .Down => sounds.down.clone(), .Up => sounds.up.clone(), .Click | .Check => sounds.click.clone(), .Uncheck => sounds.uncheck.clone() }
+}
+/// Whether it stands for something that was clicked.
+pub fn PointerSound.clicks(sound: PointerSound) -> bool { sound is .Click | .Check | .Uncheck }
+@derive(Copy, Eq)
+pub struct SoundOf { pub path: Spot, pub sound: PointerSound, pub order: u64 }
+
+/// What the pointer does in one window, from picture to picture.
+pub struct PointerState {
+    pointed: Option<Pointed>
+    target: Option<Target>
+    boxes: Vec<Spot>
+    pressed: Option<Spot>
+    releasing: bool
+    step: PointerStep
+    /// Buttons whose shaders still change since the pointer came or went.
+    watched: Vec<Spot>
+    changing: bool
+    pub sounds: Vec<SoundOf>
+    toggled: Vec<Spot>
+}
+pub fn PointerState.new() -> PointerState { PointerState { pointed: .None, target: .None, boxes: [], pressed: .None, releasing: false, step: PointerStep { place: .None, press: false, held: false, order: 0 }, watched: [], changing: false, sounds: [], toggled: [] } }
+/// Begins a picture: its sounds and clicks are told anew.
+pub fn PointerState.new_frame(mut state: PointerState) {
+    state.sounds.clear()
+    state.toggled.clear()
+}
+/// Whether a button of the window is held down.
+pub fn PointerState.is_holding(state: PointerState) -> bool { state.pressed is .Some(_) }
+/// Before the window is laid out for a step. The answer goes to `Instance.lay_pointed`.
+pub fn PointerState.begin(mut state: PointerState, mut instance: Instance, step: PointerStep) -> Pointer {
+    state.step = step
+    state.releasing = !step.held && state.pressed is .Some(_)
+    instance.point(state.pointed, state.boxes)
+    state.pointer()
+}
+pub fn PointerState.pointer(state: PointerState) -> Pointer {
+    Pointer {
+        at: if state.step.place is .Some(own) { own.at } else { [std.f32.NAN, std.f32.NAN] }, pressed: state.pressed, over: .None, clip_at: if state.step.place is .Some(own) { .Some(own.clip) } else { .None }
+        drawn: if state.pointed is .Some(own) { .Some(own.path) } else { .None }, drawn_boxes: state.boxes.clone()
+    }
+}
+/// Takes the pointer away from the window for this step.
+pub fn PointerState.withdraw(mut state: PointerState) { state.step.place = .None }
+/// Reads from the layout what the step did. Answers whether the window has to be laid out again, because a button was pressed or let go.
+pub fn PointerState.end<P: Pictures>(mut state: PointerState, layout: Layout, pictures: P) -> bool {
+    let releasing = std.mem.replace(mut state.releasing, false)
+    let order = state.step.order
+    if releasing && state.pressed is .Some(released) {
+        state.pressed = .None
+        if layout.target is .Some(target) && !target.check_box && target.path == released && layout.shows_pointed(released) { state.sounds.push(SoundOf { path: released, sound: .Click, order }) }
+    }
+    let changed: Vec<Spot> = []
+    if state.pointed != layout.pointed {
+        if state.pointed is .Some(before) {
+            if !layout.shows_pointed(before.path) { state.sounds.push(SoundOf { path: before.path, sound: .Up, order }) }
+            changed.push(before.path)
+        }
+        if layout.pointed is .Some(after) {
+            state.sounds.push(SoundOf { path: after.path, sound: if after.down { .Down } else { .Over }, order })
+            changed.push(after.path)
+        }
+    }
+    for path in layout.boxes { if !state.boxes.contains(path) { changed.push(path) } }
+    for path in state.boxes { if !layout.boxes.contains(path) { changed.push(path) } }
+    state.watched.retain({ path => layout.runs(path, pictures) })
+    state.changing = !changed.is_empty() || !state.watched.is_empty()
+    for path in changed { if !state.watched.contains(path) { state.watched.push(path) } }
+    state.pointed = layout.pointed
+    state.target = layout.target
+    state.boxes.clear()
+    for path in layout.boxes { state.boxes.push(path) }
+    if releasing {
+        state.changing = true
+        return true
+    }
+    if !state.step.press || state.pressed is .Some(_) { return false }
+    let .Some(target) = layout.target else { return false }
+    if target.check_box {
+        let toggled = state.toggled.find_index({ path => path == target.path })
+        state.sounds.push(SoundOf { path: target.path, sound: if target.checked != (toggled is .Some(_)) { .Uncheck } else { .Check }, order })
+        if toggled is .Some(at) {
+            let last = state.toggled.len() - 1
+            let other = state.toggled[last]
+            state.toggled[at] = other
+            state.toggled.truncate(last)
+        } else { state.toggled.push(target.path) }
+        return false
+    }
+    if !layout.shows_pointed(target.path) { return false }
+    state.pressed = .Some(target.path)
+    state.changing = true
+    true
+}
+priv fn Layout.shows_pointed(layout: Layout, path: Spot) -> bool { layout.pointed is .Some(own) && own.path == path }
+priv fn Layout.runs<P: Pictures>(layout: Layout, path: Spot, pictures: P) -> bool {
+    for part in layout.parts { if part.path == path && part.shading.changing(pictures) { return true } }
+    false
+}
+/// Whether what the pointer did still changes the picture.
+pub fn PointerState.is_changing(state: PointerState) -> bool { state.changing }
+/// What the pointer is on: a check box, or a button.
+pub fn PointerState.highlighted(state: PointerState) -> Option<Spot> {
+    if state.target is .Some(target) && target.check_box { return .Some(target.path) }
+    if state.pointed is .Some(own) { .Some(own.path) } else { .None }
+}

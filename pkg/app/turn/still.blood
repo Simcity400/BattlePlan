@@ -1,0 +1,338 @@
+/// The still map (what the game's files say of the world, with its parts on the card) and the hours of the recording that the map holds in memory: how both are read. Rounds.blood has the loop
+/// that lends them, live.blood what the app draws with them.
+///
+/// # The order of a load
+///
+/// | | What | Where | The first picture waits | May cost, 4 cores |
+/// |---:|---|---|---|---:|
+/// | 1 | a hand of its own on the recording, the list of its files, `Basis.load`; nothing when the map before had the same files, mods and settings (`StillKey`) | `read_still`, beside the turns | yes | 0 or 0.1 to 0.4 s |
+/// | 2 | the one hour that is shown, read by itself (`Held.at_first_with`) | the same | yes | 0.03 s |
+/// | 3 | the parts that `map.world.needed` names: ground, lines, names, and near the ground the models in sight | `read_parts`, beside the rounds | yes | 0.1 to 0.3 s |
+/// | 4 | pipelines, targets, models as they come into sight, cards, the scripts' world | the three lanes of a round | the first pipelines | |
+/// | 5 | all other parts | as 3 | no | |
+/// | 6 | the columns of all hours: `Runs`, `Far`, `Near`, then the memories of the line and `Past` | one step a round, once there was a picture | no | 0.06 and 0.5 s |
+///
+/// Until `Far` has come a drag shows the exact hour and reads it from the file: right, and slower.
+namespace app.turn
+
+/// What a still map was made of. Equal: the one that is there serves the next recording as well.
+@derive(Eq)
+struct StillKey { files: [u8; 32], identity: record.identity.Identity, game: str, user: str, mods: Vec<content.layers.visual.Choice>, quality: u8, compares_later: bool }
+
+/// What a load begins with: a copy, for the task that reads. `hour`: the one that is shown first. `options`, `shown`: what is switched on. `viewport`, `scale`: the map's box in pixels, and how many
+/// of them a point has.
+struct StillAsk {
+    known: campaign.open.Known
+    identity: record.identity.Identity
+    capture: record.file.CaptureMode
+    partial: Option<str>
+    line: record.hour.Line
+    hour: i32
+    places: content.layers.ResolveOptions
+    kept: settings.map.Kept
+    options: settings.map.ViewerOptions
+    shown: content.settings.map_display.ResolvedMapSettings
+    viewport: [u32; 2]
+    scale: f32
+}
+/// What the program of the game that the recording was made with says, where a map asks for it. `program`, `cursors`, `folding`: one, or none with the reason.
+struct StillWords { rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, program: Vec<exe.auxiliary.Tables>, cursors: Vec<exe.cursors.CursorTable>, no_cursors: str, folding: Vec<exe.folding.Table>, no_folding: str }
+linear struct StillBase { key: StillKey, basis: map.world.Basis, ask: map.world.LoadAsk, words: StillWords }
+fn StillBase.close(move base: StillBase, shaders: shade.Store) {
+    base.basis.release_effects(shaders)
+    let StillBase { basis, .. } = move base
+    basis.close()
+}
+/// The hours of one recording for the map. `hand`: a file of its own, so nothing that reads here is waited for by the app, and its state is that of `held` also while the app has gone on to another
+/// one. `first`: the hour that was read first, until a map has taken it; one or none. `flags`: by country the names of those that it shows.
+linear struct StillHours { hand: campaign.open.Hand, line: record.hour.Line, held: map.view.Held, first: Vec<map.view.FirstHour>, flags: Vec<Vec<str>>, capture: record.file.CaptureMode, partial: Option<str>, place: settings.map.Place }
+fn StillHours.close(move hours: StillHours) needs { std.sys.Fs } {
+    let StillHours { hand, .. } = move hours
+    hand.close()
+}
+/// The next state of the recording that the map holds the hours of, the line that is shown in it, and the hour that the campaign is at.
+struct NewerAsk { known: campaign.open.Known, line: record.hour.Line, hour: i32, partial: Option<str> }
+/// A hand on that state, with what it has that `StillHours.held` lacks, or with hours that take the place of those (`Held.anew`). One of the two.
+linear struct HoursRead { hand: campaign.open.Hand, line: record.hour.Line, partial: Option<str>, news: Vec<map.view.HeldNews> = [], anew: Vec<map.view.Held> = [] }
+/// What came of reading it. `Not`: the file could not be opened at it just then, the recorder wrote it anew before all was read, or the computer had no memory for it.
+linear enum NewerHours { Of(HoursRead), Not { needs_memory: bool } }
+fn NewerHours.close(move newer: NewerHours) needs { std.sys.Fs } {
+    match move newer {
+        .Of(read) => {
+            let HoursRead { hand, .. } = move read
+            hand.close()
+        }
+        .Not { .. } => {}
+    }
+}
+/// `fits`: whether the computer has so many bytes. Beside the turns: as much as the directories of the file cost, and what is new of the columns that are held. The stops of the load were asked when its file was read, so they count for nothing here.
+fn read_newer(ask: NewerAsk, held: map.view.Held, fits: |u64| -> bool) -> NewerHours needs { record.file.Reading, std.tasks.Tasks } {
+    let never = record.write.Stop.new()
+    match move (try campaign.open.Hand.open(ask.known, never)) {
+        .Err(_) => .Not { needs_memory: false }
+        .Ok(hand) => {
+            let (news, anew): (Vec<map.view.HeldNews>, Vec<map.view.Held>) = ([], [])
+            if held.can_follow() {
+                let read = held.read_if(hand.recording, .Runs, fits)
+                if read.is_nothing() {
+                    hand.close()
+                    return .Not { needs_memory: read.is_put_off }
+                }
+                news.push(read)
+            } else {
+                // A rewrite can check more than one allocation. Remember the actual refusal.
+                let short = std.sync.Atomic.new(false)
+                let next = held.anew(hand.recording, moment_near(ask.line, ask.hour)) { bytes =>
+                    let enough = fits(bytes)
+                    if !enough { short.store(true, .Release) }
+                    enough
+                }
+                let .Some(own) = move next else {
+                    hand.close()
+                    return .Not { needs_memory: short.load(.Acquire) }
+                }
+                anew.push(own)
+            }
+            .Of(HoursRead { hand: move hand, line: ask.line.clone(), partial: ask.partial.clone(), news, anew })
+        }
+    }
+}
+/// What is over when the hours have gone on: the hand on the state of before. Without `before` nothing went on, because the hours are others than those that were read for, and the hand is the new one.
+linear struct HoursLeft { hand: campaign.open.Hand, before: Option<map.view.HeldBefore> }
+/// Goes over to the newer state, between two rounds. Reads nothing: 0.4 to 2.6 ms with 1 GB of recording (parity_live grow). A view that draws from these hours shows its own hour once more, and has nothing else to begin anew.
+fn StillHours.go_on(mut hours: StillHours, move read: HoursRead) -> HoursLeft {
+    let HoursRead { hand, line, partial, news, anew } = move read
+    let before: Option<map.view.HeldBefore> = .None
+    for own in move news { before = hours.held.take(own) }
+    for own in move anew { before = .Some(hours.held.give_way(own)) }
+    if before is .None { return HoursLeft { hand: move hand, before: .None } }
+    hours.line = line
+    hours.partial = partial
+    let left = std.mem.replace(mut hours.hand, move hand)
+    HoursLeft { hand: move left, before: move before }
+}
+/// Which hour a map shows while the campaign is ahead of the hours that it holds: the one of its last picture, or before the first one the nearest. None: the hours have the one that is asked for.
+/// `is_same_line`: whether they are of the history that is shown now; the same hour of another one would be another picture.
+fn hour_until_then(line: record.hour.Line, is_same_line: bool, shown: Option<i32>, asked: i32) -> Option<i32> {
+    if is_same_line && (try map.hour.Moment.of(line, asked)) is .Ok(_) | .Err(.Gap(_)) { return .None }
+    if shown is .Some(own) { shown } else { .Some(moment_near(line, asked).at.hour) }
+}
+/// What a load has read. `base`: one, or none where that of the map before serves.
+linear struct StillFresh { base: Vec<StillBase>, hours: StillHours }
+/// What came of a load. The list lies in a struct of its own: one that stands in a case itself is copied whole when it is taken out by another task than the one that made it, over 130 MB here.
+linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh) }
+fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs } {
+    match move read {
+        .Not { .. } => {}
+        .Of(fresh) => {
+            let StillFresh { base, hours } = move fresh
+            for one in move base { one.close(shaders) }
+            hours.close()
+        }
+    }
+}
+
+/// What reading takes from outside.
+bundle StillReading = { record.file.Reading, map.world.Loading, std.tasks.Tasks, sys.maths.C64 }
+
+/// Steps 1 and 2. Beside the turns; what it can't do it says. `had`: the still map that is there, one or none. `walks`: shared with the campaign's keeper, who mounts the same files at the same time.
+fn read_still(ask: StillAsk, had: [StillBase], shaders: shade.Store, stops: Stops, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>) -> StillRead needs { StillReading } {
+    let from = std.perf.now_ns()
+    match move (try campaign.open.Hand.open(ask.known, stops.recording)) {
+        .Err(why) => .Not { why: why.text(), is_stopped: why is .Stopped }
+        .Ok(hand) => match move (try base_for(ask, hand.recording, had, shaders, ahead, marks, walks, stops.files)) {
+            .Err(failure) => {
+                hand.close()
+                .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
+            }
+            .Ok(fresh) => {
+                if marks is .Some(own) {
+                    own.tell(from, std.perf.now_ns(), 0, { => "still map: a hand on the recording, the mount and the basis" })
+                    if !fresh.is_empty() { for cost in fresh[0].basis.costs { own.tell(cost.begun, cost.ended, cost.cycles, { => "basis: ${cost.what}" }) } }
+                }
+                let since = hand.recording.container.asked()
+                let before_hour = std.perf.now_ns()
+                let hours = first_hours(ask, move hand, basis_of(fresh, had))
+                if marks is .Some(own) { own.tell(before_hour, std.perf.now_ns(), 0, { => "still map: the first hour" }) }
+                // What the map holds of the first hour it would hold for good.
+                if (try hours.hand.recording.container.answered(since)) is .Err(why) {
+                    hours.close()
+                    for one in move fresh { one.close(shaders) }
+                    return .Not { why: why.text(), is_stopped: false }
+                }
+                .Of(StillFresh { base: move fresh, hours: move hours })
+            }
+        }
+    }
+}
+priv fn basis_of(fresh: [StillBase], had: [StillBase]) -> view map.world.Basis from { fresh, had } { if fresh.is_empty() { had[0].basis } else { fresh[0].basis } }
+
+/// How often a load begins anew when Steam or the player changes files while they are read. The Rust app takes them as they stand the third time.
+const TRIES: u32 = 3
+/// Matches the Rust viewer's `Config::resolve_options_in`: the map fails by folder name before mounting when the game executable or Paradox user folder is missing.
+fn map_folders_ok(places: content.layers.ResolveOptions) needs { std.sys.Fs } fails { content.Failure } {
+    if content.layers.GameExecutable.find(places.game_dir) is .None { fail content.Failure.invalid(missing_game()) }
+    if !is_folder(places.user_dir) { fail content.Failure.invalid(app.bars.NO_USER.clone()) }
+}
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false }
+}
+
+/// Empty where the still map that is there was made of the same.
+priv fn base_for(ask: StillAsk, on: record.file.Recording, had: [StillBase], shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Vec<StillBase> needs { StillReading } fails { content.Failure } {
+    map_folders_ok(ask.places)?
+    let memory = content.layers.Memory.new()
+    let last: str = ""
+    for _ in 0..TRIES {
+        if ahead is .Some(own) { own.forget() }
+        let unpacker = on.container.unpacker()
+        let packed = try pack_of(on, mut unpacker)
+        unpacker.close()
+        let (held, files, missing, words): (Vec<content.layers.Pack>, [u8; 32], str, StillWords) = (Vec.new_linear(), [0u8; 32], "", StillWords.without(NO_PACK))
+        match move packed {
+            .Ok(own) => {
+                let no_tables: Option<str> = match own.executable { .Ok(_) => .None, .Err(why) => .Some(why.clone()) }
+                if no_tables is .Some(why) {
+                    own.close()
+                    close_packs(move held)
+                    fail content.Failure.invalid("The map is not drawn: its settings, counters and map icons are read from the game's files through the keyword table in the recording's game executable tables, which are unavailable: $why")
+                }
+                files = own.fingerprint
+                words = held_words(own)
+                held.push_linear(move own)
+            }
+            .Err(refused) => missing = refused.why.clone()
+        }
+        let key = StillKey {
+            files, identity: ask.identity.clone(), game: ask.places.game_dir.clone(), user: ask.places.user_dir.clone(), mods: ask.shown.visual_mods.clone() ?? []
+            // Hearing a finding updates a mount's notices, but cannot take back names read before the comparison.
+            quality: ask.shown.graphics.texture_quality, compares_later: ask.places.compares_later
+        }
+        if !had.is_empty() && had[0].key == key {
+            close_packs(move held)
+            return Vec.new_linear()
+        }
+        let before_mount = std.perf.now_ns()
+        let mount = content.layers.mount_recorded_beside(campaign.content.mounted_as(ask.identity), move one_pack(move held), missing, ask.places, .Some(stop), mut memory, walks)?
+        if marks is .Some(own) { own.tell(before_mount, std.perf.now_ns(), 0, { => "still map: the mount" }) }
+        let dressed = try dress_mount(mut mount, ask, stop)
+        if dressed is .Err(failure) {
+            let _ = mount.close()
+            fail failure.clone()
+        }
+        memory.learn(mount)
+        let load = load_ask(ask)
+        match move read_basis(move mount, load, shaders, ahead, stop) {
+            .Basis(basis) => {
+                let out = Vec.new_linear<StillBase>()
+                out.push_linear(StillBase { key, basis: move basis, ask: load, words })
+                return move out
+            }
+            .Failed(failure) => fail failure
+            .Changed(why) => last = why
+        }
+    }
+    fail content.Failure.content(last)
+}
+priv fn one_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pack> {
+    if held.is_empty() { return no_pack(move held) }
+    let own = held.swap_remove(0) catch { std.NotFound {} => return no_pack(move held) }
+    close_packs(move held)
+    .Some(move own)
+}
+priv fn no_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pack> {
+    close_packs(move held)
+    .None
+}
+priv fn close_packs(move held: Vec<content.layers.Pack>) { for own in move held { own.close() } }
+priv linear enum BasisRead { Basis(map.world.Basis), Failed(content.Failure), Changed(str) }
+priv fn read_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop) -> BasisRead needs { map.world.Loading } {
+    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, ahead) catch {
+        content.Failure { cause, why } => return .Failed(content.Failure { cause, why })
+        map.world.Changed { why } => return .Changed(why)
+    }
+    .Basis(move basis)
+}
+/// The visual mods that the user has chosen lie over the recorded files; their files answer pictures alone.
+priv fn dress_mount(mut mount: content.layers.Mount, ask: StillAsk, stop: content.layers.Stop) needs { content.Reading } fails { content.Failure } {
+    let chosen: Vec<content.layers.visual.Choice> = ask.shown.visual_mods.clone() ?? []
+    if chosen.is_empty() { return }
+    let recorded = [content.layers.visual.RecordedMod { id: own.id.clone(), name: own.display_name.clone() } for own in ask.identity.mods]
+    let _ = content.layers.visual.apply(mut mount, ask.places, chosen, recorded, stop)?
+}
+priv fn load_ask(ask: StillAsk) -> map.world.LoadAsk {
+    let placement: Option<map.base.Placement> = if ask.kept.place is .Some(place) { .Some(map.base.Placement.over([place.x, place.z], place.height)) } else { .None }
+    map.world.LoadAsk {
+        user_dir: ask.places.user_dir.clone(), language: "${bare_language(ask.identity.language)}", game_version: ask.identity.game_version.clone(), program: ask.places.program.clone(), texture_quality: ask.shown.graphics.texture_quality
+        opening: map.world.Opening { options: map.input.options_of(ask.options, ask.shown, ask.capture, true, false), placement, viewport: ask.viewport, interface: true }, cache: if ask.places.cache_dir.is_empty() || ask.places.program.is_empty() { .None } else { .Some(campaign.content.kept_in(ask.places.cache_dir)) }
+    }
+}
+/// `english` for `l_english`.
+fn bare_language(text: str) -> str { if text.starts_with("l_") { "${text[2..]}" } else { text.clone() } }
+/// The game's files in the recording. `campaign.content` has the same for itself (`session_pack`): once that is public this goes.
+priv fn pack_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { content.Reading, record.file.Reading } fails { content.Refused } {
+    let facts: view Vec<record.file.FactExtent> = on.container.root.facts
+    let found = facts.find_index({ fact => fact.name == campaign.content.SESSION_FACTS && fact.format == campaign.content.SESSION_FACTS_FORMAT })
+    let .Some(at) = found else { fail content.Refused { why: NO_PACK.clone() } }
+    let extent = facts[at].extent
+    let place: content.layers.PackPlace = .Held([])
+    let length = extent.raw.to_u64().saturating_sub(1)
+    if extent.codec == .Packed && extent.stored == extent.raw && extent.end() <= on.container.length {
+        // It lies there as it is: only its list is read.
+        place = .At { path: on.container.path.clone(), offset: extent.offset + 1 }
+    } else {
+        let whole = on.container.fact(campaign.content.SESSION_FACTS, mut unpacker) catch { refused => fail content.Refused { why: "$UNREADABLE_PACK: ${refused.named_text()}" } }
+        let .Some(fact) = whole else { fail content.Refused { why: NO_PACK.clone() } }
+        length = fact.bytes.len()
+        place = .Held(fact.bytes)
+    }
+    content.layers.Pack.open(place, length) catch { failure => fail content.Refused { why: "$UNREADABLE_PACK: ${failure.why}" } }
+}
+priv const NO_PACK: str = "The recording holds none of the game\u{2019}s files"
+priv const UNREADABLE_PACK: str = "The recording\u{2019}s copy of the game\u{2019}s files can\u{2019}t be read"
+priv fn held_words(held: content.layers.Pack) -> StillWords {
+    let bytes = match held.executable { .Ok(own) => own.view_of(), .Err(why) => return StillWords.without(why) }
+    let tables = exe.tables.Tables.from_recorded(bytes) catch { exe.Invalid { why } => return StillWords.without("the recorded tables cannot be read: $why") }
+    let program: Vec<exe.auxiliary.Tables> = []
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try tables.auxiliary.get_view()) {
+        .Ok(own) => {
+            program.push(own.to_owned())
+            try content.politics.power_balance.rules(own)
+        }
+        .Err(withheld) => .Err(content.script.refused(withheld))
+    }
+    let out = StillWords { rules, program, cursors: [], no_cursors: "", folding: [], no_folding: "" }
+    match (try tables.cursors.get_view()) { .Ok(own) => out.cursors.push(own.to_owned()), .Err(withheld) => out.no_cursors = content.script.refused(withheld).why }
+    match (try tables.folding.get_view()) { .Ok(own) => out.folding.push(own.to_owned()), .Err(withheld) => out.no_folding = content.script.refused(withheld).why }
+    out
+}
+fn StillWords.without(why: str) -> StillWords { StillWords { rules: .Err(content.Refused { why: why.clone() }), program: [], cursors: [], no_cursors: why.clone(), folding: [], no_folding: why.clone() } }
+
+/// Reads the shown hour for the camera that the map will open with. An hour that the history lacks opens at the nearest one before it, and the map then says of the asked one that it isn't there.
+priv fn first_hours(ask: StillAsk, move hand: campaign.open.Hand, basis: map.world.Basis) -> StillHours needs { StillReading } {
+    let kept = record.hour.Kept.nothing()
+    let moment = moment_near(ask.line, ask.hour)
+    let place = ask.kept.place ?? map.input.opening_at(basis, hand.recording, kept, .Some(moment), ask.options, ask.viewport, map.input.window_projection(ask.scale))
+    let options = map.input.options_of(ask.options, ask.shown, ask.capture, true, false)
+    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let (held, first) = map.view.Held.at_first_with(hand.recording, options, map.layers.run.Heights { height: place.height, target: .None }, basis.limits, own_reads, moment)
+    let flags = first.flags(held)
+    StillHours { hand: move hand, line: ask.line.clone(), held, first: [first], flags, capture: ask.capture, partial: ask.partial.clone(), place }
+}
+/// A history that is open has an hour at least.
+fn moment_near(line: record.hour.Line, hour: i32) -> map.hour.Moment {
+    let asked = try map.hour.Moment.of(line, hour)
+    if asked is .Ok(own) { return own }
+    let nearest = line.stretches[0].first
+    for stretch in line.stretches {
+        if stretch.first > hour { break }
+        nearest = std.num.min(stretch.last, hour)
+    }
+    match (try map.hour.Moment.of(line, nearest)) {
+        .Ok(own) => own
+        .Err(_) => {
+            assert false
+            moment_near(line, line.stretches[0].first)
+        }
+    }
+}

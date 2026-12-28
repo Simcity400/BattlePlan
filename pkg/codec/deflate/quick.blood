@@ -1,0 +1,168 @@
+namespace codec.deflate
+
+/// fdeflate's codes: made once for all PNG files, in which bytes near zero are common.
+priv const QUICK_SIZES: [u8; 286] = [
+    2, 3, 4, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 10, 11, 10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 8, 9, 8, 8, 8, 8, 8, 7,
+    7, 7, 6, 6, 6, 5, 4, 3, 12, 12, 12, 9, 9, 11, 10, 11, 11, 10, 11, 11, 11, 11, 11, 11, 12, 11,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 9,
+]
+priv const QUICK_CODES: [u16; 286] = quick_codes()
+
+/// The stream up to where the data begins, with the codes in it. Five bits of its last byte count.
+priv const QUICK_START: [u8; 54] = [
+    120, 1, 237, 192, 3, 160, 36, 89, 150, 198, 241, 255, 119, 238, 141, 200, 204, 167,
+    114, 75, 99, 174, 109, 219, 182, 109, 219, 182, 109, 219, 182, 109, 105, 140, 158, 150,
+    74, 175, 158, 50, 51, 34, 238, 249, 118, 183, 106, 122, 166, 135, 59, 107, 213, 15,
+]
+
+priv fn quick_codes() -> [u16; 286] {
+    let codes: [u16; 286] = [0; 286]
+    let code: u32 = 0
+    for size in 1u8..=16 {
+        for i in 0..286u64 {
+            if QUICK_SIZES[i] == size {
+                codes[i] = code.to_u16().reverse_bits() >> (16 - size).to_u16()
+                code += 1
+            }
+        }
+        code <<= 1
+    }
+    codes
+}
+
+/// fdeflate's compressor: it folds only runs of zeros. Each `write` is packed for itself, so where the data is cut shows in the
+/// result.
+pub struct Quick { priv bits: BitWriter, priv checksum: u32 }
+
+pub fn Quick.new() -> Quick {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(QUICK_START[..53])
+    Quick { bits: BitWriter { out: move out, held: QUICK_START[53].to_u64(), count: 5 }, checksum: 1 }
+}
+
+pub fn Quick.write(mut q: Quick, data: [u8]) {
+    q.checksum = std.compress.deflate.adler32_from(q.checksum, data)
+    let run: u64 = 0
+    let at: u64 = 0
+    while at + 8 <= data.len() {
+        let eight = std.bytes.load_u64_le(data, at)
+        let from = at
+        at += 8
+        if eight == 0 {
+            run += 8
+            continue
+        }
+        let leading: u64 = 0
+        if run > 0 {
+            leading = eight.trailing_zeros() >> 3
+            q.put_run(run + leading)
+            run = 0
+        }
+        // Zeros at the end begin the next run.
+        run = eight.leading_zeros() >> 3
+        for i in from + leading..at - run { q.put(data[i].to_u64()) }
+        q.bits.write()
+    }
+    if run > 0 { q.put_run(run) }
+    for i in at..data.len() { q.put(data[i].to_u64()) }
+    q.bits.write()
+}
+
+/// Ends the stream and returns all of it.
+pub fn Quick.finish(move q: Quick) -> Vec<u8> {
+    q.put(256)
+    q.bits.write()
+    q.bits.align()
+    let Quick { bits: BitWriter { out, .. }, checksum } = move q
+    out.push_u32_be(checksum)
+    out.into_vec()
+}
+
+/// Leaves room for the six bits that may follow a symbol of twelve.
+@inline
+priv fn Quick.put(mut q: Quick, symbol: u64) {
+    if q.bits.count > 40 { q.bits.write() }
+    q.bits.hold(QUICK_CODES[symbol].to_u64(), QUICK_SIZES[symbol].to_u32())
+}
+
+/// `run` zeros: the first as itself, the others as matches with the byte before, whose distance takes one bit.
+priv fn Quick.put_run(mut q: Quick, run: u64) {
+    q.put(0)
+    let left = run - 1
+    while left >= 258 {
+        q.put(285)
+        q.bits.hold(0, 1)
+        left -= 258
+    }
+    if left > 4 {
+        let (symbol, extra) = length_symbol(left - 3)
+        q.put(symbol)
+        q.bits.hold((left - 3) & ((1u64 << extra.to_u64()) - 1), extra + 1)
+    } else {
+        for _ in 0..left { q.put(0) }
+    }
+}
+
+/// The size of `raw` bytes in blocks that pack nothing, zlib's header and checksum included.
+pub fn stored_size(raw: u64) -> u64 {
+    (std.num.max(raw, 1) - 1) / 65_535 * 65_540 + raw % 65_535 + 11
+}
+
+/// Zlib's header, `rows` in blocks that pack nothing, and the checksum. A zero goes before each `row_bytes` of `data`.
+pub fn store_rows(data: [u8], row_bytes: u64) -> Vec<u8> {
+    let raw = data.len() + (data.len() + row_bytes - 1) / row_bytes
+    let out = std.bytes.Bytes.with_capacity(raw + (raw / 65_535 + 1) * 5 + 6)
+    out.push_byte(0x78)
+    out.push_byte(0x01)
+    let head = out.len()
+    out.push_bytes([0, 0, 0, 0, 0])
+    let checksum: u32 = 1
+    let filled: u64 = 0
+    let from: u64 = 0
+    while from < data.len() {
+        let to = std.num.min(from + row_bytes, data.len())
+        let zero: [u8; 1] = [0]
+        checksum = std.compress.deflate.adler32_from(checksum, zero)
+        checksum = std.compress.deflate.adler32_from(checksum, data[from..to])
+        store(mut out, mut head, mut filled, zero)
+        store(mut out, mut head, mut filled, data[from..to])
+        from = to
+    }
+    put_stored_head(mut out, head, filled, true)
+    out.push_u32_be(checksum)
+    out.into_vec()
+}
+
+priv fn store(mut out: std.bytes.Bytes, mut head: u64, mut filled: u64, data: [u8]) {
+    let at: u64 = 0
+    while at < data.len() {
+        if filled == 65_535 {
+            put_stored_head(mut out, head, filled, false)
+            head = out.len()
+            out.push_bytes([0, 0, 0, 0, 0])
+            filled = 0
+        }
+        let count = std.num.min(data.len() - at, 65_535 - filled)
+        out.push_bytes(data[at..at + count])
+        filled += count
+        at += count
+    }
+}
+
+priv fn put_stored_head(mut out: std.bytes.Bytes, head: u64, filled: u64, last: bool) {
+    let to = out.slice_mut(head, head + 5)
+    to[0] = if last { 1 } else { 0 }
+    to[1] = filled.to_u8()
+    to[2] = (filled >> 8).to_u8()
+    to[3] = ~filled.to_u8()
+    to[4] = ~(filled >> 8).to_u8()
+}

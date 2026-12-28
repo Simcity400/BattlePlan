@@ -1,0 +1,35 @@
+/// Reading a font file. Every place in it comes from the file itself, so each read is checked.
+namespace glyph.outline
+
+/// The font does not hold what was asked, or holds it damaged.
+@derive(Copy, Eq)
+pub struct Broken {}
+
+@inline
+pub fn u8_at(bytes: [u8], at: u64) -> u8 fails { Broken } {
+    if at >= bytes.len() { fail Broken {} }
+    bytes[at]
+}
+@inline
+pub fn u16_at(bytes: [u8], at: u64) -> u16 fails { Broken } {
+    if bytes.len() < 2 || at > bytes.len() - 2 { fail Broken {} }
+    (bytes[at].to_u16() << 8) | bytes[at + 1].to_u16()
+}
+@inline
+pub fn i16_at(bytes: [u8], at: u64) -> i16 fails { Broken } { u16_at(bytes, at)?.to_i16() }
+@inline
+pub fn u32_at(bytes: [u8], at: u64) -> u32 fails { Broken } {
+    if bytes.len() < 4 || at > bytes.len() - 4 { fail Broken {} }
+    (bytes[at].to_u32() << 24) | (bytes[at + 1].to_u32() << 16) | (bytes[at + 2].to_u32() << 8) | bytes[at + 3].to_u32()
+}
+pub fn u24_at(bytes: [u8], at: u64) -> u32 fails { Broken } { (u8_at(bytes, at)?.to_u32() << 16) | u16_at(bytes, at + 1)?.to_u32() }
+
+pub fn part(bytes: [u8], at: u64, len: u64) -> [u8] from { bytes } fails { Broken } {
+    if at > bytes.len() || len > bytes.len() - at { fail Broken {} }
+    bytes[at..at + len]
+}
+/// From a place to the end.
+pub fn rest(bytes: [u8], at: u64) -> [u8] from { bytes } fails { Broken } {
+    if at > bytes.len() { fail Broken {} }
+    bytes[at..]
+}

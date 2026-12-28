@@ -1,0 +1,212 @@
+namespace collector.economy.resources
+
+priv const GAME: u64 = 0x10000
+priv const DATABASE: u64 = 0x20000
+priv const ITEMS: u64 = 0x21000
+priv const KEYS: u64 = 0x22000
+
+/// The database with one resource, number 1, behind the one that stands for none.
+priv fn world(token: u32) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(engine.parts.StrategicResourceDatabase.SINGLETON_RVA.at, DATABASE)
+    made.put_list(DATABASE + engine.parts.StrategicResourceDatabase.ITEMS.offset, ITEMS, [0x30000, 0x31000])
+    made.put_64(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset, KEYS)
+    made.put_32(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset + 8, 1)
+    made.put_32(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset + 12, 1)
+    made.put_32(KEYS, 17)
+    made.put_64(0x31000, engine.parts.StrategicResource.VTABLE_RVA.at)
+    made.put_32(0x31000 + engine.parts.StrategicResource.INDEX.offset, 1)
+    made.put_32(0x31000 + engine.parts.StrategicResource.TOKEN_ID.offset, token)
+    made.put_8(0x31000 + engine.parts.StrategicResource.ACTIVE.offset, 1)
+    made.put_64(0x31000 + engine.parts.StrategicResource.FACTORY_COST.offset, 8000)
+    made
+}
+priv fn hour(mut resources: Resources, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> ResourceTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        resources.each_picture() { mut picture => picture.compare_by_reading() }
+        resources.read(at, mut times)
+        let told = resources.tell(at, stretch, mut times)
+        resources.each_picture() { mut picture => picture.settled() }
+        told
+    }
+}
+
+test "without the resources themselves nobody has any, and with them each table fails for itself" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let resources = Resources.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 16)
+        let first = hour(mut resources, world(17).image(), 16, stretch)
+        assert first.definitions == .Whole([record.tables.domains.economy.ResourceDefinitionRow { id: 1, token: 17, active: 1, factory_cost: 8000 }])
+        assert first.countries == .Unavailable("country array unreadable or invalid") && first.exchanges == .Unavailable("country array unreadable or invalid") && first.purchases == .NotRead
+        let next = hour(mut resources, world(18).image(), 17, stretch)
+        assert next.definitions == .Unavailable("resource descriptor disagrees with database identity") && next.countries == .Unavailable(NO_DEFINITIONS) && next.exchanges == .Unavailable(NO_DEFINITIONS)
+        assert next.purchases is .Unavailable(_)
+        assert hour(mut resources, world(17).image(), 18, stretch).definitions is .Whole(_)
+        assert hour(mut resources, world(17).image(), 19, stretch).definitions == .Same { on: 18 }
+    }
+}
+
+/// Three countries with two kinds of resources, and trades by which the others buy from the first.
+priv const COUNTRIES: u64 = 3
+priv const KINDS: u64 = 2
+priv const HOLDING: u64 = collector.production.GROUND + 0x4_0000
+priv const AMOUNTS: u64 = collector.production.GROUND + 0x5_0000
+priv const BUCKETS: u64 = collector.production.GROUND + 0x6_0000
+priv const TRADES: u64 = collector.production.GROUND + 0x7_0000
+priv const RESOURCES: u64 = collector.production.GROUND + 0x8_0000
+priv const POOLS: [u64; 9] = [0x28, 0xd8, 0x188, 0x238, 0x2e8, 0x398, 0x450, 0x500, 0x5b0]
+priv fn holding(country: u64) -> u64 { HOLDING + country * 0x1000 }
+priv fn amount(country: u64, pool: u64, kind: u64, side: u64) -> u64 { AMOUNTS + side * 0x4000 + country * 0x1000 + pool * 0x80 + (kind + 1) * 16 }
+priv fn resource(kind: u64) -> u64 { RESOURCES + 0x1000 + kind * 0x200 }
+priv fn trade(buyer: u64, i: u64) -> u64 { TRADES + buyer * 0x1000 + i * 0x200 }
+
+/// The first country sells to `buyer`.
+priv fn put_trade(mut ground: collector.production.Ground, at: u64, number: u64, buyer: u64, kind: u64) {
+    ground.table(at, exe.Rva { at: 0x29d8e60 })
+    ground.word(at + 0x8, number << 32 | 51)
+    ground.byte(at + 0x10, 1)
+    ground.half(at + 0x18, buyer.to_u32() + 1)
+    ground.word(at + 0x80, holding(0))
+    ground.half(at + 0x88, buyer.to_u32() + 1)
+    ground.word(at + 0x90, resource(kind))
+}
+priv fn markets() -> collector.production.Ground {
+    let ground = collector.production.Ground.new(COUNTRIES)
+    let root: Vec<u8> = Vec.zeroed_u8(8)
+    std.bytes.store_u64_le_slice(mut root, 0, RESOURCES)
+    ground.global(engine.parts.StrategicResourceDatabase.SINGLETON_RVA, root)
+    ground.pointers(RESOURCES + engine.parts.StrategicResourceDatabase.ITEMS.offset, RESOURCES + 0x100, [RESOURCES + 0x900, resource(0), resource(1)])
+    ground.list(RESOURCES + engine.parts.StrategicResourceDatabase.KEYS.offset, RESOURCES + 0x200, KINDS)
+    for kind in 0..KINDS {
+        ground.half(RESOURCES + 0x200 + kind * engine.parts.StrategicResourceDatabase.KEY_STRIDE, 17 + kind.to_u32())
+        ground.table(resource(kind), engine.parts.StrategicResource.VTABLE_RVA)
+        ground.half(resource(kind) + engine.parts.StrategicResource.INDEX.offset, kind.to_u32() + 1)
+        ground.half(resource(kind) + engine.parts.StrategicResource.TOKEN_ID.offset, 17 + kind.to_u32())
+        ground.amount(resource(kind) + engine.parts.StrategicResource.FACTORY_COST.offset, 8000)
+    }
+    for country in 0..COUNTRIES {
+        ground.word(collector.production.country_at(country + 1) + engine.country.Country.RESOURCES.offset, holding(country))
+        ground.table(holding(country), engine.parts.CountryResources.VTABLE_RVA)
+        ground.half(holding(country) + engine.parts.CountryResources.OWNER.offset, country.to_u32() + 1)
+        for pool in 0u64..9 {
+            ground.table(holding(country) + POOLS[pool], exe.Rva { at: 0x29ce1e8 })
+            ground.list(holding(country) + POOLS[pool] + 8, amount(country, pool, 0, 0) - 16, KINDS + 1)
+            for kind in 0..KINDS { for side in 0u64..2 {
+                ground.amount(amount(country, pool, kind, side), (country * 100 + pool * 10 + kind + side * 1000).to_i64())
+                ground.half(amount(country, pool, kind, side) + 8, 17 + kind.to_u32())
+            } }
+        }
+        ground.list(holding(country) + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS + country * 0x400, KINDS + 1)
+    }
+    for buyer in 1..COUNTRIES { for i in 0u64..2 {
+        let at = trade(buyer, i)
+        put_trade(mut ground, at, buyer * 8 + i, buyer, i)
+        ground.word(TRADES + 0x8000 + buyer * 0x100 + i * 8, at)
+        ground.word(TRADES + 0x9000 + i * 0x100 + (buyer - 1) * 8, at)
+    } }
+    ground
+}
+/// The buyers behind the first country have so many trades each, and the seller names them all.
+priv fn trading(mut ground: collector.production.Ground, count: u64) {
+    for buyer in 1..COUNTRIES { ground.list(holding(buyer) + engine.parts.CountryResources.IMPORT_ROUTES.offset, TRADES + 0x8000 + buyer * 0x100, count) }
+    for kind in 0..KINDS { ground.list(BUCKETS + (kind + 1) * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, TRADES + 0x9000 + kind * 0x100, COUNTRIES - 1) }
+}
+
+/// What the readers say that know of no picture.
+priv fn plain(definitions: [engine.production.StrategicResourceRow]) -> (Result<Vec<engine.production.CountryResourcesRow>, engine.memory.Refused>, Result<Vec<engine.production.ResourceExchangeRow>, engine.memory.Refused>) needs { engine.memory.Game } {
+    let countries = try {
+        let rows: Vec<engine.production.CountryResourcesRow> = []
+        engine.production.CountryResources.walk(collector.production.WORLD, definitions, mut rows)?
+        rows
+    }
+    let trades = try {
+        let rows: Vec<engine.production.ResourceExchangeRow> = []
+        engine.production.ResourceExchange.walk(collector.production.WORLD, definitions, mut rows)?
+        rows
+    }
+    (move countries, move trades)
+}
+priv fn assert_found<T: std.Eq + std.Storable>(found: collector.economy.Found<T>, wanted: Result<Vec<T>, engine.memory.Refused>) {
+    match wanted {
+        .Ok(rows) => assert found.end == .Rows(rows.len()) && found.rows == rows
+        .Err(refused) => assert found.end == .Unavailable(refused.why.clone())
+    }
+}
+
+test "what countries have and trade is the same from the kept pictures, whatever changes" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let ground = markets()
+        trading(mut ground, 0)
+        let resources = Resources.new()
+        let seed: u64 = 3
+        let (copied, walked, refused): (u64, u64, u64) = (0, 0, 0)
+        for hour in 0i32..400 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let (country, pool, kind, value) = ((seed >> 33) % COUNTRIES, (seed >> 36) % 9, (seed >> 41) % KINDS, (seed >> 44) % 5000)
+            // For one hour an amount stands under another keyword.
+            if hour % 47 == 46 { ground.half(amount(1, 4, 1, 0) + 8, 90) }
+            if hour % 47 == 0 { ground.half(amount(1, 4, 1, 0) + 8, 18) }
+            match hour % 7 {
+                0 => {}
+                1 => if hour % 5 == 0 { trading(mut ground, value % 3) }
+                2 => if hour % 4 == 0 { ground.list(holding(country) + POOLS[pool] + 8, amount(country, pool, 0, value % 2) - 16, KINDS + 1) }
+                3 => ground.amount(trade(1 + value % 2, kind) + 0x98, value.to_i64())
+                // The third country is there or not.
+                4 => if hour % 8 == 0 { ground.word(collector.production.GROUND + 0x8000 + 3 * 8, if value % 2 == 0 { 0 } else { collector.production.country_at(3) }) }
+                5 => if hour % 9 == 0 { ground.amount(resource(kind) + engine.parts.StrategicResource.FACTORY_COST.offset, value.to_i64()) }
+                _ => ground.amount(amount(country, pool, kind, 0), value.to_i64())
+            }
+            let times = collector.timing.TableTimes.new()
+            // For one hour an amount can't be read at all.
+            let image = if hour % 31 == 30 { ground.torn(amount(0, 2, 1, 0), 8) } else { ground.image() }
+            provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+                let memory = engine.intel.CountryMemory.new()
+                memory.prepare(collector.production.WORLD)
+                provide { engine.memory.Known.Countries(memory) } {
+                    resources.each_picture() { mut picture => picture.compare_by_reading() }
+                    resources.read(collector.production.at(hour), mut times)
+                    let (countries, trades) = plain(resources.definitions.rows)
+                    resources.amounts.bring(mut resources.countries, resources.definitions.rows)
+                    assert_found(resources.countries, countries)
+                    resources.bring_trades()
+                    assert_found(resources.exchanges, trades)
+                    if countries is .Err(_) { refused += 1 }
+                }
+            }
+            copied += resources.amounts.picture.cost().copied
+            walked += resources.amounts.picture.cost().walked
+            if hour % 53 == 52 { resources.forget() } else { resources.each_picture() { mut picture => picture.settled() } }
+        }
+        assert copied > 40 && walked < 400 && refused >= 8
+    }
+}
+
+test "thirty trades are walked once, and one that only brings more is copied" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let ground = markets()
+        let trades = [TRADES + 0xa000 + i * 0x200 for i in 0u64..30]
+        for i in 0..trades.len() { put_trade(mut ground, trades[i], 100 + i, 1, 0) }
+        ground.pointers(holding(1) + engine.parts.CountryResources.IMPORT_ROUTES.offset, TRADES + 0x8100, trades)
+        ground.pointers(BUCKETS + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, TRADES + 0x9000, trades)
+        let resources = Resources.new()
+        for hour in 0i32..3 {
+            if hour == 2 { ground.amount(trades[5] + 0x98, 77) }
+            let times = collector.timing.TableTimes.new()
+            provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+                let memory = engine.intel.CountryMemory.new()
+                memory.prepare(collector.production.WORLD)
+                provide { engine.memory.Known.Countries(memory) } {
+                    resources.each_picture() { mut picture => picture.compare_by_reading() }
+                    resources.read(collector.production.at(hour), mut times)
+                    resources.bring_trades()
+                    assert_found(resources.exchanges, plain(resources.definitions.rows).1)
+                }
+            }
+            assert resources.exchanges.end == .Rows(30)
+            assert resources.trades.cost().walked == (if hour == 0 { 1 } else { 0 }) && resources.trades.cost().copied == (if hour == 2 { 1 } else { 0 })
+            resources.each_picture() { mut picture => picture.settled() }
+        }
+    }
+}

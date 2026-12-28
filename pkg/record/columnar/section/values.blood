@@ -1,0 +1,128 @@
+/// Runs of cells of one kind, as a section holds them.
+namespace record.columnar.section
+
+/// How many numbers are read before the first of them is used.
+const NUMBERS_AT_ONCE: u64 = 65_536
+
+/// Lists that are read again and again. One value serves section after section.
+pub struct Scratch {
+    numbers: Vec<i64>
+    ends: Vec<u32>
+    items: Vec<u8>
+}
+
+pub fn Scratch.new() -> Scratch { Scratch { numbers: [], ends: [], items: [] } }
+
+/// The kind that a difference to a column of this kind has.
+priv fn difference_kind(kind: record.rows.Kind) -> record.rows.Kind fails { record.Invalid } {
+    match kind {
+        .OptionalI32 => .I32
+        .OptionalU32 => .U32
+        .OptionalI64 => .I64
+        .OptionalU64 => .U64
+        .Bool | .Bytes | .U32List | .U64List | .Opaque => fail record.Invalid { why: "ADD to a ${kind.name()} column" }
+        _ => kind
+    }
+}
+
+/// The number that `wire` stands for in a column of this kind.
+@inline
+priv fn number_of(kind: record.rows.Kind, wire: u64) -> i64 fails { record.Invalid } {
+    let number = match kind {
+        .I16 | .I32 | .I64 | .OptionalI32 | .OptionalI64 => record.columnar.leaf.unzigzag(wire)
+        _ => wire.to_i64()
+    }
+    let fits = match kind {
+        .U16 => wire <= 0xffff
+        .I16 => number.to_i16().to_i64() == number
+        .I32 | .OptionalI32 => number.to_i32().to_i64() == number
+        .U32 | .OptionalU32 | .Bytes => wire <= 0xffff_ffff
+        _ => true
+    }
+    if !fits { fail record.Invalid { why: "Varint exceeds its column's width" } }
+    number
+}
+
+/// Reads `count` cells and hands each to `each` with its place.
+fn each_value(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut scratch: Scratch, each: (u64, record.columnar.table.Value) -> () fails E) fails { record.Invalid, E } {
+    match kind {
+        .U8 | .I8 | .Bool => {
+            let stored = record.columnar.leaf.take(bytes, mut at, count)?
+            for i in 0..count {
+                let byte = stored[i]
+                if kind == .Bool && byte > 1 { fail record.Invalid { why: "Bool column value $byte" } }
+                each(i, .Number(if kind == .I8 { byte.to_i8().to_i64() } else { byte.to_i64() }))?
+            }
+        }
+        .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 => each_optional(bytes, mut at, kind, count, mut scratch) { i, value => each(i, value)? }?
+        .U32List | .U64List | .Opaque => each_list(bytes, mut at, kind, count, mut scratch) { i, value => each(i, value)? }?
+        _ => {
+            let from: u64 = 0
+            while from < count {
+                let some = std.num.min(count - from, NUMBERS_AT_ONCE)
+                take_numbers(bytes, mut at, kind, some, mut scratch.numbers)?
+                for i in 0..some {
+                    let number = scratch.numbers[i]
+                    each(from + i, if kind == .Bytes { .Text(number.to_u32()) } else { .Number(number) })?
+                }
+                from += some
+            }
+        }
+    }
+}
+
+priv fn take_numbers(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut numbers: Vec<i64>) fails { record.Invalid } {
+    numbers.clear()
+    numbers.reserve(std.num.min(count, bytes.len() - at))
+    for _ in 0..count {
+        let wire = record.columnar.leaf.take_varint(bytes, mut at)?
+        numbers.push(number_of(kind, wire)?)
+    }
+}
+
+/// First a bit for each cell that says whether it has a number, then the numbers.
+priv fn each_optional(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut scratch: Scratch, each: (u64, record.columnar.table.Value) -> () fails E) fails { record.Invalid, E } {
+    let present = record.columnar.leaf.take_words(bytes, mut at, words_for(count))?
+    if count % 64 != 0 && std.bytes.load_u64_le(present, present.len() - 8) >> (count % 64) != 0 { fail record.Invalid { why: "Presence bits pass their values" } }
+    take_numbers(bytes, mut at, kind, record.columnar.leaf.count_bits(present), mut scratch.numbers)?
+    let next: u64 = 0
+    for i in 0..count {
+        if record.columnar.leaf.has_bit(present, i) {
+            each(i, .Number(scratch.numbers[next]))?
+            next += 1
+        } else { each(i, .Missing)? }
+    }
+}
+
+/// First how many items each list has, then the items of all of them.
+priv fn each_list(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut scratch: Scratch, each: (u64, record.columnar.table.Value) -> () fails E) fails { record.Invalid, E } {
+    record.columnar.leaf.take_lengths(bytes, mut at, count, mut scratch.ends)?
+    let start: u64 = 0
+    for i in 0..count {
+        let end = scratch.ends[i].to_u64()
+        if kind == .Opaque { each(i, .List(record.columnar.leaf.take(bytes, mut at, end - start)?))? } else {
+            take_items(bytes, mut at, kind, end - start, mut scratch.items)?
+            each(i, .List(scratch.items))?
+        }
+        start = end
+    }
+}
+
+/// The items of one list, lowest byte first, as a cell holds them.
+priv fn take_items(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut items: Vec<u8>) fails { record.Invalid } {
+    items.clear()
+    if kind == .Opaque {
+        items.push_bytes(record.columnar.leaf.take(bytes, mut at, count)?)
+        return
+    }
+    for _ in 0..count {
+        let item = record.columnar.leaf.take_varint(bytes, mut at)?
+        if kind == .U64List { items.push_u64_le(item) } else {
+            if item > std.u32.MAX.to_u64() { fail record.Invalid { why: "Varint exceeds its column's width" } }
+            items.push_u32_le(item.to_u32())
+        }
+    }
+}
+
+/// How many bytes an item of a list has.
+pub fn item_width(kind: record.rows.Kind) -> u64 { match kind { .U32List => 4, .U64List => 8, _ => 1 } }

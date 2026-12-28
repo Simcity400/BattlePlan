@@ -1,0 +1,141 @@
+/// When the next turn is taken. The desktop shows one picture in each of its beats, and what is handed over waits in the driver's row, one a beat.
+///
+/// - **Something moves for long** (`App.moves`: time plays, the playhead is pulled, the camera flies, a page glides): turn behind turn, and the row holds up whoever is ahead of it. So a finished picture is
+///   always in hand, and a turn that takes longer than a beat costs none. Whoever waits for the beat himself lets the row run empty, and then the driver gives the next image late: 89 pictures dropped in a minute of
+///   play instead of 18 (the twenty-second program, 28 December), as the thirteenth and motion-2 had found.
+///   The same where the driver holds nobody, as with the window in front: two to four pictures a beat are made then, and none is missing. Waiting for the beat instead lost 33 of 5,788 on four threads (version 30): the
+///   desktop takes a picture up a little before or behind the moment that it tells, so one that was finished near that moment is counted for the wrong beat, and the next waits while its own goes by empty.
+/// - **Something only fades or slides**: its turn is taken `BEFORE_BEAT`, not right behind the beat before. Till then the task sleeps on its list with nothing in the row: a click is heard at once and its picture is
+///   the next one that is seen. Until 27 December it sat nine of ten milliseconds in the card's library instead, deaf, and the click's picture stood behind the fade's. On a full computer (`Pace.is_full`) the turn is
+///   taken a whole beat ahead instead: such a computer lets a sleep end late, or stops the turn in the middle, whenever it likes, and nobody can tell which picture it will be. So one that came near its beat is
+///   enough, and it takes `CALM` in a row that did not until the turns are taken late again.
+/// - **Somebody rings meanwhile** (an agent asks something): he is answered, and the picture still has its time (`App.is_early`).
+/// - **An answer that isn't whole** goes on at once.
+namespace app.turn
+
+/// `until`: when the desktop takes the last picture up, by the system's clock; `period`: how long a beat is; `due`: when the one that is being made was to be begun, 0 for one that was not held back. All in
+/// nanoseconds. `calm`: how many of those that were held back have been done early enough in a row.
+@derive(Copy, Eq)
+struct Pace { until: u64 = 0, period: u64 = 0, due: u64 = 0, calm: u32 = CALM }
+/// So long before the beat for which it is made a picture begins that only goes on with a fade: half as much again as the dearest of them took (2.6 ms), and too short for a click's own picture.
+const BEFORE_BEAT: u64 = 4_000_000
+/// Behind its time by more than this it nearly missed its beat, or did.
+priv const NEAR: u64 = BEFORE_BEAT / 4 * 3
+/// Three to four fades.
+const CALM: u32 = 64
+priv const SECOND: f64 = 1e9
+/// How far the desktop's beat may be from the one of the screen that the window is on.
+priv const SAME_BEAT: f64 = 0.05
+
+/// A picture was handed over. `beat`: as the desktop says it. `rate`: that of the window's screen, for a desktop that says nothing or speaks of another screen.
+fn Pace.made(mut pace: Pace, now: u64, beat: Option<window.Beat>, rate: Option<f64>) {
+    let usual = SECOND / (rate ?? app.base.UNKNOWN_RATE)
+    let (left, period): (u64, u64) = (0, usual.to_u64())
+    if beat is .Some(own) && (rate is .None || (own.period.to_f64() - usual).abs() <= usual * SAME_BEAT) { left = own.left; period = own.period } else {
+        // On from the last one: the time of the work itself isn't waited for once more.
+        left = if pace.until != 0 && now >= pace.until && now - pace.until < period { period - (now - pace.until) } else { period }
+    }
+    // Behind one that still waits it has the beat after that one's. A fade then leaves a beat out, or the row would stay longer for as long as it lasts and every click would stand behind it.
+    let is_behind = now < pace.until && pace.until - now <= period
+    // Its sleep and its work together, whichever of them the computer drew out.
+    let calm = if pace.due == 0 { pace.calm } else if now.saturating_sub(pace.due) > NEAR { 0 } else { std.num.min(pace.calm + 1, CALM) }
+    pace = Pace { until: if is_behind { pace.until + period } else { now + left }, period, calm }
+}
+/// The turn that begins now goes on with a fade and was to do so at `due`, unless it answers something: that takes as long as it takes, and tells nothing of how full the computer is.
+fn Pace.begin(mut pace: Pace, answers: bool, due: u64) { pace.due = if answers { 0 } else { due } }
+/// Whether pictures of fades came near their beats of late, or missed them.
+fn Pace.is_full(pace: Pace) -> bool { pace.calm < CALM }
+/// When the next picture of a fade is begun. It is made for the beat behind the one that takes the last, and the row has room for it from that one on.
+priv fn Pace.next(pace: Pace) -> u64 { pace.until + (if pace.is_full() { 0 } else { pace.period.saturating_sub(BEFORE_BEAT) }) }
+/// How long that still is.
+fn Pace.left(pace: Pace, now: u64) -> u64 { pace.next().saturating_sub(now) }
+
+/// How long the next picture can be put off and still be in time, also one of a map that plays.
+fn Pace.spare(pace: Pace, now: u64) -> u64 { pace.until.saturating_sub(BEFORE_BEAT * 2).saturating_sub(now) }
+
+/// How long the picture that begins now may wait for something and still be there for its beat: the one behind that which takes the last. Nothing where no picture waits for its beat, for then the row is empty, and what comes
+/// begins a turn of its own at once. A hand that pulls for long and waits in every picture comes nearer to its beat with each of them, and waits for less.
+fn Pace.room(pace: Pace, now: u64) -> u64 { if pace.until > now { (pace.until + pace.period).saturating_sub(BEFORE_BEAT * 2).saturating_sub(now) } else { 0 } }
+
+/// Whether somebody waits for the answer to it: something pressed or typed, a window that closes. A pointer that goes on and a window that is pulled are told many times in a beat
+/// and seen once. What other tasks have made counts as well.
+fn is_awaited(told: window.Told) -> bool {
+    match told {
+        .Input { event, .. } => !(event is .Moved(_) | .Pulled(_) | .Left | .Mods(_)) && !(event is .Finger { touch, .. } && touch is .Moved)
+        .Redraw(whose) => whose == NOBODY || whose == BELL
+        .Shaped { .. } | .Laid(_) | .Tray(_) | .Screens(_) => false
+        _ => true
+    }
+}
+
+/// Sleeps until the next turn is to be taken: `next` as the last turn has said it.
+fn App.rest(mut a: App, inbox: Inbox, next: Option<f64>) needs { std.sys.Clock } {
+    a.clock.pace.due = 0
+    if !is_held_back(a.is_paced(), a.moves(), a.is_answering(), next) {
+        let _ = inbox.wait(next)
+        return
+    }
+    // Only a picture for what fades is held back; a turn that will draw nothing is not.
+    if a.next_due() is .Some(left) && left <= 0.0 {
+        let now = std.sys.Clock.now()
+        let left = a.clock.pace.left(now)
+        let is_awaited = inbox.wait_out(left)
+        a.clock.pace.begin(is_awaited, now + left)
+    }
+}
+/// How long the next want of a command is waited for, in nanoseconds: for as long as no picture of what moves is due, or a user would see it stand still while an agent does something.
+fn App.waits_for_want(a: App, now: u64) -> u64 {
+    if !a.is_paced() || !(a.moves() || a.next_due() is .Some(left) && left <= 0.0) { return app.agent.FRAME }
+    std.num.min(a.clock.pace.spare(now), app.agent.FRAME)
+}
+/// Whether the picture that is due only goes on with a fade and its time has not come yet: behind a ring, which ended the sleep.
+fn App.is_early(a: App, next: Option<f64>) -> bool needs { std.sys.Clock } { is_held_back(a.is_paced(), a.moves(), a.is_answering(), next) && a.next_due() is .Some(left) && left <= 0.0 && a.clock.pace.left(std.sys.Clock.now()) != 0 }
+/// Whether the next picture waits until shortly before its beat. Not while something moves for long: there the wait for the screen is the card's (`App.make_room`), and one that is
+/// begun shortly before its beat drops a picture whenever it takes longer (the thirteenth program, 27 December: 229 of 5,720 while time played).
+fn is_held_back(is_paced: bool, moves: bool, is_answering: bool, next: Option<f64>) -> bool { is_paced && !moves && !is_answering && next is .Some(own) && own <= 0.0 }
+/// Whether every beat has a new picture for a while, each with work of its own.
+fn App.moves(a: App) -> bool { a.is_hour_moving() || a.clock.now - a.own.maps.moved_at <= CAMERA_STANDS || a.is_map_moving() || a.said.is_page_gliding || a.said.laid.is_gliding || a.own.windows.is_playing() || a.ui.simulator.is_playing() || a.ui.dialogs.is_playing() }
+/// The map wants another picture by itself: its ground lives, a figure walks.
+priv fn App.is_map_moving(a: App) -> bool { a.own.maps.next is .Some(left) && left <= 0.0 }
+/// So long, in seconds, the map's camera has to have stood until nothing moves for long any more.
+priv const CAMERA_STANDS: f64 = 0.1
+/// Whether something that is to be read is still missing in the last picture: the next one isn't only there for what moves.
+fn App.is_answering(a: App) -> bool { a.clock.is_due || a.is_page_shown() && a.page.is_making() }
+/// Only a window that shows its pictures with the screen; without that wish they come as fast as they are made.
+fn App.is_paced(a: App) -> bool { !a.own.screen.is_empty() && !a.own.screen[0].surface.is_empty() && a.own.screen[0].is_vsync }
+/// Behind a turn that made a picture.
+fn App.note_picture(mut a: App) needs { Drawing } {
+    if !a.is_paced() { return }
+    a.clock.pace.made(std.sys.Clock.now(), window.beat(), a.shell.rate())
+}
+
+// What a picture was drawn for.
+
+/// `Content`: something was done, or something that was asked for has come. `Clock`: time plays. `Motion`: only what fades, glides or turns goes on, and everything can be read already.
+@derive(Copy, Eq)
+enum DrawnFor { Nothing, Content, Clock, Motion }
+
+/// What of the screen moves by itself, by the names that a mark has. Only for whoever measures.
+fn App.what_moves(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    a.ui.bars.name_motions(mut out)
+    if a.ui.surfaces.is_moving() { out.push("menus") }
+    if a.is_popped_moving() { out.push("popout") }
+    if a.own.windows.is_moving() || a.own.windows.is_playing() { out.push("windows") }
+    if a.said.is_page_gliding || a.ui.page_bar.is_moving() { out.push("page.scroll") }
+    if a.said.laid.is_gliding { out.push("page.layout") }
+    if a.is_page_shown() && a.page.next_turn() is .Some(left) && left <= 0.0 { out.push("widgets") }
+    if a.own.maps.next is .Some(left) && left <= 0.0 { out.push("map") }
+    if a.ui.simulator.is_playing() { out.push("simulator") }
+    if out.is_empty() { out.push("other") }
+    out
+}
+/// `content`, `clock`, `motion:bars.plate,menus`, `-` for a turn that drew nothing: the last word of its mark.
+fn App.drawn_for_told(a: App) -> str {
+    match a.clock.drawn_for {
+        .Nothing => "-"
+        .Content => "content"
+        .Clock => "clock"
+        .Motion => "motion:${std.text.join(a.clock.motions, ",")}"
+    }
+}

@@ -1,0 +1,58 @@
+/// The sums about sizes and rates, with numbers that were worked out by hand from the Rust app's.
+namespace app.film
+
+priv fn wide(limit: f64, seconds: f64, need: f64) -> VideoAsk { VideoAsk { limit, seconds, audio_bps: 0.0, quality: .High, shape: .Wide, view: [1920, 1080], size: .None, fps: .None, need } }
+
+test "a frame of a shape has even sides, and one of its own size never grows" {
+    assert size_of(.Wide, [0, 0], 540) == .Some([960, 540])
+    assert size_of(.Tall, [0, 0], 1080) == .Some([1080, 1920])
+    assert size_of(.View, [1000, 700], 540) == .Some([770, 540])
+    assert size_of(.View, [1000, 700], 720) is .None
+}
+test "a rate follows the pixels and the pictures a second within bounds" {
+    assert bitrate(.High, [1920, 1080], 60) == 18_000_000
+    assert bitrate(.High, [1920, 1080], 30) == 9_000_000
+    assert bitrate(.Standard, [480, 270], 24) == 1_250_000
+    assert bitrate(.Max, [3840, 2160], 120) == 120_000_000
+}
+test "a film goes down the ladder until it looks good" {
+    // 20 MB for a minute are 2,533,333 bits a second.
+    let plan = video_plan(wide(20.0, 60.0, 0.05)) ?? return
+    assert plan.size == [1280, 720] && plan.fps == 30 && plan.level is .Good && !plan.is_too_long
+    let fixed = video_plan(VideoAsk { size: .Some(1080), ..wide(20.0, 60.0, 0.05) }) ?? return
+    assert fixed.size == [1920, 1080] && fixed.fps == 30 && fixed.level is .Fair
+    let endless = video_plan(wide(20.0, 6_000.0, 0.05)) ?? return
+    assert endless.size == [960, 540] && endless.level is .Low && endless.is_too_long
+    assert video_plan(VideoAsk { shape: .View, view: [400, 300], ..wide(20.0, 60.0, 0.05) }) is .None
+}
+test "a GIF gives up colours before it gives up" {
+    let ask = LoopAsk { limit: 2.0, frames: 90, format: .Gif, quality: .High, sizes: [[480, 480]], need: 1.0 }
+    // 2,592,000 bytes with 128 colours, 1.9 million fit: 32 colours take five sevenths of it.
+    let plan = loop_plan(ask) ?? return
+    assert plan.colours == .Some(32) && plan.dithers && !plan.is_too_long && plan.level is .Fair
+    let small = loop_plan(LoopAsk { limit: 1.0, ..ask }) ?? return
+    assert small.colours == .Some(SMALLEST_PALETTE) && !small.dithers && small.is_too_long && small.level is .Low
+}
+test "a WebP over its limit gets so many bytes a picture" {
+    let ask = LoopAsk { limit: 2.0, frames: 90, format: .Webp, quality: .High, sizes: [[1080, 1080], [480, 480]], need: 0.5 }
+    let plan = loop_plan(ask) ?? return
+    // The larger one would look low, the smaller fits as it is.
+    assert plan.size == [480, 480] && plan.frame_bytes is .None && plan.level is .Good
+    let tight = loop_plan(LoopAsk { sizes: [[1080, 1080]], ..ask }) ?? return
+    assert tight.frame_bytes == .Some(2.0 * MB * HEADROOM / 90.0) && tight.bytes == 2.0 * MB * HEADROOM
+}
+test "a speed is found for a number of pictures" {
+    let hours = game.time.Extent { first: 0, last: 100 }
+    let ask = SpeedAsk { hours, stretches: [hours], gaps: 0, frames: 51, fps: 10, skips_gaps: true, cut_card_seconds: 1.0 }
+    assert speed_for_frames(ask) == .Some(20.0)
+    let two = SpeedAsk { stretches: [game.time.Extent { first: 0, last: 40 }, game.time.Extent { first: 60, last: 100 }], gaps: 1, frames: 52, ..ask }
+    // Ten of them are the card, and each stretch has one picture more than steps.
+    assert speed_for_frames(two) == .Some(20.0)
+    assert speed_for_frames(SpeedAsk { frames: 11, ..two }) is .None
+}
+test "a second try keeps to what the first one showed" {
+    // Twice as large as allowed: half the rate and a little less.
+    assert retry_rate(4_000_000.0, 10.0, 20_000_000.0, 40.0, 0.0, 0.0) == 1_900_000.0
+    // A short film: the file's own tables and a second of slack decide.
+    assert retry_rate(80_000_000.0, 10.0, 10_500_000.0, 1.0, 0.0, 100_000.0) == 39_600_000.0
+}

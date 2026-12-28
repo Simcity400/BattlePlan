@@ -1,0 +1,83 @@
+/// Finds the slot of a key. It only answers questions about one key at a time, so the order in which it holds them never
+/// shows.
+namespace record.columnar.table
+
+struct KeyIndex {
+    /// A slot plus one, or 0. A key stands in its own bucket or behind it, with none empty between.
+    buckets: Vec<u32>
+    held: u64
+}
+
+fn KeyIndex.with_room(count: u64) -> KeyIndex { KeyIndex { buckets: Vec.filled(buckets_for(count), 0u32), held: 0 } }
+
+@inline
+fn KeyIndex.is_there(index: KeyIndex) -> bool { index.buckets.len() != 0 }
+
+/// Three quarters full at most.
+priv fn buckets_for(count: u64) -> u64 {
+    let buckets: u64 = 16
+    while buckets * 3 < count * 4 { buckets *= 2 }
+    buckets
+}
+
+@inline
+priv fn KeyIndex.home(index: KeyIndex, key: uint.U128) -> u64 {
+    std.hash.mix64(key.low_u64() ^ key.high_u64().wrapping_mul(0x9e37_79b9_7f4a_7c15)) & (index.buckets.len() - 1)
+}
+
+/// The bucket that holds `key`, or the empty one where it would go.
+@inline
+priv fn KeyIndex.bucket(index: KeyIndex, keys: Keys, key: uint.U128) -> u64 {
+    let at = index.home(key)
+    loop {
+        let held = index.buckets[at]
+        if held == 0 || keys.at(held.to_u64() - 1) == key { return at }
+        at = (at + 1) & (index.buckets.len() - 1)
+    }
+}
+
+fn KeyIndex.find(index: KeyIndex, keys: Keys, key: uint.U128) -> u64 {
+    let held = index.buckets[index.bucket(keys, key)]
+    if held == 0 { NONE } else { held.to_u64() - 1 }
+}
+
+/// Adds a slot whose key no other slot has. `keys` holds it already.
+fn KeyIndex.add(mut index: KeyIndex, keys: Keys, slot: u64) {
+    if (index.held + 1) * 4 > index.buckets.len() * 3 {
+        let old = std.mem.replace(mut index.buckets, Vec.filled(index.buckets.len() * 2, 0u32))
+        for held in old { if held != 0 { index.place(keys.at(held.to_u64() - 1), held) } }
+    }
+    index.place(keys.at(slot), (slot + 1).to_u32())
+    index.held += 1
+}
+
+@inline
+priv fn KeyIndex.place(mut index: KeyIndex, key: uint.U128, held: u32) {
+    let at = index.home(key)
+    while index.buckets[at] != 0 { at = (at + 1) & (index.buckets.len() - 1) }
+    index.buckets[at] = held
+}
+
+/// Takes a slot out and closes the gap. `keys` still holds its key.
+fn KeyIndex.remove(mut index: KeyIndex, keys: Keys, slot: u64) {
+    let mask = index.buckets.len() - 1
+    let at = index.home(keys.at(slot))
+    while index.buckets[at].to_u64() != slot + 1 {
+        if index.buckets[at] == 0 { return }
+        at = (at + 1) & mask
+    }
+    index.buckets[at] = 0
+    index.held -= 1
+    let next = (at + 1) & mask
+    while index.buckets[next] != 0 {
+        let held = index.buckets[next]
+        let home = index.home(keys.at(held.to_u64() - 1))
+        // Whether the gap lies between this key's own bucket and where it stands.
+        if (next.wrapping_sub(home) & mask) >= (next.wrapping_sub(at) & mask) {
+            index.buckets[at] = held
+            index.buckets[next] = 0
+            at = next
+        }
+        next = (next + 1) & mask
+    }
+}

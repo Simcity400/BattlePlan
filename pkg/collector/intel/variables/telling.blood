@@ -1,0 +1,209 @@
+/// From the stores that were read to what the hour changed in the three tables of variables, and the numbers of the names.
+///
+/// **The numbers are Rust's.** While the tables stand, a new name gets the next number, in the order in which the stores stand and the variables lie in them. When they are told
+/// whole, the names that are still used keep their order and close up, and the new ones follow, sorted. In another branch all are numbered anew, sorted.
+namespace collector.intel.variables
+
+priv const SCOPES: u64 = 0
+priv const NAMES_TABLE: u64 = 1
+priv const VALUES: u64 = 2
+priv const TABLES: [record.tables.Table; 3] = [.ScriptVariables, .ScriptVariableNames, .ScriptVariableValues]
+
+struct Told {
+    scopes: collector.projection.Told<record.tables.domains.politics.ScriptVariablesRow>
+    names: collector.projection.Told<record.tables.domains.politics.ScriptVariableNameRow>
+    values: collector.projection.Told<record.tables.domains.politics.ScriptVariableValueRow>
+}
+
+priv fn scope_row(store: Store) -> record.tables.domains.politics.ScriptVariablesRow { record.tables.domains.politics.ScriptVariablesRow { scope_kind: store.kind, scope_id: store.id, entries: [], seed: .Value(store.seed) } }
+priv fn value_row(store: Store, row: engine.equipment.VariablesRow) -> record.tables.domains.politics.ScriptVariableValueRow {
+    record.tables.domains.politics.ScriptVariableValueRow { scope_kind: store.kind, scope_id: store.id, var_id: row.name_start, value_raw: row.value_raw }
+}
+priv fn scope_key(kind: u8, id: u32) -> uint.U128 { uint.U128.from_u64(kind.to_u64() << 32 | id.to_u64()) }
+priv fn name_in(got: Got, row: engine.equipment.VariablesRow) -> [u8] from { got } { got.names[row.name_start.to_u64()..row.name_start.to_u64() + row.name_len.to_u64()] }
+
+/// The gate is open again. `moments` are those of the three tables, in the order of `Told`.
+fn Variables.tell(mut variables: Variables, moments: [collector.projection.Moment; 3], is_forced: bool) -> Told {
+    if variables.failure is .Some(why) {
+        return Told {
+            scopes: variables.keys[SCOPES].missed(TABLES[SCOPES], moments[SCOPES], is_forced, why)
+            names: variables.keys[NAMES_TABLE].missed(TABLES[NAMES_TABLE], moments[NAMES_TABLE], is_forced, why)
+            values: variables.keys[VALUES].missed(TABLES[VALUES], moments[VALUES], is_forced, why)
+        }
+    }
+    let stands = !variables.tells_whole && variables.branch == .Some(moments[NAMES_TABLE].branch)
+    for table in 0u64..3 { stands = stands && variables.keys[table].stands(moments[table]) }
+    if stands { if variables.tell_changes(moments) is .Some(told) { return told } }
+    variables.tell_all(moments)
+}
+
+/// `.None` when a store has a name twice, or when there are no more numbers: telling all says what is wrong.
+priv fn Variables.tell_changes(mut variables: Variables, moments: [collector.projection.Moment; 3]) -> Option<Told> {
+    let known = variables.names.count()
+    let news = std.mem.replace(mut variables.news, News.none())
+    let numbered: Vec<(u32, Vec<engine.equipment.VariablesRow>)> = Vec.with_capacity(news.named.len())
+    let is_sound = true
+    for got in news.named {
+        let rows: Vec<engine.equipment.VariablesRow> = Vec.with_capacity(got.rows.len())
+        for row in got.rows {
+            let .Some(number) = variables.names.number(name_in(got, row)) else {
+                is_sound = false
+                break
+            }
+            rows.push(engine.equipment.VariablesRow { name_start: number, name_len: row.name_len, value_raw: row.value_raw })
+        }
+        if has_twice(rows) { is_sound = false }
+        if !is_sound { break }
+        numbered.push((got.place, move rows))
+    }
+    if !is_sound {
+        variables.names.cut(known)
+        variables.news = move news
+        return .None
+    }
+    let values: Vec<record.tables.domains.politics.ScriptVariableValueRow> = []
+    let value_covers: Vec<collector.projection.Range> = [collector.intel.scope_range(one.0, one.1) for one in news.gone]
+    for (place, at) in news.values {
+        let store = place.to_u64()
+        let row = value_row(variables.stores[store], variables.stores[store].rows[at.to_u64()])
+        value_covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
+        values.push(row)
+    }
+    for (place, rows) in move numbered {
+        let store = place.to_u64()
+        let before = std.mem.take(mut variables.stores[store].rows)
+        variables.stores[store].rows = move rows
+        push_differences(variables.stores[store], before, mut values, mut value_covers)
+    }
+    let scopes: Vec<record.tables.domains.politics.ScriptVariablesRow> = []
+    let scope_covers: Vec<collector.projection.Range> = [collector.projection.Range.one(scope_key(one.0, one.1)) for one in news.gone]
+    for place in news.scopes {
+        let row = scope_row(variables.stores[place.to_u64()])
+        scope_covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
+        scopes.push(move row)
+    }
+    let names: Vec<record.tables.domains.politics.ScriptVariableNameRow> = []
+    let name_covers: Vec<collector.projection.Range> = []
+    for number in known..variables.names.count() {
+        names.push(record.tables.domains.politics.ScriptVariableNameRow { id: number.to_u32(), name: variables.names.text(number.to_u32()).to_vec() })
+        name_covers.push(collector.projection.Range.one(uint.U128.from_u64(number)))
+    }
+    .Some(Told {
+        scopes: variables.keys[SCOPES].tell(moments[SCOPES], scope_covers, move scopes)
+        names: variables.keys[NAMES_TABLE].tell(moments[NAMES_TABLE], name_covers, move names)
+        values: variables.keys[VALUES].tell(moments[VALUES], value_covers, move values)
+    })
+}
+
+/// The variables of a store by their names' numbers.
+priv fn by_number(rows: [engine.equipment.VariablesRow]) -> Vec<(u32, i64)> {
+    let sorted: Vec<(u32, i64)> = [(row.name_start, row.value_raw) for row in rows]
+    sorted.sort_by_key { one => one.0 }
+    sorted
+}
+priv fn has_twice(rows: [engine.equipment.VariablesRow]) -> bool {
+    let sorted = by_number(rows)
+    for i in 1..sorted.len() { if sorted[i - 1].0 == sorted[i].0 { return true } }
+    false
+}
+/// Pushes the variables that are new, gone or have another value than before.
+priv fn push_differences(store: Store, before: [engine.equipment.VariablesRow], mut rows: Vec<record.tables.domains.politics.ScriptVariableValueRow>, mut covers: Vec<collector.projection.Range>) {
+    let (old, now) = (by_number(before), by_number(store.rows))
+    let (i, k): (u64, u64) = (0, 0)
+    while i < old.len() || k < now.len() {
+        let is_old = i < old.len() && (k == now.len() || old[i].0 <= now[k].0)
+        let is_now = k < now.len() && (i == old.len() || now[k].0 <= old[i].0)
+        let number = if is_old { old[i].0 } else { now[k].0 }
+        if !(is_old && is_now && old[i].1 == now[k].1) {
+            let row = record.tables.domains.politics.ScriptVariableValueRow { scope_kind: store.kind, scope_id: store.id, var_id: number, value_raw: if is_now { now[k].1 } else { 0 } }
+            covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
+            if is_now { rows.push(row) }
+        }
+        if is_old { i += 1 }
+        if is_now { k += 1 }
+    }
+}
+
+priv const TWICE_SCOPE: str = "duplicate script variable scope"
+priv const TWICE_NAME: str = "duplicate literal script variable key"
+priv const TOO_MANY: str = "script variable name count exceeds its wire width"
+
+priv fn Variables.tell_all(mut variables: Variables, moments: [collector.projection.Moment; 3]) -> Told {
+    variables.tells_whole = false
+    if variables.branch != .Some(moments[NAMES_TABLE].branch) { variables.number_anew(false) } else { variables.number_anew(true) }
+    variables.branch = .Some(moments[NAMES_TABLE].branch)
+    let why = variables.unsound()
+    if why is .Some(reason) {
+        // What the stores hold is right all the same, but their names stand for nothing in the recording. The next hour reads all of them again.
+        variables.drop_stores()
+        return Told {
+            scopes: variables.keys[SCOPES].tell_whole(moments[SCOPES], .Unavailable(reason.clone()), [])
+            names: variables.keys[NAMES_TABLE].tell_whole(moments[NAMES_TABLE], .Unavailable(reason.clone()), [])
+            values: variables.keys[VALUES].tell_whole(moments[VALUES], .Unavailable(reason.clone()), [])
+        }
+    }
+    let scopes: Vec<record.tables.domains.politics.ScriptVariablesRow> = [scope_row(store) for store in variables.stores]
+    let names: Vec<record.tables.domains.politics.ScriptVariableNameRow> = Vec.from_fn(variables.names.count()) { i => record.tables.domains.politics.ScriptVariableNameRow { id: i.to_u32(), name: variables.names.text(i.to_u32()).to_vec() } }
+    let values: Vec<record.tables.domains.politics.ScriptVariableValueRow> = []
+    for store in variables.stores { for row in store.rows { values.push(value_row(store, row)) } }
+    Told {
+        scopes: variables.keys[SCOPES].tell_whole(moments[SCOPES], .Rows(scopes.len()), move scopes)
+        names: variables.keys[NAMES_TABLE].tell_whole(moments[NAMES_TABLE], .Rows(names.len()), move names)
+        values: variables.keys[VALUES].tell_whole(moments[VALUES], .Rows(values.len()), move values)
+    }
+}
+priv fn Variables.unsound(variables: Variables) -> Option<str> {
+    let scopes: Vec<u64> = [store.kind.to_u64() << 32 | store.id.to_u64() for store in variables.stores]
+    scopes.sort()
+    for i in 1..scopes.len() { if scopes[i - 1] == scopes[i] { return .Some(TWICE_SCOPE) } }
+    for store in variables.stores {
+        for row in store.rows { if row.name_start == std.u32.MAX { return .Some(TOO_MANY) } }
+        if has_twice(store.rows) { return .Some(TWICE_NAME) }
+    }
+    .None
+}
+
+/// Gives the names of all variables their numbers for a table that is told whole. `keeps_order`: names that are still used stay in the order they had.
+priv fn Variables.number_anew(mut variables: Variables, keeps_order: bool) {
+    let news = std.mem.replace(mut variables.news, News.none())
+    let News { named, .. } = move news
+    let is_named: Vec<bool> = Vec.filled(variables.stores.len(), false)
+    for got in named { is_named[got.place.to_u64()] = true }
+    let old = std.mem.replace(mut variables.names, Names.new())
+    let is_used: Vec<bool> = Vec.filled(old.count(), false)
+    for place in 0..variables.stores.len() { if !is_named[place] { for row in variables.stores[place].rows { is_used[row.name_start.to_u64()] = true } } }
+    // New names, each once. `more` finds them, and `old` those that were there.
+    let more = Names.new()
+    for got in named {
+        for row in got.rows {
+            let text = name_in(got, row)
+            if old.find(text) is .Some(number) { is_used[number.to_u64()] = true } else { let _ = more.number(text) }
+        }
+    }
+    let kept: Vec<u32> = [i.to_u32() for i in 0..old.count() if is_used[i]]
+    if !keeps_order {
+        for number in kept { let _ = more.number(old.text(number)) }
+        kept.clear()
+    }
+    let added: Vec<u32> = Vec.from_fn(more.count()) { i => i.to_u32() }
+    added.sort_by { a, b => std.slice.cmp(more.text(a), more.text(b)) }
+    // A name for which there is no number left isn't found below, and `unsound` says so.
+    let next = Names.new()
+    for number in kept { let _ = next.number(old.text(number)) }
+    for number in added { let _ = next.number(more.text(number)) }
+    let moved: Vec<u32> = Vec.filled(old.count(), std.u32.MAX)
+    for number in 0..old.count() { if is_used[number] { if next.find(old.text(number.to_u32())) is .Some(now) { moved[number] = now } } }
+    for place in 0..variables.stores.len() {
+        if is_named[place] { continue }
+        for i in 0..variables.stores[place].rows.len() {
+            let before = variables.stores[place].rows[i].name_start
+            variables.stores[place].rows[i].name_start = moved[before.to_u64()]
+        }
+    }
+    for got in named {
+        let rows: Vec<engine.equipment.VariablesRow> = Vec.with_capacity(got.rows.len())
+        for row in got.rows { rows.push(engine.equipment.VariablesRow { name_start: next.find(name_in(got, row)) ?? std.u32.MAX, name_len: row.name_len, value_raw: row.value_raw }) }
+        variables.stores[got.place.to_u64()].rows = move rows
+    }
+    variables.names = move next
+}

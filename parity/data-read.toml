@@ -1,0 +1,111 @@
+unit = "data-read"
+folders = ["pkg/app/data"]
+also = ["pkg/app/agent/agent.blood", "pkg/app/agent/reader.blood", "pkg/app/agent/waiting.blood", "pkg/campaign/content", "pkg/script/triggers", "pkg/script/texts/content.blood", "pkg/content/texts/scripted_localisation.blood", "pkg/content/script/native.blood", "pkg/content/texts/files.blood", "pkg/content/layers/layers.blood", "pkg/record/records"]
+rust = "battleplan.exe of 19f46a0997"
+blood = "TIMED=1 python tools/blood.py build parity_data_read.main --final -o parity_data_read.exe"
+compare = "python apps/parity/data-read/compare.py RUST_APP parity_data_read.exe WORK --profile SETTINGS --inputs INPUTS"
+note = """
+parity_data_read is the app's own command line without films, sessions and window, so what `data ..`, `recording ..` and `library ..` cost can be timed without a build of the app.
+A6's compare.py takes it as well: --lane offline.
+
+Why it was slow: a dataset that named no parts of the game's content had all 44 of them read before its first row, the province raster and all scripts among them. Now an answer says which parts it
+lacks, and those alone are read. A recording that carries its files is opened without looking for the installed game until a picture is asked for. Files that a picture may lie in are looked for all
+at once, not one a reading. What is made of the installed game's files is kept in the cache folder (blood/content-rest).
+
+Second round, 27 December. politics.power-spending read the worlds of its texts one after the other; they are read side by side now (charts-speed's reader, merged with the app). The first text that a
+script decides had everything read that any script may look at, the pixels of the map for coasts and neighbours among it: World.looked_for says what a script looked for in vain, and that alone is read.
+A mod's file of 21 MB of scripted texts is looked through in parts.
+
+Third round, 27 December, everything uncached: compare.py empties the home before each reading but for the settings. A command reads what its answer names and no more: the temperatures of the asked
+hours (Missing.only_between), of the scripted texts the files down to the one that decides a name (LazyNames.read_for, Expander.unread), of the sprites the files that name them (gfx.read_some), the
+installed game only when a file of a picture is asked for, and the installed program's version never. Event choices no longer go through every open event in each hour. Text files are read by bytes, for
+the app's openings too. The program's tables and the settings' folders are read once. What is kept for later is written behind the answer, and the program then ends at once (app.agent.end_at_once): not
+by the library's exit, which calls what native/stopped.c puts in its place and doesn't link on Linux.
+"""
+
+[[case]]
+name = "every dataset"
+kind = "replies"
+note = "183 datasets, a process each. It found two histories whose keys are numbers for names of the game's files: they were told before these had been read."
+
+[[case]]
+name = "what is dear is read for whoever looks at it"
+kind = "test"
+note = "pkg/script/triggers/facts_tests.blood: a script that asks for a coast has the coasts looked for, one that doesn't has nothing looked for, and what can't be had is not looked for again; facts read by and by are those read at once. pkg/app/data/data_tests.blood: which parts come together. pkg/content/texts/names_tests.blood: a file in parts gives the entries of the whole one, and one that can't be cut is read whole."
+
+[[case]]
+name = "a part of the files answers as all of them do"
+kind = "test"
+note = "pkg/content/graphics/graphics_tests.blood: sprites read for one name after the other are those of all files, with names in comments, in other letters, with strokes and by variables. pkg/content/texts/names_tests.blood: the same for scripted texts, with a damaged file. pkg/content/texts/texts_tests.blood: 6,000 values told by bytes and character by character. pkg/facts/world/temperature_tests.blood: one hour of a long run is worked out alone."
+
+[cost]
+note = """
+26 December. battleplan.exe 19f46a0997 and parity_data_read (--final), three rounds by turns on the full Windows computer; middle figures, warm. Not one build throughout: uk8 and fixture8 are of c. 20:15, long8's hour,
+year, fuel, export and battles-log of 20:55, long8's designs, lines, focus and power-spending of the state reported (23:10). What came later changes neither of the older ones but for what is lent and not copied. The clock says little there, so processor ms and
+the most memory in MB stand beside it. Rust keeps what it finds in a recording in its form-cache; Blood may not. Without that file Rust's land.battles-log takes 11,003 ms on long8.
+
+                         clock ms        processor ms        MB
+                       Rust   Blood     Rust    Blood    Rust  Blood
+long8, before
+read hour              6892    6837      141     3781      49    694
+long8
+read hour               200     160      109      250      49     94
+read year, daily        244     254      250      391      50     95
+read fuel, monthly      148     124      156      250      51     95
+export csv              101     107       94      219      52     95
+production.designs     1998    2073      531     2250     127    528
+production.lines       1851    1891      406     2266     123    511
+politics.focus         3486    1694     2047     2344     302    518
+politics.power-spending 3340  15661     5219    19797    1705    514
+land.battles-log        160     756      312     1094      95    172
+recording branches       61      36       94       78      25     34
+uk8
+read hour               621     151      797      422      93     60
+read year, daily        830     283      922      484      94     63
+land.battles-log       1345    1212     1828     1312     147    185
+fixture8
+read hour               692     141      734      359      95     84
+read year, daily        842     130      734      266      94     82
+export csv              555     112      672      281      95     89
+
+Every dataset, with a new home for each side, on a sandbox: fixture8 392,854 ms Rust, 72,468 ours, none slower.
+
+27 December, second round, 5b4d06af8b, built with --lto thin. Three rounds by turns with battleplan.exe 19f46a0997, warm, equal replies, middle figures. Sandbox: Wine, 8 processors with other work beside; Windows: 16.
+
+long8                      sandbox ms      processor ms         MB          Windows ms     processor ms      MB
+                         Rust  Blood      Rust   Blood    Rust  Blood     Rust   Blood     Rust  Blood   Rust  Blood
+politics.power-spending  4139   3063      7601    4802    1861    484     2110    2053     5609   4406   1711    463
+production.designs        848   1419      1078    1791     423    329     2610    1301      500   1594    124    276
+production.lines          766   1347       860    1898     424    300      663     731      469   1328    122    243
+wars.faction-goals        492    711       692    1387     390    288      447     409      391   1016    104    238
+politics.event-choices    729   1657      1301    2289     374    288      383     976      609   2047     90    308
+politics.power-balance   2064   1853      1829    2034     546    247     1187     415      828    906    262    202
+land.battles-log         1165   1660       848    1375     383    218     1615     994      391   1078     91    176
+world.countries           515    420       318     325     345    142      299     227      141    312     51     89
+
+Before this round power-spending took 41,175 ms on a sandbox and 18,843 here. What is left of event-choices and battles-log is their sweep over all hours, one thread (round raw-reckoning); of the
+others it is reading the names that a script's keys can be. MB is resident memory on the sandbox and committed memory on Windows.
+
+fixture8, 120 readings by turns: Rust 860 ms, Blood 350.
+
+Compared: every dataset. fixture8 with 8407a72cab, the state before the sixth app was merged in: no difference. long8 with 5b4d06af8b: production.organisations alone. With 5b4d06af8b fixture8 tells 78
+datasets otherwise than Rust, in names and reasons: the names-and-gaps round, which came with that merge, gives a missing translation a reason where the Rust app shows the key.
+Under Wine neither program finds the private settings, so on a sandbox both answer without the installed game.
+
+27 December, third round, p5 (--dev --opt 2, without --lto) beside battleplan.exe 19f46a0997, every reading in an empty home, one each, on a shared sandbox with 8 threads. Sums of 183 datasets:
+
+                    clock s          processor s       dearer in processor  in memory
+                 Rust   Blood       Rust   Blood
+long8             338     181        259     136               16              1
+fixture8           74      40         45      19                0              0      (without the installed game)
+
+long8, processor ms, Rust : Blood. Below Rust now: event-choices 7,115 : 3,826, battles-log 3,822 : 1,625, power-spending 21,822 : 15,452, feed 9,135 : 1,965, decisions 5,071 : 1,919, lines
+1,469 : 1,319, faction-goals 954 : 851, temperatures 997 : 801, countries 602 : 301. Still dearer: land.battle-links 1,003 : 1,523, production.produced 752 : 1,189, production.designs 1,285 : 1,693,
+naval.battle-links 940 : 1,321, players.clock-changes 374 : 677; the other eleven by 20 to 215 ms.
+fixture8 with the installed game, Windows, 16 threads, five datasets: Rust 24.4 s and 93.3 s of processor, Blood 10.7 and 41.9, equal replies.
+power-spending is the one that this round made dearer: beside the program before it 10.6 s of processor and 5.8 on a sandbox, 9.4 and 5.6 s of clock (Windows: 9.1 and 6.9, 4.6 and 3.9), because
+its texts are told twice, once to learn which scripted texts they name. Holding back the worlds of the other hours meanwhile (e4138fba94, 607c41791a) changed nothing and is taken out again.
+The 22 years (decades-loads, last hour, installed game, empty home, Windows), eleven datasets, processor s before and after: countries 9.6 : 6.1, temperatures 9.6 : 6.2, event-choices 16.4 : 13.0,
+lines 9.5 : 6.1, battles-log 15.0 : 12.3, all replies alike.
+Compared with the program before this round: long8 183 of 183 alike. With Rust long8 differs in 13 datasets, all of them there before (needs/data-read.md).
+"""

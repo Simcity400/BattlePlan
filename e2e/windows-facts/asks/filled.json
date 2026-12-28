@@ -1,0 +1,17 @@
+{
+ "about": "A reply waits until the window it opened is filled",
+ "from": ["agent_changes.rs a_reply_waits_until_the_window_it_opened_is_filled"],
+ "recordings": {"campaign": "leaders"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "page", "--new", "Commanders"], "made = it.page.id"],
+  [["app", "page", "$(made)", "--add", "generals/default"]],
+  [["app", "show", "page:$(made)"]],
+  [["app", "click", "Varo Quill", "--state"], "len(it.state.details) == 1 and it.pictured is True"],
+  [["app", "ui", "--all", "--limit", "0"], "at_once = [(node.role, node.name, node.box) for node in it.nodes[[node.role for node in it.nodes].index('dialog'):]]"],
+  [["app", "wait", "--seconds", "0.6"]],
+  [["app", "ui", "--all", "--limit", "0"], "[(node.role, node.name, node.box) for node in it.nodes[[node.role for node in it.nodes].index('dialog'):]] == at_once"],
+  {"check": ["any('Commanding Since' in name for _, name, _ in at_once)"]}
+ ]
+}

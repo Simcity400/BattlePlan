@@ -1,0 +1,56 @@
+/// Somebody asks for the end at many moments: nothing of the work may be left, and the old recording stands byte for byte.
+namespace parity_spain
+
+/// Stops the pass at evenly spaced moments while it completes a fresh copy of `marked`.
+fn measure_stops(marked: str, work: str, first: u64, end: u64, count: u64, options: Option<content.layers.ResolveOptions>) needs { Working, std.sys.Stdio } fails { Failed } {
+    let whole = bytes_of(marked)?
+    let path = "$work/completed.battleplan"
+    write(path, whole)?
+    let files = file_count(work)?
+    let begun = std.perf.now_ns()
+    let outcome = recorder.after.complete(path, options.clone(), record.write.Stop.new())
+    if !(outcome is .Completed(_)) { fail Failed { message: "not completed: ${std.json.encode(outcome)}" } }
+    let completing = std.perf.now_ns() - begun
+    let late: Vec<u64> = []
+    let finished: u64 = 0
+    for i in first..end {
+        write(path, whole)?
+        let stop = record.write.Stop.new()
+        let (outcome, waited) = scope {
+            let asks = fork { ask_later(stop, completing * (2 * i + 1) / (2 * count)) }
+            let outcome = recorder.after.complete(path, options.clone(), stop)
+            let ended = std.perf.now_ns()
+            let asked = asks.join_ok()
+            (outcome, ended.saturating_sub(asked))
+        }
+        if file_count(work)? != files { fail Failed { message: "the pass, stop $i left something behind" } }
+        match outcome {
+            .Stopped => {
+                if bytes_of(path)? != whole { fail Failed { message: "the pass, stop $i: the old file is another one" } }
+                late.push(waited)
+            }
+            // The findings were in it already: they stay, and the packing is given up. When it was never asked, it came to its end.
+            .Completed(_) => if waited > 0 { late.push(waited) } else { finished += 1 }
+            _ => fail Failed { message: "the pass, stop $i: ${std.json.encode(outcome)}" }
+        }
+    }
+    late.sort()
+    if late.is_empty() { fail Failed { message: "nothing was ever stopped" } }
+    say("the pass ${completing / 1_000_000} ms: ${late.len()} stopped, $finished came to their end first; half stopped within ${late[late.len() / 2] / 1_000_000} ms, the longest ${late[late.len() - 1] / 1_000_000}")
+}
+
+priv fn ask_later(stop: record.write.Stop, ns: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis((ns / 1_000_000).to_i64()))
+    let now = std.perf.now_ns()
+    stop.ask()
+    now
+}
+
+priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read(path) catch { error => fail Failed { message: "$path: $error" } } }
+
+priv fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(path, bytes.clone()) catch { error => fail Failed { message: "$path: $error" } } }
+
+priv fn file_count(path: str) -> u64 needs { std.sys.Fs } fails { Failed } {
+    let entries = std.sys.Fs.list(path) catch { error => fail Failed { message: "$path: $error" } }
+    entries.len()
+}

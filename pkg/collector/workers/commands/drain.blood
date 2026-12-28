@@ -1,0 +1,93 @@
+namespace collector.workers.commands
+
+/// The commands of one world since the last time, for one packet. `from` and `to` are ticks of the computer's clock.
+pub struct Drained { pub capture: u64, pub world: u64, pub from: u64, pub to: u64, pub lost: u64, pub context: Option<WorldContext>, pub batch: record.records.Batch }
+
+/// Makes batches of what was noted. It knows which players have been told, so that each stands in the recording once.
+pub struct Drain {
+    priv contexts: Map<u64, WorldContext>
+    /// By world and number.
+    priv actors: Map<(u64, u64), record.records.Actor>
+    priv left: Set<(u64, u64)>
+    /// How the clock of a world runs since the last time. A world that isn't played any more has none.
+    priv runs: Map<u64, record.records.Span>
+    priv lost: u64
+    priv lost_until: u64
+    priv last_qpc: u64
+    priv last_world: u64
+}
+pub fn Drain.new() -> Drain { Drain { contexts: Map.new(), actors: Map.new(), left: Set.new(), runs: Map.new(), lost: 0, lost_until: 0, last_qpc: 0, last_world: 0 } }
+
+/// The batch of a world, made when it is asked for first.
+priv fn batch_of(mut groups: Vec<Drained>, world: u64, from: u64, taken: Taken) -> u64 {
+    if std.slice.find_index(groups, { group => group.world == world }) is .Some(at) { return at }
+    groups.push(Drained { capture: taken.capture, world, from, to: taken.until.qpc, lost: 0, context: .None, batch: record.records.Batch.none() })
+    groups.len() - 1
+}
+
+/// The batches since the last time, by world. None while nothing was ever observed.
+pub fn Drain.add(mut drain: Drain, taken: Taken) -> Vec<Drained> {
+    let until = taken.until
+    let groups: Vec<Drained> = []
+    if until.qpc == 0 { return groups }
+    let earlier = std.num.min(drain.last_qpc, until.qpc)
+    for noted in taken.notes {
+        match noted.what {
+            .Began { context, .. } => { if !drain.contexts.contains(noted.world) { drain.contexts.insert(noted.world, context) } }
+            .Seen { player, name, name_length, tag_length } => {
+                let tag = name + name_length
+                let actor = record.records.Actor { id: player.actor, player: player.key, country: player.country, since_qpc: player.since, at_qpc: noted.qpc, name: taken.names[name..tag].to_vec(), tag: taken.names[tag..tag + tag_length].to_vec() }
+                if drain.actors.get_view((noted.world, player.actor)) is .Some(told) && is_same(told, actor) { continue }
+                let at = batch_of(mut groups, noted.world, earlier, taken)
+                groups[at].batch.actors.push(actor.clone())
+                drain.actors.insert((noted.world, player.actor), move actor)
+            }
+            _ => {}
+        }
+    }
+    for noted in taken.notes {
+        if noted.what is .Seen { .. } { continue }
+        let at = batch_of(mut groups, noted.world, if drain.last_qpc == 0 { noted.qpc } else { drain.last_qpc }, taken)
+        match noted.what {
+            .Began { context, paused, speed } => drain.run_on(mut groups[at], noted.qpc, .Some((context.hour, paused, speed)))
+            .Clock { hour, paused, speed } => drain.run_on(mut groups[at], noted.qpc, .Some((hour, paused, speed)))
+            .Ended => drain.run_on(mut groups[at], noted.qpc, .None)
+            .Left(actor) => if drain.left.insert((noted.world, actor)) { groups[at].batch.departures.push(record.records.Departure { actor, qpc: noted.qpc }) }
+            .Claimed(action) => groups[at].batch.clock.push(action)
+            .Given(command) => groups[at].batch.events.push(command)
+            .Seen { .. } => {}
+        }
+    }
+    let lost = until.lost - drain.lost
+    if lost != 0 { drain.lost_until = std.num.max(drain.lost_until, until.lost_at) }
+    let world = if until.world == 0 && groups.is_empty() && lost != 0 { drain.last_world } else { until.world }
+    if world != 0 { let _ = batch_of(mut groups, world, earlier, taken) }
+    groups.sort_by { a, b => a.world.cmp(b.world) }
+    for group in mut groups {
+        group.context = drain.contexts.lookup(group.world)
+        let is_complete = lost == 0 && (drain.lost_until == 0 || drain.lost_until < group.from)
+        if drain.runs.lookup(group.world) is .Some(run) {
+            group.batch.spans.push(ending(run, group.from, until.qpc))
+            run.from_qpc = until.qpc
+            drain.runs.insert(group.world, run)
+        }
+        if !is_complete { for span in mut group.batch.spans { span.complete = false } }
+    }
+    if !groups.is_empty() {
+        let latest = groups.len() - 1
+        groups[latest].lost = lost
+        drain.last_world = groups[latest].world
+        drain.last_qpc = until.qpc
+        drain.lost = until.lost
+    }
+    groups
+}
+priv fn is_same(told: record.records.Actor, now: record.records.Actor) -> bool { told.player == now.player && told.country == now.country && told.since_qpc == now.since_qpc && told.name == now.name && told.tag == now.tag }
+priv fn ending(run: record.records.Span, from: u64, to: u64) -> record.records.Span { record.records.Span { from_qpc: std.num.max(run.from_qpc, from), to_qpc: to, complete: true, hour: run.hour, paused: run.paused, speed: run.speed } }
+
+/// Ends the stretch that runs in this world, and begins the next: its hour, whether it is paused, its speed.
+priv fn Drain.run_on(mut drain: Drain, mut group: Drained, at: u64, next: Option<(i32, bool, i32)>) {
+    if drain.runs.lookup(group.world) is .Some(run) { group.batch.spans.push(ending(run, group.from, at)) }
+    if next is .Some((hour, paused, speed)) { drain.runs.insert(group.world, record.records.Span { from_qpc: at, to_qpc: at, complete: true, hour, paused, speed: .Some(speed) }) }
+    else { let _ = drain.runs.remove(group.world) }
+}

@@ -1,0 +1,8 @@
+== `area` has the same `key_shift`
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+struct Wrong { @record.rows.Row(key_shift: 32) area: u32, @record.rows.Row(key_shift: 32) hour: i32, value: i64 }
+== the field's place lies outside the key
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+struct Wrong { @record.rows.Row(key_shift: 32) area: u32, @record.rows.Row(key_shift: 0) hour: i32, value: i64 }

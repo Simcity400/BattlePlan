@@ -1,0 +1,3 @@
+CollectorRefresh whether somebody has asked for an hour in which everything is read
+CollectorAttempt which question of the recorder is being answered just now
+CollectorRequests what the recorder has asked for and has no answer to yet

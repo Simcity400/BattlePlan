@@ -1,0 +1,735 @@
+/// The settings: a dialog with its pages on the left, a search over all of them, and the page that is shown. Here is what all pages have in common; what stands on
+/// them is in `sections`, `themes`, `map_page`, `widgets_page` and `keys_page`.
+namespace app.pages
+
+const CLOSE_SETTINGS: str = "Close Settings"
+priv const SEARCH_SETTINGS: str = "Search Settings"
+priv const NO_SETTINGS_MATCH: str = "No Matching Settings"
+
+/// What a control of the settings does. `Do`: the wish as it stands. Those that change a setting say which one; what it becomes is worked out when it was heard,
+/// because each change copies all settings.
+enum Act {
+    Do(app.bars.Wish)
+    /// Another section, found by the search: its row glows.
+    Find(u64)
+    Flag(Flag)
+    Pick(PickOf)
+    /// A default of the widgets that is on or off: the place among its values that it goes to.
+    Default(settings.widgets.Key, u64)
+    /// A field for a folder, for FFmpeg, and for the frame rate.
+    Folder(app.bars.FolderWish)
+    Encoder
+    FrameLimit
+    Saturation
+    Volume(settings.choices.Sound)
+    /// Asks before it does it.
+    Ask(Question)
+    Unfold(settings.choices.Switch)
+    Report
+    Theme(ThemeAct)
+    Mod(settings.choices.VisualMod, bool)
+    Overrides(settings.widgets.Key)
+    Colours
+    Keys(KeyAct)
+}
+/// A setting that is on or off.
+@derive(Copy, Eq)
+enum Flag { SmoothNumbers, WordWrap, Vsync, Diagnostics, Muted, ShowHidden, UnlockedOnly }
+fn Flag.of(flag: Flag, s: settings.choices.Settings) -> bool {
+    match flag {
+        .SmoothNumbers => s.appearance.smooth_numbers
+        .WordWrap => s.typography.word_wrap
+        .Vsync => s.map.vsync
+        .Diagnostics => s.map.diagnostics
+        .Muted => s.map.muted
+        .ShowHidden => s.show_hidden
+        .UnlockedOnly => s.windows.designers_unlocked_only
+    }
+}
+priv fn Flag.flip(flag: Flag, mut s: settings.choices.Settings) {
+    match flag {
+        .SmoothNumbers => s.appearance.smooth_numbers = !s.appearance.smooth_numbers
+        .WordWrap => s.typography.word_wrap = !s.typography.word_wrap
+        .Vsync => s.map.vsync = !s.map.vsync
+        .Diagnostics => s.map.diagnostics = !s.map.diagnostics
+        .Muted => s.map.muted = !s.map.muted
+        .ShowHidden => s.show_hidden = !s.show_hidden
+        .UnlockedOnly => s.windows.designers_unlocked_only = !s.windows.designers_unlocked_only
+    }
+}
+/// A setting that is one of several.
+@derive(Copy, Eq)
+enum PickOf { Scheme, Motion, Transparency, ChartMotion, FrameRate, FontSize, InterfaceScale, Channel, Encoder, Samples, Texture, Align, Recorded, Widget(settings.widgets.Key) }
+/// What is asked before it is done.
+@derive(Eq)
+enum Question { Revert, ShowNoMods, ResetPages, ResetKeys(u64), DeleteTheme(str) }
+fn Question.words(question: Question) -> app.menus.Confirm {
+    let (title, action): (str, str) = match question {
+        .Revert => ("Revert To Your Game Settings?", "Revert")
+        .ShowNoMods => ("Show No Visual Mods?", "Show None")
+        .ResetPages => ("Reset every analytics page?", RESET_PAGES)
+        .ResetKeys(count) => (if count == 1 { "Reset 1 changed key?" } else { "Reset all $count changed keys?" }, RESET_ALL_KEYS)
+        .DeleteTheme(_) => ("Delete this theme?", "Delete")
+    }
+    app.menus.Confirm { title, action }
+}
+priv fn Question.wish(question: Question, state: settings.app.App) -> app.bars.Wish {
+    match question {
+        .Revert => app_wish(.MapChoice(.Inherit))
+        .ShowNoMods => app_wish(.MapChoice(.VisualMods(.None)))
+        .ResetPages => app_wish(.Pages(.ResetPages))
+        .ResetKeys(_) => app_wish(app.bars.with_settings(state, { mut next => next.keys = std.BTreeMap.new() }))
+        .DeleteTheme(id) => app_wish(.Settings(state.settings().value().without_theme(id)))
+    }
+}
+const RESET_PAGES: str = "Reset Pages"
+const RESET_ALL_KEYS: str = "Reset All"
+
+/// The row that the search has led to, and since when it glows.
+struct Glow { target: str, since: f64, is_revealed: bool }
+/// What the settings keep while they are open. `entries`: everything that the search finds, made once when they open first and kept from then on.
+struct SettingsDialog {
+    acts: app.menus.Acts<Act>
+    entries: Vec<Entry> = []
+    /// Which result of the search the arrows have chosen, and what was searched when they did.
+    selected: u64 = 0
+    searched: str = ""
+    /// What is looked for among the keys and among the mods. Like `searched` it is there again when the settings open the next time.
+    find_key: str = ""
+    find_mod: str = ""
+    glow: Option<Glow> = .None
+    glow_left: f32 = 0.0f32
+    /// The rows of this build that can be scrolled to.
+    rows: Vec<str> = []
+    unfolded: Vec<settings.choices.Switch> = []
+    is_report_open: bool = false
+    /// Whether the support report goes on below what is seen of it.
+    is_report_cut: bool = false
+    /// A volume that is being pulled; it counts when it is let go.
+    volume: Option<(settings.choices.Sound, f64)> = .None
+    /// The question that is open, and the control that asked it.
+    question: Option<(Question, draw.marks.Key)> = .None
+    section: Option<settings.app.Section> = .None
+    /// Only the last section resumes where it was when the dialog closed.
+    last_scroll: Option<(settings.app.Section, f32)> = .None
+    /// The search that Escape empties now, instead of closing the dialog.
+    emptied: Option<draw.marks.Key> = .None
+    pictures: ThemePictures
+    import: ThemeImport
+    overrides: OverridesMenu
+    colours: CountryColours
+    keys: KeysPage
+}
+fn SettingsDialog.new() -> SettingsDialog { SettingsDialog { acts: app.menus.Acts.new<Act>(), pictures: ThemePictures {}, import: ThemeImport {}, overrides: OverridesMenu {}, colours: CountryColours {}, keys: KeysPage {} } }
+
+fn settings_key() -> draw.marks.Key { OwnSurface.Settings.key() }
+fn search_field_key() -> draw.marks.Key { settings_key().child("search") }
+priv fn question_key() -> draw.marks.Key { settings_key().child("question") }
+/// A control by what it is called here, and one that belongs to another thing with a name.
+fn own_key(name: str) -> draw.marks.Key { settings_key().child(("control", name.clone())) }
+fn own_key_of(name: str, of: str) -> draw.marks.Key { settings_key().child((name.clone(), of.clone())) }
+priv fn row_target(id: str) -> draw.marks.Key { settings_key().child(("row", id.clone())) }
+
+// The search.
+
+/// Something that the search finds. `plain` and `keyed` are its title, and that with its keywords, as the search compares them; `paged` also has the names of its page.
+struct Entry { id: str, section: settings.app.Section, title: str, plain: str, keyed: str, paged: str }
+priv fn plain_words(text: str) -> str { game.text.lower(text).replace("\u{2019}", "'") }
+priv fn entry(id: str, section: settings.app.Section, title: str, keywords: str) -> Entry {
+    let plain = plain_words(title)
+    let keyed = game.text.lower("$plain $keywords")
+    let paged = game.text.lower("$keyed ${app.bars.section_label(section)} ${page_label(section)}")
+    Entry { id: id.clone(), section, title: title.clone(), plain, keyed, paged }
+}
+priv const GRAPHICS: settings.app.Section = .Map(.Graphics)
+priv const LAYERS: settings.app.Section = .Map(.Layers)
+priv const SOUND: settings.app.Section = .Map(.Sound)
+priv const MODS: settings.app.Section = .Map(.VisualMods)
+/// The rows by their names, with words that lead there as well.
+priv const LISTED: [(str, settings.app.Section, str, str); 55] = [
+    ("folders.game", .Folders, "Game Folder", "install steam executable flags art hoi4"),
+    ("folders.user", .Folders, "Paradox User Folder", "documents mods dlc user data"),
+    ("folders.detect", .Folders, DETECT_FOLDERS, "auto locate scan steam"),
+    ("folders.recordings", .Folders, "Recordings Folder", "library replays campaigns"),
+    ("appearance.scheme", .Appearance, "Colour Scheme", "dark light system mode color"),
+    ("appearance.themes", .Appearance, "Themes", "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new"),
+    ("appearance.motion", .Appearance, "Interface Motion", "animation reduced transitions"),
+    ("appearance.transparency", .Appearance, TRANSPARENCY, "glass frosted blur translucent see through solid opaque menus hovers popups panels"),
+    ("appearance.chart_motion", .Appearance, "Chart Motion", "snappy smooth cinematic animation"),
+    ("appearance.smooth_numbers", .Appearance, SMOOTH_NUMBERS, "figures digits count smoothing fade playback animation"),
+    ("appearance.frame_rate", .Appearance, "Playback Frame Rate", "fps 30 60 120 uncapped refresh"),
+    ("appearance.font_size", .Appearance, FONT_SIZE, "text typography size larger smaller"),
+    ("appearance.interface_scale", .Appearance, INTERFACE_SCALE, "zoom ui size dpi larger bigger text"),
+    ("appearance.word_wrap", .Appearance, WORD_WRAP, "tables text lines wrap"),
+    ("map.game", GRAPHICS, MATCH_GAME, "revert defaults graphics game follow"),
+    ("map.anti_aliasing", GRAPHICS, ANTI_ALIASING, "msaa samples smooth edges"),
+    ("map.texture", GRAPHICS, TEXTURE_QUALITY, "textures high medium low"),
+    ("map.vsync", GRAPHICS, "Vertical Sync", "vsync tear frame rate display"),
+    ("map.frame_limit", GRAPHICS, FRAME_LIMIT, "fps cap battery limit maps"),
+    ("map.diagnostics", GRAPHICS, "Technical Overlay", "fps debug stats overlay diagnostics technical ctrl f3 problems"),
+    ("map.map_scale", GRAPHICS, MAP_SCALE, "map zoom ui size match game"),
+    ("map.match_scale", GRAPHICS, MATCH_GAME_SCALE, "zoom ui size follow"),
+    ("map.air_missions", LAYERS, AIR_MISSIONS_TITLE, "map layers aircraft air missions flights patrol bombing"),
+    ("map.fog", LAYERS, "Fog Of War", "shroud visibility map view"),
+    ("map.muted", SOUND, "Mute Map Audio", "sound volume quiet"),
+    ("map.visual_mods", MODS, MODS_FOR_ART, "mods artwork fonts interface visual"),
+    ("widgets.footers", .Widgets, "Widget Footers", "display widgets totals counts units labels"),
+    ("widgets.highlight", .Widgets, "Highlight Selected Country", "selected followed band tint emphasis widgets"),
+    ("widgets.always_show", .Widgets, "Always Show", "selected country pinned row follow widgets"),
+    ("widgets.top", .Widgets, "Countries Shown", "count top rows rankings widgets"),
+    ("widgets.rank_changes", .Widgets, "Rank Changes", "triangles rankings race tables widgets"),
+    ("widgets.row_height", .Widgets, "Row Height", "tables compact comfortable density widgets"),
+    ("widgets.bars", .Widgets, "Bars Behind Figures", "tables columns sorted widgets"),
+    ("widgets.legend", .Widgets, "Legend", "charts key position top bottom side right hide off widgets"),
+    ("widgets.end_labels", .Widgets, "End Labels", "charts lines names widgets"),
+    ("widgets.bar_labels", .Widgets, "Labels On Bars And Rings", "charts bars rings parts values widgets"),
+    ("widgets.area", .Widgets, "Area Fill", "charts lines shading widgets"),
+    ("widgets.ratio", .Widgets, "Butterfly Ratio", "charts butterfly paired widgets"),
+    ("widgets.time_axis", .Widgets, "Time Axis", "charts months fold true time unrecorded widgets"),
+    ("widgets.art", .Widgets, "Game Artwork", "timelines logs icons pictures widgets"),
+    ("widgets.ended", .Widgets, "Ended Items", "timelines former dissolved shown hidden widgets"),
+    ("widgets.count_for", .Widgets, "Expeditionary Forces Count For", "owner host roster fleets count army air navy widgets"),
+    ("widgets.country_names", .Widgets, "Country Names", "flags names countries labels widgets"),
+    ("widgets.country_colours", .Widgets, COUNTRY_COLOURS, "colors countries lines charts bars campaign widgets"),
+    ("widgets.expanded_align", .Widgets, EXPANDED_WIDGETS, "expand expanded full screen centre center left align alignment layout widgets"),
+    ("widgets.recorded_colours", .Widgets, RECORDED_COLOURS, "country colors raw adjusted readable lightness game map widgets"),
+    ("widgets.colour_saturation", .Widgets, COLOUR_SATURATION, "colors vivid vibrant intense muted contrast chroma charts bars lines heat slider widgets"),
+    ("about.version", .About, "Version", "version release channel update stable nightly"),
+    ("export.encoder", .About, ENCODER, "export video encoding media foundation ffmpeg mp4"),
+    ("export.ffmpeg", .About, FFMPEG_PATH, "export video ffmpeg path executable browse"),
+    ("about.pages", .About, BUILT_IN_PAGES, "reset analytics pages layouts defaults restore data"),
+    ("about.hidden", .About, SHOW_HIDDEN, "hidden ideas events regions keys game content debug data"),
+    ("about.designers", .About, DESIGNERS_UNLOCKED_ONLY, "designer equipment division template modules upgrades sub-units battalions technology research unlocked limit"),
+    ("diagnostics.recording", .About, RECORDING, "campaign open branch diagnostics history"),
+    ("diagnostics.report", .About, SUPPORT_REPORT, "copy log support cache diagnostics"),
+]
+/// Everything that can be found: the rows above, then every switch and volume of the map, then every key.
+fn all_entries() -> Vec<Entry> {
+    let out = [entry(own.0, own.1, own.2, own.3) for own in LISTED]
+    for own in QUALITY_SWITCHES { out.push(entry(own.1, GRAPHICS, own.1, "Quality")) }
+    for group in LAYER_GROUPS { for layer in group.layers { out.push(entry(layer.label, LAYERS, layer.label, group.title)) } }
+    for group in LAYER_GROUPS { for layer in group.layers { for part in layer.parts { out.push(entry(part.1, LAYERS, part.1, layer.label)) } } }
+    for part in AIR_MISSIONS { out.push(entry(part.1, LAYERS, part.1, AIR_MISSIONS_TITLE)) }
+    for own in SOUNDS { out.push(entry(own.1, SOUND, own.1, "Sound Audio")) }
+    for action in settings.keys.actions() { out.push(entry(action.id(), .KeyBindings, action.label(), action.section().label())) }
+    out
+}
+/// How well it fits, 0 for best: the title begins so, holds all words, does so with its keywords, or with the names of its page. Nothing if it doesn't.
+priv fn fits(own: Entry, whole: str, terms: [str]) -> Option<u8> {
+    if own.plain.starts_with(whole) { return .Some(0) }
+    if terms.all({ term => own.plain.contains(term) }) { return .Some(1) }
+    if terms.all({ term => own.keyed.contains(term) }) { return .Some(2) }
+    if terms.all({ term => own.paged.contains(term) }) { .Some(3) } else { .None }
+}
+/// The places of the entries that a query finds. Those of one page stand together, the page with the best one first; what only lies on a page of that name is
+/// left out when a title fits.
+fn matching(entries: [Entry], query: str) -> Vec<u64> {
+    let whole = plain_words(game.text.trim(query).to_owned())
+    let terms: Vec<str> = ["$word" for word in game.text.words(whole)]
+    if terms.is_empty() { return [] }
+    let found: Vec<(u8, u64)> = []
+    for at in 0..entries.len() { if fits(entries[at], whole, terms) is .Some(rank) { found.push((rank, at)) } }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    if !found.is_empty() { if found[0].0 < 2 { found.retain({ own => own.0 < 3 }) } }
+    let pages: Vec<settings.app.Section> = []
+    for own in found { if !pages.contains(entries[own.1].section) { pages.push(entries[own.1].section) } }
+    let out: Vec<u64> = []
+    for page in pages { for own in found { if entries[own.1].section == page { out.push(own.1) } } }
+    out
+}
+/// A title in pieces, and whether a piece is what was searched: the whole query if the title holds it, or else each of its words.
+fn marked_runs(title: str, query: str) -> Vec<(str, bool)> {
+    let lower = game.text.lower(title)
+    let wanted = game.text.lower(game.text.trim(query).to_owned())
+    let marks: Vec<(u64, u64)> = []
+    if place_in(title, lower, wanted) is .Some(whole) { marks.push(whole) } else { for word in game.text.words(wanted) { if place_in(title, lower, word) is .Some(own) { marks.push(own) } } }
+    marks.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let out: Vec<(str, bool)> = []
+    let from: u64 = 0
+    for own in marks {
+        // One that begins within the last one is part of it.
+        if own.0 < from { continue }
+        if own.0 > from { out.push(("${title[from..own.0]}", false)) }
+        if own.1 > own.0 { out.push(("${title[own.0..own.1]}", true)) }
+        from = own.1
+    }
+    if from < title.len() { out.push(("${title[from..]}", false)) }
+    out
+}
+priv fn place_in(title: str, lower: str, words: str) -> Option<(u64, u64)> {
+    let found: Option<u64> = try lower.find(words)
+    let from = found?
+    let to = from + words.len()
+    if to > title.len() { return .None }
+    if title.is_char_boundary(from) && title.is_char_boundary(to) { .Some((from, to)) } else { .None }
+}
+
+// The left side.
+
+priv const SECTIONS: [(settings.app.Section, draw.icons.Icon); 6] = [(.Folders, .Folder), (.Appearance, .Palette), (.Map(.Graphics), .Map), (.Widgets, .Grid), (.KeyBindings, .Keyboard), (.About, .Info)]
+priv const MAP_PAGES: [settings.app.MapPage; 4] = [.Graphics, .Layers, .Sound, .VisualMods]
+priv fn is_same(a: settings.app.Section, b: settings.app.Section) -> bool { a == b || (a is .Map(_) && b is .Map(_)) }
+priv fn go_to(section: settings.app.Section) -> Act { .Do(app_wish(.Go(.Settings(section)))) }
+
+/// An entry of the list of pages. `icon`: nothing where one lies below another.
+priv fn nav_entry(mut m: app.menus.Menu, key: draw.marks.Key, icon: Option<draw.icons.Icon>, label: str, is_current: bool, is_selected: bool, is_child: bool, build: (mut app.menus.Menu) -> ()) -> draw.marks.Key {
+    let lead = m.kit.c.nav_parent_icon_size + m.kit.c.nav_item_gap
+    let height = if is_child { m.kit.c.nav_child_height } else { m.kit.c.nav_parent_height }
+    let left = if is_child { m.kit.c.nav_item_pad_left + lead - m.kit.c.nav_child_indent } else { m.kit.c.nav_item_pad_left }
+    let padding = ui.flex.Edges { left, right: m.kit.c.nav_item_pad_right, top: 0.0f32, bottom: 0.0f32 }
+    let own = m.nav_row(key, label, is_current, .Open, ui.flex.Style { min_height: .Px(height), padding, ..ui.flex.row(m.kit.c.nav_item_gap) }) { mut m =>
+        if icon is .Some(sign) { nav_icon(mut m, sign, if is_current { m.kit.c.row_ink } else { m.kit.c.quiet_ink }) }
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => build(mut m) })
+    }
+    if is_selected && !is_current { m.describe(own, "Selected") }
+    own
+}
+priv fn nav_icon(mut m: app.menus.Menu, icon: draw.icons.Icon, ink: draw.style.ColourRole) {
+    let size = m.kit.c.nav_parent_icon_size
+    m.boxed(app.menus.centred(ui.flex.fixed(size, size)), { mut m => m.icon(icon, size, ink) })
+}
+priv fn SettingsDialog.nav(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, at: settings.app.Section, height: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let _ = m.search(search_field_key(), app.menus.Search { name: SEARCH_SETTINGS, placeholder: "Search", shortcut: given.app.keymap().first(.Search) })
+    m.space(m.kit.c.sidebar_pad)
+    let query = m.text_in(search_field_key())
+    if !game.text.trim(query).is_empty() { return own.results(mut m, query, height) }
+    m.scroll(settings_key().child("pages"), height) { mut m =>
+        m.column(m.kit.c.side_nav_gap) { mut m =>
+            for entry in SECTIONS {
+                let label = app.bars.section_label(entry.0)
+                let is_here = is_same(entry.0, at)
+                let is_current = is_here && !(at is .Map(_))
+                let font = if is_here { m.kit.c.nav_parent_current_font } else { m.kit.c.nav_child_font }
+                let key = nav_entry(mut m, own_key_of("page", label), .Some(entry.1), label, is_current, is_here, false, { mut m => m.label(label, font, m.kit.c.row_ink) })
+                if !is_here { own.acts.on(key, go_to(entry.0)) }
+                if entry.0 is .Map(_) { own.map_pages(mut m, at) }
+            }
+        }
+    }
+}
+priv fn SettingsDialog.map_pages(mut own: SettingsDialog, mut m: app.menus.Menu, at: settings.app.Section) needs { draw.text.Measure, sys.maths.C64 } {
+    let shown = m.toward(own_key("map pages"), at is .Map(_), m.kit.tokens.motion.control)
+    if shown <= 0.0 { return }
+    let count = MAP_PAGES.len().to_f32()
+    let padding = ui.flex.Edges { left: m.kit.c.nav_child_indent, right: 0.0f32, top: m.kit.c.nav_children_pad_top, bottom: m.kit.c.nav_children_pad_bottom }
+    let full = padding.top + count * m.kit.c.nav_child_height + (count - 1.0) * m.kit.c.side_nav_gap + padding.bottom
+    m.scroll(settings_key().child("map pages"), full * shown) { mut m =>
+        m.boxed(ui.flex.Style { padding, ..ui.flex.column(m.kit.c.side_nav_gap) }) { mut m =>
+            for page in MAP_PAGES {
+                let section = settings.app.Section.Map(page)
+                let label = page_label(section)
+                let is_current = at == section
+                let font = if is_current { m.kit.c.nav_child_current_font } else { m.kit.c.nav_child_font }
+                let key = nav_entry(mut m, own_key_of("map page", label), .None, label, is_current, is_current, true, { mut m => m.label(label, font, if is_current { m.kit.c.row_ink } else { m.kit.c.quiet_ink }) })
+                if !is_current { own.acts.on(key, go_to(section)) }
+            }
+        }
+    }
+}
+priv fn result_key(own: Entry) -> draw.marks.Key { own_key_of("result", "${page_label(own.section)}/${own.id}") }
+priv fn SettingsDialog.results(mut own: SettingsDialog, mut m: app.menus.Menu, query: str, height: f32) needs { draw.text.Measure } {
+    let found = matching(own.entries, query)
+    if found.is_empty() { return m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.nav_row_pad_x, m.kit.space(.Xs)), ..ui.flex.column(0.0) }, { mut m => m.wrapped(NO_SETTINGS_MATCH, m.kit.c.nav_detail_font, m.kit.c.quiet_ink) }) }
+    let selected = std.num.min(own.selected, found.len() - 1)
+    // Another query begins at the top of its list.
+    m.scroll(settings_key().child(("results", query.clone())), height) { mut m =>
+        for index in 0..found.len() {
+            let entry: view Entry = own.entries[found[index]]
+            let page = page_label(entry.section)
+            if index == 0 || own.entries[found[index - 1]].section != entry.section {
+                let words = if entry.section is .Map(_) { "${app.bars.section_label(entry.section)} \u{b7} $page" } else { page.clone() }
+                let padding = ui.flex.Edges { left: m.kit.c.nav_item_pad_left, right: m.kit.c.nav_item_pad_right, top: if index == 0 { 0.0f32 } else { m.kit.space(.Sm) }, bottom: m.kit.space(.Xs) }
+                m.boxed(ui.flex.Style { padding, ..ui.flex.row(0.0) }, { mut m => m.text(words, m.kit.c.group_font, m.kit.c.quiet_ink) })
+            }
+            let key = nav_entry(mut m, result_key(entry), .None, "${entry.title} · $page", index == selected, index == selected, false) { mut m =>
+                m.boxed(app.menus.grow(ui.flex.Style { wraps: true, padding: ui.flex.sides(0.0, m.kit.space(.Xs)), ..ui.flex.row(0.0) })) { mut m =>
+                    for run in marked_runs(entry.title, query) { put_words(mut m, run.0, m.kit.c.nav_child_font, if run.1 { .AccentInk } else { m.kit.c.row_ink }) }
+                }
+            }
+            own.acts.on(key, .Find(found[index]))
+        }
+    }
+}
+
+// The dialog.
+
+/// How large it is in a window, and whether it fills all of it.
+priv fn dialog_size(c: draw.style.ChromeStyle, window: draw.marks.Rect) -> (f32, f32, bool) {
+    if window.width() < c.settings_modal_fill_below { return (window.width(), window.height(), true) }
+    let margin = c.settings_modal_margin
+    ((window.width() - margin - margin).min(c.settings_modal_max_width), (window.height() - margin - margin).min(c.settings_modal_max_height), false)
+}
+fn line_across(mut m: app.menus.Menu) { m.add(ui.flex.Style { height: .Px(m.kit.tokens.stroke.hairline), align_self: .Some(.Stretch), shrink: 0.0 }, .Rule) }
+fn line_down(mut m: app.menus.Menu) { m.add(ui.flex.Style { width: .Px(m.kit.tokens.stroke.hairline), align_self: .Some(.Stretch), shrink: 0.0 }, .Rule) }
+
+/// How wide the page is, that of the rows on it, and whether the window is narrow.
+@derive(Copy)
+struct PageRoom { width: f32, rows: f32, is_compact: bool }
+priv fn page_pad(c: draw.style.ChromeStyle, width: f32) -> f32 { if width <= c.settings_narrow_below { c.settings_narrow_pad_x } else { c.page_pad_x } }
+fn PageRoom.of(c: draw.style.ChromeStyle, width: f32, window: f32) -> PageRoom {
+    let pad = page_pad(c, width)
+    PageRoom { width, rows: (width - pad - pad).min(c.settings_max_width) - c.settings_row_pad_x - c.settings_row_pad_x - c.control_stroke - c.control_stroke, is_compact: window < c.settings_nav_compact_below }
+}
+
+/// Everything that a page reads, but for what the dialog keeps itself. Only the part that is shown costs anything.
+fn SettingsDialog.stamp(own: SettingsDialog, given: Given, at: settings.app.Section) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    d.text(page_label(at))
+    d.u64(own.selected)
+    d.f32(own.glow_left)
+    if own.glow is .Some(glow) { d.text(glow.target) }
+    d.u8(if own.is_report_open { 1 } else { 0 })
+    match at {
+        .About => {
+            d.text(given.version)
+            if own.is_report_open { if given.report is .Some(report) { d.text(report) } }
+            d.u8(if own.is_report_cut { 1 } else { 0 })
+            if given.encoders is .Some(encoders) { for why in [encoders.media_foundation.clone() ?? "", encoders.ffmpeg.clone() ?? ""] { d.text(why) } }
+        }
+        .Appearance => d.bytes(std.bytes.of_str(own.import.refused))
+        .Map(page) => {
+            d.u64(own.unfolded.len())
+            for switch in own.unfolded { d.text(switch.id()) }
+            if own.volume is .Some(pulled) { d.u64(pulled.1.to_bits()) }
+            d.f32(given.game.map_scale)
+            d.text(given.game.why.clone() ?? "")
+            // The game's settings are read once for each pair of folders.
+            if given.game.read is .Some(read) {
+                d.text(read.game.text)
+                d.text(if read.user is .Some(user) { user.text.clone() } else { "" })
+                d.u8(1)
+            } else { d.u8(0) }
+            if given.samples is .Some(samples) { for at in 0..samples.len() { d.u32(samples[at]) } }
+            if page is .VisualMods {
+                d.text(own.find_mod)
+                stamp_mods(mut d, given)
+            }
+        }
+        .KeyBindings => {
+            d.text(own.find_key)
+            own.keys.feed(mut d)
+        }
+        // The pill of a default is held while its menu is open.
+        .Widgets => d.text(if own.overrides.key is .Some(key) { key.id() } else { "" })
+        .Folders => {}
+    }
+    d.stamp()
+}
+fn SettingsDialog.build(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, look: app.bars.Look, at: settings.app.Section, size: (f32, f32), window: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    own.acts.clear()
+    own.rows.clear()
+    let nav_width = if window < m.kit.c.settings_nav_compact_below { m.kit.c.settings_nav_compact_width } else { m.kit.c.settings_nav_width }
+    let pad = m.kit.c.settings_nav_pad
+    m.boxed(ui.flex.Style { height: .Px(size.1), align: .Stretch, ..ui.flex.row(0.0) }) { mut m =>
+        let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: m.kit.c.settings_body_band, opacity: m.kit.c.settings_body_opacity }), radius: if size.0 >= window { 0.0f32 } else { m.kit.tokens.radius.get(m.kit.c.overlay_radius) } }
+        let list = (size.1 - pad - pad - m.kit.c.catalogue_search_height - m.kit.c.sidebar_pad).max(0.0)
+        m.marked(ui.flex.Style { width: .Px(nav_width), padding: ui.flex.sides(pad, pad), ..ui.flex.column(m.kit.c.side_nav_gap) }, .Plate(plate), { mut m => own.nav(mut m, given, at, list) })
+        line_down(mut m)
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            own.head(mut m, given, at)
+            line_across(mut m)
+            let body = (size.1 - m.kit.c.settings_modal_header_height - m.kit.c.control_stroke).max(0.0)
+            let room = PageRoom.of(m.kit.c, size.0 - nav_width - m.kit.c.control_stroke, window)
+            m.boxed(ui.flex.Style { height: .Px(body), ..ui.flex.column(0.0) }, { mut m => m.scroll(page_scroll_key(at), body, { mut m => own.page(mut m, given, look, at, room) }) })
+        }
+    }
+}
+priv fn page_scroll_key(at: settings.app.Section) -> draw.marks.Key { own_key_of("scroll", page_label(at)) }
+priv fn SettingsDialog.head(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, at: settings.app.Section) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_modal_header_height), padding: ui.flex.sides(m.kit.c.settings_modal_header_pad_x, 0.0), ..ui.flex.row(m.kit.space(.Xs)) }) { mut m =>
+        m.text(app.bars.SETTINGS, .Body, m.kit.c.quiet_ink)
+        m.icon(.ChevronRight, m.kit.c.nav_chevron_size, m.kit.c.quiet_ink)
+        if at is .Map(_) {
+            m.text(app.bars.section_label(at), .Body, m.kit.c.quiet_ink)
+            m.icon(.ChevronRight, m.kit.c.nav_chevron_size, m.kit.c.quiet_ink)
+        }
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => m.label(page_label(at), .FigureLarge, m.kit.c.overlay_ink) })
+        own.acts.on(m.icon_button(own_key("close"), app.menus.IconButton { icon: .Close, label: CLOSE_SETTINGS }), .Do(app_wish(.Go(given.app.page()))))
+    }
+}
+fn SettingsDialog.page(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, look: app.bars.Look, at: settings.app.Section, room: PageRoom) needs { draw.text.Measure, sys.maths.C64 } {
+    let pad = page_pad(m.kit.c, room.width)
+    m.boxed(ui.flex.Style { padding: ui.flex.Edges { left: pad, right: pad, top: pad, bottom: m.kit.c.settings_pad_bottom }, align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+        m.boxed(ui.flex.Style { width: .Part(1.0), max_width: .Px(m.kit.c.settings_max_width), ..ui.flex.column(0.0) }) { mut m =>
+            for save in app.bars.failed_saves(given.app) {
+                own.put_status(mut m, own_key_of("save", save.name), save.box, app_wish(save.retry.clone()))
+                m.space(m.kit.c.settings_row_pad_x)
+            }
+            match at {
+                .Folders => own.folders(mut m, given)
+                .Appearance => own.appearance(mut m, given, look, room)
+                .Map(page) => own.map_page(mut m, given, page, room)
+                .Widgets => own.widgets(mut m, given, room.rows)
+                .KeyBindings => own.keys_page(mut m, given)
+                .About => own.about(mut m, given)
+            }
+        }
+    }
+}
+
+// Rows and groups.
+
+/// A title over a group. `count`: a few words behind it; `actions`: buttons at its right.
+fn heading(mut m: app.menus.Menu, title: str, count: str, actions: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_section_head_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+        m.label(title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+        if !count.is_empty() { m.text(count, .Label, m.kit.c.quiet_ink) }
+        actions(mut m)
+    }
+    m.space(m.kit.space(.Sm))
+}
+/// A group with its title and the room below it.
+fn section(mut m: app.menus.Menu, title: str, count: str, build: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    heading(mut m, title, count, { mut m => {} })
+    group(mut m, { mut m => build(mut m) })
+    m.space(m.kit.c.settings_block_gap)
+}
+/// A row of a group. `id`: under which the search knows it; it glows while it was found, and the first of that name is scrolled to. `is_first`: no line above it.
+/// `ground`: a colour of its own below it. `build` gets the dialog back, which is lent to the row meanwhile: `{ mut own, mut m => own.flag(mut m, ..) }`.
+fn SettingsDialog.row(mut own: SettingsDialog, mut m: app.menus.Menu, id: str, is_first: bool, height: app.menus.Height, ground: Option<app.menus.Tint>, build: (mut SettingsDialog, mut app.menus.Menu) -> ()) {
+    if !is_first { line_across(mut m) }
+    let fill = ground
+    if own.glow is .Some(glow) { if glow.target == id { fill = .Some(app.menus.Tint { role: m.kit.c.placeholder_band, opacity: own.glow_left }) } }
+    let style = m.row_style(height)
+    let is_known = own.rows.contains(id)
+    if !is_known { own.rows.push(id.clone()) }
+    if is_known {
+        if fill is .Some(_) { m.marked(style, .Plate(app.menus.Plate { fill }), { mut m => build(mut own, mut m) }) } else { m.boxed(style, { mut m => build(mut own, mut m) }) }
+        return
+    }
+    if fill is .Some(_) { m.keyed(row_target(id), ui.flex.column(0.0), { mut m => m.marked(style, .Plate(app.menus.Plate { fill }), { mut m => build(mut own, mut m) }) }) } else { m.keyed(row_target(id), style, { mut m => build(mut own, mut m) }) }
+}
+/// One with a label on the left and its controls on the right. `sub`: smaller words below the label.
+fn SettingsDialog.line(mut own: SettingsDialog, mut m: app.menus.Menu, id: str, is_first: bool, label: str, sub: Option<str>, controls: (mut SettingsDialog, mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    own.row(mut m, id, is_first, .Row, .None, { mut own, mut m => m.labelled(label, sub, { mut m => controls(mut own, mut m) }) })
+}
+fn SettingsDialog.tight_line(mut own: SettingsDialog, mut m: app.menus.Menu, id: str, is_first: bool, label: str, controls: (mut SettingsDialog, mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    own.row(mut m, id, is_first, .Tight, .None, { mut own, mut m => m.labelled(label, .None, { mut m => controls(mut own, mut m) }) })
+}
+fn quiet_text(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } { m.text(text, .Body, m.kit.c.quiet_ink) }
+fn SettingsDialog.flag(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, name: str, flag: Flag, label: str) {
+    own.acts.on(m.switch(own_key_of("switch", name), draw.controls.Toggle.from_bool(flag.of(given.app.settings().value())), label, .Open), .Flag(flag))
+}
+/// A few choices side by side; a list where there are many.
+fn SettingsDialog.choice(mut own: SettingsDialog, mut m: app.menus.Menu, name: str, label: str, labels: Vec<str>, chosen: Option<u64>, of: PickOf) needs { draw.text.Measure } {
+    own.acts.on(m.segments(own_key_of("choice", name), app.menus.Segments { name: label.clone(), labels: labels.clone(), chosen }), .Pick(of))
+}
+fn SettingsDialog.select(mut own: SettingsDialog, mut m: app.menus.Menu, name: str, select: app.menus.Select, of: PickOf) needs { draw.text.Measure } { own.acts.on(m.select(own_key_of("select", name), select), .Pick(of)) }
+fn SettingsDialog.button(mut own: SettingsDialog, mut m: app.menus.Menu, name: str, label: str, kind: draw.controls.Kind, icon: Option<draw.icons.Icon>, move act: Act) needs { draw.text.Measure } {
+    own.acts.on(m.button(own_key_of("button", name), app.menus.Button { label: label.clone(), kind, icon }), move act)
+}
+/// A field for a path. As wide as there is room, up to that of paths.
+fn SettingsDialog.path_field(mut own: SettingsDialog, mut m: app.menus.Menu, key: draw.marks.Key, name: str, saved: str, placeholder: str, move act: Act) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { width: .Px(m.kit.c.settings_path_width), min_width: .Px(0.0), shrink: 1.0, ..ui.flex.row(0.0) }, { mut m => { let _ = m.field(key, app.menus.Field { name: name.clone(), saved: saved.clone(), placeholder: placeholder.clone() }) } })
+    own.acts.on(key, move act)
+}
+/// A box that says what went wrong, with `wish` for its button and its details in a dialog.
+fn SettingsDialog.put_status(mut own: SettingsDialog, mut m: app.menus.Menu, key: draw.marks.Key, status: ui.controls.Status, wish: app.bars.Wish) needs { draw.text.Measure } {
+    m.status(key, status, false)
+    if status.action is .Some(_) { own.acts.on(ui.controls.action_key(key), .Do(wish.clone())) }
+    own.put_details(key, status)
+}
+priv fn SettingsDialog.put_details(mut own: SettingsDialog, key: draw.marks.Key, status: ui.controls.Status) { if app.bars.FailureDetail.of(status) is .Some(detail) { own.acts.on(ui.controls.toggle_key(key), .Do(.ShowDetail(detail))) } }
+
+// A turn.
+
+/// How much is left of the glow of a row, and when it is over.
+priv fn SettingsDialog.step_glow(mut own: SettingsDialog, look: app.bars.Look, now: f64) {
+    let .Some(glow) = own.glow else { own.glow_left = 0.0; return }
+    let seconds = look.c().search_flash_ms.to_f64() / 1000.0
+    let elapsed = (now - glow.since).max(0.0)
+    if seconds <= 0.0 || elapsed >= seconds {
+        own.glow = .None
+        own.glow_left = 0.0
+        return
+    }
+    own.glow_left = if look.is_reduced { 1.0 } else { (1.0 - (elapsed / seconds).to_f32()).clamp(0.0, 1.0) }
+}
+/// Shows the dialog while the app is in its settings.
+fn SettingsDialog.show(mut own: SettingsDialog, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let .Settings(at) = given.app.location() else { return own.leave(s) }
+    if own.entries.is_empty() { own.entries = all_entries() }
+    let is_opening = own.section is .None
+    let is_other = own.section != .Some(at)
+    own.section = .Some(at)
+    own.step_glow(look, now)
+    if at is .KeyBindings { own.keys.step(mut s, given, look, router, now) }
+    let c = look.c()
+    let (width, height, is_full) = dialog_size(c, window)
+    own.emptied = .None
+    for key in [search_field_key(), own_key("find key"), own_key("find mod")] {
+        if router.has_keys(key) { if s.text_in(settings_key(), key) is .Some(text) { if !text.is_empty() { own.emptied = .Some(key) } } }
+    }
+    let dialog = app.menus.Dialog { label: app.bars.SETTINGS, width, height: .Some(height), radius: if is_full { .None } else { .Some(c.overlay_radius) }, goes_back: own.emptied is .Some(_) || own.keys.recording is .Some(_) }
+    own.is_report_cut = own.is_report_open && at is .About && has_more_below(s, settings_key(), own_key("report"))
+    let stamp = own.stamp(given, at)
+    s.dialog(settings_key(), dialog, stamp, { mut m => own.build(mut m, given, look, at, (width, height), window.width()) })
+    if is_opening && !own.searched.is_empty() { s.set_text(settings_key(), search_field_key(), own.searched) }
+    if is_other {
+        let down = if is_opening && own.last_scroll is .Some(last) && last.0 == at { last.1 } else { 0.0f32 }
+        s.scroll_to(settings_key(), page_scroll_key(at), down)
+    }
+    if own.glow is .Some(glow) {
+        // A row that isn't there, as the place of FFmpeg while something else makes the films, is looked for as long as it would glow. Asked for before, it would
+        // still be scrolled to when it comes much later.
+        if !glow.is_revealed && own.rows.contains(glow.target) {
+            s.reveal(settings_key(), row_target(glow.target), .Middle)
+            own.glow = .Some(Glow { target: glow.target.clone(), since: glow.since, is_revealed: true })
+        }
+    }
+    own.ask(mut s, look)
+    match at {
+        .Appearance => own.import.show(mut s, look, router)
+        .Widgets => {
+            own.overrides.show(mut s, given, look)
+            own.colours.show(mut s, given, look)
+        }
+        .KeyBindings => own.keys.show(mut s, given)
+        _ => {}
+    }
+}
+/// The settings are closed: what was being done in them is over. What was searched stays, as in the Rust app.
+priv fn SettingsDialog.leave(mut own: SettingsDialog, s: app.menus.Surfaces) {
+    let .Some(at) = own.section else { return }
+    let last_scroll = Option.Some((at, s.scrolled(settings_key(), page_scroll_key(at))))
+    let entries = std.mem.replace(mut own.entries, [])
+    let pictures = std.mem.replace(mut own.pictures, ThemePictures {})
+    let unfolded = own.unfolded.clone()
+    let (is_report_open, selected) = (own.is_report_open, own.selected)
+    let (searched, find_key, find_mod) = (own.searched.clone(), own.find_key.clone(), own.find_mod.clone())
+    own = SettingsDialog { last_scroll, entries, pictures, unfolded, is_report_open, selected, searched, find_key, find_mod, ..SettingsDialog.new() }
+}
+/// The question before something is thrown away, at the control that asked.
+priv fn SettingsDialog.ask(mut own: SettingsDialog, mut s: app.menus.Surfaces, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(asked) = own.question else { return }
+    if !s.is_open(question_key()) {
+        own.question = .None
+        return
+    }
+    show_question(mut s, question_key(), settings_key(), asked.1, asked.0.words(), look)
+}
+/// Whether the row that was found still glows, so that another frame is wanted at once.
+fn SettingsDialog.is_glowing(own: SettingsDialog) -> bool { own.glow is .Some(_) }
+
+/// Takes what was done in the dialog and in what hangs on it.
+fn SettingsDialog.hear(mut own: SettingsDialog, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let .Settings(at) = given.app.location() else { return own.keys.sync(given, false, mut wishes) }
+    for one in s.heard(settings_key()) {
+        if one is .Closed(_) {
+            wishes.push(app_wish(.Go(given.app.page())))
+            continue
+        }
+        if one is .Back {
+            // While a key is pressed anew Escape is heard by its field as well.
+            if own.keys.recording is .None { if own.emptied is .Some(key) { own.empty(key, mut s) } }
+            own.keys.recording = .None
+            continue
+        }
+        if own.heard_search(mut s, one, now, mut wishes) { continue }
+        if one is .Wrote { key, text } {
+            if key == own_key("find key") { own.find_key = text.clone() }
+            if key == own_key("find mod") { own.find_mod = text.clone() }
+            continue
+        }
+        if map_event(settings_key(), one, MapChosen.of(given.app, given.game)) is .Some(event) {
+            wishes.push(app_wish(event))
+            continue
+        }
+        let .Some(act) = own.acts.of(one) else { continue }
+        own.take(act.to_owned(), one, mut s, given, look, now, mut wishes)
+    }
+    // A volume counts when its slider is let go, as every write of it reaches the disk and the map.
+    if own.volume is .Some(pulled) {
+        if !router.is_held(volume_key(pulled.0)) {
+            own.volume = .None
+            let chosen = MapChosen.of(given.app, given.game)
+            let level = pulled.1.round().clamp(0.0, settings.choices.LOUDEST.to_f64()).to_u8()
+            if (level.to_f32() - chosen.volume(pulled.0).round()).abs() > std.f32.EPSILON { wishes.push(app_wish(.MapChoice(.Volume(pulled.0, .Some(level))))) }
+        }
+    }
+    for one in s.heard(question_key()) {
+        if answered(mut s, question_key(), one) == .Some(true) { if own.question is .Some(asked) { wishes.push(asked.0.wish(given.app)) } }
+        if one is .Closed(_) { own.question = .None }
+    }
+    own.import.hear(mut s, given, look, router, mut wishes)
+    own.overrides.hear(mut s, given, mut wishes)
+    own.colours.hear(mut s, given, mut wishes)
+    own.keys.hear(mut s, given, mut wishes)
+    own.keys.sync(given, at is .KeyBindings, mut wishes)
+}
+/// Escape in a search takes away what is looked for there.
+priv fn SettingsDialog.empty(mut own: SettingsDialog, key: draw.marks.Key, mut s: app.menus.Surfaces) {
+    s.set_text(settings_key(), key, "")
+    if key == own_key("find key") { own.find_key = "" }
+    if key == own_key("find mod") { own.find_mod = "" }
+    if key != search_field_key() { return }
+    own.selected = 0
+    own.searched = ""
+}
+/// The arrows and Enter in the search. `true`: it was meant for that.
+priv fn SettingsDialog.heard_search(mut own: SettingsDialog, mut s: app.menus.Surfaces, one: app.menus.Heard, now: f64, mut wishes: Vec<app.bars.Wish>) -> bool {
+    if one.key() != .Some(search_field_key()) { return false }
+    if one is .Wrote { text, .. } {
+        own.selected = 0
+        own.searched = text.clone()
+    }
+    let .Chord { chord, .. } = one else { return true }
+    let found = matching(own.entries, own.searched)
+    if found.is_empty() { return true }
+    let at = std.num.min(own.selected, found.len() - 1)
+    match chord.key {
+        .Down => own.selected = (at + 1) % found.len()
+        .Up => own.selected = (at + found.len() - 1) % found.len()
+        .Enter => own.lead_to(found[at], mut s, now, mut wishes)
+        _ => {}
+    }
+    if chord.key is .Down | .Up { s.reveal(settings_key(), result_key(own.entries[found[own.selected]]), .Middle) }
+    true
+}
+/// Goes to a row that was found.
+priv fn SettingsDialog.lead_to(mut own: SettingsDialog, at: u64, mut s: app.menus.Surfaces, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    wishes.push(app_wish(.Go(.Settings(own.entries[at].section))))
+    own.glow = .Some(Glow { target: own.entries[at].id.clone(), since: now, is_revealed: false })
+    // A part of a layer is only there while that is unfolded.
+    for group in LAYER_GROUPS { for layer in group.layers { if layer.parts.any({ part => part.1 == own.entries[at].id }) { own.unfold(layer.switch) } } }
+    if AIR_MISSIONS.any({ part => part.1 == own.entries[at].id }) { own.unfold(AIR_MISSIONS[0].0) }
+    s.set_text(settings_key(), search_field_key(), "")
+    own.selected = 0
+    own.searched = ""
+}
+priv fn SettingsDialog.unfold(mut own: SettingsDialog, switch: settings.choices.Switch) { if !own.unfolded.contains(switch) { own.unfolded.push(switch) } }
+fn SettingsDialog.take(mut own: SettingsDialog, move act: Act, one: app.menus.Heard, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let state = given.app
+    let is_pressed = one is .Pressed { .. }
+    match move act {
+        .Do(wish) => if is_pressed { wishes.push(move wish) }
+        .Find(at) => if is_pressed { own.lead_to(at, mut s, now, mut wishes) }
+        .Flag(flag) => if is_pressed { wishes.push(app_wish(app.bars.with_settings(state, { mut next => flag.flip(mut next) }))) }
+        .Pick(of) => if one is .Chose { at, .. } { if picked(of, at, given) is .Some(event) { wishes.push(app_wish(event)) } }
+        .Default(key, at) => if is_pressed { if picked(.Widget(key), at, given) is .Some(event) { wishes.push(app_wish(event)) } }
+        // Escape takes back what was typed. Only the place of FFmpeg counts all the same, as in the Rust app.
+        .Folder(folder) => if one is .Left { text, how, .. } { if !(how is .Escape) { if typed_folder(folder, text, state) is .Some(event) { wishes.push(app_wish(event)) } } }
+        .Encoder => if one is .Left { text, .. } { if typed_encoder(text, state) is .Some(event) { wishes.push(app_wish(event)) } }
+        .FrameLimit => if one is .Left { text, how, .. } { if !(how is .Escape) { if typed_limit(text, state) is .Some(event) { wishes.push(app_wish(event)) } } }
+        .Saturation => if one is .Moved { number, .. } {
+            let share = number.round().to_u16()
+            if share != state.settings().value().appearance.colour_saturation { wishes.push(app_wish(app.bars.with_settings(state, { mut next => next.appearance.colour_saturation = share }))) }
+        }
+        .Volume(sound) => {
+            if one is .Moved { number, .. } { own.volume = .Some((sound, number)) }
+            if is_pressed { wishes.push(app_wish(.MapChoice(.Volume(sound, .None)))) }
+        }
+        .Ask(question) => if one is .Pressed { key, .. } {
+            own.question = .Some((question, key))
+            s.open(question_key(), .Some(key), .Some(settings_key()))
+        }
+        .Unfold(switch) => if is_pressed { if own.unfolded.contains(switch) { own.unfolded.retain({ held => held != switch }) } else { own.unfolded.push(switch) } }
+        .Report => if is_pressed { own.is_report_open = !own.is_report_open }
+        .Theme(theme) => if one is .Pressed { key, .. } { own.take_theme(theme, key, mut s, given, look, mut wishes) }
+        .Mod(chosen, is_on) => if is_pressed { wishes.push(app_wish(.MapChoice(.VisualMods(.Some(toggled_mods(MapChosen.of(state, given.game), chosen, is_on)))))) }
+        .Overrides(key) => if one is .Pressed { key: opener, .. } { own.overrides.open(key, opener, mut s) }
+        .Colours => if one is .Pressed { key: opener, .. } { own.colours.open(opener, mut s) }
+        .Keys(did) => own.keys.take(did, one, mut s, given, mut wishes)
+    }
+}

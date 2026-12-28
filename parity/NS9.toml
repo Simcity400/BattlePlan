@@ -1,0 +1,80 @@
+unit = "NS9"
+what = "the Naval Simulator's state (pkg/settings/simulator), share codes (pkg/naval/setup), hostile codes (point 67), slider drag copies (point 238) and starting navies across three stacks (point 299), against pull request #2060 (5cab099c3a)"
+folders = ["pkg/settings/simulator", "pkg/naval/setup", "apps/parity/NS9", "parity/NS9"]
+build = "PATCHED=1 FRESH=1 python tools/blood.py build parity_ns9.main --final -o parity_ns9.exe"
+rust = "pre-built 5cab099c3a/battleplan-cli.exe, 5cab099c3a/battleplan.exe (--headless, BATTLEPLAN_HEADLESS_NO_DRAW=1), and 5cab099c3a/navy.exe"
+run = "python parity/NS9/compare.py parity_ns9.exe WORK"
+
+[[case]]
+name = "codes"
+kind = "bytes"
+compares = "valid Battle/Fleet/Design share codes (byte-for-byte against battleplan-cli simulator setup + self-decode), whitespace-wrapped codes, 12 damaged/cut/newer codes (exact error wording against battleplan-cli), 6 non-codes, zstd >4 MiB bomb, 10,000-level nested JSON traversal + 128-level recursive limit, and a hostile 4,294,967,295-carrier code with lazy CarrierNames and MAX_SHIPS = 2,147,483,647 refusal"
+
+[[case]]
+name = "documents"
+kind = "bytes"
+compares = "naval-simulator.json files: empty, minimal, current + Battle/Fleet/Design saved entries (exact JSON preservation), 20 saved battles, hostile 4.29B-ship battle, version 0 and 2, and 5 damaged JSON shapes (exact notice match against headless 5cab099c3a/battleplan.exe on all 7); full Rust -> Ours -> Rust round-trip verifying Load(0) replaces 'After Save' with 'Zed Clash'"
+
+[[case]]
+name = "events"
+kind = "scripts"
+compares = "2,500 seeded random SimulatorEvent and SimulatorAnswer steps (seeds 1..5, 500 steps each) with SimulatorEvent JSON round-trip and state/light/view invariants. Python parses every outcome, effect and written shelf and recomputes the counts and digest from their UTF-8 bytes. Both summaries must equal the frozen values."
+
+[[case]]
+name = "starts"
+kind = "vectors"
+compares = "starting navies (histories) of every country at every bookmark date in vanilla, campaign and modded stacks against 5cab099c3a/navy.exe histories on Boat"
+
+[[case]]
+name = "cost"
+kind = "cost"
+compares = "heap allocations and ns/step for dragged slider frames (write in flight and write flushed) with 0 and 20 saved battles, setup() read allocations, and Save with 20 saved battles, before and after holding the battle in the shelf only (point 238)"
+
+[cost]
+measured = "paired runs on Windows (HERE=timing) of parity_ns9 --final built before (6216e966fb) and after (781686a574) holding the active battle in Shelf.held only and updating Save/Delete via Persisted.change_with; 15 rounds each, minimum heap_allocs/step and ns/step"
+rows = "scenario | before allocs/step | after allocs/step | before ns/step | after ns/step"
+table = [
+  "drag_inflight_0 (write in flight, 0 saved) | 151 | 102 | 7738 | 5234",
+  "drag_inflight_20 (write in flight, 20 saved) | 151 | 102 | 7730 | 5250",
+  "drag_flushed_0 (write flushed each step, 0 saved) | 252 | 205 | 12285 | 9325",
+  "drag_flushed_20 (write flushed each step, 20 saved) | 2254 | 2207 | 170795 | 165415",
+  "setup_read (Simulator.setup() borrow) | 0 | 0 | 1 | 1",
+  "save_inflight_20 (Save with write in flight, 20 saved) | 2102 | 50 | 190290 | 3350",
+]
+note = "With a write in flight (continuous slider drag), each frame drops from 3 Setup copies (151 allocs) to 2 (102 allocs: incoming Change clone + Fight effect clone), independent of saved battle count; Save while a write is in flight drops from 2,102 to 50 allocs (56.8x faster). When a write completes between frames, Persisted.change_with clones the Shelf once to emit the Write effect (matching Rust's disk-write snapshot)."
+
+[[allowed]]
+case = "events"
+line = "view.design on refused design import"
+reason = "Pull request #2060 (crates/app-state/src/simulator.rs:619) updates view.design[side] to designs.len() before catalogue.missing refuses the design, leaving the Ship Designs editor blank (crates/app-ui/src/simulator/designs.rs:33, 58, 67). BattlePlan simulator editor state (no HOI4 game equivalent). Mended in pkg/settings/simulator/battle.blood (Simulator.take): view.design[side] stays unchanged until the design passes checks."
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "documents, events"
+line = "a battle of more than 2,147,483,647 ships"
+reason = "Rust takes a share code of billions of ships, saves it and ends when the battle is made. Ours refuses it by name before anything changes, also what was on its way (settings/simulator/battle.blood check_countable); one that lies on the shelf already opens without being fought. One below that number is saved, and refused by name when it has no room in memory (sim-joined.toml, no-room-in-memory)"
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "documents"
+line = "damaged, cut and newer files"
+reason = "Rust warns that it uses defaults and keeps an unreadable document until the next change (app-state/src/notice.rs, restore and unreadable). Blood tries to recover complete fields and entries from damaged or cut documents (settings/machine/salvage.blood). Before saving, make_way reads the file again, backs up damaged bytes beside it and refuses to replace an unsupported version or a file it still cannot read (settings/files/files.blood). This applies to saved battles, settings, pages and notes."
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "documents"
+line = "a locked document becomes readable or a different document arrives before saving"
+lines = 0
+shown = "pkg/settings/files/files_tests.blood opens settings, pages, notes and simulator under read denial, releases it and checks edits, retry and all originals."
+reason = "Rust writes the edited defaults over the good file after the lock clears. Blood retries unsaved edits, checks the last complete file read or written under the writer lock and keeps a different original beside the edited copy. The notice names that file. Shared folder edits go only to the recorder's folders.json."
+approved = false
+
+[[allowed]]
+case = "documents"
+line = "a preference edit and a recorder folder change while settings.json is from a newer version"
+shown = "pkg/settings/files/shared_tests.blood preserves version 999, reloads the chosen folder and checks automatic and explicit retries."
+reason = "The recorder can use the new folder independently. Blood publishes it, keeps the preference edit marked unsaved and pauses automatic retries of the unsupported file until another edit or an explicit save."
+approved = false

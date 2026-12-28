@@ -1,0 +1,50 @@
+/// A book of names holds what is told again once, and gives every row what it was named.
+namespace facts.kit
+
+priv fn told(text: str) -> Option<value.Value<value.Text>> { .Some(.Known(value.Text.of(text) catch { value.Blank {} => return .None })) }
+/// `rows` rows of two texts, a picture and a list: the first text is one of seven, the second another one for each row.
+priv fn named(from: u64, rows: u64) -> Names {
+    let names = Names.with(2, 1, 0, 1)
+    for row in from..from + rows {
+        let kind = row % 7
+        names.texts[0].push(if kind == 0 { .None } else if kind == 1 { .Some(value.not_recorded(value.Reason.of("why"))) } else if kind == 2 { .Some(value.pending(value.Reason.of("why"))) } else { told("country $kind") })
+        names.texts[1].push(told("battle $row"))
+        names.arts[0].push(if kind == 0 { .None } else { .Some(value.Art.of("flag/$kind", "flag ${kind % 2}")) })
+        names.lists[0].push(if kind < 4 { [] } else { [value.not_applicable(value.Reason.of("list $kind")), value.not_recorded(value.Reason.of("list $kind"))] })
+    }
+    names
+}
+priv fn says_the_same(a: Names, b: Names) -> bool { a.texts == b.texts && a.arts == b.arts && a.lists == b.lists }
+
+test "what many rows are named stands once in the book, and each row has its own names, also behind the end of the looking" {
+    let (book, at) = (NameBook.new(), record.file.RunHour { run: 2, hour: 9 })
+    let count = 2 * LOOKED_FOR + 77
+    book.take_in(named(0, 100), 100, at, record.hour.Held.EVER)
+    book.take_in(named(100, count - 100), count - 100, at, record.hour.Held.EVER)
+    let every: Vec<u32> = Vec.from_fn(count) { row => row.to_u32() }
+    assert book.texts[0].told.len() == 7 && book.arts[0].told.len() == 7 && book.lists[0].told.len() == 4 && book.texts[1].told.len() == count && book.texts[1].known.is_empty()
+    assert says_the_same(book.names_at(every, 9), named(0, count))
+    // It is closed, and the recording goes on.
+    book.close_up()
+    book.take_in(named(count, 50), 50, at, record.hour.Held.EVER)
+    for row in 0u64..50 { every.push((count + row).to_u32()) }
+    assert book.texts[0].told.len() == 14 && says_the_same(book.names_at(every, 9), named(0, count + 50))
+}
+
+test "a book that keeps what was named with nothing lacking names the rest anew, also where both have the same name" {
+    let (book, at) = (NameBook.new(), record.file.RunHour { run: 2, hour: 9 })
+    book.take_in(named(0, 100), 100, at, record.hour.Held.EVER)
+    book.is_whole_so_far()
+    book.take_in(named(100, 60), 60, at, record.hour.Held.EVER)
+    book.keep_whole()
+    assert book.hours.len() == 100 && book.texts[0].which.len() == 100 && book.arts[0].which.len() == 100 && book.lists[0].which.len() == 100
+    // Other names than before for the same rows.
+    book.take_in(named(200, 60), 60, at, record.hour.Held.EVER)
+    let (kept, fresh): (Vec<u32>, Vec<u32>) = (Vec.from_fn(100) { row => row.to_u32() }, Vec.from_fn(60) { row => (row + 100).to_u32() })
+    assert says_the_same(book.names_at(kept, 9), named(0, 100)) && says_the_same(book.names_at(fresh, 9), named(200, 60))
+    // Nothing was said of this one: it is empty.
+    let other = NameBook.new()
+    other.take_in(named(0, 10), 10, at, record.hour.Held.EVER)
+    other.keep_whole()
+    assert other.hours.is_empty() && other.texts.is_empty()
+}

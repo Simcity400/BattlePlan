@@ -1,0 +1,459 @@
+namespace collector.sorties
+
+pub struct SortieTables {
+    pub missions: collector.projection.Told<record.tables.domains.air.AirMissionInputRow>
+    pub base_countries: collector.projection.Told<record.tables.domains.air.AirSortieBaseCountryRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.air.AirSortieModifierRow>
+    pub special_bases: collector.projection.Told<record.tables.domains.air.AirSortieSpecialBaseRow>
+    /// How the game counts the modifier: read once a session.
+    pub metadata: collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow>
+}
+
+/// How well each wing's sorties go: its mission, the room and supply of its base, the weather, its country's modifiers in every strategic region, and what a script has set instead.
+///
+/// **A kept picture** (kept.blood). Behind the closed gate everything that these tables rest on is compared, and walked again where it differs; which missions, bases and countries are wanted is worked out from the wings. The rows are made in `tell`, from what is
+/// kept, when the game goes on. Nobody vouches for anything.
+///
+/// **What is read plainly** is little: the countries that fly and where they have sent volunteers, how much of the night counts while the game holds the weather still, and what a script has set.
+///
+/// The four tables stand or fall together: the first refusal leaves all of them unavailable, and the next hour is told whole.
+pub struct Sorties {
+    priv kept: Kept
+    priv found: Found
+    priv missions: collector.projection.Held<MissionNote>
+    priv base_countries: collector.projection.Rows<record.tables.domains.air.AirSortieBaseCountryRow>
+    priv modifiers: collector.projection.Rows<record.tables.domains.air.AirSortieModifierRow>
+    priv special_bases: collector.projection.Rows<record.tables.domains.air.AirSortieSpecialBaseRow>
+    pub withheld: collector.memory.Withheld
+}
+/// What the last `read` has asked for, and what it has read plainly. The rest is in `Kept`.
+struct Found {
+    failure: Option<str>
+    missions: Vec<Mission>
+    /// The bases that are flown from, and what each country has there that flies or whose volunteers do: those of a base stand side by side.
+    stays: Vec<Stay>
+    shares: Vec<Share>
+    /// The regions that are flown over, and by which country, both rising.
+    areas: Vec<u32>
+    flights: Vec<Flight>
+    /// The slots of the countries that fly, rising.
+    fliers: Vec<u32>
+    overrides: Result<Vec<record.tables.domains.air.AirSortieModifierRow>, engine.memory.Refused>
+    metadata: Option<record.tables.domains.air.AirSortieModifierMetadataRow>
+}
+struct Mission {
+    wing: u64
+    area: Option<u32>
+    /// In `Kept.flown`.
+    place: u32
+    /// How much of the night counts over its region, if that matters to it.
+    night: Option<i64>
+}
+@derive(Copy)
+priv struct Stay { handle: u64, special: u64, first: u64, count: u64 }
+/// `has_fuel`: the country flies itself. The fuel is only told of those.
+@derive(Copy)
+priv struct Share { key: u64, slot: u32, has_fuel: bool }
+/// `place` is where the region lies.
+@derive(Copy)
+priv struct Flight { slot: u32, area: u32, place: u64 }
+priv const NOT_READ: str = "air sortie inputs not captured"
+fn Found.nothing(why: str) -> Found { Found { failure: .Some(why.clone()), missions: [], stays: [], shares: [], areas: [], flights: [], fliers: [], overrides: .Ok([]), metadata: .None } }
+
+pub fn Sorties.new() -> Sorties {
+    Sorties {
+        kept: Kept.new(), found: Found.nothing(NOT_READ), missions: collector.projection.Held.new(), base_countries: collector.projection.Rows.new(), modifiers: collector.projection.Rows.new()
+        special_bases: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+/// Shows the kept picture to whoever goes over those of the air unit, to which the sorties belong.
+pub fn Sorties.each_picture(mut sorties: Sorties, visit: (mut collector.raw.Picture) -> ()) { visit(mut sorties.kept.picture) }
+
+/// `registered` are the places in `wings` of those that are on duty in a region, in any order. `witnesses` are the bases of all of them, by their handles (`BaseWitness.find_hosts`).
+///
+///     sorties.read(at, wings, on_duty, witnesses)
+pub fn Sorties.read(mut sorties: Sorties, at: collector.projection.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness]) needs { collector.core.Reading } {
+    let found = Found.nothing(NOT_READ)
+    // The lists keep their room.
+    std.mem.swap(mut found, mut sorties.found)
+    found.clear()
+    let withheld = collector.memory.Withheld.nothing()
+    let walked = try withheld.reading(.AirMissionInputs) { => found.walk(mut sorties.kept, at, wings, registered, witnesses)? }
+    sorties.withheld.add(withheld)
+    if walked is .Err(refused) { found = Found.nothing(refused.why) }
+    sorties.found = move found
+}
+/// In place of `read`, when the wings, their missions or their bases couldn't be read. The tables are unavailable for this reason.
+pub fn Sorties.missed(mut sorties: Sorties, why: str) { sorties.found = Found.nothing(why) }
+
+priv fn Found.clear(mut found: Found) {
+    found.failure = .None
+    found.missions.clear()
+    found.stays.clear()
+    found.shares.clear()
+    found.areas.clear()
+    found.flights.clear()
+    found.fliers.clear()
+    found.overrides = .Ok([])
+    found.metadata = .None
+}
+
+/// Behind the gate. What fails here is asked for again in the next hour, and what was kept stays: so everybody is asked for before anything can fail.
+priv fn Found.walk(mut found: Found, mut kept: Kept, at: collector.projection.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    kept.begin()
+    for place in registered {
+        if place.to_u64() >= wings.len() { fail engine.memory.Refused { why: "registered mission missing from the wing census" } }
+        let wing: view engine.air.WingIdentity = wings[place.to_u64()]
+        found.missions.push(Mission { wing: wing.wing, area: wing.area, place: kept.look_at_mission(wing.mission_pointer), night: .None })
+    }
+    kept.look_at_weather(at.game)
+    kept.look_at_countries(at.game)
+    let metadata: record.tables.Table = .AirSortieModifierMetadata
+    if metadata.should_walk(at.hour, at.is_forced) {
+        let read = engine.raids.MapAirSortieInputs.read_modifier_metadata()?
+        found.metadata = .Some(record.tables.domains.air.AirSortieModifierMetadataRow { flags: read.flags, feature_selector: read.feature_selector, callback_kind: read.callback_kind })
+    }
+    let countries = engine.country.CountryReader.new(at.game)?
+    let demand = Demand.of(kept, found.missions, wings, registered, witnesses, countries)?
+    found.look_at_bases(mut kept, at.game, demand, witnesses)?
+    kept.end()
+    demand.countries_that_fly(mut found.fliers)
+    found.areas = demand.areas.clone()
+    found.flights = demand.flown()
+    found.read_night(kept, at.game)
+    found.overrides = try read_overrides()
+}
+priv fn place_of(subject: u32, area: u32) -> u64 { subject.to_u64() << 32 | area.to_u64() }
+
+/// A country that flies, the slots of those to which it has sent volunteers, and whether its number is one of a country.
+priv struct Flier { country: engine.memory.Country, hosts: Vec<u32>, is_known: bool }
+/// Whose modifiers are asked for, each once. What can't be read of them costs the tables this hour; what is only looked at for the menu costs its own row.
+priv struct Demand {
+    fliers: Vec<Flier>
+    /// The place of a flier by the number that its wings name.
+    places: Map<u32, u32>
+    /// The place of a base among the witnesses, and that of a flier.
+    stays: Vec<u64>
+    areas: Vec<u32>
+    /// Where a region lies, by the slot of the country and the region's number.
+    flights: Map<u64, u64>
+}
+
+/// Of the missions whose base is there: who flies from it, and over which region.
+priv fn Demand.of(kept: Kept, missions: [Mission], wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], countries: engine.country.CountryReader) -> Demand needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let demand = Demand { fliers: [], places: Map.new(), stays: [], areas: [], flights: Map.new() }
+    // Every mission counts, whether its base is there or not.
+    for mission in missions { if kept.flown[mission.place.to_u64()].failure is .Some(why) { fail engine.memory.Refused { why: why.clone() } } }
+    for i in 0..registered.len() {
+        let wing: view engine.air.WingIdentity = wings[registered[i].to_u64()]
+        let place = std.slice.partition_point(witnesses) { witness => witness.handle < wing.air_base }
+        if place == witnesses.len() || witnesses[place].handle != wing.air_base || witnesses[place].base.is_none() { continue }
+        let flier = demand.flier(wing.effective_country(), countries)?
+        demand.stays.push(place_of(place.to_u32(), flier))
+        if wing.area == .Some(0) { fail engine.memory.Refused { why: "air mission region 0 has no supported weather record" } }
+        let region_pointer = kept.flown[missions[i].place.to_u64()].operands.region_pointer
+        if region_pointer != 0 && demand.fliers[flier.to_u64()].is_known {
+            let flight = place_of(demand.fliers[flier.to_u64()].country.canonical_slot, wing.area ?? 0)
+            // Its region was noted with the first of them.
+            if demand.flights.contains(flight) { continue }
+            let _ = demand.flights.insert(flight, region_pointer)
+        }
+        if wing.area is .Some(area) { demand.areas.push(area) }
+    }
+    demand.stays.sort()
+    demand.stays.dedup()
+    demand.areas.sort()
+    demand.areas.dedup()
+    demand
+}
+priv fn Demand.flier(mut demand: Demand, number: u32, countries: engine.country.CountryReader) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if demand.places.lookup(number) is .Some(place) { return place }
+    let country = countries.resolve(number)?
+    let named: Vec<u32> = []
+    engine.raids.MapAirSortieInputs.volunteer_hosts(country.pointer, mut named)?
+    let hosts: Vec<u32> = []
+    for host in named { if host != 0 { if countries.link(host)? is .Some(slot) { hosts.push(slot) } } }
+    let place = demand.fliers.len().to_u32()
+    demand.fliers.push(Flier { country, hosts: move hosts, is_known: number.to_i32() > 0 })
+    let _ = demand.places.insert(number, place)
+    place
+}
+priv fn Demand.countries_that_fly(demand: Demand, mut slots: Vec<u32>) {
+    for flier in demand.fliers { if flier.is_known { slots.push(flier.country.canonical_slot) } }
+    slots.sort()
+    slots.dedup()
+}
+priv fn Demand.flown(demand: Demand) -> Vec<Flight> {
+    let keys = demand.flights.keys()
+    keys.sort()
+    [Flight { slot: (key >> 32).to_u32(), area: key.to_u32(), place: demand.flights.lookup(key) ?? 0 } for key in keys]
+}
+
+/// What each country has at a base that it flies from, or that its volunteers fly for, and what is special about the base.
+priv fn Found.look_at_bases(mut found: Found, mut kept: Kept, game: u64, demand: Demand, witnesses: [BaseWitness]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let next: u64 = 0
+    while next < demand.stays.len() {
+        let place = demand.stays[next] >> 32
+        // The slot, and below it 0 for a country that flies itself: of two for the same slot that one comes first.
+        let parts: Vec<u64> = []
+        while next < demand.stays.len() && demand.stays[next] >> 32 == place {
+            let flier: view Flier = demand.fliers[demand.stays[next] & 0xffff_ffff]
+            parts.push(flier.country.canonical_slot.to_u64() << 1)
+            for host in flier.hosts { parts.push(host.to_u64() << 1 | 1) }
+            next += 1
+        }
+        parts.sort()
+        let witness = witnesses[place]
+        let .Some(base) = witness.base else { continue }
+        let first = found.shares.len()
+        for part in parts {
+            let slot = (part >> 1).to_u32()
+            if found.shares.len() > first && found.shares[found.shares.len() - 1].slot == slot { continue }
+            found.shares.push(Share { key: kept.look_at_share(game, base.object, slot)?, slot, has_fuel: part & 1 == 0 })
+        }
+        found.stays.push(Stay { handle: witness.handle, special: kept.look_at_base(witness.handle, base)?, first, count: found.shares.len() - first })
+    }
+}
+
+/// How much of the night counts over the regions of those that look for the enemy, while the game holds the weather still. Each region is asked once. What can't be read is missing in the row.
+fn Found.read_night(mut found: Found, kept: Kept, game: u64) needs { engine.memory.Game } {
+    let regions: Vec<Option<u64>> = []
+    for mission in found.missions {
+        let flown: view Flown = kept.flown[mission.place.to_u64()]
+        regions.push(if engine.raids.MapAirSortieInputsPatrol.demanded(flown.operands) { .Some(flown.operands.region_pointer) } else { .None })
+    }
+    if !regions.any({ place => place.is_some() }) { return }
+    let .Ok(manager) = try engine.raids.MapAirSortieInputs.weather_manager(game) else { return }
+    let .Ok(.Some(night)) = try engine.raids.HeldNight.read(game, manager) else { return }
+    let known: Map<u64, Option<i64>> = Map.new()
+    for i in 0..regions.len() {
+        let .Some(place) = regions[i] else { continue }
+        if known.lookup(place) is .Some(applied) {
+            found.missions[i].night = applied
+            continue
+        }
+        let applied = (try night.applied(place, found.missions[i].area)).ok()
+        let _ = known.insert(place, applied)
+        found.missions[i].night = applied
+    }
+}
+
+priv fn modifier(kind: u8, subject: u32, area: u32, raw: i64) -> record.tables.domains.air.AirSortieModifierRow { record.tables.domains.air.AirSortieModifierRow { r#scope: kind, subject, area, raw } }
+/// What a script has set in place of the game's own numbers. How far a country sees aircraft is read at every hour, so no hook has to vouch for it; the table says whether it could be read.
+priv fn read_overrides() -> Vec<record.tables.domains.air.AirSortieModifierRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<record.tables.domains.air.AirSortieModifierRow> = []
+    let set: Vec<(u32, i64)> = []
+    engine.raids.MapAirSortieInputs.efficiency_overrides() { slot, raw => set.push((slot, raw)) }?
+    set.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 0..set.len() {
+        if i > 0 && set[i - 1].0 == set[i].0 { fail engine.memory.Refused { why: "sortie efficiency overrides repeat a country" } }
+        rows.push(modifier(record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE, set[i].0, 0, set[i].1))
+    }
+    let is_known = false
+    if (try engine.raids.MapAirSortieInputs.detection_overrides()) is .Ok(seen) {
+        is_known = true
+        for (slot, raw) in seen { rows.push(modifier(record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE, slot, 0, raw)) }
+    }
+    rows.push(modifier(record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE_STATUS, 0, 0, if is_known { 1 } else { 0 }))
+    rows
+}
+
+/// The rows of three tables, when the game goes on. The fourth is told from the missions themselves.
+struct Laid { base_countries: Vec<record.tables.domains.air.AirSortieBaseCountryRow>, modifiers: Vec<record.tables.domains.air.AirSortieModifierRow>, special_bases: Vec<record.tables.domains.air.AirSortieSpecialBaseRow> }
+fn Found.lay(found: Found, kept: Kept) -> Laid fails { engine.memory.Refused } {
+    if found.failure is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    let laid = Laid { base_countries: [], modifiers: [], special_bases: [] }
+    laid.lay_bases(found, kept)?
+    laid.lay_flown(found, kept)?
+    laid.lay_menu(found, kept)
+    match found.overrides {
+        .Ok(rows) => laid.modifiers.append_copy(rows)
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    laid.modifiers.sort_by { a, b => if a.r#scope != b.r#scope { a.r#scope.cmp(b.r#scope) } else { place_of(a.subject, a.area).cmp(place_of(b.subject, b.area)) } }
+    laid
+}
+priv fn Laid.lay_bases(mut laid: Laid, found: Found, kept: Kept) fails { engine.memory.Refused } {
+    for stay in found.stays {
+        for share in found.shares[stay.first..stay.first + stay.count] {
+            let .Some(container) = kept.share(share.key)? else { continue }
+            let is_empty = container.capacity_raw == 0 && container.supply_raw == 0 && (!share.has_fuel || container.fuel_demand_raw == 0 && container.fuel_allocated_raw == 0)
+            if is_empty { continue }
+            laid.base_countries.push(record.tables.domains.air.AirSortieBaseCountryRow {
+                base: stay.handle, country: share.slot, capacity_raw: container.capacity_raw, supply_raw: container.supply_raw
+                fuel_demand_raw: if share.has_fuel { .Some(container.fuel_demand_raw) } else { .None }
+                fuel_allocated_raw: if share.has_fuel { .Some(container.fuel_allocated_raw) } else { .None }
+            })
+        }
+        if kept.special(stay.special)? is .Some(row) { laid.special_bases.push(row) }
+    }
+}
+/// The weather over the regions of the missions, the countries that fly, and what each has over the regions where it flies. Without any of these there is no table.
+priv fn Laid.lay_flown(mut laid: Laid, found: Found, kept: Kept) fails { engine.memory.Refused } {
+    for area in found.areas {
+        let raw = kept.weather_over(area)?
+        if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.WEATHER, 0, area, raw)) }
+    }
+    for slot in found.fliers {
+        let country = flying(kept, slot)?
+        let raw = known_or_refused(country.everywhere)?
+        if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY, slot, 0, raw)) }
+    }
+    for flight in found.flights {
+        let country = flying(kept, flight.slot)?
+        if country.map is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+        for over in country.over {
+            if over.place != flight.place { continue }
+            let raw = known_or_refused(over.raw)?
+            if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, flight.slot, flight.area, raw)) }
+        }
+    }
+}
+priv fn known_or_refused(read: Result<i64, engine.memory.Refused>) -> i64 fails { engine.memory.Refused } {
+    match read {
+        .Ok(raw) => raw
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+priv fn flying(kept: Kept, slot: u32) -> view CountryThere from { kept } fails { engine.memory.Refused } {
+    if slot >= kept.slots() || kept.country(slot).who != .Someone { fail engine.memory.Refused { why: "air modifier country identity invalid" } }
+    kept.country(slot)
+}
+
+/// What the menu of the air war shows besides: the weather of all other regions, and every other region where a country has something. Of each region and country the table says whether it could be read.
+priv fn Laid.lay_menu(mut laid: Laid, found: Found, kept: Kept) {
+    let status = record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS
+    let next: u64 = 0
+    let regions = (try kept.regions()).ok() ?? 1
+    for area in 1..std.num.max(regions, 1) {
+        let is_flown = next < found.areas.len() && found.areas[next] == area
+        if is_flown { next += 1 }
+        let is_read = is_flown
+        if !is_flown && (try kept.weather_over(area)) is .Ok(raw) {
+            is_read = true
+            if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.WEATHER, 0, area, raw)) }
+        }
+        laid.modifiers.push(modifier(status, 0, area, if is_read { 1 } else { 0 }))
+    }
+    for slot in 1..std.num.max(kept.slots(), 1) {
+        let country: view CountryThere = kept.country(slot)
+        if country.who == .Nobody { continue }
+        let before = laid.modifiers.len()
+        let is_read = country.who == .Someone && laid.lay_country(found, country, slot)
+        if !is_read { laid.modifiers.truncate(before) }
+        laid.modifiers.push(modifier(status, slot, 0, if is_read { 1 } else { 0 }))
+    }
+}
+/// False when something of it couldn't be read. Where it flies was laid before.
+priv fn Laid.lay_country(mut laid: Laid, found: Found, country: CountryThere, slot: u32) -> bool {
+    if (try found.fliers.binary_search(slot)) is .Err(_) {
+        let .Ok(raw) = country.everywhere else { return false }
+        if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY, slot, 0, raw)) }
+    }
+    for over in country.over {
+        if is_flown_over(found.flights, slot, over.area) { continue }
+        let .Ok(raw) = over.raw else { return false }
+        if raw != 0 { laid.modifiers.push(modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, slot, over.area, raw)) }
+    }
+    country.map.is_ok()
+}
+priv fn is_flown_over(flights: [Flight], slot: u32, area: u32) -> bool {
+    let at = std.slice.partition_point(flights) { one => place_of(one.slot, one.area) < place_of(slot, area) }
+    at < flights.len() && flights[at].slot == slot && flights[at].area == area
+}
+
+/// Everything that a mission's row says but the provinces that it reaches. Whoever adds a column adds it here and in `row`, or it is told once and never again.
+@derive(Copy, Eq)
+struct MissionNote {
+    coverage_raw: i64
+    reassignment_penalty_raw: i64
+    last_target_province: i32
+    reached_count: u32
+    map_flags: u64
+    cas_ratio_raw: Option<i64>
+    interception_alert_gate: Option<bool>
+    current_type: Option<u32>
+    effective_aircraft: Option<i32>
+    normalization: Option<record.tables.domains.air.AirMissionNormalization>
+    detection: [Option<i64>; 2]
+    patrol: engine.raids.MapAirSortieInputsPatrolInputs
+}
+fn Flown.note(mission: Flown, night: Option<i64>) -> MissionNote {
+    let own: view engine.raids.MapAirSortieInputsMission = mission.operands
+    let note = MissionNote {
+        coverage_raw: own.coverage_raw, reassignment_penalty_raw: own.reassignment_penalty_raw, last_target_province: own.last_target_province, reached_count: own.reached.count
+        map_flags: mission.map_flags, cas_ratio_raw: own.cas_ratio_raw, interception_alert_gate: own.interception_alert_gate, current_type: own.current_type, effective_aircraft: own.effective_aircraft
+        normalization: .None, detection: [.None, .None], patrol: engine.raids.MapAirSortieInputsPatrolInputs {}
+    }
+    if own.normalization is .Some(known) {
+        let modifiers: [Option<record.tables.domains.air.AirNormalizationEntry>; 2] = [.None, .None]
+        for i in 0u64..2 { if known.modifiers[i] is .Some(entry) { modifiers[i] = .Some(record.tables.domains.air.AirNormalizationEntry { present: entry.present, raw: entry.raw }) } }
+        note.normalization = .Some(record.tables.domains.air.AirMissionNormalization { night_stat: known.night_stat, modifiers })
+        note.detection = known.detection
+        note.patrol = known.patrol
+        note.patrol.night_applied = night
+    }
+    note
+}
+priv fn MissionNote.row(note: MissionNote, wing: u64, reached: [u32]) -> record.tables.domains.air.AirMissionInputRow {
+    record.tables.domains.air.AirMissionInputRow {
+        wing, coverage_raw: note.coverage_raw, reassignment_penalty_raw: note.reassignment_penalty_raw, last_target_province: note.last_target_province
+        reached_count: note.reached_count.to_i32(), reached_provinces: reached.to_vec(), definition_map_flags: note.map_flags
+        cas_ratio_raw: .Value(note.cas_ratio_raw)
+        interception_alert_gate: .Value(if note.interception_alert_gate is .Some(is_raised) { .Some(if is_raised { 1 } else { 0 }) } else { .None })
+        current_type: .Value(note.current_type), effective_aircraft: .Value(note.effective_aircraft), normalization: .Value(note.normalization)
+        detection_stat_13: .Value(note.detection[0]), detection_stat_14: .Value(note.detection[1])
+        patrol_disruption_raw: .Value(note.patrol.disruption), patrol_attack_raw: .Value(note.patrol.attack), patrol_defence_raw: .Value(note.patrol.defence), patrol_speed_raw: .Value(note.patrol.speed)
+        patrol_wing_attack_raw: .Value(note.patrol.attack_modifier), patrol_wing_defence_raw: .Value(note.patrol.defence_modifier), patrol_night_applied_raw: .Value(note.patrol.night_applied)
+    }
+}
+
+pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: collector.projection.Stretch) -> SortieTables {
+    let found = Found.nothing(NOT_READ)
+    std.mem.swap(mut found, mut sorties.found)
+    let read = try found.lay(sorties.kept)
+    let laid = match move read {
+        .Ok(rows) => rows
+        .Err(refused) => {
+            found.failure = .Some(refused.why.clone())
+            found.missions.clear()
+            Laid { base_countries: [], modifiers: [], special_bases: [] }
+        }
+    }
+    let Laid { base_countries, modifiers, special_bases } = move laid
+    let ended = [found.ended(found.missions.len()), found.ended(base_countries.len()), found.ended(modifiers.len()), found.ended(special_bases.len())]
+    let told = SortieTables {
+        missions: tell_missions(mut sorties.missions, sorties.kept, stretch.at(.AirMissionInputs, at.hour), ended[0], found.missions)
+        base_countries: sorties.base_countries.tell(stretch.at(.AirSortieBaseCountries, at.hour), ended[1], move base_countries)
+        modifiers: sorties.modifiers.tell(stretch.at(.AirSortieModifiers, at.hour), ended[2], move modifiers)
+        special_bases: sorties.special_bases.tell(stretch.at(.AirSortieSpecialBases, at.hour), ended[3], move special_bases)
+        metadata: found.tell_metadata(at)
+    }
+    sorties.found = move found
+    told
+}
+priv fn tell_missions(mut held: collector.projection.Held<MissionNote>, kept: Kept, moment: collector.projection.Moment, end: engine.memory.Outcome, missions: [Mission]) -> collector.projection.Told<record.tables.domains.air.AirMissionInputRow> {
+    held.tell_noted(moment, end, missions, { mission, mut words =>
+        let flown: view Flown = kept.flown[mission.place.to_u64()]
+        words.ids(flown.reached)
+        (uint.U128.from_u64(mission.wing), .Some(flown.note(mission.night)))
+    }, { mission =>
+        let flown: view Flown = kept.flown[mission.place.to_u64()]
+        flown.note(mission.night).row(mission.wing, flown.reached)
+    })
+}
+priv fn Found.ended(found: Found, rows: u64) -> engine.memory.Outcome { if found.failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) } }
+priv fn Found.tell_metadata(found: Found, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow> {
+    if found.failure is .Some(why) { return collector.projection.whole_missed(.AirSortieModifierMetadata, at.hour, at.is_forced, why) }
+    if found.metadata is .Some(row) { collector.projection.whole(.Rows(1), [row]) } else { .NotRead }
+}
+/// What was found is told, and says nothing about another hour.
+pub fn Sorties.settled(mut sorties: Sorties) { sorties.found.failure = .Some(NOT_READ) }
+pub fn Sorties.forget(mut sorties: Sorties) {
+    sorties.kept = Kept.new()
+    sorties.found = Found.nothing(NOT_READ)
+    sorties.missions.forget()
+    sorties.base_countries.forget()
+    sorties.modifiers.forget()
+    sorties.special_bases.forget()
+}

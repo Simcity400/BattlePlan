@@ -1,0 +1,354 @@
+/// What the recorder reads and hears, by unit and by table, for `reading` in `status.json`. The design gives each unit a budget of lines and notes; here is what it takes.
+///
+/// A line is 64 bytes of the game's memory that the pass over the kept pictures has compared; what a unit reads plainly isn't counted, only its time. An ordinary hour, midnight and an hour that is read whole are counted apart, for the
+/// budget speaks of the ordinary one, and a mean over all of them would say nothing about any. A note is a hooked call. The game's threads count these for themselves, and to look at their counts takes the lines from them, so that is done only
+/// when somebody asks for the status, and they are sums over all hours.
+namespace collector.capture.sampling
+
+/// Whose reading or hooks it is.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Unit {
+    /// K17: the clock, countries, provinces, factions.
+    Sampling
+    /// K2: battles, words, new divisions, commands.
+    Workers
+    /// K3.
+    Events
+    /// K4, which only has hooks.
+    Changes
+    /// K5.
+    Army
+    /// K6.
+    People
+    /// K7.
+    Intel
+    /// K8.
+    Production
+    /// K9.
+    Government
+    /// K10.
+    Designs
+    /// K11, with the sorties that belong to it.
+    Air
+    /// K12.
+    Naval
+    /// K13.
+    Projects
+    /// K14.
+    World
+    /// K15.
+    Combat
+    /// K16.
+    Economy
+    /// Z4: the batch, the hour and the worlds.
+    Core
+}
+priv const UNITS: [Unit; 17] = [.Sampling, .Workers, .Events, .Changes, .Army, .People, .Intel, .Production, .Government, .Designs, .Air, .Naval, .Projects, .World, .Combat, .Economy, .Core]
+/// As it stands in `status.json`: `sampling`, `workers` ..
+pub fn Unit.name(unit: Unit) -> str {
+    match unit {
+        .Sampling => "sampling"
+        .Workers => "workers"
+        .Events => "events"
+        .Changes => "changes"
+        .Army => "army"
+        .People => "people"
+        .Intel => "intel"
+        .Production => "production"
+        .Government => "government"
+        .Designs => "designs"
+        .Air => "air"
+        .Naval => "naval"
+        .Projects => "projects"
+        .World => "world"
+        .Combat => "combat"
+        .Economy => "economy"
+        .Core => "core"
+    }
+}
+/// Whose hooks a family is.
+pub fn Unit.of(family: collector.timing.Family) -> Unit {
+    match family {
+        .Batches | .Hours | .WorldLifetime => .Core
+        .LogisticsBalance | .PlayerCommands => .Workers
+        .TargetedDecisions | .EventFeed | .EventVerdicts | .EventWindows | .MarketChanges => .Events
+        .ProvinceUnitChanges => .Army
+        .AdvisorChanges | .PortraitChanges => .People
+        .OperationOutcomes | .PropagandaChanges | .IntelSources | .NetworkAuxiliary | .FlagChanges | .VariableChanges => .Intel
+        .DesignChanges => .Production
+        .PartyChanges | .PartyLeaderChanges | .PoliticsChanges | .FactionGoals | .FactionCompanions => .Government
+        .EquipmentDestruction | .DivisionDeletions | .ShipModelChanges | .LocalSubunitChanges | .TemplateChanges => .Designs
+        .AirRecordChanges | .RelationChanges | .HistoryChanges => .Air
+        .MissionChanges | .NavalResultSources | .NavalManagementChanges => .Naval
+        .MapFakeDivisions | .MapRailwayGuns | .MapBombardments | .MapGenerals | .MapParadrops | .MapResistance | .MapBuildings | .MapRefreshes => .World
+        .LandEvents | .LandCombatEdges | .DivisionDamage | .CombatLogPrune | .CombatLogHistory | .LineOutput | .ConstructionIc => .Combat
+        .BuildingChanges | .BuildingDamageStep | .ExperienceGains | .FuelAwards | .PeaceSettlements | .WarParticipation => .Economy
+        // All the others lie below `observe/changes`.
+        _ => .Changes
+    }
+}
+
+/// The hour in which the game does the work of the day.
+fn is_midnight(hour: i32) -> bool { game.number.rem_euclid_i32(hour, 24) == 0 }
+
+/// The kinds of hours, by their places in `Costs.sums`.
+priv const ORDINARY: u64 = 0
+priv const MIDNIGHT: u64 = 1
+priv const WHOLE: u64 = 2
+priv fn kind_of(at: collector.projection.At) -> u64 { if at.is_forced { WHOLE } else if is_midnight(at.hour) { MIDNIGHT } else { ORDINARY } }
+
+priv const NO_COST: UnitCost = UnitCost { lines: 0, compared: 0, walked: 0, copied: 0, unseen: 0, kept: 0, gate_ns: 0, beside_ns: 0 }
+/// Sums over the hours of a kind, by the places of the units and of the tables.
+priv struct Sums { hours: u64, pass_ns: u64, dealt_ns: u64, list: ListCost, units: Vec<UnitCost>, tables: Vec<TableCost> }
+priv fn Sums.nothing() -> Sums {
+    Sums { hours: 0, pass_ns: 0, dealt_ns: 0, list: ListCost {}, units: Vec.filled(UNITS.len(), NO_COST), tables: Vec.filled(record.tables.TABLE_COUNT, TableCost { gate_ns: 0, beside_ns: 0 }) }
+}
+
+pub struct Costs {
+    /// Of the hour at hand: behind the gate, and beside the game.
+    priv gate: collector.timing.TableTimes
+    priv beside: collector.timing.TableTimes
+    /// The same by `Unit`.
+    priv units: Vec<UnitCost>
+    /// The pass over all kept pictures, which belongs to no unit.
+    priv pass_ns: u64
+    /// The round of jobs (dealt.blood).
+    priv dealt_ns: u64
+    /// The list of all lines, as the hour before has left it.
+    priv list: ListCost
+    priv sums: Vec<Sums>
+    /// How long the last hour kept the gate shut.
+    priv last_ns: u64
+    /// The dearest hour that wasn't read whole. Without units before the first.
+    priv slowest: Slowest
+}
+priv struct Slowest { hour: i32, held_ns: u64, pass_ns: u64, units: Vec<UnitCost> }
+pub fn Costs.new() -> Costs {
+    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] } }
+}
+
+/// Runs what a unit reads behind the gate, and counts its time.
+///
+///     costs.reading(.People) { mut times => parts.people.advisors.walk(at, mut times) }
+///
+/// Costs two looks at the clock. Not inside of another one.
+pub fn Costs.reading<T>(mut costs: Costs, unit: Unit, read: (mut collector.timing.TableTimes) -> T from { read } fails E) -> T needs { engine.memory.Memory, std.sys.Clock } fails E {
+    let clock = std.time.Timer.start()
+    defer costs.note_reading(unit, clock.elapsed_ns())
+    read(mut costs.gate)?
+}
+fn Costs.note_reading(mut costs: Costs, unit: Unit, took: u64) { costs.units[std.arena.Ordinal.index(unit)].gate_ns += took }
+/// What a job of the round has taken: by table, and by unit, where one may stand twice.
+fn Costs.add_reading(mut costs: Costs, times: collector.timing.TableTimes, units: [(Unit, u64)]) {
+    costs.gate.add(times)
+    for (unit, took) in units { costs.note_reading(unit, took) }
+}
+/// How long the round took from its first job to its last. The units' times add up to more where several threads have read.
+fn Costs.note_dealt(mut costs: Costs, took: u64) { costs.dealt_ns += took }
+/// The pass over all kept pictures, and what each of them had in it.
+fn Costs.note_pass(mut costs: Costs, took: u64) { costs.pass_ns += took }
+/// Before the pass of an hour: what it took to bring the list up to date behind the hour before, and what stood in it then.
+fn Costs.note_list(mut costs: Costs, upkeep_ns: u64, facts: collector.raw.ListFacts) {
+    costs.list = ListCost { upkeep_ns, compared: facts.compared, differed: facts.differed, gone: facts.gone, entries: facts.entries, chunks_made: facts.chunks_made, doubted: facts.doubted, bytes: facts.bytes }
+}
+fn Costs.note_picture(mut costs: Costs, unit: Unit, cost: collector.raw.PictureCost) {
+    let at = std.arena.Ordinal.index(unit)
+    costs.units[at].lines += cost.lines
+    costs.units[at].compared += cost.compared
+    costs.units[at].walked += cost.walked
+    costs.units[at].copied += cost.copied
+    costs.units[at].unseen += cost.unseen
+    costs.units[at].kept += cost.kept
+}
+/// The same for what a unit tells when the gate is open, on the thread that has `costs`. What others tell comes in by `Costs.add`.
+///
+///     let tables = costs.telling(.World) { mut times => parts.world.wars.tell(stretch, mut times) }
+pub fn Costs.telling<T>(mut costs: Costs, unit: Unit, tell: (mut collector.timing.TableTimes) -> T from { tell } fails E) -> T needs { std.sys.Clock } fails E {
+    let clock = std.time.Timer.start()
+    defer costs.note_telling(unit, clock.elapsed_ns())
+    tell(mut costs.beside)?
+}
+fn Costs.note_telling(mut costs: Costs, unit: Unit, took: u64) { costs.units[std.arena.Ordinal.index(unit)].beside_ns += took }
+
+/// What a job has taken to tell, on whatever thread: by table, and by unit, where one may stand twice. It joins them to the hour at hand and doesn't count the hour; that is for `take`.
+pub fn Costs.add(mut costs: Costs, times: collector.timing.TableTimes, units: [(Unit, u64)]) {
+    costs.beside.add(times)
+    for (unit, took) in units { costs.note_telling(unit, took) }
+}
+
+/// How long the reading took behind the gate, and the making of each table by its place: for `Hour.took`, once, behind the last `telling`. The hour is counted with that.
+pub fn Costs.take(mut costs: Costs, at: collector.projection.At) -> (u64, Vec<u64>) {
+    let gate = costs.gate.take()
+    let beside = costs.beside.take()
+    let units = std.mem.replace(mut costs.units, Vec.filled(UNITS.len(), NO_COST))
+    let pass_ns = costs.pass_ns
+    costs.pass_ns = 0
+    costs.last_ns = pass_ns
+    for unit in units { costs.last_ns += unit.gate_ns }
+    costs.sums[kind_of(at)].add(units, pass_ns, gate, beside)
+    costs.sums[kind_of(at)].dealt_ns += std.mem.replace(mut costs.dealt_ns, 0)
+    costs.sums[kind_of(at)].list.add(std.mem.replace(mut costs.list, ListCost {}))
+    if kind_of(at) != WHOLE && costs.last_ns > costs.slowest.held_ns { costs.slowest = Slowest { hour: at.hour, held_ns: costs.last_ns, pass_ns, units: move units } }
+    let both: Vec<u64> = Vec.with_capacity(gate.len())
+    for i in 0..gate.len() { both.push(gate[i].saturating_add(beside[i])) }
+    (costs.last_ns, both)
+}
+priv fn Sums.add(mut sums: Sums, units: [UnitCost], pass_ns: u64, gate: [u64], beside: [u64]) {
+    sums.hours += 1
+    sums.pass_ns += pass_ns
+    for i in 0..units.len() {
+        sums.units[i].lines += units[i].lines
+        sums.units[i].compared += units[i].compared
+        sums.units[i].walked += units[i].walked
+        sums.units[i].copied += units[i].copied
+        sums.units[i].unseen += units[i].unseen
+        sums.units[i].kept += units[i].kept
+        sums.units[i].gate_ns += units[i].gate_ns
+        sums.units[i].beside_ns += units[i].beside_ns
+    }
+    for i in 0..gate.len() {
+        sums.tables[i].gate_ns += gate[i]
+        sums.tables[i].beside_ns += beside[i]
+    }
+}
+/// The hour at hand was given up: what it has cost belongs to none.
+pub fn Costs.drop(mut costs: Costs) {
+    let _ = costs.gate.take()
+    let _ = costs.beside.take()
+    costs.pass_ns = 0
+    costs.dealt_ns = 0
+    costs.list = ListCost {}
+    costs.units = Vec.filled(UNITS.len(), NO_COST)
+}
+
+/// What an hour of a kind has cost since the recording began. Sums: divide by `hours`.
+@derive(std.Json)
+pub struct HoursCost {
+    pub hours: u64
+    /// The flat comparison of all kept pictures.
+    pub pass_ns: u64
+    /// The round of jobs in which most units read, from its first to its last. `gate_ns` of the units is what all threads together have taken for it.
+    pub dealt_ns: u64
+    pub list: ListCost
+    /// By `Unit.name`.
+    pub units: sys.json.Sorted<str, UnitCost>
+    /// By the table's name. Tables that nobody has read aren't in it.
+    pub tables: sys.json.Sorted<str, TableCost>
+}
+@derive(Copy, Eq, std.Json)
+pub struct UnitCost {
+    /// Compared by the pass, and in how many pieces.
+    pub lines: u64
+    pub compared: u64
+    /// Pieces that were walked behind the pass, new ones among them, and those of which only the bytes were copied again.
+    pub walked: u64
+    pub copied: u64
+    /// Of these the ones that were walked because the pass found no memory for them.
+    pub unseen: u64
+    /// Bytes of ours that the pictures hold, in every hour.
+    pub kept: u64
+    pub gate_ns: u64
+    /// On our threads while the game goes on.
+    pub beside_ns: u64
+}
+/// The one list of the lines of all pictures. Of an hour it says what stood behind the hour before: the list is brought up to date when an hour is told, and counted with the next.
+@derive(Copy, Eq, std.Json)
+pub struct ListCost {
+    pub upkeep_ns: u64 = 0
+    /// Lines of 64 bytes, each counted once, those of them that differed, and those whose memory the game had given back.
+    pub compared: u64 = 0
+    pub differed: u64 = 0
+    pub gone: u64 = 0
+    pub entries: u64 = 0
+    pub chunks_made: u64 = 0
+    /// Pieces that were read with other bytes than the pass had found: somebody writes while the gate is shut. These two aren't sums, they say how it stands.
+    pub doubted: u64 = 0
+    pub bytes: u64 = 0
+}
+priv fn ListCost.add(mut all: ListCost, one: ListCost) {
+    all.upkeep_ns += one.upkeep_ns
+    all.compared += one.compared
+    all.differed += one.differed
+    all.gone += one.gone
+    all.entries += one.entries
+    all.chunks_made += one.chunks_made
+    all.doubted = one.doubted
+    all.bytes = one.bytes
+}
+@derive(Copy, Eq, std.Json)
+pub struct TableCost { pub gate_ns: u64, pub beside_ns: u64 }
+
+/// `reading` in `status.json`.
+@derive(std.Json)
+pub struct ReadingStatus {
+    pub ordinary: HoursCost
+    pub midnight: HoursCost
+    /// The first hour, those behind a gap or a load, and those that somebody asked for.
+    pub whole: HoursCost
+    /// The hooked calls of each unit since the hooks stand, by `Unit.name`.
+    pub notes: sys.json.Sorted<str, u64>
+    pub events_unheard: UnheardStatus
+}
+/// Events of families that no unit plays, and which families told them. In every comparison and scenario any count above 0 is a failure.
+@derive(Eq, std.Json)
+pub struct UnheardStatus { pub count: u64, pub hooks: Vec<str> }
+
+/// All but the notes, which only the core knows: for a comparison, and for the word that a capture leaves for `status_fields`.
+pub fn Costs.status(costs: Costs, unheard: UnheardStatus) -> ReadingStatus {
+    ReadingStatus {
+        ordinary: costs.sums[ORDINARY].shown(), midnight: costs.sums[MIDNIGHT].shown(), whole: costs.sums[WHOLE].shown(), notes: notes_of([])
+        events_unheard: UnheardStatus { count: unheard.count, hooks: unheard.hooks.clone() }
+    }
+}
+/// `hour_stages` in `status.json`, in the form in which tools/bench_analyze.py reads it. In Rust a stage is a worker's job behind the closed gate; here it is what a unit reads there, once an hour, and `pass` is the comparison of all kept pictures before that. A unit that has read nothing isn't in it.
+@derive(std.Json)
+pub struct StagesStatus {
+    /// Over all hours since the recording began.
+    pub totals: Vec<StageCost>
+    /// The hour that kept the gate shut longest, of those that weren't read whole. None before the first.
+    pub slowest: Option<SlowHour>
+}
+@derive(std.Json)
+pub struct StageCost { pub stage: str, pub calls: u64, pub wall_ns: u64 }
+@derive(std.Json)
+pub struct SlowHour { pub hour: i32, pub held_ns: u64, pub stages: Vec<StageTime> }
+@derive(std.Json)
+pub struct StageTime { pub stage: str, pub wall_ns: u64 }
+priv const PASS: str = "pass"
+pub fn Costs.stages(costs: Costs) -> StagesStatus {
+    let hours: u64 = 0
+    for sums in costs.sums { hours += sums.hours }
+    let totals: Vec<StageCost> = []
+    let pass_ns: u64 = 0
+    for sums in costs.sums { pass_ns += sums.pass_ns }
+    if pass_ns != 0 { totals.push(StageCost { stage: PASS, calls: hours, wall_ns: pass_ns }) }
+    for i in 0..UNITS.len() {
+        let wall_ns: u64 = 0
+        for sums in costs.sums { wall_ns += sums.units[i].gate_ns }
+        if wall_ns != 0 { totals.push(StageCost { stage: UNITS[i].name(), calls: hours, wall_ns }) }
+    }
+    if costs.slowest.units.is_empty() { return StagesStatus { totals, slowest: .None } }
+    let stages: Vec<StageTime> = []
+    if costs.slowest.pass_ns != 0 { stages.push(StageTime { stage: PASS, wall_ns: costs.slowest.pass_ns }) }
+    for i in 0..UNITS.len() { if costs.slowest.units[i].gate_ns != 0 { stages.push(StageTime { stage: UNITS[i].name(), wall_ns: costs.slowest.units[i].gate_ns }) } }
+    StagesStatus { totals, slowest: .Some(SlowHour { hour: costs.slowest.hour, held_ns: costs.slowest.held_ns, stages }) }
+}
+priv fn Sums.shown(sums: Sums) -> HoursCost {
+    let units: std.BTreeMap<str, UnitCost> = std.BTreeMap.new()
+    for i in 0..UNITS.len() { units.insert(UNITS[i].name(), sums.units[i]) }
+    let tables: std.BTreeMap<str, TableCost> = std.BTreeMap.new()
+    for i in 0..sums.tables.len() {
+        let cost = sums.tables[i]
+        if cost.gate_ns == 0 && cost.beside_ns == 0 { continue }
+        if record.tables.Table.of(i.to_u16()) is .Some(table) { tables.insert(table.name(), cost) }
+    }
+    HoursCost { hours: sums.hours, pass_ns: sums.pass_ns, dealt_ns: sums.dealt_ns, list: sums.list, units: sys.json.Sorted { map: move units }, tables: sys.json.Sorted { map: move tables } }
+}
+/// Adds the calls of the families up by unit (`collector.core.calls_by_family`).
+fn notes_of(calls: [(collector.timing.Family, u64)]) -> sys.json.Sorted<str, u64> {
+    let sums: Vec<u64> = Vec.filled(UNITS.len(), 0u64)
+    for (family, count) in calls { sums[std.arena.Ordinal.index(Unit.of(family))] += count }
+    let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    if !calls.is_empty() { for i in 0..UNITS.len() { notes.insert(UNITS[i].name(), sums[i]) } }
+    sys.json.Sorted { map: move notes }
+}

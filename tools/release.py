@@ -14,21 +14,19 @@ The steps of the release workflows (docs/adr/0001-release-channels.md). The rele
 A candidate (tools/package_release.py aggregate) holds the channel's three packages, the Windows
 setup, the Debian package and the AppImage, of one commit and version. Publishing verifies them all,
 signs the setup with Authenticode, signs each package for updates with the release signer
-(tools/release-signer, the minisign library, built from this checkout before the candidate is
-taken), checks every signature and the signed setup's contents, uploads every package, signature,
-SHA256SUMS and notes.json and reads each back by digest, and only then moves the feeds: latest.json
+(apps/signer, built from this checkout before the candidate is taken), checks every signature and
+the signed setup's contents, uploads every package, signature, SHA256SUMS and notes.json and reads each back by digest, and only then moves the feeds: latest.json
 (`platforms.windows-x86_64`, as every Windows client reads it) and latest-linux.json
 (`appimage-x86_64` and `deb-amd64`, with each package's SHA-256 and size). A run that stops after
 the packages were published takes the release up again, verifying every published package by hash
 and signature, and moves only the feeds that do not yet offer it.
 
-The workspace version in Cargo.toml is the last stable release. Nightly candidates are
-its next patch with `-<channel>.<yyyymmdd>.<n>`: the UTC date of the build and the commit's position
+version.txt holds the last stable release. Nightly candidates are its next patch with
+`-<channel>.<yyyymmdd>.<n>`: the UTC date of the build and the commit's position
 on main's first-parent line, so candidates built in main's order sort in it. Stable is that next
-patch, or `--version` for a larger step. The build passes the version as BATTLEPLAN_VERSION, which
-only the updaters, the recorder and the Windows resources read, so a new version recompiles only
-them. It is compiled in, so a candidate belongs to one channel. After a stable release, `finalize` pushes it to main
-as the workspace version, over SSH with the release deploy key the checkout carries.
+patch, or `--version` for a larger step. The build takes the version from BATTLEPLAN_VERSION
+(tools/blood/stamp.py) and compiles it in, so a candidate belongs to one channel. After a stable
+release, `finalize` pushes it to main's version.txt, over SSH with the release deploy key the checkout carries.
 
 `resolve` decides whether a release is due and from what. A nightly takes `--sha`, or the newest
 commit on main after the nightly feed's whose CI is green, and is due when there is one, unless
@@ -63,7 +61,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -74,9 +71,9 @@ ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import package_release as pr
 
-PUBLIC_KEY = ROOT / "crates" / "app-update" / "updater.pub"
+PUBLIC_KEY = ROOT / "packaging" / "updater.pub"
 STABLE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-VERSION_LINE = re.compile(r'(?ms)^(\[workspace\.package\]\s*?\n(?:(?!\[).*\n)*?version = ")([^"]+)(")')
+VERSION_FILE = "version.txt"
 MERGE = re.compile(r"^Merge pull request #(\d+) from ")
 SQUASHED = re.compile(r"\(#(\d+)\)$")
 SUMMARY_MODEL = "openai/gpt-oss-120b"
@@ -149,9 +146,9 @@ def sha256(path):
 
 
 def workspace_version(text):
-    version = tomllib.loads(text)["workspace"]["package"]["version"]
+    version = text.strip()
     if not STABLE.match(version):
-        raise Refused(f"The workspace version {version} in Cargo.toml must be a stable release, like 1.2.3.")
+        raise Refused(f"The version {version!r} in {VERSION_FILE} must be a stable release, like 1.2.3.")
     return version
 
 
@@ -196,56 +193,9 @@ def refuse_older(version, than, what):
 
 
 
-def stamp_lock(text, names, version):
-    """Cargo.lock with the version of each workspace package in `names` set to `version`; registry,
-    git and vendored packages keep theirs."""
-    crlf = "\r\n" in text
-    blocks = text.replace("\r\n", "\n").split("\n[[package]]\n")
-
-    def stamped(block):
-        name = re.search(r'^name = "([^"]+)"$', block, re.MULTILINE)
-        if not name or name[1] not in names or re.search(r"^source = ", block, re.MULTILINE):
-            return block
-        return re.sub(r'^version = "[^"]+"$', f'version = "{version}"', block, count=1, flags=re.MULTILINE)
-
-    result = "\n[[package]]\n".join(stamped(block) for block in blocks)
-    return result.replace("\n", "\r\n") if crlf else result
-
-
-
-def members(tree):
-    """Each workspace member's package table, by name."""
-    workspace = tomllib.loads((tree / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
-    excluded = {Path(path).as_posix() for path in workspace.get("exclude", [])}
-    found = {}
-    for pattern in workspace.get("members", []):
-        for manifest in sorted(tree.glob(f"{pattern}/Cargo.toml")):
-            if manifest.parent.relative_to(tree).as_posix() in excluded:
-                continue
-            document = tomllib.loads(manifest.read_text(encoding="utf-8"))
-            if "package" in document:
-                found[document["package"]["name"]] = document
-    return found
-
-
-
 def stamp(tree, version):
-    """The version into a checkout's Cargo.toml and Cargo.lock, as Cargo itself would carry it."""
-    cargo = tree / "Cargo.toml"
-    with open(cargo, encoding="utf-8", newline="") as file:
-        text = file.read()
-    stamped, count = VERSION_LINE.subn(lambda match: match[1] + version + match[3], text.replace("\r\n", "\n"), count=1)
-    if count != 1:
-        raise Refused("Cargo.toml has no [workspace.package] version to stamp.")
-    with open(cargo, "w", encoding="utf-8", newline="") as file:
-        file.write(stamped.replace("\n", "\r\n") if "\r\n" in text else stamped)
-    inheriting = {name for name, document in members(tree).items()
-                  if document["package"].get("version") == {"workspace": True}}
-    lock = tree / "Cargo.lock"
-    with open(lock, encoding="utf-8", newline="") as file:
-        text = file.read()
-    with open(lock, "w", encoding="utf-8", newline="") as file:
-        file.write(stamp_lock(text, inheriting, version))
+    """The version into a checkout, as the last stable release."""
+    (tree / VERSION_FILE).write_text(version + "\n", encoding="utf-8", newline="\n")
 
 
 
@@ -724,7 +674,7 @@ def same_workflows(commit):
 
 
 def commit_version(channel, commit, stable=None):
-    base = workspace_version(git("show", f"{commit}:Cargo.toml"))
+    base = workspace_version(git("show", f"{commit}:{VERSION_FILE}"))
     position = int(git("rev-list", "--count", "--first-parent", commit))
     return candidate_version(channel, base, datetime.datetime.now(datetime.UTC), position, stable)
 
@@ -1077,30 +1027,20 @@ def taken_notes(repo, tag, existing, dist):
     return download(repo, tag, "notes.json", dist)
 
 
-BUILD_SOURCES = ("crates/engine-build/src/lib.rs", "crates/engine-executable/src/build.rs")
-
-
-def build_source(commit):
-    """The file naming the game builds at a commit: where it is now, or where it was before the build identities moved."""
-    for path in BUILD_SOURCES[:-1]:
-        try:
-            return git("show", f"{commit}:{path}")
-        except Refused:
-            pass
-    return git("show", f"{commit}:{BUILD_SOURCES[-1]}")
+BUILD_SOURCE = "pkg/exe/build/build.blood"
 
 
 def downloads(channel, commit, urls):
     """Use the build identified by the candidate's commit, even on a later promotion."""
-    source = build_source(commit)
-    current = re.search(r"pub const CURRENT_BUILD: Build = (\w+);", source)
+    source = git("show", f"{commit}:{BUILD_SOURCE}")
+    current = re.search(r"(?m)^pub const CURRENT_BUILD: Build = (\w+)$", source)
     version = current and re.search(rf'pub const {current[1]}: Build = Build \{{\s*version: "([\d.]+)"', source)
     title = f"**{channel.capitalize()}**"
     if version:
         title += f" · HOI4 {version[1]}"
     labels = {WINDOWS: "Windows x64 · BattlePlan and BattlePlan Recorder",
-              "linux-appimage-x86_64": "Linux AppImage · Replay only",
-              "linux-deb-amd64": "Linux Debian · Replay only"}
+              "linux-appimage-x86_64": "Linux AppImage · BattlePlan and BattlePlan Recorder",
+              "linux-deb-amd64": "Linux Debian · BattlePlan and BattlePlan Recorder"}
     links = [f"- [{label}]({urls[platform]})" for platform, label in labels.items() if platform in urls]
     return "\n".join([title, "", *links, "", ""])
 
@@ -1115,7 +1055,7 @@ def verification_text(version, public_key, packages):
     lines = [
         "", "<details><summary>Verify a Linux download</summary>", "",
         f"Each package has a `.sig` beside it: a base64-wrapped minisign signature by BattlePlan's update key {key_id(public_key)}, "
-        "the key in `crates/app-update/updater.pub` of the project's source. Take that key from the source, not from this page, then:", "",
+        "the key in `packaging/updater.pub` of the project's source. Take that key from the source, not from this page, then:", "",
         "```sh",
         "base64 -d updater.pub > battleplan.pub    # its first line names the key ID above",
         f"base64 -d {example}.sig > {example}.minisig",
@@ -1293,7 +1233,7 @@ def finalize(args):
     sets the version back."""
     for attempt in range(1, PUSH_ATTEMPTS + 1):
         git("fetch", "--quiet", "origin", "main")
-        current = workspace_version(git("show", "origin/main:Cargo.toml"))
+        current = workspace_version(git("show", f"origin/main:{VERSION_FILE}"))
         if precedence(current) >= precedence(args.version):
             say(f"Main's workspace version is {current}, which {args.version} does not follow.")
             return 0

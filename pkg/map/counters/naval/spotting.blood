@@ -1,0 +1,269 @@
+/// How ships and planes find others at sea: the rules and the arithmetic behind the cards of patrols and convoy raiders, without any row
+/// (hover/patrol.rs, hover/convoy.rs and the numbers of patrol_air.rs).
+///
+/// Only cards ask for these rules, so a file that lacks one of them costs those cards and not the icons.
+namespace map.counters.naval
+
+struct SpottingRules { patrol: PatrolRules, convoys: ConvoyRules, air: AirSearchRules }
+
+@derive(Copy, Eq)
+struct PatrolRules { base: i64, radar: i64, navy_factor: i64, navy: i64, air: i64, dominance: i64, control_ratio: i64 }
+
+/// `base` and `multiplier` by the kind of target: convoys, transports, a landing.
+@derive(Copy, Eq)
+struct ConvoyRules {
+    base: [i64; 3]
+    multiplier: [i64; 3]
+    surface: i64
+    sub: i64
+    count_power: i64
+    visibility: i64
+    detection: i64
+    /// How much better ships are seen that go home for repairs.
+    repair_visibility: i64
+    enemy_running: i64
+    running: i64
+    catching: i64
+    coordination: i64
+    naval_speed: i64
+    radar: i64
+    air_superiority: i64
+    decryption_min: i64
+    decryption_max: i64
+    decryption_bonus: i64
+    out_of_fuel: i64
+}
+
+struct AirSearchRules {
+    wing_size: i32
+    /// By the number of the mission.
+    mission_factors: Vec<i64>
+    detection: i64
+    most_attack: i64
+    most_defence: i64
+    most_speed: i64
+    disruption_defence: i64
+    disruption_attack: i64
+    disruption_speed: i64
+    /// From which darkness on it counts as night.
+    night_threshold: i64
+    day_night: record.tables.base.day_night.Defines
+    ace: map.reads.air.RangeDefines
+    /// What the night adds to attack and defence, or why the files do not say.
+    night: [Result<i64, str>; 2]
+}
+
+fn SpottingRules.read(basis: map.world.Basis) -> SpottingRules needs { map.world.Loading } fails { content.Failure } {
+    let rules: view content.defines_values.Defines = basis.rules
+    let patrol = PatrolRules {
+        base: rules.fixed5("NNavy", "BASE_SPOTTING")?, radar: rules.fixed5("NNavy", "BASE_SPOTTING_FROM_RADAR")?, navy_factor: rules.fixed5("NNavy", "NAVY_SPOTTER_DETECTION_FACTOR")?
+        navy: rules.fixed5("NNavy", "BASE_SPOTTING_FROM_NAVY")?, air: rules.fixed5("NNavy", "BASE_SPOTTING_FROM_AIR")?, dominance: rules.fixed5("NNavy", "NAVAL_DOMINANCE_SPOTTING_BONUS")?
+        control_ratio: rules.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")?
+    }
+    SpottingRules { patrol, convoys: ConvoyRules.read(rules)?, air: AirSearchRules.read(basis)? }
+}
+priv fn ConvoyRules.read(rules: content.defines_values.Defines) -> ConvoyRules fails { content.Failure } {
+    ConvoyRules {
+        base: [rules.fixed5("NNavy", "BASE_CONVOY_SPOTTING_SPEED")?, rules.fixed5("NNavy", "BASE_UNIT_TRANSFER_SPOTTING_SPEED")?, rules.fixed5("NNavy", "BASE_NAVAL_INVASION_SPOTTING_SPEED")?]
+        multiplier: [rules.fixed5("NNavy", "CONVOY_SPOTTING_SPEED_MULT")?, rules.fixed5("NNavy", "UNIT_TRANSFER_SPOTTING_SPEED_MULT")?, rules.fixed5("NNavy", "NAVAL_INVASION_SPOTTING_SPEED_MULT")?]
+        surface: rules.fixed5("NNavy", "SPOTTING_MULTIPLIER_FOR_SURFACE")?, sub: rules.fixed5("NNavy", "SPOTTING_MULTIPLIER_FOR_SUB")?, count_power: rules.fixed5("NNavy", "SPOTTING_MOD_FOR_CONVOY_COUNT")?
+        visibility: rules.fixed5("NNavy", "VISIBILITY_MULTIPLIER_FOR_SPOTTING")?, detection: rules.fixed5("NNavy", "DETECTION_CHANCE_MULT_BASE")?, repair_visibility: rules.fixed5("NNavy", "NAVY_VISIBILITY_BONUS_ON_RETURN_FOR_REPAIR")?
+        enemy_running: rules.fixed5("NNavy", "SPOTTING_ENEMY_SPOTTING_MULTIPLIER_FOR_RUNNING_AWAY")?, running: rules.fixed5("NNavy", "SPOTTING_SPEED_MULT_FOR_RUNNING_AWAY")?
+        catching: rules.fixed5("NNavy", "SPOTTING_SPEED_MULT_FOR_CATCHING_UP")?, coordination: rules.fixed5("NNavy", "COORDINATION_EFFECT_ON_PATROL_SPOTTING")?, naval_speed: rules.fixed5("NNavy", "NAVAL_SPEED_MODIFIER")?
+        radar: rules.fixed5("NNavy", "DETECTION_CHANCE_MULT_RADAR_BONUS")?, air_superiority: rules.fixed5("NNavy", "DETECTION_CHANCE_MULT_AIR_SUPERIORITY_BONUS")?
+        decryption_min: rules.fixed5("NIntel", "NAVY_INTEL_BASE_SPOTTING_BONUS_MIN_INTEL_FOR_BONUS")?, decryption_max: rules.fixed5("NIntel", "NAVY_INTEL_BASE_SPOTTING_BONUS_MAX_INTEL_FOR_BONUS")?
+        decryption_bonus: rules.fixed5("NNavy", "BASE_SPOTTING_FROM_DECRYPTION")?, out_of_fuel: rules.fixed5("NNavy", "OUT_OF_FUEL_SPEED_FACTOR")?
+    }
+}
+priv const NIGHT_KEYS: [str; 2] = ["air_attack_factor", "air_defence_factor"]
+priv fn AirSearchRules.read(basis: map.world.Basis) -> AirSearchRules needs { map.world.Loading } fails { content.Failure } {
+    let rules: view content.defines_values.Defines = basis.rules
+    let asked: Vec<content.politics.static_modifiers.Request> = []
+    for key in NIGHT_KEYS { asked.push(content.politics.static_modifiers.Request { modifier: "night", key: key.clone() }) }
+    let told = content.politics.static_modifiers.read(basis.layers(), basis.names.names, asked)?
+    let night: [Result<i64, str>; 2] = [.Ok(0), .Ok(0)]
+    for at in 0..2u64 {
+        match told.values[at] {
+            .Ok(value) => { night[at] = .Ok(value) }
+            .Err(refusal) => { night[at] = .Err("night ${refusal.key}: ${refusal.reason}") }
+        }
+    }
+    AirSearchRules {
+        wing_size: rules.int32("NNavy", "AIR_SPOTTER_NORMALIZED_AIRWING_SIZE")?, mission_factors: rules.fixed5_array("NNavy", "AIR_MISSION_SPOTTING_FACTORS")?, detection: rules.fixed5("NNavy", "AIR_SPOTTER_DETECTION_FACTOR")?
+        most_attack: rules.fixed5("NAir", "AIR_WING_MAX_STATS_ATTACK")?, most_defence: rules.fixed5("NAir", "AIR_WING_MAX_STATS_DEFENCE")?, most_speed: rules.fixed5("NAir", "AIR_WING_MAX_STATS_SPEED")?
+        disruption_defence: rules.fixed5("NAir", "DISRUPTION_DEFENCE_DEFENCE_FACTOR")?, disruption_attack: rules.fixed5("NAir", "DISRUPTION_DEFENCE_ATTACK_FACTOR")?
+        disruption_speed: rules.fixed5("NAir", "DISRUPTION_DEFENCE_SPEED_FACTOR")?, night_threshold: rules.fixed5("NAir", "DAY_NIGHT_COVERAGE_FACTOR")?
+        day_night: record.tables.base.day_night.Defines {
+            gmt_offset: rules.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: rules.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?, north_pole_offset: rules.fixed5("NGraphics", "NORTH_POLE_OFFSET")?
+            day_night_feather: rules.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
+        }
+        ace: map.reads.air.RangeDefines { map_scale: 0, ace_wing_size: rules.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: rules.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }, night
+    }
+}
+
+// The game's arithmetic: 100,000 is one, sums and products wrap.
+
+fn times(left: i64, right: i64) -> i64 { left.wrapping_mul(right) / 100_000 }
+/// What the game cannot divide comes to a very large number.
+fn quotient(value: i64, by: i64) -> i64 {
+    if by == 0 || !map.reads.air.is_finite(value) { return 0xffff_ffff }
+    let scaled = value.wrapping_mul(100_000)
+    if by == -1 { 0i64.wrapping_sub(scaled) } else { scaled / by }
+}
+/// Which part of `most` a density comes to: half of it at one, and all of it from ten on.
+fn saturated(density: i64, most: i64) -> i64 {
+    let share: i64 = if density >= 1_000_000 { 100_000 } else { 100_000i64.wrapping_sub(quotient(100_000, game.number.power(200_000, density))) }
+    times(share, most)
+}
+/// A chance as the texts show it.
+fn shown_chance(value: i64) -> i64 { quotient(value, 10_000_000) }
+
+/// What goes into the chance to find somebody in a region.
+@derive(Copy, Eq)
+struct SpottingParts { dominates: bool, navy_density: i64, air_density: i64, radar: i64, decryption: i64, weather: i64 }
+
+/// That chance, and what each part gives.
+@derive(Copy, Eq)
+struct SpottingChance { total: i64, base: i64, navy_density: i64, navy: i64, air_density: i64, air: i64, radar: i64, decryption: i64, dominates: bool, dominance_bonus: i64, weather: i64 }
+
+fn PatrolRules.chance(rules: PatrolRules, parts: SpottingParts) -> SpottingChance {
+    let (navy_density, base) = (parts.navy_density, rules.base)
+    if parts.dominates {
+        navy_density = times(navy_density, rules.dominance.wrapping_add(100_000))
+        base = base.wrapping_add(times(rules.dominance, 10_000_000))
+    }
+    let (navy, air) = (saturated(navy_density, rules.navy), saturated(parts.air_density, rules.air))
+    let total = times(base.wrapping_add(navy).wrapping_add(air).wrapping_add(parts.radar).wrapping_add(parts.decryption), parts.weather)
+    SpottingChance {
+        total: std.num.max(total, 0), base: rules.base, navy_density, navy, air_density: parts.air_density, air, radar: parts.radar, decryption: parts.decryption, dominates: parts.dominates, dominance_bonus: rules.dominance, weather: parts.weather
+    }
+}
+
+/// What the difference between what two countries know of each other's navies gives to the one that knows more, or takes from it.
+fn ConvoyRules.decryption(rules: ConvoyRules, difference: i64) -> i64 {
+    let above = (if difference < 0 { 0i64.wrapping_sub(difference) } else { difference }).wrapping_sub(rules.decryption_min)
+    if above < 0 { return 0 }
+    let span = rules.decryption_max.wrapping_sub(rules.decryption_min)
+    let bonus: i64 = if span == 0 { 0 } else { quotient(times(std.num.min(above, span), rules.decryption_bonus), span) }
+    if difference < 1 { 0i64.wrapping_sub(bonus) } else { bonus }
+}
+
+/// A task force on the trail of convoys, and what it hunts.
+@derive(Copy)
+struct ConvoyHunt {
+    /// 0 for convoys, 1 for transports, 2 for a landing.
+    kind: u64
+    convoys: i32
+    /// How well the target's design is seen, how well it finds ships and submarines, and its speed. Nothing for a target without a design; then
+    /// nothing below counts.
+    design: Option<[i64; 4]>
+    detection: i64
+    radar: i64
+    air_superiority: i64
+    /// Which part of its supplies it has, where that counts.
+    supply: Option<i64>
+    /// How well its ships and its submarines are seen.
+    visibility: [i64; 2]
+    visibility_modifier: i64
+    is_repairing: bool
+    speed: i64
+    coordination: i64
+    spotting_modifier: i64
+    relation_modifier: i64
+    is_night: bool
+    night_modifier: i64
+}
+fn ConvoyHunt.without_design(kind: u64) -> ConvoyHunt {
+    ConvoyHunt {
+        kind, convoys: 0, design: .None, detection: 0, radar: 0, air_superiority: 0, supply: .None, visibility: [0, 0], visibility_modifier: 0, is_repairing: false, speed: 0, coordination: 0, spotting_modifier: 0
+        relation_modifier: 0, is_night: false, night_modifier: 0
+    }
+}
+
+/// How fast a hunter closes in within an hour, and what makes it so.
+@derive(Copy, Eq)
+struct HuntSpeed { value: i64, base: i64, surface: i64, our_detection: i64, their_detection: i64, sub: i64, their_sub_detection: i64, delta: i64, coordination: i64, spotting: i64, night: Option<i64> }
+
+fn ConvoyRules.speed(rules: ConvoyRules, hunt: ConvoyHunt) -> HuntSpeed {
+    let out = HuntSpeed { value: 0, base: rules.base[hunt.kind], surface: 0, our_detection: 0, their_detection: 0, sub: 0, their_sub_detection: 0, delta: 0, coordination: 0, spotting: 0, night: .None }
+    let .Some(design) = hunt.design else { return out }
+    let weight = times(rules.multiplier[hunt.kind], rules.surface)
+    let count = game.number.power(hunt.convoys.to_i64().wrapping_mul(100_000), rules.count_power)
+    out.our_detection = std.num.max(times(std.num.max(times(times(design[0], rules.visibility), count), 0), rules.detection_of(hunt)), 0)
+    let home: i64 = if hunt.is_repairing { rules.repair_visibility } else { 100_000 }
+    let seen: [i64; 2] = [0, 0]
+    for at in 0..2u64 { seen[at] = std.num.max(times(times(times(hunt.visibility[at], rules.visibility), home), hunt.visibility_modifier.wrapping_add(100_000)), 0) }
+    out.their_detection = times(std.num.max(times(seen[0], design[1].wrapping_mul(rules.detection).wrapping_mul(1000) / 100_000), 0), rules.enemy_running)
+    out.their_sub_detection = times(std.num.max(times(seen[1], design[2].wrapping_mul(rules.detection).wrapping_mul(1000) / 100_000), 0), rules.enemy_running)
+    out.surface = times(out.our_detection.wrapping_sub(out.their_detection), weight)
+    out.sub = times(0i64.wrapping_sub(out.their_sub_detection), rules.sub)
+    let faster = hunt.speed.wrapping_sub(times(design[3], rules.naval_speed))
+    out.delta = times(times(faster, if faster < 0 { rules.running } else { rules.catching }), weight)
+    out.coordination = times(hunt.coordination, rules.coordination).wrapping_add(100_000)
+    let raw = out.base.wrapping_add(out.surface.wrapping_add(out.sub).wrapping_mul(100) / 100_000).wrapping_add(out.delta)
+    out.value = times(out.coordination, raw)
+    out.spotting = 100_000
+    if out.value > 0 {
+        out.spotting = hunt.spotting_modifier.wrapping_add(hunt.relation_modifier).wrapping_add(100_000)
+        out.value = times(out.spotting, out.value)
+        if hunt.is_night {
+            out.value = times(hunt.night_modifier.wrapping_add(100_000), out.value)
+            out.night = .Some(hunt.night_modifier)
+        }
+    }
+    out
+}
+/// How well a hunter finds ships, with its radar, its planes and what it lacks of supplies.
+priv fn ConvoyRules.detection_of(rules: ConvoyRules, hunt: ConvoyHunt) -> i64 {
+    let raw = rules.detection.wrapping_add(times(hunt.radar, rules.radar)).wrapping_add(times(hunt.air_superiority, rules.air_superiority)).wrapping_mul(1000)
+    if hunt.supply is .Some(supply) && supply < 100_000 { raw = times(supply, raw) }
+    times(hunt.detection, raw)
+}
+/// What it comes to in a day.
+fn daily_speed(hourly: i64) -> i64 { quotient(hourly.wrapping_mul(2_400_000) / 100_000, 10_000_000) }
+
+/// What interceptors leave of the work of a wing: the more, the better it fights.
+fn AirSearchRules.disruption(rules: AirSearchRules, raw: i64, planes: i32, attack: i64, defence: i64, speed: i64) -> i64 {
+    if defence < 1 { return 100_000 }
+    let strength = times(times(times(defence, rules.disruption_defence).wrapping_add(100_000), times(attack, rules.disruption_attack).wrapping_add(100_000)), times(speed, rules.disruption_speed).wrapping_add(100_000))
+    let root = game.number.square_root(quotient(raw, strength.wrapping_mul(planes.to_i64())))
+    if !map.reads.air.is_finite(root) { return 100 }
+    std.num.clamp(100_000i64.wrapping_sub(root.wrapping_mul(100_000) / 316_200), 100, 100_000)
+}
+/// What the night adds to attack (0) or defence (1), when `applied` of it counts. -100,000 says that none of it does.
+fn AirSearchRules.night_term(rules: AirSearchRules, applied: Option<i64>, at: u64) -> i64 fails { record.Invalid } {
+    let share = needed(applied, "Air patrol held night accumulator application marker is unavailable")?
+    if share == -100_000 { return 0 }
+    if share < 0 || share > 100_000 { fail record.Invalid { why: "Air patrol night application marker is outside its native domain" } }
+    match rules.night[at] {
+        .Ok(value) => times(value, share)
+        .Err(why) => fail record.Invalid { why: why.clone() }
+    }
+}
+/// How much a wing counts in the search, by its planes and its mission.
+fn AirSearchRules.weight(rules: AirSearchRules, planes: i32, mission: i64, left: i64) -> i64 {
+    let size = rules.wing_size.to_i64().wrapping_mul(100_000)
+    let one: i64 = if size == 0 { 0xffff_ffff } else { 10_000_000_000 / size }
+    times(times(planes.to_i64().wrapping_mul(one).wrapping_mul(100_000) / 100_000, mission), left)
+}
+
+/// The number of the mission that a mask of one bit stands for. Nothing for no mission and for several.
+fn only_mission(mask: u32) -> Option<u64> {
+    for at in 0..31u32 { if mask == 1u32 << at { return .Some(at.to_u64()) } }
+    .None
+}
+
+/// A value that has to be there, or the reason why something cannot be told.
+fn needed<T>(move value: Option<T>, why: str) -> T fails { record.Invalid } {
+    match move value {
+        .Some(own) => own
+        .None => fail record.Invalid { why: why.clone() }
+    }
+}
+/// What a column holds that older recordings do not have.
+fn raw_told(value: record.rows.Recorded<Option<i64>>, field: str) -> Option<i64> fails { record.Invalid } {
+    match value {
+        .Value(own) => own
+        .NotRecorded => fail record.Invalid { why: "$field not recorded" }
+    }
+}

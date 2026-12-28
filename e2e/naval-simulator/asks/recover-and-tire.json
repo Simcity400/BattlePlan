@@ -1,0 +1,32 @@
+{
+ "about": "Ships recover until they engage, faster where their side controls the sea, and tire when their course leads away or the water is rough",
+ "from": ["#2060 naval_simulator.rs ships_recover_until_they_engage_and_tire_when_their_course_leads_away"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "plain = versus({'Anvil': 2}, {'Anvil': 4})",
+    "line = plain['sides'][0]['nations'][0]['forces'][0]",
+    "staying = changed(plain, 'sides.0.nations.0.forces', [line, {**line, 'mission': 'Patrol', 'ships': [{'design': kinds.index('Rover'), 'count': 1, 'organisation': 50000}], 'arrives': 12}])",
+    "cases = {'staying': staying, 'leaving': changed(staying, 'sides.0.nations.0.forces.0.leaving', True), 'wearing': changed(staying, 'sides.0.nations.0.bonuses', {'own_bonuses': {'naval_attrition': 900000}}), 'contested': changed(staying, 'conditions.dominance', 50000), 'ours': changed(staying, 'conditions.dominance', 100000)}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(cases))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(cases[case])"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "order = lambda case, at, kind: one(fights[case].hours[at].sides[0].tokens, **{'class': kind}).organisation",
+    "order('staying', 2, 0) == 1",
+    "order('leaving', 2, 0) < 1 and order('wearing', 2, 0) < 1",
+    "order('contested', 13, 1) > 0.5 and order('ours', 13, 1) > order('contested', 13, 1)"]}
+ ]
+}

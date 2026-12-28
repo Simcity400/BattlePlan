@@ -1,0 +1,185 @@
+namespace ui.controls
+
+test "a system's own words are a reason only if they read as one" {
+    assert short_reason("Access is denied. (os error 5)") is .None
+    assert short_reason("The file is gone.") == .Some("The file is gone.")
+    assert short_reason("Windows denied access: os error 5\nmore") == .Some("Windows denied access")
+    assert short_reason("reader.rs: no") is .None && short_reason("") is .None && short_reason("Gone") is .None && short_reason("Look in a.b now") is .None
+    let failed = failure("Not Opened", " Try Again ", "Windows denied access: os error 5")
+    assert failed.reason == .Some("Windows denied access") && failed.details == .Some("Windows denied access: os error 5") && failed.action == .Some("Try Again")
+    let plain = failure("Not Opened", "", "The file is gone.")
+    assert plain.details is .None && plain.action is .None
+    assert Status { quantity: .Some("3 of 4"), ..plain }.spoken() == "Not Opened, 3 of 4"
+    assert failed.role() is .Alert
+    // An error says its reason below the title, a warning only as the tip of it, and a reader hears both.
+    assert failed.tip(false) is .None && failed.node().description == "Windows denied access"
+    let warned = Status { tone: .Warning, title: "Not Opened", reason: .Some("The file is gone.") }
+    assert warned.tip(false) == .Some("The file is gone.") && warned.tip(true) is .None && warned.node().label == "Not Opened" && warned.node().role is .Status
+}
+test "what fades gives its colours away by the same share" {
+    let s = Sketch.new(draw.marks.Rect.of(0.0, 0.0, 9.0, 9.0))
+    s.fade = 0.5
+    let ink = draw.shapes.Ink.of(200, 100, 50, 255)
+    s.disc(draw.marks.Point { x: 1.0, y: 1.0 }, 2.0, ink)
+    s.shade(draw.marks.Rect.of(0.0, 0.0, 1.0, 1.0), [ink, ink, ink, ink])
+    s.add(.Line(draw.marks.Point {}, draw.marks.Point { x: 1.0 }, draw.shapes.Line { width: 1.0, ink }))
+    let half = draw.shapes.Ink.of(100, 50, 25, 128)
+    assert (if s.shapes[0].1 is .Circle(own) { own.fill == half } else { false }) && (if s.shapes[1].1 is .Mesh(own) { own.corners[3].ink == half } else { false }) && (if s.shapes[2].1 is .Line(_, _, line) { line.ink == half } else { false })
+}
+
+/// A status box with open details, and whoever reads them.
+priv struct Reader { d: Details, parts: Parts, layers: Vec<ui.route.Layer>, router: ui.route.Router, now: f64, lined: u64 = 0 }
+priv const READ: str = "one two\nthree four, five\nsix, and then a line that is longer than the box is wide"
+priv fn Reader.turn(mut r: Reader, look: Look, mut letters: draw.shapes.Letters, events: [window.input.Event]) -> Option<str> needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key.of("box")
+    r.now += 0.1
+    let told: Vec<ui.route.Told> = []
+    r.router.turn(r.layers, events, r.now, mut told)
+    let copied = r.d.turn(READ, r.parts, look, letters, key, r.router, events, told, 0.1)
+    let s = Sketch.new(draw.marks.Rect.of(0.0, 0.0, 200.0, 300.0))
+    let places: Vec<ui.route.Place> = []
+    r.parts = Status { tone: .Warning, title: "No", reason: .Some("Nobody knows."), details: .Some(READ.clone()) }.draw(mut s, look, mut letters, draw.marks.Rect.of(0.0, 0.0, 200.0, 300.0), .Line, Shown { details: r.d, wraps: false }, key, r.router, mut places)
+    r.layers[0].places = places
+    r.lined = 0
+    for own in s.shapes { if own.1 is .Words(words) { if words.underline != draw.shapes.Line.NONE { r.lined += 1 } } }
+    copied
+}
+priv fn Reader.at(r: Reader, letters: draw.shapes.Letters, index: u64) -> window.input.Point fails { draw.shapes.Outdated } {
+    let place = letters.laid(r.parts.text ?? { fail draw.shapes.Outdated {} })?.place_of(draw.shapes.Cursor { index, next: true })
+    window.input.Point { x: r.parts.start.x + place.x0 + 1.0, y: r.parts.start.y + place.centre().y }
+}
+priv fn other(at: window.input.Point, button: window.input.Button, pressed: bool) -> window.input.Event { .Button { at, button, pressed, mods: window.input.Mods {} } }
+priv fn finger(at: window.input.Point, touch: window.input.Touch) -> window.input.Event { .Finger { finger: 7, touch, at } }
+priv fn tab() -> window.input.Event { .Key { key: .Tab, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} } }
+priv fn right(at: window.input.Point, pressed: bool) -> window.input.Event { .Button { at, button: .Secondary, pressed, mods: window.input.Mods {} } }
+priv fn button(at: window.input.Point, pressed: bool, shift: bool) -> window.input.Event { .Button { at, button: .Primary, pressed, mods: window.input.Mods { shift } } }
+priv fn look_and_read(look: Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } fails { draw.shapes.Outdated } {
+    let r = Reader { d: Details.new(false), parts: Parts {}, layers: [ui.route.Layer.new(draw.marks.Key.of("page"))], router: ui.route.Router.new(), now: 1.0 }
+    let _ = r.turn(look, mut letters, [])
+    assert r.parts.lines is .None
+    let toggle = r.parts.toggle ?? draw.marks.Rect {}
+    let on = window.input.Point { x: toggle.centre().x, y: toggle.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(on)])
+    for kind in [window.input.Button.Secondary, .Middle] {
+        let _ = r.turn(look, mut letters, [other(on, kind, true)])
+        let _ = r.turn(look, mut letters, [other(on, kind, false)])
+        assert !r.d.is_open
+    }
+    let _ = r.turn(look, mut letters, [finger(on, .Down), .Moved(on), button(on, true, false)])
+    r.now += 1.0
+    let _ = r.turn(look, mut letters, [])
+    let _ = r.turn(look, mut letters, [finger(on, .Up), button(on, false, false)])
+    assert !r.d.is_open
+    let _ = r.turn(look, mut letters, [.Moved(on), right(on, true)])
+    let _ = r.turn(look, mut letters, [right(on, false)])
+    assert !r.d.is_open
+    // The keyboard stops at the title, which is where the reason is told, before it comes to the button.
+    assert r.lined == 0
+    let _ = r.turn(look, mut letters, [tab()])
+    assert r.lined == 1 && r.router.has_ring(title_key(draw.marks.Key.of("box")))
+    let _ = r.turn(look, mut letters, [tab()])
+    assert r.lined == 0 && r.router.has_ring(toggle_key(draw.marks.Key.of("box")))
+    let _ = r.turn(look, mut letters, [.Moved(on), button(on, true, false)])
+    let _ = r.turn(look, mut letters, [button(on, false, false)])
+    assert r.d.is_open && r.parts.lines is .Some(_)
+    // From the middle of the first line into the second, and with Shift on into the third.
+    let (a, b, c) = (r.at(letters, 4)?, r.at(letters, 13)?, r.at(letters, 26)?)
+    let _ = r.turn(look, mut letters, [.Moved(a), button(a, true, false)])
+    let _ = r.turn(look, mut letters, [.Moved(b)])
+    let _ = r.turn(look, mut letters, [button(b, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("two\nthree")
+    let _ = r.turn(look, mut letters, [.Moved(c), button(c, true, true)])
+    let _ = r.turn(look, mut letters, [button(c, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("two\nthree four, five\ns")
+    r.now += 5.0
+    // Two clicks take a word, three a line, Ctrl+A all, Escape nothing.
+    b = r.at(letters, 10)?
+    let _ = r.turn(look, mut letters, [.Moved(b)])
+    for _ in 0u64..2 {
+        let _ = r.turn(look, mut letters, [button(b, true, false)])
+        let _ = r.turn(look, mut letters, [button(b, false, false)])
+    }
+    assert r.turn(look, mut letters, [.Copy]) == .Some("three")
+    let _ = r.turn(look, mut letters, [button(b, true, false)])
+    let _ = r.turn(look, mut letters, [button(b, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("three four, five")
+    let all = window.input.Event.Key { key: .A, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { ctrl: true } }
+    assert r.turn(look, mut letters, [all, .Copy]) == .Some(READ)
+    // The last line goes on behind the edge: its bar moves it, and a wheel moves it back.
+    let area = r.parts.lines ?? draw.marks.Rect {}
+    let (from, to) = (window.input.Point { x: area.x0 + 3.0, y: area.y1 - 1.0 }, window.input.Point { x: area.x1, y: area.y1 - 1.0 })
+    let _ = r.turn(look, mut letters, [.Moved(from), button(from, true, false)])
+    assert r.d.marked is .None
+    let _ = r.turn(look, mut letters, [.Moved(to)])
+    assert r.d.across.at == r.parts.wide - area.width() && r.d.across.at > 0.0 && r.parts.start.x < area.x0
+    let _ = r.turn(look, mut letters, [button(to, false, false)])
+    assert r.d.wheel(r.parts, draw.marks.Point {}, draw.marks.Point { x: 4000.0 }) && r.d.across.at == 0.0
+    assert r.d.wheel(r.parts, draw.marks.Point { x: -30.0 }, draw.marks.Point {}) && r.d.step(r.parts, look, 0.016) && r.d.across.at > 0.0
+    assert !r.d.wheel(r.parts, draw.marks.Point { y: -30.0 }, draw.marks.Point {})
+    // The button beside them takes all.
+    let copy = r.parts.copy ?? draw.marks.Rect {}
+    let there = window.input.Point { x: copy.centre().x, y: copy.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(there), other(there, .Secondary, true)])
+    assert r.turn(look, mut letters, [other(there, .Secondary, false)]) is .None
+    let _ = r.turn(look, mut letters, [.Moved(there), right(there, true)])
+    assert r.turn(look, mut letters, [right(there, false)]) is .None
+    let _ = r.turn(look, mut letters, [.Moved(there), button(there, true, false)])
+    assert r.turn(look, mut letters, [button(there, false, false)]) == .Some(READ)
+}
+priv fn key_press(key: window.input.Key, shift: bool, ctrl: bool) -> window.input.Event {
+    .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift, ctrl } }
+}
+priv fn mark_with_keys(look: Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } fails { draw.shapes.Outdated } {
+    let r = Reader { d: Details.new(true), parts: Parts {}, layers: [ui.route.Layer.new(draw.marks.Key.of("page"))], router: ui.route.Router.new(), now: 1.0 }
+    let _ = r.turn(look, mut letters, [])
+    // Click before "two" (index 4), then extend with Shift+Right, Shift+End, Shift+Down, Shift+Up, Shift+Home, Ctrl+Shift+Right, Ctrl+Home, Ctrl+Shift+End.
+    let a = r.at(letters, 4)?
+    let _ = r.turn(look, mut letters, [.Moved(a), button(a, true, false)])
+    let _ = r.turn(look, mut letters, [button(a, false, false)])
+    assert r.turn(look, mut letters, [key_press(.Right, true, false), key_press(.Right, true, false), .Copy]) == .Some("tw")
+    // Plain Right collapses to the end of the selection ("tw" -> index 6), then Shift+Left moves back one.
+    assert r.turn(look, mut letters, [key_press(.Right, false, false), key_press(.Left, true, false), .Copy]) == .Some("w")
+    // Home moves to start of line 0 (index 0); Shift+End selects the entire first line ("one two").
+    assert r.turn(look, mut letters, [key_press(.Home, false, false), key_press(.End, true, false), .Copy]) == .Some("one two")
+    // Down from end of line 0 goes to line 1; Shift+Home selects back to start of line 1.
+    let _ = r.turn(look, mut letters, [key_press(.Down, false, false)])
+    let line1_prefix = r.turn(look, mut letters, [key_press(.Home, true, false), .Copy]) ?? ""
+    assert !line1_prefix.is_empty() && "three four, five".starts_with(line1_prefix) && line1_prefix != "three four, five"
+    // Plain Left collapses to start of line 1; Ctrl+Shift+Right selects word "three"; Up moves to line 0.
+    assert r.turn(look, mut letters, [key_press(.Left, false, false), key_press(.Right, true, true), .Copy]) == .Some("three")
+    let _ = r.turn(look, mut letters, [key_press(.End, false, false), key_press(.Up, false, false)])
+    assert r.turn(look, mut letters, [key_press(.Home, true, false), .Copy]) == .Some("one two")
+    // Down from start of line 0 lands at start of line 1; Shift+End takes the whole second line.
+    assert r.turn(look, mut letters, [key_press(.Home, false, false), key_press(.Down, false, false), key_press(.End, true, false), .Copy]) == .Some("three four, five")
+    // Ctrl+Home goes to start of all text; Ctrl+Shift+End selects everything and scrolls across to the end.
+    assert r.turn(look, mut letters, [key_press(.Home, false, true), key_press(.End, true, true), .Copy]) == .Some(READ)
+    assert r.d.across.at > 0.0
+    // Ctrl+End goes to end of all text; Ctrl+Shift+Left selects last word "wide".
+    assert r.turn(look, mut letters, [key_press(.End, false, true), key_press(.Left, true, true), .Copy]) == .Some("wide")
+}
+test "the details of a status box are opened, marked, scrolled and copied" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
+        let is_read = true
+        look_and_read(Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0 }, mut letters) catch { draw.shapes.Outdated {} => is_read = false }
+        letters.close()
+        assert is_read
+    }
+}
+test "the details of a status box hear arrow keys, Home and End" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
+        let is_read = true
+        mark_with_keys(Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0 }, mut letters) catch { draw.shapes.Outdated {} => is_read = false }
+        letters.close()
+        assert is_read
+    }
+}

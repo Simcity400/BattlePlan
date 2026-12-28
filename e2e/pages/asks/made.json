@@ -1,0 +1,28 @@
+{
+ "about": "A page is made, filled, arranged, copied, put in order and deleted",
+ "from": ["agent_changes.rs a_page_is_made_filled_arranged_copied_ordered_and_deleted"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "page", "overview", "--views"], "count = len(it.widgets)", "count > 1 and it.position == 1", "views = [view.view for view in it.views]", "removed = it.widgets[0].n"],
+  [["app", "page", "--new", "Mine"], "it.page.title == 'Mine' and it.widgets == []"],
+  [["app", "page", "Mine", "--add", "$(views[0])", "--add", "$(views[1])"], "[widget.view for widget in it.widgets] == views[:2]", "numbers = [widget.n for widget in it.widgets]"],
+  [["app", "page", "Mine", "--place", "$(numbers[0])=0,0,1/2,8", "--place", "$(numbers[1])=1/2,0,1/2,8"], "[widget.place for widget in it.widgets] == ['0,0,1/2,8', '1/2,0,1/2,8']"],
+  [["app", "page", "Mine", "--duplicate", "Copy"], "it.page.title == 'Copy' and len(it.widgets) == 2"],
+  [["app", "page", "Copy", "--position", "1"], "it.position == 1"],
+  [["app", "page", "Copy", "--rename", "Second"], "it.page.title == 'Second'"],
+  [["app", "page", "Second", "--remove", "$(numbers[0])"], "len(it.widgets) == 1"],
+  [["app", "page", "Second", "--delete"]],
+  [["app", "page", "Second"], "fails page.unknown"],
+  [["app", "page", "Mine", "--add", "nosuch/view"], "fails view.unknown"],
+  [["app", "page", "Mine", "--remove", "999"], "fails widget.unknown"],
+  [["app", "page", "Mine", "--place", "$(numbers[0])=2,0,1,1"], "fails args.invalid"],
+  [["app", "page", "Mine", "--delete", "--rename", "Both"], "fails args.invalid"],
+  [["app", "page", "overview", "--remove", "$(removed)"], "len(it.widgets) == count - 1"],
+  [["app", "page", "overview", "--reset"], "len(it.widgets) == count"],
+  [["app", "open", "$(campaign)"]],
+  [["app", "show", "page:overview"]],
+  [["app", "click", "Edit Layout"]],
+  [["app", "page", "overview", "--remove", "$(removed)"], "fails page.editing"]
+ ]
+}

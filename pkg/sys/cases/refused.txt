@@ -1,0 +1,18 @@
+== hold it in a `Box`
+@deriver(sys.cases.derive_cases)
+trait Counts { fn count(x: Self) -> u64 }
+struct Large { grid: [u64; 9] }
+impl Counts for Large { fn count(x: Large) -> u64 { x.grid[0] } }
+@derive(Counts)
+enum Wrong { Held(Large) }
+== each operation takes `Self` first
+@deriver(sys.cases.derive_cases)
+trait Makes { fn make(n: u64) -> Self }
+impl Makes for u64 { fn make(n: u64) -> u64 { n } }
+@derive(Makes)
+enum Wrong { Held(u64) }
+== each case holds exactly one value
+@deriver(sys.cases.derive_cases)
+trait Counts { fn count(x: Self) -> u64 }
+@derive(Counts)
+enum Wrong { Nothing }

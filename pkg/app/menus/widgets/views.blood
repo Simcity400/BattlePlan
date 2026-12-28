@@ -1,0 +1,142 @@
+/// The menus of what a widget shows: its views, of which several can stand above each other, its measure, and the rows that stand in the header in the place of one.
+namespace app.menus.widgets
+
+// The views.
+
+/// The place among a kind's views of the one that is really drawn: a breakdown takes the next form that fits where there is no room for the chosen one. `DrawnView.view` counts only its
+/// forms, in the order of the kind's views.
+priv fn drawn_place(facts: dash.page.WidgetFacts, kinds: dash.kinds.Kinds, kin: [u64]) -> Option<u64> {
+    let form = facts.drawn.view?
+    let met = 0u64
+    for at in kin {
+        let name = kinds.sheet(at).view.clone()
+        if name != "parts" && name != "ring" && name != "mosaic" { continue }
+        if met == form { return .Some(at) }
+        met += 1
+    }
+    .None
+}
+/// The view that the widget shows, by its place among all: the one that is drawn, or the one that is saved.
+fn view_shown(of: Of, kinds: dash.kinds.Kinds) -> Option<u64> {
+    let drawn = drawn_place(of.facts, kinds, kinds.kin(of.placement.view.kind))
+    if drawn is .Some(_) { drawn } else { kinds.at(of.placement.view) }
+}
+/// A view in the menu. `at`: its place among all. `rank`: where it stands in the widget, if it does.
+@derive(Copy)
+struct ViewRow { at: u64, rank: Option<u64>, is_off: bool }
+/// Those of the kind, the shown ones first when they are several.
+fn view_rows(of: Of, kinds: dash.kinds.Kinds) -> Vec<ViewRow> {
+    let kin = kinds.kin(of.placement.view.kind)
+    let stack = of.placement.stacked()
+    let drawn: Option<u64> = if stack.len() == 1 { drawn_place(of.facts, kinds, kin) } else { .None }
+    let rows: Vec<ViewRow> = []
+    for at in kin {
+        let name = kinds.sheet(at).view.clone()
+        let rank: Option<u64> = if drawn is .Some(own) { if own == at { .Some(0) } else { .None } } else { stack.find_index({ part => part.view == name }) }
+        rows.push(ViewRow { at, rank, is_off: rank is .None && of.facts.refused.contains(name) })
+    }
+    if stack.len() < 2 { return rows }
+    let out: Vec<ViewRow> = []
+    for place in 0..stack.len() { for own in rows { if own.rank == .Some(place) { out.push(own) } } }
+    for own in rows { if own.rank is .None { out.push(own) } }
+    out
+}
+priv fn view_list(root: draw.marks.Key) -> draw.marks.Key { root.child("views") }
+priv fn view_key(root: draw.marks.Key, view_name: str) -> draw.marks.Key { root.child(("view row", view_name.clone())) }
+fn WidgetMenus.view_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given) needs { draw.text.Measure } {
+    m.caption(popover_name(.View))
+    let rows = view_rows(of, given.kinds)
+    let shown = 0u64
+    for row in rows { if row.rank is .Some(_) { shown += 1 } }
+    let room = draw.controls.icon_button_size(m.kit.c, m.kit.density).hit
+    let is_first = true
+    m.walk({ mut m => m.keyed(view_list(of.key), ui.flex.column(0.0)) { mut m =>
+        for row in rows {
+            w.view_row(mut m, of, given, row, room)
+            if row.is_off { continue }
+            let name: str = given.kinds.sheet(row.at).view.clone()
+            let key = view_key(of.key, name)
+            if is_first { m.wants_keys(key) }
+            is_first = false
+            // The last one stays.
+            if shown != 1 || row.rank is .None { w.on(key, set_one(.Stack(dash.stack.toggled(of.placement, name)))) }
+        }
+        if w.lifted is .Some(lifted) { if lifted.list == view_list(of.key) {
+            let stroke = m.kit.c.control_stroke
+            let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(room), right: .Px(0.0f32), top: .Px(lifted.line - draw.marks.midpoint(stroke, 0.0)), bottom: .Auto }
+            m.add(ui.flex.Style { position: .Loose, inset, height: .Px(stroke) }, .Plate(app.menus.Plate { fill: app.menus.tint(m.kit.c.primary_band) }))
+        } }
+    } })
+}
+/// `room`: as wide as the grip, which only a shown one of several has.
+priv fn WidgetMenus.view_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, row: ViewRow, room: f32) needs { draw.text.Measure } {
+    let key = view_key(of.key, given.kinds.sheet(row.at).view)
+    let label: str = given.kinds.label(row.at).to_owned()
+    let icon = given.kinds.view_icon(row.at)
+    let has_grips = of.placement.stacked().len() > 1
+    m.row(0.0) { mut m =>
+        if has_grips { if row.rank is .Some(rank) { w.on(m.grip(key.child("grip"), "$MOVE_VIEW $label", .Open), .View(rank)) } else { m.space_x(room) } }
+        let _ = m.item(key, app.menus.Item { label: label.clone(), icon: .Some(icon), is_chosen: .Some(row.rank is .Some(_)), is_off: row.is_off })
+    }
+}
+/// One of several views is pulled to another place among them. `rank`: where it stands.
+fn WidgetMenus.pull_view(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, rank: u64, one: app.menus.Heard, of: Of, mut deeds: Vec<Deed>) {
+    let .Gripped { at: point, is_over, .. } = one else { return }
+    let (list, stack) = (view_list(of.key), of.placement.stacked())
+    let .Some(whole) = s.whole_place_of(surface, list) else { return w.drop_line() }
+    let rows: Vec<draw.marks.Rect> = []
+    for part in stack { if s.whole_place_of(surface, view_key(of.key, part.view)) is .Some(rect) { rows.push(rect) } }
+    if rows.len() < 2 { return w.drop_line() }
+    // The first row whose middle lies below the pointer.
+    let to = rows.find_index({ row => point.y < draw.marks.midpoint(row.y0, row.y1) }) ?? rows.len()
+    if !is_over { return w.draw_line(Lifted { list, line: (if to < rows.len() { rows[to].y0 } else { rows[rows.len() - 1].y1 }) - whole.y0 }) }
+    w.drop_line()
+    let place = std.num.min(dropped_at(to, rank), stack.len() - 1)
+    if place != rank { deeds.push(.Change(.Stack(dash.stack.moved(of.placement, rank, place)))) }
+}
+
+// The measure.
+
+fn WidgetMenus.measure_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, option: str) needs { draw.text.Measure } {
+    m.caption(views.shared.MEASURE_LABEL)
+    let view_ref: view settings.pages.ViewRef = of.placement.view
+    let current: str = ""
+    if option_of(entry, option) is .Some(own) { if own.kind is .Choice { default, .. } { current = default.clone() } }
+    if of.placement.options.get_view(option) is .Some(value) { if value is .Choice(own) { current = own.clone() } }
+    let choices = given.kinds.labelled(view_ref, option)
+    let (first, chosen): (Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None)
+    m.walk({ mut m =>
+        for is_offered in [true, false] {
+            let is_begun = false
+            for own in choices {
+                if (dash.kinds.unoffered(view_ref, own.0) is .None) != is_offered { continue }
+                if !is_offered && !is_begun { m.separator() }
+                is_begun = true
+                let is_chosen = own.0 == current
+                let row = m.item(of.key.child(("measure", own.0.clone())), app.menus.Item { label: own.1.clone(), is_chosen: .Some(is_chosen), is_off: !is_offered, keeps_room: false })
+                if !is_offered { continue }
+                if first is .None { first = .Some(row) }
+                if is_chosen { chosen = .Some(row) }
+                w.on(row, .Set { changes: if is_chosen { [] } else { [set_option(option, .Choice(own.0.clone()))] }, closes: true })
+            }
+        }
+    })
+    if chosen is .None { chosen = first }
+    if chosen is .Some(row) { m.wants_keys(row) }
+}
+
+/// The rows that stand in the header, such as commanders.
+fn WidgetMenus.header_rows_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let .Some(rows) = given.kinds.header_rows(of.placement.view) else { return }
+    let .Some(option) = option_of(entry, rows.option) else { return }
+    let .Some(choices) = choices_in(given.kinds, of.placement.view, rows.option) else { return }
+    let is_multi = option.kind is .Rows { .. }
+    let chosen = chosen_rows(of.placement.options, rows.option)
+    let unset: Option<(str, draw.icons.Icon)> = .None
+    if choices.every is .Some(every) { unset = .Some((every.0.clone(), draw.icons.Icon.Layers)) } else if !is_multi && choices.unset.follows() { unset = .Some((automatic_words(choices) ?? unset_summary(.Follow, option.label), draw.icons.Icon.Globe)) }
+    let picker = of.key.child(("header rows", rows.option.clone()))
+    let at = w.row_entries(of, picker, rows.option, choices.group, chosen, RowsWanted { unset, is_ordered: rows.option == TEMPLATES })
+    let height = m.kit.menu.picker_row_height * m.kit.c.picker_shown_rows_count.to_f32()
+    let made = m.picker(picker, rows_picker(of, rows.option, choices.find, height, is_multi, chosen, .Some(rows.many.clone())), w.entries[at].entries)
+    w.on(made, .Pick(.Rows { option: rows.option.clone(), is_multi }))
+}

@@ -1,0 +1,59 @@
+/// The form of the case files: numbers with the lowest byte first, bytes behind their count.
+namespace parity_r5
+
+struct Case { bytes: Vec<u8>, at: u64 }
+
+fn Case.open(path: str) -> Case needs { std.sys.Fs } fails { Differs } { Case { bytes: read_whole(path)?, at: 0 } }
+
+fn Case.ends(case: Case) -> bool { case.at == case.bytes.len() }
+
+fn Case.u8(mut case: Case) -> u8 {
+    case.at += 1
+    case.bytes[case.at - 1]
+}
+
+fn Case.u32(mut case: Case) -> u64 {
+    case.at += 4
+    std.bytes.load_u32_le(case.bytes, case.at - 4).to_u64()
+}
+
+fn Case.i32(mut case: Case) -> i32 { case.u32().to_u32().to_i32() }
+
+fn Case.u64(mut case: Case) -> u64 {
+    case.at += 8
+    std.bytes.load_u64_le(case.bytes, case.at - 8)
+}
+
+fn Case.key(mut case: Case) -> uint.U128 {
+    let low = case.u64()
+    uint.U128.from_halves(case.u64(), low)
+}
+
+fn Case.option(mut case: Case) -> Option<i32> {
+    let there = case.u8() != 0
+    let value = case.i32()
+    if there { .Some(value) } else { .None }
+}
+
+fn Case.block(mut case: Case) -> [u8] from { case } {
+    let length = case.u32()
+    case.at += length
+    case.bytes.view_of()[case.at - length..case.at]
+}
+
+const KINDS: [record.rows.Kind; 17] = [
+    record.rows.Kind.U8, record.rows.Kind.I8, record.rows.Kind.U16, record.rows.Kind.I16, record.rows.Kind.U32, record.rows.Kind.I32, record.rows.Kind.U64, record.rows.Kind.I64
+    record.rows.Kind.Bool, record.rows.Kind.OptionalI32, record.rows.Kind.OptionalU32, record.rows.Kind.OptionalI64, record.rows.Kind.OptionalU64, record.rows.Kind.Bytes
+    record.rows.Kind.U32List, record.rows.Kind.U64List, record.rows.Kind.Opaque
+]
+
+/// Adds the next cell of the case to a row.
+fn Case.cell(mut case: Case, mut cells: record.rows.Cells) {
+    match case.u8() {
+        0 => cells.push_number(case.u64().to_i64())
+        1 => cells.push_bytes(case.block())
+        2 => cells.push(.Missing, 0)
+        3 => cells.push(.Unrecorded, 0)
+        _ => cells.push(.Absent, 0)
+    }
+}

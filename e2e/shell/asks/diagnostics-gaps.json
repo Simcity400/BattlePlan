@@ -1,0 +1,17 @@
+{
+ "about": "What a recording lacks for a widget stands in the diagnostics alone, not on the widget and not in the details of the recording",
+ "from": ["acceptance.rs construction_log_gaps_are_only_in_shown_and_copied_diagnostics"],
+ "recordings": {"campaign": "projects"},
+ "steps": [
+  {"pages": {"custom": [{"view": "construction-spending/ring", "cell": ["0", 0, "1", 10], "options": {"country": {"Country": "ZZA"}}}]}},
+  {"play": [{"opened": "$(campaign)"}, {"seek": 12}, 2, "settle", 2, "settle", 2, {"snapshot": "ring"}, {"press": "Recording Details"}, 2, {"snapshot": "details"}, {"key": "Escape"}, 2, [{"app": {"Go": {"Settings": "About"}}}, 2, "settle", 2], {"press": "Show Report"}, 2, "settle", 2, {"snapshot": "seen"}, {"press": "Copy Report"}, 2],
+   "so": [
+    "report_in = lambda seen: [text for part in seen.accessibility for text in (part['value'], part.label) if text and '\"versions\"' in text]",
+    "shown_report = parsed(report_in(seen)[0])",
+    "parsed(it.copied) == shown_report and widget(ring, 1).body == 'picture'",
+    "record = shown_report.recordings[0]",
+    "record.widgetDiagnostics == [{'branch': record.branch, 'dataset': 'production.construction-log', 'firstHour': 12, 'reason': 'Construction projects are not known at this hour'}]",
+    "on(details, 'Recorded With')",
+    "not any('Construction projects are not known at this hour' in compact(seen) for seen in (ring, details))"]}
+ ]
+}

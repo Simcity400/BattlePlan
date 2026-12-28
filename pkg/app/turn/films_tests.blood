@@ -1,0 +1,85 @@
+/// What of films in the window can be told without a card and without a recording.
+namespace app.turn
+
+test "a delayed film hand belongs to the same files, the exact save and the public branch" {
+    let (era, later) = (6u64, 7u64)
+    let revision = record.file.RevisionPlace { number: 7, length: 120, digest: (15, 4) }
+    let rewritten = record.file.RevisionPlace { digest: (15, 5), ..revision }
+    for branch in [1u64, 2u64] {
+        let source = FilmSource { files_era: era, revision, branch, needs_names: true }
+        assert source.matches(era, revision, branch)
+        assert !source.matches(later, revision, branch)
+        assert !source.matches(era, rewritten, branch)
+        assert !source.matches(era, revision, 3 - branch)
+    }
+}
+
+priv fn a_sea(window: u64, province: u32) -> StillFor { .Sea(app.details.SeaAsk { window: settings.details.DetailId { number: window }, province, branch: 1, hour: 60_000_000, size: [320, 180], height: 80.0f32, jumps: 0, wants: 1 }) }
+priv fn an_ask(ticket: u64) -> app.film.StillAsk { app.film.StillAsk { ticket, branch: 1, hour: 60_000_000, size: app.film.MAP_STILL, options: settings.map.ViewerOptions.new() } }
+
+test "a small picture takes the place of the one before for the same list or window, and every framing has its own" {
+    assert is_overtaken(.Catalogue, .Catalogue) && !is_overtaken(.Catalogue, a_sea(1, 5))
+    assert is_overtaken(a_sea(1, 5), a_sea(1, 6)) && !is_overtaken(a_sea(1, 5), a_sea(2, 5))
+    assert !is_overtaken(.Framing(an_ask(1)), .Framing(an_ask(2)))
+}
+test "the map of an export is the one of its branch, whatever number the line of its hours has" {
+    // While the branch was compared with the line's own number the export dialog never showed a preview, and no film had a map.
+    let line = record.hour.Line { id: 0x9e37_79b9_7f4a, branch: record.hour.Branch { id: 5, tip: 5 }, stretches: [], joins: [], gaps: [], live: false }
+    assert is_of_branch(line, 5) && !is_of_branch(line, 0x9e37_79b9_7f4a)
+}
+test "without a film, a dialog or a small picture nobody needs the map" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let studio = app.film.Studio.new()
+        let needs_none = !studio.shows_map() && studio.looks() is .None && studio.theme() is .None && !studio.wants(7)
+        studio.drop()
+        let stills = app.film.Stills.new()
+        let rests = stills.is_idle()
+        stills.ask(an_ask(3))
+        let waits = !stills.is_idle() && stills.looks() is .None
+        stills.forget(3)
+        let rests_again = stills.is_idle()
+        let ring = wgpu.Ring.new()
+        stills.close(mut ring)
+        ring.close()
+        assert needs_none && rests && waits && rests_again
+    }
+}
+test "the save dialog of an export shows the files of its own kind" {
+    let outputs: Vec<settings.export.Output> = [.Picture, .Video, .Loop(.Gif), .Loop(.Webp)]
+    let kinds = [("PNG", "png"), ("MP4", "mp4"), ("GIF", "gif"), ("WEBP", "webp")]
+    for at in 0..kinds.len() {
+        let (name, ending) = kinds[at]
+        let pick = film_pick(outputs[at], "Economy.$ending")
+        assert pick.what == .SaveFile && pick.name == "Economy.$ending"
+        assert pick.filter == .Some(window.dialog.Filter { name: name.clone(), endings: [ending.clone()] })
+    }
+}
+
+test "an errand that a script lets fail is answered all the same" {
+    let encoders = app.film.Errand.Encoders(app.film.encoder.Allowed { backends: [.Ffmpeg] })
+    assert (move encoders).undone("no") is .Encoders(found) && found.ffmpeg == .Some("no") && found.media_foundation == .Some("no")
+}
+test "retained still requests keep their order while overtaken catalogue and sea tickets are forgotten" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let stills = app.film.Stills.new()
+        let queue: Vec<StillWait> = []
+        keep_stills(mut queue, 1, .Catalogue, mut stills); stills.ask(an_ask(1))
+        keep_stills(mut queue, 2, a_sea(1, 5), mut stills); stills.ask(an_ask(2))
+        keep_stills(mut queue, 3, a_sea(2, 7), mut stills); stills.ask(an_ask(3))
+        keep_stills(mut queue, 4, .Framing(an_ask(4)), mut stills); stills.ask(an_ask(4))
+        // Second catalogue replaces 1; second sea for window 1 replaces 2; window 2 and framing keep their order.
+        keep_stills(mut queue, 5, .Catalogue, mut stills); stills.ask(an_ask(5))
+        keep_stills(mut queue, 6, a_sea(1, 8), mut stills); stills.ask(an_ask(6))
+        let tickets: Vec<u64> = [one.ticket for one in queue]
+        let kept_order = tickets == [3u64, 4u64, 5u64, 6u64]
+        let dropped_old = waits_at(queue, 1) is .None && waits_at(queue, 2) is .None
+        let kept_new = waits_at(queue, 3) == .Some(0) && waits_at(queue, 4) == .Some(1) && waits_at(queue, 5) == .Some(2) && waits_at(queue, 6) == .Some(3)
+        // Forgetting the four surviving tickets leaves Stills idle, proving 1 and 2 were already forgotten.
+        for t in [3u64, 4u64, 5u64, 6u64] { stills.forget(t) }
+        let idle_after = stills.is_idle()
+        let ring = wgpu.Ring.new()
+        stills.close(mut ring)
+        ring.close()
+        assert kept_order && dropped_old && kept_new && idle_after
+    }
+}

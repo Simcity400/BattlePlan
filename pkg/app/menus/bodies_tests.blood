@@ -1,0 +1,923 @@
+/// What the surfaces do with presses, keys and time, and the small rules below them. `menus_tests` has an owner's example.
+namespace app.menus
+
+// Rules without a surface.
+
+priv fn number_for(acts: Acts<u8>, control: str) -> u8 { if acts.of(.Pressed { key: key(control), by_keys: false }) is .Some(own) { own.to_owned() } else { 0 } }
+test "an act is found by the key of its control, the last one given to it" {
+    let acts = Acts.new<u8>()
+    acts.on(key("a"), 1)
+    acts.on(key("b"), 2)
+    acts.on(key("a"), 3)
+    assert number_for(acts, "a") == 3 && number_for(acts, "b") == 2 && number_for(acts, "c") == 0
+    assert acts.of(.Back) is .None
+    acts.clear()
+    assert number_for(acts, "b") == 0
+}
+test "a wheel glides, a touchpad is followed, Shift goes sideways and Ctrl means something else" {
+    let by = window.input.Point { x: 0.0, y: 2.0 }
+    let way = draw.marks.Point { x: by.x, y: by.y }
+    let none = draw.marks.Point {}
+    assert wheel_split(way, .Lines, window.input.Mods {}, 20.0, 300.0) == (draw.marks.Point { x: 0.0, y: 40.0 }, none)
+    assert wheel_split(way, .Points, window.input.Mods {}, 20.0, 300.0) == (none, way)
+    assert wheel_split(way, .Points, window.input.Mods { shift: true }, 20.0, 300.0) == (none, draw.marks.Point { x: 2.0, y: 0.0 })
+    assert wheel_split(way, .Lines, window.input.Mods { ctrl: true }, 20.0, 300.0) == (none, none)
+}
+test "the rows of a picker go around, whole pages stop at the ends" {
+    assert move_index(.Down, .None, 5, 2) == .Some(0) && move_index(.Down, .Some(4), 5, 2) == .Some(0)
+    assert move_index(.Up, .None, 5, 2) == .Some(4) && move_index(.Up, .Some(0), 5, 2) == .Some(4)
+    assert move_index(.PageDown, .Some(4), 5, 2) == .Some(4) && move_index(.PageUp, .Some(1), 5, 2) == .Some(0)
+    assert move_index(.Down, .None, 0, 2) is .None && move_index(.A, .Some(1), 5, 2) is .None
+    assert reveal_scroll(0, 30.0, 100.0, 20.0) == 0.0 && reveal_scroll(3, 0.0, 100.0, 20.0) == 0.0 && reveal_scroll(9, 0.0, 100.0, 20.0) == 100.0
+}
+priv fn some_countries() -> Vec<Entry> { [Entry.fixed("every", "All Countries", .Globe, false), Entry.country("GER", .Some("German Reich"), "German Reich", .None, .None, false), Entry.country("FRA", .Some("France"), "France", .None, .None, true)] }
+test "a search finds names and tags, and leaves out what is no result" {
+    let all = some_countries()
+    assert listed_entries(all, "", []) == ([0, 1, 2], 1)
+    assert listed_entries(all, "", ["FRA"]) == ([0, 2, 1], 1)
+    assert listed_entries(all, " reich GER ", []) == ([1], 0)
+    assert listed_entries(all, "all", []) == ([], 0)
+}
+
+// Dates.
+
+priv fn hour_at(year: i32, month: u8, day: u8, hour: u8) -> i32 { game.time.engine_hour(game.time.GameDate { year, month, day, hour }) ?? 0 }
+priv fn refused_date(text: str) -> str { let read = try read_date(text, 5); if read is .Err(why) { why.reason() } else { "" } }
+test "a date is read in every form in which people write one" {
+    let day = hour_at(1939, 9, 1, 5)
+    for text in ["1 Sep 1939", "1 september 1939", "Sep 1, 1939", "1939-09-01", "1939.9.1", "1939/9/1", " 1 · Sep · 1939 "] { assert (try read_date(text, 5)) == .Ok(day) }
+    for text in ["1 Sep 1939 14:00", "1 Sep 1939 14", "1939.9.1.14", "1939-9-1 14:00", "1 Sep 1939 · 14:00"] { assert (try read_date(text, 5)) == .Ok(hour_at(1939, 9, 1, 14)) }
+}
+test "a text that is no date says what is wrong with it" {
+    for text in ["", "today", "1 Foo 1939", "1939-9", "1 Sep"] { assert refused_date(text) == DATE_EXAMPLE }
+    assert refused_date("1 Sep 1939 25:00") == TIME_EXAMPLE && refused_date("1 Sep 1939 0") == TIME_EXAMPLE
+    assert refused_date("1939-13-1") == "Month 13 isn’t valid; use 1 to 12."
+    assert refused_date("30 Feb 1939") == "February has 28 days."
+}
+/// From noon on 3 January to the end of 2 February 1936, with nothing recorded on 5 January.
+priv fn some_bounds() -> Bounds { Bounds { first: hour_at(1936, 1, 3, 12), last: hour_at(1936, 2, 2, 24), gaps: [game.time.Extent { first: hour_at(1936, 1, 5, 1), last: hour_at(1936, 1, 5, 24) }], loads: [hour_at(1936, 1, 9, 7)] } }
+test "a calendar knows which days and hours were recorded" {
+    let bounds = some_bounds()
+    assert bounds.has_calendar() && bounds.first_recorded() == .Some(bounds.first) && bounds.last_recorded() == .Some(bounds.last)
+    assert !bounds.day(1936, 1, 2).is_open && bounds.day(1936, 1, 3).is_open && !bounds.day(1936, 1, 5).is_open && bounds.day(1936, 1, 5).gap is .Some(_)
+    // The nearest hour of the day is taken.
+    assert (try bounds.hour_on(1936, 1, 3, 2)) == .Ok(bounds.first)
+    let (missing, outside) = (try bounds.hour_on(1936, 1, 5, 2), try bounds.checked(bounds.last + 1))
+    assert missing is .Err(.InGap { .. }) && outside is .Err(.Outside { .. })
+    assert bounds.is_loaded_on(1936, 1, 9) && !bounds.is_loaded_on(1936, 1, 8) && bounds.is_loaded_in(1936 * 12)
+    assert !(Bounds { first: 5, last: 4 }).has_calendar()
+}
+test "two presses choose a stretch, and it can't end before it begins" {
+    let range = Stretch { from: 100, to: 200, next: .From }
+    let first = range.pick(150) catch { _ => range }
+    assert first == Stretch { from: 150, to: 200, next: .To }
+    assert (try first.pick(120)) == .Err(.Backwards) && (try first.pick(180)) == .Ok(Stretch { from: 150, to: 180, next: .To })
+    // A field changes its own end and stays the one that is meant.
+    assert (try range.set(.From, 300)) == .Ok(Stretch { from: 300, to: 300, next: .From })
+}
+
+// Cards.
+
+priv fn a_row(label: str, figure: str) -> widget.core.TipRow { widget.core.TipRow { label: label.clone(), tip: .Figure(figure.clone()) } }
+priv fn a_tip(rows: Vec<widget.core.TipRow>) -> widget.core.Tooltip { widget.core.Tooltip { title: "Army", hour: .None, rows: rows.clone(), anchor: draw.marks.Rect {} } }
+test "a card counts the rows that it leaves out, but never the one that stands out" {
+    let tip = a_tip([a_row("a", "1"), a_row("b", "2"), widget.core.TipRow { strong: true, ..a_row("c", "3") }, a_row("d", "4"), a_row("e", "5")])
+    let lines = summary_lines(tip, 3, 3)
+    assert lines.len() == 3 && lines[0].label == "a" && lines[1].label == "c" && lines[2].tip.text() == "+3 More"
+    assert summary_lines(tip, 5, 3).len() == 5
+}
+test "a figure says that there is none" { assert is_nothing("0") && is_nothing("0.0%") && !is_nothing("10") && !is_nothing("–") }
+test "a list goes into its line as far as it can" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let kit = kit_of(look, true, .Regular)
+            let list = widget.core.Listed.of(["Infantry", "Artillery", "Heavy Cavalry"])
+            assert fit_list(kit, list, 1000.0) == "Infantry, Artillery, Heavy Cavalry" && fit_list(kit, list, 1.0) == "Infantry, +2 More"
+            assert fit_list(kit, list, kit.width("Infantry, Artillery, +1 More", kit.c.tooltip_value_font)) == "Infantry, Artillery, +1 More"
+        }
+    }
+}
+
+// Surfaces, turn by turn.
+
+priv fn with_look(work: (app.bars.Look) -> ()) needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    work(app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true })
+}
+priv struct Stage { s: Surfaces, router: ui.route.Router, now: f64 = 0.0f64 }
+priv fn Stage.new() -> Stage { Stage { s: Surfaces.new(), router: ui.route.Router.new() } }
+priv fn Stage.turn(mut g: Stage, look: app.bars.Look, move event: window.input.Event, show: (mut Surfaces) -> ()) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    g.now += 0.1
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    g.s.put_layers(.Over, mut layers)
+    g.router.turn(layers, [move event], g.now, mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+    g.s.begin(look, WINDOW, g.now, 1.0)
+    show(mut g.s)
+    g.s.finish(layers, mut g.router, mut told)
+}
+/// A press in the middle of a control, and that it is let go there.
+priv fn Stage.press(mut g: Stage, look: app.bars.Look, surface: draw.marks.Key, control: draw.marks.Key, show: (mut Surfaces) -> ()) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let place = g.s.place_of(surface, control)
+    let .Some(rect) = place else { assert false; return }
+    g.press_at(look, rect.centre(), { mut s => show(mut s) })
+}
+priv fn Stage.press_at(mut g: Stage, look: app.bars.Look, at: draw.marks.Point, show: (mut Surfaces) -> ()) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } { for pressed in [true, false] { g.turn(look, .Button { at: window.input.Point { x: at.x, y: at.y }, button: .Primary, pressed, mods: window.input.Mods {} }, { mut s => show(mut s) }) } }
+priv fn down(key: window.input.Key) -> window.input.Event { .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} } }
+
+priv const MENU: draw.marks.Rect = draw.marks.Rect { x0: 100.0f32, y0: 100.0f32, x1: 160.0f32, y1: 120.0f32 }
+test "a list of things to do asks before one of them, and is there again after a no" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, menu) = (Stage.new(), key("list"))
+            let items = [Item { label: "Rename" }, Item { label: "Delete", is_danger: true, confirm: .Some(Confirm { title: "Delete it?", action: "Delete" }) }]
+            g.s.open(menu, .None, .None)
+            g.turn(look, .Left, { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", items) } })
+            assert g.s.is_open(menu)
+            g.press(look, menu, item_key(menu, 1), { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", items) } })
+            assert g.s.heard(menu).is_empty() && g.s.place_of(menu, no_key(menu)) is .Some(_)
+            g.press(look, menu, no_key(menu), { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", items) } })
+            assert g.s.is_open(menu) && g.s.place_of(menu, item_key(menu, 1)) is .Some(_)
+            g.press(look, menu, item_key(menu, 0), { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", items) } })
+            assert g.s.heard(menu) == [Heard.Chose { key: menu, at: 0 }, Heard.Closed(.Asked)] && !g.s.is_open(menu)
+        }
+    }
+}
+test "a question has the keyboard as soon as it is there, also when the pointer opened it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, menu) = (Stage.new(), key("question"))
+            g.press_at(look, draw.marks.Point { x: 700.0, y: 500.0 }, { mut s => { let _ = s.is_moving() } })
+            assert !g.router.is_led_by_keys
+            g.s.open(menu, .None, .None)
+            g.turn(look, .Left, { mut s => s.confirm(menu, MENU, .None, Confirm { title: "Delete it?", action: "Delete" }) })
+            assert g.router.has_keys(no_key(menu))
+        }
+    }
+}
+test "what a key has led to in a menu that opens has its ring, the first control by itself has none" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            for is_named in [true, false] {
+                let (g, menu) = (Stage.new(), key("actions"))
+                g.turn(look, down(.Delete), { mut s => { let _ = s.is_moving() } })
+                g.s.open(menu, .None, .None)
+                if is_named { g.s.focus(item_key(menu, 0)) }
+                g.turn(look, .Left, { mut s => s.context_menu(menu, MENU, "Actions", [Item { label: "Rename" }, Item { label: "Delete" }]) })
+                assert g.router.has_keys(item_key(menu, 0)) && g.router.has_ring(item_key(menu, 0)) == is_named
+            }
+        }
+    }
+}
+/// A menu with a number that can be typed, or with something else in its place.
+priv fn a_number(mut s: Surfaces, has_number: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    s.menu(key("numbers"), Popover { label: "Numbers", anchor: ui.popup.Anchor { rect: MENU } }, draw.marks.Stamp.of(has_number)) { mut m => if has_number { let _ = m.number(key("number"), Range { label: "Number", number: 4.0, low: 0.0, high: 10.0, step: 1.0 }) } else { m.note("Nothing") } }
+}
+test "a number whose field is gone while the keyboard is in it is forgotten" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = Stage.new()
+            g.s.open(key("numbers"), .None, .None)
+            g.turn(look, .Left, { mut s => a_number(mut s, true) })
+            g.press(look, key("numbers"), key("number").child("typed"), { mut s => a_number(mut s, true) })
+            assert g.s.is_typing(g.router)
+            for _ in 0..3 { g.turn(look, .Left, { mut s => a_number(mut s, false) }) }
+            assert !g.s.is_typing(g.router) && g.s.heard(key("numbers")).is_empty()
+        }
+    }
+}
+test "a menu closes by a press beside it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, menu) = (Stage.new(), key("list"))
+            g.s.open(menu, .None, .None)
+            g.turn(look, .Left, { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", [Item { label: "Rename" }]) } })
+            g.press_at(look, draw.marks.Point { x: 700.0, y: 500.0 }, { mut s => if s.is_open(menu) { s.context_menu(menu, MENU, "Actions", [Item { label: "Rename" }]) } })
+            assert !g.s.is_open(menu)
+        }
+    }
+}
+
+priv struct Own { name: str = "Map", number: f64 = 4.0f64, chosen: u64 = 0, was: Vec<Heard> = [] }
+priv fn some_controls(mut m: Menu, own: Own) needs { draw.text.Measure } {
+    let _ = m.field(key("name"), Field { name: "Name", saved: own.name.clone() })
+    let _ = m.stepper(key("number"), Range { label: "Number", number: own.number, low: 0.0, high: 10.0, step: 2.0 })
+    let _ = m.select(key("select"), Select { label: "Kind", names: ["One", "Two"], chosen: .Some(own.chosen) })
+    m.tip(key("name"), Tip { text: "What it is called" })
+}
+/// One turn of a dialog with these controls; what was heard is kept.
+priv fn Stage.dialog(mut g: Stage, look: app.bars.Look, mut own: Own, move event: window.input.Event) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    g.turn(look, move event) { mut s =>
+        for one in s.heard(key("dialog")) {
+            if one is .Moved { number, .. } { own.number = number }
+            if one is .Chose { at, .. } { own.chosen = at }
+            if one is .Left { text, how, .. } { if !(how is .Escape) { own.name = text.clone() } }
+            own.was.push(one.clone())
+        }
+        s.small_dialog(key("dialog"), "Map", draw.marks.Stamp.of((own.name.clone(), own.number, own.chosen)), { mut m => some_controls(mut m, own) })
+    }
+}
+priv fn Stage.dialog_press(mut g: Stage, look: app.bars.Look, mut own: Own, surface: draw.marks.Key, control: draw.marks.Key) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let place = g.s.place_of(surface, control)
+    let .Some(rect) = place else { assert false; return }
+    let at = window.input.Point { x: rect.centre().x, y: rect.centre().y }
+    for pressed in [true, false] { g.dialog(look, mut own, .Button { at, button: .Primary, pressed, mods: window.input.Mods {} }) }
+}
+test "a field holds what is typed until Enter, and Escape leaves the name as it was" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own) = (Stage.new(), Own {})
+            g.dialog(look, mut own, .Left)
+            g.dialog_press(look, mut own, key("dialog"), key("name"))
+            assert g.s.is_typing(g.router)
+            g.dialog(look, mut own, down(.End))
+            g.dialog(look, mut own, .Text("s"))
+            assert g.s.text_in(key("dialog"), key("name")) == .Some("Maps") && own.name == "Map"
+            g.dialog(look, mut own, down(.Enter))
+            assert own.name == "Maps" && own.was.contains(Heard.Left { key: key("name"), text: "Maps", how: .Enter }) && !g.s.is_typing(g.router)
+        }
+    }
+}
+priv fn hear_and_mark(look: app.bars.Look) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let (g, own) = (Stage.new(), Own {})
+    g.dialog(look, mut own, .Left)
+    g.dialog_press(look, mut own, key("dialog"), key("name"))
+    g.dialog(look, mut own, down(.End))
+    let spoken = ui.spoken.Page.new()
+    spoken.begin("", 800.0, 600.0, 1.0)
+    g.s.say(mut spoken, g.router)
+    let .Some(first) = spoken.finish(g.router.focused) else { assert false; return }
+    let .Some(at) = first.nodes.find_index({ node => node.role is .TextInput && node.label == "Name" }) else { assert false; return }
+    let .Some(run) = first.nodes.find_index({ node => node.role is .TextRun && node.value == .Some("Map") }) else { assert false; return }
+    assert first.nodes[at].children == [first.nodes[run].id] && first.nodes[run].character_lengths.len() == 3
+    let end = window.access.TextPosition { node: first.nodes[run].id, character_index: 3 }
+    assert first.nodes[at].text_selection == .Some(window.access.TextSelection { anchor: end, focus: end })
+    // The caret goes by itself: only that is told, and it is told.
+    g.dialog(look, mut own, down(.Home))
+    spoken.begin("", 800.0, 600.0, 1.0)
+    g.s.say(mut spoken, g.router)
+    let start = window.access.TextPosition { node: first.nodes[run].id, character_index: 0 }
+    let .Some(second) = spoken.finish(g.router.focused) else { assert false; return }
+    assert second.nodes.any({ node => node.text_selection == .Some(window.access.TextSelection { anchor: start, focus: start }) })
+    assert g.s.mark_in(key("name"), window.access.TextSelection { anchor: start, focus: window.access.TextPosition { character_index: 2, ..start } })
+    assert !g.s.mark_in(key("number"), window.access.TextSelection { anchor: start, focus: start })
+    g.dialog(look, mut own, .Text("Li"))
+    assert g.s.text_in(key("dialog"), key("name")) == .Some("Lip")
+}
+test "a reader hears the letters of a field and where the caret stands, and what it marks is what a key takes away" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } { with_look { look => hear_and_mark(look) } }
+}
+test "a stepper goes to its steps, and what is typed only stays between its ends" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own) = (Stage.new(), Own {})
+            g.dialog(look, mut own, .Left)
+            g.dialog_press(look, mut own, key("dialog"), key("number").child("more"))
+            assert own.number == 6.0
+            assert g.s.write_in(key("number").child("typed"), "5")
+            g.dialog(look, mut own, .Left)
+            assert own.number == 5.0
+            assert g.s.write_in(key("number").child("typed"), "99")
+            g.dialog(look, mut own, .Left)
+            assert own.number == 10.0
+        }
+    }
+}
+test "a list opens from its control and answers it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own, list) = (Stage.new(), Own {}, list_key(key("select")))
+            g.dialog(look, mut own, .Left)
+            g.dialog_press(look, mut own, key("dialog"), key("select"))
+            assert g.s.is_open(list)
+            g.dialog_press(look, mut own, list, list.child(("option", 1u64)))
+            assert own.chosen == 1 && !g.s.is_open(list) && g.s.is_open(key("dialog"))
+        }
+    }
+}
+test "Escape closes a dialog, also out of a field" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own) = (Stage.new(), Own {})
+            g.dialog(look, mut own, .Left)
+            g.dialog_press(look, mut own, key("dialog"), key("name"))
+            g.dialog(look, mut own, .Text("x"))
+            g.dialog(look, mut own, down(.Escape))
+            assert own.name == "Map" && own.was.contains(Heard.Closed(.Escape))
+        }
+    }
+}
+
+test "a day that is pressed is offered, and the button answers it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, date, bounds) = (Stage.new(), key("date"), some_bounds())
+            let now = hour_at(1936, 1, 20, 12)
+            g.s.open_calendar(date, key("opener"), .None, .One(.Some(now)), bounds)
+            g.turn(look, .Left, { mut s => s.calendar(date, MENU, bounds, .Some(now), "Go To Date") })
+            assert g.s.place_of(date, day_key(date, 1936 * 12, 20)) is .Some(_) && g.s.text_in(date, text_key(date, 0)) == .Some(value.date.format_date_time(now))
+            g.press(look, date, day_key(date, 1936 * 12, 21), { mut s => s.calendar(date, MENU, bounds, .Some(now), "Go To Date") })
+            assert g.s.is_open(date) && g.s.heard(date).is_empty()
+            g.press(look, date, date.child("commit"), { mut s => s.calendar(date, MENU, bounds, .Some(now), "Go To Date") })
+            // The hour of the day is kept.
+            assert g.s.heard(date).contains(Heard.Dated { key: date, dates: .One(.Some(hour_at(1936, 1, 21, 12))) }) && !g.s.is_open(date)
+        }
+    }
+}
+test "a card stands beside the pointer and is measured once" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, card) = (Stage.new(), key("card"))
+            let tip = a_tip([a_row("Divisions", "23"), a_row("Manpower", "0")])
+            let at = ui.popup.Marked { mark: draw.marks.Rect { x0: 300.0, y0: 100.0, x1: 310.0, y1: 400.0 }, within: draw.marks.Rect { x0: 100.0, y0: 80.0, x1: 600.0, y1: 420.0 } }
+            for _ in 0..2 { g.turn(look, .Left, { mut s => s.card(card, tip, at, 24.0, .Some(draw.marks.Point { x: 305.0, y: 200.0 })) }) }
+            let shown = g.s.rect_of(card.child("hover card")) ?? draw.marks.Rect {}
+            assert shown.width() > 0.0 && WINDOW.contains(shown.centre()) && g.s.cards.len() == 1 && g.s.cards[0].changes == 1
+            assert !g.s.is_any_open(.None) && g.s.card_printed(tip) == [("Divisions", "23"), ("Manpower", "0")]
+            // Nobody speaks of it any more.
+            g.turn(look, .Left, { mut s => { let _ = s.is_moving() } })
+            assert g.s.rect_of(card.child("hover card")) is .None
+        }
+    }
+}
+/// A panel with one box that can be pulled, and that asks for the arrows.
+priv fn a_panel(mut s: Surfaces) needs { draw.text.Measure, sys.maths.C64 } {
+    s.panel(key("panel"), Panel { label: "Theme", at: draw.marks.Point { x: 50.0, y: 60.0 }, width: 200.0 }, draw.marks.Stamp { bits: 1 }) { mut m =>
+        let _ = m.hit(key("head"), Hit { said: ui.spoken.words(.Label, "Theme"), sense: ui.route.Sense.SLIDER }, ui.flex.high(20.0), { mut m => m.text("Theme", .Body, m.kit.c.overlay_ink) })
+    }
+}
+test "a panel stays beside a press and an Escape, and tells where it is pulled" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = Stage.new()
+            g.turn(look, .Left, { mut s => a_panel(mut s) })
+            g.press_at(look, draw.marks.Point { x: 700.0, y: 500.0 }, { mut s => a_panel(mut s) })
+            assert g.s.rect_of(key("panel")) is .Some(_) && !g.s.is_any_open(.None) && g.s.heard(key("panel")).is_empty()
+            g.turn(look, down(.Escape), { mut s => a_panel(mut s) })
+            assert g.s.heard(key("panel")) == [Heard.Back]
+            let at = draw.marks.Point { x: 100.0, y: 70.0 }
+            g.press_at(look, at, { mut s => a_panel(mut s) })
+            // The press was heard a turn ago, and is still there.
+            assert g.s.heard(key("panel")) == [Heard.Gripped { key: key("head"), at, is_over: false }, Heard.Gripped { key: key("head"), at, is_over: true }, Heard.Pressed { key: key("head"), by_keys: false }]
+            // The panel has no owner requesting focus on a grip. Reach its only stop by keyboard.
+            g.turn(look, down(.Tab), { mut s => a_panel(mut s) })
+            assert g.router.has_ring(key("head"))
+            g.turn(look, down(.Right), { mut s => a_panel(mut s) })
+            assert g.s.heard(key("panel")) == [Heard.Chord { key: key("head"), chord: settings.keys.Chord.of_key(.Right) }]
+            g.s.overhear([.Paste("words")], g.router)
+            assert g.s.heard(key("panel")) == [Heard.Pasted("words")]
+        }
+    }
+}
+test "the map's own window has the speed alone, whatever else the app wants to have open" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (state, _) = settings.app.App.new(settings.app.Start {
+                catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none()
+                set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+            })
+            // A page gets a name: that is a dialog of the main window.
+            let _ = try state.step(.Pages(.AddPage))
+            assert state.pages().task() is .Renaming { .. }
+            let (on_map, in_main, bars) = (Stage.new(), Stage.new(), app.bars.Bars.new(true))
+            let (of_map, of_main) = (Menus.new(), Menus.new())
+            on_map.turn(look, .Left, { mut s => of_map.show_on_map(mut s, Given { app: state, bars, countries: [] }) })
+            in_main.turn(look, .Left, { mut s => of_main.show(mut s, Given { app: state, bars, countries: [] }) })
+            assert in_main.s.is_any_open(.None) && !on_map.s.is_any_open(.None)
+        }
+    }
+}
+test "a shield takes the presses that were meant for what lies below it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, shield) = (Stage.new(), key("shield"))
+            for _ in 0..2 { g.turn(look, .Left, { mut s => s.shield(shield) }) }
+            g.press_at(look, draw.marks.Point { x: 400.0, y: 300.0 }, { mut s => s.shield(shield) })
+            assert g.s.heard(shield) == [Heard.Pressed { key: shield, by_keys: false }]
+        }
+    }
+}
+test "a notice goes after a while, once" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, toast, ended) = (Stage.new(), key("toast"), 0u32)
+            for _ in 0..60 {
+                g.turn(look, .Left, { mut s => s.toast(toast, Toast { icon: .Undo, tone: .TextPrimary, text: "Done" }) })
+                for one in g.s.heard(toast) { if one == Heard.Closed(.Expired) { ended += 1 } }
+            }
+            assert ended == 1
+        }
+    }
+    let half = Countdown { left: 2.4, total: 6.0 }
+    assert half.seconds() == 3 && half.share(true) == 0.5 && half.share(false) == 0.4
+}
+
+/// A menu that shows a picker, or something else in its place.
+priv fn a_choice(mut s: Surfaces, has_picker: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    s.menu(key("choice"), Popover { label: "Countries", anchor: ui.popup.Anchor { rect: MENU } }, draw.marks.Stamp.of(has_picker)) { mut m => if has_picker { let _ = m.picker(key("picker"), Picker.of_countries(200.0, false, .None), some_countries()) } else { m.note("Nothing") } }
+}
+test "a picker takes the only result with Enter, and begins anew when it comes back" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, search) = (Stage.new(), search_key(key("picker")))
+            g.s.open(key("choice"), .None, .None)
+            g.turn(look, .Left, { mut s => a_choice(mut s, true) })
+            assert g.router.has_keys(search)
+            g.turn(look, .Text("reich"), { mut s => a_choice(mut s, true) })
+            assert g.s.heard(key("choice")) == [Heard.Wrote { key: search, text: "reich" }]
+            g.turn(look, down(.Enter), { mut s => a_choice(mut s, true) })
+            assert g.s.heard(key("choice")) == [Heard.Picked { key: key("picker"), what: .Choose("GER") }]
+            g.turn(look, .Left, { mut s => a_choice(mut s, false) })
+            g.turn(look, .Left, { mut s => a_choice(mut s, false) })
+            g.s.keep(key("choice"), key("another build"), 1)
+            g.turn(look, .Left, { mut s => a_choice(mut s, false) })
+            g.turn(look, .Left, { mut s => a_choice(mut s, true) })
+            assert g.s.text_in(key("choice"), search) == .Some("")
+        }
+    }
+}
+
+// The menus of the app itself.
+
+test "a speed is typed as a number of hours, and the one that is played may be rounded" {
+    let (preset, own) = (settings.play.Speed.DEFAULT, settings.play.Speed.custom(2.3456) catch { _ => settings.play.Speed.DEFAULT })
+    assert own_speed_text(preset) == "" && own_speed_text(own) == "2.35"
+    assert typed_speed(" 2.35 ", own) == .Some(own) && typed_speed("2.35", preset) != .Some(own) && typed_speed("fast", preset) is .None
+    assert speed_refused("") is .None && speed_refused("12") is .None && speed_refused("fast") is .Some(_) && speed_refused("0.1") is .Some(_)
+}
+test "an icon keeps the user's name for it, his colour or his picture" {
+    let plain = icon_of(PLAIN_STYLE, .Map)
+    assert plain == DrawnIcon.Glyph { icon: .Map, colour: .None }
+    assert icon_of(settings.look.IconStyle { colour: .None, icon: .Some(.Named("globe")) }, .Map) == DrawnIcon.Glyph { icon: .Globe, colour: .None }
+    assert icon_of(settings.look.IconStyle { colour: .None, icon: .Some(.Named("no such icon")) }, .Map) == plain
+    assert icon_of(settings.look.IconStyle { colour: .None, icon: .Some(.Image("a.png")) }, .Map) is .Image(_)
+    assert icon_offers(PLAIN_STYLE).len() == 3 && icon_label(.ChevronDown) == "Chevron Down" && found_icons("down chevron").contains(draw.icons.Icon.ChevronDown)
+}
+test "a file that can't be opened is one to choose again, unless a newer version wrote it" {
+    assert is_wrong_file(record.file.Refused.NotARecording.text()) && is_wrong_file(record.file.Refused.OlderFormat { format: 5 }.text()) && !is_wrong_file(record.file.Refused.NewerFormat.text())
+    assert Recovery.Locate.label() == "Locate File" && Recovery.Locate.icon() == draw.icons.Icon.Folder && Recovery.TryAgain.icon() == draw.icons.Icon.Refresh
+}
+
+test "a focus request expires even before the first surface" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own) = (Stage.new(), Own {})
+            g.s.focus(key("gone"))
+            g.turn(look, .Left, { mut s => {} })
+            g.dialog(look, mut own, .Left)
+            assert !g.router.has_keys(key("gone"))
+        }
+    }
+}
+
+test "Escape over a notice leaves the dialog open until the notice goes" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, dialog) = (Stage.new(), key("dialog"))
+            g.turn(look, .Left) { mut s =>
+                s.small_dialog(dialog, "Map", draw.marks.Stamp.of(1u64), { mut m => some_controls(mut m, Own {}) })
+                s.toast(key("toast"), Toast { icon: .Undo, tone: .TextPrimary, text: "Done" })
+            }
+            g.turn(look, down(.Escape)) { mut s =>
+                assert !s.heard(dialog).contains(Heard.Closed(.Escape))
+                s.small_dialog(dialog, "Map", draw.marks.Stamp.of(1u64), { mut m => some_controls(mut m, Own {}) })
+            }
+            g.turn(look, down(.Escape), { mut s => {} })
+            assert g.s.heard(dialog).contains(Heard.Closed(.Escape))
+        }
+    }
+}
+
+test "Escape from a list returns to its own trigger in the dialog" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own, select) = (Stage.new(), Own {}, key("select"))
+            g.dialog(look, mut own, .Left)
+            g.dialog_press(look, mut own, key("dialog"), select)
+            g.dialog(look, mut own, down(.Down))
+            assert g.router.has_keys(list_key(select).child(("option", 0u64)))
+            g.dialog(look, mut own, down(.Down))
+            assert g.router.has_keys(list_key(select).child(("option", 1u64)))
+            g.dialog(look, mut own, down(.Escape))
+            assert !g.s.is_open(list_key(select)) && g.s.is_open(key("dialog"))
+            assert own.chosen == 0 && g.router.has_keys(select)
+        }
+    }
+}
+
+test "an icon segment only has the tip its owner gave it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let g = Stage.new()
+            g.turn(look, .Left) { mut s =>
+                s.small_dialog(key("dialog"), "View", draw.marks.Stamp.of(1u64)) { mut m =>
+                    let _ = m.segments(key("switch"), Segments { name: "View", labels: ["List", "Gallery"], chosen: .Some(0), icons: [.Grid, .Grid], tips: ["", "Gallery of widgets"] })
+                    assert m.b.tip_of(key("switch").child(0u64)) is .None
+                    assert m.b.tip_of(key("switch").child(1u64)) is .Some(tip) && tip.text == "Gallery of widgets"
+                }
+            }
+        }
+    }
+}
+
+priv fn show_grip(mut s: Surfaces) needs { draw.text.Measure, sys.maths.C64 } {
+    s.small_dialog(key("dialog"), "Views", draw.marks.Stamp.of(1u64)) { mut m =>
+        let _ = m.grip(key("move"), "Move view", .Open)
+    }
+}
+
+test "a grip starts moving a view only on a drag" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, dialog) = (Stage.new(), key("dialog"))
+            g.turn(look, .Left, { mut s => show_grip(mut s) })
+            let .Some(rect) = g.s.place_of(dialog, key("move")) else { assert false; return }
+            let at = window.input.Point { x: rect.centre().x, y: rect.centre().y }
+            g.turn(look, .Button { at, button: .Primary, pressed: true, mods: window.input.Mods {} }, { mut s => show_grip(mut s) })
+            assert !g.s.heard(dialog).any({ one => one is .Gripped { .. } })
+            g.turn(look, .Moved(window.input.Point { x: at.x, y: at.y + 10.0 }), { mut s => show_grip(mut s) })
+            assert g.s.heard(dialog).any({ one => one is .Gripped { is_over, .. } && !is_over })
+        }
+    }
+}
+
+priv fn show_resting_page(mut s: Surfaces, page: draw.marks.Key, list: draw.marks.Key, item: draw.marks.Key) needs { draw.text.Measure, sys.maths.C64 } {
+    s.page(page, WINDOW, draw.marks.Stamp.of(1u64)) { mut m =>
+        m.scroll(list, 100.0) { mut m =>
+            for n in 0u64..20 {
+                let label = ui.spoken.holder(.Label, "Item $n")
+                if n == 0 {
+                    label.value = .Some("first")
+                    let _ = m.hit(item, Hit { said: label }, ui.flex.fixed(200.0, 24.0), { mut m => {} })
+                } else {
+                    m.text("Row $n", .Body, m.kit.c.overlay_ink)
+                }
+            }
+        }
+    }
+}
+
+test "a resting page keeps its scroll without exposing places, and tell updates spoken text without rebuilding" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, page, list, item) = (Stage.new(), key("page"), key("list"), key("item"))
+            g.turn(look, .Left, { mut s => show_resting_page(mut s, page, list, item) })
+            let builds_before = g.s.all[g.s.find(page) ?? 0].body.builds
+            g.s.scroll_to(page, list, 80.0)
+            g.turn(look, .Left, { mut s => show_resting_page(mut s, page, list, item) })
+            let saved = g.s.scrolled(page, list)
+            assert saved > 0.0
+            // tell updates the spoken value without rebuilding the page.
+            g.s.tell(page, item, .Some("second"))
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("", 800.0, 600.0, 1.0)
+            g.s.say(mut spoken, g.router)
+            let .Some(first) = spoken.finish(g.router.focused) else { assert false; return }
+            assert first.nodes.any({ node => node.label == "Item 0" && node.value == .Some("second") })
+            assert g.s.all[g.s.find(page) ?? 0].body.builds == builds_before
+            // Resting keeps scroll state while hiding places and opacity.
+            g.turn(look, .Left, { mut s => s.rest(page) })
+            assert g.s.rect_of(page) is .None && g.s.place_of(page, item) is .None && g.s.whole_place_of(page, item) is .None && g.s.opacity_of(page) == 0.0
+            // Returning restores the exact scroll position without rebuilding.
+            g.turn(look, .Left, { mut s => show_resting_page(mut s, page, list, item) })
+            assert g.s.scrolled(page, list) == saved && g.s.rect_of(page) == .Some(WINDOW) && g.s.all[g.s.find(page) ?? 0].body.builds == builds_before
+        }
+    }
+}
+
+test "notices and tips draw above a dialog and its previews even when the notice is said first" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, toast, dialog, tip) = (Stage.new(), key("toast"), key("add widgets"), key("tip"))
+            g.turn(look, .Left) { mut s =>
+                s.toast(toast, Toast { icon: .Undo, tone: .TextPrimary, text: "Added" })
+                s.small_dialog(dialog, "Add Widgets", draw.marks.Stamp.of(1u64), { mut m => m.note("Preview") })
+                s.show_tip(tip, MENU, Tip { text: "Widget tip" })
+            }
+            let dialog_at = g.s.find(dialog) ?? { assert false; return }
+            let toast_at = g.s.find(toast) ?? { assert false; return }
+            let tip_at = g.s.find(tip.child("hover tip")) ?? { assert false; return }
+            assert dialog_at < toast_at && toast_at < tip_at
+        }
+    }
+}
+
+priv layer PlainLetters: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        glyph.ShapedText { glyphs: [], width: words.char_count().to_f32() * style.size * 0.5, ascent: style.size, descent: 0.0, truncated: false }
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+
+test "the theme inspector hits a menu above a page and repaints its floating glass" {
+    provide { Ruled, PlainLetters, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty() } {
+        with_look { look =>
+            let (g, page, menu) = (Stage.new(), key("behind page"), key("over menu"))
+            g.s.open(menu, .None, .None)
+            g.turn(look, .Left) { mut s =>
+                s.page(page, WINDOW, draw.marks.Stamp.of(1u64)) { mut m =>
+                    let _ = m.button(key("tiny"), Button { label: "Go", kind: .Primary })
+                }
+                s.context_menu(menu, MENU, "Actions", [Item { label: "Rename" }])
+            }
+            g.s.build(look, g.router, { room, mut out => {} })
+            let .Some(rect) = g.s.rect_of(menu) else { assert false; return }
+            let pt = draw.marks.Point { x: rect.x0 + 2.0, y: rect.y0 + 2.0 }
+            let .Some((surface, hit)) = g.s.ink_at(pt) else { assert false; return }
+            assert surface == menu
+            assert g.s.ink_at_plane(.Over, pt) is .Some((s_over, _)) && s_over == menu
+            assert g.s.ink_at_plane(.Page, pt) is .None || (g.s.ink_at_plane(.Page, pt) is .Some((s_page, _)) && s_page == page)
+            let roles = draw.controls.roles_drawing(look.tokens, hit.mark.inks)
+            assert roles.contains(.GlassOverlay) || roles.contains(.GlassOverlayFlat)
+            let probe_tokens = look.tokens.probing([.GlassOverlay, .GlassOverlayFlat], [])
+            let probe = app.bars.Look { tokens: probe_tokens, cx: widget.core.Cx { tokens: probe_tokens, ..look.cx }, ..look }
+            assert g.s.repaints(menu, hit.mark.key, probe, g.router)
+        }
+    }
+}
+
+/// One turn of so many seconds in which these surfaces are shown.
+priv fn Stage.pass(mut g: Stage, look: app.bars.Look, seconds: f32, show: (mut Surfaces) -> ()) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    g.now += seconds.to_f64()
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    g.s.put_layers(.Over, mut layers)
+    g.router.turn(layers, [], g.now, mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+    g.s.begin(look, WINDOW, g.now, seconds)
+    show(mut g.s)
+    g.s.finish(layers, mut g.router, mut told)
+}
+/// How clearly each of them is seen, and where its places are.
+priv fn seen_in(s: Surfaces) -> (f32, Vec<draw.marks.Key>) {
+    let (least, places): (f32, Vec<draw.marks.Key>) = (1.0, [])
+    for h in s.all {
+        if !h.is_said || h.is_inner { continue }
+        least = least.min(h.opacity)
+        for place in h.layer.places { places.push(place.key) }
+    }
+    (least, places)
+}
+test "what a hand opens is whole and can be read in the very next picture, whatever still moves" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { quiet =>
+            let look = app.bars.Look { is_reduced: false, ..quiet }
+            let menu = key("list")
+            for kind in 0..3 {
+                let g = Stage.new()
+                // Nothing was touched for a while: the time of the rest belongs to no motion.
+                g.pass(look, 3.0, { mut s => {} })
+                if kind == 0 { g.s.open(menu, .None, .None) }
+                g.pass(look, 0.01, { mut s => a_kind(mut s, kind) })
+                let (first, places) = seen_in(g.s)
+                let moves = g.s.is_moving()
+                for _ in 0..30 { g.pass(look, 0.01, { mut s => a_kind(mut s, kind) }) }
+                let (last, later) = seen_in(g.s)
+                assert first >= draw.style.SEEN_FROM && moves
+                assert last == 1.0 && !g.s.is_moving()
+                assert !places.is_empty() && places == later
+            }
+        }
+    }
+}
+/// A menu, a dialog, a panel.
+priv fn a_kind(mut s: Surfaces, kind: u64) needs { draw.text.Measure, sys.maths.C64 } {
+    let own = Own {}
+    match kind {
+        0 => s.context_menu(key("list"), MENU, "Actions", [Item { label: "Rename" }, Item { label: "Delete" }])
+        1 => s.small_dialog(key("dialog"), "Map", draw.marks.Stamp.of(1u32), { mut m => some_controls(mut m, own) })
+        _ => s.confirm(key("question"), MENU, .None, Confirm { title: "Delete it?", action: "Delete" })
+    }
+}
+priv fn show_map_walk(mut s: Surfaces) needs { draw.text.Measure, sys.maths.C64 } {
+    s.menu(key("map_settings"), Popover { label: "Map Settings", anchor: ui.popup.Anchor { rect: MENU } }, draw.marks.Stamp.of(1u32)) { mut m =>
+        m.walk({ mut m =>
+            let _ = m.switch(key("fog"), .On, "Fog Of War", .Open)
+            let _ = m.switch(key("day_night"), .On, "Day/Night Cycle", .Open)
+            let _ = m.item(key("all"), Item { label: "All Map Settings", keeps_room: false })
+            m.wants_keys(key("fog"))
+        })
+    }
+}
+
+test "switches inside a menu walk move with Down and Up" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, menu, first, second, all) = (Stage.new(), key("map_settings"), key("fog"), key("day_night"), key("all"))
+            g.s.open(menu, .None, .None)
+            g.turn(look, .Left, { mut s => show_map_walk(mut s) })
+            assert g.router.has_keys(first)
+            g.turn(look, down(.Down), { mut s => show_map_walk(mut s) })
+            assert g.router.has_keys(second)
+            g.turn(look, down(.Down), { mut s => show_map_walk(mut s) })
+            assert g.router.has_keys(all)
+            g.turn(look, down(.Up), { mut s => show_map_walk(mut s) })
+            assert g.router.has_keys(second)
+        }
+    }
+}
+
+priv fn Stage.ask_dialog(mut g: Stage, mut spoken: ui.spoken.Page, look: app.bars.Look, mut own: Own, ask: Option<(draw.marks.Key, window.access.Action)>, move event: window.input.Event) -> Option<window.access.Tree> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let (layers, told): (Vec<ui.route.Layer>, Vec<ui.route.Told>) = ([], [])
+    g.now += 0.1
+    g.s.put_layers(.Over, mut layers)
+    if ask is .Some((control, action)) {
+        let .Some(id) = spoken.node_of(control) else { assert false; return .None }
+        assert g.router.asked(layers, control, action, mut told, spoken.expanded(id))
+    } else {
+        g.router.turn(layers, [move event], g.now, mut told)
+    }
+    g.s.hear(told, layers, mut g.router, g.now)
+    for one in g.s.heard(key("dialog")) {
+        if one is .Chose { at, .. } { own.chosen = at }
+    }
+    g.s.begin(look, WINDOW, g.now, 1.0)
+    g.s.small_dialog(key("dialog"), "Map", draw.marks.Stamp.of((own.name.clone(), own.number, own.chosen)), { mut m => some_controls(mut m, own) })
+    g.s.finish(layers, mut g.router, mut told)
+    spoken.begin("BattlePlan", WINDOW.width(), WINDOW.height(), 1.0)
+    g.s.say(mut spoken, g.router)
+    spoken.finish(g.router.focused)
+}
+test "a select combo tells its open state and obeys Expand and Collapse in both states" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, own, spoken, select) = (Stage.new(), Own {}, ui.spoken.Page.new(), key("select"))
+            let _ = g.ask_dialog(mut spoken, look, mut own, .None, .Left)
+            let .Some(id) = spoken.node_of(select) else { assert false; return }
+            assert spoken.expanded(id) == .Some(false) && !g.s.is_open(list_key(select))
+            let _ = g.ask_dialog(mut spoken, look, mut own, .Some((select, .Collapse)), .Left)
+            assert spoken.expanded(id) == .Some(false) && !g.s.is_open(list_key(select))
+            assert g.ask_dialog(mut spoken, look, mut own, .Some((select, .Expand)), .Left).is_some()
+            let .Some(id_open) = spoken.node_of(select) else { assert false; return }
+            assert spoken.expanded(id_open) == .Some(true) && g.s.is_open(list_key(select))
+            let _ = g.ask_dialog(mut spoken, look, mut own, .Some((select, .Expand)), .Left)
+            assert spoken.expanded(id_open) == .Some(true) && g.s.is_open(list_key(select))
+            assert g.ask_dialog(mut spoken, look, mut own, .Some((select, .Collapse)), .Left).is_some()
+            let .Some(id_closed) = spoken.node_of(select) else { assert false; return }
+            assert spoken.expanded(id_closed) == .Some(false) && !g.s.is_open(list_key(select))
+            // Re-open then close with Escape: spoken state returns to collapsed.
+            let _ = g.ask_dialog(mut spoken, look, mut own, .Some((select, .Expand)), .Left)
+            assert g.s.is_open(list_key(select))
+            let _ = g.ask_dialog(mut spoken, look, mut own, .None, down(.Escape))
+            let .Some(id_after_esc) = spoken.node_of(select) else { assert false; return }
+            assert spoken.expanded(id_after_esc) == .Some(false) && !g.s.is_open(list_key(select))
+        }
+    }
+}
+
+priv fn show_l026_page(mut s: Surfaces, page: draw.marks.Key, small: draw.marks.Rect, nested_btn: draw.marks.Key) needs { draw.text.Measure, sys.maths.C64 } {
+    s.page(page, small, draw.marks.Stamp.of(1u64)) { mut m =>
+        m.scroll(key("page scroll"), small.height()) { mut m =>
+            for i in 0u64..7 {
+                let rk = key("row $i")
+                let sk = key("sw $i")
+                m.setting_row(rk, Row { label: "Option $i", sub: .Some("A long explanation for option $i that wraps across multiple lines below the switch control") }, { mut m =>
+                    let _ = m.switch(sk, .Off, "Option $i", .Open)
+                })
+            }
+            m.setting_row(key("field row"), Row { label: "Export Label", sub: .Some("A wrapped subtitle below a text field that must also scroll fully into view on Tab") }, { mut m =>
+                let _ = m.field(key("field slot"), Field { name: "Export Label", saved: "demo" })
+            })
+            m.scroll(key("inner list"), 100.0) { mut m =>
+                for i in 0u64..8 {
+                    let bk = if i == 7 { nested_btn } else { key("inner $i") }
+                    let _ = m.button(bk, Button { label: "Inner $i", kind: .Primary })
+                }
+            }
+        }
+    }
+}
+
+test "L026: focusing a setting row or nested list row below the viewport reveals the whole row across nested scrollers" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, page) = (Stage.new(), key("tall settings"))
+            let small = draw.marks.Rect.of(0.0, 0.0, 320.0, 180.0)
+            let last_row = key("row 6")
+            let last_switch = key("sw 6")
+            let field_row = key("field row")
+            let field_slot = key("field slot")
+            let nested_btn = key("nested last")
+            let layers: Vec<ui.route.Layer> = []
+            let told: Vec<ui.route.Told> = []
+            g.now += 0.1
+            g.s.begin(look, small, g.now, 1.0)
+            show_l026_page(mut g.s, page, small, nested_btn)
+            g.s.finish(layers, mut g.router, mut told)
+            // Focus the switch inside the last setting_row via keyboard: the entire enclosing setting_row (including its subtitle) must scroll into sight.
+            layers.clear()
+            told.clear()
+            g.s.put_layers(.Page, mut layers)
+            g.router.is_led_by_keys = true
+            assert g.router.asked(layers, last_switch, .Focus, mut told)
+            g.s.hear(told, layers, mut g.router, g.now)
+            g.now += 0.1
+            g.s.begin(look, small, g.now, 1.0)
+            show_l026_page(mut g.s, page, small, nested_btn)
+            g.s.finish(layers, mut g.router, mut told)
+            let .Some(whole_row) = g.s.whole_place_of(page, last_row) else { assert false; return }
+            assert whole_row.y0 >= small.y0 - 0.5 && whole_row.y1 <= small.y1 + 0.5
+            // Focus a text field slot inside a setting_row: Menu.piece must also carry reveal so the whole row scrolls into sight.
+            layers.clear()
+            told.clear()
+            g.s.put_layers(.Page, mut layers)
+            g.router.is_led_by_keys = true
+            assert g.router.asked(layers, field_slot, .Focus, mut told)
+            g.s.hear(told, layers, mut g.router, g.now)
+            g.now += 0.1
+            g.s.begin(look, small, g.now, 1.0)
+            show_l026_page(mut g.s, page, small, nested_btn)
+            g.s.finish(layers, mut g.router, mut told)
+            let .Some(whole_field_row) = g.s.whole_place_of(page, field_row) else { assert false; return }
+            assert whole_field_row.y0 >= small.y0 - 0.5 && whole_field_row.y1 <= small.y1 + 0.5
+            // Focus the last button inside the nested scroll list: both inner list and outer page scroller must reveal it into the window.
+            layers.clear()
+            told.clear()
+            g.s.put_layers(.Page, mut layers)
+            g.router.is_led_by_keys = true
+            assert g.router.asked(layers, nested_btn, .Focus, mut told)
+            g.s.hear(told, layers, mut g.router, g.now)
+            g.now += 0.1
+            g.s.begin(look, small, g.now, 1.0)
+            show_l026_page(mut g.s, page, small, nested_btn)
+            g.s.finish(layers, mut g.router, mut told)
+            let .Some(nested_at) = g.s.whole_place_of(page, nested_btn) else { assert false; return }
+            assert nested_at.y0 >= small.y0 - 0.5 && nested_at.y1 <= small.y1 + 0.5
+        }
+    }
+}
+
+priv fn mark_unfocused_field(look: app.bars.Look) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let (g, own) = (Stage.new(), Own { name: "C:/Steam/hoi4" })
+    g.dialog(look, mut own, .Left)
+    // Focus is not on the text field yet.
+    let field_key = key("name")
+    let other_key = key("number")
+    assert !g.s.is_typing(g.router)
+    let spoken = ui.spoken.Page.new()
+    spoken.begin("", 800.0, 600.0, 1.0)
+    g.s.say(mut spoken, g.router)
+    let .Some(before) = spoken.finish(g.router.focused) else { assert false; return }
+    let .Some(at) = before.nodes.find_index({ node => node.role is .TextInput && node.label == "Name" }) else { assert false; return }
+    let .Some(run) = before.nodes.find_index({ node => node.role is .TextRun && node.value == .Some("C:/Steam/hoi4") }) else { assert false; return }
+    assert before.nodes[at].text_selection is .None
+    // An unrelated pending focus is not stolen by take_focus_for(field_key).
+    g.s.focus(other_key)
+    assert !g.s.take_focus_for(field_key)
+    // Selecting [1..5] on the unfocused field records focus for field_key; applying it immediately preserves selection and replaces on typing.
+    let asked = window.access.TextSelection {
+        anchor: window.access.TextPosition { node: before.nodes[run].id, character_index: 1 }
+        focus: window.access.TextPosition { node: before.nodes[run].id, character_index: 5 }
+    }
+    assert g.s.mark_in(field_key, asked)
+    assert g.s.take_focus_for(field_key) && !g.s.take_focus_for(field_key)
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    g.s.put_layers(.Over, mut layers)
+    g.router.focus(layers, .Some(field_key), mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+    assert g.s.is_typing(g.router)
+    spoken.begin("", 800.0, 600.0, 1.0)
+    g.s.say(mut spoken, g.router)
+    let .Some(after) = spoken.finish(g.router.focused) else { assert false; return }
+    assert after.nodes.any({ node => node.role is .TextInput && node.label == "Name" && node.text_selection == .Some(asked) })
+    g.dialog(look, mut own, .Text("Y"))
+    assert g.s.text_in(key("dialog"), field_key) == .Some("CYeam/hoi4")
+}
+
+test "E274: Surfaces.mark_in on an unfocused field exposes take_focus_for without stealing unrelated focus and preserves selection" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } { with_look { look => mark_unfocused_field(look) } }
+}
+
+test "floating surfaces cover points on the page below them before finish, while pages and tips do not" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, page, panel, tip, dialog) = (Stage.new(), key("behind"), key("create theme"), key("tip"), key("modal"))
+            let inside = draw.marks.Point { x: 160.0, y: 150.0 }
+            let outside = draw.marks.Point { x: 20.0, y: 20.0 }
+            let (mid_inside, mid_outside, mid_tip): (bool, bool, bool) = (false, true, true)
+            g.turn(look, .Left) { mut s =>
+                s.page(page, WINDOW, draw.marks.Stamp.of(1u64), { mut m => m.note("Behind") })
+                s.panel(panel, Panel { label: "Create Theme", at: draw.marks.Point { x: 100.0, y: 100.0 }, width: 240.0, height: .Some(180.0) }, draw.marks.Stamp.of(2u64), { mut m => m.note("Theme") })
+                s.show_tip(tip, draw.marks.Rect.from_size(400.0, 100.0, 80.0, 24.0), Tip { text: "Header tip" })
+                mid_inside = s.covers(inside)
+                mid_outside = s.covers(outside)
+                mid_tip = if s.rect_of(tip.child("hover tip")) is .Some(r) { s.covers(draw.marks.Point { x: r.x0 + 4.0, y: r.y0 + 4.0 }) } else { false }
+            }
+            assert mid_inside && !mid_outside && !mid_tip
+            assert g.s.covers(inside) && !g.s.covers(outside)
+            // An open modal dialog covers the whole window, including points outside its box.
+            let dialog_outside = false
+            g.turn(look, .Left) { mut s =>
+                s.small_dialog(dialog, "Settings", draw.marks.Stamp.of(3u64), { mut m => m.note("Body") })
+                dialog_outside = s.covers(outside)
+            }
+            assert dialog_outside
+        }
+    }
+}

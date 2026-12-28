@@ -1,0 +1,217 @@
+/// The tasks of a run, and what they share: the same for a window, a hidden session and a script. Every one returns by itself once it was told to stop.
+namespace app.start
+
+/// What all tasks of a run are lent. Made before the first of them, taken apart after the last.
+///
+/// `cards`, `folders`, `installed`: the orders of the card's task, of the folder's watch and of the installed game. `bell`: for whoever can only ring. `ends`: ends what the installed game's task
+/// is at. `lines`, `players`: both ends of the map's sound, until the app and the task that plays have taken theirs.
+struct Running {
+    inbox: app.turn.Inbox
+    beside: app.turn.Beside
+    simulator: app.simulator.host.Host
+    closing: app.turn.Closing
+    installed: std.sync.Channel<app.turn.InstalledWork>
+    cards: std.sync.Channel<app.turn.CardOrder>
+    folders: std.sync.Channel<app.turn.WatchOrder>
+    bell: std.sync.Channel<bool>
+    ends: content.layers.Stop
+    faults: app.agent.script.Faults
+    tasks: Awaited
+    store: shade.Store
+    artwork: shade.Artwork
+    /// Somebody lays a word into it when the window has gone: from then on what is still saved is shown in a window of its own.
+    leaves: std.sync.Channel<bool>
+    /// `true` when the desktop hid the window at the closing click, `false` if the user later chose to stay.
+    vanished: std.sync.Channel<bool>
+    /// What went wrong at the end of the window's app, once all is saved; closed when its task has ended. `is_drawn_out`: that it has.
+    saved: std.sync.Channel<Vec<str>>
+    is_drawn_out: std.sync.Atomic<bool>
+    /// Somebody ends the process without its tasks (`end_here`).
+    is_cut_off: std.sync.Atomic<bool>
+    places: app.base.Places
+    design: draw.style.Design
+    lines: std.sync.Channel<media.sound.Line>
+    players: std.sync.Channel<media.sound.Player>
+}
+
+/// `library`: the folder with the compiler of shaders, that of the program. What it compiled is kept in the data folder.
+fn Running.new(library: str, places: app.base.Places, sound: media.sound.How) -> Running needs { sys.maths.C64, std.sys.Env } {
+    let (lines, players) = (std.sync.Channel.unbounded<media.sound.Line>(), std.sync.Channel.unbounded<media.sound.Player>())
+    let (line, player) = media.sound.open(sound)
+    match move lines.send(move line) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    match move players.send(move player) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    Running {
+        inbox: app.turn.Inbox.marked(std.sys.Env.var(sys.marks.MARKS) is .Some(_)), beside: app.turn.Beside.new(), simulator: app.simulator.host.Host.new(), closing: app.turn.Closing.new(), installed: std.sync.Channel.unbounded<app.turn.InstalledWork>(), cards: std.sync.Channel.unbounded<app.turn.CardOrder>()
+        folders: std.sync.Channel.unbounded<app.turn.WatchOrder>(), bell: std.sync.Channel.unbounded<bool>(), ends: content.layers.Stop.new(), faults: app.agent.script.Faults.none(), tasks: Awaited.new()
+        store: shade.Store.open(shade.compiler_path(library), .Some(game.text.join_path(places.data, "shaders"))), artwork: shade.Artwork.open(.None), leaves: std.sync.Channel.unbounded<bool>(), vanished: std.sync.Channel.unbounded<bool>(), saved: std.sync.Channel.unbounded<Vec<str>>(), is_drawn_out: std.sync.Atomic.new(false), is_cut_off: std.sync.Atomic.new(false), places: places.clone(), design: draw.style.Design.built_in()
+        lines, players,
+    }
+}
+/// After all tasks have returned.
+fn Running.close(move own: Running) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Running { inbox, beside, simulator, closing, installed, cards, folders, bell, store, artwork, leaves, vanished, saved, lines, players, .. } = move own
+    beside.close()
+    simulator.close()
+    closing.close()
+    inbox.close()
+    installed.release()
+    cards.release()
+    folders.release()
+    bell.release()
+    leaves.release()
+    vanished.release()
+    saved.release()
+    lines.close_drain { move one => one.close() }
+    players.close_drain { move one => one.close() }
+    artwork.rest(store)
+    artwork.close()
+    store.close()
+}
+
+/// What the jobs are lent.
+fn Running.given(own: Running, cleanup: Option<view sys.process.Folders>) -> app.turn.WorkGiven from { own, cleanup } {
+    app.turn.WorkGiven { places: own.places, exit: own.closing.exit(), faults: own.faults, design: own.design, shades: own.shades(), simulator: own.simulator, cleanup }
+}
+fn Running.shades(own: Running) -> app.turn.Shades from { own } { app.turn.Shades { store: own.store, artwork: own.artwork } }
+/// What a run begins with, beside its folders: `size` and `scale` until the window has said its own.
+struct Begins { args: Args, aside: settings.choices.Folders, size: window.Size, scale: f32, made: update.Made, prepared: Prepared }
+/// Whether something that the user has set is still on its way to the disk. A save that waits until another program lets go of the file has no receipt yet, so the jobs are asked as well.
+fn Running.is_saving(own: Running) -> bool { own.beside.running().1 != 0 || own.closing.exit().held() is .Some(_) }
+/// Tells every task that nothing more comes. None is waited for here.
+fn Running.stop(own: Running) {
+    own.ends.request()
+    let _ = own.installed.send(.Stop)
+    let _ = own.cards.send(.Over)
+    let _ = own.folders.send(.Over)
+    own.beside.shut()
+    own.closing.stop()
+    own.bell.close()
+    own.inbox.marks.stop()
+    own.leaves.close()
+    own.vanished.close()
+    // An app that never began has not taken it, and the player only comes back when its line is closed.
+    while move own.lines.try_recv() is .Ok(line) { line.close() }
+}
+
+/// What is heard of the map. `is_silent`: nobody listens to a hidden session or a script, but what would sound is worked out.
+fn sound_of(is_silent: bool) -> media.sound.How needs { std.sys.Env } { media.sound.How { silent: is_silent, log: std.sys.Env.var("BATTLEPLAN_VIEWER_AUDIO_LOG"), driver: window.sound.Driver.named(std.sys.Env.var("SDL_AUDIO_DRIVER")) } }
+/// Mixes and plays what the app tells, until the app has closed its end. A task of its own; no driver holds it up for longer than a second and a half.
+fn play_sound(own: Running) needs { window.sound.Native, sys.threads.Native, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    if move own.players.try_recv() is .Ok(player) {
+        media.sound.play(player)
+        player.close()
+    }
+}
+priv fn give_sound(mut to: app.turn.App, own: Running) { if move own.lines.try_recv() is .Ok(line) { to.take_sound(move line) } }
+
+/// The app without a window, for hidden sessions and scripts: the same tasks, the same turns. `serves`: the desk whose commands it takes turns for; between two of them time stands still.
+/// Returns when `is_over` says so or the app has closed; answers what went wrong at the end.
+///
+///     // app.agent.Hosted, forked beside `hosted.listen()`
+///     let wrong = run_hidden(running, begins, hosted.desk(), door, is_over)
+///     return hosted.end(if wrong.is_empty() { 0 } else { 1 })
+fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>) -> Vec<str> needs { Program } {
+    let has_recording = begins.args.recording.is_some()
+    match move (try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)) {
+        .Ok(ready) => serve_until_over(move ready, own, serves, door, is_over, has_recording)
+        .Err(refused) => [refused.why.clone()]
+    }
+}
+priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>, has_recording: bool) -> Vec<str> needs { Program } {
+    provide { app.turn.Hidden(own.beside, own.installed, own.closing, own.cards, own.folders), app.simulator.host.Through(own.simulator) } {
+        let app_own = app.turn.App.open(move ready, false)
+        give_sound(mut app_own, own)
+        while (!app_own.has_card() || (has_recording && app_own.is_opening())) && !app_own.has_left() && !is_over.load(std.sync.Ordering.Acquire) {
+            let _ = app_own.take_in(own.inbox, app.turn.MapStill.none())
+            if (!app_own.has_card() || (has_recording && app_own.is_opening())) && !app_own.has_left() { let _ = own.inbox.wait(.Some(0.01)) }
+        }
+        let around = app.turn.Around { inbox: own.inbox, desk: serves, door, closing: own.closing, is_over: .Some(is_over) }
+        app_own.run_with_maps(around, own.shades())
+        end_with(move app_own, own)
+    }
+}
+/// The task that draws in a window: turns until the app exits, then `App.finish`. Forked before there is a desktop: what the app begins with takes as long to read as the desktop to start, and
+/// neither needs the other. `bell`: where the desktop's comes as soon as it is there; closed when it can't be had, and whoever opened it says why. The desktop is let go of at the very end.
+fn run_window(own: Running, begins: Begins, asks: std.sync.Channel<window.Ask>, bell: std.sync.Channel<window.Bell>, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
+    go_first()
+    let read = try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)
+    app.base.reached("documents read")
+    let came: Option<window.Bell> = (try bell.recv()).ok()
+    let .Some(rings) = came else {
+        if move read is .Ok(ready) { ready.close() }
+        own.saved.close()
+        return []
+    }
+    let wrong: Vec<str> = match move read {
+        .Ok(ready) => turn_until_left(move ready, own, asks, rings, door, desk, script_desk)
+        .Err(refused) => [refused.why.clone()]
+    }
+    own.is_drawn_out.store(true, std.sync.Ordering.Release)
+    own.saved.close()
+    rings.ask(asks, .Leave)
+    wrong
+}
+/// All turns of the window, from the first to the end of the app.
+priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync.Channel<window.Ask>, rings: window.Bell, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
+    provide { app.turn.InWindow(own.beside, own.installed, own.closing, own.cards, own.folders, asks, rings), app.simulator.host.Through(own.simulator) } {
+        // Made while the window opens. Then the card is ordered for it, which nobody waits for: until it comes the processor paints.
+        let app_own = app.turn.App.open(move ready, true)
+        app.base.reached("app")
+        let early = app.turn.first_window(own.inbox, own.cards)
+        app.base.reached("window")
+        give_sound(mut app_own, own)
+        app_own.hear_early(early)
+        let around = app.turn.Around { inbox: own.inbox, desk, script_desk, door, closing: own.closing, leaves: .Some(own.leaves), vanished: .Some(own.vanished), saved: .Some(own.saved) }
+        app_own.run_with_maps(around, own.shades())
+        // An app that ended before its first turn.
+        app_own.go_away(around)
+        end_with(move app_own, own)
+    }
+}
+/// Whether one of its tasks is left when `patience` is over.
+fn Running.hangs(own: Running, patience: Patience) -> bool needs { std.sys.Clock, std.tasks.Tasks } { own.tasks.hang(patience, { => own.is_saving() }) }
+/// Ends the program when the window has gone, `App.finish` has saved everything or given up on it, and the task that drew still waits for others: for the game's files or a map that are being read,
+/// or for a driver. That took up to ten seconds, in which nobody could open another version of the file or update the app, and nothing of it is of use to anybody. A task of its own; returns when
+/// the app has ended by itself.
+fn end_in_time(own: Running, listener: Option<SessionWindow>) needs { Ending, std.sys.Clock, update.session.Native } {
+    let said = try own.saved.recv()
+    scope {
+        let lets = fork { let_session_end(own, listener) }
+        if said is .Ok(wrong) { cut_off(own, wrong) }
+        lets.join_ok()
+    }
+}
+/// Windows holds the end of the session, and with it the desktop's thread, until this says that all is written. Before anything waits for the desktop, which would wait for this. A save or an
+/// update that hangs holds it for five seconds.
+priv fn let_session_end(own: Running, listener: Option<SessionWindow>) needs { std.sys.Clock, std.tasks.Tasks, update.session.Native } {
+    let .Some(watch) = listener else { return }
+    if is_written_within(INSTALLS_WITHIN, { => own.is_saving() }) && own.closing.is_committed() { let _ = own.closing.exit().seal([]) }
+    watch.done.set()
+}
+/// Whether nothing is on its way to the disk any more, at last after so many nanoseconds.
+fn is_written_within(within: u64, is_saving: () -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } { !(Patience { reads: within, saves: within }).is_outlasted({ => !is_saving() }, { => false }) }
+priv fn cut_off(own: Running, wrong: Vec<str>) needs { Ending, std.sys.Clock } {
+    if !(Patience {}).is_outlasted({ => own.is_drawn_out.load(std.sync.Ordering.Acquire) }, { => own.is_saving() }) { return }
+    until_installed(own.closing.exit())
+    end_here(own, wrong, false)
+}
+/// Once the window has gone: only saves go on, and a small window says so if that takes longer than a moment. A task of its own, which returns when all is saved.
+fn show_saving(own: Running, title: str) needs { update.saving.System, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    if (try own.leaves.recv()) is .Err(_) { return }
+    own.ends.request()
+    own.beside.stop_reads()
+    provide { app.turn.Saving(own.closing.link()) } { update.saving.wait_until_empty(title, []) }
+}
+/// Holds new reads the instant the desktop hides the window at a close click, and resumes them if the window comes back and the user stays.
+fn follow_vanish(own: Running) {
+    loop {
+        let .Ok(gone) = try own.vanished.recv() else { return }
+        if gone { own.beside.only_save() } else { own.beside.resume() }
+    }
+}
+/// What the user has set is written, then everything of the app is let go of.
+priv fn end_with(move own: app.turn.App, running: Running) -> Vec<str> needs { app.turn.Drawing } {
+    let wrong = own.gone_wrong() ?? own.finish(running.inbox, settings.app.FINISH_SECONDS)
+    own.close()
+    wrong
+}

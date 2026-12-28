@@ -1,0 +1,69 @@
+namespace campaign.open
+
+test "whoever has the weight of a campaign answers what the campaign would, and gives all of it back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let second = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        let Campaign { recording, pages, .. } = move second
+        pages.close()
+        let companion = opened.companion(Hand { recording: move recording })?
+        defer companion.close()
+        assert companion.is_companion_of(opened)
+        let datasets: [facts.all.Dataset; 3] = [.ProductionLines, .Factories, .PoliticalPower]
+        let asks: Vec<WidgetAsk> = [WidgetAsk { key: at + 1, time: .Follow, questions: facts.all.Questions.of([datasets[at]]) } for at in 0u64..3]
+        let (own, along) = (Board.nothing(), Board.nothing())
+        own.ask(asks)
+        along.ask(asks)
+        for (round, hour) in [(0u64, 5_000i32), (1, 5_300), (2, 5_900)] {
+            // Something comes between two journeys: findings, names, other files of the game.
+            if round == 0 { opened.prepare(datasets)? }
+            if round == 1 { opened.name_anew(); opened.prepare([.ClockChanges])? }
+            if round == 2 { opened.renew(); opened.prepare(datasets)? }
+            let (entries, moves) = (opened.entries.len(), opened.moves)
+            assert opened.turn(0, PageHour { hour }, mut own) == .Answered && own.waiting().is_empty()
+            let ready: Vec<Readiness> = [opened.readiness(dataset) for dataset in facts.all.every_dataset()]
+            assert opened.has_orders(0, true) == (round > 0)
+            opened.go_along(mut companion)
+            // Whatever can be asked of the one can be asked of the other.
+            assert [companion.readiness(dataset) for dataset in facts.all.every_dataset()] == ready
+            // What is away is not there twice.
+            assert opened.places.is_empty() && companion.state == opened.state && companion.is_ready(.Factories)
+            assert companion.turn(0, PageHour { hour }, mut along) == .Answered && along.waiting().is_empty()
+            opened.come_back(mut companion)
+            assert opened.entries.len() == entries && opened.moves == moves && opened.is_ready(.Factories) && companion.places.is_empty()
+            for at in 0..own.given.of.len() { assert own.given.of[at].answer.shows_the_same(along.given.of[at].answer) }
+            assert opened.turn(0, PageHour { hour }, mut own) == .Rested
+        }
+    }
+}
+
+test "a companion that is given up leaves no shelf of pages behind" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let during = record.file.Recording.open_until("r", opened.recording.container.revision(), mut unpacker)?
+        defer during.close()
+        let behind = record.file.Recording.open_until("r", opened.recording.container.revision(), mut unpacker)?
+        defer behind.close()
+        let second = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        let Campaign { recording, pages, .. } = move second
+        pages.close()
+        let companion = opened.companion(Hand { recording: move recording })?
+        let link = companion.pages.link
+        // Whoever opens the same state finds the pages there for as long as somebody plays, and not behind it.
+        during.take_epochs(link)
+        let left = companion.into_hand()
+        behind.take_epochs(link)
+        left.close()
+        assert during.is_holding_epochs() && !behind.is_holding_epochs()
+    }
+}

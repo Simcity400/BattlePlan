@@ -1,0 +1,265 @@
+/// What the recorder asks of us while we record. Each question is a file `TOKEN.request` in `history-requests` of the session's folder: `TOKEN close CAMPAIGN LOAD` when the game has left a
+/// campaign, so that its last hours can be saved at once; `TOKEN lend CAMPAIGN` and `TOKEN release CAMPAIGN` when it wants the campaign's file for itself. Our answer is `TOKEN.ack`, with
+/// `TOKEN ok` or `TOKEN refused WHY` in it. What was lent the recorder gives back with `TOKEN.return`, and we say with `TOKEN.returned` that we hold it again.
+///
+/// A thread of its own looks for them ten times a second, and every 20 ms while the spool still works on one (`native/dll.c`), so a slow disk under this folder delays no status and no detach. It never waits for the spool: whoever
+/// has no answer yet is asked again in the next turn. What the answer rests on is `collector.spool.ask`.
+///
+/// **What a lost file or a refused disk leaves behind.** A question that has its answer moves to `history-completed` with all its files, the request itself last, so one that was
+/// moved only in part is finished the next time and never asked again. An answer that couldn't be written is kept and written later, and nobody is asked twice for it. When something can't be done now,
+/// like holding a file that another program has open, `TOKEN.waiting` says why, and we try again after 0.1 s at first and 30 s at most. A trap of ours counts as such a failure of the question at which it came: all others are
+/// answered as before, and so is that one if it goes well the next time, for the spool knows a question by its token and does nothing twice.
+namespace collector.runtime
+
+priv const QUESTIONS: str = "history-requests"
+priv const ANSWERED: str = "history-completed"
+/// All that can lie there of one question, in the order in which it is moved.
+priv const ENDINGS: [str; 10] = ["ack", "returned", "return", "waiting", "ack.tmp", "returned.tmp", "return.tmp", "waiting.tmp", "request.tmp", "request"]
+priv const POLL_NS: u64 = 100_000_000
+priv const LONGEST_PAUSE_NS: u64 = 30_000_000_000
+
+/// Whether an answer is on its way, so that the next look is worth it soon.
+@derive(Copy, Eq)
+pub enum Looked { Settled, Waits }
+
+/// A question whose files still lie there.
+priv struct Question {
+    token: str
+    /// What `TOKEN.ack` gets.
+    reply: Option<str> = .None
+    /// Not before this moment, after so many failures in a row.
+    next: u64 = 0
+    failures: u32 = 0
+}
+
+/// Everything between two looks.
+struct Requests {
+    refreshes: Refreshes
+    questions: Vec<Question>
+    /// The campaigns that are lent, or about to be, each with the token of whoever has it: one at a time, or the second return would take back what the first still has.
+    loans: Vec<(str, str)>
+    /// Why no wish for a refresh could be taken, as `progress` has it.
+    told: str
+    /// These took the place of others that a trap had spoilt, so what is lent has to be learnt from the answers that lie there.
+    is_anew: bool = false
+    /// No look before this moment, after so many in a row that trapped at no question.
+    next: u64 = 0
+    failures: u32 = 0
+}
+fn Requests.none() -> Requests { Requests { refreshes: Refreshes.none(), questions: [], loans: [], told: "" } }
+
+/// The question at which somebody works, none while he looks around, and how often in a row that had failed before. It lies apart, so that it is still there when a trap has spoilt all the rest.
+priv struct Attempt { token: str = "", failures: u32 = 0 }
+priv const ATTEMPT: collector.slots.Root<Attempt> = collector.slots.Root.at(.CollectorAttempt)
+priv const TRAPPED: str = "the collector failed at this question and will try again"
+/// What goes on behind a trap at `now`.
+fn Requests.behind(attempt: Attempt, now: u64) -> Requests {
+    let requests = Requests.none()
+    requests.is_anew = true
+    let failures = attempt.failures.saturating_add(1)
+    let next = now + pause_after(failures)
+    if attempt.token == "" {
+        requests.next = next
+        requests.failures = failures
+    } else { requests.questions.push(Question { token: attempt.token.clone(), next, failures }) }
+    requests
+}
+priv const REQUESTS: collector.slots.Root<Requests> = collector.slots.Root.at(.CollectorRequests)
+
+/// Answers what the recorder has asked, as far as that is possible now. On its own thread, from the moment at which hooks stand to the end of the recording. Behind a trap it is called again, unless that has spoilt the hours that wait. `detached`, which C writes at the end, answers whatever is left.
+pub fn look_for_requests() -> Looked needs { std.sys.Fs, std.sys.Clock, collector.slots.Native, collector.core.Core, collector.core.Rehearsal } {
+    if collector.spool.is_wanted() { collector.core.wake_spool() }
+    let .Some(session) = collector.core.session_folder() else { return .Settled }
+    if REQUESTS.is_lost() { begin_again(session) }
+    if look(session) is .Some(looked) { return looked }
+    let _ = ATTEMPT.open(Attempt {})
+    let _ = REQUESTS.open(Requests.none())
+    look(session) ?? .Settled
+}
+priv fn begin_again(session: str) needs { std.sys.Fs, std.sys.Clock, collector.slots.Native } {
+    let attempt = ATTEMPT.with { mut attempt => attempt.clone() } ?? Attempt {}
+    REQUESTS.close()
+    let _ = REQUESTS.open(Requests.behind(attempt, std.sys.Clock.now()))
+    if attempt.token != "" { let _ = try put(file_of(session, attempt.token, "waiting"), TRAPPED) }
+}
+priv fn begin(token: str, failures: u32) needs { collector.slots.Native, collector.core.Rehearsal } {
+    let now = Attempt { token: token.clone(), failures }
+    let _ = ATTEMPT.with { mut attempt => attempt = now.clone() }
+    if token != "" { collector.core.rehearse(.Asked) }
+}
+priv fn look(session: str) -> Option<Looked> needs { std.sys.Fs, std.sys.Clock, collector.slots.Native, collector.core.Core, collector.core.Rehearsal } {
+    REQUESTS.with { mut requests =>
+        let now = std.sys.Clock.now()
+        if now < requests.next { return .Settled }
+        begin("", requests.failures)
+        let taken = try requests.refreshes.look(session, { => collector.slots.Slot.CollectorRefresh.store(1) })
+        if requests.is_news(taken) { collector.core.step("refresh request failed: ${requests.told}", .None) }
+        let looked = requests.answer(session, now, { token, failures => begin(token, failures) }, { token, campaign, asked => collector.spool.ask(token, campaign, asked) })
+        requests.failures = 0
+        looked
+    }
+}
+/// Whether that failed in another way than the last time. The folder is looked into ten times a second.
+priv fn Requests.is_news(mut requests: Requests, taken: Result<(), Trouble>) -> bool {
+    let why = if taken is .Err(trouble) { trouble.why.clone() } else { "" }
+    let is_news = why != "" && why != requests.told
+    requests.told = why
+    is_news
+}
+
+/// Where a file of a question lies, and where it lies once the question is answered.
+priv fn file_of(session: str, token: str, ending: str) -> str { path_in(path_in(session, QUESTIONS), "$token.$ending") }
+priv fn kept_file_of(session: str, token: str, ending: str) -> str { path_in(path_in(session, ANSWERED), "$token.$ending") }
+
+/// The questions that lie there, by their names, and those whose files were moved only in part.
+priv fn tokens_in(session: str, entries: [std.sys.DirEntry]) -> Vec<str> needs { std.sys.Fs } {
+    let tokens = asked_in(entries)
+    for entry in entries {
+        if is_request(entry.name) { continue }
+        let dot = entry.name.find(".") catch { std.NotFound {} => continue }
+        let token = entry.name[..dot].clone()
+        if tokens.contains(token) { continue }
+        if is_there(kept_file_of(session, token, "returned")) || is_there(kept_file_of(session, token, "request")) { tokens.push(token) }
+    }
+    tokens.sort()
+    tokens
+}
+
+/// How far a question is after a look.
+@derive(Copy, Eq)
+priv enum Went { Over, Stays, Waits }
+
+/// One look at `now`. `begins` hears of each question before it is worked at, and how often in a row it has failed. `ask` is `collector.spool.ask`.
+fn Requests.answer(mut requests: Requests, session: str, now: u64, begins: (str, u32) -> (), ask: (str, str, collector.spool.Asked) -> collector.spool.Answered) -> Looked needs { std.sys.Fs } {
+    // Nobody has asked yet, or the folder can't be read just now.
+    let entries = std.sys.Fs.list(path_in(session, QUESTIONS)) catch { std.sys.IoError { .. } => return .Settled }
+    let tokens = tokens_in(session, entries)
+    requests.questions.retain { question => tokens.contains(question.token) }
+    let looked = Looked.Settled
+    for token in tokens {
+        let at = requests.place_of(token)
+        if now < requests.questions[at].next { continue }
+        begins(token, requests.questions[at].failures)
+        let went = try requests.process(at, session, token, ask)
+        match went {
+            .Ok(.Over) => requests.questions.retain { question => question.token != token }
+            .Ok(way) => {
+                requests.questions[at].next = 0
+                // An answer that is on its way ends no row of failures: the spool's first word is always that one, and a file that stays in use would be tried ten times a second for ever.
+                if way == .Waits { looked = .Waits } else { requests.questions[at].failures = 0 }
+            }
+            .Err(trouble) => {
+                let failures = requests.questions[at].failures.saturating_add(1)
+                requests.questions[at].failures = failures
+                requests.questions[at].next = now + pause_after(failures)
+                let _ = try put(file_of(session, token, "waiting"), trouble.why)
+            }
+        }
+    }
+    looked
+}
+priv fn pause_after(failures: u32) -> u64 { std.num.min(POLL_NS << std.num.min(failures.to_u64() - 1, 9u64), LONGEST_PAUSE_NS) }
+priv fn Requests.place_of(mut requests: Requests, token: str) -> u64 {
+    for at in 0..requests.questions.len() { if requests.questions[at].token == token { return at } }
+    requests.questions.push(Question { token: token.clone() })
+    requests.questions.len() - 1
+}
+
+/// What a request wants. `.None` when we don't know its word.
+priv fn wish_of(action: str, load: Option<str>) -> Option<collector.spool.Asked> {
+    match action {
+        "close" => {
+            let load_signal: Option<i64> = if load is .Some(text) { (try std.num.parse_i64(text)).ok() } else { .None }
+            .Some(.Close { load_signal })
+        }
+        "lend" => .Some(.Lend)
+        "release" => .Some(.Release)
+        _ => .None
+    }
+}
+
+priv fn Requests.process(mut requests: Requests, at: u64, session: str, token: str, ask: (str, str, collector.spool.Asked) -> collector.spool.Answered) -> Went needs { std.sys.Fs } fails { Trouble } {
+    let is_returned = is_there(file_of(session, token, "returned")) || is_there(kept_file_of(session, token, "returned"))
+    if is_returned || (is_there(kept_file_of(session, token, "request")) && is_there(kept_file_of(session, token, "ack"))) {
+        archive(session, token)?
+        return .Over
+    }
+    let text = read_text(file_of(session, token, "request"))?
+    let words: Vec<str> = [word.to_owned() for word in game.text.words(text)]
+    if words.len() < 3 { fail Trouble { why: "invalid history request" } }
+    if words[0] != token { fail Trouble { why: "history token differs from journal" } }
+    let campaign = words[2]
+    if !record.witness.is_campaign_uuid(campaign) { fail Trouble { why: "campaign id is not a UUID; refusing an unsafe output path" } }
+    let wish = wish_of(words[1], if words.len() > 3 { .Some(words[3].clone()) } else { .None })
+    let is_loan = wish == .Some(.Lend) || wish == .Some(.Release)
+    if requests.is_anew && is_loan && !requests.has_lent(campaign, token) && was_lent(session, token) {
+        requests.loans.push((campaign.clone(), token.clone()))
+        // Without it the spool would be asked to lend once more when the file comes back.
+        requests.questions[at].reply = .Some("$token ok")
+    }
+
+    if is_there(file_of(session, token, "return")) {
+        if requests.has_lent(campaign, token) {
+            // The recorder didn't wait for the answer. Only when the file was let go of can it be held again.
+            if !requests.has_reply(at, campaign, wish, ask) { return .Waits }
+        }
+        if requests.has_lent(campaign, token) {
+            match ask(token, campaign, .TakeBack) {
+                .Waits => return .Waits
+                .Refused(why) => fail Trouble { why }
+                .Done => requests.loans.retain { loan => loan.1 != token }
+            }
+        }
+        put(file_of(session, token, "returned"), "$token ok")?
+        archive(session, token)?
+        return .Over
+    }
+    if is_there(file_of(session, token, "ack")) || is_there(kept_file_of(session, token, "ack")) { return settle(session, token, is_loan)? }
+    if is_loan && requests.is_lent_to_another(campaign, token) { return .Stays }
+    if !requests.has_reply(at, campaign, wish, ask) { return .Waits }
+    put(file_of(session, token, "ack"), requests.questions[at].reply ?? "")?
+    settle(session, token, is_loan)?
+}
+/// An answered question goes, but for a loan: that one stays until it is given back.
+priv fn settle(session: str, token: str, is_loan: bool) -> Went needs { std.sys.Fs } fails { Trouble } {
+    if is_loan { return .Stays }
+    archive(session, token)?
+    .Over
+}
+
+/// Whether there is an answer to it, asking the spool if not. A loan counts from the moment at which it is asked for.
+priv fn Requests.has_reply(mut requests: Requests, at: u64, campaign: str, wish: Option<collector.spool.Asked>, ask: (str, str, collector.spool.Asked) -> collector.spool.Answered) -> bool {
+    if requests.questions[at].reply.is_some() { return true }
+    let token = requests.questions[at].token.clone()
+    let .Some(asked) = wish else {
+        requests.questions[at].reply = .Some("$token refused unknown request")
+        return true
+    }
+    if (asked == .Lend || asked == .Release) && !requests.has_lent(campaign, token) { requests.loans.push((campaign.clone(), token.clone())) }
+    let reply = match ask(token, campaign, asked) {
+        .Waits => return false
+        .Done => "$token ok"
+        .Refused(why) => {
+            requests.loans.retain { loan => loan.1 != token }
+            "$token refused $why"
+        }
+    }
+    requests.questions[at].reply = .Some(reply)
+    true
+}
+/// Whether the recorder was told that it has the file.
+priv fn was_lent(session: str, token: str) -> bool needs { std.sys.Fs } { is_ok(file_of(session, token, "ack"), token) || is_ok(kept_file_of(session, token, "ack"), token) }
+priv fn is_ok(answer: str, token: str) -> bool needs { std.sys.Fs } { (try read_text(answer)).ok() == .Some("$token ok") }
+priv fn Requests.has_lent(requests: Requests, campaign: str, token: str) -> bool { requests.loans.any({ loan => loan.0 == campaign && loan.1 == token }) }
+priv fn Requests.is_lent_to_another(requests: Requests, campaign: str, token: str) -> bool { requests.loans.any({ loan => loan.0 == campaign && loan.1 != token }) }
+
+/// Moves all files of a question.
+priv fn archive(session: str, token: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.make_dir_all(path_in(session, ANSWERED)) catch { error => fail Trouble.of(error) }
+    for ending in ENDINGS {
+        std.sys.Fs.rename(file_of(session, token, ending), kept_file_of(session, token, ending)) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            error => fail Trouble.of(error)
+        }
+    }
+}

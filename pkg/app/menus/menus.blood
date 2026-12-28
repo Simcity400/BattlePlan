@@ -1,0 +1,811 @@
+/// The menus whose content is written here: what can be done with a page, with an icon and with a recording, the speed, the date, and the questions
+/// before something is thrown away. They ask for the same `Wish`es as the bars.
+namespace app.menus
+
+pub const RENAME: str = "Rename"
+pub const DELETE_PAGE: str = "Delete Page"
+pub const RESET_PAGES: str = "Reset All Pages"
+pub const REMOVE_WIDGET: str = "Remove Widget"
+pub const WIDGET_SETTINGS: str = "Widget Settings"
+pub const UNDO: str = "Undo"
+pub const SAVE: str = "Save"
+pub const NAME: str = "Name"
+priv const KEEP_ONE_PAGE: str = "Keep at least one page"
+priv const CONFIRM_DISCARD: str = "Discard Changes"
+priv const CONFIRM_RESET: str = "Reset Layout"
+priv const CUSTOM: str = "Custom"
+priv const CUSTOM_SPEED: str = "Custom speed in game hours per second"
+priv const SPEED_UNIT: str = "h/s"
+priv const CHANGE_ICON: str = "Change Icon"
+priv const CHANGE_COLOUR: str = "Change Icon Colour"
+priv const USE_AN_IMAGE: str = "Use An Image"
+priv const RESET_ICON: str = "Reset Icon"
+priv const RESET_COLOUR: str = "Reset Icon Colour"
+priv const SEARCH_ICONS: str = "Search Icons"
+priv const IMAGE_COLOURS: str = "An image keeps its own colours."
+priv const PICK_ICON: str = "Choose an icon, or use an image of your own."
+priv const PICK_COLOUR: str = "Choose the colour this icon is drawn in."
+priv const CHANGE_FLAG: str = "Change Flag"
+priv const SHOWN_FLAG: str = "Use The Shown Country’s Flag"
+priv const UNLOAD: str = "Unload"
+priv const CAMPAIGN_NAME: str = "Campaign Name"
+priv const CAMPAIGN_ACTIONS: str = "Campaign Actions"
+priv const CAMPAIGN_FLAG: str = "Campaign Flag"
+
+/// Whose list of things to do is open.
+@derive(Eq)
+enum Owner { Nobody, Page(settings.pages.PageId), Entry(str), Widget(settings.pages.PlacementId), Recording(settings.paths.Path) }
+/// `PlainIcon`: the icon as it always is. `Forget`: takes a recording that is gone off the list.
+@derive(Copy, Eq)
+enum ToDo { RenamePage, PageUp, PageDown, DeletePage, ResetPages, WidgetSettings, RemoveWidget, ChangeIcon, ChangeColour, PickImage, PlainIcon, Recover(Recovery), Forget, Pin(bool), Rename, ChangeFlag, ShownFlag, Unload }
+struct ListHeld { key: draw.marks.Key = draw.marks.Key {}, owner: Owner = .Nobody, anchor: draw.marks.Rect = draw.marks.Rect {}, todo: Vec<ToDo> = [] }
+@derive(Copy, Eq)
+enum SpeedAct { Preset(settings.play.Speed), Custom }
+/// An icon that is being changed, or its colour.
+struct Styling { of: IconOf, label: str, is_colour: bool, anchor: draw.marks.Rect }
+@derive(Copy, Eq)
+enum StyleAct { Icon(draw.icons.Icon), PlainIcon, PickImage, PlainColour }
+/// The recording whose flag is being chosen.
+struct Flagging { recording: settings.campaigns.RecordingId, anchor: draw.marks.Rect }
+/// The recording that is being renamed. `name`: what it is called now, `text`: what is typed so far. `is_begun`: its field had the keyboard.
+struct Naming { path: settings.paths.Path, recording: settings.campaigns.RecordingId, name: str, text: str, is_begun: bool = false }
+struct Keys { speed: draw.marks.Key, date: draw.marks.Key, page: draw.marks.Key, icon: draw.marks.Key, recording: draw.marks.Key, widget: draw.marks.Key, style: draw.marks.Key, flag: draw.marks.Key, page_name: draw.marks.Key, rename: draw.marks.Key, undo: draw.marks.Key }
+
+/// What the menus of one window remember while they are open: whose they are, and what is being renamed.
+pub struct Menus {
+    priv keys: Keys
+    priv list: ListHeld
+    priv speeds: Acts<SpeedAct>
+    priv typed_speed: str
+    priv styling: Option<Styling>
+    priv styles: Acts<StyleAct>
+    priv flagging: Option<Flagging>
+    /// The countries for a flag, the chosen one first, and what they were made of.
+    priv flags: Vec<Entry>
+    priv flags_of: u64
+    priv naming: Option<Naming>
+    /// The question that is asked now.
+    priv question: draw.marks.Key
+}
+pub fn Menus.new() -> Menus {
+    let keys = Keys {
+        speed: app.bars.BarMenu.Speed.key(), date: app.bars.BarMenu.Date.key(), page: app.bars.BarMenu.Page(settings.pages.PageId { text: "" }).key(), icon: app.bars.BarMenu.Icon("").key()
+        recording: app.bars.BarMenu.Recording(settings.paths.Path.of("")).key(), widget: draw.marks.Key.of("widget icon menu"), style: draw.marks.Key.of("icon style popover"), flag: draw.marks.Key.of("campaign flag popover")
+        page_name: draw.marks.Key.of("rename page"), rename: draw.marks.Key.of("campaign rename"), undo: draw.marks.Key.of("undo toast")
+    }
+    Menus { keys, list: ListHeld {}, speeds: Acts.new<SpeedAct>(), typed_speed: "", styling: .None, styles: Acts.new<StyleAct>(), flagging: .None, flags: [], flags_of: 0, naming: .None, question: draw.marks.Key {} }
+}
+/// What they are shown for. `countries`: those a recording can have the flag of, as `Entry.country` makes them; the menu keeps its own order. `reset`: the name of the widget whose reset can be taken back.
+pub struct Given { pub app: view settings.app.App, pub bars: view app.bars.Bars, pub countries: [Entry], pub is_countries_pending: bool = false, pub countries_failed: Option<view str> = .None, pub reset: Option<view str> = .None }
+
+/// Takes `Wish.Toggle` and `Wish.Close` for the menus that are written here: `Page`, `Icon`, `Recording`, `Speed` and `Date`. `false`: it is one of the others, whose
+/// content belongs to the bars. Those go by hand:
+///
+///     .Toggle { menu, opener, anchor } => if !menus.toggle(mut surfaces, menu, opener, anchor, app) { let _ = surfaces.toggle(menu.key(), .Some(opener), .None) }
+///     // and between `begin` and `finish`
+///     if surfaces.is_open(menu.key()) { surfaces.menu(menu.key(), Popover { label: menu.title(), anchor, align: menu.align() }, stamp, { mut m => .. }) }
+pub fn Menus.toggle(mut menus: Menus, mut s: Surfaces, menu: app.bars.BarMenu, opener: draw.marks.Key, anchor: draw.marks.Rect, app: settings.app.App) -> bool {
+    let owner: Owner = match menu {
+        .Speed => {
+            if s.toggle(menus.keys.speed, .Some(opener), .None) { menus.typed_speed = own_speed_text(app.playback().speed()) }
+            return true
+        }
+        .Date => {
+            menus.toggle_date(mut s, opener, app)
+            return true
+        }
+        .Page(page) => .Page(page.clone())
+        .Icon(name) => .Entry(name.clone())
+        .Recording(path) => .Recording(path.clone())
+        _ => return false
+    }
+    menus.open_list(mut s, menu.key(), .Some(opener), owner, anchor)
+    true
+}
+/// The menu of a widget's icon: its settings, another icon or colour, and away with it while the page is laid out.
+pub fn Menus.open_icon(mut menus: Menus, mut s: Surfaces, placement: settings.pages.PlacementId, at: draw.marks.Point, app: settings.app.App) {
+    if !app.pages().has(placement) { return }
+    menus.open_list(mut s, menus.keys.widget, .None, .Widget(placement), draw.marks.Rect.of(at.x, at.y, at.x, at.y))
+}
+/// Takes what was done in them, after `Surfaces.hear`. Next to nothing when none is open.
+pub fn Menus.hear(mut menus: Menus, mut s: Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let state = given.app
+    menus.hear_list(mut s, state, mut wishes)
+    menus.hear_speed(mut s, state, mut wishes)
+    for one in s.heard(menus.keys.date) { if one is .Dated { dates, .. } { if dates is .One(hour) { if hour is .Some(own) { wishes.push(.Playback(.Seek(own))) } } } }
+    menus.hear_style(mut s, state, mut wishes)
+    menus.hear_flag(mut s, mut wishes)
+    menus.hear_question(mut s, mut wishes)
+    menus.hear_page_name(mut s, mut wishes)
+    menus.hear_rename(mut s, mut wishes)
+    for one in s.heard(menus.keys.undo) { if one is .Pressed { key, .. } { if key == ui.controls.action_key(menus.keys.undo) { wishes.push(app.bars.app_wish(.Frames(.Undo))) } } }
+}
+/// Says those that are open, between `Surfaces.begin` and `finish`; also what the state of the app wants to have open: the question before changes are thrown
+/// away or a page is deleted, the dialog for the name of a page whose field is not in sight, and the notice with which a reset is taken back.
+///
+/// 0.3 us when none is open.
+pub fn Menus.show(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    menus.show_list(mut s, given.app)
+    menus.show_speed(mut s, given)
+    menus.show_date(mut s, given)
+    menus.show_style(mut s, given.app)
+    menus.show_flag(mut s, given)
+    menus.show_question(mut s, given)
+    menus.show_page_name(mut s, given)
+    menus.show_undo(mut s, given)
+    menus.show_rename(mut s, given)
+}
+/// The one that the map's own window has: the speed. Nothing else that the app wants to have open comes up there, as in the Rust app.
+pub fn Menus.show_on_map(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } { if !s.kits.is_empty() { menus.show_speed(mut s, given) } }
+
+// Lists of things to do.
+
+fn Menus.open_list(mut menus: Menus, mut s: Surfaces, key: draw.marks.Key, opener: Option<draw.marks.Key>, move owner: Owner, anchor: draw.marks.Rect) {
+    menus.list = ListHeld { key, owner, anchor }
+    s.open(key, opener, .None)
+}
+/// What an entry of the sidebar is called, by its name in the settings.
+priv fn entry_label(name: str) -> str { if name == settings.look.MAP_ICON { app.bars.CAMPAIGN_MAP } else if name == settings.look.ANALYTICS_ICON { app.bars.ANALYTICS } else if name == settings.look.LIBRARY_ICON { app.bars.LIBRARY } else { app.bars.NAVAL_SIMULATOR } }
+priv fn off_if(is_off: bool, move item: Item) -> Item { Item { is_off, ..item } }
+/// The title of the list, and what is in it. Nothing: what it was opened for is gone.
+fn Owner.offers(owner: Owner, state: settings.app.App) -> Option<(str, Vec<(ToDo, Item)>)> {
+    match owner {
+        .Nobody => .None
+        .Page(page) => {
+            let pages: view Vec<settings.pages.Page> = state.pages().document().pages
+            let place = pages.find_index { own => own.id == page }
+            let .Some(at) = place else { return .None }
+            let out: Vec<(ToDo, Item)> = [(.RenamePage, Item { label: app.bars.RENAME_PAGE, icon: .Some(.Edit), shortcut: .Some(settings.keys.Chord.of_key(.F(2))) })]
+            out.push((.PageUp, off_if(at == 0, Item { label: "Move Page Up", icon: .Some(.ChevronUp) })))
+            out.push((.PageDown, off_if(at + 1 >= pages.len(), Item { label: "Move Page Down", icon: .Some(.ChevronDown) })))
+            for own in move icon_offers(IconOf.Sidebar(settings.choices.page_icon(page)).style(state.settings().value())) { out.push(own) }
+            let is_only = pages.len() <= 1
+            let sure = Confirm { title: "Delete “${state.pages().label(pages[at])}”?", action: DELETE_PAGE }
+            out.push((.DeletePage, Item { label: DELETE_PAGE, icon: .Some(.Trash), is_danger: true, is_off: is_only, hint: if is_only { .Some(KEEP_ONE_PAGE) } else { .None }, confirm: .Some(sure) }))
+            if !state.pages().at_defaults() { out.push((.ResetPages, Item { label: RESET_PAGES, icon: .Some(.Refresh), is_danger: true, confirm: .Some(Confirm { title: "Reset All Pages?", action: RESET_PAGES }) })) }
+            .Some((app.bars.PAGE_ACTIONS, out))
+        }
+        .Entry(name) => .Some(("${entry_label(name)}: Icon", icon_offers(IconOf.Sidebar(name.clone()).style(state.settings().value()))))
+        .Widget(id) => {
+            let .Some(placement) = state.pages().placement(id) else { return .None }
+            let out: Vec<(ToDo, Item)> = [(.WidgetSettings, Item { label: WIDGET_SETTINGS, icon: .Some(.Sliders) })]
+            for own in move icon_offers(IconOf.Widget(placement.view.kind.clone()).style(state.settings().value())) { out.push(own) }
+            if is_editing(state) { out.push((.RemoveWidget, Item { label: REMOVE_WIDGET, icon: .Some(.Trash), is_danger: true })) }
+            .Some(("${state.pages().title(placement)} icon", out))
+        }
+        .Recording(path) => {
+            let .Some(row) = RecordingRow.of(state, path) else { return .None }
+            .Some((CAMPAIGN_ACTIONS, row.offers(state.edits().is_busy())))
+        }
+    }
+}
+priv fn is_editing(state: settings.app.App) -> bool { state.pages().draft(state.pages().shown()) is .Some(_) }
+priv fn icon_offers(style: settings.look.IconStyle) -> Vec<(ToDo, Item)> {
+    let out: Vec<(ToDo, Item)> = [(.ChangeIcon, Item { label: CHANGE_ICON, icon: .Some(.Image) }), (.PickImage, Item { label: USE_AN_IMAGE, icon: .Some(.Upload) })]
+    if !is_image(style) { out.push((.ChangeColour, Item { label: CHANGE_COLOUR, icon: .Some(.Palette) })) }
+    if style != PLAIN_STYLE { out.push((.PlainIcon, Item { label: RESET_ICON, icon: .Some(.Undo) })) }
+    out
+}
+fn Menus.show_list(mut menus: Menus, mut s: Surfaces, state: settings.app.App) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = menus.list.key
+    if !s.is_open(key) { return }
+    let .Some(found) = menus.list.owner.offers(state) else { return s.close(key) }
+    let (title, offers) = move found
+    let items: Vec<Item> = []
+    menus.list.todo.clear()
+    for one in move offers {
+        menus.list.todo.push(one.0)
+        items.push(one.1)
+    }
+    s.context_menu(key, menus.list.anchor, title, items)
+}
+fn Menus.hear_list(mut menus: Menus, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    for one in s.heard(menus.list.key) {
+        // The list as it was when it was pressed: meanwhile something else may be offered.
+        if one is .Chose { at, .. } { if at < menus.list.todo.len() { menus.carry_out(menus.list.todo[at], mut s, state, mut wishes) } }
+    }
+}
+fn Menus.carry_out(mut menus: Menus, what: ToDo, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    match menus.list.owner {
+        .Nobody => {}
+        .Page(page) => match what {
+            .RenamePage => wishes.push(app.bars.app_wish(.Pages(.BeginRename(page.clone()))))
+            .PageUp => wishes.push(app.bars.app_wish(.Pages(.MovePage(page.clone(), .Up))))
+            .PageDown => wishes.push(app.bars.app_wish(.Pages(.MovePage(page.clone(), .Down))))
+            .DeletePage => {
+                wishes.push(app.bars.app_wish(.Pages(.DeletePage(page.clone()))))
+                wishes.push(app.bars.app_wish(.Pages(.Confirm)))
+            }
+            .ResetPages => wishes.push(app.bars.app_wish(.Pages(.ResetPages)))
+            _ => if state.pages().document().page(page) is .Some(own) {
+                let label = "${state.pages().label(own)}"
+                menus.restyle(what, .Sidebar(settings.choices.page_icon(page)), label, mut s, state, mut wishes)
+            }
+        }
+        .Entry(name) => menus.restyle(what, .Sidebar(name.clone()), entry_label(name), mut s, state, mut wishes)
+        .Widget(id) => match what {
+            .WidgetSettings => wishes.push(app.bars.app_wish(.Frames(.Open(id, .Settings))))
+            .RemoveWidget => if is_editing(state) { wishes.push(app.bars.app_wish(.Pages(.Remove(id)))) }
+            _ => if state.pages().placement(id) is .Some(placement) { menus.restyle(what, .Widget(placement.view.kind.clone()), state.pages().title(placement), mut s, state, mut wishes) }
+        }
+        .Recording(path) => menus.do_with_recording(what, path.clone(), mut s, state, mut wishes)
+    }
+}
+
+// The speed.
+
+priv fn own_speed_text(speed: settings.play.Speed) -> str { if speed.is_preset() { "" } else { speed.hours_figure() } }
+/// The speed that a text stands for. The one that is played now may be rounded in it.
+priv fn typed_speed(text: str, now: settings.play.Speed) -> Option<settings.play.Speed> {
+    let words: str = "${game.text.trim(text)}"
+    if !now.is_preset() && words == now.hours_figure() { return .Some(now) }
+    let hours: Option<f64> = try std.num.parse_f64(words)
+    let .Some(own) = hours else { return .None }
+    let speed: Option<settings.play.Speed> = try settings.play.Speed.custom(own)
+    speed
+}
+/// Why a text is no speed; nothing while the field is empty.
+priv fn speed_refused(text: str) -> Option<str> {
+    let words: str = "${game.text.trim(text)}"
+    if words.is_empty() { return .None }
+    let hours: Option<f64> = try std.num.parse_f64(words)
+    // What is no number at all is refused like one that is too small.
+    let made = try settings.play.Speed.custom(hours ?? -1.0)
+    if made is .Err(undone) { if undone is .Refused { why } { return .Some(why.clone()) } }
+    .None
+}
+fn Menus.show_speed(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = menus.keys.speed
+    if !s.is_open(key) { return }
+    let place = given.bars.place_of(.Speed)
+    let .Some(rect) = place else { return s.close(key) }
+    if given.app.campaigns().shown() is .None { return s.close(key) }
+    let (speed, title) = (given.app.playback().speed(), given.app.speed_surface().speed_name())
+    let popover = Popover { label: title.clone(), anchor: ui.popup.Anchor { rect }, align: given.bars.align_of(.Speed), width: .Some(s.kits[MENU_KIT].c.speed_menu_width), padding: .Some(s.kits[MENU_KIT].c.widget_menu_pad) }
+    s.menu(key, popover, draw.marks.Stamp.of((title.clone(), speed.hours_per_second().to_bits(), menus.typed_speed.clone())), { mut m => menus.speed_rows(mut m, key, title, speed) })
+}
+fn Menus.speed_rows(mut menus: Menus, mut m: Menu, key: draw.marks.Key, title: str, speed: settings.play.Speed) needs { draw.text.Measure } {
+    menus.speeds.clear()
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.row(0.0) }, { mut m => m.group(title) })
+    m.walk({ mut m =>
+        for at in 0..settings.play.SPEEDS.len() {
+            let .Some(own) = settings.play.Speed.at(at) else { continue }
+            let row = m.item(key.child(("speed", at)), Item { label: own.label(), is_chosen: .Some(own == speed), keeps_room: false })
+            menus.speeds.on(row, .Preset(own))
+            if own == speed { m.wants_keys(row) }
+        }
+    })
+    m.separator()
+    let is_own = !speed.is_preset()
+    let style = ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.row(m.kit.menu.gap) }
+    if is_own {
+        let band = Plate { fill: tint(m.kit.c.row_selected_band), radius: m.kit.tokens.radius.get(m.kit.c.chip_radius) }
+        m.marked(style, .Plate(band), { mut m => menus.own_speed(mut m, key.child("custom"), true) })
+    } else { m.boxed(style, { mut m => menus.own_speed(mut m, key.child("custom"), false) }) }
+}
+fn Menus.own_speed(mut menus: Menus, mut m: Menu, key: draw.marks.Key, is_own: bool) needs { draw.text.Measure } {
+    let refused = speed_refused(menus.typed_speed)
+    menus.speeds.on(m.field(key, Field { name: CUSTOM_SPEED, saved: menus.typed_speed.clone(), placeholder: CUSTOM, unit: .Some(SPEED_UNIT), refused: refused.clone() }), .Custom)
+    if refused is .Some(why) { m.tip(key, Tip { text: why }) }
+    // Up and Down go from the last speed into the field and out of it again.
+    m.b.walk.push(key)
+    m.wants_keys(key)
+    if is_own { m.check(true) }
+}
+fn Menus.hear_speed(mut menus: Menus, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    let key = menus.keys.speed
+    let now = state.playback().speed()
+    for one in s.heard(key) {
+        let chosen: Option<settings.play.Speed> = .None
+        let act: Option<SpeedAct> = if menus.speeds.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+        if act is .Some(what) { match what {
+            .Preset(speed) => chosen = .Some(speed)
+            .Custom => {
+                if one is .Wrote { text, .. } { menus.typed_speed = text.clone() }
+                if one is .Left { text, how, .. } {
+                    menus.typed_speed = text.clone()
+                    if how is .Enter { chosen = typed_speed(text, now) }
+                }
+            }
+        } }
+        let .Some(speed) = chosen else { continue }
+        if speed != now { wishes.push(.Playback(.Speed(speed))) }
+        s.close(key)
+    }
+}
+
+// The date.
+
+fn Menus.toggle_date(mut menus: Menus, mut s: Surfaces, opener: draw.marks.Key, state: settings.app.App) {
+    let key = menus.keys.date
+    if s.is_open(key) { return s.close_as(key, .Toggled) }
+    let .Some(shown) = state.campaigns().shown() else { return }
+    let bounds = Bounds.of_branch(shown.branch)
+    if bounds.has_calendar() { s.open_calendar(key, opener, .None, .One(hour_shown(state)), bounds) }
+}
+priv fn hour_shown(state: settings.app.App) -> Option<i32> { if state.sample() is .Some(sample) { .Some(sample.hour()) } else { .None } }
+fn Menus.show_date(menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = menus.keys.date
+    if !s.is_open(key) { return }
+    let .Some(shown) = given.app.campaigns().shown() else { return s.close(key) }
+    let place = given.bars.place_of(.Date)
+    let .Some(anchor) = place else { return s.close(key) }
+    s.calendar(key, anchor, Bounds.of_branch(shown.branch), hour_shown(given.app), app.bars.GO_TO_DATE)
+}
+
+// Icons that the user can change.
+
+/// Whose icon it is: that of a kind of widget, or of an entry of the sidebar by its name in the settings: `map`, `analytics`, `library`, `simulator`, or `page:ID` from
+/// `settings.choices.page_icon`.
+@derive(Eq, Hash)
+pub enum IconOf { Widget(str), Sidebar(str) }
+priv const PLAIN_STYLE: settings.look.IconStyle = settings.look.IconStyle { colour: .None, icon: .None }
+/// How the user wants it, or as it always is.
+pub fn IconOf.style(of: IconOf, settings: settings.choices.Settings) -> settings.look.IconStyle {
+    match of {
+        .Widget(kind) => settings.widget_icons.get_cloned(kind) ?? PLAIN_STYLE
+        .Sidebar(name) => settings.sidebar_icons.get_cloned(name) ?? PLAIN_STYLE
+    }
+}
+fn IconOf.image_use(of: IconOf) -> settings.choices.ImageUse { match of { .Widget(kind) => .WidgetIcon(kind.clone()), .Sidebar(name) => .SidebarIcon(name.clone()) } }
+priv fn is_image(style: settings.look.IconStyle) -> bool { if style.icon is .Some(icon) { icon is .Image(_) } else { false } }
+/// Asks for another style of an icon. One that says nothing is not kept.
+priv fn put_style(state: settings.app.App, of: IconOf, style: settings.look.IconStyle) -> app.bars.Wish {
+    app.bars.app_wish(app.bars.with_settings(state, { mut own => match of {
+        .Widget(kind) => if style == PLAIN_STYLE { let _ = own.widget_icons.remove(kind) } else { let _ = own.widget_icons.insert(kind.clone(), style.clone()) }
+        .Sidebar(name) => if style == PLAIN_STYLE { let _ = own.sidebar_icons.remove(name) } else { let _ = own.sidebar_icons.insert(name.clone(), style.clone()) }
+    } }))
+}
+/// How the pictures begin that the user brought along, before their name.
+pub const STORED_IMAGE: str = "stored-image/1/"
+/// What to draw for it: an icon, perhaps in a colour of its own, or a picture of the user's.
+@derive(Eq)
+pub enum DrawnIcon { Glyph { icon: draw.icons.Icon, colour: Option<draw.marks.Rgba> }, Image(value.Art) }
+///     icon_of(IconOf.Sidebar("map").style(settings), .Map)    // .Glyph { icon: .Map, colour: .None } for one that nobody changed
+///
+/// Reads the name and the colour out of texts, so ask when the settings changed, not in a frame.
+pub fn icon_of(style: settings.look.IconStyle, usual: draw.icons.Icon) -> DrawnIcon {
+    let icon = usual
+    if style.icon is .Some(own) { match own {
+        .Image(name) => return .Image(value.Art.of("$STORED_IMAGE$name", name))
+        .Named(name) => icon = draw.icons.Icon.from_name(name) ?? usual
+    } }
+    let colour = colour_in(style)
+    .Glyph { icon, colour: if colour is .Some(own) { .Some(draw.marks.Rgba.from_colour(own)) } else { .None } }
+}
+priv fn colour_in(style: settings.look.IconStyle) -> Option<draw.style.Colour> {
+    let .Some(text) = style.colour else { return .None }
+    let colour: Option<draw.style.Colour> = try settings.look.parse_colour(text)
+    colour
+}
+/// What was chosen for an icon in its list.
+fn Menus.restyle(mut menus: Menus, what: ToDo, of: IconOf, label: str, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    match what {
+        .ChangeIcon | .ChangeColour => {
+            menus.styling = .Some(Styling { of: of.clone(), label: label.clone(), is_colour: what is .ChangeColour, anchor: menus.list.anchor })
+            s.open(menus.keys.style, .None, .None)
+        }
+        .PickImage => wishes.push(.PickImage(of.image_use()))
+        .PlainIcon => wishes.push(put_style(state, of, PLAIN_STYLE))
+        _ => {}
+    }
+}
+fn Menus.show_style(mut menus: Menus, mut s: Surfaces, state: settings.app.App) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = menus.keys.style
+    if !s.is_open(key) {
+        menus.styling = .None
+        return
+    }
+    let .Some(own) = menus.styling.clone() else { return s.close(key) }
+    let style = own.of.style(state.settings().value())
+    let pad = s.kits[DIALOG_KIT].space(.Lg)
+    let popover = Popover { label: "${own.label}: Icon", anchor: ui.popup.Anchor { rect: own.anchor }, align: .Start, width: .Some(s.kits[DIALOG_KIT].c.icon_picker_width), padding: .Some(pad) }
+    let d = draw.marks.Digest.new()
+    d.text(own.label)
+    d.u8(if own.is_colour { 1 } else { 0 })
+    if style.colour is .Some(colour) { d.text(colour) }
+    if style.icon is .Some(icon) { match icon { .Named(name) => { d.u8(2); d.text(name) }, .Image(name) => { d.u8(3); d.text(name) } } }
+    s.menu(key, popover, d.stamp()) { mut m =>
+        menus.styles.clear()
+        m.column(m.kit.space(.Md)) { mut m =>
+            m.column(m.kit.space(.Hair)) { mut m =>
+                m.text(own.label, .BodyStrong, m.kit.c.overlay_ink)
+                m.note(if own.is_colour { PICK_COLOUR } else { PICK_ICON })
+            }
+            if own.is_colour { menus.colour_of(mut m, key, style) } else { menus.icons(mut m, key, style) }
+        }
+    }
+}
+/// `chevron-down` as it is read: `Chevron Down`.
+priv fn icon_label(icon: draw.icons.Icon) -> str {
+    let out: str = ""
+    for word in icon.name().split("-") {
+        if !out.is_empty() { out.push(" ") }
+        if word.is_empty() { continue }
+        // The names of icons are plain letters.
+        out.push(std.text.from_utf8_lossy([std.text.ascii_upper(word.byte(0))]))
+        out.push(word[1..])
+    }
+    out
+}
+/// The icons whose names have all words of a search in them.
+priv fn found_icons(query: str) -> Vec<draw.icons.Icon> {
+    let small = game.text.lower(query)
+    let words: Vec<str> = ["$word" for word in game.text.words(small)]
+    let out: Vec<draw.icons.Icon> = []
+    for icon in draw.icons.Icon.ALL {
+        let name = icon.name().replace("-", " ")
+        if !(words.any { word => !name.contains(word) }) { out.push(icon) }
+    }
+    out
+}
+fn Menus.icons(mut menus: Menus, mut m: Menu, key: draw.marks.Key, style: settings.look.IconStyle) needs { draw.text.Measure } {
+    let search = m.search(key.child("query"), Search { name: SEARCH_ICONS, placeholder: SEARCH_ICONS, is_plain: true })
+    m.wants_keys(search)
+    let shown = found_icons(m.text_in(search))
+    let current: Option<draw.icons.Icon> = .None
+    if style.icon is .Some(icon) { if icon is .Named(name) { current = draw.icons.Icon.from_name(name) } }
+    let (gap, pad) = (m.kit.space(.Xs), m.kit.space(.Lg))
+    let inner = m.kit.c.icon_picker_width - pad - pad - gap
+    let columns = ((inner + gap) / (m.kit.c.icon_picker_cell_size + gap)).floor().max(1.0)
+    let cell = ((inner - gap * (columns - 1.0)) / columns).floor()
+    let count = columns.to_u64()
+    let glyph = m.kit.c.icon_picker_glyph_size
+    m.scroll(key.child("grid"), m.kit.c.icon_picker_grid_height) { mut m =>
+        let padding = ui.flex.Edges { left: 0.0f32, right: gap, top: 0.0f32, bottom: 0.0f32 }
+        m.boxed(ui.flex.Style { padding, ..ui.flex.column(gap) }) { mut m =>
+            if shown.is_empty() { m.text(NO_MATCHING_CHOICES, .Label, m.kit.c.quiet_ink) }
+            for row in 0..(shown.len() + count - 1) / count {
+                m.row(gap) { mut m =>
+                    for at in row * count..std.num.min(row * count + count, shown.len()) {
+                        let (icon, is_chosen) = (shown[at], current == .Some(shown[at]))
+                        let label = icon_label(icon)
+                        let ink = m.kit.c.overlay_ink
+                        let hit = Hit { face: .Tile { is_chosen, is_filled: false }, said: ui.spoken.choice(label, is_chosen, .Open), tip: .Some(Tip { text: label, is_tight: true }) }
+                        menus.styles.on(m.hit(key.child(("icon", icon.at())), hit, centred(ui.flex.fixed(cell, cell)), { mut m => m.icon(icon, glyph, ink) }), .Icon(icon))
+                    }
+                }
+            }
+        }
+    }
+    m.separator()
+    m.boxed(ui.flex.Style { justify: .Between, ..ui.flex.row(gap) }) { mut m =>
+        if style.icon is .Some(_) { menus.styles.on(m.button(key.child("reset icon"), Button { label: RESET_ICON, kind: .Quiet, icon: .Some(.Undo) }), .PlainIcon) } else { m.filler() }
+        menus.styles.on(m.button(key.child("image"), Button { label: USE_AN_IMAGE, icon: .Some(.Upload) }), .PickImage)
+    }
+}
+/// The colour that its picker begins with: that of the icon, or of all icons nobody changed.
+priv fn picked_from(tokens: draw.style.Tokens, c: draw.style.ChromeStyle, style: settings.look.IconStyle) -> draw.style.Colour { colour_in(style) ?? tokens.colour.get(c.shell_quiet_ink) }
+fn Menus.colour_of(mut menus: Menus, mut m: Menu, key: draw.marks.Key, style: settings.look.IconStyle) needs { draw.text.Measure } {
+    if is_image(style) { return m.text(IMAGE_COLOURS, .Label, m.kit.c.quiet_ink) }
+    let colour = picked_from(m.kit.tokens, m.kit.c, style)
+    app.pages.colour_picker(mut m, key.child("picker"), .Some(colour))
+    if style.colour is .Some(_) { m.boxed(ui.flex.Style { justify: .End, ..ui.flex.row(m.kit.space(.Xs)) }, { mut m => menus.styles.on(m.button(key.child("reset colour"), Button { label: RESET_COLOUR, kind: .Quiet, icon: .Some(.Undo) }), .PlainColour) }) }
+}
+fn Menus.hear_style(mut menus: Menus, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    let key = menus.keys.style
+    let all = s.heard(key)
+    if all.is_empty() || s.kits.is_empty() { return }
+    let .Some(own) = menus.styling.clone() else { return }
+    let style = own.of.style(state.settings().value())
+    for one in all {
+        if menus.styles.of(one) is .Some(act) {
+            match act {
+                .Icon(icon) => wishes.push(put_style(state, own.of, settings.look.IconStyle { icon: .Some(.Named(icon.name())), colour: style.colour.clone() }))
+                .PlainIcon => wishes.push(put_style(state, own.of, settings.look.IconStyle { icon: .None, colour: style.colour.clone() }))
+                .PlainColour => wishes.push(put_style(state, own.of, settings.look.IconStyle { colour: .None, icon: style.icon.clone() }))
+                .PickImage => wishes.push(.PickImage(own.of.image_use()))
+            }
+            continue
+        }
+        if !own.is_colour || is_image(style) { continue }
+        let colour = picked_from(s.kits[DIALOG_KIT].tokens, s.kits[DIALOG_KIT].c, style)
+        if app.pages.picked_colour(mut s, key, key.child("picker"), .Some(colour), one) is .Some(next) {
+            style.colour = .Some(settings.look.colour_text(next))
+            wishes.push(put_style(state, own.of, style))
+        }
+    }
+}
+
+// Questions, and the name of a page.
+
+/// A question of the app itself, and the button of the bars that it hangs on.
+struct Question { key: draw.marks.Key, confirm: Confirm, act: draw.acts.BarAct }
+fn Question.of(title: str, action: str, act: draw.acts.BarAct) -> Question { Question { key: draw.marks.Key.of(("confirm", action.clone())), confirm: Confirm { title: title.clone(), action: action.clone() }, act } }
+priv fn question_of(state: settings.app.App) -> Option<Question> {
+    if state.pages().task() is .Deleting { page } {
+        let document = state.pages().document()
+        let place = document.pages.find_index { own => own.id == page }
+        let label: str = if document.page(page) is .Some(own) { "${state.pages().label(own)}" } else { "" }
+        return .Some(Question.of("Delete “$label”?", DELETE_PAGE, .Page((place ?? 0).to_u32())))
+    }
+    if !(state.page() is .Analytics) { return .None }
+    let .Some(draft) = state.pages().draft(state.pages().shown()) else { return .None }
+    match draft.panel {
+        .ConfirmDiscard => .Some(Question.of("Discard Changes?", CONFIRM_DISCARD, .Discard))
+        .ConfirmReset => .Some(Question.of("Reset This Layout?", CONFIRM_RESET, .ResetLayout))
+        .Closed | .Picker { .. } => .None
+    }
+}
+fn Menus.show_question(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(asked) = question_of(given.app) else { return }
+    menus.question = asked.key
+    let middle = (s.window.x0 + s.window.x1) * 0.5
+    // Without its button it hangs on the upper edge of the window.
+    let rect = given.bars.place_of(asked.act) ?? draw.marks.Rect.of(middle, s.window.y0, middle, s.window.y0)
+    let popover = Popover { label: asked.confirm.title.clone(), anchor: ui.popup.Anchor { rect }, padding: .Some(s.kits[DIALOG_KIT].c.widget_menu_pad), opener: .Some(asked.act.key()) }
+    s.menu(asked.key, popover, draw.marks.Stamp.of((asked.confirm.title.clone(), asked.confirm.action.clone())), { mut m => m.confirm_as(asked.key, asked.confirm, .Yes(WHOLE), .No) })
+}
+fn Menus.hear_question(menus: Menus, mut s: Surfaces, mut wishes: Vec<app.bars.Wish>) {
+    let is_answered = false
+    for one in s.heard(menus.question) {
+        if is_answered || !(one is .Confirmed | .Closed(_)) { continue }
+        // It closes after a yes as well.
+        is_answered = true
+        wishes.push(app.bars.app_wish(.Pages(if one is .Confirmed { .Confirm } else { .Back })))
+    }
+}
+fn Menus.show_page_name(menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Renaming { label, .. } = given.app.pages().task() else { return }
+    if given.bars.place_of(.PageName) is .Some(_) { return }
+    let key = menus.keys.page_name
+    s.small_dialog(key, app.bars.RENAME_PAGE, draw.marks.Stamp.of(label)) { mut m =>
+        m.wants_keys(m.field(key.child("name"), Field { name: NAME, saved: "$label" }))
+        m.buttons({ mut m =>
+            let _ = m.button(no_key(key), Button { label: app.bars.CANCEL, size: .Regular })
+            let _ = m.button(yes_key(key), Button { label: SAVE, kind: .Primary, size: .Regular })
+        })
+    }
+    // The name is what it is there for: a press beside it gives the keyboard back.
+    if s.focused is .None { s.focus(key.child("name")) }
+}
+fn Menus.hear_page_name(menus: Menus, mut s: Surfaces, mut wishes: Vec<app.bars.Wish>) {
+    let key = menus.keys.page_name
+    let is_answered = false
+    for one in s.heard(key) {
+        if is_answered { continue }
+        let answer: Option<bool> = match one {
+            .Wrote { text, .. } => {
+                wishes.push(app.bars.app_wish(.Pages(.Name(text.clone()))))
+                .None
+            }
+            .Left { how, .. } => if how is .Enter { .Some(true) } else { .None }
+            .Pressed { key: own, .. } => .Some(own == yes_key(key))
+            .Closed(_) => .Some(false)
+            _ => .None
+        }
+        let .Some(is_yes) = answer else { continue }
+        is_answered = true
+        wishes.push(app.bars.app_wish(.Pages(if is_yes { .Confirm } else { .Back })))
+    }
+}
+fn Menus.show_undo(menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let state = given.app
+    let .Undoable { left, .. } = state.frames().state() else { return }
+    if !(state.page() is .Analytics) || state.campaigns().shown() is .None { return }
+    let title: str = if given.reset is .Some(name) { name.to_owned() } else { "" }
+    let toast = Toast { icon: .Undo, tone: s.kits[MENU_KIT].c.overlay_quiet_ink, text: "$title ${app.bars.RESET}", action: .Some(UNDO), countdown: .Some(Countdown { left, total: settings.app.UNDO_SECONDS }), stays: true }
+    s.toast(menus.keys.undo, toast)
+}
+
+// Recordings.
+
+/// What helps when a recording did not open: read it again, look for the file, choose another one, or get the update that can read it.
+@derive(Copy, Eq)
+pub enum Recovery { TryAgain, Locate, Choose, CheckForUpdate, Download, UpdateAndReopen, ShowUpdates }
+/// The one for what went wrong in this slot; nothing when it is open or empty.
+pub fn Recovery.of(app: settings.app.App, role: settings.campaigns.Role) -> Option<Recovery> {
+    let .Some(slot) = app.campaigns().slot(role) else { return .None }
+    let .Failed { why, gone, .. } = slot.state() else { return .None }
+    if gone { return .Some(.Locate) }
+    if is_wrong_file(why) { return .Some(.Choose) }
+    if why != record.file.Refused.NewerFormat.text() { return .Some(.TryAgain) }
+    .Some(match app.update().state() {
+        .Idle | .NoStableRelease | .CheckFailed { .. } | .UpToDate { .. } => .CheckForUpdate
+        .Available(of) => if of.offer is .Update { .Download } else { .ShowUpdates }
+        .DownloadFailed { of, .. } => if of.offer is .Update { .Download } else { .ShowUpdates }
+        .Downloaded(of) => if of.offer is .Update { .UpdateAndReopen } else { .ShowUpdates }
+        .InstallFailed { of, .. } => if of.offer is .Update { .UpdateAndReopen } else { .ShowUpdates }
+        _ => .ShowUpdates
+    })
+}
+/// Whether a file is none that this version will ever read, by the words with which it was refused.
+priv fn is_wrong_file(why: str) -> bool {
+    if why == "This file isn’t a BattlePlan recording." { return true }
+    let refused: [record.file.Refused; 4] = [.DevelopmentBuild, .NotARecording, .OlderFormat { format: 5 }, .OlderFormat { format: 0 }]
+    for own in refused { if own.text() == why { return true } }
+    false
+}
+/// The words on its button, `Locate File`, and its icon. The button of the bars and the menu of the library have the same. `Wish.Recover(role)` is
+/// `Recovery.of(app, role)` and then `wish(role)`, which says what is to be done in plain wishes.
+pub fn Recovery.label(recovery: Recovery) -> str {
+    match recovery {
+        .TryAgain => app.bars.TRY_AGAIN
+        .Locate => "Locate File"
+        .Choose => "Choose A Replay"
+        .CheckForUpdate => "Check For Updates"
+        .Download => "Download update"
+        .UpdateAndReopen => "Update and reopen"
+        .ShowUpdates => "View updates"
+    }
+}
+pub fn Recovery.icon(recovery: Recovery) -> draw.icons.Icon { if recovery is .Locate | .Choose { .Folder } else { .Refresh } }
+pub fn Recovery.wish(recovery: Recovery, role: settings.campaigns.Role) -> app.bars.Wish {
+    match recovery {
+        .TryAgain => app.bars.app_wish(.Campaign(role, .Retry))
+        .Locate | .Choose => .PickRecording { instead_of: .Some(role) }
+        .CheckForUpdate => app.bars.app_wish(.Update(.Check))
+        .Download => app.bars.app_wish(.Update(.Download))
+        .UpdateAndReopen => .UpdateAndReopen(role)
+        .ShowUpdates => app.bars.app_wish(.Go(.Settings(.About)))
+    }
+}
+
+/// A recording of the library. `recording`: nothing until the head of its file was read. `role`: where it is loaded, if it is. `is_pinned`: nothing where nobody can say it.
+struct RecordingRow {
+    name: str
+    recording: Option<settings.campaigns.RecordingId>
+    role: Option<settings.campaigns.Role> = .None
+    failed: Option<Recovery> = .None
+    is_opening: bool = false
+    is_open: bool = false
+    is_shown: bool = false
+    is_flagged: bool = false
+    is_pinned: Option<bool> = .None
+}
+fn RecordingRow.of(state: settings.app.App, path: settings.paths.Path) -> Option<RecordingRow> {
+    let entries = state.library().entries()
+    let listed = entries.find_index { own => own.path == path }
+    let role: Option<settings.campaigns.Role> = .None
+    for own in state.campaigns().roles() { if role is .None && state.campaigns().slot(own) is .Some(slot) { if slot.is_at(path) { role = .Some(own) } } }
+    if role is .None && listed is .None { return .None }
+    let row = RecordingRow { name: "", recording: .None, role }
+    if path.stem() is .Some(stem) { row.name = "$stem" } else if listed is .Some(at) { row.name = entries[at].name.clone() }
+    if role is .Some(own) { if state.campaigns().slot(own) is .Some(slot) {
+        row.failed = Recovery.of(state, own)
+        row.is_opening = slot.state() is .Opening { .. }
+        row.is_shown = state.campaigns().shown_role() == .Some(own)
+        if slot.open_now() is .Some(open) {
+            row.is_open = true
+            row.recording = .Some(open.recording.id.clone())
+        }
+    } }
+    if row.recording is .None { if listed is .Some(at) { row.recording = .Some(entries[at].id.clone()) } }
+    let .Some(id) = row.recording else { return .Some(row) }
+    if id.text.is_empty() {
+        row.recording = .None
+        return .Some(row)
+    }
+    row.is_flagged = state.edits().flag(id) is .Some(_)
+    if listed is .Some(at) { if entries[at].id == id { row.is_pinned = .Some(state.notes().value().is_pinned(id, path)) } }
+    .Some(row)
+}
+fn RecordingRow.offers(row: RecordingRow, is_busy: bool) -> Vec<(ToDo, Item)> {
+    let out: Vec<(ToDo, Item)> = []
+    let is_known = row.recording is .Some(_) && !is_busy
+    if row.failed is .Some(recovery) {
+        out.push((.Recover(recovery), Item { label: recovery.label(), icon: .Some(recovery.icon()) }))
+        if recovery is .Locate { out.push((.Forget, Item { label: app.bars.REMOVE_FROM_LIST, icon: .Some(.Close) })) }
+    }
+    if row.is_pinned is .Some(is_pinned) { out.push((.Pin(!is_pinned), Item { label: if is_pinned { "Unpin Campaign" } else { "Pin Campaign" }, icon: .Some(.Pin) })) }
+    if !row.is_opening && is_known && row.failed != .Some(Recovery.Locate) { out.push((.Rename, Item { label: RENAME, icon: .Some(.Edit), shortcut: .Some(settings.keys.Chord.of_key(.F(2))) })) }
+    if row.is_open {
+        if row.is_shown && is_known { out.push((.ChangeFlag, Item { label: CHANGE_FLAG, icon: .Some(.Flag) })) }
+        if row.is_flagged && is_known { out.push((.ShownFlag, Item { label: SHOWN_FLAG, icon: .Some(.Refresh) })) }
+        out.push((.Unload, Item { label: UNLOAD, icon: .Some(.Close), is_ruled: true }))
+    }
+    out
+}
+fn Menus.do_with_recording(mut menus: Menus, what: ToDo, path: settings.paths.Path, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(row) = RecordingRow.of(state, path) else { return }
+    if what is .Rename { return menus.rename(mut s, path, state) }
+    if row.role is .Some(role) { match what {
+        .Recover(recovery) => wishes.push(recovery.wish(role))
+        .Forget | .Unload => wishes.push(app.bars.app_wish(.Campaign(role, .Close)))
+        _ => {}
+    } }
+    let .Some(recording) = row.recording else { return }
+    match what {
+        .Pin(is_on) => wishes.push(app.bars.app_wish(.Note(.Pin(recording, path.clone(), is_on))))
+        .ShownFlag => wishes.push(app.bars.app_wish(.Edits(.Do(.Flag(settings.library.Flag { recording, tag: .None })))))
+        .ChangeFlag => {
+            menus.flagging = .Some(Flagging { recording, anchor: menus.list.anchor })
+            s.open(menus.keys.flag, .None, .None)
+        }
+        _ => {}
+    }
+}
+
+// The flag of a recording.
+
+/// The countries as they are listed, the chosen one before all others.
+priv fn flag_entries(countries: [Entry], chosen: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for is_first in [true, false] { for own in countries { if (own.key == chosen) == is_first { out.push(Entry { is_chosen: is_first, ..own.clone() }) } } }
+    out
+}
+fn Menus.show_flag(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = menus.keys.flag
+    if !s.is_open(key) {
+        menus.flagging = .None
+        menus.flags.clear()
+        menus.flags_of = 0
+        return
+    }
+    let .Some(own) = menus.flagging.clone() else { return s.close(key) }
+    let chosen: str = if given.app.edits().flag(own.recording) is .Some(tag) { "$tag" } else { "" }
+    let d = draw.marks.Digest.new()
+    d.text(chosen)
+    for one in given.countries {
+        d.text(one.key)
+        d.text(one.said)
+    }
+    let now = d.finish()
+    if menus.flags_of != now {
+        menus.flags_of = now
+        menus.flags = flag_entries(given.countries, chosen)
+    }
+    let failed: Option<str> = if given.countries_failed is .Some(why) { .Some("$why") } else { .None }
+    let popover = Popover { label: CAMPAIGN_FLAG, anchor: ui.popup.Anchor { rect: own.anchor }, align: .Start, width: .Some(s.kits[DIALOG_KIT].c.country_menu_width), padding: .Some(s.kits[DIALOG_KIT].menu.picker_pad) }
+    s.menu(key, popover, draw.marks.Stamp.of((now, given.is_countries_pending, failed.clone()))) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.picker_row_pad_x, m.kit.menu.pad_y), ..ui.flex.row(0.0) }, { mut m => m.group(CAMPAIGN_FLAG) })
+        let _ = m.picker(key.child("list"), Picker.of_countries(m.kit.c.picker_list_max_height, given.is_countries_pending, failed), menus.flags)
+    }
+}
+fn Menus.hear_flag(menus: Menus, mut s: Surfaces, mut wishes: Vec<app.bars.Wish>) {
+    let key = menus.keys.flag
+    for one in s.heard(key) {
+        let .Picked { what, .. } = one else { continue }
+        match what {
+            .Choose(tag) => if menus.flagging is .Some(own) {
+                wishes.push(app.bars.app_wish(.Edits(.Do(.Flag(settings.library.Flag { recording: own.recording.clone(), tag: .Some(tag.clone()) })))))
+                s.close(key)
+            }
+            .Again => wishes.push(.RetryCountries)
+            .Details(detail) => wishes.push(.ShowDetail(detail.clone()))
+            .Nothing => {}
+        }
+    }
+}
+
+// Another name for a recording.
+
+/// Begins to rename a recording of the library, for F2 on its row. The field stands in the room that `Bars.slot(.Rename)` gives.
+pub fn Menus.rename(mut menus: Menus, mut s: Surfaces, path: settings.paths.Path, app: settings.app.App) {
+    let .Some(row) = RecordingRow.of(app, path) else { return }
+    if !(row.offers(app.edits().is_busy()).any { one => one.0 is .Rename }) { return }
+    let .Some(recording) = row.recording else { return }
+    // Another field of this kind that is still there holds the name of another recording.
+    if s.find(menus.keys.rename) is .Some(i) { s.drop(i) }
+    menus.naming = .Some(Naming { path: path.clone(), recording, name: row.name.clone(), text: row.name.clone() })
+}
+/// The one that is being renamed: its row makes room for the field.
+pub fn Menus.renaming(menus: Menus) -> Option<view settings.paths.Path> from { menus } { if menus.naming is .Some(own) { .Some(own.path) } else { .None } }
+fn Menus.show_rename(mut menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(own) = menus.naming.clone() else { return }
+    // The row makes room for it in the turn after this; and it may be out of sight.
+    let room = given.bars.slot(.Rename)
+    let .Some(rect) = room else { return }
+    let (key, field) = (menus.keys.rename, menus.keys.rename.child("name"))
+    s.inlay(key, rect, draw.marks.Stamp.of(own.text), { mut m => { let _ = m.field(field, Field { name: CAMPAIGN_NAME, saved: own.text.clone() }) } })
+    if own.is_begun { return }
+    own.is_begun = true
+    menus.naming = .Some(own)
+    if s.find(key) is .Some(i) { if s.all[i].body.field_at(field) is .Some(f) { s.all[i].body.fields[f].field.select_all() } }
+    s.focus(field)
+}
+fn Menus.hear_rename(mut menus: Menus, mut s: Surfaces, mut wishes: Vec<app.bars.Wish>) {
+    let all = s.heard(menus.keys.rename)
+    if all.is_empty() { return }
+    let .Some(own) = menus.naming.clone() else { return }
+    for one in all {
+        if one is .Wrote { text, .. } { own.text = text.clone() }
+        let .Left { text, how, .. } = one else { continue }
+        menus.naming = .None
+        let name: str = "${game.text.trim(text)}"
+        if !(how is .Escape) && !name.is_empty() && name != own.name { wishes.push(app.bars.app_wish(.Edits(.Do(.Rename(settings.library.Rename { recording: own.recording.clone(), path: own.path.clone(), name }))))) }
+        return
+    }
+    menus.naming = .Some(own)
+}

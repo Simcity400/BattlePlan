@@ -1,0 +1,77 @@
+/// What makes designs cheaper: the templates that use their equipment, and the factors of modules.
+namespace oracle.state.production
+
+/// Whether each country that made a design has a row, and the same discounts as in the save.
+fn compare_discounts(captured: oracle.Captured, save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(roster) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks design discount owners") }
+    let demanded: std.BTreeSet<u32> = std.BTreeSet.new()
+    for design in record.derive.kept(kept.definitions)?.view_of() { let _ = demanded.insert(design.creator_link) }
+    let rows: Vec<record.tables.domains.economy.DesignCountryTemplatesRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        if !demanded.contains(row.country) || !seen.insert(row.country) { fail oracle.invalid("design discount owner roster differs from saved design demand") }
+        if row.failure != 0 { fail oracle.invalid("design discount country ${row.country} acquisition failed (${row.failure})") }
+        let tag = countries.required_tag(row.country)?
+        let production: Option<view content.save.production.Production> = if roster.get_view(tag) is .Some(country) { oracle.there(country.production) } else { .None }
+        let .Some(expected) = production else { fail oracle.invalid("saved design discount country production absent") }
+        let recorded: Vec<(i32, i64, Vec<Vec<u8>>)> = Vec.with_capacity(row.uses.len())
+        for at in 0..std.num.min(row.uses.len(), std.num.min(row.factors.len(), row.equipment.len())) {
+            let names: Vec<Vec<u8>> = Vec.with_capacity(row.equipment[at].len())
+            for token in row.equipment[at] {
+                let .Some(name) = tokens.word(token) else { fail oracle.invalid("design discount token $token has no spelling") }
+                names.push(content.parser.c_string(name.view_of()).to_vec())
+            }
+            recorded.push((row.uses[at], row.factors[at], names))
+        }
+        let written: Vec<(i32, i64, Vec<Vec<u8>>)> = [(entry.uses, entry.factor.raw, entry.equipment.clone()) for entry in expected.design_templates]
+        report.equal({ => "country ${oracle.debugged(tag.view_of())}.design_discounts" }, recorded, written)
+    }
+    if seen.len() != demanded.len() { fail oracle.invalid("design discount demanded country absent") }
+    report.compared("DesignCountryTemplates", rows.len())
+}
+
+/// Where the row of a country and a modifier stands.
+priv fn place_of(rows: [record.tables.domains.economy.DesignCountryModifierRow], country: u32, modifier: u32) -> Option<u64> {
+    let at = rows.partition_point({ row => row.country < country || (row.country == country && row.modifier < modifier) })
+    if at < rows.len() && rows[at].country == country && rows[at].modifier == modifier { .Some(at) } else { .None }
+}
+/// Whether each module of a design has its cost factor from the country that made the design. The save has no modifiers, so only that it was
+/// read is checked, not what it is.
+fn check_module_factors(captured: oracle.Captured, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let modifiers = record.derive.kept(kept.modifiers)?.view_of()
+    let described: Vec<record.tables.domains.politics.ModifierDefinitionRow> = captured.frame.complete()?
+    let numbers: std.BTreeMap<Vec<u8>, u32> = std.BTreeMap.new()
+    for row in described { if tokens.word(row.token) is .Some(name) { numbers.insert(name.to_owned(), row.index) } }
+    let designs = record.derive.kept(kept.definitions)?
+    let compared: u64 = 0
+    for module in record.derive.kept(kept.modules)?.view_of() {
+        let .Some(at) = oracle.found(designs.len(), { one => designs[one].id }, module.variant) else { continue }
+        let .Some(name) = tokens.word(module.definition_token) else { continue }
+        let country = designs[at].creator_link
+        let label = "variant ${module.variant} module ${oracle.shown(name)}.design_cost_factor"
+        let factor = b"module_".to_vec()
+        factor.push_bytes(name.view_of())
+        factor.push_bytes(b"_design_cost_factor")
+        let .Some(key) = numbers.get_cloned(factor) else {
+            report.difference(label, "no registered modifier", "the module's design cost factor")
+            continue
+        }
+        compared += 1
+        if place_of(modifiers, country, key) is .Some(own) {
+            if modifiers[own].failure != 0 { report.difference(label, "unreadable", "the creator's readable factor") }
+        } else if place_of(modifiers, country, record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT) is .None {
+            report.difference(label, "absent", "the creator's factor, recorded or zero beside its census row")
+        }
+    }
+    report.compared("DesignCountryModifiers module design cost factors", compared)
+    report.limitation(
+        "the save holds no country modifiers, so each saved design's module is checked for its creator's readable design cost factor, written or zero beside the creator's census row, not for its value",
+        "DesignCountryModifiers"
+    )
+}
+
+test "a modifier is found by country and number" {
+    let one = record.tables.domains.economy.DesignCountryModifierRow { country: 1, modifier: 5, value: .Some(7), failure: 0 }
+    let rows = [one, record.tables.domains.economy.DesignCountryModifierRow { modifier: 9, ..one }, record.tables.domains.economy.DesignCountryModifierRow { country: 3, modifier: 2, ..one }]
+    assert place_of(rows, 1, 9) == .Some(1) && place_of(rows, 3, 2) == .Some(2) && place_of(rows, 1, 6) == .None && place_of(rows, 2, 5) == .None
+}

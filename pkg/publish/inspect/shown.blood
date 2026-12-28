@@ -1,0 +1,58 @@
+/// Values in the form in which Rust shows them to developers (`{:?}`), because that is how the lines of `inspect` have always been.
+namespace publish.inspect
+
+/// `{:?}` of bytes that are a text as a rule.
+fn quoted_bytes(bytes: [u8]) -> str { game.text.quoted(std.text.from_utf8_lossy(bytes)) }
+
+fn shown_hour(hour: Option<i32>) -> str { if hour is .Some(own) { "Some($own)" } else { "None" } }
+fn shown_number(number: Option<u64>) -> str { if number is .Some(own) { "Some($own)" } else { "None" } }
+priv fn shown_text(text: Option<str>) -> str { if text is .Some(own) { "Some(${game.text.quoted(own)})" } else { "None" } }
+priv fn shown_u32(number: Option<u32>) -> str { if number is .Some(own) { "Some($own)" } else { "None" } }
+
+priv fn listed(items: Vec<str>) -> str { "[${std.text.join(items, ", ")}]" }
+
+fn shown_roster(roster: record.identity.Roster) -> str {
+    "Roster { dlc: ${listed([game.text.quoted(id) for id in roster.dlc])}, mods: ${listed([game.text.quoted(id) for id in roster.mods])} }"
+}
+
+fn shown_country(country: record.tables.domains.events.EventFeedCountry) -> str { "EventFeedCountry { reference: ${country.reference}, id: ${country.id}, instance: ${country.instance} }" }
+
+fn shown_scopes(scopes: [record.tables.base.EventFeedScope]) -> str { listed([shown_scope(scope) for scope in scopes]) }
+priv fn shown_scope(scope: record.tables.base.EventFeedScope) -> str {
+    let names = if scope.country_names is .Some(own) { "Some(${listed([quoted_bytes(name) for name in own])})" } else { "None" }
+    let head = "country: ${scope.country}, random: ${listed(["$own" for own in scope.random])}, bindings: ${listed(["$own" for own in scope.bindings])}, state: ${scope.state}"
+    let about = "references: ${listed(["$own" for own in scope.references])}, strategic_region: ${shown_u32(scope.strategic_region)}"
+    let lacking = "combat_context_unrecorded: ${scope.combat_context_unrecorded}, target_storage_unrecorded: ${scope.target_storage_unrecorded}, tooltip_storage_unrecorded: ${scope.tooltip_storage_unrecorded}"
+    "EventFeedScope { $head, $about, $lacking, country_attempted: ${scope.country_attempted}, country_id: ${shown_u32(scope.country_id)}, country_names: $names }"
+}
+
+fn shown_reason(reason: record.records.BranchReason) -> str { match reason { .SessionStart => "SessionStart", .LoadSignal => "LoadSignal", .HourDiscontinuity => "HourDiscontinuity" } }
+
+fn shown_damage(reason: record.tables.domains.events.MapEventBuildingReason) -> str {
+    match reason { .Bombed => "Bombed", .Sabotaged => "Sabotaged", .Collateral => "Collateral", .Repaired => "Repaired", .Scorched => "Scorched" }
+}
+
+const COVERAGE: str = "coverage: descriptor (a mod's replace_path and dependencies only) plus map, common, history, events, localisation, interface, gfx/flags, gfx/interface, gfx/texticons, gfx/leaders, gfx/fonts, gfx/FX, gfx/posteffect_volumes.txt and every .asset and .gfx descriptor below gfx; integrated DLC and Tweaker UI roots are included in the vanilla hash under their install-relative paths; music, sound, video, loading screens, launcher, crash reporter and logs excluded"
+
+fn say_identity(label: str, identity: record.identity.Identity, say: str -> ()) {
+    say("$label: game=${game.text.quoted(identity.game_version)} exe_sha256=${std.enc.hex_str(identity.exe_hash)} exe_bytes=${identity.exe_size} vanilla_sha256=${std.enc.hex_str(identity.vanilla_hash)} language=${game.text.quoted(identity.language)}")
+    say("$label: coverage_policy=${identity.coverage_policy} recorder=${game.text.quoted(identity.recorder_version)} collector_sha256=${std.enc.hex_str(identity.collector_hash)}")
+    say(if identity.coverage_policy == record.identity.COVERAGE_POLICY_VERSION { COVERAGE } else { "coverage: this recorder does not recognize the policy; no coverage claim" })
+    for at in 0..identity.dlc.len() {
+        let layer: view record.identity.Dlc = identity.dlc[at]
+        say("dlc[$at] id=${game.text.quoted(layer.id)} sha256=${std.enc.hex_str(layer.hash)} declared_checksum=${shown_text(layer.declared_checksum)}")
+    }
+    for at in 0..identity.mods.len() {
+        let layer: view record.identity.Mod = identity.mods[at]
+        say("mod[$at] id=${game.text.quoted(layer.id)} name=${game.text.quoted(layer.display_name)} declared_version=${game.text.quoted(layer.declared_version)} sha256=${std.enc.hex_str(layer.hash)}")
+    }
+    match identity.verification {
+        .Unchecked => say("$label: verification=unchecked")
+        .Verified { launcher, memory } => say("$label: verification=verified launcher=${shown_roster(launcher)} memory=${shown_roster(memory)}")
+        .Unverified { reason, launcher, memory } => say("$label: verification=unverified reason=${game.text.quoted(reason)} launcher=${shown_roster(launcher)} memory=${shown_roster(memory)}")
+        .Partial { reason, launcher, memory, loaded } => {
+            let found = "withheld=${shown_roster(loaded.unproven)} absent=${shown_roster(loaded.absent)} order=${shown_roster(loaded.order)}"
+            say("$label: verification=partial $found reason=${game.text.quoted(reason)} launcher=${shown_roster(launcher)} memory=${shown_roster(memory)}")
+        }
+    }
+}

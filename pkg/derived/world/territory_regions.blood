@@ -1,0 +1,294 @@
+/// How much of every strategic region each country holds. A state that lies in several regions counts in each with its share
+/// of provinces there, as a fraction.
+namespace derived.world
+
+@derive(Copy, Eq)
+priv struct RegionProvince { state: u32, owner: u32, controller: u32, points: i64, area: u32, size: Option<i64> }
+
+@derive(Copy, Eq)
+priv struct StateHolders { owner: u32, controller: u32 }
+
+/// What one country controls or owns of a region. `states` are the parts of states, by their denominators, rising.
+@derive(Eq)
+priv struct RegionShare { provinces: i64, points: i64, size: i64, unmeasured: i64, states: Vec<(u32, i64)> }
+
+priv fn RegionShare.new() -> RegionShare { RegionShare { provinces: 0, points: 0, size: 0, unmeasured: 0, states: [] } }
+
+priv fn RegionShare.is_some(share: RegionShare) -> bool { share.provinces != 0 || !share.states.is_empty() }
+
+@overflow(wrap)
+priv fn RegionShare.count(mut share: RegionShare, province: RegionProvince, sign: i64) {
+    share.provinces += sign
+    share.points += sign * province.points
+    if province.size is .Some(size) { share.size += sign * size } else { share.unmeasured += sign }
+}
+
+priv fn RegionShare.add_state(mut share: RegionShare, numerator: i64, denominator: u32) {
+    let at = share.states.view_of().partition_point({ part => part.0 < denominator })
+    if at == share.states.len() || share.states[at].0 != denominator {
+        assert (try share.states.insert(at, (denominator, numerator))).is_ok()
+        return
+    }
+    let sum = share.states[at].1.wrapping_add(numerator)
+    if sum == 0 { let _ = share.states.try_remove(at) } else { share.states[at] = (denominator, sum) }
+}
+
+priv fn gcd(a: i64, b: i64) -> u64 {
+    let (x, y) = (a.unsigned_abs(), b.unsigned_abs())
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+priv fn wide_gcd(a: game.number.Wide, b: game.number.Wide) -> game.number.Wide fails { std.Overflow } {
+    let (x, y) = (a, b)
+    let zero = game.number.Wide.from_i64(0)
+    while y.cmp(zero) != .Equal {
+        let rest = x.checked_rem(y)?
+        x = y
+        y = rest
+    }
+    if x.is_negative() { zero.checked_sub(x)? } else { x }
+}
+
+/// The sum of parts as one fraction in its lowest terms.
+priv fn sum_states(parts: [(u32, i64)]) -> Option<(i64, i64)> {
+    let small = try sum_small(parts)
+    if small is .Ok(sum) { return .Some(sum) }
+    (try sum_wide(parts)).ok()
+}
+
+priv fn sum_small(parts: [(u32, i64)]) -> (i64, i64) fails { std.Overflow } {
+    let (numerator, denominator) = (0i64, 1i64)
+    for (over, part) in parts {
+        let shared = gcd(denominator, over.to_i64()).to_i64()
+        let common = over.to_i64() / shared
+        numerator = numerator.checked_mul(common)?.checked_add(part.checked_mul(denominator / shared)?)?
+        denominator = denominator.checked_mul(common)?
+        let divisor = std.num.max(gcd(numerator, denominator).to_i64(), 1)
+        numerator = numerator / divisor
+        denominator = denominator / divisor
+    }
+    (numerator, denominator)
+}
+
+/// The same with sums of 128 bits, for parts whose denominators have little in common.
+priv fn sum_wide(parts: [(u32, i64)]) -> (i64, i64) fails { std.Overflow } {
+    let (numerator, denominator) = (game.number.Wide.from_i64(0), game.number.Wide.from_i64(1))
+    for (over, part) in parts {
+        let wide_over = game.number.Wide.from_i64(over.to_i64())
+        let shared = wide_gcd(denominator, wide_over)?
+        let common = wide_over.checked_div(shared)?
+        numerator = numerator.checked_mul(common)?.checked_add(game.number.Wide.from_i64(part).checked_mul(denominator.checked_div(shared)?)?)?
+        denominator = denominator.checked_mul(common)?
+        let divisor = wide_gcd(numerator, denominator)?
+        numerator = numerator.checked_div(divisor)?
+        denominator = denominator.checked_div(divisor)?
+    }
+    (numerator.to_i64()?, denominator.to_i64()?)
+}
+
+/// What a country controls of a region, and what it owns there.
+priv struct RegionShares { controlled: RegionShare, owned: RegionShare }
+
+pub struct TerritoryRegions {
+    rebuild: bool
+    links: Map<u32, u32>
+    provinces: Map<u32, RegionProvince>
+    states: Map<u32, StateHolders>
+    /// How many provinces of each state lie in which region, by the numbers of the regions, rising.
+    rosters: Map<u32, Vec<(u32, u32)>>
+    /// By the slot of the country, or `NOBODY`, above the region.
+    shares: Map<u64, RegionShares>
+    /// How many places are controlled and owned by a number that leads to no slot.
+    unresolved: [i64; 2]
+    /// The rows that the table has.
+    shown: Set<u64>
+    has_areas: bool
+}
+
+pub fn TerritoryRegions.new() -> TerritoryRegions {
+    TerritoryRegions { rebuild: false, links: Map.new(), provinces: Map.new(), states: Map.new(), rosters: Map.new(), shares: Map.new(), unresolved: [0; 2], shown: Set.new(), has_areas: false }
+}
+
+priv const REGION_STATES: u64 = derived.kit.columns(.States, "owner controller")
+priv const REGION_PROVINCES: u64 = derived.kit.columns(.Provinces, "state owner controller victory_points")
+priv const PROVINCE_STATE: u64 = derived.kit.column(.Provinces, "state")
+priv const NO_REGION: u32 = record.tables.derived.TerritoryRegionTotalRow.NO_REGION
+priv const NO_COUNTRY: u32 = record.tables.derived.TerritoryRegionTotalRow.NO_COUNTRY
+
+/// Whose place it is by this number, `NO_COUNTRY` for one of nobody. Nothing if the number leads nowhere.
+priv fn TerritoryRegions.holder(writer: TerritoryRegions, raw: u32) -> Option<u32> { if raw == 0 { .Some(NO_COUNTRY) } else { writer.links.lookup(raw) } }
+
+/// Changes the share of a country in a region, once for the control and once for the ownership of a place.
+priv fn TerritoryRegions.credit(mut writer: TerritoryRegions, raw: u32, is_owner: bool, area: u32, mut dirty: Set<u64>, change: (mut RegionShare) -> ()) -> bool {
+    let .Some(holder) = writer.holder(raw) else { return false }
+    let key = holder.to_u64() << 32 | area.to_u64()
+    let at = writer.shares.ensure(key, RegionShares { controlled: RegionShare.new(), owned: RegionShare.new() })
+    writer.shares.with_value_mut(at, { mut shares => if is_owner { change(mut shares.owned) } else { change(mut shares.controlled) } })
+    let _ = dirty.insert(key)
+    true
+}
+
+priv fn TerritoryRegions.count_province(mut writer: TerritoryRegions, province: RegionProvince, sign: i64, mut dirty: Set<u64>) {
+    if !writer.credit(province.controller, false, province.area, mut dirty, { mut share => share.count(province, sign) }) { writer.unresolved[0] += sign }
+    if !writer.credit(province.owner, true, province.area, mut dirty, { mut share => share.count(province, sign) }) { writer.unresolved[1] += sign }
+}
+
+priv fn TerritoryRegions.count_state(mut writer: TerritoryRegions, id: u32, state: StateHolders, sign: i64, mut dirty: Set<u64>) {
+    let parts: Vec<(u32, u32)> = writer.rosters.lookup(id) ?? [(NO_REGION, 1u32)]
+    let whole: u32 = 0
+    for part in parts { whole = whole.wrapping_add(part.1) }
+    for is_owner in [false, true] {
+        let raw = if is_owner { state.owner } else { state.controller }
+        for (area, count) in parts {
+            if !writer.credit(raw, is_owner, area, mut dirty, { mut share => share.add_state(sign * count.to_i64(), whole) }) {
+                writer.unresolved[if is_owner { 1 } else { 0 }] += sign
+                break
+            }
+        }
+    }
+}
+
+priv fn read_province(hour: derived.kit.Hour, rows: record.columnar.table.Table, slot: u64) -> RegionProvince {
+    let id = rows.key(slot).low_u64().to_u32()
+    let area = if hour.definitions.regions is .Ok(regions) { regions.of(id) ?? NO_REGION } else { NO_REGION }
+    RegionProvince {
+        state: or_zero(rows, slot, PROVINCE_STATE).to_u32(), owner: or_zero(rows, slot, PROVINCE_OWNER).to_u32(), controller: or_zero(rows, slot, PROVINCE_CONTROLLER).to_u32()
+        points: or_zero(rows, slot, VICTORY_POINTS), area, size: area_of(hour, id)
+    }
+}
+
+priv fn read_state(rows: record.columnar.table.Table, slot: u64) -> StateHolders { StateHolders { owner: or_zero(rows, slot, STATE_OWNER).to_u32(), controller: or_zero(rows, slot, STATE_CONTROLLER).to_u32() } }
+
+/// Notes that one more province of a state lies in a region.
+priv fn add_part(mut parts: Vec<(u32, u32)>, area: u32) {
+    let at = parts.view_of().partition_point({ part => part.0 < area })
+    if at < parts.len() && parts[at].0 == area { parts[at] = (area, parts[at].1 + 1) } else { assert (try parts.insert(at, (area, 1u32))).is_ok() }
+}
+
+/// Reads everything anew, and gives the rows that have to be told.
+priv fn TerritoryRegions.read_all(mut writer: TerritoryRegions, hour: derived.kit.Hour, out: derived.kit.Rows) -> Set<u64> {
+    writer = TerritoryRegions.new()
+    writer.has_areas = hour.definitions.areas.is_ok()
+    writer.links = derived.kit.country_links(hour)
+    let dirty: Set<u64> = Set.new()
+    let provinces = hour.table(.Provinces)
+    for slot in derived.kit.slots_of(provinces) {
+        let province = read_province(hour, provinces, slot)
+        let _ = writer.provinces.put(provinces.key(slot).low_u64().to_u32(), province)
+        if province.state != 0 {
+            let at = writer.rosters.ensure(province.state, [])
+            writer.rosters.with_value_mut(at, { mut parts => add_part(mut parts, province.area) })
+        }
+        writer.count_province(province, 1, mut dirty)
+    }
+    let states = hour.table(.States)
+    for slot in derived.kit.slots_of(states) {
+        let (id, state) = (states.key(slot).low_u64().to_u32(), read_state(states, slot))
+        let _ = writer.states.put(id, state)
+        writer.count_state(id, state, 1, mut dirty)
+    }
+    for key in derived.kit.keys_of(out.table(.TerritoryRegionTotals)) {
+        let _ = writer.shown.insert(key.low_u64())
+        let _ = dirty.insert(key.low_u64())
+    }
+    dirty
+}
+
+/// Counts what the hour changed. Says false when provinces came, went or moved to another state: then the shares of the
+/// states are others.
+priv fn TerritoryRegions.apply(mut writer: TerritoryRegions, hour: derived.kit.Hour, mut dirty: Set<u64>) -> bool {
+    if !hour.changes(.Provinces).deleted.is_empty() { return false }
+    let provinces = hour.table(.Provinces)
+    let moved: Vec<(u32, RegionProvince, RegionProvince)> = []
+    for slot in hour.written_rows(.Provinces, REGION_PROVINCES) {
+        let id = provinces.key(slot.to_u64()).low_u64().to_u32()
+        let now = read_province(hour, provinces, slot.to_u64())
+        let .Some(before) = writer.provinces.lookup(id) else { return false }
+        if before.state != now.state { return false }
+        if before != now { moved.push((id, before, now)) }
+    }
+    for (id, before, now) in moved {
+        writer.count_province(before, -1, mut dirty)
+        writer.count_province(now, 1, mut dirty)
+        let _ = writer.provinces.put(id, now)
+    }
+    let states = hour.table(.States)
+    for gone in hour.changes(.States).deleted { if states.find(gone.key) == derived.kit.NONE { writer.set_state(gone.key.low_u64().to_u32(), .None, mut dirty) } }
+    for slot in hour.written_rows(.States, REGION_STATES) { writer.set_state(states.key(slot.to_u64()).low_u64().to_u32(), .Some(read_state(states, slot.to_u64())), mut dirty) }
+    true
+}
+
+priv fn TerritoryRegions.set_state(mut writer: TerritoryRegions, id: u32, now: Option<StateHolders>, mut dirty: Set<u64>) {
+    let before = writer.states.lookup(id)
+    if before == now { return }
+    if before is .Some(old) { writer.count_state(id, old, -1, mut dirty) }
+    if now is .Some(new) {
+        writer.count_state(id, new, 1, mut dirty)
+        let _ = writer.states.put(id, new)
+    } else { let _ = writer.states.remove(id) }
+}
+
+priv fn TerritoryRegions.push_cells(writer: TerritoryRegions, share: RegionShare, is_known: bool, mut cells: Vec<record.columnar.table.Value>) {
+    let states: Option<(i64, i64)> = if is_known { sum_states(share.states) } else { .None }
+    for (is_told, amount) in [(is_known, share.provinces), (is_known, share.points), (is_known && writer.has_areas && share.unmeasured == 0, share.size)] { cells.push(if is_told { .Number(amount) } else { .Unrecorded }) }
+    if states is .Some((numerator, denominator)) {
+        cells.push(.Number(numerator))
+        cells.push(.Number(denominator))
+    } else {
+        cells.push(.Unrecorded)
+        cells.push(.Unrecorded)
+    }
+}
+
+impl derived.kit.Writer for TerritoryRegions {
+    fn plan(_writer: TerritoryRegions) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "TerritoryRegions"
+            tables: [.State(.TerritoryRegionTotals)]
+            reads: [
+                derived.kit.Read { table: .States, columns: REGION_STATES, watch: .Changed, required: true }
+                derived.kit.Read { table: .Provinces, columns: REGION_PROVINCES, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+            definitions: [derived.kit.Uses { definition: .StrategicRegions, required: true }, derived.kit.Uses { definition: .ProvinceAreas, required: false }]
+        }
+    }
+    fn start(mut writer: TerritoryRegions) { writer = TerritoryRegions.new() }
+    fn hour(mut writer: TerritoryRegions, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let unresolved = writer.unresolved
+        let dirty: Set<u64> = Set.new()
+        if hour.fresh || writer.rebuild || hour.wrote(.CountryLinks, 1) || !writer.apply(hour, mut dirty) { dirty = writer.read_all(hour, out) } else if writer.unresolved != unresolved {
+            for key in writer.shown.items_view() { let _ = dirty.insert(key) }
+        }
+        for key in dirty.items_view() {
+            let row = uint.U128.from_u64(key)
+            let at = writer.shares.index_of_opt(key)
+            let cells: Vec<record.columnar.table.Value> = []
+            if at is .Some(place) {
+                let shares: view RegionShares = writer.shares.values_view()[place]
+                if shares.controlled.is_some() || shares.owned.is_some() {
+                    writer.push_cells(shares.controlled, writer.unresolved[0] == 0, mut cells)
+                    writer.push_cells(shares.owned, writer.unresolved[1] == 0, mut cells)
+                }
+            }
+            if !cells.is_empty() {
+                out.set(.TerritoryRegionTotals, row, cells)
+                let _ = writer.shown.insert(key)
+            } else {
+                let _ = writer.shares.remove(key)
+                if writer.shown.remove(key) { out.delete(.TerritoryRegionTotals, row) }
+            }
+        }
+    }
+    fn save(_writer: TerritoryRegions, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: TerritoryRegions, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "TerritoryRegions'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: TerritoryRegions, _hour: derived.kit.Hour) {}
+}

@@ -1,0 +1,133 @@
+/// Pages of logs of which nobody knows the rows before all of them are named: whoever looks for a word, or wants another order of names. A long
+/// campaign has thousands of rows, many of them told from a world of their own hour, so naming them takes longer than a frame. So does naming the
+/// rows of any page that begins: after a jump, at the first look, or scrolled to.
+///
+/// The names stay as an index (`LogIndex`): the next letter of a word looks through it and names nothing. For the task that draws somebody beside
+/// the frames has the index and makes these pages (`Searches.is_beside`); a page that is not there yet is never shown in part. Whoever asks
+/// once makes them where it stands.
+namespace facts.all
+
+/// The names of all rows of a log that were asked for.
+struct LogIndex { dataset: Dataset, book: facts.kit.NameBook }
+
+/// A page to be looked for beside the frames: at an hour of a line, by the line's id. `way`: that of the answers when it was asked (`Searches.way`).
+@derive(Eq)
+pub struct SearchDue { pub question: PageQuestion, pub hour: i32, pub line: u64, pub from: u64 = 0, pub way: u64 = 0 }
+/// A search that names rows and shows none: so the index is there when somebody begins to type. A long log takes seconds, and pages that somebody waits for come
+/// between, so it stops when somebody waits for something else and goes on behind place `from` later (`SearchedPage.goes_on`).
+pub fn SearchDue.ahead(dataset: Dataset, hour: i32, line: u64, from: u64) -> SearchDue { SearchDue { question: PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 0, sift: facts.kit.Sift { search: " " }, moments: if dataset is .FeedMoments { .Some(0) } else { .None } } }, hour, line, from } }
+pub fn SearchDue.is_ahead(due: SearchDue) -> bool { due.question.ask.limit == 0 }
+/// The page that was found, with the names of its rows. `next`: of names that are made ahead, the place at which they go on, if some are left. `is_part`: texts of rows that nobody sees yet still wait, and the same page with all of them follows.
+pub struct SearchedPage { due: SearchDue, page: facts.kit.Page, book: facts.kit.NameBook, moments: Option<facts.politics.FeedMoments> = .None, next: Option<u64> = .None, is_whole: bool = false, is_part: bool = false }
+
+/// `is_beside`: pages that have to be looked for are not made here but noted in `due`. `found`: those that somebody made since, for the next answer
+/// alone. `way`: another number whenever a hand has set the hour; `is_played`: the campaign plays, so with the same `way` it has only played on. How far it came meanwhile says nothing of that: a turn that was held up, or a page
+/// that is asked for the hour at which it will be there (`dash.page.Page.play`), is any number of hours further, or some hours back. `has_time`: whoever asks sits beside the
+/// frames himself. `awaits_rest`: a page was given in part, and whoever makes it is still at the rest of its names.
+pub struct Searches { pub is_beside: bool, awaits_rest: bool = false, pub due: Vec<SearchDue>, found: Vec<SearchedPage>, pub way: u64 = 0, pub is_played: bool = false, pub has_time: bool = false }
+fn Searches.nothing() -> Searches { Searches { is_beside: false, due: [], found: [] } }
+/// Before each turn.
+pub fn Answers.go_on(mut answers: Answers, way: u64, is_played: bool, has_time: bool) {
+    answers.searches.way = way
+    answers.searches.is_played = is_played
+    answers.searches.has_time = has_time
+}
+/// Before the questions of another hour.
+pub fn Answers.begin_searches(mut answers: Answers) { answers.searches.due.clear() }
+/// Behind them, or where none are asked: a page that nobody took is of words or of an hour that nobody asks for any more.
+pub fn Answers.end_searches(mut answers: Answers) { answers.searches.found.clear() }
+/// Takes in a page. The one that was found for the same question before goes.
+pub fn Answers.take_search(mut answers: Answers, found: SearchedPage) {
+    answers.searches.found.retain { own => own.due.line != found.due.line || own.due.question != found.due.question }
+    answers.searches.found.push(found.clone())
+}
+/// Before each turn: whether the rest of a page that was given in part is still on its way.
+pub fn Answers.await_rest(mut answers: Answers, awaits: bool) { answers.searches.awaits_rest = awaits }
+fn Searches.has(searches: Searches, question: PageQuestion, line: u64, hour: i32) -> bool { searches.found.any({ own => own.answers(question, line, hour, searches.is_played && own.due.way == searches.way) }) }
+/// The page for a question, if one was found that holds at the hour.
+fn Searches.take(mut searches: Searches, question: PageQuestion, line: u64, hour: i32) -> Option<SearchedPage> {
+    if searches.found.find_index({ own => own.answers(question, line, hour, searches.is_played && own.due.way == searches.way) }) is .Some(at) { searches.found.try_remove(at) } else { .None }
+}
+priv fn SearchedPage.answers(own: SearchedPage, question: PageQuestion, line: u64, hour: i32, is_on_way: bool) -> bool { own.due.line == line && own.due.question == question && (own.page.answer.at.hour == hour || own.page.answer.held.holds(hour) || (!question.is_search() && leads_to(own.page.answer.at.hour, hour, is_on_way))) }
+/// How many hours a page may be away for another one to go on from it where the hour was set by hand: behind a jump most rows are others, and naming them takes longer than a turn has.
+priv const NEAR_PAGE: i64 = 72
+/// Whether the page of one hour is gone on from for another. `is_on_way`: the campaign has only played on since it was asked. Then always, however late the page came: between the two lie the rows of the hours that were played, which have to be named in
+/// any case. Whoever threw it away for its distance would look for it again and be as late with it, for as long as time runs.
+fn leads_to(one: i32, other: i32, is_on_way: bool) -> bool { is_on_way || (one.to_i64() - other.to_i64()).abs() <= NEAR_PAGE }
+/// Nothing of the game's files was lacking while it was made: neither for its names nor for which rows the game shows. For whoever made it and looked afterwards what had been asked for in vain.
+pub fn SearchedPage.has_everything(mut own: SearchedPage) {
+    own.is_whole = true
+    own.book.is_whole_so_far()
+}
+pub fn SearchedPage.is_ahead(own: SearchedPage) -> bool { own.due.is_ahead() }
+/// What is to be named next of a log whose names are made ahead.
+pub fn SearchedPage.goes_on(own: SearchedPage) -> Option<SearchDue> { if own.next is .Some(from) { .Some(SearchDue { from, ..own.due.clone() }) } else { .None } }
+
+/// Whether the rows of a question have to be named before a page of them can be made.
+pub fn PageQuestion.is_search(question: PageQuestion) -> bool { !question.ask.sift.is_plain() && facts.kit.wants_words(question.ask.sift, question.dataset.sift_columns()) }
+/// Whether a log can be searched: it has names.
+pub fn Dataset.has_words(dataset: Dataset) -> bool { dataset.sift_columns().any({ column => column is .Text(_) }) }
+
+/// Makes a page beside the frames. `goes_on`: asked by a search that only names rows ahead, whether it may go on. `found`: what was found in the runs, for this dataset at least. `out`: kept from search to search, for its index.
+pub fn search(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, loads: [i32], due: SearchDue, mut out: Answers, goes_on: () -> bool) -> SearchedPage needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    match move search_in_steps(on, kept, found, line, loads, due, mut out, goes_on, { => true }, { move _ => () })? { .Whole(own) => own, .Short(_) => SearchedPage { due: due.clone(), page: no_page(due.question.dataset, record.file.RunHour { run: 0, hour: due.hour }), book: facts.kit.NameBook.new() } }
+}
+/// What came of a search. `Short`: something of the game's files was lacking: read it and ask again. With the page as it is without that, if at least its rows are certain.
+pub enum Looking { Whole(SearchedPage), Short(Option<SearchedPage>) }
+/// The same for somebody who waits for it, whatever log it is. The texts of a page can stand in some hundred hours, each told from the world of its own, and he sees a dozen of its rows: so `says` gets the page as soon as those are told, with all other texts waiting.
+/// `has_all`: whether nothing of the game's files was lacking so far. It is asked once the rows are chosen, for which rows the game shows can hang on it, and once more when all of them have asked for everything that they are named with, before a single world is read.
+pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, loads: [i32], due: SearchDue, mut out: Answers, goes_on: () -> bool, has_all: () -> bool, says: (move SearchedPage) -> ()) -> Looking needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    if due.is_ahead() { let next = names_ahead(on, kept, found, line, due, mut out, goes_on)?; return .Whole(SearchedPage { due: due.clone(), page: no_page(due.question.dataset, record.file.RunHour { run: 0, hour: due.hour }), book: facts.kit.NameBook.new(), next }) }
+    pages(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out)?
+    // Rows below others are not in the index.
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.answer.keys.len()]
+    if !has_all() {
+        out.pages.clear()
+        return .Short(.None)
+    }
+    if rows.is_empty() { return .Whole(out.take_found(due, false)) }
+    let own = out.pages[0].book.clone()
+    name_what_is_told(on, kept, found, mut out, 0, rows)?
+    if !has_all() {
+        facts.kit.Content.forget_worlds()
+        return .Short(.Some(out.take_found(due, true)))
+    }
+    if facts.kit.Content.awaits_worlds() {
+        let first = seen_first(out.pages[0].page, due.question.ask)
+        if first.len() < rows.len() {
+            facts.kit.Content.forget_worlds()
+            out.pages[0].book = move own
+            let _ = page_names(on, kept, found, mut out, 0, first)?
+            own = out.pages[0].book.clone()
+            name_what_is_told(on, kept, found, mut out, 0, rows)?
+            says(out.found_so_far(due))
+        }
+        out.pages[0].book = move own
+        let _ = page_names(on, kept, found, mut out, 0, rows)?
+    }
+    .Whole(out.take_found(due, false))
+}
+priv fn Answers.found_so_far(out: Answers, due: SearchDue) -> SearchedPage { SearchedPage { due: due.clone(), page: out.pages[0].page.clone(), book: out.pages[0].book.clone(), moments: out.pages[0].moments.clone(), is_part: true } }
+/// The only page that stands there, which goes with it.
+priv fn Answers.take_found(mut out: Answers, due: SearchDue, is_part: bool) -> SearchedPage {
+    let page = std.mem.replace(mut out.pages[0].page, facts.kit.Page { answer: facts.kit.Answer.new(record.file.RunHour { run: 0, hour: due.hour }, []), rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit })
+    let book = std.mem.replace(mut out.pages[0].book, facts.kit.NameBook.new())
+    let moments = std.mem.replace(mut out.pages[0].moments, .None)
+    out.pages.clear()
+    SearchedPage { due: due.clone(), page: move page, book: move book, moments: move moments, is_part }
+}
+/// How many entries of a log somebody sees at once. Where he sees more of them the others come with the rest.
+priv const SEEN_FIRST: u64 = 32
+/// The rows that are seen first: the top of the log, or what lies around the place to which somebody has scrolled, for then the page begins a quarter of its rows or more above it (`views.shared.log_offset`). What counts as one entry, as the rows of a moment do, has one position.
+fn seen_first(page: facts.kit.Page, ask: facts.kit.PageAsk) -> Vec<u32> {
+    let from: u64 = if ask.offset == 0 { 0 } else { (ask.limit / 4).to_u64() }
+    let until = if ask.offset == 0 { SEEN_FIRST } else { 2 * from + SEEN_FIRST }
+    let rows: Vec<u32> = []
+    let (entries, last) = (0u64, std.u64.MAX)
+    for row in page.rows {
+        if row.position != last { entries += 1; last = row.position }
+        if entries > until { break }
+        if entries > from { for at in row.first..row.first + row.count { rows.push(at) } }
+    }
+    rows
+}

@@ -1,0 +1,503 @@
+/// Efforts 6 and 7: the nearest match per length class, found once a block, then parses that each use the
+/// costs the one before implies. A greedy glance cuts the block into parts; priced parses with vector
+/// relaxation follow in each part, the last of them with more care.
+namespace codec.zstd.pack
+
+/// Costs in 1/256 bit: 256 literals, 32 offset codes, 64 LL codes, 64 ML codes, then by length.
+priv const C_LIT: u64 = 49_152
+priv const C_OFF: u64 = 50_176
+priv const C_LLC: u64 = 50_304
+priv const C_MLC: u64 = 50_560
+priv const C_LL: u64 = 50_816
+priv const C_ML: u64 = 54_912
+priv const LEN_CAP: u64 = 1024
+priv const INF: u64 = 0x7fff_ffff
+/// Where a long match is taken as it is, the parse resumes this far before its end.
+priv const TAIL: u64 = 32
+/// A second path this much dearer (1/256 bit) than the first is dropped.
+priv const GAP: u64 = 2560
+/// Bounds an index into the matches found; covers `founds` of the largest block.
+priv const FOUND_MASK: u64 = 524_287
+
+/// What a priced effort spends. `nice`: a match this long is taken as it is. `skip`: how much cheaper
+/// (1/256 bit, 256 is equal) the next position must be reached for the last parse to pass over one.
+/// `passes`: priced parses a part. `two`: the last one follows a second path. `merge` and `toll`: what a
+/// cut and a sequence cost on top of their bits, because they cost time to decode.
+@derive(Copy)
+priv struct Knobs { nice: u64, skip: u64, passes: u64, merge: u64, two: bool, toll: u64 }
+
+/// The distances the decoder remembers.
+@derive(Copy)
+priv struct Reps { a: u64, b: u64, c: u64 }
+
+/// Turns the histograms at `M_HIST` (literals) and `M_SH` (codes) into costs, for lengths up to `most`.
+@overflow(wrap) @inline(never)
+priv fn set_costs(mut m: [u8], lits: u64, seqs: u64, most: u64) {
+    if m.len < T_OPT { return }
+    // Counts are doubled so an absent symbol can weigh half an occurrence.
+    let tl: u64 = lg(2 * lits + 256)
+    for s: u64 in 0..256u64 { w32(mut m, C_LIT + s * 4, umax(256, umin(tl - lg(2 * r32(m, M_HIST + s * 4) + 1), 11 << 8))) }
+    let ts: u64 = lg(2 * seqs + 40)
+    for c: u64 in 0..32u64 { w32(mut m, C_OFF + c * 4, ts - lg(2 * r32(m, M_SH + 256 + c * 4) + 1) + (c << 8)) }
+    for c: u64 in 0..36u64 { w32(mut m, C_LLC + c * 4, ts - lg(2 * r32(m, M_SH + c * 4) + 1) + (LL_BITS[c].to_u64() << 8)) }
+    // A whole block of literals has no code of its own, but the parse prices it.
+    w32(mut m, C_LLC + 36 * 4, r32(m, C_LLC + 35 * 4))
+    for c: u64 in 0..53u64 { w32(mut m, C_MLC + c * 4, ts - lg(2 * r32(m, M_SH + 512 + c * 4) + 1) + (ML_BITS[c].to_u64() << 8)) }
+    for l: u64 in 0..umin(LEN_CAP, most + 1) { w32(mut m, C_LL + l * 4, ll_cost(m, l + 1) - ll_cost(m, l)) }
+    for l: u64 in 3..umin(LEN_CAP + 1, most + 1) { w32(mut m, C_ML + l * 4, r32(m, C_MLC + (ml_ent(l - 3) & 63) * 4)) }
+}
+@inline(always) @overflow(wrap)
+priv fn ll_cost(m: [u8], l: u64) -> u64 { r32(m, C_LLC + (ll_ent(l) & 63) * 4) }
+@inline(always) @overflow(wrap)
+priv fn ml_cost(m: [u8], l: u64) -> u64 { if l < LEN_CAP { r32(m, C_ML + l * 4) } else { r32(m, C_MLC + (ml_ent(l - 3) & 63) * 4) } }
+
+priv const IOTA8: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+
+/// Six arrays with an entry a position: the two lowest prices it is reached at, each with how it was
+/// reached and at which distance.
+@inline(always) @overflow(wrap)
+priv fn row_of(l: Lay) -> u64 { (l.cap + LEN_CAP + 32) * 4 }
+
+/// Lanes past the last length get an impossible price: loaded from entry 8 - n, the first n lanes pass.
+priv const PAST: [u32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff]
+
+/// One way to go on from a position: price without the match length, how it is reached, distance.
+@derive(Copy)
+priv struct Way { base: u64, arr: u64, d: u64 }
+
+/// Offers a match to the eight positions at `to`; `x` is the first one's length. A position keeps its
+/// two cheapest arrivals that differ in distance. `none` is zero, which the compiler must not know: a
+/// select stored where it was loaded becomes a masked store, which many processors split into dozens
+/// of steps.
+@inline(always) @overflow(wrap)
+priv fn relax8(mut m: [u8], l: Lay, two: bool, none: simd<u32, 8>, to: u64, x: u64, base: simd<u32, 8>, arr: simd<u32, 8>, d: simd<u32, 8>, out: simd<u32, 8>) {
+    let row: u64 = row_of(l)
+    let new: simd<u32, 8> = (std.simd.u32x8.load(m, C_ML + x * 4) + base) | out
+    let p1: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + to)
+    let first: simd<bool, 8> = new < p1
+    if !two {
+        if first.bitmask() == 0 { return }
+        let a1: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row + to)
+        let d1: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row * 2 + to)
+        std.simd.u32x8.store(std.simd.u32x8.min(new, p1), mut m, l.ways + to)
+        std.simd.u32x8.store(std.simd.u32x8.select(first, arr, a1) + none, mut m, l.ways + row + to)
+        std.simd.u32x8.store(std.simd.u32x8.select(first, d, d1) + none, mut m, l.ways + row * 2 + to)
+        return
+    }
+    let p2: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row * 3 + to)
+    let second: simd<bool, 8> = new < p2
+    if second.bitmask() == 0 { return }
+    let a1: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row + to)
+    let d1: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row * 2 + to)
+    let a2: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row * 4 + to)
+    let d2: simd<u32, 8> = std.simd.u32x8.load(m, l.ways + row * 5 + to)
+    // What does not come first is second, unless it stands for the same distance.
+    let put: simd<bool, 8> = second & (d1 != d)
+    std.simd.u32x8.store(std.simd.u32x8.min(new, p1), mut m, l.ways + to)
+    std.simd.u32x8.store(std.simd.u32x8.select(first, arr, a1) + none, mut m, l.ways + row + to)
+    std.simd.u32x8.store(std.simd.u32x8.select(first, d, d1) + none, mut m, l.ways + row * 2 + to)
+    std.simd.u32x8.store(std.simd.u32x8.select(put, std.simd.u32x8.max(new, p1), p2) + none, mut m, l.ways + row * 3 + to)
+    std.simd.u32x8.store(std.simd.u32x8.select(put, std.simd.u32x8.select(first, a1, arr), a2) + none, mut m, l.ways + row * 4 + to)
+    std.simd.u32x8.store(std.simd.u32x8.select(put, std.simd.u32x8.select(first, d1, d), d2) + none, mut m, l.ways + row * 5 + to)
+}
+
+/// Offers `w` to the positions `lo..=hi` past `i`; `hi` is at most `LEN_CAP`. Touches up to seven more.
+@inline(always) @overflow(wrap)
+priv fn relax(mut m: [u8], l: Lay, two: bool, none: simd<u32, 8>, i: u64, w: Way, lo: u64, hi: u64) {
+    let base: simd<u32, 8> = std.simd.u32x8.splat(w.base.to_u32())
+    let arr: simd<u32, 8> = std.simd.u32x8.splat(w.arr.to_u32())
+    let d: simd<u32, 8> = std.simd.u32x8.splat(w.d.to_u32())
+    let to: u64 = i * 4
+    let x: u64 = lo
+    while x + 7 <= hi {
+        if x > LEN_CAP { break }
+        relax8(mut m, l, two, none, to + x * 4, x, base, arr, d, std.simd.u32x8.splat(0))
+        x = x + 8
+    }
+    if x <= hi && x <= LEN_CAP { relax8(mut m, l, two, none, to + x * 4, x, base, arr, d, std.simd.u32x8.load_slice(PAST, 8 - ((hi - x + 1) & 7))) }
+}
+
+/// A path to the position at hand: its price, the match it last took, the three distances and the
+/// literals since that match.
+@derive(Copy)
+priv struct Path { price: u64, arr: u64, a: u64, b: u64, c: u64, ll: u64 }
+
+/// The path that a match arrival with these values stands for.
+@inline(always) @overflow(wrap)
+priv fn landed(m: [u8], l: Lay, price: u64, arr: u64, d: u64) -> Path {
+    let from: u64 = l.state + ((arr >> 3) & 131_071) * 32 + (arr & 4) * 4
+    let a: u64 = r32(m, from)
+    let b: u64 = r32(m, from + 4)
+    let kind: u64 = arr & 3
+    Path { price: price, arr: arr, a: d, b: if kind == 1 { b } else { a }, c: if kind == 3 { b } else { r32(m, from + 8) }, ll: 0 }
+}
+/// Keeps a path at `s`, and how its last match got there at `w`.
+@inline(always) @overflow(wrap)
+priv fn keep(mut m: [u8], s: u64, w: u64, p: Path) {
+    w32(mut m, s, p.a)
+    w32(mut m, s + 4, p.b)
+    w32(mut m, s + 8, p.c)
+    w32(mut m, s + 12, p.ll)
+    w32(mut m, w, p.arr)
+}
+/// The path one literal further.
+@inline(always) @overflow(wrap)
+priv fn literal(m: [u8], mut p: Path, lit: u64) {
+    let more: u64 = if p.ll < LEN_CAP { r32(m, C_LL + p.ll * 4) } else { ll_cost(m, p.ll + 1) - ll_cost(m, p.ll) }
+    p.price = (p.price + lit + more) & 0xffff_ffff
+    p.ll = p.ll + 1
+}
+/// 1 when at least three bytes match `d` back from `p`, where `w` stands.
+@inline(always) @overflow(wrap)
+priv fn again(src: [u8], p: u64, w: u32, d: u64) -> u64 { bit(d - 1 < p) & bit(((load4(src, p - umin(d, p)) ^ w) & 0xff_ffff) == 0) }
+
+/// Prices `src[from..to]` of the block at `home`. An arrival names the position its match began at << 3,
+/// which of the two paths there << 2, and 1 for that path's last distance, 2 for the one before or 3 for
+/// any other; 0 is the start. With `two`, a second path with another last distance is followed too: it
+/// may only take literals and that distance. Each copy below gets a slice of its own, whose length
+/// then stays in a register or is known.
+priv fn price_all(src: [u8], mut m: [u8], l: Lay, two: bool, home: u64, from: u64, to: u64, h: Reps, nice: u64, skip: u64, toll: u64) {
+    if l.ways != WHOLE.ways { price_less(src, mut m, l, two, home, from, to, h, nice, skip, toll) }
+    else if two { price_two(src, mut m, home, from, to, h, nice, skip, toll) }
+    else { price_one(src, mut m, home, from, to, h, nice, skip, toll) }
+}
+@overflow(wrap) @inline(never)
+priv fn price_two(src: [u8], mut m: [u8], home: u64, from: u64, to: u64, h: Reps, nice: u64, skip: u64, toll: u64) { price_in(src, mut m[0..WHOLE.end], WHOLE, true, home, from, to, h, nice, skip, toll) }
+@overflow(wrap) @inline(never)
+priv fn price_one(src: [u8], mut m: [u8], home: u64, from: u64, to: u64, h: Reps, nice: u64, skip: u64, toll: u64) { price_in(src, mut m[0..WHOLE.end], WHOLE, false, home, from, to, h, nice, skip, toll) }
+@overflow(wrap) @inline(never)
+priv fn price_less(src: [u8], mut m: [u8], l: Lay, two: bool, home: u64, from: u64, to: u64, h: Reps, nice: u64, skip: u64, toll: u64) { price_in(src, mut m[0..l.end], l, two, home, from, to, h, nice, skip, toll) }
+@overflow(wrap) @inline(always)
+priv fn price_in(src: [u8], mut m: [u8], l: Lay, two: bool, home: u64, from: u64, to: u64, h: Reps, nice: u64, skip: u64, toll: u64) {
+    let size: u64 = to - from
+    let skew: u64 = from - home
+    // These bounds, and the masks and breaks below, never bite; they let the checks be proved away.
+    if m.len < l.end || to > src.len || from > to || size > l.cap || skew > l.cap || skew + size > l.cap { return }
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0u64.black_box().to_u32())
+    let inf: simd<u32, 8> = std.simd.u32x8.splat(INF.to_u32())
+    for k: u64 in 0..((size >> 3) + 2) {
+        if k > (l.cap >> 3) + 1 { break }
+        std.simd.u32x8.store(inf, mut m, l.ways + k * 32)
+        if two { std.simd.u32x8.store(inf, mut m, l.ways + row_of(l) * 3 + k * 32) }
+    }
+    let zero: u64 = r32(m, C_LLC) + toll
+    let x: Path = Path { price: zero, arr: 0, a: h.a, b: h.b, c: h.c, ll: 0 }
+    let y: Path = Path { price: INF, arr: 0, a: 0, b: 0, c: 0, ll: 0 }
+    let i: u64 = 0
+    loop {
+        if i > l.cap { break }
+        let p: u64 = from + i
+        let way: u64 = l.ways + i * 4
+        if i != 0 {
+            // The two paths one literal further, and the two best matches that end here.
+            let lit: u64 = r32(m, C_LIT + r8(src, p - 1) * 4)
+            if x.price < INF { literal(m, mut x, lit) }
+            if two && y.price < INF {
+                literal(m, mut y, lit)
+                if y.price < x.price {
+                    let t: Path = x
+                    x = y
+                    y = t
+                }
+            }
+            let p1: u64 = r32(m, way)
+            let d1: u64 = r32(m, way + row_of(l) * 2)
+            if !two {
+                if p1 < x.price { x = landed(m, l, p1, r32(m, way + row_of(l)), d1) }
+            } else {
+                let p2: u64 = r32(m, way + row_of(l) * 3)
+                if p1 < x.price {
+                    if x.a != d1 { y = x }
+                    x = landed(m, l, p1, r32(m, way + row_of(l)), d1)
+                    if p2 < y.price { y = landed(m, l, p2, r32(m, way + row_of(l) * 4), r32(m, way + row_of(l) * 5)) }
+                } else if d1 != x.a {
+                    if p1 < y.price { y = landed(m, l, p1, r32(m, way + row_of(l)), d1) }
+                } else if p2 < y.price { y = landed(m, l, p2, r32(m, way + row_of(l) * 4), r32(m, way + row_of(l) * 5)) }
+                if y.price > x.price + GAP { y.price = INF }
+            }
+        }
+        keep(mut m, l.state + i * 32, way + row_of(l), x)
+        if two { keep(mut m, l.state + i * 32 + 16, way + row_of(l) * 4, y) }
+        if i >= size { break }
+        let row: u64 = l.start + (skew + i) * 4
+        let s: u64 = r32(m, row)
+        let e: u64 = r32(m, row + 4) & (LONG - 1)
+        let room: u64 = size - i
+        let last: u64 = if s < LONG { 0 } else { r64(m, l.found + ((e - 1) & FOUND_MASK) * 8) }
+        let far: u64 = umin(last & 0xffff_ffff, room)
+        s = s & (LONG - 1)
+        // A later position already reached for no more makes this one a detour, unless a long match
+        // starts here: the finder is silent after one.
+        if r32(m, l.ways + i * 4 + 4) + skip <= x.price + 256 && far < nice {
+            i = i + 1
+            continue
+        }
+        let z: u64 = bit(x.ll == 0)
+        let best: u64 = 2
+        let long: Way = Way { base: 0, arr: 0, d: 0 }
+        let start: u64 = x.price + zero
+        if room >= 3 && p + 40 <= src.len {
+            let w: u32 = load4(src, p)
+            // One question for all of them, because mostly none matches.
+            let d0: u64 = if z == 0 { x.a } else { x.b }
+            let d1: u64 = if z == 0 { x.b } else { x.c }
+            let d2: u64 = if z == 0 { x.c } else { x.a - 1 }
+            let hits: u64 = again(src, p, w, d0) | (again(src, p, w, d1) << 1) | (again(src, p, w, d2) << 2)
+            while hits != 0 {
+                let k: u64 = hits.trailing_zeros()
+                hits = hits & (hits - 1)
+                let d: u64 = if k == 0 { d0 } else if k == 1 { d1 } else { d2 }
+                if d > p { break }
+                let len: u64 = umin(extend(src, p - d, p, 0), room)
+                if len > best {
+                    best = len
+                    let way: Way = Way { base: start + r32(m, C_OFF + hb(k + 1) * 4), arr: (i << 3) | umin(k + z + 1, 3), d: d }
+                    if len < nice { relax(mut m, l, two, none, i, way, 3, len) } else { long = way }
+                }
+            }
+            if two && y.price < INF {
+                let d: u64 = if y.ll == 0 { y.b } else { y.a }
+                if again(src, p, w, d) != 0 && d <= p {
+                    let len: u64 = umin(extend(src, p - d, p, 0), room)
+                    let way: Way = Way { base: y.price + zero + r32(m, C_OFF), arr: (i << 3) | 4 | (if y.ll == 0 { 2u64 } else { 1 }), d: d }
+                    if len < nice { relax(mut m, l, two, none, i, way, 3, len) } else if len > best { best = len; long = way }
+                }
+            }
+        }
+        if best < nice && far < nice {
+            let done: u64 = best
+            for q: u64 in s..e {
+                let g: u64 = r64(m, l.found + (q & FOUND_MASK) * 8)
+                let len: u64 = umin(g & 0xffff_ffff, room)
+                let d: u64 = g >> 32
+                if len <= done { continue }
+                // Going on at the distance of the match that ends here is that match, only longer.
+                if z == 0 || d != x.a || i == 0 {
+                    relax(mut m, l, two, none, i, Way { base: start + r32(m, C_OFF + hb(d + 3) * 4), arr: (i << 3) | 3, d: d }, done + 1, len)
+                }
+                done = len
+            }
+            i = i + 1
+            continue
+        }
+        if far > best {
+            best = far
+            long = Way { base: start + r32(m, C_OFF + hb((last >> 32) + 3) * 4), arr: (i << 3) | 3, d: last >> 32 }
+        }
+        // Go on just before the end: the next match may start a little earlier.
+        for len: u64 in (best - TAIL)..(best + 1) {
+            if i + len > l.cap { break }
+            let at: u64 = l.ways + (i + len) * 4
+            let v: u64 = long.base + ml_cost(m, len)
+            if v < r32(m, at) {
+                w32(mut m, at, v)
+                w32(mut m, at + row_of(l), long.arr)
+                w32(mut m, at + row_of(l) * 2, long.d)
+            }
+        }
+        i = i + best - TAIL
+        x.price = INF
+        y.price = INF
+    }
+}
+
+/// Follows the cheapest path back and stores its matches raw, first match first. Returns their number.
+@overflow(wrap) @inline(never)
+priv fn trace(mut m: [u8], l: Lay, size: u64) -> u64 {
+    let at: u64 = l.seqs
+    // A path stands at `i`, and `ll` literals before that its last match ended.
+    let i: u64 = size
+    let two: u64 = 0
+    loop {
+        let s: u64 = l.state + i * 32 + two * 16
+        let end: u64 = i - r32(m, s + 12)
+        let arr: u64 = r32(m, l.ways + i * 4 + (if two == 0 { row_of(l) } else { row_of(l) * 4 }))
+        if arr == 0 { break }
+        let from: u64 = arr >> 3
+        // Every step goes back, and more matches than `l.seqs` cannot fit the block.
+        assert from < end && end <= i && at != 0
+        at = at - 1
+        two = (arr >> 2) & 1
+        raw_seq(mut m, l.seq + at * 16, r32(m, l.state + from * 32 + two * 16 + 12), end - from, r32(m, s))
+        i = from
+    }
+    let seqs: u64 = l.seqs - at
+    move_bytes(mut m, l.seq + at * 16, l.seq, seqs * 16)
+    seqs
+}
+
+/// The same as `seq_code1` with all three repeats; keeps each sequence's literal run at `l.run` and
+/// its raw length in the record, for `split`.
+@overflow(wrap) @inline(never)
+priv fn seq_code3(src: [u8], mut m: [u8], l: Lay, from: u64, to: u64, seqs: u64, mut h: Reps) -> u64 {
+    let a: u64 = h.a
+    let b: u64 = h.b
+    let c: u64 = h.c
+    let at: u64 = from
+    let lp: u64 = l.lit
+    let s: u64 = l.seq
+    let r: u64 = l.run
+    for _ in 0..seqs {
+        let w: u64 = r64(m, s)
+        let d: u64 = r32(m, s + 8)
+        let ll: u64 = w & 0xffff_ffff
+        copy_lits(src, at, mut m, lp, ll)
+        lp = lp + ll
+        at = at + ll + (w >> 32)
+        let v: u64 = offset_field(d, ll, mut a, mut b, mut c)
+        put_seq(mut m, s, ll, w >> 32, v)
+        w32(mut m, s + 12, ll + (w >> 32))
+        w32(mut m, r, ll)
+        s = s + 16
+        r = r + 4
+    }
+    h.a = a
+    h.b = b
+    h.c = c
+    lit_rest(src, mut m, l, at, to, lp)
+}
+
+/// Loads the counts of part `slot` as cost statistics.
+@overflow(wrap) @inline(never)
+priv fn part_costs(mut m: [u8], l: Lay, slot: u64) {
+    if m.len < T_OPT { return }
+    let lits: u64 = 0
+    let seqs: u64 = 0
+    for s: u64 in 0..256u64 {
+        let c: u64 = r32(m, l.part + slot * PART + s * 4)
+        w32(mut m, M_HIST + s * 4, c)
+        lits = lits + c
+    }
+    for s: u64 in 0..192u64 {
+        let c: u64 = r32(m, l.part + slot * PART + 1024 + s * 4)
+        w32(mut m, M_SH + s * 4, c)
+        if s < 64 { seqs = seqs + c }
+    }
+    set_costs(mut m, lits, seqs, l.cap)
+}
+
+/// Shares in thousandths of the codes in finished parses of recordings, which a first look starts from.
+priv const USUAL_LL: [u16; 36] = [470, 190, 84, 56, 40, 23, 16, 11, 9, 7, 5, 5, 4, 4, 3, 3, 4, 3, 3, 2, 3, 2, 3, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+priv const USUAL_OF: [u16; 32] = [155, 55, 42, 54, 66, 66, 66, 65, 62, 56, 51, 45, 41, 35, 29, 24, 17, 9, 5, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const USUAL_ML: [u16; 53] = [200, 170, 90, 86, 38, 45, 32, 22, 14, 24, 13, 11, 8, 12, 9, 9, 6, 7, 5, 5, 3, 8, 5, 5, 5, 5, 3, 4, 4, 4, 3, 18, 5, 4, 3, 6, 4, 6, 5, 7, 8, 7, 8, 12, 7, 3, 2, 1, 1, 1, 0, 0, 0]
+/// Costs before anything is parsed: the usual codes, and literals half way between the block's bytes
+/// and equal ones, because matches take the common bytes first.
+@overflow(wrap)
+priv fn first_costs(src: [u8], mut m: [u8], l: Lay, from: u64, to: u64) {
+    if m.len < T_OPT { return }
+    copy_long(src, from, mut m, l.lit, to - from)
+    lit_hist(mut m, l.lit, to - from)
+    for k: u64 in 0..64u64 {
+        w32(mut m, M_SH + k * 4, if k < 36 { USUAL_LL[k].to_u64() } else { 0 })
+        w32(mut m, M_SH + 256 + k * 4, if k < 32 { USUAL_OF[k].to_u64() } else { 0 })
+        w32(mut m, M_SH + 512 + k * 4, if k < 53 { USUAL_ML[k].to_u64() } else { 0 })
+    }
+    set_costs(mut m, to - from, 1000, l.cap)
+    for s: u64 in 0..256u64 { w32(mut m, C_LIT + s * 4, (r32(m, C_LIT + s * 4) + 1280) >> 1) }
+}
+
+/// What a matched byte saves at the first glance, in 1/256 bit.
+priv const SAVED: u64 = 1500
+/// The best match at `src[p]`: returns what it saves, 0 for none.
+@overflow(wrap) @inline(always)
+priv fn best_at(src: [u8], m: [u8], l: Lay, home: u64, p: u64, to: u64, a: u64, z: bool, mut len: u64, mut d: u64) -> u64 {
+    let top: u64 = 0
+    let i: u64 = (p - home) & 131_071
+    let s: u64 = r32(m, l.start + i * 4) & (LONG - 1)
+    let e: u64 = r32(m, l.start + i * 4 + 4) & (LONG - 1)
+    if !z && to - p >= 3 && p + 40 <= src.len && again(src, p, load4(src, p), a) != 0 && a <= p {
+        let n: u64 = umin(extend(src, p - a, p, 0), to - p)
+        let v: u64 = n * SAVED - umin(n * SAVED, ml_cost(m, n) + r32(m, C_OFF))
+        if v > top { top = v; len = n; d = a }
+    }
+    for q: u64 in s..e {
+        let g: u64 = r64(m, l.found + (q & FOUND_MASK) * 8)
+        let n: u64 = g & 0xffff_ffff
+        let v: u64 = n * SAVED - umin(n * SAVED, ml_cost(m, n) + r32(m, C_OFF + hb((g >> 32) + 3) * 4))
+        if v > top { top = v; len = n; d = g >> 32 }
+    }
+    top
+}
+/// A first parse that never looks back: takes the best match unless the next position has a better
+/// one. Stores its matches raw and returns their number.
+@overflow(wrap) @inline(never)
+priv fn glance(src: [u8], mut m: [u8], l: Lay, from: u64, to: u64, h: Reps, nice: u64) -> u64 {
+    if m.len < l.end || to > src.len || to - from > l.cap { return 0 }
+    let n: u64 = 0
+    let a: u64 = h.a
+    let p: u64 = from
+    let anchor: u64 = from
+    while p < to {
+        let len: u64 = 0
+        let d: u64 = 0
+        let got: u64 = best_at(src, m, l, from, p, to, a, p == anchor, mut len, mut d)
+        if got == 0 { p = p + 1; continue }
+        while p + 1 < to {
+            let more: u64 = 0
+            let e: u64 = 0
+            let next: u64 = best_at(src, m, l, from, p + 1, to, a, false, mut more, mut e)
+            if next <= got { break }
+            got = next
+            len = more
+            d = e
+            p = p + 1
+        }
+        // The finder is silent inside a long match, so one that begins in here must not be missed.
+        for j: u64 in (if len < nice { 1 } else { len - TAIL })..len {
+            if r32(m, l.start + ((p + j - from) & 131_071) * 4) >= LONG { len = j; break }
+        }
+        if len < 3 { p = p + len; continue }
+        if n >= l.seqs { break }
+        raw_seq(mut m, l.seq + n * 16, p - anchor, len, d)
+        n = n + 1
+        a = d
+        p = p + len
+        anchor = p
+    }
+    n
+}
+
+/// Parses, cuts, re-parses and writes one block of input. Returns the new end of `dst`, or 0.
+@overflow(wrap) @inline(never)
+priv fn block_opt(src: [u8], mut m: [u8], full: bool, l: Lay, log: u64, from: u64, to: u64, org: u64, bias: u64, win: u64, last: bool, knobs: Knobs, mut hist: Reps, mut ent: Ent, mut dst: [u8], at: u64) -> u64 {
+    let op: u64 = at
+    if to - from < 16 { return block_put(m, l, 0, src, from, to - from, last, mut dst, op) }
+    find_rows(src, mut m, full, l, log, from, to, org, bias, win, knobs.nice)
+    first_costs(src, mut m, l, from, to)
+    let first: u64 = glance(src[0..src.len], mut m[0..l.end], l, from, to, hist, knobs.nice)
+    let guess: Reps = hist
+    let plain: u64 = seq_code3(src, mut m, l, from, to, first, mut guess)
+    let n: u64 = split(mut m, l, to - from, first, plain, knobs.merge, 2048)
+    let k: u64 = 0
+    let start: u64 = from
+    while start < to {
+        // A block that was not cut, or whose records did not add up, is one part.
+        let end: u64 = if n < 2 { to } else { from + r32(m, l.info + k * 16) }
+        let next: u64 = if n < 2 { 1 } else { r32(m, l.info + k * 16 + 12) }
+        assert end > start && end <= to
+        let size: u64 = end - start
+        let h: Reps = hist
+        let seqs: u64 = 0
+        let lits: u64 = 0
+        if n != 0 { part_costs(mut m, l, k) }
+        for pass: u64 in 0..knobs.passes {
+            let end_pass: bool = pass + 1 == knobs.passes
+            price_all(src, mut m, l, knobs.two && end_pass, from, start, end, hist, knobs.nice, if end_pass { knobs.skip } else { 1 }, knobs.toll)
+            seqs = trace(mut m, l, size)
+            h = hist
+            lits = seq_code3(src, mut m, l, start, end, seqs, mut h)
+            if !end_pass && lits != NEVER {
+                lit_hist(mut m, l.lit, lits)
+                seq_hist(mut m, l.seq, seqs)
+                set_costs(mut m, lits, seqs, l.cap)
+            }
+        }
+        let body: u64 = if size < 8 { 0 } else { block_body(mut m, l, 0, lits, 0, seqs, size, mut ent) }
+        if body != 0 { hist = h }
+        op = block_put(m, l, body, src, start, size, last && end == to, mut dst, op)
+        if op == 0 { return 0 }
+        start = end
+        k = next
+    }
+    op
+}

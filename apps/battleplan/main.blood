@@ -1,0 +1,10 @@
+/// Starts the desktop app with the release version and the system services.
+namespace battleplan
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.start.Foreign, value.missing.Met.Gathering, app.start.Own } {
+        let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
+        // No worker may ask C for a variable, so all of the program reads them as they were at its start.
+        provide { std.sys.Env.Fixed(variables.clone()), app.agent.Taken(variables), shade.Com, app.film.encoder.Media } { provide { map.world.PartReader.Own } { provide { app.film.Filming(shipped.MADE.version) } { app.start.run(words, shipped.MADE) } } }
+    }
+}

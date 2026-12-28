@@ -1,0 +1,3 @@
+zz_static = { stability_factor = 0.1 }
+zz_stop = { zz_unknown { a = b } }
+zz_after = { }

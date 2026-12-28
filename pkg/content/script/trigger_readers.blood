@@ -1,0 +1,226 @@
+/// Which keys the body of a trigger has of its own, by the readers that the game gives it.
+namespace content.script.trigger_keys
+
+/// How the keys of a trigger's body are read.
+@derive(Copy, Eq, Hash)
+pub enum KeyReader {
+    /// The trigger's own keys, and otherwise other triggers. The number is that of a list in `own_key`.
+    ThenLoadKey(u16)
+    /// The trigger's own keys and no other.
+    Only(u16)
+    /// A reader that is ported by itself.
+    Native(u64)
+    /// A reader that is not ported.
+    Refused(u64)
+}
+@derive(Copy, Eq)
+pub enum OwnKey { Value, BoundLocalization }
+
+/// How the trigger with this list reads the key, if it is one of its own.
+pub fn own_key(list: u16, key: str) -> Option<OwnKey> {
+    match list {
+        1 => match key { "count" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        2 => match key { "specialization" | "level" => .Some(.Value), _ => .None }
+        3 => match key { "value" | "date" | "days" | "flag" => .Some(.Value), _ => .None }
+        4 => match key { "value" | "specialization" => .Some(.Value), _ => .None }
+        5 => match key { "state" | "preparation" | "activated" => .Some(.Value), _ => .None }
+        6 => match key { "ai_area" | "strategic_region" | "continent" | "array" | "count" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        7 => match key { "amount" | "buildings" | "resource" | "extracted" | "collection" => .Some(.Value), _ => .None }
+        8 => match key { "path" | "controller_priority" | "level" | "fallback" | "target_state" | "start_state" | "start_province" | "target_province" | "build_only_on_allied" => .Some(.Value), _ => .None }
+        9 => match key { "state" | "level" => .Some(.Value), _ => .None }
+        10 => match key { "tooltip_evaluation" => .Some(.Value), _ => .None }
+        11 => match key { "target" | "value" => .Some(.Value), _ => .None }
+        12 => match key { "amount" | "only_imported" | "buildings" | "resource" | "extracted" => .Some(.Value), _ => .None }
+        13 => match key { "receiver" | "state" | "resources" => .Some(.Value), _ => .None }
+        14 => match key { "size" | "type" | "state" | "value" | "unit" | "tag" => .Some(.Value), _ => .None }
+        15 => match key { "size" | "type" | "area" => .Some(.Value), _ => .None }
+        16 => match key { "size" | "type" | "unit_category" => .Some(.Value), _ => .None }
+        17 => match key { "size" | "type" | "unit" | "archetype" => .Some(.Value), _ => .None }
+        18 => match key { "collection" | "buildings" | "unit_category" | "equipment_ratio" | "stockpile" | "size" | "manpower" | "unit" => .Some(.Value), _ => .None }
+        19 => match key { "ratio" | "tag" => .Some(.Value), _ => .None }
+        20 => match key { "size" | "type" => .Some(.Value), _ => .None }
+        21 => match key { "type" | "value" => .Some(.Value), _ => .None }
+        22 => match key { "idea" | "limit" | "ignore" | "characters" => .Some(.Value), _ => .None }
+        23 => match key { "size" | "province" | "building" | "include_locked" => .Some(.Value), _ => .None }
+        24 => match key { "tooltip" | "not_tooltip" => .Some(.BoundLocalization), _ => .None }
+        25 => match key { "progress" | "focus" => .Some(.Value), _ => .None }
+        26 => match key { "size" | "type" | "state" => .Some(.Value), _ => .None }
+        27 => match key { "count" | "tag" => .Some(.Value), _ => .None }
+        28 => match key { "group" | "value" => .Some(.Value), _ => .None }
+        29 => match key { "target" | "type" => .Some(.Value), _ => .None }
+        30 => match key { "tooltip" => .Some(.Value), _ => .None }
+        31 => match key { "amount" | "state" | "resource" | "delivered" => .Some(.Value), _ => .None }
+        32 => match key { "category" | "technology" => .Some(.Value), _ => .None }
+        33 => match key { "id" | "name" | "ruling_only" | "character" => .Some(.Value), _ => .None }
+        34 => match key { "amount" => .Some(.Value), _ => .None }
+        35 => match key { "equipment" | "from" | "archetype" => .Some(.Value), _ => .None }
+        36 => match key { "target" | "modifier" => .Some(.Value), _ => .None }
+        37 => match key { "province" | "building" | "level" => .Some(.Value), _ => .None }
+        38 => match key { "value" | "tag" => .Some(.Value), _ => .None }
+        39 => match key { "amount" | "categories" | "slots" => .Some(.Value), _ => .None }
+        40 => match key { "tooltip" | "include_invisible" => .Some(.Value), _ => .None }
+        41 => match key { "achievement" | "mod" => .Some(.Value), _ => .None }
+        42 => match key { "character" => .Some(.Value), _ => .None }
+        43 => match key { "include_invisible" | "count" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        44 => match key { "value" | "regions" => .Some(.Value), _ => .None }
+        45 => match key { "type" | "amount" | "state" => .Some(.Value), _ => .None }
+        46 => match key { "size" | "type" | "state" | "border_state" => .Some(.Value), _ => .None }
+        47 => match key { "ratio" | "archetype" => .Some(.Value), _ => .None }
+        48 => match key { "index" | "value" | "array" => .Some(.Value), _ => .None }
+        49 => match key { "tooltip" | "array" => .Some(.Value), _ => .None }
+        50 => match key { "building" | "level" => .Some(.Value), _ => .None }
+        51 => match key { "modifier" | "scope" => .Some(.Value), _ => .None }
+        52 => match key { "amount" | "region" => .Some(.Value), _ => .None }
+        53 => match key { "tooltip" | "ratio" | "other" | "sub_unit_def_weights" => .Some(.Value), _ => .None }
+        54 => match key { "id" | "range" => .Some(.Value), _ => .None }
+        55 => match key { "id" => .Some(.Value), _ => .None }
+        56 => match key { "id" | "value" => .Some(.Value), _ => .None }
+        57 => match key { "id" | "side" => .Some(.Value), _ => .None }
+        58 => match key { "id" | "modifier" => .Some(.Value), _ => .None }
+        59 => match key { "opponent" | "thousands" => .Some(.Value), _ => .None }
+        60 => match key { "sender" | "value" => .Some(.Value), _ => .None }
+        61 => match key { "ratio" | "first" | "second" | "compare" => .Some(.Value), _ => .None }
+        62 => match key { "tooltip" | "ribbon" => .Some(.Value), _ => .None }
+        63 => match key { "type" | "need" | "var" => .Some(.Value), _ => .None }
+        64 => match key { "trait" | "show_modifiers" => .Some(.Value), _ => .None }
+        65 => match key { "check_mio_parent_completed" | "check_mio_mutually_exclusive" | "trait" | "show_modifiers" => .Some(.Value), _ => .None }
+        66 => match key { "country" | "countries" | "collection" => .Some(.Value), _ => .None }
+        67 => match key { "track" | "amount" => .Some(.Value), _ => .None }
+        68 => match key { "amount" | "sub_doctrine" => .Some(.Value), _ => .None }
+        69 => match key { "target" | "count" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        70 => match key { "months" | "tag" => .Some(.Value), _ => .None }
+        71 => match key { "count" | "collection" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        72 => match key { "value" | "leader" => .Some(.Value), _ => .None }
+        73 => match key { "target" | "state" | "value" => .Some(.Value), _ => .None }
+        74 => match key { "tag" | "token" => .Some(.Value), _ => .None }
+        75 => match key { "var" | "scorer" => .Some(.Value), _ => .None }
+        76 => match key { "array" | "scores" | "scorer" => .Some(.Value), _ => .None }
+        77 => match key { "original_tag" | "original_tag_to_check" | "count" => .Some(.Value), "tooltip" => .Some(.BoundLocalization), _ => .None }
+        78 => match key { "target" => .Some(.Value), _ => .None }
+        79 => match key { "min" | "max" | "var" | "integer" => .Some(.Value), _ => .None }
+        80 => match key { "target" | "operation" => .Some(.Value), _ => .None }
+        81 => match key { "input" | "value" => .Some(.Value), _ => .None }
+        82 => match key { "province" | "include_field_marshal" => .Some(.Value), _ => .None }
+        83 => match key { "count" | "states" | "types" | "exclude" => .Some(.Value), _ => .None }
+        _ => .None
+    }
+}
+
+priv fn reader_of(value: exe.registries.TriggerReader, keys: u64) -> KeyReader {
+    match (value, keys) {
+        (.Body, 0x1404C1870) | (.Body, 0x1404559d0) | (.Body, 0x14047AFA0) | (.Body, 0x1404910c0) | (.Body, 0x140479210) => .ThenLoadKey(1)
+        (.Body, 0x1404C19C0) => .Only(2)
+        (.Own(0x1414461e0), 0x1405972d0) => .Only(3)
+        (.Body, 0x1404C18B0) => .Only(4)
+        (.Own(0x140454290), 0x1405972d0) => .Only(5)
+        (.Body, 0x140491720) => .ThenLoadKey(6)
+        (.Body, 0x140458B20) => .Only(7)
+        (.Body, 0x1404566e0) => .Only(8)
+        (.Body, 0x1404588d0) => .Only(9)
+        (.Body, 0x140456DB0) => .Native(0x140456DB0)
+        (.Body, 0x140459590) => .ThenLoadKey(10)
+        (.Body, 0x140455A10) | (.Body, 0x1404918e0) | (.Body, 0x140458240) | (.Own(0x1404540c0), 0x141446BF0) => .Only(11)
+        (.Body, 0x140458E00) => .Only(12)
+        (.Body, 0x1404590c0) => .Only(13)
+        (.Body, 0x140457310) => .Only(14)
+        (.Body, 0x14045A9E0) => .Only(15)
+        (.Body, 0x140457830) => .Only(16)
+        (.Body, 0x140458790) => .Only(17)
+        (.Body, 0x140567890) => .Only(18)
+        (.Body, 0x140459800) | (.Body, 0x140457730) => .Only(19)
+        (.Body, 0x140457770) => .Only(20)
+        (.Body, 0x140457970) => .Only(21)
+        (.Body, 0x140455110) => .Only(22)
+        (.Body, 0x140491970) => .Only(23)
+        (.Own(0x141446060), 0x141446C20) => .ThenLoadKey(24)
+        (.Body, 0x140457BC0) => .Native(0x140457BC0)
+        (.Body, 0x140459C00) => .ThenLoadKey(25)
+        (.Body, 0x14045AA50) => .Only(26)
+        (.Body, 0x140459550) => .Only(27)
+        (.Body, 0x140457B90) => .Only(28)
+        (.Own(0x140454870), 0x1405972d0) => .Only(29)
+        (.Body, 0x140491C10) => .Native(0x140491C10)
+        (.Body, 0x140456430) | (.Body, 0x1404743d0) | (.Body, 0x1404743a0) => .ThenLoadKey(30)
+        (.Body, 0x140459280) => .Only(31)
+        (.Body, 0x140459510) => .ThenLoadKey(32)
+        (.Body, 0x140457AE0) => .Only(33)
+        (.Body, 0x140457230) => .ThenLoadKey(34)
+        (.Body, 0x140458100) => .ThenLoadKey(35)
+        (.Body, 0x140459AC0) => .Refused(0x140459AC0)
+        (.Body, 0x140458910) => .Only(36)
+        (.Body, 0x140491100) => .Only(37)
+        (.Body, 0x140457520) => .Only(38)
+        (.Body, 0x140455B30) => .Only(39)
+        (.Body, 0x140474360) => .ThenLoadKey(40)
+        (.Body, 0x140457A70) => .Only(41)
+        (.Own(0x14046ACF0), 0x14046AE20) => .Only(42)
+        (.Body, 0x140477CE0) => .ThenLoadKey(43)
+        (.Body, 0x14045AC70) => .Native(0x14045AC70)
+        (.Body, 0x140456ff0) => .Native(0x140456ff0)
+        (.Body, 0x140457940) => .Native(0x140457940)
+        (.Body, 0x1403CC550) => .Native(0x1403CC550)
+        (.Body, 0x1404571d0) => .Only(44)
+        (.Body, 0x140456460) => .Only(45)
+        (.Body, 0x140457270) => .Only(46)
+        (.Body, 0x14045AC20) => .Only(47)
+        (.Body, 0x140458040) => .Native(0x140458040)
+        (.Body, 0x1403C9110) => .Native(0x1403C9110)
+        (.Body, 0x14045A7F0) => .Native(0x14045A7F0)
+        (.Body, 0x140454BD0) => .ThenLoadKey(48)
+        (.Body, 0x140454E70) => .ThenLoadKey(49)
+        (.Own(0x1404540c0), 0x140491A40) => .Only(50)
+        (.Body, 0x1403CC150) => .Native(0x1403CC150)
+        (.Own(0x140454140), 0x140457B50) => .Only(51)
+        (.Body, 0x1403C7A50) => .Only(52)
+        (.Body, 0x140459C80) => .Only(53)
+        (.Body, 0x1404A9470) => .Only(54)
+        (.Body, 0x1404a5e60) => .Only(55)
+        (.Own(0x1404540c0), 0x1404A9530) => .Only(56)
+        (.Body, 0x1404A94E0) => .Only(57)
+        (.Body, 0x1404A5E90) => .Only(58)
+        (.Body, 0x140456860) => .Only(59)
+        (.Body, 0x14045A2A0) => .Only(60)
+        (.Own(0x1404540c0), 0x140457AB0) => .Native(0x140457AB0)
+        (.Own(0x1404540c0), 0x1404571a0) => .Native(0x1404571a0)
+        (.Body, 0x14045FD00) => .Native(0x14045FD00)
+        (.Body, 0x14045FC70) => .Only(61)
+        (.Body, 0x14045FF80) => .Native(0x14045FF80)
+        (.Body, 0x14045FEB0) => .Refused(0x14045FEB0)
+        (.Body, 0x14045FB00) => .Refused(0x14045FB00)
+        (.Body, 0x14045FF40) => .Only(62)
+        (.Own(0x14049FAF0), 0x1404A09E0) => .Only(63)
+        (.Own(0x140477CA0), 0x140477D70) => .Native(0x140477D70)
+        (.Own(0x140477CC0), 0x140319F20) => .Only(64)
+        (.Own(0x140477CC0), 0x140477D90) => .Only(65)
+        (.Body, 0x140567620) => .Only(66)
+        (.Body, 0x1405746d0) => .Only(67)
+        (.Body, 0x1405744a0) => .Only(68)
+        (.Body, 0x140490f40) | (.Body, 0x1404C7380) => .ThenLoadKey(69)
+        (.Body, 0x14045AE40) => .Only(70)
+        (.Body, 0x140567590) => .ThenLoadKey(71)
+        (.Body, 0x1404D6870) => .Only(72)
+        (.Body, 0x140459FF0) => .Only(73)
+        (.Body, 0x1403C7AD0) => .Only(74)
+        (.Own(0x14049F250), 0x1404A0950) => .Only(75)
+        (.Own(0x14049F6A0), 0x1404A0990) => .Only(76)
+        (.Body, 0x140454AA0) => .ThenLoadKey(77)
+        (.Body, 0x140457130) | (.Body, 0x140459A10) => .ThenLoadKey(78)
+        (.Own(0x14049FF40), 0x1404A0A30) => .Native(0x1404A0810)
+        (.Own(0x1404540c0), 0x14045A250) => .Native(0x14045A250)
+        (.Own(0x1404A0390), 0x1404A0A40) => .Only(79)
+        (.Own(0x1404540c0), 0x140459A80) => .Only(80)
+        (.Body, 0x140567870) => .ThenLoadKey(81)
+        (.Body, 0x1404D6920) => .Refused(0x1404D6920)
+        (.Own(0x14046ADF0), 0x14046AE50) => .Only(82)
+        (.Body, 0x140491B60) => .Only(83)
+        (.Own(address), _) => .Refused(address)
+        _ => .ThenLoadKey(0)
+    }
+}
+
+/// How the body of the trigger with this number is read.
+pub fn key_reader(words: content.script.Vocabulary, token: u32) -> KeyReader fails { content.Refused } {
+    let .Some(class) = words.trigger_class(token)? else { return .ThenLoadKey(0) }
+    let .Some(keys) = words.trigger_key_reader(token)? else { fail content.Refused { why: "trigger $token has no key reader in the recorded trigger registry" } }
+    reader_of(class.1, keys)
+}

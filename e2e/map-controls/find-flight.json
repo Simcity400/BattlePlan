@@ -1,0 +1,22 @@
+{
+ "about": "The flight to a place that was found. Not kept yet: over Madrid the smoke of a factory starts at another moment in every run, and over Reykjavik a thread of the Rust app may compute for ten minutes and more",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "click", "Search"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "empty"},
+  ["app", "type", "Reykjavik"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "typed"},
+  ["app", "key", "Enter"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "gone-to"}
+ ]
+}

@@ -1,0 +1,528 @@
+/// An expression that goes on in the next line: does the next line still belong to it?
+namespace lines
+
+pub fn add_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        + b
+    t
+}
+pub fn add_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        + b
+}
+pub fn add_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        + b
+    t
+}
+pub fn add_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        +b
+    t
+}
+pub fn add_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        +b
+}
+pub fn add_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        +b
+    t
+}
+pub fn sub_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        - b
+    t
+}
+pub fn sub_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        - b
+}
+pub fn sub_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        - b
+    t
+}
+pub fn sub_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        -b
+    t
+}
+pub fn sub_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        -b
+}
+pub fn sub_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        -b
+    t
+}
+pub fn mul_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        * b
+    t
+}
+pub fn mul_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        * b
+}
+pub fn mul_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        * b
+    t
+}
+pub fn mul_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        *b
+    t
+}
+pub fn mul_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        *b
+}
+pub fn mul_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        *b
+    t
+}
+pub fn div_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        / b
+    t
+}
+pub fn div_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        / b
+}
+pub fn div_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        / b
+    t
+}
+pub fn div_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        /b
+    t
+}
+pub fn div_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        /b
+}
+pub fn div_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        /b
+    t
+}
+pub fn rem_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        % b
+    t
+}
+pub fn rem_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        % b
+}
+pub fn rem_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        % b
+    t
+}
+pub fn rem_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        %b
+    t
+}
+pub fn rem_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        %b
+}
+pub fn rem_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        %b
+    t
+}
+pub fn and_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        & b
+    t
+}
+pub fn and_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        & b
+}
+pub fn and_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        & b
+    t
+}
+pub fn and_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        &b
+    t
+}
+pub fn and_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        &b
+}
+pub fn and_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        &b
+    t
+}
+pub fn or_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        | b
+    t
+}
+pub fn or_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        | b
+}
+pub fn or_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        | b
+    t
+}
+pub fn or_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        |b
+    t
+}
+pub fn or_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        |b
+}
+pub fn or_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        |b
+    t
+}
+pub fn xor_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        ^ b
+    t
+}
+pub fn xor_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        ^ b
+}
+pub fn xor_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        ^ b
+    t
+}
+pub fn xor_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        ^b
+    t
+}
+pub fn xor_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        ^b
+}
+pub fn xor_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        ^b
+    t
+}
+pub fn shl_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        << b
+    t
+}
+pub fn shl_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        << b
+}
+pub fn shl_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        << b
+    t
+}
+pub fn shl_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t = a
+        <<b
+    t
+}
+pub fn shl_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    a
+        <<b
+}
+pub fn shl_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 3
+    let t: i64 = 0
+    t = a
+        <<b
+    t
+}
+pub fn shr_spaced() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    let t = a
+        >> b
+    t
+}
+pub fn shr_spaced_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    a
+        >> b
+}
+pub fn shr_spaced_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    let t: i64 = 0
+    t = a
+        >> b
+    t
+}
+pub fn shr_tight() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    let t = a
+        >>b
+    t
+}
+pub fn shr_tight_tail() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    a
+        >>b
+}
+pub fn shr_tight_assign() -> i64 {
+    let a: i64 = 10
+    let b: i64 = 1
+    let t: i64 = 0
+    t = a
+        >>b
+    t
+}
+pub fn andand_spaced() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        && b
+    t
+}
+pub fn andand_tight() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        &&b
+    t
+}
+pub fn oror_spaced() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        || b
+    t
+}
+pub fn oror_tight() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        ||b
+    t
+}
+pub fn eq_spaced() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        == b
+    t
+}
+pub fn eq_tight() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        ==b
+    t
+}
+pub fn ne_spaced() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        != b
+    t
+}
+pub fn ne_tight() -> bool {
+    let a: bool = true
+    let b: bool = false
+    let t = a
+        !=b
+    t
+}
+pub fn lt_spaced() -> bool {
+    let a: i64 = 5
+    let b: i64 = 3
+    let t = a
+        < b
+    t
+}
+pub fn lt_tight() -> bool {
+    let a: i64 = 5
+    let b: i64 = 3
+    let t = a
+        <b
+    t
+}
+pub fn ge_spaced() -> bool {
+    let a: i64 = 5
+    let b: i64 = 3
+    let t = a
+        >= b
+    t
+}
+pub fn ge_tight() -> bool {
+    let a: i64 = 5
+    let b: i64 = 3
+    let t = a
+        >=b
+    t
+}
+pub fn coalesce() -> i64 {
+    let a: Option<i64> = .None
+    let t = a
+        ?? 4
+    t
+}
+pub fn call_paren() -> i64 {
+    let a: i64 = 4
+    let t = a
+    (a + 1)
+}
+pub fn minus_number() -> i64 {
+    let a: i64 = 4
+    a
+        -1
+}
+pub fn dot_next() -> u64 {
+    let v: Vec<i64> = [5, 6]
+    v
+        .len()
+}

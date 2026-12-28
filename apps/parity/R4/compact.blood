@@ -1,0 +1,24 @@
+/// The steps of a script that lay a recording out anew.
+namespace parity_r4
+
+fn compact(op: u8, mut script: Script, mut writer: record.write.Writer, path: str, mut stand: Stand) needs { record.write.Writing } fails { record.write.NotWritten } {
+    match op {
+        21 => if writer.begin_compaction(stand.floor, false)? is .Some(begun) {
+            writer.note_begun(begun)?
+            stand.begun = .Some(begun)
+        }
+        22 => {
+            let budget = script.num()
+            if stand.begun is .Some(begun) {
+                stand.begun = .None
+                let image = writer.lay_out_here(path, begun, record.write.Manner { ends: false, groups: stand.groups, budget })?
+                let _ = writer.compact(image, stand.floor)?
+            }
+        }
+        23 => {
+            stand.begun = .None
+            let _ = writer.compact_end(path, stand.groups, record.write.PIECES, stand.floor)?
+        }
+        _ => fail .Misused { why: "the script holds a step $op that nobody knows" }
+    }
+}

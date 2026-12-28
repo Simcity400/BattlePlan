@@ -1,0 +1,57 @@
+/// Whether an open recording is damaged, said only when that is certain.
+///
+/// The recorder writes on while the file is read, and now and then lays it anew: a section that is just being overwritten doesn't fit its check, although nothing is wrong with the file. So damage counts
+/// once two scans, one behind the other, have found the same in a file that stood still from before the first one until behind the second.
+namespace campaign.open
+
+/// `Elsewhere`: the file has gone on to another state. That one is looked at next, and nothing is said about this one.
+@derive(Eq)
+pub enum Checked { Whole, Damaged(Vec<record.file.DamagedPart>), Unreadable(str), Elsewhere }
+@derive(Copy, Eq)
+struct Stood { length: u64, modified: i64 }
+/// `Unsure`: it can't be looked at now, or its end is just being written.
+@derive(Copy, Eq)
+enum Stand { Still(Stood), Elsewhere, Unsure }
+
+fn stand_of(known: Known) -> Stand needs { record.file.Reading } {
+    let stat = std.sys.Fs.stat(known.path) catch { _ => return .Unsure }
+    match look(known) {
+        .Nothing => .Still(Stood { length: stat.len, modified: stat.modified.ns })
+        .Saved | .Rewritten => .Elsewhere
+        .Damaged { .. } | .OtherCampaign | .Away { .. } => .Unsure
+    }
+}
+
+/// Reads even the columns and logs that no page asks for, through a hand of its own: the whole file the first time, and of what `sound` names nothing again, so behind a save only what it has
+/// brought. Beside the frames. None when it was stopped.
+///
+/// `wait`: called before it is read once more, with how often that was already; false when nobody wants to know any more.
+pub fn check(known: Known, stop: record.write.Stop, mut sound: record.file.Sound, wait: (u64) -> bool) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } { certain({ => stand_of(known) }, { => scanned(known, stop, mut sound) }, wait) }
+
+fn certain(stand: () -> Stand, read: () -> Option<Checked>, wait: (u64) -> bool) -> Option<Checked> {
+    let before: Option<(Stood, Checked)> = .None
+    let turns: u64 = 0
+    loop {
+        let first = stand()
+        let found = read()?
+        if found is .Whole { return .Some(.Whole) }
+        let now = stand()
+        if now is .Elsewhere { return .Some(.Elsewhere) }
+        if first is .Still(own) && now == first {
+            if before is .Some(last) && last.0 == own && last.1 == found { return .Some(found) }
+            before = .Some((own, found))
+        } else { before = .None }
+        if !wait(turns) { return .None }
+        turns += 1
+    }
+}
+
+priv fn scanned(known: Known, stop: record.write.Stop, mut sound: record.file.Sound) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } {
+    let hand = Hand.open(known, stop) catch { why => return if why is .Stopped { .None } else { .Some(.Unreadable(why.text())) } }
+    defer hand.close()
+    let unpacker = hand.recording.container.unpacker()
+    defer unpacker.close()
+    let parts = hand.recording.container.damaged_since(mut sound, { => !stop.is_asked() }, mut unpacker) catch { why => return .Some(.Unreadable(why.text())) }
+    let .Some(all) = parts else { return .None }
+    .Some(if all.is_empty() { .Whole } else { .Damaged(all) })
+}

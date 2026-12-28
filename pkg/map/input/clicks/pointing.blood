@@ -1,0 +1,171 @@
+/// What lies under the pointer among the icons over the map (Rust: crates/viewer/src/app/map_hits.rs).
+namespace map.input.clicks
+
+/// Each with its place in the list that it comes from.
+@derive(Copy, Eq)
+pub enum MapHit {
+    /// The pin of a theatre.
+    Pin(u32)
+    /// `SeaHits.sites`: bases, radars and wings on them.
+    Site(u32)
+    AirMission(u32)
+    SeaMission(u32)
+    SeaArea(u32)
+    Occupation(u32)
+    Strait(u32)
+    /// `RaidCanvas.raid_at` and `.intel_at` say which.
+    Raid
+    Intel
+    /// A counter on land, and one of ships.
+    Stack(u32)
+    Flotilla(u32)
+    /// A part of a counter in a port (`SeaHits.parts`) for which the file has words of its own. It shows them and answers no click.
+    PortPart(u32)
+    LandBattle(u32)
+    SeaBattle(u32)
+    /// A battle at sea in which the country that looks takes no part.
+    Observed(u32)
+    /// Something whose shape nobody knows. Nothing below it answers either.
+    Blocked
+}
+
+/// What a picture has laid out for the pointer. `is_free`: a free camera looks, which shows icons the smaller the farther they are.
+@derive(Copy)
+pub struct MapHits {
+    pub batch: view map.gui.sprites.Batch
+    pub art: map.gui.sprites.WindowArt
+    pub interface: view map.gui.files.Interface
+    pub is_free: bool
+    pub pins: [map.counters.base.PinHover]
+    pub land: view map.counters.land.LandHits
+    pub battles: [map.reads.combat.Hit]
+    pub sea: view map.counters.naval.SeaHits
+    pub occupation: [map.names.OccupationHit]
+    pub straits: [map.names.StraitHit]
+    pub raids: view map.raids.RaidCanvas
+}
+
+/// Which of two icons lies on top: the nearer one, the one whose layer is higher, then by kind and by order of drawing.
+@derive(Copy, Eq, Ord)
+struct HitKey { rank: u32, layer: u64, pass: u8, order: u64 }
+/// The topmost so far.
+@derive(Copy)
+struct Topmost { key: HitKey = HitKey { rank: 0, layer: 0, pass: 0, order: 0 }, hit: Option<MapHit> = .None }
+/// Of two that lie equally high the later one counts.
+fn Topmost.offer(mut top: Topmost, key: HitKey, hit: MapHit) { if top.hit is .None || key.cmp(top.key) != .Less { top = Topmost { key, hit: .Some(hit) } } }
+
+/// The point as it lies in an icon as it was laid out, and how near that icon is. None for one that is too faint to be pointed at.
+pub fn MapHits.local(hits: MapHits, family: map.gui.sprites.IconFamily, layer: u64, point: [f32; 2]) -> Option<([f32; 2], u32)> {
+    let (at, rank): ([f32; 2], u32) = (point, 0)
+    if hits.is_free {
+        let seen = hits.batch.hit(family, layer, point)?
+        at = seen.0
+        rank = seen.1
+    }
+    let by = hits.batch.push_of(family, layer) ?? [0, 0]
+    .Some(([at[0] - by[0].to_f32(), at[1] - by[1].to_f32()], rank))
+}
+/// Where a rectangle of an icon lies on the screen now.
+pub fn MapHits.shown(hits: MapHits, layer: Option<(map.gui.sprites.IconFamily, u64)>, rect: [f32; 4]) -> [f32; 4] {
+    let .Some(own) = layer else { return rect }
+    let by = hits.batch.push_of(own.0, own.1) ?? [0, 0]
+    let moved: [f32; 4] = [rect[0] + by[0].to_f32(), rect[1] + by[1].to_f32(), rect[2], rect[3]]
+    if !hits.is_free { return moved }
+    let .Some(look) = hits.batch.look_under(own.0, own.1) else { return rect }
+    if hits.batch.hit(own.0, own.1, [0.0f32, 0.0f32]) is .None { return rect }
+    [look.pivot[0] + (moved[0] - look.pivot[0]) * look.scale, look.pivot[1] + (moved[1] - look.pivot[1]) * look.scale, moved[2] * look.scale, moved[3] * look.scale]
+}
+/// Offers an icon if the point is on it. `lies` says so for a point in the icon as it was laid out.
+priv fn MapHits.look(hits: MapHits, mut top: Topmost, family: map.gui.sprites.IconFamily, layer: u64, pass: u8, order: u64, point: [f32; 2], hit: MapHit, lies: ([f32; 2]) -> bool) {
+    if hits.local(family, layer, point) is .Some(own) && lies(own.0) { top.offer(HitKey { rank: own.1, layer, pass, order }, hit) }
+}
+
+/// The topmost thing under a point of the interface. Some hundred icons are looked at, so ask once a picture and keep the answer.
+pub fn MapHits.top(hits: MapHits, point: [f32; 2]) -> Option<MapHit> {
+    let top = Topmost {}
+    for at in 0..hits.pins.len() { hits.look(mut top, .Pins, hits.pins[at].layer, 0, at, point, .Pin(at.to_u32())) { own => map.base.rect_holds(hits.pins[at].rect, own) } }
+    let sea: view map.counters.naval.SeaHits = hits.sea
+    for at in 0..sea.sites.len() {
+        let own = sea.sites[at]
+        let pass: u8 = if own.target is .Wings { .. } | .WingSign { .. } { 8 } else { 1 }
+        hits.look(mut top, own.family, own.place.layer, pass, at, point, .Site(at.to_u32())) { spot => map.base.rect_holds(own.place.rect, spot) }
+    }
+    for at in 0..sea.air_missions.len() { hits.look(mut top, .Missions, sea.air_missions[at].layer, 2, at, point, .AirMission(at.to_u32())) { own => map.base.rect_holds(sea.air_missions[at].rect, own) } }
+    for at in 0..hits.occupation.len() { hits.look(mut top, .Occupation, hits.occupation[at].layer, 3, at, point, .Occupation(at.to_u32())) { own => hits.occupation[at].area.contains(hits.art, own) } }
+    for at in 0..sea.missions.len() { hits.look(mut top, .Missions, sea.missions[at].layer, 2, at, point, .SeaMission(at.to_u32())) { own => map.base.rect_holds(sea.missions[at].rect, own) } }
+    for at in 0..sea.areas.len() {
+        let hit: MapHit = if sea.areas[at].is_supported { .SeaArea(at.to_u32()) } else { .Blocked }
+        hits.look(mut top, .Missions, sea.areas[at].layer, 2, at, point, hit) { own => sea.areas[at].contains(hits.art, own) }
+    }
+    hits.look_at_raids(mut top, point)
+    hits.look_at_units(mut top, point)
+    for at in 0..sea.observed.len() { hits.look_at_battle(mut top, sea.observed[at], 7, .Observed(at.to_u32()), point) }
+    for at in 0..hits.battles.len() { hits.look_at_battle(mut top, hits.battles[at], 6, .LandBattle(at.to_u32()), point) }
+    for at in 0..sea.battles.len() { hits.look_at_battle(mut top, sea.battles[at], 7, .SeaBattle(at.to_u32()), point) }
+    if top.hit == .Some(.Blocked) { return top.hit }
+    hits.above(top, point)
+}
+priv fn MapHits.look_at_battle(hits: MapHits, mut top: Topmost, own: map.reads.combat.Hit, pass: u8, hit: MapHit, point: [f32; 2]) {
+    let answer: MapHit = if own.supported { hit } else { .Blocked }
+    hits.look(mut top, .Combats, own.layer, pass, own.order, point, answer) { spot => own.contains(spot) }
+}
+priv fn MapHits.look_at_raids(hits: MapHits, mut top: Topmost, point: [f32; 2]) {
+    if hits.raids.raid_at(hits.batch, point) is .Some(raid) && hits.local(.Raids, raid.layer, point) is .Some(own) {
+        top.offer(HitKey { rank: own.1, layer: raid.layer, pass: 4, order: 0 }, if raid.is_supported { .Raid } else { .Blocked })
+    }
+    if hits.raids.intel_at(hits.batch, hits.art, point) is .Some(intel) && hits.local(.Intel, intel.layer, point) is .Some(own) { top.offer(HitKey { rank: own.1, layer: intel.layer, pass: 4, order: 1 }, .Intel) }
+}
+/// Counters, and their parts that stand out of them.
+priv fn MapHits.look_at_units(hits: MapHits, mut top: Topmost, point: [f32; 2]) {
+    let stacks = hits.land.counters()
+    for at in 0..stacks.len() { hits.look(mut top, .Columns, stacks[at].unit.layer, 5, at, point, .Stack(at.to_u32())) { own => stacks[at].unit.contains(own) } }
+    let sea: view map.counters.naval.SeaHits = hits.sea
+    for at in 0..sea.flotillas.len() {
+        let pass: u8 = if sea.flotillas[at].unit.port { 1 } else { 5 }
+        hits.look(mut top, sea.flotillas[at].family, sea.flotillas[at].unit.layer, pass, stacks.len() + at, point, .Flotilla(at.to_u32())) { own => sea.flotillas[at].unit.contains(own) }
+    }
+    for at in 0..sea.parts.len() {
+        let part = sea.parts[at]
+        let whole = part.flotilla.to_u64()
+        let is_in_port = sea.flotillas[whole].unit.port
+        let has_card = !is_in_port || part.control != .Unbound || part.authored(hits.interface) is .Some(_)
+        let hit: MapHit = if !part.is_supported || !has_card { .Blocked } else if is_in_port && part.control == .Unbound { .PortPart(at.to_u32()) } else { .Flotilla(part.flotilla) }
+        hits.look(mut top, sea.flotillas[whole].family, sea.flotillas[whole].unit.layer, if is_in_port { 1 } else { 5 }, stacks.len() + whole, point, hit) { own => part.contains(hits.art, own) }
+    }
+}
+/// The rules of straits lie over all others that are not higher than they. Raids and marks of agents never are, as in the app.
+priv fn MapHits.above(hits: MapHits, top: Topmost, point: [f32; 2]) -> Option<MapHit> {
+    let found = top.hit
+    let is_free_of = found is .None | .Some(.Raid) | .Some(.Intel)
+    let key = HitKey { rank: top.key.rank, layer: top.key.layer, pass: 0, order: 0 }
+    for at in 0..hits.straits.len() {
+        let layer = hits.straits[at].layer
+        let .Some(own) = hits.local(.AdjacencyRules, layer, point) else { continue }
+        let ours = HitKey { rank: own.1, layer, pass: 0, order: 0 }
+        if !hits.straits[at].area.contains(hits.art, own.0) || (!is_free_of && ours.cmp(key) == .Less) { continue }
+        found = .Some(.Strait(at.to_u32()))
+        is_free_of = false
+        key = ours
+    }
+    found
+}
+
+/// The family and the layer of an icon. None for raids, marks of agents and what is blocked.
+pub fn MapHits.layer_of(hits: MapHits, hit: MapHit) -> Option<(map.gui.sprites.IconFamily, u64)> {
+    match hit {
+        .Pin(at) => .Some((.Pins, hits.pins[at.to_u64()].layer))
+        .Site(at) => .Some((hits.sea.sites[at.to_u64()].family, hits.sea.sites[at.to_u64()].place.layer))
+        .AirMission(at) => .Some((.Missions, hits.sea.air_missions[at.to_u64()].layer))
+        .SeaMission(at) => .Some((.Missions, hits.sea.missions[at.to_u64()].layer))
+        .SeaArea(at) => .Some((.Missions, hits.sea.areas[at.to_u64()].layer))
+        .Occupation(at) => .Some((.Occupation, hits.occupation[at.to_u64()].layer))
+        .Strait(at) => .Some((.AdjacencyRules, hits.straits[at.to_u64()].layer))
+        .Stack(at) => .Some((.Columns, hits.land.counters()[at.to_u64()].unit.layer))
+        .Flotilla(at) => .Some((hits.sea.flotillas[at.to_u64()].family, hits.sea.flotillas[at.to_u64()].unit.layer))
+        .PortPart(at) => hits.layer_of(.Flotilla(hits.sea.parts[at.to_u64()].flotilla))
+        .LandBattle(at) => .Some((.Combats, hits.battles[at.to_u64()].layer))
+        .SeaBattle(at) => .Some((.Combats, hits.sea.battles[at.to_u64()].layer))
+        .Observed(at) => .Some((.Combats, hits.sea.observed[at.to_u64()].layer))
+        .Raid | .Intel | .Blocked => .None
+    }
+}

@@ -1,0 +1,162 @@
+/// The changes of a column's cells in the order of the hours, read stretch by stretch: a whole campaign of them doesn't fit into memory.
+namespace parity_decades
+
+@derive(Copy)
+struct Change {
+    hour: i32
+    row: u32
+    state: record.file.State
+    /// A number, or the reason of a missing cell.
+    number: i64
+    /// Where bytes lie in the heap.
+    from: u64
+    to: u64
+}
+
+/// The changes of some epochs of a column.
+struct Read { changes: Vec<Change>, heap: Vec<u8> }
+
+struct Stream {
+    places: Vec<record.file.EpochPlace>
+    next_place: u64
+    ended: Option<i32>
+    read: Read
+    at: u64
+    /// The cells after what was told.
+    now: record.file.Plane
+    /// The rows that changed in the hour at hand.
+    touched: Vec<u32>
+}
+
+fn Stream.new(kind: record.file.ColumnKind, places: Vec<record.file.EpochPlace>) -> Stream {
+    let sorted = places.clone()
+    sorted.sort_by { a, b => a.entry.first.cmp(b.entry.first) }
+    Stream { places: sorted, next_place: 0, ended: .None, read: Read { changes: [], heap: [] }, at: 0, now: record.file.Plane.with_capacity(kind, 0), touched: [] }
+}
+
+/// Collects an epoch. The cells it opens with are news only when no epoch leads up to it.
+priv struct Collector { read: Read, is_news: bool }
+
+priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let from = collector.read.heap.len()
+    collector.read.heap.push_bytes(bytes)
+    collector.read.changes.push(Change { hour, row: row.to_u32(), state, number, from, to: from + bytes.len() })
+}
+
+impl record.file.Watcher for Collector {
+    fn hears(watcher: Collector) -> bool { let _ = watcher.is_news; true }
+    fn opened(mut watcher: Collector, plane: record.file.Plane, hour: i32) {
+        if !watcher.is_news { return }
+        for row in 0..plane.len() { if plane.state(row) != .Absent { watcher.push(row, hour, plane.state(row), plane.number(row), plane.bytes(row)) } }
+    }
+    fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) { watcher.push(row, hour, .Value, number, []) }
+    fn bytes(mut watcher: Collector, row: u64, hour: i32, value: [u8]) { watcher.push(row, hour, .Value, 0, value) }
+    fn emptied(mut watcher: Collector, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.push(row, hour, state, reason, []) }
+}
+
+/// The epochs of a stream that begin at `until` or before and were not read yet.
+fn Stream.due(stream: Stream, until: i32, mut wanted: Vec<record.file.Extent>) -> bool {
+    let at = stream.next_place
+    while at < stream.places.len() && stream.places[at].entry.first <= until {
+        for part in stream.places[at].parts { wanted.push(part.section.extent) }
+        at += 1
+    }
+    at != stream.next_place
+}
+
+fn Stream.decode(stream: Stream, sections: record.file.Sections, rows: u64, until: i32) -> Read fails { record.file.Refused } {
+    let collector = Collector { read: Read { changes: [], heap: [] }, is_news: true }
+    let (at, ended) = (stream.next_place, stream.ended)
+    while at < stream.places.len() && stream.places[at].entry.first <= until {
+        let place: view record.file.EpochPlace = stream.places[at]
+        // One epoch opens in the hour in which the one before it closed.
+        collector.is_news = ended != .Some(place.entry.first)
+        ended = .Some(place.entry.last)
+        let _ = sections.watch(place.entry, place.parts, place.entry.last, record.file.Chunks.for_rows(rows), mut collector)?
+        at += 1
+    }
+    let Collector { read, .. } = move collector
+    read.changes.sort_by { a, b => a.hour.cmp(b.hour).then(a.row.cmp(b.row)) }
+    read
+}
+
+fn Stream.take(mut stream: Stream, until: i32, move read: Read) {
+    while stream.next_place < stream.places.len() && stream.places[stream.next_place].entry.first <= until {
+        stream.ended = .Some(stream.places[stream.next_place].entry.last)
+        stream.next_place += 1
+    }
+    if stream.at == stream.read.changes.len() {
+        stream.read = move read
+        stream.at = 0
+        return
+    }
+    // What is left of the last stretch comes first.
+    let left = Read { changes: [], heap: [] }
+    for at in stream.at..stream.read.changes.len() { left.add(stream.read, stream.read.changes[at]) }
+    for change in read.changes { left.add(read, change) }
+    stream.read = move left
+    stream.at = 0
+}
+
+priv fn Read.add(mut read: Read, from_: Read, change: Change) {
+    let from = read.heap.len()
+    read.heap.push_bytes(from_.heap[change.from..change.to])
+    read.changes.push(Change { hour: change.hour, row: change.row, state: change.state, number: change.number, from, to: from + change.to - change.from })
+}
+
+/// Takes the changes up to `hour`, and notes whose they are.
+fn Stream.step(mut stream: Stream, hour: i32) fails { record.file.Refused } {
+    stream.touched.clear()
+    while stream.at < stream.read.changes.len() && stream.read.changes[stream.at].hour <= hour {
+        let change = stream.read.changes[stream.at]
+        stream.now.set(change.row.to_u64(), change.state, change.number, stream.read.heap[change.from..change.to])?
+        stream.touched.push(change.row)
+        stream.at += 1
+    }
+}
+
+/// How far a stretch goes that is read in one go.
+const STRETCH: i32 = 336
+
+/// The streams of all tables of a run, on their way through its hours.
+struct Lap {
+    streams: Vec<Vec<Stream>>
+    keys: Vec<u64>
+    read_until: i32
+}
+
+fn Lap.open(container: record.file.Container, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Lap needs { record.file.Reading } fails { record.file.Refused } {
+    let lap = Lap { streams: [], keys: [], read_until: std.i32.MIN }
+    let directory: view record.file.RunDirectory = run.directory
+    for table in directory.tables {
+        let streams: Vec<Stream> = []
+        if table.shape == .State { for column in table.columns { streams.push(Stream.new(column.kind, container.every_epoch(column, mut unpacker)?)) } }
+        lap.streams.push(move streams)
+        lap.keys.push(table.keys.to_u64())
+    }
+    lap
+}
+
+/// Reads ahead when the hour asks for it.
+fn Lap.reach(mut lap: Lap, container: record.file.Container, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if hour <= lap.read_until { return }
+    let until = hour + STRETCH
+    let wanted: Vec<record.file.Extent> = []
+    let jobs: Vec<(u64, u64)> = []
+    for table in 0..lap.streams.len() { for column in 0..lap.streams[table].len() { if lap.streams[table][column].due(until, mut wanted) { jobs.push((table, column)) } } }
+    let nothing = record.file.Shelf.empty()
+    let sections = container.sections_beside(nothing, wanted)
+    let made = std.tasks.par_map_dynamic(jobs, 8) { job => try lap.streams[job.0][job.1].decode(sections, lap.keys[job.0], until) }
+    let next: u64 = 0
+    for read in move made {
+        let (table, column) = jobs[next]
+        lap.streams[table][column].take(until, (move read)?)
+        next += 1
+    }
+    lap.read_until = until
+}
+
+fn Lap.step(mut lap: Lap, container: record.file.Container, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    lap.reach(container, hour)?
+    for streams in mut lap.streams { for stream in mut streams { stream.step(hour)? } }
+}

@@ -1,9 +1,9 @@
 """Build the Linux x86-64 AppImage of BattlePlan and check it against its manifest.
 
-usage: python tools/release_pack_appimage.py --version SEMVER --app ELF (--dxc-archive TAR | --dxc-library SO)
+usage: python tools/release_pack_appimage.py --version SEMVER --app ELF --prebuilt-dir DIR (--dxc-archive TAR | --dxc-library SO)
            --runtime RUNTIME --out NEW_DIR [--mksquashfs PATH] [--commit SHA --source-date EPOCH] [--manifest JSON]
 
-Stages exactly the approved AppDir entries of packaging/linux/appimage/shipped.json (A1-A8),
+Stages exactly the approved AppDir entries of packaging/linux/appimage/shipped.json,
 packs them with `mksquashfs` (owned by root, dated at the source commit, no extended
 attributes), and appends the SquashFS to the pinned Type 2 runtime, writing
 `battleplan-<version>-x86_64.AppImage` and its inventory, `<image>.inventory.json`, into a new
@@ -65,7 +65,7 @@ def stage(appdir, manifest, inputs):
             raise rl.PackError(f"{spec['path']} ({spec['id']}) needs input {spec['from']!r}, which this pack has no rule for")
         shutil.copyfile(source, path)
         os.chmod(path, int(spec["mode"], 8))
-        origin = {"app": "build", "dxc": "pin", "icon": "repository", "licence": "repository"}.get(spec["from"], "generated")
+        origin = rl.input_origin(spec["from"])
         entries.append(rl.file_entry(spec["path"], path, spec["mode"], origin))
     for folder, _, _ in os.walk(appdir):
         os.chmod(folder, 0o755)
@@ -89,7 +89,7 @@ def squashfs(appdir, out, settings, epoch, mksquashfs):
 def pack(args):
     manifest = rl.load_manifest(args.manifest)
     rl.semver(args.version)
-    rl.elf_x86_64(args.app, "--app")
+    native = rl.native_files(args.app)
     problems = runtime_problems(args.runtime, manifest["runtime"])
     if problems:
         raise rl.PackError("\n".join(problems))
@@ -103,7 +103,8 @@ def pack(args):
         extra = [{"name": manifest["runtime"]["name"], "use": "Starts the AppImage and mounts or extracts its contents. Prepended unmodified.",
                   "files": notice["files"]} for notice in manifest["runtime"]["notices"]]
         inputs = {
-            "app": Path(args.app),
+            **rl.proton_files(args.prebuilt_dir),
+            **native,
             "dxc": rl.dxc_library(work / "libdxcompiler.so", args.dxc_archive, args.dxc_library),
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("AppRun")),
@@ -137,7 +138,8 @@ def pack(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--version", required=True)
-    parser.add_argument("--app", required=True, type=Path, help="the release battleplan executable for x86_64-unknown-linux-gnu")
+    parser.add_argument("--app", required=True, type=Path, help=rl.APP_HELP)
+    parser.add_argument("--prebuilt-dir", required=True, type=Path, help="Windows binaries from this build for Proton")
     parser.add_argument("--dxc-archive", type=Path, help="the pinned Linux DXC release archive")
     parser.add_argument("--dxc-library", type=Path, help="libdxcompiler.so already extracted from that archive")
     parser.add_argument("--runtime", required=True, type=Path, help="a local copy of the pinned Type 2 runtime-x86_64")

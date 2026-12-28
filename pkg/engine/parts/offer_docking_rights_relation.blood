@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct OfferDockingRightsRelation {}
+
+pub const OfferDockingRightsRelation.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x1a14100 }
+pub const OfferDockingRightsRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9ab80 }

@@ -1,0 +1,16 @@
+{
+ "about": "A widget with two views has both in one frame under one header, each as high as its weight says",
+ "from": ["acceptance.rs a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"custom": [{"view": "faction-strength/race", "cell": ["0", 0, "1/2", 16], "stack": [{"view": "race", "weight": 3000}, {"view": "lines", "weight": 1000}]}]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]],
+   "so": [
+    "whole = widget(it, 1).rect",
+    "lower = [drawn.rect for drawn in it.dashboard.widgets if drawn.placement != 1][0]",
+    "[lower[0], lower[2], lower[3]] == [whole[0], whole[2], whole[3]]",
+    "high = size(whole)[1]",
+    "abs((lower[1] - whole[1]) / high - (96 + (high - 192) * 0.75) / high) < 0.02",
+    "len([text for text in words(it) if text.startswith('Configure ')]) == 1"]}
+ ]
+}

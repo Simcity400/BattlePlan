@@ -1,0 +1,7 @@
+/// The first seconds near the ground: what filling the history costs, and the looks of a stretch of hours beside those of the whole run.
+Package {
+    name: "parity_looks_over"
+    entry: "parity_looks_over.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

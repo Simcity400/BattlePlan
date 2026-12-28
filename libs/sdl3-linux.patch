@@ -1,0 +1,273 @@
+--- a/include/SDL3/SDL_mouse.h
++++ b/include/SDL3/SDL_mouse.h
+@@ -116,6 +116,9 @@
+     SDL_SYSTEM_CURSOR_S_RESIZE,     /**< Window resize bottom. May be NS_RESIZE. */
+     SDL_SYSTEM_CURSOR_SW_RESIZE,    /**< Window resize bottom-left. May be NESW_RESIZE. */
+     SDL_SYSTEM_CURSOR_W_RESIZE,     /**< Window resize left. May be EW_RESIZE. */
++    SDL_SYSTEM_CURSOR_GRAB,         /**< An open hand, where the theme has one. */
++    SDL_SYSTEM_CURSOR_GRABBING,     /**< A closed hand, where the theme has one. */
++    SDL_SYSTEM_CURSOR_DRAGGED,      /**< What the theme shows for something that is moved. */
+     SDL_SYSTEM_CURSOR_COUNT
+ } SDL_SystemCursor;
+ 
+--- a/src/events/SDL_keyboard.c
++++ b/src/events/SDL_keyboard.c
+@@ -765,7 +765,8 @@
+ {
+     SDL_Keyboard *keyboard = &SDL_keyboard;
+ 
+-    if (!keyboard->focus || !SDL_TextInputActive(keyboard->focus)) {
++    // Keys write also while no text field is open.
++    if (!keyboard->focus) {
+         return;
+     }
+ 
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -6538,6 +6538,21 @@
+     case SDL_SYSTEM_CURSOR_W_RESIZE:
+         return "w-resize";
+ 
++    case SDL_SYSTEM_CURSOR_GRAB:
++        if (fallback_name) {
++            *fallback_name = "openhand";
++        }
++        return "grab";
++
++    case SDL_SYSTEM_CURSOR_GRABBING:
++        if (fallback_name) {
++            *fallback_name = "closedhand";
++        }
++        return "grabbing";
++
++    case SDL_SYSTEM_CURSOR_DRAGGED:
++        return "move";
++
+     default:
+         return "default";
+     }
+--- a/src/video/wayland/SDL_waylandevents.c
++++ b/src/video/wayland/SDL_waylandevents.c
+@@ -2178,7 +2178,7 @@
+     sym = syms[0];
+ 
+ #ifdef SDL_USE_IME
+-    if (SDL_IME_ProcessKeyEvent(sym, key + 8, down)) {
++    if (SDL_TextInputActive(seat->keyboard.focus->sdlwindow) && SDL_IME_ProcessKeyEvent(sym, key + 8, down)) {
+         if (handled_by_ime) {
+             *handled_by_ime = true;
+         }
+@@ -2193,10 +2193,8 @@
+     if (seat->keyboard.xkb.compose_state && WAYLAND_xkb_compose_state_feed(seat->keyboard.xkb.compose_state, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
+         switch (WAYLAND_xkb_compose_state_get_status(seat->keyboard.xkb.compose_state)) {
+         case XKB_COMPOSE_COMPOSING:
+-            if (handled_by_ime) {
+-                *handled_by_ime = true;
+-            }
+-            return true;
++            // It writes nothing yet, but it is a key.
++            return false;
+         case XKB_COMPOSE_CANCELLED:
+         default:
+             sym = XKB_KEY_NoSymbol;
+@@ -2239,7 +2237,7 @@
+ 
+     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+         SDL_Window *keyboard_focus = SDL_GetKeyboardFocus();
+-        if (keyboard_focus && SDL_TextInputActive(keyboard_focus)) {
++        if (keyboard_focus) {
+             has_text = keyboard_input_get_text(text, seat, key, true, &handled_by_ime);
+         }
+     } else {
+--- a/src/video/wayland/SDL_waylandmouse.c
++++ b/src/video/wayland/SDL_waylandmouse.c
+@@ -1021,6 +1021,15 @@
+     case SDL_SYSTEM_CURSOR_W_RESIZE:
+         shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE;
+         break;
++    case SDL_SYSTEM_CURSOR_GRAB:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB;
++        break;
++    case SDL_SYSTEM_CURSOR_GRABBING:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING;
++        break;
++    case SDL_SYSTEM_CURSOR_DRAGGED:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE;
++        break;
+     default:
+         SDL_assert(0); // Should never be here...
+         shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+--- a/src/video/x11/SDL_x11events.c
++++ b/src/video/x11/SDL_x11events.c
+@@ -604,7 +604,7 @@
+     SDL_SetKeyboardFocus(data->window);
+     X11_ReconcileKeyboardState(_this);
+ #ifdef X_HAVE_UTF8_STRING
+-    if (data->ic) {
++    if (data->ic && SDL_TextInputActive(data->window)) {
+         X11_XSetICFocus(data->ic);
+     }
+ #endif
+@@ -1073,6 +1073,74 @@
+     return SDL_GetTicksNS();
+ }
+ 
++/* What keys write while no text field is open. No input method hears of them then, so dead keys and the Compose key are
++ * looked up in the user's own table, as libxkbcommon reads it.
++ */
++static struct
++{
++    bool looked_for;
++    void *state;
++    int (*feed)(void *state, Uint32 keysym);
++    int (*status)(void *state);
++    int (*text)(void *state, char *text, size_t size);
++    int (*text_of)(Uint32 keysym, char *text, size_t size);
++} compose;
++
++static void X11_FindCompose(void)
++{
++    static const char *const names[] = { "LC_ALL", "LC_CTYPE", "LANG" };
++    const char *locale = NULL;
++    SDL_SharedObject *library = SDL_LoadObject("libxkbcommon.so.0");
++
++    compose.looked_for = true;
++    if (!library) {
++        SDL_ClearError();
++        return;
++    }
++    void *(*new_context)(int flags) = (void *(*)(int))SDL_LoadFunction(library, "xkb_context_new");
++    void *(*new_table)(void *context, const char *locale, int flags) = (void *(*)(void *, const char *, int))SDL_LoadFunction(library, "xkb_compose_table_new_from_locale");
++    void *(*new_state)(void *table, int flags) = (void *(*)(void *, int))SDL_LoadFunction(library, "xkb_compose_state_new");
++    compose.feed = (int (*)(void *, Uint32))SDL_LoadFunction(library, "xkb_compose_state_feed");
++    compose.status = (int (*)(void *))SDL_LoadFunction(library, "xkb_compose_state_get_status");
++    compose.text = (int (*)(void *, char *, size_t))SDL_LoadFunction(library, "xkb_compose_state_get_utf8");
++    compose.text_of = (int (*)(Uint32, char *, size_t))SDL_LoadFunction(library, "xkb_keysym_to_utf8");
++    if (!new_context || !new_table || !new_state || !compose.feed || !compose.status || !compose.text) {
++        return;
++    }
++    for (int i = 0; i < SDL_arraysize(names) && (!locale || !*locale); ++i) {
++        locale = SDL_getenv(names[i]);
++    }
++    void *context = new_context(0);
++    void *table = context ? new_table(context, locale && *locale ? locale : "C", 0) : NULL;
++    compose.state = table ? new_state(table, 0) : NULL;
++}
++
++static int X11_TextOfKey(XKeyEvent *event, bool repeat, char *text, int size)
++{
++    char latin[16];
++    KeySym keysym = NoSymbol;
++
++    X11_XLookupString(event, latin, sizeof(latin), &keysym, NULL);
++    if (!compose.looked_for) {
++        X11_FindCompose();
++    }
++    if (compose.state && !repeat && compose.feed(compose.state, (Uint32)keysym) == 1 /* accepted */) {
++        const int status = compose.status(compose.state);
++        if (status == 2 /* composed */) {
++            const int length = compose.text(compose.state, text, size);
++            return length < size ? length : 0;
++        }
++        if (status != 0 /* nothing */) {
++            return 0;
++        }
++    }
++    if (compose.text_of) {
++        const int length = compose.text_of((Uint32)keysym, text, size);
++        return length > 1 ? length - 1 : 0;
++    }
++    return 0;
++}
++
+ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_KeyboardID keyboardID, XEvent *xevent)
+ {
+     SDL_VideoData *videodata = _this->internal;
+@@ -1131,6 +1199,9 @@
+             text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+ #endif
+         }
++    } else if (pressed) {
++        text_length = X11_TextOfKey(&xevent->xkey, SDL_GetKeyboardState(NULL)[scancode], text, sizeof(text) - 1);
++        text[text_length] = '\0';
+     }
+ 
+     if (!handled_by_ime) {
+--- a/src/video/x11/SDL_x11keyboard.c
++++ b/src/video/x11/SDL_x11keyboard.c
+@@ -878,9 +878,26 @@
+ #endif // X_HAVE_UTF8_STRING
+ }
+ 
++// The input method hears of a window only while one of its text fields is open.
++static void X11_LetMethodListen(SDL_Window *window, bool listen)
++{
++#ifdef X_HAVE_UTF8_STRING
++    SDL_WindowData *data = window->internal;
++
++    if (data && data->ic && window == SDL_GetKeyboardFocus()) {
++        if (listen) {
++            X11_XSetICFocus(data->ic);
++        } else {
++            X11_XUnsetICFocus(data->ic);
++        }
++    }
++#endif // X_HAVE_UTF8_STRING
++}
++
+ bool X11_StartTextInput(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
+ {
+     X11_ResetXIM(_this, window);
++    X11_LetMethodListen(window, true);
+ 
+     return X11_UpdateTextInputArea(_this, window);
+ }
+@@ -888,6 +905,7 @@
+ bool X11_StopTextInput(SDL_VideoDevice *_this, SDL_Window *window)
+ {
+     X11_ResetXIM(_this, window);
++    X11_LetMethodListen(window, false);
+     return true;
+ }
+ 
+--- a/src/video/x11/SDL_x11mouse.c
++++ b/src/video/x11/SDL_x11mouse.c
+@@ -296,6 +296,9 @@
+         case SDL_SYSTEM_CURSOR_S_RESIZE: return XC_bottom_side;
+         case SDL_SYSTEM_CURSOR_SW_RESIZE: return XC_bottom_left_corner;
+         case SDL_SYSTEM_CURSOR_W_RESIZE: return XC_left_side;
++        case SDL_SYSTEM_CURSOR_GRAB: return XC_fleur;
++        case SDL_SYSTEM_CURSOR_GRABBING: return XC_left_ptr;
++        case SDL_SYSTEM_CURSOR_DRAGGED: return XC_left_ptr;
+         case SDL_SYSTEM_CURSOR_COUNT: break;  // so the compiler might notice if an enum value is missing here.
+     }
+ 
+@@ -311,7 +314,11 @@
+ 
+ #ifdef SDL_VIDEO_DRIVER_X11_XCURSOR
+     if (SDL_X11_HAVE_XCURSOR) {
+-        x11_cursor = X11_XcursorLibraryLoadCursor(dpy, SDL_GetCSSCursorName(id, NULL));
++        const char *older_name = NULL;
++        x11_cursor = X11_XcursorLibraryLoadCursor(dpy, SDL_GetCSSCursorName(id, &older_name));
++        if (x11_cursor == None && older_name && id >= SDL_SYSTEM_CURSOR_GRAB) {
++            x11_cursor = X11_XcursorLibraryLoadCursor(dpy, older_name);
++        }
+     }
+ #endif
+ 
+--- a/src/video/x11/SDL_x11xinput2.c
++++ b/src/video/x11/SDL_x11xinput2.c
+@@ -681,6 +681,13 @@
+             int x_ticks = 0, y_ticks = 0;
+ 
+             if (xev->deviceid != videodata->xinput_master_pointer_device) {
++                /* A window manager that looks at clicks first (openbox) holds the master's report back and passes it on
++                 * after the slave's, so a click would count twice. Take buttons from the master, the wheel from the slave.
++                 */
++                if (!X11_IsWheelEvent(button, &x_ticks, &y_ticks)) {
++                    break;
++                }
++
+                 /* Ignore slave button events on non-focused windows, as they can arrive before FocusIn events,
+                  * or result in focus being incorrectly set while a grab is active.
+                  */

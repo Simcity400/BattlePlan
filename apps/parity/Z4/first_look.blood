@@ -1,0 +1,122 @@
+/// A paused game can finish a batch after ending has recorded H. Look for the
+/// actual effects in the two surveys, not just the name of a possible order.
+namespace parity_z4
+
+priv fn observe_first_look(
+    mut ctx: SharedContext, a: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    b: [Result<record.hour.TableRows, record.hour.TableRefused>], prev: [Option<record.hour.TableRows>], next: [Option<record.hour.TableRows>]
+) fails { record.Invalid } {
+    // shared has already matched process, load and first hours. Require both
+    // neighbours to lie within the very runs that meet here.
+    if ctx.ending_is_today || ctx.starting_is_today || ctx.has_commands || ctx.ordered.is_err()
+        || ctx.starts.0.through != ctx.hour || ctx.starts.1.through <= ctx.hour { return }
+    if ctx.slot == 0 { observe_recounts(mut ctx, a, b, prev, next)? }
+    observe_routes(mut ctx, a, b, prev, next)?
+}
+
+priv fn neighbour<T: record.rows.Row>(side: [Option<record.hour.TableRows>], table: record.tables.Table, low: u64, mut cells: record.rows.Cells) -> Option<T> fails { record.Invalid } {
+    let .Some(rows) = side[table.id().to_u64()] else { return .None }
+    let .Some(at) = rows.row_of(record.file.Key { high: 0, low }) else { return .None }
+    .Some(rows.typed(at, mut cells)?)
+}
+
+/// Count the built type in the country's own controlled states, independently
+/// of the national counters. The token is the line's, not a vanilla building id.
+priv fn built_totals(
+    a: [Result<record.hour.TableRows, record.hour.TableRefused>], prev: [Option<record.hour.TableRows>],
+    country: u32, kind: u32, state: u32, mut cells: record.rows.Cells
+) -> Option<(i64, i64)> fails { record.Invalid } {
+    let .Ok(buildings) = a[record.tables.Table.StateBuildings.id().to_u64()] else { return .None }
+    let (old, now) = (0i64, 0i64)
+    let finished = false
+    for place in buildings.rows {
+        let key = buildings.keys[place.to_u64()]
+        if key.low.to_u32() != kind { continue }
+        let .Some(area) = sampled<record.tables.domains.world.StateRow>(a, .States, key.low >> 32, mut cells)? else { return .None }
+        if area.owner != country || area.controller != country { continue }
+        let .Some(prior) = neighbour<record.tables.domains.economy.BuildingRow>(prev, .StateBuildings, key.low, mut cells)? else { return .None }
+        let row: record.tables.domains.economy.BuildingRow = buildings.typed(place.to_u64(), mut cells)?
+        old += prior.level.to_i64()
+        now += row.level.to_i64()
+        if area.id == state {
+            finished = row.active && row.level.to_i64() == prior.level.to_i64() + 1 && row.healthy_level.to_i64() == prior.healthy_level.to_i64() + 1
+        } else if prior.level != row.level { return .None }
+    }
+    if finished { .Some((old, now)) } else { .None }
+}
+
+priv fn observe_recounts(
+    mut ctx: SharedContext, a: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    b: [Result<record.hour.TableRows, record.hour.TableRefused>], prev: [Option<record.hour.TableRows>], next: [Option<record.hour.TableRows>]
+) fails { record.Invalid } {
+    let .Ok(lines) = a[record.tables.Table.ConstructionLineOutput.id().to_u64()] else { return }
+    let cells = record.rows.Cells.new()
+    for place in lines.rows {
+        let line: record.tables.domains.economy.ConstructionLineOutputRow = lines.typed(place.to_u64(), mut cells)?
+        if line.railway || line.linked || !line.exact || line.built_levels != .Value(.Some(1)) { continue }
+        let .Value(.Some(country)) = line.country else { continue }
+        if !event_for(ctx, country) && !event_for(ctx, ctx.changed.overlords.lookup(country) ?? 0) { continue }
+        let .Value(.Some(kind)) = line.building_type else { continue }
+        let .Value(.Some(state)) = line.target_state else { continue }
+        let .Some(prior) = neighbour<record.tables.domains.economy.ConstructionLineOutputRow>(prev, .ConstructionLineOutput, line.line, mut cells)? else { continue }
+        if prior.country != line.country || prior.building_type != line.building_type || prior.target_state != line.target_state
+            || prior.built_levels != .Value(.Some(0)) || prior.ticks.to_i64() + 1 != line.ticks.to_i64() { continue }
+        let id = country.to_u64()
+        let .Some(old) = sampled<record.tables.domains.economy.CountryFactoriesRow>(a, .CountryFactories, id, mut cells)? else { continue }
+        let .Some(now) = sampled<record.tables.domains.economy.CountryFactoriesRow>(b, .CountryFactories, id, mut cells)? else { continue }
+        if old.military_levels.to_i64() + 1 != now.military_levels.to_i64() || old.military_total_raw >= now.military_total_raw { continue }
+        let .Some(before) = neighbour<record.tables.domains.economy.CountryFactoriesRow>(prev, .CountryFactories, id, mut cells)? else { continue }
+        let .Some(after) = neighbour<record.tables.domains.economy.CountryFactoriesRow>(next, .CountryFactories, id, mut cells)? else { continue }
+        if before.military_levels != old.military_levels || after.military_levels != now.military_levels { continue }
+        if built_totals(a, prev, country, kind, state, mut cells)? == .Some((old.military_levels.to_i64(), now.military_levels.to_i64())) {
+            let _ = ctx.changed.recounted.insert(country)
+        }
+    }
+}
+
+priv fn newly_asked(
+    a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    prev: [Option<record.hour.TableRows>], next: [Option<record.hour.TableRows>], table: record.tables.Table, key: record.file.Key
+) -> bool {
+    let i = table.id().to_u64()
+    let .Some(before) = prev[i] else { return false }
+    let .Ok(old) = a[i] else { return false }
+    let .Ok(now) = b[i] else { return false }
+    let .Some(after) = next[i] else { return false }
+    if before.row_of(key).is_some() || old.row_of(key).is_some() { return false }
+    let .Some(here) = now.row_of(key) else { return false }
+    let .Some(there) = after.row_of(key) else { return false }
+    for col in 0..now.columns.len() { if !now.columns[col].same_cell(here, after.columns[col], there) { return false } }
+    true
+}
+
+/// The panel asks for the state of the first step. The river modifier is
+/// indexed by the marching owner and that step's controller.
+priv fn observe_routes(
+    mut ctx: SharedContext, a: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    b: [Result<record.hour.TableRows, record.hour.TableRefused>], prev: [Option<record.hour.TableRows>], next: [Option<record.hour.TableRows>]
+) fails { record.Invalid } {
+    let .Ok(orders) = ctx.ordered else { return }
+    let .Ok(moves) = b[record.tables.Table.DivisionMovement.id().to_u64()] else { return }
+    let cells = record.rows.Cells.new()
+    for place in moves.rows {
+        let id = moves.keys[place.to_u64()].low
+        let .Some(owner) = ctx.owners.objects.lookup(id) else { continue }
+        if owner == 0 || !orders.has(owner, "CMassMoveCommand") { continue }
+        let march: record.tables.domains.land.DivisionMovementRow = moves.typed(place.to_u64(), mut cells)?
+        if march.path_total != 1 || march.path.len() != 1 || march.numerator != 0 { continue }
+        let .Some(prior) = sampled<record.tables.domains.land.DivisionMovementRow>(a, .DivisionMovement, id, mut cells)? else { continue }
+        if prior.path_total != 0 || !prior.path.is_empty() { continue }
+        let .Some(unit) = sampled<record.tables.domains.land.DivisionRow>(a, .Divisions, id, mut cells)? else { continue }
+        let .Some(current) = sampled<record.tables.domains.land.DivisionRow>(b, .Divisions, id, mut cells)? else { continue }
+        if unit != current || unit.roster_owner != owner || unit.logical_owner != owner || unit.province == march.path[0] { continue }
+        let .Some(later) = neighbour<record.tables.domains.land.DivisionMovementRow>(next, .DivisionMovement, id, mut cells)? else { continue }
+        if later.path != march.path || later.path_total != 1 { continue }
+        let .Some(dest) = sampled<record.tables.domains.world.ProvinceRow>(b, .Provinces, march.path[0].to_u64(), mut cells)? else { continue }
+        let panel = record.file.Key { high: 4u64 << 32 | dest.state.to_u64(), low: owner.to_u64() << 32 }
+        let river = record.file.Key { high: 0, low: owner.to_u64() << 32 | dest.controller.to_u64() }
+        if !newly_asked(a, b, prev, next, .DivisionPanelSources, panel) || !newly_asked(a, b, prev, next, .RiverRelations, river) { continue }
+        let _ = ctx.changed.route_states.insert((dest.state, owner))
+        let _ = ctx.changed.route_rivers.insert((owner, dest.controller))
+    }
+}

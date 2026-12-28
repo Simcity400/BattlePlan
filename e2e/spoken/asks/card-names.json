@@ -1,0 +1,21 @@
+{
+ "about": "Edit cards distinguish different views of a kind, and their controls say the current choices",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 20],
+   "so": [
+    "buttons = [p.label for p in it.accessibility if p.role == 'Button']",
+    "names = [w.name for w in it.dashboard.widgets]",
+    "len(set(names)) == 8 and sorted(b for b in buttons if b.startswith('Move or Resize')) == sorted('Move or Resize “' + name + '”' for name in names)",
+    "all('Move “' + name + '”' in buttons and 'Resize “' + name + '”' in buttons for name in names)",
+    "not any(b.endswith((': measure, ', ': time, ', ' view: ')) for b in buttons)"]},
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 20],
+   "so": [
+    "buttons = [p.label for p in it.accessibility if p.role == 'Button']",
+    "'Army Size · Lines: measure, Fielded Manpower' in buttons",
+    "'Army Size · Lines: time, Live' in buttons and 'Army Size · Lines view: Lines' in buttons"]}
+ ]
+}

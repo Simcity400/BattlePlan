@@ -1,0 +1,300 @@
+/// Two recordings of the same hour, table by table: what our collector has recorded of a paused game, and what today's has (`parity/Z4/whole_game.py`).
+namespace parity_z4
+
+/// How a table stands in the one recording and in the other. What isn't the same is told column by column, and at the end how many tables are. True when nothing is wrong and nothing is left open.
+///
+/// What can't be the same in two starts of the game is judged by a rule (starts.blood). Today's app leaves some values out until its hooks have heard of them, which is in the first hour that it records; those are held against its next hour.
+/// `both_today` is true when comparing two recordings of today's app (R4), where both sides legitimately lack first-hour unvouched values.
+priv fn compared(ours: str, theirs: str, hour: i32, both_today: bool) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
+    let own = read_hour(ours, hour, tables)?
+    let other = read_hour(theirs, hour, tables)?
+    let starts = (start_of(ours, hour)?, start_of(theirs, hour)?)
+    let next: Vec<Option<record.hour.TableRows>> = [.None for _ in tables]
+    if (try read_hour(theirs, hour + 1, tables)) is .Ok(found) { next = [if one is .Ok(rows) { .Some(rows.clone()) } else { .None } for one in found] }
+    // The transfer can be outbound or returning. Today's first two complete samples
+    // give the signed hourly step when ours has no preceding hour.
+    let transfers = read_hour_opt(theirs, hour + 2, [record.tables.Table.AirTransferInputs])
+    let at_words = record.tables.Table.LexicalTokens.id().to_u64()
+    let words = if own[at_words].is_ok() && other[at_words].is_ok() { words_of(typed<record.tables.domains.politics.LexicalTokenRow>(own[at_words], hour)?, typed<record.tables.domains.politics.LexicalTokenRow>(other[at_words], hour)?) } else { no_words() }
+    let counts: [u64; 6] = [0; 6]
+    for at in 0..tables.len() {
+        let name = tables[at].name()
+        match own[at] {
+            .Ok(rows) => {
+                if other[at] is .Ok(expected) {
+                    let judged = differing(tables[at], hour, rows, expected, next[at], starts, both_today, words, transfers[0]) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                    let place: u64 = if judged.wrong != 0 { 2 } else if judged.open != 0 { 3 } else if judged.right != 0 { 1 } else { 0 }
+                    counts[place] += 1
+                    if place != 0 {
+                        std.sys.Stdio.write_out("${["", "ANOTHER START", "DIFFERS", "OPEN"][place]} $name: ${judged.wrong} wrong, ${judged.open} open, ${judged.right} right by a rule; ${rows.rows.len()} rows here and ${expected.rows.len()} there\n")?
+                    }
+                    for line in judged.lines { std.sys.Stdio.write_out("    $line\n")? }
+                    continue
+                }
+                if other[at] is .Err(refused) {
+                    if convoy_pool(tables[at], refused) {
+                        counts[1] += 1
+                        std.sys.Stdio.write_out("ANOTHER START $name: $POOL_OWNER_WHY\n")?
+                        continue
+                    }
+                    counts[4] += 1
+                    std.sys.Stdio.write_out("ONLY OURS $name: ${rows.rows.len()} rows; there ${refused.told_at(hour)}\n")?
+                }
+            }
+            .Err(refused) => {
+                if other[at] is .Err(expected) {
+                    if refused == expected && (excluded(tables[at], refused) || first_interval(tables[at], refused) || (both_today && convoy_pool(tables[at], refused))) {
+                        counts[1] += 1
+                        std.sys.Stdio.write_out("DECLARED $name: ${refused.told_at(hour)}\n")?
+                        continue
+                    }
+                    counts[3] += 1
+                    std.sys.Stdio.write_out("OTHER REASON $name: here ${refused.told_at(hour)}; there ${expected.told_at(hour)}\n")?
+                    continue
+                }
+                counts[5] += 1
+                std.sys.Stdio.write_out("MISSING $name: ${refused.told_at(hour)}\n")?
+            }
+        }
+    }
+    std.sys.Stdio.write_out("hour $hour: ${counts[0]} tables with rows are the same, ${counts[1]} but for the start of the game, ${counts[2]} differ, ${counts[3]} are open, ${counts[4]} have rows only here, ${counts[5]} only there\n")?
+    std.sys.Stdio.write_out("compared v2 hour $hour: ${counts[0]} same, ${counts[1]} ruled raw, ${counts[2] + counts[4] + counts[5]} WRONG, ${counts[3]} OPEN, ${tables.len()} tables\n")?
+    counts[2] + counts[3] + counts[4] + counts[5] == 0
+}
+
+/// How the rows of one table stand in the two recordings: how many cells and rows are wrong, left open and right by a rule, and a line for every column that differs.
+priv struct Judged { wrong: u64, open: u64, right: u64, lines: Vec<str> }
+
+
+/// The game names the network, but the recorder assigns each entry its own occurrence number.
+/// Keep repeated entries and the game's ordinal. Only the low 64 bits of the key are local.
+priv fn auxiliary_entries(rows: record.hour.TableRows) -> Vec<str> fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let entries: Vec<str> = []
+    for place in rows.rows {
+        let row: record.tables.domains.intelligence.IntelNetworkAuxiliaryRow = rows.typed(place.to_u64(), mut cells)?
+        entries.push("${row.owner}:${row.target}:${row.kind}:${row.subnetwork}:${row.ordinal}:${row.country}:${row.count_a}:${row.count_b}:${row.count_c}:${row.first}:${row.second}:${row.third}")
+    }
+    entries.sort()
+    entries
+}
+
+priv fn judge_auxiliaries(a: record.hour.TableRows, b: record.hour.TableRows) -> Judged fails { record.Invalid } {
+    if same_table(a, b) { return Judged { wrong: 0, open: 0, right: 0, lines: [] } }
+    let here = auxiliary_entries(a)?
+    let there = auxiliary_entries(b)?
+    if here == there {
+        if here.is_empty() { return Judged { wrong: 0, open: 0, right: 0, lines: [] } }
+        return Judged { wrong: 0, open: 0, right: here.len(), lines: ["right same entries including multiplicities: ${here.len()}, first ${here[0]} with another recorder id"] }
+    }
+    let at: u64 = 0
+    while at < here.len() && at < there.len() && here[at] == there[at] { at += 1 }
+    let first = if at < here.len() { here[at] } else { "end" }
+    let second = if at < there.len() { there[at] } else { "end" }
+    Judged { wrong: 1, open: 0, right: 0, lines: ["WRONG network entries after removing recorder ids: 1, first $first vs $second"] }
+}
+
+/// Cells of one column, or rows, of the same verdict: how many, and the first of them.
+priv struct Apart { what: str, count: u64, first: str }
+
+/// CRaidType stores one map per requirement family, ordered by equipment pointer
+/// (14162e040). The tooltip follows that order (14162a270). All occurrences of a
+/// pair of equipment types in a process must therefore have the same relative order.
+priv fn raid_equipment_maps(rows: record.hour.TableRows, words: Map<u32, Vec<u8>>) -> Option<Vec<str>> fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let entries: Vec<str> = []
+    let before: Set<u64> = Set.new()
+    let seen: Vec<u32> = []
+    let raid: u64 = 0
+    let family: u32 = 0
+    let ordinal: u64 = 0
+    let left: i64 = 0
+    for place in rows.rows {
+        let at = place.to_u64()
+        let key = rows.keys[at]
+        // Definition keys have the type token in the upper word and no instance reference.
+        if key.high == 0 || key.low >> 32 != 0 { continue }
+        let row: record.tables.domains.projects.RaidTooltipOperandRow = rows.typed(at, mut cells)?
+        if row.raid != raid {
+            if left != 0 || (raid != 0 && family != game.values.raids.operands.ADDITIONAL_ORDER) { return .None }
+            raid = row.raid
+            family = 0
+            ordinal = 0
+        }
+        if row.ordinal.to_u64() != ordinal { return .None }
+        ordinal += 1
+        if left == 0 {
+            if family == game.values.raids.operands.ADDITIONAL_ORDER { return .None }
+            family = if family == 0 { game.values.raids.operands.ESSENTIAL_ORDER } else { game.values.raids.operands.ADDITIONAL_ORDER }
+            if row.kind != family || row.key != 0 || row.raw < 0 { return .None }
+            let .Some(name) = words.lookup(key.high.to_u32()) else { return .None }
+            entries.push("$raid:$family:${hex_bytes(name)}:${row.raw}")
+            left = row.raw
+            seen.clear()
+            continue
+        }
+        if row.kind != family || row.key == 0 || row.raw != 0 { return .None }
+        let .Some(equipment) = words.lookup(row.key) else { return .None }
+        for earlier in seen {
+            if earlier == row.key || before.contains(row.key.to_u64() << 32 | earlier.to_u64()) { return .None }
+            let _ = before.insert(earlier.to_u64() << 32 | row.key.to_u64())
+        }
+        seen.push(row.key)
+        entries.push("$raid:$family:item:${hex_bytes(equipment)}")
+        left -= 1
+    }
+    if left != 0 || family != game.values.raids.operands.ADDITIONAL_ORDER { return .None }
+    entries.sort()
+    .Some(move entries)
+}
+
+priv fn same_raid_equipment(ours: record.hour.TableRows, theirs: record.hour.TableRows, starts: (Start, Start), words: Words) -> bool fails { record.Invalid } {
+    if starts.0.session == 0 || starts.1.session == 0 || starts.0.session == starts.1.session { return false }
+    let .Some(mine) = raid_equipment_maps(ours, words.here)? else { return false }
+    raid_equipment_maps(theirs, words.there)? == .Some(mine)
+}
+
+/// Every column of every row is judged.
+priv fn differing(table: record.tables.Table, hour: i32, ours: record.hour.TableRows, theirs: record.hour.TableRows, later: Option<record.hour.TableRows>, starts: (Start, Start), both_today: bool, words: Words, transfers: Option<record.hour.TableRows>) -> Judged fails { record.Invalid } {
+    if table == .IntelNetworkAuxiliaries { return judge_auxiliaries(ours, theirs)? }
+    let names: Vec<str> = [column.name.clone() for column in table.columns()]
+    let paths: Vec<str> = ["${table.name()}.$name" for name in names]
+    let pairs: Vec<Pairs> = [no_pairs() for _ in names]
+    let has_designs = table == .DivisionPanelSources
+    let raid_order = table == .RaidTooltipOperands && same_raid_equipment(ours, theirs, starts, words)?
+    // Wrong, open, right.
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    for place in ours.rows {
+        let here = place.to_u64()
+        let key = ours.keys[here]
+        if has_designs && lacks_design(theirs, key)? {
+            if !lacks_design(ours, key)? {
+                add(mut found, "what a design gives", judged_design(here, key, ours, later), told_key(key))
+                continue
+            }
+            if !both_today && starts.1.first == hour {
+                match later {
+                    .None => add(mut found, "what a design gives", .Open(NO_LATER_HOUR), told_key(key))
+                    .Some(next) => if next.row_of(key).is_some() && !lacks_design(next, key)? {
+                        add(mut found, "what a design gives", .Wrong(", and their next hour has a design that ours left out"), told_key(key))
+                    }
+                }
+            }
+            continue
+        }
+        let .Some(there) = theirs.row_of(key) else {
+            add(mut found, "a row only here", .Wrong(""), told_key(key))
+            continue
+        }
+        let raid_definition = table == .RaidTooltipOperands && key.high != 0 && key.low >> 32 == 0
+        if raid_definition && words.moved.contains(key.high.to_u32()) {
+            add(mut found, "raid", .Wrong(", the same number names a different raid definition"), told_key(key))
+        }
+        // The party id is a word number in the low half of the key, outside the columns.
+        if table == .PoliticalParties && words.moved.contains((key.low & 0xffff_ffff).to_u32()) {
+            add(mut found, "party", .Wrong(", the same number names a different party"), told_key(key))
+        }
+        for i in 0..names.len() {
+            let same = ours.columns[i].same_cell(here, theirs.columns[i], there)
+            if raid_definition && names[i] == "key" && same && !raid_order && words.moved.contains(ours.columns[i].numbers[here].to_u32()) {
+                add(mut found, names[i], .Wrong(", the same token names different raid equipment"), told_key(key))
+                continue
+            }
+            if words.judged(paths[i], ours.columns[i], here, theirs.columns[i], there) is .Some(verdict) {
+                add(mut found, names[i], verdict, "${told_key(key)}: here ${told_cell(ours.columns[i], here, theirs.columns[i], there)}, there ${told_cell(theirs.columns[i], there, ours.columns[i], here)}")
+                continue
+            }
+            if same && !(is_address(paths[i]) && ours.columns[i].state(here) == .Value) {
+                if !both_today && starts.1.first == hour && is_first_hour_unvouched(paths[i]) && ours.columns[i].state(here) == .Missing {
+                    if later is .Some(next) && next.row_of(key) is .Some(at) && next.columns[i].state(at) != .Missing {
+                        add(mut found, names[i], .Wrong(", in their next hour ${told_cell(next.columns[i], at, ours.columns[i], here)}"), "${told_key(key)}: here none, there none")
+                    }
+                }
+                continue
+            }
+            let verdict = if raid_order && raid_definition && names[i] == "key" {
+                Verdict.Right("the same raid equipment by name, in each process's pointer order")
+            } else if paths[i] == "AirTransferInputs.progress_raw" && starts.1.first == hour
+                && ours.columns[i].state(here) == .Value && theirs.columns[i].state(there) == .Missing {
+                transfer_at_start(ours, here, later, transfers, key, i)
+            } else {
+                judged_cell(paths[i], Cell { key, column: i, here, there }, hour, ours, theirs, later, starts, mut pairs[i])?
+            }
+            if same && verdict is .Right(_) { continue }
+            add(mut found, names[i], verdict, "${told_key(key)}: here ${told_cell(ours.columns[i], here, theirs.columns[i], there)}, there ${told_cell(theirs.columns[i], there, ours.columns[i], here)}")
+        }
+    }
+    for place in theirs.rows {
+        let key = theirs.keys[place.to_u64()]
+        if ours.row_of(key) is .None { add(mut found, "a row only there", .Wrong(""), told_key(key)) }
+    }
+    if has_designs && later is .Some(next) {
+        for place in next.rows {
+            let key = next.keys[place.to_u64()]
+            if lacks_design(theirs, key)? && !lacks_design(ours, key)? && ours.row_of(key) is .None { add(mut found, "a row that only their next hour has", .Wrong(""), told_key(key)) }
+        }
+    }
+    let judged = Judged { wrong: 0, open: 0, right: 0, lines: [] }
+    for one in found[0] { judged.wrong += one.count }
+    for one in found[1] { judged.open += one.count }
+    for one in found[2] { judged.right += one.count }
+    for i in 0u64..3 { for one in found[i] { judged.lines.push("${["WRONG", "OPEN", "right"][i]} ${one.what}: ${one.count}, first ${one.first}") } }
+    judged
+}
+priv fn add(mut found: [Vec<Apart>; 3], what: str, verdict: Verdict, cell: str) {
+    let (which, first): (u64, str) = match verdict {
+        .Wrong(why) => (0, "$cell$why")
+        .Open(why) => (1, "$cell; $why")
+        .Right(why) => (2, "$cell; $why")
+    }
+    if found[which].find_index({ one => one.what == what }) is .Some(at) {
+        found[which][at].count += 1
+        return
+    }
+    found[which].push(Apart { what: what.clone(), count: 1, first })
+}
+
+priv fn told_key(key: record.file.Key) -> str { record.columnar.table.key_text(uint.U128.from_halves(key.high, key.low)) }
+
+/// A cell for a reader's eye. Of bytes: how many, and those from the first on that the other cell has otherwise.
+priv fn told_cell(plane: record.file.Plane, row: u64, other: record.file.Plane, at: u64) -> str {
+    match plane.state(row) {
+        .Missing => return "none"
+        .Unrecorded => return "not known"
+        .Absent => return "absent"
+        .Value => {}
+    }
+    if plane.kind != .Bytes { return "${plane.numbers[row]}" }
+    let (bytes, against) = (plane.bytes(row), other.bytes(at))
+    let from: u64 = 0
+    while from < bytes.len() && from < against.len() && bytes[from] == against[from] { from += 1 }
+    let text = "${bytes.len()} bytes, from byte $from on"
+    for byte in bytes[from..std.num.min(from + 24, bytes.len())] { text.push(" ${std.text.fmt_hex_u64(byte.to_u64(), 2)}") }
+    text
+}
+
+priv fn transfer_at_start(ours: record.hour.TableRows, here: u64, later: Option<record.hour.TableRows>, following: Option<record.hour.TableRows>, key: record.file.Key, column: u64) -> Verdict {
+    let .Some(next) = later else { return .Open(NO_LATER_HOUR) }
+    let .Some(after) = following else { return .Open("need a second hour to check the direction and speed of transfer") }
+    let .Some(one) = next.row_of(key) else { return .Open("transfer already ended") }
+    let .Some(two) = after.row_of(key) else { return .Open("transfer ended before the next step") }
+    for i in 0..ours.columns.len() {
+        if i != column && !next.columns[i].same_cell(one, after.columns[i], two) { return .Open("transfer changed before its speed could be measured") }
+    }
+    if !ours.columns[0].same_cell(here, next.columns[0], one) { return .Open("the wing is already headed to a different base") }
+    if next.columns[column].state(one) != .Value || after.columns[column].state(two) != .Value { return .Open("missing transfer progress") }
+    let start = ours.columns[column].numbers[here]
+    let middle = next.columns[column].numbers[one]
+    let end = after.columns[column].numbers[two]
+    transfer_steps(start, middle, end)
+}
+
+/// A speed change and a stale middle reading can both leave the samples in order.
+priv fn transfer_steps(start: i64, middle: i64, end: i64) -> Verdict {
+    if start < 0 || middle < 0 || end < 0 || middle < std.num.min(start, end) || middle > std.num.max(start, end) {
+        return .Wrong(", transfer progress outside the adjacent readings")
+    }
+    if middle - start != end - middle { return .Open("transfer steps differ, need the speed at this hour") }
+    .Right("both transfer steps have the same signed size")
+}

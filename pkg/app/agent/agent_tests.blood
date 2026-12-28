@@ -1,0 +1,290 @@
+/// The desk between a command and the app, and how a command goes by what it sees.
+namespace app.agent
+
+const NOWHERE: Place = Place { kind: .Session, session: "default", out: "out" }
+fn a_window() -> Place { Place { kind: .Window, session: agent.sessions.WINDOW, out: "out" } }
+/// An app of this size that shows nothing.
+fn bare(width: u32, height: u32) -> Seen { Seen { size: agent.sessions.Size { width, height }, pixels_per_point: 1.0, page: [0.0, 0.0, width.to_f32(), height.to_f32()] } }
+
+/// What the task that draws does between two of its frames (A7). It counts what happened to the app.
+priv fn serve(desk: Desk, mut happened: u64) {
+    loop {
+        let .Some(want) = desk.next(if desk.is_held() { FRAME } else { 0 }) else { return }
+        done(desk, move want, mut happened)
+    }
+}
+priv fn done(desk: Desk, move want: Want, mut happened: u64) {
+    match want {
+        .Turn(turn) => {
+            let own: view Turn = turn.view()
+            happened += own.acts.len() + own.events.len() + own.input.len()
+            desk.answer(.Seen(Box.new(bare(1500, 950))))
+        }
+        .Shoot(_) => desk.answer(.Failed(agent.Failure.failed("gpu.lost", "the graphics device was lost")))
+        .Resize { .. } => desk.answer(.Failed(agent.Failure.refused("window.resizeRefused", "The user owns the window's size.")))
+        .Rest { .. } => desk.answer(.Rested)
+    }
+}
+test "nothing is wanted of an app that nobody drives" {
+    let desk = Desk.new(NOWHERE)
+    let happened: u64 = 0
+    serve(desk, mut happened)
+    assert happened == 0 && !desk.is_held() && !desk.is_busy() && desk.agent(0) is .None
+    desk.shut()
+    desk.close()
+}
+
+/// A command that takes so many turns with one event each, tries what an app may refuse, and says how it went.
+priv fn drive(desk: Desk, turns: u64) -> Vec<str> {
+    let said: Vec<str> = []
+    if !desk.begin(.Command, "tester") { return ["shut"] }
+    said.push("${desk.is_held()} ${desk.is_busy()}")
+    provide { Through(desk) } {
+        for _ in 0..turns {
+            match (try Frames.turn(Turn { events: [.RetryArt] })) { .Ok(seen) => said.push("${seen.size.width}"), .Err(refused) => { said.push(refused.code.clone()); break } }
+        }
+        match (try Frames.resize(agent.sessions.Size { width: 1, height: 1 }, .None)) { .Ok(_) => said.push("resized"), .Err(refused) => said.push(refused.code.clone()) }
+        said.push(if Frames.over() is .Some(why) { why.code.clone() } else { "goes on" })
+    }
+    desk.finish(7)
+    said
+}
+test "a command and the app hand each other wants and what is seen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let desk = Desk.new(NOWHERE)
+        let happened: u64 = 0
+        let said = scope {
+            let command = fork { drive(desk, 3) }
+            // As a hidden session waits: long, and woken by the first want and by the end of the command.
+            let ended = false
+            while !ended {
+                match move desk.next(10_000_000_000) { .Some(want) => done(desk, move want, mut happened), .None => ended = happened > 0 && !desk.is_held() }
+            }
+            std.tasks.Task.join_ok(move command)
+        }
+        assert said == ["true true", "1500", "1500", "1500", "window.resizeRefused", "goes on"]
+        assert happened == 3 && !desk.is_held() && !desk.is_busy()
+        desk.shut()
+        desk.close()
+    }
+}
+test "a command hears that the app has closed, whatever it waits for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let desk = Desk.new(NOWHERE)
+        let said = scope {
+            let command = fork { drive(desk, 3) }
+            // Its first want is taken and never answered.
+            while desk.next(10_000_000_000) is .None {}
+            desk.shut()
+            std.tasks.Task.join_ok(move command)
+        }
+        assert said == ["true true", "request.cancelled", "request.cancelled", "request.cancelled"]
+        assert !desk.begin(.Command, "tester") && !desk.admits() && !has_call(desk)
+        desk.close()
+    }
+}
+priv fn has_call(desk: Desk) -> bool {
+    let .Some(call) = desk.take() else { return false }
+    call.leave()
+    true
+}
+
+/// Whether an agent gets the window, or what he hears.
+priv fn leases(desk: Desk, who: str, now: u64) -> str { match (try desk.lease(who, now)) { .Ok(_) => "his", .Err(refused) => "${refused.code} ${refused.message}" } }
+test "the window is one agent's for a minute, until the user presses Stop" {
+    let minute: u64 = 60_000_000_000
+    let desk = Desk.new(a_window())
+    assert !desk.is_leased(5) && desk.agent(5) is .None
+    assert leases(desk, "first", 5) == "his"
+    assert desk.is_leased(5) && desk.agent(4 + minute) == .Some("first") && desk.agent(5 + minute) is .None
+    assert leases(desk, "second", 4 + minute) == "window.otherAgent Another agent (first) is driving the window."
+    assert leases(desk, "first", minute) == "his"
+    // A command that takes longer than its minute keeps the chip.
+    assert desk.begin(.Command, "first") && desk.agent(9 * minute) == .Some("first")
+    desk.stop()
+    assert desk.agent(minute) is .None
+    provide { Through(desk) } { assert Frames.over() is .Some(why) && why.code == "window.stoppedByUser" }
+    desk.finish(7)
+    // What only reads goes on, what changes is refused for good.
+    assert desk.begin(.Command, "first")
+    provide { Through(desk) } { assert Frames.over() is .None }
+    desk.finish(7)
+    assert leases(desk, "first", 9 * minute).starts_with("window.stoppedByUser ")
+    desk.shut()
+    desk.close()
+}
+test "a reading beside the app shows its agent and leaves the app its turns" {
+    let desk = Desk.new(a_window())
+    // Named once it lasts: the chip would only flash for one that is answered at once.
+    assert desk.begin(.Beside, "reader") && desk.is_busy() && !desk.is_held() && desk.agent(5) is .None && desk.names_in(5) == .Some(0.25)
+    assert desk.agent(4 + READS_LONG) is .None && desk.agent(5 + READS_LONG) == .Some("reader") && desk.names_in(5 + READS_LONG) is .None
+    desk.stop()
+    assert desk.is_taken_back()
+    desk.finish(7 + READS_LONG)
+    assert !desk.is_busy() && desk.agent(0) is .None
+    desk.shut()
+    desk.close()
+}
+test "a desk that somebody waits at is not idle" {
+    let desk = Desk.new(NOWHERE)
+    assert desk.admits() && desk.has_calls() && !desk.shut_if_idle()
+    desk.relayed()
+    assert desk.begin(.Command, "") && !desk.shut_if_idle()
+    desk.finish(7)
+    assert !desk.has_calls() && desk.rested() == 7
+    desk.turn_away(true)
+    assert !desk.admits() && !desk.is_shut()
+    desk.turn_away(false)
+    assert desk.shut_if_idle() && desk.is_shut() && !desk.shut_if_idle()
+    desk.close()
+}
+test "only the first bell is kept" {
+    let bell = std.sync.Channel.unbounded<bool>()
+    let desk = Desk.new(NOWHERE)
+    desk.wake_with(bell.sink())
+    desk.wake_with(bell.sink())
+    assert desk.begin(.Command, "") && bell.len() == 1
+    desk.finish(7)
+    desk.shut()
+    assert bell.len() == 3
+    desk.close()
+    bell.release()
+}
+
+test "each request of a window command rings even after the window has gone back to sleep" {
+    let bell = std.sync.Channel.unbounded<bool>()
+    let desk = Desk.new(a_window())
+    desk.wake_with(bell.sink())
+    let started = desk.begin(.Command, "tester")
+    let _ = desk.next(0)
+    for _ in 0..2 {
+        desk.answer(.Rested)
+        provide { Through(desk) } { assert (try Frames.rest(1)) is .Ok(_) }
+        let _ = desk.next(0)
+    }
+    let rings = bell.len()
+    desk.finish(1)
+    desk.shut()
+    desk.close()
+    bell.release()
+    assert started && rings == 3
+}
+
+/// How often the task that draws is woken by a call from its beginning to its end, whether it is held meanwhile, and how often the chip changes. `asks`: how often the call looks at the app.
+priv fn told_by(runs: Runs, asks: u64, now: u64) -> (u64, bool, u64) {
+    let bell = std.sync.Channel.unbounded<bool>()
+    let desk = Desk.new(a_window())
+    desk.wake_with(bell.sink())
+    let _ = try desk.lease("tester", 0)
+    let chips: Vec<Option<str>> = [desk.agent(now)]
+    let _ = desk.begin(runs, "tester")
+    chips.push(desk.agent(now))
+    let is_held = desk.is_held()
+    for _ in 0..asks {
+        desk.answer(.Seen(Box.new(bare(1, 1))))
+        provide { Through(desk) } { let _ = try Frames.turn(Turn { is_only_look: true }) }
+        chips.push(desk.agent(now))
+    }
+    desk.finish(now)
+    chips.push(desk.agent(now))
+    let changes: u64 = 0
+    for at in 1..chips.len() { if chips[at] != chips[at - 1] { changes += 1 } }
+    let rings = bell.len()
+    desk.shut()
+    desk.close()
+    bell.release()
+    (rings, is_held, changes)
+}
+test "a question to the user's window neither holds up its pictures nor changes one" {
+    let (soon, later): (u64, u64) = (1, 2 * LEASE)
+    // It rings for what it wants to see and for nothing else, also a minute after its agent has done something last.
+    for now in [soon, later] { assert told_by(.Looking, 2, now) == (2, false, 0) }
+    // A reading that is over in a moment tells the app of itself, which looks when to name it.
+    assert told_by(.Beside, 0, soon) == (1, false, 0) && told_by(.Beside, 0, later) == (1, false, 0)
+    // What drives the app holds it, and its end is told.
+    assert told_by(.Command, 1, soon) == (3, true, 0) && told_by(.Command, 1, later) == (3, true, 2)
+}
+test "who only looks at the user's window waits on his own task" {
+    let desk = Desk.new(a_window())
+    let _ = desk.begin(.Looking, "tester")
+    provide { Through(desk) } { assert (try Frames.rest(1)) is .Ok(_) }
+    assert desk.next(0) is .None
+    desk.finish(1)
+    desk.shut()
+    desk.close()
+}
+priv fn runs_of(desk: Desk, words: str) -> Runs { desk.runs_for((try game.json.read(std.bytes.of_str(words))).ok() ?? .Null) }
+test "commands that change nothing only look, and only at the user's window" {
+    let (window, hidden) = (Desk.new(a_window()), Desk.new(NOWHERE))
+    for words in ["{\"command\":\"app wait\",\"args\":{\"pictured\":true}}", "{\"command\":\"app ui\"}", "{\"command\":\"app map\",\"args\":{\"report\":true}}", "{\"command\":\"app shot\",\"args\":{}}"] {
+        assert runs_of(window, words) == .Looking && runs_of(hidden, words) == .Command
+    }
+    for words in ["{\"command\":\"app click\",\"args\":{\"target\":\"Play\"}}", "{\"command\":\"app map\",\"args\":{\"mode\":\"terrain\"}}"] { assert runs_of(window, words) == .Command }
+    window.close()
+    hidden.close()
+}
+
+test "tasks that ring at the same moment wait for each other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bell = std.sync.Channel.unbounded<bool>()
+        let desk = Desk.new(NOWHERE)
+        desk.wake_with(bell.sink())
+        scope {
+            let ringers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..8u64 { ringers.push_linear(fork { for _ in 0..1_000u64 { desk.ring() } }) }
+            for ringer in move ringers { std.tasks.Task.join_ok(move ringer) }
+        }
+        assert bell.len() == 8_000
+        desk.shut()
+        desk.close()
+        bell.release()
+    }
+}
+
+/// A command from top to bottom: goes to the map and waits until its picture is there.
+priv fn show_map() -> bool needs { Frames } fails { agent.Failure } {
+    let seen = Frames.turn(Turn { events: [.Go(.Map)] })?
+    for _ in 0..600 {
+        if seen.awaited.is_empty() && seen.moving.map.is_none() { return true }
+        seen = Frames.turn(Turn { seconds: 1.0 / 60.0, is_clock_held: true, draws: false })?
+    }
+    false
+}
+/// An app that has its map after so many turns.
+priv layer LoadedAfter(count: u64): Frames {
+    let turns: Mutex<u64> = Mutex.new<u64>(0)
+    fn place() -> Place { NOWHERE.clone() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        let taken: u64 = turns.with { mut taken => { taken += 1; taken } }
+        let awaited: Vec<Awaited> = if taken < count { [Awaited { title: "Map", reason: .Some("the map is still loading") }] } else { [] }
+        Seen { awaited, ..bare(800, 600) }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail agent.Failure.usage("popout.none", "No pop-out window is open to shoot") }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a command goes by what the turn before it showed" {
+    provide { LoadedAfter(3) } { assert show_map()? }
+    provide { LoadedAfter(1_000) } { assert !show_map()? }
+}
+priv fn folder_text(folder: Option<str>) -> str { if folder is .Some(own) { own.clone() } else { "" } }
+/// Films of a test. `backend` says whose pages counted, `left_out` where their pictures lie, what may be deleted and which look the system wants, and there is no page `none`.
+layer MadeUp: Films {
+    fn make(film: Film, now: Option<view settings.app.App>, asker: Asker) -> Filmed fails { NotFilmed } {
+        if film.target == .Page(settings.pages.PageId { text: "none" }) { fail NotFilmed { fault: .Target, why: "there is no page none" } }
+        Filmed { path: film.out.clone(), size: film.size, frames: 1, fps: .None, backend: .Some(if now.is_some() { "session" } else { "saved" }), left_out: [folder_text(film.data), folder_text(film.cache), if film.is_dark { "dark" } else { "light" }], warnings: ["the game wasn't found"] }
+    }
+}
+
+test "recording info gives the row format independently of its container" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("recording-info")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = game.text.join_path(folder.path(), "copy.battleplan")
+        std.sys.Fs.write(path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let request = agent.request.Request.new(command_of("recording info"), game.json.object([("recording", game.json.of_text(path))]))
+        let reply = app.data.recording_details(request)
+        assert reply.result is .Ok(info) && game.json.copy_at(info, "format").as_u64() == .Some(1)
+    }
+}

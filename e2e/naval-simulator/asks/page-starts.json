@@ -1,0 +1,37 @@
+{
+ "about": "With a recording open the page starts with two starting navies that have already fought, drawn in the game's battle window, their ships in the game's own order",
+ "from": ["#2060 naval_simulator.rs with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighting"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "painted = run + '/painted'",
+    "blended = 'BlendState BlendState\\n{\\n\\tBlendEnable = yes\\n\\tSourceBlend = \"src_alpha\"\\n\\tDestBlend = \"inv_src_alpha\"\\n}\\n\\nEffect '"]},
+  {"for": "part", "in": "$(below(game))", "do": [{"copy": ["$(game)/$(part)", "$(painted)/$(part)"]}]},
+  {"for": "effect", "in": ["buttonstate", "text"], "do": [
+    {"write": "$(painted)/gfx/FX/$(effect).shader", "text": "$(text(game + '/gfx/FX/' + effect + '.shader').replace('Effect ', blended, 1))"}]},
+  {"check": [
+    "still = [2, 'settle', 2, 'settle', 2]",
+    "labels = lambda seen: [line for each in seen.accessibility for line in (each.label, each.value) if isinstance(line, str)]",
+    "figures = lambda seen: [line for line in labels(seen) if ' of ' in line or line.endswith('%')]",
+    "panels = ['Task Forces', 'Ship Designs', 'Research', 'Doctrine', 'Admiral', 'Spirits And Advisors', 'Air Wings', 'Sea And Air Support']"]},
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Share", "frames": 6000}}, "$(still)"],
+   "with": ["--recording", "$(navy)", "--game", "$(painted)", "--user", "$(user)"], "size": "1600x1000", "points": true,
+   "so": [
+    "'panicked at' not in err",
+    "notices(it) == []",
+    "[side + ' ' + panel for side in ('Zedland', 'Bexmark') for panel in panels if not on(it, side + ' ' + panel)] == []",
+    "figures(it) != []",
+    "on(it, 'Play The Battle') and not on(it, 'The Battle Window Could Not Be Drawn')",
+    "any([len([row for row in line.splitlines() if row.endswith(' Anvil')]) == 2 for line in labels(it)])",
+    "row = lambda wanted: [line.splitlines().index(wanted) for line in labels(it) if wanted in line.splitlines()][0]",
+    "row('5 Picket') < row('1 Picket 2')"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["simulator", "run", "ZZA:1936 vs ZZB:1936", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "[[[each.name, each.count] for each in side.classes] for side in it.report.sides] == [[['Anvil', 3], ['Picket', 8]], [['Anvil', 2], ['Picket', 5], ['Picket 2', 1]]]"]
+ ]
+}

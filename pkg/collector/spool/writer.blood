@@ -1,0 +1,517 @@
+/// All that is being written: the campaigns of this session, and what of it nobody could place yet. Only the spool's thread is at it, one hour after the other.
+///
+/// It says nothing to the core by itself. What has to be said it keeps in `news`, and whoever has called it passes that on once the writer is free again (spool.blood).
+///
+/// **When an hour is lost.** What the disk refuses costs that hour and no other (`Campaign.write`). An hour that can't be taken over at all ends its stretch: everything behind it was told as what differs from it. Then the hours that
+/// are on their way are told as missing, with the reason, until the reader begins a new stretch and tells everything whole, for which he is asked at once.
+namespace collector.spool
+
+linear struct Writer {
+    /// The folder of the session. Each campaign has one in it.
+    root: str
+    session: record.records.Session
+    is_verified: bool
+    history: History
+    campaigns: Vec<Campaign>
+    /// The campaign of the hour that was written last.
+    current: Option<u64>
+    /// Hours that are missing and not told yet, because nobody knows where they belong. The next hour is written with them, and doesn't say which loaded game it came from.
+    unknown: u64
+    hides_origin: bool
+    /// All hours that are missing so far.
+    lost: u64
+    broken: Option<Broken>
+    /// The campaign of the last hour couldn't be begun.
+    has_no_beginning: bool
+    placed: Option<Placed>
+    line: CommandLine
+    news: News
+    progress: Progress
+    /// What the player looks at was told anew, and when it was worked out last. The same for the size of the spool.
+    is_view_old: bool
+    viewed_at: Option<u64>
+    measured_at: Option<u64>
+    /// Tables of which `progress` has named a refusal.
+    named: Vec<record.tables.Table>
+    /// A campaign was refused, and with it the recording called off.
+    is_called_off: bool
+    /// The end is written, and how that went.
+    end: Option<bool>
+}
+
+/// The stretch in which an hour was lost. `is_put_off`: the reader isn't asked for another one yet.
+struct Broken { stretch: u64, reason: str, is_put_off: bool }
+/// An hour that has its branch.
+struct Placed { campaign: u64, branch: u64, head: Head, hour: Parked }
+
+/// What the core and the reader have to hear.
+struct News { lines: Vec<str>, refused: Option<collector.core.NotContinued>, begins_anew: bool, tables: Vec<record.tables.Table> }
+fn News.none() -> News { News { lines: [], refused: .None, begins_anew: false, tables: [] } }
+
+/// Where an hour belongs, and whether the recording goes on.
+struct Placing { seen: Option<Seen>, goes_on: bool }
+/// What became of it, and how far its campaign's spool is.
+struct Outcome { is_written: bool, safe: Option<Safe> }
+
+priv const NO_UUID: str = "campaign id is not a UUID; refusing an unsafe output path"
+/// For an hour that ends before the reader has heard that he has to tell everything whole.
+priv const BEGUN_AGAIN: str = "the recorder was started again and had not read everything yet"
+/// How often the player's country and the spool's size are worked out.
+priv const LOOK_EVERY_NS: u64 = 1_000_000_000
+
+fn Writer.new(root: str, session: record.records.Session, move history: History) -> Writer {
+    let progress = Progress.new(session.qpc_frequency)
+    Writer {
+        root: root.clone(), session: session.clone(), is_verified: false, history: move history, campaigns: Vec.new_linear<Campaign>(), current: .None, unknown: 0, hides_origin: false, lost: 0, broken: .None, has_no_beginning: false
+        placed: .None, line: CommandLine.new(), news: News.none(), progress, is_view_old: false, viewed_at: .None, measured_at: .None, named: [], is_called_off: false, end: .None
+    }
+}
+
+/// Lets go of every file where it is.
+fn Writer.close(move writer: Writer) needs { std.sys.Fs } {
+    let Writer { history, campaigns, .. } = move writer
+    campaigns.drain_with { move campaign => campaign.close() }
+    history.close()
+}
+
+/// The proof of what the game had loaded. It stands in every session's record, so nothing is written before it.
+fn Writer.learn(mut writer: Writer, verification: Option<record.identity.Verification>) {
+    if writer.is_verified { return }
+    if verification is .Some(proof) {
+        writer.session.identity.verification = proof.clone()
+        writer.is_verified = true
+    }
+}
+
+fn campaign_name(campaign: [u8]) -> Option<str> { if record.witness.is_campaign_uuid(campaign) { .Some(std.text.from_utf8_lossy(campaign)) } else { .None } }
+
+fn Writer.find(writer: Writer, name: str) -> Option<u64> {
+    for at in 0..writer.campaigns.len() { if writer.campaigns[at].name == name { return .Some(at) } }
+    .None
+}
+
+/// The place of a campaign, which begins when it is asked for first. One that can't be gone on with is named to the core once.
+fn Writer.begin(mut writer: Writer, name: str) -> u64 needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
+    let known = writer.find(name)
+    if known is .Some(at) && !writer.campaigns[at].needs_check { return at }
+    // The folder may be temporarily unreadable. Keep taking the hours into the
+    // run, but let neither the spool nor the journal write until this succeeds.
+    let checked = try check_unused(sys.files.join(writer.root, name))
+    if checked is .Err(.Never { why }) {
+        writer.news.lines.push(why.clone())
+        fail .Never { why: why.clone() }
+    }
+    if known is .Some(at) {
+        writer.campaigns[at].needs_check = checked.is_err()
+        return at
+    }
+    let begun = try writer.history.begin(name, writer.session)
+    match move begun {
+        .Ok(start) => {
+            let campaign = Campaign.new(writer.root, name, move start, writer.session)?
+            campaign.needs_check = checked.is_err()
+            writer.campaigns.push_linear(move campaign)
+            writer.campaigns.len() - 1
+        }
+        .Err(why) => {
+            if why is .Never { why: words } { writer.news.lines.push(words.clone()) }
+            if why is .Refused(refused) && !writer.is_called_off {
+                writer.is_called_off = true
+                writer.news.refused = .Some(refused.clone())
+            }
+            fail why
+        }
+    }
+}
+
+/// Another session's spool must not be there: the two would be read as one.
+priv fn check_unused(folder: str) needs { std.sys.Fs } fails { NotBegun } {
+    let listed = try std.sys.Fs.list(folder)
+    match listed {
+        .Ok(entries) => {
+            for entry in entries { if entry.name.starts_with("spool.") { fail .Never { why: "attach output already contains spool segments; use a fresh attach directory" } } }
+        }
+        .Err(error) => if !(error.kind is .NotFound) { fail .Failed { why: "the campaign's folder can't be read: ${error.kind.message()}" } }
+    }
+}
+
+// Hours that are missing
+
+/// Hours of which nobody knows where they belong.
+priv fn Writer.lose_unknown(mut writer: Writer, count: u64) {
+    writer.lost += count
+    writer.unknown += count
+    writer.hides_origin = writer.hides_origin || count != 0
+}
+
+/// The hour that a load would have begun with, for the first hour of a branch. Nobody knows it while hours are missing that belong nowhere, or before any hour was seen.
+priv fn Writer.origin(writer: Writer, at: u64, hour: i32) -> Option<i32> { if writer.hides_origin || writer.campaigns[at].tracker.last_seen().is_none() { .None } else { .Some(hour) } }
+/// The campaign goes on in this world of the game.
+priv fn Writer.enter(mut writer: Writer, at: u64, world: u64) {
+    if writer.campaigns[at].world is .Some(before) && before != world { writer.campaigns[at].tracker.note_other_world() }
+    writer.campaigns[at].world = .Some(world)
+}
+
+/// Hours that ended before this one and were never read. `near` says whose worlds they are. Answers the first of those that this one follows.
+priv fn Writer.lose_before(mut writer: Writer, head: Head, near: [Whose]) -> Option<i32> needs { record.file.Reading, sys.files.Native } {
+    let known = writer.lose_all(head.lost, near)
+    writer.lose_unknown(head.lost_before.saturating_sub(known))
+    if head.lost.is_empty() { return .None }
+    let run = head.lost[head.lost.len() - 1]
+    if run.world == head.world && run.last + 1 == head.hour.to_i64() { .Some(run.first.to_i32()) } else { .None }
+}
+/// Answers how many hours these are.
+priv fn Writer.lose_all(mut writer: Writer, lost: [collector.core.LostHours], near: [Whose]) -> u64 needs { record.file.Reading, sys.files.Native } {
+    let all: u64 = 0
+    for run in lost {
+        let count = (run.last - run.first + 1).to_u64()
+        all += count
+        if writer.is_nobodys(run.world, count) { continue }
+        if writer.lose_run(run, near) { writer.lost += count } else { writer.lose_unknown(count) }
+    }
+    all
+}
+/// False when nobody has read the clock of that world, or its campaign can't be written. As in Rust, a campaign may begin with hours that are missing.
+priv fn Writer.lose_run(mut writer: Writer, run: collector.core.LostHours, near: [Whose]) -> bool needs { record.file.Reading, sys.files.Native } {
+    let place: Option<u64> = .None
+    let signal: Option<i64> = .None
+    if near.find_index({ one => one.world == run.world }) is .Some(read) {
+        // Before the proof is there nothing may be written.
+        if writer.is_verified && campaign_name(near[read].campaign) is .Some(name) {
+            let begun = try writer.begin(name)
+            // These are nobody's from here on (`is_nobodys`), and what is counted for them is no loss of ours.
+            if begun is .Err(.Refused(_)) {
+                let _ = writer.line.refused.insert(run.world)
+                return true
+            }
+            if begun is .Ok(at) { place = .Some(at) }
+        }
+        signal = .Some(near[read].load_signal)
+    } else {
+        for at in 0..writer.campaigns.len() {
+            if writer.campaigns[at].world != .Some(run.world) { continue }
+            place = .Some(at)
+            signal = writer.campaigns[at].tracker.last_load_signal()
+        }
+    }
+    if run.first < std.i32.MIN.to_i64() || run.last > std.i32.MAX.to_i64() { return false }
+    let .Some(at) = place else { return false }
+    let .Some(own) = signal else { return false }
+    let first = run.first.to_i32()
+    writer.enter(at, run.world)
+    let loaded = writer.origin(at, first)
+    (try writer.campaigns[at].miss(loaded, first, run.last.to_i32(), own)).is_ok()
+}
+
+/// Hours of a campaign that nobody goes on with are missing in no recording. Told as unknown, they would stand in that of the campaign that was played before it. True when
+/// these are some, and they are counted then.
+priv fn Writer.is_nobodys(mut writer: Writer, world: u64, count: u64) -> bool {
+    if !writer.line.refused.contains(world) { return false }
+    writer.lost += count
+    true
+}
+
+/// An hour that was handed over and never written, because the recording ended before it. Its campaign is told if it is being written.
+priv fn Writer.lose_read(mut writer: Writer, head: Head, near: [Whose]) needs { record.file.Reading, sys.files.Native } {
+    let _ = writer.lose_before(head, near)
+    if writer.is_nobodys(head.world, head.hours()) { return }
+    let own = collector.core.LostHours { world: head.world, first: head.hour.to_i64(), last: head.hour.to_i64() }
+    if writer.lose_run(own, [head.whose()]) { writer.lost += head.hours() } else { writer.lose_unknown(head.hours()) }
+}
+
+/// Nothing that was told in this stretch stands any more.
+priv fn Writer.fail_stretch(mut writer: Writer, stretch: u64, reason: str) {
+    writer.news.begins_anew = true
+    writer.broken = .Some(Broken { stretch, reason: reason.clone(), is_put_off: false })
+}
+/// The campaign of an hour can't be begun, so nothing can be written. The reader is asked for whole hours once, in case that passes at once. As long as it doesn't, each of them would cost the game a whole reading for nothing: he is asked again when the campaign has begun. Rust doesn't ask at all then.
+priv fn Writer.fail_beginning(mut writer: Writer, stretch: u64, reason: str) {
+    if !writer.has_no_beginning { writer.fail_stretch(stretch, reason) } else { writer.broken = .Some(Broken { stretch, reason: reason.clone(), is_put_off: true }) }
+    writer.has_no_beginning = true
+}
+/// The campaign of an hour has begun.
+priv fn Writer.has_begun(mut writer: Writer, stretch: u64) {
+    writer.has_no_beginning = false
+    let put_off: Option<str> = if writer.broken is .Some(broken) && broken.is_put_off && broken.stretch == stretch { .Some(broken.reason.clone()) } else { .None }
+    if put_off is .Some(reason) { writer.fail_stretch(stretch, reason) }
+}
+
+/// Why an hour of this stretch is lost before anybody looks at it.
+priv fn Writer.why_lost(writer: Writer, stretch: u64) -> Option<str> { if writer.broken is .Some(broken) && broken.stretch == stretch { .Some(broken.reason.clone()) } else { .None } }
+
+// An hour
+
+/// Finds the branch of an hour, and tells what is missing before it. `write_placed` comes next.
+fn Writer.place(mut writer: Writer, mut given: Option<Taken>) -> Placing needs { record.file.Reading, sys.files.Native, std.sys.Clock } {
+    let nowhere = Placing { seen: .None, goes_on: true }
+    let .Some(taken) = std.mem.replace(mut given, .None) else { return nowhere }
+    let Taken { head, hour, near, verification } = move taken
+    writer.learn(verification)
+    let stretch = head.stretch
+    let .Some(name) = campaign_name(head.campaign) else {
+        writer.lose_unknown(head.lost_before + head.hours())
+        writer.progress.failed(.Invalid(NO_UUID))
+        if writer.why_lost(stretch).is_none() { writer.fail_beginning(stretch, NO_UUID) }
+        return nowhere
+    }
+    let why_lost = writer.why_lost(stretch)
+    // One that couldn't be begun is tried again at each of its hours, for the game isn't read for that.
+    let begun = try writer.begin(name)
+    match begun {
+        .Ok(at) => {
+            writer.has_begun(stretch)
+            // The core counts those that it threw away among the lost ones. Here they tell whose world that was.
+            near.push(head.whose())
+            writer.place_in(at, move head, hour, near, why_lost)
+        }
+        // The recording ends here. These hours are no loss of ours, and neither is what follows them in this world.
+        .Err(.Refused(_)) => {
+            let _ = writer.line.refused.insert(head.world)
+            writer.lost += head.lost_before + head.hours()
+            nowhere
+        }
+        .Err(.Never { why }) => {
+            writer.lose_unknown(head.lost_before + head.hours())
+            writer.progress.failed(.Invalid(why.clone()))
+            Placing { seen: .None, goes_on: false }
+        }
+        .Err(.Failed { why }) => {
+            writer.lose_unknown(head.lost_before + head.hours())
+            writer.progress.failed(.Invalid(why.clone()))
+            if why_lost.is_none() { writer.fail_beginning(stretch, why) }
+            nowhere
+        }
+    }
+}
+
+priv fn Writer.place_in(mut writer: Writer, at: u64, move head: Head, hour: Parked, near: [Whose], why_lost: Option<str>) -> Placing needs { record.file.Reading, sys.files.Native, std.sys.Clock } {
+    let nowhere = Placing { seen: .None, goes_on: true }
+    if why_lost.is_none() && writer.campaigns[at].has_recorded(head) {
+        // Hours behind it that nobody reads are missing by their clocks.
+        writer.enter(at, head.world)
+        let taken: Option<Vec<(record.tables.Table, str)>> = if hour.take() is .Some(own) { writer.campaigns[at].take_up(move own) } else { .None }
+        if taken is .Some(refused) { for one in refused { writer.news.tables.push(one.0) } } else { writer.fail_stretch(head.stretch, BEGUN_AGAIN) }
+        return nowhere
+    }
+    let number = head.hour
+    let first = writer.lose_before(head, near) ?? number
+    // An hour that is lost anyway needs no segment.
+    if why_lost.is_none() && !writer.campaigns[at].is_followed_by(head) {
+        for other in 0..writer.campaigns.len() { if other != at { writer.set_aside(other) } }
+        // What is pending behind a disk that refuses goes with the next hour that it takes.
+        if writer.campaigns[at].behind.is_none() { writer.set_aside(at) }
+    }
+    writer.enter(at, head.world)
+    let loaded = writer.origin(at, number)
+    let observed = try writer.campaigns[at].observe(loaded, number, head.load_signal)
+    let branch = match observed {
+        .Ok(own) => own
+        .Err(record.Invalid { why }) => {
+            writer.lose_unknown(head.hours())
+            writer.progress.failed(.Invalid(why.clone()))
+            if why_lost.is_none() { writer.fail_stretch(head.stretch, why) }
+            return nowhere
+        }
+    }
+    let name = writer.campaigns[at].name.clone()
+    writer.line.see(head.world, name, branch, Anchor { qpc: head.qpc, hour: number, load_signal: head.load_signal })
+    let campaign = collector.core.campaign_of(head.campaign) ?? [0u8; 36]
+    let seen = Seen { campaign, world: head.world, load_signal: head.load_signal, branch, first, hour: number, is_safe: false }
+    if why_lost is .Some(reason) {
+        writer.campaigns[at].skip(branch, number, reason)
+        writer.lost += head.hours()
+    } else { writer.placed = .Some(Placed { campaign: at, branch, head, hour }) }
+    Placing { seen: .Some(seen), goes_on: true }
+}
+
+fn Writer.set_aside(mut writer: Writer, at: u64) needs { record.file.Reading, std.sys.Clock } { if (try writer.campaigns[at].set_aside()) is .Err(trouble) { writer.progress.failed(trouble) } }
+
+/// The tables that say which country the player looks at.
+priv fn tells_view(hour: Hour) -> bool {
+    for table in [record.tables.Table.LocalPlayer, .CountryLinks, .Countries, .CountryAppearance, .Politics, .PoliticalParties] { if hour.given(table) is .Whole(_) | .Changed { .. } { return true } }
+    false
+}
+
+/// Writes the hour that `place` has found the branch of.
+fn Writer.write_placed(mut writer: Writer) -> Outcome needs { record.file.Reading, std.sys.Clock } {
+    let .Some(placed) = std.mem.replace(mut writer.placed, .None) else { return Outcome { is_written: false, safe: .None } }
+    let Placed { campaign: at, branch, head, hour: parked } = move placed
+    let (number, stretch, qpc, hours) = (head.hour, head.stretch, head.qpc, head.hours())
+    let .Some(hour) = parked.take() else {
+        writer.campaigns[at].skip(branch, number, NOT_PREPARED)
+        writer.fail_stretch(stretch, NOT_PREPARED)
+        writer.lost += hours
+        return Outcome { is_written: false, safe: .None }
+    }
+    hour.given.metrics.dropped_frames = writer.lost
+    writer.is_view_old = writer.is_view_old || tells_view(hour)
+    let written = writer.campaigns[at].write(move hour, branch, writer.unknown)
+    if written.is_spooled {
+        writer.unknown = 0
+        writer.hides_origin = false
+    }
+    for trouble in written.troubles { writer.progress.failed(trouble) }
+    for one in written.refused {
+        writer.news.tables.push(one.0)
+        if !writer.named.contains(one.0) {
+            writer.named.push(one.0)
+            writer.news.lines.push("spool validation refused at hour $number: ${one.0.name()}: ${one.1}")
+        }
+    }
+    if written.failed is .Some(reason) { writer.fail_stretch(stretch, reason) }
+    if written.is_written {
+        writer.current = .Some(at)
+        let name = writer.campaigns[at].name.clone()
+        let first = writer.campaigns[at].tracker.first_recorded_hour()
+        writer.progress.wrote(name, first, Previous { branch, hour: number, qpc }, written.truncated)
+    } else { writer.lost += hours }
+    Outcome { is_written: written.is_written, safe: writer.campaigns[at].reached() }
+}
+
+/// How far the spool of the campaign is with the system.
+priv fn Campaign.reached(campaign: Campaign) -> Option<Safe> {
+    let .Some(mark) = campaign.spool.mark() else { return .None }
+    let .Some(name) = collector.core.campaign_of(std.bytes.of_str(campaign.name)) else { return .None }
+    .Some(Safe { campaign: name, segment: mark.segment, bytes: mark.bytes })
+}
+
+/// What can wait until the hour is written: the disk, and what only the status asks for. Answers how the writing goes.
+fn Writer.turn(mut writer: Writer) -> Progress needs { record.file.Reading, std.sys.Clock } {
+    for at in 0..writer.campaigns.len() { if (try writer.campaigns[at].sync()) is .Err(trouble) { writer.progress.failed(trouble) } }
+    let now = std.sys.Clock.now()
+    if writer.is_view_old && is_time(writer.viewed_at, now) {
+        writer.is_view_old = false
+        writer.viewed_at = .Some(now)
+        writer.progress.player = if writer.current is .Some(at) { writer.campaigns[at].viewed() } else { .None }
+    }
+    if is_time(writer.measured_at, now) {
+        writer.measured_at = .Some(now)
+        writer.progress.spool_bytes = writer.spool_bytes()
+    }
+    writer.progress.books = [campaign.book.report.clone() for campaign in writer.campaigns]
+    writer.progress.clone()
+}
+priv fn is_time(last: Option<u64>, now: u64) -> bool { if last is .Some(before) { now.saturating_sub(before) >= LOOK_EVERY_NS } else { true } }
+
+/// The recorder takes away what it has saved, so the files are asked. One that can't be asked counts nothing.
+fn Writer.spool_bytes(writer: Writer) -> u64 needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    for campaign in writer.campaigns {
+        let entries = std.sys.Fs.list(campaign.folder) ?? []
+        for entry in entries {
+            if !entry.name.starts_with("spool.") { continue }
+            if (try std.sys.Fs.stat(sys.files.join(campaign.folder, entry.name))) is .Ok(stat) { bytes += stat.len }
+        }
+    }
+    bytes
+}
+
+fn Writer.take_news(mut writer: Writer) -> News { std.mem.replace(mut writer.news, News.none()) }
+
+// The recorder's questions
+
+fn Writer.answer(mut writer: Writer, campaign: str, asked: Asked) -> Answered needs { record.file.Reading, sys.files.Native, std.sys.Clock } {
+    let place = writer.find(campaign)
+    match asked {
+        .Close { load_signal } => {
+            let .Some(at) = place else { return .Done }
+            if load_signal is .Some(left) && writer.campaigns[at].tracker.last_load_signal() is .Some(now) && now != left { return .Refused("the campaign was loaded again") }
+            if (try writer.campaigns[at].set_aside()) is .Err(trouble) {
+                writer.progress.failed(trouble)
+                return .Refused("its segment could not be closed")
+            }
+            .Done
+        }
+        .Release => {
+            if place is .Some(at) && writer.campaigns[at].spool.is_open() { return .Refused("the campaign is recording") }
+            writer.hold(campaign, .None)
+            .Done
+        }
+        .Lend => {
+            writer.hold(campaign, .None)
+            .Done
+        }
+        .TakeBack => {
+            let found = try held_again(writer.history.folder, campaign)
+            match move found {
+                .Ok(lease) => {
+                    writer.hold(campaign, move lease)
+                    .Done
+                }
+                .Err(why) => .Refused(why.why)
+            }
+        }
+    }
+}
+
+/// Puts another hold in the place of the one on the campaign's file, and lets go of that one.
+priv fn Writer.hold(mut writer: Writer, campaign: str, move lease: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if writer.find(campaign) is .Some(at) { let_go(std.mem.replace(mut writer.campaigns[at].lease, move lease)) } else { let_go(writer.history.exchange(campaign, move lease)) }
+}
+
+/// Opens the campaign's file again, wherever it is by now. None when there is none.
+priv fn held_again(folder: str, campaign: str) -> Option<std.os.Fd> needs { record.file.Reading, sys.files.Native } fails { NotHeld } {
+    let unsaved = record.settings.unsaved_recording(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } }
+    let path = unsaved
+    if path.is_none() { path = record.settings.recording_of(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } } }
+    let .Some(own) = path else { return .None }
+    let lease = std.sys.Fs.open(own, .Read) catch { error => fail NotHeld { why: "the history file could not be held: ${error.kind.message()}" } }
+    .Some(move lease)
+}
+priv struct NotHeld { why: str }
+
+// The end
+
+/// `lost` hours are missing altogether, and the game is in `world`. `left` were handed over and never written, and `unread` never got into a frame; `worlds` are those of which only the clock was read. Answers whether the recording's end is whole.
+fn Writer.finish(mut writer: Writer, left: [Head], worlds: [Whose], unread: [collector.core.LostHours], lost: u64, world: u64) -> bool needs { record.file.Reading, sys.files.Native, std.sys.Clock } {
+    if writer.end is .Some(before) { return before }
+    // The core threw some of `left` away, and counts them among the others: those of a later one, or those at the end.
+    let near = worlds.to_vec()
+    for head in left { near.push(head.whose()) }
+    for at in 0..left.len() {
+        let head = left[at]
+        if head.is_among(unread) || left[at + 1..].any({ later => head.is_told_again(later) }) { continue }
+        writer.lose_read(head, near)
+    }
+    let _ = writer.lose_all(unread, near)
+    writer.lose_tail(lost.saturating_sub(writer.lost), world)
+    let is_whole = writer.write_commands(.None, true)
+    let last = writer.current ?? writer.last_by_name()
+    for at in 0..writer.campaigns.len() {
+        let unknown: u64 = if at == last { writer.unknown } else { 0 }
+        if (try writer.campaigns[at].finish(unknown)) is .Err(trouble) {
+            writer.progress.failed(trouble)
+            is_whole = false
+        } else if unknown != 0 { writer.unknown = 0 }
+        let_go(std.mem.replace(mut writer.campaigns[at].lease, .None))
+    }
+    writer.history.let_go_all()
+    if writer.unknown != 0 && !(writer.is_called_off && writer.campaigns.is_empty()) {
+        writer.progress.failed(.Invalid("unattributed clock losses remain at detach"))
+        is_whole = false
+    }
+    writer.end = .Some(is_whole)
+    is_whole
+}
+
+/// Hours at the end without a clock, like the one whose update was under way. As long as the game is in the world of a campaign's last hour, they are those behind it.
+priv fn Writer.lose_tail(mut writer: Writer, count: u64, world: u64) {
+    if count == 0 || writer.is_nobodys(world, count) { return }
+    let place: Option<u64> = .None
+    for at in 0..writer.campaigns.len() { if writer.campaigns[at].world == .Some(world) { place = .Some(at) } }
+    if place is .Some(at) && writer.campaigns[at].tracker.last_seen() is .Some((_, last)) && writer.campaigns[at].tracker.last_load_signal() is .Some(signal) {
+        let end = last.to_i64() + std.num.min(count, std.u32.MAX.to_u64()).to_i64()
+        if end <= std.i32.MAX.to_i64() && (try writer.campaigns[at].miss(.None, last + 1, end.to_i32(), signal)) is .Ok(_) {
+            writer.lost += count
+            return
+        }
+    }
+    writer.lose_unknown(count)
+}
+
+/// Where hours are told that belong nowhere when nothing was ever written, as in Rust.
+priv fn Writer.last_by_name(writer: Writer) -> u64 {
+    let last: u64 = 0
+    for at in 0..writer.campaigns.len() { if writer.campaigns[last].name.cmp(writer.campaigns[at].name) is .Less { last = at } }
+    last
+}

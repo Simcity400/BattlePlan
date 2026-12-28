@@ -1,0 +1,88 @@
+/// A row of the event feed as text, one line for each event with everything that it holds. Rust's `feed.rs` writes the same.
+namespace parity_k3
+
+fn push_row(mut text: str, hour: i32, row: record.tables.domains.events.EventFeedHistoryRow) {
+    text.push("hour $hour read ${row.read_hour} coverage ${std.arena.Ordinal.index(row.coverage)} outstanding ${row.outstanding} refusals ${row.script_refusals}")
+    if row.failure is .Some(why) { text.push(" failure ${std.text.from_utf8_lossy(why)}") }
+    text.push("\n")
+    if row.counts is .Some(counts) { text.push("counts ${counts.acquired} ${counts.settled} ${counts.failed} ${counts.rejected}\n") }
+    for event in row.events.list {
+        text.push("event ${event.sequence} age ${event.age} source ${std.arena.Ordinal.index(event.source)} actor ${country(event.actor)} target ${country(event.target)}")
+        if event.cause is .Value(cause) {
+            text.push(" cause ${cause.route.code()} ${cause.within.code()} ${maybe_long(cause.conference)} ${maybe(cause.state)} ${maybe(cause.reason)} ${cause.flags}")
+            if cause.ally is .Some(ally) { text.push(" ally ${country(ally)}") }
+        }
+        if event.script is .Some(script) { push_script(mut text, row, script) }
+        text.push("\n")
+    }
+    if row.windows is .Value(windows) { push_windows(mut text, windows) }
+}
+priv fn country(of: record.tables.domains.events.EventFeedCountry) -> str { "${of.reference}/${of.id}/${of.instance}" }
+priv fn maybe(value: Option<u32>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn maybe_int(value: Option<i32>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn maybe_long(value: Option<u64>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+/// Texts of the game need not be UTF-8, so each byte that isn't plain is written as its number.
+priv fn plain(bytes: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for byte in bytes { if byte >= 0x21 && byte < 0x7f && byte != 0x25 { text.push_byte(byte) } else { text.push_bytes(std.bytes.of_str("%${std.text.fmt_hex_u64(byte.to_u64(), 2)}")) } }
+    std.text.from_utf8_lossy(text.into_vec())
+}
+
+priv fn push_script(mut text: str, row: record.tables.domains.events.EventFeedHistoryRow, script: record.tables.domains.events.EventFeedScript) {
+    text.push(" token ${if script.token_unrecorded { "?" } else { plain(row.token(script)) }}")
+    if script.native_event is .Some(event) { text.push(" event ${event.kind}/${event.id}") }
+    text.push(" instance ${maybe(script.instance)} option ${maybe_int(script.option)} for ${maybe(script.country_target)} ${maybe_int(script.numeric_target)} state ${maybe_int(script.lifecycle)} days ${maybe_int(script.days)}")
+    if script.change is .Some(change) { push_change(mut text, change) }
+    if script.scope_unrecorded { text.push(" scopes ?") }
+    for i in script.scope_start..script.scope_start + script.scope_len {
+        let scope = row.script_scopes[i.to_u64()].clone()
+        text.push(" [${scope.country} ${scope.random[0]},${scope.random[1]} ${scope.bindings[0]},${scope.bindings[1]},${scope.bindings[2]} ${scope.state}")
+        for reference in scope.references { text.push(" ${std.text.fmt_hex_u64(reference, 0)}") }
+        text.push(" ${maybe(scope.strategic_region)} ${scope.combat_context_unrecorded} ${scope.target_storage_unrecorded} ${scope.tooltip_storage_unrecorded} ${scope.country_attempted} ${maybe(scope.country_id)}")
+        if scope.country_names is .Some(names) { for name in names { text.push(" ${plain(name)}") } }
+        text.push("]")
+    }
+}
+priv fn push_change(mut text: str, change: record.tables.domains.events.EventFeedScriptChange) {
+    match change {
+        .Decision(of) => {
+            text.push(" decision ${std.arena.Ordinal.index(of.operation)} list ${of.container} flags ${of.flags} ordinal ${of.ordinal}")
+            if of.political_power is .Some(power) { text.push(" power $power") }
+        }
+        .PendingBaseline => text.push(" pending-baseline")
+        .PendingStored { due_hour } => text.push(" pending-stored $due_hour")
+        .PendingReady => text.push(" pending-ready")
+        .PendingRemoved => text.push(" pending-removed")
+        .FiredBaseline => text.push(" fired-baseline")
+        .FiredMember => text.push(" fired-member")
+        .FiredRemoved => text.push(" fired-removed")
+        .FiredReady => text.push(" fired-ready")
+        .DelayedBaseline => text.push(" delayed-baseline")
+        .DelayedStored { remaining } => text.push(" delayed-stored $remaining")
+        .DelayedReady => text.push(" delayed-ready")
+        .DelayedEmpty => text.push(" delayed-empty")
+        .DelayedAdvance { count, finished } => text.push(" delayed-advance $count $finished")
+        .DelayedRemoved { iteration, visited } => text.push(" delayed-removed $iteration $visited")
+        .DelayedRefused => text.push(" delayed-refused")
+    }
+}
+priv fn push_windows(mut text: str, windows: record.tables.base.EventWindows) {
+    match windows.verdicts {
+        .Ok(verdicts) => for one in verdicts { text.push("verdict ${one.sequence} ${one.verdict.code()}\n") }
+        .Err(why) => text.push("verdicts ${std.text.from_utf8_lossy(why)}\n")
+    }
+    if windows.presentations_unrecorded is .Some(why) { text.push("windows ${std.text.from_utf8_lossy(why)}\n") }
+    for window in windows.presentations {
+        let shown = if window.shown is .Some(yes) { "$yes" } else { "-" }
+        text.push("window ${maybe_int(window.native_hour)} instance ${window.instance} event ${window.event_kind}/${window.event_id} actor ${window.actor} rebuilt ${window.rebuild} kind ${std.arena.Ordinal.index(window.kind)} shown $shown options ${window.option_count}")
+        text.push(" token ${told(window.token)} title ${told(window.title)} description ${told(window.description)}")
+        match window.picture {
+            .Value(.Some(key)) => text.push(" picture ${plain(key)}")
+            .Value(.None) => text.push(" no-picture")
+            .NotRecorded => text.push(" picture ?")
+        }
+        if window.options is .Value(options) { for option in options { text.push(" (${maybe(option.ordinal)} ${if option.label is .Some(label) { plain(label) } else { "?" }})") } } else { text.push(" options ?") }
+        text.push("\n")
+    }
+}
+priv fn told(value: record.rows.Recorded<Vec<u8>>) -> str { if value is .Value(text) { plain(text) } else { "?" } }

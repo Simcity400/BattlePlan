@@ -1,0 +1,190 @@
+/// What the wings of every country do in every region: how many are there, and with how many planes on each mission. The
+/// game lists the wings that count; when one of them can't be placed, no number is sure.
+namespace derived.air
+
+priv const PLACED_WING: u64 = derived.kit.columns(.AirWings, "owner mission_region mission_mask planes")
+priv const PLACE_OWNER: u64 = derived.kit.column(.AirWings, "owner")
+priv const MISSIONS: u64 = derived.kit.column(.AirWings, "mission_mask")
+priv const MISSION_PLANES: u64 = derived.kit.column(.AirWings, "planes")
+priv const REGISTRATION: u64 = derived.kit.columns(.AirRegionalMissions, "ordinal")
+priv const ORDINAL: u64 = derived.kit.column(.AirRegionalMissions, "ordinal")
+
+/// Why a wing can't be placed, by its place among the plan's texts.
+priv const NO_WING: u64 = 0
+priv const NO_COUNTRY: u64 = 1
+priv const NO_AREA: u64 = 2
+
+/// Where a listed wing counts: under a slot and a region, or nowhere for a reason.
+@derive(Copy)
+priv enum WingPlace { At(u64), Nowhere(u64) }
+
+@derive(Copy)
+priv struct ListedWing { ordinal: u32, place: WingPlace }
+
+pub struct AirMissions {
+    rebuild: bool
+    links: Map<u32, u32>
+    listed: Map<u64, ListedWing>
+    /// The wings of every slot and region as the game lists them.
+    groups: Map<u64, Vec<(u32, u64)>>
+    /// The wings that can't be placed, with the reasons.
+    lost: Map<u64, u64>
+}
+
+pub fn AirMissions.new() -> AirMissions { AirMissions { rebuild: false, links: Map.new(), listed: Map.new(), groups: Map.new(), lost: Map.new() } }
+
+/// What the hour changed: groups, and wings that came and rows that went.
+priv struct MissionEdits { groups: Vec<uint.U128>, placed: Vec<u64>, left: Vec<uint.U128> }
+
+priv fn mission_row_key(group: u64, wing: u64) -> uint.U128 { uint.U128.from_halves(group, wing) }
+
+priv fn AirMissions.find_place(writer: AirMissions, wings: record.columnar.table.Table, id: u64) -> WingPlace fails { record.Invalid } {
+    let slot = wings.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { return .Nowhere(NO_WING) }
+    let .Some(owner) = derived.kit.slot_in(writer.links, derived.kit.needed(wings, .AirWings, slot, PLACE_OWNER)?.to_u32()) else { return .Nowhere(NO_COUNTRY) }
+    if read_area(wings, slot)? is .Some(area) { .At(owner.to_u64() << 32 | area.to_u64()) } else { .Nowhere(NO_AREA) }
+}
+
+priv fn add_member(mut held: Vec<(u32, u64)>, own: (u32, u64)) {
+    let at = held.view_of().partition_point({ one => one.0 < own.0 || (one.0 == own.0 && one.1 < own.1) })
+    if at == held.len() || held[at] != own { let _ = try held.insert(at, own) }
+}
+
+priv fn drop_member(mut held: Vec<(u32, u64)>, own: (u32, u64)) { if held.find_index({ one => one == own }) is .Some(at) { let _ = held.try_remove(at) } }
+
+/// Places a wing anew, or with nothing as its place in the game's list takes it away.
+priv fn AirMissions.set(mut writer: AirMissions, wings: record.columnar.table.Table, id: u64, ordinal: Option<u32>, mut edits: MissionEdits) fails { record.Invalid } {
+    if writer.listed.remove(id) is .Some(old) {
+        match old.place {
+            .Nowhere(_) => { let _ = writer.lost.remove(id) }
+            .At(group) => {
+                if writer.groups.index_of_opt(group) is .Some(at) {
+                    let is_empty = false
+                    writer.groups.with_value_mut(at, { mut held =>
+                        drop_member(mut held, (old.ordinal, id))
+                        is_empty = held.is_empty()
+                    })
+                    if is_empty { let _ = writer.groups.remove(group) }
+                }
+                edits.groups.push(uint.U128.from_u64(group))
+                edits.left.push(mission_row_key(group, id))
+            }
+        }
+    }
+    let .Some(own) = ordinal else { return }
+    let place = writer.find_place(wings, id)?
+    match place {
+        .Nowhere(reason) => { let _ = writer.lost.put(id, reason) }
+        .At(group) => {
+            let at = writer.groups.ensure_default(group)
+            writer.groups.with_value_mut(at, { mut held => add_member(mut held, (own, id)) })
+            edits.groups.push(uint.U128.from_u64(group))
+            edits.placed.push(id)
+        }
+    }
+    let _ = writer.listed.put(id, ListedWing { ordinal: own, place })
+}
+
+priv fn read_ordinal(list: record.columnar.table.Table, slot: u64) -> u32 fails { record.Invalid } { derived.kit.needed(list, .AirRegionalMissions, slot, ORDINAL)?.to_u32() }
+
+priv fn AirMissions.read_all(mut writer: AirMissions, hour: derived.kit.Hour, mut edits: MissionEdits) fails { record.Invalid } {
+    writer = AirMissions { links: derived.kit.country_links(hour), ..AirMissions.new() }
+    let list = hour.table(.AirRegionalMissions)
+    for slot in derived.kit.slots_of(list) { writer.set(hour.table(.AirWings), list.key(slot).low_u64(), .Some(read_ordinal(list, slot)?), mut edits)? }
+}
+
+priv fn AirMissions.apply(mut writer: AirMissions, hour: derived.kit.Hour, mut edits: MissionEdits) fails { record.Invalid } {
+    let (list, wings) = (hour.table(.AirRegionalMissions), hour.table(.AirWings))
+    for gone in hour.changes(.AirRegionalMissions).deleted { writer.set(wings, gone.key.low_u64(), .None, mut edits)? }
+    for slot in hour.written_once(.AirRegionalMissions, REGISTRATION) { writer.set(wings, list.key(slot.to_u64()).low_u64(), .Some(read_ordinal(list, slot.to_u64())?), mut edits)? }
+    let moved = [gone.key.low_u64() for gone in hour.changes(.AirWings).deleted]
+    for slot in hour.written_once(.AirWings, PLACED_WING) { moved.push(wings.key(slot.to_u64()).low_u64()) }
+    for id in moved { if writer.listed.lookup(id) is .Some(held) { writer.set(wings, id, .Some(held.ordinal), mut edits)? } }
+}
+
+/// Why no number is sure: the reason of the wing with the lowest number that can't be placed.
+priv fn AirMissions.reason(writer: AirMissions) -> Option<u64> {
+    let first: Option<(u64, u64)> = .None
+    writer.lost.for_each { id, reason => if first is .Some(held) && held.0 < id {} else { first = .Some((id, reason)) } }
+    if first is .Some(held) { .Some(held.1) } else { .None }
+}
+
+/// The row of a group: its wings, and the planes on each mission that some wing has.
+priv fn AirMissions.group_row(writer: AirMissions, wings: record.columnar.table.Table, group: u64) -> Option<Vec<record.columnar.table.Value>> from {} fails { record.Invalid } {
+    let .Some(members) = writer.groups.get_view(group) else { return .None }
+    let totals: [i32; 18] = [-1; 18]
+    let selected: u32 = 0
+    for (_, id) in members.view_of() {
+        let slot = wings.find(uint.U128.from_u64(id))
+        if slot == derived.kit.NONE { fail record.Invalid { why: "A counted wing $id has no AirWings row" } }
+        let mask = derived.kit.needed(wings, .AirWings, slot, MISSIONS)?.to_u32()
+        record.tables.derived.AirMissionCountRow.count(mut totals, mask, derived.kit.needed(wings, .AirWings, slot, MISSION_PLANES)?.to_i32())
+        if mask.to_i32() > 0 { selected |= mask }
+    }
+    let cells: Vec<record.columnar.table.Value> = Vec.with_capacity(1 + record.tables.derived.AirMissionCountRow.MISSIONS)
+    cells.push(.Number(members.len().to_i64()))
+    for i in 0..record.tables.derived.AirMissionCountRow.MISSIONS { cells.push(if selected >> i.to_u32() & 1 != 0 { .Number(totals[i].to_i64()) } else { .Unrecorded }) }
+    .Some(cells)
+}
+
+/// Tells which wings are where, with their places in the game's list.
+priv fn AirMissions.tell_wings(writer: AirMissions, all: bool, move edits: MissionEdits, mut out: derived.kit.Rows) {
+    let MissionEdits { placed, left, .. } = move edits
+    if all {
+        placed = writer.listed.keys()
+        left = derived.kit.keys_of(out.table(.AirMissionWings))
+    }
+    let rows: Vec<(uint.U128, u32)> = []
+    for id in placed { if writer.listed.lookup(id) is .Some(ListedWing { ordinal, place: .At(group) }) { rows.push((mission_row_key(group, id), ordinal)) } }
+    rows.sort_unstable()
+    rows.dedup()
+    left.sort_unstable()
+    left.dedup()
+    for key in left {
+        let at = rows.view_of().partition_point({ row => row.0.lt(key) })
+        if at == rows.len() || rows[at].0 != key { out.tell(.AirMissionWings, key, .None) }
+    }
+    for (key, ordinal) in rows { out.set(.AirMissionWings, key, [.Number(ordinal.to_i64())]) }
+}
+
+impl derived.kit.Writer for AirMissions {
+    fn plan(_writer: AirMissions) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirMissions"
+            tables: [.State(.AirMissionCounts), .State(.AirMissionWings)]
+            reads: [
+                derived.kit.Read { table: .AirRegionalMissions, columns: REGISTRATION, watch: .Changed, required: true }
+                derived.kit.Read { table: .AirWings, columns: PLACED_WING, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+            strings: [
+                "AirMissions: a registered wing has no AirWings row"
+                "AirMissions: a registered wing's owner resolves to no country"
+                "AirMissions: a registered wing has no mission region"
+            ]
+        }
+    }
+    fn start(mut writer: AirMissions) { writer = AirMissions.new() }
+    fn hour(mut writer: AirMissions, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild || hour.wrote(.CountryLinks, 1)
+        let was_withheld = !hour.first && out.status(.AirMissionCounts) != .Complete
+        let were_wings_withheld = !hour.first && out.status(.AirMissionWings) != .Complete
+        let edits = MissionEdits { groups: [], placed: [], left: [] }
+        if is_whole { writer.read_all(hour, mut edits)? } else { writer.apply(hour, mut edits)? }
+        if writer.reason() is .Some(reason) {
+            out.set_status(.AirMissionCounts, .Unavailable { reason: hour.strings[reason] })
+            out.set_status(.AirMissionWings, .Unavailable { reason: hour.strings[reason] })
+            return
+        }
+        let all = is_whole || was_withheld
+        let groups = if all { [uint.U128.from_u64(group) for group in writer.groups.keys_view()] } else { std.mem.replace(mut edits.groups, []) }
+        writer.tell_wings(is_whole || were_wings_withheld, move edits, mut out)
+        for key in out.asked(.AirMissionCounts, move groups, all) { out.tell(.AirMissionCounts, key, writer.group_row(hour.table(.AirWings), key.low_u64())?) }
+    }
+    fn save(_writer: AirMissions, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirMissions, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirMissions'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirMissions, _hour: derived.kit.Hour) {}
+}

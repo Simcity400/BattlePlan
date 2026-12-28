@@ -1,0 +1,374 @@
+/// Which rows the tables of the map have. Every run numbers its rows anew, and so does every chapter of it; a key means the same thing in all of
+/// them.
+namespace map.hour
+
+/// The rows of every table that somebody wants, over the whole campaign.
+pub struct MapRows { tables: Vec<RowsOfTable> }
+
+pub struct RowsOfTable {
+    pub table: record.file.TableId
+    /// The key of each row, in the order in which the runs first have them. The place in it is the campaign's number of the row.
+    keys: Vec<record.file.Key>
+    /// The runs that have the table.
+    priv runs: Vec<TableInRun>
+    /// By chapter of the history.
+    chapters: Vec<RowsInChapter>
+}
+
+/// A chapter can name no rows of a table that the run does have.
+enum RowsInChapter {
+    Absent
+    Whole
+    /// Campaign numbers in chapter order, with returning rows last.
+    /// An empty order means the numbers already stand in key order.
+    Listed { numbers: Vec<u32>, order: Vec<u32> }
+}
+
+fn RowsInChapter.whole(is_there: bool) -> RowsInChapter { if is_there { .Whole } else { .Absent } }
+
+priv struct TableInRun {
+    run: u32
+    /// Where the file has the keys. As long as that is the same, they are.
+    blocks: Vec<record.file.KeyBlock>
+    /// The campaign's number of each row.
+    numbers: Vec<u32>
+    /// The rows by key, or nothing where they stand in that order already.
+    order: Vec<u32>
+    /// Why the keys of this run cannot be read. The other runs are none the worse for it. The numbers are those that were known before.
+    refused: Option<str>
+}
+
+/// The tables of `wanted`, before any row of them is read.
+fn MapRows.named(wanted: Wanted) -> MapRows { MapRows { tables: [RowsOfTable.nothing(table.table) for table in wanted.tables] } }
+
+/// What is new of a table.
+struct RowsNews {
+    /// Keys that no run had before, in the order in which they get their numbers.
+    keys: Vec<record.file.Key>
+    runs: Vec<RunRowsNews>
+    /// How many keys were read.
+    read: u64
+    /// The rows of the chapters that are new, in their order.
+    chapters: Vec<RowsInChapter>
+    /// The same by their numbers in the run, or none for all of them.
+    listed: Vec<Option<Vec<u32>>>
+}
+
+fn RowsNews.nothing() -> RowsNews { RowsNews { keys: [], runs: [], read: 0, chapters: [], listed: [] } }
+
+enum RunRowsNews {
+    Reused(u64)
+    Read(TableInRun)
+}
+
+priv fn TableInRun.nothing() -> TableInRun { TableInRun { run: 0, blocks: [], numbers: [], order: [], refused: .None } }
+
+fn RunRowsNews.table(one: RunRowsNews, rows: RowsOfTable) -> view TableInRun from { one, rows } {
+    match one {
+        .Reused(at) => rows.runs[at]
+        .Read(table) => table
+    }
+}
+
+/// Adds the rows of the next chapter, one of `run`: those with these numbers in the run, or all. A number that the keys do not reach is none.
+fn RowsNews.add_chapter(mut news: RowsNews, rows: RowsOfTable, run: u32, move wanted: Option<Vec<u32>>) {
+    let at = news.runs.find_index({ one => one.table(rows).run == run })
+    let (held, listed): (RowsInChapter, Option<Vec<u32>>) = (RowsInChapter.whole(at is .Some(_)), .None)
+    if at is .Some(place) && move wanted is .Some(own) {
+        let table = news.runs[place].table(rows)
+        let count = table.numbers.len()
+        own.retain { row => row.to_u64() < count }
+        let is_whole = own.len() == count
+        for i in 0..own.len() { if own[i].to_u64() != i { is_whole = false } }
+        if !is_whole {
+            held = news.pick(rows, table, own)
+            listed = .Some(own)
+        }
+    }
+    news.chapters.push(held)
+    news.listed.push(listed)
+}
+
+/// How many rows the table has had in a run.
+fn RowsNews.count_in(news: RowsNews, rows: RowsOfTable, run: u32) -> u64 {
+    let .Some(at) = news.runs.find_index({ one => one.table(rows).run == run }) else { return 0 }
+    news.runs[at].table(rows).numbers.len()
+}
+
+priv fn RowsNews.pick(news: RowsNews, rows: RowsOfTable, run: TableInRun, wanted: [u32]) -> RowsInChapter {
+    let numbers: Vec<u32> = [run.numbers[row.to_u64()] for row in wanted]
+    let known = rows.keys.len()
+    let keys: Vec<record.file.Key> = [if number.to_u64() < known { rows.keys[number.to_u64()] } else { news.keys[number.to_u64() - known] } for number in numbers]
+    .Listed { numbers, order: row_order(keys, 0, []) }
+}
+
+fn RowsOfTable.nothing(table: record.file.TableId) -> RowsOfTable { RowsOfTable { table, keys: [], runs: [], chapters: [] } }
+/// The rows of one run that somebody has already, by their rising keys.
+fn RowsOfTable.alone(table: record.file.TableId, run: u32, keys: [record.file.Key]) -> RowsOfTable {
+    RowsOfTable { table, keys: keys.to_vec(), runs: [TableInRun { run, blocks: [], numbers: Vec.from_fn(keys.len()) { at => at.to_u32() }, order: [], refused: .None }], chapters: [] }
+}
+
+/// Makes room for the rows of one run alone, as a view keeps them. Says whether its keys have to be read: they are not here, or the file
+/// has them elsewhere by now.
+fn RowsOfTable.turn_to(mut rows: RowsOfTable, run: u32, blocks: Vec<record.file.KeyBlock>) -> bool {
+    if rows.runs.len() != 1 || rows.runs[0].run != run {
+        rows.keys = []
+        rows.runs = []
+        return true
+    }
+    rows.runs[0].refused is .Some(_) || rows.runs[0].blocks != blocks
+}
+
+/// Reads the keys that these runs of the recording have elsewhere in the file than before.
+fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
+    let news = RowsNews.nothing()
+    let added: Map<record.file.Key, u32> = Map.new()
+    for run in runs {
+        let .Some(held) = run.directory.table(rows.table) else { continue }
+        let before = rows.runs.find_index({ one => one.run == run.directory.run })
+        if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {
+            news.runs.push(.Reused(at))
+            continue
+        }
+        let read = try on.keys_of(record.hour.Kept.nothing(), held)
+        news.add(rows, run.directory.run, held.key_blocks.clone(), move read.map_err({ move refused => refused.text() }), mut added)
+    }
+    news
+}
+
+/// Numbers the rows of the next run. A key that some run of `rows` had keeps its number, `added` has those that are new.
+fn RowsNews.add(mut news: RowsNews, rows: RowsOfTable, run: u32, move blocks: Vec<record.file.KeyBlock>, move read: Result<Vec<record.file.Key>, str>, mut added: Map<record.file.Key, u32>) {
+    let begun = TableInRun { run, blocks: move blocks, numbers: [], order: [], refused: .None }
+    let had = rows.runs.find_index({ one => one.run == run })
+    match move read {
+        .Err(why) => {
+            begun.refused = .Some(why)
+            // The chapters that are there name their rows by these.
+            if had is .Some(at) {
+                begun.numbers = rows.runs[at].numbers.clone()
+                begun.order = rows.runs[at].order.clone()
+            }
+        }
+        .Ok(keys) => {
+            news.read += keys.len()
+            begun.numbers.reserve(keys.len())
+            // A run that has grown begins with the rows that it had.
+            if had is .Some(at) { begun.numbers.append_copy(rows.runs[at].numbers) }
+            let same = rows.alike(begun.numbers, keys)
+            begun.numbers.truncate(same)
+            for key in keys[same..keys.len()] {
+                let number = rows.number_of(key) ?? added.get_cloned(key) ?? (rows.keys.len() + news.keys.len()).to_u32()
+                if number.to_u64() == rows.keys.len() + news.keys.len() {
+                    added.insert(key, number)
+                    news.keys.push(key)
+                }
+                begun.numbers.push(number)
+            }
+            begun.order = if had is .Some(at) && same == rows.runs[at].numbers.len() {
+                row_order(keys, same, rows.runs[at].order)
+            } else { row_order(keys, 0, []) }
+        }
+    }
+    news.runs.push(.Read(move begun))
+}
+
+/// How many of the first keys are those of `numbers`.
+priv fn RowsOfTable.alike(rows: RowsOfTable, numbers: [u32], keys: [record.file.Key]) -> u64 {
+    let same: u64 = 0
+    while same < std.num.min(numbers.len(), keys.len()) && rows.keys[numbers[same].to_u64()] == keys[same] { same += 1 }
+    same
+}
+
+/// The number of a key that some run has.
+priv fn RowsOfTable.number_of(rows: RowsOfTable, key: record.file.Key) -> Option<u32> {
+    for run in 0..rows.runs.len() {
+        let held = rows.in_place(run)
+        if held.find(key) is .Some(row) { return .Some(held.numbers[row]) }
+    }
+    .None
+}
+
+/// Row indices by key, or an empty list for strictly increasing keys.
+/// The first `sorted` rows already stand in `previous` order. Equal keys keep row order.
+priv fn row_order(keys: [record.file.Key], sorted: u64, previous: [u32]) -> Vec<u32> {
+    if previous.is_empty() {
+        let rising = true
+        for row in std.num.max(sorted, 1)..keys.len() {
+            if keys[row] <= keys[row - 1] { rising = false; break }
+        }
+        if rising { return [] }
+    }
+    let late = Vec.from_fn(keys.len() - sorted) { at => (sorted + at).to_u32() }
+    late.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    if sorted == 0 { return late }
+
+    let order: Vec<u32> = Vec.with_capacity(keys.len())
+    let next: u64 = 0
+    for at in 0..sorted {
+        let row = if previous.is_empty() { at.to_u32() } else { previous[at] }
+        while next < late.len() && keys[late[next].to_u64()] < keys[row.to_u64()] {
+            order.push(late[next])
+            next += 1
+        }
+        order.push(row)
+    }
+    for row in late[next..] { order.push(row) }
+    order
+}
+
+/// Takes in what is new. The numbers that rows have in the campaign stay what they are. `order` says of each chapter from now on which one of the
+/// old or of the new ones it is.
+fn MapRows.take(mut rows: MapRows, move news: Vec<RowsNews>, order: [ChapterFrom]) {
+    let at: u64 = 0
+    for one in move news {
+        rows.tables[at].take(move one, order)
+        at += 1
+    }
+}
+
+fn RowsOfTable.take(mut rows: RowsOfTable, move news: RowsNews, order: [ChapterFrom]) {
+    let RowsNews { keys, runs, chapters, .. } = move news
+    let before = std.mem.replace(mut rows.chapters, [])
+    for from in order {
+        rows.chapters.push(match from {
+            .Old(at) => std.mem.replace(mut before[at], .Absent)
+            .New(at) => std.mem.replace(mut chapters[at], .Absent)
+        })
+    }
+    rows.keys.append_copy(keys)
+    let old = std.mem.replace(mut rows.runs, [])
+    for one in move runs {
+        match move one {
+            .Reused(at) => rows.runs.push(std.mem.replace(mut old[at], TableInRun.nothing()))
+            .Read(table) => rows.runs.push(move table)
+        }
+    }
+}
+
+fn MapRows.memory(rows: MapRows) -> u64 {
+    let bytes: u64 = 0
+    for table in rows.tables { bytes += table.memory() }
+    bytes
+}
+
+fn RowsOfTable.memory(table: RowsOfTable) -> u64 {
+    let bytes = 16 * table.keys.len()
+    for run in table.runs { bytes += 4 * (run.numbers.len() + run.order.len()) }
+    for chapter in table.chapters {
+        if chapter is .Listed { numbers, order } { bytes += 4 * (numbers.len() + order.len()) }
+    }
+    bytes
+}
+
+/// The rows that a table has in the hours around one: every row that is there in any hour of its chapter.
+@derive(Copy)
+pub struct RunRows {
+    /// The campaign's number of each row. In a table that a view had to look up for itself (`LastChange.is_own`) every run counts anew.
+    pub numbers: [u32]
+    /// The key of each of the campaign's rows.
+    pub keys: [record.file.Key]
+    rising: bool
+    order: [u32]
+}
+
+/// Whether the rows of the table were looked up.
+fn MapRows.has(rows: MapRows, table: record.file.TableId) -> bool { rows.tables.any({ held => held.table == table }) }
+
+/// The rows of a table in a chapter of `run`, or why nobody knows them. None when the run does not have the table.
+fn MapRows.in_chapter(rows: MapRows, table: record.file.TableId, chapter: u64, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { fail Withheld { why: "${name_of(table)} is not known to the history, so nobody knows its rows" } }
+    let held: view RowsOfTable = rows.tables[at]
+    let .Some(selection) = held.chapters.get_view(chapter) else { return .None }
+    if selection is .Absent { return .None }
+    let .Some(whole) = held.in_run(run)? else { return .None }
+    if selection is .Listed { numbers, order } {
+        return .Some(RunRows { numbers, keys: held.keys, rising: order.is_empty(), order })
+    }
+    .Some(whole)
+}
+
+/// How many rows a table has in a chapter of `run`. None when nobody knows them.
+fn MapRows.count_in(rows: MapRows, table: record.file.TableId, chapter: u64, run: u32) -> u64 { if (try rows.in_chapter(table, chapter, run)) is .Ok(.Some(held)) { held.len() } else { 0 } }
+
+/// As many as it has in any chapter, or more.
+fn MapRows.most_of(rows: MapRows, table: record.file.TableId) -> u64 {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { return 0 }
+    let (most, is_whole): (u64, bool) = (0, false)
+    for chapter in rows.tables[at].chapters {
+        match chapter {
+            .Absent => {}
+            .Whole => is_whole = true
+            .Listed { numbers, .. } => most = std.num.max(most, numbers.len())
+        }
+    }
+    if is_whole { for run in rows.tables[at].runs { most = std.num.max(most, run.numbers.len()) } }
+    most
+}
+
+/// The rows of a table that a chapter of `run` holds, by their numbers in the run. None for all of them, also when it is not known.
+fn MapRows.listed_in(rows: MapRows, table: record.file.TableId, chapter: u64, run: u32) -> Option<Vec<u32>> {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { return .None }
+    rows.tables[at].listed(chapter, run)
+}
+
+fn RowsOfTable.listed(rows: RowsOfTable, chapter: u64, run: u32) -> Option<Vec<u32>> {
+    let .Some(selection) = rows.chapters.get_view(chapter) else { return .None }
+    let .Listed { numbers, .. } = selection else { return .None }
+    let .Some(place) = rows.runs.find_index({ one => one.run == run }) else { return .None }
+    let row_of: Vec<u32> = Vec.filled(rows.keys.len(), 0u32)
+    for row in 0..rows.runs[place].numbers.len() { row_of[rows.runs[place].numbers[row].to_u64()] = row.to_u32() }
+    .Some([row_of[number.to_u64()] for number in numbers])
+}
+
+/// The rows of a chapter of `run` that goes on: those that it had, with the numbers that they had there, and behind them those of `now`, or all of
+/// the `count` that the run has by now.
+fn RowsOfTable.grown(rows: RowsOfTable, chapter: u64, run: u32, move now: Option<Vec<u32>>, count: u64) -> Option<Vec<u32>> {
+    let held: view RowsInChapter = rows.chapters[chapter]
+    if held is .Absent || (held is .Whole && now is .None) { return now }
+    let had = rows.listed(chapter, run) ?? up_to(if rows.runs.find_index({ one => one.run == run }) is .Some(place) { rows.runs[place].numbers.len() } else { 0 })
+    .Some(grown_rows(had, now ?? up_to(count)))
+}
+
+priv fn up_to(count: u64) -> Vec<u32> { Vec.from_fn(count) { row => row.to_u32() } }
+
+/// Whether the keys of the run could not be read.
+fn RowsOfTable.is_refused(rows: RowsOfTable, run: u32) -> bool { rows.runs.any({ one => one.run == run && one.refused is .Some(_) }) }
+
+fn RowsOfTable.in_run(rows: RowsOfTable, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+    let .Some(place) = rows.runs.find_index({ one => one.run == run }) else { return .None }
+    if rows.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(rows.table)} cannot be read: $why" } }
+    .Some(rows.in_place(place))
+}
+
+priv fn RowsOfTable.in_place(rows: RowsOfTable, place: u64) -> RunRows from { rows } { RunRows { numbers: rows.runs[place].numbers, keys: rows.keys, rising: rows.runs[place].order.is_empty(), order: rows.runs[place].order } }
+
+pub fn RunRows.len(rows: RunRows) -> u64 { rows.numbers.len() }
+
+@inline
+pub fn RunRows.key(rows: RunRows, row: u64) -> record.file.Key { rows.keys[rows.numbers[row].to_u64()] }
+
+/// The row remembered for this key in a previous chapter, or its new row.
+pub fn RunRows.find_again(rows: RunRows, key: record.file.Key, remembered: u32) -> Option<u64> {
+    let row = remembered.to_u64()
+    if row < rows.len() && rows.key(row) == key { return .Some(row) }
+    rows.find(key)
+}
+
+/// The row with this key, whether it is there at the hour or not.
+pub fn RunRows.find(rows: RunRows, key: record.file.Key) -> Option<u64> {
+    let (low, high) = (0u64, rows.numbers.len())
+    // Many tables count their rows without a gap.
+    if high > 0 {
+        let guess = key.low.wrapping_sub(rows.key(rows.by_key(0)).low)
+        if guess < high && rows.key(rows.by_key(guess)) == key { return .Some(rows.by_key(guess)) }
+    }
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.key(rows.by_key(middle)) < key { low = middle + 1 } else { high = middle }
+    }
+    if low < rows.numbers.len() && rows.key(rows.by_key(low)) == key { .Some(rows.by_key(low)) } else { .None }
+}
+
+/// The row that stands at `place` when they are sorted by their keys.
+@inline
+pub fn RunRows.by_key(rows: RunRows, place: u64) -> u64 { if rows.rising { place } else { rows.order[place].to_u64() } }

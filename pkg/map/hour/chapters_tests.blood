@@ -1,0 +1,77 @@
+namespace map.hour
+
+priv fn life(row: u32, from: i32, to: i32) -> Life { Life { row, from, to } }
+
+priv fn asked(first: i32, after: i32) -> PlanAsked { PlanAsked { run: 0, first, after, weight: 1 } }
+
+test "a row's hours are those of the column that says when it is there" {
+    let trace = record.file.Trace.over(100, 199)
+    let start = record.file.Plane.with_capacity(.Number, 4)
+    start.put_number(0, 0)
+    start.put_number(1, 0)
+    start.clear(2, .Absent, 0)
+    start.clear(3, .Missing, 7)
+    trace.opened(start, 100)
+    trace.emptied(1, 120, .Absent, 0)
+    trace.number(1, 150, 51)
+    trace.number(1, 160, 61)
+    trace.number(2, 199, 100)
+    trace.number(5, 110, 11)
+    trace.emptied(5, 111, .Unrecorded, 0)
+    let every = lives_of(trace, 0, 6)
+    let told = joined(move every)
+    assert told.len() == 5 && [(one.row, one.from, one.to) for one in told] == [(0, 100, 199), (1, 100, 119), (1, 150, 199), (2, 199, 199), (5, 110, 110)]
+    // From a later hour on, and of fewer rows.
+    let late = joined(move lives_of(trace, 130, 5))
+    assert [(one.row, one.from, one.to) for one in late] == [(0, 130, 199), (1, 150, 199), (2, 199, 199)]
+}
+
+test "lives that go on in the next epoch are one" {
+    let told = joined([life(3, 200, 250), life(3, 100, 199), life(1, 10, 20), life(3, 252, 260), life(1, 15, 18)])
+    assert [(one.row, one.from, one.to) for one in told] == [(1, 10, 20), (3, 100, 250), (3, 252, 260)]
+}
+
+test "a chapter has every row that is there in one of its hours" {
+    let lives = [life(0, 0, 99), life(1, 5, 5), life(2, 9, 10), life(2, 50, 60), life(4, 49, 49), life(7, 90, 99)]
+    let rows = rows_in(lives, [0, 10, 50])
+    assert rows == [[0u32, 1, 2], [0, 2, 4], [0, 2, 7]]
+    assert rows_in([], [0, 5]) == [[], []] && rows_in(lives, [0]) == [[0u32, 1, 2, 4, 7]]
+}
+
+test "a chapter begins once more than half as much went as is there, and sooner where many epochs begin" {
+    // Eight rows for the whole time, and one that goes every ten hours.
+    let steady: Vec<Life> = [life(row, 0, 199) for row in 0u32..8]
+    let passing: Vec<Life> = [life(8 + at.to_u32(), 10 * at, 10 * at + 9) for at in 0i32..20]
+    let lives: Vec<Life> = steady.clone()
+    lives.append_copy(passing)
+    let every: Vec<Vec<Life>> = [lives]
+    // Nine are there, so the fifth that goes is the first one too many: at hour 50, and again fifty hours later.
+    assert cuts_of(every, [1], [], asked(0, 0), 199) == [0, 50, 100, 150]
+    assert cuts_of(every, [1], [], PlanAsked { weight: 2, ..asked(0, 0) }, 199) == [0, 30, 60, 90, 120, 150, 180]
+    // Weights count for both sides alike, unless the tables differ.
+    assert cuts_of(every, [9], [], asked(0, 0), 199) == [0, 50, 100, 150]
+    assert cuts_of([steady, passing], [1, 2], [], asked(0, 0), 199) == [0, 30, 60, 90, 120, 150, 180]
+    // Many epochs begin in these hours. At 55 nothing went since the last chapter, at 75 two rows did, and 200 lies behind the end of the run.
+    assert cuts_of(every, [1], [0, 55, 75, 200], asked(0, 0), 199) == [0, 50, 75, 120, 170]
+    // A chapter that goes on reaches to hour 90 at least. What went before counts then.
+    assert cuts_of(every, [1], [75], asked(0, 90), 199) == [0, 100, 150]
+    assert cuts_of([], [], [], asked(5, 5), 9) == [5]
+}
+
+test "an epoch lies in every chapter that it reaches, but for one that begins where it ends" {
+    let entry = record.file.EpochEntry.new(10, 40, true, 0, 0)
+    for (next, last) in [(Option<i32>.None, 40i32), (.Some(40), 40), (.Some(41), 40)] {
+        let pieces = pieces_of(entry, next, [0, 20, 40], 60)
+        let hours = [(chapter, piece.first, piece.last) for (chapter, piece) in pieces]
+        if next == .Some(40) { assert hours == [(0, 10, 19), (1, 20, 39)] } else { assert hours == [(0, 10, 19), (1, 20, 39), (2, last, last)] }
+    }
+    // One of a single hour is not lost, and none reaches behind the last chapter.
+    assert pieces_of(record.file.EpochEntry.new(20, 20, true, 0, 0), .Some(20), [0, 20], 60).len() == 1
+    let whole = pieces_of(entry, .None, [15], 30)
+    assert whole.len() == 1 && whole[0].1.first == 15 && whole[0].1.last == 30
+}
+
+test "rows that come back stand behind those that a chapter has" {
+    assert grown_rows([2, 5, 9], [2, 4, 9, 10, 12]) == [2, 5, 9, 4, 10, 12]
+    assert grown_rows([], [1, 3]) == [1, 3] && grown_rows([4, 1], [1, 4]) == [4, 1] && grown_rows([4, 1], []) == [4, 1]
+}

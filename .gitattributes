@@ -1,5 +1,14 @@
 * text=auto
-*.rs text eol=lf
+*.blood text eol=lf
+apps/** text=auto eol=lf
+e2e/** text=auto eol=lf
+libs/** text=auto eol=lf
+parity/** text=auto eol=lf
+pkg/** text=auto eol=lf
+toolchain/** text=auto eol=lf
+vendor/** text=auto eol=lf
+blood-lint.json text eol=lf
+package.lock text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
 *.pub -text

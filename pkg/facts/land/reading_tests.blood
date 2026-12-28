@@ -1,0 +1,52 @@
+namespace facts.land
+
+priv fn known_units(figure: facts.kit.Figure) -> Option<i64> { if figure is .Known(units) { .Some(units) } else { .None } }
+/// The tables that say who holds what: each holder is the number of a tag, a slot and a country.
+priv fn holders_of(holders: [(u32, u32, u32)]) -> facts.kit.Tables {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.holder(own.0, own.1, own.2), [facts.kit.text("T${own.0}")]) for own in holders]
+    let fields: Vec<facts.kit.Field> = [field for field in facts.kit.HOLDING_READS]
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    facts.kit.standing(100, fields, [facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, rows)])
+}
+
+test "a share has five decimals and is never more than the whole" {
+    assert known_units(share(.Some(50), .Some(200), unknown("none"))) == .Some(2_500_000)
+    assert known_units(share(.Some(300), .Some(200), unknown("none"))) == .Some(10_000_000)
+    assert known_units(share(.Some(1), .Some(0), unknown("none"))) == .None && known_units(share(.None, .Some(5), unknown("none"))) == .None
+}
+
+test "whole pieces are counted down when they are held and up when they are lacking" {
+    assert known_units(pieces(.Some(199_999), unknown("none"))) == .Some(1)
+    assert known_units(pieces_short(.Some(100_001), unknown("none"))) == .Some(2) && known_units(pieces_short(.Some(200_000), unknown("none"))) == .Some(2)
+}
+
+test "a country sits in the lowest slot in which it stands" {
+    let tables = holders_of([(1, 9, 1), (2, 5, 1), (3, 7, 2)])
+    let seats = Seats.over(tables, facts.kit.Holding.at(tables), [])
+    assert seats.of(1) == .Some(5) && seats.of(2) == .Some(7) && seats.of(3) == .None
+}
+
+test "a tag has its slot behind it only where another slot has the same one" {
+    let holding = facts.kit.Holding.at(holders_of([(1, 10, 1), (1, 300, 2), (2, 12, 3), (3, 11, 4), (4, 11, 5)]))
+    assert tag_said(holding, 10) == .Ok("T1#10") && tag_said(holding, 12) == .Ok("T2")
+    assert tag_said(holding, 11) == .Err("Slot 11 holds T3 and T4 at this hour, so its name and colour cannot be given to one of them")
+    assert base_tag("T1#10") == "T1" && base_tag("T2") == "T2"
+}
+
+test "a list of long numbers ends with a whole one" {
+    assert long_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) == .Some([1u64, 256])
+    assert long_list([1, 0, 0]) == .None && long_list([]) == .Some([])
+}
+
+test "a span says which formation was led, or which trait came" {
+    let span = facts.kit.Span { key: command_key(1, game.model.leader_career.COMMAND_NAVY, 77), lane: 5, id: 77, start: 0, end: .None, held_before: false, unseen: false }
+    assert command_of(span) == .Formation { formation: 77, kind: game.model.leader_career.COMMAND_NAVY, source: 1 }
+    span.key = trait_key(5, 1204, game.model.leader_career.GAIN_GAINED)
+    span.id = trait_id(1204, game.model.leader_career.GAIN_GAINED)
+    assert command_of(span) == .Trait { token: 1204, class: game.model.leader_career.GAIN_GAINED }
+}
+
+test "a commander is named by a number and nothing else" {
+    assert leader_of(" 4294967350 ") == .Some(4_294_967_350) && leader_of("4294967350/t/0") == .None && leader_of("") == .None
+    assert country_and_kind(12, DIVISION_REMOVED) == 25
+}

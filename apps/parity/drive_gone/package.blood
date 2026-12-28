@@ -1,0 +1,18 @@
+/// Proves how opening and reading recordings behave when a network share or removable drive vanishes.
+Package {
+    name: "parity_drive_gone"
+    entry: "parity_drive_gone.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "value" }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

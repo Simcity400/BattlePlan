@@ -1,0 +1,190 @@
+run 0 1  # t_add_u8
+exit 101
+run 1 1  # t_add_u16
+exit 101
+run 2 1  # t_add_u32
+exit 101
+run 3 1  # t_add_u64
+exit 101
+run 4 1  # t_add_i8
+exit 101
+run 5 1  # t_add_i32
+exit 101
+run 6 1  # t_add_i64
+exit 101
+run 7 1  # t_sub_u8
+exit 101
+run 8 1  # t_sub_u64
+exit 101
+run 9 1  # t_sub_i64
+exit 101
+run 10 1  # t_mul_u8
+exit 101
+run 11 1  # t_mul_u32
+exit 101
+run 12 1  # t_mul_u64
+exit 101
+run 13 1  # t_mul_i32
+exit 101
+run 14 1  # t_mul_i64
+exit 101
+run 15 1  # t_neg_i8
+exit 101
+run 16 1  # t_neg_i64
+exit 101
+run 17 1  # t_div_zero
+exit 101
+run 18 1  # t_rem_zero
+exit 101
+run 19 1  # t_div_min
+exit 101
+run 20 1  # t_rem_min
+exit 101
+run 21 1  # t_div_min_i32
+exit 101
+run 22 1  # t_shl
+exit 101
+run 23 1  # t_shr
+exit 101
+run 24 1  # t_shl_u8
+exit 101
+run 25 1  # t_shl_neg
+exit 101
+run 26 1  # t_plus_eq_u8
+exit 101
+run 27 1  # t_minus_eq_field
+exit 101
+run 28 1  # t_mul_eq_elem
+exit 101
+run 29 1  # t_shl_eq
+exit 101
+run 30 1  # t_unused
+exit 101
+run 31 1  # t_loop_step_u8
+exit 101
+run 32 1  # t_loop_step_u64
+exit 101
+run 33 1  # t_loop_down
+exit 101
+run 34 1  # t_loop_sum_u8
+exit 101
+run 35 1  # t_loop_sum_u32
+exit 101
+run 36 1  # t_loop_sum_i32
+exit 101
+run 37 1  # t_loop_sum_u64
+exit 101
+run 38 1  # t_loop_product
+exit 101
+run 39 1  # t_loop_fold
+exit 101
+run 40 1  # t_loop_index_mul
+exit 101
+run 41 1  # t_loop_state
+exit 101
+run 42 1  # t_index
+exit 101
+run 43 1  # t_index_empty
+exit 101
+run 44 1  # t_index_array
+exit 101
+run 45 1  # t_index_huge
+exit 101
+run 46 1  # t_index_str
+exit 101
+run 47 1  # t_index_write
+exit 101
+run 48 1  # t_slice
+exit 101
+run 49 1  # t_slice_back
+exit 101
+run 50 1  # t_slice_index
+exit 101
+run 51 1  # t_slice_mut
+exit 101
+run 52 1  # t_swap
+exit 101
+run 53 1  # t_grid
+exit 101
+run 54 1  # t_guard_pop
+exit 101
+run 55 1  # t_guard_call
+exit 101
+run 56 1  # t_guard_call_far
+exit 101
+run 57 1  # t_guard_and
+exit 101
+run 58 1  # t_guard_closure
+exit 101
+run 59 1  # t_guard_assign
+exit 101
+run 60 1  # t_guard_take
+exit 101
+run 61 1  # t_guard_index_moves
+exit 101
+run 62 1  # t_guard_field
+exit 101
+run 63 1  # t_guard_other
+exit 101
+run 64 1  # t_guard_same_len
+exit 101
+run 65 1  # t_guard_narrow
+exit 101
+run 66 1  # t_guard_signed
+exit 101
+run 67 1  # t_guard_or
+exit 101
+run 68 1  # t_guard_le
+exit 101
+run 69 1  # t_guard_not_empty
+exit 101
+run 70 1  # t_loop_shrinks
+exit 101
+run 71 1  # t_loop_shrinks_while
+exit 101
+run 72 1  # t_loop_shrinks_closure
+exit 101
+run 73 1  # t_loop_replaced
+exit 101
+run 74 1  # t_loop_after
+exit 101
+run 75 1  # t_loop_plus_one
+exit 101
+run 76 1  # t_loop_step
+exit 101
+run 77 1  # t_loop_inclusive
+exit 101
+run 78 1  # t_loop_two
+exit 101
+run 79 1  # t_loop_min_wrong
+exit 101
+run 80 1  # t_loop_mask
+exit 101
+run 81 1  # t_loop_mod
+exit 101
+run 82 1  # t_loop_mut_truncate
+exit 101
+run 83 1  # t_nested_shrinks
+exit 101
+run 84 1  # t_quad
+exit 101
+run 85 1  # t_wrap_guard
+exit 101
+run 86 1  # t_wrap_sub
+exit 101
+run 87 1  # t_wrap_loop
+exit 101
+run 88 1  # t_requires
+exit 101
+run 89 1  # t_requires_closure
+exit 101
+run 90 1  # t_ensures
+exit 101
+run 91 1  # t_ensures_closure
+exit 101
+run 92 1  # t_refined
+exit 101
+run 93 1  # t_assert
+exit 101
+run 94 1  # t_catch
+exit 101

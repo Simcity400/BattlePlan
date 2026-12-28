@@ -1,0 +1,33 @@
+{
+ "about": "Render an overview at the requested hour, compare its pixels against a CLI render, and decode the exported GIF through its last frame.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "drawn": true,
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "export"]},
+  {"tell": "mcp", "message": {"id": "render", "method": "tools/call", "params": {"name": "render", "arguments": {"recording": "$(campaign)", "target": "page:overview", "size": "480x270", "hour": 20, "out": "$(run)/first.png"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'render' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'render'",
+   "png = run + '/first.png'",
+   "told.result.at.hour == 20 and same_path(told.result.path, png)",
+   "told.result.bytes == len(raw(png)) and size_of(png) == [480,270]"]},
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "480x270", "--out", "$(run)/cli.png"],
+   "picture(png) == picture(it.path)"],
+  {"tell": "mcp", "message": {"id": "export", "method": "tools/call", "params": {"name": "export", "arguments": {"recording": "$(campaign)", "target": "page:overview", "size": "480x270", "from": 20, "to": 21, "out": "$(run)/clip.gif"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'export' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'export'",
+   "gif = run + '/clip.gif'",
+   "saved = told.result",
+   "same_path(saved.path, gif) and saved.bytes == len(raw(gif)) and saved.format == 'gif'",
+   "saved['from'].hour == 20 and saved.to.hour == 21",
+   "frames = film(gif)",
+   "len(frames) == saved.frames and len(frames) > 1",
+   "all(frame.shape[:2] == (270,480) and varied(frame) for end, frame in frames)",
+   "all(b[0] > a[0] for a,b in zip(frames, frames[1:]))"]},
+  {"close": "mcp"}
+ ]
+}

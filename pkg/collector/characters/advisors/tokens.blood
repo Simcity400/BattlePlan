@@ -1,0 +1,77 @@
+/// The keywords of all advisers of the game, sorted by their bytes and numbered in that order (Rust: `TokenReuse`). They stand as long as no hook tells of the game's character manager and the head of its table is the same.
+namespace collector.characters.advisors
+
+priv const TOKENS: record.tables.Table = .AdvisorTokens
+priv const TWICE: str = "advisor token set holds a key twice"
+
+struct Tokens {
+    /// Whose keywords these are, and the head of his table when they were read.
+    priv manager: u64
+    priv header: [u8; 25]
+    /// The look as of which they are right. 0: they aren't.
+    priv looked: u32
+    /// Whether they were right before this hour looked.
+    priv stands: bool
+    /// What was read last, and how it ended. `tell` puts the rows into their order.
+    priv table: engine.projects.AdvisorTokenTable
+    priv is_sorted: bool
+    priv outcome: engine.memory.Outcome
+    /// What was told last. The keyword stands in the record.
+    priv told: collector.projection.Held<bool>
+}
+
+fn Tokens.new() -> Tokens {
+    Tokens { manager: 0, header: [0; 25], looked: 0, stands: false, table: engine.projects.AdvisorTokenTable.new(), is_sorted: false, outcome: .Unavailable(NOT_READ), told: collector.projection.Held.new() }
+}
+
+/// Behind the closed gate.
+fn Tokens.walk(mut tokens: Tokens, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let table = engine.projects.AdvisorTokenTable.new()
+    let (since, manager, header) = (tokens.looked, tokens.manager, tokens.header)
+    // Who has the table now. Nobody, when the game has no keywords.
+    let found: Option<(u64, [u8; 25])> = .None
+    let read = withheld.reading(TOKENS, { => try engine.projects.AdvisorTokens.walk(at.game, mut table, { own, head =>
+        found = .Some((own, head))
+        since != 0 && own == manager && head == header && collector.observe.changes.advisor_pools.ADVISOR_POOLS.is_same(own, since)
+    }) })
+    tokens.stands = read == .Ok(false)
+    tokens.looked = if tokens.stands || read is .Ok(_) && found is .Some(_) { at.look } else { 0 }
+    if tokens.stands { return }
+    if found is .Some((own, head)) {
+        tokens.manager = own
+        tokens.header = head
+    }
+    tokens.outcome = if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(table.rows.len()) }
+    tokens.table = move table
+    tokens.is_sorted = false
+}
+
+fn Tokens.tell(mut tokens: Tokens, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow> {
+    if tokens.stands { if tokens.told.carried(moment, VOUCHED) is .Some(on) { return .Same { on } } }
+    if tokens.outcome is .Rows(_) && !tokens.is_sorted {
+        tokens.is_sorted = true
+        if !sort(mut tokens.table.rows, tokens.table.bytes) {
+            tokens.outcome = .Unavailable(TWICE)
+            tokens.looked = 0
+        }
+    }
+    let told = tell_tokens(mut tokens.told, moment, tokens.outcome, tokens.table)
+    tokens.told.vouch(VOUCHED)
+    told
+}
+/// False when there is one twice.
+priv fn sort(mut rows: Vec<engine.projects.AdvisorTokensRow>, bytes: [u8]) -> bool {
+    rows.sort_by { a, b => std.bytes.cmp(text_of(a, bytes), text_of(b, bytes)) }
+    for i in 1..rows.len() { if text_of(rows[i - 1], bytes) == text_of(rows[i], bytes) { return false } }
+    true
+}
+priv fn text_of(row: engine.projects.AdvisorTokensRow, bytes: [u8]) -> [u8] from { bytes } { bytes[row.start..row.start + row.len] }
+priv fn tell_tokens(mut held: collector.projection.Held<bool>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, table: engine.projects.AdvisorTokenTable) -> collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow> {
+    let places: Vec<u64> = Vec.from_fn(outcome.count()) { i => i }
+    held.tell_noted(moment, outcome, places, { place, mut record =>
+        record.text(text_of(table.rows[place], table.bytes))
+        (uint.U128.from_u64(place), .Some(true))
+    }, { place => record.tables.domains.intelligence.AdvisorTokenRow { ordinal: place.to_u32(), token: text_of(table.rows[place], table.bytes).to_vec() } })
+}
+
+fn Tokens.missed(mut tokens: Tokens, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow> { tokens.told.missed(TOKENS, moment, is_forced, why) }

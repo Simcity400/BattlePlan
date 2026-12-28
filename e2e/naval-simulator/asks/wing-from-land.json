@@ -1,0 +1,45 @@
+{
+ "about": "A wing from land joins whole while a place is free, seldom finds a battle in the dark, attacks while it is there, gives its place back, and hits as hard as from its deck when its own carrier is in the battle",
+ "from": ["#2060 naval_simulator.rs a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_in_the_dark"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "scale = 100000",
+    "wing = {'name': 'Kite', 'planes': 2000, 'fighter': False, 'carrier': False, 'strike_attack': scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale}",
+    "flown = lambda sunset, *wings: altered(versus({'Perch': 2, 'Picket': 4}, {'Rover': 40}), {'sides.0.nations.0.planes': [{**wing, **given} for given in wings], 'conditions.sunrise': 0, 'conditions.sunset': sunset})",
+    "day = lambda *wings: flown(24, *wings)",
+    "night = lambda *wings: flown(0, *wings)",
+    "followed = lambda leaves: day({'strike_attack': 1000, 'joins': 0, 'leaves': leaves}, {'joins': None, 'leaves': None})",
+    "cases = {'whole': day({}), 'halves': day({'planes': 1000}, {'planes': 1000}), 'blind': night({'night_penalty': 0}), 'radar': night({'night_penalty': -scale})}",
+    "cases = {**cases, 'large': day({'planes': 350, 'ace': None}), 'large-led': day({'planes': 350, 'ace': 'zz_steady_hand'}), 'small': day({'planes': 35, 'ace': None}), 'small-led': day({'planes': 35, 'ace': 'zz_steady_hand'})}",
+    "cases = {**cases, 'never': day({'joins': 9999}), 'late': day({'joins': 5}), 'brief': day({'joins': 0, 'leaves': 5}), 'always': day({'joins': 0})}",
+    "cases = {**cases, 'kept': followed(9999), 'freed': followed(5), 'ashore': day({'planes': 350, 'aboard': None}), 'home': day({'planes': 350, 'aboard': 'Perch 1'})}",
+    "len(cases) == 16",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(cases))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(cases[case])"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report.sides[0].dealt[4]}"]]},
+  {"check": [
+    "fights['halves'] > 0 and fights['whole'] > fights['halves'] * 1.5",
+    "fights['blind'] < fights['radar'] * 0.5",
+    "large = fights['large-led'] / fights['large']",
+    "small = fights['small-led'] / fights['small']",
+    "large > 1 and small > large * 1.3",
+    "fights['never'] == 0 and fights['late'] > 0 and fights['brief'] > 0",
+    "fights['always'] > fights['late'] * 1.1 and fights['always'] > fights['brief'] * 1.1",
+    "fights['freed'] > fights['kept'] * 10",
+    "fights['home'] > fights['ashore'] * 1.2"]}
+ ]
+}

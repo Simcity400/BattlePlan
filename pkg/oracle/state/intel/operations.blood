@@ -1,0 +1,416 @@
+/// Operations: the tokens that countries hold for them, those that run, who takes part, and the lists of the agency's window.
+namespace oracle.state.intel
+
+/// How often each name comes.
+priv fn counted_names(names: [Vec<u8>]) -> std.BTreeMap<Vec<u8>, u64> {
+    let counts: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for name in names {
+        let before = counts.remove(name) ?? 0
+        counts.insert(name.clone(), before + 1)
+    }
+    counts
+}
+/// The tokens that a country holds against another: how many, the names that the recording can spell, and how many it can't.
+priv struct Assets { count: u64, names: Vec<Vec<u8>>, missing: u64 }
+/// `label` is GER.operation_assets.POL.
+priv fn assets_of(row: record.tables.domains.intelligence.OperationTokensRow, label: str, captured: oracle.Captured, tokens: oracle.Tokens, mut report: oracle.Report) -> Assets {
+    let names: Vec<Vec<u8>> = []
+    let missing: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    let numbers: std.BTreeMap<Vec<u8>, std.BTreeSet<u32>> = std.BTreeMap.new()
+    for id in row.tokens {
+        let .Some(name) = tokens.word(id) else {
+            let before = missing.remove(id) ?? 0
+            missing.insert(id, before + 1)
+            continue
+        }
+        if name.contains(0) {
+            report.limitation("operation-token formatter receives a C-string pointer, but its concrete stream behavior for interior NUL is unproved; this literal occurrence remains unverified", "$label token $id")
+            continue
+        }
+        names.push(name.to_owned())
+        let none: std.BTreeSet<u32> = std.BTreeSet.new()
+        let own = numbers.remove(name) ?? none
+        let _ = own.insert(id)
+        numbers.insert(name.to_owned(), own)
+    }
+    if !missing.is_empty() { report.limitation(missing_word(captured), "$label: raw id counts ${oracle.debugged(missing)}") }
+    numbers.for_each { name, ids =>
+        if ids.len() > 1 {
+            report.limitation(
+                "distinct operation-token ordinals emit the same literal name; save comparison verifies name multiplicity but cannot distinguish those native identities",
+                "$label name ${std.text.from_utf8_lossy(name)} ids ${oracle.debugged(ids)}"
+            )
+        }
+    }
+    Assets { count: row.tokens.len(), names, missing: row.tokens.len() - names.len() }
+}
+fn compare_operation_tokens(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.OperationTokensRow> = captured.frame.complete()?
+    // By owner and target. Tokens against nobody stand under an empty tag.
+    let left: std.BTreeMap<(Vec<u8>, Vec<u8>), Assets> = std.BTreeMap.new()
+    let owners: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for at in 0..rows.len() {
+        let owner = countries.required_tag(rows[at].owner)?
+        let _ = country_of(save, owner)?
+        let _ = owners.insert(owner.to_owned())
+        let target: Vec<u8> = []
+        if countries.tag(rows[at].target)? is .Some(tag) {
+            let _ = country_of(save, tag)?
+            target = tag.to_owned()
+        }
+        let assets = assets_of(rows[at], "${oracle.shown(owner)}.operation_assets.${std.text.from_utf8_lossy(target)}", captured, tokens, mut report)
+        let key = (owner.to_owned(), target)
+        if left.contains(key) { fail oracle.invalid("duplicate resolved operation-token target") }
+        left.insert(key, assets)
+    }
+    let matched: u64 = 0
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) && oracle.there(country.operation_tokens) is .Some(manager) {
+            report.equal({ => "${std.text.from_utf8_lossy(owner)}.operation_assets presence" }, owners.contains(owner), manager.operation_assets.is_some())
+            if oracle.there(manager.operation_assets) is .Some(list) {
+                for expected in list.view_of() {
+                    let label = "${std.text.from_utf8_lossy(owner)}.operation_assets.${std.text.from_utf8_lossy(expected.target)}"
+                    if !expected.target.is_empty() && !save.countries.contains(expected.target) { fail oracle.invalid("unknown saved operation-token target country") }
+                    let .Some(own) = left.remove((owner.clone(), expected.target.clone())) else {
+                        report.difference(label, "missing", "present")
+                        continue
+                    }
+                    if compare_assets(own, expected.names, label, mut report) { matched += 1 }
+                }
+            }
+        }
+    }
+    left.for_each { key, own =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.operation_assets.${std.text.from_utf8_lossy(key.1)}"
+        let is_saved = save.countries.get_view(key.0) is .Some(country) && country.operation_tokens.is_some()
+        if own.count == 0 { report.limitation("empty native operation-token target vectors are omitted by saves, so native map-entry presence cannot be verified", label) } else if is_saved { report.difference(label, "present", "missing") } else {
+            report.limitation("missing serialized token-manager payload cannot yet prove a null native manager pointer", label)
+        }
+    }
+    report.compared("OperationTokens", matched)
+    report.limitation("operation-token serializer sorts a copy by authored name; only exact names and multiplicities can be verified, not native vector order", "OperationTokens")
+}
+/// Compares the names, or where some can't be spelled how many there are at least. Answers whether all could be compared.
+priv fn compare_assets(own: Assets, saved: [Vec<u8>], label: str, mut report: oracle.Report) -> bool {
+    let recorded = counted_names(own.names)
+    let expected = counted_names(saved)
+    if own.missing == 0 {
+        if recorded.entries_cloned() != expected.entries_cloned() { report.difference(label, recorded, expected) }
+        return true
+    }
+    report.equal({ => "$label count" }, own.count, saved.len())
+    recorded.for_each { name, count =>
+        let known = expected.get_cloned(name) ?? 0
+        if count > known { report.difference("$label.${std.text.from_utf8_lossy(name)} minimum known occurrences", count, known) }
+    }
+    false
+}
+
+/// The start of an operation that has not begun, and one factory as the game counts it.
+priv const NOT_STARTED: i32 = 0x29c_77f8
+priv const FACTORY: i64 = 100_000
+fn compare_operations(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.OperationRow> = captured.frame.complete()?
+    // The place of each operation and its owner, by the handle.
+    let left: std.BTreeMap<u64, (u64, Vec<u8>)> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let owner = countries.required_tag(rows[at].owner)?
+        let _ = country_of(save, owner)?
+        if left.contains(rows[at].id) { fail oracle.invalid("duplicate recorded operation id") }
+        left.insert(rows[at].id, (at, owner.to_owned()))
+    }
+    let matched: u64 = 0
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) && oracle.there(country.operations) is .Some(operations) {
+            let label = "${std.text.from_utf8_lossy(owner)}.operations"
+            if oracle.there(operations.finished) is .Some(finished) {
+                report.limitation("completed operation history has no recorded table; saved authored entries retained and counted", "$label.finished: ${finished.len()} definition entries")
+            }
+            if oracle.there(operations.running) is .Some(running) {
+                for expected in running.view_of() {
+                    let field = "$label.running.${std.text.from_utf8_lossy(expected.definition)}"
+                    let .Some(own) = left.remove(expected.id) else {
+                        report.difference("$field.id", "absent", expected.id)
+                        continue
+                    }
+                    matched += 1
+                    report.equal({ => "$field.owner" }, own.1, owner)
+                    compare_operation(rows[own.0], expected, field, captured, countries, tokens, mut report)?
+                }
+            } else {
+                let ids: Vec<u64> = []
+                left.for_each { id, own => if own.1 == owner { ids.push(id) } }
+                if !ids.is_empty() { report.difference("$label.running count", ids.len(), 0u64) }
+                for id in ids { let _ = left.remove(id) }
+            }
+        }
+    }
+    left.for_each { id, own => report.difference("${std.text.from_utf8_lossy(own.1)}.operations.running id $id", "present", "absent from the save") }
+    report.compared("Operations", matched)
+    report.limitation("operation-manager priority is saved by the manager writer but has no recorded table; only running instances are compared", "Operations.priority")
+    report.limitation(
+        "operation flag_40 and auto_repeat words have no proved save literal in the observed live shapes (all six running instances omit them); they are retained natively but not verified here",
+        "Operations.flag_40, Operations.auto_repeat"
+    )
+    report.limitation(
+        "the operation writer saves no equipment pool archetype totals, no pool entry's archetype, no equipment requirement's preparation days and no requirement's uses-preparation-time byte",
+        "Operations.equipment_totals, equipment.archetype, requirements.days (equipment requirements), requirements.uses_time: runtime-only; no text-save equality claim"
+    )
+    report.limitation(
+        "operation definition names resolve through the recorded lexical dictionary; the exact authored-name mapping remains unproved and a missing entry leaves the definition unverified",
+        "Operations.definition_token"
+    )
+    report.limitation(
+        "the operation writer omits descriptions for nonterminal instances; description writing removes CR and text writing stops at NUL, so the save cannot independently certify those raw bytes or a nonterminal stored description",
+        "Operations.effect_description compares only its terminal ordinary-save projection; exact raw bytes still require coordinated memory/capture assertion"
+    )
+}
+priv fn compare_operation(row: record.tables.domains.intelligence.OperationRow, saved: content.save.intel.OperationInstance, field: str, captured: oracle.Captured, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let target: Option<view Vec<u8>> = .Some(saved.target)
+    report.equal({ => "$field.target" }, countries.tag(row.target)?, target)
+    report.equal({ => "$field.target_province" }, row.target_province, saved.target_province)
+    if tokens.word(row.definition_token) is .Some(name) {
+        if name.contains(0) {
+            report.limitation(
+                "operation definition formatter receives a C-string pointer, but its concrete stream behavior for interior NUL is unproved; this literal occurrence remains unverified",
+                "$field.definition token ${row.definition_token}"
+            )
+        } else { report.equal({ => "$field.definition" }, name.view_of(), saved.definition.view_of()) }
+    } else { report.limitation(missing_word(captured), "$field.definition token ${row.definition_token}") }
+    report.equal({ => "$field.start_hour" }, row.start_hour, hour_of(saved.date)? ?? NOT_STARTED)
+    report.equal({ => "$field.duration" }, row.duration_days, saved.duration ?? 0)
+    let phases = if oracle.there(saved.phases) is .Some(list) { list.len() } else { 0 }
+    report.equal({ => "$field.phase_count" }, row.phase_count.to_u64(), phases)
+    let slots = if oracle.there(saved.operative_slots) is .Some(list) { list.len() } else { 0 }
+    report.equal({ => "$field.assigned_slots" }, row.assigned_slots.to_u64(), slots)
+    report.equal({ => "$field.completed" }, row.terminal != 0, saved.terminal)
+    if report.recorded(row.bonus, "Operations.outcome_extra", { => field.clone() }) is .Some(bonus) { report.equal({ => "$field.outcome_extra" }, bonus.to_owned() != 0, saved.bonus) }
+    if report.recorded(row.detected, "Operations.risk_extra", { => field.clone() }) is .Some(detected) { report.equal({ => "$field.risk_extra" }, detected.to_owned() != 0, saved.detected) }
+    if saved.terminal {
+        if report.recorded(row.effect_description, "Operations.effect_description", { => field.clone() }) is .Some(raw) {
+            let written = saved_description(raw.view_of())
+            if oracle.lent(saved.effect_description) is .Some(description) { report.equal({ => "$field.looted" }, written.view_of(), description.view_of()) } else { report.difference("$field.looted", written, "ordinary terminal save omitted its description") }
+        }
+    } else if saved.effect_description.is_some() { fail oracle.invalid("$field.looted is present on a nonterminal saved operation") }
+    report.equal({ => "$field.civilian_factories" }, row.preparation_current, oracle.raw(saved.civilian_factories) ?? 0)
+    report.equal({ => "$field.total" }, row.preparation_required, oracle.raw(saved.total) ?? 0)
+    compare_phases(row, saved, field, tokens, mut report)
+    compare_requirements(row, saved, field, tokens, mut report)
+    compare_pool(row, saved, field, mut report)
+}
+priv fn compare_phases(row: record.tables.domains.intelligence.OperationRow, saved: content.save.intel.OperationInstance, field: str, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let names: Vec<Vec<u8>> = Vec.with_capacity(row.phases.len())
+    for id in row.phases { if plain_word(tokens, id) is .Some(name) { names.push(name.to_owned()) } }
+    if names.len() != row.phases.len() {
+        report.limitation("operation phase definition token has no exact LexicalTokens entry", "$field.phases")
+        return
+    }
+    let expected = saved.phases.clone() ?? []
+    report.equal({ => "$field.phases" }, names, expected)
+}
+impl oracle.Debug for content.save.intel.OperationResource {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Equipment { archetype, amount } => {
+                out.push("Equipment { archetype: ")
+                oracle.Debug.debug(archetype, mut out)
+                out.push(", amount: ")
+                oracle.Debug.debug(amount, mut out)
+                out.push(" }")
+            }
+            .Factories { amount, days } => out.push("Factories { amount: $amount, days: $days }")
+        }
+    }
+}
+/// What an operation needs: factories for some days, or equipment.
+priv fn compare_requirements(row: record.tables.domains.intelligence.OperationRow, saved: content.save.intel.OperationInstance, field: str, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let resources = saved.resources.clone() ?? []
+    report.equal({ => "$field.resources.count" }, row.requirements.len(), resources.len())
+    for index in 0..std.num.min(row.requirements.len(), resources.len()) {
+        let own = row.requirements[index]
+        let is_equipment = own.equipment != 0
+        match resources[index] {
+            .Equipment { archetype, amount } => {
+                if is_equipment {
+                    if plain_word(tokens, own.archetype) is .Some(name) { report.equal({ => "$field.resources[$index].archetype" }, name.view_of(), archetype.view_of()) } else {
+                        report.limitation("operation requirement archetype token has no exact LexicalTokens entry", "$field.resources[$index].archetype token ${own.archetype}")
+                    }
+                    report.equal({ => "$field.resources[$index].amount" }, own.amount, amount.raw)
+                } else { report.difference("$field.resources[$index].kind", "civilian_factories", oracle.debugged(resources[index])) }
+            }
+            .Factories { amount, days } => {
+                if is_equipment { report.difference("$field.resources[$index].kind", "equipment", oracle.debugged(resources[index])) } else {
+                    report.equal({ => "$field.resources[$index].amount" }, (own.amount / FACTORY).to_i32(), amount)
+                    report.equal({ => "$field.resources[$index].days" }, own.days, days)
+                }
+            }
+        }
+    }
+}
+/// The equipment that an operation has.
+priv fn compare_pool(row: record.tables.domains.intelligence.OperationRow, saved: content.save.intel.OperationInstance, field: str, mut report: oracle.Report) {
+    let .Some(pool) = oracle.there(saved.equipment) else {
+        report.difference("$field.equipment", row.equipment.len(), "missing serialized pool")
+        return
+    }
+    report.equal({ => "$field.equipment.allow_zero_entries" }, row.equipment_allow_zero != 0, pool.allow_zero)
+    let visible: Vec<u64> = [at for at in 0..row.equipment.len() if pool.allow_zero || row.equipment[at].amount != 0]
+    report.equal({ => "$field.equipment.count" }, visible.len(), pool.entries.len())
+    for index in 0..std.num.min(visible.len(), pool.entries.len()) {
+        report.equal({ => "$field.equipment[$index].variant" }, row.equipment[visible[index]].variant, pool.entries[index].variant)
+        report.equal({ => "$field.equipment[$index].amount" }, row.equipment[visible[index]].amount, pool.entries[index].amount.raw)
+    }
+}
+/// A description as the save writes it: up to its first NUL, without carriage returns, and a line feed as two characters.
+priv fn saved_description(raw: [u8]) -> Vec<u8> {
+    let written: Vec<u8> = Vec.with_capacity(raw.len())
+    for byte in content.parser.c_string(raw) {
+        if byte == '\r' { continue }
+        if byte == '\n' { written.push_bytes(b"\\n") } else { written.push(byte) }
+    }
+    written
+}
+
+/// Who takes part in the operations.
+fn compare_assignments(captured: oracle.Captured, save: content.save.intel.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.OperationAssignmentRow> = captured.frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].operation == rows[at].operation && rows[at - 1].ordinal == rows[at].ordinal { fail oracle.invalid("duplicate recorded operation assignment identity") } }
+    let is_taken: Vec<bool> = Vec.filled(rows.len(), false)
+    let running: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (matched, missions, empty, items) = (0u64, 0u64, 0u64, 0u64)
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) && running_of(country) is .Some(instances) {
+            for expected in instances.view_of() {
+                let _ = running.insert(expected.id)
+                let .Some(slots) = oracle.there(expected.operative_slots) else { continue }
+                for ordinal in 0..slots.len() {
+                    if oracle.there(slots[ordinal].mission) is .Some(mission) {
+                        missions += 1
+                        if mission.is_empty() { empty += 1 } else { items += mission.len() }
+                    }
+                    let label = "${std.text.from_utf8_lossy(owner)}.operations.running.${std.text.from_utf8_lossy(expected.definition)}.operative_slots[$ordinal]"
+                    let handle = slots[ordinal].operative ?? 0
+                    let place = slot_at(rows, expected.id, ordinal.to_u32())
+                    if place is .Some(at) && !is_taken[at] {
+                        is_taken[at] = true
+                        matched += 1
+                        report.equal({ => "$label.operative" }, rows[at].operative, handle)
+                    } else { report.difference(label, "absent", handle) }
+                }
+            }
+        }
+    }
+    for at in 0..rows.len() {
+        if is_taken[at] { continue }
+        let label = "operation ${rows[at].operation}.operative_slots[${rows[at].ordinal}]"
+        if running.contains(rows[at].operation) { report.difference(label, "present", "absent from the saved slot list") } else { report.difference(label, rows[at].operative, "absent operation") }
+    }
+    report.compared("OperationAssignments", matched)
+    report.limitation(
+        "operation selection-vs-mission semantics are unproved: comparison verifies only slot presence, positional ordinal and operative handle; recorded selection words and saved literal mission payloads are retained but not equated",
+        "OperationAssignments.selection: $missions saved mission blocks ($empty empty, $items retained items)"
+    )
+    report.limitation(
+        "a present operative_slots={} entry without operative certifies a null handle; an omitted operative_slots payload is distinct from a present null slot and cannot certify its position",
+        "OperationAssignments null-slot versus missing-payload distinction"
+    )
+}
+/// Where the row of a slot stands in the table, which rises by operation and slot.
+priv fn slot_at(rows: [record.tables.domains.intelligence.OperationAssignmentRow], operation: u64, ordinal: u32) -> Option<u64> {
+    let at = rows.partition_point({ row => row.operation < operation || (row.operation == operation && row.ordinal < ordinal) })
+    if at < rows.len() && rows[at].operation == operation && rows[at].ordinal == ordinal { .Some(at) } else { .None }
+}
+
+/// Group AgencyOperationBuffers: the four lists of the agency's window, whose operations the save knows by their handles.
+fn compare_buffers(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.AgencyOperationBuffersRow> = captured.frame.complete()?
+    if rows.len() != 1 || rows[0].snapshot != 0 { fail oracle.invalid("agency operation buffers lack the shared client snapshot") }
+    // The state in which each saved operation is, worked out when an entry asks for it: the country and the place in its list.
+    let known: std.BTreeMap<u64, (Vec<u8>, u64)> = std.BTreeMap.new()
+    save.intel.countries.for_each { tag, country =>
+        if running_of(country) is .Some(running) {
+            for at in 0..running.len() {
+                if known.contains(running[at].id) { fail oracle.invalid("duplicate saved operation id in buffer target comparison") }
+                known.insert(running[at].id, (tag.clone(), at))
+            }
+        }
+    }
+    let (compared, references, unsaved) = (0u64, 0u64, 0u64)
+    for bucket in 0..BUCKETS.len() {
+        let entries = entries_of(rows[0], bucket)
+        for ordinal in 0..entries.len() {
+            references += 1
+            let .Some(place) = known.get_view(entries[ordinal].operation) else {
+                unsaved += 1
+                continue
+            }
+            let .Some(running) = running_of(country_of(save.intel, place.0)?) else { continue }
+            let state: Option<u32> = .Some(state_of(running[place.1], save, membership)?)
+            report.equal({ => "AgencyOperationBuffers.${BUCKETS[bucket]}[$ordinal].state" }, entries[ordinal].state, state)
+            compared += 1
+        }
+    }
+    report.compared("AgencyOperationBuffers resolved targets", compared)
+    report.limitation(
+        "the shared agency UI operation lists are cleared at runtime reset and rebuilt on load/open/daily refresh; no save writer serializes their membership, bucket order or freshness. Resolved targets of saved instances compare against saved operands and verified province membership; references without saved instances have no save-verifiable target",
+        "AgencyOperationBuffers: ${rows.len()} decoded snapshots, $references buffered references; $compared resolved targets compared, $unsaved references without saved instances; membership/order/freshness runtime-only"
+    )
+}
+priv const BUCKETS: [str; 4] = ["completed", "running", "ready", "unready"]
+priv fn entries_of(row: record.tables.domains.intelligence.AgencyOperationBuffersRow, bucket: u64) -> [record.tables.domains.intelligence.AgencyBufferedOperation] from { row } {
+    match bucket {
+        0 => row.completed.view_of()
+        1 => row.running.view_of()
+        2 => row.ready.view_of()
+        _ => row.unready.view_of()
+    }
+}
+/// The state an operation is aimed at: that of its province, or the capital of the country, or 0.
+priv fn state_of(operation: content.save.intel.OperationInstance, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>) -> u32 fails { record.Invalid } {
+    if operation.target_province is .Some(province) {
+        if membership is .Err(why) { fail oracle.invalid("buffered operation target province needs verified map membership: $why") }
+        let map = oracle.lent_or_refused(membership)?
+        let .Some(known) = map.provinces.get_view(province) else { fail oracle.invalid("buffered operation target province is outside verified map membership") }
+        return match known {
+            .Known(state) => state ?? 0
+            .Unknown(_) => fail oracle.invalid("buffered operation target province has unknown state membership")
+        }
+    }
+    let capital: Option<i32> = if save.governance.countries.get_view(operation.target) is .Some(country) { country.capital } else { .None }
+    let .Some(state) = capital else { fail oracle.invalid("buffered operation target has no saved capital") }
+    if state > 0 && save.states.contains(state.to_u32()) { state.to_u32() } else { 0 }
+}
+
+test "a description is written without returns, up to its nul" { assert saved_description(b"a\r\nb\x00c") == b"a\\nb".to_vec() && saved_description(b"") == [] }
+test "tokens are compared by name and number, or by what is known of them" {
+    let report = oracle.Report.new(.None)
+    let own = Assets { count: 2, names: [b"b".to_vec(), b"a".to_vec()], missing: 0 }
+    assert compare_assets(own, [b"a".to_vec(), b"b".to_vec()], "x", mut report) && report.differences.is_empty()
+    assert compare_assets(own, [b"a".to_vec()], "x", mut report)
+    assert report.differences == ["x: replay {[97]: 1, [98]: 1}, save {[97]: 1}"]
+    let partly = Assets { count: 3, names: [b"a".to_vec(), b"a".to_vec()], missing: 1 }
+    assert !compare_assets(partly, [b"a".to_vec(), b"b".to_vec()], "y", mut report)
+    assert report.differences.len() == 3 && report.differences[1] == "y count: replay 3, save 2" && report.differences[2] == "y.a minimum known occurrences: replay 2, save 1"
+}
+test "a slot is found by its operation and number" {
+    let one = record.tables.domains.intelligence.OperationAssignmentRow { operation: 5, ordinal: 0, operative: 7, selection: 0 }
+    let rows = [one, record.tables.domains.intelligence.OperationAssignmentRow { ordinal: 2, ..one }, record.tables.domains.intelligence.OperationAssignmentRow { operation: 9, ..one }]
+    assert slot_at(rows, 5, 2) == .Some(1) && slot_at(rows, 5, 1) == .None && slot_at(rows, 9, 0) == .Some(2) && slot_at(rows, 10, 0) == .None
+}
+test "what an operation needs is compared by its kind" {
+    let amount = content.parser.Decimal { raw: 9, fractional_digits: 0, lexeme: [] }
+    let own = record.tables.domains.intelligence.OperationRequirement { amount: 300_000, days: 30, archetype: 7, equipment: 0, uses_time: 0 }
+    let row = record.tables.domains.intelligence.OperationRow {
+        id: 1, owner: 5, target: 6, target_province: .None, definition_token: 0, preparation_current: 0, preparation_required: 0, flag_40: 0, auto_repeat: 0, terminal: 0, start_hour: 0, duration_days: 0, phase_count: 0, assigned_slots: 0
+        bonus: .NotRecorded, detected: .NotRecorded, effect_description: .NotRecorded, phases: [], requirements: [own, own], equipment: [], equipment_totals: [], equipment_allow_zero: 0
+    }
+    let needs: Vec<content.save.intel.OperationResource> = [.Factories { amount: 3, days: 31 }, .Equipment { archetype: b"gun".to_vec(), amount }]
+    let saved = content.save.intel.OperationInstance { resources: .Some(needs), ..content.save.intel.OperationInstance.default() }
+    let words = oracle.Tokens { rows: [] }
+    let report = oracle.Report.new(.None)
+    compare_requirements(row, saved, "op", words, mut report)
+    assert report.differences == [
+        "op.resources[0].days: replay 30, save 31"
+        "op.resources[1].kind: replay \"civilian_factories\", save \"Equipment { archetype: [103, 117, 110], amount: Decimal { raw: 9, fractional_digits: 0, lexeme: [] } }\""
+    ]
+}

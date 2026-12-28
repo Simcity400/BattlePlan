@@ -1,0 +1,43 @@
+/// What a recording says it lacks: findings that had no room, and what nobody can make of a run because something in it is damaged. Without that every pass
+/// would sweep the run for them again.
+namespace record.write
+
+priv const MISSING_NAME: str = "findings.missing"
+
+fn push_left_out(mut out: std.bytes.Bytes, all: [LeftOut]) {
+    record.codec.push_varint_u64(mut out, all.len())
+    for one in all {
+        record.codec.push_varint_u64(mut out, one.run.to_u64())
+        record.codec.push_varint_u64(mut out, one.name.len())
+        out.push_str(one.name)
+        record.codec.push_varint_u64(mut out, one.version.to_u64())
+    }
+}
+
+fn read_left_out(mut c: record.file.Cursor) -> Vec<LeftOut> fails { record.file.Refused } {
+    let all: Vec<LeftOut> = []
+    for _ in 0..c.count()? { all.push(LeftOut { run: c.count32()?, name: std.text.from_utf8_lossy(c.blob()?), version: c.count32()? }) }
+    all
+}
+
+/// Notes all that is lacking, in the place of what was noted before. The next commit names it.
+pub fn Writer.note_missing(mut writer: Writer, all: [LeftOut]) needs { Writing } fails { NotWritten } {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, writer.finished.len() + writer.runs.len())
+    push_left_out(mut out, all)
+    writer.put_named(MISSING_NAME, out.view_of())?
+}
+
+/// What was noted. It counts until the recording has another run: then there may be room, and one more try costs no more than that game did.
+pub fn missing(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Vec<LeftOut> needs { record.file.Reading } {
+    let .Ok(.Some(raw)) = try container.named(MISSING_NAME, mut unpacker) else { return [] }
+    (try read_missing(raw, container.runs.len())).ok() ?? []
+}
+
+priv fn read_missing(raw: [u8], runs: u64) -> Vec<LeftOut> fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    if c.varint()? != runs { return [] }
+    let all = read_left_out(mut c)?
+    c.finish("the list of what a recording lacks")?
+    all
+}

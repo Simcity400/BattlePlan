@@ -1,0 +1,143 @@
+/// Battle plans without a map. The curves over real provinces are compared with the Rust app's in apps/parity/M18.
+namespace map.cards.plans
+
+priv const GROUP: u64 = 0x7_0000_0009
+priv fn plan_row(instance: u32, before: [u32], after: [u32]) -> record.tables.domains.land.ArmyOrderPlanRow {
+    record.tables.domains.land.ArmyOrderPlanRow {
+        owner_group: GROUP, instance, front: 3, front_valid: 0, section: 5, segment_start: 1, segment_end: 2, blitz: 0, withdraw: 0, fallback: 0, virtual_order: 0, has_child: 0, owner_override: 0
+        assigned_divisions: [], predecessors: before.to_vec(), successors: after.to_vec(), name_prefix: [], name: [], name_first: [], name_second: [], name_unique: [], name_postfix: []
+        child_fronts: .NotRecorded, invasion_transports: .NotRecorded, execution: .NotRecorded
+    }
+}
+priv fn order_row(instance: u32, order_type: i32) -> record.tables.domains.land.ArmyOrderRow { record.tables.domains.land.ArmyOrderRow { owner_group: GROUP, instance, country: 1, order_type, active: 1, paradrop_target: 0, path: [], target_states: [] } }
+/// A group whose first order is 1. `after` says what follows each order, `before` what leads to it.
+priv fn linked(links: [(u32, Vec<u32>, Vec<u32>)]) -> PlanRows {
+    let out = PlanRows { frame: record.derive.Frame.empty(0), orders: [], plans: [], groups: [], fronts: [], roots: [record.tables.domains.land.OrdersGroupPlanRow { group: GROUP, red: 0, green: 0, blue: 0, alpha: 0, primary_orders: [1], fallback_orders: [], name: [] }] }
+    for (instance, before, after) in links {
+        out.orders.push(order_row(instance, TYPE_MOVE))
+        out.plans.push(plan_row(instance, before, after))
+    }
+    out
+}
+
+test "what an order is, and which arrow it has" {
+    assert kind_of(TYPE_LINE, true, true) == .FrontLine && kind_of(TYPE_LINE, true, false) == .OffensiveLine && kind_of(TYPE_LINE, false, false) == .Unknown && kind_of(TYPE_AREA_DEFENCE, true, false) == .GarrisonArea
+    let plan = plan_row(1, [], [])
+    assert Kind.Move.arrow(plan, true) == .Some(PlanArrow.GroupMove) && Kind.Move.arrow(plan, false) == .Some(PlanArrow.Move) && Kind.GarrisonArea.arrow(plan, true) is .None
+    assert Kind.FrontLine.arrow(plan, true) == .Some(PlanArrow.GroupDefenceLineNoChild)
+    plan.owner_override = 4
+    assert Kind.OffensiveLine.arrow(plan, true) == .Some(PlanArrow.OffenceLine)
+    plan.blitz = 1
+    assert Kind.OffensiveLine.arrow(plan, true) == .Some(PlanArrow.BlitzLine)
+    plan.virtual_order = 1
+    assert Kind.OffensiveLine.arrow(plan, true) == .Some(PlanArrow.VirtualLine)
+}
+
+test "a long arrow leaves out every second province" {
+    assert thinned([1, 2, 3, 4]) == [1u32, 2, 3, 4] && thinned([1, 2, 3, 4, 5, 6, 7]) == [1u32, 2, 4, 6, 7] && thinned([1, 2, 3, 4, 5, 6, 7, 8]) == [1u32, 2, 4, 6, 7, 8]
+}
+
+test "points at even distances" {
+    let line = spaced([[0i64, 0], [1_000_000, 0]], .None)
+    assert line.len() == 27 && line[0] == line[1] && line[2] == [40_000i64, 0] && line[26] == [1_000_000i64, 0]
+}
+
+test "a loop in a curve is cut out" {
+    let crossing: [[i64; 2]; 5] = [[0, 0], [1_000_000, 0], [1_000_000, 1_000_000], [500_000, 1_000_000], [500_000, -500_000]]
+    let (whole, cut) = (spaced(crossing, .None), spaced(crossing, .Some(-1)))
+    assert cut.len() < whole.len() && cut[0] == whole[0] && cut[cut.len() - 1] == whole[whole.len() - 1]
+}
+
+test "a paradrop takes the short way around the map" {
+    let way = paradrop_points([0, 0], [900 * SCALE, 0], 1_000)
+    assert way[way.len() - 1] == [-100 * SCALE, 0i64]
+}
+
+test "the nearest point of a line, also over the seam" {
+    assert nearest_point([[0i64, 0], [500_000, 0]], [400_000, 0], 0) == .Some([500_000i64, 0]) && nearest_point([], [0, 0], 0) is .None
+    assert nearest_point([[100_000i64, 0]], [99_900_000, 0], 1_000 * SCALE) == .Some([100_100_000i64, 0])
+}
+
+test "the pairs of a plan's part of the front" {
+    let front = record.tables.domains.land.FrontRow { front: 3, section_ids: [4, 5], section_ends: [2, 8], province_pairs: [1, 2, 3, 4, 5, 6, 7, 8] }
+    let plan = plan_row(1, [], [])
+    assert front_pairs(plan, front) == .Some([[5u32, 6], [7, 8]])
+    plan.segment_end = 3
+    assert front_pairs(plan, front) == .Some([])
+    plan.section = 6
+    assert front_pairs(plan, front) is .None
+}
+
+test "how much room the armies of a group take on its front" {
+    let plan = plan_row(1, [], [])
+    assert (try more_units(plan)) == .Err(content.Refused { why: "front controller-area and child inputs not recorded" })
+    plan.child_fronts = .Value(.Some(record.tables.domains.land.OrderChildFrontInputs { area_province_count: 2, count: .None, group_child_count: .None, sections: .None }))
+    assert (try more_units(plan)) == .Ok(0)
+    plan.child_fronts = .Value(.Some(record.tables.domains.land.OrderChildFrontInputs { area_province_count: 3, count: .Some(1), group_child_count: .None, sections: .None }))
+    assert (try more_units(plan)) == .Ok(1)
+    plan.child_fronts = .Value(.Some(record.tables.domains.land.OrderChildFrontInputs { area_province_count: 3, count: .None, group_child_count: .None, sections: .None }))
+    assert (try more_units(plan)) is .Err(_)
+}
+
+test "an order that two others lead to follows the first of them" {
+    let (rows, tally) = (linked([(1, [], [2, 3]), (2, [1], [4]), (3, [1], [4]), (4, [2, 3], [])]), Tally.new())
+    let visits = rows.visits([GROUP], mut tally)
+    assert [own.instance for own in visits] == [1u32, 2, 4, 3] && tally.counts.is_empty()
+}
+
+test "orders that follow each other in a ring are not shown" {
+    let (rows, tally) = (linked([(1, [2], [2]), (2, [1], [1])]), Tally.new())
+    assert rows.visits([GROUP], mut tally).is_empty() && tally.counts.get_cloned("root whose successor graph cycles") == .Some(1)
+}
+
+test "a group whose plans name an order that is not there" {
+    let (rows, tally) = (linked([(1, [], [2])]), Tally.new())
+    assert rows.visits([GROUP], mut tally).is_empty() && tally.counts.get_cloned("group whose plan graph names an absent order") == .Some(1)
+}
+
+test "an order counts once for a reason" {
+    let tally = Tally.new()
+    let place = OrderPlace { group: GROUP, instance: 1 }
+    tally.once(place, "far")
+    tally.once(place, "far")
+    tally.once(place, "near")
+    tally.once(OrderPlace { group: GROUP, instance: 2 }, "far")
+    assert tally.counts.get_cloned("far") == .Some(2) && tally.counts.get_cloned("near") == .Some(1)
+    assert place.key() == (record.file.Key { high: 7, low: 0x9_0000_0001 })
+}
+
+test "transports are counted whole" {
+    assert rounded_up(100_000) == 100_000 && rounded_up(100_001) == 200_000 && rounded_up(-150_000) == -100_000 && rounded_up(0) == 0
+    assert missing_transports(10_000_000, 0) == 1 && missing_transports(10_100_000, 0) == 2 && missing_transports(0, 10_000_000) == -1
+}
+
+test "the name of an order" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("PRE", "1st"), ("NAME", "Assault"), ("A", "Left"), ("B", "Hook"), ("POST", "(b)")])?
+    let plan = plan_row(1, [], [])
+    plan.name_first = std.bytes.of_str("A")
+    plan.name_second = std.bytes.of_str("B")
+    assert order_name(texts, plan)? == "Left Hook"
+    plan.name = std.bytes.of_str("NAME")
+    plan.name_prefix = std.bytes.of_str("PRE")
+    plan.name_postfix = std.bytes.of_str("POST")
+    assert order_name(texts, plan)? == "1st Assault (b)"
+    plan.name_unique = std.bytes.of_str("Überlord")
+    assert order_name(texts, plan)? == "1st Überlord (b)"
+}
+
+test "the three texts of a band" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("MAP_ARROWS_DIVISIONS_COUNT", "$$DIV$$ divisions"), ("MAP_ARROWS_DIVISIONS_COUNT_SHORT", "$$DIV$$"), ("MAP_ARROWS_LOCALIZATION", "$$ORDERNAME$$$$GROUP$$: $$DIVISIONS$$"), ("MAP_ARROWS_LOCALIZATION_EMPTY", "nobody"), ("MAP_ARROWS_LOCALIZATION_EMPTY_SHORT", "-")
+        ("NAME", "Assault")
+    ])?
+    let plan = plan_row(1, [], [])
+    plan.name = std.bytes.of_str("NAME")
+    let own = Naming { texts, order_type: TYPE_MOVE, plan: .Some(plan), group_name: std.bytes.of_str("1st Army"), army_group: false, count: 3 }
+    assert own.text(.Full)? == "Assault - 1st Army: 3 divisions" && own.text(.Middle)? == "3 divisions" && own.text(.Short)? == "3"
+    own.count = 0
+    assert own.text(.Full)? == "nobody" && own.text(.Short)? == "-"
+    own.army_group = true
+    assert own.text(.Full)? == "Assault - 1st Army"
+    own.order_type = TYPE_LINE
+    assert own.text(.Full)? == "1st Army"
+}

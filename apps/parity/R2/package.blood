@@ -1,0 +1,7 @@
+/// Compares the names and values of the rows of R2 with those the Rust app wrote. parity_r1 compares their bytes.
+Package {
+    name: "parity_r2"
+    entry: "parity_r2.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
+}

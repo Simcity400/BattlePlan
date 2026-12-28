@@ -1,0 +1,29 @@
+{
+ "about": "A session pictures and films the map, although only its caller's profile knows the player's folder and its own settings name none; the picture is the one that the command makes alone",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "session": "atlas",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"check": ["original = 'language=l_english\\ncamera_tilt=70\\ncamera_speed=40\\nzoom_speed=40\\nscroll_speed=40\\ncorner_scrolling=no'"]},
+  {"write": "$(run)/player/settings.txt", "text": "$(original)\ngraphics={ }\nmapRenderingOptions={ draw_rivers=yes draw_trees=yes draw_shadows=yes }\n"},
+  [["render", "$(campaign)", "--target", "map", "--hour", "60760300", "--size", "640x360", "--camera", "3001.5,1542.5,259", "--date-stamp", "off", "--data", "$(run)/profile", "--out", "$(run)/on.png"], "it.size == [640, 360]"],
+  {"write": "$(run)/player/settings.txt", "text": "$(original)\ngraphics={ }\nmapRenderingOptions={ draw_rivers=no draw_trees=no draw_shadows=no }\n"},
+  [["session", "start", "atlas", "--size", "960x600", "--from-profile", "--data", "$(run)/profile"], "folder = it.folder"],
+  {"check": [
+    "profile = folder + '/data/' + ('BattlePlan' if windows else 'battleplan')",
+    "exists(profile + '/settings.json')",
+    "not exists(profile + '/folders.json') or read_json(profile + '/folders.json').user is None"]},
+  [["render", "$(campaign)", "--target", "map", "--hour", "60760300", "--size", "640x360", "--camera", "3001.5,1542.5,259", "--date-stamp", "off", "--data", "$(run)/profile", "--out", "$(run)/alone.png"], "it.size == [640, 360]", "picture(run + '/alone.png') != picture(run + '/on.png')"],
+  [["render", "$(campaign)", "--target", "map", "--hour", "60760300", "--size", "640x360", "--camera", "3001.5,1542.5,259", "--date-stamp", "off", "--out", "$(run)/atlas.png", "--session", "atlas"],
+    "it.size == [640, 360]",
+    "picture(run + '/atlas.png') == picture(run + '/alone.png')"],
+  [["export", "$(campaign)", "--target", "map", "--from", "60760300", "--to", "60760302", "--size", "320x180", "--fps", "10", "--camera", "3001.5,1542.5,259", "--out", "$(run)/atlas.gif", "--session", "atlas"], "it.frames > 1 and exists(run + '/atlas.gif')"]
+ ]
+}

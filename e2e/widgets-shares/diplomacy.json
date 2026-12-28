@@ -1,0 +1,18 @@
+{
+ "about": "The breakdowns, matrices and lanes about diplomacy, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "diplomatic-relations default", "--no-settle"],
+  ["app", "page", "diplomatic-relations default", "--add", "diplomatic-relations/default", "--timeout", "120"],
+  {"keep": "diplomatic-relations-default-tile"},
+  ["app", "widget", "Diplomatic Relations", "--expand", "--timeout", "120"],
+  {"keep": "diplomatic-relations-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "diplomatic-relations-default-later"},
+  ["app", "widget", "Diplomatic Relations", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

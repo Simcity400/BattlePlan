@@ -1,0 +1,108 @@
+/// What the export dialog remembers: how each thing was exported last, and the settings that were given a name.
+namespace settings.export
+
+pub const NAME_A_PRESET: str = "Give the preset a name."
+
+@derive(Eq, game.json.Serde)
+pub struct Look { pub config: ExportConfig, pub board: Board, pub camera: CameraSpec }
+@derive(Eq, game.json.Serde)
+pub struct Heard { pub recording: settings.campaigns.RecordingId, pub branch: u64 }
+@derive(Eq, game.json.Serde)
+pub struct KeptLook { pub target: Target, pub heard: Heard, pub look: Look }
+@derive(Eq, game.json.Serde)
+pub struct Preset { pub name: str, pub look: Look }
+
+@derive(Eq)
+pub struct Exports { priv last: Vec<KeptLook>, pub presets: Vec<Preset> }
+pub fn Exports.new() -> Exports { Exports { last: [], presets: [] } }
+pub fn Exports.is_empty(exports: Exports) -> bool { exports.last.is_empty() && exports.presets.is_empty() }
+
+/// The entries that can still be read; another version of the app may have written the others.
+priv fn readable<T: game.json.Serde>(held: std.json.Value, name: str) -> Vec<T> {
+    let out: Vec<T> = []
+    let entries = game.json.copy_at(held, name)
+    if entries is .List { items } {
+        for i in 0..items.len() {
+            let read: Option<T> = (try game.json.from_value<T>(items[i])).ok()
+            if move read is .Some(entry) { out.push(move entry) }
+        }
+    }
+    out
+}
+impl game.json.Serde for Exports {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Exports fails { game.json.Unread } {
+        let held = r.value(bytes)?
+        Exports { last: readable<KeptLook>(held, "last"), presets: readable<Preset>(held, "presets") }
+    }
+    fn write(x: Exports, mut out: str) {
+        out.push("{\"last\":")
+        game.json.Serde.write<Vec<KeptLook>>(x.last, mut out)
+        out.push(",\"presets\":")
+        game.json.Serde.write<Vec<Preset>>(x.presets, mut out)
+        out.push("}")
+    }
+    fn blank() -> Exports { Exports.new() }
+    fn is_empty(x: Exports) -> bool { x.is_empty() }
+}
+
+/// The remembered settings for these hours; as they were when they don't fit.
+priv fn fit_to(config: ExportConfig, look: ExportConfig, extent: game.time.Extent, same: bool) -> ExportConfig {
+    let next = ExportConfig { from: config.from, to: config.to, at: config.at, crop: config.crop, ..look }
+    if same && look.from < look.to && look.from >= extent.first && look.to <= extent.last {
+        next.from = look.from
+        next.to = look.to
+    }
+    if !next.speed_kept { next.hours_per_second = if next.output is .Loop(_) { default_loop_speed(next.from, next.to) } else { default_speed(next.from, next.to) } }
+    let checked = try next.check(extent)
+    if checked is .Ok(_) { next } else { config }
+}
+/// `same`: it is the campaign that the look was made for, so its hours and places hold too.
+priv fn Look.dressed(look: Look, job: Job, same: bool) -> Job {
+    let next = job.clone()
+    next.config = fit_to(job.config, look.config, job.extent, same)
+    if look.board.shown.is_some() || look.board.map == job.framed.board.map { next.framed.board = look.board.over(job.framed.board) }
+    let camera = look.camera.clone()
+    if !same {
+        camera.country = job.framed.camera.country.clone()
+        camera.country_slot = job.framed.camera.country_slot
+        camera.unit = .None
+        camera.framings = []
+        if camera.mode is .Scripted { camera.mode = .Fixed }
+    }
+    next.framed.camera = camera
+    next
+}
+
+/// The job as its target was exported last.
+pub fn Exports.reopened(exports: Exports, job: Job) -> Option<Job> {
+    for kept in exports.last { if kept.target == job.target { return .Some(kept.look.dressed(job, kept.heard.recording == job.recording && kept.heard.branch == job.branch)) } }
+    .None
+}
+pub fn Exports.remembering(exports: Exports, job: Job) -> Exports {
+    let next = exports.clone()
+    if job.framed.drill.is_some() { return next }
+    next.last.retain({ held => held.target != job.target })
+    let look = Look { config: job.config, board: job.framed.board.kept(job.size()), camera: job.framed.camera.clone() }
+    next.last.push(KeptLook { target: job.target.clone(), heard: Heard { recording: job.recording.clone(), branch: job.branch }, look })
+    next
+}
+pub fn Exports.with_preset(exports: Exports, job: Job, name: str) -> Exports fails { settings.machine.Undone } {
+    let own = game.text.trim(name).to_owned()
+    if own.is_empty() { fail settings.machine.refused(NAME_A_PRESET) }
+    let look = Look { config: job.config, board: job.framed.board.kept(job.size()), camera: job.framed.camera.clone() }
+    look.camera.framings = []
+    let preset = Preset { name: own, look }
+    let next = exports.clone()
+    let known = next.presets.find_index({ held => held.name == preset.name })
+    if known is .Some(at) { next.presets[at] = preset } else { next.presets.push(preset) }
+    next
+}
+pub fn Exports.forgetting(exports: Exports, name: str) -> Exports {
+    let next = exports.clone()
+    next.presets.retain({ held => held.name != name })
+    next
+}
+pub fn Exports.wearing(exports: Exports, job: Job, name: str) -> Option<Job> {
+    for held in exports.presets { if held.name == name { return .Some(held.look.dressed(job, false)) } }
+    .None
+}

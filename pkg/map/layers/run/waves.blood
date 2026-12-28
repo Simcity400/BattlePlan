@@ -1,0 +1,821 @@
+/// Builds what a picture needs in up to three waves: a layer of a later one reads the results of the earlier ones. In a wave all
+/// are built side by side, each into a place of its own.
+namespace map.layers.run
+
+/// What a result was made of. With an equal key, where everything that the layer asked for has the same answer, it is left as it is.
+@derive(Copy, Eq)
+struct LayerKey {
+    /// The run, and the last hour up to the shown one in which a column or a standing that the layer named changed. Runs overlap, so an
+    /// hour alone could name two states.
+    change: map.hour.LastChange
+    /// Goes up whenever one of the layers it reads was built.
+    earlier: u64
+}
+
+/// One layer of a view.
+pub struct LayerSlot {
+    pub layer: Layer
+    /// The columns that it named, and where they lie in the view's values.
+    reads: map.hour.Wanted
+    chosen: map.hour.Chosen
+    /// None when it has to be built whatever the hour.
+    key: Option<LayerKey>
+    holds: Holds
+    /// The hour of the last picture for which the result was found to hold.
+    stands: Option<map.hour.Shown>
+    pub out: LayerOut
+    /// Why it shows nothing.
+    pub fault: Option<map.hour.Withheld>
+    /// Whether it refuses these options whatever the hour.
+    refused: bool
+    /// Goes up whenever it is built and is another result, and is 0 before. Whoever keeps something that he made of a result may know it by this number: no
+    /// result of the layer ever gets one that another had, not even when the layer was gone for a while or belongs to another view.
+    pub version: u64
+    /// The number behind which its versions begin.
+    behind: u64
+    /// The nanoseconds of the thread that built it last. A layer that shares its work out counts only its own thread.
+    pub took: u64
+    /// Whether it is still to be built by `Layers.build_one`, because the camera has only just come near. Until then it shows nothing.
+    waits: bool = false
+    /// Whether it is built in the picture that is being made.
+    goes: bool = false
+    /// For how many pictures it has been due. Until it is built it shows what it has, of an hour before or of the ground in view before. 0 when its result is right.
+    late: u32 = 0
+    /// Whether the memory does not have all of its columns for this hour yet, so that it cannot be built.
+    lacks: bool = false
+    /// For how many pictures it has shown nothing although the camera's height asks for it, because it is still to come.
+    missing: u32 = 0
+    /// The version of the still map when a part last came that the layer reads, or 0 until it is built with it.
+    parts: u64 = 0
+}
+
+fn LayerSlot.of(layer: Layer, move out: LayerOut, behind: u64) -> LayerSlot {
+    LayerSlot { layer, reads: map.hour.Wanted.nothing(), chosen: map.hour.Chosen.nothing(), key: .None, holds: Holds.nowhere(), stands: .None, out, fault: .None, refused: false, version: 0, behind, took: 0 }
+}
+
+/// What was made for another hour, or with other options, as a layer that has nothing yet. It shows nothing until it is built, but what it remembers besides
+/// (names, flags, choices of models, room for lists) serves the next hour as it does while the time runs.
+fn LayerSlot.begun_anew(move slot: LayerSlot, behind: u64) -> LayerSlot {
+    let (parts, took) = (slot.parts, slot.took)
+    let out = LayerSlot.of(slot.layer, slot.out, behind)
+    out.parts = parts
+    out.took = took
+    out
+}
+
+/// Forgets what the result was made of, so that it is built anew and lent to nobody before.
+priv fn LayerSlot.let_go(mut slot: LayerSlot) {
+    slot.key = .None
+    slot.stands = .None
+}
+
+/// Whether nothing of it was ever to be seen because it is still to come: it waits, or it is not done yet. That is not to have nothing to show.
+pub fn LayerSlot.is_coming(slot: LayerSlot) -> bool { slot.waits && slot.version == 0 || slot.holds.is_unfinished && slot.fault is .Some(_) }
+
+/// Whether the result is the one of this hour.
+fn LayerSlot.stands_at(slot: LayerSlot, hour: map.hour.Hour) -> bool { slot.stands is .Some(shown) && shown == hour.shown() }
+
+/// Whether the result may be drawn: that of this hour, or the one of an hour just before until its turn comes (`Layers.pick`).
+fn LayerSlot.is_shown(slot: LayerSlot, hour: map.hour.Hour) -> bool { slot.fault is .None && slot.version != 0 && slot.stands is .Some(_) && (slot.late != 0 || slot.stands_at(hour)) }
+
+/// The layers of a view, by wave.
+pub struct Layers {
+    waves: Vec<Vec<LayerSlot>>
+    /// What they were last built with: the options, the recording, and how much of the still map was there.
+    options: Option<MapOptions>
+    recording: u64
+    parts: PartsSeen
+    /// No layer that was ever here has had a higher version. It never goes back.
+    newest: u64
+    /// Layers that no picture needs from where the camera stands now, with their results: it may come back within the same hour, and in another one they still
+    /// have what they remember.
+    parked: Vec<LayerSlot> = []
+    /// The hour of the last picture.
+    last: Option<map.hour.Shown> = .None
+    /// The last camera height and ship limit seen, so readiness and dependencies follow the actual draw height.
+    camera: Heights = Heights { height: 0.0f32, target: .None }
+    ships_limit: Option<f32> = .None
+}
+
+/// The layers that a picture needs with these options from this height, the ones they need included.
+pub struct LayerSet {
+    /// In the order of the app.
+    pub layers: Vec<Layer>
+    /// The columns that each of them reads, in the same order.
+    pub reads: Vec<map.hour.Wanted>
+    pub refused: Vec<Option<map.hour.Withheld>>
+    /// Whether the report is looked at, which reads some columns of its own.
+    pub report: bool = false
+    /// The camera height and ship limit this set was chosen for, when built through `LayerSet.of`, `only` or `those`.
+    camera: Heights = Heights { height: 0.0f32, target: .None }
+    ships_limit: Option<f32> = .None
+}
+
+pub fn LayerSet.nothing() -> LayerSet { LayerSet { layers: [], reads: [], refused: [] } }
+
+pub fn LayerSet.of(options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    for at in 0..LAYER_COUNT { if Layer.of(at).shows(options, camera, limits) { need(Layer.of(at), camera, limits, mut needed) } }
+    LayerSet.with(needed, options, camera, limits, options.report)
+}
+
+/// One layer by itself, whether it is shown or not, with those that it needs: for hours that playing passes over.
+pub fn LayerSet.only(layer: Layer, options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    need(layer, camera, limits, mut needed)
+    LayerSet.with(needed, options, camera, limits, false)
+}
+
+/// These, whether they are shown or not, with those that they need: for whoever asks an hour something and draws none of it.
+pub fn LayerSet.those(layers: [Layer], options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    for layer in layers { need(layer, camera, limits, mut needed) }
+    LayerSet.with(needed, options, camera, limits, false)
+}
+
+priv fn LayerSet.with(needed: [bool], options: MapOptions, camera: Heights, limits: Limits, report: bool) -> LayerSet {
+    let set = LayerSet { layers: [], reads: [], refused: [], report, camera, ships_limit: .Some(limits.ships) }
+    for at in 0..LAYER_COUNT {
+        if !needed[at] { continue }
+        let layer = Layer.of(at)
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(options, camera, limits, mut wanted)
+        wanted.rules = limits.looks
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(layer.refuses(options))
+    }
+    set
+}
+
+priv fn need(layer: Layer, camera: Heights, limits: Limits, mut needed: Vec<bool>) {
+    if needed[layer.index()] { return }
+    needed[layer.index()] = true
+    for before in layer.after_at(camera, limits) { if before is .Some(one) { need(one, camera, limits, mut needed) } }
+}
+
+/// All columns of the set, or only those of the layers whose work goes to the card first, or of the others. The report is one of those.
+pub fn LayerSet.wanted(set: LayerSet, part: Part) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    for at in 0..set.layers.len() {
+        if part == .Every || (part == .Front) == set.layers[at].is_front() { wanted.add_all(set.reads[at]) }
+    }
+    if set.report && part != .Front { wanted.add_all(report_reads()) }
+    wanted
+}
+
+/// The picture is sent in two halves. No layer of the front reads one of the others.
+@derive(Copy, Eq)
+pub enum Part { Every, Front, Beside }
+
+pub fn Layers.nothing() -> Layers { Layers.counted_from(std.perf.now_ns()) }
+
+/// The versions begin with the clock, so that those of two views never meet. A test begins where it likes.
+fn Layers.counted_from(first: u64) -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, recording: 0, parts: PartsSeen {}, newest: first } }
+
+/// Makes the layers those of the set, for values that `columns` has room for. A layer that was there already and names the same
+/// columns keeps its result, or the reason why it has none. One that names others is built anew.
+pub fn Layers.adopt(mut layers: Layers, set: LayerSet, columns: map.hour.HourColumns) { layers.adopt_for(set, columns, .Nothing, false) }
+
+/// The same. With `later` those that were not here before wait for `build_one`. `shown` is the hour of the last picture: a layer that comes back within it
+/// brings its result along.
+fn Layers.adopt_for(mut layers: Layers, set: LayerSet, columns: map.hour.HourColumns, shown: map.hour.Shown, later: bool) {
+    if set.ships_limit is .Some(limit) {
+        layers.ships_limit = .Some(limit)
+        layers.camera = set.camera
+    }
+    let old: Vec<LayerSlot> = []
+    for wave in move std.mem.replace(mut layers.waves, [[] for _ in 0..WAVES]) { for slot in move wave { old.push(slot) } }
+    let here = old.len()
+    for slot in move std.mem.replace(mut layers.parked, []) { old.push(slot) }
+    // One that comes, perhaps again, begins behind all that ever were here.
+    for slot in old { layers.newest = std.num.max(layers.newest, slot.version) }
+    let is_taken: Vec<bool> = Vec.filled(old.len(), false)
+    for i in 0..set.layers.len() {
+        let layer = set.layers[i]
+        let found = old.find_index({ held => held.layer == layer })
+        let slot = if found is .Some(at) { std.mem.replace(mut old[at], LayerSlot.of(layer, LayerOut.nothing(), 0)) } else { LayerSlot.of(layer, LayerOut.of(layer), layers.newest) }
+        let was_here = found is .Some(at) && at < here
+        if found is .Some(at) { is_taken[at] = true }
+        // What it made of another hour must not be seen.
+        if !was_here && slot.version != 0 && slot.stands != .Some(shown) { slot = LayerSlot.begun_anew(move slot, layers.newest) }
+        slot.waits = later && !layer.is_ground() && (if was_here { slot.waits } else { slot.version == 0 })
+        let refused = set.refused[i] is .Some(_)
+        if refused || slot.refused || !(later && was_here) && slot.reads != set.reads[i] {
+            slot.let_go()
+            slot.fault = set.refused[i].clone()
+        } else if slot.reads != set.reads[i] {
+            // From nearer by it looks at more, as the snow does. What it has is right as far as it goes, and stays until it is built anew.
+            slot.key = .None
+        }
+        slot.refused = refused
+        slot.reads = set.reads[i].clone()
+        slot.chosen = columns.choose(set.reads[i]).of_reader("The ${layer.name()} layer")
+        layers.waves[layer.wave()].push(slot)
+    }
+    let at: u64 = 0
+    for slot in move old {
+        if !is_taken[at] { layers.parked.push(slot) }
+        at += 1
+    }
+    // A layer that is already shown wakes a newly added dependency needed at its draw height so columns are read before the first picture.
+    if set.ships_limit is .Some(_) {
+        let wave_up = WAVES
+        while wave_up > 0 {
+            wave_up -= 1
+            let wake: Vec<Layer> = []
+            for slot in layers.waves[wave_up] {
+                if slot.refused || slot.waits { continue }
+                for needed in slot.after_in(set.camera, set.ships_limit) {
+                    if needed is .Some(one) && layers.slot(one) is .Some(before) && before.waits && !before.refused { wake.push(one) }
+                }
+            }
+            for one in wake {
+                for slot in mut layers.waves[one.wave()] { if slot.layer == one { slot.waits = false } }
+            }
+        }
+    }
+}
+
+priv fn Layers.note_camera(mut layers: Layers, scene: Scene) {
+    layers.camera = scene.camera
+    if scene.world.ships_limit() is .Some(limit) { layers.ships_limit = .Some(limit) }
+}
+
+priv fn Layers.ships_limit_for(layers: Layers, world_limit: Option<f32>) -> Option<f32> {
+    if world_limit is .Some(limit) { return .Some(limit) }
+    if layers.ships_limit is .Some(limit) { return .Some(limit) }
+    if layers.slot(.Ships) is .Some(slot) && slot.holds.side is .Some((limit, _)) { return .Some(limit) }
+    .None
+}
+
+priv fn LayerSlot.after_in(slot: LayerSlot, camera: Heights, ships_limit: Option<f32>) -> [Option<Layer>; 2] {
+    if slot.layer == .Ships {
+        let limit: Option<f32> = if ships_limit is .Some(own) { .Some(own) } else if slot.holds.side is .Some((own, _)) { .Some(own) } else { .None }
+        if limit is .Some(own) && !(camera.height < own) { return [.Some(.Viewer), .None] }
+    }
+    slot.layer.after()
+}
+
+/// The layers `layer` needs at `camera.height` (above `limits.ships`, `Ships` draws only patrols and needs no `Vision`).
+pub fn Layers.after_of(layers: Layers, layer: Layer, camera: Heights, ships_limit: Option<f32>) -> [Option<Layer>; 2] {
+    if layer == .Ships {
+        let limit = layers.ships_limit_for(ships_limit)
+        if limit is .Some(own) && !(camera.height < own) { return [.Some(.Viewer), .None] }
+    }
+    layer.after()
+}
+
+/// Takes over what others have made of a layer ahead of time, for the layer to go on from: the next picture builds it, and until then nobody is lent any of it. Where the layer has never been here it is kept for it.
+pub fn Layers.take_made(mut layers: Layers, mut others: Layers, layer: Layer) {
+    let .Some(at) = others.waves[layer.wave()].find_index({ slot => slot.layer == layer }) else { return }
+    let parts = others.waves[layer.wave()][at].parts
+    let made = std.mem.replace(mut others.waves[layer.wave()][at].out, LayerOut.nothing())
+    let here = layers.waves[layer.wave()].find_index({ slot => slot.layer == layer })
+    if here is .Some(own) {
+        layers.waves[layer.wave()][own].let_go()
+        layers.waves[layer.wave()][own].out = made
+        layers.waves[layer.wave()][own].parts = parts
+        return
+    }
+    for slot in layers.parked { layers.newest = std.num.max(layers.newest, slot.version) }
+    layers.parked.retain { slot => slot.layer != layer }
+    let slot = LayerSlot.of(layer, made, layers.newest)
+    slot.parts = parts
+    layers.parked.push(slot)
+}
+
+/// Takes over the results that others have made of the scene's hour beside the pictures (`map.view.NextHour`), wherever the one that is here is another hour's. They get ours in return, and with it what a layer remembers and
+/// the room of its lists. A result that is right for this hour too stays, with its version. Answers which layers had waited to be built for the first time.
+fn Layers.take_over(mut layers: Layers, mut others: Layers, scene: Scene) -> Vec<Layer> {
+    layers.look_at(scene)
+    let had_waited: Vec<Layer> = []
+    for wave in 0..WAVES {
+        // While a wave is taken over nobody can reach it: a layer hangs only on the ones before.
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() {
+            if now[at].refused || !now[at].waits && !now[at].is_due(scene, layers) { continue }
+            let layer = now[at].layer
+            let .Some(place) = others.waves[wave].find_index({ slot => slot.layer == layer }) else { continue }
+            if !others.waves[wave][place].is_made_for(scene.hour, now[at].reads) { continue }
+            let mine = std.mem.replace(mut now[at], LayerSlot.of(layer, LayerOut.nothing(), 0))
+            if mine.waits { had_waited.push(layer) }
+            mine.waits = false
+            mine.lacks = false
+            mine.late = 0
+            mine.missing = 0
+            mine.let_go()
+            // Numbers of two sets could meet, so it gets one of ours that no layer had before.
+            layers.newest = std.num.max(layers.newest, mine.version) + 1
+            let own = std.mem.replace(mut others.waves[wave][place], mine)
+            own.version = layers.newest
+            own.behind = layers.newest
+            own.waits = false
+            own.late = 0
+            own.missing = 0
+            own.key = own.key_for(scene, layers)
+            now[at] = own
+        }
+        layers.waves[wave] = now
+    }
+    had_waited
+}
+/// Whether they were built last with this much of the recording and of the still map.
+fn Layers.are_made_with(layers: Layers, history: map.hour.History, world: map.world.World) -> bool { layers.recording == history.recording && layers.parts == PartsSeen.of(world) }
+/// Whether a layer is seen that others have not made: it is none of theirs, or they lacked columns for it.
+fn Layers.shows_more_than(layers: Layers, others: Layers) -> bool {
+    for wave in layers.waves { for slot in wave { if !slot.waits && !slot.refused && slot.version != 0 && slot.stands is .Some(_) && !(others.slot(slot.layer) is .Some(own) && !own.lacks) { return true } } }
+    false
+}
+/// Whether it was built for this hour, with these columns and to its end.
+priv fn LayerSlot.is_made_for(slot: LayerSlot, hour: map.hour.Hour, reads: map.hour.Wanted) -> bool { slot.version != 0 && !slot.refused && !slot.waits && !slot.lacks && !slot.holds.is_unfinished && slot.stands_at(hour) && slot.reads == reads }
+
+/// Whether some layer is still to be built.
+pub fn Layers.waits(layers: Layers) -> bool {
+    for wave in layers.waves { for slot in wave { if slot.waits { return true } } }
+    false
+}
+
+/// Whether a layer has left something for the next picture.
+pub fn Layers.is_unfinished(layers: Layers) -> bool {
+    for wave in layers.waves { for slot in wave { if slot.holds.is_unfinished { return true } } }
+    false
+}
+
+/// Whether a layer shows an earlier hour, or the ground in view of a picture before.
+fn Layers.is_late(layers: Layers) -> bool {
+    for wave in layers.waves { for slot in wave { if slot.late != 0 { return true } } }
+    false
+}
+
+/// For how many pictures the one that is farthest behind has shown an earlier hour than this one.
+fn Layers.pictures_behind(layers: Layers, hour: map.hour.Shown) -> u32 {
+    let most: u32 = 0
+    for wave in layers.waves { for slot in wave { if slot.version != 0 && slot.stands is .Some(_) && slot.stands != .Some(hour) { most = std.num.max(most, slot.late) } } }
+    most
+}
+
+/// For how many pictures the one that is farthest behind has shown nothing, because it is still to come.
+pub fn Layers.pictures_missing(layers: Layers) -> u32 {
+    let most: u32 = 0
+    for wave in layers.waves { for slot in wave { most = std.num.max(most, slot.missing) } }
+    most
+}
+
+/// The layers that have shown nothing for a while although the camera's height asks for them, for whoever looks for what holds them up: with the first column that the memory lacks, if it does.
+pub fn Layers.missing_ones(layers: Layers, columns: map.hour.HourColumns) -> Vec<str> {
+    let out: Vec<str> = []
+    for wave in layers.waves { for slot in wave { if slot.missing > 0 {
+        let lacking = columns.left(slot.chosen)
+        out.push(if lacking.is_empty() { slot.layer.name() } else { "${slot.layer.name()} for ${columns.name_of_column(lacking[0])} of ${lacking.len()}" })
+    } } }
+    out
+}
+
+/// Counts that, once a picture.
+fn Layers.count_missing(mut layers: Layers) { for wave in 0..WAVES { for slot in mut layers.waves[wave] { slot.missing = if !slot.refused && (slot.waits || slot.is_coming() || slot.late != 0 && slot.stands is .None) { slot.missing.saturating_add(1) } else { 0 } } } }
+
+/// Notes which layers lack columns that nobody has read into the memory yet. With none of `columns` no layer does.
+fn Layers.note_lacks(mut layers: Layers, columns: Option<view map.hour.HourColumns>) { for wave in 0..WAVES { for slot in mut layers.waves[wave] { slot.lacks = if columns is .Some(own) { !own.has(slot.chosen) } else { false } } } }
+
+/// The layers that wait, each behind those that it needs.
+fn Layers.waiting(layers: Layers) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    for wave in layers.waves { for slot in wave { if slot.waits { out.push(slot.layer) } } }
+    out
+}
+
+/// Whether everything that the layer needs is there for this hour, and those that are shown with it show this hour too.
+fn Layers.is_ready(layers: Layers, layer: Layer, hour: map.hour.Shown) -> bool {
+    for needed in layers.after_of(layer, layers.camera, .None) { if needed is .Some(one) && layers.slot(one) is .Some(before) && !before.refused && (before.waits || before.stands != .Some(hour)) { return false } }
+    for wave in layers.waves { for mate in wave { if mate.layer.batch() == layer.batch() && !mate.waits && !mate.refused && mate.stands != .Some(hour) { return false } } }
+    true
+}
+
+/// Nothing waits any more: whoever asks for a whole picture has everything built in it.
+fn Layers.wait_no_more(mut layers: Layers) { for wave in 0..WAVES { for slot in mut layers.waves[wave] { slot.waits = false } } }
+
+/// The columns of the layers of `part` that do not wait, besides those that `into` has.
+fn Layers.add_chosen(layers: Layers, part: Part, mut into: map.hour.Chosen) {
+    for wave in layers.waves { for slot in wave { if !slot.waits && (part == .Every || (part == .Front) == slot.layer.is_front()) { into.add(slot.chosen) } } }
+}
+
+/// The columns of all layers but those.
+fn Layers.add_chosen_without(layers: Layers, those: [Layer], mut into: map.hour.Chosen) { for wave in layers.waves { for slot in wave { if !std.slice.any(those, { own => own == slot.layer }) { into.add(slot.chosen) } } } }
+
+/// Adds the columns of what no hour is shown without: who looks, and the colours of the ground.
+fn Layers.add_ground(layers: Layers, mut into: map.hour.Chosen) { for wave in layers.waves { for slot in wave { if !slot.waits && slot.layer.is_ground() { into.add(slot.chosen) } } } }
+
+/// Builds one layer that waits. The columns that it named have to be read by now.
+fn Layers.build_one(mut layers: Layers, scene: Scene, layer: Layer) needs { Building } { layers.build_one_with(scene, layer) { given, mut out => try build_layer(given, given.layer, mut out) } }
+fn Layers.build_one_with(mut layers: Layers, scene: Scene, layer: Layer, build: |LayerGiven, mut LayerOut| -> Result<(), map.hour.Withheld> from {}) {
+    layers.note_camera(scene)
+    let now = std.mem.replace(mut layers.waves[layer.wave()], [])
+    for at in 0..now.len() {
+        if now[at].layer != layer { continue }
+        now[at].waits = false
+        now[at].goes = !now[at].refused && now[at].is_due(scene, layers)
+        now[at].go(scene, layers, build)
+    }
+    layers.waves[layer.wave()] = now
+}
+
+/// What the layer shows: its result for the hour of the picture, or for a few pictures the one of an hour just before. None where it is refused, not needed from here, or still to come:
+/// `LayerSlot.out` may hold lists of any hour then, so nobody draws from it without this look.
+pub fn Layers.out(layers: Layers, layer: Layer) -> Option<view LayerOut> from { layers } {
+    let .Some(slot) = layers.slot(layer) else { return .None }
+    if slot.fault is .Some(_) || slot.version == 0 || slot.stands is .None { return .None }
+    .Some(slot.out)
+}
+
+/// The layer's place, if the view has it.
+pub fn Layers.slot(layers: Layers, layer: Layer) -> Option<view LayerSlot> from { layers } {
+    let slots = layers.waves[layer.wave()].view_of()
+    let .Some(at) = slots.find_index({ slot => slot.layer == layer }) else { return .None }
+    .Some(slots[at])
+}
+
+/// Builds the layers of `part` for the scene's hour, wave by wave. One whose result still holds is left alone. One that fails shows
+/// nothing, says why, and takes with it only the layers that read it. While the camera may move they are dealt out over the pictures.
+pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part, deal: Deal = Deal {}) needs { Building } {
+    let is_same_hour = layers.last == .Some(scene.hour.shown())
+    if part != .Front { layers.last = .Some(scene.hour.shown()) }
+    layers.note_camera(scene)
+    layers.look_at(scene)
+    if !scene.later {
+        for wave in 0..WAVES {
+            // While a wave is built nobody can reach it: a layer sees only the ones before.
+            let now = std.mem.replace(mut layers.waves[wave], [])
+            for at in 0..now.len() { now[at].goes = now[at].is_wanted(scene, layers, part) }
+            layers.waves[wave] = now
+            layers.run_wave(scene, wave, true)
+        }
+        return
+    }
+    let ours = layers.ours()
+    if layers.pick_viewer(scene, part) { layers.run_wave(scene, 0, false) }
+    layers.pick(scene, part, if layers.ours() == ours { deal } else { Deal { jumps: true, ..deal } })
+    // While the hour stands a picture never waits for other threads: whoever else uses the computer would decide how long.
+    for wave in 0..WAVES { layers.run_wave(scene, wave, !is_same_hour) }
+}
+
+/// Builds those of a wave that go, on other threads too if there are several.
+priv fn Layers.run_wave(mut layers: Layers, scene: Scene, wave: u64, shares: bool) needs { Building } {
+    let due: u64 = 0
+    for slot in layers.waves[wave] { if slot.goes { due += 1 } }
+    if due == 0 { return }
+    let now = std.mem.replace(mut layers.waves[wave], [])
+    let earlier: view Layers = layers
+    if due > 1 && shares {
+        let own = sys.process.standing()
+        std.tasks.par_for_chunks_mut(mut now, 1) { _, mut one => own.lend({ => one[0].go(scene, earlier) { given, mut out => try build_layer(given, given.layer, mut out) } }) }
+    } else { for at in 0..now.len() { now[at].go(scene, earlier) { given, mut out => try build_layer(given, given.layer, mut out) } } }
+    layers.waves[wave] = now
+}
+
+/// How the layers of an hour are dealt out over the pictures of a camera that may move.
+@derive(Copy)
+pub struct Deal {
+    /// So many nanoseconds a picture builds, by what each layer took last. The one that has been due longest is built in any case, unless this is 0.
+    pub share: u64 = SHARE
+    /// The hour does not follow the one that was seen, or somebody drags the time: nothing of that one may be shown.
+    pub jumps: bool = false
+    /// Rows have other numbers than in the picture before. The interface joins the results of its layers with rows of the hour.
+    pub turns_page: bool = false
+    /// The layer that is built behind this (`build_one`): what it needs goes with this picture.
+    pub ahead_of: Option<Layer> = .None
+}
+
+/// A fifth of what 95 of 100 pictures may take: drawing them takes half of it, and handing on what is new some more.
+pub const SHARE: u64 = 800_000
+
+/// For so many pictures a layer may show an earlier hour than the rest: a fifth of a second.
+priv const LATEST: u32 = 12
+
+/// Layers whose results are shown as one: the interface joins them, and trains run on the railways. Either all of them are of one hour or none is.
+fn Layer.batch(layer: Layer) -> u64 {
+    match layer {
+        .Naval | .ModeFills => Layer.Political.index()
+        .Trains => Layer.Rails.index()
+        .Countries | .Relations | .Engagements | .Pins | .GunCounters | .LandMarkers | .NavalMarkers | .BaseCounters | .AirMissionCounters | .NavalForces | .Installations | .NavalMissions | .NavalResults | .Geography => Layer.Counters.index()
+        _ => layer.index()
+    }
+}
+
+/// Who looks at the map, as far as somebody has found out.
+priv fn Layers.ours(layers: Layers) -> Option<u32> { if layers.out(.Viewer) is .Some(out) && !out.viewer.is_empty() { .Some(out.viewer[0].ours) } else { .None } }
+
+/// The viewer goes before all others, and with every hour: whoever else looks at the map sees nothing of what the one before saw.
+priv fn Layers.pick_viewer(mut layers: Layers, scene: Scene, part: Part) -> bool {
+    if part == .Beside { return false }
+    let now = std.mem.replace(mut layers.waves[0], [])
+    let is_due = false
+    for at in 0..now.len() {
+        if now[at].layer != .Viewer || now[at].refused || now[at].waits || now[at].lacks { continue }
+        is_due = now[at].is_due(scene, layers)
+        now[at].goes = is_due
+        if !is_due { now[at].late = 0 }
+    }
+    layers.waves[0] = now
+    is_due
+}
+
+/// Picks the layers that go with this picture, and counts for the others how late they are. An hour's texts and strikes are told once, so they go with it.
+fn Layers.pick(mut layers: Layers, scene: Scene, part: Part, deal: Deal) {
+    let ships_limit = layers.ships_limit_for(scene.world.ships_limit())
+    // A layer that is already shown wakes a newly added dependency whose columns are ready so the first picture below its limit draws it whole.
+    let wave_up = WAVES
+    while wave_up > 0 {
+        wave_up -= 1
+        let wake: Vec<Layer> = []
+        for slot in layers.waves[wave_up] {
+            if slot.refused || slot.waits || (part != .Every && (part == .Front) != slot.layer.is_front()) { continue }
+            for needed in slot.after_in(scene.camera, ships_limit) {
+                if needed is .Some(one) && layers.slot(one) is .Some(before) && before.waits && !before.refused && !before.lacks && (part == .Every || (part == .Front) == one.is_front()) {
+                    wake.push(one)
+                }
+            }
+        }
+        for one in wake {
+            for slot in mut layers.waves[one.wave()] { if slot.layer == one { slot.waits = false } }
+        }
+    }
+    let due: [bool; 41] = [false; 41]
+    let blocked: [bool; 41] = [false; 41]
+    let waiting: [bool; 41] = [false; 41]
+    let deferred: [bool; 41] = [false; 41]
+    let goes: [bool; 41] = [false; 41]
+    for wave in 0..WAVES {
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() {
+            if now[at].refused || (part != .Every && (part == .Front) != now[at].layer.is_front()) { continue }
+            let place = now[at].layer.index()
+            if now[at].waits {
+                waiting[place] = true
+                continue
+            }
+            let after = now[at].after_in(scene.camera, ships_limit)
+            // Who needs one that is built anew is built behind it, whatever its own key says before that.
+            let is_behind = false
+            for needed in after { if needed is .Some(one) && due[one.index()] { is_behind = true } }
+            due[place] = is_behind || now[at].is_due(scene, layers)
+            if !due[place] {
+                now[at].late = 0
+                continue
+            }
+            blocked[place] = now[at].lacks
+            for needed in after {
+                if needed is .Some(one) {
+                    if blocked[one.index()] { blocked[place] = true }
+                    if waiting[one.index()] { deferred[place] = true }
+                }
+            }
+            // An hour is only gone to when the memory has all of it that will ever come there. What only the file tells is missed until everything is read, and what the layer made of another
+            // hour is no answer. Those that are shown with it go without it.
+            if blocked[place] && now[at].stands != .Some(scene.hour.shown()) {
+                now[at].let_go()
+                now[at].late = now[at].late.saturating_add(1)
+                due[place] = false
+            }
+        }
+        layers.waves[wave] = now
+    }
+    // A batch goes as a whole.
+    let is_passed: [bool; 41] = [false; 41]
+    for at in 0..LAYER_COUNT { if (blocked[at] || deferred[at]) && due[at] { is_passed[Layer.of(at).batch()] = true } }
+    // A counter tells how many stand in a place, and the figures beside it show who came and went in this very hour. So the counters go with the picture as soon as somebody in view moved, or with the next one where
+    // they take more than its share: a late war seen from high up. For whoever moves elsewhere they wait their turn.
+    let counters = Layer.Counters.index()
+    let (theirs, are_late): (u64, bool) = (layers.took_by(counters, due), if layers.slot(.Counters) is .Some(slot) { slot.late != 0 } else { false })
+    let has_moved = due[counters] && !is_passed[counters] && !deal.jumps && (theirs <= deal.share || are_late) && layers.have_counters_moved(scene)
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        if !due[at] || is_passed[layer.batch()] { continue }
+        let (is_new, is_crossing_near) = if layers.slot(layer) is .Some(slot) {
+            (slot.stands is .None, layer == .Ships && slot.holds.side is .Some((limit, false)) && scene.camera.height < limit)
+        } else { (false, false) }
+        if deal.jumps || is_new || is_crossing_near || layer is .MapText | .Strikes || ((deal.turns_page || has_moved) && layer.batch() == counters) {
+            mark(layers, scene.camera, ships_limit, layer, due, mut goes)
+        }
+    }
+    if deal.ahead_of is .Some(next) {
+        for needed in layers.after_of(next, scene.camera, ships_limit) { if needed is .Some(one) && !is_passed[one.batch()] { mark(layers, scene.camera, ships_limit, one, due, mut goes) } }
+        if !is_passed[next.batch()] { mark_batch(layers, scene.camera, ships_limit, next.batch(), due, mut goes) }
+    }
+    // What goes for them is taken off the share of the others, of whom one goes in any case.
+    let spent: u64 = if has_moved { theirs } else { 0 }
+    let is_first = true
+    while deal.share != 0 {
+        let best: Option<(u32, u64)> = .None
+        let soonest: u32 = 0
+        for at in 0..LAYER_COUNT {
+            let batch = Layer.of(at).batch()
+            if !due[at] || goes[at] || is_passed[batch] { continue }
+            let (late, is_coming) = if layers.slot(Layer.of(at)) is .Some(slot) { (slot.late, slot.is_coming()) } else { (0u32, false) }
+            // One that is laid in pieces shows nothing before the last of them, and at the back of the row that would take seconds while the time plays: it goes in every other picture, unless another one is half as far behind as any may be.
+            let turn = if is_coming && late > 0 { late + LATEST / 2 } else { late }
+            if best is .None || turn > soonest {
+                best = .Some((late, batch))
+                soonest = turn
+            }
+        }
+        let .Some((late, batch)) = best else { break }
+        // Near the ground of a country at sea more is due with each hour than one share a picture builds: before a layer is too far behind the picture builds twice as much.
+        let share = if late + 2 >= LATEST { deal.share * 2 } else { deal.share }
+        is_passed[batch] = true
+        let with: [bool; 41] = goes
+        mark_batch(layers, scene.camera, ships_limit, batch, due, mut with)
+        let more: u64 = 0
+        for at in 0..LAYER_COUNT { if with[at] && !goes[at] && layers.slot(Layer.of(at)) is .Some(slot) { more += slot.took } }
+        if !is_first && spent + more > share { continue }
+        goes = with
+        spent += more
+        is_first = false
+    }
+    for wave in 0..WAVES {
+        for slot in mut layers.waves[wave] {
+            let place = slot.layer.index()
+            slot.goes = goes[place]
+            if !due[place] || goes[place] { continue }
+            slot.late = slot.late.saturating_add(1)
+            // What it has is of an hour that this one does not follow: then it shows nothing.
+            if deal.jumps { slot.let_go() }
+        }
+    }
+}
+
+/// What the layers of a batch took last, those of them that are due.
+priv fn Layers.took_by(layers: Layers, batch: u64, due: [bool; 41]) -> u64 {
+    let took: u64 = 0
+    for at in 0..LAYER_COUNT { if due[at] && Layer.of(at).batch() == batch && layers.slot(Layer.of(at)) is .Some(slot) { took += slot.took } }
+    took
+}
+
+/// Whether a division came to a place in view or left one since the counters were made.
+priv fn Layers.have_counters_moved(layers: Layers, scene: Scene) -> bool {
+    let .Some(slot) = layers.slot(.Counters) else { return false }
+    if slot.out.counters.is_empty() || slot.stands is .None { return false }
+    let basis = scene.world.basis()
+    slot.out.counters[0].members_changed(scene.hour, { province => scene.ground.shows(basis, province) })
+}
+
+/// Adds a layer that is due, and what it needs of those that are.
+priv fn mark(layers: Layers, camera: Heights, ships_limit: Option<f32>, layer: Layer, due: [bool; 41], mut goes: [bool; 41]) {
+    if !due[layer.index()] || goes[layer.index()] { return }
+    goes[layer.index()] = true
+    for needed in layers.after_of(layer, camera, ships_limit) { if needed is .Some(one) { mark(layers, camera, ships_limit, one, due, mut goes) } }
+}
+priv fn mark_batch(layers: Layers, camera: Heights, ships_limit: Option<f32>, batch: u64, due: [bool; 41], mut goes: [bool; 41]) {
+    for at in 0..LAYER_COUNT { if Layer.of(at).batch() == batch { mark(layers, camera, ships_limit, Layer.of(at), due, mut goes) } }
+}
+
+/// The same for checks, with layers of their own: `build` is asked for each one that is due, one after the other.
+pub fn Layers.build_with(mut layers: Layers, scene: Scene, part: Part, build: |LayerGiven| -> Result<(), map.hour.Withheld> from {}) { layers.build_dealt(scene, part, Deal {}, build) }
+fn Layers.build_dealt(mut layers: Layers, scene: Scene, part: Part, deal: Deal, build: |LayerGiven| -> Result<(), map.hour.Withheld> from {}) {
+    layers.note_camera(scene)
+    layers.look_at(scene)
+    if scene.later {
+        let _ = layers.pick_viewer(scene, part)
+        layers.go_through(scene, 0, build)
+        layers.pick(scene, part, deal)
+    }
+    for wave in 0..WAVES {
+        if !scene.later {
+            let now = std.mem.replace(mut layers.waves[wave], [])
+            for at in 0..now.len() { now[at].goes = now[at].is_wanted(scene, layers, part) }
+            layers.waves[wave] = now
+        }
+        layers.go_through(scene, wave, build)
+    }
+}
+priv fn Layers.go_through(mut layers: Layers, scene: Scene, wave: u64, build: |LayerGiven| -> Result<(), map.hour.Withheld> from {}) {
+    let now = std.mem.replace(mut layers.waves[wave], [])
+    for at in 0..now.len() { now[at].go(scene, layers) { given, mut _out => build(given) } }
+    layers.waves[wave] = now
+}
+
+/// Whether the layer has to be built in a picture that is whole.
+priv fn LayerSlot.is_wanted(mut slot: LayerSlot, scene: Scene, earlier: Layers, part: Part) -> bool {
+    if part != .Every && (part == .Front) != slot.layer.is_front() { return false }
+    slot.waits = false
+    slot.late = 0
+    if slot.refused { return false }
+    let ships_limit = earlier.ships_limit_for(scene.world.ships_limit())
+    for needed in slot.after_in(scene.camera, ships_limit) { if needed is .Some(one) && earlier.slot(one) is .Some(before) && before.lacks { slot.lacks = true } }
+    if slot.lacks {
+        // As in `Layers.pick`.
+        if slot.stands != .Some(scene.hour.shown()) { slot.let_go() }
+        slot.late = 1
+        return false
+    }
+    slot.is_due(scene, earlier)
+}
+
+/// Builds the layer if it goes.
+priv fn LayerSlot.go(mut slot: LayerSlot, scene: Scene, earlier: Layers, build: |LayerGiven, mut LayerOut| -> Result<(), map.hour.Withheld> from {}) {
+    if !slot.goes { return }
+    slot.goes = false
+    let used = Used.nothing()
+    if slot.parts == 0 { slot.parts = scene.world.version() }
+    let begun = std.perf.now_ns()
+    // The compiler takes the columns that the layer named and its result for one thing as soon as a result holds lists.
+    let out = std.mem.replace(mut slot.out, LayerOut.nothing())
+    let made = build(scene.given(slot.layer, slot.chosen, used, earlier, slot.version == 0 || slot.fault is .Some(_), slot.parts), mut out)
+    slot.out = move out
+    slot.done(scene, earlier, used, made, std.perf.now_ns() - begun)
+}
+
+/// Lets go of the results that were made with something else than the scene has. Of another recording or another still map that is every one. When a part of the map has come,
+/// or was given up, those of the layers that read it, and of the options only those count that the layer asked for.
+fn Layers.look_at(mut layers: Layers, scene: Scene) {
+    let (recording, parts) = (scene.hour.recording(), PartsSeen.of(scene.world))
+    let is_same_map = layers.parts.map == parts.map
+    let news = if is_same_map { parts.news(layers.parts) } else { 0 }
+    let others: Option<Choices> = if layers.options is .Some(before) && layers.recording == recording && is_same_map { .Some(scene.options.others(before)) } else { .None }
+    if others == .Some(Choices { bits: 0 }) && news == 0 { return }
+    layers.options = .Some(scene.options.to_owned())
+    layers.recording = recording
+    layers.parts = parts
+    for wave in 0..WAVES {
+        for slot in mut layers.waves[wave] {
+            let is_other = if others is .Some(choices) { slot.holds.choices.meet(choices) } else { true }
+            let has_news = slot.layer.reads_any(news)
+            if has_news || !is_same_map { slot.parts = 0 }
+            if !is_other && !has_news { continue }
+            // More of the still map has come: what is there is right as far as it goes, and stays until it is built anew.
+            if scene.later && (others is .None || !is_other) && slot.version != 0 {
+                slot.key = .None
+                continue
+            }
+            slot.let_go()
+        }
+    }
+    let parked = std.mem.replace(mut layers.parked, [])
+    for slot in parked { layers.newest = std.num.max(layers.newest, slot.version) }
+    for slot in move parked {
+        let has_news = slot.layer.reads_any(news)
+        if has_news || !is_same_map { slot.parts = 0 }
+        layers.parked.push(if has_news || others != .Some(Choices { bits: 0 }) { LayerSlot.begun_anew(move slot, layers.newest) } else { slot })
+    }
+}
+
+/// Whether the result is another one for the scene. When it still holds, that is noted.
+fn LayerSlot.is_due(mut slot: LayerSlot, scene: Scene, earlier: Layers) -> bool {
+    let key = slot.key_for(scene, earlier)
+    if key is .None || key != slot.key { return true }
+    let .Some(moment) = scene.hour.moment() else { return true }
+    if !slot.holds.in_scene(scene, moment.at.hour) { return true }
+    slot.stands = .Some(scene.hour.shown())
+    false
+}
+
+fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used, move made: Result<(), map.hour.Withheld>, took: u64) {
+    // Of a result that nobody was lent any more nobody knows what it was.
+    let is_same = used.is_same() && slot.stands is .Some(_) && slot.version != 0 && slot.fault is .None
+    slot.fault = if move made is .Err(why) { .Some(why) } else { .None }
+    slot.holds.note(used, scene)
+    slot.key = slot.key_for(scene, earlier)
+    slot.stands = .Some(scene.hour.shown())
+    if !is_same || slot.fault is .Some(_) { slot.version = std.num.max(slot.version, slot.behind) + 1 }
+    slot.took = took
+    slot.late = 0
+}
+
+/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last, or when a layer that it needs
+/// has not been looked at for this hour.
+priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Option<LayerKey> {
+    let .Some(change) = scene.hour.last_change(slot.chosen) else { return .None }
+    let versions: u64 = 0
+    let ships_limit = earlier.ships_limit_for(scene.world.ships_limit())
+    for needed in slot.after_in(scene.camera, ships_limit) {
+        if needed is .Some(one) && earlier.slot(one) is .Some(before) {
+            if !before.refused && !before.stands_at(scene.hour) { return .None }
+            versions += before.version
+        }
+    }
+    .Some(LayerKey { change, earlier: versions })
+}
+
+/// The layers that show nothing at this hour, and why.
+pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
+    let refusals: Vec<(Layer, str)> = []
+    for at in 0..LAYER_COUNT {
+        if layers.slot(Layer.of(at)) is .Some(slot) && slot.fault is .Some(why) { refusals.push((slot.layer, why.why.clone())) }
+    }
+    refusals
+}
+
+/// The hour of every result that is shown, for whoever looks how even a picture is.
+pub fn Layers.hours(layers: Layers) -> Vec<(Layer, i32)> {
+    let hours: Vec<(Layer, i32)> = []
+    for wave in layers.waves { for slot in wave { if slot.fault is .None && slot.version != 0 && slot.stands is .Some(.At(moment)) { hours.push((slot.layer, moment.at.hour)) } } }
+    hours
+}
+
+/// How long each layer took when it was built last, on its own thread, the longest first.
+pub fn Layers.times(layers: Layers) -> Vec<(Layer, u64)> {
+    let times: Vec<(Layer, u64)> = []
+    for wave in layers.waves { for slot in wave { times.push((slot.layer, slot.took)) } }
+    times.sort_by { a, b => b.1.cmp(a.1).then(a.0.index().cmp(b.0.index())) }
+    times
+}

@@ -1,0 +1,56 @@
+/// Meters that keep what did not change look like meters that are laid out from nothing.
+namespace widget.meter
+
+priv fn meter_look(p: MeterPlaced) -> u64 {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((p.index, p.top, p.height), mut d)
+    draw.marks.Keyed.feed((p.is_heading, p.is_focused, p.is_hovered, p.folded), mut d)
+    feed_meter_row(p.row, mut d)
+    d.finish()
+}
+priv fn some_meters(turn: u64) -> Given {
+    let rows: Vec<Row> = [heading("s")]
+    for i in 0..9u64 { rows.push(Row { note: .Some(widget.family.named("Since the first of May")), short_note: .Some(widget.family.named("1 May")), ..track("k$i", widget.family.counted(10 + i.to_i64()), widget.family.counted(100)) }) }
+    if turn >= 2 { rows[4].of = .Meter { figure: widget.family.counted(50), max: widget.family.counted(100), ticks: [] } }
+    if turn >= 3 { rows[7].who = Who { name: widget.family.named("Another And Much Longer Name"), art: .Some(value.Art.of("flag-chain/1/p1", "GER")) } }
+    if turn == 4 { let a = rows[2].clone(); rows[2] = rows[3].clone(); rows[3] = a }
+    if turn >= 5 { let _ = try rows.remove(6) }
+    // Another figure that all have to be written like.
+    if turn >= 6 { rows[1].of = .Meter { figure: widget.family.counted(1234567), max: widget.family.counted(9_000_000), ticks: [] } }
+    if turn >= 8 { rows[5] = heading("t") }
+    let own = Given { now: made(rows.clone()), stamp: draw.marks.Stamp { bits: turn } }
+    if turn >= 7 { own.next = .Some(made([row.clone() for row in rows if row.key.text != "k2" || turn == 7])) }
+    if turn >= 9 { own.folds = [value.RowKey.of("t")] }
+    own
+}
+test "meters that keep rows look like some laid out from nothing" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let laid: Option<Layout> = .None
+        for turn in 1..11u64 {
+            let given = some_meters(turn)
+            let list = widget.core.ListState { hover: .Some(meter_key(value.RowKey.of("k${turn % 5}"))) }
+            let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 420.0, 200.0), measure: .None, foot: .None, list, across: 0.0 }
+            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+                let (_, fresh) = lay_meters(given, room, .None, kit.cx())
+                let (_, kept) = lay_meters(given, room, laid, kit.cx())
+                assert fresh.columns == kept.columns && fresh.tops == kept.tops && fresh.rows == kept.rows && fresh.hits == kept.hits && fresh.slots == kept.slots
+                assert [meter_look(p) for p in fresh.visible] == [meter_look(p) for p in kept.visible]
+                laid = .Some(kept)
+            }
+        }
+    }
+}
+/// How often each row was laid out anew, by the number that its part is drawn by.
+test "a row that nothing changed for keeps its number, and gets another when it is laid out anew" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 420.0, 400.0), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+            let (_, first) = lay_meters(some_meters(1), room, .None, kit.cx())
+            let numbers = [p.made for p in first.visible]
+            let (_, second) = lay_meters(some_meters(2), room, .Some(first), kit.cx())
+            for i in 0..second.visible.len() { assert (second.visible[i].made == numbers[i]) == (i != 4) }
+        }
+    }
+}

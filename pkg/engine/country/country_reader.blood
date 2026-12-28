@@ -1,0 +1,184 @@
+/// The game's table of countries, and the way from a country's number to its object.
+namespace engine.country
+
+/// Reads countries by their slot, by their number or by their address, and checks each against the game's own links.
+///
+/// A slot can hold the object of another country, and an unused one that of the reserved country, which stands for
+/// nobody. The links say which slot is a country's own.
+pub struct CountryReader {
+    priv countries: engine.memory.List
+    priv links: engine.memory.List
+    /// Where the method table of a country lies.
+    priv table: u64
+    priv game_state: u64
+    /// This hour's capture has checked every slot already.
+    priv is_known: bool
+    /// The reserved country, if this hour's capture has looked for it: where it lies, and whether it is sound.
+    priv reserved_at: Option<(u64, bool)>
+}
+
+priv const OUTSIDE_LINKS: str = "country link unreadable or outside country table"
+
+pub fn CountryReader.new(game_state: u64) -> CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.Known.countries(game_state) is .Some(lists) { return CountryReader.from_arrays(game_state, lists.arrays)? }
+    let game = object<engine.world.GameState>(game_state)
+    let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
+    let .Some(links) = game.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
+    CountryReader.from_arrays(game_state, [countries, links])?
+}
+
+/// The same with the two lists at hand: the countries, then the links.
+pub fn CountryReader.from_arrays(game_state: u64, parts: [engine.memory.List; 2]) -> CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = parts[0]
+    let links = parts[1]
+    if countries.count < 2 { return refused("country table has no country slots")? }
+    if links.count == 0 { return refused("country links have no sentinel slot")? }
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("module address overflow")? }
+    let is_known = if engine.memory.Known.countries(game_state) is .Some(lists) { lists.slots == countries.count } else { false }
+    let reserved_at: Option<(u64, bool)> = .None
+    if Country.cached_reserved_observation(game_state) is .Some(found) && found.pointer is .Some(pointer) { reserved_at = .Some((pointer, (try found.country()).is_ok())) }
+    CountryReader { countries, links, table, game_state, is_known, reserved_at }
+}
+
+pub fn CountryReader.arrays(reader: CountryReader) -> [engine.memory.List; 2] { [reader.countries, reader.links] }
+pub fn CountryReader.count(reader: CountryReader) -> u32 { reader.countries.count }
+
+pub fn CountryReader.reserved(reader: CountryReader) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { reader.reserved_observation().country()? }
+pub fn CountryReader.reserved_observation(reader: CountryReader) -> engine.memory.ReservedCountry needs { engine.memory.Game } {
+    Country.cached_reserved_observation(reader.game_state) ?? Country.observe_reserved_from_array(reader.countries)
+}
+/// Whether this is the reserved country's object. Fails when it is and that country is not sound.
+priv fn CountryReader.is_known_reserved(reader: CountryReader, pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some((reserved, is_sound)) = reader.reserved_at else { return false }
+    if pointer != reserved { return false }
+    if !is_sound { let _ = reader.reserved()? }
+    true
+}
+
+/// The country that the capture has checked, if the slot is its own.
+pub fn CountryReader.known(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } {
+    let country = reader.listed(slot)?
+    if country.canonical_slot == slot { .Some(country) } else { .None }
+}
+priv fn CountryReader.listed(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } {
+    if reader.is_known && slot < reader.countries.count { engine.memory.Known.country_in(slot) } else { .None }
+}
+
+/// The country whose own slot this is. `.None` for an empty slot, for one that holds another country's object and for
+/// the reserved country.
+pub fn CountryReader.at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(country) = reader.read_physical_at(slot)? else { return .None }
+    if country.canonical_slot == slot { .Some(country) } else { .None }
+}
+
+/// The country that a number refers to.
+pub fn CountryReader.resolve(reader: CountryReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = reader.canonical(raw)?
+    let .Some(country) = reader.read_at(slot)? else { return refused("country link resolves to null country")? }
+    if country.canonical_slot != slot { return refused("country link does not resolve to its canonical object")? }
+    country
+}
+
+/// The country with this number, if its object lies at `pointer`.
+pub fn CountryReader.verify_canonical_pointer(reader: CountryReader, pointer: u64, id: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } {
+    let slot: u32 = 0
+    if id != 0 { slot = (try reader.canonical(id)).ok()? }
+    if (try reader.pointer_at(slot)).ok()? != pointer { return .None }
+    .Some(engine.memory.Country { pointer, canonical_slot: slot, id })
+}
+
+pub fn CountryReader.of_pointer(reader: CountryReader, pointer: u64) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused("country pointer is null")? }
+    let country = reader.resolve(object<Country>(pointer).expect(Country.ID, "country id unreadable")?)?
+    if country.pointer != pointer { return refused("country pointer differs from its canonical object")? }
+    country
+}
+
+pub fn CountryReader.pointer_at(reader: CountryReader, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "country pointer unreadable or outside country table"
+    let .Some(address) = reader.countries.element(slot, 8) else { return refused(unreadable)? }
+    let .Some(pointer) = engine.memory.read<u64>(address) else { return refused(unreadable)? }
+    pointer
+}
+
+/// The slot that the game's links give a number. `.None` for a number that no country has.
+pub fn CountryReader.link(reader: CountryReader, raw: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return refused("country id is zero")? }
+    let .Some(address) = reader.links.element(raw, 4) else { return refused(OUTSIDE_LINKS)? }
+    let slot: u32 = 0
+    if reader.listed(raw) is .Some(country) { slot = country.canonical_slot }
+    else {
+        let .Some(stored) = engine.memory.read<u32>(address) else { return refused(OUTSIDE_LINKS)? }
+        slot = stored
+    }
+    if slot == 0 { return .None }
+    if slot >= reader.countries.count { return refused(OUTSIDE_LINKS)? }
+    .Some(slot)
+}
+pub fn CountryReader.canonical(reader: CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(slot) = reader.link(raw)? else { return refused(OUTSIDE_LINKS)? }
+    slot
+}
+/// The slot that a number leads to, or the reserved country's for one that means nobody.
+pub fn CountryReader.slot_or_reserved(reader: CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { 0 } else { reader.link(raw)? ?? 0 } }
+/// Whether two numbers mean the same country.
+pub fn CountryReader.is_same(reader: CountryReader, a: u32, b: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    a == b || (a != 0 && b != 0 && reader.canonical(a)? == reader.canonical(b)?)
+}
+
+/// The country whose object a slot holds, also when the slot belongs to another one.
+pub fn CountryReader.read_at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } { reader.read_slot(slot, false)? }
+/// The same, but the reserved country is nobody.
+pub fn CountryReader.read_physical_at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } { reader.read_slot(slot, true)? }
+
+priv fn CountryReader.read_slot(reader: CountryReader, slot: u32, skips_reserved: bool) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if slot == 0 { return refused("country id is zero")? }
+    if reader.is_known && slot < reader.countries.count { return engine.memory.Known.country_in(slot) }
+    let pointer = reader.pointer_at(slot)?
+    if pointer == 0 || (skips_reserved && reader.is_known_reserved(pointer)?) { return .None }
+    let id = Country.identity(pointer, reader.table)?
+    if skips_reserved && id == 0 && reader.reserved_observation().is_at(pointer)? { return .None }
+    let own = reader.canonical(id)?
+    if reader.canonical(slot)? != own { return refused("country slot and object resolve to different countries")? }
+    if reader.canonical(own)? != own { return refused("country link does not resolve to its canonical object")? }
+    if reader.pointer_at(own)? != pointer { return refused("canonical country slot points to a different object")? }
+    .Some(engine.memory.Country { pointer, canonical_slot: own, id })
+}
+
+/// The number of the country at `pointer`. `vtable` is where the method table of a country lies.
+pub fn Country.identity(pointer: u64, vtable: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(pointer) != .Some(vtable) { return refused("country vtable mismatch")? }
+    object<Country>(pointer).expect(Country.ID, "country id unreadable")?
+}
+
+/// Whether the country is where it was found. `table` is where the method table of a country lies.
+priv fn is_still(country: engine.memory.Country, table: u64) -> bool needs { engine.memory.Game } {
+    engine.memory.read<u64>(country.pointer) == .Some(table) && object<Country>(country.pointer).read(Country.ID) == .Some(country.id)
+}
+
+/// The reserved country, if this hour's capture has looked for it.
+pub fn Country.cached_reserved_observation(game_state: u64) -> Option<engine.memory.ReservedCountry> needs { engine.memory.Game } { engine.memory.Known.reserved_country(game_state) }
+
+pub fn Country.read_reserved_observation(game_state: u64) -> engine.memory.ReservedCountry needs { engine.memory.Game } {
+    if Country.cached_reserved_observation(game_state) is .Some(found) { return found }
+    let game = object<engine.world.GameState>(game_state)
+    let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else {
+        return engine.memory.ReservedCountry.of(.Err(engine.memory.Refused { why: "reserved country table unreadable or invalid" }))
+    }
+    Country.observe_reserved_from_array(countries)
+}
+pub fn Country.reserved_from_array(countries: engine.memory.List) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { Country.observe_reserved_from_array(countries).country()? }
+
+/// Looks for the reserved country in slot 0 of the game's table.
+pub fn Country.observe_reserved_from_array(countries: engine.memory.List) -> engine.memory.ReservedCountry needs { engine.memory.Game } {
+    let pointer: Option<u64> = if countries.element(0, 8) is .Some(address) { engine.memory.read(address) } else { .None }
+    engine.memory.ReservedCountry.new(pointer, try reserved_at(pointer))
+}
+priv fn reserved_at(pointer: Option<u64>) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = pointer else { return refused("reserved country slot absent or unreadable")? }
+    if address == 0 { return refused("reserved country slot is null")? }
+    let country = object<Country>(address)
+    expect_table(country, Country.VTABLE_RVA, "reserved country module address overflow", "reserved country object identity mismatch")?
+    if country.read(Country.ID) != .Some(0) { return refused("reserved country id is not zero")? }
+    engine.memory.Country { pointer: address, canonical_slot: 0, id: 0 }
+}

@@ -1,0 +1,202 @@
+namespace exe.linux
+
+priv const AT: u32 = 0x1000
+priv const ROOT: u32 = 0x5010
+priv const SIGNAL: u32 = 0x5020
+priv const TABLES: (u32, u32) = (0x4110, 0x4150)
+
+/// A program with one function made of these instructions.
+priv fn made_function(steps: [Vec<u8>]) -> exe.program.Program fails { exe.Invalid } {
+    let code = exe.synthetic_program.Code.new(AT)
+    for step in steps { code.raw(step) }
+    code.ret()
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(code)
+    let file = image.read()?
+    file.program
+}
+priv fn done_by(steps: [Vec<u8>]) -> Deeds fails { exe.Invalid } { deeds_of(made_function(steps)?, AT, known(.State, 0), .Some(ROOT)) }
+/// An hourly update saves the state on the stack, sets busy, writes the hour and clears busy.
+priv fn an_update() -> Vec<Vec<u8>> {
+    [
+        [0x55], [0x48, 0x89, 0xe5], [0x53], [0x48, 0x83, 0xec, 0x18]
+        [0x48, 0x89, 0x7d, 0xe8]
+        [0xc6, 0x87, 0xb8, 4, 0, 0, 1]
+        [0x8b, 0x87, 0x60, 4, 0, 0]
+        [0x83, 0xc0, 1]
+        [0x89, 0x87, 0x60, 4, 0, 0]
+        [0x48, 0x8b, 0x5d, 0xe8]
+        [0xc6, 0x83, 0xb8, 4, 0, 0, 0]
+    ]
+}
+
+test "the hour is counted wherever an update puts an instruction more" {
+    assert counts_hour(done_by(an_update())?)
+    // A call of something else, `call [rax]`, after which only the stack and the saved registers still hold the state.
+    for at in [1u64, 2, 3, 4, 9, 10] {
+        let steps = an_update()
+        steps.insert(at, [0xff, 0x10])?
+        assert counts_hour(done_by(steps)?) == (at >= 9)
+    }
+    for at in 0..an_update().len() {
+        let steps = an_update()
+        // `mov rcx, rdx`
+        steps.insert(at, [0x48, 0x89, 0xd1])?
+        assert counts_hour(done_by(steps)?)
+    }
+    let steps = an_update()
+    steps[3] = [0x48, 0x81, 0xec, 0x18, 1, 0, 0]
+    assert counts_hour(done_by(steps)?)
+}
+test "an update that leaves out a part of the count is refused" {
+    for at in [4u64, 5, 6, 7, 8, 9, 10] {
+        let steps = an_update()
+        let _ = steps.remove(at)?
+        assert !counts_hour(done_by(steps)?)
+    }
+    // Two hours at once; the hour of another object; the word on the stack is written over.
+    for (at, instead) in [(7u64, [0x83u8, 0xc0, 2].to_vec()), (8, [0x89u8, 0x86, 0x60, 4, 0, 0].to_vec()), (9, [0xc7u8, 0x45, 0xec, 0, 0, 0, 0, 0x48, 0x8b, 0x5d, 0xe8].to_vec())] {
+        let steps = an_update()
+        steps[at] = instead.clone()
+        assert !counts_hour(done_by(steps)?)
+    }
+}
+test "where two ways meet only what holds on both is known" {
+    // `je` over an instruction in front of the last store: `mov rbx, rsi` loses the state on one of the two ways, `mov rbx, rbx` on none.
+    for (instead, holds) in [([0x48u8, 0x89, 0xf3], false), ([0x48, 0x89, 0xdb], true)] {
+        let steps = an_update()
+        steps.insert(10, [0x74, 3])?
+        steps.insert(11, instead.to_vec())?
+        assert counts_hour(done_by(steps)?) == holds
+    }
+    // `je` back to the last store: with `mov rbx, rsi` in front of it the store reaches another object the second time.
+    let again = an_update()
+    again.push([0x74, 0xf7])
+    assert counts_hour(done_by(again)?)
+    let other = an_update()
+    other.push([0x48, 0x89, 0xf3])
+    other.push([0x74, 0xf4])
+    assert !counts_hour(done_by(other)?)
+}
+
+test "a way that ends with the mark still set, counts twice or can't be followed is refused" {
+    let past_the_end: Vec<u8> = [0x74, 7]   // `je` over the last store
+    let again: Vec<u8> = [0x89, 0x87, 0x60, 4, 0, 0]   // the hour is written once more
+    let counted_again: Vec<u8> = [0x8b, 0x87, 0x60, 4, 0, 0, 0x83, 0xc0, 1, 0x89, 0x87, 0x60, 4, 0, 0]
+    let back: Vec<u8> = [0x74, 0xef]   // `je` back to where the hour is read
+    let wide_over_hour: Vec<u8> = [0x48, 0x89, 0x8f, 0x5c, 4, 0, 0]
+    let wide_over_busy: Vec<u8> = [0x48, 0x89, 0x8f, 0xb4, 4, 0, 0]
+    let by_table: Vec<u8> = [0xff, 0xe0]   // `jmp rax`
+    for (at, step) in [(10u64, past_the_end), (9, again), (9, counted_again), (9, back), (9, wide_over_hour), (11, wide_over_busy.clone()), (2, by_table)] {
+        let steps = an_update()
+        steps.insert(at, step.clone())?
+        assert !counts_hour(done_by(steps)?)
+    }
+    // Something unknown over the mark, which the last store takes away; a way that ends before anything was marked; and one that leaves for another function when all is done.
+    for (at, step) in [(9u64, wide_over_busy), (5, [0x74u8, 1, 0xc3].to_vec()), (11, [0xe9u8, 0, 1, 0, 0].to_vec())] {
+        let steps = an_update()
+        steps.insert(at, step.clone())?
+        assert counts_hour(done_by(steps)?)
+    }
+    // A wider store of zeros clears the mark before the exact store.
+    let steps = an_update()
+    steps.insert(9, [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x87, 0xb0, 4, 0, 0])?
+    assert counts_hour(done_by(steps)?)
+}
+
+/// `lea rax, [table]`, `mov [rdi+at], rax`.
+priv fn sets_table(mut code: exe.synthetic_program.Code, table: u32, at: u8) {
+    code.rip([0x48, 0x8d, 0x05], table)
+    code.raw([0x48, 0x89, 0x47, at])
+}
+/// What the constructor of the game's state has to do, each piece by itself: no date, not busy, and a name that is empty.
+priv fn a_construction() -> Vec<Vec<u8>> {
+    [
+        [0xc7, 0x87, 0x60, 4, 0, 0, 0xf8, 0x77, 0x9c, 2]
+        [0xc6, 0x87, 0xb8, 4, 0, 0, 0]
+        [0x48, 0x8d, 0x87, 0x28, 7, 0, 0]
+        [0x48, 0x89, 0x87, 0x18, 7, 0, 0]
+        [0x48, 0xc7, 0x87, 0x20, 7, 0, 0, 0, 0, 0, 0]
+        [0xc6, 0x87, 0x28, 7, 0, 0, 0]
+    ]
+}
+priv fn constructor_file(steps: [Vec<u8>], tables: (u32, u32), twice: bool) -> exe.elf.File fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    let places: Vec<u32> = [AT]
+    if twice { places.push(AT + 0x100) }
+    for at in places {
+        let code = exe.synthetic_program.Code.new(at)
+        sets_table(mut code, tables.0, 0)
+        sets_table(mut code, tables.1, 8)
+        for step in steps { code.raw(step) }
+        code.ret()
+        image.function(code)
+    }
+    image.class(0x4020, 0x2010, "10CGameState")
+    image.table(TABLES.0, 0x4020, 0, [AT])
+    image.table(TABLES.1, 0x4020, 8, [AT])
+    image.read()?
+}
+test "the state's constructor is the one function that makes a clock and loads the class's tables" {
+    assert constructor_place(constructor_file(a_construction(), TABLES, false)?) is .Ok(place) && place.start == AT
+    assert constructor_place(constructor_file(a_construction(), TABLES, true)?) == .Err(.Ambiguous)
+    assert constructor_place(constructor_file(a_construction(), (TABLES.1, TABLES.0), false)?) == .Err(.Changed)
+    for at in 0..a_construction().len() {
+        let steps = a_construction()
+        let _ = steps.remove(at)?
+        assert constructor_place(constructor_file(steps, TABLES, false)?) == .Err(.Changed)
+        steps = a_construction()
+        steps.insert(at, [0xb9, 5, 0, 0, 0])?
+        assert constructor_place(constructor_file(steps, TABLES, false)?) is .Ok(_)
+    }
+    // A wider store clears the mark.
+    let steps = a_construction()
+    steps[4] = [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x87, 0x20, 7, 0, 0]
+    let _ = steps.remove(5)?
+    assert constructor_place(constructor_file(steps, TABLES, false)?) is .Ok(_)
+}
+test "a member proves itself although another one is gone" {
+    // Clear two lists with a vector and a word each, then set the seed.
+    let zeros: Vec<u8> = [0x0f, 0x57, 0xc0]
+    let states: Vec<u8> = [0x0f, 0x11, 0x87, 0xc8, 2, 0, 0, 0x48, 0x89, 0x87, 0xd8, 2, 0, 0]
+    let countries: Vec<u8> = [0x0f, 0x11, 0x87, 0x10, 3, 0, 0, 0x48, 0x89, 0x87, 0x20, 3, 0, 0]
+    let seed: Vec<u8> = [0xc7, 0x87, 0x10, 7, 0, 0, 9, 0, 0, 0]
+    for left_out in 0u64..4 {
+        let code = exe.synthetic_program.Code.new(AT)
+        code.rip([0x48, 0x8d, 0x05], 0x4110)
+        code.raw(zeros)
+        if left_out != 1 { code.raw(states) }
+        if left_out != 2 { code.raw(countries) }
+        if left_out != 3 { code.raw(seed) }
+        code.ret()
+        let image = exe.synthetic_elf.Synthetic.new()
+        image.function(code)
+        let proofs = empty_proofs()
+        clock_members(image.read()?.program, Found { at: AT, start: AT, end: code.here() }, mut proofs)
+        assert proofs.methods.contains(0x20dc219) == (left_out != 1) && proofs.methods.contains(0x20dc246) == (left_out != 2)
+        assert proofs.methods.contains(0x20dc5a9) == (left_out != 3) && !proofs.methods.contains(0x20dc264)
+    }
+}
+test "a session's beginning is noted in the row that also gets the time played" {
+    for (member, noted, twice) in [(0x88u8, SIGNAL, false), (0x80, SIGNAL, false), (0x88, SIGNAL + 8, false), (0x88, SIGNAL, true)] {
+        let code = exe.synthetic_program.Code.new(AT)
+        // Call with the signal, then copy the time played into its row.
+        let rows: Vec<u32> = [noted]
+        if twice { rows.push(noted + 0x20) }
+        for row in rows {
+            code.rip([0x48, 0x8d, 0x3d], row)
+            code.call(AT + 0x200)
+        }
+        code.rip([0x48, 0x8b, 0x05], ROOT)
+        code.raw([0x48, 0x8b, 0x88, member, 4, 0, 0])
+        code.rip([0x48, 0x89, 0x0d], SIGNAL + 16)
+        if twice { code.rip([0x48, 0x89, 0x0d], SIGNAL + 48) }
+        code.ret()
+        let image = exe.synthetic_elf.Synthetic.new()
+        image.function(code)
+        let program = image.read()?.program
+        let is_found = member == 0x88 && noted == SIGNAL && !twice
+        assert load_signal(deeds_of(program, AT, UNKNOWN, .Some(ROOT))) == (if is_found { .Some(SIGNAL) } else { .None })
+        assert load_signal(deeds_of(program, AT, UNKNOWN, .None)).is_none()
+    }
+}

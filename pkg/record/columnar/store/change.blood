@@ -1,0 +1,249 @@
+/// Changes to one table of the store. Each is refused where the table can't take it, and noted for whoever works with what
+/// the hour changed.
+namespace record.columnar.store
+
+priv fn Held.check_state(held: Held, table: u64, what: str) fails { record.Invalid } {
+    if held.shape.is_log { fail record.Invalid { why: "Table $table is a log: its rows are appended and forgotten, never $what" } }
+    if held.rows.is_frozen() { fail record.Invalid { why: "Table $table is $what while it is packed" } }
+}
+
+/// Adds a row and returns its slot. Its cells are written one by one, and those that are not count as unrecorded.
+pub fn Store.insert(mut store: Store, table: u64, key: uint.U128) -> u32 fails { record.Invalid } {
+    let whole = store.whole
+    store.mark(table)
+    let slot = store.tables[table].rows.lowest_free()
+    store.tables[table].insert(table, slot, key, false, whole)?
+    slot.to_u32()
+}
+
+/// Adds a row in a slot of its own whose cells all come with it.
+pub fn Store.insert_at(mut store: Store, table: u64, slot: u32, key: uint.U128) fails { record.Invalid } {
+    let whole = store.whole
+    store.mark(table)
+    store.tables[table].insert(table, slot.to_u64(), key, true, whole)?
+}
+
+priv fn Held.insert(mut held: Held, table: u64, slot: u64, key: uint.U128, complete: bool, whole: bool) fails { record.Invalid } {
+    held.check_state(table, "inserted")?
+    if slot >= record.columnar.table.SLOTS { fail record.Invalid { why: "Table $table: more than 4,294,967,295 rows, the format's slot width" } }
+    held.rows.insert(slot, key)?
+    if whole {
+        if !complete { for column in 0..held.shape.kinds.len() { held.rows.set(slot, column, .Unrecorded)? } }
+        return
+    }
+    held.born.set(slot)
+    if complete { held.complete.set(slot) }
+    held.changes.inserted.push(slot.to_u32())
+}
+
+pub fn Store.delete(mut store: Store, table: u64, slot: u32) fails { record.Invalid } {
+    let whole = store.whole
+    store.mark(table)
+    store.tables[table].delete(table, slot, whole)?
+}
+
+priv fn Held.delete(mut held: Held, table: u64, slot: u32, whole: bool) fails { record.Invalid } {
+    held.check_state(table, "deleted")?
+    let at = slot.to_u64()
+    if whole {
+        let _ = held.rows.delete(at)?
+        held.said_unrecorded.retain { cell => cell.slot != slot }
+        return
+    }
+    if (held.keeps_previous || held.keeps_dropped) && held.rows.holds(at) {
+        held.changes.dropped.push(held.rows.key(at))
+        for column in 0..held.shape.kinds.len() { held.changes.dropped_cells.push(held.rows.value(at, column)) }
+    }
+    let key = held.rows.delete(at)?
+    held.changes.deleted.push(Gone { slot, key })
+}
+
+/// Checks a cell that is about to be written, and notes the change.
+@inline
+priv fn Held.note(mut held: Held, table: u64, slot: u32, column: u64, whole: bool) fails { record.Invalid } {
+    held.check_state(table, "written")?
+    if column >= held.shape.kinds.len() { fail record.Invalid { why: "No column $column" } }
+    held.rows.check_holds(slot.to_u64())?
+    if whole { return }
+    if held.born.get(slot.to_u64()) {
+        if !held.complete.get(slot.to_u64()) { held.changes.said.push(CellAt { slot, column: column.to_u32() }) }
+        return
+    }
+    if held.keeps_previous {
+        held.changes.previous.push(CellAt { slot, column: column.to_u32() })
+        held.changes.previous_cells.push(held.rows.value(slot.to_u64(), column))
+    }
+    held.changes.write(slot, column)
+}
+
+/// Writes a cell, also when it holds the value already.
+@inline
+pub fn Store.write(mut store: Store, table: u64, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } {
+    let whole = store.whole
+    store.mark(table)
+    if value is .Text(id) { store.check_text(id)? }
+    store.tables[table].note(table, slot, column, whole)?
+    if whole && value is .Unrecorded { store.tables[table].said_unrecorded.push(CellAt { slot, column: column.to_u32() }) }
+    store.tables[table].rows.set(slot.to_u64(), column, value)?
+}
+
+/// Counts a cell as written though its value stays.
+pub fn Store.write_again(mut store: Store, table: u64, slot: u32, column: u64) fails { record.Invalid } {
+    let whole = store.whole
+    store.mark(table)
+    store.tables[table].note(table, slot, column, whole)?
+}
+
+/// Names a row that did not change.
+pub fn Store.touch(mut store: Store, table: u64, slot: u32) fails { record.Invalid } {
+    store.mark(table)
+    store.tables[table].check_state(table, "touched")?
+    store.tables[table].rows.check_holds(slot.to_u64())?
+    if !store.whole { store.tables[table].changes.touched.push(slot) }
+}
+
+/// Adds a row to a log and returns its number.
+pub fn Store.append(mut store: Store, table: u64, key: uint.U128, cells: [record.columnar.table.Value]) -> u64 fails { record.Invalid } {
+    store.mark(table)
+    for cell in cells { if cell is .Text(id) { store.check_text(id)? } }
+    store.tables[table].append(table, key, cells)?
+}
+
+priv fn Held.append(mut held: Held, table: u64, key: uint.U128, cells: [record.columnar.table.Value]) -> u64 fails { record.Invalid } {
+    if !held.shape.is_log { fail record.Invalid { why: "Table $table holds state: its rows are inserted, never appended" } }
+    let columns = held.shape.kinds.len()
+    if cells.len() != columns { fail record.Invalid { why: "A row of ${cells.len()} cells appended to log table $table of $columns columns" } }
+    let slot = held.rows.slots()
+    if slot >= record.columnar.table.SLOTS { fail record.Invalid { why: "Log table $table's hour: more than 4,294,967,295 rows, the format's slot width" } }
+    held.rows.insert(slot, key)?
+    for column in 0..columns { held.rows.set(slot, column, cells[column])? }
+    let row = held.count
+    held.count += 1
+    held.listed.append(row)
+    if held.changes.appended == 0 { held.changes.appended_from = row }
+    held.changes.appended += 1
+    row
+}
+
+/// Forgets `count` rows of a log from row number `first` on.
+pub fn Store.forget(mut store: Store, table: u64, first: u64, count: u64) fails { record.Invalid } {
+    store.mark(table)
+    store.tables[table].forget(table, first, count)?
+}
+
+priv fn Held.forget(mut held: Held, table: u64, first: u64, count: u64) fails { record.Invalid } {
+    if !held.shape.is_log { fail record.Invalid { why: "Table $table holds state: its rows are deleted, never forgotten" } }
+    if count == 0 { return }
+    if first > held.count || count > held.count - first { fail record.Invalid { why: "Log table $table forgets row ${std.num.max(first, held.count)}, which it never appended" } }
+    let end = first + count
+    if !held.listed.has_all(first, end) {
+        let row = first
+        while held.listed.get(row) { row += 1 }
+        fail record.Invalid { why: "Log table $table forgets row $row, which it forgot before" }
+    }
+    held.listed.clear(first, end)
+    let runs = held.changes.forgotten.len()
+    if runs != 0 && held.changes.forgotten[runs - 1].end == first { held.changes.forgotten[runs - 1].end = end } else { held.changes.forgotten.push(RowRun { first, end }) }
+}
+
+/// Says which rows were read, of a table that was read in part. The other changes of the hour come after, then `read_done`.
+pub fn Store.read_rows(mut store: Store, table: u64, slots: [u32]) fails { record.Invalid } {
+    store.mark(table)
+    store.tables[table].read_rows(table, slots)?
+}
+
+priv fn Held.read_rows(mut held: Held, table: u64, slots: [u32]) fails { record.Invalid } {
+    held.check_state(table, "read in part")?
+    for slot in slots { if !held.rows.holds(slot.to_u64()) { fail record.Invalid { why: "A partly read table reads slot $slot, which holds no row" } } }
+    held.changes.witnessed.clear()
+    held.changes.same_view = held.changes.was_truncated && held.view.view_of() == slots
+    if held.changes.same_view { return }
+    if held.changes.was_truncated { held.changes.witnessed.append_copy(held.view) }
+    held.view = slots.to_vec()
+}
+
+/// The rows that were read are now those of before without the ones that went and with the ones that came.
+pub fn Store.read_done(mut store: Store, table: u64) {
+    let whole = store.whole
+    if !store.tables[table].shape.is_log { store.tables[table].read_done(whole) }
+}
+
+priv fn Held.read_done(mut held: Held, whole: bool) {
+    if whole {
+        held.view.clear()
+        let slot = held.rows.next(0)
+        while slot != NONE {
+            held.view.push(slot.to_u32())
+            slot = held.rows.next(slot + 1)
+        }
+        held.changes.witnessed.clear()
+        held.changes.same_view = false
+        return
+    }
+    if held.changes.view_kept() { return }
+    // Until here `witnessed` holds the rows that the hour before read.
+    if held.changes.same_view { held.changes.witnessed.append_copy(held.view) }
+    held.changes.same_view = false
+    let view = [slot for slot in held.view if held.rows.holds(slot.to_u64())]
+    view.append_copy(held.changes.inserted)
+    view.sort_unstable()
+    view.dedup()
+    held.view = move view
+    if held.changes.was_truncated {
+        let before = std.mem.replace(mut held.changes.witnessed, [])
+        held.changes.witnessed = only_in_one(before, held.view)
+    }
+}
+
+/// What stands in one of two rising lists but not in both.
+priv fn only_in_one(a: [u32], b: [u32]) -> Vec<u32> {
+    let found: Vec<u32> = []
+    let (i, k) = (0u64, 0u64)
+    while i < a.len() || k < b.len() {
+        if k == b.len() || i < a.len() && a[i] < b[k] {
+            found.push(a[i])
+            i += 1
+        } else if i == a.len() || b[k] < a[i] {
+            found.push(b[k])
+            k += 1
+        } else {
+            i += 1
+            k += 1
+        }
+    }
+    found
+}
+
+// A section of the journal changes the table `Store.taking`.
+impl record.columnar.section.Taker for Store {
+    fn delete(mut to: Store, slot: u32) fails { record.Invalid } { to.delete(to.taking, slot)? }
+    fn insert(mut to: Store, slot: u32, key: uint.U128) fails { record.Invalid } { to.insert_at(to.taking, slot, key)? }
+    fn new_cell(mut to: Store, _at: u64, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } { to.write(to.taking, slot, column, value)? }
+    fn takes_changes(mut _to: Store, _slot: u32, _column: u64) -> bool { true }
+    fn held(to: Store, slot: u32, column: u64) -> record.columnar.table.Value fails { record.Invalid } {
+        to.tables[to.taking].rows.check_holds(slot.to_u64())?
+        to.tables[to.taking].rows.columns[column].held(slot.to_u64())
+    }
+    fn change(mut to: Store, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } { to.write(to.taking, slot, column, value)? }
+    fn change_again(mut to: Store, slot: u32, column: u64) fails { record.Invalid } { to.write_again(to.taking, slot, column)? }
+    fn fill(mut to: Store, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid } {
+        let table = to.taking
+        let next: u64 = 0
+        let slot = to.tables[table].rows.next(0)
+        while slot != NONE {
+            while next < except.len() && except[next].to_u64() < slot { next += 1 }
+            if next == except.len() || except[next].to_u64() != slot {
+                if !to.tables[table].may_fill(slot.to_u32(), to.whole) { fail record.Invalid { why: "A partly read table fills a slot it did not read" } }
+                to.write(table, slot.to_u32(), column, value)?
+            }
+            slot = to.tables[table].rows.next(slot + 1)
+        }
+    }
+    fn unrecord(mut to: Store, slot: u32, column: u64, _at: u64) fails { record.Invalid } { to.write(to.taking, slot, column, .Unrecorded)? }
+    fn touch(mut to: Store, slot: u32) fails { record.Invalid } { to.touch(to.taking, slot)? }
+}
+
+/// Of a table that was read in part only rows that were read can change.
+priv fn Held.may_fill(held: Held, slot: u32, whole: bool) -> bool {
+    whole || !held.status.is_truncated() || held.born.get(slot.to_u64()) || record.columnar.section.place_in(held.view, slot) != NONE
+}

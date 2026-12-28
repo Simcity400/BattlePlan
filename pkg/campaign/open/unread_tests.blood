@@ -1,0 +1,248 @@
+/// A drive that fails one question of an opening, whichever: the answer is the right one or a refusal, never another one.
+namespace campaign.open
+
+priv layer FailsOnce(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) == 0 { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+priv const AGAIN: i32 = 1_130
+/// Declares a table with all of its columns, of numbers, and tells it whole.
+priv fn declared_whole(mut writer: record.write.Writer, at: u64, table: record.tables.Table) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for i in 0..table.columns().len() { columns.push((.Value(i.to_u16()), .Number, 0)) }
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(table.id()), .State, columns))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv const OWNED: facts.kit.Field = facts.kit.TERRITORY_TOTALS.field("owned_states")
+/// The first hour in which country 9 owns a state.
+priv const LANDED: i32 = 1_120
+/// The second run begins from the save of the first one's last hour and reads that hour again. Country 5, in slot 9, is the player's.
+priv fn write_again(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    for (run, first, last) in [(0u32, 1_100i32, AGAIN), (1, AGAIN, 1_150)] {
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run == 1 {
+            start.join = .Some(record.file.Parent { run: 0, hour: AGAIN, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(AGAIN)
+        }
+        let at = writer.begin_run(run, start)?
+        let (clock, player, links) = (declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?, declared_whole(mut writer, at, .LocalPlayer)?, declared_whole(mut writer, at, .CountryLinks)?)
+        let totals = declared(mut writer, at, facts.kit.TERRITORY_TOTALS, [OWNED])?
+        for hour in first..last + 1 {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            put(mut writer, at, totals, 9, [(OWNED, if hour < LANDED { 0i64 } else { 4 })])?
+            for (table, key, number) in [(player, 0u64, 5i64), (links, 5, 9)] {
+                let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: key })?
+                for i in 0..(if table == player { record.tables.Table.LocalPlayer } else { record.tables.Table.CountryLinks }).columns().len() { writer.runs[at].states[table].set(row, i.to_u16(), .Number(number))? }
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+/// What an opening finds out by reading hours: the histories, and whose country the player had. Nothing when it is refused.
+priv fn found_in(path: str) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    let on = match move opened { .Ok(own) => move own, .Err(_) => return .None }
+    let made = try Campaign.of(move on, mut unpacker)
+    let campaign = match move made { .Ok(own) => move own, .Err(_) => return .None }
+    defer campaign.close()
+    let .Ok(slot) = try player_slot(campaign.recording, 0, 1_100) else { return .None }
+    let told = "player ${std.text.show(slot)}"
+    for line in campaign.lines { for join in line.joins { told.push(", ${join.parent} to ${join.child} at ${join.hour} ${join.rereads}") } }
+    .Some(told)
+}
+
+test "an opening whose drive fails one question is refused, and never finds other histories or no player" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let written = try write_again("again")
+        assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+        let right = found_in("again")
+        assert right is .Some(told) && told.starts_with("player ") && told.contains("9") && told.ends_with(", 0 to 1 at 1130 true")
+        let refused: u64 = 0
+        for nth in 0i64..10_000 {
+            let left = Shared.new_atomic<i64>(nth)
+            let found = provide { FailsOnce(left) } { found_in("again") }
+            let is_over = Shared.with(left) { own => own.load(.Acquire) } >= 0
+            Shared.release_atomic(move left)
+            if is_over { break }
+            if found is .None { refused += 1 } else { assert found == right }
+        }
+        assert refused > 10
+    }
+}
+
+test "a drive that fails while a load is looked at never makes a count end there" {
+    let spending = facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let written = try write_pair("pair", .Nothing)
+        assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+        let right = over_the_load("pair", spending)?
+        assert right.0
+        let refused: u64 = 0
+        for nth in 0i64..10_000 {
+            let left = Shared.new_atomic<i64>(nth)
+            let (found, sure) = provide { FailsOnce(left) } { (try over_the_load("pair", spending), made_ready("pair", spending)) }
+            let is_over = Shared.with(left) { own => own.load(.Acquire) } >= 0
+            Shared.release_atomic(move left)
+            // What is made ready is certain, or it is not made ready at all.
+            assert sure != .Some(false)
+            if is_over { break }
+            if found is .Ok(own) { assert own == right } else { refused += 1 }
+        }
+        assert refused > 10
+    }
+}
+/// Whether a dataset that was made ready rests on tables that could all be read. Nothing when it was refused.
+priv fn made_ready(path: str, dataset: facts.all.Dataset) -> Option<bool> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    let on = match move opened { .Ok(own) => move own, .Err(_) => return .None }
+    let made = try Campaign.of(move on, mut unpacker)
+    let campaign = match move made { .Ok(own) => move own, .Err(_) => return .None }
+    defer campaign.close()
+    if (try campaign.prepare([dataset])) is .Err(_) { return .None }
+    .Some(campaign.unsure.is_empty())
+}
+
+test "a chart of what a stretch adds up to says that the recording can't be read, as one of the total does" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        // Who holds which tag is among what these charts read, and the only one of their tables that is there.
+        let opened = opened_with(facts.kit.TAG_HOLDERS.field("tag"), mut unpacker)?
+        defer opened.close()
+        for measure in [facts.production.Measure.Total, .Day, .Week, .Month] {
+            let dataset = facts.all.Dataset.EquipmentProduced { count: .Ic, refits: true, measure }
+            opened.prepare([dataset])?
+            let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 300, trailing: .Some(720) } }] }
+            let given = facts.all.Answers.nothing()
+            provide { DriveGone } { opened.answers(0, 9_500, questions, mut given)? }
+            let lines = given.charts[0].lines.unread.clone()
+            assert lines is .Some(why) && why.starts_with("The recording could not be read: ")
+            assert told_of(lines, given.charts[0].lines.missing) is .Failed { .. }
+            // And it is asked again without another hour.
+            opened.answers(0, 9_500, questions, mut given)?
+            assert given.charts[0].lines.unread is .None
+        }
+    }
+}
+
+/// What stands there once a page with the orders of players was made, and the lists of countries without a state. `nth`: the question that the drive fails.
+/// What was refused is asked again without a fault. Also whether anything was, and whether so many questions were asked at all.
+priv fn page_after(path: str, nth: i64) -> (str, bool, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let never = record.write.Stop.new()
+    let made = try Campaign.start(Opening { path: path.clone(), joins: std.BTreeMap.new() }, never)
+    let own = match move made { .Ok(own) => move own, .Err(_) => { assert false; return ("", false, false) } }
+    defer own.close()
+    let left = Shared.new_atomic<i64>(nth)
+    let first = provide { FailsOnce(left) } { make_page(mut own) }
+    let was_failed = Shared.with(left) { count => count.load(.Acquire) } < 0
+    Shared.release_atomic(move left)
+    let second = if first is .None { make_page(mut own) } else { first.clone() }
+    (second ?? "still refused", first is .None, was_failed)
+}
+priv fn make_page(mut own: Campaign) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    own.want([.CampaignClock, .PlayersApm { paused: .LeftOut, axis: .Real }, .ProductionLines], [])
+    if (try own.prepare([.CampaignClock, .PlayersApm { paused: .LeftOut, axis: .Real }, .ProductionLines])) is .Err(_) { return .None }
+    let told: str = ""
+    for at in 0..own.lines.len() {
+        match (try campaign.content.without_states(own.recording, record.hour.Kept.nothing(), own.lines[at])) {
+            .Ok(empty) => empty.for_each { slot, spans => for (first, last) in spans { told.push("$slot empty $first-$last ") } }
+            .Err(_) => return .None
+        }
+        let given = facts.all.Answers.nothing()
+        if (try own.answers(at, own.lines[at].through(), facts.all.Questions.of([.CampaignClock, .PlayersApm { paused: .LeftOut, axis: .Real }]), mut given)) is .Err(_) { return .None }
+        for answer in given.of {
+            told.push("; $at ${answer.answer.keys.len()} rows ${if answer.answer.missing is .Some(why) { why.why.clone() } else { "" }} ${if answer.answer.unread is .Some(why) { why.clone() } else { "" }}")
+            for figures in answer.answer.figures { for units in figures.units { told.push(" $units") } }
+        }
+    }
+    .Some(told)
+}
+
+test "a piece of a page whose drive fails one question is refused and asked again, never kept as orders without countries or as countries that always had states" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("saved.battleplan", file)?
+        let (right, _, _) = page_after("saved.battleplan", 1_000_000)
+        assert right.contains(" rows ") && !right.contains("could not be read")
+        let refused: u64 = 0
+        for nth in 0i64..10_000 {
+            let (told, was_refused, was_failed) = page_after("saved.battleplan", nth)
+            if !was_failed { break }
+            assert told == right
+            if was_refused { refused += 1 }
+        }
+        assert refused > 0
+    }
+}
+
+test "what was worked out while a drive was silent is refused, whoever passed over it on the way" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let written = try write_again("again")
+        assert written is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("again", .Today, mut unpacker)?
+        defer on.close()
+        let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(facts.kit.COUNTRY_LINKS.id), fields: [], rows: .All }]
+        let since = on.container.asked()
+        let read = record.hour.read(on, record.hour.Kept.nothing(), wishes, [record.file.RunHour { run: 0, hour: 1_110 }])
+        assert read[0].standing.has_values() && (try on.container.answered(since)) is .Ok(_)
+        let passed_over = provide { DriveGone } { record.hour.read(on, record.hour.Kept.nothing(), wishes, [record.file.RunHour { run: 0, hour: 1_110 }]) }
+        assert !passed_over[0].standing.has_values() && (try on.container.answered(since)) is .Err(why) && !why.is_damage()
+        // What begins now has nothing to do with it.
+        let now = on.container.asked()
+        let _ = record.hour.read(on, record.hour.Kept.nothing(), wishes, [record.file.RunHour { run: 0, hour: 1_110 }])
+        assert (try on.container.answered(now)) is .Ok(_)
+    }
+}
+
+test "the hours without a state are the right ones or refused, whichever question of theirs the drive fails" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let written = try write_again("again")
+        assert written is .Ok(_)
+        let own = opened_plainly("again")?
+        defer own.close()
+        let kept = record.hour.Kept.nothing()
+        let right = campaign.content.without_states(own.recording, kept, own.lines[0])?
+        assert right.get_view(9u32) is .Some(spans) && spans.len() == 1 && spans[0] == (1_100i32, LANDED - 1)
+        let refused: u64 = 0
+        for nth in 0i64..10_000 {
+            let left = Shared.new_atomic<i64>(nth)
+            let found = provide { FailsOnce(left) } { try campaign.content.without_states(own.recording, kept, own.lines[0]) }
+            let is_over = Shared.with(left) { count => count.load(.Acquire) } >= 0
+            Shared.release_atomic(move left)
+            if is_over { break }
+            match found {
+                .Ok(list) => { assert list == right }
+                .Err(why) => {
+                    assert !why.is_damage()
+                    refused += 1
+                }
+            }
+        }
+        assert refused > 1
+    }
+}
+/// The campaign of a recording that names none.
+priv fn opened_plainly(path: str) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail .File(why) }
+    Campaign.of(move on, mut unpacker)?
+}

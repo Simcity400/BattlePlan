@@ -1,0 +1,42 @@
+/// Names of pictures that only the app's window has. All others are made and taken apart in `facts.shared` (`sprite`, `picture_of`).
+/// Whoever draws passes a name on without looking inside.
+namespace campaign.art
+
+const SHIELD: str = "shield/1/"
+const STORED: str = "stored-image/1/"
+
+priv fn behind(handle: str, head: str) -> Option<str> { if handle.starts_with(head) { .Some(handle[head.len()..].clone()) } else { .None } }
+
+/// The name of a flag's shield, for the page's header: the flag in the shield of the game's top bar, as large as its place. Nothing stands
+/// in for one that can't be had.
+///
+///     shield_of(country.flag.handle)                     // "shield/1/flag-chain/1/GER_fascism;GER"
+pub fn shield_of(flag: str) -> str { "$SHIELD$flag" }
+/// The flag's shield of the simulator's battle window, in its own size: `light` is added to red, green and blue of the flag in it.
+///
+///     battle_shield(country.flag.handle, 26)             // "shield/1/naval-battle/26/flag-chain/1/GER_fascism;GER"
+pub fn battle_shield(flag: str, light: i32) -> str { "$SHIELD$IN_BATTLE$light/$flag" }
+const IN_BATTLE: str = "naval-battle/"
+/// Which of the game's shields a flag is shown in.
+@derive(Copy, Eq)
+pub enum ShieldPlace { TopBar, NavalBattle }
+fn ShieldPlace.at(place: ShieldPlace) -> u64 { match place { .TopBar => 0, .NavalBattle => 1 } }
+/// The window and the button that it is the sprite of.
+fn ShieldPlace.button(place: ShieldPlace) -> (str, str) { match place { .TopBar => ("topbar", "player_flag"), .NavalBattle => ("navalcombatview", "flag_attacker") } }
+/// A shield that is asked for: where it is, and how much lighter its flag is.
+@derive(Copy, Eq)
+struct InShield { place: ShieldPlace, light: i32 }
+/// The flag whose shield is asked for.
+fn flag_in_shield(handle: str) -> Option<(str, InShield)> {
+    let own = behind(handle, SHIELD)?
+    let .Some(rest) = behind(own, IN_BATTLE) else { return .Some((own, InShield { place: .TopBar, light: 0 })) }
+    let found: Option<u64> = try rest.find("/")
+    let cut = found ?? return .None
+    let light = std.num.parse_i64(rest[..cut]) ?? return .None
+    if light < -255 || light > 255 { return .None }
+    .Some((rest[cut + 1..].clone(), InShield { place: .NavalBattle, light: light.to_i32() }))
+}
+
+/// A picture that the user has put on a page himself. The app keeps and reads those, not this package.
+pub fn stored(name: str, short: str) -> value.Art { value.Art { handle: "$STORED$name", short: short.clone() } }
+pub fn stored_name(handle: str) -> Option<str> { behind(handle, STORED) }

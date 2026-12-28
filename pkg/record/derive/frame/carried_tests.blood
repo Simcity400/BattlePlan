@@ -1,0 +1,94 @@
+/// following.recording is long and has two runs, epochs of many lengths and hours in which a table is truncated (parity/R3/following.rs).
+namespace record.derive
+
+/// The tables of the recording that this build knows, with all columns that they have there in the kind that it expects.
+priv fn known_tables(on: record.file.Recording) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    for id in 0..1024u16 {
+        let .Some(table) = record.tables.Table.of(id) else { break }
+        let .Some(directory) = on.runs[0].directory.table(.Recorded(table.id())) else { continue }
+        if directory.shape == .Log { continue }
+        out.push(Wanted { table, mask: record.rows.full_mask(table.columns().len()) })
+    }
+    out
+}
+priv fn cells_of(held: Held) -> str {
+    let stand = match held.stand { .Complete => "whole", .Truncated { missing } => "lacks $missing", .Unavailable { reason } => reason.clone(), .NotRecorded { .. } => "not recorded" }
+    let rows: Vec<str> = []
+    for at in 0..held.len() {
+        let place = held.places[at].to_u64()
+        let cells = [if plane.len() == 0 { "" } else if plane.state(place) != .Value { "?" } else if plane.kind == .Number { "${plane.numbers[place]}" } else { std.text.from_utf8_lossy(plane.bytes(place)) } for plane in held.columns]
+        rows.push("${held.keys[at].high} ${held.keys[at].low}: ${std.text.join(cells, " ")}")
+    }
+    "${held.table.name()} $stand ${held.mask} | ${std.text.join(rows, " | ")}"
+}
+priv fn same_frames(a: Frame, b: Frame) -> bool { a.hour == b.hour && a.held.len() == b.held.len() && [cells_of(held) for held in a.held] == [cells_of(held) for held in b.held] }
+
+test "a frame that goes on from hour to hour is the one that is read alone, forwards, backwards and into another run" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let wanted = known_tables(on)
+        assert !wanted.is_empty()
+        let own = Carried.nothing()
+        let (changed, stood): (u64, u64) = (0, 0)
+        let last: Vec<str> = []
+        let hours: Vec<(u32, i32)> = [(1, 1_490), (1, 1_491), (1, 1_492), (1, 4_050), (1, 4_051), (1, 3_990), (1, 9_900), (2, 8_700), (2, 8_701), (1, 1_490), (1, 6_002), (1, 6_003), (1, 6_003), (1, 6_002), (9, 6_002), (1, 6_002)]
+        for (run, hour) in hours {
+            let at = record.file.RunHour { run, hour }
+            let before = own.readings
+            own.bring(on, kept, wanted, at)
+            let alone = Carried.nothing()
+            alone.bring(on, kept, wanted, at)
+            let wishes: Vec<record.hour.Wish> = [table.wish() for table in wanted]
+            let planes = record.hour.read(on, kept, wishes, [at])
+            let fresh = Frame.empty(hour)
+            let next: u64 = 0
+            for one in move planes {
+                fresh.put(held_of(on, kept, wanted[next], move one))
+                next += 1
+            }
+            assert same_frames(own.frame, fresh) && same_frames(alone.frame, fresh)
+            assert run == 9 || own.hours().holds(hour)
+            // A table that was not read again has the number of its last reading, and is the same.
+            let now = [cells_of(held) for held in own.frame.held]
+            if last.len() == now.len() { for at_ in 0..now.len() { let is_new = own.read_in(own.frame.held[at_].table) > before; if now[at_] != last[at_] { changed += 1; assert is_new } else if !is_new { stood += 1 } } }
+            last = now
+        }
+        assert changed > 0 && stood > 0
+    }
+}
+
+test "a frame that goes on has the tables and columns that were asked for last and no others" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let all = known_tables(on)
+        let at = record.file.RunHour { run: 1, hour: 1_490 }
+        let own = Carried.nothing()
+        own.bring(on, kept, all, at)
+        let narrow = Wanted { table: all[0].table, mask: 1 }
+        own.bring(on, kept, [narrow], at)
+        assert own.frame.held.len() == 1 && own.frame.held[0].mask == 1 && own.frame.table(all[0].table) is .Some(_)
+        // The rows alone, without a column.
+        own.bring(on, kept, [Wanted { table: all[0].table, mask: 0 }], at)
+        let rows = own.frame.held[0].len()
+        own.bring(on, kept, [Wanted { table: all[0].table, mask: 0 }], record.file.RunHour { run: 1, hour: 1_491 })
+        assert own.frame.held[0].mask == 0 && rows > 0
+        let readings = own.readings
+        own.bring(on, kept, [Wanted { table: all[0].table, mask: 0 }], record.file.RunHour { run: 1, hour: 1_491 })
+        assert own.readings == readings && own.hours_of(all[0].table).holds(1_491) && own.hours_of(.Raids) == record.hour.Held.NEVER
+    }
+}

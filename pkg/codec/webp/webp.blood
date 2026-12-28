@@ -1,0 +1,79 @@
+// This file and all below its folder are a port of libwebp 1.5.0.
+// Copyright (c) 2010 Google Inc. All rights reserved.
+//
+// Use is governed by a BSD-style licence, LICENSES/libwebp-COPYING.txt, with the patent grant of LICENSES/libwebp-PATENTS.txt.
+/// Animated WebP files, to the last byte as libwebp 1.5.0 writes them when `webp-animation` 0.10.0 calls it.
+///
+/// The app's pictures are opaque, and only such are taken: any other is refused with `NOT_OPAQUE`. The library also writes those that can be
+/// seen through; it clears rectangles for them, tries a still file at the end and packs their alphas with filters, and none of that is here.
+namespace codec.webp
+
+/// A loop that is being written and plays for ever. It ends with `finish` or `close`.
+pub linear struct Writer { priv film: Film, priv crew: Option<Crew> }
+
+/// `quality` is 0 to 100. With `frame_bytes` each picture is packed up to six times to come near that size.
+/// A refusal is the name that `webp-animation` gives it.
+pub fn Writer.new(width: u32, height: u32, quality: f32, frame_bytes: Option<u64>) -> Writer fails { codec.Refused } {
+    if width == 0 || height == 0 { fail codec.Refused { why: "DimensionsMustbePositive" } }
+    // Said this way round, a quality that is no number is refused too.
+    if !(quality >= 0.0 && quality <= 100.0) || (frame_bytes ?? 0) > MOST_I32 { fail codec.Refused { why: "InvalidEncodingConfig" } }
+    let (across, down) = (width.to_u64(), height.to_u64())
+    if across > MOST_I32 || down > MOST_I32 || across * down > std.u32.MAX.to_u64() { fail codec.Refused { why: "EncoderCreateFailed" } }
+    Writer { film: Film.new(across, down, How { quality, frame_bytes }), crew: .None }
+}
+
+/// The library's sizes are signed.
+priv const MOST_I32: u64 = 0x7fff_ffff
+
+/// The same with a crew. A picture that can't be packed is then refused by a later `add` or by `finish`, and once `crew.stop` is set
+/// everything is refused with "Stopped". The helpers end with the writer, also when this refuses.
+pub fn Writer.with_crew(width: u32, height: u32, quality: f32, frame_bytes: Option<u64>, crew: Crew) -> Writer from { crew } fails { codec.Refused } {
+    let writer = Writer.new(width, height, quality, frame_bytes) catch { codec.Refused { why } => {
+        std.sync.Channel.close(crew.jobs)
+        fail codec.Refused { why }
+    } }
+    writer.crew = .Some(crew)
+    writer
+}
+
+/// Why a picture with a pixel that can be seen through is refused. These words are ours, all others the crate's.
+pub const NOT_OPAQUE: str = "The picture is not opaque"
+
+/// Adds a picture that appears `at_ms` thousandths of a second after the start.
+pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) fails { codec.Refused } { writer.film.add(rgba, at_ms, writer.crew)? }
+
+/// The whole file; its last picture stays until `end_ms`.
+pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> fails { codec.Refused } {
+    let file = try writer.film.end(end_ms, writer.crew)
+    writer.close()
+    match move file {
+        .Ok(bytes) => bytes
+        .Err(refused) => fail refused
+    }
+}
+
+/// From now on a writer without a crew keeps the planes of every picture it packs, for `finish_watched`. Both go when the comparison with the
+/// C library (apps/parity/X8) goes.
+pub fn Writer.watch(mut writer: Writer) { writer.film.room.watched = true }
+
+/// Ends the film like `finish`, but gives the planes that were packed. The comparison with libwebp needs them: quantizing hides most faults of
+/// a plane from the finished file.
+pub fn Writer.finish_watched(move writer: Writer, end_ms: i32) -> Vec<Planes> fails { codec.Refused } {
+    let file = try writer.film.end(end_ms, writer.crew)
+    let seen = std.mem.take(mut writer.film.room.seen)
+    writer.close()
+    match move file {
+        .Ok(_) => seen
+        .Err(refused) => fail refused
+    }
+}
+
+/// Gives the film up. The helpers of a crew end after the picture they are at, or at once if `crew.stop` is set.
+pub fn Writer.close(move writer: Writer) {
+    let Writer { crew, .. } = move writer
+    if crew is .Some(crew) {
+        std.sync.Channel.close(crew.jobs)
+        while next_waiting(crew.jobs) is .Some(_) {}
+        std.sync.Channel.close(crew.done)
+    }
+}

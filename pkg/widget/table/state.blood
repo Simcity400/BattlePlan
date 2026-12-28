@@ -1,0 +1,160 @@
+/// The places of a table that can be pointed at, and what it remembers from one input to the next.
+namespace widget.table
+
+/// The buttons in the head of a column with a subject.
+@derive(Copy, Eq)
+pub enum HeadTool { Baseline, Remove }
+pub const SET_AS_BASELINE: str = "Set As Baseline"
+pub const REMOVE: str = "Remove"
+pub const COMPARE: str = "Compare"
+pub const COMPARING: str = "Comparing"
+/// What is said when there are newer rows above.
+pub const FRESH: str = "New Events"
+pub fn HeadTool.label(tool: HeadTool) -> str { if tool is .Baseline { SET_AS_BASELINE.clone() } else { REMOVE.clone() } }
+
+/// Rows, columns and groups by their keys, a gap by its first hour. `Edge`: the right edge of a head, which makes the column
+/// wider. `Fresh`: the button that leads to newer rows. `Columns`: the sign that columns are hidden.
+@derive(Eq)
+pub enum Target {
+    Row(str), Toggle(str), Collect(str), Head(str), Edge(str), Fresh, Columns
+    Cell { row: str, column: str }
+    HeadTool { column: str, tool: HeadTool }
+    Group { pane: u64, group: Option<str> }
+    Gap { pane: u64, first: i32 }
+}
+/// The key of the place, the same as the Rust app's.
+pub fn Target.key(target: Target) -> draw.marks.Key {
+    match target {
+        .Row(key) => named_place(0, key)
+        .Cell { row, column } => {
+            let digest = widget.family.place_digest(1)
+            digest.text(row)
+            digest.text(column)
+            widget.family.finish_place(digest)
+        }
+        .Toggle(key) => named_place(2, key)
+        .Collect(key) => named_place(3, key)
+        .Head(key) => named_place(4, key)
+        .HeadTool { column, tool } => {
+            let digest = widget.family.place_digest(5)
+            digest.text(column)
+            digest.u64(if tool is .Baseline { 0 } else { 1 })
+            widget.family.finish_place(digest)
+        }
+        .Edge(key) => named_place(6, key)
+        .Group { pane, group } => {
+            let digest = widget.family.place_digest(7)
+            digest.u16(pane.to_u16())
+            digest.u64(if group is .Some(_) { 1 } else { 0 })
+            if group is .Some(key) { digest.text(key) }
+            widget.family.finish_place(digest)
+        }
+        .Gap { pane, first } => {
+            let digest = widget.family.place_digest(8)
+            digest.u16(pane.to_u16())
+            draw.marks.Keyed.feed(first, mut digest)
+            widget.family.finish_place(digest)
+        }
+        .Fresh => widget.family.finish_place(widget.family.place_digest(9))
+        .Columns => widget.family.finish_place(widget.family.place_digest(10))
+    }
+}
+priv fn named_place(case: u64, key: str) -> draw.marks.Key {
+    let digest = widget.family.place_digest(case)
+    digest.text(key)
+    widget.family.finish_place(digest)
+}
+/// The key of the row it is or lies in.
+pub fn Target.row(target: Target) -> Option<str> {
+    match target {
+        .Row(key) => .Some(key.clone())
+        .Toggle(key) => .Some(key.clone())
+        .Collect(key) => .Some(key.clone())
+        .Cell { row, .. } => .Some(row.clone())
+        _ => .None
+    }
+}
+
+/// The place of a line.
+pub fn Model.line_target(model: Model, line: Entry) -> Target {
+    match line.kind {
+        .Row(row) => .Row(model.rows[row].key.clone())
+        .Group(group) => .Group { pane: line.pane, group: if group is .Some(at) { .Some(model.spec.groups[at].key.clone()) } else { .None } }
+        .Gap { first, .. } => .Gap { pane: line.pane, first: model.spec.gaps[first].first }
+    }
+}
+/// The key of what is drawn for a line, which it keeps while others come and go.
+priv fn line_key(model: Model, line: Entry) -> draw.marks.Key {
+    let digest = draw.marks.Digest.new()
+    digest.text("table")
+    digest.text("line")
+    match line.kind {
+        .Row(row) => { digest.u64(0); digest.text(model.rows[row].key) }
+        .Group(group) => {
+            digest.u64(1)
+            digest.u16(line.pane.to_u16())
+            digest.u64(if group is .Some(_) { 1 } else { 0 })
+            if group is .Some(at) { digest.text(model.spec.groups[at].key) }
+        }
+        .Gap { first, .. } => {
+            digest.u64(2)
+            digest.u16(line.pane.to_u16())
+            draw.marks.Keyed.feed(model.spec.gaps[first].first, mut digest)
+        }
+    }
+    draw.marks.Key { bits: digest.finish() }
+}
+
+/// A column that is being made wider: where the pointer was, how wide the column was, and what was chosen before.
+@derive(Eq)
+pub struct Resize { pub column: str, pub from: f32, pub width: f32, pub before: Choices }
+/// The head of a column that is carried to another place among the subjects.
+@derive(Eq)
+pub struct SubjectDrag { pub column: str, pub start: draw.marks.Point, pub at: draw.marks.Point, pub has_moved: bool = false }
+/// The first row that is seen of a log, so that new rows above do not push it down. `newest`: the hour of the newest row when
+/// the log was last at its beginning.
+@derive(Eq)
+pub struct Anchor { pub key: str, pub top: f32, pub scroll: f32, pub newest: Option<i32> }
+/// Everything a table remembers that is no list: `sort` and `cell` by the key of a column, `open` by those of rows, where
+/// somebody opened or closed them. `top`: how many rows are wanted. `forms`: how the figures of each column were written last.
+/// `seen`: the number of the first row that is seen of a table with pages. `revision` counts the changes that are drawn.
+pub struct TableState {
+    pub sort: Option<(str, value.Direction)> = .None
+    pub open: Map<str, bool> = Map.new()
+    pub top: Option<u32> = .None
+    pub cell: Option<str> = .None
+    pub choices: Choices = Choices {}
+    pub resizing: Option<Resize> = .None
+    pub dragging: Option<SubjectDrag> = .None
+    pub anchor: Option<Anchor> = .None
+    pub forms: Vec<(str, value.format.Shared)> = []
+    pub seen: Option<u64> = .None
+    pub revision: u64 = 0
+}
+/// The chosen order, if the table has the column.
+pub fn TableState.sorted_by(state: TableState, model: Model) -> Option<(u64, value.Direction)> {
+    if state.sort is .Some(sort) { if model.column(sort.0) is .Some(column) { return .Some((column, sort.1)) } }
+    .None
+}
+/// What is kept of it. That it has the whole page is not.
+pub fn TableState.saved(state: TableState) -> Saved { Saved { choices: Choices { is_opened: false, ..state.choices.clone() }, sort: state.sort.clone() } }
+pub fn TableState.restore(mut state: TableState, saved: Saved) {
+    state.choices = Choices { is_opened: state.choices.is_opened, ..saved.choices.clone() }
+    state.sort = saved.sort.clone()
+    state.resizing = .None
+    state.dragging = .None
+    state.revision += 1
+}
+/// The table gets the whole page, or goes back to its place.
+pub fn TableState.expand(mut state: TableState, is_opened: bool) {
+    if state.choices.is_opened == is_opened { return }
+    state.choices.is_opened = is_opened
+    state.revision += 1
+}
+/// The rows in the order in which they stand now.
+pub fn TableState.row_keys(state: TableState, model: Model) -> Vec<str> {
+    let ordered = Ordered.of(model, state.sorted_by(model), state.open)
+    let keys: Vec<str> = []
+    for line in ordered.lines { if line.row() is .Some(row) { keys.push(model.rows[row].key.clone()) } }
+    keys
+}

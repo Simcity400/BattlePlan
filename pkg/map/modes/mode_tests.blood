@@ -1,0 +1,45 @@
+namespace map.modes
+
+test "a mode has the name that the game's texts have for it" {
+    assert Stock.Default.key() == "MAPMODE_DEFAULT" && Stock.StrategicAir.key() == "MAPMODE_STRATEGIC_AIR" && Stock.Supply.key() == "MAPMODE_SUPPLY_MAP_MODE" && Stock.Raids.key() == "MAPMODE_RAIDS"
+    for stock in STOCKS { assert MapMode.parse(stock.token()) is .Some(mode) && mode.is(stock) }
+}
+
+test "a mode that has nothing to show says what is not recorded" {
+    let mark = "\u{11}"
+    for capture in [record.file.CaptureMode.Full, .Map] {
+        assert MapMode.Stock(.Supply).unavailable_in(capture) == .Some("${mark}RNot in this recording: supply sources and hub amounts$mark!")
+        assert MapMode.Stock(.Default).unavailable_in(capture) is .None && MapMode.Stock(.Terrain).unavailable_in(capture) is .None
+    }
+    for stock in STOCKS { if stock != .Supply { assert MapMode.Stock(stock).unavailable_in(.Full) is .None } }
+    assert MapMode.Scripted("mine").unavailable_in(.Full) is .None
+    assert MapMode.Scripted("mine").unavailable_in(.Map) == .Some("${mark}RNot in this recording: the data its scripts read$mark!")
+    // Every table that a recording of the map lacks is named, in the order of the list.
+    for stock in STOCKS {
+        if stock == .Supply { continue }
+        let lacking = [part_name(table) for table in stock.needs_tables() if !table.is_recorded_in(.Map)]
+        let told = MapMode.Stock(stock).unavailable_in(.Map)
+        assert if lacking.is_empty() { told is .None } else { told == .Some("${mark}RNot in this recording: ${std.text.join(lacking, ", ")}$mark!") }
+    }
+    assert part_name(.CountryCounterInputs) == "country counter inputs" && part_name(.States) == "states"
+}
+
+test "a mode names what it reads" {
+    let nothing = map.hour.Wanted.nothing()
+    MapMode.Stock(.Default).wants(mut nothing)
+    MapMode.Stock(.Terrain).wants(mut nothing)
+    assert nothing == map.hour.Wanted.nothing()
+    let modes: [(Stock, record.tables.Table, str); 11] = [
+        (.Factions, .Factions, "color_red"), (.Players, .Players, "country"), (.Ideology, .Politics, "ruling_party"), (.Diplomacy, .RelationOpinions, "opinion"), (.States, .States, "category")
+        (.Manpower, .States, "population"), (.Resistance, .StateResistance, "level"), (.Compliance, .StateResistance, "compliance"), (.Operatives, .IntelNetworks, "local_quiet")
+        (.Infrastructure, .States, "infrastructure"), (.StrategicAir, .RaidAirScores, "enemy_missions")
+    ]
+    for (stock, table, field) in modes {
+        let wanted = map.hour.Wanted.nothing()
+        MapMode.Stock(stock).wants(mut wanted)
+        assert wanted.holds(map.hour.column(table, field))
+    }
+    let scripted = map.hour.Wanted.nothing()
+    MapMode.Scripted("mine").wants(mut scripted)
+    assert scripted.holds(map.hour.column(.States, "single_controller")) && scripted.holds(map.hour.column(.MapEvents, "events"))
+}

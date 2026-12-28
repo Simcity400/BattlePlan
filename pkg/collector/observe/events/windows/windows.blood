@@ -1,0 +1,361 @@
+/// The windows that events open: whether an event got one, and if not why, and what the window showed.
+///
+/// **Verdicts.** The function that fires an event asks one question after the other before it opens a window. A tap stands behind each, and what
+/// they passed is kept as bits of the thread until the last tap, which stands where all ways come together.
+///
+/// **Windows.** The game fills one in several steps: title, picture, options, description. Each step is told as it happens, and the reader puts
+/// the window together. These taps are met while the game draws, outside of all commands, so a window may be begun in one hour and done in the next.
+///
+/// Each of the two groups is a family of its own: one that this build withholds costs that part and nothing else.
+namespace collector.observe.events.windows
+
+/// The numbers of these events begin behind those of the feed (`feed.What`).
+pub const FIRST: u64 = 0x80
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Step { Title, Picture, Option, Description, Commit }
+
+priv const PAST_AI: u64 = 1
+priv const PAST_VIEWER: u64 = 2
+priv const IS_NEW: u64 = 4
+priv const WITHOUT_SENDER: u64 = 8
+priv const NOT_MAJOR: u64 = 16
+priv const HAS_TRIGGER: u64 = 32
+priv const OPEN_TEST: u64 = 64
+priv const ASKED_FOR: u64 = 128
+priv const REFUSED: u64 = 256
+
+/// What the taps have passed in the function whose frame this is.
+priv fn passed(frame: u64) -> u64 needs { collector.slots.Native } { if collector.slots.Local.EventWindowFrame.load() == frame { collector.slots.Local.EventWindowPassed.load() } else { 0 } }
+priv fn pass(frame: u64, bits: u64) needs { collector.slots.Native } {
+    let so_far = passed(frame)
+    collector.slots.Local.EventWindowFrame.store(frame)
+    collector.slots.Local.EventWindowPassed.store(so_far | bits)
+}
+/// What the questions came to. `.None` when the function ended without the one that decides.
+fn verdict_of(bits: u64, is_hidden: bool) -> Option<record.tables.base.WindowVerdict> {
+    if bits & REFUSED != 0 { return .None }
+    .Some(
+        if bits & PAST_AI == 0 { if is_hidden { .HiddenOrAiControlled } else { .AiControlled } }
+        else if bits & PAST_VIEWER == 0 { .NotViewingCountry }
+        else if bits & WITHOUT_SENDER != 0 { .SenderExcluded }
+        else if bits & NOT_MAJOR != 0 { .PlayerRestrictedNotMajor }
+        else if bits & HAS_TRIGGER != 0 { .PlayerRestrictedOptionTrigger }
+        else if bits & IS_NEW == 0 { .ExistingInstance }
+        else if bits & OPEN_TEST == 0 { return .None }
+        else if bits & ASKED_FOR == 0 { .AlreadyOpen }
+        else { .Requested }
+    )
+}
+/// An event that only some players get: one that isn't major, or one with an option that has a trigger.
+fn restriction(event: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if field(event, engine.events.Event.MAJOR)? == 0 { return NOT_MAJOR }
+    let count = field(event, engine.events.Event.OPTION_COUNT)?
+    let options = value<u64>(event, engine.events.Event.OPTIONS.offset)?
+    for ordinal in 0..std.num.max(count, 0).to_u64() {
+        let option = value<u64>(options, ordinal * 8)?
+        if field(option, engine.events.Event.OPTION_TRIGGER_COUNT)? != 0 { return HAS_TRIGGER }
+    }
+    0
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv const NO_FIELD: str = "event window field unreadable or overflowed"
+priv fn value<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - object { return refused(NO_FIELD)? }
+    let .Some(found) = engine.memory.read<T>(object + offset) else { return refused(NO_FIELD)? }
+    found
+}
+priv fn field<Of, T: engine.memory.Raw>(object: u64, of: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value(object, of.offset)? }
+
+/// The places of the taps. `callbacks.blood` names them.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Spot {
+    PastAi, PastViewer, SenderTest, PlayerRestricted, OpenTest, Request, SectionEnd
+    Title, Picture, OptionShown, FallbackOption, Description, Commit, Reload
+}
+
+/// What a tap has seen, on the game's thread.
+pub fn act(spot: Spot, seen: collector.observe.events.feed.Seen) needs {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling
+} {
+    let rbp = seen.register(.Rbp)
+    let rsi = seen.register(.Rsi)
+    let rbx = seen.register(.Rbx)
+    match spot {
+        .PastAi => pass(rbp, PAST_AI)
+        .PastViewer => pass(rbp, PAST_VIEWER | (if seen.register(.R14) & 0xff != 0 { IS_NEW } else { 0 }))
+        .SenderTest => match (try field(rsi, engine.events.Event.FIRE_FOR_SENDER)) {
+            .Ok(for_sender) => pass(rbp, if for_sender == 0 { WITHOUT_SENDER } else { 0 })
+            .Err(_) => pass(rbp, REFUSED)
+        }
+        .PlayerRestricted => pass(rbp, (try restriction(rsi)).ok() ?? REFUSED)
+        .OpenTest => pass(rbp, OPEN_TEST)
+        .Request => pass(rbp, ASKED_FOR)
+        .SectionEnd => {
+            let bits = passed(rbp)
+            collector.slots.Local.EventWindowFrame.store(0)
+            collector.slots.Local.EventWindowPassed.store(0)
+            let verdict: Option<record.tables.base.WindowVerdict> = .None
+            if (try field(rsi, engine.events.Event.HIDDEN)) is .Ok(is_hidden) { verdict = verdict_of(bits, is_hidden != 0) }
+            collector.observe.events.feed.window_decided(rbp, verdict)
+        }
+        .Title => {
+            let note = collector.observe.events.notes.Note.new()
+            note.flag(collector.slots.Local.EventWindowReloading.load() == rbx)
+            collector.slots.Local.EventWindowReloading.store(0)
+            note.flag(collector.observe.events.feed.is_of(rbx, engine.events.EventWindowSites.WINDOW_VTABLE_RVA))
+            put_text(mut note, in_frame(rbp, engine.events.EventWindowSites.TITLE_STRING_FROM_FRAME))
+            tell(.Title, rbx, mut note)
+        }
+        .Picture => {
+            let note = collector.observe.events.notes.Note.new()
+            let found = in_frame(rbp, engine.events.EventWindowSites.PICTURE_RESOLVED_FROM_FRAME)
+            // An empty name means that the game takes the event's own key. The stack is that of the game: the tap's way back lies on top.
+            let is_empty = if found is .Some(at) { engine.memory.read<u64>(at.wrapping_add(engine.memory.Text.LENGTH.offset)) == .Some(0) } else { false }
+            put_text(mut note, if is_empty { .Some((seen.stack + 8).wrapping_add(engine.events.EventWindowSites.PICTURE_KEY_FROM_STACK.offset)) } else { found })
+            tell(.Picture, seen.register(.R14), mut note)
+        }
+        .OptionShown | .FallbackOption => {
+            let note = collector.observe.events.notes.Note.new()
+            note.maybe_word(if spot == .OptionShown { .Some(seen.register(.Rdi).to_u32()) } else { .None })
+            put_text(mut note, .Some(seen.register(if spot == .OptionShown { .Rax } else { .Rcx })))
+            tell(.Option, rbx, mut note)
+        }
+        .Description => {
+            let note = collector.observe.events.notes.Note.new()
+            put_text(mut note, in_frame(rbp, engine.events.EventWindowSites.DESCRIPTION_STRING_FROM_FRAME))
+            tell(.Description, rbx, mut note)
+        }
+        .Commit => {
+            let note = collector.observe.events.notes.Note.new()
+            match (try read_window(rbx, seen.register(.Rdi), seen.register(.Rdx))) {
+                .Ok(shown) => {
+                    note.byte(1)
+                    put_shown(mut note, shown)
+                }
+                .Err(refusal) => note.refusal(refusal.why)
+            }
+            tell(.Commit, rbx, mut note)
+        }
+        .Reload => collector.slots.Local.EventWindowReloading.store(rbx)
+    }
+}
+priv fn in_frame(frame: u64, offset: i64) -> Option<u64> { if offset < 0 && offset.unsigned_abs() > frame { .None } else { .Some(frame.wrapping_add(offset.to_u64())) } }
+
+priv fn tell(step: Step, window: u64, mut note: collector.observe.events.notes.Note) needs { collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling } {
+    let .Some(kept) = note.close() else {
+        collector.slots.Slot.EventFeedNoRoom.store(1)
+        return
+    }
+    collector.observe.events.notes.Telling.tell([FIRST + std.arena.Ordinal.index(step), kept, window, 0, 0, 0])
+}
+/// A text that can't be had is told as one that wasn't recorded.
+priv fn put_text(mut note: collector.observe.events.notes.Note, address: Option<u64>) needs { engine.memory.Memory, collector.memory.Keeping } {
+    if address is .Some(at) {
+        if (try engine.memory.TextAt.read(at)) is .Ok(text) {
+            note.byte(1)
+            note.game_text(text)
+            return
+        }
+    }
+    note.byte(0)
+}
+priv fn take_text(mut note: collector.observe.events.notes.Written) -> record.rows.Recorded<Vec<u8>> {
+    if !note.flag() { return .NotRecorded }
+    if (try note.text()) is .Ok(text) { .Value(text) } else { .NotRecorded }
+}
+
+/// What the window itself says when it is done.
+@derive(Copy)
+priv struct Shown { hour: Option<i32>, instance: u32, event: record.tables.domains.events.EventFeedEventIdentity, actor: u32, kind: record.tables.base.WindowKind, is_shown: bool, options: u32, token: engine.memory.TextAt }
+priv fn read_window(window: u64, news_flag: u64, other_flag: u64) -> Shown needs {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling
+} fails { engine.memory.Refused } {
+    let event = field(window, engine.events.EventWindowSites.WINDOW_EVENT)?
+    let (identity, token) = collector.observe.events.feed.event_named(event)?
+    let kind: record.tables.base.WindowKind = if field(event, engine.events.Event.NEWS_CHROME)? != 0 { .News }
+        else if field(event, engine.events.Event.LEADER_CHROME)? != 0 { .Leader }
+        else if field(event, engine.events.Event.OPERATIVE_CHROME)? != 0 { .Operative }
+        else { .Normal }
+    let hour: Option<i32> = .None
+    if (try collector.observe.events.feed.world_now()) is .Ok((_, now)) { hour = .Some(now) }
+    Shown {
+        hour
+        instance: value<u32>(window, engine.events.EventWindowSites.WINDOW_PENDING_INSTANCE.offset)?
+        event: identity
+        actor: value<u32>(window, engine.events.EventWindowSites.WINDOW_ACTOR_TAG.offset)?
+        kind
+        is_shown: (if kind == .News { news_flag } else { other_flag }) & 0xff != 0
+        options: field(event, engine.events.Event.OPTION_COUNT)?.to_u32()
+        token
+    }
+}
+priv fn put_shown(mut note: collector.observe.events.notes.Note, shown: Shown) needs { engine.memory.Memory, collector.memory.Keeping } {
+    note.maybe_int(shown.hour)
+    note.word(shown.instance)
+    note.word(shown.event.kind)
+    note.word(shown.event.id)
+    note.word(shown.actor)
+    note.byte(std.arena.Ordinal.index(shown.kind).to_u8())
+    note.flag(shown.is_shown)
+    note.word(shown.options)
+    note.game_text(shown.token)
+}
+
+/// A step of a window as the reader takes it.
+pub struct Piece { window: u64, step: PieceStep }
+enum PieceStep {
+    Title { is_rebuilt: bool, is_window: bool, text: record.rows.Recorded<Vec<u8>> }
+    Picture(record.rows.Recorded<Vec<u8>>)
+    Option(record.tables.base.OfferedOption)
+    Description(record.rows.Recorded<Vec<u8>>)
+    Commit(Result<record.tables.base.EventPresentation, engine.memory.Refused>)
+}
+pub fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Piece needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Written.open(fields[1], mut pages)
+    let step: Step = std.arena.Ordinal.of((fields[0] & 0xff) - FIRST)
+    Piece { window: fields[2], step: match step {
+        .Title => {
+            let is_rebuilt = note.flag()
+            let is_window = note.flag()
+            .Title { is_rebuilt, is_window, text: take_text(mut note) }
+        }
+        .Picture => .Picture(take_text(mut note))
+        .Option => {
+            let ordinal = note.maybe_word()
+            let label = take_text(mut note)
+            .Option(record.tables.base.OfferedOption { ordinal, label: if label is .Value(text) { .Some(text.clone()) } else { .None } })
+        }
+        .Description => .Description(take_text(mut note))
+        .Commit => .Commit(try take_shown(mut note))
+    } }
+}
+priv fn take_shown(mut note: collector.observe.events.notes.Written) -> record.tables.base.EventPresentation fails { engine.memory.Refused } {
+    note.granted()?
+    let native_hour = note.maybe_int()
+    let instance = note.word()
+    let event_kind = note.word()
+    let event_id = note.word()
+    let actor = note.word()
+    let kind: record.tables.base.WindowKind = std.arena.Ordinal.of(note.byte().to_u64())
+    let is_shown = note.flag()
+    let option_count = note.word()
+    let token: record.rows.Recorded<Vec<u8>> = if (try note.text()) is .Ok(text) { .Value(text) } else { .NotRecorded }
+    record.tables.base.EventPresentation {
+        native_hour, instance, event_kind, event_id, actor, rebuild: false, kind, shown: .Some(is_shown), option_count, token: move token
+        title: .NotRecorded, description: .NotRecorded, picture: .NotRecorded, options: .Value([])
+    }
+}
+
+/// A window that is being filled.
+priv struct Assembly {
+    window: u64
+    world: u64
+    is_window: bool
+    is_rebuilt: bool
+    title: record.rows.Recorded<Vec<u8>>
+    description: record.rows.Recorded<Vec<u8>>
+    picture: record.rows.Recorded<Option<Vec<u8>>>
+    options: Vec<record.tables.base.OfferedOption>
+}
+priv const OTHER_WINDOW: str = "event window build piece belongs to another window"
+priv const WORLD_CHANGED: str = "event window build crossed a world change or an unobserved world"
+priv const NOT_ARMED: str = "event window capture was withheld on this build"
+
+/// The windows that are done and in no frame yet, and what was refused, each with its world.
+pub struct Windows {
+    priv assembly: Option<Assembly>
+    priv done: Vec<(u64, record.tables.base.EventPresentation)>
+    priv refusals: Vec<(u64, str)>
+    /// How many of both the frame at hand has taken.
+    priv world: u64
+    pub shown: u64
+    pub refused: u64
+    pub of_other_worlds: u64
+}
+pub fn Windows.new() -> Windows { Windows { assembly: .None, done: [], refusals: [], world: 0, shown: 0, refused: 0, of_other_worlds: 0 } }
+
+pub fn Windows.play(mut windows: Windows, world: u64, move piece: Piece) {
+    let Piece { window, step } = move piece
+    match move step {
+        .Title { is_rebuilt, is_window, text } => windows.assembly = .Some(Assembly {
+            window, world, is_window, is_rebuilt, title: move text, description: .NotRecorded, picture: .Value(.None), options: []
+        })
+        .Picture(text) => if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
+            whole.picture = if text is .Value(key) { .Value(.Some(key.clone())) } else { .NotRecorded }
+            windows.assembly = .Some(whole)
+        } }
+        .Option(option) => if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
+            whole.options.push(option.clone())
+            windows.assembly = .Some(whole)
+        } }
+        .Description(text) => if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
+            whole.description = text.clone()
+            windows.assembly = .Some(whole)
+        } }
+        .Commit(shown) => windows.commit(world, window, move shown)
+    }
+}
+/// Counts a step that belongs to no window we know the beginning of.
+priv fn Windows.is_open(mut windows: Windows, window: u64) -> bool {
+    let is_it = if windows.assembly is .Some(whole) { whole.window == window } else { false }
+    if !is_it { windows.refused += 1 }
+    is_it
+}
+priv fn Windows.commit(mut windows: Windows, now: u64, window: u64, move shown: Result<record.tables.base.EventPresentation, engine.memory.Refused>) {
+    let assembly = std.mem.replace(mut windows.assembly, .None)
+    let world = if assembly is .Some(whole) { whole.world } else { now }
+    match (try assembled(assembly, now, window, shown)) {
+        .Ok(presentation) => {
+            windows.done.push((world, move presentation))
+            windows.shown += 1
+        }
+        .Err(refusal) => {
+            windows.refused += 1
+            if !windows.refusals.any({ one => one.0 == world }) { windows.refusals.push((world, refusal.why.clone())) }
+        }
+    }
+}
+priv fn assembled(assembly: Option<Assembly>, now: u64, window: u64, shown: Result<record.tables.base.EventPresentation, engine.memory.Refused>) -> record.tables.base.EventPresentation fails { engine.memory.Refused } {
+    let .Some(whole) = assembly else { return refused(OTHER_WINDOW)? }
+    if whole.window != window || !whole.is_window { return refused(OTHER_WINDOW)? }
+    let presentation = match shown {
+        .Ok(read) => read.clone()
+        .Err(refusal) => return refused(refusal.why)?
+    }
+    if whole.world != now { return refused(WORLD_CHANGED)? }
+    presentation.rebuild = whole.is_rebuilt
+    presentation.title = whole.title.clone()
+    presentation.description = whole.description.clone()
+    // Leaders and operatives have no picture of the event's own.
+    presentation.picture = if presentation.kind is .Normal | .News { whole.picture.clone() } else { .Value(.None) }
+    presentation.options = .Value(whole.options.clone())
+    presentation
+}
+
+/// What the row says of the windows. The reasons say why a family of taps doesn't stand.
+pub fn Windows.take(mut windows: Windows, world: u64, verdicts: [record.tables.base.VerdictEntry], no_verdicts: Option<str>, no_windows: Option<str>) -> record.tables.base.EventWindows {
+    windows.world = world
+    let presentations: Vec<record.tables.base.EventPresentation> = []
+    let unrecorded: Option<Vec<u8>> = .None
+    if no_windows is .Some(why) { unrecorded = .Some(reason_or(why)) } else {
+        for (built, presentation) in windows.done { if built == world { presentations.push(presentation.clone()) } }
+        for (failed, why) in windows.refusals { if failed == world { unrecorded = .Some(std.bytes.of_str(why)) } }
+    }
+    record.tables.base.EventWindows {
+        verdicts: if no_verdicts is .Some(why) { .Err(reason_or(why)) } else { .Ok(verdicts.to_vec()) }
+        presentations: move presentations
+        presentations_unrecorded: move unrecorded
+    }
+}
+priv fn reason_or(why: str) -> Vec<u8> { std.bytes.of_str(if why == "" { NOT_ARMED } else { why }) }
+/// The frame is staged. What belonged to an older world is in none, and is counted.
+pub fn Windows.settled(mut windows: Windows) {
+    let done = std.mem.take(mut windows.done)
+    for (built, presentation) in done {
+        if built > windows.world { windows.done.push((built, presentation.clone())) }
+        else if built < windows.world { windows.of_other_worlds += 1 }
+    }
+    let refusals = std.mem.take(mut windows.refusals)
+    for (failed, why) in refusals { if failed > windows.world { windows.refusals.push((failed, why.clone())) } }
+}

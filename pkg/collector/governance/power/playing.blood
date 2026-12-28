@@ -1,0 +1,280 @@
+/// What the notes of an hour come to, played in the order in which they were written: who paid, how much, with which function, and what for.
+///
+/// The hooks say nothing about the end of a payment or a reason, and need not: a note names the numbers of both, so nothing here depends on the thread or on how the calls lie within each other. All payments and
+/// reasons are forgotten at the end of an hour, for a capture reads only when none is under way.
+namespace collector.governance.power
+
+/// Who calls the functions that change a balance, by the address that they go back to. Rising.
+struct Caller { address: u64, cause: record.tables.base.PowerCause }
+struct Callers {
+    is_known: bool
+    priv all: Vec<Caller>
+    /// Places within the activation of an ability or a flight of its crews: what is paid there is still for that ability.
+    priv nested: Vec<u64>
+}
+/// Each name that `PoliticsSites.charging_callers` has.
+priv const CAUSES: [(str, record.tables.base.PowerCause); 34] = [
+    ("Idea", .Idea), ("Advisor", .Advisor), ("AdvisorRemoval", .AdvisorRemoval), ("Decision", .Decision), ("TargetedDecision", .TargetedDecision), ("DecisionTimeout", .DecisionTimeout), ("Diplomacy", .Diplomacy)
+    ("WarJustification", .WarJustification), ("JoinWar", .JoinWar), ("Focus", .Focus), ("FocusRefund", .FocusRefund), ("ScriptEffect", .ScriptEffect), ("ScaledScriptEffect", .ScaledScriptEffect)
+    ("Autonomy", .Autonomy), ("SpyMaster", .SpyMaster), ("ScientistRecruitment", .ScientistRecruitment), ("ScientistFaction", .ScientistFaction), ("ScorchedEarth", .ScorchedEarth), ("PrideOfFleet", .PrideOfFleet)
+    ("Blockade", .Blockade), ("MioPolicy", .MioPolicy), ("Medal", .Medal), ("Console", .Console), ("AbilityActivation", .AbilityActivation), ("AllocationRefund", .AllocationRefund), ("LeaderTrait", .LeaderTrait)
+    ("LeaderPromotion", .LeaderPromotion), ("LeaderAssignment", .LeaderAssignment), ("LeaderRecruitment", .LeaderRecruitment), ("Raid", .Raid), ("AirAction", .AirAction), ("PreferredTactic", .PreferredTactic)
+    ("OfficerUpgrade", .OfficerUpgrade), ("CaptainUpgrade", .CaptainUpgrade)
+]
+priv const NESTED_ABILITY_RETURNS: [u64; 4] = [0x71b405, 0x71b9a9, 0x732467, 0x732c4f]
+fn cause_named(name: str) -> Option<record.tables.base.PowerCause> {
+    for (known, cause) in CAUSES { if known == name { return .Some(cause) } }
+    .None
+}
+/// Until somebody has looked.
+fn Callers.unknown() -> Callers { Callers { is_known: false, all: [], nested: [] } }
+/// Looked up once in the program that runs. A caller that this build of the game doesn't have is missing, and what it pays has no cause.
+fn Callers.now() -> Callers needs { exe.sites.Sites } {
+    let all: Vec<Caller> = []
+    let daily: [(exe.Rva, record.tables.base.PowerCause); 3] = [(engine.events.PoliticsSites.DAILY_PP_CALLER, .DailyGain), (engine.events.PoliticsSites.DAILY_CP_CALLER, .DailyGain), (engine.events.PoliticsSites.TIMED_PP_CALLER, .TimedActivity)]
+    for (place, cause) in daily { if exe.sites.at(place) is .Some(address) { all.push(Caller { address, cause }) } }
+    for site in engine.events.PoliticsSites.charging_callers() {
+        if exe.sites.at(site.rva) is .Some(address) { all.push(Caller { address, cause: cause_named(site.name) ?? .NotIdentified }) }
+    }
+    all.sort_by { a, b => a.address.cmp(b.address) }
+    let nested: Vec<u64> = []
+    for at in NESTED_ABILITY_RETURNS { if exe.sites.at(exe.Rva { at }) is .Some(address) { nested.push(address) } }
+    Callers { is_known: true, all: move all, nested: move nested }
+}
+fn Callers.cause(callers: Callers, address: u64) -> record.tables.base.PowerCause {
+    let at = std.slice.partition_point(callers.all) { one => one.address < address }
+    if at < callers.all.len() && callers.all[at].address == address { callers.all[at].cause } else { .NotIdentified }
+}
+fn Callers.is_nested(callers: Callers, address: u64) -> bool { callers.nested.contains(address) }
+
+/// Nothing is known of what it was for.
+fn nobody() -> record.tables.domains.politics.PowerIdentity {
+    record.tables.domains.politics.PowerIdentity {
+        action: .None, item_token: .None, item_key: [], slot_key: [], character: .None, object_kind: .None, object_reference: .None, target_country: .None, target_state: .None, target_region: .None
+        origin_kind: .None, origin_token: .None, origin_key: []
+    }
+}
+
+/// A payment that is under way.
+struct Paying {
+    number: u32
+    payment: Payment
+    country: u32
+    instance: u32
+    before: i64
+    /// What was asked for, until it was told once.
+    amount: Option<i64>
+    cause: record.tables.base.PowerCause
+    operation: record.tables.base.PowerOperation
+    identity: record.tables.domains.politics.PowerIdentity
+}
+priv struct Running { number: u32, identity: record.tables.domains.politics.PowerIdentity }
+/// An effect that is setting political power on a thread.
+@derive(Copy)
+struct Setting { thread: u32, country: u32, instance: u32, before: i64, wanted: i64, reason: u32 }
+
+/// What is under way in the hour that is played.
+struct Stage { payings: Vec<Paying>, priv running: Vec<Running>, priv settings: Vec<Setting> }
+fn Stage.new() -> Stage { Stage { payings: [], running: [], settings: [] } }
+
+/// Everything is over by the end of an hour.
+fn Stage.clear(mut stage: Stage) {
+    stage.payings.clear()
+    stage.running.clear()
+    stage.settings.clear()
+}
+/// Mostly the last one.
+fn Stage.paying(stage: Stage, number: u32) -> Option<u64> {
+    let at = stage.payings.len()
+    while at > 0 {
+        at -= 1
+        if stage.payings[at].number == number { return .Some(at) }
+    }
+    .None
+}
+/// What the reason with this number is about.
+fn Stage.identity(stage: Stage, number: u32) -> record.tables.domains.politics.PowerIdentity {
+    let at = if number == 0 { 0 } else { stage.running.len() }
+    while at > 0 {
+        at -= 1
+        if stage.running[at].number == number { return stage.running[at].identity.clone() }
+    }
+    nobody()
+}
+
+priv fn low(word: u64) -> u32 { word.to_u32() }
+priv fn high(word: u64) -> u32 { (word >> 32).to_u32() }
+
+/// A payment begins. Answers what it is for, as far as that shows by who called the function.
+fn Stage.begins(mut stage: Stage, fields: [u64; 6], callers: Callers) -> record.tables.base.PowerCause {
+    let payment: Payment = std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+    let amount: Option<i64> = if fields[0] & HAS_AMOUNT != 0 { .Some(fields[5].to_i64()) } else { .None }
+    let country = low(fields[2])
+    let cause = callers.cause(fields[3])
+    let caller_cause = cause
+    let identity = stage.identity(low(fields[1]))
+    if callers.is_nested(fields[3]) {
+        if stage.paying(high(fields[0])) is .Some(around) {
+            // The status of a country is another owner of a balance than the country itself.
+            if stage.payings[around].country == country && changes_command_power(stage.payings[around].payment) == changes_command_power(payment) { identity = stage.payings[around].identity.clone() }
+        }
+    }
+    let is_clamped = payment == .ReleaseCommandPower || (payment == .AllocateCommandPower && amount.is_none())
+    if payment == .ClearPolitics || payment == .ResetCountry { cause = .ResetSetup }
+    if is_clamped {
+        cause = .CapCorrection
+        identity = nobody()
+    }
+    if payment == .ActivateAbility {
+        cause = .AbilityActivation
+        identity.action = .Activate
+    }
+    if payment == .GroundCrew {
+        cause = .AirAction
+        identity.action = if fields[0] & IS_POSITIVE != 0 { .Start } else { .Stop }
+    }
+    let operation: record.tables.base.PowerOperation = if payment == .ClearPolitics || payment == .ResetCountry { .Reset } else if is_clamped { .AllocationClamp } else if cause == .FocusRefund || cause == .AllocationRefund { .Refund } else if cause != .DailyGain && (amount ?? 0) > 0 { .Grant } else if (amount ?? 0) < 0 { .Subtract } else { .Add }
+    stage.payings.push(Paying { number: high(fields[1]), payment, country, instance: high(fields[2]), before: fields[4].to_i64(), amount, cause, operation, identity: move identity })
+    caller_cause
+}
+/// More of what it is for. A payment that only trims what a country may hold is for nothing.
+fn Stage.is_about(mut stage: Stage, fields: [u64; 6], mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    let detail: Detail = std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+    let is_there = fields[0] & HAS_DETAIL != 0
+    let key: Vec<u8> = []
+    if detail == .Ability {
+        let note = collector.observe.events.notes.Written.open(fields[2], mut pages)
+        key = text_of(mut note)
+    }
+    let .Some(at) = stage.paying(high(fields[1])) else { return }
+    match detail {
+        .Leader => if stage.payings[at].cause != .CapCorrection {
+            stage.payings[at].identity.object_reference = if is_there { .Some(fields[2]) } else { .None }
+            if is_there { stage.payings[at].identity.object_kind = .Leader }
+        }
+        .Ability => stage.payings[at].identity.item_key = move key
+        .Region => stage.payings[at].identity.target_region = if is_there { .Some(low(fields[2])) } else { .None }
+    }
+}
+/// A text of the game, empty if it couldn't be read.
+priv fn text_of(mut note: collector.observe.events.notes.Written) -> Vec<u8> { (try note.text()).ok() ?? [] }
+
+/// Something begins that will be paid for. What it is itself, and what asked for it, unless that is named by the reason around it.
+fn Stage.runs(mut stage: Stage, fields: [u64; 6], mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    let reason: Reason = std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+    let outer = stage.identity(high(fields[1]))
+    let note = collector.observe.events.notes.Written.open(fields[2], mut pages)
+    let identity = nobody()
+    identity.origin_kind = outer.origin_kind
+    identity.origin_token = outer.origin_token
+    identity.origin_key = outer.origin_key.clone()
+    match reason {
+        .AddIdea | .RemoveIdea | .ReplaceIdea => {
+            identity.item_key = text_of(mut note)
+            identity.action = if reason == .AddIdea { .Add } else if reason == .RemoveIdea { .Remove } else { .Replace }
+        }
+        .HireAdvisor | .ReplaceAdvisor => {
+            identity.character = note.maybe_word()
+            identity.slot_key = text_of(mut note)
+            identity.action = if reason == .HireAdvisor { .Add } else { .Replace }
+        }
+        .Decision | .TargetedDecision | .DecisionTimeout => {
+            identity.item_key = text_of(mut note)
+            identity.action = if reason == .DecisionTimeout { .Timeout } else { .Execute }
+            identity.origin_kind = .Decision
+            identity.origin_key = identity.item_key.clone()
+            if reason != .Decision {
+                identity.target_country = note.maybe_word()
+                identity.target_state = note.maybe_word()
+            }
+        }
+        .Diplomacy | .ScriptedDiplomacy => {
+            identity.item_token = note.maybe_word()
+            identity.target_country = note.maybe_word()
+            identity.item_key = text_of(mut note)
+            identity.action = .Execute
+        }
+        .Focus | .FocusRefund => if note.flag() {
+            identity.item_key = text_of(mut note)
+            identity.origin_kind = .Focus
+            identity.origin_key = identity.item_key.clone()
+            identity.action = if reason == .Focus { .Start } else { .Stop }
+        }
+        .LeaderPromotion | .LeaderTrait => {
+            let leader = note.long()
+            if leader != 0 {
+                identity.object_reference = .Some(leader)
+                identity.object_kind = .Leader
+            }
+            identity.action = if reason == .LeaderPromotion { .Promote } else { .LearnTrait }
+            if reason == .LeaderTrait { identity.item_token = note.maybe_word() }
+        }
+    }
+    stage.running.push(Running { number: low(fields[1]), identity: move identity })
+}
+
+fn Stage.sets(mut stage: Stage, thread: u32, fields: [u64; 6]) {
+    stage.settings.push(Setting { thread, country: low(fields[2]), instance: high(fields[2]), before: fields[3].to_i64(), wanted: fields[4].to_i64(), reason: low(fields[1]) })
+}
+/// The effect on this thread is over, and this is what it was about.
+fn Stage.was_set(mut stage: Stage, thread: u32) -> Option<Setting> {
+    let at = stage.settings.len()
+    while at > 0 {
+        at -= 1
+        if stage.settings[at].thread == thread { return stage.settings.try_remove(at) }
+    }
+    .None
+}
+
+/// How many records of its own a note makes. Each has a number, also in an hour that isn't told.
+fn records_in(fields: [u64; 6]) -> u64 {
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    match what {
+        .Changed | .Modifier | .Cost | .Government | .Set | .KeptUp => 1
+        .Rate => if fields[0] & HAS_BLOCKADE != 0 { 2 } else { 1 }
+        _ => 0
+    }
+}
+/// The note that belongs to it, or 0.
+fn note_in(fields: [u64; 6]) -> u64 {
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    match what {
+        .Refused => fields[1]
+        .Reasoned => fields[2]
+        .Government => fields[3]
+        .KeptUp => fields[5]
+        .About => if fields[0] >> 8 & 0xff == std.arena.Ordinal.index<Detail>(.Ability) { fields[2] } else { 0 }
+        _ => 0
+    }
+}
+/// What an ability is that a country keeps up, and who commands it.
+fn upkeep_identity(kept: u64, mut pages: Vec<u64>) -> record.tables.domains.politics.PowerIdentity needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Written.open(kept, mut pages)
+    let identity = nobody()
+    identity.action = .Upkeep
+    identity.item_key = text_of(mut note)
+    let leader = note.long()
+    if leader != 0 {
+        identity.object_reference = .Some(leader)
+        identity.object_kind = .Leader
+    }
+    identity
+}
+/// What a day's cost of a relation or an organisation is for.
+fn cost_identity(fields: [u64; 6]) -> record.tables.domains.politics.PowerIdentity {
+    let identity = nobody()
+    if fields[0] & HAS_ITEM != 0 { identity.item_token = .Some(low(fields[3])) }
+    if fields[0] & HAS_TARGET != 0 { identity.target_country = .Some(high(fields[3])) }
+    if fields[0] & HAS_REFERENCE != 0 {
+        identity.object_reference = .Some(fields[4])
+        identity.object_kind = .Organisation
+    }
+    identity
+}
+/// The names of the ideologies of the party that goes and of the one that comes.
+fn names_in(kept: u64, mut pages: Vec<u64>) -> [Vec<u8>; 2] needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Written.open(kept, mut pages)
+    let before = text_of(mut note)
+    let after = text_of(mut note)
+    [move before, move after]
+}

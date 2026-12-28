@@ -1,0 +1,13 @@
+/// Probes for job 64 (setup-update): instance.lock exclusion against Rust (Point 40) and shipped.clear_old_files on real Windows (T3.md 5.5).
+Package {
+    name: "parity_setup_update"
+    entry: "parity_setup_update.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "shipped", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

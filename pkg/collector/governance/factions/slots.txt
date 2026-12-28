@@ -1,0 +1,7 @@
+thread FactionResource what a member's resources add to its power projection, as this thread worked it out last
+thread FactionFactories what its factories add
+thread FactionEquipment what its equipment adds
+thread FactionShips its heavy ships and, above them, its other ships
+thread FactionPlanes its combat planes and, above them, its other planes
+thread FactionOperands which of these seven numbers are there and not used yet, a bit each
+thread FactionRankCountry the country whose place among the members this thread is working out

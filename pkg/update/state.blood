@@ -1,0 +1,68 @@
+/// What the updater is made for, and all that it shows.
+namespace update
+
+@derive(Copy, Eq)
+pub enum Role { Dashboard, Recorder }
+
+/// What the release pipeline puts into a build. A build from somebody's own computer has no releases and gets no updates.
+pub struct Made { pub version: str, pub releases: Option<str>, pub min_native: str }
+
+/// Where updates come from.
+pub struct Source { pub base: Option<str>, pub key: str, pub plain_loopback: bool }
+
+/// The release feed; or in a build that has none a feed on this computer that the environment names, for tests.
+pub fn Made.source(made: Made) -> Source needs { std.sys.Env } {
+    if made.releases is .None && std.sys.Env.var("BATTLEPLAN_TEST_UPDATE_FEED") is .Some(base) && (base.starts_with("http://127.0.0.1:") || base.starts_with("http://[::1]:")) {
+        if std.sys.Env.var("BATTLEPLAN_TEST_UPDATE_KEY") is .Some(key) && !game.text.trim(key).is_empty() { return Source { base: .Some(base), key, plain_loopback: true } }
+    }
+    Source { base: made.releases.clone(), key: update.feed.PUBLIC_KEY, plain_loopback: false }
+}
+/// Whether the feed is one for tests.
+pub fn Source.is_test(source: Source) -> bool { source.plain_loopback }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Build { Stable, Nightly, Development }
+
+pub fn Made.build(made: Made, source: Source) -> Build { if source.base is .None { .Development } else if made.version.contains("-nightly.") { .Nightly } else { .Stable } }
+/// Why this kind of build gets no updates.
+pub fn Build.disabled(build: Build) -> Option<str> { if build == .Development { .Some("Updates are off in builds made outside the release pipeline.") } else { .None } }
+pub fn Build.channel(build: Build) -> Channel { if build == .Nightly { .Nightly } else { .Stable } }
+
+pub fn app_name(made: Made) -> str { "BattlePlan (${channel_label(made.version)})" }
+pub fn recorder_name(made: Made) -> str { "BattlePlan Recorder (${channel_label(made.version)})" }
+pub fn Role.app(role: Role, made: Made) -> str { if role == .Dashboard { app_name(made) } else { recorder_name(made) } }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Status { Disabled, Idle, Checking, NoStableRelease, UpToDate, Available, Downloading, Downloaded, Error }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Action { Check, Download, Install }
+
+/// All that the app shows about updates. A later state has a higher `revision`.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct State {
+    pub enabled: bool
+    pub status: Status
+    pub channel: Channel
+    pub build: Build
+    pub current_version: str
+    pub available_version: Option<str> = .None
+    pub downloaded_version: Option<str> = .None
+    pub releases: Vec<update.feed.ReleaseNotes> = []
+    pub unlisted: bool = false
+    pub download_percent: Option<f64> = .None
+    /// Milliseconds since 1970.
+    pub checked_at: Option<u64> = .None
+    pub message: Option<str> = .None
+    pub error_context: Option<Action> = .None
+    pub install_blocked: Option<str> = .None
+    /// How to install it by hand, where the app can't.
+    pub manual: Option<str> = .None
+    pub channel_warning: Option<str> = .None
+    pub downgrade: bool = false
+    pub revision: u64 = 0
+}

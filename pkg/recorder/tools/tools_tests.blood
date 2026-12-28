@@ -1,0 +1,481 @@
+namespace recorder.tools
+
+priv layer NoOutput(errors: std.sync.Channel<str>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "stdout" } }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = errors.send(std.text.from_utf8_lossy(bytes)) }
+    fn eprintln(line: str) { let _ = errors.send(line.clone()) }
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+test "a recorder tool reports a lost output line on stderr" {
+    let errors = std.sync.Channel.unbounded<str>()
+    provide { NoOutput(errors) } { say("result") }
+    let why = errors.try_recv().ok() ?? ""
+    errors.release()
+    assert why.contains("stdout") && why.contains(std.sys.IoKind.Denied.message())
+}
+
+priv fn why_not<T>(move answer: Result<T, publish.Failed>) -> str { match move answer { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
+
+test "refresh reports the request it cannot remove and accepts an absent answer" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("refresh")?.keep()
+        std.sys.Fs.write(game.text.join_path(folder, "keep"), [1u8])?
+        let errors = std.sync.Channel.unbounded<str>()
+        provide { NoOutput(errors) } {
+            remove_refresh_file(game.text.join_path(folder, "gone.ack"))
+            remove_refresh_file(folder)
+        }
+        let why = errors.try_recv().ok() ?? ""
+        let extra = errors.try_recv().is_ok()
+        errors.release()
+        std.sys.Fs.remove_tree(folder)?
+        assert why.contains(folder) && !why.contains("gone.ack") && !extra
+    }
+}
+priv fn value_of(text: str) -> std.json.Value { game.json.read(std.bytes.of_str(text)) ?? .Null }
+
+test "a fault for the collector is a phase, a number and perhaps hours" {
+    let plain = allocation_fault("sample:3")?
+    assert plain.phase == "sample" && plain.ordinal == 3 && plain.after_hours == 0
+    assert allocation_fault("sample:3:12")?.after_hours == 12
+    assert why_not(try allocation_fault("sample")) == "--alloc-fault requires <phase>:<positive allocation ordinal>[:<committed-hours>]"
+    assert why_not(try allocation_fault("sample:0")) == "--alloc-fault requires a positive allocation ordinal"
+    assert why_not(try allocation_fault("sample:x")) == "--alloc-fault requires a positive allocation ordinal"
+    assert why_not(try allocation_fault(":1")) == "--alloc-fault requires a phase name"
+    assert why_not(try allocation_fault("sample:1:-2")) == "--alloc-fault requires a nonnegative committed-hours count"
+    assert why_not(try allocation_fault("sample:1:2:3")) == "--alloc-fault requires a nonnegative committed-hours count"
+}
+
+test "only a recording takes more than its folder" {
+    let options = Options.parse("record", ["--out", "C:/r", "--once", "--user-dir", "C:/u", "--cache-dir", "C:/c", "--no-game-score", "--disable-politics-capture"], "help")?
+    assert options.output == .Some("C:/r") && options.once && options.user == .Some("C:/u") && options.demands.cache == .Some("C:/c")
+    assert !options.demands.game_score && !options.demands.politics_capture && options.demands.operation_outcomes && options.demands.alloc_fault.is_none()
+    assert Options.parse("detach", ["--out", "C:/r"], "help")?.output == .Some("C:/r")
+    assert why_not(try Options.parse("detach", ["--once"], "help")) == "help" && why_not(try Options.parse("record", ["--out"], "help")) == "help"
+    assert why_not(try Options.parse("record", ["--cache-dir", ""], "help")) == "help" && why_not(try Options.parse("record", ["--what"], "help")) == "help"
+    assert why_not(try Options.parse("record", ["--alloc-fault", "a:1", "--alloc-fault", "a:1"], "help")) == "help"
+    assert why_not(try Options.parse("record", ["--capture-mode", "map"], "help")).starts_with("--capture-mode was removed")
+    assert why_not(try Options.parse("record", ["--compression"], "help")).starts_with("--compression was removed")
+}
+
+test "only on Linux a recording is told of the game that it starts" {
+    let args = ["--out", "/r", "--game-dir", "/g", "--continue-last-save"]
+    if std.os.target() is .Linux {
+        let options = Options.parse("record", args, "help")?
+        assert options.game == .Some("/g") && options.resumes && options.once
+        assert why_not(try Options.parse("record", ["--game-dir"], "help")) == "help" && why_not(try Options.parse("detach", ["--continue-last-save"], "help")) == "help"
+        assert usage("").contains("[--game-dir <directory>] [--continue-last-save]")
+    } else {
+        assert why_not(try Options.parse("record", args, "help")) == "help" && why_not(try Options.parse("record", ["--continue-last-save"], "help")) == "help"
+        assert !Options.parse("record", ["--out", "C:/r"], "help")?.once && !usage("").contains("--game-dir")
+    }
+}
+
+test "the help names every command" {
+    let help = usage("battleplan-cli dev oracle")
+    for own in ["dev record ", "dev detach", "dev refresh", "dev finalize", "dev inspect", "dev commands", "dev clock", "dev metrics", "dev oracle", "dev movement-oracle", "dev ship-name-witness", "dev sizes", "dev derived"] { assert help.contains(own) }
+}
+
+test "waiting for an end is given up when nothing moves, later while its program works" {
+    let nothing = Signs { collector: .None, finalization: .None, work: .None, passes: .None, activity: .None }
+    let watch = EndWatch.new(0)
+    assert !watch.is_stalled(STALL - 1, nothing) && watch.is_stalled(STALL, nothing)
+    let moving = EndWatch.new(0)
+    for step in 1u64..9 { assert !moving.is_stalled(step * (STALL - 1), Signs { work: .Some(step), ..nothing }) }
+    assert moving.is_stalled(8 * (STALL - 1) + STALL, Signs { work: .Some(8), ..nothing })
+    // A sign that is gone for a moment is none that has moved when it comes back.
+    let blinking = EndWatch.new(0)
+    let _ = blinking.is_stalled(1, Signs { finalization: .Some(5), ..nothing })
+    let _ = blinking.is_stalled(2, nothing)
+    assert blinking.is_stalled(1 + STALL, Signs { finalization: .Some(5), ..nothing })
+    // The program's own work counts, but not forever.
+    let busy = EndWatch.new(0)
+    let now: u64 = 0
+    while now + STALL / 2 < QUIET {
+        now += STALL / 2
+        assert !busy.is_stalled(now, Signs { activity: .Some(recorder.session.Activity { time: now, read: 0, written: 0 }), ..nothing })
+    }
+    assert busy.is_stalled(QUIET, Signs { activity: .Some(recorder.session.Activity { time: QUIET, read: 0, written: 0 }), ..nothing })
+}
+
+test "an end is believed only with everything it has to say" {
+    assert completed_detach(value_of("{\"partial\":false,\"issues\":[],\"detach_requested\":true,\"detached\":true,\"process_exited\":false,\"drain_complete\":true}"))?
+    assert !completed_detach(value_of("{\"partial\":false,\"issues\":[],\"detach_requested\":false,\"detached\":false,\"process_exited\":true}"))?
+    assert why_not(try completed_detach(value_of("{\"issues\":[]}"))) == "completion has no partial outcome"
+    assert why_not(try completed_detach(value_of("{\"partial\":false}"))) == "completion has no issue list"
+    assert why_not(try completed_detach(value_of("{\"partial\":true,\"issues\":[\"a\",\"b\"]}"))) == "recording completion is partial: a; b"
+    assert why_not(try completed_detach(value_of("{\"partial\":true,\"issues\":[]}"))) == "recording completion is partial: no completion details were recorded"
+    assert why_not(try completed_detach(value_of("{\"partial\":false,\"issues\":[],\"detach_requested\":true,\"detached\":true,\"process_exited\":false}"))) == "requested detach has no completed collector drain"
+    assert why_not(try completed_detach(value_of("{\"partial\":false,\"issues\":[],\"detach_requested\":false,\"detached\":false,\"process_exited\":false}"))).starts_with("recording finalized, but collector unload is unconfirmed")
+}
+
+priv fn nobody() -> record.identity.Identity {
+    record.identity.Identity { game_version: "1", exe_hash: [1u8; 32], exe_size: 9, vanilla_hash: [2u8; 32], dlc: [record.identity.Dlc { id: "dlc001", hash: [3u8; 32], declared_checksum: .None }], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [0u8; 32], verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() } }
+}
+priv fn session_with(identity: record.identity.Identity, id: u64) -> record.records.Session {
+    record.records.Session { id, process_id: 4, process_start_time: 5, qpc_frequency: 1, sample_boundary: .EndOfHour, capture_mode: .Full, identity: identity.clone() }
+}
+priv fn campaign_with(records: record.records.CampaignRecords) -> record.session.RecordedCampaign {
+    record.session.RecordedCampaign { campaign: [], identity: nobody(), capture_mode: .Full, records: records.clone(), spans: [], warnings: [], damaged_parts: 0 }
+}
+priv fn one_branch() -> record.records.CampaignRecords {
+    let records = record.records.CampaignRecords.none()
+    records.branches.push(record.records.BranchStart { id: 7, session: 3, loaded_hour: .None, first_hour: 10, parent: .Unknown, reason: .SessionStart })
+    records
+}
+
+test "a recording that couldn't be continued is tried again, but not once somebody has asked for the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let control = recorder.session.Control.new()
+        for (was_asked, new_file) in [(false, false), (true, false), (true, true)] {
+            let refused = recorder.session.NotContinued { folder: "/r", campaign: "c", reason: "it is open elsewhere", new_file }
+            let captured = recorder.session.Captured { detach_requested: true, was_asked, process_exited: false, recordings: [], discarded: false, undiscarded: .None, rerouted: false, not_continued: .Some(refused), omitted: [], waiting: [], unrenamed: [], failure_report: .None }
+            let came = weigh(recorder.session.Ended { result: .Ok(captured), leaving: .None, started: true, last_load: .None }, "/r", control)
+            if was_asked { assert came is .Ended { detach_requested: true } } else { assert came is .TriesAgain(_) }
+        }
+        control.close()
+    }
+}
+test "a stretch of which something is missing has no metrics" {
+    check_stretch(campaign_with(one_branch()), 7, 10, 20)?
+    assert why_not(try check_stretch(campaign_with(one_branch()), 7, 20, 10)) == "metrics range must be nonempty and increasing"
+    assert why_not(try check_stretch(campaign_with(one_branch()), 8, 10, 20)) == "metrics branch 8 is absent"
+    let gapped = one_branch()
+    gapped.gaps.push(record.records.Gap { branch: 7, first_hour: 20, last_hour: 25, reason: "lost" })
+    assert why_not(try check_stretch(campaign_with(gapped), 7, 10, 20)) == "metrics interval intersects a recorded gap: lost"
+    check_stretch(campaign_with(gapped), 7, 10, 19)?
+    let summed = one_branch()
+    summed.controls.push(.GapSummary { session: 3, dropped_frames: 2, reason: "full" })
+    assert why_not(try check_stretch(campaign_with(summed), 7, 10, 20)) == "metrics refuse undated frame loss: full"
+    let partial = one_branch()
+    partial.controls.push(.Partial { session: 3, reason: "stopped", failed_hour: .Some(12) })
+    assert why_not(try check_stretch(campaign_with(partial), 7, 10, 20)) == "metrics refuse a partial recording: Partial { session: 3, reason: \"stopped\", failed_hour: Some(12) }"
+    let mended = one_branch()
+    mended.notes.push(record.records.RecoveryNote { session: .None, segment: 0, valid_bytes: 0, reason: "cut" })
+    assert why_not(try check_stretch(campaign_with(mended), 7, 10, 20)) == "metrics refuse recovered or damaged recording bytes"
+}
+
+test "derivations need one stack, and a proven one" {
+    assert why_not(try recorded_stack([])) == "recording has no session"
+    assert recorded_stack([session_with(nobody(), 1), session_with(nobody(), 2)])? == nobody()
+    let other = nobody()
+    other.language = "l_german"
+    assert why_not(try recorded_stack([session_with(nobody(), 1), session_with(other, 2)])) == "sessions record different content stacks; check them separately"
+    let unproven = nobody()
+    unproven.verification = .Unchecked
+    assert why_not(try recorded_stack([session_with(nobody(), 1), session_with(unproven, 2)])) == "session 2's content is not verified; derivations need the recorded stack"
+}
+
+test "sizes are told by part and by table" {
+    let parts: Vec<(str, u64)> = [("changes after an epoch's start", 30)]
+    let report = SizeReport { hours: 4, runs: 1, length: 100, hidden: 5, counted: 30, parts: parts.clone(), tables: [TableSize { name: "Clock", bytes: 30, parts }] }
+    let text = report.text()
+    assert text.starts_with("hours=4 runs=1 file_bytes=100 bytes_per_hour=25.0 recorder_hidden_bytes=5\n") && text.ends_with("table bytes bytes_per_hour\nClock 30 7.5")
+    let value = report.json()
+    assert game.json.u64_at(value, "counted_bytes") == .Some(30) && game.json.f64_at(value, "file_bytes_per_hour") == .Some(25.0)
+    assert SizeReport { hours: 0, ..report }.text().starts_with("hours=0 runs=1 file_bytes=100 bytes_per_hour=0.0")
+}
+
+test "the checks against the game read their options" {
+    assert OracleOptions.parse(["--help"])?.is_none()
+    let .Some(options) = OracleOptions.parse(["--show", "3", "--report", "a.json", "--user-dir", "C:/u"])? else { return }
+    assert options.show == 3 && options.report == .Some("a.json") && options.user == .Some("C:/u")
+    assert why_not(try OracleOptions.parse(["--show", "x"])) == "--show requires a count" && why_not(try OracleOptions.parse(["--report", "a", "--report", "b"])) == MOVEMENT_USAGE
+    let witness = WitnessOptions.parse(["--paused", "--hour", "12", "--branch", "3"])?
+    assert witness.paused && witness.hour == 12 && witness.branch == 3 && witness.compare.is_none()
+    assert WitnessOptions.parse(["--compare", "a.json", "b.battleplan", "--hour", "1", "--branch", "3"])?.compare == .Some(("a.json", "b.battleplan"))
+    assert why_not(try WitnessOptions.parse(["--hour", "12", "--branch", "3"])).starts_with("pause the game yourself")
+    assert why_not(try WitnessOptions.parse(["--paused", "--hour", "12", "--branch", "0"])) == "--branch requires a positive branch id"
+    assert why_not(try WitnessOptions.parse(["--paused", "--hour", "12"])) == WITNESS_USAGE && why_not(try WitnessOptions.parse(["--paused", "--paused"])) == WITNESS_USAGE
+    assert why_not(try WitnessOptions.parse(["--compare", "a", "b", "--paused", "--hour", "1", "--branch", "3"])) == WITNESS_USAGE
+    let checks = DerivedOptions.parse(["a.battleplan", "--census", "--game-dir", "C:/g"])?
+    assert checks.path == "a.battleplan" && checks.census && checks.game_dir == .Some("C:/g") && checks.user_dir.is_none()
+    assert why_not(try DerivedOptions.parse([])) == DERIVED_USAGE && why_not(try DerivedOptions.parse(["a", "b"])) == DERIVED_USAGE && why_not(try DerivedOptions.parse(["a", "--what"])) == DERIVED_USAGE
+}
+
+test "the movement report counts by field and shows only the first" {
+    let report = MovementReport.new(5, 4)
+    report.differ(1, .Some(2), "distance", "7", "8")
+    report.differ(3, .None, "terrain_index", "1", "2")
+    report.differ(4, .Some(0), "distance", "1", "2")
+    report.unreadable.push((9, "census slot null"))
+    assert report.lines(1) == [
+        "Movement oracle: 5 game records, 4 content records; 0 provinces and 0 neighbour entries compared.", "Unreadable provinces: 1; differences: 3.", "  distance: 2", "  terrain_index: 1", "  unreadable province 9: census slot null"
+        "  province 1 entry 2 distance: game 7 / content 8"
+    ]
+    assert why_not(try report.outcome()) == "movement oracle failed: 3 differences, 1 unreadable provinces"
+    MovementReport.new(5, 5).outcome()?
+    let value = report.json()
+    assert game.json.u64_at(value, "differences_total") == .Some(3) && game.json.u64_at(game.json.copy_at(value, "difference_counts"), "distance") == .Some(2)
+}
+
+priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+priv fn at_the_clock() -> WitnessClock { WitnessClock { game_state: 1, campaign: std.bytes.of_str(CAMPAIGN), hour: 12, load_signal: 5, seed: 6, speed: 2, tick_busy: 0, tick_progress: 3 } }
+priv fn ship_reference(number: u64) -> u64 { number << 32 | engine.ship.Ship.HANDLE_TYPE.to_u64() }
+priv fn witnessed_ship(number: u64, task_force: u64, name: str) -> WitnessShip { WitnessShip { reference: ship_reference(number), task_force, cache: .Read { bytes: std.bytes.of_str(name) } } }
+priv fn recorded_ship(number: u64, task_force: u64, name: record.rows.Recorded<Option<Vec<u8>>>) -> record.tables.domains.naval.ShipRow {
+    record.tables.domains.naval.ShipRow { id: ship_reference(number), task_force, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 0, acquired_manpower: .NotRecorded, required_manpower: .NotRecorded, name: name.clone(), naming: .NotRecorded }
+}
+priv fn witness_of(ships: [WitnessShip]) -> WitnessReport {
+    WitnessReport {
+        method: WITNESS_METHOD.clone(), branch: 3, process_id: 4, process_start_time: 5, executable: "C:/g/hoi4.exe", identity: WitnessIdentity.of(nobody()), recorder_version: "0.2", recorder_executable: "C:/r.exe", recorder_hash: [0u8 for _ in 0..32], recorder_size: 1
+        expected_mounts: [], observed_mounts: [], paused_by_operator: true, before: at_the_clock(), after: .Some(at_the_clock()), census: .Complete { rows: ships.len() }, ships: ships.to_vec(), refusals: []
+    }
+}
+
+test "a witness is written as the Rust app writes it, and read back" {
+    let ship = std.json.encode(witnessed_ship(1, 7, "AB"))
+    assert ship == "{\"reference\":4294967347,\"task_force\":7,\"cache\":{\"status\":\"read\",\"bytes\":[65,66]}}"
+    assert std.json.encode(ShipCensus.Truncated { rows: 2, unread: 1 }) == "{\"status\":\"truncated\",\"rows\":2,\"unread\":1}"
+    let report = witness_of([witnessed_ship(1, 7, "AB"), WitnessShip { reference: ship_reference(2), task_force: 7, cache: .Refused { reason: "gone" } }])
+    assert WitnessReport.read(std.bytes.of_str(std.json.encode_pretty(report)))? == report
+    let short = report.clone()
+    short.recorder_hash = [1]
+    assert why_not(try WitnessReport.read(std.bytes.of_str(std.json.encode(short)))) == "ship-name witness report: a digest does not have 32 bytes"
+    assert why_not(try WitnessReport.read(std.bytes.of_str("{\"method\":\"x\"}"))).starts_with("ship-name witness report: ")
+}
+
+test "a witness says itself why it proves nothing" {
+    provide { std.sys.Host } {
+        // No folders were expected, which proves nothing about their order.
+        let unproved = "content mount membership or priority unproved"
+        assert witness_of([witnessed_ship(1, 7, "AB")]).all_refusals() == [unproved.clone()]
+        let odd = witness_of([witnessed_ship(1, 7, "AB"), witnessed_ship(1, 7, "AB")])
+        odd.method = "x"
+        odd.paused_by_operator = false
+        odd.after = .None
+        odd.before.campaign = []
+        odd.census = .Refused { reason: "why" }
+        assert odd.all_refusals() == ["unrecognized witness method", "operator pause confirmation missing", "idle campaign/load/hour/tick state was not stable across the witness", "loaded campaign identity invalid", unproved, "duplicate full ship references in native census", "complete nonempty ship census missing"]
+    }
+}
+
+test "a damaged read log cannot count as an old recording with no log" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("pkg/record/vectors/following.recording", .Today, mut unpacker)?
+        // Point the read log at a table with amendments. Read marks are append-only.
+        on.container.root.forms = [record.file.Form { name: "recorder.reads", kind: 0, carry: 0, seed: 0, carry_table: true, version: 1, derived: false }]
+        for table in mut on.runs[0].directory.tables { if table.table == .Recorded(474) { table.table = .Carry(0) } }
+        let campaign = campaign_with(one_branch())
+        campaign.spans.push(record.session.Span { branch: 7, run: 1, why: 0, first_hour: 1000, last_hour: 10100 })
+        let opened = Opened { on: move on, kept: record.hour.Kept.nothing(), campaign }
+        let compared = try compare_names(opened, witness_of([]), 1000, 7)
+        opened.close()
+        assert why_not(move compared).contains("read marks were amended")
+    }
+}
+
+test "ships are compared by their whole names and their task forces" {
+    provide { std.sys.Host } {
+        let refused = WitnessShip { reference: ship_reference(4), task_force: 7, cache: .Refused { reason: "gone" } }
+        let report = witness_of([witnessed_ship(1, 7, "AB"), witnessed_ship(2, 7, "CD"), witnessed_ship(3, 7, "EF"), refused, witnessed_ship(6, 7, "GH")])
+        let compared = NamesCompared.of_report(report)
+        assert compared.witness_ships == 5 && compared.witness_refused == 1 && compared.invalid_references == 0
+        compared.compare_ships(report, [
+            recorded_ship(1, 7, .Value(.Some(std.bytes.of_str("AB")))), recorded_ship(2, 8, .Value(.Some(std.bytes.of_str("C")))), recorded_ship(3, 7, .Value(.None)), recorded_ship(4, 7, .Value(.Some([]))), recorded_ship(5, 7, .NotRecorded)
+        ])
+        assert compared.matched == 1 && compared.mismatched == 1 && compared.task_force_mismatched == 1 && compared.replay_refused == 2 && compared.missing_from_replay == 1 && compared.missing_from_witness == 1
+        assert compared.ships.map.get_cloned(ship_reference(2)) == .Some(["containing task force differs", "retained cache bytes differ"]) && !compared.ships.map.contains(ship_reference(1))
+        assert why_not(try compared.outcome()) == "ship-name witness comparison failed: 1 matched, 2 missing, 3 refused, 2 mismatched; 1 report refusals"
+        compared.refusals = []
+        compared.ships = sys.json.sorted([])
+        compared.outcome()?
+        assert std.json.encode(compared).starts_with("{\"witness_ships\":5,\"replay_ships\":5,\"matched\":1,")
+    }
+}
+
+test "a division goes as far as its speed says, and no farther than the edge" {
+    assert progress_matches(10, 15, 5, .None) && !progress_matches(10, 16, 5, .None)
+    assert progress_matches(10, 12, 5, .Some(12)) && !progress_matches(10, 12, 1, .Some(12))
+    assert progress_matches(3, 0, -9, .None)
+}
+
+test "derived names the missing naval table behind a recorded sample" {
+    let sample = record.tables.base.NavalModifierTreeSampleRow { combat: 1, side: 0, battle_slot: 0, ordinal: 0, scope: 0, kind: 0, owner: 1, sub: 0, trees: [] }
+    let frame = record.derive.Frame.empty(12)
+    frame.put(record.derive.Held.of_rows([sample], .Complete, .Some(12))?)
+    let check = NavalCheck.new()
+    check.observe(frame)
+    assert check.shortfall().incomplete == 1 && std.text.join(check.lines(), " ").contains("NavalModifierTrees is unavailable")
+}
+
+test "derived distinguishes an impossible clock update from an unrecorded one" {
+    let own = DerivedContent {
+        defines: record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 0 }, clocks: std.BTreeMap.new()
+        temperature: .Err(""), terrains: .Err(""), movement: .Err(""), statics: .Err(""), words: content.script.Vocabulary.none(), names: record.derive.modifiers.ModifierNames { held: .None }
+    }
+    let row = record.tables.domains.weather.WeatherProvinceRow {
+        id: 0, snow: 0, permanent_snow: 0, display_snow: 0, display_mud: 0, temperature_temperature: .NotRecorded, raw_mud: .NotRecorded
+        clock_local_hour: .Value(0), clock_night_factor: .Value(0), clock_source: .Value(0), display: .NotRecorded
+        temperature_drift: .NotRecorded, temperature_staged: .NotRecorded, temperature_working: .NotRecorded, temperature_pass: .NotRecorded
+        modifiers: .NotRecorded, daylight: .NotRecorded, static_modifiers: .NotRecorded
+    }
+    let check = ClockCheck.new()
+    check.observe(1, record.derive.Frame.empty(record.tables.base.day_night.EPOCH - 1), .Ok([row]), own)
+    let lines = std.text.join(check.lines(), " ")
+    assert check.shortfall().incomplete > 0 && check.not_recorded == 0
+    assert lines.contains("slot 0 records an update") && lines.contains("before the native epoch")
+}
+
+test "trees and clocks are shown as the Rust app shows them" {
+    assert shown_tree([]) == "(0, [])"
+    assert shown_tree([game.values.modifier_breakdown.Node { children: 1, value: 0, name: [] }, game.values.modifier_breakdown.Node { children: 0, value: -5, name: std.bytes.of_str("a") }]) == "(1, [(\"a\", -5)])"
+    assert shown_clock(record.tables.base.day_night.Clock { local_hour: 3, night_factor: 100_000 }) == "Clock { local_hour: 3, night_factor: 100000 }" && shown_number(.Some(4)) == "Some(4)" && shown_number(.None) == "None"
+}
+
+priv layer CaptureStdio(lines: std.sync.Channel<str>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { let _ = lines.send(std.text.from_utf8_lossy(bytes)) }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+priv fn finalize_segment(start: record.records.Session, first: i32, hours: i32) -> Vec<u8> needs { codec.zstd.Library } {
+    let encoded_start = try record.spool.SpoolRecord.SessionStart(start.clone()).encode()
+    let .Ok(out) = encoded_start else {
+        assert false
+        return []
+    }
+    let branch = record.records.BranchStart { id: 1, session: start.id, loaded_hour: .None, first_hour: first, parent: .Unknown, reason: .SessionStart }
+    let encoded_branch = try record.spool.SpoolRecord.BranchStart(branch).encode()
+    let .Ok(branch_bytes) = encoded_branch else {
+        assert false
+        return []
+    }
+    out.push_bytes(branch_bytes)
+    let run = record.journal.RunWriter.new()
+    let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true))
+    for hour in first..first + hours {
+        let given = record.frame.HourGiven { branch: 1, hour, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
+        let clock = record.tables.domains.world.ClockRow {
+            hour, play_time: 0, play_session_started_at: 0, seed: 0, speed: 0, debug_current_ref_id: .None, unit: .Some((hour - first) * 10), order_index: .None, front_index: .None, theatre_index: .None
+            theater_group_index: .None, military_deployment_line_index: .None, military_deployment_conveyor_index: .None, equipment_variant_index: .None, country_leader_index: .None
+            navy_id: .None, land_combat_id: .None, multiplayer_random_count: .None, production_sample: .Value(.None), construction_sample: .Value(.None)
+        }
+        let campaign = record.tables.domains.world.CampaignRow { id: std.bytes.of_str(CAMPAIGN), start: .Value(.None) }
+        let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
+        for id in 1..40u32 {
+            provinces.push(record.tables.domains.world.ProvinceRow {
+                id, state: 0, owner: id + (hour - first).to_u32() / 3 % 7, controller: 0, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0
+                attack: .Value(record.rows.Witnessed { value: .None }), selected_areas: .Value(record.rows.Nothing {}), fort_bunker: .Value(.None), controller_area: .Value(.None), owner_area: .Value(.None), area_node: .Value(.None)
+            })
+        }
+        given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] = .Whole(.Clock([clock]))
+        given.tables[std.arena.Ordinal.index(record.tables.Table.Campaign)] = .Whole(.Campaign([campaign]))
+        given.tables[std.arena.Ordinal.index(record.tables.Table.Provinces)] = .Whole(.Provinces(provinces))
+        for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Provinces] { given.metrics.table_ns[std.arena.Ordinal.index(table)] = 5 }
+        let admitted = try run.admit(mut given)
+        let .Ok(rejected) = admitted else {
+            assert false
+            return []
+        }
+        assert rejected.is_empty()
+        let framed = try run.frame(mut frames, move given)
+        let .Ok(made) = move framed else {
+            assert false
+            return []
+        }
+        let prepared = try run.prepare(made)
+        let .Ok(ready) = move prepared else {
+            assert false
+            return []
+        }
+        assert (try frames.commit(made)).is_ok()
+        assert (try run.commit(ready)).is_ok()
+        let sealed_res = try record.spool.Sealed.frame(mut made)
+        let .Ok(sealed) = sealed_res else {
+            assert false
+            return []
+        }
+        out.push_bytes(sealed.bytes)
+        let witness_res = try record.spool.SpoolRecord.Control(.ClockWitness { session: start.id, qpc: (1_000_000 + (hour - first)).to_u64(), hour, load_signal: .None }).encode()
+        let .Ok(witness_bytes) = witness_res else {
+            assert false
+            return []
+        }
+        out.push_bytes(witness_bytes)
+    }
+    out
+}
+
+priv fn replay_bytes_in(text: str) -> Option<u64> {
+    for line in std.text.split(text, "\n") {
+        for word in std.text.split(line, " ") {
+            if word.starts_with("replay_bytes=") { return (try std.num.parse_u64("${word[13..]}")).ok() }
+        }
+    }
+    .None
+}
+
+test "dev finalize prints the final size of the recording after findings are added" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("finalize")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = std.path.join(std.path.join(folder.path(), "sessions"), "1-5")
+        let output = std.path.join(folder.path(), "recordings")
+        let config_dir = std.path.join(folder.path(), "config")
+        std.sys.Fs.make_dir_all(std.path.join(session, "bin"))?
+        std.sys.Fs.make_dir_all(output)?
+        std.sys.Fs.make_dir_all(config_dir)?
+        let identity = nobody()
+        identity.verification = .Unchecked
+        let start = session_with(identity, 1)
+        let encoded = std.bytes.Bytes.new()
+        assert (try start.put(mut encoded)).is_ok()
+        let start_bytes: Vec<std.json.Value> = [game.json.of_u64(byte.to_u64()) for byte in encoded.view_of()]
+        let config = game.json.object([("session_id", game.json.of_u64(start.id)), ("session_start", game.json.list(move start_bytes)), ("replay_dir", game.json.of_text(output))])
+        assert (try publish.session.write_json(std.path.join(std.path.join(session, "bin"), "collector.json"), config)).is_ok()
+        let witness_bytes: [u8; 256] = [0; 256]
+        record.witness.prepare_into(start.id, start.process_start_time, mut witness_bytes)
+        let witness_buf: Vec<u8> = [b for b in witness_bytes]
+        std.sys.Fs.write(std.path.join(session, record.witness.FILE_NAME), witness_buf)?
+        let first = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+        let segment = finalize_segment(start, first, 60)
+        assert (try publish.made.write_journal(std.path.join(session, CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)).is_ok()
+        let folders = sys.process.Folders.under(config_dir, config_dir)
+        let read_cfg = try recorder.session.configured(session)
+        let .Ok(configured) = read_cfg else {
+            assert false
+            return
+        }
+        let out = std.sync.Channel.unbounded<str>()
+        let no_process: Option<publish.games.Process> = .None
+        let ran = provide { CaptureStdio(out) } { try finalize_beside(session, output, configured, no_process, folders) }
+        if move no_process is .Some(open) { open.close() }
+        let printed = ""
+        while out.try_recv() is .Ok(chunk) { printed.push(chunk) }
+        out.release()
+        if ran is .Err(refused) {
+            std.sys.Stdio.eprintln("finalize failed: ${refused.why}")
+            assert false
+        }
+        let .Some(printed_bytes) = replay_bytes_in(printed) else {
+            assert false
+            return
+        }
+        let located = try publish.session.locate(output, CAMPAIGN)
+        let .Ok(.Some(path)) = located else {
+            assert false
+            return
+        }
+        let opened = try record.file.Container.open(path, .Today)
+        let container = match move opened {
+            .Ok(held) => held
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        defer container.close()
+        let has_findings = container.root.forms.any({ form => form.name.starts_with("finding.") })
+        let on_disk = std.sys.Fs.stat(path)?.len
+        assert has_findings
+        if printed_bytes != on_disk { std.sys.Stdio.eprintln("replay_bytes=$printed_bytes on_disk=$on_disk") }
+        assert printed_bytes == on_disk
+    }
+}

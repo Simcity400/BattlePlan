@@ -1,0 +1,50 @@
+/// Provinces that were given another name than the map's (Rust: `map_names.rs`).
+///
+/// **What vouches for them:** `collector.observe.changes.world_inputs.PROVINCE_NAMES`, which is touched when any province gets a name or loses it.
+namespace collector.economy.place_names
+
+/// Due every hour, also for a map recording.
+pub const TABLES: [record.tables.Table; 1] = [.ProvinceNames]
+
+pub struct PlaceNames {
+    priv looked: collector.economy.Looked
+    /// The last read, and whether this hour made it: each province with where its name begins in `bytes`.
+    priv found: collector.economy.Found<engine.world.NameRow>
+    priv bytes: Vec<u8>
+    priv is_new: bool
+    priv held: collector.projection.Rows<record.tables.domains.presentation.ProvinceNameRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn PlaceNames.new() -> PlaceNames {
+    PlaceNames { looked: collector.economy.Looked.never(), found: collector.economy.Found.nothing(), bytes: [], is_new: false, held: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing() }
+}
+
+/// Behind the closed gate. **An hour in which nobody was renamed** reads nothing, and the table is `.Same`. Otherwise all provinces are looked at.
+pub fn PlaceNames.read(mut names: PlaceNames, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let is_quiet = times.timed(.ProvinceNames) { mut _inner => names.looked.begins_quiet(collector.observe.changes.world_inputs.PROVINCE_NAMES, at) }
+    if is_quiet { return }
+    read_all(mut names.found, mut names.bytes, at.game, mut times, mut names.withheld)
+    names.looked.stands = names.found.end is .Rows(_)
+    names.is_new = true
+}
+priv fn read_all(mut found: collector.economy.Found<engine.world.NameRow>, mut bytes: Vec<u8>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    bytes.clear()
+    times.timed(.ProvinceNames) { mut _inner => withheld.reading(.ProvinceNames, { => let read = try walk(game, mut found.rows, mut bytes); found.ends(read) }) }
+}
+priv fn walk(game: u64, mut rows: Vec<engine.world.NameRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.world.Province.walk_names(game, mut rows, mut bytes).outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+}
+pub fn PlaceNames.tell(mut names: PlaceNames, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> needs { collector.core.Afterwards } {
+    let is_new = std.mem.replace(mut names.is_new, false)
+    tell_names(mut names.held, stretch.at(.ProvinceNames, at.hour), is_new, names.found, names.bytes)
+}
+priv fn tell_names(mut held: collector.projection.Rows<record.tables.domains.presentation.ProvinceNameRow>, moment: collector.projection.Moment, is_new: bool, found: collector.economy.Found<engine.world.NameRow>, bytes: [u8]) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> {
+    collector.economy.tell_read(mut held, moment, is_new, found.end) { => [record.tables.domains.presentation.ProvinceNameRow { province: one.province, name: bytes[one.start..one.start + one.len].to_vec() } for one in found.rows] }
+}
+pub fn PlaceNames.settled(mut names: PlaceNames) { names.looked.settled() }
+pub fn PlaceNames.forget(mut names: PlaceNames) {
+    names.looked = collector.economy.Looked.never()
+    names.is_new = false
+    names.held.forget()
+}

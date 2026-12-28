@@ -1,20 +1,20 @@
 # 0602. Sprite declarations and image decoding
 
-Sprite declarations and graphics files read from the recorded content stack, and the decoders for textures, bitmaps, flag images and cursors.
+Sprite declarations and graphics files read from the recorded content stack, and the Blood decoders for textures, bitmaps, flag images and cursors.
 
 ## Retain native sprite registration and container interpretation
 
 Sprite registration matches exact bytes and uses the last authored declaration in native file order. If the last declaration is refused, it still hides an earlier declaration of that name. A consumer asking only whether a name registers can still find it. Keep the parsed facts separate from the drawable projection; a progress bar can have two textures and no single texture field. Normalise layer-relative asset paths without discarding the authored text. An unrepresentable name cannot key this projection. Preserve full declaration bytes for later lookup and decode each retained declaration only on demand. A stray closing token ends its active reader; end of file closes all open readers. If a coordinate depends on an uninitialised conversion, record the refusal.
 
-Both bitmap readers normalise row order to top-left origin. The shipped map files overreport the pixel bytes, so use the file's true length to bound the pixel array. Four-byte stride padding is separate from each row's pixels. Unspecified palette entries remain zero and declared BMP palette colours are opaque. Validate dimensions with the complete DIB header and verified file length before allocating output. Opaque provenance on immutable bytes leaves the payload intact across an unwind.
+Both bitmap readers normalise row order to top-left origin. The shipped map files overreport the pixel bytes, so use the file's true length to bound the pixel array. Four-byte stride padding is separate from each row's pixels. Unspecified palette entries remain zero and declared BMP palette colours are opaque. Validate dimensions with the complete DIB header and verified file length before allocating output.
 
 DDS surfaces preserve BC blocks and their format and colour space for direct upload. Keep the little-endian 16-bit packed layouts and sample their component fields with UNORM semantics. Cube faces use positive then negative X, Y and Z, indexed before their mip levels. A decoded RGBA image adapts to the same surface shape with one face and one level. Targa's native route accepts raw or run-length true colour without a colour map. Preserve orientation bits, 32-bit alpha and native shifting of 16-bit channels. Detect packets or reads outside the supplied buffers instead of making up bytes. A zero-sized native source may pass this stage but is refused at texture creation unless padding fills that side.
 
-The generic image fallback selects a decoder from the file's bytes, routing JPEG to the IJG 9a reader and BMP, ICO, PNG and fallback Targa to the Rust `image` library ([0606](0602-sprite-and-image-decoding.md#keep-texture-sampling-consistent-with-the-resource-loader)). Unrecognised or undecodable inputs produce a named refusal, the final output is straight RGBA, and the retained format determines how zero padding samples.
+The generic image fallback selects a Blood decoder in `pkg/codec` from the file's bytes, routing JPEG to `pkg/codec/jpeg` (matching IJG 9a inverse DCT and upsampling rules) and BMP, ICO, PNG and fallback Targa to `pkg/codec/picture` and `pkg/codec/png` (WebP is rejected by `pkg/content/image/decode.blood`). Unrecognised, malformed or oversized inputs (such as bad PNG palette lengths or exaggerated dimensions) produce a named refusal instead of allocating unbounded memory, the final output is straight RGBA, and the retained format determines how zero padding samples.
 
-Windows pointer assets are decoded only if they contain one uncompressed 32-bit cursor image per frame. The stored height includes the colour bitmap and AND mask, and the hotspot uses top-left coordinates. Animated cursor playback reads the RIFF frame and timing chunks, applies ordered frame indices and times in sixtieths of a second, then repeats.
+Windows pointer assets are decoded only if they contain one uncompressed 32-bit cursor image per frame. The stored height includes the colour bitmap and AND mask, and the hotspot uses top-left coordinates. Animated cursor playback reads the RIFF frame and timing chunks, applies ordered frame indices and times in sixtieths of a second, then repeats. Native Linux game cursors are decoded from PNG files with hotspot (0, 0).
 
-[Sprite reader](../../crates/content-reader-gfx/src/gfx.rs) · [BMP decoder](../../crates/content-reader-image/src/bmp.rs) · [DDS layouts](../../crates/content-reader-image/src/dds.rs) · [Targa path](../../crates/content-reader-image/src/native/engine_tga.rs) · [Generic decoder](../../crates/content-reader-image/src/native/standard.rs) · [Cursors](../../crates/content-reader-image/src/cursor.rs)
+[Sprite reader](../../pkg/content/graphics/gfx.blood) · [BMP decoder](../../pkg/codec/picture/bmp.blood) · [DDS layouts](../../pkg/content/image/dds.blood) · [Image decode](../../pkg/content/image/decode.blood)
 
 ## Keep texture sampling consistent with the resource loader
 
@@ -26,11 +26,11 @@ The client's power-of-two setting places each old level at the top-left of a new
 
 The direct Targa reader preserves the stored alpha byte in 32-bit images even when the descriptor declares no alpha bits. It treats the spare bit in 16-bit X1R5G5B5 pixels as opaque. The fallback also accepts Targa files identified by their footer or logical name.
 
-The IJG 9a JPEG reader uses the fast eight-by-eight inverse DCT and disables fancy upsampling. Adobe CMYK samples are converted to opaque RGB. Arithmetic, progressive and scaled JPEG variants stay on the same JPEG reader. [IJG licence notice](../../LICENSES/IJG-libjpeg-README.txt)
+The Blood JPEG reader (`pkg/codec/jpeg`) uses the fast eight-by-eight inverse DCT and disables fancy upsampling, matching IJG 9a. Adobe CMYK samples are converted to opaque RGB. Arithmetic, progressive and scaled JPEG variants stay on the same JPEG reader. [IJG licence notice](../../LICENSES/IJG-libjpeg-README.txt)
 
-The Rust `image` library decodes BMP, ICO, PNG and fallback Targa into RGBA. Pixel rounding, PNG colour and gamma handling, and the treatment of malformed files can differ from the game's loader. An undecodable file produces a named refusal.
+The Blood decoders in `pkg/codec` decode BMP, ICO, PNG and fallback Targa into straight RGBA. An undecodable file produces a named refusal.
 
-[Native texture dispatch](../../crates/content-reader-image/src/native/mod.rs) · [DDS](../../crates/content-reader-image/src/native/load_dds.rs) · [JPEG](../../crates/content-reader-image/src/native/libjpeg.rs) · [Fallback decoders](../../crates/content-reader-image/src/native/standard.rs)
+[Native texture dispatch](../../pkg/content/image/decode.blood) · [DDS](../../pkg/content/image/dds.blood) · [JPEG](../../pkg/codec/jpeg/jpeg.blood) · [Picture decoders](../../pkg/codec/picture/picture.blood)
 
 ## Retain graphics reader assignment order
 
@@ -46,7 +46,7 @@ Use the bootstrap lookup before traversing interface graphics files in native di
 
 The GUI registry batches templates in native name order. Window-local children use the first matching name, including collisions with generated names. The generated-name counter follows load order, including duplicates the native reader destroys, but skips backgrounds and inner drop-down containers. The post-load pass copies unset listed values from the parent chain. A full-screen window uses the load-time root extent, while a local viewport can determine whether a position-relative axis stays unset. Backgrounds may be kept outside regular child lists. Empty button art can come from a parent, with an unsettled parent or unusable lookup refused. Extended scrollbar backgrounds use the lookup passed to the scrollbar. Bound localisation accepts native scalar forms and preserves a missing root key as an empty result.
 
-[Graphics declarations](../../crates/content-reader-gui/src/gui/native/sprites.rs) · Graphics fixtures · GUI reader fixtures · Registry and checked component projection
+[Graphics declarations](../../pkg/content/gui/sprites.blood)
 
 ## Read each country flag against its atlas contract
 
@@ -54,4 +54,4 @@ The regular, medium and small flag sets have separate atlas defines. A flag cell
 
 Accept uncompressed true-colour Targa files at three or four bytes per pixel with no colour map. The first stored row is the bottom row regardless of descriptor origin bits. With a nonempty identification field, compute the pixel start using its signed one-byte length plus 20. That can seek back into the header for large byte values. A negative start follows the engine's rejection and permits the next candidate. A short file can appear to succeed in the game because pixel reads are unchecked, leaving the resulting bytes undefined. The decoder and consumers distinguish that truncation from an ordinary candidate refusal and allocate output only after the full pixel range is available.
 
-[Flag decoder](../../crates/content-reader-gui/src/flags.rs) · [Dashboard flag projection](../../crates/dashboard-base/src/world/country_flags.rs)
+[Flag decoder](../../pkg/content/gui/flags.blood)

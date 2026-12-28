@@ -1,0 +1,128 @@
+/// What a recording holds, as commands give it: `data ..`, `recording ..`. Here are the parts that other commands share: hours and dates, and why something can't be
+/// read. All of it is memory only unless it says otherwise, and each makes a text or JSON: not for a frame.
+namespace app.data
+
+/// The hour that somebody wrote: a number, `YEAR.MONTH.DAY` for its first hour, or `YEAR.MONTH.DAY.HOUR` with 1 to 24. `args.invalid` for anything else.
+///
+///     when("1939.9.1")? == when("1939.9.1.1")?
+pub fn when(text: str) -> i32 fails { agent.Failure } {
+    let number: Option<i32> = try std.num.parse_i32(text)
+    if number is .Some(hour) { return hour }
+    if date_of(text) is .Some(written) && game.time.engine_hour(written) is .Some(hour) { return hour }
+    fail agent.Failure.usage("args.invalid", "${game.text.quoted(text)} is neither a game hour nor a game date YEAR.MONTH.DAY or YEAR.MONTH.DAY.HOUR (HOUR 1 to 24).")
+}
+/// The date that a text names, whether there is such a day or not.
+priv fn date_of(text: str) -> Option<game.time.GameDate> {
+    let parts = text.split(".")
+    if parts.len() != 3 && parts.len() != 4 { return .None }
+    let year = part_of(parts[0], std.i32.MAX.to_u32())?
+    let month = part_of(parts[1], 255)?
+    let day = part_of(parts[2], 255)?
+    let hour = if parts.len() == 4 { part_of(parts[3], 255)? } else { 1 }
+    .Some(game.time.GameDate { year: year.to_i32(), month: month.to_u8(), day: day.to_u8(), hour: hour.to_u8() })
+}
+priv fn part_of(text: str, most: u32) -> Option<u32> {
+    let number: Option<u32> = try std.num.parse_u32(text)
+    if number is .Some(held) && held <= most { .Some(held) } else { .None }
+}
+
+/// `1939.9.1.12`, as `when` reads it. Nothing for an hour before the calendar begins.
+pub fn date(hour: i32) -> Option<str> {
+    let at = game.time.game_date(hour)?
+    .Some("${at.year}.${at.month}.${at.day}.${at.hour}")
+}
+/// `date`, or null.
+fn date_json(hour: i32) -> std.json.Value { if date(hour) is .Some(text) { game.json.of_text(text) } else { .Null } }
+/// `{"date": "1939.9.1.12", "hour": 32484}`, the way every reply names an hour. `date` may be null.
+pub fn time(hour: i32) -> std.json.Value { game.json.object([("date", date_json(hour)), ("hour", game.json.of_i64(hour.to_i64()))]) }
+/// The date as the app shows it, or null.
+fn shown_date(hour: i32) -> std.json.Value { if value.date.date_parts(hour).is_some() { game.json.of_text(value.date.format_date_time(hour)) } else { .Null } }
+/// An hour in a sentence: `60791472 (1939.9.1.1)`.
+fn dated(hour: i32) -> str { if date(hour) is .Some(text) { "$hour ($text)" } else { "$hour" } }
+
+const OUTSIDE: str = "is outside the history read"
+/// `hour.outside`: the history holds other hours. With both ends in its details.
+///
+///     if hour < extent.first || hour > extent.last { fail outside(hour, branch, extent) }
+pub fn outside(hour: i32, branch: u64, extent: game.time.Extent) -> agent.Failure {
+    let failure = agent.Failure.usage("hour.outside", "Hour ${dated(hour)} $OUTSIDE (history $branch), which holds hours ${dated(extent.first)} to ${dated(extent.last)}.")
+        .with_details(game.json.object([("first", time(extent.first)), ("last", time(extent.last))]))
+    if date(hour) is .None { failure.with_hint("A bare number is a game hour; write a date as YEAR.MONTH.DAY, such as 1939.9.1.") } else { failure }
+}
+
+const UNREADABLE: str = "cannot be read"
+/// What a chosen join is refused with, before `CHILD:PARENT`.
+const NO_JOIN: str = "the recording offers no such history choice"
+/// `recording.olderFormat`, `recording.newerFormat` or `recording.unreadable`, with the path and the reason. A join that the recording doesn't offer is no fault of
+/// the file: `join.invalid`.
+///
+///     let campaign = campaign.open.Campaign.start(ask, stop) catch { refused => fail open_failure(path, refused) }
+pub fn open_failure(path: str, why: campaign.open.NotStarted) -> agent.Failure {
+    let said = match why {
+        .NoJoin { segment, parent } => return agent.Failure.usage("join.invalid", "$NO_JOIN: $segment:$parent")
+        // The app names the history as well; commands say only why.
+        .NoHistory { why: refused, .. } => refused.text()
+        _ => why.text()
+    }
+    agent.Failure.failed(open_code(why), "The recording $path $UNREADABLE: $said")
+}
+/// The same for one that the app itself could not open, in its words. What kind of refusal it is stands in the file's head, which is looked at once more.
+///
+///     if slot.state() is .Failed { why, .. } { fail not_opened(path, why) }
+pub fn not_opened(path: str, why: str) -> agent.Failure needs { record.file.Reading } {
+    let code = "recording.unreadable"
+    if (try campaign.open.campaign_of(path)) is .Err(refused) { code = open_code(refused) }
+    agent.Failure.failed(code, "The recording $path $UNREADABLE: $why")
+}
+priv fn open_code(why: campaign.open.NotStarted) -> str {
+    let .Recording(.File(refused)) = why else { return "recording.unreadable" }
+    let own: view record.file.Refused = match refused { .File(held) => held, .Contents(held) => held }
+    match own {
+        .DevelopmentBuild | .OlderFormat { .. } => "recording.olderFormat"
+        .NewerFormat => "recording.newerFormat"
+        _ => "recording.unreadable"
+    }
+}
+
+/// Whether a file lies there, also behind a link.
+fn is_file(path: str) -> bool needs { std.sys.Fs } { kind_at(path) == .Some(.File) }
+fn is_folder(path: str) -> bool needs { std.sys.Fs } { kind_at(path) == .Some(.Dir) }
+priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if found is .Some(stat) { .Some(stat.kind) } else { .None }
+}
+/// The path again, or `recording.notFound`, `recording.notARecording`. A look at the disk.
+pub fn recording_path(path: str) -> str needs { std.sys.Fs } fails { agent.Failure } {
+    if !is_file(path) { fail agent.Failure.usage("recording.notFound", "No recording is at $path.") }
+    if !record.settings.is_recording(path) { fail agent.Failure.usage("recording.notARecording", "$path is not a .battleplan recording.") }
+    path.clone()
+}
+
+/// `["4:2"]` as what `campaign.open.Opening.joins` takes, 4 going on from 2. `join.invalid` for anything else.
+pub fn joins(texts: [str]) -> std.BTreeMap<str, str> fails { agent.Failure } {
+    let chosen: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for text in texts {
+        let .Some((child, parent)) = join_of(text) else {
+            fail agent.Failure.usage("join.invalid", "--join takes two history numbers, CHILD:PARENT, not ${game.text.quoted(text)}.").with_hint("`recording branches` lists the history numbers.")
+        }
+        chosen.insert("$child", "$parent")
+    }
+    chosen
+}
+priv fn join_of(text: str) -> Option<(u64, u64)> {
+    let mark: Option<u64> = try text.find(":")
+    let at = mark?
+    let child: Option<u64> = try std.num.parse_u64(game.text.trim(text[..at]))
+    let parent: Option<u64> = try std.num.parse_u64(game.text.trim(text[at + 1..]))
+    .Some((child?, parent?))
+}
+
+/// Where a cut reply goes on: 40 for `r40`, 0 for nothing.
+pub fn cursor(after: Option<str>) -> u64 fails { agent.Failure } {
+    let .Some(text) = after else { return 0 }
+    if text.starts_with("r") {
+        let place: Option<u64> = try std.num.parse_u64(text[1..])
+        if place is .Some(at) { return at }
+    }
+    fail agent.Failure.usage("args.invalid", "--after takes the next cursor of a cut reply, not ${game.text.quoted(text)}.")
+}

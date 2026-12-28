@@ -1,0 +1,18 @@
+/// The command line.
+Package {
+    name: "battleplan_cli"
+    entry: "battleplan_cli.main"
+    caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Net, .Clock]
+    ffi: Ffi {
+        symbols: [
+            "GetLastError", "GetConsoleCP", "SetConsoleCtrlHandler", "battleplan_cli_interrupted",
+            "GetStdHandle", "SetHandleInformation", "GetCurrentProcess", "DuplicateHandle", "SetEnvironmentVariableW",
+            "CreateProcessW", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+            "WaitForSingleObject", "GetExitCodeProcess", "CloseHandle",
+        ]
+    }
+    deps: [
+        Dep { name: "agent", caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio, .Net], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+    ]
+}

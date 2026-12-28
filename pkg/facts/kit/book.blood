@@ -1,0 +1,208 @@
+/// Names that a page has asked for, by what they are made from, so that a row is named once for as long as its name stays: a table that
+/// is scrolled or played names only what is new in it.
+namespace facts.kit
+
+struct NameBook {
+    /// The run and the hours for which the tables behind the names stay as they are.
+    run: u32
+    held: record.hour.Held
+    /// By the row's ids, spelled out: the place in each column.
+    places: Map<Vec<u8>, u32>
+    // As in `Names`.
+    texts: Vec<NameColumn<Option<value.Value<value.Text>>>>
+    arts: Vec<NameColumn<Option<value.Art>>>
+    paints: Vec<Vec<Option<PartPaint>>>
+    lists: Vec<NameColumn<Vec<value.Value<value.Text>>>>
+    /// By place: the only hour for which the name is right, or `ALWAYS`.
+    hours: Vec<i32>
+    /// So many of the first places were named with nothing of the game's files lacking: more of these files changes nothing about them.
+    whole: u64 = 0
+}
+priv const ALWAYS: i32 = std.i32.MIN
+fn NameBook.new() -> NameBook { NameBook { run: NO_RUN, held: no_hour(0), places: Map.new(), texts: [], arts: [], paints: [], lists: [], hours: [] } }
+/// Nothing was lacking when the names that stand in it were given.
+fn NameBook.is_whole_so_far(mut book: NameBook) { book.whole = book.hours.len() }
+/// More of the game's files is there, of the same ones: only what was named with something lacking is asked for again.
+fn NameBook.keep_whole(mut book: NameBook) {
+    let whole = book.whole
+    if whole == 0 { book = NameBook.new() }
+    if whole == book.hours.len() && book.places.len() == whole { return }
+    book.places.retain { _, place => place.to_u64() < whole }
+    for column in mut book.texts { column.which.truncate(whole) }
+    for column in mut book.arts { column.which.truncate(whole) }
+    for column in mut book.paints { column.truncate(whole) }
+    for column in mut book.lists { column.which.truncate(whole) }
+    book.hours.truncate(whole)
+}
+
+/// A column of names. What several places have stands once, and each place says which it has: a log of 22 years names some hundred thousand rows with the same few hundred countries, states and pictures.
+/// `known`: by its mark where a name stands.
+struct NameColumn<T> { told: Vec<T>, which: Vec<u32>, known: Map<u64, u32> }
+fn NameColumn.new<T>() -> NameColumn<T> { NameColumn { told: [], which: [], known: Map.new() } }
+/// So many are looked for in any case. Behind them only a column in which at least every second one had come before goes on looking: names of battles are nearly all different.
+const LOOKED_FOR: u64 = 4_096
+fn NameColumn.put<T: Marked + std.Eq>(mut column: NameColumn<T>, move one: T) {
+    let looks = column.told.len() < LOOKED_FOR || column.told.len() * 2 <= column.which.len()
+    let next = column.told.len().to_u32()
+    if looks {
+        let mark = Marked.mark(one)
+        if column.known.get_cloned(mark) is .Some(at) && column.told[at.to_u64()] == one { column.which.push(at); return }
+        column.known.insert(mark, next)
+    } else if !column.known.is_empty() { column.known = Map.new() }
+    column.which.push(next)
+    column.told.push(move one)
+}
+/// Its lists give back the room that they had to grow, and it forgets by what it knew them.
+priv fn NameColumn.close_up<T: std.Storable>(mut column: NameColumn<T>) {
+    fitting(mut column.told)
+    column.which = record.held.exactly(column.which)
+    column.known = Map.new()
+}
+/// A number that is the same for equal ones, and seldom for others.
+trait Marked { fn mark(x: Self) -> u64 }
+priv fn text_mark(text: str, kind: u64) -> u64 { std.hash.wyhash(std.bytes.of_str(text), kind) }
+priv fn reason_mark(reason: value.Reason, kind: u64) -> u64 { text_mark(reason.text(), if reason.wording() == .Label { kind + 16 } else { kind }) }
+/// Everything that tells two of them apart goes in: two that had the same mark by turns would each time be told anew.
+priv fn value_mark(own: value.Value<value.Text>) -> u64 {
+    match own {
+        .Known(text) => text_mark(text.text(), 2)
+        .Part { value: text, reason, bound } => std.hash.wymix(text_mark(text.text(), 3), reason_mark(reason, if bound == .Partial { 4 } else { 5 }))
+        .Absent { gap, reason } => reason_mark(reason, match gap { .Pending => 8, .NotRecorded => 9, .NotApplicable => 10 })
+    }
+}
+impl Marked for Option<value.Value<value.Text>> { fn mark(x: Option<value.Value<value.Text>>) -> u64 { if x is .Some(own) { value_mark(own) } else { 1 } } }
+impl Marked for Option<value.Art> { fn mark(x: Option<value.Art>) -> u64 { if x is .Some(own) { std.hash.wymix(text_mark(own.handle, 6), text_mark(own.short, 7)) } else { 1 } } }
+impl Marked for Vec<value.Value<value.Text>> {
+    fn mark(x: Vec<value.Value<value.Text>>) -> u64 {
+        let all: u64 = 8
+        for own in x { all = std.hash.wymix(all ^ 0x9e37_79b9_7f4a_7c15, value_mark(own)) }
+        all
+    }
+}
+/// Whether what stands in it can be taken for an hour. If not it is emptied.
+fn NameBook.open_at(mut book: NameBook, at: record.file.RunHour) -> bool {
+    if book.run == at.run && book.held.holds(at.hour) { return true }
+    book = NameBook.new()
+    false
+}
+
+/// What the names of a row are made from, so that equal ids of two answers are equal bytes, wherever their texts stand.
+fn Answer.id_bytes(answer: Answer, row: u32) -> Vec<u8> {
+    if answer.keys.is_empty() { return [] }
+    let count = answer.ids.len() / answer.keys.len()
+    let bytes: Vec<u8> = Vec.with_capacity(count * 12)
+    for at in row.to_u64() * count..(row.to_u64() + 1) * count {
+        match answer.ids[at] {
+            .Nothing => bytes.push(0)
+            .Number(number) => { bytes.push(1); push_number(mut bytes, number) }
+            .Word(place) => {
+                let word: view str = answer.words[place.to_u64()]
+                bytes.push(2)
+                push_text(mut bytes, word)
+            }
+            .Said(said) => {
+                let saying: view Saying = answer.sayings[said.to_u64() - 1]
+                bytes.push(3 + std.arena.Ordinal.index(saying.remark).to_u8())
+                push_text(mut bytes, saying.reason.text())
+            }
+        }
+    }
+    bytes
+}
+priv fn push_number(mut bytes: Vec<u8>, number: u64) { bytes.push_u64_le(number) }
+priv fn push_text(mut bytes: Vec<u8>, text: str) {
+    push_number(mut bytes, text.len())
+    bytes.append_copy(std.bytes.of_str(text))
+}
+
+/// Where the rows' names stand, and which rows have to be named first: one for each kind of ids that is not there yet. Their places
+/// are given out already, in their order, behind those that are there.
+fn NameBook.look_up(mut book: NameBook, answer: Answer, rows: [u32], hour: i32) -> (Vec<u32>, Vec<u32>) {
+    let places: Vec<u32> = Vec.with_capacity(rows.len())
+    let unnamed: Vec<u32> = []
+    for row in rows {
+        let bytes = answer.id_bytes(row)
+        let held = book.places.get_cloned(bytes)
+        if held is .Some(place) && (place.to_u64() >= book.hours.len() || book.hours[place.to_u64()] == ALWAYS || book.hours[place.to_u64()] == hour) { places.push(place); continue }
+        let next = (book.hours.len() + unnamed.len()).to_u32()
+        book.places.insert(bytes, next)
+        places.push(next)
+        unnamed.push(row)
+    }
+    (places, unnamed)
+}
+/// A book of its own with the names of those of some rows that this one knows at an hour.
+fn NameBook.some_of(book: NameBook, answer: Answer, rows: [u32], at: record.file.RunHour) -> NameBook {
+    let few = NameBook.new()
+    if book.run != at.run || !book.held.holds(at.hour) { return few }
+    let known: Vec<u32> = [row for row in rows if book.find(answer, row, at.hour) is .Some(_)]
+    let (_, fresh) = few.look_up(answer, known, at.hour)
+    let places: Vec<u32> = [book.find(answer, row, at.hour) ?? 0 for row in fresh]
+    few.take_in(book.names_at(places, at.hour), places.len(), at, book.held)
+    few
+}
+priv fn NameBook.find(book: NameBook, answer: Answer, row: u32, hour: i32) -> Option<u32> {
+    let place = book.places.get_cloned(answer.id_bytes(row))?
+    if place.to_u64() < book.hours.len() && (book.hours[place.to_u64()] == ALWAYS || book.hours[place.to_u64()] == hour) { .Some(place) } else { .None }
+}
+/// Takes in the names of those rows. `stands`: the hours for which the tables behind them stay as they are.
+fn NameBook.take_in(mut book: NameBook, move more: Names, count: u64, at: record.file.RunHour, stands: record.hour.Held) {
+    if book.hours.is_empty() {
+        book.run = at.run
+        book.held = stands.and(more.held)
+        book.texts = [NameColumn.new() for _ in more.texts]
+        book.arts = [NameColumn.new() for _ in more.arts]
+        book.paints = [[] for _ in more.paints]
+        book.lists = [NameColumn.new() for _ in more.lists]
+    }
+    // The rows before may have needed no table.
+    book.held = book.held.and(stands).and(more.held)
+    let passing = more.passing.clone()
+    let Names { texts, arts, paints, lists, .. } = move more
+    append(mut book.texts, move texts, count)
+    append(mut book.arts, move arts, count)
+    append(mut book.lists, move lists, count)
+    for at in 0..paints.len() {
+        assert paints[at].len() == count
+        book.paints[at].append_copy(paints[at])
+    }
+    for place in 0..count { book.hours.push(if passing.contains(place.to_u32()) { at.hour } else { ALWAYS }) }
+}
+/// Every column gets as many as rows were asked for.
+priv fn append<T: Marked + std.Eq>(mut columns: Vec<NameColumn<T>>, move more: Vec<Vec<T>>, count: u64) {
+    let at: u64 = 0
+    for column in move more {
+        assert column.len() == count
+        for own in move column { columns[at].put(move own) }
+        at += 1
+    }
+}
+/// Nothing more comes for now, and the book stays as long as the campaign is open: its lists give back the room that they had to grow.
+fn NameBook.close_up(mut book: NameBook) {
+    for own in mut book.texts { own.close_up() }
+    for own in mut book.arts { own.close_up() }
+    for own in mut book.paints { fitting(mut own) }
+    for own in mut book.lists { own.close_up() }
+    book.hours = record.held.exactly(book.hours)
+}
+priv fn fitting<T: std.Storable>(mut own: Vec<T>) {
+    if own.cap() <= own.len() + own.len() / 8 { return }
+    let few: Vec<T> = Vec.with_capacity(own.len())
+    for one in move std.mem.replace(mut own, []) { few.push(move one) }
+    own = few
+}
+/// The names at some places, one after the other, and the hours for which all of them are right.
+fn NameBook.names_at(book: NameBook, places: [u32], hour: i32) -> Names {
+    let names = Names.with(book.texts.len(), book.arts.len(), book.paints.len(), book.lists.len())
+    names.held = book.held
+    for at in 0..places.len() {
+        let place = places[at].to_u64()
+        for column in 0..names.texts.len() { names.texts[column].push(book.texts[column].told[book.texts[column].which[place].to_u64()].clone()) }
+        for column in 0..names.arts.len() { names.arts[column].push(book.arts[column].told[book.arts[column].which[place].to_u64()].clone()) }
+        for column in 0..names.paints.len() { names.paints[column].push(book.paints[column][place]) }
+        for column in 0..names.lists.len() { names.lists[column].push(book.lists[column].told[book.lists[column].which[place].to_u64()].clone()) }
+        if book.hours[place] != ALWAYS { names.passing.push(at.to_u32()) }
+    }
+    if !names.passing.is_empty() { names.held = names.held.and(record.hour.Held.at(hour)) }
+    names
+}

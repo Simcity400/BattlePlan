@@ -1,0 +1,145 @@
+/// What the input shim does once inside the game: it finds where the game keeps the addresses of seven functions of Windows and
+/// puts ours there. `inputshim-inject` loads it and says at its head what the shared memory holds.
+///
+/// # Why the C in `native/` is as it is
+///
+/// The seven functions are C, because the game calls them thousands of times a second on threads of its own and nothing in them
+/// may allocate, wait or trap. Each counts its call first. It answers itself only when the script has said so, and otherwise hands
+/// the question on to Windows: the DLL's own imports are not changed, so that is the real function.
+///
+/// `DllMain` runs under the loader's lock, where Blood must not run. It starts a thread and nothing else, and that thread cannot run
+/// before the loader is done. Only there the shared memory is made and `install` is called. The memory is there first, so that whoever
+/// waits can read why there are no hooks. `MAGIC` is written last of all.
+///
+/// The DLL never leaves the game: a function of the game may be inside one of ours at any moment, and Blood's runtime keeps a clean-up
+/// for each thread that lies in this file.
+namespace inputshim
+
+pub shareable extern service Shim {
+    /// Where the game's program lies in memory, or 0.
+    @target(os = "windows") fn program() -> u64 = "shim_program"
+    /// Puts our function number `hook` where the game keeps the address of that of Windows. 0 when Windows refuses; why stands in the shared memory.
+    @target(os = "windows") fn replace(slot: u64, hook: u32) -> u32 = "shim_replace"
+}
+
+/// The game's memory, which may be missing anywhere.
+pub service Bytes {
+    /// Fills `to`, or answers false and leaves it in any state.
+    fn fill(address: u64, mut to: [u8]) -> bool
+}
+pub layer Bytes.Own: Bytes needs { sys.memory.Guarded } {
+    fn fill(address: u64, mut to: [u8]) -> bool { sys.memory.Guarded.read_bytes(address, mut to) != 0 }
+}
+
+/// The functions we answer for, in the order of `shim_replace` and of the bits and counts in the shared memory.
+const NAMES: [[u8]; 7] = [b"GetCursorPos", b"GetAsyncKeyState", b"GetKeyState", b"GetKeyboardState", b"GetForegroundWindow", b"GetActiveWindow", b"GetFocus"]
+/// The longest of them and the zero behind it.
+const LONGEST: u64 = 20
+const PAGE: u64 = 0x1000
+/// Further than this no program begins its header.
+const HEADER_WITHIN: u64 = 0x1000
+
+/// Where the game keeps the address of one of the functions, and which.
+@derive(Copy, Eq)
+pub struct Slot { pub address: u64, pub hook: u32 }
+
+/// A program in memory. Nothing outside of its `size` is read.
+@derive(Copy)
+priv struct Program { base: u64, size: u64 }
+
+priv fn Program.fill(program: Program, at: u64, mut to: [u8]) -> bool needs { Bytes } {
+    if at > program.size || to.len() > program.size - at { return false }
+    Bytes.fill(program.base.wrapping_add(at), mut to)
+}
+priv fn Program.u16_at(program: Program, at: u64) -> Option<u64> needs { Bytes } {
+    let bytes: [u8; 2] = [0; 2]
+    if program.fill(at, mut bytes) { .Some(bytes[0].to_u64() | bytes[1].to_u64() << 8) } else { .None }
+}
+priv fn Program.u32_at(program: Program, at: u64) -> Option<u64> needs { Bytes } {
+    let bytes: [u8; 4] = [0; 4]
+    if program.fill(at, mut bytes) { .Some(std.bytes.load_u32_le(bytes, 0).to_u64()) } else { .None }
+}
+priv fn Program.u64_at(program: Program, at: u64) -> Option<u64> needs { Bytes } {
+    let bytes: [u8; 8] = [0; 8]
+    if program.fill(at, mut bytes) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+}
+
+/// What a name in the program says of us.
+@derive(Copy, Eq)
+priv enum Named { Hook(u32), Other, Unreadable }
+
+/// Which of our functions the name at `at` is. It is read page by page and no further than its end, for the page behind it may be missing.
+priv fn Program.hook_named(program: Program, at: u64) -> Named needs { Bytes } {
+    if at > program.size { return .Unreadable }
+    let room = std.num.min(program.size - at, LONGEST)
+    let name: [u8; 20] = [0; 20]
+    let read: u64 = 0
+    while read < room {
+        let to_page = PAGE - program.base.wrapping_add(at + read) % PAGE
+        let some = std.num.min(to_page, room - read)
+        if !program.fill(at + read, mut name[read..read + some]) { return .Unreadable }
+        for end in read..read + some {
+            if name[end] != 0 { continue }
+            for hook in 0..NAMES.len() { if name[..end] == NAMES[hook] { return .Hook(hook.to_u32()) } }
+            return .Other
+        }
+        read += some
+    }
+    if room < LONGEST { .Unreadable } else { .Other }
+}
+
+/// The places in the import table of the program at `base` that hold the addresses of our functions. None when the table can't be read to
+/// its end, for then nobody knows what else is wrong, or when it has none of them.
+pub fn slots(base: u64) -> Option<Vec<Slot>> needs { Bytes } {
+    let header = Program { base, size: 2 * HEADER_WITHIN }
+    if header.u16_at(0)? != 0x5a4d { return .None }
+    let nt = header.u32_at(0x3c)?
+    if nt > HEADER_WITHIN || header.u32_at(nt)? != 0x4550 || header.u16_at(nt + 24)? != 0x20b { return .None }
+    let program = Program { base, size: header.u32_at(nt + 80)? }
+    let first = program.u32_at(nt + 144)?
+    let end = first + program.u32_at(nt + 148)?
+    if first == 0 || end > program.size { return .None }
+    let found: Vec<Slot> = []
+    let library = first
+    while library < end {
+        let (names, addresses) = (program.u32_at(library)?, program.u32_at(library + 16)?)
+        if addresses == 0 { break }
+        library += 20
+        if names == 0 { continue }
+        let at: u64 = 0
+        loop {
+            let name = program.u64_at(names + at)?
+            if name == 0 { break }
+            // The highest bit says that the function has a number and no name.
+            if name >> 63 == 0 {
+                match program.hook_named(name + 2) {
+                    .Hook(hook) => {
+                        let address = addresses + at
+                        let _ = program.u64_at(address)?
+                        if address % 8 != 0 { return .None }
+                        found.push(Slot { address: base.wrapping_add(address), hook })
+                    }
+                    .Other => {}
+                    .Unreadable => return .None
+                }
+            }
+            at += 8
+        }
+    }
+    if found.is_empty() { .None } else { .Some(move found) }
+}
+
+priv fn placed() -> bool needs { Shim, Bytes } {
+    if !(std.os.target() is .Windows) { return false }
+    let base = Shim.program()
+    if base == 0 { return false }
+    let .Some(all) = slots(base) else { return false }
+    for slot in all { if Shim.replace(slot.address, slot.hook) == 0 { return false } }
+    true
+}
+
+/// 1 when every hook stands. C calls it once, on a thread of ours, when the loader is done.
+@export("inputshim_install")
+pub fn install() -> u32 {
+    provide { Shim, sys.memory.Guarded, Bytes.Own } { if placed() { 1 } else { 0 } }
+}

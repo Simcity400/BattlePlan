@@ -1,0 +1,413 @@
+/// Counters of ships: who shares one, and what it shows (viewer-counter-kit's flotilla.rs, `NavalContext::flotilla` and the lists of a port in
+/// naval.rs and naval_regional.rs).
+namespace map.counters.naval
+
+/// Whether two task forces at sea, by their places in `at_sea`, share a counter. `first` is the first of its group, as the game asks. `coarse`:
+/// the camera is so high that countries are drawn as one. `by_country`: plates have the colours of countries, so only one country's join.
+/// Whether both are picked or neither is stays with whoever stacks, as for divisions.
+pub fn SeaForces.can_join(forces: SeaForces, first: u32, other: u32, made: map.layers.counters.Made, coarse: bool, by_country: bool) -> bool {
+    let one: view SeaForce = forces.at_sea[first.to_u64()]
+    let two: view SeaForce = forces.at_sea[other.to_u64()]
+    if one.owner != two.owner {
+        if by_country { return false }
+        let .Some(countries) = made.countries else { return false }
+        if !countries.is_same_group(one.owner, two.owner) { return false }
+    }
+    if coarse || one.owner != forces.ours || one.fleet == two.fleet { return true }
+    one.fleet != 0 && two.fleet != 0 && forces.sea_terms[first.to_u64()].reserve == .Some(true) && forces.sea_terms[other.to_u64()].reserve == .Some(true)
+}
+
+/// What the bars of a counter show.
+@derive(Copy, Eq)
+enum ForceBars {
+    Hidden
+    Fill { organisation: f32, strength: f32 }
+    /// What ships count for was not recorded.
+    Unknown
+}
+const BARS_UNRECORDED: str = "the strength and organisation bars are undecided: a member's ratios (the ship counter operands) are not recorded"
+
+/// The mark in the colour of the fleet.
+@derive(Copy, Eq)
+enum FleetMark {
+    None
+    Coloured([f32; 4])
+    /// The number of the fleet of which something is missing.
+    ReserveUnknown(u64)
+    ColourUnknown(u64)
+    ColourBroken(u64)
+}
+fn FleetMark.problem(mark: FleetMark) -> str {
+    match mark {
+        .None | .Coloured(_) => ""
+        .ReserveUnknown(fleet) => "group_marker is undecided: fleet $fleet's reserve test (FleetCounterInputs, its task forces' missions) is not recorded"
+        .ColourUnknown(fleet) => "group_marker is undecided: fleet $fleet's colour (FleetCounterInputs) is not recorded"
+        .ColourBroken(fleet) => "group_marker is refused: fleet $fleet's colour (FleetCounterInputs) has non-finite components"
+    }
+}
+
+/// One counter of ships: a task force or several.
+pub struct Flotilla {
+    pub members: Vec<u64>
+    /// The first of them. The counter's window goes on as long as this one leads it.
+    pub source: u64
+    pub owner: u32
+    /// How its country stands to the one that looks. Nothing when that is not recorded: then the sign of its kind is left out.
+    pub tint: Option<map.base.sight.Allegiance>
+    /// Nothing when several countries share it and not all ships were recorded.
+    pub flag_owner: Option<u32>
+    pub coarse: bool
+    pub ships: Option<u32>
+    /// Whether one of them is seen but not known, and whether one is known.
+    pub hidden: bool
+    pub seen: bool
+    pub moving: bool
+    is_port: bool
+    logical: Option<u32>
+    /// At sea the frame of the sign of the ruling party, for a country that fights a civil war.
+    ideology: Result<Option<i32>, str>
+    /// The side by which the sign of its kind is coloured, and the one whose plate it has.
+    kind_side: Option<map.layers.counters.Side>
+    plate: Option<map.base.sight.Allegiance>
+    /// Whether what ships show is known. Otherwise `capitals`, `hull` and the signs say nothing.
+    is_told: bool
+    capitals: Option<u32>
+    hull: map.reads.counters.HullIcon
+    /// At sea the possible signs of carriers as bits, in port the pictures.
+    signs: u32
+    port_icons: map.reads.counters.PortIcons
+    bars: ForceBars
+    supply: map.reads.counters.NavalSupply
+    status: map.reads.counters.NavalStatus
+    /// The mission that all in a port share.
+    mission: Option<u32>
+    mark: FleetMark
+    /// In port how well the first is seen, and the ships of all, seen or not.
+    byte: u16
+    all_ships: Option<u32>
+    /// For the card of a port: the number of the country that leads the first of them, and what is wrong with their orders.
+    country: u32
+    orders: map.gui.sprites.PortOrders
+    /// The air bases on board of its ships, in their order: whose wings the mode of strategic air shows on it.
+    decks: Vec<u64>
+}
+
+fn Flotilla.empty() -> Flotilla {
+    Flotilla {
+        members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, ideology: .Ok(.None), kind_side: .None, plate: .None, is_told: false, capitals: .None
+        hull: .Unrecorded, signs: 0, port_icons: map.reads.counters.PortIcons { icons: [], may_have_none: false }, bars: .Hidden, supply: .Unavailable
+        status: map.reads.counters.NavalStatus { no_orders: .None, invalid_orders: .None, pride: .None, active: .None }, mission: .None, mark: .None, byte: 0, all_ships: .None, country: 0
+        orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, decks: []
+    }
+}
+
+/// From here on somebody sees what lies in a port.
+const ITEM_DETAIL: u16 = 150
+
+/// Whether it shows that nothing is known of its kind.
+fn Flotilla.hides_kind(own: Flotilla) -> bool { if own.is_port { own.byte < ITEM_DETAIL } else { own.hidden } }
+fn Flotilla.shows_pride(own: Flotilla) -> Option<bool> { if own.is_port && own.byte < ITEM_DETAIL { .Some(false) } else { own.status.pride } }
+
+/// The counters of ships of one picture. Their rooms stay from picture to picture.
+pub struct Flotillas { held: Vec<Flotilla>, count: u64, room: FlotillaRoom }
+priv struct FlotillaRoom {
+    members: Vec<map.reads.counters.NavalMember>
+    told: Vec<map.gui.sprites.NavalMember>
+    hulls: Vec<map.reads.counters.Hull>
+    best: Vec<map.reads.counters.Hull>
+    signs: Vec<u32>
+    totals: Vec<(u32, i32, i64)>
+}
+pub fn Flotillas.new() -> Flotillas { Flotillas { held: [], count: 0, room: FlotillaRoom { members: [], told: [], hulls: [], best: [], signs: [], totals: [] } } }
+pub fn Flotillas.clear(mut all: Flotillas) { all.count = 0 }
+pub fn Flotillas.len(all: Flotillas) -> u64 { all.count }
+/// Traps for a number that `add` did not give since the last `clear`.
+pub fn Flotillas.at(all: Flotillas, number: u32) -> view Flotilla from { all } {
+    assert number.to_u64() < all.count
+    all.held[number.to_u64()]
+}
+
+/// Puts task forces at sea behind one counter and gives its number. `members` are places in `forces.at_sea`, at least one, in the order of the
+/// stack.
+///
+/// ```
+/// flotillas.clear()
+/// let number = flotillas.add(forces, [4u32, 7u32], made, picture.world, coarse)
+/// plates.push(SeaPlate { flotilla: number, column, ordinal, local })
+/// ```
+pub fn Flotillas.add(mut all: Flotillas, forces: SeaForces, members: [u32], made: map.layers.counters.Made, world: map.world.World, coarse: bool) -> u32 { all.put(forces, forces.at_sea, forces.sea_terms, members, made, world, coarse, false) }
+
+/// The same for forces in port, by their places in `forces.in_port`.
+fn Flotillas.add_in_port(mut all: Flotillas, forces: SeaForces, members: [u32], made: map.layers.counters.Made, world: map.world.World) -> u32 { all.put(forces, forces.in_port, forces.port_terms, members, made, world, false, true) }
+
+priv fn Flotillas.put(mut all: Flotillas, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], made: map.layers.counters.Made, world: map.world.World, coarse: bool, port: bool) -> u32 {
+    assert !members.is_empty()
+    let number = all.count
+    if number == all.held.len() { all.held.push(Flotilla.empty()) }
+    all.count += 1
+    all.room.gather(forces, list, terms, members)
+    all.held[number].fill(forces, list, terms, members, made, all.room, coarse, port)
+    let equipment: Option<view content.names.equipment.Database> = .Some(world.basis().names.equipment)
+    all.held[number].hull = if forces.ships_are_told { map.reads.counters.hull_icon(forces.models, all.room.hulls, equipment, mut all.room.best) } else { .Unrecorded }
+    if port { all.held[number].flag_owner = port_flag(list, terms, members, forces.ships_are_whole, mut all.room.totals) }
+    all.held[number].decks.clear()
+    if forces.ships_are_told { for hull in all.room.hulls {
+        let model: view record.tables.domains.presentation.ShipModelRow = forces.models[hull.model.to_u64()]
+        if model.counter is .Some(counter) && counter.carrier_air_base != 0 { all.held[number].decks.push(counter.carrier_air_base) }
+    } }
+    number.to_u32()
+}
+
+priv fn FlotillaRoom.gather(mut room: FlotillaRoom, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32]) {
+    room.members.clear()
+    room.told.clear()
+    room.hulls.clear()
+    room.signs.clear()
+    for member in members {
+        let own: view ForceTerms = terms[member.to_u64()]
+        room.members.push(own.member)
+        room.told.push(told_member(own.member))
+        room.signs.push(own.signs)
+        for hull in forces.hulls[own.hulls.from.to_u64()..own.hulls.to.to_u64()] { room.hulls.push(hull) }
+    }
+}
+
+/// The same member in the words of the cards.
+priv fn told_member(own: map.reads.counters.NavalMember) -> map.gui.sprites.NavalMember {
+    let inputs: Option<map.gui.sprites.NavalInputs> = .None
+    if own.inputs is .Some(told) {
+        inputs = .Some(map.gui.sprites.NavalInputs {
+            running_away: told.running_away, engagement_rule: told.engagement_rule, detached_activity: told.detached_activity, repair_last_mission: told.repair_last_mission, mission_region_count: told.mission_region_count, repair_parent: told.repair_parent
+        })
+    }
+    map.gui.sprites.NavalMember { own: own.own, mission: own.mission, has_fleet: own.has_fleet, fleet_regions: own.fleet_regions, pride: own.pride, inputs }
+}
+
+/// Everything but the picture of the ship and the flag of a port with several countries.
+priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], made: map.layers.counters.Made, room: FlotillaRoom, coarse: bool, port: bool) {
+    let aggression: [i64] = forces.aggression
+    let (first, last) = (list[members[0].to_u64()], list[members[members.len() - 1].to_u64()])
+    let lead = terms[members[0].to_u64()]
+    let own = first.owner == forces.ours
+    out.members.clear()
+    let (ships, all_ships): (Option<u32>, Option<u32>) = (.Some(0), .Some(0))
+    let (organisation, strength) = (map.reads.counters.Mean.default(), map.reads.counters.Mean.default())
+    out.hidden = false
+    out.seen = false
+    let capitals: Option<u32> = .Some(0)
+    for member in members {
+        let (force, given) = (list[member.to_u64()], terms[member.to_u64()])
+        out.members.push(force.id)
+        all_ships = plus(all_ships, force.ships)
+        capitals = plus(capitals, given.capitals)
+        if force.sight == .Partial { out.hidden = true }
+        if force.sight == .Full {
+            out.seen = true
+            ships = plus(ships, force.ships)
+        }
+        if port || force.sight == .Full {
+            organisation.add(given.organisation)
+            strength.add(given.strength)
+        }
+    }
+    out.source = first.id
+    out.owner = first.owner
+    out.logical = first.logical
+    out.ideology = if port { .Ok(.None) } else { forces.signs.of(first.logical) }
+    out.is_port = port
+    out.coarse = coarse && !port
+    out.ships = ships
+    out.all_ships = all_ships
+    out.capitals = capitals
+    out.is_told = forces.ships_are_told
+    out.byte = first.byte
+    out.moving = first.position.motion is .Some(_)
+    out.kind_side = if made.relations is .Some(relations) { relations.side(lead.roster, lead.logical) } else { .None }
+    out.tint = if out.kind_side is .Some(_) { .Some(map.layers.counters.plate_of(own, out.kind_side)) } else { .None }
+    if port {
+        out.plate = if made.relations is .Some(relations) { relations.mission_side(own, lead.roster, lead.logical) } else { .None }
+        out.port_icons = map.reads.counters.port_carrier(room.signs)
+        out.signs = 0
+        out.supply = map.reads.counters.port_supply(room.members)
+        out.status = map.reads.counters.port_status(room.members, aggression)
+        out.mission = if own && first.mission == last.mission { .Some(first.mission) } else { .None }
+    } else {
+        out.plate = .Some(map.layers.counters.plate_of(own, out.kind_side))
+        out.signs = map.reads.counters.counter_carrier(room.signs)
+        out.supply = map.reads.counters.sea_supply(room.members)
+        out.status = map.reads.counters.at_sea_status(room.members, aggression)
+        out.mission = .None
+        out.flag_owner = .Some(if coarse { first.owner } else { first.flag_owner })
+    }
+    out.bars = bars_of(port && first.sight != .Full && !own, forces.ships_are_told, organisation, strength)
+    out.mark = mark_of(port, own, first.fleet, last.fleet, lead)
+    out.country = if lead.expeditionary.to_i32() > 0 { lead.expeditionary } else { lead.roster }
+    if port { out.orders = map.gui.sprites.PortOrders.of(room.told, aggression) }
+}
+
+/// A sum of which a part may not be known.
+priv fn plus(sum: Option<u32>, more: Option<u32>) -> Option<u32> { if sum is .Some(own) && more is .Some(next) { .Some(own + next) } else { .None } }
+
+/// The mean of the members that count. Where none counts there are no bars, whether the ships were recorded or not.
+priv fn bars_of(hidden: bool, told: bool, organisation: map.reads.counters.Mean, strength: map.reads.counters.Mean) -> ForceBars {
+    if hidden { return .Hidden }
+    let (.Some(one), .Some(other)) = (organisation.value(), strength.value()) else { return .Hidden }
+    if !told { return .Unknown }
+    .Fill { organisation: map.reads.counters.bar_fill(one), strength: map.reads.counters.bar_fill(other) }
+}
+
+/// Our own fleets show their colour, at sea unless they are a reserve, in port when one fleet has the whole counter.
+priv fn mark_of(port: bool, own: bool, first: u64, last: u64, lead: ForceTerms) -> FleetMark {
+    if !own || first == 0 || port && first != last { return .None }
+    if !port {
+        if lead.reserve is .None { return .ReserveUnknown(first) }
+        if lead.reserve == .Some(true) { return .None }
+    }
+    match lead.colour {
+        .NotRecorded => .ColourUnknown(first)
+        .NotFinite => .ColourBroken(first)
+        .Known(colour) => .Coloured(colour)
+    }
+}
+
+/// Whose flag a port shows: that of the weakest country in the counter, of two equally strong ones the one with the lower number, and then the
+/// one with the lower slot.
+priv fn port_flag(list: [SeaForce], terms: [ForceTerms], members: [u32], whole: bool, mut totals: Vec<(u32, i32, i64)>) -> Option<u32> {
+    let first = list[members[0].to_u64()]
+    if members.all({ member => list[member.to_u64()].owner == first.owner }) { return .Some(first.flag_owner) }
+    if !whole { return .None }
+    totals.clear()
+    for member in members {
+        let (force, roster) = (list[member.to_u64()], terms[member.to_u64()].roster.to_i32())
+        let at = totals.find_index({ one => one.0 == force.owner })
+        if at is .Some(place) { totals[place].2 = totals[place].2.wrapping_add(force.strength) } else { totals.push((force.owner, roster, force.strength)) }
+    }
+    let best = totals[0]
+    for one in totals[1..totals.len()] { if (one.2, one.1, one.0) < (best.2, best.1, best.0) { best = one } }
+    .Some(best.0)
+}
+
+/// How the list of a port is cut into counters.
+@derive(Copy, Eq)
+struct PortGrouping {
+    /// The camera is so high that no counter is drawn.
+    is_cleared: bool
+    coarse: bool
+    by_allegiance: bool
+}
+fn port_grouping(defines: map.counters.land.CounterDefines, mode: map.modes.Visibility, height: f32) -> PortGrouping {
+    PortGrouping {
+        is_cleared: mode.political_mode && defines.is_coarse(height, false), coarse: mode.political_mode || defines.is_coarse(height, mode.strategic_grouping)
+        by_allegiance: mode.political_mode || defines.groups.level_at(height) == .Strategic
+    }
+}
+
+/// What the game sorts the task forces of a port or a sea region by.
+@derive(Copy)
+struct SortKey {
+    selected: bool
+    own: bool
+    full: bool
+    refused: bool
+    reserve: bool
+    fleet: u64
+    id: u64
+    mission: u32
+}
+
+/// The difference of two numbers as the game takes it: the lower halves with their signs, and the upper ones when those are the same.
+fn number_difference(a: u64, b: u64) -> i32 {
+    let (low, other) = (a.to_u32().to_i32(), b.to_u32().to_i32())
+    if low == other { (a >> 32).to_u32().to_i32().wrapping_sub((b >> 32).to_u32().to_i32()) } else { low.wrapping_sub(other) }
+}
+
+/// Below 0 when `a` comes first.
+fn compare_forces(a: SortKey, b: SortKey, coarse: bool) -> i32 {
+    if a.selected != b.selected { return first_if(a.selected) }
+    if a.own != b.own { return first_if(a.own) }
+    if !a.own {
+        if a.full != b.full { return first_if(a.full) }
+    } else {
+        if a.refused != b.refused { return first_if(a.refused) }
+        if a.reserve != b.reserve { return first_if(b.reserve) }
+        if !a.reserve && a.fleet != b.fleet { return number_difference(a.fleet, b.fleet) }
+    }
+    if a.selected { return number_difference(a.id, b.id) }
+    if coarse || a.mission == b.mission { 0 } else if a.mission < b.mission { -1 } else { 1 }
+}
+priv fn first_if(yes: bool) -> i32 { if yes { -1 } else { 1 } }
+
+/// Whether a new counter begins where countries are drawn by how they stand to us.
+fn breaks_allegiance(first: (u32, Option<map.base.sight.Allegiance>), next: (u32, Option<map.base.sight.Allegiance>), first_selected: bool, next_selected: bool) -> bool {
+    let (.Some(one), .Some(other)) = (first.1, next.1) else { return first.0 != next.0 }
+    if one == .Ours && other == .Ours { return first_selected && !next_selected }
+    allegiance_rank(one) < allegiance_rank(other)
+}
+fn allegiance_rank(side: map.base.sight.Allegiance) -> u32 {
+    match side {
+        .Ours => 0
+        .Allied => 1
+        .Enemy => 2
+        .Other => 3
+    }
+}
+
+const SORT_LACKS_INPUTS: str = "regional own sort lacks engagement inputs"
+const SORT_LACKS_CONTENT: str = "regional own sort lacks engagement content"
+
+/// The keys of a list of task forces. Fails when the order rests on something that was not recorded: whether a force avoids battle counts only
+/// where two of ours stand side by side.
+fn sort_keys(list: [SeaForce], terms: [ForceTerms], picked: [map.base.Unit], ours: u32, aggression: [i64], mut keys: Vec<SortKey>) fails { map.hour.Withheld } {
+    keys.clear()
+    let own_counts: [u32; 2] = [0, 0]
+    for force in list { if force.owner == ours {
+        let at: u64 = if is_picked(picked, force.id) { 1 } else { 0 }
+        own_counts[at] += 1
+    } }
+    for at in 0..list.len() {
+        let force: view SeaForce = list[at]
+        let (own, selected) = (force.owner == ours, is_picked(picked, force.id))
+        let refused = false
+        if own && own_counts[if selected { 1u64 } else { 0u64 }] > 1 {
+            let .Some(inputs) = terms[at].member.inputs else { fail map.hour.Withheld { why: SORT_LACKS_INPUTS.clone() } }
+            let .Some(avoids) = map.base.is_engagement_refused(inputs.running_away, inputs.engagement_rule, force.mission, aggression) else { fail map.hour.Withheld { why: SORT_LACKS_CONTENT.clone() } }
+            refused = avoids
+        }
+        keys.push(SortKey { selected, own, full: force.byte >= map.base.sight.FULL_VISIBILITY, refused, reserve: force.mission == RESERVE_MISSION, fleet: force.fleet, id: force.id, mission: force.mission })
+    }
+}
+const RESERVE_MISSION: u32 = 8
+
+/// Whether a task force is among the picked units, which are sorted.
+fn is_picked(picked: [map.base.Unit], force: u64) -> bool {
+    if picked.is_empty() { return false }
+    let own = map.base.Unit.TaskForce(force)
+    let at = std.slice.partition_point(picked, { unit => unit < own })
+    at < picked.len() && picked[at] == own
+}
+
+/// Cuts the task forces of a port into counters: puts their places in `forces.in_port` into `order` in the game's order, and the end of each counter
+/// in it into `ends`.
+fn SeaForces.cut_port(forces: SeaForces, members: map.gui.files.Span, grouping: PortGrouping, picked: [map.base.Unit], made: map.layers.counters.Made, mut keys: Vec<SortKey>, mut order: Vec<u32>, mut ends: Vec<u32>) fails { map.hour.Withheld } {
+    let (from_, to) = (members.from.to_u64(), members.to.to_u64())
+    order.clear()
+    ends.clear()
+    if from_ == to { return }
+    sort_keys(forces.in_port[from_..to], forces.port_terms[from_..to], picked, forces.ours, forces.aggression, mut keys)?
+    for place in map.base.game_order(to - from_, { a, b => compare_forces(keys[a], keys[b], grouping.coarse) < 0 }) { order.push(place.to_u32()) }
+    let start: u64 = 0
+    for next in 1..order.len() {
+        let (first, other) = (order[start].to_u64(), order[next].to_u64())
+        let breaks = if grouping.by_allegiance {
+            let (one, two) = (forces.in_port[from_ + first].owner, forces.in_port[from_ + other].owner)
+            breaks_allegiance((one, side_of(made, one)), (two, side_of(made, two)), keys[first].selected, keys[other].selected)
+        } else { compare_forces(keys[first], keys[other], grouping.coarse) < 0 }
+        if breaks {
+            ends.push(next.to_u32())
+            start = next
+        }
+    }
+    ends.push(order.len().to_u32())
+    for at in 0..order.len() { order[at] += members.from }
+}
+fn side_of(made: map.layers.counters.Made, slot: u32) -> Option<map.base.sight.Allegiance> { if made.countries is .Some(countries) { countries.allegiance(slot) } else { .None } }

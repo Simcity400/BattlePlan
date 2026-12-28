@@ -1,0 +1,80 @@
+/// Forms in which a function that clones what it is lent (`say`, `keep`) is given a twin that takes it, as only --release does, and the caller hands something over between a check and what relies on that check.
+/// `check_folders` is the one that an optimised build refused on 27 December although its check and its --dev build were right (`rejected emit: unverified BIR proof (index bounds)`); the others are its neighbours.
+/// It says what each one answers: the same with --dev and with --release.
+namespace parity_release_app
+
+pub struct Path { text: str }
+pub enum Found { Taken, Waiting, Refused(str) }
+pub struct Checked { token: u64, folder: Option<Path>, found: Found }
+pub enum Reach { HoldsOwnData(str), Silent, Answers }
+
+pub struct Inbox { priv told: std.sync.Channel<Checked>, priv is_awake: std.sync.Atomic<bool> }
+priv fn say(token: u64, folder: Option<Path>, found: Found, inbox: Inbox) { let _ = inbox.told.try_send(Checked { token, folder: folder.clone(), found: found.clone() }) }
+priv fn reach_of(roots: [str], folder: str, is_late: () -> ()) -> Reach {
+    if folder.len() > 6 { is_late(); return .Silent }
+    for root in roots { if folder.starts_with(root) { return .HoldsOwnData(root.clone()) } }
+    .Answers
+}
+/// `app.turn.check_folders`, as it stood on 27 December.
+priv fn check_folders(token: u64, folders: [Option<Path>], roots: [str], inbox: Inbox) needs { std.tasks.Tasks } {
+    scope {
+        let asking = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..folders.len() {
+            asking.push_linear(fork {
+                let found: Found = if folders[i] is .Some(own) {
+                    match reach_of(roots, own.text, { => say(token, folders[i], .Waiting, inbox) }) {
+                        .HoldsOwnData(why) => .Refused("${own.text} was not taken. $why")
+                        .Silent => .Refused("${own.text} is silent. The earlier folder stays in use.")
+                        _ => .Taken
+                    }
+                } else { .Taken }
+                say(token, folders[i], found, inbox)
+            })
+        }
+        for one in move asking { std.tasks.Task.join_ok(move one) }
+    }
+}
+pub struct Rows { items: Vec<u64>, names: Vec<str> }
+@inline(never)
+priv fn keep(name: str) -> str { name.clone() }
+/// The place in the list is known to be there before the call and is read behind it.
+priv fn behind(rows: Rows, i: u64) -> u64 {
+    if i >= rows.items.len() { return 0 }
+    let name = "row $i"
+    let kept = keep(name)
+    rows.items[i] + kept.len()
+}
+/// The list has a last one, and still has it behind the call.
+priv fn last(rows: Rows) -> u64 {
+    if rows.items.len() == 0 { return 0 }
+    let name = "last of ${rows.items.len()}"
+    let kept = keep(name)
+    rows.items[rows.items.len() - 1] + kept.len()
+}
+/// The same for a part of a text, in a loop.
+priv fn heads(rows: Rows) -> str {
+    let out = ""
+    for i in 0..rows.names.len() {
+        if rows.names[i].len() < 3 { continue }
+        let mark = "<$i>"
+        out = "$out${keep(mark)}${rows.names[i][0..3]}"
+    }
+    out
+}
+pub fn main() needs { std.sys.Stdio } {
+    let folders: [Option<Path>] = [.Some(Path { text: "C:/a" }), .None, .Some(Path { text: "D:/own" }), .Some(Path { text: "C:/a/long" })]
+    let inbox = Inbox { told: std.sync.Channel.unbounded<Checked>(), is_awake: std.sync.Atomic.new(false) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } { check_folders(7, folders, ["D:/"], inbox) }
+    let told: Vec<str> = []
+    for _ in 0..5 {
+        let .Ok(one) = inbox.told.try_recv() else { break }
+        let word = match one.found { .Taken => "taken", .Waiting => "waiting", .Refused(why) => why }
+        told.push("${one.token} ${if one.folder is .Some(own) { own.text } else { "none" }}: $word")
+    }
+    told.sort()   // each folder has a task of its own, and they end in any order
+    for line in told { let _ = try std.sys.Stdio.write_out("$line\n") }
+    let rows = Rows { items: [5, 7, 11], names: ["alpha", "be", "gamma"] }
+    let _ = try std.sys.Stdio.write_out("${behind(rows, 1)} ${behind(rows, 9)} ${last(rows)} ${heads(rows)}\n")
+    let Inbox { told: list, .. } = move inbox
+    std.sync.Channel.release(move list)
+}

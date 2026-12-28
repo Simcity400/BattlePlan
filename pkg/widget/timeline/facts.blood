@@ -1,0 +1,130 @@
+/// What is said of lanes and runs: beside the plot, on hover cards and to a screen reader.
+namespace widget.timeline
+
+priv const STARTED_BY: str = "It was first seen after a recording gap, so it started during the gap."
+priv const ENDED_UNSEEN: str = "It was last seen here, so it ended during the recording gap that follows."
+priv const NO_DATE: str = "The date of this hour cannot be written."
+priv const ONGOING: str = "Ongoing"
+priv const NAME: str = "Name"
+priv const DETAIL: str = "Detail"
+priv const OUTCOME: str = "Outcome"
+priv const LABEL: str = "Label"
+priv const LANE: str = "Lane"
+priv const STARTED: str = "Started"
+priv const ENDED: str = "Ended"
+priv const DURATION: str = "Duration"
+
+priv fn said(words: value.Value<value.Text>, about: str) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(words, value.format.Options { about: about.clone() }) }
+priv fn is_partial(words: value.Value<value.Text>) -> bool { words is .Part { .. } }
+priv fn is_exact(words: value.Value<value.Text>, text: value.format.Formatted) -> bool { text.look is .Figure && !is_partial(words) }
+priv fn dated(hour: i32, partial: Option<str>) -> value.Value<value.Text> {
+    let own = value.text_or(.Some(value.date.format_day(hour)), value.Reason.of(NO_DATE))
+    if own is .Known(text) && partial is .Some(why) { return .Part { value: text.clone(), reason: value.Reason.of(why), bound: .Partial } }
+    own
+}
+priv fn joined(words: [str]) -> str { std.text.join([own.clone() for own in words if !own.is_empty()], ", ") }
+/// Exact words are only words on a card, all others are marked as what they are.
+priv fn words_row(label: str, words: value.Value<value.Text>) -> widget.core.TipRow needs { value.missing.Met } {
+    let text = said(words, label)
+    widget.core.TipRow { label: label.clone(), tip: if is_exact(words, text) { .Text(text.drawn) } else { widget.core.TipValue.of(text) } }
+}
+
+// Lanes.
+
+priv fn lane_title(lane: Lane) -> str needs { value.missing.Met } {
+    let name = said(lane.name, NAME).drawn
+    if lane.pair is .Some(pair) { "$name – ${said(pair, NAME).drawn}" } else { name }
+}
+priv fn lane_speech(lane: Lane, open: Option<bool>) -> str needs { value.missing.Met } {
+    let words: Vec<str> = [said(lane.name, NAME).spoken]
+    if lane.pair is .Some(pair) { words[0] = "${words[0]} and ${said(pair, NAME).spoken}" }
+    if lane.sub is .Some(sub) { let own = said(sub, DETAIL); words.push(own.spoken.clone()) }
+    if lane.outcome is .Some(outcome) { let own = said(outcome, OUTCOME); words.push(own.spoken.clone()) }
+    if open is .Some(own) { words.push(if own { "expanded" } else { "collapsed" }) }
+    joined(words)
+}
+/// Whether the second line says this day.
+priv fn names_day(lane: Lane, hour: i32) -> bool {
+    let .Some(days) = lane.sub_days else { return false }
+    if value.date.same_day(days.0, hour) { return true }
+    if days.1 is .Some(last) { value.date.same_day(last, hour) } else { false }
+}
+priv fn lane_rows(lane: Lane) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let names: Vec<value.Value<value.Text>> = [lane.name.clone()]
+    if lane.pair is .Some(pair) { names.push(pair.clone()) }
+    for own in names { let text = said(own, NAME); if !is_exact(own, text) { rows.push(widget.core.TipRow.of(NAME, text)) } }
+    if lane.sub is .Some(sub) { rows.push(widget.core.TipRow { art: lane.sub_icon.clone(), of: .Some(widget.core.Of.field("detail")), ..words_row(DETAIL, sub) }) }
+    if lane.outcome is .Some(outcome) { rows.push(words_row(OUTCOME, outcome)) }
+    rows
+}
+
+// Gaps and blanks.
+
+priv fn gap_words(t: Timeline, gap: u64) -> str { value.date.format_hour_span(t.spec.gaps[gap].first, gap_end(t, gap)) }
+priv fn gap_speech(t: Timeline, gap: u64) -> str needs { value.missing.Met } {
+    value.missing.met_here("${t.spec.gaps[gap].reason.text()}", .None, .Some(t.spec.gaps[gap].first))
+    "${value.missing.NOT_RECORDED} ${gap_words(t, gap)}"
+}
+priv fn gap_row(t: Timeline, gap: u64) -> widget.core.TipRow { widget.core.TipRow { label: value.missing.NOT_RECORDED.clone(), tip: .Text(gap_words(t, gap)) } }
+priv fn span_words(start: i32, last: Option<i32>) -> str { if last is .Some(own) { value.date.format_date_range(start, own) } else { "Since ${value.date.format_day(start)}" } }
+priv fn blank_words(status: value.Value<value.Text>, span: (i32, i32), hour: i32) -> str needs { value.missing.Met } {
+    let last: Option<i32> = if span.1 <= hour { .Some(span.1.saturating_sub(1)) } else { .None }
+    "${said(status, "Status").drawn} · ${span_words(span.0, last)}"
+}
+
+// Runs.
+
+priv fn run_began(run: Run) -> value.Value<value.Text> { dated(run.start, if run.since is .By { .Some(STARTED_BY.clone()) } else { .None }) }
+priv fn run_ended(run: Run) -> value.Value<value.Text> {
+    let .Some(end) = run.end else { return value.text_or(.Some(ONGOING.clone()), value.Reason.of(NO_DATE)) }
+    dated(end, if run.until is .Unseen { .Some(ENDED_UNSEEN.clone()) } else { .None })
+}
+priv fn run_shown(run: Run) -> widget.family.Shown needs { value.missing.Met } {
+    let began = widget.family.Shown.of(said(run_began(run), NAME).look)
+    if began is .Exact { widget.family.Shown.of(said(run_ended(run), NAME).look) } else { began }
+}
+priv fn run_span(run: Run) -> str {
+    if run.since is .By && run.shape is .Bar && run.end is .None { return "Started by ${value.date.format_day(run.start)}" }
+    span_words(run.start, if run.shape is .Event { .Some(run.start) } else { run.end })
+}
+/// `title`: of the lane, for a run without a name of its own.
+priv fn run_speech(t: Timeline, run: Run, title: str) -> str needs { value.missing.Met } {
+    let words: Vec<str> = [if run.label is .Some(label) { said(label, LABEL).spoken } else { title.clone() }]
+    let began = said(run_began(run), STARTED).spoken
+    words.push(if run.shape is .Event { "on $began" } else if run.end is .Some(_) { "from $began to ${said(run_ended(run), ENDED).spoken}" } else { "ongoing since $began" })
+    for fact in run.facts { words.push("${fact.0} ${said(fact.1, fact.0).spoken}") }
+    for gap in gaps_over(t, run.start, run.end ?? t.hour) { words.push(gap_speech(t, gap)) }
+    joined(words)
+}
+/// The title of its card, and whether that names the lane.
+priv fn run_title(run: Run, lane: Lane) -> (str, bool) needs { value.missing.Met } {
+    let title = lane_title(lane)
+    let .Some(label) = run.label else { return (title, true) }
+    let own = said(label, LABEL).drawn
+    if own == title && lane.name is .Known(_) { return (title, true) }
+    if lane.kind is .Lane && lane.flag is .Some(_) { ("$title · $own", true) } else { (own, false) }
+}
+/// `is_named`: the title of the card names the lane.
+priv fn run_rows(t: Timeline, run: Run, lane: Lane, is_named: bool) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    if !is_named {
+        let name = said(lane.name, LANE)
+        rows.push(widget.core.TipRow { label: LANE.clone(), tip: if name.look is .Figure { .Text(lane_title(lane)) } else { widget.core.TipValue.of(name) }, of: .Some(widget.core.Of.name()) })
+    }
+    if run.label is .Some(label) { let own = said(label, LABEL); if !is_exact(label, own) { rows.push(widget.core.TipRow.of(LABEL, own)) } }
+    let (first, last) = (run_began(run), run_ended(run))
+    let (began, ended) = (said(first, STARTED), said(last, ENDED))
+    let (is_begun, is_ended) = (is_exact(first, began), is_exact(last, ended))
+    if run.shape is .Event {
+        if !is_begun { rows.push(widget.core.TipRow.of("On", said(first, "On"))) }
+    } else if is_begun && is_ended {
+        rows.push(widget.core.TipRow { label: DURATION.clone(), tip: .Text(value.date.lasted((run.end ?? t.hour).saturating_add(1).saturating_sub(run.start))) })
+    } else {
+        if !is_begun && !(run.end is .None && run.since is .By) { rows.push(widget.core.TipRow.of(STARTED, began)) }
+        if run.end is .Some(_) && !is_ended { rows.push(widget.core.TipRow.of(ENDED, ended)) }
+    }
+    for fact in run.facts { rows.push(words_row(fact.0, fact.1)) }
+    for gap in gaps_over(t, run.start, run.end ?? t.hour) { rows.push(gap_row(t, gap)) }
+    rows
+}

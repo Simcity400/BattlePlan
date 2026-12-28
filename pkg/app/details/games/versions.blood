@@ -1,0 +1,70 @@
+/// The copies that the user has made of a recorded design or division, and which of them a designer shows.
+namespace app.details.games
+
+/// `copies`: those of this design in this history of this recording, in the order in which they were saved. `selected`: 0 is the recorded one, 1 the first copy.
+struct Versions { recording: str, branch: u64, source: str, copies: Vec<settings.choices.CustomDesign>, selected: u64 }
+/// Nothing for windows that have no copies. A division is named by its template alone, whatever figures its row had.
+fn Versions.of(kind: app.details.Kind, subject: str, recording: str, branch: u64, designs: [settings.choices.CustomDesign]) -> Option<Versions> {
+    let source: str = match kind {
+        .Division => "template:${app.details.template_of(subject)?}"
+        .Designer => subject.clone()
+        _ => return .None
+    }
+    let own = Versions { recording: recording.clone(), branch, source, copies: [], selected: 0 }
+    let _ = own.follow(designs)
+    .Some(own)
+}
+priv fn Versions.is_ours(v: Versions, design: settings.choices.CustomDesign) -> bool { design.branch == v.branch && design.source == v.source && design.recording == v.recording }
+/// Without a copy, because it is asked in every turn.
+priv fn Versions.is_still(v: Versions, designs: [settings.choices.CustomDesign]) -> bool {
+    let at: u64 = 0
+    for design in designs {
+        if !v.is_ours(design) { continue }
+        if at >= v.copies.len() || v.copies[at] != design { return false }
+        at += 1
+    }
+    at == v.copies.len()
+}
+/// The same copy, though it may have got another name.
+priv fn is_same(one: settings.choices.CustomDesign, other: settings.choices.CustomDesign) -> bool { one.hour == other.hour && one.edit == other.edit }
+/// Takes over what the settings hold now. Nothing: they hold the same as before. Otherwise whether another one is shown now, because the shown one is gone or was changed.
+fn Versions.follow(mut v: Versions, designs: [settings.choices.CustomDesign]) -> Option<bool> {
+    if v.is_still(designs) { return .None }
+    let copies = [design.clone() for design in designs if v.is_ours(design)]
+    let before: Vec<settings.choices.CustomDesign> = if v.shown() is .Some(own) { [own.to_owned()] } else { [] }
+    let place: Option<u64> = .None
+    if !before.is_empty() {
+        let own = v.selected - 1
+        // One in its old place that only got another name stays the shown one, also when another copy is equal to it.
+        if copies.len() == v.copies.len() && is_same(before[0], copies[own]) { place = .Some(own) } else { place = copies.find_index({ kept => kept == before[0] }) }
+        if place is .None { place = copies.find_index({ kept => is_same(before[0], kept) }) }
+    }
+    v.selected = if place is .Some(at) { at + 1 } else { 0 }
+    v.copies = copies
+    let is_other = if v.shown() is .Some(own) { before.is_empty() || before[0] != own } else { !before.is_empty() }
+    .Some(is_other)
+}
+/// The copy that is shown; nothing while it is the recorded design.
+fn Versions.shown(v: Versions) -> Option<view settings.choices.CustomDesign> from { v } { if v.selected == 0 { .None } else { v.copies.get_view(v.selected - 1) } }
+/// Round and round through the recorded design and its copies.
+fn Versions.step(mut v: Versions, is_next: bool) {
+    let count = v.copies.len() + 1
+    v.selected = if is_next { (v.selected + 1) % count } else { (v.selected + count - 1) % count }
+}
+/// The draft as a copy, for the settings. A name of blanks is none.
+fn Versions.save(v: Versions, seen: map.windows.host.WindowView, hour: i32) -> Option<settings.choices.CustomDesign> {
+    if !seen.is_draft { return .None }
+    let name: Option<str> = .None
+    if seen.design_name is .Some(own) {
+        let trimmed = "${game.text.trim(own)}"
+        if !trimmed.is_empty() { name = .Some(trimmed) }
+    }
+    .Some(settings.choices.CustomDesign { recording: v.recording.clone(), branch: v.branch, source: v.source.clone(), hour, edit: seen.sub_view.clone() ?? "{}", name })
+}
+/// A copy has been saved, from this window or from another one with the same design. `is_here`: from this one, which then shows it.
+fn Versions.saved(mut v: Versions, kept: settings.choices.CustomDesign, is_here: bool) -> bool {
+    if !v.is_ours(kept) { return false }
+    v.copies.push(kept.clone())
+    if is_here { v.selected = v.copies.len() }
+    true
+}

@@ -1,0 +1,108 @@
+/// When a project of the construction log last became another one, held against looking at every single hour.
+namespace facts.production
+
+priv fn walk_cell(project: u32, hour: i32, column: u64, value: i64) -> FoundProjectCell { FoundProjectCell { project, hour, column: column.to_u8(), value: .Some(value) } }
+/// Three projects of a run of `through` hours: one that is built and gone, one that another session goes on counting, and one that nobody works on any more.
+priv fn walk_found() -> ProjectsFound {
+    let found = ProjectsFound.nothing()
+    let (cells, outputs): (Vec<FoundProjectCell>, Vec<FoundProjectOutput>) = ([], [])
+    let row = FoundProjectRow { hour: 100, line: 1, slot: .Some(0), has_owner: true, left: 400, unseen: false, builds: 100, repairs: std.i32.MAX }
+    found.projects = [row, FoundProjectRow { hour: 110, line: 2, left: std.i32.MAX, repairs: 180, ..row }, FoundProjectRow { hour: 120, line: 3, left: 300, unseen: true, ..row }]
+    for project in 0..3u32 {
+        let born = found.projects[project.to_u64()].hour
+        for (column, value) in [(PROJECT_KIND, 0i64), (OUTPUT_ALONE, 0), (PROJECT_TYPE, 5), (TARGET_STATE, 7), (CREATED_HOUR, born.to_i64()), (FIRST_READ, 100), (FACTORIES_NOW, 5), (LEVELS_LEFT, 2), (REPAIRS_LEFT, 0), (LEVELS_BUILT, 0), (PROJECT_END, 0), (LEVEL_PRICE, 1000)] { cells.push(walk_cell(project, born, column, value)) }
+        // Nobody is told of the count of the queue.
+        for hour in [130i32, 260, 290] { cells.push(walk_cell(project, hour, CENSUS_READ, hour.to_i64())) }
+        outputs.push(FoundProjectOutput { project, hour: born, repairs: false, value: .Some(0), step: 0 })
+        outputs.push(FoundProjectOutput { project, hour: born + 24, repairs: false, value: .Some(500), step: 500 })
+    }
+    cells.push(walk_cell(0, 200, LEVELS_BUILT, 1))
+    cells.push(walk_cell(0, 200, LEVELS_LEFT, 1))
+    cells.push(walk_cell(0, 250, PROJECT_END, record.tables.derived.ConstructionProjectRow.FINISHED.to_i64()))
+    cells.push(walk_cell(0, 250, ENDED_HOUR, 250))
+    outputs.push(FoundProjectOutput { project: 0, hour: 250, repairs: false, value: .Some(3000), step: 0 })
+    cells.push(walk_cell(1, 180, FIRST_READ, 180))
+    outputs.push(FoundProjectOutput { project: 1, hour: 180, repairs: false, value: .Some(100), step: 0 })
+    outputs.push(FoundProjectOutput { project: 1, hour: 185, repairs: true, value: .Some(40), step: 40 })
+    outputs.push(FoundProjectOutput { project: 2, hour: 220, repairs: false, value: .Some(2000), step: 0 })
+    cells.sort_by_key { one => (one.project, one.hour) }
+    found.cells = facts.kit.HeldList.of(cells)
+    outputs.sort_by_key { one => (one.project, one.hour) }
+    found.outputs = facts.kit.HeldList.of(outputs)
+    found.buildings = [FoundBuilding { token: 5, hour: 115, word: std.bytes.of_str("arms_factory"), is_text: true }]
+    found
+}
+/// The same projects in the run after it, which finds two of them, and one of those goes on.
+priv fn walk_found_later() -> ProjectsFound {
+    let found = ProjectsFound.nothing()
+    let cells: Vec<FoundProjectCell> = []
+    found.projects = [FoundProjectRow { hour: 601, line: 2, slot: .Some(0), has_owner: true, left: std.i32.MAX, unseen: false, builds: 601, repairs: std.i32.MAX }]
+    for (column, value) in [(PROJECT_KIND, 0i64), (OUTPUT_ALONE, 0), (PROJECT_TYPE, 5), (TARGET_STATE, 7), (CREATED_HOUR, 110), (FIRST_READ, 601), (FACTORIES_NOW, 5), (LEVELS_LEFT, 2), (REPAIRS_LEFT, 0), (LEVELS_BUILT, 0), (PROJECT_END, 0), (LEVEL_PRICE, 1000)] { cells.push(walk_cell(0, 601, column, value)) }
+    cells.push(walk_cell(0, 700, FACTORIES_NOW, 9))
+    found.cells = facts.kit.HeldList.of(cells)
+    found.outputs = facts.kit.HeldList.of([FoundProjectOutput { project: 0, hour: 601, repairs: false, value: .Some(0), step: 0 }, FoundProjectOutput { project: 0, hour: 640, repairs: false, value: .Some(70), step: 70 }])
+    found.buildings = [FoundBuilding { token: 5, hour: 601, word: std.bytes.of_str("arms_factory"), is_text: true }]
+    found
+}
+priv fn walk_answer(now: ProjectNow, found: ProjectsFound, log: ProjectLog, hour: i32) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, [0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0])
+    let _ = now.put(found, log, 0, mut answer)
+    answer
+}
+
+test "a project's last change is the one that looking at every hour finds" {
+    let found = walk_found()
+    let log = provide { facts.kit.Plain(.Ok(12)) } { project_log(found, ProjectSpan { run: 0, first: 100, last: 600, ends: true }, OpenProjects.nothing()) }
+    for row in 0..3u32 {
+        let born = log.log.born[row.to_u64()].hour
+        let expected = born
+        for hour in born..=600 {
+            if hour > born && !walk_answer(ProjectNow.of(found, log, row, hour), found, log, hour).shows_the_same(walk_answer(ProjectNow.of(found, log, row, hour - 1), found, log, hour)) { expected = hour }
+            let walk = ProjectWalk.new(found, log, row)
+            walk.go_to(found, log, hour)
+            assert std.num.max(walk.amended(), born) == expected
+        }
+    }
+}
+
+test "a project that goes on in the next run, or is gone there, changed last where every hour says so" {
+    let (found, later) = (walk_found(), walk_found_later())
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let span = ProjectSpan { run: 0, first: 100, last: 600, ends: true }
+        // The third project stays in the queue here, and the next run does not have it any more.
+        found.projects[2].left = std.i32.MAX
+        let log = project_log(found, span, OpenProjects.nothing())
+        let next = project_log(later, ProjectSpan { run: 1, first: 601, last: 800, ends: true }, projects_at(found, log, span))
+        assert next.log.amended.len() == 2
+        for at in 0..2u32 {
+            let (row, when) = (next.log.amended[at.to_u64()].row, next.log.amended[at.to_u64()].hour)
+            let first = ProjectWalk.new(found, log, row)
+            first.go_to(found, log, when - 1)
+            let expected = first.amended()
+            for hour in when..=800 {
+                let (now, before) = (ProjectNow.of(found, log, row, hour), ProjectNow.of(found, log, row, hour - 1))
+                now.change(later, next, at, hour)
+                if hour > when { before.change(later, next, at, hour - 1) }
+                if !walk_answer(now, found, log, hour).shows_the_same(walk_answer(before, found, log, hour)) { expected = hour }
+                let walk = ProjectWalk.new(found, log, row)
+                walk.go_to(found, log, when - 1)
+                walk.go_over(later, next, at)
+                if !next.is_gone(at) { walk.go_to(later, next, hour) }
+                assert walk.amended() == expected
+            }
+        }
+    }
+}
+
+/// Before, each day after the end of a project counted as one on which something may have been put in, and whoever looked for its last change went back through all of them.
+test "a project that is over stays as it is, however long the campaign goes on" {
+    let found = walk_found()
+    let log = provide { facts.kit.Plain(.Ok(12)) } { project_log(found, ProjectSpan { run: 0, first: 100, last: 200_000, ends: true }, OpenProjects.nothing()) }
+    let held = ProjectNow.of(found, log, 0, 200_000).held()
+    assert held.from == 400 && held.until == std.i32.MAX
+}
+
+test "what was put into projects is told back as it was" {
+    let rows = [FoundProjectOutput { project: 0, hour: -5, repairs: false, value: .None, step: 0 }, FoundProjectOutput { project: 0, hour: 9, repairs: true, value: .Some(std.i64.MIN), step: std.i64.MAX }, FoundProjectOutput { project: std.u32.MAX, hour: std.i32.MAX, repairs: true, value: .Some(0), step: -1 }]
+    assert facts.kit.HeldList.of(rows).rows() == rows.to_vec()
+}

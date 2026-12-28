@@ -1,0 +1,105 @@
+/// How the ships of a task force lie together (gfx/naval_combat.txt, of which the game takes the name and the size of the formation).
+namespace map.units
+
+/// A place of the formation, beside its middle.
+@derive(Copy, Eq)
+struct ShipNode {
+    at: [f32; 3]
+    /// Which way a ship looks there.
+    forward: [f32; 2]
+    size: f32
+}
+
+struct ShipRules {
+    /// The place of the great ship: one, or none.
+    root: Vec<ShipNode>
+    /// The places of the others. There is one at least.
+    nodes: Vec<ShipNode>
+    scale: f32
+}
+
+priv const FORMATION_FILE: str = "gfx/naval_combat.txt"
+priv const CAPITAL_NODE: str = "root"
+
+fn ShipRules.load(layers: content.layers.Layers, models: map.world.Models, mut notes: Vec<str>) -> ShipRules needs { content.Reading } fails { content.Failure } {
+    let (name, scale) = read_formation(layers.words(), layers.read_uncovered(FORMATION_FILE)?, mut notes)?
+    if models.roster.unreadable_attachment(name) is .Some((reached, path)) { fail content.Failure.invalid("entity $name reaches $reached, whose declaration is undecided after unreadable descriptor $path") }
+    let .Some(entity) = models.roster.lookup().resolve_entity(name) else { fail content.Failure.invalid("missing naval formation entity $name") }
+    let tree = content.map.mesh.parse(layers.read_uncovered(entity.definition.file)?)?
+    let posed = content.map.mesh.read_tree(tree)?
+    let movement: Vec<content.map.mesh.animation.Animation> = []
+    if entity.animation is .Some(own) { if formation_movement(layers, own.file) is .Some(read) { movement.push(read) } }
+    let .Some(locators) = tree.child("locator") else { fail content.Failure.invalid("ship formation has no locators") }
+    let out = ShipRules { root: [], nodes: [], scale }
+    for node in locators.children {
+        if node.name != CAPITAL_NODE && !node.name.starts_with("l_position_") && !node.name.starts_with("r_position_") { continue }
+        let place = locator_place(node, posed, movement)?
+        if node.name != CAPITAL_NODE { out.nodes.push(place) } else if out.root.is_empty() { out.root.push(place) }
+    }
+    if out.root.is_empty() && joint_place(posed, movement, CAPITAL_NODE) is .Some(place) { out.root.push(node_of(place)) }
+    if out.nodes.is_empty() { fail content.Failure.invalid("ship formation has no support positions") }
+    out
+}
+
+/// The name of the formation's entity and its size.
+fn read_formation(words: content.script.Vocabulary, bytes: [u8], mut notes: Vec<str>) -> (str, f32) fails { content.Failure } {
+    let (name, scale): (Vec<u8>, f32) = ([], 1.0)
+    let reports: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let read = content.script.native.read(words, bytes, .KeepMark, .Persistent(()), .None, { _, field =>
+        let line = "line ${field.key.line}: ${game.text.quoted(std.text.from_utf8_lossy(field.key.c_str()))}"
+        match field.word() {
+            "naval_formation" => {
+                name = content.parser.read_string(field.value.text)
+                if std.bytes.find_byte(field.value.c_str(), 0, field.value.c_str().len(), '\n') < field.value.c_str().len() {
+                    tally(mut reports, "$line: newline stored as Unreadable String", 1)
+                    .Skip
+                } else { .One }
+            }
+            "naval_formation_scale" => if content.parser.scan_f32(field.value.text) is .Some(own) {
+                scale = own
+                .One
+            } else {
+                tally(mut reports, "$line: no float stored, previous value retained", 1)
+                if field.skips_block() { .Skip } else { .One }
+            }
+            _ => .Skip
+        }
+    })
+    for misread in read.misreads { tally(mut reports, "line ${misread.line}: ${misread.what}", 1) }
+    reports.for_each { reason, count => notes.push("$FORMATION_FILE: $count reader reports: $reason") }
+    let text = content.parser.text(name) catch { why => fail content.Failure.invalid("$FORMATION_FILE: 1 refused naval_formation: ${why.why()}") }
+    if !scale.is_finite() { fail content.Failure.invalid("$FORMATION_FILE: 1 refused naval_formation_scale: non-finite stored value $scale") }
+    (text, scale)
+}
+
+/// The movement that the formation is posed by. When the one of a visual mod does not read, the recording's own is taken.
+priv fn formation_movement(layers: content.layers.Layers, file: str) -> Option<content.map.mesh.animation.Animation> needs { content.Reading } {
+    let first = try movement_in(layers, file)
+    match move first {
+        .Ok(read) => .Some(read)
+        .Err(failure) => {
+            if layers.without_overlays() is .Some(recorded) && (try movement_in(recorded, file)).ok() is .Some(read) {
+                layers.note_overlay_refusal("naval formation animation $file (${failure.why})")
+                return .Some(read)
+            }
+            layers.note_refused("model animation $file")
+            .None
+        }
+    }
+}
+priv fn movement_in(layers: content.layers.Layers, file: str) -> content.map.mesh.animation.Animation needs { content.Reading } fails { content.Failure } { content.map.mesh.animation.read_animation(layers.read_uncovered(file)?)? }
+
+priv fn joint_place(posed: content.map.mesh.Mesh, movement: [content.map.mesh.animation.Animation], joint: str) -> Option<content.map.mesh.Transform> {
+    if !movement.is_empty() && posed.pose(movement[0], content.map.mesh.animation.FIRST_FRAME, joint) is .Some(place) { return .Some(place) }
+    posed.bind_pose(joint)
+}
+priv fn locator_place(node: content.map.mesh.Node, posed: content.map.mesh.Mesh, movement: [content.map.mesh.animation.Animation]) -> ShipNode fails { content.Failure } {
+    let at = node.floats("p") ?? []
+    if at.len() != 3 { fail content.Failure.invalid("ship locator has no position") }
+    let turn = node.floats("q") ?? []
+    if turn.len() != 4 { fail content.Failure.invalid("ship locator has no rotation") }
+    let .Some(joint) = node.string("pa") else { fail content.Failure.invalid("ship locator has no parent joint") }
+    let .Some(parent) = joint_place(posed, movement, joint) else { fail content.Failure.invalid("ship locator parent has no transform") }
+    node_of(parent.compose(content.map.mesh.Transform.from_trs([at[0], at[1], at[2]], [turn[0], turn[1], turn[2], turn[3]], 1.0)))
+}
+priv fn node_of(place: content.map.mesh.Transform) -> ShipNode { ShipNode { at: place.translation, forward: [place.basis[2][0], place.basis[2][2]], size: place.uniform_scale() } }

@@ -1,0 +1,109 @@
+/// The registry distinguishes tools that receive their own arguments from app commands such as `dev widgets`.
+namespace battleplan_cli
+
+bundle Developing = { Handing, agent.channel.System, std.sys.Clock, std.sys.Net, std.tasks.Tasks, codec.zstd.Library }
+
+fn dev(words: [str]) -> u8 needs { Developing } {
+    if words.len() == 1 || words[1] == "--help" || words[1] == "-h" { return overview() }
+    match move (try agent.request.parse(words, std.sys.Fs.resolve(".") ?? "")) {
+        .Ok(.Run(request)) => {
+            if !agent.registry.COMMANDS[request.command.at].args.any({ arg => arg.kind == .Rest }) { return hand_over(words) }
+            let name = request.command.name()
+            let args = request.list("args")
+            if name == "dev sizes" { return offline(.Sizes, args) }
+            if name == "dev inspect" && uses_offline_inspect(args) { return offline(.Inspect, args) }
+            run_recorder(request.command, args) catch { refused => failed(name, refused) }
+        }
+        .Ok(.Help { topic, .. }) => {
+            let .Command(command) = topic else { return overview() }
+            write_dev(agent.request.help(command))
+        }
+        .Ok(.Version) => overview()
+        .Err(refused) => failed(if refused.command is .Some(command) { command.name() } else { "dev" }, refused.failure)
+    }
+}
+/// Only `dev inspect --characters` runs in the small offline CLI; plain `dev inspect` and `--coverage` go to the recorder.
+fn uses_offline_inspect(args: [str]) -> bool { args.any({ word => word == "--characters" }) }
+
+priv fn overview() -> u8 needs { std.sys.Stdio } {
+    let out = "battleplan-cli dev: developer tools (unstable: no JSON stability promise; replies carry \"unstable\": true).\n\n"
+    for command in agent.registry.shown_commands() {
+        if !command.unstable() { continue }
+        let name = command.name()
+        while name.len() < 24 { name.push(" ") }
+        out.push("  $name ${command.summary()}\n")
+    }
+    out.push("\n`battleplan-cli dev TOOL --help` explains one; the tool's own output streams unchanged, then one envelope line.\n")
+    write_dev(out)
+}
+priv fn write_dev(text: str) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out(std.bytes.of_str(text))) is .Err(refused) {
+        std.sys.Stdio.eprintln("battleplan-cli stdout: ${refused.kind.message()}")
+        return 1
+    }
+    0
+}
+priv fn failed(name: str, why: agent.Failure) -> u8 needs { std.sys.Stdio } {
+    let reply = agent.Reply.failed(why.clone())
+    let code = reply.exit()
+    let _ = write_dev("${sys.json.text(reply.envelope(name))}\n")
+    code
+}
+
+priv fn not_started(why: str) -> agent.Failure {
+    agent.Failure.failed("dev.failed", why).with_details(game.json.object([("exitCode", game.json.of_u64(1))]))
+}
+priv fn run_recorder(command: agent.registry.Command, args: [str]) -> u8 needs { Developing } fails { agent.Failure } {
+    let words = command.words()
+    for arg in args { words.push(arg.clone()) }
+    if command.name() == "dev record" {
+        let at = args.find_index({ word => word == "--out" }) ?? args.len()
+        if at + 1 >= args.len() {
+            fail agent.Failure.usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").with_hint("battleplan-cli dev record --out DIR")
+        }
+        if recording_now() is .Some(campaign) {
+            fail agent.Failure.busy("recorder.trayRecording", "BattlePlan Recorder is recording $campaign, so a standalone recorder would fight the user's live session.").with_hint("Stop the tray app's recording first, or wait until it saves.")
+        }
+        if !args.any({ word => word == "--cache-dir" }) && (std.sys.Env.var("BATTLEPLAN_CACHE") ?? "").is_empty() {
+            words.push("--cache-dir")
+            words.push(game.text.join_path(args[at + 1], "cache"))
+        }
+    }
+    let folder = std.sys.Env.var("BATTLEPLAN_RECORDER_DIR") ?? ""
+    if folder.is_empty() {
+        let own: Option<str> = try std.sys.Process.self_path()
+        folder = game.text.parent_path(own ?? "") ?? fail not_started("this program's own path isn't known")
+    }
+    let executable = if std.os.target() is .Windows { "battleplan-recorder.exe" } else { "battleplan-recorder" }
+    let target = game.text.join_path(folder, executable)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target))
+    if !(found is .Some(stat) && stat.kind == .File) { fail not_started("$executable was not found in $folder.") }
+    launch(target, words, false) catch { NoStart { why } => fail not_started("$target could not start: $why") }
+}
+
+/// Give the tray the same thirty seconds as `record status`, even when it accepts a connection but stops answering.
+priv fn recording_now() -> Option<str> needs { Developing } {
+    let name = std.sys.Env.var("BATTLEPLAN_RECORDER_PIPE") ?? ""
+    if name.is_empty() { name = (try agent.channel.endpoint("recorder", [])).ok()? }
+    let status = agent.request.Request.new(agent.registry.find("record status")?, game.json.object([]))
+    let stopper = (try agent.channel.Stopper.new()).ok()?
+    let ending = stopper.share()
+    let answer = std.sync.Channel.unbounded<Option<std.json.Value>>()
+    let result = scope {
+        let asking = fork {
+            let reply: Option<std.json.Value> = try agent.channel.ask(name, status.wire(), 30_000_000_000, .Some(stopper))
+            let _ = answer.send(reply)
+        }
+        let heard = answer.recv_timeout(30_000_000_000)
+        ending.stop()
+        std.tasks.Task.join_ok(move asking)
+        heard
+    }
+    stopper.close()
+    answer.release()
+    let reply = result.ok()?
+    let current = game.json.copy_at(reply?, "result")
+    let phase = game.json.text_at(current, "phase")?
+    if phase != "recording" && phase != "connecting" && phase != "saving" { return .None }
+    .Some(game.json.text_at(game.json.copy_at(current, "recording"), "campaign") ?? "a campaign")
+}

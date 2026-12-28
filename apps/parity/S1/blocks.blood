@@ -1,0 +1,56 @@
+/// The blocks as the Rust side wrote them down.
+namespace parity_s1
+
+struct Block { name: str, items: Vec<content.parser.Item> }
+
+/// The kinds of blocks, by the letter that their lines begin with: conditions, weights, targets, collections, operands.
+const GROUPS: [str; 5] = ["c", "w", "t", "l", "o"]
+fn blocks_of(bytes: [u8]) -> Vec<Vec<Block>> {
+    let at: u64 = 0
+    let groups: Vec<Vec<Block>> = []
+    for _ in 0..GROUPS.len() {
+        let blocks: Vec<Block> = []
+        for _ in 0..number(bytes, mut at) {
+            let name = std.text.from_utf8_lossy(text(bytes, mut at))
+            let items = items_of(bytes, mut at)
+            blocks.push(Block { name, items })
+        }
+        groups.push(blocks)
+    }
+    groups
+}
+priv fn number(bytes: [u8], mut at: u64) -> u64 {
+    at += 4
+    std.bytes.load_u32_le(bytes, at - 4).to_u64()
+}
+priv fn byte(bytes: [u8], mut at: u64) -> u8 {
+    at += 1
+    bytes[at - 1]
+}
+priv fn text(bytes: [u8], mut at: u64) -> Vec<u8> {
+    let length = number(bytes, mut at)
+    at += length
+    bytes[at - length..at].to_vec()
+}
+priv const KINDS: [content.parser.Kind; 11] = [.Bare, .Quoted, .Equals, .Less, .Greater, .Open, .Close, .Other, .End, .Comment, .Code]
+priv fn items_of(bytes: [u8], mut at: u64) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    for _ in 0..number(bytes, mut at) {
+        let named = byte(bytes, mut at) == 1
+        let key = text(bytes, mut at)
+        let key_quoted = byte(bytes, mut at) == 1
+        let operator: content.parser.Operator = match byte(bytes, mut at) { 0 => .Equals, 1 => .Less, _ => .Greater }
+        let kind = KINDS[byte(bytes, mut at).to_u64()]
+        let value: content.parser.Value = match byte(bytes, mut at) {
+            0 => .Scalar(text(bytes, mut at))
+            1 => .Block(items_of(bytes, mut at))
+            _ => {
+                let tag = text(bytes, mut at)
+                let inside = items_of(bytes, mut at)
+                .Tagged { tag, items: inside }
+            }
+        }
+        items.push(content.parser.Item { key: if named { .Some(key) } else { .None }, key_quoted, operator, value, kind })
+    }
+    items
+}

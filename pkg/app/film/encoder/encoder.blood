@@ -1,0 +1,421 @@
+/// Makes a video file of pictures. Every encoder runs in a program of its own: FFmpeg, or this program started once more for Windows Media Foundation. A driver that crashes takes the
+/// film with it and nothing else, and giving a film up is ending that program.
+///
+/// Knows nothing of campaigns, jobs or the card. Rust: video-export/src/{lib,mf,mf_worker,ffmpeg,transport}.rs. Not taken over: sound (the app refuses it before a film begins, and no film of
+/// the Rust app has a track for it), and Media Foundation in the app's own process.
+///
+/// ```blood
+/// let chosen = choose(ask, backends_of(own.export_backend), Worker.this_program(program), "$path.probe.mp4", stop)?
+/// let encoder = Encoder.open(ask, chosen, worker, path, stop)?
+/// for each picture { encoder.add(planes) }                               // after a failure: `encoder.abort()`
+/// let label = encoder.finish()?
+/// if check_video(path, Wanted { frames, fps: ask.fps, size: ask.size }) is .Some(why) { .. }
+/// ```
+///
+/// Nothing here may be asked in a frame.
+namespace app.film.encoder
+
+/// Which encoder. Media Foundation is tried first where there is one, for it uses the card.
+@derive(Copy, Eq)
+pub enum Backend { MediaFoundation, Ffmpeg }
+/// `Windows Media Foundation`, `FFmpeg`.
+pub fn Backend.name(backend: Backend) -> str { match backend { .MediaFoundation => "Windows Media Foundation", .Ffmpeg => "FFmpeg" } }
+
+/// The encoders that the user's choice allows, in the order in which they are tried, and where FFmpeg lies if he has said so.
+@derive(Eq)
+pub struct Allowed { pub backends: Vec<Backend>, pub ffmpeg: Option<str> = .None }
+pub fn backends_of(chosen: settings.choices.ExportBackend) -> Allowed {
+    match chosen {
+        .Auto => Allowed { backends: if std.os.target() is .Windows { [.MediaFoundation, .Ffmpeg] } else { [.Ffmpeg] } }
+        .MediaFoundation => Allowed { backends: [.MediaFoundation] }
+        .Ffmpeg(path) => {
+            let own: Option<str> = .None
+            if path is .Some(at) { own = .Some(at.text.clone()) }
+            Allowed { backends: [.Ffmpeg], ffmpeg: own }
+        }
+    }
+}
+
+/// How many bits a second a film gets.
+///
+/// `Good`: as good as this, however many it takes. x264 is told `crf`, all others aim at `bps`. `Capped`: never more. `Even`: the same quality for every film, to measure how much one needs;
+/// `bps` only stands in the file's head.
+@derive(Copy, Eq)
+pub enum Rate { Good { crf: u32, bps: u32 }, Capped(u32), Even { bps: u32 } }
+/// `is_software`: no encoder of the card, whose files get larger than they were asked to be.
+@derive(Copy, Eq)
+pub struct VideoAsk { pub size: [u32; 2], pub fps: u32, pub rate: Rate, pub is_software: bool = false }
+fn VideoAsk.check(ask: VideoAsk) fails { EncoderFault } {
+    if ask.size[0] < 2 || ask.size[1] < 2 { fail fault("Video width and height must each be at least 2 pixels") }
+    if ask.size[0] % 2 != 0 || ask.size[1] % 2 != 0 { fail EncoderFault { why: "H.264 video requires even dimensions, got ${ask.size[0]}x${ask.size[1]}" } }
+    if ask.fps < 1 || ask.fps > 240 { fail EncoderFault { why: "Unsupported video frame rate: ${ask.fps} fps" } }
+    if ask.picture_bytes() > std.u32.MAX.to_u64() { fail fault("NV12 frame size overflows memory") }
+}
+/// Of brightness and colours together, without room between the rows.
+fn VideoAsk.picture_bytes(ask: VideoAsk) -> u64 {
+    let pixels = ask.size[0].to_u64() * ask.size[1].to_u64()
+    pixels.saturating_add(pixels / 2)
+}
+/// How many bits an encoder may run ahead of its rate: a second's.
+fn buffer_bits(bps: u32) -> u32 { (bps.to_f64() * app.film.RATE_SECONDS).round().to_u32() }
+
+/// A picture as encoders take it (NV12, BT.709, limited range): a byte of brightness for each pixel, below it a pair of colours for each four. `row`: bytes from one row to the next, for both.
+@derive(Copy)
+pub struct Planes { pub size: [u32; 2], pub row: u32, pub bytes: [u8] }
+priv fn Planes.rows(planes: Planes) -> u64 { planes.size[1].to_u64() + planes.size[1].to_u64() / 2 }
+priv fn Planes.check(planes: Planes, size: [u32; 2]) fails { EncoderFault } {
+    if planes.size != size { fail EncoderFault { why: "NV12 frame is ${planes.size[0]}x${planes.size[1]} but the video is ${size[0]}x${size[1]}" } }
+    if planes.row < planes.size[0] { fail EncoderFault { why: "NV12 row stride ${planes.row} is narrower than the width ${planes.size[0]}" } }
+    let needed = planes.row.to_u64() * (planes.rows() - 1) + planes.size[0].to_u64()
+    if planes.bytes.len() < needed { fail EncoderFault { why: "NV12 frame holds ${planes.bytes.len()} bytes; $needed are needed" } }
+}
+
+/// The program that encodes for Media Foundation: this one, started with `WORKER_WORD` as its only word.
+pub const WORKER_WORD: str = "--video-encoder-worker"
+@derive(Eq)
+pub struct Worker { pub program: str, pub words: Vec<str> }
+/// `program`: the path of this one.
+pub fn Worker.this_program(program: str) -> Worker { Worker { program: program.clone(), words: [WORKER_WORD.clone()] } }
+
+/// An encoder that has made two pictures of this size and rate, and the file was right. `label`: what it calls itself, with the card or without. `skipped`: those that were tried before it, and
+/// why they won't do.
+@derive(Eq)
+pub struct Chosen { pub backend: Backend, pub label: str, pub skipped: Vec<(Backend, str)>, priv program: str = "", priv encoder: str = "" }
+/// `Encoding with FFmpeg (libx264); Windows Media Foundation was not used: ..`, for the film's warnings.
+pub fn Chosen.report(chosen: Chosen) -> str {
+    let text = "Encoding with ${chosen.label}"
+    for one in chosen.skipped { text.push("; ${one.0.name()} was not used: ${one.1}") }
+    text
+}
+/// None will do, with what each says.
+@derive(Eq)
+pub struct NoEncoder { pub tried: Vec<(Backend, str)> }
+/// One reason alone stands for itself; several follow `No working MP4 encoder is available.`
+pub fn NoEncoder.text(refused: NoEncoder) -> str {
+    if refused.tried.is_empty() { return "No MP4 encoder was tried" }
+    if refused.tried.len() == 1 { return refused.tried[0].1.clone() }
+    let text = "No working MP4 encoder is available."
+    for one in refused.tried { text.push(" ${one.0.name()}: ${one.1}") }
+    text
+}
+/// Tries them one after the other with a film of two grey pictures at `beside`, which is gone afterwards. 0.2 to 2 s: do it beside the first pictures.
+pub fn choose(ask: VideoAsk, allowed: Allowed, worker: Worker, beside: str, stop: Stop) -> Chosen needs { Encoding } fails { NoEncoder } {
+    ask.check() catch { refused => fail NoEncoder { tried: [(.Ffmpeg, refused.why.clone())] } }
+    let tried: Vec<(Backend, str)> = []
+    for at in 0..allowed.backends.len() {
+        let backend = allowed.backends[at].clone()
+        if stop.is_asked() {
+            tried.push((backend, CANCELLED.clone()))
+            break
+        }
+        let found = if backend is .Ffmpeg { try choose_ffmpeg(ask, allowed.ffmpeg, worker, beside, stop) } else { try tried_out(ask, Chosen { backend, label: backend.name(), skipped: [] }, worker, beside, stop) }
+        match move found {
+            .Ok(chosen) => {
+                let own = chosen
+                own.skipped = move tried
+                return own
+            }
+            .Err(refused) => tried.push((backend, refused.why.clone()))
+        }
+    }
+    fail NoEncoder { tried }
+}
+priv fn choose_ffmpeg(ask: VideoAsk, path: Option<str>, worker: Worker, beside: str, stop: Stop) -> Chosen needs { Encoding } fails { EncoderFault } {
+    let found = Ffmpeg.found(path, stop)?
+    let failures: Vec<str> = []
+    for encoder in found.encoders {
+        if ask.is_software && !is_software(encoder) { continue }
+        let made = try tried_out(ask, Chosen { backend: .Ffmpeg, label: Backend.Ffmpeg.name(), skipped: [], program: found.path.clone(), encoder: encoder.clone() }, worker, beside, stop)
+        match move made {
+            .Ok(chosen) => return chosen
+            .Err(refused) => {
+                if refused.is_stopped { fail refused }
+                failures.push("$encoder: ${refused.why}")
+            }
+        }
+    }
+    fail EncoderFault { why: "no listed H.264 encoder finished a test encode (${std.text.join(failures, "; ")})" }
+}
+/// How many pictures a trial has.
+priv const TRIAL: u64 = 2
+priv fn tried_out(ask: VideoAsk, chosen: Chosen, worker: Worker, beside: str, stop: Stop) -> Chosen needs { Encoding } fails { EncoderFault } {
+    // Nobody else's file may lie there.
+    let file = std.sys.Fs.open(beside, .CreateNew) catch { refused => fail fault(refused.kind.message()) }
+    let _ = try std.sys.Fs.close(move file)
+    let made = try trial(ask, chosen, worker, beside, stop)
+    remove_film(beside)
+    Chosen { label: made?, ..chosen.clone() }
+}
+priv fn trial(ask: VideoAsk, chosen: Chosen, worker: Worker, beside: str, stop: Stop) -> str needs { Encoding } fails { EncoderFault } {
+    let encoder = Encoder.open(ask, chosen, worker, beside, stop)?
+    let pixels = ask.size[0].to_u64() * ask.size[1].to_u64()
+    let grey: Vec<u8> = Vec.filled(pixels, 16u8)
+    grey.append_move(Vec.filled(pixels / 2, 128u8))
+    for _ in 0..TRIAL {
+        let added = try encoder.add(Planes { size: ask.size, row: ask.size[0], bytes: grey })
+        if added is .Err(refused) {
+            encoder.abort()
+            fail refused
+        }
+    }
+    let label = encoder.finish()?
+    if check_video(beside, Wanted { frames: TRIAL, fps: ask.fps, size: ask.size }) is .Some(why) { fail EncoderFault { why } }
+    label
+}
+/// A file with what an encoder may have left beside it.
+priv fn remove_film(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+    let _ = try std.sys.Fs.remove("$path.faststart")
+}
+
+/// What the program for Media Foundation says.
+enum Word { Ready(str), Relabel(str), Done { frames: u64, label: str }, Fault(str), Gone(str) }
+/// A file that is being encoded. It ends with `finish` or `abort`; after a failed `finish`, as after `abort`, nothing of it is left, neither the program nor the file.
+pub linear struct Encoder {
+    priv backend: Backend
+    priv label: str
+    priv path: str
+    priv ask: VideoAsk
+    priv stop: view Stop
+    priv fed: Fed
+    /// Whether the greeting of the program for Media Foundation has come, and how much was thrown away before it.
+    priv is_greeted: bool
+    priv skipped: u64
+    priv frames: u64
+    /// A picture whose rows lie apart, put together.
+    priv tight: Vec<u8>
+}
+priv const MEDIA_PROGRAM: str = "The Media Foundation encoder worker"
+priv const TAKES_NOTHING: str = "the encoder stopped taking input"
+priv const OUT_OF_ORDER: str = "the encoder worker answered out of order"
+
+/// Starts the program. The first picture may come at once.
+pub fn Encoder.open(ask: VideoAsk, chosen: Chosen, worker: Worker, path: str, stop: Stop) -> Encoder from { stop } needs { Encoding } fails { EncoderFault } {
+    ask.check()?
+    let is_ffmpeg = chosen.backend is .Ffmpeg
+    let words = if is_ffmpeg { words_of(ask, chosen.encoder, path)? } else { worker.words.clone() }
+    let fed = Fed.start(if is_ffmpeg { chosen.program } else { worker.program }, words, stop) catch { refused =>
+        fail EncoderFault { why: if is_ffmpeg { "Failed to start FFmpeg: ${refused.kind.message()}" } else { "Couldn\u{2019}t start the Media Foundation encoder worker: ${refused.kind.message()}" } }
+    }
+    let label = if is_ffmpeg { "FFmpeg (${chosen.encoder})" } else { Backend.MediaFoundation.name() }
+    let encoder = Encoder { backend: chosen.backend, label, path: path.clone(), ask, stop, fed: move fed, is_greeted: false, skipped: 0, frames: 0, tight: [] }
+    if is_ffmpeg { return encoder }
+    let greeted = try encoder.greet()
+    if greeted is .Err(refused) {
+        encoder.abort()
+        fail refused
+    }
+    encoder
+}
+/// Tells the program for Media Foundation what to make, and waits until it is ready.
+priv fn Encoder.greet(mut encoder: Encoder) needs { Encoding } fails { EncoderFault } {
+    let first = message(OPEN, opening(encoder.ask, encoder.path))
+    if !encoder.fed.write(encoder.stop, first) { fail encoder.broken(TAKES_NOTHING) }
+    match encoder.hear() {
+        .Ready(label) => encoder.label = label
+        .Fault(why) => fail fault(why)
+        .Gone(why) => fail encoder.broken(why)
+        _ => fail encoder.broken(OUT_OF_ORDER)
+    }
+}
+
+/// Writes the picture into the program's input. It waits while the encoder is behind: 1 ms for 1080p when it is not. After a failure only `abort` may follow.
+pub fn Encoder.add(mut encoder: Encoder, picture: Planes) needs { Encoding } fails { EncoderFault } {
+    picture.check(encoder.ask.size)?
+    if encoder.stop.is_asked() { fail stopped() }
+    if encoder.backend is .MediaFoundation {
+        if encoder.trouble() is .Some(why) { fail encoder.broken(why) }
+        let head: Vec<u8> = [PICTURE]
+        head.push_u32_le(encoder.ask.picture_bytes().to_u32())
+        if !encoder.fed.write(encoder.stop, head) { fail encoder.broken(TAKES_NOTHING) }
+    }
+    let width = picture.size[0].to_u64()
+    let is_sent = false
+    if picture.row.to_u64() == width { is_sent = encoder.fed.write(encoder.stop, picture.bytes[..encoder.ask.picture_bytes()]) } else {
+        let tight = std.mem.replace(mut encoder.tight, [])
+        tight.clear()
+        for row in 0..picture.rows() {
+            let from = row * picture.row.to_u64()
+            tight.push_bytes(picture.bytes[from..from + width])
+        }
+        is_sent = encoder.fed.write(encoder.stop, tight)
+        encoder.tight = move tight
+    }
+    if !is_sent { fail encoder.broken(TAKES_NOTHING) }
+    encoder.frames += 1
+}
+/// What went wrong in the meantime, if anything. Doesn't wait.
+priv fn Encoder.trouble(mut encoder: Encoder) -> Option<str> {
+    encoder.fed.peek()
+    while encoder.next_word() is .Some(word) {
+        match word {
+            .Relabel(label) => encoder.label = label
+            .Fault(why) => return .Some(why)
+            .Gone(why) => return .Some(why)
+            _ => {}
+        }
+    }
+    .None
+}
+/// The next whole message that has come in.
+priv fn Encoder.next_word(mut encoder: Encoder) -> Option<Word> {
+    if encoder.fed.said.is_empty() { return .None }
+    let bytes = std.mem.replace(mut encoder.fed.said, std.bytes.Bytes.new())
+    let (at, word): (u64, Option<Word>) = (0, .None)
+    if !encoder.is_greeted {
+        let (from, is_there) = greeting_in(bytes.view_of())
+        at = from
+        encoder.is_greeted = is_there
+        encoder.skipped += from
+    }
+    if encoder.is_greeted { word = word_at(bytes.view_of(), mut at) }
+    // A driver that writes without end is no encoder.
+    if !encoder.is_greeted && encoder.skipped > GREETS_WITHIN { word = .Some(.Gone(NEVER_STARTED.clone())) }
+    encoder.fed.said.push_bytes(bytes.view_of()[at..])
+    word
+}
+priv const GREETS_WITHIN: u64 = 1 << 20
+priv const NEVER_STARTED: str = "the encoder worker exited before it started"
+/// Where the messages begin and whether they do, or how much can be thrown away before the greeting could come.
+fn greeting_in(bytes: [u8]) -> (u64, bool) {
+    let wanted = std.bytes.of_str(MAGIC)
+    let at: u64 = 0
+    while at + wanted.len() <= bytes.len() {
+        if bytes[at..at + wanted.len()] == wanted.view_of() { return (at + wanted.len(), true) }
+        at += 1
+    }
+    (at, false)
+}
+/// The message at a place, once all of it is there.
+fn word_at(bytes: [u8], mut at: u64) -> Option<Word> {
+    if bytes.len() - at < 5 { return .None }
+    let (letter, length) = (bytes[at], std.bytes.load_u32_le(bytes, at + 1).to_u64())
+    if length > LONGEST_TEXT { return .Some(.Gone("the encoder worker's replies broke off: encoder message text is too long")) }
+    if bytes.len() - at - 5 < length { return .None }
+    let holds: [u8] = bytes[at + 5..at + 5 + length]
+    at += 5 + length
+    if letter == READY { return .Some(.Ready(std.text.from_utf8_lossy(holds))) }
+    if letter == RELABEL { return .Some(.Relabel(std.text.from_utf8_lossy(holds))) }
+    if letter == FAULT { return .Some(.Fault(std.text.from_utf8_lossy(holds))) }
+    if letter == DONE && length >= 8 { return .Some(.Done { frames: std.bytes.load_u64_le(holds, 0), label: std.text.from_utf8_lossy(holds[8..]) }) }
+    .Some(.Gone("the encoder worker's replies broke off: unknown worker reply $letter"))
+}
+/// Waits for the next message, or for the end.
+priv fn Encoder.hear(mut encoder: Encoder) -> Word needs { sys.process.Native } {
+    loop {
+        if encoder.next_word() is .Some(word) { return word }
+        match encoder.fed.hear(encoder.stop, STALLS) {
+            .More => {}
+            .Over => return .Gone(if encoder.is_greeted { "the encoder worker exited" } else { NEVER_STARTED.clone() })
+            .Stuck => return .Gone("the encoder worker timed out")
+        }
+    }
+}
+
+/// Ends the program and finds out what it says went wrong. `why`: what is told when it says nothing.
+priv fn Encoder.broken(mut encoder: Encoder, why: str) -> EncoderFault needs { Encoding } {
+    if encoder.stop.is_stuck() { return fault("the encoder stopped taking frames after ${encoder.frames}") }
+    if encoder.backend is .Ffmpeg {
+        // It has closed its input, so it is about to end and to say why.
+        let exited = encoder.fed.ended(encoder.stop, false)
+        return if encoder.stop.is_asked() { stopped() } else { fault(exited.text("FFmpeg")) }
+    }
+    encoder.fed.kill()
+    // What it still had to say lies in the pipe.
+    let last: Option<str> = .None
+    while last is .None {
+        match encoder.hear() {
+            .Fault(own) => last = .Some(own)
+            .Gone(_) => break
+            _ => {}
+        }
+    }
+    let exited = encoder.fed.ended(encoder.stop, true)
+    if encoder.stop.is_asked() { return stopped() }
+    if last is .Some(own) { return fault(own) }
+    fault(if exited.errors.is_empty() { why } else { exited.text(MEDIA_PROGRAM) })
+}
+
+/// Waits until the file is whole, its index in front, and says what has made it. The number of its pictures is that of the calls of `add`, or it fails.
+pub fn Encoder.finish(move encoder: Encoder) -> str needs { Encoding } fails { EncoderFault } {
+    let made = try encoder.end()
+    if made is .Err(refused) {
+        encoder.abort()
+        fail refused
+    }
+    let label = encoder.label.clone()
+    encoder.close()
+    label
+}
+priv fn Encoder.end(mut encoder: Encoder) needs { Encoding } fails { EncoderFault } {
+    if encoder.stop.is_asked() { fail stopped() }
+    let is_ffmpeg = encoder.backend is .Ffmpeg
+    if !is_ffmpeg { encoder.end_media()? }
+    let exited = encoder.fed.ended(encoder.stop, false)
+    if encoder.stop.is_asked() { fail stopped() }
+    if !exited.is_good() { fail fault(exited.text(if is_ffmpeg { "FFmpeg" } else { MEDIA_PROGRAM })) }
+}
+priv fn Encoder.end_media(mut encoder: Encoder) needs { Encoding } fails { EncoderFault } {
+    if encoder.trouble() is .Some(why) { fail encoder.broken(why) }
+    let last = message(FINISH, [])
+    if !encoder.fed.write(encoder.stop, last) { fail encoder.broken(TAKES_NOTHING) }
+    encoder.fed.close_input()
+    loop {
+        match encoder.hear() {
+            .Relabel(label) => encoder.label = label
+            .Done { frames, label } => {
+                if frames != encoder.frames { fail encoder.broken("the encoder worker wrote $frames frames; ${encoder.frames} were sent") }
+                encoder.label = label
+                return
+            }
+            .Fault(why) => fail fault(why)
+            .Gone(why) => fail encoder.broken(why)
+            .Ready(_) => fail encoder.broken(OUT_OF_ORDER)
+        }
+    }
+}
+pub fn Encoder.abort(move encoder: Encoder) needs { Encoding } {
+    let path = encoder.path.clone()
+    encoder.close()
+    remove_film(path)
+}
+priv fn Encoder.close(move encoder: Encoder) needs { Encoding } {
+    let Encoder { fed, stop, .. } = move encoder
+    fed.close(stop)
+}
+
+/// What there is on this computer, without making a picture: FFmpeg is started twice to ask it, which takes 0.1 to 0.5 s, 15 s at most. Nothing for one that is there, else why it isn't.
+///
+/// `ffmpeg`: where the user says it lies.
+pub fn look_for(ffmpeg: Option<str>, stop: Stop) -> app.pages.Encoders needs { Encoding } {
+    let media = try ask_media(stop)
+    let found = try Ffmpeg.found(ffmpeg, stop)
+    app.pages.Encoders { media_foundation: if media is .Err(refused) { .Some(refused.why.clone()) } else { .None }, ffmpeg: if found is .Err(why) { .Some(why.why.clone()) } else { .None } }
+}
+/// Asks this program, started once more, whether Media Foundation can be loaded: so what a system lacks never lies in the app's own process.
+priv fn ask_media(stop: Stop) needs { Encoding } fails { EncoderFault } {
+    if !(std.os.target() is .Windows) { fail fault(NOT_WINDOWS) }
+    let program = std.sys.Process.self_path() catch { refused => fail fault(refused.kind.message()) }
+    let fed = Fed.start(program, [WORKER_WORD], stop) catch { refused => fail EncoderFault { why: "Couldn\u{2019}t start the Media Foundation encoder worker: ${refused.kind.message()}" } }
+    let asker = Encoder { backend: .MediaFoundation, label: "", path: "", ask: VideoAsk { size: [2, 2], fps: 1, rate: .Capped(1) }, stop, fed: move fed, is_greeted: false, skipped: 0, frames: 0, tight: [] }
+    let question = message(ASK, [])
+    let _ = asker.fed.write(stop, question)
+    let said = asker.hear()
+    asker.close()
+    match said {
+        .Ready(_) => {}
+        .Fault(why) => fail fault(why)
+        .Gone(why) => fail fault(why)
+        _ => fail fault(OUT_OF_ORDER)
+    }
+}
+/// What the export dialog says below Quality: nothing while one of those that the user allows is there, else all their reasons. Texts: when the encoders or the choice are others.
+pub fn why_none(allowed: Allowed, found: app.pages.Encoders) -> Option<str> {
+    let reasons: Vec<str> = []
+    for backend in allowed.backends {
+        let why: Option<str> = match backend { .MediaFoundation => found.media_foundation.clone(), .Ffmpeg => found.ffmpeg.clone() }
+        let .Some(own) = why else { return .None }
+        reasons.push(own)
+    }
+    .Some(std.text.join(reasons, " "))
+}

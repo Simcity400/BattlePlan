@@ -1,0 +1,286 @@
+/// The graphics card at the start (ADR 1430). Its driver takes three quarters of a start: 0.31 to 0.34 s of 0.41. So nothing else waits for it that need not, only the driver that is needed is
+/// loaded, and what was compiled once is given back to it.
+///
+/// Three things in the data folder, none of them made from a recording: `gpu-startup.json` (which driver this computer's card needs, in the Rust app's own form), `pipelines.bin` (finished
+/// pipelines), and the folder `driver-shaders` that the driver fills itself. Each may be deleted, is written whole or not at all, and counts for nothing when it doesn't fit.
+namespace app.start
+
+/// Changes variables of this program's environment. Only while it has no other thread and has made no call to the graphics library: the driver's loader reads them when it is loaded.
+pub shareable service Variables {
+    /// False when the system refuses.
+    fn set(name: str, value: str) -> bool
+    fn clear(name: str)
+}
+priv fn is_set(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var(name) is .Some(value) && !value.is_empty() }
+
+/// The environment of this very program.
+pub layer Own: Variables needs { window.win32.Win32, window.sdl.Sdl } {
+    fn set(name: str, value: str) -> bool { window.system.set_variable(name, value) }
+    fn clear(name: str) { window.system.clear_variable(name) }
+}
+/// The lists of Windows' registry.
+pub shareable extern service Registry {
+    @target(os = "windows") fn open(key: i64, @ptr path: [u16], options: u32, rights: u32, mut opened: i64) -> i32 = "RegOpenKeyExW"
+    @target(os = "windows") fn close(key: i64) -> i32 = "RegCloseKey"
+    @target(os = "windows") fn key_at(key: i64, at: u32, @ptr mut name: [u16], mut length: u32, reserved: u64, class: u64, class_length: u64, written: u64) -> i32 = "RegEnumKeyExW"
+    @target(os = "windows") fn number_at(key: i64, at: u32, @ptr mut name: [u16], mut length: u32, reserved: u64, mut kind: u32, mut value: u32, mut bytes: u32) -> i32 = "RegEnumValueW"
+    @target(os = "windows") fn text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+}
+/// `HKEY_LOCAL_MACHINE`, `KEY_READ`, and the kinds of texts: `RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ`.
+priv const COMPUTER: i64 = -2147483646
+priv const MAY_READ: u32 = 0x20019
+priv const TEXTS: u32 = 0x2 | 0x20
+priv const A_NUMBER: u32 = 4
+priv const MORE_DATA: i32 = 234
+priv const DISPLAY_CLASS: str = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"
+priv const KHRONOS_DRIVERS: str = "SOFTWARE\\Khronos\\Vulkan\\Drivers"
+
+/// A graphics driver as Windows lists it.
+@derive(Eq)
+pub struct DisplayAdapter { pub key: str, pub name: str, pub device: Option<str>, pub manifest: Option<str> }
+
+priv fn text_in(key: i64, path: str, name: str) -> Option<str> needs { Registry } {
+    if !(std.os.target() is .Windows) { return .None }
+    let room: Vec<u16> = Vec.filled(512, 0u16)
+    loop {
+        let bytes = (room.len() * 2).to_u32()
+        let said = Registry.text(key, window.win32.wide(path), window.win32.wide(name), TEXTS, 0, mut room, mut bytes)
+        if said == MORE_DATA {
+            room = Vec.filled(bytes.to_u64() / 2 + 1, 0u16)
+            continue
+        }
+        if said != 0 { return .None }
+        // Of several texts the first.
+        let text = window.win32.narrow(room)
+        return if text.is_empty() { .None } else { .Some(text) }
+    }
+}
+priv fn opened(path: str) -> Option<i64> needs { Registry } {
+    if !(std.os.target() is .Windows) { return .None }
+    let key: i64 = 0
+    if Registry.open(COMPUTER, window.win32.wide(path), 0, MAY_READ, mut key) == 0 { .Some(key) } else { .None }
+}
+priv fn display_adapters() -> Vec<DisplayAdapter> needs { Registry } {
+    let out: Vec<DisplayAdapter> = []
+    if !(std.os.target() is .Windows) { return out }
+    let .Some(class) = opened(DISPLAY_CLASS) else { return out }
+    let name: [u16; 256] = [0; 256]
+    let at: u32 = 0
+    loop {
+        let length: u32 = 256
+        if Registry.key_at(class, at, mut name, mut length, 0, 0, 0, 0) != 0 { break }
+        at += 1
+        let key = window.win32.narrow(name)
+        if !is_number(key) { continue }
+        let own = DisplayAdapter { name: text_in(class, key, "DriverDesc") ?? "", device: text_in(class, key, "MatchingDeviceId"), manifest: text_in(class, key, "VulkanDriverName"), key }
+        if !own.name.is_empty() || own.manifest is .Some(_) { out.push(own) }
+    }
+    let _ = Registry.close(class)
+    out
+}
+priv fn is_number(text: str) -> bool {
+    for byte in std.bytes.of_str(text) { if byte < '0' || byte > '9' { return false } }
+    true
+}
+/// The drivers that others have put down for Vulkan, each by the path of its file. Those with another number than 0 are switched off.
+priv fn khronos_drivers() -> Vec<str> needs { Registry } {
+    let out: Vec<str> = []
+    if !(std.os.target() is .Windows) { return out }
+    let .Some(key) = opened(KHRONOS_DRIVERS) else { return out }
+    let name: Vec<u16> = Vec.filled(1024, 0u16)
+    let at: u32 = 0
+    loop {
+        let (length, kind, value, bytes): (u32, u32, u32, u32) = (1024, 0, 0, 4)
+        if Registry.number_at(key, at, mut name, mut length, 0, mut kind, mut value, mut bytes) != 0 { break }
+        at += 1
+        let path = window.win32.narrow(name)
+        if kind == A_NUMBER && value == 0 && !path.is_empty() { out.push(path) }
+    }
+    let _ = Registry.close(key)
+    out
+}
+
+/// One text for this computer's drivers. When one comes, goes or is another, so is the text.
+fn fingerprint(adapters: [DisplayAdapter], drivers: [str]) -> str {
+    let sorted: Vec<DisplayAdapter> = [one.clone() for one in adapters]
+    sorted.sort_by({ a, b => if a.key == b.key { a.name.cmp(b.name) } else { a.key.cmp(b.key) } })
+    let others: Vec<str> = [one.clone() for one in drivers]
+    others.sort()
+    let told = std.bytes.Bytes.new()
+    told.push_str("battleplan-gpu-display-v1")
+    for one in sorted {
+        told.push_str("\u{1e}${one.key}\u{1f}${one.name}\u{1f}${one.device ?? ""}\u{1f}${one.manifest ?? ""}")
+    }
+    told.push_str("\u{1d}")
+    for one in others { told.push_str("\u{1f}$one") }
+    let text = ""
+    for byte in std.hash.blake3(told) { content.push_hex_byte(mut text, byte) }
+    text
+}
+/// The two numbers of a card in `PCI\VEN_10DE&DEV_2684&..`.
+fn card_numbers(device: str) -> Option<(u32, u32)> {
+    let small = std.text.ascii_lower_str(device)
+    .Some((hex_behind(small, "ven_")?, hex_behind(small, "dev_")?))
+}
+priv fn hex_behind(text: str, mark: str) -> Option<u32> {
+    let found: Option<u64> = try text.find(mark)
+    let from = found? + mark.len()
+    if from + 4 > text.len() { return .None }
+    let number: u32 = 0
+    for at in from..from + 4 {
+        let byte = text.byte(at)
+        let digit = if byte >= '0' && byte <= '9' { byte - '0' } else if byte >= 'a' && byte <= 'f' { byte - 'a' + 10 } else { return .None }
+        number = number * 16 + digit.to_u32()
+    }
+    .Some(number)
+}
+/// The file that names the driver of a card.
+fn manifest_of(adapters: [DisplayAdapter], vendor: u32, device: u32) -> Option<str> {
+    for one in adapters {
+        if one.device is .Some(id) && card_numbers(id) == .Some((vendor, device)) && one.manifest is .Some(path) && !path.is_empty() { return .Some(path.clone()) }
+    }
+    .None
+}
+
+@derive(Eq, std.Json)
+pub struct FileStamp { pub path: str, pub len: u64, pub mtime_ns: u64 }
+@derive(Eq, std.Json)
+pub struct StartupKey { pub version: u32, pub power_preference: str, pub display_fingerprint: str }
+/// What `gpu-startup.json` holds.
+@derive(Eq, std.Json)
+pub struct KnownDriver { pub key: StartupKey, pub vendor_id: u32, pub device_id: u32, pub adapter_name: str, pub manifest: FileStamp, pub library: FileStamp }
+priv const KNOWN_DRIVER: str = "gpu-startup.json"
+priv const KNOWN_VERSION: u32 = 1
+
+priv fn stamp(path: str) -> Option<FileStamp> needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return .None }
+    if !(stat.kind is .File) || stat.modified.ns < 0 { return .None }
+    .Some(FileStamp { path: path.clone(), len: stat.len, mtime_ns: stat.modified.ns.to_u64() })
+}
+priv fn known_driver(path: str) -> Option<KnownDriver> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let .Ok(text) = try std.text.from_utf8(bytes) else { return .None }
+    (try std.json.decode<KnownDriver>(text)).ok()
+}
+/// Whether driver and files are the same as when it was written down.
+priv fn KnownDriver.fits(known: KnownDriver, key: StartupKey) -> bool needs { std.sys.Fs } { known.key == key && stamp(known.manifest.path) == .Some(known.manifest.clone()) && stamp(known.library.path) == .Some(known.library.clone()) }
+/// The library that a driver's file names, whole.
+fn library_of(manifest: str, text: str) -> Option<str> {
+    let .Ok(value) = try std.json.decode<Manifest>(text) else { return .None }
+    let library = value.icd.library_path
+    if library.is_empty() { return .None }
+    if game.text.is_absolute_path(library) { return .Some(library) }
+    .Some(game.text.join_path(game.text.parent_path(manifest)?, library))
+}
+@derive(std.Json)
+priv struct Manifest { @std.Json(rename: "ICD") icd: ManifestIcd }
+@derive(std.Json)
+priv struct ManifestIcd { library_path: str }
+
+/// What was chosen for the driver before it was loaded. `Off`: the user has chosen himself, or there is nothing to choose. `Known`: the driver of the last start, whose card it has to be.
+/// `New`: all drivers are loaded this once, and `remember` writes down which one it was.
+@derive(Eq)
+pub enum Prepared { Off, Known { path: str, vendor: u32, device: u32 }, New { path: str, key: StartupKey, adapters: Vec<DisplayAdapter> } }
+
+/// Names the one driver file that this computer's card needs (VK_DRIVER_FILES) and turns implicit layers off (VK_LOADER_LAYERS_DISABLE), when the last start has found out which it is and the
+/// drivers are the same as then. On Linux nothing. A variable that the user has set himself is left alone.
+///
+/// The very first thing of a window, a hidden session, `render` and `export`: before any task. Some keys of the registry and one small file, 1 ms; it saves about 1.1 billion cycles.
+///
+///     let prepared = prepare_driver(places.data)
+///     .. the first task ..
+///     fork { app.turn.open_card(ask, native, recalled, inbox) }                       // 0.34 s, comes as `Made.Card`
+///     .. behind the first picture: prepared.remember(about)
+pub fn prepare_driver(data: str) -> Prepared needs { Variables, std.sys.Env, std.sys.Fs, Registry } {
+    if !(std.os.target() is .Windows) { return .Off }
+    for name in ["WGPU_ADAPTER_NAME", "WGPU_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_DRIVERS_SELECT"] { if is_set(name) { return .Off } }
+    if !wants_layers() { let _ = Variables.set("VK_LOADER_LAYERS_DISABLE", "~implicit~") }
+    let adapters = display_adapters()
+    let key = StartupKey { version: KNOWN_VERSION, power_preference: power_wanted(), display_fingerprint: fingerprint(adapters, khronos_drivers()) }
+    let path = game.text.join_path(data, KNOWN_DRIVER)
+    if known_driver(path) is .Some(known) && known.fits(key) && Variables.set("VK_DRIVER_FILES", known.manifest.path) { return .Known { path, vendor: known.vendor_id, device: known.device_id } }
+    .New { path, key, adapters }
+}
+/// Whether somebody debugs what is drawn, or an overlay was asked for by name.
+priv fn wants_layers() -> bool needs { std.sys.Env } {
+    for name in ["VK_LOADER_LAYERS_DISABLE", "VK_INSTANCE_LAYERS", "RENDERDOC_HOOK_EGL", "SteamAppId"] { if is_set(name) { return true } }
+    for item in std.sys.Env.vars() { if item.0.starts_with("ENABLE_VK_LAYER_") && !item.1.is_empty() { return true } }
+    false
+}
+priv fn power_wanted() -> str needs { std.sys.Env } {
+    match game.text.lower(std.sys.Env.var("WGPU_POWER_PREF") ?? "") {
+        "low" => "low-power"
+        "none" => "none"
+        _ => "high-performance"
+    }
+}
+/// Writes down what the card turned out to be, if it isn't known already; what was wrong goes. Beside the frames.
+pub fn Prepared.remember(prepared: Prepared, about: wgpu.About) needs { std.sys.Fs } {
+    match prepared {
+        .Off => {}
+        .Known { path, vendor, device } => if !(about.backend is .Vulkan) || about.vendor != vendor || about.device != device { let _ = try std.sys.Fs.remove(path) }
+        .New { path, key, adapters } => {
+            if !(about.backend is .Vulkan) || about.kind is .Cpu { return }
+            if driver_of(key, adapters, about) is .Some(known) { write_quietly(path, std.bytes.of_str(std.json.format_pretty(std.json.encode(known)) ?? "")) }
+        }
+    }
+}
+priv fn driver_of(key: StartupKey, adapters: [DisplayAdapter], about: wgpu.About) -> Option<KnownDriver> needs { std.sys.Fs } {
+    let path = manifest_of(adapters, about.vendor, about.device)?
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let .Ok(text) = try std.text.from_utf8(bytes) else { return .None }
+    let library = library_of(path, text)?
+    .Some(KnownDriver { key: key.clone(), vendor_id: about.vendor, device_id: about.device, adapter_name: about.name.clone(), manifest: stamp(path)?, library: stamp(library)? })
+}
+/// Whole or not at all. Without it the next start is slower, so nobody hears of it.
+priv fn write_quietly(path: str, bytes: [u8]) needs { std.sys.Fs } {
+    if bytes.is_empty() { return }
+    if game.text.parent_path(path) is .Some(folder) { let _ = try std.sys.Fs.make_dir_all(folder) }
+    let _ = try std.sys.Fs.write_atomic(path, bytes)
+}
+
+/// Tells the driver to keep its shaders in this folder (MESA_SHADER_CACHE_DIR, __GL_SHADER_DISK_CACHE_PATH), if files can be made there and the user has set nothing else. Before any task.
+/// Answers the variables it has set: programs that are started from here get them taken away again (`app.agent.programs`).
+pub fn keep_driver_shaders(folder: str) -> Vec<str> needs { Variables, std.sys.Env, std.sys.Fs, sys.places.Native } {
+    let kept: Vec<str> = []
+    if !takes_new_files(folder) { return kept }
+    for name in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] { if std.sys.Env.var(name) is .None && Variables.set(name, folder) { kept.push(name.clone()) } }
+    kept
+}
+priv fn takes_new_files(folder: str) -> bool needs { std.sys.Fs, sys.places.Native } {
+    // One that is there took files at an earlier start. To ask again costs a file made and deleted before anything else may begin: 3 ms, and 150 on a computer at work.
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(stat) && stat.kind is .Dir { return true }
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return false }
+    let probe = sys.places.stage_path(game.text.join_path(folder, "probe"))
+    let is_written = (try std.sys.Fs.write(probe, b"1")) is .Ok(_)
+    (try std.sys.Fs.remove(probe)) is .Ok(_) && is_written
+}
+
+/// Finished pipelines as they lie on the disk: a mark, which card and driver they are of, and what `wgpu.Card.pipelines` gave, with its own checksum.
+priv const PIPELINES: str = "pipelines.bin"
+priv const PIPELINE_MARK: str = "BPPIPES1"
+priv const PIPELINE_HEAD: u64 = 8 + 32
+priv fn card_mark(about: wgpu.About) -> [u8; 32] {
+    let told = std.bytes.Bytes.new()
+    for text in [about.name.clone(), about.driver.clone(), about.driver_info.clone(), "${about.vendor}/${about.device}", match about.backend { .Vulkan => "vulkan", .Dx12 => "dx12", .Gl => "gl" }] {
+        told.push_u64_le(text.len())
+        told.push_str(text)
+    }
+    std.hash.blake3(told)
+}
+/// The file of the last start, for `pipelines_of` once there is a card. Empty when there is none. Read by a task of its own beside the card's opening.
+pub fn recalled_pipelines(data: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(game.text.join_path(data, PIPELINES)) ?? [] }
+/// What of it `wgpu.Card.recall` may have: nothing when it is another card's or another driver's.
+pub fn pipelines_of(held: [u8], about: wgpu.About) -> [u8] from { held } {
+    let is_its = held.len() > PIPELINE_HEAD && std.bytes.starts_with(held, PIPELINE_MARK) && held[8..PIPELINE_HEAD] == card_mark(about)[..]
+    held[if is_its { PIPELINE_HEAD } else { held.len() }..]
+}
+/// Writes `card.pipelines()`. Beside the frames, when there are others than those that were read: after the first picture, after the map's load, at the end.
+pub fn keep_pipelines(data: str, about: wgpu.About, pipelines: [u8]) needs { std.sys.Fs } {
+    if pipelines.is_empty() { return }
+    let whole: Vec<u8> = Vec.with_capacity(PIPELINE_HEAD + pipelines.len())
+    whole.push_str(PIPELINE_MARK)
+    whole.push_bytes(card_mark(about)[..])
+    whole.push_bytes(pipelines)
+    write_quietly(game.text.join_path(data, PIPELINES), whole)
+}

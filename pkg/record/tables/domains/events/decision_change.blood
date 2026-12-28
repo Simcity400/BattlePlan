@@ -1,0 +1,51 @@
+/// What a script or the game did to a country's retained decisions.
+namespace record.tables.domains.events
+
+/// The lists that a country keeps its decisions in: `DecisionChange.container`.
+pub const DecisionChange.TAKEN: u8 = 0
+pub const DecisionChange.REENABLE: u8 = 1
+pub const DecisionChange.REMOVAL: u8 = 2
+pub const DecisionChange.TIMED: u8 = 3
+pub const DecisionChange.TARGETED: u8 = 4
+pub const DecisionChange.TARGETED_TIMED: u8 = 5
+pub const DecisionChange.CONTAINERS: u8 = 6
+
+/// The bits of `DecisionChange.flags`.
+pub const DecisionChange.PERMANENT: u8 = 1
+pub const DecisionChange.IGNORED: u8 = 2
+pub const DecisionChange.REMOVE_REQUESTED: u8 = 4
+pub const DecisionChange.SWAP: u8 = 8
+pub const DecisionChange.ALL: u8 = 0x10
+pub const DecisionChange.MOVED: u8 = 0x20
+pub const DecisionChange.ORDINAL: u8 = 0x40
+pub const DecisionChange.ITERATION: u8 = 0x80
+/// Beside a candidate the same bit clears all of them.
+pub const DecisionChange.CLEAR_ALL_CANDIDATES: u8 = 0x40
+
+/// The order is the recorded number.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum DecisionOperation { Baseline, Ready, Invalidate, Store, Erase, Update, PassBegin, PassCut, PassEnd, RandomSet, RandomIncrement, Rebuild, Candidate, Ignore, Refused }
+
+pub fn DecisionOperation.of(code: u8) -> DecisionOperation fails { record.Invalid } {
+    if code > 14 { fail record.Invalid { why: "unknown retained decision operation" } }
+    std.arena.Ordinal.of(code.to_u64())
+}
+
+/// `political_power` is the balance after the last rebuild of a pass over the timed decisions.
+@derive(Copy, Eq)
+pub struct DecisionChange { pub operation: DecisionOperation, pub container: u8, pub flags: u8 = 0, pub ordinal: u32 = 0, pub political_power: Option<i64> = .None }
+
+/// The operands that stand beside the change in its script have to fit it.
+pub fn DecisionChange.check(change: DecisionChange, script: EventFeedScript) fails { record.Invalid } {
+    if change.political_power.is_some() && (change.operation != .Rebuild || change.container != DecisionChange.TIMED) { fail record.Invalid { why: "political balance outside final decision rebuild" } }
+    let member = change.operation is .Store | .Erase | .Update | .PassCut || (change.operation == .Ignore && script.instance.is_some())
+    if member != script.instance.is_some() || script.option.is_some() || script.native_event.is_some() || script.scope_len != 0 || script.scope_unrecorded {
+        fail record.Invalid { why: "decision change operands differ" }
+    }
+    if change.container >= DecisionChange.CONTAINERS || (change.operation == .Candidate && change.container >= DecisionChange.TARGETED) { fail record.Invalid { why: "decision change container differs" } }
+    if change.operation == .RandomSet && script.days.is_none() { fail record.Invalid { why: "decision random baseline value absent" } }
+    if change.operation == .Store && script.instance == .Some(0) { fail record.Invalid { why: "decision stored compact identity is zero" } }
+    if change.operation == .Refused && (script.token_len == 0 || script.token_unrecorded || change.container != 0 || change.flags != 0 || change.ordinal != 0) {
+        fail record.Invalid { why: "decision owner refusal operands differ" }
+    }
+}

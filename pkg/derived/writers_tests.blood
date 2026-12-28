@@ -1,0 +1,31 @@
+namespace derived
+
+test "the writers of all tables fit the format, and each table has one" {
+    let all = writers()
+    all.check()?
+    let tables = all.tables()
+    let once = tables.clone()
+    once.dedup()
+    assert once.len() == tables.len()
+}
+
+test "no writer trips over a saved state that it didn't write" {
+    let random = std.rand.seeded(3)
+    for turn in 0..400u64 {
+        for writer in move every_writer() {
+            let own = writer
+            let bytes: Vec<u8> = []
+            for _ in 0..random.below(90) { bytes.push(if random.below(3) == 0 { random.below(256).to_u8() } else { random.below(3).to_u8() }) }
+            if turn == 0 {
+                let empty = std.bytes.Bytes.new()
+                derived.kit.Writer.save(own, mut empty)
+                bytes = empty.view_of().to_vec()
+            }
+            let loaded = try derived.kit.Writer.load(mut own, bytes)
+            assert turn != 0 || loaded.is_ok()
+            if loaded.is_err() { continue }
+            let again = std.bytes.Bytes.new()
+            derived.kit.Writer.save(own, mut again)
+        }
+    }
+}

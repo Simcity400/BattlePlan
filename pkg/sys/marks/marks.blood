@@ -1,0 +1,53 @@
+/// What took how long, for whoever measures the app from outside (`tools/blood/journey.py`). Off unless `MARKS` stands in the environment; then a mark is one comparison and nothing else.
+///
+///     let from = marks.begin()                                // 0 while it is off
+///     work()
+///     marks.end(from, { => "job ${name}" })                   // the text is only made when it is on
+///
+/// A mark goes into a list. A task of its own writes them on standard error, so nobody who marks ever waits: `mark FROM TO CYCLES THREAD WHAT`, the times in nanoseconds of the clock that all
+/// programs of the computer share, the cycles those that this thread itself ran in between, 0 where the system can't tell or another thread began it.
+namespace sys.marks
+
+pub const MARKS: str = "BATTLEPLAN_MARKS"
+
+struct Mark { from: u64, to: u64, cycles: u64, thread: u64, what: str }
+/// When something began, and on which thread with how many cycles.
+@derive(Copy, Eq)
+pub struct From { priv at: u64, priv cycles: u64, priv thread: u64 }
+/// Lent to all tasks of a run. It has to be closed, like the lists beside it.
+pub struct Marks { priv is_on: bool, priv list: std.sync.Channel<Mark> }
+
+pub fn Marks.new(is_on: bool) -> Marks { Marks { is_on, list: std.sync.Channel.unbounded<Mark>() } }
+pub fn Marks.is_on(marks: Marks) -> bool { marks.is_on }
+pub fn Marks.begin(marks: Marks) -> From needs { sys.process.Native } {
+    if !marks.is_on { return From { at: 0, cycles: 0, thread: 0 } }
+    From { at: std.perf.now_ns(), cycles: sys.process.Native.thread_cycles(), thread: std.perf.thread_id() }
+}
+pub fn Marks.end(marks: Marks, from: From, what: () -> str) needs { sys.process.Native } {
+    if from.at == 0 { return }
+    let thread = std.perf.thread_id()
+    let cycles = if thread == from.thread { sys.process.Native.thread_cycles().saturating_sub(from.cycles) } else { 0 }
+    let _ = marks.list.send(Mark { from: from.at, to: std.perf.now_ns(), cycles, thread, what: what() })
+}
+/// What somebody has measured himself, by the clock of `std.perf.now_ns`.
+pub fn Marks.tell(marks: Marks, from: u64, to: u64, cycles: u64, what: () -> str) {
+    if marks.is_on { let _ = marks.list.send(Mark { from, to, cycles, thread: std.perf.thread_id(), what: what() }) }
+}
+/// Something that has no length.
+pub fn Marks.at(marks: Marks, what: () -> str) needs { sys.process.Native } { marks.end(marks.begin(), what) }
+
+/// Writes them until `stop`. A task of its own; it returns at once while they are off.
+pub fn Marks.follow(marks: Marks) needs { std.sys.Stdio, sys.process.Native } {
+    if !marks.is_on { return }
+    // As high as the thread that draws: kept from a processor while it takes one out of the list, it would hold up that one, which is what is measured.
+    let _ = try sys.process.set_level(.Highest)
+    loop {
+        let .Ok(first) = try marks.list.recv() else { return }
+        let text = first.line()
+        while marks.list.try_recv() is .Ok(next) { text.push("\n${next.line()}") }
+        std.sys.Stdio.eprintln(text)
+    }
+}
+fn Mark.line(own: Mark) -> str { "mark ${own.from} ${own.to} ${own.cycles} ${own.thread} ${own.what}" }
+pub fn Marks.stop(marks: Marks) { marks.list.close() }
+pub fn Marks.close(move marks: Marks) { marks.list.release() }

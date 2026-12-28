@@ -1,6 +1,6 @@
 
 function Resolve-ClockRecorder([string]$Directory) {
-    if (-not $Directory) { $Directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release' }
+    if (-not $Directory) { $Directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'build\release' }
     $recorder = Join-Path $Directory 'battleplan-cli.exe'
     if (-not (Test-Path -LiteralPath $recorder -PathType Leaf)) {
         throw "The game clock is read by battleplan-cli.exe dev clock, and there is none at $recorder. Pass the directory of a battleplan-cli build."
@@ -74,7 +74,7 @@ function Open-GameClock([int]$ProcessId, [string]$Recorder, [string]$OutputDirec
     $reader | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
         if ($this.Process.HasExited) { return }
         try { $this.Process.StandardInput.Close() } catch {}
-        if (-not $this.Process.WaitForExit(5000)) { $this.Process.Kill(); $this.Process.WaitForExit(5000) | Out-Null }
+        if (-not $this.Process.WaitForExit(5000)) { try { $this.Process.Kill() } catch {}; $this.Process.WaitForExit(5000) | Out-Null }
     }
     $reader | Add-Member -MemberType ScriptMethod -Name Sample -Value {
         if ($this.Broken) { throw "battleplan-cli.exe dev clock (PID $($this.Process.Id)) stopped answering." }

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:39:10 +1100
+Subject: [PATCH 82/85] fix(query): forms with page rows are version 5
+
+---
+ compiler/query/schema.blood | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/query/schema.blood b/compiler/query/schema.blood
+index db416a3e..6d2572d2 100644
+--- a/compiler/query/schema.blood
++++ b/compiler/query/schema.blood
+@@ -582,4 +582,6 @@ pub struct FormSidecar {
+     type_params: Vec<str> = []
+ }
+
+-pub const FORM_VERSION: u8 = 4
++/// 5: a form's bucket list also holds the rows by which it joins pages. An older form lacks them, and a
++/// reader that asks a page would take that for an impl that isn't there.
++pub const FORM_VERSION: u8 = 5
+--
+2.52.0.windows.1

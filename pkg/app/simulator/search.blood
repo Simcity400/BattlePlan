@@ -1,0 +1,335 @@
+/// The search for a better fleet: what it looks for and may change on the left, and on the right every fleet that was tried as a dot, with the best ones below.
+namespace app.simulator
+
+priv const STOP_SEARCH: str = "Stop"
+priv const ADD_ENEMY: str = "Add Another Enemy"
+priv const NONE_BETTER: str = "Nothing beat your fleet yet."
+priv const YOURS: str = "Yours"
+priv const NO_FLEET_TO_SEND: str = "Give this side ships that can fight first."
+priv const COULD_NOT_SEARCH: str = "The Search Stopped"
+
+// What is changed.
+
+@derive(Copy, Eq)
+enum FreeOf { Numbers, Designs, Orders, Doctrine, Research, Admiral, Spirits }
+@derive(Copy, Eq)
+enum LimitOf { Production, Year, NavyExperience, Rewards, AdmiralLevel }
+/// What the search is asked for. `Free`: whether it may change that. `AddEnemy`: one of the catalogue's ready-made ones.
+@derive(Copy, Eq)
+enum HuntChange { Goal, Side, Fleets, Free(FreeOf, bool), Limit(LimitOf), DropEnemy(u64), AddEnemy }
+/// Answers whether anything was done.
+fn HuntChange.change(own: HuntChange, mut hunt: settings.simulator.Hunt, one: app.menus.Heard, catalogue: naval.setup.Catalogue) -> bool {
+    let (at, number) = (place_in(one), number_in(one))
+    match own {
+        .Goal => if at is .Some(i) && i < naval.setup.Goal.ALL.len() { hunt.goal = naval.setup.Goal.ALL[i]; return true }
+        .Side => if at is .Some(i) { hunt.side = if i == 1 { 1 } else { 0 }; return true }
+        .Fleets => if number is .Some(fleets) { hunt.fleets = fleets.to_u32(); return true }
+        .Free(what, is_on) => if is_press(one) { what.set(mut hunt.free, is_on); return true }
+        .Limit(what) => if number is .Some(to) { what.set(mut hunt.limits, to); return true }
+        .DropEnemy(i) => if is_press(one) { return hunt.enemies.try_remove(i) is .Some(_) }
+        .AddEnemy => if at is .Some(i) && i < catalogue.enemies.len() { hunt.enemies.push(catalogue.enemies[i].clone()); return true }
+    }
+    false
+}
+priv fn FreeOf.set(what: FreeOf, mut free: naval.setup.Free, is_on: bool) {
+    match what {
+        .Numbers => free.numbers = is_on
+        .Designs => free.designs = is_on
+        .Orders => free.orders = is_on
+        .Doctrine => free.doctrine = is_on
+        .Research => free.research = is_on
+        .Admiral => free.admiral = is_on
+        .Spirits => free.spirits = is_on
+    }
+}
+priv fn FreeOf.of(what: FreeOf, free: naval.setup.Free) -> bool {
+    match what {
+        .Numbers => free.numbers
+        .Designs => free.designs
+        .Orders => free.orders
+        .Doctrine => free.doctrine
+        .Research => free.research
+        .Admiral => free.admiral
+        .Spirits => free.spirits
+    }
+}
+priv const LOCKS: [(FreeOf, str); 7] = [
+    (.Numbers, "Ship Numbers"), (.Designs, "Ship Designs"), (.Orders, "Orders"), (.Doctrine, "Doctrine"), (.Research, "Research"), (.Admiral, "Admiral"), (.Spirits, "Navy Spirits")
+]
+priv fn LimitOf.set(what: LimitOf, mut limits: naval.setup.Limits, to: f64) {
+    match what {
+        .Production => limits.production = naval.setup.wording.of_whole(to)
+        .Year => limits.year = to.to_i32()
+        .NavyExperience => limits.navy_experience = naval.setup.wording.of_whole(to)
+        .Rewards => limits.rewards = to.to_u8()
+        .AdmiralLevel => limits.admiral_level = to.to_i32()
+    }
+}
+
+// The left side.
+
+fn SimulatorPage.search_tab(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let side = m.kit.c.simulator_side_width + m.kit.c.simulator_field_width - m.kit.c.simulator_gap
+    let rest = (width - side - between(m) - rail_of(m)).max(0.0)
+    columns(mut m) { mut m =>
+        railed_column(mut m, page_part("search settings"), side, height, { mut m => page.hunt_settings(mut m, desk, side) })
+        railed_column(mut m, page_part("search results"), rest, height, { mut m => page.found(mut m, desk, rest, height) })
+    }
+}
+priv fn hunt_part(name: str) -> draw.marks.Key { page_part("hunt").child(name) }
+priv fn SimulatorPage.hunt_settings(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32) needs { draw.text.Measure } {
+    let hunt: view settings.simulator.Hunt = desk.sim.hunt()
+    let gap = m.kit.c.simulator_gap
+    let inner = width - m.kit.c.settings_row_pad_x - m.kit.c.settings_row_pad_x
+    plain_framed(mut m, .Target, "Goal", { mut m => padded(mut m, { mut m => page.hunt_goal(mut m, desk, hunt, inner) }) })
+    m.space(gap)
+    plain_framed(mut m, .Edit, "It May Change") { mut m =>
+        grid(mut m, width, draw.marks.midpoint(width, 0.0) - m.kit.c.settings_row_pad_x - gap, LOCKS.len()) { mut m, at =>
+            let (what, label) = LOCKS[at]
+            let is_on = what.of(hunt.free)
+            page.on(check(mut m, hunt_part("free").child(label), label, is_on), .Hunt(.Free(what, !is_on)))
+        }
+    }
+    m.space(gap)
+    plain_framed(mut m, .Lock, "Limits", { mut m => page.hunt_limits(mut m, desk, hunt) })
+    m.space(gap)
+    page.hunt_enemies(mut m, desk, hunt, inner)
+}
+priv fn SimulatorPage.hunt_goal(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, hunt: settings.simulator.Hunt, width: f32) needs { draw.text.Measure } {
+    let goals = app.menus.Select { label: "Goal", names: [own.name() for own in naval.setup.Goal.ALL], chosen: naval.setup.Goal.ALL.find_index({ own => own == hunt.goal }), width }
+    page.on(m.select(hunt_part("goal"), goals), .Hunt(.Goal))
+    let sides = app.menus.Segments { name: "Improve", labels: [desk.names[0].clone(), desk.names[1].clone()], chosen: .Some(hunt.side.to_u64()), is_full: true }
+    field(mut m, "Improve", { mut m => page.on(m.segments(hunt_part("side"), sides), .Hunt(.Side)) })
+    m.labelled(FLEETS_TO_TRY, .None, { mut m => page.on(stepper(mut m, hunt_part("fleets"), FLEETS_TO_TRY, hunt.fleets.to_f64(), naval.setup.wording.FLEETS), .Hunt(.Fleets)) })
+    if desk.sim.is_searching() { page.says(m.button(hunt_part("stop"), app.menus.Button { label: STOP_SEARCH, size: .Regular }), .Stop) } else {
+        page.says(m.button(hunt_part("find"), app.menus.Button { label: FIND, kind: .Primary, size: .Regular, icon: .Some(.Search), availability: draw.controls.Availability.held_if(!desk.sim.is_ready(), "") }), .Search)
+    }
+}
+/// The last year in which something can be researched, or that of the battle.
+priv fn latest_year(desk: Desk) -> i32 {
+    let latest: Option<i32> = .None
+    for held in desk.catalogue.technologies { if held.year is .Some(year) { latest = .Some(std.num.max(latest ?? year, year)) } }
+    latest ?? desk.setup.conditions.year
+}
+priv fn SimulatorPage.hunt_limits(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, hunt: settings.simulator.Hunt) needs { draw.text.Measure } {
+    let held = hunt.limits
+    let first = if desk.catalogue.years.is_empty() { held.year } else { desk.catalogue.years[0] }
+    let years = naval.setup.wording.Span { low: first.to_f64(), high: std.num.max(latest_year(desk), held.year).to_f64(), step: naval.setup.wording.YEAR_STEP }
+    let rows: [(LimitOf, str, f64, naval.setup.wording.Span); 5] = [
+        (.Production, "Production", naval.setup.wording.whole(held.production), naval.setup.wording.PRODUCTION)
+        (.Year, "Research Up To", held.year.to_f64(), years)
+        (.NavyExperience, "Navy Experience", naval.setup.wording.whole(held.navy_experience), naval.setup.wording.EXPERIENCE)
+        (.Rewards, "Mastery Rewards", held.rewards.to_f64(), naval.setup.wording.DAMAGE)
+        (.AdmiralLevel, "Admiral Level", held.admiral_level.to_f64(), naval.setup.wording.LEVEL)
+    ]
+    for at in 0..rows.len() {
+        let (what, label, number, span) = rows[at]
+        line(mut m, at == 0, label, { mut m => page.on(stepper(mut m, hunt_part("limit").child(label), label, number, span), .Hunt(.Limit(what))) })
+    }
+}
+priv fn SimulatorPage.hunt_enemies(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, hunt: settings.simulator.Hunt, width: f32) needs { draw.text.Measure } {
+    let screen = desk.names[if hunt.side == 0 { 1 } else { 0 }].clone()
+    let names = [own.0.clone() for own in desk.catalogue.enemies]
+    let has_any = !names.is_empty()
+    let list = added(ADD_ENEMY, names, width, "")
+    plain_framed(mut m, .Swords, "Tested Against") { mut m =>
+        line(mut m, true, screen, { mut m => quiet(mut m, "On Screen") })
+        for at in 0..hunt.enemies.len() {
+            let name = hunt.enemies[at].0.clone()
+            line(mut m, false, name, { mut m => page.on(icon_button(mut m, hunt_part("remove enemy").child(at), .Close, "Remove $name"), .Hunt(.DropEnemy(at))) })
+        }
+        if has_any {
+            line_across(mut m)
+            padded(mut m, { mut m => m.row(0.0, { mut m => page.on(m.select(hunt_part("add enemy"), list), .Hunt(.AddEnemy)) }) })
+        }
+    }
+}
+
+// What was found.
+
+priv fn SimulatorPage.found(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    if desk.sim.why_not_searched() is .Some(why) { return app.pages.group(mut m, { mut m => padded(mut m, { mut m => page.failure(mut m, page_part("not searched"), COULD_NOT_SEARCH, why, .Search) }) }) }
+    let is_running = desk.sim.is_searching()
+    let (.Some(progress), .Some(request)) = (desk.sim.progress(), desk.sim.request()) else {
+        return app.pages.group(mut m) { mut m => if is_running { waiting(mut m, true, "Fighting your own fleet first\u{2026}", height) } else { nothing(mut m, .Search, "Find A Better Fleet", NOTHING_YET, height, { mut m => {} }) } }
+    }
+    let side: u64 = if request.side == 0 { 0 } else { 1 }
+    let title = "${naval.setup.wording.side_name(request.setup.sides[side], desk.sim.catalogue())} \u{b7} Fleets Tried"
+    framed(mut m, .Target, title, { mut m =>
+        if is_running { spinner(mut m) }
+        quiet(mut m, "${naval.setup.wording.count(progress.tried)} of ${naval.setup.wording.count(progress.planned)} fleets \u{b7} ${naval.setup.wording.amount(progress.battles.to_f64())} battles")
+    }, { mut m => if progress.yours is .None && progress.done { empty(mut m, NO_FLEET_TO_SEND) } else { plot(mut m, progress, width) } })
+    let gap = m.kit.c.simulator_gap
+    m.space(gap)
+    if progress.best.is_empty() { app.pages.group(mut m, { mut m => empty(mut m, NONE_BETTER) }) }
+    for at in 0..progress.best.len() {
+        page.found_fleet(mut m, desk, request.goal, at, progress.best[at], progress.yours)
+        m.space(gap)
+    }
+}
+
+/// How far the axes of the plot go. `worst`: the largest loss of all fleets, which may lie beyond the axis.
+@derive(Copy, Eq)
+struct Axes { across: f64, up: f64, worst: f64 }
+fn axes_of(progress: naval.setup.Progress) -> Axes needs { sys.maths.C64 } {
+    let (worst, most, least): (f64, f64, f64) = (0.0, 0.0, 1.0)
+    if progress.yours is .Some(own) {
+        worst = own.lost
+        most = own.enemy_lost
+        least = own.lost
+    }
+    for point in progress.points {
+        worst = worst.max(point.lost)
+        most = most.max(point.enemy_lost)
+    }
+    worst = worst.max(1.0)
+    // A few fleets that lost far more than all others would press the rest together.
+    let usual = naval.setup.wording.usual([point.lost for point in progress.points]).max(least)
+    Axes { across: naval.setup.wording.rounded_up(worst.min(usual)), up: naval.setup.wording.rounded_up(most.max(1.0)), worst }
+}
+priv fn plot_key(mut m: app.menus.Menu, mark: app.menus.Mark, text: str) needs { draw.text.Measure } {
+    let size = m.kit.c.simulator_key_size
+    m.row(m.kit.space(.Xs)) { mut m =>
+        m.add(ui.flex.fixed(size, size), mark)
+        quiet(mut m, text)
+    }
+}
+/// A box of this size with its upper left corner there.
+priv fn laid_at(x: f32, y: f32, width: f32, height: f32) -> ui.flex.Style {
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(x), right: .Auto, top: .Px(y), bottom: .Auto }
+    ui.flex.Style { position: .Loose, inset, width: .Px(width), height: .Px(height) }
+}
+/// Every fleet that was tried: how much it lost across, how much the enemy lost upwards.
+priv fn plot(mut m: app.menus.Menu, progress: naval.setup.Progress, width: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let axes = axes_of(progress)
+    let (height, axis, label) = (m.kit.c.simulator_plot_height, m.kit.c.simulator_axis_width, m.kit.space(.Lg))
+    let room = (width - m.kit.c.settings_row_pad_x - m.kit.c.settings_row_pad_x - axis).max(0.0)
+    let shares: Vec<f64> = [step.to_f64() / naval.setup.wording.AXIS_STEPS.to_f64() for step in 0u8..=naval.setup.wording.AXIS_STEPS]
+    padded(mut m) { mut m =>
+        m.row(label) { mut m =>
+            let size = m.kit.c.simulator_key_size
+            plot_key(mut m, solid(m.kit.c.simulator_own_mark, size), "Best Trades")
+            plot_key(mut m, solid(m.kit.c.quiet_ink, size), "Others")
+            plot_key(mut m, ringed(m.kit.c.overlay_ink, m.kit.c.focus_stroke, size), YOURS)
+            m.filler()
+        }
+        quiet(mut m, "Enemy Production Lost")
+        m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(0.0) }) { mut m =>
+            m.boxed(ui.flex.Style { position: .Holder, ..ui.flex.fixed(axis, height) }) { mut m =>
+                for share in shares {
+                    let place = laid_at(0.0, (1.0 - share.to_f32()) * (height - label), axis - m.kit.space(.Md), label)
+                    m.boxed(ui.flex.Style { justify: .End, align: .Middle, shrink: 0.0, ..place }, { mut m => quiet(mut m, naval.setup.wording.amount(axes.up * share)) })
+                }
+            }
+            m.column(m.kit.space(.Xs)) { mut m =>
+                m.boxed(ui.flex.Style { position: .Holder, ..ui.flex.fixed(room, height) }, { mut m => dots(mut m, progress, axes, shares, room, height) })
+                m.row(0.0) { mut m =>
+                    for at in 0..shares.len() {
+                        if at > 0 { m.filler() }
+                        quiet(mut m, "${naval.setup.wording.amount(axes.across * shares[at])}${if shares[at] >= 1.0 && axes.worst > axes.across { "+" } else { "" }}")
+                    }
+                }
+            }
+        }
+        m.boxed(ui.flex.Style { justify: .Middle, ..ui.flex.row(0.0) }, { mut m => quiet(mut m, "Your Production Lost") })
+    }
+}
+priv fn dots(mut m: app.menus.Menu, progress: naval.setup.Progress, axes: Axes, shares: [f64], room: f32, height: f32) {
+    let hair = m.kit.tokens.stroke.hairline
+    let rule = solid(m.kit.c.divider_line, 0.0)
+    for share in shares {
+        let at = share.to_f32()
+        m.add(laid_at(0.0, at * (height - hair), room, hair), rule)
+        m.add(laid_at(at * (room - hair), 0.0, hair, height), rule)
+    }
+    // The best ones lie over the others, and the user's own over all.
+    let small = m.kit.c.simulator_dot_size
+    for point in progress.points {
+        if point.best { continue }
+        let opacity = point.win.clamp(m.kit.c.disabled_opacity.to_f64(), 1.0).to_f32()
+        m.add(axes.place(point.lost, point.enemy_lost, small, room, height), .Plate(app.menus.Plate { fill: .Some(app.menus.Tint { role: m.kit.c.quiet_ink, opacity }), radius: small }))
+    }
+    let large = m.kit.c.simulator_key_size
+    for point in progress.points { if point.best { m.add(axes.place(point.lost, point.enemy_lost, large, room, height), solid(m.kit.c.simulator_own_mark, large)) } }
+    if progress.yours is .Some(own) {
+        let size = m.kit.c.simulator_mark_size
+        m.add(axes.place(own.lost, own.enemy_lost, size, room, height), ringed(m.kit.c.overlay_ink, m.kit.c.focus_stroke, size))
+    }
+}
+/// Where a fleet lies; one that lost more than the axis goes stands at its end.
+priv fn Axes.place(axes: Axes, lost: f64, enemy: f64, size: f32, room: f32, height: f32) -> ui.flex.Style { laid_at((lost / axes.across).min(1.0).to_f32() * (room - size), (1.0 - (enemy / axes.up).to_f32()) * (height - size), size, size) }
+
+/// The designs of a fleet with their pictures and how many ships of each it has, in the order in which they come.
+fn composition(side: naval.setup.Side, catalogue: naval.setup.Catalogue) -> Vec<(str, Option<str>, u32)> {
+    let out: Vec<(str, Option<str>, u32)> = []
+    for nation in side.nations {
+        for force in nation.forces {
+            for group in force.ships {
+                if group.count == 0 || group.design >= nation.designs.len() { continue }
+                let design: view naval.setup.Design = nation.designs[group.design]
+                if out.find_index({ own => own.0 == design.name }) is .Some(at) { out[at].2 = out[at].2.wrapping_add(group.count) } else { out.push((design.name.clone(), hull_icon(catalogue, design), group.count)) }
+            }
+        }
+    }
+    out
+}
+/// One of the best fleets: its ships, what it reached, and what was changed for it.
+priv fn SimulatorPage.found_fleet(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, goal: naval.setup.Goal, at: u64, own: naval.setup.Found, yours: Option<naval.setup.Score>) needs { draw.text.Measure } {
+    let key = page_part("found").child(at)
+    let unfold = key.child("changes")
+    let is_open = page.is_unfolded(unfold, at == 0)
+    framed(mut m, .Medal, "Fleet ${at + 1} \u{b7} ${goal.figure(own.score)}", { mut m =>
+        if yours is .Some(score) { quiet(mut m, "$YOURS ${goal.figure(score)}") }
+        let _ = small_button(mut m, key.child("use"), "$USE_FLEET ${at + 1}", if at == 0 { .Primary } else { .Secondary }, .None, true)
+    }, { mut m =>
+        padded(mut m) { mut m =>
+            ships_in(mut m, composition(own.side, desk.catalogue))
+            reached(mut m, own)
+            if own.against.len() > 1 { for enemy in own.against { stood_against(mut m, enemy.0, goal.figure(enemy.1), naval.setup.wording.percent(enemy.1.win)) } }
+            m.row(0.0, { mut m => { let _ = m.disclosure_button(unfold, "${own.changes.len()} Changes From Yours", is_open) } })
+            if is_open { for change in own.changes { changed_row(mut m, change) } }
+        }
+    })
+    page.says(key.child("use"), .UseFound(at))
+    page.on(unfold, .Fold)
+}
+priv fn ships_in(mut m: app.menus.Menu, held: Vec<(str, Option<str>, u32)>) needs { draw.text.Measure } {
+    wrapped(mut m, m.kit.space(.Xl)) { mut m =>
+        for own in held {
+            m.boxed(ui.flex.row(m.kit.menu.gap)) { mut m =>
+                picture(mut m, own.1, own.0, m.kit.c.simulator_small_ship_width, m.kit.c.simulator_small_ship_height)
+                m.text(naval.setup.wording.count(own.2), .DataStrong, m.kit.c.overlay_ink)
+                quiet(mut m, own.0)
+            }
+        }
+    }
+}
+priv fn reached(mut m: app.menus.Menu, own: naval.setup.Found) needs { draw.text.Measure } {
+    let figures: [(str, str); 5] = [
+        ("Win Chance", naval.setup.wording.percent(own.score.win)), ("Production", naval.setup.wording.amount(own.score.cost)), ("Production Lost", naval.setup.wording.amount(own.score.lost))
+        ("Enemy Production Lost", naval.setup.wording.amount(own.score.enemy_lost)), ("Navy Experience", naval.setup.wording.fixed(own.experience))
+    ]
+    m.boxed(ui.flex.Style { wraps: true, gap_y: m.kit.menu.gap, ..ui.flex.row(m.kit.space(.Xxl)) }) { mut m =>
+        for figure in figures {
+            m.column(0.0) { mut m =>
+                quiet(mut m, figure.0)
+                m.text(figure.1, .DataStrong, m.kit.c.overlay_ink)
+            }
+        }
+    }
+}
+priv fn stood_against(mut m: app.menus.Menu, name: str, figure: str, win: str) needs { draw.text.Measure } {
+    m.row(m.kit.c.simulator_gap) { mut m =>
+        quiet_label(mut m, name)
+        m.text(figure, .Data, m.kit.c.overlay_ink)
+        m.boxed(ui.flex.Style { width: .Px(m.kit.c.simulator_field_width), justify: .End, ..ui.flex.row(0.0) }, { mut m => m.text(win, .Data, m.kit.c.quiet_ink) })
+    }
+}
+priv fn changed_row(mut m: app.menus.Menu, change: naval.setup.Change) needs { draw.text.Measure } {
+    m.row(m.kit.c.simulator_gap) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => m.label(change.what, .Body, m.kit.c.overlay_ink) })
+        m.boxed(ui.flex.Style { justify: .End, ..app.menus.grow(ui.flex.row(0.0)) }, { mut m => quiet(mut m, change.before) })
+        m.icon(.ChevronRight, m.kit.c.nav_chevron_size, m.kit.c.quiet_ink)
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => m.label(change.after, .BodyStrong, m.kit.c.overlay_ink) })
+    }
+}

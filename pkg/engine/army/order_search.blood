@@ -1,0 +1,141 @@
+/// Which order of an army, or of the army group above it, a division has been given.
+///
+/// An army's orders and their divisions are read 64 at a time, and only as far as an answer needs them. What was read
+/// answers the next division of the same army.
+namespace engine.army
+
+/// The words in which a pass refuses what it meets, and how many of an army's two lists of orders it looks through.
+pub struct SearchWords {
+    /// The army's method table cannot be read.
+    identity: str
+    /// Any other field of an army or a pointer to an order cannot be read.
+    field: str
+    group: str
+    roots: str
+    /// The order's method table cannot be read.
+    order_identity: str
+    order: str
+    members: str
+    page: str
+    lists: u64
+}
+
+/// The orders of one army, as far as they were read.
+priv struct OrderSearch {
+    group: u64
+    parent: Option<u64>
+    list: u64
+    roots: engine.memory.List
+    next_root: u32
+    order: u64
+    members: engine.memory.List
+    next_member: u32
+    /// The first order of each division.
+    found: Map<u64, u64>
+    failure: Option<str>
+    is_done: bool
+}
+
+/// The armies whose orders a pass has begun to read.
+pub struct OrderSearches { priv places: Map<u64, u64>, priv searches: Vec<OrderSearch> }
+
+pub fn OrderSearches.new() -> OrderSearches { OrderSearches { places: Map.new(), searches: [] } }
+pub fn OrderSearches.clear(mut all: OrderSearches) {
+    all.places.clear()
+    all.searches.clear()
+}
+
+/// The order that names this member, and 0 when none does. `parent` is the army group above the member's own army.
+@derive(Copy, Eq)
+pub struct OrderFound { pub order: u64, pub parent: u64 }
+
+pub fn OrderSearches.find(mut all: OrderSearches, own_group: u64, member: u64, words: SearchWords) -> OrderFound needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if own_group == 0 { return OrderFound { order: 0, parent: 0 } }
+    let own = all.place(own_group, words)?
+    let parent = parent_of(mut all.searches[own], words)?
+    let order = find_member(mut all.searches[own], member, words)?
+    if order != 0 || parent == 0 { return OrderFound { order, parent } }
+    let above = all.place(parent, words)?
+    OrderFound { order: find_member(mut all.searches[above], member, words)?, parent }
+}
+
+/// Where the search of an army stands. It has to be one.
+priv fn OrderSearches.place(mut all: OrderSearches, group: u64, words: SearchWords) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = all.places.lookup(group)
+    let place = known ?? all.searches.len()
+    if known.is_none() {
+        let failure = (try check_group(group, words)).err()
+        let nothing = engine.memory.List {}
+        all.searches.push(OrderSearch {
+            group, parent: .None, list: 0, roots: nothing, next_root: 0, order: 0, members: nothing, next_member: 0, found: Map.new()
+            failure: if failure is .Some(refusal) { .Some(refusal.why.clone()) } else { .None }
+            is_done: false
+        })
+        all.places.insert(group, place)
+        if failure is .Some(refusal) { return refused(refusal.why)? }
+    }
+    if all.searches[place].list == 0 && all.searches[place].failure is .Some(why) { return refused(why)? }
+    place
+}
+priv fn check_group(pointer: u64, words: SearchWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = engine.memory.read<u64>(pointer) else { return refused(words.identity)? }
+    if !is_group_table(table) { return refused(words.group)? }
+    let .Some(kind) = engine.memory.read<u32>(pointer.wrapping_add(OrdersGroup.HANDLE.offset)) else { return refused(words.field)? }
+    if kind != game.values.native.orders_group.REFERENCE_TYPE { return refused(words.group)? }
+}
+
+priv fn parent_of(mut search: OrderSearch, words: SearchWords) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if search.parent is .Some(known) { return known }
+    let parent = object<OrdersGroup>(search.group).expect(OrdersGroup.PARENT, words.field)?
+    search.parent = .Some(parent)
+    parent
+}
+
+/// A fault ends the search of an army, but not for the divisions that were found before it.
+priv fn find_member(mut search: OrderSearch, member: u64, words: SearchWords) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    loop {
+        if search.found.lookup(member) is .Some(order) { return order }
+        if search.failure is .Some(why) { return refused(why)? }
+        if search.is_done { return 0 }
+        let step = try read_on(mut search, words)
+        if step is .Err(refusal) { search.failure = .Some(refusal.why.clone()) }
+    }
+}
+
+/// Reads the next divisions of the order, or else the next order, or else the next list of orders.
+priv fn read_on(mut search: OrderSearch, words: SearchWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if search.next_member < search.members.count {
+        let count = std.num.min(search.members.count - search.next_member, 64)
+        let bytes: [u8; 512] = [0; 512]
+        let length = count.to_u64() * 8
+        if !engine.memory.read_bytes(search.members.element(search.next_member, 8) ?? 0, mut bytes[..length]) { return refused(words.page)? }
+        for i in 0..count.to_u64() {
+            let member = std.bytes.load_u64_le(bytes, i * 8)
+            if !search.found.contains(member) { search.found.insert(member, search.order) }
+        }
+        search.next_member += count
+        return
+    }
+    if search.next_root < search.roots.count {
+        let .Some(order) = engine.memory.read<u64>(search.roots.element(search.next_root, 8) ?? 0) else { return refused(words.field)? }
+        search.next_root += 1
+        if order == 0 { return refused(words.order)? }
+        let .Some(table) = engine.memory.read<u64>(order) else { return refused(words.order_identity)? }
+        if exe.sites.at(engine.equipment.OrderInstance.VTABLE_RVA) != .Some(table) { return refused(words.order)? }
+        if object<engine.equipment.OrderInstance>(order).expect(engine.equipment.OrderInstance.OWNER, words.field)? != search.group { return refused(words.order)? }
+        let .Some(members) = engine.memory.List.read(order.wrapping_add(engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset), 8) else { return refused(words.members)? }
+        search.order = order
+        search.members = members
+        search.next_member = 0
+        return
+    }
+    if search.list == words.lists {
+        search.is_done = true
+        return
+    }
+    let field = if search.list == 0 { OrdersGroup.PRIMARY_ORDER_DATA } else { OrdersGroup.SECONDARY_ORDER_DATA }
+    let .Some(roots) = object<OrdersGroup>(search.group).list(field, 8) else { return refused(words.roots)? }
+    search.roots = roots
+    search.next_root = 0
+    search.list += 1
+}

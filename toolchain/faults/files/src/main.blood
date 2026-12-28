@@ -1,0 +1,88 @@
+/// What reaches the disk on Windows. Everything happens in the folder given as the argument.
+namespace files
+
+priv fn row(mut out: str, name: str, same: bool) { out.push("${if same { "ok    " } else { "WRONG " }}$name\n") }
+priv fn pattern(n: u64, seed: u64) -> Vec<u8> { let v: Vec<u8> = Vec.with_capacity(n); for i in 0..n { v.push(((i * 131 + i / 251 + seed) % 256).to_u8()) }; v }
+
+priv fn appended(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let whole: Vec<u8> = []
+    for i in 0..300u64 { let p = pattern(i * 7, i); std.sys.Fs.write_all(fd, p)?; whole.push_bytes(p) }
+    std.sys.Fs.sync(fd, .Stable)?
+    whole
+}
+priv fn placed(w: std.os.Fd, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let image: Vec<u8> = Vec.filled(300000, 0)
+    for i in 0..200u64 {
+        let k = (i * 7919) % 200
+        let at = k * 1400
+        let p = pattern(1500, k + i)
+        let n = std.sys.Fs.write_at(w, at, p)?
+        if n != 1500 { row(mut out, "write_at wrote $n of 1500", false) }
+        for j in 0..1500u64 { image[at + j] = p[j] }
+    }
+    std.sys.Fs.write_all(w, pattern(10, 9))?
+    let ten = pattern(10, 9)
+    for j in 0..10u64 { image[j] = ten[j] }
+    let back = std.bytes.Bytes.new()
+    let got = std.sys.Fs.read_at(w, 100, 250000, mut back)?
+    let same = got == 250000
+    for j in 0..got { if back.view_of()[j] != image[100 + j] { same = false } }
+    row(mut out, "write_at and read_at, got $got", same)
+    std.sys.Fs.truncate(w, 1000)?
+    row(mut out, "truncate", std.sys.Fs.size(w)? == 1000)
+}
+priv fn far_away(big: std.os.Fd, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let far: u64 = 4294967296 + 12345
+    let _ = std.sys.Fs.write_at(big, 100, pattern(100, 1))?
+    let _ = std.sys.Fs.write_at(big, far, pattern(100, 2))?
+    let one = std.bytes.Bytes.new(); let two = std.bytes.Bytes.new(); let hole = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(big, 100, 100, mut one)?
+    let _ = std.sys.Fs.read_at(big, far, 100, mut two)?
+    let _ = std.sys.Fs.read_at(big, 12345, 100, mut hole)?
+    row(mut out, "beyond 4 GiB", one.into_vec() == pattern(100, 1) && two.into_vec() == pattern(100, 2) && hole.into_vec() == Vec.filled(100, 0u8) && std.sys.Fs.size(big)? == far + 100)
+}
+/// Two descriptors on one file: what one writes, the other reads at once, and each keeps its place.
+priv fn shared(a: std.os.Fd, b: std.os.Fd, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let same = true
+    for i in 0..50u64 { std.sys.Fs.write_all(a, pattern(777, i))?; let got = std.bytes.Bytes.new(); let n = std.sys.Fs.read_at(b, i * 777, 10000, mut got)?; if n != 777 || got.into_vec() != pattern(777, i) { same = false } }
+    row(mut out, "read while written", same)
+}
+priv fn reader(dir: str, one: std.os.Fd, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } { let two = std.sys.Fs.open("$dir/d.bin", .Read)?; let r = try shared(one, two, mut out); std.sys.close_quiet(move two); r? }
+priv fn run(dir: str, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // Every byte value, line ends included, comes back.
+    let all = pattern(1000003, 3)
+    std.sys.Fs.write("$dir/a.bin", all.clone())?
+    row(mut out, "write then read", std.sys.Fs.read("$dir/a.bin")? == all)
+    let text = "one\r\ntwo\nthree\r\n\u{1a}after"
+    std.sys.Fs.write("$dir/t.txt", std.bytes.of_str(text))?
+    row(mut out, "line ends and 1A", std.sys.Fs.read_text("$dir/t.txt")? == text)
+    let fd = std.sys.Fs.open("$dir/b.bin", .Append)?
+    let whole = try appended(fd)
+    std.sys.Fs.close(move fd)?
+    row(mut out, "append in pieces", std.sys.Fs.read("$dir/b.bin")? == whole?)
+    let w = std.sys.Fs.open("$dir/c.bin", .ReadWriteCreate)?
+    let p = try placed(w, mut out)
+    std.sys.Fs.close(move w)?
+    p?
+    let big = std.sys.Fs.open("$dir/big.bin", .ReadWriteCreate)?
+    let q = try far_away(big, mut out)
+    std.sys.Fs.close(move big)?
+    q?
+    std.sys.Fs.remove("$dir/big.bin")?
+    let one = std.sys.Fs.open("$dir/d.bin", .Append)?
+    let r = try reader(dir, one, mut out)
+    std.sys.Fs.close(move one)?
+    r?
+    // Rename over a file, and a shorter file written over a longer one.
+    std.sys.Fs.write("$dir/a.bin", [1u8, 2, 3])?
+    row(mut out, "shorter over longer", std.sys.Fs.read("$dir/a.bin")? == [1u8, 2, 3])
+    std.sys.Fs.rename("$dir/a.bin", "$dir/b.bin")?
+    row(mut out, "rename over", std.sys.Fs.read("$dir/b.bin")? == [1u8, 2, 3] && !std.sys.Fs.exists("$dir/a.bin")?)
+}
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let out = ""
+    let dir = std.os.args()[0].clone()
+    try { run(dir, mut out)? } catch { std.sys.IoError { kind, .. } => out.push("failed ${kind.message()}\n"), std.Malformed { .. } => out.push("malformed\n") }
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 2 }
+    0
+}

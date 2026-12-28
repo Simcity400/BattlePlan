@@ -1,0 +1,223 @@
+/// What a line looks like at a width: summaries of 2^`shift` hours each, cut finer where one of them would hide where a figure
+/// begins or ends. Hours count from the chart's first one.
+namespace widget.chart
+
+@derive(Copy, Eq, Default)
+pub enum Scale { @std.Default(default) Linear, Log }
+pub fn Scale.y(scale: Scale, x: f32) -> f32 needs { sys.maths.C } { if scale is .Linear { x } else { sys.maths.C.log10(x.max(SMALLEST)) } }
+/// The smallest number that has all its digits.
+priv const SMALLEST: f32 = 1.17549435e-38f32
+/// Nothing for what a logarithm cannot show.
+pub fn Scale.point(scale: Scale, x: f32) -> Option<f32> needs { sys.maths.C } { if scale is .Linear { .Some(x) } else if x > 0.0 { .Some(scale.y(x)) } else { .None } }
+pub fn Scale.summary(scale: Scale, s: value.series.Summary) -> value.series.Summary needs { sys.maths.C } {
+    if scale is .Linear || !s.has_value() { return s }
+    if s.drawn_min() <= 0.0 { return value.series.Summary { flags: s.flags & ~(value.series.VALUE | value.series.EXACT | value.series.PARTIAL) | value.series.MISSING | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY } }
+    value.series.Summary { first: scale.y(s.first), last: scale.y(s.last), min: scale.y(s.min), max: scale.y(s.max), partial_min: scale.y(s.partial_min), partial_max: scale.y(s.partial_max), flags: s.flags }
+}
+
+/// A line on one scale.
+@derive(Copy)
+pub struct Trace { pub history: view value.series.History, pub scale: Scale }
+pub fn TimeChart.trace(c: TimeChart, line: u64, scale: Scale) -> Trace { trace_of(c.series.lines()[line].history, scale) }
+priv fn trace_of(history: value.series.History, scale: Scale) -> Trace { Trace { history, scale } }
+pub fn Trace.bucket(t: Trace, shift: u32, at: u64) -> value.series.Summary needs { sys.maths.C } { t.scale.summary(t.history.bucket(shift, at)) }
+/// Steps shorter than this are gone through reading by reading; longer ones have summaries of their own.
+priv const SHORT_STEP: u32 = 4
+/// `count` steps from `first` on, the same as `bucket` answers for each of them.
+pub fn Trace.buckets(t: Trace, shift: u32, first: u64, count: u64) -> Vec<value.series.Summary> needs { sys.maths.C } {
+    let (places, edge) = (shift.to_u64(), t.window_end())
+    let start = first << places
+    if shift >= SHORT_STEP || start < edge { return Vec.from_fn(count, { i => t.bucket(shift, first + i) }) }
+    let out = Vec.filled(count, value.series.Summary.EMPTY)
+    t.history.runs(start, start + (count << places), { run =>
+        let held = value.series.Summary.held(run.reading)
+        for i in (run.from - start) >> places..((run.until - start - 1) >> places) + 1 { out[i] = out[i].then(held) }
+    })
+    if t.scale is .Log { for own in mut out { own = t.scale.summary(own) } }
+    out
+}
+/// The step below which nothing is known of these hours; 0 where every hour is.
+priv fn trace_floor(t: Trace, at: u64, shift: u32) -> u32 { if t.history.window() is .Some(window) { if at << shift.to_u64() < window.end() { return window.shift() } }; 0 }
+/// The hours from `from` to `until`. Of hours known as summaries only, whole steps count.
+pub fn Trace.range(t: Trace, from: u64, until: u64) -> value.series.Summary needs { sys.maths.C } {
+    if t.history.window() is .Some(window) { if from < window.end() && from < until {
+        let shift = window.shift().to_u64()
+        let first = std.num.max(from >> shift, window.first())
+        let last = (std.num.min(until, window.end()) - 1) >> shift
+        let held = if first > last { value.series.Summary.EMPTY } else { window.fold(first - window.first(), last - window.first() + 1) }
+        if until > window.end() { held = held.then(t.history.range(window.end(), until)) }
+        return t.scale.summary(held)
+    } }
+    t.scale.summary(t.history.range(from, until))
+}
+/// The same, hour by hour: on the scale of a logarithm an hour without a point breaks the line and not all of the stretch.
+priv fn Trace.hours(t: Trace, from: u64, until: u64) -> value.series.Summary needs { sys.maths.C } {
+    if t.scale is .Linear || trace_floor(t, from, 0) > 0 { return t.range(from, until) }
+    let sum = value.series.Summary.EMPTY
+    t.history.runs(from, until, { run => sum = sum.then(t.scale.summary(value.series.Summary.held(run.reading))) })
+    sum
+}
+priv fn Trace.window_end(t: Trace) -> u64 { if t.history.window() is .Some(window) { window.end() } else { 0 } }
+
+/// A stretch that is drawn as one: at `x` hours, from hour `low` to before `high`.
+@derive(Copy, Eq)
+pub struct Piece { pub x: f32, pub low: u64, pub high: u64, pub sum: value.series.Summary }
+/// The middle of a step, no later than the last hour.
+pub fn centre_of(b: u64, shift: u32, head: f32) -> f32 { ((b << shift.to_u64()).to_f32() + ((1u64 << shift.to_u64()) - 1).to_f32() * 0.5).min(head) }
+/// Whether a step hides something that has to be seen: where a figure begins or ends, or which of its figures are whole.
+pub fn is_uneven(s: value.series.Summary, share: bool) -> bool {
+    if !s.has_value() { return s.is_missing() && s.is_absent() }
+    !s.is_whole() || s.is_exact() && s.is_partial() || share && s.drawn_min() < 0.0 && s.drawn_max() >= 0.0
+}
+priv fn whole_piece(shift: u32, b: u64, sum: value.series.Summary, head: f32) -> Piece { Piece { x: centre_of(b, shift, head), low: b << shift.to_u64(), high: (b + 1) << shift.to_u64(), sum } }
+/// Cuts a step into the pieces that are even.
+pub fn split(t: Trace, shift: u32, b: u64, sum: value.series.Summary, head: f32, mut out: Vec<Piece>) needs { sys.maths.C } {
+    if sum.is_empty() { return }
+    let piece = whole_piece(shift, b, sum, head)
+    if shift == 0 || !is_uneven(sum, false) { out.push(piece); return }
+    if shift <= trace_floor(t, b, shift) {
+        piece.sum.flags |= value.series.BREAK_BEFORE | value.series.BREAK_AFTER
+        out.push(piece)
+        return
+    }
+    let half = 1u64 << (shift - 1).to_u64()
+    let start = b << shift.to_u64()
+    split(t, shift - 1, b * 2, t.hours(start, start + half), head, mut out)
+    split(t, shift - 1, b * 2 + 1, t.hours(start + half, start + 2 * half), head, mut out)
+}
+/// The last piece of a step, or the first.
+pub fn end_piece(t: Trace, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> needs { sys.maths.C } {
+    let sum = t.bucket(shift, b)
+    if sum.is_empty() { return .None }
+    if shift == 0 || !is_uneven(sum, false) { return .Some(whole_piece(shift, b, sum, head)) }
+    let all: Vec<Piece> = []
+    split(t, shift, b, sum, head, mut all)
+    if all.is_empty() { return .None }
+    .Some(all[if last { all.len() - 1 } else { 0 }])
+}
+/// How high the line is where it crosses `at`, between two steps.
+priv fn crossing(t: Trace, shift: u32, b: u64, at: f32, head: f32, steps: bool) -> Option<f32> needs { sys.maths.C } {
+    let .Some(a) = end_piece(t, shift, b, head, true) else { return .None }
+    let .Some(z) = end_piece(t, shift, b + 1, head, false) else { return .None }
+    let is_joined = a.sum.has_value() && !a.sum.breaks_after() && z.sum.has_value() && !z.sum.breaks_before()
+    if !(is_joined && a.x < at && at <= z.x) { return .None }
+    .Some(if steps { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
+}
+
+/// The steps in which a window begins and ends, its ends within the hours there are, and the last hour.
+@derive(Copy)
+priv struct Measured { window: (f32, f32), steps: (u64, u64), head: u64 }
+priv fn measured_in(c: TimeChart, window: (f32, f32), shift: u32) -> Option<Measured> {
+    let covered = c.covered()
+    if covered == 0 { return .None }
+    let head = covered - 1
+    let from = window.0.max(0.0)
+    let until = window.1.min(head.to_f32()).max(from)
+    let places = shift.to_u64()
+    .Some(Measured { window: (from, until), steps: (std.num.min(from.floor().to_u64(), head) >> places, std.num.min(until.floor().to_u64(), head) >> places), head })
+}
+/// Whether all hours from `span.0` to before `span.1` are recorded.
+pub fn TimeChart.is_span_known(c: TimeChart, span: (u64, u64)) -> bool { c.is_known(c.hour_of(span.0), std.num.min(c.hour_of(std.num.max(span.1.saturating_sub(1), span.0)), c.hour())) }
+/// The dark stretches, their ends not included.
+pub fn TimeChart.dark_stretches(c: TimeChart) -> Vec<(u64, u64)> {
+    let covered = c.covered()
+    let out: Vec<(u64, u64)> = []
+    for span in c.gaps {
+        let a = std.num.min(c.offset(span.first) ?? 0, covered)
+        let z = covered
+        if span.last is .Some(last) { if c.offset(last) is .Some(at) { z = std.num.min(at.saturating_add(1), covered) } }
+        if a < z { out.push((a, z)) }
+    }
+    out
+}
+
+/// Whether a line goes evenly from the hour of `c` to that of the next.
+pub fn TimeChart.glides(c: TimeChart, next: TimeChart, line: u64) -> bool {
+    let (at, then) = (c.hour(), next.hour())
+    if then <= at || next.origin() != c.origin() { return false }
+    let .Some(there) = next.position(c.lines[line].key) else { return false }
+    let here = c.answer(line, at)
+    if !(here is .Some(.At { .. })) || next.answer(there, at) != here || !(next.answer(there, then) is .Some(.At { .. })) { return false }
+    if next.change_hour(there, at, true) is .Some(change) { change >= then } else { true }
+}
+
+/// Where each of these lines lies in the stack at an hour; nothing for all where one of them is not known. `drawn`: also where only
+/// a summary is.
+pub fn TimeChart.bands_at(c: TimeChart, lines: [u64], share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
+    let none: Vec<Option<(f32, f32)>> = Vec.filled(lines.len(), .None)
+    let figures: Vec<Option<f64>> = []
+    let (total, is_negative): (f64, bool) = (0.0, false)
+    for line in lines {
+        let own: Option<f64> = .None
+        if !(c.lines[line].role is .Ceiling) { if c.answer(line, hour) is .Some(answer) { match answer {
+            .At { figure, .. } => {
+                if figure is .Part { .. } { return none }
+                if figure.figure() is .Some(x) { own = .Some(x.plotted().to_f64()) }
+            }
+            .Absent { .. } => {}
+            .Held { sum, .. } => {
+                if !drawn { return none }
+                if ending(sum) is .Some(y) { own = .Some(y.to_f64()) }
+            }
+            .Listed { .. } | .Dark { .. } => return none
+        } } }
+        if own is .Some(y) { total += y; if y < 0.0 { is_negative = true } }
+        figures.push(own)
+    }
+    if share && (is_negative || total <= 0.0) { return none }
+    let (up, down): (f64, f64) = (0.0, 0.0)
+    let out: Vec<Option<(f32, f32)>> = []
+    for own in figures {
+        let .Some(y) = own else { out.push(.None); continue }
+        let v = if share { y / total } else { y }
+        if v >= 0.0 {
+            up += v
+            out.push(.Some(((up - v).to_f32(), up.to_f32())))
+        } else {
+            down += v
+            out.push(.Some((down.to_f32(), (down - v).to_f32())))
+        }
+    }
+    out
+}
+
+/// What all layers come to at the last hour.
+pub fn TimeChart.stack_total(c: TimeChart) -> value.Value<value.number.Fixed> {
+    let unread: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(STACK_UNREAD))
+    let .Some(layers) = c.layers_now(c.visible()) else { return unread }
+    let sum = value.number.Fixed.ZERO
+    for own in layers { sum = sum.checked_add(own.1) catch { std.Overflow {} => return unread } }
+    .Known(sum)
+}
+pub const STACK_UNREAD: str = "A layer of this stack is not recorded at this hour, so its total is not known."
+/// The figures of the layers at the last hour, if all are known.
+priv fn TimeChart.layers_now(c: TimeChart, lines: [u64]) -> Option<Vec<(u64, value.number.Fixed)>> {
+    let out: Vec<(u64, value.number.Fixed)> = []
+    for line in lines {
+        if c.lines[line].role is .Part | .Ceiling { continue }
+        let .Some(answer) = c.answer(line, c.hour()) else { continue }
+        match answer {
+            .At { figure, .. } => { if figure is .Known(x) { out.push((line, x)) } else { return .None } }
+            .Absent { .. } => {}
+            _ => return .None
+        }
+    }
+    .Some(out)
+}
+/// The share of each layer at the last hour, in words.
+pub fn TimeChart.share_texts(c: TimeChart) -> Vec<(u64, str)> {
+    let .Some(layers) = c.layers_now(c.visible()) else { return [] }
+    let total = value.number.Fixed.ZERO
+    for own in layers {
+        if own.1.is_negative() { return [] }
+        total = total.checked_add(own.1) catch { std.Overflow {} => return [] }
+    }
+    let out: Vec<(u64, str)> = []
+    for own in layers { if share_text(own.1, total) is .Some(text) { out.push((own.0, text)) } }
+    out
+}
+priv fn share_text(part: value.number.Fixed, whole: value.number.Fixed) -> Option<str> {
+    let ratio = value.number.Ratio.of(part, whole) catch { std.Overflow {} => return .None }
+    let .Some(own) = ratio else { return .None }
+    (try value.format.format_share_ratio(own.numerator(), own.denominator())).ok()
+}

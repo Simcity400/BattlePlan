@@ -1,0 +1,473 @@
+/// Where the parts of a counter lie in the game's windows (layouts.rs), and the window around a column (`column_holder` of land.rs).
+///
+/// A counter is no window of its own here, as in the app: its parts are read once from the game's file and painted one by one. So thousands of
+/// counters cost what their pictures cost.
+namespace map.counters.land
+
+/// A counter of divisions, one of railway guns, the column that both stand in, and one running ability.
+const LAND_WINDOW: str = "unit_counter"
+const GUN_WINDOW: str = "unit_counter_railway_gun"
+const STACK_WINDOW: str = "unit_mapicon"
+const ABILITY_WINDOW: str = "active_ability_item"
+priv const ZOOMED_IN_OFFSET: str = "unit_counter_zoomed_in_offset"
+/// The plate of a headquarters, on which the leader's picture lies.
+const EMPTY_PLATE: str = "GFX_onmap_unit_counter_empty"
+
+/// The parts of a counter that show a picture.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Part {
+    Plate
+    Selected
+    Overlay
+    TypeIcon
+    BarOrg
+    BarStr
+    Supply
+    Attrition
+    DigIn
+    Training
+    Action
+    NoOrders
+    DefendingArea
+    InvalidOrders
+    Flag
+    LargeFlag
+    HqBadge
+    Portrait
+    GroupMarker
+    LeaderEnroute
+}
+priv const PART_NAMES: [str; 20] = [
+    "count_bg", "count_selected", "counter_overlay", "type", "bar_org", "bar_str", "low_supply", "attrition", "onmap_digin_icon", "onmap_training_icon", "onmap_action_icon", "no_orders", "defending_area", "invalid_orders", "flag", "large_flag"
+    "hq_badge", "general_portrait", "group_marker", "leader_enroute"
+]
+/// In the order in which the app looks for them, because what is missing is told in it. The number of an army stands between the two.
+priv const LAND_PARTS: [Part; 16] = [.Plate, .Selected, .Overlay, .TypeIcon, .BarOrg, .BarStr, .Supply, .Attrition, .DigIn, .Training, .Action, .NoOrders, .DefendingArea, .InvalidOrders, .Flag, .LargeFlag]
+priv const LAND_LATER_PARTS: [Part; 4] = [.HqBadge, .Portrait, .GroupMarker, .LeaderEnroute]
+priv const GUN_PARTS: [Part; 6] = [.Plate, .Selected, .GroupMarker, .Overlay, .NoOrders, .TypeIcon]
+priv const GUN_LATER_PARTS: [Part; 5] = [.BarStr, .Flag, .LargeFlag, .Supply, .Action]
+
+/// A part as the counter paints it. One that the file does not have stands at the corner of the window, above all others: its flag and its picture
+/// are drawn there, as in the app.
+struct Child {
+    /// Empty for a part that is not there.
+    sprite: Vec<u8>
+    /// The sprite's number among the interface's pictures, once they are known.
+    id: Option<map.gui.files.SpriteId>
+    at: [f32; 2]
+    scale: f32
+    /// 1 for the first frame, 0 for what the counter chooses.
+    frame: u32
+    rotation: f32
+    is_centred: bool
+    /// Its place among the window's elements, which decides what lies above what, or `MISSING`.
+    order: u32
+    /// The same among what a counter paints: a small number, for an icon has room for 32 layers.
+    rank: u32
+}
+const MISSING: u32 = 0xffff_ffff
+priv fn Child.absent() -> Child { Child { sprite: [], id: .None, at: [0.0f32, 0.0f32], scale: 1.0f32, frame: 0, rotation: 0.0f32, is_centred: false, order: MISSING, rank: 0 } }
+/// The frame that the file names, or another one where it names none.
+fn Child.frame_or(child: Child, default: u32) -> u32 { if child.frame == 0 { default } else { child.frame - 1 } }
+
+/// The number of units.
+struct CountText { font: Option<str>, order: u32, rank: u32, at: [f32; 2], max_width: f32, align: map.gui.sprites.Align, truncate: bool }
+
+/// The window of a counter.
+struct CounterLayout {
+    size: [f32; 2]
+    /// By `Part`.
+    children: Vec<Child>
+    count: CountText
+    /// How far three signs move to the right on the counter of a headquarters.
+    hq_shift: f32
+    /// Whether the pointer lights the plate up.
+    takes_pointer: bool
+}
+fn CounterLayout.child(layout: CounterLayout, part: Part) -> view Child from { layout } { layout.children[std.arena.Ordinal.index(part)] }
+
+/// The row of running abilities.
+@derive(Copy)
+struct AbilityRow { at: [f32; 2], slot: [f32; 2], order: u32, rank: u32, item_size: [f32; 2], icon_at: [f32; 2], scale: f32, from_centre: bool, is_centred: bool }
+
+/// All of it, or why a part of it cannot be drawn.
+struct Layouts {
+    land: Result<CounterLayout, str>
+    gun: Result<CounterLayout, str>
+    abilities: Option<AbilityRow>
+    /// How high the window of a column is and how much higher it stands near the ground.
+    column: Result<[f32; 2], str>
+    missing: Vec<str>
+    unsupported: Vec<str>
+}
+
+priv fn refusal(move why: str) -> content.Refused { content.Refused { why } }
+
+/// The last declaration of a name counts, and only if it is a container.
+priv fn container_named(guis: content.gui.native.Guis, name: str) -> Option<view content.gui.native.Element> from { guis } { if guis.template(name) is .Some(own) && own.kind is .Container { .Some(own) } else { .None } }
+fn window_named(guis: content.gui.native.Guis, name: str) -> view content.gui.native.Element from { guis } fails { content.Refused } {
+    let .Some(own) = container_named(guis, name) else { fail refusal("no .gui file declares $name as a containerWindowType") }
+    own
+}
+
+/// Whether the files' reader made out all of an element.
+priv fn check_read(element: content.gui.native.Element) fails { content.Refused } {
+    let refusals = element.subtree_refusals()
+    if refusals.len() > 0 { fail refusal("${element.path}: ${refusals[0].text()}") }
+}
+
+priv fn frame_of(element: content.gui.native.Element, room: Option<[i32; 2]>) -> map.gui.files.Frame fails { content.Refused } {
+    let .Some(container) = element.container() else { fail refusal("${element.path} is not a containerWindowType") }
+    map.gui.files.container_frame(container, room, element.path) catch { map.gui.files.NoParent { why } => fail refusal(why.clone()) }
+}
+priv fn size_of_window(element: content.gui.native.Element, owner: str) -> [f32; 2] fails { content.Refused } {
+    check_read(element)?
+    let found = try frame_of(element, .None)
+    match found {
+        .Ok(frame) => [frame.size[0].to_f32(), frame.size[1].to_f32()]
+        .Err(refused) => fail refusal("$owner: ${refused.why}")
+    }
+}
+
+/// The place of a child among its window's elements.
+fn child_place(root: content.gui.native.Element, kind: content.gui.native.Kind, name: str) -> Option<u64> {
+    for at in 0..root.children.len() { if root.children[at].kind == kind && root.children[at].is_named(name) { return .Some(at) } }
+    .None
+}
+
+/// Why the counter cannot paint a button.
+priv fn button_fault(button: content.gui.native.Button) -> Option<str> { if button.center_position { .Some("centerPosition") } else if button.rotation != 0.0f32 { .Some("rotation") } else if !button.enabled { .Some("enabled=no") } else if !button.font.is_empty() { .Some("font") } else if button.sprite.is_empty() { .Some("empty sprite") } else { .None } }
+
+priv fn read_child(root: content.gui.native.Element, part: Part, owner: str, mut missing: Vec<str>) -> Child fails { content.Refused } {
+    let name = PART_NAMES[std.arena.Ordinal.index(part)]
+    let kind: content.gui.native.Kind = if part == .Plate { .Button } else { .Icon }
+    let .Some(place) = child_place(root, kind, name) else {
+        missing.push("$owner.$name")
+        return Child.absent()
+    }
+    let element: view content.gui.native.Element = root.children[place]
+    check_read(element)?
+    let out = Child.absent()
+    let orientation: content.gui.native.Orientation = .UpperLeft
+    if element.icon() is .Some(icon) {
+        out.sprite = icon.sprite.clone()
+        out.at = icon.position
+        orientation = icon.orientation
+        out.scale = icon.scale
+        out.frame = std.num.max(icon.frame, 0).to_u32()
+        out.rotation = icon.rotation
+        out.is_centred = icon.center_position
+    } else if element.button() is .Some(button) {
+        if button_fault(button) is .Some(field) { fail refusal("${element.path}: counter batch cannot draw button $field") }
+        out.sprite = button.sprite.clone()
+        out.at = [button.position[0].to_f32(), button.position[1].to_f32()]
+        orientation = button.orientation ?? .UpperLeft
+        out.scale = button.scale
+        out.frame = std.num.max(button.frame, 0).to_u32()
+        out.rotation = button.rotation
+    }
+    let frame = frame_of(root, .None)?
+    if (try std.text.from_utf8_slice(out.sprite)) is .Err(_) { fail refusal("${element.path}: the sprite's name is not UTF-8") }
+    let anchor = map.gui.files.compute_anchor(orientation, .UpperLeft, frame.content_size, [0, 0])
+    for axis in 0u64..2 { out.at[axis] = frame.content_at[axis].to_f32() + out.at[axis] + anchor[axis].to_f32() }
+    out.order = place.to_u32()
+    out
+}
+
+priv fn read_count(root: content.gui.native.Element, owner: str, mut missing: Vec<str>) -> CountText fails { content.Refused } {
+    let .Some(place) = child_place(root, .TextBox, "count_txt") else {
+        missing.push("$owner.count_txt")
+        return CountText { font: .None, order: MISSING, rank: 0, at: [0.0f32, 0.0f32], max_width: 0.0f32, align: .Left, truncate: true }
+    }
+    let element: view content.gui.native.Element = root.children[place]
+    check_read(element)?
+    let .Some(text) = element.text_box() else { fail refusal("${element.path} is not an instantTextBoxType") }
+    let frame = frame_of(root, .None)?
+    let anchor = map.gui.files.compute_anchor(text.orientation, .UpperLeft, frame.content_size, [0, 0])
+    let font: Option<str> = .None
+    if !text.font.is_empty() {
+        let read = try std.text.from_utf8_slice(text.font)
+        let .Ok(own) = read else { fail refusal("${element.path}: the font's name is not UTF-8") }
+        font = .Some(own.clone())
+    }
+    CountText {
+        font, order: place.to_u32(), rank: 0, at: [frame.content_at[0].to_f32() + text.position[0].wrapping_add(anchor[0]).to_f32(), frame.content_at[1].to_f32() + text.position[1].wrapping_add(anchor[1]).to_f32()]
+        max_width: if text.max_width == 0 { 200.0f32 } else { text.max_width.to_i32().to_f32() }, align: match text.format { .Left => .Left, .Center => .Centre, .Right => .Right }, truncate: text.truncate
+    }
+}
+
+/// Whether the plate of a window takes the pointer at all.
+priv fn lights_up(root: content.gui.native.Element) -> bool { if child_place(root, .Button, "count_bg") is .Some(place) && root.children[place].button() is .Some(button) { !button.always_transparent && button.enabled } else { false } }
+
+priv fn absent_children() -> Vec<Child> { [Child.absent() for _ in 0..PART_NAMES.len()] }
+
+priv fn read_land(guis: content.gui.native.Guis, mut missing: Vec<str>) -> CounterLayout fails { content.Refused } {
+    let root = window_named(guis, LAND_WINDOW)?
+    let hq_shift: f32 = 0.0
+    if root.find_instance("unit_counter_hq_x_offset") is .Some(own) && own.position_type() is .Some(offset) { hq_shift = offset.position[0].to_f32() } else { missing.push("$LAND_WINDOW.unit_counter_hq_x_offset") }
+    let size = size_of_window(root, LAND_WINDOW)?
+    let children = absent_children()
+    for part in LAND_PARTS { children[std.arena.Ordinal.index(part)] = read_child(root, part, LAND_WINDOW, mut missing)? }
+    let count = read_count(root, LAND_WINDOW, mut missing)?
+    for part in LAND_LATER_PARTS { children[std.arena.Ordinal.index(part)] = read_child(root, part, LAND_WINDOW, mut missing)? }
+    CounterLayout { size, children, count, hq_shift, takes_pointer: lights_up(root) }
+}
+
+priv fn read_gun(guis: content.gui.native.Guis, mut missing: Vec<str>) -> CounterLayout fails { content.Refused } {
+    let .Some(root) = container_named(guis, GUN_WINDOW) else {
+        missing.push(GUN_WINDOW.clone())
+        fail refusal("no .gui file declares $GUN_WINDOW")
+    }
+    let size = size_of_window(root, GUN_WINDOW)?
+    let children = absent_children()
+    for part in GUN_PARTS { children[std.arena.Ordinal.index(part)] = read_child(root, part, GUN_WINDOW, mut missing)? }
+    let count = read_count(root, GUN_WINDOW, mut missing)?
+    for part in GUN_LATER_PARTS { children[std.arena.Ordinal.index(part)] = read_child(root, part, GUN_WINDOW, mut missing)? }
+    CounterLayout { size, children, count, hq_shift: 0.0f32, takes_pointer: lights_up(root) }
+}
+
+/// Only one row from the left is painted, which is what the game's file has.
+priv fn read_abilities(guis: content.gui.native.Guis, land: content.gui.native.Element, mut missing: Vec<str>, mut unsupported: Vec<str>) -> Option<AbilityRow> fails { content.Refused } {
+    let .Some(place) = child_place(land, .Grid, "active_abilities") else {
+        missing.push("$LAND_WINDOW.active_abilities")
+        return .None
+    }
+    let .Some(item) = container_named(guis, ABILITY_WINDOW) else {
+        missing.push(ABILITY_WINDOW.clone())
+        return .None
+    }
+    let .Some(inner) = child_place(item, .Icon, "active_ability") else {
+        missing.push("$ABILITY_WINDOW.active_ability")
+        return .None
+    }
+    let element: view content.gui.native.Element = land.children[place]
+    let .Some(grid) = element.grid() else { return .None }
+    let .Some(icon) = item.children[inner].icon() else { return .None }
+    check_read(element)?
+    check_read(item)?
+    let from_centre = icon.orientation == .Center
+    if grid.max_slots[1] != 1 || content.gui.native.GridFormat.from_value(grid.format) != .UpperLeft || !grid.add_horizontal || !(from_centre || icon.orientation == .UpperLeft) {
+        unsupported.push("$LAND_WINDOW.active_abilities: only one horizontal row from the upper left, with $ABILITY_WINDOW.active_ability anchored at the item's upper left or centre, is drawn")
+        return .None
+    }
+    let frame = frame_of(land, .None)?
+    let slots = map.gui.files.grid_slots(grid, frame.content_size, 1, .None, element.path) catch { map.gui.files.NoParent { why } => fail refusal(why.clone()) }
+    if slots.len() != 1 {
+        unsupported.push("$LAND_WINDOW.active_abilities cannot place an item")
+        return .None
+    }
+    let geometry = map.gui.files.grid_geometry(grid, frame.content_size, element.path) catch { map.gui.files.NoParent { why } => fail refusal(why.clone()) }
+    .Some(AbilityRow {
+        at: [frame.content_at[0].to_f32() + slots[0][0].to_f32(), frame.content_at[1].to_f32() + slots[0][1].to_f32()], slot: [geometry.cell[0].to_f32(), geometry.cell[1].to_f32()], order: place.to_u32(), rank: 0
+        item_size: size_of_window(item, ABILITY_WINDOW)?, icon_at: icon.position, scale: icon.scale, from_centre, is_centred: icon.center_position
+    })
+}
+
+priv fn read_column(guis: content.gui.native.Guis) -> [f32; 2] fails { content.Refused } {
+    let stack = window_named(guis, STACK_WINDOW)?
+    if child_place(stack, .Grid, "units_box") is .None { fail refusal("$STACK_WINDOW has no units_box") }
+    let lifted: Option<f32> = if guis.template(ZOOMED_IN_OFFSET) is .Some(own) && own.position_type() is .Some(offset) { .Some(offset.position[1].to_f32()) } else { .None }
+    let .Some(by) = lifted else { fail refusal("no .gui file declares $ZOOMED_IN_OFFSET") }
+    [size_of_window(stack, STACK_WINDOW)?[1], by]
+}
+
+/// What the part holds or why it does not.
+priv fn told<T>(move read: Result<T, content.Refused>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) } }
+
+fn Layouts.read(guis: content.gui.native.Guis) -> Layouts {
+    let (missing, unsupported): (Vec<str>, Vec<str>) = ([], [])
+    let land = told(try read_land(guis, mut missing))
+    let gun = told(try read_gun(guis, mut missing))
+    let abilities: Option<AbilityRow> = .None
+    if container_named(guis, LAND_WINDOW) is .Some(root) {
+        let read = try read_abilities(guis, root, mut missing, mut unsupported)
+        match read {
+            .Ok(row) => abilities = row
+            .Err(refused) => unsupported.push(refused.why.clone())
+        }
+    }
+    let out = Layouts { land, gun, abilities, column: told(try read_column(guis)), missing, unsupported }
+    out.rank()
+    out
+}
+
+/// Gives everything that a counter paints its place among the rest, in the order of the window's elements.
+priv fn Layouts.rank(mut layouts: Layouts) {
+    let row: Option<u32> = if layouts.abilities is .Some(own) { .Some(own.order) } else { .None }
+    let orders = rank_layout(mut layouts.land, row)
+    let _ = rank_layout(mut layouts.gun, .None)
+    if layouts.abilities is .Some(own) { layouts.abilities = .Some(AbilityRow { rank: rank_among(orders, own.order), ..own }) }
+}
+priv fn rank_layout(mut layout: Result<CounterLayout, str>, row: Option<u32>) -> Vec<u32> {
+    let orders: Vec<u32> = []
+    if layout is .Err(_) { return orders }
+    let held = std.mem.replace(mut layout, .Err(""))
+    if move held is .Ok(own) {
+        for child in own.children { orders.push(child.order) }
+        orders.push(own.count.order)
+        if row is .Some(order) { orders.push(order) }
+        orders.sort()
+        orders.dedup()
+        for child in mut own.children { child.rank = rank_among(orders, child.order) }
+        own.count.rank = rank_among(orders, own.count.order)
+        layout = .Ok(own)
+    }
+    orders
+}
+priv fn rank_among(orders: [u32], order: u32) -> u32 { std.slice.partition_point(orders, { own => own < order }).to_u32() }
+
+/// The layout for a kind of counter, or none where the file has no window that can be painted.
+fn Layouts.of(layouts: Layouts, is_gun: bool) -> Option<view CounterLayout> from { layouts } { if is_gun { lent_layout(layouts.gun) } else { lent_layout(layouts.land) } }
+priv fn lent_layout(held: Result<CounterLayout, str>) -> Option<view CounterLayout> from { held } { match held { .Ok(own) => .Some(own), .Err(_) => .None } }
+
+/// Finds the sprites among the interface's pictures. Their numbers stay as they are for as long as the interface does.
+fn Layouts.bind(mut layouts: Layouts, art: map.gui.sprites.Art) {
+    bind_children(mut layouts.land, art)
+    bind_children(mut layouts.gun, art)
+}
+priv fn bind_children(mut layout: Result<CounterLayout, str>, art: map.gui.sprites.Art) {
+    if layout is .Err(_) { return }
+    let held = std.mem.replace(mut layout, .Err(""))
+    if move held is .Ok(own) {
+        for child in mut own.children { child.id = if child.sprite.is_empty() { .None } else { art.find(child.sprite) } }
+        layout = .Ok(own)
+    }
+}
+
+/// The sprites that are painted by name: all but flags, portraits and the pictures of kinds.
+fn Layouts.sprites(layouts: Layouts) -> std.BTreeSet<Vec<u8>> {
+    let out: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let _ = out.insert(std.bytes.of_str(EMPTY_PLATE))
+    for is_gun in [false, true] {
+        let .Some(layout) = layouts.of(is_gun) else { continue }
+        for at in 0..layout.children.len() {
+            if at == std.arena.Ordinal.index(Part.TypeIcon) || at == std.arena.Ordinal.index(Part.Flag) || at == std.arena.Ordinal.index(Part.LargeFlag) || at == std.arena.Ordinal.index(Part.Portrait) { continue }
+            if !layout.children[at].sprite.is_empty() { let _ = out.insert(layout.children[at].sprite.clone()) }
+        }
+    }
+    out
+}
+
+/// The window around a column in a picture of one size: where in it the counters stand, and how far each kind of counter lies from its slot.
+struct ColumnFrame {
+    viewport: [i32; 2]
+    /// Why no column can be drawn.
+    fault: Option<str>
+    holder: Option<map.gui.files.Holder>
+    slots: Option<map.gui.files.GridPositioner>
+    slots_fault: Option<str>
+    /// Of divisions, guns and ships.
+    offsets: [[i32; 2]; 3]
+    offset_faults: Vec<Option<str>>
+    navy_size: [f32; 2]
+    navy_fault: Option<str>
+    /// What the window draws nothing for. Each counter in it counts one.
+    notes: Vec<map.gui.files.Diagnostic>
+}
+
+/// The words that the app has for a part of the interface that it refuses.
+priv fn not_drawn(window: str, path: str, why: str) -> str { "$window is not drawn: $path (no_parent): $why" }
+
+/// Once for each size of the picture. It takes memory.
+fn ColumnFrame.read<P: map.gui.files.Pictures>(given: map.gui.files.Given<P>, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> ColumnFrame needs { sys.maths.C } {
+    let out = ColumnFrame { viewport, fault: .None, holder: .None, slots: .None, slots_fault: .None, offsets: [[0, 0], [0, 0], [0, 0]], offset_faults: [.None, .None, .None], navy_size: [0.0f32, 0.0f32], navy_fault: .None, notes: [] }
+    let guis = given.interface.guis()
+    let names: [str; 3] = [LAND_WINDOW, GUN_WINDOW, map.gui.files.NAVY_WINDOW]
+    for at in 0u64..3 {
+        let read = try window_named(guis, names[at])
+        match read {
+            .Ok(root) => {
+                let frame = try frame_of(root, .Some(viewport))
+                match frame {
+                    .Ok(own) => {
+                        out.offsets[at] = own.at
+                        if at == 2 { out.navy_size = [own.size[0].to_f32(), own.size[1].to_f32()] }
+                    }
+                    .Err(refused) => {
+                        out.offset_faults[at] = .Some(not_drawn(STACK_WINDOW, root.path, refused.why))
+                        if at == 2 { out.navy_fault = .Some("${map.gui.files.NAVY_WINDOW}: ${refused.why}") }
+                    }
+                }
+            }
+            .Err(refused) => {
+                out.offset_faults[at] = .Some(refused.why.clone())
+                if at == 2 { out.navy_fault = .Some("${map.gui.files.NAVY_WINDOW}: ${refused.why}") }
+            }
+        }
+    }
+    let laid = try out.lay_holder(given, mut walk)
+    if laid is .Err(refused) { out.fault = .Some(refused.why.clone()) }
+    out
+}
+
+priv fn moves_by_itself(element: content.gui.native.Element) -> Option<str> {
+    if element.container() is .Some(container) && (container.show_animation != .None || container.hide_animation != .None || container.fade != .None || container.peek) { return .Some(element.path.clone()) }
+    for own in element.nested() { if moves_by_itself(own) is .Some(path) { return .Some(path) } }
+    .None
+}
+
+/// Lays the window of a column out once: nothing may be painted in it and nothing may move, for only the counters in it are painted.
+priv fn ColumnFrame.lay_holder<P: map.gui.files.Pictures>(mut out: ColumnFrame, given: map.gui.files.Given<P>, mut walk: map.gui.files.Walk) needs { sys.maths.C } fails { content.Refused } {
+    let root = window_named(given.interface.guis(), STACK_WINDOW)?
+    let .Some(place) = child_place(root, .Grid, "units_box") else { fail refusal("$STACK_WINDOW has no units_box") }
+    let element: view content.gui.native.Element = root.children[place]
+    if moves_by_itself(root) is .Some(path) { fail refusal("$path has column movement or fading that the land batch cannot retain") }
+    let window = map.gui.files.Window.new(given, STACK_WINDOW) catch { map.gui.files.Unmade { why } => fail refusal(why.clone()) }
+    let instance = map.gui.files.Instance.new(given, window, out.viewport, mut walk) catch { map.gui.files.Unmade { why } => fail refusal(why.clone()) }
+    instance.gui_show(window, window.root())
+    let _ = instance.lay(given, window, map.gui.files.LayFor { regions: false, stamp: 0, flag_stamp: .None }, mut walk)
+    if instance.refused().len() > 0 {
+        let all: Vec<str> = []
+        for own in instance.refused() { all.push("$STACK_WINDOW is not drawn: ${own.text()}") }
+        fail refusal(std.text.join(all, "; "))
+    }
+    let .Some(layout) = instance.layout() else { fail refusal("$STACK_WINDOW does not show units_box") }
+    if layout.parts.len() > 0 { fail refusal("$STACK_WINDOW has drawable parts that the land batch cannot compose") }
+    let spot = window.find(window.root(), .Grid, "units_box")
+    for own in layout.holders { if out.holder is .None && spot == .Some(own.path) { out.holder = .Some(own) } }
+    let .Some(holder) = out.holder else { fail refusal("${element.path} is not shown by $STACK_WINDOW") }
+    if holder.scale != 1.0f32 || holder.clip is .Some(_) || holder.opacity != 1.0f32 {
+        out.holder = .None
+        fail refusal("${element.path} has column scale, clipping or opacity that the land batch cannot compose")
+    }
+    for note in layout.diagnostics { out.notes.push(map.gui.files.Diagnostic { path: note.path.clone(), kind: note.kind, detail: note.detail.clone() }) }
+    if element.grid() is .Some(grid) {
+        let slots = try map.gui.files.GridPositioner.new(grid, holder.content, holder.position, element.path)
+        match slots {
+            .Ok(own) => out.slots = .Some(own)
+            .Err(refused) => out.slots_fault = .Some(not_drawn(STACK_WINDOW, element.path, refused.why))
+        }
+    }
+}
+
+/// The number of a window's element: of its child at a place.
+fn spot_of(interface: map.gui.files.Interface, window: str, child: u64) -> Option<map.gui.files.Spot> {
+    let number = interface.number(window)?
+    let root = interface.window(number)
+    let nested = root.nested()
+    let behind = nested.len() - root.children.len()
+    if child >= root.children.len() { return .None }
+    let at: u32 = 1
+    for before in 0..behind + child {
+        let own: view content.gui.native.Element = nested[before]
+        at += count_nested(own)
+    }
+    .Some(map.gui.files.Spot { window: number, at })
+}
+priv fn count_nested(element: content.gui.native.Element) -> u32 {
+    let count: u32 = 1
+    for own in element.nested() { count += count_nested(own) }
+    count
+}
+
+/// The element that a number stands for: itself for 0, then all that lies in it, one behind the other.
+fn element_at(element: content.gui.native.Element, mut left: u32) -> Option<view content.gui.native.Element> from { element } {
+    if left == 0 { return .Some(element) }
+    let nested = element.nested()
+    for at in 0..nested.len() {
+        let own: view content.gui.native.Element = nested[at]
+        left -= 1
+        if element_at(own, mut left) is .Some(found) { return .Some(found) }
+    }
+    .None
+}

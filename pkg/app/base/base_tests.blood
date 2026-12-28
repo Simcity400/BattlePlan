@@ -1,0 +1,282 @@
+namespace app.base
+
+priv fn point(x: f32) -> window.input.Event { .Moved(window.input.Point { x, y: 0.0 }) }
+priv fn press(key: window.input.Key) -> window.input.Event { .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} } }
+
+test "a long frame passes before its clicks" {
+    assert Passed.of(1.0 / 60.0) == Passed { before: 0.0, after: 1.0 / 60.0 }
+    assert Passed.of(LONG) == Passed { before: 0.0, after: LONG }
+    let long = Passed.of(2.0)
+    assert long.after == AFTER && long.before == 2.0 - AFTER && (long.whole() - 2.0).abs() < 0.000000001
+    for nothing in [0.0f64, -1.0f64, std.f64.NAN, std.f64.INFINITY] { assert Passed.of(nothing).whole() == 0.0 }
+}
+
+test "how often a picture is made" {
+    let own = settings.choices.Settings.new()
+    assert frame_rate(own, .Some(144.0)) == 60.0
+    own.appearance.frame_rate = .Uncapped
+    assert frame_rate(own, .Some(144.0)) == 144.0 && frame_rate(own, .None) == 60.0 && frame_rate(own, .Some(0.0)) == 60.0 && frame_rate(own, .Some(std.f64.NAN)) == 60.0
+    assert frame_wait(.None, 0.0) is .None && frame_wait(.Some(50), 0.02) is .None
+    assert frame_wait(.Some(50), 0.005) is .Some(left) && (left - 0.015).abs() < 0.000000001
+}
+
+test "moves of the pointer become the last one, nothing else is lost" {
+    let events = [point(1.0), point(2.0), press(.A), point(3.0), point(4.0), point(5.0), press(.Menu)].to_vec()
+    tidy(mut events)
+    let shift_f10: window.input.Event = .Key { key: .F10, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift: true } }
+    assert events == [point(2.0), press(.A), point(5.0), shift_f10].to_vec()
+    let none: Vec<window.input.Event> = []
+    tidy(mut none)
+    assert none.is_empty()
+    assert is_by_hand(point(1.0)) && is_by_hand(press(.A)) && !is_by_hand(.Left) && !is_by_hand(.Focused(true)) && !is_by_hand(.Paste("a"))
+}
+
+test "keys as shortcuts have them" {
+    assert key_of(.A, .Some(.A), false) == .Char('a') && key_of(.Num5, .None, false) == .Char('5') && key_of(.F11, .None, false) == .F(11) && key_of(.F, .None, false) == .Char('f')
+    assert key_of(.Equals, .None, false) == .Char('+') && key_of(.Comma, .None, false) == .Char(',')
+    // The number block's plus is a key of its own, under the number that the Rust app gave it.
+    assert key_of(.Plus, .Some(.Plus), true) == .NumPlus && key_of(.Plus, .Some(.Equals), false) == .Char('+') && key_of(.Minus, .Some(.Minus), true) == .NumMinus
+    assert code_of(.Plus, .Some(.Plus), true) == window.input.Key.F34.number() && code_of(.Exclamationmark, .Some(.Num1), false) == window.input.Key.Num1.number() && code_of(.A, .None, false) == window.input.Key.A.number()
+    for button in [window.input.Button.Primary, .Secondary, .Middle, .Back, .Forward] { assert native_button(button_of(button)) == .Some(button) }
+    assert native_button(.Other(9)) is .None && mods_of(window.input.Mods { ctrl: true }) == settings.keys.Mods { ctrl: true }
+}
+
+priv fn errand(file: str, number: u64) -> Errand { Errand.of("settings", "Settings", settings.machine.Token { number }, settings.paths.Path.of(file), true) }
+priv fn labels(errands: [Errand]) -> Vec<str> { [one.label.clone() for one in errands] }
+
+test "two writes to one file follow each other, and what nobody waits for is left out" {
+    let lane = Lane.new()
+    assert lane.push(errand("/b", 1)) && !lane.push(errand("/b", 2)) && !lane.push(errand("/b", 3)) && lane.push(errand("/a", 4))
+    assert lane.done(settings.paths.Path.of("/a"), { _ => true }).is_empty()
+    assert labels(lane.done(settings.paths.Path.of("/b"), { one => one.token.number == 3 })) == ["settings Token(3)"].to_vec()
+    assert labels(lane.running()) == ["settings Token(3)"].to_vec()
+    let seen = lane.seen()
+    assert seen.started == ["settings Token(1)", "settings Token(4)", "settings Token(3)"].to_vec() && seen.skipped == ["settings Token(2)"].to_vec() && seen.queued == 0
+}
+
+test "what is held back begins by the names of the files" {
+    let lane = Lane.new()
+    assert lane.hold(true, { _ => true }).is_empty()
+    for item in [("/c", 1u64), ("/a", 2u64), ("/c", 3u64), ("/b", 4u64)] { assert !lane.push(errand(item.0, item.1)) }
+    assert lane.seen().is_held && lane.seen().queued == 4
+    assert labels(lane.hold(false, { one => one.token.number != 4 })) == ["settings Token(2)", "settings Token(1)"].to_vec()
+    assert lane.seen().queued == 1 && lane.seen().skipped == ["settings Token(4)"].to_vec()
+    let awaited = settings.app.Awaited { request: "Settings", role: .None, token: settings.machine.Token { number: 1 } }
+    assert errand("/c", 1).is_awaited([awaited.clone()]) && !errand("/c", 3).is_awaited([awaited.clone()])
+    assert !Errand.of("pages", "Layouts", settings.machine.Token { number: 1 }, settings.paths.Path.of("/p"), true).is_awaited([awaited])
+}
+
+test "installed content uses the desktop program version and cache" {
+    let places = Places {
+        config: "", lasting: "", data: "", content_cache: "cache", documents: settings.files.Documents.under(""), roots: [], is_own_data: true, recorder: ""
+        shared: record.settings.FolderStore { path: "", recorder: "", default_recordings: "" }
+    }
+    let installed = Installed.new(places, "1.2.3")
+    let _ = installed.follow(settings.choices.Folders { game: .Some(settings.paths.Path.of("/game")), user: .Some(settings.paths.Path.of("/user")), recordings: .None })
+    let found = installed.places()
+    installed.close()
+    assert found is .Some(own) && own.program == "1.2.3" && own.cache_dir == "cache"
+}
+
+test "a folder that is silent is not used until it answers" {
+    let share = "/far/game"
+    let folders = settings.choices.Folders { game: .Some(settings.paths.Path.of(share)), user: .None, recordings: .Some(settings.paths.Path.of(share)) }
+    let answering = Answering.new()
+    assert answering.usable(folders) == folders && answering.heard(share, .Asked) && answering.usable(folders).game is .None && answering.usable(folders).recordings is .Some(_)
+    assert answering.holds_up("/far/game/a.battleplan") && !answering.holds_up("/far/games") && answering.is_in_reach("/near")
+    let before = answering.edition()
+    assert answering.heard(share, .There) && answering.edition() != before && answering.usable(folders) == folders && !answering.heard(share, .There)
+    answering.doubt("/far/other")
+    assert answering.is_in_reach(share)
+    answering.doubt("/far/game/a.battleplan")
+    assert !answering.is_in_reach(share)
+    assert answering.heard(share, .HoldsOwnData("why")) && answering.holding(folders) == [share.clone(), share.clone()].to_vec()
+}
+
+test "drives that stand for another computer" {
+    assert is_network_device("\\Device\\LanmanRedirector\\;Z:000000000001\\server\\share") && is_network_device("\\??\\UNC\\server\\share") && !is_network_device("\\Device\\HarddiskVolume3")
+    assert is_named_within("/a/b/../b/c", "/a/b") && is_named_within("/a/b", "/a/b/") && !is_named_within("/a/bc", "/a/b") && !is_named_within("/a", "/a/b")
+    assert named_over(["/data/battleplan"], "/data") is .Some(why) && why.contains("/data/battleplan") && named_over(["/data"], "/data/game") is .None
+}
+
+test "the game's own keys and what is said when they can't be read" {
+    let binds = content.settings.keybinds.Keybinds.default()
+    binds.named.insert("camera_pan_up", content.settings.keybinds.Keybind { file: "default.txt", keys: ["UP", "ctrl+W"] })
+    let read: Result<content.settings.keybinds.Keybinds, str> = .Ok(binds)
+    let buttons: Result<Vec<(str, str)>, str> = .Ok([("map.fog", "ctrl+F"), ("map.slot-2.mode", "supply")].to_vec())
+    let own = game_keys(.Some(buttons), .Some(read))
+    assert own.defaults.get_cloned(settings.keys.Action.PanUp) == .Some(settings.keys.game_chords("default.txt", ["UP", "ctrl+W"]))
+    assert own.defaults.get_cloned(settings.keys.Action.PanDown) == .Some(settings.keys.Bound.Keys([])) && own.defaults.get_cloned(settings.keys.Action.Fog) == .Some(settings.keys.game_chords(INTERFACE_FILES, ["ctrl+F"]))
+    assert own.defaults.get_cloned(settings.keys.Action.ZoomIn) is .None && own.modes.get_cloned(2) == .Some("supply") && own.modes.get_cloned(1) is .None
+    let refused: Result<Vec<(str, str)>, str> = .Err("no file")
+    let without = game_keys(.Some(refused), .None)
+    assert without.defaults.get_cloned(settings.keys.Action.Fog) == .Some(settings.keys.Bound.NotRead("no file")) && without.defaults.get_cloned(settings.keys.Action.PanUp) is .None
+}
+
+test "what the user chose lies over what the game is set to" {
+    let own_game = content.settings.map_settings.Game.constructed()
+    own_game.graphics.trees = false
+    own_game.audio.voice = 30.0
+    let choices = settings.choices.MapChoices.new()
+    assert map_settings(own_game, choices).graphics == own_game.graphics && map_settings(own_game, choices).visual_mods == .Some([])
+    choices.switches.insert(settings.choices.Switch.Shadows, false)
+    choices.samples = .Some(8)
+    choices.texture = .Some(.Low)
+    choices.volumes.insert(.Music, 40)
+    choices.visual_mods = .Some([settings.choices.VisualMod { id: "b", name: "B" }, settings.choices.VisualMod { id: "a", name: "A" }])
+    let shown = map_settings(own_game, choices)
+    assert !shown.graphics.trees && !shown.graphics.shadows && shown.graphics.samples == 8 && shown.graphics.texture_quality == 2 && shown.audio.music == 40.0 && shown.audio.voice == 30.0
+    assert shown.visual_mods is .Some(mods) && mods.len() == 2 && mods[0].id == "a"
+}
+
+test "each switch changes its own setting and no other" {
+    let own_game = content.settings.map_settings.Game.constructed()
+    for switch in settings.choices.Switch.ALL {
+        let choices = settings.choices.MapChoices.new()
+        let before = app.pages.switch_shown(map_settings(own_game, choices).graphics, switch) ?? false
+        choices.switches.insert(switch, !before)
+        let changed = map_settings(own_game, choices).graphics
+        for other in settings.choices.Switch.ALL {
+            let is_other = app.pages.switch_shown(changed, other) != app.pages.switch_shown(own_game.graphics, other)
+            assert is_other == (other == switch)
+        }
+    }
+}
+
+test "startup clears left-behind staging files of ended processes and keeps live and unrelated ones" {
+    provide { std.sys.Host, sys.files.Native, Drives, sys.process.Native, sys.places.Native } {
+        let room = std.r#test.TempDir.with_prefix("left-behind")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folders = sys.process.Folders.under(room.path(), room.path())
+        let config = folders.config() catch { _ => { assert false; return } }
+        std.sys.Fs.make_dir_all(config)?
+        let live = sys.places.process()
+        let dead: u32 = 99999999
+        let stale = game.text.join_path(config, ".tmp.$dead.3")
+        let stale_blood = game.text.join_path(config, "settings.json.$dead.2.tmp")
+        let kept_ext = game.text.join_path(config, ".tmp.$dead.3.txt")
+        let kept_live = game.text.join_path(config, ".tmp.$live.1")
+        std.sys.Fs.write(stale, b"cut off")?
+        std.sys.Fs.write(stale_blood, b"cut off")?
+        std.sys.Fs.write(kept_ext, b"not ours")?
+        std.sys.Fs.write(kept_live, b"active")?
+        let _ = Places.of(folders, settings.choices.Folders.none(), true) catch { _ => { assert false; return } }
+        assert (try std.sys.Fs.stat(stale)) is .Err(_)
+        assert (try std.sys.Fs.stat(stale_blood)) is .Err(_)
+        assert (try std.sys.Fs.stat(kept_ext)) is .Ok(_)
+        assert (try std.sys.Fs.stat(kept_live)) is .Ok(_)
+    }
+}
+
+test "a rejected data root is untouched and only canonical own staging files are swept" {
+    provide { std.sys.Host, sys.files.Native, Drives, sys.process.Native, sys.places.Native } {
+        let room = std.r#test.TempDir.with_prefix("sweep-safe")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folders = sys.process.Folders.under(room.path(), room.path())
+        let config = folders.config() catch { _ => { assert false; return } }
+        std.sys.Fs.make_dir_all(config)?
+        let live = sys.places.process()
+        let dead: u32 = 99999999
+        let own_rust = game.text.join_path(config, ".tmp.$dead.3")
+        let own_blood = game.text.join_path(config, "settings.json.$dead.3.tmp")
+        let own_aside = game.text.join_path(config, "settings.damaged-20261227.json.$dead.4.tmp")
+        let kept_names = [
+            ".tmp.$dead.03",
+            ".tmp.0$dead.3",
+            ".tmp.+$dead.3",
+            ".tmp.$dead.3.txt",
+            ".tmp.$dead.3.bak",
+            ".tmp.$dead.3.tmp",
+            "settings.json.$dead.03.tmp",
+            "settings.json.$dead.3.tmp.bak",
+            "notes.txt.$dead.3.tmp",
+            "other.json.$dead.3.tmp",
+            ".tmp.$live.3",
+            "settings.json.$live.3.tmp",
+        ]
+        std.sys.Fs.write(own_rust, b"protected")?
+        std.sys.Fs.write(own_blood, b"protected")?
+        std.sys.Fs.write(own_aside, b"protected")?
+        for name in kept_names { std.sys.Fs.write(game.text.join_path(config, name), b"keep")? }
+        // A rejected data root must leave every file untouched, including canonical stale stages.
+        let session = settings.choices.Folders { game: .Some(settings.paths.Path.of(room.path())), ..settings.choices.Folders.none() }
+        assert (try Places.of(folders, session, true)) is .Err(_)
+        assert (try std.sys.Fs.stat(own_rust)) is .Ok(_) && (try std.sys.Fs.stat(own_blood)) is .Ok(_) && (try std.sys.Fs.stat(own_aside)) is .Ok(_)
+        for name in kept_names { assert (try std.sys.Fs.stat(game.text.join_path(config, name))) is .Ok(_) }
+        // An accepted root sweeps only canonical own staging files of ended processes.
+        let _ = Places.of(folders, settings.choices.Folders.none(), true) catch { _ => { assert false; return } }
+        assert (try std.sys.Fs.stat(own_rust)) is .Err(_) && (try std.sys.Fs.stat(own_blood)) is .Err(_) && (try std.sys.Fs.stat(own_aside)) is .Err(_)
+        for name in kept_names { assert (try std.sys.Fs.stat(game.text.join_path(config, name))) is .Ok(_) }
+    }
+}
+
+test "quiet paused Undo toast repaints each countdown second and expiry without extra quiet-poll paints" {
+    let default_p = settings.pages.Placement {
+        id: settings.pages.PlacementId { number: 1 }, view: settings.pages.ViewRef { kind: "factories", view: "race" },
+        options: std.BTreeMap.new(), aside: std.BTreeMap.new(),
+        cell: settings.pages.Cell { x: settings.pages.Share.ZERO, y: 0, w: settings.pages.Share.WHOLE, h: 4 },
+        title: .None, preset: .None, zoom: 100, countries: .Follow, time: .Follow, reads: .Shown,
+        table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: [],
+    }
+    let edited = default_p.clone()
+    edited.zoom = 125
+    let frames = settings.app.Frames.new(settings.pages.ShownPage { page: settings.pages.PageId { text: "p" }, layout: settings.pages.LayoutId { number: 1 }, era: 0 })
+    let _ = frames.reset(edited, default_p) catch { _ => { assert false; return } }
+    let now: f64 = 0.0
+    let painted: Vec<Option<i64>> = [undo_seconds_shown(frames.state())]
+    let due_at: Option<f64> = if undo_next_due(frames.state()) is .Some(d) { .Some(now + d) } else { .None }
+    // Quiet sub-second poll (0.25 s) must rest without repainting.
+    let before_poll = undo_seconds_shown(frames.state())
+    let _ = try frames.step(.Tick(0.25))
+    now += 0.25
+    let due_poll = undo_seconds_shown(frames.state()) != before_poll
+    let visual_poll: Option<f64> = if due_at is .Some(at) { .Some((at - now).max(0.0)) } else { .None }
+    assert should_rest_turn(false, due_poll, visual_poll)
+    // Remaining 0.75 s crosses 6 -> 5, then five 1.0 s ticks cross 5 -> 4 -> 3 -> 2 -> 1 -> Resting.
+    let steps: [f64; 6] = [0.75, 1.0, 1.0, 1.0, 1.0, 1.0]
+    for dt in steps {
+        let before = undo_seconds_shown(frames.state())
+        let _ = try frames.step(.Tick(dt))
+        now += dt
+        let is_due = undo_seconds_shown(frames.state()) != before
+        let visual: Option<f64> = if due_at is .Some(at) { .Some((at - now).max(0.0)) } else { .None }
+        assert !should_rest_turn(false, is_due, visual)
+        painted.push(undo_seconds_shown(frames.state()))
+        due_at = if undo_next_due(frames.state()) is .Some(d) { .Some(now + d) } else { .None }
+    }
+    assert painted == [.Some(6), .Some(5), .Some(4), .Some(3), .Some(2), .Some(1), .None]
+    assert due_at is .None && should_rest_turn(false, false, .None)
+}
+
+test "recovery stage cleanup matches only damaged or previous with eight lowercase hex digits" {
+    provide { std.sys.Host, sys.files.Native, Drives, sys.process.Native, sys.places.Native } {
+        let room = std.r#test.TempDir.with_prefix("sweep-recovery")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folders = sys.process.Folders.under(room.path(), room.path())
+        let config = folders.config() catch { _ => { assert false; return } }
+        std.sys.Fs.make_dir_all(config)?
+        let document = game.text.join_path(config, "settings.json")
+        std.sys.Fs.write(document, b"broken")?
+        let .Unreadable(.Kept { aside, .. }) = settings.files.load<settings.choices.Settings>(document) else { assert false; return }
+        assert aside == "settings.damaged-d16fa660.json"
+        let dead: u32 = 99999999
+        let swept = [
+            "$aside.$dead.2.tmp",
+            "settings.previous-0123abcd.json.$dead.3.tmp",
+            "pages.damaged-20261227.json.$dead.4.tmp",
+        ]
+        let kept = [
+            "settings.personal-1.json.$dead.2.tmp",
+            "settings.personal-d16fa660.json.$dead.2.tmp",
+            "settings.damaged-D16FA660.json.$dead.2.tmp",
+            "settings.damaged-d16fa66.json.$dead.2.tmp",
+            "settings.damaged-d16fa6601.json.$dead.2.tmp",
+            "settings.damaged-d16fa66g.json.$dead.2.tmp",
+        ]
+        for name in swept { std.sys.Fs.write(game.text.join_path(config, name), b"stale")? }
+        for name in kept { std.sys.Fs.write(game.text.join_path(config, name), b"keep")? }
+        let _ = Places.of(folders, settings.choices.Folders.none(), true) catch { _ => { assert false; return } }
+        for name in swept { assert (try std.sys.Fs.stat(game.text.join_path(config, name))) is .Err(_) }
+        for name in kept { assert (try std.sys.Fs.stat(game.text.join_path(config, name))) is .Ok(_) }
+    }
+}

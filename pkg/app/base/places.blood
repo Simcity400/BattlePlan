@@ -1,0 +1,138 @@
+/// What the turn, the start and the commands share: the folders of this run and which of them answer, the order in which files are written, the
+/// two halves of a frame's time, and what the window heard as the app knows it.
+///
+/// Nothing here draws, and nothing here may be asked in a frame unless it says so.
+namespace app.base
+
+/// The folders of this run. Made once at the start, before any other task, and lent ever after.
+///
+/// `config`: settings, pages, notes, the simulator's battles. `lasting`: what the updater and the recorder keep. `data`: pictures of themes, the driver's shaders and the store of pipelines.
+/// `content_cache`: what is kept of the installed game. `roots`: the first three, for whoever must not write a user's file into them, nor find them inside a folder of the user's.
+/// `is_own_data`: `--data` named a folder outside of the user's own profile, without which no script may make anything fail. `recorder`: the recorder's settings, where flags of campaigns stand.
+pub struct Places {
+    pub config: str
+    pub lasting: str
+    pub data: str
+    pub content_cache: str
+    pub documents: settings.files.Documents
+    pub roots: Vec<str>
+    pub is_own_data: bool
+    pub recorder: str
+    pub shared: record.settings.FolderStore
+}
+/// Why this run can't begin, for the person who started it, and the exit code. `silent`: print to standard error only, with no modal box (e.g. during Windows sign-out).
+@derive(Eq)
+pub struct NotBegun { pub why: str, pub exit: u8 = 1, pub silent: bool = false }
+
+/// Finds the folders of a run and holds them against those of the user. `session`: folders given on the command line; one that holds the app's own data ends the start. A saved one that
+/// does is set aside for this run: it is the second answer, for `settings.app.Start.set_aside`.
+///
+///     let (places, aside) = Places.of(folders, session, is_own)?
+///
+/// Looks at some files on the app's own drive. Of a folder over a network only the name is compared, so that a computer that sleeps holds up nobody: a task asks it (`look`), and one that
+/// was given and stays silent ends the start with `not_connected`.
+pub fn Places.of(folders: sys.process.Folders, session: settings.choices.Folders, is_own_data: bool) -> (Places, settings.choices.Folders) needs { std.sys.Fs, sys.files.Native, Drives, sys.process.Native } fails { NotBegun } {
+    let config = folders.config() catch { sys.process.NoFolder { why } => fail NotBegun { why } }
+    // The pictures of themes and what the driver keeps lie with what may be deleted.
+    let data = folders.cache() catch { sys.process.NoFolder { why } => fail NotBegun { why } }
+    let lasting = folders.data() catch { sys.process.NoFolder { why } => fail NotBegun { why } }
+    let content_cache = content.settings.config.content_cache_dir(folders) catch { failure => fail NotBegun { why: failure.why.clone() } }
+    let shared = record.settings.FolderStore.of(folders) catch { sys.process.NoFolder { why } => fail NotBegun { why } }
+    let roots: Vec<str> = [data.clone(), lasting.clone(), config.clone()]
+    for item in session.named() {
+        if item.1 is .Some(folder) && own_data_in(roots, folder.text) is .Some(why) { fail NotBegun { why } }
+    }
+    let documents = settings.files.Documents.under(config)
+    let saved = saved_folders(documents, shared)
+    let aside = settings.choices.Folders { game: if_holding(roots, saved.game), user: if_holding(roots, saved.user), recordings: if_holding(roots, saved.recordings) }
+    sweep_if_safe(config, aside)
+    if data != config { sweep_if_safe(data, aside) }
+    if lasting != config && lasting != data { sweep_if_safe(lasting, aside) }
+    let recorder = shared.recorder.clone()
+    (Places { config, lasting, data, content_cache, documents, roots, is_own_data, recorder, shared }, aside)
+}
+/// Sweeps stale staging files only after confirming the root does not sit inside any protected folder.
+priv fn sweep_if_safe(folder: str, aside: settings.choices.Folders) needs { std.sys.Fs, sys.files.Native, Drives, sys.process.Native } {
+    for item in aside.named() {
+        if item.1 is .Some(held) && own_data_in([folder.clone()], held.text).is_some() { return }
+    }
+    sweep_left_behind(folder)
+}
+/// Clears staging files that an ended process left behind in an app folder.
+priv fn sweep_left_behind(folder: str) needs { std.sys.Fs, sys.process.Native } {
+    let entries = match move (try std.sys.Fs.list(folder)) { .Ok(own) => own, .Err(_) => return }
+    for entry in entries {
+        let .Some(pid) = stale_stage_pid(entry.name) else { continue }
+        let path = game.text.join_path(folder, entry.name)
+        if !((try std.sys.Fs.stat(path)) is .Ok(about) && about.kind is .File) { continue }
+        if sys.process.ended(pid) { let _ = try std.sys.Fs.remove(path) }
+    }
+}
+/// The process id of a canonical staging file name our own programs write (`.tmp.<pid>.<n>` or `<own-doc>.<pid>.<n>.tmp`), or none for any other file.
+fn stale_stage_pid(name: str) -> Option<u32> {
+    if name.starts_with(".tmp.") {
+        let parts = "${name[5..]}".split(".")
+        if parts.len() != 2 { return .None }
+        let pid = (try std.num.parse_u32(parts[0])).ok()?
+        let seq = (try std.num.parse_u64(parts[1])).ok()?
+        return if pid > 0 && name == ".tmp.$pid.$seq" { .Some(pid) } else { .None }
+    }
+    if name.ends_with(".tmp") && name.len() > 4 {
+        let parts = "${name[..name.len() - 4]}".split(".")
+        if parts.len() < 3 { return .None }
+        let last = parts.len() - 1
+        let pid = (try std.num.parse_u32(parts[last - 1])).ok()?
+        let seq = (try std.num.parse_u64(parts[last])).ok()?
+        let suffix = ".$pid.$seq.tmp"
+        if pid == 0 || !name.ends_with(suffix) || name.len() <= suffix.len() { return .None }
+        let doc = "${name[..name.len() - suffix.len()]}"
+        return if is_own_staged_document(doc) { .Some(pid) } else { .None }
+    }
+    .None
+}
+/// Whether `doc` is an exact app-folder file name that our own `sys.places.stage_path` writes.
+priv fn is_own_staged_document(doc: str) -> bool {
+    if doc == "settings.json" || doc == "pages.json" || doc == "campaign-notes.json" || doc == "naval-simulator.json" || doc == "folders.json" || doc == "recorder.json" || doc == "probe" { return true }
+    if !doc.ends_with(".json") || doc.len() <= 5 { return false }
+    let parts = "${doc[..doc.len() - 5]}".split(".")
+    if parts.len() != 2 { return false }
+    if !(parts[0] == "settings" || parts[0] == "pages" || parts[0] == "campaign-notes" || parts[0] == "naval-simulator") { return false }
+    let tag = parts[1].split("-")
+    tag.len() == 2 && (tag[0] == "damaged" || tag[0] == "previous") && is_eight_lower_hex(tag[1])
+}
+priv fn is_eight_lower_hex(text: str) -> bool {
+    if text.len() != 8 { return false }
+    for i in 0..8 {
+        let b = text.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+/// The folders as they lie on the disk. What can't be read is none: the app says so itself when it reads them.
+priv fn saved_folders(documents: settings.files.Documents, shared: record.settings.FolderStore) -> settings.choices.Folders needs { std.sys.Fs, sys.files.Native } {
+    let folders = match (try shared.peek()) { .Ok(held) => settings.files.shared_folders(held), .Err(_) => settings.choices.Folders.none() }
+    let saved = settings.files.load<settings.choices.Settings>(documents.settings)
+    if saved.document() is .Some(own) { folders.game = own.folders.game.clone() }
+    folders
+}
+/// Why the app's own data lies in a folder, if it does. One over a network is judged by its name alone.
+priv fn own_data_in(roots: [str], folder: str) -> Option<str> needs { std.sys.Fs, sys.files.Native, Drives } { if is_over_network(folder) { named_over(roots, folder) } else { holds_own_data(roots, folder) } }
+priv fn if_holding(roots: [str], folder: Option<settings.paths.Path>) -> Option<settings.paths.Path> needs { std.sys.Fs, sys.files.Native, Drives } {
+    let .Some(own) = folder else { return .None }
+    if own_data_in(roots, own.text) is .Some(_) { .Some(own.clone()) } else { .None }
+}
+
+/// What may never be written over now: the recordings that are open, the folders of the game, of Paradox and of the recordings, those that are being asked about, and the app's own.
+/// Made anew when `App.changes` is another; some small copies. The tasks that write get it with their job, so that they judge by what was open when the user asked.
+pub fn Places.protection(places: Places, state: settings.app.App) -> dash.files.Protection {
+    let open: Vec<str> = []
+    for role in state.campaigns().roles() { if state.campaigns().slot(role) is .Some(slot) && slot.open_now() is .Some(own) { open.push(own.recording.path.text.clone()) } }
+    dash.files.Protection.of(open, state.folders_in_use(), state.session()).asking(state.asked_folders(), state.session(), places.roots)
+}
+
+/// The folder in which the graphics driver keeps its shaders: `driver-shaders` below `data`, or below the folder that BATTLEPLAN_TEST_SHADER_CACHE names. For
+/// `app.start.keep_driver_shaders`, in a hidden session too.
+pub fn Places.driver_shaders(places: Places) -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("BATTLEPLAN_TEST_SHADER_CACHE") ?? ""
+    game.text.join_path(if sys.process.is_absolute(sys.process.Layout.current(), given) { given } else { places.data.clone() }, "driver-shaders")
+}

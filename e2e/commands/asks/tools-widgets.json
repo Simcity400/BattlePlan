@@ -1,0 +1,27 @@
+{
+ "about": "The widget manifest names exactly one saved dark Scoreboard image, with the size and hour requested by the caller.",
+ "from": [],
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "drawn": true,
+ "steps": [
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_widgets", "method": "tools/call", "params": {"name": "dev_widgets", "arguments": {"recording": "$(campaign)", "widget": ["overview/1"], "hour": 10, "out": "$(run)/widgets", "state": ["default"], "scheme": ["dark"], "parallel": 1, "size": "960x600"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_widgets' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev widgets'",
+   "dest = run + '/widgets'",
+   "same_path(told.result.out, dest) and same_path(told.result.manifest, dest + '/manifest.json')",
+   "manifest = read_json(dest + '/manifest.json')",
+   "len(manifest.widgets) == 1 and told.result.files == 1",
+   "board = one(manifest.widgets, page='overview', placement=1)",
+   "board.kind == 'scoreboard' and len(board.files) == 1",
+   "item = one(board.files, file='default-dark.png')",
+   "item.pictured and item.hour.hour == 10 and item.scheme == 'dark'",
+   "path = dest + '/' + board.folder + '/' + item.file",
+   "size_of(path) == item.size and min(item.size) > 0",
+   "'Scoreboard' in text(dest + '/index.md')"]},
+  {"close": "mcp"}
+ ]
+}

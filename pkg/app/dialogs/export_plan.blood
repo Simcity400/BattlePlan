@@ -1,0 +1,178 @@
+/// What fits into a file of a given size: the estimate that the export dialog shows and that the export then keeps to. The sums about bits and pixels belong to the film (`app.film`);
+/// here they get their words, and what the user can do when it does not fit.
+///
+/// Each of these is some sums over at most six sizes, about 1 us, and a text where it answers one. Ask when the job, its length or the need is another one, not in a frame.
+namespace app.dialogs
+
+const TOO_LONG: str = "Too Long"
+const ESTIMATING: str = "Estimating"
+
+/// How many bits a pixel of one frame needs to look good, as a video, as a WebP and as a GIF: the film measures it on samples (`app.film.need`), only for what the output is.
+@derive(Copy, Eq)
+pub struct Need { pub h264: Option<f64> = .None, pub webp: Option<f64> = .None, pub gif: Option<f64> = .None }
+/// The one for this output; nothing for a picture and for what was not measured.
+pub fn Need.of(need: Need, output: settings.export.Output) -> Option<f64> {
+    match output {
+        .Picture => .None
+        .Video => need.h264
+        .Loop(format) => if format is .Webp { need.webp } else { need.gif }
+    }
+}
+
+/// How long a film gets, out of its schedule: what the dialog has to know of it. `frames` and `seconds`: of the file, with the way back of a loop that has one. `gaps` and
+/// `missing_hours`: what was not recorded of the hours. `even_speed`: the nearest speed in game hours a second at which all steps are equal, unless they are already. `stretches`: the
+/// recorded hours that are played, for `speed_for`.
+@derive(Eq)
+pub struct FilmLength { pub frames: u64, pub seconds: f64, pub gaps: u64 = 0, pub missing_hours: u64 = 0, pub even_speed: Option<f64> = .None, pub stretches: Vec<game.time.Extent> = [] }
+/// How many frames a loop has that is made of so many: with the way back almost twice as many.
+pub fn loop_frames(sources: u64, seam: settings.export.Seam) -> u64 { if seam is .PingPong { std.num.max(sources.saturating_sub(1).saturating_mul(2), sources) } else { sources } }
+/// The speed at which the export gets this long, in game hours a second; nothing when no speed does that. Tries at most some sixty speeds: 20 us.
+///
+///     speed_for(90.0, job.config, length)     // the user typed 1:30
+pub fn speed_for(seconds: f64, config: settings.export.ExportConfig, length: FilmLength) -> Option<f64> {
+    let is_loop = config.output is .Loop(_)
+    let fps = if is_loop { config.loop_fps } else { config.fps.per_second() }
+    let goes_back = is_loop && config.seam is .PingPong
+    let frames = seconds * fps.to_f64()
+    if !frames.is_finite() || frames <= 0.0 || frames >= std.u64.MAX.to_f64() { return .None }
+    let forward = if goes_back { (frames / 2.0).round().to_u64() + 1 } else { frames.round().to_u64() }
+    let speed = app.film.speed_for_frames(app.film.SpeedAsk {
+        hours: game.time.Extent { first: config.from, last: config.to }, stretches: length.stretches.clone(), gaps: length.gaps, frames: forward, fps,
+        skips_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds,
+    })?
+    .Some(if goes_back { speed / 2.0 } else { speed })
+}
+
+/// The sizes that a loop may have, the largest first.
+fn loop_sizes(config: settings.export.ExportConfig) -> Vec<[u32; 2]> {
+    let sizes = config.shape.loop_sizes()
+    if !config.auto_size || sizes.is_empty() { return [[config.width, config.height]] }
+    sizes.reverse()
+    sizes
+}
+/// How the samples for `Need` are drawn: in this size and at this rate, whatever the user chose.
+pub fn probe_size(config: settings.export.ExportConfig) -> [u32; 2] {
+    if config.output is .Loop(_) { return loop_sizes(config)[0] }
+    let own = [config.width, config.height]
+    if app.film.size_of(config.shape, own, app.film.PROBE_SHORT) is .Some(size) { return size }
+    app.film.size_of(config.shape, own, std.num.min(config.width, config.height)) ?? own
+}
+pub fn probe_fps(config: settings.export.ExportConfig) -> u32 { if config.output is .Loop(_) { config.loop_fps } else { app.film.PROBE_FPS } }
+/// The bits a second that the sound takes, 0 without sound.
+pub fn audio_bps(config: settings.export.ExportConfig) -> f64 { if config.audio { app.film.AUDIO_BITRATE.to_f64() } else { 0.0 } }
+
+/// How good a film looks with the bits that it gets. The film's sums answer it as well.
+@derive(Copy, Eq)
+pub enum Level { Good, Fair, Low }
+pub fn Level.label(level: Level) -> str {
+    match level {
+        .Good => "Good"
+        .Fair => "Fair"
+        .Low => "Low"
+    }
+}
+
+/// How a loop is packed so that it fits. `colours`: of a GIF. `frame_bytes`: at most for each frame of a WebP.
+@derive(Copy, Eq)
+pub struct Packing { pub format: settings.export.LoopFormat, pub colours: Option<u32> = .None, pub dithers: bool = false, pub frame_bytes: Option<f64> = .None, pub smallest: [u32; 2] }
+/// The best that fits into the limit, in megabytes. `fps` and `video_bps` are those of a video, and what its encoder is told; a loop has `packing` in their place and keeps its own rate.
+/// `bytes`: how large the file gets. `is_too_long`: it does not fit, however small.
+@derive(Copy, Eq)
+pub struct Estimate {
+    pub size: [u32; 2]
+    pub bytes: f64
+    pub level: Level
+    pub is_too_long: bool
+    pub limit: f64
+    pub fps: u32
+    pub video_bps: f64 = 0.0
+    pub audio_bps: f64 = 0.0
+    pub packing: Option<Packing> = .None
+}
+/// Nothing without a limit, for a picture, and when the output's need was not measured. `seconds` and `frames` are those of `FilmLength`.
+///
+///     let fits = estimate(job.config, length.seconds, length.frames, need) ?? return
+///     if fits.is_too_long { stop(fits.too_long_reason()) }
+///     fits.label()                                                   // `19.4 MB · 1080p30 · Good`
+pub fn estimate(config: settings.export.ExportConfig, seconds: f64, frames: u64, need: Need) -> Option<Estimate> {
+    let limit = config.size_limit?
+    let wanted = need.of(config.output)?
+    match config.output {
+        .Picture => .None
+        .Video => {
+            let sound = audio_bps(config)
+            let size: Option<u32> = if config.auto_size { .None } else { .Some(std.num.min(config.width, config.height)) }
+            let fps: Option<u32> = if config.auto_fps { .None } else { .Some(config.fps.per_second()) }
+            let plan = app.film.video_plan(app.film.VideoAsk { limit, seconds, audio_bps: sound, quality: config.quality, shape: config.shape, view: [config.width, config.height], size, fps, need: wanted })?
+            .Some(Estimate { size: plan.size, bytes: plan.bytes, level: plan.level, is_too_long: plan.is_too_long, limit, fps: plan.fps, video_bps: plan.video_bps, audio_bps: sound })
+        }
+        .Loop(format) => {
+            let sizes = loop_sizes(config)
+            let smallest = sizes[sizes.len() - 1]
+            let counted = std.num.min(frames, std.u32.MAX.to_u64()).to_u32()
+            let plan = app.film.loop_plan(app.film.LoopAsk { limit, frames: counted, format, quality: config.quality, sizes, need: wanted })?
+            let packing = Packing { format, colours: plan.colours, dithers: plan.dithers, frame_bytes: plan.frame_bytes, smallest }
+            .Some(Estimate { size: plan.size, bytes: plan.bytes, level: plan.level, is_too_long: plan.is_too_long, limit, fps: config.loop_fps, packing: .Some(packing) })
+        }
+    }
+}
+
+/// `1920 × 1080`.
+fn size_text(size: [u32; 2]) -> str { "${size[0]} × ${size[1]}" }
+/// Minutes and the seconds that are full. `settings.export.clock` rounds them, but what fits into a file must not be said longer than it is.
+fn full_clock(seconds: f64) -> str {
+    let whole = seconds.max(0.0).floor().to_u64()
+    let rest = whole % 60
+    if rest < 10 { "${whole / 60}:0$rest" } else { "${whole / 60}:$rest" }
+}
+priv fn mbps(bps: f64) -> str { "${game.text.fixed(bps / 1_000_000.0, 2)} Mbps" }
+
+/// In one line, and with everything that is known, for its tip: `1920 × 1080 · 30 fps · Video 4.12 Mbps`.
+pub fn Estimate.label(fits: Estimate) -> str {
+    if fits.is_too_long { return TOO_LONG }
+    let step = if fits.packing.is_some() { size_text(fits.size) } else { "${std.num.min(fits.size[0], fits.size[1])}p${fits.fps}" }
+    let megabytes = (fits.bytes / app.film.MB * 10.0).round() / 10.0
+    "${settings.export.megabytes_label(megabytes)} · $step · ${fits.level.label()}"
+}
+pub fn Estimate.hover(fits: Estimate) -> str {
+    if fits.is_too_long { return fits.too_long_reason() }
+    if fits.packing.is_some() { return fits.label() }
+    let sound = if fits.audio_bps > 0.0 { " · Audio ${mbps(fits.audio_bps)}" } else { "" }
+    "${size_text(fits.size)} · ${fits.fps} fps · Video ${mbps(fits.video_bps)}$sound"
+}
+/// Why it can't be made: `20 MB holds at most 12:40 of this export`.
+pub fn Estimate.too_long_reason(fits: Estimate) -> str {
+    let limit = settings.export.megabytes_label(fits.limit)
+    if fits.packing is .Some(packing) { return "This loop is over $limit as a ${packing.format.label()} at ${size_text(packing.smallest)}" }
+    "$limit holds at most ${full_clock(app.film.at_most_seconds(fits.limit, fits.audio_bps))} of this export"
+}
+/// Whether something can be offered to make it look better: a shorter film, or a faster one.
+fn Estimate.wants_help(fits: Estimate) -> bool { fits.is_too_long || !(fits.level is .Good) }
+/// How long it may play and still look good.
+priv fn Estimate.playing_seconds(fits: Estimate, config: settings.export.ExportConfig, need: Need) -> Option<f64> {
+    let limit = config.size_limit?
+    let wanted = need.of(config.output)?
+    let seconds = app.film.good_seconds(limit, wanted, fits.size, fits.fps, fits.audio_bps)
+    if !(config.output is .Loop(_)) { return .Some(seconds) }
+    // A loop shows its last frame no time of its own: so many steps lie between its frames.
+    let fps = config.loop_fps.to_f64()
+    let frames = (seconds * fps).floor().to_u64()
+    let steps = if config.seam is .PingPong { frames / 2 * 2 } else { frames.saturating_sub(1) }
+    if steps > 0 { .Some(steps.to_f64() / fps) } else { .None }
+}
+/// The same export ending sooner, and the speed in game hours a second, with which it looks good. Nothing when that changes nothing.
+pub fn Estimate.shortened(fits: Estimate, config: settings.export.ExportConfig, need: Need) -> Option<settings.export.ExportConfig> {
+    let to = app.film.shortened_to(config.from, fits.playing_seconds(config, need)?, config.hours_per_second)
+    if to > config.from && to < config.to { .Some(settings.export.ExportConfig { to, speed_kept: true, ..config }) } else { .None }
+}
+pub fn Estimate.faster(fits: Estimate, config: settings.export.ExportConfig, need: Need) -> Option<f64> {
+    let speed = app.film.faster(config.from, config.to, fits.playing_seconds(config, need)?)
+    if speed > config.hours_per_second { .Some(speed) } else { .None }
+}
+/// What the two buttons for that say in their tips.
+fn shorten_tip(shortened: settings.export.ExportConfig) -> str { "To ${value.date.format_date_time(shortened.to)} · ${full_clock(shortened.seconds())} · ${Level.Good.label()}" }
+fn faster_tip(speed: f64, seconds: f64) -> str {
+    let out = ""
+    game.text.push_display(mut out, speed)
+    "$out Game Hours Per Second · ${full_clock(seconds)} · ${Level.Good.label()}"
+}

@@ -1,0 +1,7 @@
+namespace game.text
+
+test "UTF-16 there and back" {
+    assert utf16("aé\u{1f600}") == [0x61, 0xe9, 0xd83d, 0xde00]
+    assert from_utf16(utf16("aé\u{1f600}\u{ffff}\u{10ffff}")) == "aé\u{1f600}\u{ffff}\u{10ffff}"
+    assert from_utf16([0x61, 0xd83d, 0x62, 0xde00, 0xd83d]) == "a\u{fffd}b\u{fffd}\u{fffd}"
+}

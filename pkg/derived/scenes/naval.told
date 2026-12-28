@@ -1,0 +1,51 @@
+60759371 DockyardRepairRates unavailable:the recorder stopped working this out: uncatalogued absent row field
+60759371 NavalBattles complete
+  + 32 first_hour=60759371 peak_ships=2 peak_hour=60759371 attacker_sunk=0 defender_sunk=0 attacker_convoys_sunk=0 defender_convoys_sunk=0
+60759371 NavalResultObservations complete
+60759371 NavalLossTotals complete
+  + ffffffffffffffff0000 total=? unknown=? counted_from=60759371 known=1 lost_from=-
+  + ffffffffffffffff0001 total=? unknown=? counted_from=60759371 known=1 lost_from=-
+60759372 NavalBattles complete
+  ~ 32 peak_ships=3 peak_hour=60759372 defender_sunk=1
+60759372 NavalLossTotals complete
+  + 1000000010101 total=2 unknown=0 counted_from=? known=? lost_from=?
+  + 2000000020001 total=2 unknown=0 counted_from=? known=? lost_from=?
+60759373 NavalBattles complete
+  - 32
+60759373 NavalLossTotals complete
+60759374 NavalLossTotals complete
+60759375 NavalLossTotals complete
+  + 1000000010001 total=2 unknown=0 counted_from=? known=? lost_from=?
+  + 2000000020101 total=2 unknown=0 counted_from=? known=? lost_from=?
+  ~ 1000000010101 total=-2
+  ~ 2000000020001 total=-2
+60759376 NavalBattles complete
+  + 35 first_hour=60759376 peak_ships=0 peak_hour=60759376 attacker_sunk=0 defender_sunk=0 attacker_convoys_sunk=0 defender_convoys_sunk=0
+60759376 NavalLossTotals complete
+60759377 NavalLossTotals complete
+  ~ ffffffffffffffff0001 known=0
+60759378 NavalBattles complete
+  ~ 35 peak_ships=1 peak_hour=60759378 attacker_sunk=1
+60759378 NavalLossTotals complete
+  ~ 1000000010101 total=6
+  ~ 2000000020001 total=6
+  ~ ffffffffffffffff0001 known=1
+60759379 NavalBattles complete
+  ~ 35 first_hour=60759379 peak_hour=60759379
+60759379 NavalLossTotals complete
+60759380 NavalLossTotals complete
+60759380 saved 211 1164be5da8779ef8
+60759381 NavalLossTotals complete
+60759382 NavalLossTotals complete
+60759383 NavalLossTotals complete
+60759384 NavalLossTotals complete
+60759385 NavalLossTotals complete
+60762371 NavalBattles complete
+  ~ 35 first_hour=60762371 peak_hour=60762371 attacker_sunk=0
+60762371 NavalLossTotals complete
+  + 1fffffffe0101 total=2 unknown=0 counted_from=? known=? lost_from=?
+  + 2000000030001 total=2 unknown=0 counted_from=? known=? lost_from=?
+  ~ 2000000020001 total=8
+60762372 NavalBattles complete
+  - 35
+60762372 NavalLossTotals complete

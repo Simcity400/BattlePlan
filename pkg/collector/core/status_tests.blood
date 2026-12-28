@@ -1,0 +1,16 @@
+namespace collector.core
+
+test "before the first capture the status says what is being done, in Rust's fields" {
+    let build = Build { recognised: true, warning: .None, withheld: [WithheldPart { part: "a part", reason: "a reason" }] }
+    let tail = "\"hours\":0,\"build\":{\"recognised\":true,\"warning\":null,\"withheld\":[{\"part\":\"a part\",\"reason\":\"a reason\"}]}}"
+    let early = EarlyStatus { state: "preparing campaign history", session: 7, campaign: .Some("21b7cc84-3028-4f65-8e0d-adf2f37ca1a6"), hours: 0, build }
+    assert std.json.encode(early) == "{\"state\":\"preparing campaign history\",\"session\":7,\"campaign\":\"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6\",$tail"
+    early.campaign = .None
+    early.state = "starting"
+    assert std.json.encode(early) == "{\"state\":\"starting\",\"session\":7,$tail"
+}
+
+test "ticks become nanoseconds, however long the game runs" {
+    assert in_ns(25_000_000, 10_000_000) == 2_500_000_000 && in_ns(7, 0) == 0
+    assert in_ns(10_000_000 * 86_400 * 365, 10_000_000) == 31_536_000_000_000_000
+}

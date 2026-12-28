@@ -1,0 +1,112 @@
+/// The worlds that some texts are told from: the state of all countries, provinces and characters at an hour.
+namespace facts.kit
+
+/// The world of an hour that a text waits for. `floor`: see `script.triggers.World.read`. `before`: a world that nobody needs any more, to go on
+/// from, so that only what changed between the hours is read. `tables`: those that the text looks at, as far as that is known; it waits once more if
+/// there are others. `goes_on`: whether there is a `before`.
+pub struct WorldWanted { pub at: record.file.RunHour, pub floor: i32, pub tables: script.triggers.TableSet, pub before: Option<script.triggers.World>, pub goes_on: bool = false }
+fn WorldWanted.read(move wanted: WorldWanted, on: record.file.Recording, kept: record.hour.Kept) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
+    let WorldWanted { at, floor, tables, before } = move wanted
+    script.triggers.World.after(move before ?? script.triggers.World.nothing(at.hour), on, kept, at, floor, tables)
+}
+/// Some of the worlds that are waited for, by run and hour, and how many hours are waited for in all, these among them.
+pub struct WorldsWanted { pub worlds: Vec<WorldWanted>, pub waiting: u64 }
+pub fn WorldsWanted.nothing() -> WorldsWanted { WorldsWanted { worlds: [], waiting: 0 } }
+pub struct WorldRead { pub at: record.file.RunHour, pub world: script.triggers.World }
+
+/// Reads worlds for as long as texts wait for any, some side by side. A log whose thousands of rows are looked through waits for the world of nearly
+/// as many hours. Out of the file each of them unpacks a section of every column that it reads; so where more sections would be unpacked than the
+/// columns have at all, what answers for the hours at hand is held in memory until the next ones are read. Hours are waited for in their order, so each section is unpacked once, and no more is
+/// held than what a world for each thread needs.
+pub struct WorldReader { held: record.hour.Kept, tables: script.triggers.TableSet, runs: Vec<u32>, is_worth: bool = false }
+pub fn WorldReader.new() -> WorldReader { WorldReader { held: record.hour.Kept.nothing(), tables: script.triggers.TableSet {}, runs: [] } }
+/// `kept`: columns that the caller holds already.
+pub fn WorldReader.read(mut reader: WorldReader, on: record.file.Recording, kept: record.hour.Kept, move wanted: WorldsWanted) -> Vec<WorldRead> needs { record.file.Reading, std.tasks.Tasks } {
+    let tables = script.triggers.TableSet {}
+    let runs: Vec<u32> = []
+    for at in 0..wanted.worlds.len() {
+        tables = tables.and(wanted.worlds[at].tables)
+        let run = wanted.worlds[at].at.run
+        if !runs.contains(run) { runs.push(run) }
+    }
+    let has_all = (wanted.waiting > wanted.worlds.len() || reader.is_worth) && reader.is_worth_holding(on, wanted.waiting, tables, runs)
+    if has_all {
+        let hours: Vec<record.hour.RunSpan> = []
+        for at in 0..wanted.worlds.len() { hours.push(record.hour.RunSpan { run: wanted.worlds[at].at.run, first: wanted.worlds[at].at.hour, last: wanted.worlds[at].at.hour }) }
+        let columns = script.triggers.columns_of(reader.tables)
+        reader.held.hold(on, columns, hours)
+    }
+    let jobs: Vec<WorldJob> = []
+    let WorldsWanted { worlds, .. } = move wanted
+    for own in move worlds { jobs.push(WorldJob { at: own.at, wanted: .Some(move own), world: .None }) }
+    if has_all { read_side_by_side(on, reader.held, mut jobs) } else { read_side_by_side(on, kept, mut jobs) }
+    let read: Vec<WorldRead> = []
+    for job in move jobs {
+        let WorldJob { at, world, .. } = move job
+        if move world is .Some(own) { read.push(WorldRead { at, world: move own }) }
+    }
+    read
+}
+priv struct WorldJob { at: record.file.RunHour, wanted: Option<WorldWanted>, world: Option<script.triggers.World> }
+priv fn read_side_by_side(on: record.file.Recording, kept: record.hour.Kept, mut jobs: Vec<WorldJob>) needs { record.file.Reading, std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut jobs, 1) { _, mut own => if std.mem.replace(mut own[0].wanted, .None) is .Some(one) { own[0].world = .Some(one.read(on, kept)) } }
+}
+priv fn WorldReader.has(reader: WorldReader, tables: script.triggers.TableSet, runs: [u32]) -> bool { tables.without(reader.tables).is_empty() && std.slice.all(runs, { run => reader.runs.contains(run) }) }
+/// Whether to hold the columns of these tables is less work than reading them for each of the hours that are waited for. Notes them if so.
+priv fn WorldReader.is_worth_holding(mut reader: WorldReader, on: record.file.Recording, waiting: u64, tables: script.triggers.TableSet, runs: [u32]) -> bool {
+    if reader.is_worth && reader.has(tables, runs) { return true }
+    let of_runs = reader.runs.clone()
+    for run in runs { if !of_runs.contains(run) { of_runs.push(run) } }
+    let all = reader.tables.and(tables)
+    let columns = script.triggers.columns_of(all)
+    let sections: Vec<record.file.Extent> = []
+    for run in of_runs {
+        let .Some(own) = on.run(run) else { continue }
+        for column in columns { if own.directory.table(column.table) is .Some(table) && table.column(column.field) is .Some(directory) { on.container.sections_of(directory, mut sections) } }
+    }
+    if waiting * columns.len() < sections.len() && !reader.is_worth { return false }
+    reader.tables = all
+    reader.runs = of_runs
+    reader.is_worth = true
+    true
+}
+
+/// A world on its way through `Content`, without its type. Whatever names a service has every type to look through that its operations name, and
+/// a world holds the rows of a hundred tables: over a thousand functions name `Content`, and two move a world. It stays on the thread that packed it.
+pub linear struct CarriedWorld { priv key: u64 }
+pub fn CarriedWorld.of(move world: script.triggers.World) -> CarriedWorld { CarriedWorld { key: std.hot.box_new<script.triggers.World>(move world) } }
+pub fn CarriedWorld.world(move carried: CarriedWorld) -> script.triggers.World {
+    let CarriedWorld { key } = move carried
+    std.hot.box_into_inner<script.triggers.World>(key)
+}
+pub fn CarriedWorld.drop(move carried: CarriedWorld) {
+    let CarriedWorld { key } = move carried
+    std.hot.box_drop<script.triggers.World>(key)
+}
+
+/// Keep the whole request behind one handle while it crosses the service. Unpack it on the same thread before the reader shares the work.
+pub linear struct CarriedWants { priv key: u64 }
+pub fn WorldsWanted.carry(move wanted: WorldsWanted) -> Option<CarriedWants> {
+    if wanted.worlds.is_empty() { return .None }
+    .Some(CarriedWants { key: std.hot.box_new<WorldsWanted>(move wanted) })
+}
+fn CarriedWants.unpack(move carried: CarriedWants) -> WorldsWanted {
+    let CarriedWants { key } = move carried
+    std.hot.box_into_inner<WorldsWanted>(key)
+}
+
+/// Reads the worlds that texts wait for since they were asked for. True: some can be told now, so ask for the names again. Whoever answers for the
+/// content can't read them itself, because many threads read a world.
+pub fn bring_worlds(on: record.file.Recording, kept: record.hour.Kept) -> bool needs { Content, record.file.Reading, std.tasks.Tasks } {
+    let (reader, has_told) = (WorldReader.new(), false)
+    loop {
+        let wanted = match move Content.worlds_wanted(std.tasks.Tasks.width()) {
+            .Some(carried) => carried.unpack()
+            .None => return has_told
+        }
+        for own in move reader.read(on, kept, move wanted) {
+            let at = own.at
+            if Content.take_world(at, CarriedWorld.of(move own.world)) { has_told = true }
+        }
+    }
+}

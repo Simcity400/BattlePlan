@@ -1,0 +1,253 @@
+/// What the lines of trade routes under the pointer carry: how much, for whom, with how many convoys (Rust: `province_tooltips::trade_routes`).
+namespace map.cards
+
+/// The columns that the text looks at, besides those of `region_dominance`.
+const ROUTE_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .TradeRoutes, columns: "*" }, record.derive.Reads { table: .ConvoyClients, columns: "*" }, record.derive.Reads { table: .ResourceExchanges, columns: "*" }
+    record.derive.Reads { table: .ResourceOrigins, columns: "*" }, record.derive.Reads { table: .StrategicRegionWeights, columns: "*" }, record.derive.Reads { table: .Provinces, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }
+]
+
+priv const HEADERS: [str; 4] = ["TRADE_ROUTE_CONVOY_PRODUCTION_HEADER", "TRADE_ROUTE_CONVOY_SUPPLIES_HEADER", "TRADE_ROUTE_CONVOY_EXPORT_HEADER", "TRADE_ROUTE_CONVOY_IMPORT_HEADER"]
+/// The category of a client that is a contract of the market, and the kind of a route over the sea.
+priv const MARKET_CLIENT: u8 = 6
+priv const BY_SEA: u8 = 2
+priv const SUPPLIES_UNRECORDED: str = "trade route: a supply transfer is withheld: its supplies, acquired convoys and supply-node entries are not recorded"
+priv const LEASE_EFFICIENCY_UNRECORDED: str = "trade route: a lend-lease route's efficiency line is withheld: its efficiency factors are not recorded"
+priv const MARKET_EFFICIENCY_UNRECORDED: str = "trade route: a market route's efficiency line is withheld: its contracts' efficiency factors are not recorded"
+priv const MARKET_REASON_UNRECORDED: str = "trade route: a market route's convoy explanation is withheld: whether its convoys are sunk reads its contracts' efficiency factors, which are not recorded"
+
+/// The text of all lines. `told` is false where nothing was put on the card, neither a text nor the place of a refused one.
+struct RouteText { text: str, told: bool, refused: Vec<str> }
+
+/// The seas are read once for all lines.
+priv struct RouteTeller { desk: Desk, seas: Result<record.derive.naval.NavalWorld, str>, withheld: Vec<str> }
+
+/// The lines in the order of their kinds, each text once, under the header of its kind.
+fn Desk.route_text(desk: Desk, lines: [map.units.TradeLine]) -> RouteText {
+    let teller = RouteTeller { desk, seas: (try record.derive.naval.NavalWorld.read(desk.frame(), desk.links())).map_err({ move refusal => refusal.why }), withheld: [] }
+    let order: Vec<map.units.TradeLine> = lines.to_vec()
+    order.sort_by_key { line => line.trade }
+    let out = RouteText { text: "", told: false, refused: [] }
+    let appended = false
+    let last: Option<map.units.Trade> = .None
+    for line in order {
+        let described = try teller.describe(line)
+        let withheld = std.mem.replace(mut teller.withheld, [])
+        for why in move withheld { out.refused.push(why) }
+        if described is .Err(refusal) {
+            out.told = true
+            out.refused.push(if refusal.why.starts_with("trade route:") { refusal.why.clone() } else { "trade route: ${refusal.why}" })
+            continue
+        }
+        let .Ok(own) = described else { continue }
+        let text = own.clone()
+        if last != .Some(line.trade) {
+            let place = std.arena.Ordinal.index(line.trade)
+            if place < HEADERS.len() {
+                let header = try desk.say(HEADERS[place], [])
+                match header {
+                    .Ok(words) => text = "${if out.text.is_empty() { "" } else { "\n" }}$words$text"
+                    .Err(refusal) => out.refused.push("trade route: ${refusal.why}")
+                }
+            }
+            last = .Some(line.trade)
+        }
+        if out.text.contains(text) { continue }
+        out.text = "${out.text}${if appended { "\n" } else { "" }}$text"
+        appended = true
+        out.told = true
+    }
+    out
+}
+/// Puts the routes above the card of a region, and otherwise in its place.
+fn under_routes(routes: RouteText, of_region: bool, move below: map.base.Tooltip) -> map.base.Tooltip {
+    let out = below
+    if of_region { out.title = "${routes.text}${out.title}" } else if routes.told { out = map.base.Tooltip { title: routes.text.clone(), ..map.base.Tooltip.default() } }
+    for why in routes.refused { add_refusals(mut out, why, 1) }
+    out
+}
+
+priv fn RouteTeller.slot(teller: RouteTeller, raw: u32) -> u32 fails { content.Refused } {
+    teller.desk.whole(.CountryLinks)?
+    present(teller.desk.links().slot(raw), "CountryLinks lacks $raw")?
+}
+priv fn RouteTeller.country(teller: RouteTeller, raw: u32) -> str fails { content.Refused } { teller.desk.country_name(teller.slot(raw)?)? }
+priv fn RouteTeller.state(teller: RouteTeller, id: u32) -> str fails { content.Refused } { teller.desk.state_name(teller.desk.row<record.tables.domains.world.StateRow>(id.to_u64(), "state row absent")?, "state content name absent")? }
+priv fn RouteTeller.port_state(teller: RouteTeller, province: u32) -> u32 fails { content.Refused } { teller.desk.row<record.tables.domains.world.ProvinceRow>(province.to_u64(), "its port province $province is absent from Provinces")?.state }
+priv fn RouteTeller.resource(teller: RouteTeller, id: u32) -> str fails { content.Refused } {
+    let known = lent(teller.desk.cards.resources)?.resources.view_of()
+    if id == 0 || id.to_u64() > known.len() { fail refused("recorded resource $id has no declaration in the content's resource files") }
+    teller.desk.say("PRODUCTION_MATERIALS_${content.texts.localisation.crt_case_text(known[id.to_u64() - 1].token, true, false)}", [])?
+}
+priv fn RouteTeller.route(teller: RouteTeller, key: map.units.RouteKey) -> Option<record.tables.domains.economy.TradeRouteRow> fails { content.Refused } { told(try teller.desk.frame().find<record.tables.domains.economy.TradeRouteRow>(key.key()))? }
+priv fn client_route(client: record.tables.domains.economy.ConvoyClientRow) -> map.units.RouteKey { map.units.RouteKey { country: client.route_country, class: client.route_class, other: client.route_other } }
+
+fn efficiency_text(value: i64) -> str { "\u{11}${if value < ONE { "R" } else { "Y" }}${game.values.fixed5.fixed5_percent(value, 0, true)}\u{11}!" }
+priv fn RouteTeller.efficiency(teller: RouteTeller, value: i64) -> str fails { content.Refused } { teller.desk.say("ROUTE_EFFICIENCY", [("EFF", .Text(efficiency_text(value)))])? }
+
+/// Whether fewer convoys are needed than without the rule of the seas.
+priv fn is_reduced(required: i32, base: record.rows.Recorded<i32>) -> bool { required > 0 && !(base is .Value(own) && own == required) }
+/// By how much the seas that the country rules lower the number of convoys.
+priv fn RouteTeller.reduction(teller: RouteTeller, required: i32, base: record.rows.Recorded<i32>, country: u32, route: Option<record.tables.domains.economy.TradeRouteRow>) -> i64 fails { content.Refused } {
+    if !is_reduced(required, base) { return 0 }
+    if base is .NotRecorded { fail refused("its convoy requirement before the reduction is not recorded") }
+    let .Some(way) = route else { fail refused("its route is absent from TradeRoutes") }
+    if way.kind != BY_SEA { return 0 }
+    let factor = lent(teller.desk.cards.navy.convoy)?.to_owned()
+    if way.path.is_empty() { fail refused("its naval route lists no sea region") }
+    let (total, ruled_) = (0i64, 0i64)
+    for area in way.path {
+        let weight = teller.desk.row<record.tables.domains.economy.StrategicRegionWeightRow>(area.to_u64(), "strategic region $area has no recorded route weight")?.weight.to_i64().wrapping_mul(ONE)
+        total = total.wrapping_add(weight)
+        if region_dominance(teller.desk.rows, lent(teller.seas)?, teller.slot(country)?, area)?.control == 1 { ruled_ = ruled_.wrapping_add(weight) }
+    }
+    (if total == 0 { 0 } else { ruled_.wrapping_mul(ONE) / total }).wrapping_mul(factor) / ONE
+}
+/// The line about it, or nothing where nothing is lowered. What cannot be told is noted.
+priv fn RouteTeller.reduction_line(mut teller: RouteTeller, required: i32, base: record.rows.Recorded<i32>, country: u32, route: Option<record.tables.domains.economy.TradeRouteRow>) -> str fails { content.Refused } {
+    if !is_reduced(required, base) { return "" }
+    let answer = try teller.reduction(required, base, country, route)
+    match answer {
+        .Ok(own) => teller.desk.say("CONVOY_DOMINANCE_COST_REDUCTION", [("REDUCTION", .Fixed5(0i64.wrapping_sub(own)))])?
+        .Err(refusal) => {
+            teller.withhold(refusal.why)
+            ""
+        }
+    }
+}
+priv fn RouteTeller.withhold(mut teller: RouteTeller, why: str) { teller.withheld.push("trade route: its naval-dominance cost reduction line is withheld: $why") }
+
+priv fn RouteTeller.describe(mut teller: RouteTeller, line: map.units.TradeLine) -> str fails { content.Refused } {
+    match line.trade {
+        .Production => teller.production(line)?
+        .SupplyTransfer => fail refused(SUPPLIES_UNRECORDED)
+        .Export => teller.exchange(line, true)?
+        .Import => teller.exchange(line, false)?
+        .LendLeaseGiven => teller.lease(line, true)?
+        .LendLeaseReceived => teller.lease(line, false)?
+        .MarketBought => teller.contracts(line, true)?
+        .MarketSold => teller.contracts(line, false)?
+    }
+}
+/// Resources of a state on their way to the capital.
+priv fn RouteTeller.production(mut teller: RouteTeller, line: map.units.TradeLine) -> str fails { content.Refused } {
+    let absent = "its resource origin is absent from ResourceOrigins"
+    let origin = present(told(try teller.desk.frame().find<record.tables.domains.economy.ResourceOriginRow>(record.derive.pair_key(line.route.other, line.route.country)))?, absent)?
+    if origin.list != 0 { fail refused(absent) }
+    let way = present(teller.route(line.route)?, "its route is absent from TradeRoutes")?
+    let start = teller.state(teller.port_state(way.r#from)?)?
+    let end = teller.state(teller.port_state(way.to)?)?
+    let text = teller.desk.say("TRADE_ROUTE_CONVOY_PRODUCTION_TRANSFER", [("FROM", .Text(start)), ("TO", .Text(end)), ("CONVOYS", .Int32(origin.convoys_required))])?
+    let less = teller.reduction_line(origin.convoys_required, origin.convoys_base, origin.country, .Some(way))?
+    "$text$less\n${teller.efficiency(origin.efficiency)?}"
+}
+/// Resources that are traded with another country.
+priv fn RouteTeller.exchange(mut teller: RouteTeller, line: map.units.TradeLine, sells: bool) -> str fails { content.Refused } {
+    let found: Option<record.tables.domains.economy.ResourceExchangeRow> = .None
+    for row in teller.desk.all<record.tables.domains.economy.ResourceExchangeRow>()? { if found is .None && (row.id >> 32).to_u32() == line.client { found = .Some(row.clone()) } }
+    let own = present(found, "its exchange is absent from ResourceExchanges")?
+    let resource = teller.resource(own.resource)?
+    let country = teller.country(if sells { own.importer } else { own.exporter })?
+    let name = if sells { "TO" } else { "FR" }
+    if own.convoys_required < 1 { return teller.desk.say(if sells { "TRADE_ROUTE_CONVOY_EXPORT_LAND" } else { "TRADE_ROUTE_CONVOY_IMPORT_LAND" }, [("RES", .Text(resource)), (name, .Text(country))])? }
+    let text = teller.desk.say(if sells { "TRADE_ROUTE_CONVOY_EXPORT" } else { "TRADE_ROUTE_CONVOY_IMPORT" }, [("RES", .Text(resource)), (name, .Text(country)), ("CONVOYS", .Int32(own.convoys_required))])?
+    let less = ""
+    let answer = try teller.client(line.client)
+    match answer {
+        .Err(refusal) => teller.withhold(refusal.why)
+        .Ok(client) => {
+            let way = teller.route(line.route)?
+            less = teller.reduction_line(client.convoys_required, client.convoys_base, client.owner, way)?
+        }
+    }
+    "$text$less\n${teller.efficiency(own.efficiency_a.wrapping_mul(own.efficiency_b) / ONE)?}"
+}
+priv fn RouteTeller.client(teller: RouteTeller, handle: u32) -> record.tables.domains.economy.ConvoyClientRow fails { content.Refused } { teller.desk.row<record.tables.domains.economy.ConvoyClientRow>(handle.to_u64(), "its convoy client is absent from ConvoyClients")? }
+priv fn client_factors(client: record.tables.domains.economy.ConvoyClientRow) -> Option<(i64, i64)> { if client.efficiency_a is .Value(a) && client.efficiency_b is .Value(b) { .Some((a, b)) } else { .None } }
+priv fn RouteTeller.lease(mut teller: RouteTeller, line: map.units.TradeLine, gives: bool) -> str fails { content.Refused } {
+    let client = teller.client(line.client)?
+    let country = teller.country(if gives { client.other } else { client.owner })?
+    let text = teller.desk.say(if gives { "TRADE_ROUTE_CONVOY_LEND_LEASE_EXPORT" } else { "TRADE_ROUTE_CONVOY_LEND_LEASE_IMPORT" }, [(if gives { "TO" } else { "FR" }, .Text(country)), ("CONVOYS", .Int32(client.convoys_assigned))])?
+    let way = teller.route(client_route(client))?
+    let less = teller.reduction_line(client.convoys_required, client.convoys_base, client.other, way)?
+    if client_factors(client) is .Some((a, b)) { return "$text$less\n${teller.efficiency(a.wrapping_mul(b) / ONE)?}" }
+    teller.withheld.push(LEASE_EFFICIENCY_UNRECORDED.clone())
+    "$text$less"
+}
+
+/// A contract of the market that goes over the route.
+struct Contract { assigned: i32, required: i32, factors: Option<(i64, i64)>, reduction: Result<i64, str> }
+
+priv fn RouteTeller.contracts(mut teller: RouteTeller, line: map.units.TradeLine, bought: bool) -> str fails { content.Refused } {
+    let wanted = present(teller.ends_of(line.route)?, "its route or its endpoint states are absent from TradeRoutes")?
+    let members: Vec<(u32, record.tables.domains.economy.ConvoyClientRow)> = []
+    for client in teller.desk.all<record.tables.domains.economy.ConvoyClientRow>()? {
+        if client.category != MARKET_CLIENT { continue }
+        teller.desk.whole(.CountryLinks)?
+        if teller.desk.links().slot(if bought { client.other } else { client.owner }) != .Some(teller.desk.ours()) { continue }
+        if teller.ends_of(client_route(client))? != .Some(wanted) { continue }
+        members.push((present(if bought { client.other_ordinal } else { client.owner_ordinal }, "a contract's list position is unavailable")?, client.clone()))
+    }
+    members.sort_by { a, b => a.0.cmp(b.0) }
+    if members.is_empty() { fail refused("its contracts are absent from ConvoyClients") }
+    let country = teller.country(if bought { members[0].1.owner } else { members[0].1.other })?
+    let contracts: Vec<Contract> = []
+    for (_, client) in members {
+        let way = teller.route(client_route(client))?
+        let less = (try teller.reduction(client.convoys_required, client.convoys_base, client.other, way)).map_err({ move refusal => refusal.why })
+        contracts.push(Contract { assigned: client.convoys_assigned, required: client.convoys_required, factors: client_factors(client), reduction: less })
+    }
+    // What is missing leaves the teller for that time: the texts are lent by him.
+    let withheld = std.mem.replace(mut teller.withheld, [])
+    let text = try market_text(teller.desk.texts(), bought, country, contracts, mut withheld)
+    teller.withheld = move withheld
+    text?
+}
+/// How a route goes and between which states: contracts with the same go together.
+priv fn RouteTeller.ends_of(teller: RouteTeller, key: map.units.RouteKey) -> Option<(u8, u32, u32)> fails { content.Refused } {
+    let found = teller.route(key)?
+    let .Some(way) = found else { return .None }
+    if way.source_state is .Some(start) && way.destination_state is .Some(end) { .Some((way.kind, start, end)) } else { .None }
+}
+/// The mean of values that were weighed by the convoys of each contract.
+priv fn weighted(sum: i64, required: i32) -> i64 {
+    let total = required.to_i64().wrapping_mul(ONE)
+    if total == 0 || !map.reads.air.is_finite(sum) { NO_QUOTIENT } else { sum.wrapping_mul(ONE) / total }
+}
+fn market_text(texts: content.texts.localisation.Localisation, bought: bool, country: str, contracts: [Contract], mut withheld: Vec<str>) -> str fails { content.Refused } {
+    let side = if bought { "IMPORT" } else { "EXPORT" }
+    let count = contracts.len().to_i32()
+    let (assigned, required) = (0i32, 0i32)
+    for own in contracts {
+        assigned = assigned.wrapping_add(own.assigned)
+        required = required.wrapping_add(own.required)
+    }
+    if required == 0 { return say(texts, "TRADE_ROUTE_INTERNATIONAL_MARKET_${side}_LAND", [("COUNTRY", .Text(country.clone())), ("CONTRACT_COUNT", .Int32(count))])? }
+    let text = say(texts, "TRADE_ROUTE_INTERNATIONAL_MARKET_${side}_SEA", [("COUNTRY", .Text(country.clone())), ("CONTRACT_COUNT", .Int32(count)), ("CONVOYS", .Int32(assigned))])?
+    let (less, efficiency) = (0i64, 0i64)
+    // The first contract that does not know says why.
+    let unknown: Option<str> = .None
+    let (known, late, sunk) = (true, false, false)
+    for own in contracts {
+        let weight = own.required.to_i64().wrapping_mul(ONE)
+        match own.reduction { .Ok(share) => less = less.wrapping_add(share.wrapping_mul(weight) / ONE), .Err(why) => if unknown is .None { unknown = .Some(why.clone()) } }
+        if own.factors is .Some((a, b)) {
+            efficiency = efficiency.wrapping_add(weight.wrapping_mul(a.wrapping_mul(b) / ONE) / ONE)
+            if b < ONE { sunk = true }
+        } else { known = false }
+        if own.assigned < own.required { late = true }
+    }
+    if unknown is .Some(why) { withheld.push("trade route: its naval-dominance cost reduction line is withheld: $why") } else {
+        let average = weighted(less, required)
+        if average > 0 { text = "$text${say(texts, "CONVOY_DOMINANCE_COST_REDUCTION", [("REDUCTION", .Fixed5(0i64.wrapping_sub(average)))])?}" }
+    }
+    text = "$text\n"
+    if known { text = "$text${say(texts, "ROUTE_EFFICIENCY", [("EFF", .Text(efficiency_text(weighted(efficiency, required))))])?}\n" } else { withheld.push(MARKET_EFFICIENCY_UNRECORDED.clone()) }
+    // Why fewer convoys sail than should.
+    if !known { withheld.push(MARKET_REASON_UNRECORDED.clone()) }
+    if !late && !(known && sunk) { return text }
+    text = "$text\n${say(texts, "TRADE_ROUTE_INTERNATIONAL_MARKET_CONVOY_DEFICIT_TT", [])?}\n\n"
+    if !known { return text }
+    "$text${say(texts, if late && sunk { "TRADE_ROUTE_INTERNATIONAL_MARKET_MIX_REASON_TT" } else if late { "TRADE_ROUTE_INTERNATIONAL_MARKET_ASSIGNMENT_REASON_TT" } else { "TRADE_ROUTE_INTERNATIONAL_MARKET_CONVOY_SUNK_REASON_TT" }, [])?}\n"
+}

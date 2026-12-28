@@ -1,0 +1,52 @@
+/// How many mines a country has laid in a sea region.
+namespace record.derive.naval
+
+pub const MINE_READS: record.derive.Reads = record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+const MINE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([MINE_READS])
+const VALUE_KIND: u8 = 1
+
+@derive(Copy)
+priv struct Navy { slot: u32, count: Option<u32>, first: u64, end: u64 }
+
+pub struct MineLevels {
+    rows: Vec<record.tables.domains.naval.NavalRegionalMineRow>
+    navies: Vec<Navy>
+}
+
+/// Needs `MINE_READS`.
+pub fn MineLevels.read(frame: record.derive.Frame, links: record.derive.Links) -> MineLevels fails { record.Invalid } {
+    frame.check_reads(MINE_NEEDS)?
+    MineLevels.of(frame.complete()?, links)?
+}
+/// The rows rise by country, kind and region. The row of kind 0 of a country proves how many regions its list has.
+pub fn MineLevels.of(move rows: Vec<record.tables.domains.naval.NavalRegionalMineRow>, links: record.derive.Links) -> MineLevels fails { record.Invalid } {
+    let navies: Vec<Navy> = []
+    let first: u64 = 0
+    while first < rows.len() {
+        let country = rows[first].country
+        let end = first
+        while end < rows.len() && rows[end].country == country { end += 1 }
+        let slot = links.slot_or(country, "regional mine country link is unavailable")?
+        let count: Option<u32> = .None
+        if rows[first].kind == 0 {
+            if rows[first].amount != 0 || (first + 1 < end && rows[first + 1].kind == 0) { fail record.Invalid { why: "regional mine vector has malformed or duplicate witnesses" } }
+            count = .Some(rows[first].area)
+            if rows[end - 1].kind == VALUE_KIND && rows[end - 1].area >= rows[first].area { fail record.Invalid { why: "regional mine value lies beyond its witnessed vector" } }
+        }
+        if navies.any({ navy => navy.slot == slot }) { fail record.Invalid { why: "regional mine vector duplicates a canonical country" } }
+        navies.push(Navy { slot, count, first, end })
+        first = end
+    }
+    MineLevels { rows, navies }
+}
+
+pub fn MineLevels.amount(levels: MineLevels, links: record.derive.Links, country: u32, area: u32) -> i64 fails { record.Invalid } {
+    let slot = links.slot_or(country, "regional mine country link is unavailable")?
+    let .Some(at) = levels.navies.find_index({ navy => navy.slot == slot }) else { fail record.Invalid { why: "regional mine country completeness witness is unavailable" } }
+    let navy = levels.navies[at]
+    let .Some(count) = navy.count else { fail record.Invalid { why: "regional mine country completeness witness is unavailable" } }
+    if area >= count { fail record.Invalid { why: "regional mine region is outside its witnessed vector" } }
+    let rows = levels.rows.view_of()[navy.first..navy.end]
+    let place = rows.partition_point({ row => row.kind < VALUE_KIND || (row.kind == VALUE_KIND && row.area < area) })
+    if place < rows.len() && rows[place].kind == VALUE_KIND && rows[place].area == area { rows[place].amount } else { 0 }
+}

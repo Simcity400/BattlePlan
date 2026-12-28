@@ -1,0 +1,74 @@
+/// Lists whose number was torn while the game wrote it. The readers run inside the game, so none may ask for room by such a number.
+namespace engine.ship
+
+priv const TORN: u32 = 0x40_0000
+priv const ROOM: u64 = 4 * 1024 * 1024
+/// The game `made` with a list of four million entries at `at`, where there are few.
+priv fn torn(made: MadeGame, at: u64) -> MadeGame {
+    let broken = made.clone()
+    broken.put_u32(at + 8, TORN)
+    broken.put_u32(at + 12, TORN)
+    broken
+}
+
+test "torn counts: fleets, task forces, ships, officers, regions and names of a navy take little room" {
+    let made = with_orders()
+    made.put_text(SQUADRON + Fleet.NAME.offset, "Home")
+    let named = made.clone()
+    named.put_u64(SQUADRON + Fleet.NAME.offset, 0xb000)
+    named.put_u64(SQUADRON + Fleet.NAME.offset + 0x10, TORN.to_u64())
+    named.put_u64(SQUADRON + Fleet.NAME.offset + 0x18, TORN.to_u64())
+    let games: Vec<MadeGame> = [named]
+    for at in [
+        ISLES + engine.country.Country.FLEETS.offset, SQUADRON + Fleet.TASK_FORCES.offset, SQUADRON + Fleet.MISSION_REGIONS.offset, GROUP + TaskForce.SHIPS.offset
+        GROUP + TaskForce.INFLUENCES.offset, ORDERS + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, WORLD + engine.world.GameState.STRATEGIC_REGIONS.offset
+        WORLD + engine.world.GameState.PROVINCES.offset, GROUP + engine.army.UnitSupplyInputs.ORIGINS.offset
+    ] { games.push(torn(made, at)) }
+    for game in games {
+        let before = std.perf.heap_bytes()
+        let _ = census_of(game)
+        let _ = visits_of(game)
+        let counters = FleetCounters {}
+        let _ = counters_of(game, mut counters)
+        let _ = areas_of(game, engine.memory.List { data: 0xb000, count: TORN })
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
+
+test "torn counts: battles, groups, ships, planes, hits, wings, kills and equipment take little room" {
+    let made = detailed()
+    made.put_u64(PLANE, engine.army.FexAir.VTABLE_RVA.at)
+    made.put_u64(PLANE + 8, TEAMS[0])
+    made.put_u64(PLANE + 0x88 + 24, 15)
+    made.put_u64(0xa880, PLANE)
+    made.put_list(TEAMS[0] + 0x58, 0xa880, 1)
+    for at in [
+        SEAS + engine.world.GameState.COMBATS.offset + 8, PARTIES[0] + NavalCombatant.GROUPS.offset, PARTIES[0] + NavalCombatant.UNITS.offset, TEAMS[0] + engine.parts.FexGroup.MEMBERS.offset
+        TEAMS[0] + 0x58, PARTIES[0] + 0x100, PLANE + PLANE_WING_LISTS[0], PLANE + PLANE_WING_LISTS[1], PLANE + PLANE_NAVAL_HITS, PLANE + PLANE_AIR_HITS[0]
+        FIGHTERS[0] + 0x108, FIGHTERS[0] + MEMBER_AIR_HITS[0], FIGHTERS[0] + MEMBER_NAVAL_HITS
+    ] {
+        let game = torn(made, at)
+        let before = std.perf.heap_bytes()
+        let _ = details_of(game)
+        let _ = fought(game)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+    let carrier = at_battle(0)
+    for at in [
+        HULL + Ship.CRITICALS.original, HULL + Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, HULL + Ship.MODIFIER.original + ACCUMULATOR
+        FLOTILLA + TaskForce.INFLUENCES.offset, SORTIE + WING_KILLS.original, ENGAGEMENT + 0x200 + PLANE_WINGS.offset
+    ] {
+        let game = torn(carrier, at)
+        let before = std.perf.heap_bytes()
+        provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+            let row = blank_member()
+            let buffers = DetailBuffers.new()
+            let _ = try read_live_ship(HULL, STARBOARD + 0x700, LEDGER, mut row, mut buffers)
+            let kills: Vec<WingKill> = []
+            let _ = try push_kills(ENGAGEMENT + 0x200, mut kills)
+            let memo = OrganisationMemo.new()
+            let _ = try Ship.read_maximum_organisation_memo(HULL, mut memo)
+        }
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}

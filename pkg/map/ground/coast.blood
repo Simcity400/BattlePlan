@@ -1,0 +1,336 @@
+/// How high the vertices of a square of land stand. The vertices of a square with wide steps would lift narrow water out of sight, so
+/// beside water they are held down; and where squares of different steps meet, both hold the shared edge at the same height.
+namespace map.ground
+
+/// The vertices along a side of a square, and all of them.
+const ACROSS: u64 = 65
+const VERTICES: u64 = 4225
+
+/// A height is held as ten times the byte of the map.
+priv const STORED_PER_BYTE: i32 = 10
+
+/// For each step from 2 pixels on, which cells of that side hold water.
+struct Coast {
+    /// The highest that a vertex beside water may stand.
+    cap: i32
+    levels: Vec<WetLevel>
+}
+
+struct WetLevel {
+    columns: u64
+    rows: u64
+    /// The words that a row takes. Each begins in a word of its own.
+    words: u64
+    wet: Vec<u64>
+}
+
+priv fn WetLevel.dry(columns: u64, rows: u64) -> WetLevel {
+    let words = (columns + 63) / 64
+    WetLevel { columns, rows, words, wet: Vec.filled(words * rows, 0u64) }
+}
+
+fn WetLevel.is_wet(level: WetLevel, column: u64, row: u64) -> bool { level.wet[row * level.words + (column >> 6)] >> (column & 63) & 1 != 0 }
+
+/// Of 64 cells beside one another whether each two hold water, in the lower 32 bits.
+fn halved(cells: u64) -> u64 {
+    let v = (cells | cells >> 1) & 0x5555_5555_5555_5555
+    v = (v | v >> 1) & 0x3333_3333_3333_3333
+    v = (v | v >> 2) & 0x0f0f_0f0f_0f0f_0f0f
+    v = (v | v >> 4) & 0x00ff_00ff_00ff_00ff
+    v = (v | v >> 8) & 0x0000_ffff_0000_ffff
+    (v | v >> 16) & 0xffff_ffff
+}
+
+/// The next level, whose cells are twice as wide.
+fn WetLevel.coarser(finer: WetLevel) -> WetLevel {
+    let out = WetLevel.dry((finer.columns + 1) / 2, (finer.rows + 1) / 2)
+    for row in 0..finer.rows {
+        let (from_, to) = (row * finer.words, row / 2 * out.words)
+        for word in 0..finer.words { out.wet[to + word / 2] |= halved(finer.wet[from_ + word]) << ((word & 1) * 32) }
+    }
+    out
+}
+
+/// The cells of two by two pixels with one at most as high as `most`.
+fn wet_pairs(bytes: [u8], width: u64, height: u64, most: u8) -> WetLevel {
+    let out = WetLevel.dry((width + 1) / 2, (height + 1) / 2)
+    let level = std.simd.u8x32.splat(most)
+    for z in 0..height {
+        let (row, to) = ((height - 1 - z) * width, z / 2 * out.words)
+        let x: u64 = 0
+        while x + 64 <= width {
+            let cells = (std.simd.u8x32.load_slice(bytes, row + x) <= level).bitmask().to_u64() | (std.simd.u8x32.load_slice(bytes, row + x + 32) <= level).bitmask().to_u64() << 32
+            if cells != 0 { out.wet[to + x / 128] |= halved(cells) << ((x / 64 & 1) * 32) }
+            x += 64
+        }
+        while x < width {
+            if bytes[row + x] <= most { out.wet[to + x / 128] |= 1u64 << (x / 2 & 63) }
+            x += 1
+        }
+    }
+    out
+}
+
+/// Whether one of the four cells around a vertex holds water. The map goes on to the east and west, but not to the north and south.
+priv fn WetLevel.is_near(level: WetLevel, column: u64, row: u64) -> bool {
+    let (west, east) = ((column + level.columns - 1) % level.columns, column % level.columns)
+    if row < level.rows && (level.is_wet(west, row) || level.is_wet(east, row)) { return true }
+    row > 0 && row - 1 < level.rows && (level.is_wet(west, row - 1) || level.is_wet(east, row - 1))
+}
+
+/// The widest step that any square of a map of this size may have.
+fn widest_step(map: [u32; 2]) -> u32 {
+    let least = (std.num.max(map[0], map[1]) + SIDE - 1) / SIDE
+    let step: u32 = 1
+    while step < least { step *= 2 }
+    std.num.max(step, 256)
+}
+
+/// Bytes of the height map come with the northern row first.
+fn Coast.new(bytes: [u8], size: [u32; 2], water: f32) -> Coast {
+    let threshold: Option<u8> = .None
+    for byte in 0u32..256 { if byte.to_f32() * map.base.HEIGHT_SCALE < water { threshold = .Some(byte.to_u8()) } }
+    let coast = Coast { cap: (threshold ?? 0).to_i32() * STORED_PER_BYTE, levels: [] }
+    let (width, height) = (size[0].to_u64(), size[1].to_u64())
+    let widest = std.num.max(widest_step(size), 2).to_u64()
+    let step: u64 = 2
+    while step <= widest {
+        let next = if step > 2 { coast.levels[coast.levels.len() - 1].coarser() } else if threshold is .Some(most) { wet_pairs(bytes, width, height, most) } else { WetLevel.dry((width + 1) / 2, (height + 1) / 2) }
+        coast.levels.push(next)
+        step *= 2
+    }
+    coast
+}
+
+/// The place of the level for a step of 2 to the power `power`, if there is one.
+priv fn Coast.has(coast: Coast, power: u32) -> bool { power >= 1 && power.to_u64() <= coast.levels.len() }
+
+/// Whether the square with its neighbours holds any water. In doubt it does.
+priv fn Coast.may_be_wet(coast: Coast, origin: [u32; 2], power: u32) -> bool {
+    let coarse = power + 6
+    if !coast.has(coarse) { return true }
+    let level: view WetLevel = coast.levels[coarse.to_u64() - 1]
+    let (column, row) = ((origin[0] >> coarse).to_u64(), (origin[1] >> coarse).to_u64())
+    let columns: [u64; 3] = [if column == 0 { level.columns - 1 } else { column - 1 }, column, if column + 1 == level.columns { 0 } else { column + 1 }]
+    for one in columns {
+        if level.is_wet(one, row) { return true }
+        if row > 0 && level.is_wet(one, row - 1) { return true }
+        if row + 1 < level.rows && level.is_wet(one, row + 1) { return true }
+    }
+    false
+}
+
+/// A square of land wherever its map lies: a place on the map and a step of 2 to the power `power`.
+@derive(Copy, Eq)
+struct Patch {
+    origin: [u32; 2]
+    power: u32
+}
+
+/// How many cells of a square lie on the map.
+fn Patch.cells(patch: Patch, map: [u32; 2]) -> [u32; 2] { [std.num.min((map[0] - patch.origin[0]) >> patch.power, SIDE), std.num.min((map[1] - patch.origin[1]) >> patch.power, SIDE)] }
+
+/// On which edge a vertex stands that follows its neighbour when the square beside it is drawn less finely: every second one of an
+/// outer edge. 0 for none, 1 and 2 for the southern and northern edge, 3 and 4 for the western and eastern one.
+fn edge_of(x: u64, z: u64) -> u32 {
+    if (x + z) % 2 == 0 { return 0 }
+    if z == 0 { 1 } else if z == ACROSS - 1 { 2 } else if x == 0 { 3 } else if x == ACROSS - 1 { 4 } else { 0 }
+}
+
+/// Where in the height map a square's columns and rows stand, with one more for the neighbour of the last.
+priv struct Sampled {
+    columns: [u32; 66]
+    rows: [u32; 66]
+}
+
+priv fn Sampled.of(patch: Patch, map: [u32; 2]) -> Sampled {
+    let out = Sampled { columns: [0; 66], rows: [0; 66] }
+    for at in 0u64..66 {
+        let away = at.to_u32() << patch.power
+        out.columns[at] = (patch.origin[0] + away) % map[0]
+        out.rows[at] = (map[1] - 1 - std.num.min(patch.origin[1] + away, map[1] - 1)) * map[0]
+    }
+    out
+}
+
+priv fn Sampled.height(sampled: Sampled, bytes: [u8], x: u64, z: u64) -> i32 { bytes[(sampled.rows[z] + sampled.columns[x]).to_u64()].to_i32() * STORED_PER_BYTE }
+
+/// A vertex's own height below, and above it the one it takes beside a less fine square.
+fn height_pair(own: i32, follows: i32) -> u32 { own.to_u32() & 0xffff | follows.to_u32() << 16 }
+
+/// The heights of all vertices, the southern row first, and what the drawing asks of them.
+@derive(Copy, Eq)
+struct Measured {
+    /// Whether some vertex was held down.
+    capped: bool
+    lowest: i32
+}
+
+/// Writes the heights of a square into `out`, held down beside water when `coast` is there.
+fn measure(coast: Option<view Coast>, bytes: [u8], map: [u32; 2], patch: Patch, mut out: [u32]) -> Measured {
+    let sampled = Sampled.of(patch, map)
+    let lowest: i32 = 32767
+    let capped = false
+    let holds = false
+    if coast is .Some(own) { holds = own.has(patch.power) && own.may_be_wet(patch.origin, patch.power) }
+    let (first, southern) = ((patch.origin[0] >> patch.power).to_u64(), (patch.origin[1] >> patch.power).to_u64())
+    for z in 0..ACROSS {
+        for x in 0..ACROSS {
+            let edge = edge_of(x, z)
+            let (next_x, next_z) = if edge == 0 { (x, z) } else if edge <= 2 { (x + 1, z) } else { (x, z + 1) }
+            let own = sampled.height(bytes, x, z)
+            let follows = if edge == 0 { own } else { sampled.height(bytes, next_x, next_z) }
+            if holds && coast is .Some(held) {
+                let level: view WetLevel = held.levels[patch.power.to_u64() - 1]
+                if own > held.cap && level.is_near(first + x, southern + z) {
+                    capped = true
+                    own = held.cap
+                }
+                if edge == 0 { follows = own } else if follows > held.cap && level.is_near(first + next_x, southern + next_z) {
+                    capped = true
+                    follows = held.cap
+                }
+            }
+            lowest = std.num.min(lowest, std.num.min(own, follows))
+            out[z * ACROSS + x] = height_pair(own, follows)
+        }
+    }
+    Measured { capped, lowest }
+}
+
+/// How finely the land is drawn everywhere in view, a byte for each square of 64 pixels: 0 where nothing is drawn, else one more than
+/// the power of the step. The copies of the map stand beside one another.
+struct DrawnSteps {
+    /// The first column, counted from the west end of the map itself.
+    west: i64 = 0
+    columns: i64 = 0
+    rows: i64 = 0
+    /// How many columns a map has.
+    own_columns: i64 = 0
+    steps: Vec<u8> = []
+}
+
+fn DrawnSteps.lay(mut drawn: DrawnSteps, squares: [Square], copies: [f32], map: [u32; 2]) {
+    let (low, high): (i64, i64) = (0, 0)
+    for offset in copies {
+        let copy = copy_number(offset, map)
+        low = std.num.min(low, copy)
+        high = std.num.max(high, copy)
+    }
+    drawn.own_columns = (map[0] / SIDE).to_i64()
+    drawn.rows = (map[1] / SIDE).to_i64()
+    drawn.west = low * drawn.own_columns
+    drawn.columns = (high - low + 1) * drawn.own_columns
+    let size = (drawn.columns * drawn.rows).to_u64()
+    drawn.steps.clear()
+    drawn.steps.reserve_u8(size)
+    for _ in 0..size { drawn.steps.push(0) }
+    for square in squares {
+        let power = power_of(square.step)
+        let column = copy_number(copies[square.copy.to_u64()], map) * drawn.own_columns + (square.origin[0] / SIDE).to_i64()
+        let row = (square.origin[1] / SIDE).to_i64()
+        let (wide, tall) = drawn.span(square.origin, square.step)
+        for z in row..row + tall { for x in column..column + wide { drawn.steps[(z * drawn.columns + x - drawn.west).to_u64()] = power.to_u8() + 1 } }
+    }
+}
+
+/// Which copy of the map lies `offset` to the east.
+fn copy_number(offset: f32, map: [u32; 2]) -> i64 { (offset / map[0].to_f32()).round().to_i64() }
+
+fn power_of(step: u32) -> u32 {
+    let power: u32 = 0
+    while (1u32 << power) < step { power += 1 }
+    power
+}
+
+/// How many squares of 64 pixels a square covers to the east and north; at the map's end less than its step.
+priv fn DrawnSteps.span(drawn: DrawnSteps, origin: [u32; 2], step: u32) -> (i64, i64) {
+    (std.num.min(step.to_i64(), drawn.own_columns - (origin[0] / SIDE).to_i64()), std.num.min(step.to_i64(), drawn.rows - (origin[1] / SIDE).to_i64()))
+}
+
+priv fn DrawnSteps.at(drawn: DrawnSteps, column: i64, row: i64) -> u8 {
+    let x = column - drawn.west
+    if x < 0 || x >= drawn.columns || row < 0 || row >= drawn.rows { return 0 }
+    drawn.steps[(row * drawn.columns + x).to_u64()]
+}
+
+/// The steps of everything around a square, into `out`. Whether one of them differs from its own.
+fn DrawnSteps.around(drawn: DrawnSteps, patch: Patch, copy: i64, mut out: Vec<u8>) -> bool {
+    let (wide, tall) = drawn.span(patch.origin, 1u32 << patch.power)
+    let column = copy * drawn.own_columns + (patch.origin[0] / SIDE).to_i64()
+    let row = (patch.origin[1] / SIDE).to_i64()
+    out.clear()
+    for x in column - 1..column + wide + 1 {
+        out.push(drawn.at(x, row - 1))
+        out.push(drawn.at(x, row + tall))
+    }
+    for z in row..row + tall {
+        out.push(drawn.at(column - 1, z))
+        out.push(drawn.at(column + wide, z))
+    }
+    let own = patch.power.to_u8() + 1
+    for step in out { if step != 0 && step != own { return true } }
+    false
+}
+
+/// The power of the coarsest step that meets at a place, which holds a vertex there down. None on the seam of the map, and where a
+/// square of the finest step meets, which is never held down.
+priv fn DrawnSteps.rule(drawn: DrawnSteps, x: i64, z: i64) -> Option<u32> {
+    let side = SIDE.to_i64()
+    if x % (drawn.own_columns * side) == 0 { return .None }
+    let (east, north) = (x.div_floor(side), z.div_floor(side))
+    let (west, south) = (if x % side == 0 { east - 1 } else { east }, if z % side == 0 { north - 1 } else { north })
+    let coarsest: u8 = 0
+    for column in [west, east] {
+        for row in [south, north] {
+            let step = drawn.at(column, row)
+            if step == 1 { return .None }
+            coarsest = std.num.max(coarsest, step)
+        }
+    }
+    if coarsest >= 2 { .Some(coarsest.to_u32() - 1) } else { .None }
+}
+
+/// The rule for a vertex: at the rim of the square what is around decides, inside its own step.
+priv fn DrawnSteps.rule_at(drawn: DrawnSteps, patch: Patch, cells: [u32; 2], copy: i64, x: u64, z: u64) -> Option<u32> {
+    let (wide, tall) = (cells[0].to_u64(), cells[1].to_u64())
+    if !(x <= wide && z <= tall && (x == 0 || z == 0 || x == wide || z == tall)) { return .Some(patch.power) }
+    let east = patch.origin[0].to_i64() + (x << patch.power).to_i64()
+    let north = patch.origin[1].to_i64() + (z << patch.power).to_i64()
+    drawn.rule(copy * drawn.own_columns * SIDE.to_i64() + east, north)
+}
+
+/// A height at the place of vertex `x`, `z`, held down as `rule` says.
+priv fn Coast.held_down(coast: Coast, height: i32, rule: Option<u32>, patch: Patch, x: u64, z: u64) -> i32 {
+    let .Some(power) = rule else { return height }
+    if height <= coast.cap || !coast.has(power) { return height }
+    let column = (patch.origin[0].to_u64() + (x << patch.power)) >> power
+    let row = (patch.origin[1].to_u64() + (z << patch.power)) >> power
+    if coast.levels[power.to_u64() - 1].is_near(column, row) { coast.cap } else { height }
+}
+
+/// Changes the heights at the rim of a square, which `measure` left in `out`, to those that its neighbours have there too. Whether any
+/// did change.
+fn Coast.fit_rim(coast: Coast, drawn: DrawnSteps, bytes: [u8], map: [u32; 2], patch: Patch, copy: i64, mut out: [u32]) -> bool {
+    let cells = patch.cells(map)
+    let (wide, tall) = (cells[0].to_u64(), cells[1].to_u64())
+    let sampled = Sampled.of(patch, map)
+    let changed = false
+    for z in 0..tall + 1 {
+        let whole = z == 0 || z == tall || wide == 0
+        let x: u64 = 0
+        while x <= wide {
+            let edge = edge_of(x, z)
+            let (next_x, next_z) = if edge == 0 { (x, z) } else if edge <= 2 { (x + 1, z) } else { (x, z + 1) }
+            let own = coast.held_down(sampled.height(bytes, x, z), drawn.rule_at(patch, cells, copy, x, z), patch, x, z)
+            let follows = if edge == 0 { own } else { coast.held_down(sampled.height(bytes, next_x, next_z), drawn.rule_at(patch, cells, copy, next_x, next_z), patch, next_x, next_z) }
+            let pair = height_pair(own, follows)
+            if out[z * ACROSS + x] != pair {
+                out[z * ACROSS + x] = pair
+                changed = true
+            }
+            x += if whole { 1 } else { std.num.max(wide, 1) }
+        }
+    }
+    changed
+}

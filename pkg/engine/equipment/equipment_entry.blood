@@ -1,0 +1,55 @@
+/// How much a pool holds of one design.
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentEntry {}
+
+pub const EquipmentEntry.STRIDE: u64 = 0x10
+pub const EquipmentEntry.VARIANT: engine.memory.Field<EquipmentEntry, u64> = engine.memory.Field { offset: 0x0 }
+pub const EquipmentEntry.AMOUNT: engine.memory.Field<EquipmentEntry, i64> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy, Eq, Default)
+pub struct EquipmentEntryRow { pub source_ordinal: u32, pub variant_handle: u64, pub amount_raw: i64, pub variant_pointer: u64 }
+
+pub fn EquipmentEntry.read(address: u64, source_ordinal: u32) -> EquipmentEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry: [u8; 16] = [0; 16]
+    fill(address, mut entry, "equipment entry unreadable")?
+    let variant = std.bytes.load_u64_le(entry, EquipmentEntry.VARIANT.offset)
+    EquipmentEntryRow { source_ordinal, variant_handle: EquipmentVariantIdentity.identity(variant)?, amount_raw: std.bytes.load_i64_le(entry, EquipmentEntry.AMOUNT.offset), variant_pointer: variant }
+}
+
+/// Pushes every entry of a list, in the order in which they lie there.
+pub fn EquipmentEntry.walk(array: engine.memory.List, mut output: Vec<EquipmentEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    EquipmentEntry.each(array, "equipment array address overflow") { entry => output.push(entry) }?
+}
+
+priv const PAGE: u64 = 64
+priv const DESIGN_HEAD: [engine.memory.Part; 1] = [engine.memory.Part { from: 0, length: 16 }]
+/// Calls `visit` with every entry of a list, in the order in which they lie there, and takes no memory. They are read in pages, and the heads of a page's designs in
+/// one go. Where that breaks off, the entry is read by itself, so what is refused and why is as if each had been.
+pub fn EquipmentEntry.each(array: engine.memory.List, behind: str, visit: (EquipmentEntryRow) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let entries: [u8; 1024] = [0; 1024]
+    let heads: [u8; 1024] = [0; 1024]
+    let designs: [u64; 64] = [0; 64]
+    let first: u32 = 0
+    while first < array.count {
+        let count = std.num.min((array.count - first).to_u64(), PAGE)
+        let at = need(array.element(first, EquipmentEntry.STRIDE), behind)?
+        let whole: u64 = 0
+        if engine.memory.Memory.copy(at, mut entries[..count * EquipmentEntry.STRIDE]) {
+            for i in 0..count { designs[i] = std.bytes.load_u64_le(entries, i * EquipmentEntry.STRIDE + EquipmentEntry.VARIANT.offset) }
+            whole = engine.memory.Memory.rows(designs[..count], DESIGN_HEAD, 16, mut heads[..count * 16])
+        }
+        let expected = if whole == 0 { 0u64 } else { need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")? }
+        for i in 0..count {
+            let ordinal = first + i.to_u32()
+            if i < whole {
+                let head: [u8; 16] = [0; 16]
+                sys.bytes.copy(mut head, heads[i * 16..i * 16 + 16])
+                let variant_handle = EquipmentVariantIdentity.identity_from_header(expected, head)?
+                visit(EquipmentEntryRow { source_ordinal: ordinal, variant_handle, amount_raw: std.bytes.load_i64_le(entries, i * EquipmentEntry.STRIDE + EquipmentEntry.AMOUNT.offset), variant_pointer: designs[i] })?
+            } else { visit(EquipmentEntry.read(need(array.element(ordinal, EquipmentEntry.STRIDE), behind)?, ordinal)?)? }
+        }
+        first += count.to_u32()
+    }
+}

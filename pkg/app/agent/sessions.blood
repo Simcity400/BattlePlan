@@ -1,0 +1,539 @@
+/// Commands that go to another process: a hidden session, which is started for them if need be, or the user's window. And what starts, lists and ends sessions.
+namespace app.agent
+
+/// How long a session may take to be ready.
+const STARTUP: u64 = 120_000_000_000
+/// How long after a command's own time its answer may take.
+const REPLY_GRACE: u64 = 120_000_000_000
+/// How long `app open` may take if nobody says.
+const OPEN_SECONDS: f64 = 60.0
+priv const POLL_MS: i64 = 5
+
+fn nanoseconds(seconds: f64) -> u64 { (seconds * 1e9).to_u64() }
+/// How long a window or a session may take for a command that has so many seconds itself.
+priv fn app_reply_within(own: f64) -> u64 { nanoseconds(own).saturating_add(WAIT + REPLY_GRACE) }
+fn open_reply_within() -> u64 { app_reply_within(OPEN_SECONDS) }
+/// How long somebody waits for the answer to a request; nothing for a reading or a film, which take as long as they do.
+fn reply_within(request: agent.request.Request) -> Option<u64> {
+    let own: f64 = match request.command.name() {
+        "record status" => return .Some(WAIT)
+        "record start" => return .Some(nanoseconds(request.number("timeout") ?? 120.0).saturating_add(WAIT))
+        "record stop" => return .Some(nanoseconds(request.number("timeout") ?? 60.0).saturating_add(WAIT))
+        "app open" => request.number("timeout") ?? OPEN_SECONDS
+        "app wait" => std.num.max(request.number("timeout") ?? 30.0, request.number("seconds") ?? 0.0)
+        _ => (request.number("timeout") ?? 10.0) * 2.0
+    }
+    if request.command.runs() == .App { .Some(app_reply_within(own)) } else { .None }
+}
+
+/// Why no answer came.
+@derive(Copy, Eq)
+enum Silence {
+    /// Nobody serves the name.
+    NotFound
+    TimedOut
+    /// Whoever asked no longer wants to know.
+    TakenBack
+    Broken
+}
+struct Unanswered { kind: Silence, why: str }
+priv fn Unanswered.of(broken: agent.channel.Broken) -> Unanswered { Unanswered { kind: if broken.kind == .NotFound { .NotFound } else { .Broken }, why: broken.why.clone() } }
+priv fn taken_back() -> Unanswered { Unanswered { kind: .TakenBack, why: "the caller cancelled the request" } }
+
+/// Asks another process and waits for its answer, `within` nanoseconds at most. Without that limit the notes on the way are passed on. Ends as well when the asker takes his question back:
+/// the other process hears of it and has a second for its last word.
+fn ask(name: str, wire: std.json.Value, within: Option<u64>, asker: Asker) -> std.json.Value needs { Outside } fails { Unanswered } {
+    let taken = false
+    ask_noting(name, wire, within, .None, mut taken, asker)?
+}
+/// What comes back from the task that asks. The asker himself stays here: he can't be lent to another task.
+priv enum Back { Note(std.json.Value), Answer(Result<std.json.Value, agent.channel.Broken>) }
+/// The same. `taken` is set when the other process says that it took what it was given; from then on it has `once_taken` nanoseconds for the rest.
+fn ask_noting(name: str, wire: std.json.Value, within: Option<u64>, once_taken: Option<u64>, mut taken: bool, asker: Asker) -> std.json.Value needs { Outside } fails { Unanswered } {
+    if asker.is_cancelled() { fail taken_back() }
+    let stopper = agent.channel.Stopper.new() catch { broken => fail Unanswered.of(broken) }
+    let ender = stopper.share()
+    let cancel = agent.channel.Cancel.new()
+    let back = std.sync.Channel.unbounded<Back>()
+    let heard = scope {
+        let asking = fork {
+            let answer = try agent.channel.ask_cancellable(name, wire, WAIT, .Some(stopper), cancel) { note => { let _ = back.send(.Note(note.clone())) } }
+            let _ = back.send(.Answer(answer))
+        }
+        let heard = try heard_from(back, within, once_taken, mut taken, asker, cancel)
+        // Hangs up on one that says nothing any more.
+        ender.stop()
+        std.tasks.Task.join_ok(move asking)
+        heard
+    }
+    stopper.close()
+    back.release()
+    heard?
+}
+priv fn heard_from(back: std.sync.Channel<Back>, within: Option<u64>, once_taken: Option<u64>, mut taken: bool, asker: Asker, cancel: agent.channel.Cancel) -> std.json.Value needs { Outside } fails { Unanswered } {
+    let (began, limit) = (std.sys.Clock.now(), within)
+    // Until when the other process may still say its last word, once the question was taken back.
+    let last_word: Option<u64> = .None
+    loop {
+        match move back.recv_timeout(50_000_000) {
+            .Ok(.Answer(.Ok(reply))) => { return reply }
+            .Ok(.Answer(.Err(broken))) => fail Unanswered.of(broken)
+            .Ok(.Note(note)) => {
+                if !taken && once_taken.is_some() && note == app.agent.instance.taken() {
+                    taken = true
+                    began = std.sys.Clock.now()
+                    limit = once_taken
+                }
+                if within.is_none() { asker.progress(note) }
+            }
+            .Err(_) => {}
+        }
+        let now = std.sys.Clock.now()
+        if last_word is .None && asker.is_cancelled() {
+            cancel.set()
+            last_word = .Some(now + SECOND)
+        }
+        if last_word is .Some(until) {
+            if now >= until { fail taken_back() }
+            continue
+        }
+        if limit is .Some(most) && now.saturating_sub(began) >= most {
+            cancel.set()
+            fail Unanswered { kind: .TimedOut, why: "no answer within ${most / SECOND} seconds" }
+        }
+    }
+}
+/// What this agent calls itself.
+priv fn own_name() -> str needs { Variables } { provide { std.sys.Env.Fixed(Variables.all()) } { agent.sessions.agent_name() } }
+/// The request on its way, with what the other process has to know besides.
+priv fn wire_with(request: agent.request.Request, more: [(str, std.json.Value)]) -> std.json.Value {
+    let wire = request.wire()
+    for (key, value) in more { let _ = game.json.put(mut wire, key, value.clone()) }
+    wire
+}
+fn reply_from(answer: std.json.Value, session: str) -> agent.Reply {
+    let reply = agent.Reply.from_envelope(answer) ?? agent.Reply.failed(agent.Failure.internal("the session answered with something that isn't an envelope"))
+    agent.Reply { session: .Some(session.clone()), ..reply }
+}
+/// Whether somebody serves this name right now, also while as many talk to him as may.
+fn is_served(name: str) -> bool needs { Outside } {
+    match move (try agent.channel.connect(name, 0, .None)) {
+        .Ok(stream) => { stream.close(); true }
+        // `ERROR_PIPE_BUSY`: the pipe is there, and all its lines are in use. On Linux such a caller waits in `connect`.
+        .Err(broken) => std.os.target() is .Windows && broken.code == 231
+    }
+}
+
+/// Where the window of a data folder is asked.
+fn window_name(data: Option<str>) -> str needs { Outside } fails { agent.Failure } {
+    let config = folders_for(data).config() catch { sys.process.NoFolder { why } => fail agent.Failure.failed("window.folder", why) }
+    app.agent.instance.control_name(config) catch { refused => fail agent.Failure.failed("window.pipe", refused.why) }
+}
+fn is_window_open(data: Option<str>) -> bool needs { Outside } {
+    match (try window_name(data)) { .Ok(name) => is_served(name), .Err(_) => false }
+}
+
+/// Sends a command to its session or to the window: the one that it names, else the window when there is one, else the session `default`.
+fn elsewhere(request: agent.request.Request, asker: Asker, version: str) -> agent.Reply needs { Outside } {
+    let named = request.session()
+    let id = if named is .Some(own) { own.clone() } else if is_window_open(request.data) { agent.sessions.WINDOW.clone() } else { agent.sessions.DEFAULT.clone() }
+    if id == agent.sessions.WINDOW { in_window(request, asker) } else { in_session(request, id, asker, version) }
+}
+priv fn in_window(request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside } {
+    let name = window_name(request.data) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let wire = wire_with(request, [("agent", game.json.of_text(own_name()))])
+    let unheard = match (try ask(name, wire, reply_within(request), asker)) {
+        .Ok(answer) => return reply_from(answer, agent.sessions.WINDOW)
+        .Err(unheard) => unheard
+    }
+    if asker.is_cancelled() && unheard.kind != .TimedOut { return agent.Reply.failed(cancelled()) }
+    if unheard.kind == .NotFound && request.command.name() == "app open" && request.flag("launch") {
+        launch_window(request.data, name, asker) catch { refused => return agent.Reply.failed(refused.clone()) }
+        return match (try ask(name, wire, reply_within(request), asker)) {
+            .Ok(answer) => reply_from(answer, agent.sessions.WINDOW)
+            .Err(late) => agent.Reply.failed(agent.Failure.unavailable("window.notOpen", "The window started but didn't answer: ${late.why}"))
+        }
+    }
+    agent.Reply.failed(match unheard.kind {
+        .TimedOut => agent.Failure.timeout("The window didn't answer: ${unheard.why}")
+        .NotFound => agent.Failure.unavailable("window.notOpen", "No BattlePlan window is open on this data folder.").with_hint("Pass --session default for a headless session, or `app open FILE --session window --launch`.")
+        _ => agent.Failure.unavailable("window.notOpen", "The BattlePlan window didn't answer: ${unheard.why}")
+    })
+}
+/// This program's own path, and one beside it.
+priv fn own_path(code: str) -> str needs { std.sys.Process } fails { agent.Failure } { std.sys.Process.self_path() catch { refused => fail agent.Failure.failed(code, refused.kind.message()) } }
+fn beside(path: str, name: str) -> str { game.text.join_path(game.text.parent_path(path) ?? "", name) }
+/// Starts the app and waits until its window can be asked.
+priv fn launch_window(data: Option<str>, name: str, asker: Asker) needs { Outside } fails { agent.Failure } {
+    let program = beside(own_path("window.launch")?, if std.os.target() is .Windows { "battleplan.exe" } else { "battleplan" })
+    let words: Vec<str> = if data is .Some(folder) { ["--data", folder.clone()] } else { [] }
+    let started = start(program, words, .Nowhere) catch { refused => fail agent.Failure.failed("window.launch", "$program couldn't be started: ${refused.why}") }
+    started.leave()
+    wait_until_served(name, 30, asker, "The BattlePlan window didn't open its control pipe within 30 seconds.")?
+}
+/// Looks five times a second whether somebody serves the name.
+fn wait_until_served(name: str, seconds: u64, asker: Asker, late: str) needs { Outside } fails { agent.Failure } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while std.sys.Clock.now() < until {
+        if asker.is_cancelled() { fail cancelled() }
+        if is_served(name) { return }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    fail agent.Failure.timeout(late)
+}
+
+priv fn in_session(request: agent.request.Request, id: str, asker: Asker, version: str) -> agent.Reply needs { Outside } {
+    let warnings: Vec<agent.Warning> = []
+    let record = running_session(id, request.command.runs() == .App, asker, version, mut warnings) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let below: Option<str> = try sessions_folder()
+    let own = ask_session(below ?? "", record, request, reply_within(request), asker)
+    // The session itself has said nothing, and so nothing is said of its start.
+    if own.session is .None { return own }
+    warnings.append_cloned(own.warnings)
+    agent.Reply { warnings, ..own }
+}
+/// Lets a session that runs answer a command, `within` nanoseconds if that is said. `below`: the agents' folder that the session lies in.
+fn ask_session(below: str, record: agent.sessions.Record, request: agent.request.Request, within: Option<u64>, asker: Asker) -> agent.Reply needs { Outside } {
+    let id = record.id.clone()
+    let host = Watched.new(record.pid)
+    let wire = wire_with(request, [("agent", game.json.of_text(own_name())), ("wait", game.json.of_u64(WAIT / SECOND))])
+    let reply = match (try ask(record.pipe, wire, within, asker)) {
+        .Ok(answer) => reply_from(answer, id)
+        .Err(unheard) => agent.Reply.failed(if asker.is_cancelled() { cancelled() } else if unheard.kind == .TimedOut {
+            agent.Failure.timeout("Session $id didn't answer: ${unheard.why}.").with_hint("`$CLI_NAME session stop $id` ends a stuck session.")
+        } else { session_ended(below, record, request, host, unheard.why) })
+    }
+    host.close()
+    reply
+}
+/// The session of this name as it runs, started anew where that is allowed: only `default` starts by itself, and only for a command that drives the app.
+priv fn running_session(id: str, starts: bool, asker: Asker, version: str, mut warnings: Vec<agent.Warning>) -> agent.sessions.Record needs { Outside } fails { agent.Failure } {
+    let below = sessions_folder()?
+    let turn = hold_transition(below, id)?
+    defer std.sys.Fs.close_quiet(move turn)
+    let folder = agent.sessions.folder(below, id)
+    let (standing, is_default) = (agent.sessions.standing(folder)?, id == agent.sessions.DEFAULT)
+    let live: Option<agent.sessions.Record> = match standing {
+        .Live(record) => .Some(record.clone())
+        .Starting => .Some(wait_ready(folder, 60 * SECOND)?)
+        .Gone(_) => .None
+    }
+    if live is .Some(record) {
+        if record.build == build_id(version) { return record }
+        if !is_default || !stops_if_idle(folder, record)? {
+            fail agent.Failure.unavailable("session.stale", "Session $id runs another BattlePlan build (${record.build}).").with_hint("When its work finishes, run `$CLI_NAME session stop $id`, then start it again.")
+        }
+        warnings.push(agent.Warning { code: "session.restarted", message: "The default session ran another BattlePlan build, so it was restarted." })
+    } else if !starts || !is_default {
+        fail no_such_session(below, id)
+    } else if standing is .Gone(.Some(_)) {
+        warnings.push(agent.Warning { code: "session.restarted", message: "The default session had stopped, so a fresh one was started; nothing is open in it yet." })
+    }
+    launch_session(below, id, agent.request.Request.new(command_of("session start"), game.json.object([])), [], asker)?
+}
+/// A command that the registry has for certain.
+fn command_of(name: str) -> agent.registry.Command {
+    let found = agent.registry.find(name)
+    assert found.is_some()
+    found ?? agent.registry.Command { at: 0 }
+}
+priv fn no_such_session(below: str, id: str) -> agent.Failure needs { std.sys.Fs } {
+    let running: Vec<str> = []
+    let sessions = agent.sessions.list(below) catch { refused => return refused.clone() }
+    for (own, standing) in sessions { if standing is .Live(_) { running.push(own.clone()) } }
+    agent.Failure.unavailable("session.unknown", "No session $id is running.").with_hint("Running: ${if running.is_empty() { "none" } else { std.text.join(running, ", ") }}. `$CLI_NAME session start $id` starts it.")
+        .with_details(game.json.object([("running", game.json.of_texts(running))]))
+}
+/// Holds the right to start or end a session, so that two commands don't do it at once. Waits for whoever has it.
+priv fn hold_transition(below: str, id: str) -> std.os.Fd needs { std.sys.Fs } fails { agent.Failure } {
+    let locks = game.text.join_path(below, "sessions")
+    std.sys.Fs.make_dir_all(locks) catch { refused => fail not_locked(id, refused) }
+    let file = std.sys.Fs.open(game.text.join_path(locks, ".$id.lock"), .ReadWriteCreate) catch { refused => fail not_locked(id, refused) }
+    if (try std.sys.Fs.lock(file, .Exclusive)) is .Err(refused) {
+        std.sys.Fs.close_quiet(move file)
+        fail not_locked(id, refused)
+    }
+    file
+}
+priv fn not_locked(id: str, refused: std.sys.IoError) -> agent.Failure { agent.Failure.failed("agent.folder", "Couldn't lock session $id: ${refused.kind.message()}") }
+
+/// Why a session gave no answer: it has ended, or it runs and is mute.
+priv fn session_ended(below: str, record: agent.sessions.Record, request: agent.request.Request, host: Watched, why: str) -> agent.Failure needs { Outside } {
+    let id = record.id.clone()
+    let .Some(ended) = host.ended(3_000) else {
+        return agent.Failure.unavailable("session.unknown", "Session $id is running but didn't answer: $why.").with_hint("`$CLI_NAME session stop $id` ends it.")
+    }
+    let how = if ended.code is .Some(code) { if code == 0 { "was stopped" } else { "stopped unexpectedly (exit code ${hex(code)})" } } else { "stopped unexpectedly" }
+    let log: Option<str> = if below.is_empty() { .None } else { .Some(game.text.join_path(agent.sessions.run_folder(agent.sessions.folder(below, id), record.run), agent.sessions.LOG)) }
+    let last = if log is .Some(path) { last_lines(path, true) } else { [] }
+    agent.Failure.failed("session.ended", "Session $id $how while it ran `${request.command.name()}`.")
+        .with_hint("What it had open is gone. `$CLI_NAME session stop $id` clears it away, then open the recording again.")
+        .with_details(game.json.object([
+            ("exitCode", if ended.code is .Some(code) { game.json.of_u64(code.to_u64()) } else { .Null }), ("lastLines", game.json.of_texts(last)), ("log", if log is .Some(path) { game.json.of_text(path) } else { .Null }),
+        ]))
+}
+/// `0xc0000005`.
+fn hex(code: u32) -> str {
+    let digits: str = ""
+    std.text.push_hex_u64(mut digits, code.to_u64(), 1)
+    "0x$digits"
+}
+/// The last six lines of a log, without empty ones where that is asked.
+priv fn last_lines(path: str, skips_empty: bool) -> Vec<str> needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = read else { return [] }
+    let text = std.text.from_utf8_lossy(bytes)
+    let lines: Vec<str> = [line.to_owned() for line in game.text.lines(text) if !skips_empty || !game.text.trim(line).is_empty()]
+    lines.slice(lines.len().saturating_sub(6), lines.len())
+}
+/// `folder`: that of the run.
+priv fn failed_to_start(folder: str, ended: Option<Ended>) -> agent.Failure needs { std.sys.Fs } {
+    let log = game.text.join_path(folder, agent.sessions.LOG)
+    let code = if ended is .Some(how) && how.code == .Some(NO_CARD.to_u32()) { "gpu.unavailable" } else { "session.failedToStart" }
+    agent.Failure.failed(code, "The session stopped before it was ready: ${std.text.join(last_lines(log, false), "\n")}").with_details(game.json.object([("log", game.json.of_text(log))]))
+}
+
+/// The record of a session whose pipe answers.
+priv fn ready_record(folder: str) -> Option<agent.sessions.Record> needs { Outside } fails { agent.Failure } {
+    let .Some(record) = agent.sessions.read(folder)? else { return .None }
+    if is_served(record.pipe) { .Some(record) } else { .None }
+}
+/// Waits for a session that somebody else has started.
+priv fn wait_ready(folder: str, within: u64) -> agent.sessions.Record needs { Outside } fails { agent.Failure } {
+    let until = std.sys.Clock.now() + within
+    loop {
+        if ready_record(folder)? is .Some(record) { return record }
+        if agent.sessions.standing(folder)? is .Gone(_) { fail failed_to_start(folder, .None) }
+        if std.sys.Clock.now() > until { fail not_ready() }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS))
+    }
+}
+/// The same for one that we have started: it has ended as soon as its process has.
+priv fn wait_for_ours(folder: str, run: str, mut started: Started) -> agent.sessions.Record needs { Outside } fails { agent.Failure } {
+    let until = std.sys.Clock.now() + STARTUP
+    loop {
+        if ready_record(folder)? is .Some(record) { return record }
+        let ended = started.ended()
+        if ended is .Some(_) { fail failed_to_start(run, ended) }
+        if std.sys.Clock.now() > until { fail not_ready() }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS))
+    }
+}
+priv fn not_ready() -> agent.Failure { agent.Failure.timeout("The session didn't become ready in time.") }
+
+/// Starts a session with what `session start` says, and waits until it can be asked. Whoever calls holds its transition, but for sessions that nobody else knows. `more`: further words for
+/// `session-host`, such as `--game` with its folder.
+fn launch_session(below: str, id: str, request: agent.request.Request, more: [str], asker: Asker) -> agent.sessions.Record needs { Outside } fails { agent.Failure } {
+    let folder = agent.sessions.folder(below, id)
+    let held = agent.sessions.hold(folder) catch { refused => fail not_started(folder, refused) }
+    let .Some(own) = move held else {
+        let exists = agent.Failure.usage("session.exists", "Session $id is already running.")
+        if agent.sessions.read(folder)? is .Some(record) { exists = (move exists).with_details(record_json(record)) }
+        fail exists
+    }
+    let prepared = try prepared_run(own, below, id, request, more)
+    own.release()
+    let (program, words, current) = prepared?
+    let started = start(program, words, .Log(game.text.join_path(current, agent.sessions.LOG))) catch { refused => fail agent.Failure.failed("session.failedToStart", "The session process couldn't be started: ${refused.why}") }
+    let ready = try wait_for_ours(folder, current, mut started)
+    started.leave()
+    let record = ready?
+    if asker.started is .Some(own) { own.with { mut all => all.push(record.clone()) } }
+    record
+}
+/// As serde keeps it: the scale in all its digits.
+priv fn record_json(record: agent.sessions.Record) -> std.json.Value {
+    let shown = sys.json.value(record)
+    let _ = game.json.put(mut shown, "scale", game.json.of_f32(record.scale))
+    shown
+}
+priv fn not_started(folder: str, refused: std.sys.IoError) -> agent.Failure { agent.Failure.failed("session.failedToStart", "$folder: ${refused.kind.message()}") }
+/// Makes the run's folder, and says what is started for it: the program, its words, and that folder.
+priv fn prepared_run(held: agent.sessions.Held, below: str, id: str, request: agent.request.Request, more: [str]) -> (str, Vec<str>, str) needs { Outside } fails { agent.Failure } {
+    let folder = agent.sessions.folder(below, id)
+    let words = session_words(below, id, request)
+    for word in more { words.push(word.clone()) }
+    if request.flag("fromProfile") {
+        let profile = folders_for(request.data)
+        let config = profile.config() catch { sys.process.NoFolder { why } => fail agent.Failure.failed("session.failedToStart", "$folder: $why") }
+        for word in ["--from-profile", config] { words.push(word.clone()) }
+        let shared = shared_folders(profile) catch { refused => fail agent.Failure.failed("session.failedToStart", "$folder: ${refused.why}") }
+        if shared.user is .Some(user) { for word in ["--profile-user", user] { words.push(word.clone()) } }
+    }
+    let run = held.prepare() catch { refused => fail not_started(folder, refused) }
+    for word in ["--run", "$run"] { words.push(word.clone()) }
+    (own_path("session.failedToStart")?, words, agent.sessions.run_folder(folder, run))
+}
+/// The command line of a hidden session, but for its profile and its run.
+fn session_words(below: str, id: str, request: agent.request.Request) -> Vec<str> {
+    let words: Vec<str> = [HOST.clone(), "--id", id.clone(), "--agent-dir", below.clone()]
+    if request.text("size") is .Some(size) { words.push("--size"); words.push(size.clone()) }
+    if request.number("scale") is .Some(scale) { words.push("--scale"); words.push(agent.registry.shown(scale)) }
+    if request.text("scheme") is .Some(scheme) { words.push("--scheme"); words.push(scheme.clone()) }
+    words.push("--idle")
+    words.push("${std.num.max(request.whole("idle") ?? 15, 0)}")
+    if request.flag("keep") { words.push("--keep") }
+    words
+}
+
+fn session_start(request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside } fails { agent.Failure } {
+    let id = request.text("id") ?? agent.sessions.DEFAULT.clone()
+    if !agent.sessions.valid_id(id) { fail agent.Failure.usage("session.idInvalid", "${game.text.quoted(id)} isn't a session id: use [a-z0-9-], up to 32, and not `window`.") }
+    let below = sessions_folder()?
+    let turn = hold_transition(below, id)?
+    defer std.sys.Fs.close_quiet(move turn)
+    let record = launch_session(below, id, request, [], asker)?
+    let folder = agent.sessions.folder(below, record.id)
+    game.json.object([
+        ("build", game.json.of_text(record.build)), ("folder", game.json.of_text(folder)), ("gpu", record.gpu.clone()), ("id", game.json.of_text(record.id)), ("idleMinutes", game.json.of_u64(record.idle_minutes))
+        ("out", game.json.of_text(game.text.join_path(agent.sessions.run_folder(folder, record.run), "out"))), ("pid", game.json.of_u64(record.pid.to_u64())), ("scale", game.json.of_f32(record.scale))
+        ("size", sys.json.value(record.size)), ("started", game.json.of_text(record.started)),
+    ])
+}
+
+fn session_list(request: agent.request.Request) -> agent.Reply needs { Outside } {
+    let below = sessions_folder() catch { refused => return agent.Reply.failed(refused.clone()) }
+    let only = request.text("id")
+    let listed: Vec<std.json.Value> = []
+    let names: Vec<str> = if only is .Some(id) { [id.clone()] } else { [] }
+    let sessions = agent.sessions.selected(below, names) catch { refused => return agent.Reply.failed(refused.clone()) }
+    for (id, standing) in sessions {
+        listed.push(session_json(below, id, standing))
+    }
+    let is_unknown = only.is_some() && listed.is_empty()
+    let is_open = is_window_open(request.data)
+    let window: Vec<(str, std.json.Value)> = [("open", game.json.of_bool(is_open))]
+    if is_open && is_window_leased(request.data) is .Some(leased) { window.push(("lease", game.json.of_bool(leased))) }
+    let reply = agent.Reply.ok(game.json.object([("sessions", game.json.list(move listed)), ("window", game.json.object(move window))]))
+    if is_unknown { reply.warn("session.unknown", "No session ${only ?? ""} exists, running or crashed.") } else { reply }
+}
+priv fn session_json(below: str, id: str, standing: agent.sessions.Standing) -> std.json.Value needs { Outside } {
+    let folder = agent.sessions.folder(below, id)
+    let members: Vec<(str, std.json.Value)> = [("folder", game.json.of_text(folder)), ("id", game.json.of_text(id))]
+    let (state, pid, idle, build): (str, u32, u64, str) = match standing {
+        .Live(record) => {
+            members.push(("started", game.json.of_text(record.started)))
+            let pong: Option<std.json.Value> = try ask(record.pipe, game.json.object([("control", game.json.of_text("ping"))]), .Some(2 * SECOND), Asker {})
+            if pong is .Some(own) && game.json.bool_at(own, "busy") is .Some(busy) { members.push(("busy", game.json.of_bool(busy))) }
+            ("running", record.pid, record.idle_minutes, record.build.clone())
+        }
+        .Starting => ("starting", 0, 0, "")
+        .Gone(.Some(record)) => ("gone", record.pid, record.idle_minutes, record.build.clone())
+        .Gone(.None) => ("gone", 0, 0, "")
+    }
+    if standing is .Gone(before) {
+        let run: u64 = if before is .Some(record) { record.run } else { 0 }
+        members.push(("log", game.json.of_text(game.text.join_path(agent.sessions.run_folder(folder, run), agent.sessions.LOG))))
+    }
+    for (key, value) in [("build", game.json.of_text(build)), ("idleMinutes", game.json.of_u64(idle)), ("pid", game.json.of_u64(pid.to_u64())), ("state", game.json.of_text(state))] { members.push((key.clone(), value.clone())) }
+    game.json.object(move members)
+}
+/// Whether an agent has the window, as `app state` says it.
+priv fn is_window_leased(data: Option<str>) -> Option<bool> needs { Outside } {
+    let name: Option<str> = try window_name(data)
+    let state = agent.request.Request.new(command_of("app state"), game.json.object([("fields", game.json.of_texts(["agent"]))]))
+    let answer: Option<std.json.Value> = try ask(name?, state.wire(), .Some(2 * SECOND), Asker {})
+    game.json.bool_at(game.json.copy_at(game.json.copy_at(answer?, "result"), "agent"), "lease")
+}
+
+/// Asks a session to end if nobody uses it, and waits until it has.
+priv fn stops_if_idle(folder: str, record: agent.sessions.Record) -> bool needs { Outside } fails { agent.Failure } {
+    if !record.stop_if_idle { return false }
+    let wire = game.json.object([("control", game.json.of_text("stopIfIdle")), ("pid", game.json.of_u64(record.pid.to_u64()))])
+    let answer: Option<std.json.Value> = try ask(record.pipe, wire, .Some(2 * SECOND), Asker {})
+    let accepts = if answer is .Some(own) { game.json.bool_at(own, "stopping") == .Some(true) } else { false }
+    accepts && wait_for_stop(folder)?
+}
+/// Whether a session lets go of its folder within five seconds.
+priv fn wait_for_stop(folder: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { agent.Failure } {
+    let until = std.sys.Clock.now() + 5 * SECOND
+    loop {
+        if agent.sessions.standing(folder)? is .Gone(_) { return true }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS))
+    }
+}
+/// Ends a session: by asking, then by force. Its run's folder goes unless somebody wants it kept.
+fn stop_one(below: str, id: str, record: agent.sessions.Record, keeps: bool) needs { Outside } fails { agent.Failure } {
+    let folder = agent.sessions.folder(below, id)
+    let asked = try ask(record.pipe, game.json.object([("control", game.json.of_text("stop")), ("keep", game.json.of_bool(keeps))]), .Some(2 * SECOND), Asker {})
+    if !wait_for_stop(folder)? {
+        let late = "Session $id didn't stop in time."
+        if asked is .Err(unheard) { late.push(" Stop request: ${unheard.why}.") }
+        // The number in the record is only that session's as long as the record is.
+        if agent.sessions.read(folder)? != .Some(record.clone()) { fail agent.Failure.timeout(late) }
+        let ended = end_program(record.pid)
+        if !wait_for_stop(folder)? {
+            if ended is .Some(why) { late.push(" Couldn't end the session process: $why.") }
+            fail agent.Failure.timeout(late)
+        }
+    }
+    if !keeps && !record.keep && agent.sessions.read(folder)? == .Some(record.clone()) {
+        let held = hold_to_clean(folder)?
+        held.discard_run(record.run) catch { refused => fail not_cleaned(refused) }
+    }
+}
+priv fn not_cleaned(refused: std.sys.IoError) -> agent.Failure { agent.Failure.failed("agent.folder", "Couldn't clean up the session folder: ${refused.kind.message()}") }
+priv fn hold_to_clean(folder: str) -> agent.sessions.Held needs { std.sys.Fs } fails { agent.Failure } {
+    let held = agent.sessions.hold(folder) catch { refused => fail not_cleaned(refused) }
+    let .Some(own) = move held else { fail agent.Failure.busy("session.busy", "$folder is still in use.") }
+    own
+}
+fn session_stop(request: agent.request.Request) -> std.json.Value needs { Outside } fails { agent.Failure } {
+    let below = sessions_folder()?
+    let (wanted, keeps) = (request.list("id"), request.flag("keep"))
+    let all = agent.sessions.selected(below, wanted)?
+    for id in wanted { if !all.any({ known => known.0 == id }) { fail agent.Failure.unavailable("session.unknown", "No session $id exists.") } }
+    let (stopped, kept, cleaned): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for (id, _) in all {
+        if !request.flag("all") && !wanted.contains(id) { continue }
+        let folder = agent.sessions.folder(below, id)
+        match stop_in_turn(below, id, keeps)? {
+            .Stopped { is_kept } => {
+                if is_kept { kept.push(folder) }
+                stopped.push(id.clone())
+            }
+            .Kept => kept.push(folder)
+            .Cleaned => cleaned.push(id.clone())
+        }
+    }
+    game.json.object([("cleaned", game.json.of_texts(cleaned)), ("kept", game.json.of_texts(kept)), ("stopped", game.json.of_texts(stopped))])
+}
+@derive(Copy)
+priv enum Outcome { Stopped { is_kept: bool }, Kept, Cleaned }
+priv fn stop_in_turn(below: str, id: str, keeps: bool) -> Outcome needs { Outside } fails { agent.Failure } {
+    let turn = hold_transition(below, id)?
+    defer std.sys.Fs.close_quiet(move turn)
+    let folder = agent.sessions.folder(below, id)
+    let record = match agent.sessions.standing(folder)? {
+        .Live(record) => record.clone()
+        .Starting => wait_ready(folder, STARTUP)?
+        .Gone(_) => {
+            if keeps { return .Kept }
+            let held = hold_to_clean(folder)?
+            held.remove() catch { refused => fail not_cleaned(refused) }
+            return .Cleaned
+        }
+    }
+    stop_one(below, id, record, keeps)?
+    .Stopped { is_kept: keeps || record.keep }
+}
+/// Ends the sessions that an MCP client's commands have started, as far as they are still the same.
+fn stop_started(started: [agent.sessions.Record]) needs { Outside } {
+    if started.is_empty() { return }
+    let below = sessions_folder() catch { refused => return std.sys.Stdio.eprintln("$CLI_NAME mcp: ${refused.message}") }
+    for record in started {
+        let turn = hold_transition(below, record.id) catch { refused => {
+            std.sys.Stdio.eprintln("$CLI_NAME mcp: ${refused.message}")
+            continue
+        } }
+        let state = try agent.sessions.standing(agent.sessions.folder(below, record.id))
+        if state is .Err(refused) { std.sys.Stdio.eprintln("$CLI_NAME mcp: ${refused.message}") }
+        if state is .Ok(.Live(current)) && current == record {
+            if (try stop_one(below, record.id, record, false)) is .Err(refused) {
+                std.sys.Stdio.eprintln("$CLI_NAME mcp: couldn't stop session ${record.id}: ${refused.message}")
+            }
+        }
+        std.sys.Fs.close_quiet(move turn)
+    }
+}

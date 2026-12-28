@@ -1,0 +1,42 @@
+namespace collector.core
+
+/// A program of three functions at 0x10000: `first` in two pieces that ends in a jump to `second`, `second` that jumps
+/// through a register the way a tail does, and `third` with a table of cases.
+priv fn program() -> engine.memory.Image {
+    let bytes = std.bytes.Bytes.zeroed(0x500)
+    let put = [
+        (0x3cu64, [0x80u8, 0, 0, 0]), (0x120, [0, 4, 0, 0]), (0x124, [48, 0, 0, 0]),
+        // first: 200..210, and its further piece 280..286
+        (0x200, [0x75, 0x7e, 0x90, 0x90]), (0x204, [0x90, 0x90, 0x90, 0xe9]), (0x208, [0x14, 0, 0, 0]), (0x20c, [0x90, 0x90, 0x90, 0xc3]),
+        (0x280, [0x90, 0xe9, 0x7c, 0xff]), (0x284, [0xff, 0xff, 0, 0]),
+        // second at 220: jmp rax with REX.W
+        (0x220, [0x90, 0x48, 0xff, 0xe0]),
+        // third at 230: jmp rcx without it
+        (0x230, [0x90, 0xff, 0xe1, 0xcc]),
+        // the table
+        (0x400, [0, 2, 0, 0]), (0x404, [0x10, 2, 0, 0]), (0x408, [0x40, 4, 0, 0]),
+        (0x40c, [0x20, 2, 0, 0]), (0x410, [0x24, 2, 0, 0]), (0x414, [0x40, 4, 0, 0]),
+        (0x418, [0x30, 2, 0, 0]), (0x41c, [0x33, 2, 0, 0]), (0x420, [0x40, 4, 0, 0]),
+        (0x424, [0x80, 2, 0, 0]), (0x428, [0x86, 2, 0, 0]), (0x42c, [0x50, 4, 0, 0]),
+        (0x440, [1, 0, 0, 0]),
+        (0x450, [0x21, 0, 0, 0]), (0x454, [0, 2, 0, 0]), (0x458, [0x10, 2, 0, 0]), (0x45c, [0x40, 4, 0, 0]),
+    ]
+    for (at, four) in put { for i in 0..4u64 { bytes.set(at + i, four[i]) } }
+    engine.memory.Image.at(0x10000, bytes.into_vec())
+}
+
+test "a function is found with all its pieces, and with those it ends in" {
+    provide { engine.memory.Memory.Recorded(program()) } {
+        let functions = Functions.of(0x10000)?
+        assert functions.whole(0x10200).len() == 2 && functions.whole(0x10280).is_empty() && functions.whole(0x10208).is_empty()
+        assert functions.code_of(0x10200)[0].begin == 0x10201 && functions.code_of(0x10200)[1].begin == 0x10280
+        // The branch into the second piece and the way back stay inside.
+        assert functions.tails(0x10200, [])? == [Tail { from: 0x10207, to: .Some(0x10220) }]
+        assert functions.tails(0x10220, [])? == [Tail { from: 0x10221, to: .None }]
+        assert functions.tails(0x10230, [])?.is_empty()
+        let reach = functions.reach(0x10200, [])?
+        assert reach.is_open && reach.helpers == [0x10220] && reach.code.len() == 3
+        let alone = functions.reach(0x10230, [])?
+        assert !alone.is_open && alone.helpers.is_empty() && alone.code.len() == 1
+    } catch { Unreadable {} => assert false }
+}

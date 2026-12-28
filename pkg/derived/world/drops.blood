@@ -1,0 +1,72 @@
+/// Every fall of a country's political or command power from one hour to the next.
+namespace derived.world
+
+pub struct Drops {
+    /// The two balances of each country in the last hour.
+    held: Map<u32, [Option<i64>; 2]>
+    last: Option<i32>
+    /// The rows of the last hour. They go in the next.
+    living: Vec<uint.U128>
+}
+
+pub fn Drops.new() -> Drops { Drops { held: Map.new(), last: .None, living: [] } }
+
+priv const POLITICAL: u64 = derived.kit.column(.Countries, "political_power_raw")
+priv const COMMAND: u64 = derived.kit.column(.Countries, "command_power_raw")
+priv const BALANCES: u64 = 1u64 << POLITICAL | 1u64 << COMMAND
+
+priv fn balances(countries: record.columnar.table.Table, slot: u64) -> [Option<i64>; 2] { [derived.kit.number(countries, slot, POLITICAL), derived.kit.number(countries, slot, COMMAND)] }
+
+priv fn Drops.hold_all(mut writer: Drops, countries: record.columnar.table.Table) {
+    writer.held.clear()
+    for slot in derived.kit.slots_of(countries) { let _ = writer.held.put(countries.key(slot).low_u64().to_u32(), balances(countries, slot)) }
+}
+
+impl derived.kit.Writer for Drops {
+    fn plan(_writer: Drops) -> derived.kit.Plan {
+        derived.kit.Plan { name: "Drops", tables: [.State(.BalanceDrops)], reads: [derived.kit.Read { table: .Countries, columns: BALANCES, watch: .Changed, required: false }], is_hourly: true }
+    }
+    fn start(mut writer: Drops) { writer = Drops.new() }
+    fn hour(mut writer: Drops, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in writer.living { out.delete(.BalanceDrops, key) }
+        writer.living.clear()
+        let follows = !hour.fresh && writer.last is .Some(last) && last.wrapping_add(1) == hour.hour
+        if !hour.is_complete(.Countries) {
+            writer.held.clear()
+            writer.last = .None
+            return
+        }
+        writer.last = .Some(hour.hour)
+        let countries = hour.table(.Countries)
+        if !follows {
+            writer.hold_all(countries)
+            return
+        }
+        for gone in hour.changes(.Countries).deleted { let _ = writer.held.remove(gone.key.low_u64().to_u32()) }
+        for slot in hour.written_rows(.Countries, BALANCES) {
+            let country = countries.key(slot.to_u64()).low_u64().to_u32()
+            let now = balances(countries, slot.to_u64())
+            let .Some(before) = writer.held.replace(country, now) else { continue }
+            for kind in 0u64..2 {
+                if before[kind] is .Some(was) && now[kind] is .Some(is_now) && is_now < was {
+                    let key = uint.U128.from_halves(kind, country.to_u64() << 32 | hour.hour.to_u32().to_u64())
+                    out.set(.BalanceDrops, key, [.Number(was), .Number(is_now)])
+                    writer.living.push(key)
+                }
+            }
+        }
+    }
+    fn save(_writer: Drops, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Drops, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Drops'")?
+        writer = Drops.new()
+    }
+    fn prime(mut writer: Drops, hour: derived.kit.Hour) {
+        writer.living = derived.kit.keys_of(hour.table(.BalanceDrops))
+        writer.held.clear()
+        writer.last = .None
+        if !hour.is_complete(.Countries) { return }
+        writer.last = .Some(hour.hour)
+        writer.hold_all(hour.table(.Countries))
+    }
+}

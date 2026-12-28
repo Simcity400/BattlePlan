@@ -1,0 +1,114 @@
+/// Contradictions inside one file cannot be caused by the time between the two looks.
+namespace parity_z4
+
+/// The active slot reads the same instance as the technology (engine.research,
+/// research_inputs.blood). Compare only two slices from this very hour.
+priv fn research_conflicts(
+    slots: record.hour.TableRows, technologies: record.hour.TableRows, stamps: Map<u64, i32>, hour: i32, side: str
+) -> Vec<str> fails { record.Invalid } {
+    let conflicts: Vec<str> = []
+    let cells = record.rows.Cells.new()
+    for place in slots.rows {
+        let slot: record.tables.domains.politics.ResearchInputRow = slots.typed(place.to_u64(), mut cells)?
+        if slot.technology_present == 0 || stamps.lookup(slice_key(.ResearchInputs, slot.country)) != .Some(hour)
+            || stamps.lookup(slice_key(.ResearchTechnologies, slot.country)) != .Some(hour) { continue }
+        let .Value(index) = slot.database_index else { continue }
+        if index < 0 { continue }
+        let key = record.file.Key { high: 0, low: slot.country.to_u64() << 32 | index.to_u64() }
+        let .Some(at) = technologies.row_of(key) else { continue }
+        let tech: record.tables.domains.politics.ResearchTechnologyRow = technologies.typed(at, mut cells)?
+        if tech.technology_handle == slot.technology_handle && tech.progress_raw != slot.progress_raw {
+            conflicts.push("$side contradiction at $hour, country ${slot.country} technology ${slot.technology_handle}: ResearchTechnologies.progress_raw ${tech.progress_raw}, ResearchInputs slot ${slot.index} ${slot.progress_raw}")
+        }
+    }
+    conflicts
+}
+
+priv fn stamps_of(side: [Result<record.hour.TableRows, record.hour.TableRefused>], hour: i32) -> Map<u64, i32> fails { Problem } {
+    let stamps: Map<u64, i32> = Map.new()
+    let slices = side[record.tables.Table.SliceReads.id().to_u64()]
+    if slices.is_ok() {
+        for row in typed<record.tables.domains.politics.SliceReadRow>(slices, hour)? {
+            let _ = stamps.insert(row.table.to_u64() << 32 | row.owner.to_u64(), row.sample_hour)
+        }
+    }
+    stamps
+}
+
+/// Count each wing by its distinct positive designs, once by owner and once
+/// by flyer, resolving both through this recording's CountryLinks.
+priv fn wing_counts(
+    wings: record.hour.TableRows, equipment: record.hour.TableRows, links: record.hour.TableRows
+) -> Map<str, i64> fails { record.Invalid } {
+    let countries: Map<u32, u32> = Map.new()
+    let designs: Map<u64, Vec<u64>> = Map.new()
+    let cells = record.rows.Cells.new()
+    for place in links.rows {
+        let row: record.tables.domains.world.CountryLinkRow = links.typed(place.to_u64(), mut cells)?
+        let _ = countries.insert(row.id, row.canonical_slot)
+    }
+    for place in equipment.rows {
+        let row: record.tables.domains.air.WingEquipmentRow = equipment.typed(place.to_u64(), mut cells)?
+        if row.amount_raw <= 0 { continue }
+        let held = designs.remove(row.wing) ?? []
+        held.push(row.variant)
+        let _ = designs.insert(row.wing, move held)
+    }
+    let counts: Map<str, i64> = Map.new()
+    for place in wings.rows {
+        let row: record.tables.domains.air.AirWingRow = wings.typed(place.to_u64(), mut cells)?
+        let held = designs.remove(row.id) ?? []
+        held.sort_unstable()
+        held.dedup()
+        let signature = hex_bytes(record.tables.derived.AirForceWingSignatureRow.encode(held))
+        let flyer = if row.country_override > 0 { row.country_override.to_u32() } else { row.owner }
+        for (raw, side) in [(row.owner, 0u32), (flyer, 1u32)] {
+            if raw == 0 { continue }
+            let .Some(country) = countries.lookup(raw) else { continue }
+            let key = "$country:$side:$signature"
+            let count = counts.lookup(key) ?? 0
+            let _ = counts.insert(move key, count + 1)
+        }
+    }
+    counts
+}
+
+priv fn verified_wings(side: [Result<record.hour.TableRows, record.hour.TableRefused>], label: str) -> Option<Map<str, i64>> fails { record.Invalid } {
+    let .Ok(signatures) = side[record.tables.Table.AirForceWingSignatures.id().to_u64()] else { return .None }
+    let .Ok(kinds) = side[record.tables.Table.AirForceWingKinds.id().to_u64()] else { return .None }
+    let cells = record.rows.Cells.new()
+    let counts: Map<str, i64> = Map.new()
+    for place in kinds.rows {
+        let row: record.tables.derived.AirForceWingKindRow = kinds.typed(place.to_u64(), mut cells)?
+        let key = record.file.Key { high: 0, low: row.signature.to_u64() }
+        let .Some(at) = signatures.row_of(key) else { fail record.Invalid { why: "$label lacks wing signature ${row.signature}" } }
+        let signature: record.tables.derived.AirForceWingSignatureRow = signatures.typed(at, mut cells)?
+        let kind = "${row.slot}:${row.ownership}:${hex_bytes(signature.variants)}"
+        if counts.contains(kind) { fail record.Invalid { why: "$label duplicates wing kind $kind" } }
+        let _ = counts.insert(kind, row.wings)
+    }
+    let .Ok(wings) = side[record.tables.Table.AirWings.id().to_u64()] else { return .None }
+    let .Ok(equipment) = side[record.tables.Table.WingEquipment.id().to_u64()] else { return .None }
+    let .Ok(links) = side[record.tables.Table.CountryLinks.id().to_u64()] else { return .None }
+    let expected = wing_counts(wings, equipment, links)?
+    for kind in counts.keys_view() {
+        if expected.lookup(kind) != counts.lookup(kind) { fail record.Invalid { why: "$label wing count for $kind contradicts AirWings and WingEquipment" } }
+    }
+    if counts.len() != expected.len() { fail record.Invalid { why: "$label omits a wing kind present in AirWings and WingEquipment" } }
+    .Some(move counts)
+}
+
+priv fn compare_wings(
+    a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], left: str, right: str
+) -> Verdict fails { record.Invalid } {
+    let here = verified_wings(a, left)?
+    let there = verified_wings(b, right)?
+    if here is .Some(before) && there is .Some(after) {
+        for kind in before.keys_view() {
+            if after.lookup(kind) != before.lookup(kind) { return .Open("both counts match their wings; need the deployment or withdrawal for $kind") }
+        }
+        if before.len() == after.len() { return .Right("the same wings by slot, ownership and variants") }
+        return .Open("additional wing kinds match their wings; need the intervening deployment")
+    }
+    .Open("need wings, equipment, country links, signatures and kinds")
+}

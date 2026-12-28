@@ -1,0 +1,205 @@
+/// Effort 4 on sources of up to 64 KB, on the frame driver and block writer of efforts 0 to 3: tables of
+/// matches of 4, 8 and, in the longer sources, 16 bytes; every place outside a match is looked up, and up to
+/// two places on a better match still wins. The source is copied into the work memory with zeros behind
+/// it, so that no load can miss it and its end is searched like the rest.
+namespace codec.zstd.pack
+
+/// The longest source.
+priv const PAIR: u64 = 65_536
+/// The same for effort 5, whose own parse finds more in sources over this and nothing in shorter ones.
+priv const PAIR_5: u64 = 4096
+/// The copy of the source, then the tables of places in 16 bits. 0 stands for none, for a match with place 0
+/// is as good as any that compares equal.
+priv const P_SRC: u64 = Q_T
+priv const P_FOUR: u64 = P_SRC + PAIR + 128
+priv const P_EIGHT: u64 = P_FOUR + (2u64 << P_LOG)
+priv const P_LONG: u64 = P_EIGHT + (2u64 << P_LOG)
+priv const P_LOG: u64 = 14
+/// Sources over `1 << P_TRIO` bytes have the third table.
+priv const P_TRIO: u64 = 12
+/// Places after a match's start at which a better one may start. Less than the shortest match, or a place
+/// behind one would find itself in the tables.
+priv const P_WAIT: u64 = 2
+// Worth in quarter bits over `P_BASE`: a matched byte, less a new distance (and four a bit of it), less a
+// repeat, less a byte waited for.
+priv const P_BASE: u64 = 1024
+priv const P_BYTE: u64 = 28
+priv const P_NEW: u64 = 60
+priv const P_REP: u64 = 34
+priv const P_LATE: u64 = 10
+
+/// Entries of each table, as a power of two.
+priv fn pair_log(span: u64) -> u64 { umin(P_LOG, umax(10, span)) }
+/// Where the tables end, and the least work memory: every load and store below is then provably in it.
+priv fn pair_end(log: u64) -> u64 { if log > P_TRIO { P_LONG + (2u64 << P_LOG) } else { P_LONG } }
+priv fn pair_need(trio: bool) -> u64 { if trio { P_LONG + 131_072 } else { P_EIGHT + 131_072 } }
+
+/// Copies the source, empties the tables and enters the history.
+@overflow(wrap) @inline(never)
+priv fn pair_begin(src: [u8], mut m: [u8], start: u64, log: u64) {
+    if m.len < pair_need(false) || src.len > PAIR || log > P_LOG || (log > P_TRIO && m.len < pair_need(true)) { return }
+    let n: u64 = src.len
+    let i: u64 = 0
+    while i + 32 <= n {
+        std.simd.u8x32.store(std.simd.u8x32.load(src, i), mut m, P_SRC + i)
+        i = i + 32
+    }
+    let none: simd<u8, 32> = std.simd.u8x32.splat(0)
+    for k: u64 in 0..3u64 { std.simd.u8x32.store(none, mut m, P_SRC + i + k * 32) }
+    while i < n {
+        w8(mut m, P_SRC + i, src[i].to_u64())
+        i = i + 1
+    }
+    for k: u64 in 0..(1u64 << (log - 4)) {
+        std.simd.u8x32.store(none, mut m, P_FOUR + (k & 2047) * 32)
+        std.simd.u8x32.store(none, mut m, P_EIGHT + (k & 2047) * 32)
+        if log > P_TRIO { std.simd.u8x32.store(none, mut m, P_LONG + (k & 2047) * 32) }
+    }
+    for q: u64 in 0..start { if log > P_TRIO { pair_put(mut m, q, (64 - log) | 48, true) } else { pair_put(mut m, q, (64 - log) | 48, false) } }
+}
+/// Eight bytes from place `q` on.
+@inline(always) @overflow(wrap)
+priv fn pair_word(m: [u8], q: u64) -> u64 { r64(m, P_SRC + (q & 0x1_ffff)) }
+/// The eight bytes before place `q`; those before the source are of no account.
+@inline(always) @overflow(wrap)
+priv fn pair_before(m: [u8], q: u64) -> u64 { r64(m, P_SRC - 8 + (q & 0x1_ffff)) }
+@inline(always) @overflow(wrap)
+priv fn pair_four(x: u64, cut: u64) -> u64 { P_FOUR + (((x * KEY4) >> (cut & 63)) & 0xffff) * 2 }
+@inline(always) @overflow(wrap)
+priv fn pair_eight(x: u64, cut: u64) -> u64 { P_EIGHT + (((x * KEY8) >> (cut & 63)) & 0xffff) * 2 }
+@inline(always) @overflow(wrap)
+priv fn pair_long(x: u64, y: u64, cut: u64) -> u64 { P_LONG + ((lazy_long(x * KEY8, y) >> (cut & 63)) & 0xffff) * 2 }
+/// Enters place `q`, which holds the bytes `x`; returns the places that stood in its slots.
+@inline(always) @overflow(wrap)
+priv fn pair_swap(mut m: [u8], x: u64, q: u64, cut: u64, trio: bool) -> (u64, u64, u64) {
+    let four: u64 = pair_four(x, cut)
+    let eight: u64 = pair_eight(x, cut)
+    let c: u64 = r16(m, four)
+    let e: u64 = r16(m, eight)
+    w16(mut m, four, q)
+    w16(mut m, eight, q)
+    if !trio { return (c, e, e) }
+    let long: u64 = pair_long(x, pair_word(m, q + 8), cut)
+    let g: u64 = r16(m, long)
+    w16(mut m, long, q)
+    (c, e, g)
+}
+@inline(always) @overflow(wrap)
+priv fn pair_put(mut m: [u8], q: u64, cut: u64, trio: bool) {
+    let x: u64 = pair_word(m, q)
+    if trio { w16(mut m, pair_long(x, pair_word(m, q + 8), cut), q) }
+    w16(mut m, pair_four(x, cut), q)
+    w16(mut m, pair_eight(x, cut), q)
+}
+/// How many of the 32 bytes at places `a` and `q` agree before the first that does not.
+@inline(always) @overflow(wrap)
+priv fn pair_len(m: [u8], a: u64, q: u64) -> u64 {
+    let u: u32 = (std.simd.u8x32.load(m, P_SRC + (a & 0x1_ffff)) != std.simd.u8x32.load(m, P_SRC + (q & 0x1_ffff))).bitmask()
+    (u.to_u64() | (1u64 << 32)).trailing_zeros()
+}
+/// A match of place `q` in one word: its worth, its length up to 32, its distance.
+@inline(always) @overflow(wrap)
+priv fn pair_new(m: [u8], q: u64, a: u64) -> u64 {
+    let len: u64 = pair_len(m, a, q)
+    let d: u64 = q - a
+    ((P_BASE + len * P_BYTE - P_NEW - 4 * hb(d + 3)) << 32) | (len << 20) | d
+}
+@inline(always) @overflow(wrap)
+priv fn pair_rep(m: [u8], q: u64, d: u64) -> u64 {
+    let len: u64 = pair_len(m, q - d, q)
+    if len >= 3 { ((P_BASE + len * P_BYTE - P_REP) << 32) | (len << 20) | d } else { 0 }
+}
+
+/// Finds matches from `from` to the end of the source, as `parse_fast` does.
+priv fn parse_pair(mut m: [u8], pl: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { if pl.kind > P_TRIO { pair_3(mut m, pl, f, from, to) } else { pair_2(mut m, pl, f, from, to) } }
+@overflow(wrap) @inline(never)
+priv fn pair_2(mut m: [u8], pl: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { pair_loop(mut m, pl, f, from, to, false) }
+@overflow(wrap) @inline(never)
+priv fn pair_3(mut m: [u8], pl: Quick, f: Found, from: u64, to: u64) -> (u64, u64, u64) { pair_loop(mut m, pl, f, from, to, true) }
+@overflow(wrap) @inline(always)
+priv fn pair_loop(mut m: [u8], pl: Quick, state: Found, from: u64, to: u64, trio: bool) -> (u64, u64, u64) {
+    if m.len < pair_need(trio) || to > PAIR || from > to { return (0, 0, from) }
+    let f: Found = state
+    // Hidden like this, the least shift is known, and with it that no hash leaves its table.
+    let cut: u64 = (64 - pl.kind) | 48
+    let full: u64 = pl.seq + pl.seqs * 16
+    let anchor: u64 = from
+    let q: u64 = umax(from, 1)
+    // The distance before the last serves right behind a match, where the last one cannot go on.
+    let near: u64 = if q == from && f.b <= q { f.b } else { 1 }
+    while q + 4 <= to && f.seq != full {
+        let x: u64 = pair_word(m, q)
+        let (c, e, g): (u64, u64, u64) = pair_swap(mut m, x, q, cut, trio)
+        let y: u32 = x.to_u32()
+        if (bit(trio && pair_word(m, g).to_u32() == y) | bit(pair_word(m, c).to_u32() == y) | bit(pair_word(m, e).to_u32() == y) | bit(((pair_word(m, q - near) ^ x) & 0xff_ffff) == 0)) == 0 {
+            q = q + 1 + ((q - anchor) >> 7)
+            near = f.a
+            continue
+        }
+        let best: u64 = umax(pair_rep(m, q, near), umax(pair_new(m, q, c), pair_new(m, q, e)))
+        if trio { best = umax(best, pair_new(m, q, g)) }
+        let at: u64 = q
+        let next: u64 = q + 1
+        // What was found has three bytes at least, or its worth would not be the best.
+        let len: u64 = umax((best >> 20) & 63, 3)
+        if len < 32 {
+            while next <= at + P_WAIT && next + 4 <= to {
+                let x: u64 = pair_word(m, next)
+                let (c, e, g): (u64, u64, u64) = pair_swap(mut m, x, next, cut, trio)
+                // Only a match that reaches further can be better, or one at the last distance.
+                let y: u32 = pair_word(m, next + len - 3).to_u32()
+                if (bit(trio && pair_word(m, g + len - 3).to_u32() == y) | bit(pair_word(m, c + len - 3).to_u32() == y) | bit(pair_word(m, e + len - 3).to_u32() == y) | bit(pair_word(m, next - f.a).to_u32() == x.to_u32())) != 0 {
+                    let here: u64 = umax(pair_rep(m, next, f.a), umax(pair_new(m, next, c), pair_new(m, next, e)))
+                    if trio { here = umax(here, pair_new(m, next, g)) }
+                    let better: bool = here > umax(best, P_BASE << 32) + ((P_LATE * (next - at)) << 32)
+                    best = sel(better, here, best)
+                    at = sel(better, next, at)
+                    len = (best >> 20) & 63
+                }
+                next = next + 1
+            }
+        }
+        if best < (P_BASE + 1) << 32 {
+            // The places after it were judged by the same measure.
+            q = next
+            near = f.a
+            continue
+        }
+        let d: u64 = best & 0xf_ffff
+        if len == 32 { len = pair_extend(m, at - d, at, to) }
+        let end: u64 = umin(at + len, to)
+        let back: u64 = umin((pair_before(m, at - d) ^ pair_before(m, at)).leading_zeros() >> 3, umin(at - anchor, at - d))
+        let ll: u64 = at - back - anchor
+        move_bytes(mut m, P_SRC + (anchor & 0xffff), f.lit, ll)
+        f.lit = f.lit + ll
+        quick_code(mut m, mut f, ll, end - anchor - ll, d)
+        near = f.b
+        anchor = end
+        q = end
+        if end + 3 <= to {
+            pair_put(mut m, end - 1, cut, trio)
+            let step: u64 = 1 + ((end - next) >> 3)
+            while next + 1 < end {
+                pair_put(mut m, next, cut, trio)
+                next = next + step
+            }
+        }
+    }
+    let stop: u64 = if f.seq == full { anchor } else { to }
+    move_bytes(mut m, P_SRC + (anchor & 0xffff), f.lit, stop - anchor)
+    w64(mut m, Q_NUM, f.a)
+    w64(mut m, Q_NUM + 8, f.b)
+    ((f.seq - pl.seq) >> 4, f.lit + (stop - anchor) - pl.lit, stop)
+}
+/// Length of the match of places `a` and `q`, whose first 32 bytes agree; it may pass `to`.
+@overflow(wrap) @inline(never)
+priv fn pair_extend(m: [u8], a: u64, q: u64, to: u64) -> u64 {
+    if m.len < pair_need(false) { return 0 }
+    let len: u64 = 32
+    while q + len < to {
+        let more: u64 = pair_len(m, a + len, q + len)
+        len = len + more
+        if more < 32 { break }
+    }
+    len
+}

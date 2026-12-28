@@ -1,0 +1,147 @@
+/// usage:
+///   parity_setup_update hold DIR SECONDS      holds DIR/instance.lock with ExclusiveNonBlocking, prints LOCKED, sleeps
+///   parity_setup_update hold-file PATH SECONDS holds PATH with ExclusiveNonBlocking, prints LOCKED, sleeps
+///   parity_setup_update try DIR               tries DIR/instance.lock with ExclusiveNonBlocking, prints ACQUIRED or WOULDBLOCK
+///   parity_setup_update clear-old CONFIG LOCAL runs shipped.clear_old_files(released, Folders.under(CONFIG, LOCAL)) and prints each left path
+///   parity_setup_update verify PUB VERSION FILE SIG verifies SIG against FILE/VERSION/PUB using Blood's real update.verify.package
+namespace parity_setup_update
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: parity_setup_update hold DIR SECONDS | hold-file PATH SECONDS | try DIR | clear-old CONFIG LOCAL | verify PUB VERSION FILE SIG")
+        return 2
+    }
+    let cmd = args[0].clone()
+    if cmd == "hold" {
+        if args.len() < 3 { return 2 }
+        let seconds = std.num.parse_u64(args[2]) ?? 5
+        return hold_lock(args[1], seconds)
+    }
+    if cmd == "hold-file" {
+        if args.len() < 3 { return 2 }
+        let seconds = std.num.parse_u64(args[2]) ?? 5
+        return hold_exact_file(args[1], seconds)
+    }
+    if cmd == "try" {
+        return try_lock(args[1])
+    }
+    if cmd == "clear-old" {
+        if args.len() < 3 { return 2 }
+        return provide { std.os.Libc, sys.files.Native } { run_clear_old(args[1], args[2]) }
+    }
+    if cmd == "verify" {
+        if args.len() < 5 { return 2 }
+        return provide { sys.blocks.Native } { run_verify(args[1], args[2], args[3], args[4]) }
+    }
+    std.sys.Stdio.eprintln("unknown command: $cmd")
+    2
+}
+
+priv fn hold_lock(dir: str, seconds: u64) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(e) {
+        std.sys.Stdio.eprintln("mkdir failed: ${e.kind.message()}")
+        return 1
+    }
+    hold_exact_file(game.text.join_path(dir, "instance.lock"), seconds)
+}
+
+priv fn hold_exact_file(path: str, seconds: u64) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { e => {
+        std.sys.Stdio.eprintln("open failed: ${e.kind.message()}")
+        return 1
+    } }
+    match (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) {
+        .Ok(_) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("LOCKED\n"))
+            for _ in 0..(seconds * 10) { std.sys.Clock.sleep(std.time.millis(100)) }
+            std.sys.Fs.close_quiet(move file)
+            0
+        }
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move file)
+            if e.kind == .WouldBlock {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("WOULDBLOCK\n"))
+                return 3
+            }
+            std.sys.Stdio.eprintln("lock failed: ${e.kind.message()}")
+            1
+        }
+    }
+}
+
+priv fn try_lock(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(e) {
+        std.sys.Stdio.eprintln("mkdir failed: ${e.kind.message()}")
+        return 1
+    }
+    let path = game.text.join_path(dir, "instance.lock")
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { e => {
+        std.sys.Stdio.eprintln("open failed: ${e.kind.message()}")
+        return 1
+    } }
+    match (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) {
+        .Ok(_) => {
+            std.sys.Fs.close_quiet(move file)
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("ACQUIRED\n"))
+            0
+        }
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move file)
+            if e.kind == .WouldBlock {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("WOULDBLOCK\n"))
+                return 0
+            }
+            std.sys.Stdio.eprintln("lock failed: ${e.kind.message()}")
+            1
+        }
+    }
+}
+
+priv fn run_clear_old(config: str, local: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, sys.files.Native } {
+    let made = update.Made { version: "0.2.0", releases: .Some("https://example.invalid/releases"), min_native: shipped.MADE.min_native.clone() }
+    let folders = sys.process.Folders.under(config, local)
+    let left = shipped.clear_old_files(made, folders)
+    for path in left {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("LEFT:$path\n"))
+    }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("DONE:${left.len()}\n"))
+    0
+}
+
+priv fn run_verify(pub_path: str, version: str, file_path: str, sig_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, sys.blocks.Native } {
+    let public = std.sys.Fs.read_text(pub_path) catch { _ => {
+        std.sys.Stdio.eprintln("read pub failed: $pub_path")
+        return 2
+    } }
+    let sig = std.sys.Fs.read_text(sig_path) catch { _ => {
+        std.sys.Stdio.eprintln("read sig failed: $sig_path")
+        return 2
+    } }
+    let data = std.sys.Fs.read(file_path) catch { e => {
+        std.sys.Stdio.eprintln("read file failed: ${e.kind.message()}")
+        return 2
+    } }
+    let release = update.feed.Release {
+        version: version.clone(), releases: [], unlisted: false, older: false, url: "",
+        signature: sig.clone(), sha256: .None, bytes: .None
+    }
+    let held = sys.blocks.Blocks.new()
+    if (try held.append(data, data.len())) is .Err(_) {
+        held.free()
+        std.sys.Stdio.eprintln("blocks append failed")
+        return 2
+    }
+    let code: u8 = match (try update.verify.package(public, release, held)) {
+        .Ok(_) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("TRUSTED\n"))
+            0
+        }
+        .Err(update.verify.Untrusted { why }) => {
+            std.sys.Stdio.eprintln("UNTRUSTED: $why")
+            1
+        }
+    }
+    held.free()
+    code
+}

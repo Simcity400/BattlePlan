@@ -1,0 +1,63 @@
+/// What our threads have cost the processor since they began, for `status.json` (`collector_thread_cpu`). `tools/bench.ps1` and `bench_analyze.py` hold two
+/// of these against each other. What the hooks cost on the game's threads stands in `hook_timing`.
+namespace collector.workers
+
+@repr(C)
+@derive(Copy)
+pub struct CpuRow {
+    /// Its place among `ROLES`.
+    pub role: u32 = 0
+    /// Which one of a crew.
+    pub index: u32 = 0
+    pub thread: u32 = 0
+    /// 0 when Windows doesn't tell.
+    pub known: u32 = 0
+    pub cycles: u64 = 0
+    /// In units of 100 ns, as Windows counts them.
+    pub user: u64 = 0
+    pub kernel: u64 = 0
+}
+priv const ROLES: [str; 5] = ["runtime", "capture", "spool", "reader", "writer"]
+priv const FIRST_OF_CREW: u32 = 3
+
+@derive(std.Json)
+priv struct ThreadRow { role: str, index: Option<u32>, thread_id: u32, available: bool, cycles: Option<u64>, cycle_ns: Option<u64>, user_ns: Option<u64>, kernel_ns: Option<u64> }
+@derive(std.Json)
+priv struct CpuSum { cycles: u64, cycle_ns: Option<u64>, user_ns: u64, kernel_ns: u64 }
+@derive(std.Json)
+pub struct ThreadTimes { priv threads: Vec<ThreadRow>, priv collector_total: CpuSum, priv process: Option<CpuSum> }
+
+priv fn in_ns(cycles: u64, tick: f64) -> Option<u64> { if tick > 0.0 { .Some((cycles.to_f64() * tick).to_u64()) } else { .None } }
+priv fn sum_of(cycles: u64, user: u64, kernel: u64, tick: f64) -> CpuSum { CpuSum { cycles, cycle_ns: in_ns(cycles, tick), user_ns: user.saturating_mul(100), kernel_ns: kernel.saturating_mul(100) } }
+
+pub fn ThreadTimes.now() -> ThreadTimes needs { collector.core.Core } {
+    let tick = collector.core.Core.tick_ns()
+    let threads: Vec<ThreadRow> = []
+    let (cycles, user, kernel): (u64, u64, u64) = (0, 0, 0)
+    loop (place: u32 = 0) {
+        let row = CpuRow {}
+        let there = collector.core.Core.cpu(place, mut row)
+        if there == 0 { break }
+        // 2: this one was never started.
+        if there == 1 {
+            let is_known = row.known != 0
+            cycles = cycles.saturating_add(row.cycles)
+            user = user.saturating_add(row.user)
+            kernel = kernel.saturating_add(row.kernel)
+            threads.push(ThreadRow {
+                role: ROLES[row.role.to_u64()].clone()
+                index: if row.role >= FIRST_OF_CREW { .Some(row.index) } else { .None }
+                thread_id: row.thread
+                available: is_known
+                cycles: if is_known { .Some(row.cycles) } else { .None }
+                cycle_ns: if is_known { in_ns(row.cycles, tick) } else { .None }
+                user_ns: if is_known { .Some(row.user.saturating_mul(100)) } else { .None }
+                kernel_ns: if is_known { .Some(row.kernel.saturating_mul(100)) } else { .None }
+            })
+        }
+        continue(place + 1)
+    }
+    let (all, all_user, all_kernel): (u64, u64, u64) = (0, 0, 0)
+    let is_told = collector.core.Core.cpu_of_process(mut all, mut all_user, mut all_kernel) != 0
+    ThreadTimes { threads, collector_total: sum_of(cycles, user, kernel, tick), process: if is_told { .Some(sum_of(all, all_user, all_kernel, tick)) } else { .None } }
+}

@@ -1,0 +1,152 @@
+/// The sign of the ruling party that a counter of ships shows while its country fights a civil war (naval.rs: `ideology_frame_with`).
+///
+/// Who fights one hardly ever changes, and to find out takes rows that are put together from their columns. So an answer stays until one of the
+/// tables behind it changes or a war ends, and only countries with task forces at sea in view are asked for.
+namespace map.counters.naval
+
+struct CivilSigns {
+    /// By slot, rising: the frame of the sign, nothing for a country without a civil war, or why nobody can tell.
+    signs: Vec<(u32, Result<Option<i32>, str>)>
+    /// The recording and the version of the world, and the first and the last hour for which the answers hold: wars end at a certain hour.
+    priv made_for: Option<(u64, u64)>
+    priv first: i32
+    priv last: i32
+    /// When each table behind them changed last, and when they did at the hour that is asked for now.
+    priv changes: Vec<map.hour.LastChange>
+    priv latest: Vec<map.hour.LastChange>
+    priv missing: Vec<u32>
+    priv rows: Vec<u32>
+}
+fn CivilSigns.nothing() -> CivilSigns { CivilSigns { signs: [], made_for: .None, first: std.i32.MAX, last: std.i32.MIN, changes: [], latest: [], missing: [], rows: [] } }
+
+priv const CIVIL_TARGET: map.hour.NumberColumn = map.hour.number(.CountryCivilWars, "target")
+priv const OWNED_STATES: map.hour.NumberColumn = map.hour.number(.CountryCounterInputs, "owned_state_count")
+priv const ENEMIES_READ: map.hour.NumberColumn = map.hour.number(.CountryWars, "enemies_read")
+priv const ENEMIES: map.hour.ByteColumn = map.hour.bytes(.CountryWars, "enemies")
+priv const WAR_START: map.hour.NumberColumn = map.hour.number(.WarRelations, "start_hour")
+priv const WAR_END: map.hour.NumberColumn = map.hour.number(.WarRelations, "end_hour")
+priv const RULING_PARTY: map.hour.NumberColumn = map.hour.number(.Politics, "ruling_party")
+priv const PARTY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.PoliticalParties, "token")
+
+/// The columns that `read` reads.
+fn CivilSigns.reads() -> Vec<record.file.Column> {
+    [COUNTRY_SLOT.column, LINK_SLOT.column, CIVIL_TARGET.column, OWNED_STATES.column, ENEMIES_READ.column, ENEMIES.column, WAR_START.column, WAR_END.column, RULING_PARTY.column, PARTY_TOKEN.column]
+}
+
+/// Finds the signs of all countries whose task forces stand in `forces`. A fault stands with the countries that it is about.
+fn CivilSigns.read(mut own: CivilSigns, hour: map.hour.Hour, forces: [SeaForce], ideologies: content.names.ideologies.Ideologies, world: u64) fails { map.hour.Withheld } {
+    let now: i32 = if hour.unnoted() is .Some(moment) { moment.hour } else { 0 }
+    let made_for = (hour.recording(), world)
+    let are_known = own.read_changes(hour)?
+    if !are_known || own.made_for != .Some(made_for) || now < own.first || now > own.last || own.latest != own.changes {
+        own.signs.clear()
+        own.made_for = .Some(made_for)
+        std.mem.swap(mut own.changes, mut own.latest)
+        own.find_span(hour, now)?
+    }
+    own.missing.clear()
+    let before: Option<u32> = .None
+    for force in forces {
+        if force.logical == before { continue }
+        before = force.logical
+        if force.logical is .Some(slot) && !own.missing.contains(slot) && !own.signs.any({ one => one.0 == slot }) { own.missing.push(slot) }
+    }
+    if !own.missing.is_empty() {
+        let told = try own.ask(hour, ideologies, now)
+        if told is .Err(refused) { for slot in own.missing { own.signs.push((slot, .Err(refused.why.clone()))) } }
+        own.signs.sort_by { a, b => a.0.cmp(b.0) }
+    }
+    if own.signs.any({ one => one.1 is .Err(_) }) {
+        // The words of a refusal name the hour, so the next hour asks again.
+        own.made_for = .None
+        hour.holds_between(now, now)
+    } else { hour.holds_between(own.first, own.last) }
+}
+
+/// Writes into `latest` when each table changed last. Answers whether all of them are there: otherwise nothing is kept.
+priv fn CivilSigns.read_changes(mut own: CivilSigns, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    own.latest.clear()
+    note_change(hour, .Countries, [COUNTRY_SLOT.column], mut own.latest)?
+    note_change(hour, .CountryLinks, [LINK_SLOT.column], mut own.latest)?
+    note_change(hour, .CountryCivilWars, [CIVIL_TARGET.column], mut own.latest)?
+    note_change(hour, .CountryCounterInputs, [OWNED_STATES.column], mut own.latest)?
+    note_change(hour, .CountryWars, [ENEMIES_READ.column, ENEMIES.column], mut own.latest)?
+    note_change(hour, .WarRelations, [WAR_START.column, WAR_END.column], mut own.latest)?
+    note_change(hour, .Politics, [RULING_PARTY.column], mut own.latest)?
+    note_change(hour, .PoliticalParties, [PARTY_TOKEN.column], mut own.latest)?
+    own.latest.len() == 8
+}
+priv fn note_change(hour: map.hour.Hour, table: record.tables.Table, columns: [record.file.Column], mut latest: Vec<map.hour.LastChange>) fails { map.hour.Withheld } {
+    let .Some(held) = complete(hour, table)? else { return }
+    if held.last_change(columns)? is .Some(change) { latest.push(change) }
+}
+
+/// Finds the hours around this one in which no war of the table begins to count as over.
+priv fn CivilSigns.find_span(mut own: CivilSigns, hour: map.hour.Hour, now: i32) fails { map.hour.Withheld } {
+    own.first = std.i32.MIN
+    own.last = std.i32.MAX
+    let .Some(wars) = recorded(hour, .WarRelations)? else { return }
+    let (starts, ends) = (wars.numbers(WAR_START)?, wars.numbers(WAR_END)?)
+    for row in wars.there(mut own.rows) {
+        let (start, end) = (cell(starts, row.to_u64()).to_i32(), cell(ends, row.to_u64()).to_i32())
+        // An end that is not after the start means none. A war that ends at an hour is over in that hour.
+        if end <= start { continue }
+        if end <= now { own.first = std.num.max(own.first, end) } else { own.last = std.num.min(own.last, end - 1) }
+    }
+}
+
+/// Asks for the countries in `missing`.
+priv fn CivilSigns.ask(mut own: CivilSigns, hour: map.hour.Hour, ideologies: content.names.ideologies.Ideologies, now: i32) fails { map.hour.Withheld } {
+    let frame = map.reads.frame_of(hour, script.texts.countries.WAR_READS)?
+    let links = record.derive.Links.read(frame) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    let wars = script.texts.countries.CivilWars.read(frame, links) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    for slot in own.missing {
+        let told = try sign_of(hour, wars, ideologies, slot, now, mut own.rows)
+        let sign: Result<Option<i32>, str> = match move told {
+            .Ok(number) => .Ok(number)
+            .Err(refused) => .Err(refused.why)
+        }
+        own.signs.push((slot, sign))
+    }
+}
+
+/// The frame of the sign of one country, by its slot.
+priv fn sign_of(hour: map.hour.Hour, wars: script.texts.countries.CivilWars, ideologies: content.names.ideologies.Ideologies, slot: u32, now: i32, mut rows: Vec<u32>) -> Option<i32> fails { map.hour.Withheld } {
+    let fights = wars.holds(slot) catch { content.Refused { why } => fail map.hour.Withheld { why } }
+    if !fights { return .None }
+    let .Some(raw) = number_in_slot(hour, slot, mut rows)? else { fail map.hour.Withheld { why: "country slot $slot has no Countries row at hour $now" } }
+    let politics = hour.whole(.Politics)?
+    let .Some(row) = politics.find(key_of(raw.to_u64())) else { fail map.hour.Withheld { why: "country $raw has no Politics row at hour $now" } }
+    let .Some(told) = politics.numbers(RULING_PARTY)?.value(row) else { fail map.hour.Withheld { why: "country $raw has no ruling party at hour $now" } }
+    let ruling = told.to_u32()
+    let parties = hour.whole(.PoliticalParties)?
+    let .Some(party) = parties.find(key_of(raw.to_u64() << 32 | ruling.to_u64())) else { fail map.hour.Withheld { why: "country ${raw}'s ruling party $ruling has no PoliticalParties row at hour $now" } }
+    let room: Vec<u8> = []
+    let bytes: [u8] = parties.bytes(PARTY_TOKEN)?.value(party, mut room) ?? []
+    let token = std.text.from_utf8_lossy(bytes)
+    let place = ideologies.frame(token) catch { content.Refused { why } => fail map.hour.Withheld { why } }
+    let .Some(number) = place else { fail map.hour.Withheld { why: "ideology group $token (country ${raw}'s ruling party) is defined by no ideologies file" } }
+    .Some(number.to_i32())
+}
+
+/// The number of the country in a slot. Of two in one slot the higher one counts.
+priv fn number_in_slot(hour: map.hour.Hour, slot: u32, mut rows: Vec<u32>) -> Option<u32> fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let slots = countries.numbers(COUNTRY_SLOT)?
+    let found: Option<u32> = .None
+    for row in countries.there(mut rows) {
+        if slots.value(row.to_u64()) != .Some(slot.to_i64()) { continue }
+        let number = countries.key(row.to_u64()).low.to_u32()
+        if found is .Some(before) && before > number { continue }
+        found = .Some(number)
+    }
+    found
+}
+
+/// The sign on the counter of a task force that belongs to the country in this slot.
+fn CivilSigns.of(own: CivilSigns, logical: Option<u32>) -> Result<Option<i32>, str> {
+    let .Some(slot) = logical else { return .Err("the first task force's logical owner is not a linked country") }
+    let at = std.slice.partition_point(own.signs, { one => one.0 < slot })
+    if at == own.signs.len() || own.signs[at].0 != slot { return .Err("nobody asked whether country slot $slot fights a civil war") }
+    own.signs[at].1.clone()
+}

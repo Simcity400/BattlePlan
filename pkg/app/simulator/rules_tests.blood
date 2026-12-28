@@ -1,0 +1,474 @@
+/// What can be told without a window: what the page says of a battle, and what each control makes of it. The expected answers are worked out by hand from the Rust app's `app-ui/src/simulator`.
+namespace app.simulator
+
+// A small navy, and a game that has what it needs.
+
+fn item(key: str, name: str) -> naval.setup.Named { naval.setup.Named { key: key.clone(), name: name.clone(), detail: [], icon: .Some("art/$key") } }
+fn design_of(name: str, hull: str) -> naval.setup.Design {
+    let design = game.json.Serde.blank<naval.setup.Design>()
+    design.name = name.clone()
+    design.hull = hull.clone()
+    design
+}
+fn nation_of(tag: str, forces: Vec<naval.setup.TaskForce>) -> naval.setup.Nation {
+    let nation = game.json.Serde.blank<naval.setup.Nation>()
+    nation.tag = tag.clone()
+    nation.designs = [design_of("Bismarck", "heavy"), design_of("Z1", "light")]
+    nation.forces = forces.clone()
+    nation
+}
+fn force_of(name: str, mission: naval.setup.Mission, ships: Vec<naval.setup.Group>) -> naval.setup.TaskForce { naval.setup.TaskForce { name: name.clone(), mission, ships: ships.clone(), ..naval.setup.TaskForce.usual() } }
+/// Denmark with a battleship and three destroyers on patrol, and Britain with strike forces of two and one ships.
+fn battle() -> naval.setup.Setup {
+    let setup = naval.setup.Setup.usual()
+    setup.name = "Denmark Strait"
+    setup.sides[0].nations = [nation_of("DEN", [force_of("One", .Patrol, [naval.setup.Group.fresh(0, 1, 30000), naval.setup.Group.fresh(1, 3, 30000)])])]
+    setup.sides[1].nations = [nation_of("ENG", [force_of("Home", .StrikeForce, [naval.setup.Group.fresh(0, 2, 20000)]), force_of("Fast", .StrikeForce, [naval.setup.Group.fresh(1, 5, 20000)])])]
+    setup
+}
+priv fn hull_of(key: str, name: str, role: naval.setup.Role) -> naval.setup.Hull {
+    let hull = game.json.Serde.blank<naval.setup.Hull>()
+    hull.item = item(key, name)
+    hull.role = role
+    hull.default = design_of("Default", key)
+    hull.default.modules.insert("front", "gun")
+    hull.slots = [naval.setup.Slot { key: "front", name: "Front Slot", required: false, modules: ["gun", "secret"] }]
+    hull.parts = ["engine"]
+    hull
+}
+priv fn module_of(key: str, name: str, technology: Option<str>, parts: Vec<str>) -> naval.setup.Module { naval.setup.Module { item: item(key, name), category: "", year: .None, technology: technology.clone(), parts: parts.clone(), makes_capital: false } }
+priv fn technology_of(key: str, name: str, year: Option<i32>) -> naval.setup.Technology { naval.setup.Technology { item: item(key, name), year, folder: "", after: [], every: false } }
+priv fn spirit_of(key: str, name: str, countries: Vec<str>) -> naval.setup.Spirit { naval.setup.Spirit { item: item(key, name), slot: "", cost: 0, countries: countries.clone() } }
+fn catalogue_of() -> naval.setup.Catalogue {
+    let bomber = naval.setup.AirGroup { name: "Stuka", planes: 60, strike_attack: 150000, ..naval.setup.AirGroup.usual() }
+    let catalogue = naval.setup.Catalogue {
+        years: [1936, 1939]
+        countries: [naval.setup.Country { tag: "DEN", name: "Denmark", flag: .Some("flag/den") }, naval.setup.Country { tag: "ENG", name: "Britain", flag: .None }]
+        hulls: [hull_of("heavy", "Heavy Hull", .Capital), hull_of("light", "Light Hull", .Screen)]
+        technologies: [technology_of("guns", "Better Guns", .Some(1939)), technology_of("hulls", "Better Hulls", .Some(1936)), technology_of("paint", "Paint", .None)]
+        grand_doctrines: [naval.setup.GrandDoctrine { item: item("raiding", "Trade Interdiction"), tracks: ["subs"], cost: 0 }]
+        tracks: [item("subs", "Submarines"), item("line", "Battle Line")]
+        subdoctrines: [naval.setup.Subdoctrine { item: item("packs", "Wolf Packs"), track: "subs", cost: 0, rewards: [item("r1", "First"), item("r2", "Second")] }]
+        spirits: [spirit_of("everybody", "For Everybody", []), spirit_of("danish", "Danish Spirit", ["DEN"]), spirit_of("british", "British Spirit", ["ENG"]), spirit_of("twin", "For Everybody", [])]
+        traits: [item("bold", "Bold"), item("careful", "Careful")], terrains: [item("ocean", "Ocean"), item("fjords", "Fjords")], parts: [item("engine", "Engine"), item("turret", "Turret")]
+        medals: [item("cross", "Iron Cross")], aces: [naval.setup.Ace { item: item("udet", "Udet"), fighter: false }]
+        planes: [naval.setup.Plane { item: item("stuka", "Stuka"), year: .None, group: bomber }]
+        designers: [naval.setup.Designer { item: item("blohm", "Blohm"), countries: ["DEN"], hulls: ["heavy"], traits: [item("fast", "Fast Ships")] }]
+        enemies: [("Home Fleet", battle().sides[1].clone())], bonuses: ["speed", "attack"]
+        ..naval.setup.Catalogue.usual()
+    }
+    catalogue.modules.insert("gun", module_of("gun", "Big Gun", .None, ["turret"]))
+    catalogue.modules.insert("secret", module_of("secret", "Secret Gun", .Some("guns"), []))
+    catalogue.labels.insert("speed", "Speed")
+    catalogue.labels.insert("attack", "Attack")
+    catalogue.finish()
+}
+/// Two hours of a battle in which a destroyer sank.
+fn report_of() -> naval.setup.Report {
+    let report = game.json.Serde.blank<naval.setup.Report>()
+    report.battles = 1024
+    report.margin = 0.012
+    report.wins = [0.62, 0.3]
+    report.draws = 0.08
+    report.mean_hours = 55.0
+    for side: u64 in 0..2 {
+        let class = game.json.Serde.blank<naval.setup.ClassReport>()
+        class.design = 1
+        class.name = "Z1"
+        class.count = 3
+        class.cost = 500.0
+        class.mean_sunk = 1.5
+        class.stats = [naval.setup.StatLine { key: "speed", value: 3500000, designed: 0, edited: false }, naval.setup.StatLine { key: "attack", value: 0, designed: 0, edited: false }]
+        let large = class.clone()
+        large.design = 0
+        large.name = "Bismarck"
+        large.count = 1
+        large.cost = 9000.0
+        report.sides[side].classes = [class, large]
+        report.sides[side].cost = 9500.0
+    }
+    report.sides[0].mean_lost = 750.0
+    report.sides[1].mean_lost = 1500.0
+    report.sides[0].mean_sunk = 1.5
+    report.sides[1].mean_sunk = 1.5
+    report.sides[1].dealt = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for hour: i32 in 0..3 {
+        let own = game.json.Serde.blank<naval.setup.Hour>()
+        own.hour = hour
+        own.clock = 5
+        report.hours.push(own)
+    }
+    report.sinkings = [naval.setup.Sinking { hour: 1, side: 0, ship: "Z1 2", class: .Some(0), cause: .Torpedoes, by: .Some("Hood"), rescued: false }]
+    report
+}
+priv fn pressed() -> app.menus.Heard { .Pressed { key: draw.marks.Key {}, by_keys: false } }
+priv fn chose(at: u64) -> app.menus.Heard { .Chose { key: draw.marks.Key {}, at } }
+priv fn moved(number: f64) -> app.menus.Heard { .Moved { key: draw.marks.Key {}, number } }
+priv fn left(text: str, how: app.menus.Leaving) -> app.menus.Heard { .Left { key: draw.marks.Key {}, text: text.clone(), how } }
+/// The battle after one change.
+priv fn after(move change: Change, one: app.menus.Heard) -> naval.setup.Setup {
+    let setup = battle()
+    change.change(mut setup, one, catalogue_of())
+    setup
+}
+priv const OWN: Spot = Spot { side: 0 }
+
+// Parts.
+
+test "effects with one label stand in one line" {
+    let own = item("x", "X")
+    assert told_of(own) == "" && told_in_line(own) == ""
+    own.detail = [naval.setup.Line { label: "Attack", value: "+5%", good: .Some(true) }, naval.setup.Line { label: "Attack", value: "+1", good: .None }, naval.setup.Line { label: "Speed", value: "−2", good: .Some(false) }]
+    assert told_of(own) == "Attack +5%, +1\nSpeed −2" && told_in_line(own) == "Attack +5%, +1 \u{b7} Speed −2"
+}
+test "there are as many columns as there is room for, and at least one" {
+    assert columns_of(500.0, 250.0, 8.0) == 1 && columns_of(508.0, 250.0, 8.0) == 2 && columns_of(0.0, 250.0, 8.0) == 1
+}
+test "a box takes every pixel that it touches" {
+    assert pixels_of(draw.marks.Rect.of(1.2, 2.0, 3.4, 4.0), 1.5) == [1, 3, 5, 3] && pixels_of(draw.marks.Rect.of(-4.0, -4.0, 2.0, 2.0), 1.0) == [0, 0, 2, 2]
+}
+
+// What the plates say.
+
+test "a side says how many ships it has and what its editors hold" {
+    let (setup, catalogue) = (battle(), catalogue_of())
+    setup.sides[0].nations[0].ideas = std.BTreeSet.new()
+    let _ = setup.sides[0].nations[0].ideas.insert("danish")
+    let _ = setup.sides[0].nations[0].technologies.insert("guns")
+    setup.sides[0].nations[0].bonuses.insert("danish", std.BTreeMap.new())
+    setup.sides[0].nations[0].bonuses.insert("own_bonuses", std.BTreeMap.new())
+    let own = SideSums.of(setup.sides[0], 0, catalogue)
+    assert own.ships == 4 && own.counts == [0, 1, 3, 0]
+    // A spirit that has bonuses of its own counts once.
+    assert own.summaries == ["1 Task Force", "2 Designs", "1 Of 3 Researched", "None", "None", "2 Active", "None", "None"]
+    assert own.emblems == [.Some("art/heavy"), .Some("art/light"), .Some("art/guns"), .None, .None, .Some("art/danish"), .None, .None]
+    setup.sides[0].commander = naval.setup.Commander { level: 4, portrait: .Some("raeder"), ..naval.setup.Commander.usual() }
+    setup.sides[0].nations[0].doctrine.grand = .Some("raiding")
+    setup.sides[0].nations[0].planes = [naval.setup.AirGroup { planes: 1000, name: "Stuka", ..naval.setup.AirGroup.usual() }]
+    let more = SideSums.of(setup.sides[0], 0, catalogue)
+    assert more.summaries[3] == "Trade Interdiction" && more.summaries[4] == "Unnamed Admiral \u{b7} Level 4" && more.summaries[6] == "1,000 Planes"
+    assert more.emblems[3] == .Some("art/raiding") && more.emblems[4] == .Some("raeder") && more.emblems[6] == .Some("art/stuka")
+    let none = SideSums.of(naval.setup.Side.usual(), 0, catalogue)
+    assert none.ships == 0 && none.summaries.all({ text => text == "None" }) && none.emblems.all({ art => art is .None })
+}
+test "billions of ships are counted as the Rust app counts them" {
+    let setup = battle()
+    setup.sides[0].nations[0].forces[0].ships[0].count = std.u32.MAX
+    assert ships_of(setup.sides[0]) == 2 && SideSums.of(setup.sides[0], 0, catalogue_of()).counts[1] == std.u32.MAX
+}
+test "the figures say which side did better" {
+    let report = report_of()
+    report.sides[1].first_positioning = 0.5
+    let all = figures(report)
+    assert [own.label.clone() for own in all] == ["Production Lost", "Ships Sunk", "Production Trade", "Positioning At The Start", "Screening At Its Worst"]
+    assert all[0].values == ["750 of 9,500", "1,500 of 9,500"] && all[0].better == .Some(0) && all[1].better is .None
+    assert all[2].values == ["2 : 1", "0.5 : 1"] && all[2].better == .Some(0) && all[3].values == ["0%", "50%"] && all[3].better == .Some(1)
+    report.sides[0].mean_planes_lost = 2.0
+    report.meeting = .Some(naval.setup.Meeting { met: 0.5, mean_hours: 30.0, attacked: [0.25, 0.75], declined: [0.0, 0.0], spotting: [[], []] })
+    let more = figures(report)
+    assert more.len() == 8 && more[2].label == "Planes Lost" && more[2].better == .Some(1) && more[6].values == ["25%", "75%"] && more[6].better is .None
+    assert battle_length(report) == "The fleets met in 50% of searches, after 1 d 6 h on average. A battle lasts 2 d 7 h on average."
+}
+test "a ship that sank is told with what sank it" {
+    let own = report_of().sinkings[0].clone()
+    assert told_sinking(own) == "Z1 2 sunk by torpedoes from Hood"
+    own.by = .None
+    own.rescued = true
+    assert told_sinking(own) == "Z1 2 nearly sunk by torpedoes, but saved"
+}
+test "fleets that never met say why" {
+    let setup = battle()
+    let meeting = naval.setup.Meeting { met: 0.0, mean_hours: 0.0, attacked: [0.0, 0.0], declined: [0.0, 0.0], spotting: [[], []] }
+    assert aground(setup, meeting) == NOBODY_AT_SEA
+    meeting.spotting[1].push(("base", 0.1))
+    assert aground(setup, meeting) == NEVER_MET
+    // A patrol without ships looks for nobody.
+    setup.sides[0].nations[0].forces[0].ships = []
+    assert aground(setup, meeting) == NOBODY_LOOKING
+}
+test "the smallest strike force goes on patrol, unless somebody is out already" {
+    let setup = battle()
+    send_patrols(mut setup, catalogue_of())
+    let britain = setup.sides[1].nations[0].clone()
+    // Fewer large ships count more than fewer ships.
+    assert setup.sides[0] == battle().sides[0] && britain.forces[0].mission is .StrikeForce && britain.forces[1].mission is .Patrol
+}
+test "the words beside the tabs say what is being done" {
+    let simulator = settings.simulator.Simulator.new(settings.simulator.Shelf.new())
+    assert progress_words(simulator) == "" && watched(simulator) is .None && hour_shown(simulator, 0) == 0 && hour_shown(simulator, 5) == 0
+}
+
+// What the controls change.
+
+test "a number is typed over, and Escape takes it back" {
+    assert typed_in(left("1.5", .Enter), 100000) == .Some(150000) && typed_in(left("1,000", .Elsewhere), 0) == .Some(100000000)
+    for text in ["1", "1.0", "x", ""] { assert typed_in(left(text, .Enter), 100000) is .None }
+    assert typed_in(left("2", .Escape), 100000) is .None && typed_in(pressed(), 100000) is .None
+}
+test "the conditions follow their lists" {
+    let changing = battle()
+    changing.conditions.weather_changes = [(3, .Snow)]
+    changing.conditions.game_hour = .Some(100)
+    changing.conditions.place = .Some([1, 2])
+    let (held, catalogue) = (changing.clone(), catalogue_of())
+    // The first entry is what was recorded, which nobody can choose.
+    Change.Condition(.Weather { has_recorded: true }).change(mut held, chose(0), catalogue)
+    assert held == changing
+    Change.Condition(.Weather { has_recorded: true }).change(mut held, chose(2), catalogue)
+    assert held.conditions.weather is .LightRain && held.conditions.weather_changes.is_empty()
+    Change.Condition(.Start).change(mut held, chose(8), catalogue)
+    assert held.conditions.start_hour == 8 && held.conditions.game_hour == .Some(103) && held.conditions.place == .Some([1, 2])
+    Change.Condition(.Sunset).change(mut held, chose(20), catalogue)
+    assert held.conditions.sunset == 20 && held.conditions.place is .None
+    assert after(.Condition(.Terrain(["ocean", "fjords"])), chose(1)).conditions.terrain == "fjords" && after(.Condition(.Opening), chose(1)).conditions.opening is .Hunting
+    assert after(.Condition(.Water), chose(1)).conditions.arctic_water && after(.Condition(.Attacker), chose(2)).conditions.attacker is .Enemy && after(.Condition(.SearchDays), moved(41.0)).conditions.search_days == 41
+}
+test "a task force takes orders" {
+    let first = after(.Force(OWN, .Mission), chose(2)).sides[0].nations[0].forces[0].clone()
+    assert first.mission is .ConvoyRaiding
+    assert after(.Force(OWN, .Name), left(" Two ", .Elsewhere)).sides[0].nations[0].forces[0].name == "Two" && after(.Force(OWN, .Name), left("  ", .Enter)) == battle()
+    // A name that nobody touched stays as it was recorded, also with a space behind it.
+    let recorded = battle()
+    recorded.sides[0].nations[0].forces[0].name = "One "
+    let held = recorded.clone()
+    Change.Force(OWN, .Name).change(mut held, left("One ", .Elsewhere), catalogue_of())
+    assert held == recorded
+    assert after(.Force(OWN, .Fuel), moved(35.0)).sides[0].nations[0].forces[0].fuel == 35000 && after(.Force(OWN, .OrderedOut(true)), pressed()).sides[0].nations[0].forces[0].ordered_out == .Some(0)
+    // One more of a design that is there, and a group of its own with the experience of the first.
+    assert after(.Force(OWN, .AddShips), chose(1)).sides[0].nations[0].forces[0].ships[1].count == 4
+    let grown = after(.Force(Spot { side: 1 }, .AddShips), chose(1)).sides[1].nations[0].forces[0].clone()
+    assert grown.ships.len() == 2 && grown.ships[1] == naval.setup.Group.fresh(1, 1, 20000)
+    // Its carrier planes only defend, unlike those of a force that was read.
+    let added_force = after(.AddForce(OWN), pressed()).sides[0].nations[0].forces[1].clone()
+    assert naval.setup.TaskForce.usual().stance == 2 && added_force == naval.setup.TaskForce { name: "Task Force 2", stance: 0, ..naval.setup.TaskForce.usual() }
+    assert after(.DropForce(OWN), pressed()).sides[0].nations[0].forces.is_empty()
+    assert after(.Disengage(0, true), pressed()).sides[0].disengages == [0] && after(.DisengageAfter(1), moved(12.0)).sides[1].disengages == [12]
+}
+test "what is no longer there is left alone" {
+    let far = Spot { side: 0, nation: 3, item: 7, part: 9 }
+    for change in [Change.DropForce(far), Change.DropShips(far), Change.DropWing(far), Change.DropDesign(far), Change.DropNation(far), Change.AddForce(far), Change.Headquarters(far, .Add)] { assert after(change.clone(), pressed()) == battle() }
+    assert after(.Force(far, .Mission), chose(1)) == battle() && after(.Force(OWN, .Mission), chose(99)) == battle() && after(.Wing(far, .Count), moved(5.0)) == battle()
+}
+test "ships of one design have a condition, medals and damage" {
+    let spot = Spot { side: 0, part: 1 }
+    let hit = after(.Ships(spot, .Damage("engine")), moved(3.0)).sides[0].nations[0].forces[0].ships[1].clone()
+    assert hit.damage.get_cloned("engine") == .Some(3) && hit.count == 3
+    let group = hit.clone()
+    GroupChange.Damage("engine").change(mut group, moved(0.0))
+    assert group.damage.is_empty()
+    GroupChange.Medal(["cross"]).change(mut group, chose(0))
+    GroupChange.MedalBonus { name: "speed", value: 0 }.change(mut group, left("0.05", .Enter))
+    assert group.medals.contains("cross") && group.medal_bonuses.get_cloned("speed") == .Some(5000)
+    GroupChange.DropMedal("cross").change(mut group, pressed())
+    GroupChange.DropMedalBonus("speed").change(mut group, pressed())
+    GroupChange.Count.change(mut group, moved(12.0))
+    assert group == naval.setup.Group.fresh(1, 12, 30000)
+}
+test "an admiral of a task force is one of the side's, none, or the one it came with" {
+    let (side, force) = (naval.setup.Side.usual(), naval.setup.TaskForce.usual())
+    side.admirals = [naval.setup.Commander { name: "Raeder", level: 3, ..naval.setup.Commander.usual() }]
+    let (all, names) = force_admirals(side, force)
+    assert all.len() == 3 && names == ["This Side’s Admiral", "No Admiral", "Raeder \u{b7} 3"]
+    force.admiral = .Some(naval.setup.Commander { level: 2, ..naval.setup.Commander.usual() })
+    let (more, labels) = force_admirals(side, force)
+    assert more.len() == 4 && labels[3] == "Unnamed Admiral \u{b7} 2" && more[3] == force.admiral
+    assert admiral_choices(side) == (["No Admiral", "Raeder \u{b7} 3"], .Some(0))
+    side.commander = naval.setup.Commander { name: "Lütjens", ..naval.setup.Commander.usual() }
+    assert admiral_choices(side) == (["No Admiral", "Raeder \u{b7} 3", "Lütjens"], .Some(2))
+    side.commander.name = "Raeder"
+    assert admiral_choices(side).1 == .Some(1)
+}
+test "a design keeps the parts that fit another hull" {
+    let catalogue = catalogue_of()
+    let held = design_of("Bismarck", "heavy")
+    held.modules.insert("front", "secret")
+    held.modules.insert("rear", "gun")
+    held.maker = .Some(naval.setup.Maker { organisation: "blohm", traits: std.BTreeSet.new() })
+    let .Some(hull) = catalogue.hull("light") else { assert false; return }
+    let next = refitted(held, hull)
+    assert next.name == "Bismarck" && next.hull == "light" && next.modules.get_cloned("front") == .Some("secret") && next.modules.len() == 1 && next.maker == held.maker
+    // Without a module of its own the hull keeps the one it comes with.
+    held.modules.insert("front", "unknown")
+    assert refitted(held, hull).modules.get_cloned("front") == .Some("gun")
+    assert breakable_parts(next, catalogue) == [0] && breakable_parts(refitted(held, hull), catalogue) == [0, 1]
+}
+test "a designer works for his countries and on his hulls" {
+    let catalogue = catalogue_of()
+    let (.Some(heavy), .Some(light)) = (catalogue.hull("heavy"), catalogue.hull("light")) else { assert false; return }
+    let designer = catalogue.designers[0].clone()
+    assert works_on(designer, "DEN", heavy) && !works_on(designer, "ENG", heavy) && !works_on(designer, "DEN", light)
+    let own = light.to_owned()
+    own.archetype = .Some("heavy")
+    assert works_on(designer, "DEN", own)
+    designer.countries = []
+    designer.hulls = []
+    assert works_on(designer, "ENG", light)
+}
+test "a design changes part by part" {
+    let fitted = after(.Design(OWN, .Module { slot: "front", all: [.None, .Some("gun")] }), chose(1)).sides[0].nations[0].designs[0].clone()
+    assert fitted.modules.get_cloned("front") == .Some("gun")
+    let catalogue = catalogue_of()
+    DesignChange.Module { slot: "front", all: [.None, .Some("gun")] }.change(mut fitted, chose(0), catalogue)
+    DesignChange.Designer([.None, .Some("blohm")]).change(mut fitted, chose(1), catalogue)
+    DesignChange.Trait { key: "fast", is_on: true }.change(mut fitted, pressed(), catalogue)
+    DesignChange.Upgrade("armour").change(mut fitted, moved(2.0), catalogue)
+    let .Some(maker) = fitted.made_by() else { assert false; return }
+    assert fitted.modules.is_empty() && maker.organisation == "blohm" && maker.traits.contains("fast") && fitted.upgrades.get_cloned("armour") == .Some(2)
+    DesignChange.Trait { key: "fast", is_on: false }.change(mut fitted, pressed(), catalogue)
+    let .Some(left_over) = fitted.made_by() else { assert false; return }
+    assert left_over.traits.is_empty()
+    DesignChange.Designer([.None, .Some("blohm")]).change(mut fitted, chose(0), catalogue)
+    assert fitted.maker is .None
+}
+test "research goes year by year" {
+    let catalogue = catalogue_of()
+    assert research_years(catalogue) == ([1936, 1939], true)
+    let known = after(.Knowledge(OWN, .Until([1936, 1939])), chose(0)).sides[0].nations[0].technologies.clone()
+    // What has no year comes with every year.
+    assert known.len() == 2 && known.contains("hulls") && known.contains("paint")
+    let nation = battle().sides[0].nations[0].clone()
+    let _ = nation.technologies.insert("elsewhere")
+    let _ = nation.technologies.insert("guns")
+    KnowledgeChange.Clear.change(mut nation, pressed(), catalogue)
+    assert nation.technologies.len() == 1 && nation.technologies.contains("elsewhere")
+}
+test "another grand doctrine keeps its own tracks" {
+    let (nation, catalogue) = (battle().sides[0].nations[0].clone(), catalogue_of())
+    for track in ["subs", "line"] { nation.doctrine.tracks.insert(track.clone(), naval.setup.Track { subdoctrine: "packs", rewards: 1 }) }
+    KnowledgeChange.Grand { key: "raiding", is_on: true }.change(mut nation, pressed(), catalogue)
+    assert nation.doctrine.grand == .Some("raiding") && nation.doctrine.tracks.keys_cloned() == ["subs"]
+    KnowledgeChange.Rewards("subs").change(mut nation, moved(2.0), catalogue)
+    assert nation.doctrine.tracks.get_cloned("subs") == .Some(naval.setup.Track { subdoctrine: "packs", rewards: 2 })
+    KnowledgeChange.Grand { key: "raiding", is_on: false }.change(mut nation, pressed(), catalogue)
+    KnowledgeChange.Track { track: "subs", subdoctrine: .None }.change(mut nation, pressed(), catalogue)
+    assert nation.doctrine == naval.setup.Doctrine.usual()
+}
+test "a spirit without bonuses is gone" {
+    let (nation, catalogue) = (battle().sides[0].nations[0].clone(), catalogue_of())
+    KnowledgeChange.Bonus(["attack", "speed"]).change(mut nation, chose(1), catalogue)
+    assert nation.bonuses.len() == 1 && (nation.bonuses.get_cloned("own_bonuses") ?? std.BTreeMap.new()).get_cloned("speed") == .Some(5000)
+    nation.bonuses.insert("empty", std.BTreeMap.new())
+    set_bonus(mut nation, "own_bonuses", "speed", .None)
+    assert nation.bonuses.is_empty()
+}
+test "active spirits come first, and of two that look the same the first counts" {
+    let (nation, catalogue) = (battle().sides[0].nations[0].clone(), catalogue_of())
+    assert listed_spirits(nation, catalogue, "") == [(false, 0), (false, 1)]
+    let _ = nation.ideas.insert("twin")
+    // One that is active is listed also when it looks like another one, which then is left out.
+    assert listed_spirits(nation, catalogue, "") == [(true, 3), (false, 1)]
+    assert listed_spirits(nation, catalogue, "british") == [(false, 2)] && listed_spirits(nation, catalogue, "nothing").is_empty()
+}
+test "an admiral is another one, or gets better" {
+    let side = battle().sides[0].clone()
+    side.admirals = [naval.setup.Commander { name: "Raeder", ..naval.setup.Commander.usual() }]
+    CommanderChange.Choose.change(mut side, chose(1))
+    CommanderChange.Skill(.Attack).change(mut side, moved(5.0))
+    CommanderChange.Skill(.Experience).change(mut side, moved(250.0))
+    CommanderChange.Trait { key: "bold", is_on: true }.change(mut side, pressed())
+    assert side.commander == naval.setup.Commander { name: "Raeder", attack: 5, experience: 25000000, traits: ["bold"], ..naval.setup.Commander.usual() }
+    CommanderChange.Choose.change(mut side, chose(0))
+    assert side.commander == naval.setup.Commander.usual()
+    let post = after(.Headquarters(OWN, .Add), pressed()).sides[0].nations[0].clone()
+    HeadquartersChange.Skill(2).change(mut post, 0, moved(9.0))
+    assert post.headquarters == [naval.setup.Headquarters { attack: 1, defence: 1, maneuvering: 9, coordination: 1 }]
+}
+test "a wing is counted, armed and sent" {
+    let nation = after(.AddWing(OWN), chose(0)).sides[0].nations[0].clone()
+    assert nation.planes.len() == 1 && nation.planes[0].name == "Stuka" && nation.planes[0].planes == 10 && nation.planes[0].strike_attack == 150000
+    let wing = naval.setup.AirGroup { joins: .Some(3), leaves: .Some(9), let_in: .Some(5), ..nation.planes[0].clone() }
+    WingChange.Night.change(mut wing, moved(30.0))
+    WingChange.Stat(.AirDefence).change(mut wing, moved(2.0))
+    assert wing.night_penalty == -30000 && wing.air_defence == 200000
+    // The first entry leaves it as it was recorded.
+    WingChange.FirstChance.change(mut wing, chose(0))
+    assert wing.joins == .Some(3)
+    WingChange.FirstChance.change(mut wing, chose(1))
+    assert wing.joins is .None && wing.leaves is .None && wing.let_in is .None
+}
+test "the sea belongs to one side or the other" {
+    assert after(.Situation(0, .Dominance), moved(70.0)).conditions.dominance == 70000 && after(.Situation(1, .Dominance), moved(70.0)).conditions.dominance == 30000
+    assert after(.Situation(1, .Codes), moved(25.0)).conditions.decryption == -25000 && held_by(1, held_by(1, 12345)) == 12345 && led_by(1, std.i64.MIN) == std.i64.MIN
+    let convoys = after(.Situation(1, .Convoys { nation: 0, group: 0 }), moved(40.0))
+    assert convoys.sides[1].convoys() == 40 && after(.Situation(1, .Convoys { nation: 0, group: 1 }), moved(40.0)).sides[1].convoys() == 0
+    Change.Situation(1, .Cargo(0)).change(mut convoys, chose(1), catalogue_of())
+    assert convoys.sides[1].nations[0].convoys[0].cargo is .Troops
+}
+test "the ships of a country that can carry planes are named" {
+    let (setup, catalogue) = (battle(), catalogue_of())
+    catalogue.hulls[1].role = .Carrier
+    let nation = setup.sides[0].nations[0].clone()
+    assert carriers_listed(nation.carrier_names(catalogue), 28.0) == .Some(["Z1 1", "Z1 2", "Z1 3"])
+    // A code with billions of them: no more is made than for three.
+    let made: Vec<(u64, bool)> = []
+    for count in [3u32, std.u32.MAX] {
+        // The first ships are battleships, the second ones the carriers.
+        nation.forces[0].ships[1].count = count
+        let before = std.perf.heap_allocs()
+        let is_listed = carriers_listed(nation.carrier_names(catalogue), 28.0) is .Some(_)
+        made.push((std.perf.heap_allocs() - before, is_listed))
+    }
+    assert made[0].1 && !made[1].1 && made[1].0 <= made[0].0
+}
+test "a number of the rules is typed over and taken back" {
+    let reach: naval.setup.Reach = .Design(0, "DEN", "Z1")
+    let own: naval.setup.Edit = .Stat(naval.setup.Changed { reach, name: "speed", value: 100000 })
+    let setup = after(.Edit(own.clone()), left("2", .Enter))
+    assert setup.edits.len() == 1 && setup.edits[0].same_place(own) && setup.edits[0] != own
+    let several = naval.setup.Setting { section: "NNavy", key: "K", values: [100000, 200000] }
+    Change.Setting { setting: several.clone(), at: 1 }.change(mut setup, left("3", .Enter), catalogue_of())
+    assert edited_setting(setup.edits, several) == .Some([100000, 300000]) && edited_setting([], several) is .None
+    Change.Unedit(own).change(mut setup, pressed(), catalogue_of())
+    assert setup.edits.len() == 1
+    Change.UneditAll.change(mut setup, pressed(), catalogue_of())
+    assert setup.edits.is_empty()
+}
+test "the side turns to flee from one hour on" {
+    let setup = battle()
+    setup.sides[0].disengages = [2, 7, 9]
+    order_out(mut setup, 7)
+    assert setup.sides[0].disengages == [2, 7]
+}
+
+// The search, and battles beside each other.
+
+test "the search is asked for something else" {
+    let (hunt, catalogue) = (settings.simulator.Hunt.usual(), catalogue_of())
+    assert HuntChange.Goal.change(mut hunt, chose(1), catalogue) && HuntChange.Side.change(mut hunt, chose(1), catalogue) && HuntChange.AddEnemy.change(mut hunt, chose(0), catalogue)
+    assert HuntChange.Free(.Research, true).change(mut hunt, pressed(), catalogue) && HuntChange.Limit(.Production).change(mut hunt, moved(5000.0), catalogue)
+    assert hunt.goal is .WinChance && hunt.side == 1 && hunt.enemies.len() == 1 && hunt.free.research && hunt.limits.production == 500000000
+    assert HuntChange.DropEnemy(0).change(mut hunt, pressed(), catalogue) && !HuntChange.DropEnemy(0).change(mut hunt, pressed(), catalogue) && !HuntChange.Goal.change(mut hunt, pressed(), catalogue)
+}
+test "one bad fleet does not press the others together" {
+    provide { sys.maths.C64 } {
+        let progress = naval.setup.Progress.usual()
+        assert axes_of(progress) == Axes { across: 1.0, up: 1.0, worst: 1.0 }
+        for _ in 0..39 { progress.points.push(naval.setup.Point { lost: 90.0, enemy_lost: 300.0, win: 0.5, best: false }) }
+        progress.points.push(naval.setup.Point { lost: 5000.0, enemy_lost: 10.0, win: 0.0, best: false })
+        assert axes_of(progress) == Axes { across: 100.0, up: 400.0, worst: 5000.0 }
+        // The user's own fleet is always within.
+        progress.yours = .Some(naval.setup.Score { lost: 700.0, ..naval.setup.Score.usual() })
+        assert axes_of(progress).across == 800.0
+    }
+}
+test "a fleet is counted by its designs" {
+    let side = battle().sides[0].clone()
+    side.nations.push(nation_of("ENG", [force_of("Two", .Patrol, [naval.setup.Group.fresh(1, 2, 0), naval.setup.Group.fresh(0, 0, 0), naval.setup.Group.fresh(9, 4, 0)])]))
+    assert composition(side, catalogue_of()) == [("Bismarck", .Some("art/heavy"), 1), ("Z1", .Some("art/light"), 5)]
+}
+test "the best of several battles stands out unless all are alike" {
+    assert (Ranked { name: "", values: [], ranks: [1.0, 3.0, 3.0] }).best() == [false, true, true] && (Ranked { name: "", values: [], ranks: [2.0, 2.0] }).best() == [false, false]
+    let (one, two) = (report_of(), report_of())
+    two.sides[0].mean_lost = 0.0
+    let (first, second): (view naval.setup.Report, view naval.setup.Report) = (one, two)
+    let all = compared_figures([first, second])
+    assert all.len() == 8 && all[3].name == "Production Trade" && all[3].values == ["2 : 1", "No Losses"] && all[3].best() == [false, true] && all[1].best() == [false, true] && all[7].values[0] == "2 d 7 h"
+}
+test "a class that is gone gives way to the first" {
+    let report = report_of()
+    assert class_shown(report, .None) == .Some((0, 0)) && class_shown(report, .Some((1, 1))) == .Some((1, 1)) && class_shown(report, .Some((1, 2))) == .Some((0, 0))
+    report.sides[0].classes = []
+    assert class_shown(report, .Some((0, 0))) == .Some((1, 0))
+    report.sides[1].classes = []
+    assert class_shown(report, .None) is .None
+}

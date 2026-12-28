@@ -1,0 +1,276 @@
+/// `parity_battle_open RECORDING COUNT`: what a battle's window reads out of the battle's own rows and hours, against what the campaign's logs tell of it, which are put together over the loads.
+///
+/// It asks every battle that was on where a history goes on from a save, on land and at sea, under each key that a run gave it, shortly after the load and at the end; and COUNT more on land and as many at sea, spread
+/// over the campaign, with the longest and with those that only a result tells of. Both have to tell the same link and the same course to the last figure. The logs are made in two orders, the lists of battles first and
+/// the window of a sinking first, and have to tell the same both times: battles, lists, and to which battle each sinking leads.
+///
+/// `parity_battle_open RECORDING tell KEY ..`: the course of each battle in words, for whoever holds it against the app.
+namespace parity_battle_open
+
+struct Failed { message: str }
+/// What a battle's figures are doesn't hang on the game's files.
+layer NoGame: facts.kit.Content { fn first_hour() -> Option<i32> { .None } }
+bundle Work = { std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 { fail Failed { message: "parity_battle_open RECORDING COUNT | RECORDING tell KEY .." } }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, NoGame } {
+            if args[1] == "tell" { tell_courses(args[0], args[2..])? } else { judge(args[0], (try std.num.parse_u64(args[1])).ok() ?? 20)? }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+/// A result stands in its table for some weeks, and the countries that it names may become others there.
+priv const MOST_AFTER_ITS_END: i32 = 2_400
+/// So many differences are printed in full.
+priv const PRINTED: u64 = 24
+priv fn micros(began: u64) -> u64 { (std.perf.now_ns() - began) / 1000 }
+
+/// `line`: the history in which it is asked. `hours`: at which.
+priv struct Asked { line: u64, key: facts.all.BattleKey, hours: Vec<i32> }
+priv fn name_of(key: facts.all.BattleKey) -> str { match key { .Land(own) => own.encode(), .Naval(own) => own.encode() } }
+@derive(Eq)
+priv struct Told { link: game.model.battle_link.LinkResolution, course: Option<game.model.land_battle.LandBattleCourse>, detail: Option<game.model.naval_battle.NavalBattleDetail> }
+
+/// The two lists, what the window of a battle asks, and what the window of a sinking does.
+priv const LISTS: [facts.all.Dataset; 2] = [facts.all.Dataset.LandBattlesLog, facts.all.Dataset.Naval(.BattlesLog)]
+priv const ON_LAND: [facts.all.Dataset; 2] = [facts.all.Dataset.LandBattleLinks, facts.all.Dataset.LandBattleDetails]
+priv const AT_SEA: [facts.all.Dataset; 2] = [facts.all.Dataset.Naval(.BattleLinks), facts.all.Dataset.Naval(.BattleDetails)]
+priv const OF_A_SINKING: [facts.all.Dataset; 3] = [facts.all.Dataset.Naval(.SinkingsLog), facts.all.Dataset.Naval(.BattleLinks), facts.all.Dataset.Naval(.BattleDetails)]
+
+priv fn judge(path: str, count: u64) needs { Work } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(path, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let began = std.perf.now_ns()
+    for datasets in [LISTS.to_vec(), ON_LAND.to_vec(), OF_A_SINKING.to_vec()] { opened.prepare(datasets) catch { why => fail Failed { message: why.text() } } }
+    std.sys.Stdio.eprintln("the logs of the campaign: ${micros(began) / 1000} ms, ${opened.lines.len()} histories")
+    let (faults, seen, refused, stop): (u64, u64, u64, record.write.Stop) = (0, 0, 0, record.write.Stop.new())
+    let whole: Vec<(Asked, i32, Told)> = []
+    for is_land in [true, false] {
+        let asked = at_the_loads(opened, is_land)
+        std.sys.Stdio.eprintln("${if is_land { "land" } else { "sea" }}: ${asked.len()} keys of battles that were on at a load")
+        for own in spread(opened, is_land, count) { asked.push(own.clone()) }
+        let took: Vec<(u64, u64)> = []
+        for battle in asked {
+            let line: view record.hour.Line = opened.lines[battle.line]
+            for hour in battle.hours {
+                let before = tell_logged(opened, battle.line, battle.key, hour)?
+                let start = std.perf.now_ns()
+                let made = campaign.open.battle_alone(opened.recording, battle.key, line, hour, stop, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                let .Some(alone) = move made else { fail Failed { message: "${name_of(battle.key)} at $hour: not told" } }
+                let now = tell_alone(opened, battle.line, alone, battle.key, hour)?
+                took.push((micros(start), alone.hours))
+                if before.link is .Linked(_) || before.course is .Some(_) || before.detail is .Some(_) { seen += 1 } else { refused += 1 }
+                // A battle that was over long ago costs no more late in the campaign than at its end.
+                if before.link is .Linked(link) && link.end_hour is .Some(end) && hour > end + MOST_AFTER_ITS_END && alone.hours > (std.num.max(end - link.start_hour, 0) + MOST_AFTER_ITS_END).to_u64() {
+                    faults += 1
+                    std.sys.Stdio.eprintln("  TOO MANY HOURS: ${name_of(battle.key)}, ${link.start_hour} to $end, at $hour: ${alone.hours} gone through")
+                }
+                if now != before {
+                    faults += 1
+                    if faults <= PRINTED { std.sys.Stdio.eprintln("  DIFFERS: ${name_of(battle.key)} at $hour in history ${battle.line}: link ${now.link == before.link}, course ${now.course == before.course}, detail ${now.detail == before.detail}\n    whole: ${said(before)}\n    alone: ${said(now)}") }
+                }
+                whole.push((battle.clone(), hour, move before))
+            }
+        }
+        took.sort()
+        if !took.is_empty() { std.sys.Stdio.eprintln("  ${took.len()} readings: the middle one ${took[took.len() / 2].0} us, the slowest ${took[took.len() - 1].0} us over ${took[took.len() - 1].1} hours") }
+    }
+    // The same out of logs that were made in another order: nothing of a list is there when the window of a sinking asks.
+    let other = campaign.open.Campaign.open(path, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer other.close()
+    for datasets in [OF_A_SINKING.to_vec(), ON_LAND.to_vec(), LISTS.to_vec()] { other.prepare(datasets) catch { why => fail Failed { message: why.text() } } }
+    for own in whole {
+        if tell_logged(other, own.0.line, own.0.key, own.1)? == own.2 { continue }
+        faults += 1
+        if faults <= PRINTED { std.sys.Stdio.eprintln("  BY THE ORDER: ${name_of(own.0.key)} at ${own.1} in history ${own.0.line}") }
+    }
+    let (one, two) = (lists_told(opened)?, lists_told(other)?)
+    if one.len() != two.len() {
+        faults += 1
+        std.sys.Stdio.eprintln("  BY THE ORDER: ${one.len()} list summaries against ${two.len()}")
+    }
+    for at in 0..std.num.min(one.len(), two.len()) {
+        std.sys.Stdio.eprintln("  ${one[at]}")
+        if one[at] != two[at] { faults += 1; std.sys.Stdio.eprintln("  BY THE ORDER: ${two[at]}") }
+    }
+    std.sys.Stdio.eprintln("$seen battles compared, $refused refused, ${whole.len()} order checks, ${one.len()} list summaries, $faults differ")
+    if seen == 0 { fail Failed { message: "no battle yielded a link or a course to compare" } }
+    if faults > 0 { fail Failed { message: "not equal" } }
+}
+
+/// The battles that some run saw: which run, the key that it gave it, and the hour in which it was over there, the largest number for one that was never seen to end.
+priv fn seen_in(found: facts.all.Found, is_land: bool) -> Vec<(facts.all.BattleKey, i32, i32)> {
+    let out: Vec<(facts.all.BattleKey, i32, i32)> = []
+    if is_land && found.land_battles is .Some(land) {
+        for own in land.battles { out.push((facts.all.BattleKey.Land(game.model.battle_link.LandBattleKey { combat: own.combat, start_hour: own.start, result_only_hour: own.result_hour }), own.start, own.closed)) }
+    }
+    if !is_land && found.naval_battles is .Some(naval) {
+        let ends: Vec<i32> = [std.i32.MAX for _ in naval.lives]
+        for gone in naval.gone { ends[gone.battle.to_u64()] = gone.hour }
+        for at in 0..naval.lives.len() { out.push((facts.all.BattleKey.Naval(.Live { combat: naval.lives[at].combat, first_hour: naval.lives[at].first_hour }), naval.lives[at].first_hour, ends[at])) }
+        let known: Set<u64> = Set.new()
+        for sight in naval.results { if known.insert(sight.result) { out.push((facts.all.BattleKey.Naval(.Result { id: sight.result }), sight.result_hour, sight.hour)) } }
+    }
+    out
+}
+priv fn found_of(opened: campaign.open.Campaign, run: u32) -> Option<view facts.all.Found> from { opened } { if facts.all.place_of_run(opened.found, run) is .Some(at) { .Some(opened.found[at]) } else { .None } }
+priv fn is_result(key: facts.all.BattleKey) -> bool { match key { .Land(own) => own.result_only_hour is .Some(_), .Naval(own) => own is .Result { .. } } }
+/// Every battle that was on in one of the hours around a load, in the first history that goes over it: those of the run that is left, and those that the next one found or saw begin there.
+priv fn at_the_loads(opened: campaign.open.Campaign, is_land: bool) -> Vec<Asked> {
+    let (out, met): (Vec<Asked>, Vec<(u32, u32)>) = ([], [])
+    for back in 0..opened.lines.len() {
+        let line = opened.lines.len() - 1 - back
+        let stretches: view Vec<record.hour.Stretch> = opened.lines[line].stretches
+        for at in 1..stretches.len() {
+            let (left, came) = (stretches[at - 1], stretches[at])
+            if met.contains((left.run, came.run)) { continue }
+            met.push((left.run, came.run))
+            let through = opened.lines[line].through()
+            let hours: Vec<i32> = [left.last, came.read_from, came.read_from + 1, came.read_from + 12, came.read_from + 240, through]
+            hours.retain { hour => hour <= through }
+            hours.sort()
+            hours.dedup()
+            for (run, is_left) in [(left.run, true), (came.run, false)] {
+                let .Some(found) = found_of(opened, run) else { continue }
+                for (key, from, until) in seen_in(found, is_land) {
+                    if is_result(key) || !(if is_left { from <= left.last && until >= left.last - 1 } else { from >= came.read_from - 1 && from <= came.read_from + 1 }) { continue }
+                    out.push(Asked { line, key, hours: [hour for hour in hours if hour >= from] })
+                }
+            }
+        }
+    }
+    out
+}
+/// Some battles of the last history, evenly, and the longest: in the middle, at the end and at the end of the history.
+priv fn spread(opened: campaign.open.Campaign, is_land: bool, count: u64) -> Vec<Asked> {
+    let line = opened.lines.len() - 1
+    let through = opened.lines[line].through()
+    let all: Vec<(facts.all.BattleKey, i32, i32)> = []
+    for stretch in opened.lines[line].stretches {
+        let .Some(found) = found_of(opened, stretch.run) else { continue }
+        for own in seen_in(found, is_land) { if own.1 >= stretch.first && own.2 <= stretch.last { all.push(own) } }
+    }
+    if all.is_empty() || count == 0 { return [] }
+    let longest: u64 = 0
+    for at in 0..all.len() { if all[at].2 - all[at].1 > all[longest].2 - all[longest].1 { longest = at } }
+    let chosen: Vec<(facts.all.BattleKey, i32, i32)> = [all[longest]]
+    let step = std.num.max(all.len() / count, 1)
+    for at in 0..all.len() { if at % step == step / 2 { chosen.push(all[at]) } }
+    [Asked { line, key: own.0, hours: [own.1 + (own.2 - own.1) / 2, own.2, through] } for own in chosen]
+}
+
+priv fn asks_of(key: facts.all.BattleKey) -> Vec<facts.all.PageQuestion> {
+    match key {
+        .Land(own) => [facts.all.PageQuestion { dataset, ask: facts.land.battle_ask(own) } for dataset in ON_LAND]
+        .Naval(own) => [facts.all.PageQuestion { dataset, ask: facts.naval.battle_asked(own) } for dataset in AT_SEA]
+    }
+}
+/// As the logs of the campaign tell it.
+priv fn tell_logged(opened: campaign.open.Campaign, line: u64, key: facts.all.BattleKey, hour: i32) -> Told needs { Work } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions { pages: asks_of(key) }, mut given) catch { why => fail Failed { message: why.text() } }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[1].page.answer.keys.len()]
+    let names = opened.page_names(line, mut given, 1, rows) catch { why => fail Failed { message: why.text() } }
+    told_of(given, names, key, hour)
+}
+/// As a window tells it (`app.details.BattleAsked`).
+priv fn tell_alone(opened: campaign.open.Campaign, line: u64, alone: facts.all.BattleAlone, key: facts.all.BattleKey, hour: i32) -> Told needs { Work } fails { Failed } {
+    let (given, kept) = (facts.all.Answers.nothing(), record.hour.Kept.nothing())
+    facts.all.pages(opened.recording, kept, alone.found, alone.line, opened.histories.loads(opened.lines[line]), asks_of(key), hour, mut given) catch { why => fail Failed { message: why.text() } }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[1].page.answer.keys.len()]
+    let names = facts.all.page_names(opened.recording, kept, alone.found, mut given, 1, rows) catch { why => fail Failed { message: why.text() } }
+    told_of(given, names, key, hour)
+}
+priv fn told_of(given: facts.all.Answers, names: facts.kit.Names, key: facts.all.BattleKey, hour: i32) -> Told {
+    let scope = game.model.battle_link.Scope { revision: "r", branch: 1 }
+    let row = game.model.battle_link.OccurrenceId { born: 1, id: 1 }
+    let (links, details): (view facts.kit.Page, view facts.kit.Page) = (given.pages[0].page, given.pages[1].page)
+    match key {
+        .Land(own) => Told { link: facts.land.battle_link(links, scope, row, own, hour), course: facts.land.battle_course(details, names, facts.land.whole_battle(links, own), own, hour), detail: .None }
+        .Naval(own) => Told { link: facts.naval.battle_link(links, scope, row, own, hour), course: .None, detail: facts.naval.battle_detail(details, names, facts.naval.battle_keys(links, own), own, hour) }
+    }
+}
+priv fn hour_or(hour: Option<i32>) -> str { if hour is .Some(own) { "$own" } else { "not told" } }
+priv fn said(told: Told) -> str {
+    let out: Vec<str> = []
+    if told.link is .Linked(link) { out.push("start ${link.start_hour}, end ${hour_or(link.end_hour)}, seen to end ${link.end_seen}, hours ${std.text.join(["${span.first}..${span.last}" for span in link.live_spans], " ")}") } else { out.push("not linked") }
+    if told.course is .Some(course) { out.push("course of ${course.runs.len()} runs, ${course.reads.len()} losses, ${course.gaps.len()} gaps, start ${course.start_hour}, end ${hour_or(course.end_hour)}, seen to end ${course.end_seen}") }
+    if told.detail is .Some(detail) { out.push("detail of ${detail.reads.len()} reads, ${detail.fleet_reads.len()} fleets, ${detail.named_ships.len()} ships, ${detail.gaps.len()} gaps, start ${detail.start_hour}, end ${hour_or(detail.end_hour)}") }
+    if told.course is .None && told.detail is .None { out.push("no course") }
+    std.text.join(out, "; ")
+}
+
+/// Of the last history: how many rows both lists have, and how many of the ships that sank lead to a battle, and why others don't.
+priv fn lists_told(opened: campaign.open.Campaign) -> Vec<str> needs { Work } fails { Failed } {
+    let line = opened.lines.len() - 1
+    let hour = opened.lines[line].through()
+    let out: Vec<str> = []
+    for dataset in [LISTS[0], LISTS[1], OF_A_SINKING[0]] {
+        let given = facts.all.Answers.nothing()
+        opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: std.u32.MAX } }] }, mut given) catch { why => fail Failed { message: why.text() } }
+        out.push("${given.pages[0].page.rows.len()} rows of ${dataset.descriptor().name}")
+        if dataset != OF_A_SINKING[0] { continue }
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+        let names = opened.page_names(line, mut given, 0, rows) catch { why => fail Failed { message: why.text() } }
+        let (linked, starts, whys): (u64, i64, std.BTreeMap<str, u64>) = (0, 0, std.BTreeMap.new())
+        for row in given.pages[0].page.rows {
+            let .Some(sinking) = facts.naval.sinking_summary(given.pages[0].page, names, game.model.battle_link.OccurrenceId { born: row.born, id: row.id }) else { continue }
+            let .Some(combat) = sinking.combat_ref else { continue }
+            let links = facts.all.Answers.nothing()
+            opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: AT_SEA[0], ask: facts.naval.combat_asked(game.model.battle_link.NavalCombatRef { combat }) }] }, mut links) catch { why => fail Failed { message: why.text() } }
+            match facts.naval.sinking_link(links.pages[0].page, game.model.battle_link.Scope { revision: "r", branch: 1 }, sinking, hour) {
+                .Linked(own) => { linked += 1; starts += own.start_hour.to_i64() }
+                .Unlinked { reason, .. } => { let before = whys.get_cloned(reason) ?? 0; whys.insert(reason.clone(), before + 1) }
+            }
+        }
+        out.push("$linked sinkings lead to a battle, their hours add up to $starts")
+        whys.for_each { why, own => out.push("$own don't: $why") }
+    }
+    out
+}
+
+/// What the window of each battle has at the end of the last history, a line for each run of its course, each loss and so on, with the hour and the figures as the app's rows have them (`parity/battle-open.py`).
+priv fn tell_courses(path: str, keys: [str]) needs { Work } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(path, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let line = opened.lines.len() - 1
+    let hour = opened.lines[line].through()
+    let lines: Vec<str> = []
+    for name in keys {
+        let key: facts.all.BattleKey = if game.model.battle_link.LandBattleKey.parse(name) is .Some(own) { .Land(own) } else if game.model.battle_link.NavalBattleKey.parse(name) is .Some(own) { .Naval(own) } else { fail Failed { message: "$name is no battle" } }
+        let start = std.perf.now_ns()
+        let made = campaign.open.battle_alone(opened.recording, key, opened.lines[line], hour, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+        let .Some(alone) = move made else { fail Failed { message: "$name: not told" } }
+        let told = tell_alone(opened, line, alone, key, hour)?
+        std.sys.Stdio.eprintln("$name: ${micros(start)} us, ${alone.hours} hours in ${alone.parts} runs; ${said(told)}")
+        if told.course is .Some(course) {
+            lines.push("battle $name ${course.start_hour} ${hour_or(course.end_hour)}")
+            for run in course.runs { lines.push("run ${run.first_hour} ${count_or(run.divisions[0])} ${count_or(run.divisions[1])} ${number_or(run.men[0])} ${number_or(run.men[1])}") }
+            for read in course.reads { lines.push("${if read.terminal { "terminal" } else { "loss" }} ${read.hour} ${number_or(read.manpower[0])} ${number_or(read.manpower[1])} ${number_or(read.ic_fixed5[0])} ${number_or(read.ic_fixed5[1])}") }
+            for read in course.progress { lines.push("progress ${read.hour} ${number_or(read.attacker)}") }
+        }
+        if told.detail is .Some(detail) {
+            lines.push("battle $name ${detail.start_hour} ${hour_or(detail.end_hour)}")
+            for read in detail.reads {
+                let counts: Vec<str> = []
+                for pair in [read.ships, read.convoys, read.ships_sunk, read.convoys_sunk] { for count in pair { counts.push(count_or(count)) } }
+                lines.push("course ${read.hour} ${if read.resulted { "1" } else { "0" }} ${std.text.join(counts, " ")}")
+            }
+            for ship in detail.named_ships { lines.push("ship ${ship.known_at} ${ship.sink_hour}") }
+        }
+    }
+    std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n") catch { _ => fail Failed { message: "nobody reads the output" } }
+}
+priv fn count_or(count: Option<u32>) -> str { if count is .Some(own) { "$own" } else { "-" } }
+priv fn number_or(number: Result<i64, str>) -> str { if number is .Ok(own) { "$own" } else { "-" } }

@@ -1,0 +1,534 @@
+/// What a recording holds of each table after an hour that our units have told, held against what today's app has written of the same hour.
+namespace parity_collector
+
+/// A table in the file of recorded.rs.
+@derive(Copy)
+struct Standing { word: u8 = 0, read: i32 = NEVER, missing: u32 = 0, rows: u64 = 0, from: u64 = 0, to: u64 = 0, is_as_before: bool = false }
+/// The hour of a table that nobody has read.
+priv const NEVER: i32 = std.i32.MIN
+priv const WHOLE: u8 = 1
+priv const PART: u8 = 2
+priv const MISSING: u8 = 3
+priv const LEFT_OUT: u8 = 4
+
+struct Recorded { bytes: Vec<u8>, at: u64, hour: i32, last: i32, tables: Vec<Standing> }
+fn Recorded.open(move bytes: Vec<u8>) -> Recorded fails { Failure } {
+    if bytes.len() < 20 || bytes[..8] != std.bytes.of_str("BPROWS01") { fail Failure { text: "not a file of recorded.rs" } }
+    let count = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if count != record.tables.TABLE_COUNT { fail Failure { text: "the recording's app knows $count tables" } }
+    let first = std.bytes.load_u32_le(bytes, 12).to_i32()
+    let last = std.bytes.load_u32_le(bytes, 16).to_i32()
+    Recorded { bytes: move bytes, at: 20, hour: first - 1, last, tables: Vec.filled(count, Standing {}) }
+}
+priv fn Recorded.word(mut recorded: Recorded) -> u32 {
+    recorded.at += 4
+    std.bytes.load_u32_le(recorded.bytes, recorded.at - 4)
+}
+/// Goes to the next hour. False behind the last.
+fn Recorded.next(mut recorded: Recorded) -> bool {
+    if recorded.hour >= recorded.last { return false }
+    recorded.hour += 1
+    for table in 0..recorded.tables.len() {
+        let word = recorded.bytes[recorded.at]
+        let read = std.bytes.load_u32_le(recorded.bytes, recorded.at + 1).to_i32()
+        recorded.at += 5
+        if word == 0 {
+            recorded.tables[table].read = read
+            recorded.tables[table].is_as_before = true
+            continue
+        }
+        let now = Standing { word, read }
+        if word == PART { now.missing = recorded.word() }
+        if word == WHOLE || word == PART { now.rows = recorded.word().to_u64() }
+        let length: u64 = if word == LEFT_OUT { 0 } else { recorded.word().to_u64() }
+        now.from = recorded.at
+        now.to = recorded.at + length
+        recorded.at += length
+        recorded.tables[table] = now
+    }
+    true
+}
+fn Recorded.text(recorded: Recorded, standing: Standing) -> str { std.text.from_utf8_lossy(recorded.bytes.view_of()[standing.from..standing.to]) }
+
+/// A row as the recording's codec writes it: the bytes of its columns one behind the other, and where each ends. Of a column that is as it was only the mask knows.
+struct Flat { key: uint.U128, bytes: Vec<u8>, ends: Vec<u32> }
+fn Flat.column(row: Flat, at: u64) -> [u8] from { row } { row.bytes.view_of()[(if at == 0 { 0u32 } else { row.ends[at - 1] }).to_u64()..row.ends[at].to_u64()] }
+
+/// The rows of a table of the hour, as the writer would take them. `kept` says what of each is as it was.
+priv fn flat_rows(rows: record.tables.TableRows, kept: [u64]) -> Vec<Flat> fails { record.Invalid } {
+    let kinds = [column.kind for column in rows.table().columns()]
+    let all: u64 = if kinds.len() == 64 { std.u64.MAX } else { (1u64 << kinds.len()) - 1 }
+    rows.check_told(kept)?
+    if kept.is_empty() { rows.check()? }
+    let cells = record.rows.Cells.new()
+    let flat: Vec<Flat> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let mask = if kept.is_empty() { all } else { all & ~kept[i] }
+        cells.clear()
+        let key = rows.put_cells(i, mask, mut cells)?
+        flat.push(flat_of(key, kinds, mask, cells)?)
+    }
+    flat
+}
+priv fn flat_of(key: uint.U128, kinds: [record.rows.Kind], mask: u64, cells: record.rows.Cells) -> Flat fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    let ends: Vec<u32> = Vec.with_capacity(kinds.len())
+    for i in 0..kinds.len() {
+        if mask >> i & 1 != 0 { record.rows.put_whole(kinds[i], cells, i, mut out)? }
+        ends.push(out.len().to_u32())
+    }
+    Flat { key, bytes: out.view_of().to_vec(), ends }
+}
+/// The rows that the Rust codec has written.
+priv fn rust_rows(kinds: [record.rows.Kind], count: u64, bytes: [u8]) -> Vec<Flat> fails { record.Invalid } {
+    let rows: Vec<Flat> = Vec.with_capacity(count)
+    let cells = record.rows.Cells.new()
+    let key = uint.U128.ZERO
+    let at: u64 = 0
+    for _ in 0..count {
+        let distance = record.codec.take_varint(bytes, mut at)?
+        key = key.wrapping_add(distance)
+        let from = at
+        let ends: Vec<u32> = Vec.with_capacity(kinds.len())
+        cells.clear()
+        for kind in kinds {
+            record.rows.take_whole(kind, bytes, mut at, mut cells)?
+            ends.push((at - from).to_u32())
+        }
+        rows.push(Flat { key, bytes: bytes[from..at].to_vec(), ends })
+    }
+    if at != bytes.len() { fail record.Invalid { why: "bytes behind the last row" } }
+    rows
+}
+
+/// How our recording stands with a table.
+@derive(Copy, Eq) enum Stand { Never, Whole, Part, Refused }
+/// `read`: the hour in which somebody looked at it last. `late`: the hour that differed last, and what stood in the differing rows; `.None` for a row that only Rust had.
+/// `is_all_late`: the app had no rows then at all, so all of ours wait.
+/// `is_again`: it was told whole for the first time since then. `refused`: the hour that the writer is said to have refused, until the table is told whole again.
+struct Held { is_again: bool, refused: Option<i32>, read: i32, late: Option<i32>, is_all_late: bool, waiting: Vec<(uint.U128, Option<Flat>)>, stand: Stand, rows: Vec<Flat>, missing: u32, why: str, on: Option<i32>, how: str }
+/// What came of a table over all hours.
+@derive(Copy)
+struct Sum { hours: u64, rows: u64, wrong_hours: u64, wrong_rows: u64, same: u64, not_read: u64, changed: u64, whole: u64, refused: u64, stale: u64, shown: u64 }
+
+struct Judge {
+    recorded: Recorded
+    mode: record.file.CaptureMode
+    hour: i32
+    held: Vec<Held>
+    sums: Vec<Sum>
+    text: str
+    /// What belongs behind the line of a table.
+    behind: str
+    /// How many wrong hours of a table are shown with their rows.
+    shown: u64
+    labels: Labels
+    slices: Slices
+    /// How many entries of the event feed ours has told so far that today's app forgets.
+    forgotten: u64
+}
+fn Judge.new(move recorded: Recorded, mode: record.file.CaptureMode, shown: u64) -> Judge {
+    let held: Vec<Held> = [Held { is_again: false, refused: .None, read: NEVER, late: .None, is_all_late: false, waiting: [], stand: .Never, rows: [], missing: 0, why: "", on: .None, how: "" } for _ in 0..record.tables.TABLE_COUNT]
+    let sums: Vec<Sum> = [Sum { hours: 0, rows: 0, wrong_hours: 0, wrong_rows: 0, same: 0, not_read: 0, changed: 0, whole: 0, refused: 0, stale: 0, shown: 0 } for _ in 0..record.tables.TABLE_COUNT]
+    Judge { recorded: move recorded, mode, hour: 0, held: move held, sums: move sums, text: "", behind: "", shown, labels: Labels.new(), slices: Slices.new(), forgotten: 0 }
+}
+/// The hour that is told next. False when the recording hasn't got it.
+fn Judge.begin(mut judge: Judge, hour: i32) -> bool {
+    while judge.recorded.hour < hour { if !judge.recorded.next() { return false } }
+    judge.hour = hour
+    judge.recorded.hour == hour
+}
+
+/// Whether today's app has given the table up in this hour.
+fn Judge.is_refused_there(judge: Judge, table: record.tables.Table) -> bool { judge.recorded.tables[std.arena.Ordinal.index(table)].word == MISSING }
+
+/// Behind an hour that was lost nothing may stand on what was told before it.
+fn Judge.forget(mut judge: Judge) { for at in 0..judge.held.len() { judge.held[at].on = .None } }
+
+/// All that an hour says, and what comes of it.
+fn Judge.take_hour(mut judge: Judge, hour: collector.spool.Hour) {
+    for table in hour.untold() { judge.text.push("E ${judge.hour} ${table.name()} was told by nobody\n") }
+    for at in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        if table.is_derived() || !record.frame.is_stored(table, judge.mode) { continue }
+        if hour.is_read(table) { judge.held[at].read = judge.hour }
+        if (try judge.take(at, hour.given(table))) is .Err(record.Invalid { why }) {
+            judge.text.push("E ${judge.hour} ${table.name()} can't be written: $why\n")
+            judge.held[at].stand = .Refused
+            judge.held[at].why = why.clone()
+            judge.held[at].on = .None
+            judge.held[at].how = "refused"
+        }
+        if hour.fill_of(table) is .Some(fill) { if (try judge.fill(at, table, fill)) is .Err(record.Invalid { why }) { judge.text.push("E ${judge.hour} ${table.name()} can't be filled: $why\n") } }
+        judge.compare(at, table)
+        let behind = std.mem.replace(mut judge.behind, "")
+        judge.text.push(behind)
+    }
+    judge.claim_slices(hour)
+}
+/// One number for a column of all rows.
+priv fn Judge.fill(mut judge: Judge, at: u64, table: record.tables.Table, fill: record.frame.FillGiven) fails { record.Invalid } {
+    let kinds = [column.kind for column in table.columns()]
+    let cells = record.rows.Cells.new()
+    for i in 0..kinds.len() { if i == fill.column { cells.push_optional(if fill.value is .Some(value) { .Some(value.to_i64()) } else { .None }) } else { record.rows.skip_cell(mut cells) } }
+    let out = std.bytes.Bytes.new()
+    record.rows.put_whole(kinds[fill.column], cells, fill.column, mut out)?
+    for row in mut judge.held[at].rows {
+        let bytes: Vec<u8> = []
+        let ends: Vec<u32> = []
+        for i in 0..row.ends.len() {
+            bytes.push_bytes(if i == fill.column { out.view_of() } else { row.column(i) })
+            ends.push(bytes.len().to_u32())
+        }
+        row = Flat { key: row.key, bytes, ends }
+    }
+}
+/// What a writer who refuses every table in turn would have refused of this hour: one that is due at every hour each fifth time, one that isn't at every other telling. The clock and the campaign name the hour.
+fn Judge.refuse_some(mut judge: Judge, hour: collector.spool.Hour) -> Vec<record.tables.Table> {
+    let some: Vec<record.tables.Table> = []
+    for at in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        if table == .Clock || table == .Campaign || judge.held[at].stand != .Whole || judge.held[at].refused.is_some() || hour.given(table) is .NotRead { continue }
+        let is_turn = if table.is_staggered() { !judge.held[at].is_again } else { (at.to_i64() + judge.hour.to_i64()) % 5 == 0 }
+        judge.held[at].is_again = false
+        if !is_turn { continue }
+        judge.held[at].stand = .Refused
+        judge.held[at].why = "refused by the writer"
+        judge.held[at].on = .None
+        judge.held[at].refused = .Some(judge.hour)
+        some.push(table)
+    }
+    some
+}
+priv fn check_rising(rows: [Flat]) fails { record.Invalid } { for i in 1..std.num.max(rows.len(), 1) { if !rows[i - 1].key.lt(rows[i].key) { fail record.Invalid { why: "its keys don't rise" } } } }
+priv fn Judge.take(mut judge: Judge, at: u64, given: record.frame.TableGiven) fails { record.Invalid } {
+    let hour = judge.hour
+    match given {
+        .NotRead | .NotRecorded => {
+            judge.sums[at].not_read += 1
+            judge.held[at].how = "not read"
+        }
+        .Same { since } => {
+            judge.sums[at].same += 1
+            judge.held[at].how = "same"
+            if judge.held[at].on != .Some(since) { fail record.Invalid { why: "it is as at hour $since, which isn't the hour that was told last" } }
+            judge.held[at].on = .Some(hour)
+        }
+        .Changed { since, rows, gone, kept } => {
+            judge.sums[at].changed += 1
+            judge.held[at].how = "changed ${rows.len()} gone ${gone.len()}"
+            if judge.held[at].on != .Some(since) || judge.held[at].stand != .Whole { fail record.Invalid { why: "it stands on hour $since, which isn't the hour that was told last" } }
+            let new = flat_rows(rows, kept)?
+            check_rising(new)?
+            let before = std.mem.replace(mut judge.held[at].rows, [])
+            judge.held[at].rows = with_changes(move before, move new, gone, kept)?
+            judge.held[at].on = .Some(hour)
+        }
+        .ChangedCells { since, cells, gone } => {
+            judge.sums[at].changed += 1
+            judge.held[at].how = "changed ${cells.len()} gone ${gone.len()}"
+            if judge.held[at].on != .Some(since) || judge.held[at].stand != .Whole { fail record.Invalid { why: "it stands on hour $since, which isn't the hour that was told last" } }
+            let table: record.tables.Table = std.arena.Ordinal.of(at)
+            let kinds = [column.kind for column in table.columns()]
+            let (new, kept): (Vec<Flat>, Vec<u64>) = ([], [])
+            let one = record.rows.Cells.new()
+            for row in 0..cells.len() {
+                one.clear()
+                cells.put_cells(row, mut one)
+                let mask: u64 = 0
+                for i in 0..kinds.len() { if one.states[i] != .Absent { mask |= 1u64 << i } }
+                new.push(flat_of(cells.keys()[row], kinds, mask, one)?)
+                kept.push(record.rows.full_mask(kinds.len()) & ~mask)
+            }
+            check_rising(new)?
+            let before = std.mem.replace(mut judge.held[at].rows, [])
+            judge.held[at].rows = with_changes(move before, move new, gone, kept)?
+            judge.held[at].on = .Some(hour)
+        }
+        .Whole(rows) => {
+            judge.sums[at].whole += 1
+            judge.held[at].how = "whole ${rows.len()}"
+            judge.held[at].rows = flat_rows(rows, [])?
+            judge.held[at].stand = .Whole
+            judge.held[at].on = .Some(hour)
+            if std.mem.replace(mut judge.held[at].refused, .None) is .Some(since) {
+                let table: record.tables.Table = std.arena.Ordinal.of(at)
+                judge.held[at].is_again = true
+                judge.behind.push("X $hour ${table.name()} ${hour - since}\n")
+            }
+        }
+        .Truncated { rows, missing } => {
+            judge.held[at].how = "part ${rows.len()} without $missing"
+            judge.held[at].rows = flat_rows(rows, [])?
+            judge.held[at].stand = .Part
+            judge.held[at].missing = missing
+            judge.held[at].on = .None
+        }
+        .Unavailable { reason } => {
+            judge.sums[at].refused += 1
+            judge.held[at].how = "unavailable"
+            judge.held[at].stand = .Refused
+            judge.held[at].why = reason.clone()
+            judge.held[at].on = .None
+        }
+    }
+}
+/// The rows of the hour before with what the hour has changed.
+priv fn with_changes(move before: Vec<Flat>, move rows: Vec<Flat>, gone: [uint.U128], kept: [u64]) -> Vec<Flat> fails { record.Invalid } {
+    let all: Vec<Flat> = Vec.with_capacity(before.len() + rows.len())
+    let (old, left, at): (u64, u64, u64) = (0, 0, 0)
+    for row in move rows {
+        let mask: u64 = if kept.is_empty() { 0 } else { kept[at] }
+        at += 1
+        while old < before.len() && before[old].key.lt(row.key) {
+            if left < gone.len() && gone[left] == before[old].key { left += 1 } else { all.push(before[old].clone()) }
+            old += 1
+        }
+        if old < before.len() && before[old].key == row.key {
+            all.push(if mask == 0 { move row } else { joined(before[old], row, mask) })
+            old += 1
+        } else if mask != 0 { fail record.Invalid { why: "the new row ${row.key} lacks columns" } } else { all.push(move row) }
+    }
+    while old < before.len() {
+        if left < gone.len() && gone[left] == before[old].key { left += 1 } else { all.push(before[old].clone()) }
+        old += 1
+    }
+    if left != gone.len() { fail record.Invalid { why: "row ${gone[left]} went and wasn't there" } }
+    all
+}
+/// `row` with the columns of `mask` from before.
+priv fn joined(before: Flat, row: Flat, mask: u64) -> Flat {
+    let bytes: Vec<u8> = []
+    let ends: Vec<u32> = []
+    for i in 0..row.ends.len() {
+        bytes.push_bytes(if mask >> i & 1 != 0 { before.column(i) } else { row.column(i) })
+        ends.push(bytes.len().to_u32())
+    }
+    Flat { key: row.key, bytes, ends }
+}
+
+priv fn sum_of(held: Held) -> u32 {
+    if held.stand is .Never | .Refused { return std.hash.crc32(std.bytes.of_str(held.why)) }
+    let bytes: Vec<u8> = []
+    for row in held.rows {
+        bytes.push_u64_le(row.key.low_u64())
+        bytes.push_bytes(row.bytes)
+    }
+    std.hash.crc32(bytes)
+}
+priv fn Judge.compare(mut judge: Judge, at: u64, table: record.tables.Table) {
+    let theirs = judge.recorded.tables[at]
+    judge.sums[at].hours += 1
+    // Only a table that stands whole has one in the recording (`settle` in record/journal/hours.blood).
+    let read = if judge.held[at].stand == .Whole { judge.held[at].read } else { NEVER }
+    if read != theirs.read { judge.behind.push("A ${judge.hour} ${table.name()} ours ${shown_hour(read)} app ${shown_hour(theirs.read)}\n") }
+    judge.sums[at].rows += theirs.rows
+    judge.text.push("T ${judge.hour} ${table.name()} ${std.text.fmt_hex_u64(sum_of(judge.held[at]).to_u64(), 8)} ")
+    if judge.held[at].refused is .Some(since) {
+        judge.text.push("waits ${judge.hour - since} | ${judge.held[at].how}\n")
+        judge.text.push("  ours ${judge.stand_of(at)}\n")
+        return
+    }
+    if theirs.word == LEFT_OUT {
+        judge.text.push("nothing | ${judge.held[at].how}\n")
+        return
+    }
+    let ours_word: u8 = match judge.held[at].stand {
+        .Never => 0
+        .Whole => WHOLE
+        .Part => PART
+        .Refused => MISSING
+    }
+    let how = judge.held[at].how.clone()
+    let is_shown = judge.sums[at].shown < judge.shown
+    let is_other = ours_word != theirs.word || (ours_word == MISSING && judge.recorded.text(theirs) != judge.held[at].why) || (ours_word == PART && theirs.missing != judge.held[at].missing)
+    let is_stale = !theirs.is_as_before && (how == "same" || how == "not read")
+    if is_other {
+        judge.sums[at].wrong_hours += 1
+        judge.sums[at].shown += 1
+        if is_stale { judge.sums[at].stale += 1 }
+        judge.text.push("other | $how\n")
+        judge.text.push("  ours ${judge.stand_of(at)}, Rust ${rust_stand(judge.recorded, theirs)}\n")
+        if ours_word == WHOLE && theirs.word == MISSING {
+            judge.held[at].waiting = [(row.key, Option<Flat>.Some(row.clone())) for row in judge.held[at].rows]
+            judge.held[at].late = .Some(judge.hour)
+            judge.held[at].is_all_late = true
+        }
+        return
+    }
+    if ours_word == MISSING {
+        judge.text.push("equal 0 | $how\n")
+        return
+    }
+    let columns = table.columns()
+    let kinds = [column.kind for column in columns]
+    let rust = rust_rows(kinds, theirs.rows, judge.recorded.bytes.view_of()[theirs.from..theirs.to]) catch { record.Invalid { why } => {
+        judge.text.push("unreadable | $how\n  Rust's rows can't be read: $why\n")
+        return
+    } }
+    if table == .SliceReads && judge.mode != .Full {
+        let mode = judge.mode
+        rust.retain { row => speaks_here(row, mode) }
+    }
+    judge.look_back(at, table, rust)
+    if is_sliced(table) && how != "same" && how != "not read" {
+        let slices = std.mem.replace(mut judge.slices, Slices.new())
+        slices.note(table, judge.held[at].rows, judge.hour)
+        judge.slices = move slices
+    }
+    let found = differences(judge.held[at].rows, rust)
+    let alike: Option<u64> = .None
+    let inside = ""
+    if table == .EventFeedHistory && found.changed.len() == 1 {
+        alike = alike_events(judge.held[at].rows[0], rust[0], mut judge.labels, mut inside) catch { record.Invalid { why } => {
+            inside.push("    it can't be read: $why\n")
+            .None
+        } }
+        if !names_of(columns, found.columns).all({ name => name == "events" || name == "script_tokens" || name == "script_scopes" }) { alike = .None }
+    }
+    if TOLD_BY_THREADS.any({ one => one == table }) && are_alike_events(judge.held[at].rows, rust) { alike = .Some(found.changed.len()) }
+    if alike is .Some(moved) {
+        judge.text.push("equal ${theirs.rows} | $how, $moved entries at another place\n")
+        return
+    }
+    if found.changed.is_empty() && found.only_ours.is_empty() && found.only_rust.is_empty() {
+        judge.text.push("equal ${theirs.rows} | $how\n")
+        return
+    }
+    judge.keep_for_next(at, found, rust)
+    if table == .SliceReads { judge.slices.open = [(judge.held[at].rows[a].key.low_u64(), hour_in(judge.held[at].rows[a]).to_i32()) for (a, _) in found.changed] }
+    match (try judge.claimed(at, table, found, rust)) {
+        .Ok(.Some(good)) => judge.behind.push("C ${judge.hour} ${table.name()} $good of ${found.changed.len()}\n")
+        .Ok(.None) => ()
+        .Err(record.Invalid { why }) => judge.behind.push("C ${judge.hour} ${table.name()} 0 of ${found.changed.len()}, the rows that prove it can't be read: $why\n")
+    }
+    judge.sums[at].wrong_hours += 1
+    judge.sums[at].shown += 1
+    if is_stale { judge.sums[at].stale += 1 }
+    judge.sums[at].wrong_rows += found.changed.len() + found.only_ours.len() + found.only_rust.len()
+    judge.text.push("differs ${found.changed.len()} ours_only ${found.only_ours.len()} rust_only ${found.only_rust.len()} of ${theirs.rows}${if is_stale { " stale" } else { "" }} | $how |")
+    let names = if table == .SliceReads { owners_of(found, judge.held[at].rows, rust) } else { names_of(columns, found.columns) }
+    for name in names { judge.text.push(" $name") }
+    judge.text.push("\n")
+    judge.text.push(inside)
+    if is_shown { push_rows(mut judge.text, found, judge.held[at].rows, rust, columns) }
+}
+/// Tables of what happened, whose rows are numbered in the order in which the game's threads told them. Which of two threads was first no trace tells, so the same rows under the same numbers may stand in another order within an hour.
+priv const TOLD_BY_THREADS: [record.tables.Table; 2] = [.AirLossEvents, .BuildingBombingDamage]
+priv fn are_alike_events(ours: [Flat], rust: [Flat]) -> bool {
+    if ours.len() != rust.len() { return false }
+    let left: Vec<u64> = [i for i in 0..rust.len()]
+    for i in 0..ours.len() {
+        if ours[i].key != rust[i].key { return false }
+        let found: Option<u64> = .None
+        for k in 0..left.len() { if rust[left[k]].bytes == ours[i].bytes { found = .Some(k); break } }
+        let .Some(k) = found else { return false }
+        let _ = try left.swap_remove(k)
+    }
+    true
+}
+priv fn names_of(columns: [record.rows.Column], mask: u64) -> Vec<str> { [columns[i].name.clone() for i in 0..columns.len() if mask >> i & 1 != 0] }
+/// Whether today's app has told one hour later what we told in the hour that differed: its hooks vouch for some values only from the hour after they were met first.
+priv fn Judge.look_back(mut judge: Judge, at: u64, table: record.tables.Table, rust: [Flat]) {
+    let waiting = std.mem.replace(mut judge.held[at].waiting, [])
+    let late = std.mem.replace(mut judge.held[at].late, .None)
+    let is_all = std.mem.replace(mut judge.held[at].is_all_late, false)
+    if late != .Some(judge.hour - 1) { return }
+    let same: u64 = 0
+    for (key, ours) in waiting {
+        let place = std.slice.partition_point(rust) { row => row.key.lt(key) }
+        let is_there = place < rust.len() && rust[place].key == key
+        if ours is .Some(row) { if is_there && rust[place].bytes == row.bytes { same += 1 } } else if !is_there { same += 1 }
+    }
+    judge.behind.push("L ${judge.hour - 1} ${table.name()} $same of ${if is_all { std.num.max(waiting.len(), rust.len()) } else { waiting.len() }} rows as today's app tells them one hour later\n")
+}
+priv fn Judge.keep_for_next(mut judge: Judge, at: u64, found: Differences, rust: [Flat]) {
+    let waiting: Vec<(uint.U128, Option<Flat>)> = []
+    for (ours, _) in found.changed { waiting.push((judge.held[at].rows[ours].key, .Some(judge.held[at].rows[ours].clone()))) }
+    for ours in found.only_ours { waiting.push((judge.held[at].rows[ours].key, .Some(judge.held[at].rows[ours].clone()))) }
+    for theirs in found.only_rust { waiting.push((rust[theirs].key, .None)) }
+    judge.held[at].waiting = move waiting
+    judge.held[at].late = .Some(judge.hour)
+}
+priv fn shown_hour(hour: i32) -> str { if hour == NEVER { "never" } else { "$hour" } }
+struct Differences { changed: Vec<(u64, u64)>, only_ours: Vec<u64>, only_rust: Vec<u64>, columns: u64 }
+priv fn differences(ours: [Flat], rust: [Flat]) -> Differences {
+    let found = Differences { changed: [], only_ours: [], only_rust: [], columns: 0 }
+    let (a, b): (u64, u64) = (0, 0)
+    while a < ours.len() || b < rust.len() {
+        if b == rust.len() || (a < ours.len() && ours[a].key.lt(rust[b].key)) {
+            found.only_ours.push(a)
+            a += 1
+        } else if a == ours.len() || rust[b].key.lt(ours[a].key) {
+            found.only_rust.push(b)
+            b += 1
+        } else {
+            if ours[a].bytes != rust[b].bytes {
+                found.changed.push((a, b))
+                for i in 0..ours[a].ends.len() { if ours[a].column(i) != rust[b].column(i) { found.columns |= 1u64 << i } }
+            }
+            a += 1
+            b += 1
+        }
+    }
+    found
+}
+priv fn Judge.stand_of(judge: Judge, at: u64) -> str {
+    match judge.held[at].stand {
+        .Never => "never told"
+        .Whole => "${judge.held[at].rows.len()} rows"
+        .Part => "${judge.held[at].rows.len()} rows without ${judge.held[at].missing}"
+        .Refused => "unavailable: ${judge.held[at].why}"
+    }
+}
+priv fn rust_stand(recorded: Recorded, theirs: Standing) -> str {
+    match theirs.word {
+        1 => "${theirs.rows} rows"
+        2 => "${theirs.rows} rows without ${theirs.missing}"
+        3 => "unavailable: ${recorded.text(theirs)}"
+        4 => "not recorded"
+        5 => "refused by its codec: ${recorded.text(theirs)}"
+        _ => "nothing"
+    }
+}
+
+priv const SAMPLES: u64 = 4
+/// The first rows of each kind, each differing column with both values.
+priv fn push_rows(mut text: str, found: Differences, ours: [Flat], rust: [Flat], columns: [record.rows.Column]) {
+    for i in 0..std.num.min(found.changed.len(), SAMPLES) {
+        let (a, b) = found.changed[i]
+        text.push("  row ${ours[a].key}\n")
+        for c in 0..columns.len() {
+            if ours[a].column(c) != rust[b].column(c) { text.push("    ${columns[c].name}: ours ${shown(columns[c].kind, ours[a].column(c))} Rust ${shown(columns[c].kind, rust[b].column(c))}\n") }
+        }
+    }
+    for i in 0..std.num.min(found.only_ours.len(), SAMPLES) { text.push("  only ours ${whole_row(ours[found.only_ours[i]], columns)}\n") }
+    for i in 0..std.num.min(found.only_rust.len(), SAMPLES) { text.push("  only Rust ${whole_row(rust[found.only_rust[i]], columns)}\n") }
+}
+priv fn whole_row(row: Flat, columns: [record.rows.Column]) -> str {
+    let text = "${row.key}"
+    for c in 0..columns.len() { text.push(" ${columns[c].name}=${shown(columns[c].kind, row.column(c))}") }
+    text
+}
+priv fn shown(kind: record.rows.Kind, bytes: [u8]) -> str {
+    let cells = record.rows.Cells.new()
+    let at: u64 = 0
+    if (try record.rows.take_whole(kind, bytes, mut at, mut cells)) is .Err(_) { return "?" }
+    if cells.states[0] != .Value { return "none" }
+    if kind.is_number() { return "${cells.numbers[0]}" }
+    let value = cells.bytes(0)
+    let text = "x"
+    for i in 0..std.num.min(value.len(), 160) { text.push(std.text.fmt_hex_u64(value[i].to_u64(), 2)) }
+    if value.len() > 160 { text.push("..${value.len()}") }
+    text
+}
+
+/// One line for each table that this kind of recording has.
+fn Judge.end(mut judge: Judge) {
+    for at in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        let s = judge.sums[at].clone()
+        if s.hours == 0 { continue }
+        judge.text.push("S ${table.name()} hours ${s.hours} rows ${s.rows} wrong_hours ${s.wrong_hours} wrong_rows ${s.wrong_rows} same ${s.same} not_read ${s.not_read} changed ${s.changed} whole ${s.whole} refused ${s.refused} stale ${s.stale}\n")
+    }
+}

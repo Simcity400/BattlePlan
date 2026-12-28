@@ -1,0 +1,29 @@
+# From when on the counts of rockets are known, for the world and for each country.
+writers Production
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+RocketProductionOutput 0@64+0 since_hour=100 exact=1 ticks=0 units_exact=1 deliveries=0 units=0 spent_raw=0
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=3 units_exact=1 deliveries=1 units=2 spent_raw=30
+hour
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=4 units_exact=1 deliveries=1 units=2 spent_raw=40
+hour  # spending changes without a tick
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=4 units_exact=1 deliveries=1 units=2 spent_raw=41
+hour  # units change without a delivery
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=5 units_exact=1 deliveries=1 units=3 spent_raw=50
+RocketProductionOutput 9@64+72 since_hour=100 exact=1 ticks=1 units_exact=1 deliveries=0 units=0 spent_raw=5
+hour  # rockets that nobody owns: first without anything made, then with it
+RocketProductionOutput 77@64+71 since_hour=100 exact=1 ticks=0 units_exact=1 deliveries=0 units=0 spent_raw=0
+hour
+RocketProductionOutput 77@64+71 since_hour=100 exact=1 ticks=1 units_exact=1 deliveries=0 units=0 spent_raw=9
+hour
+RocketProductionOutput 77@64+71 since_hour=100 exact=1 ticks=2 units_exact=1 deliveries=1 units=1 spent_raw=9
+hour  # a row goes
+RocketProductionOutput 9@64+72 gone
+hour
+RocketProductionOutput 0@64+0 since_hour=100 exact=0 ticks=0 units_exact=0 deliveries=0 units=0 spent_raw=0
+resume
+hour  # counted anew
+RocketProductionOutput 0@64+0 since_hour=109 exact=1 ticks=0 units_exact=1 deliveries=0 units=0 spent_raw=0
+RocketProductionOutput 9@64+71 since_hour=109 exact=1 ticks=1 units_exact=1 deliveries=0 units=0 spent_raw=0

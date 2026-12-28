@@ -1,0 +1,239 @@
+/// Three editors about what a country knows: its research, its doctrine, and its spirits, laws and advisors with the bonuses they give.
+namespace app.simulator
+
+priv const ADD_BONUS: str = "Add A Bonus"
+priv const NOT_CHOSEN: str = "Not Chosen"
+priv const CLEAR_RESEARCH: str = "Clear"
+priv const RESEARCH_UP_TO: str = "Research Up To"
+priv const MASTERY: str = "Mastery Rewards"
+
+// What is changed.
+
+/// `Until`: the years in the list. `Clear`: everything that the catalogue has. `Bonus`: the names of those in the list.
+enum KnowledgeChange {
+    Technology { key: str, is_on: bool }
+    Until(Vec<i32>)
+    Clear
+    Grand { key: str, is_on: bool }
+    Track { track: str, subdoctrine: Option<naval.setup.Track> }
+    Rewards(str)
+    Spirit { key: str, is_on: bool }
+    Bonus(Vec<str>)
+    BonusValue { spirit: str, name: str, value: i64 }
+    DropBonus { spirit: str, name: str }
+}
+fn KnowledgeChange.change(own: KnowledgeChange, mut nation: naval.setup.Nation, one: app.menus.Heard, catalogue: naval.setup.Catalogue) {
+    let at = place_in(one)
+    match own {
+        .Technology { key, is_on } => if is_press(one) { if is_on { let _ = nation.technologies.insert(key.clone()) } else { let _ = nation.technologies.remove(key) } }
+        .Until(years) => if at is .Some(i) && i < years.len() {
+            for held in catalogue.technologies { if (held.year ?? std.i32.MIN) <= years[i] { let _ = nation.technologies.insert(held.item.key.clone()) } }
+        }
+        .Clear => if is_press(one) { for held in catalogue.technologies { let _ = nation.technologies.remove(held.item.key) } }
+        .Grand { key, is_on } => if is_press(one) {
+            nation.doctrine.grand = if is_on { .Some(key.clone()) } else { .None }
+            if is_on { keep_tracks(mut nation.doctrine, key, catalogue) }
+        }
+        .Track { track, subdoctrine } => if is_press(one) { if subdoctrine is .Some(chosen) { nation.doctrine.tracks.insert(track.clone(), chosen.clone()) } else { let _ = nation.doctrine.tracks.remove(track) } }
+        .Rewards(track) => if number_in(one) is .Some(rewards) { if nation.doctrine.tracks.get_cloned(track) is .Some(held) { nation.doctrine.tracks.insert(track.clone(), naval.setup.Track { subdoctrine: held.subdoctrine, rewards: rewards.to_u8() }) } }
+        .Spirit { key, is_on } => if is_press(one) {
+            if is_on { let _ = nation.ideas.insert(key.clone()) } else {
+                let _ = nation.ideas.remove(key)
+                let _ = nation.bonuses.remove(key)
+            }
+        }
+        .Bonus(names) => if at is .Some(i) && i < names.len() { set_bonus(mut nation, naval.setup.OWN_BONUSES, names[i], .Some(naval.setup.wording.of_shares(naval.setup.wording.USUAL_BONUS))) }
+        .BonusValue { spirit, name, value } => if typed_in(one, value) is .Some(next) { set_bonus(mut nation, spirit, name, .Some(next)) }
+        .DropBonus { spirit, name } => if is_press(one) { set_bonus(mut nation, spirit, name, .None) }
+    }
+}
+/// Another grand doctrine keeps only those tracks that it has as well.
+priv fn keep_tracks(mut doctrine: naval.setup.Doctrine, grand: str, catalogue: naval.setup.Catalogue) {
+    let .Some(at) = catalogue.grand_doctrines.find_index({ own => own.item.key == grand }) else { return }
+    for track in doctrine.tracks.keys_cloned() { if !catalogue.grand_doctrines[at].tracks.contains(track) { let _ = doctrine.tracks.remove(track) } }
+}
+/// Sets a bonus of a spirit or takes it away. A spirit without any left is gone.
+fn set_bonus(mut nation: naval.setup.Nation, spirit: str, name: str, bonus: Option<i64>) {
+    let held: std.BTreeMap<str, i64> = nation.bonuses.remove(spirit) ?? std.BTreeMap.new()
+    if bonus is .Some(own) { held.insert(name.clone(), own) } else { let _ = held.remove(name) }
+    if !held.is_empty() { nation.bonuses.insert(spirit.clone(), held) }
+    // The Rust app takes away every spirit without bonuses here, also one that came so.
+    for key in nation.bonuses.keys_cloned() { if nation.bonuses.get_view(key) is .Some(rest) { if rest.is_empty() { let _ = nation.bonuses.remove(key) } } }
+}
+
+/// Whether a thing is what somebody looks for, by its name or by what it does.
+priv fn matches(held: naval.setup.Named, wanted: str) -> bool { wanted.is_empty() || game.text.lower(held.name).contains(wanted) || held.detail.any({ own => game.text.lower(own.label).contains(wanted) }) }
+
+// Research.
+
+/// The years of all technologies in order, and last those without one if there are any.
+fn research_years(catalogue: naval.setup.Catalogue) -> (Vec<i32>, bool) {
+    let (years, has_any): (Vec<i32>, bool) = ([], false)
+    for held in catalogue.technologies { if held.year is .Some(year) { years.push(year) } else { has_any = true } }
+    years.sort()
+    years.dedup()
+    (years, has_any)
+}
+fn SimulatorPage.research(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    let spot = Spot { side, nation: at }
+    let key = page_part("research").child((side, at))
+    let (years, has_any) = research_years(desk.catalogue)
+    let until = added(RESEARCH_UP_TO, ["Everything Up To $year" for year in years], m.kit.c.simulator_select_width, "")
+    padded(mut m) { mut m =>
+        m.row(m.kit.c.button_gap) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => { let _ = page.search(mut m, .Page, key.child("find"), "Search Research") } })
+            page.changes(m.select(key.child("until"), until), .Knowledge(spot, .Until(years.clone())))
+            page.changes(small_button(mut m, key.child("clear"), CLEAR_RESEARCH, .Quiet, .None, true), .Knowledge(spot, .Clear))
+        }
+    }
+    let wanted = page.wanted_in(key.child("find"))
+    for year in years { page.research_year(mut m, desk, key, spot, .Some(year), wanted, width) }
+    if has_any { page.research_year(mut m, desk, key, spot, .None, wanted, width) }
+}
+priv fn SimulatorPage.research_year(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, year: Option<i32>, wanted: str, width: f32) needs { draw.text.Measure } {
+    let known: view std.BTreeSet<str> = desk.setup.sides[spot.side].nations[spot.nation].technologies
+    let here: Vec<u64> = []
+    let done: u64 = 0
+    for at in 0..desk.catalogue.technologies.len() {
+        if desk.catalogue.technologies[at].year != year || !matches(desk.catalogue.technologies[at].item, wanted) { continue }
+        here.push(at)
+        if known.contains(desk.catalogue.technologies[at].item.key) { done += 1 }
+    }
+    if here.is_empty() { return }
+    line_across(mut m)
+    section(mut m, if year is .Some(own) { "$own" } else { "Any Year" }, "$done Of ${here.len()}")
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, here.len()) { mut m, i =>
+        let own: view naval.setup.Named = desk.catalogue.technologies[here[i]].item
+        let is_on = known.contains(own.key)
+        page.changes(choice(mut m, key.child(own.key), own, .Flask, is_on), .Knowledge(spot, .Technology { key: own.key.clone(), is_on: !is_on }))
+    }
+}
+
+// Doctrine.
+
+fn SimulatorPage.doctrine(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    let spot = Spot { side, nation: at }
+    let key = page_part("doctrine").child((side, at))
+    let held: view naval.setup.Doctrine = desk.setup.sides[side].nations[at].doctrine
+    let all: view Vec<naval.setup.GrandDoctrine> = desk.catalogue.grand_doctrines
+    let chosen: Option<u64> = if held.grand is .Some(grand) { all.find_index({ own => own.item.key == grand }) } else { .None }
+    section(mut m, "Grand Doctrine", if chosen is .Some(i) { all[i].item.name.clone() } else { NOT_CHOSEN })
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, all.len()) { mut m, i =>
+        let own: view naval.setup.Named = all[i].item
+        let is_on = held.grand == .Some(own.key.clone())
+        page.changes(choice(mut m, key.child(("grand", own.key.clone())), own, .Medal, is_on), .Knowledge(spot, .Grand { key: own.key.clone(), is_on: !is_on }))
+    }
+    if chosen is .Some(i) { effect_grid(mut m, all[i].item.detail, width) }
+    for track in desk.catalogue.tracks {
+        if chosen is .Some(i) { if !all[i].tracks.contains(track.key) { continue } }
+        page.track(mut m, desk, key.child(track.key), spot, track, held, width)
+    }
+}
+priv fn SimulatorPage.track(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, track: naval.setup.Named, doctrine: naval.setup.Doctrine, width: f32) needs { draw.text.Measure } {
+    let all: view Vec<naval.setup.Subdoctrine> = desk.catalogue.subdoctrines
+    let held = doctrine.tracks.get_cloned(track.key)
+    let choices: Vec<u64> = []
+    let chosen: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i].track != track.key { continue }
+        choices.push(i)
+        if chosen is .None { if held is .Some(own) { if own.subdoctrine == all[i].item.key { chosen = .Some(i) } } }
+    }
+    line_across(mut m)
+    section(mut m, track.name, if chosen is .Some(i) { all[i].item.name.clone() } else { NOT_CHOSEN })
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, choices.len()) { mut m, at =>
+        let own: view naval.setup.Subdoctrine = all[choices[at]]
+        let is_on = if chosen is .Some(i) { all[i].item.key == own.item.key } else { false }
+        let next: Option<naval.setup.Track> = if is_on { .None } else { .Some(naval.setup.Track { subdoctrine: own.item.key.clone(), rewards: own.rewards.len().to_u8() }) }
+        page.changes(choice(mut m, key.child(("sub", own.item.key.clone())), own.item, .Medal, is_on), .Knowledge(spot, .Track { track: track.key.clone(), subdoctrine: next }))
+    }
+    let (.Some(own), .Some(at)) = (held, chosen) else { return }
+    effect_grid(mut m, all[at].item.detail, width)
+    page.rewards(mut m, key, spot, track.key, all[at].rewards, own.rewards)
+}
+/// How far a doctrine is mastered, and what that brings.
+priv fn SimulatorPage.rewards(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, spot: Spot, track: str, rewards: Vec<naval.setup.Named>, earned: u8) needs { draw.text.Measure } {
+    let span = naval.setup.wording.Span { low: 0.0, high: rewards.len().to_f64(), step: 1.0 }
+    padded(mut m) { mut m =>
+        m.labelled_part(MASTERY, { mut m => page.steps(slider(mut m, key.child("rewards"), MASTERY, earned.to_f64(), span, ""), .Knowledge(spot, .Rewards(track.clone()))) })
+        for at in 0..rewards.len() {
+            let is_earned = at < earned.to_u64()
+            m.dimmed(!is_earned) { mut m =>
+                m.row(m.kit.menu.gap) { mut m =>
+                    m.text(rewards[at].name, if is_earned { .LabelStrong } else { .Label }, if is_earned { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink })
+                    quiet_label(mut m, told_in_line(rewards[at]))
+                }
+            }
+        }
+    }
+}
+
+// Spirits.
+
+priv fn SimulatorPage.bonuses(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, nation: naval.setup.Nation) needs { draw.text.Measure } {
+    nation.bonuses.for_each { spirit, values =>
+        caption(mut m, desk.catalogue.named(spirit).to_owned())
+        values.for_each { name, value =>
+            let label = desk.catalogue.label(name).to_owned()
+            let own = key.child((spirit.clone(), name.clone()))
+            line(mut m, false, label) { mut m =>
+                page.typed(mut m, own, label, value)
+                page.changes(own, .Knowledge(spot, .BonusValue { spirit: spirit.clone(), name: name.clone(), value }))
+                page.changes(icon_button(mut m, own.child("remove"), .Close, "Remove $label"), .Knowledge(spot, .DropBonus { spirit: spirit.clone(), name: name.clone() }))
+            }
+        }
+        line_across(mut m)
+    }
+    let all: Vec<(str, str)> = [(name.clone(), desk.catalogue.label(name).to_owned()) for name in desk.catalogue.bonuses]
+    all.sort_by { a, b => a.1.cmp(b.1) }
+    let list = added(ADD_BONUS, [own.1.clone() for own in all], m.kit.c.simulator_select_width, "Search Bonuses")
+    padded(mut m, { mut m => m.row(m.kit.c.button_gap, { mut m => { let _ = m.select(key.child("add"), list) } }) })
+    page.changes(key.child("add"), .Knowledge(spot, .Bonus([own.0.clone() for own in all])))
+    line_across(mut m)
+}
+/// The spirits that are listed, those that are active first: all active ones, and of the others those of the country and of everybody, or whatever is looked for. Of two that look the same the first counts, unless the
+/// second is active as well. With each whether it is active.
+fn listed_spirits(nation: naval.setup.Nation, catalogue: naval.setup.Catalogue, wanted: str) -> Vec<(bool, u64)> {
+    let (out, others): (Vec<(bool, u64)>, Vec<(bool, u64)>) = ([], [])
+    for at in 0..catalogue.spirits.len() {
+        let own: view naval.setup.Spirit = catalogue.spirits[at]
+        let is_on = nation.holds(own.item.key)
+        if !is_on && wanted.is_empty() && !own.countries.is_empty() && !own.countries.contains(nation.tag) { continue }
+        if matches(own.item, wanted) { if is_on { out.push((true, at)) } else { others.push((false, at)) } }
+    }
+    out.append_move(others)
+    let seen: Map<str, bool> = Map.new()
+    out.retain { own =>
+        let look = "${catalogue.spirits[own.1].item.name}\n${told_of(catalogue.spirits[own.1].item)}"
+        let is_new = !seen.contains(look)
+        seen.insert(look, true)
+        is_new || own.0
+    }
+    out
+}
+fn SimulatorPage.spirits(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    let spot = Spot { side, nation: at }
+    let key = page_part("spirits").child((side, at))
+    let nation: view naval.setup.Nation = desk.setup.sides[side].nations[at]
+    page.bonuses(mut m, desk, key.child("bonuses"), spot, nation)
+    padded(mut m, { mut m => { let _ = page.search(mut m, .Page, key.child("find"), "Search Spirits, Laws And Advisors") } })
+    let held = listed_spirits(nation, desk.catalogue, page.wanted_in(key.child("find")))
+    let active: u64 = 0
+    for own in held { if own.0 { active += 1 } }
+    // Those that are active come first.
+    page.spirit_cards(mut m, desk, key, spot, "Active", held[..active], width)
+    if active > 0 && held.len() > active { line_across(mut m) }
+    page.spirit_cards(mut m, desk, key, spot, "Available", held[active..], width)
+}
+priv fn SimulatorPage.spirit_cards(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, title: str, held: [(bool, u64)], width: f32) needs { draw.text.Measure } {
+    if held.is_empty() { return }
+    section(mut m, title, naval.setup.wording.count(held.len().to_u32()))
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, held.len()) { mut m, i =>
+        let own: view naval.setup.Named = desk.catalogue.spirits[held[i].1].item
+        let is_on = held[i].0
+        page.changes(choice(mut m, key.child(own.key), own, .Flag, is_on), .Knowledge(spot, .Spirit { key: own.key.clone(), is_on: !is_on }))
+    }
+}

@@ -1,0 +1,262 @@
+/// Parts of the still map that come into a map that is seen already, one after the other, while the camera goes down to the ground and up again: what does the thread that draws pay
+/// behind each of them?
+///
+/// `late .. RECORDING HOUR X,Z;X,Z [over]`. The recording is held before the first picture, so that nothing but the parts is new. They are read before, too, and put onto the card and into
+/// their places between two pictures: that is a loader's work. What counts is every picture behind it, with what the view takes over in it. Models that pictures ask for are read and sent by
+/// another thread while the pictures go on, as in the app: whoever draws next tidies up behind everything that the card has finished since, whoever sent it.
+///
+/// Behind the last one the camera rests at three heights, and all layers are made once more from nothing: the pictures have to be the same, or some layer did not hear of a part that it reads.
+namespace parity_m2
+
+/// What comes late, in the order in which it comes: everything that the first picture of the live map does not wait for.
+priv const LATE: [map.world.Step; 16] = [
+    .Trees, .Weather, .Rails, .Trains, .Buildings, .Sprawl, .GroundIcons, .Figures, .Aircraft, .Counters, .LandCounters, .NavalCounters, .Cards, .Raids, .Sounds, .Audit
+]
+/// So many pictures between two of them.
+priv const BETWEEN: u64 = 40
+
+fn late(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All, std.sys.Clock } fails { Broken } {
+    let anchor = sys.process.Anchor.now()
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let parts = map.world.Parts.nothing()
+            let ways = Lent { passes: shade.Passes.open(), log: Log { meter: anchor.meter() } }
+            let ring = wgpu.Ring.new()
+            let done = try with_late_parts(bench, on, hour, mut parts, mut ways, mut card, mut ring, mut out)
+            ring.close()
+            let Lent { passes, log } = move ways
+            passes.close()
+            out.lines("flight", log.lines)
+            for (name, texels) in log.pictures { out.put(name, texels) }
+            parts.release()
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+priv linear struct Lent { passes: shade.Passes, log: Log }
+
+/// Reads parts, for whoever puts them into their places.
+priv fn read_late(bench: Bench, card: wgpu.Card, steps: Vec<map.world.Step>) -> Vec<map.world.Arrival> needs { All } fails { Broken } {
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let read = try map.world.read_parts(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, steps, arrivals)
+    let kept = Vec.new_linear<map.world.Arrival>()
+    std.sync.Channel.close_drain(move arrivals) { move arrival => kept.push_linear(move arrival) }
+    if read is .Err(changed) {
+        kept.drain_with { move left => left.discard() }
+        fail Broken { why: changed.why.clone() }
+    }
+    kept
+}
+/// Takes the part of a step out of those that were read and puts it into its place.
+priv fn put_part(mut kept: Vec<map.world.Arrival>, step: map.world.Step, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let rest = Vec.new_linear<map.world.Arrival>()
+    let fault = ""
+    while true {
+        let own = kept.pop_linear() catch { std.NotFound {} => break }
+        if own.step == step { if (try arrive_now(move own, mut parts, mut card)) is .Err(broken) { fault = broken.why.clone() } } else { rest.push_linear(move own) }
+    }
+    std.mem.swap(mut kept, mut rest)
+    rest.drain_with { move left => left.discard() }
+    if !fault.is_empty() { fail Broken { why: fault } }
+}
+priv fn arrive_now(move arrival: map.world.Arrival, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
+    parts.arrive(mut card, move arrival) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+priv fn with_late_parts(bench: Bench, on: record.file.Recording, hour: i32, mut parts: map.world.Parts, mut lent: Lent, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    let others: Vec<map.world.Step> = [LATE[at] for at in 0..LATE.len()]
+    for at in 0..UNWRITTEN.len() { others.push(UNWRITTEN[at]) }
+    let first = map.world.later(others)
+    let here = read_late(bench, card, first)?
+    let fault = ""
+    for step in first { if (try put_part(mut here, step, mut parts, mut card)) is .Err(broken) { fault = broken.why.clone() } }
+    here.drain_with { move left => left.discard() }
+    if !fault.is_empty() { fail Broken { why: fault } }
+    let kept = read_late(bench, card, [LATE[at] for at in 0..LATE.len()])?
+    let done = try flown_late(bench, on, hour, mut kept, mut parts, mut lent, mut card, mut ring, mut out)
+    kept.drain_with { move left => left.discard() }
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn flown_late(bench: Bench, on: record.file.Recording, hour: i32, mut kept: Vec<map.world.Arrival>, mut parts: map.world.Parts, mut lent: Lent, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    let asked = scripted(bench)?
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let graphics = asked.graphics
+    graphics.raid_icons = false
+    let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let own_reads = map.view.OwnReads.of(options, marked, 1)
+    let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 3000.0f32, target: .None }, bench.basis.limits, own_reads, moment)
+    while memory.next() is .Some(step) {
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    let ends = [own.clone() for own in bench.args[8].split(";")]
+    let place = place_of(WholeHour { bench, asked, on, memory, line, moment, world: parts.world(bench.basis), options, marked }, ends[0])
+    let camera = camera_of("$place,2900", bench.basis)?
+    out.lines("places", ["${camera.center[0]},${camera.center[1]}"])
+    let law = map.view.steering.CameraLaw.of(bench.basis) catch { content.Failure { why, .. } => fail Broken { why } }
+    let shape = map.view.ViewShape.of(SCREEN, options.graphics, map.view.sample_counts(card))
+    let timer = card_times(card)?
+    let set = passes_for(bench, parts, lent.passes, card, shape, map.world.later([]))?
+    let view_ = map.view.View.open(card, given_by(bench, parts, lent.passes, asked), memory.history, camera, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    view_.slot.begin_with(start, memory.history)
+    let (jobs, answers, news) = (std.sync.Channel.unbounded<map.view.ModelsAsked>(), std.sync.Channel.unbounded<map.view.ModelsRead>(), std.sync.Channel.unbounded<map.view.HeldNews>())
+    let gone = std.sync.Channel.unbounded<map.view.HeldBefore>()
+    let over = Vec.new_linear<Over>()
+    if bench.says("over") {
+        match move (try Over.open(given_by(bench, parts, lent.passes, asked), card)) {
+            .Ok(own) => over.push_linear(move own)
+            .Err(broken) => lent.log.waits.push("no interface: ${broken.why}")
+        }
+    }
+    let course = Course { places: [camera.center, camera.center], legs: legs_played(), camera, law, options: options.clone() }
+    lent.log.flight = "late"
+    let done = try pictures_late(Late { bench, asked, on, memory, line, moment, options, marked, shape }, Beside { jobs, answers, news, gone }, mut kept, mut parts, mut lent, mut course, mut view_, mut over, mut timer, mut card, mut ring)
+    answers.close_drain { move read => read.discard() }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move gone)
+    over.drain_with { move own => own.close() }
+    view_.close(mut ring)
+    timer.queries.release()
+    timer.answers.release()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+/// All that stays the same while the parts come.
+@derive(Copy)
+priv struct Late { bench: Bench, asked: view Scripted, on: view record.file.Recording, memory: view map.view.Held, line: view record.hour.Line, moment: map.hour.Moment, options: view map.layers.run.MapOptions, marked: map.view.Marked, shape: map.view.ViewShape }
+priv fn Late.hour(own: Late, parts: map.world.Parts) -> WholeHour from { own, parts } { WholeHour { bench: own.bench, asked: own.asked, on: own.on, memory: own.memory, line: own.line, moment: own.moment, world: parts.world(own.bench.basis), options: own.options, marked: own.marked } }
+priv fn given_by(bench: Bench, parts: map.world.Parts, passes: shade.Passes, asked: Scripted) -> map.view.MapGiven from { bench, parts, passes, asked } { map.view.MapGiven { world: parts.world(bench.basis), passes, shaders: bench.shaders, facts: .Some(asked.facts) } }
+priv fn passes_for(bench: Bench, parts: map.world.Parts, passes: shade.Passes, card: wgpu.Card, shape: map.view.ViewShape, steps: Vec<map.world.Step>) -> map.view.PassSet needs { All } fails { Broken } {
+    let opening = map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
+    map.view.PassSet.open(parts.world(bench.basis), opening, .Bgra8Unorm, steps) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+priv fn pictures_late(own: Late, beside: Beside, mut kept: Vec<map.world.Arrival>, mut parts: map.world.Parts, mut lent: Lent, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let bench = own.bench
+    let source = map.view.Source { on: own.on, held: own.memory, line: own.line }
+    // The first pictures are not judged: they open the map.
+    let opened: u64 = 0
+    while opened < BETWEEN { opened += some_late(own, beside, source, parts, lent.passes, mut lent.log, mut course, mut view_, mut over, mut timer, mut card, mut ring)? }
+    lent.log.lines.clear()
+    lent.log.card_at.clear()
+    let notes: Vec<str> = []
+    for at in 0..LATE.len() {
+        put_part(mut kept, LATE[at], mut parts, mut card)?
+        lent.log.waits.push("part ${LATE[at].name()}")
+        let (number, has_passes): (u64, bool) = (0, false)
+        while number < BETWEEN {
+            // Its passes are made beside the pictures, and the view takes them some pictures behind the part.
+            let steps = view_.lacks(parts.world(bench.basis), own.shape)
+            if number >= 4 && !has_passes && !steps.is_empty() {
+                has_passes = true
+                let set = passes_for(bench, parts, lent.passes, card, own.shape, steps)?
+                lent.log.begin()
+                view_.take(given_by(bench, parts, lent.passes, own.asked), card, move set)
+                lent.log.waits.push("passes ${lent.log.passed_us()}")
+            }
+            number += some_late(own, beside, source, parts, lent.passes, mut lent.log, mut course, mut view_, mut over, mut timer, mut card, mut ring)?
+            // Flags and portraits that the interface has looked for in vain.
+            if !over.is_empty() { let _ = arrived(bench, view_.slot, mut parts, mut card, mut notes)? }
+        }
+    }
+    // As behind the flights: planes hang on what was before, so they are left out where two pictures have to be the same.
+    let without_planes = planes_left_out(own.options)
+    let (given, of) = (given_by(bench, parts, lent.passes, own.asked), WholeHour { options: without_planes, ..own.hour(parts) })
+    for height in [2900.0f32, 330.0f32, 100.0f32] {
+        let place = map.base.Placement.over(course.places[0], height).on(bench.basis.size(), bench.basis.camera)
+        let pictures: u64 = 0
+        while pictures < 60 || pictures < 900 && (view_.slot.waits() || view_.asks() is .Some(_)) {
+            rest_late(of, given, source, place, .Stands, course.clock + 4.0f32, course.clock + pictures.to_f32() * 0.1f32, mut view_, beside, mut card, mut ring)?
+            pictures += 1
+        }
+        let rested = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        view_.slot = map.view.HourSlot.new(own.memory.history)
+        view_.restart()
+        for _ in 0..3 { rest_late(of, given, source, place, .Jumps, course.clock + 4.0f32, course.clock + 100.0f32, mut view_, beside, mut card, mut ring)? }
+        let alone = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        let differ: u64 = 0
+        for at in 0..std.num.min(rested.len(), alone.len()) / 4 { if rested[at * 4..at * 4 + 4] != alone[at * 4..at * 4 + 4] { differ += 1 } }
+        lent.log.lines.push("rest\t${height.to_i32()}\t$differ\t${rested.len() / 4}\t${alone.len() / 4}\t$pictures")
+        for refusal in view_.slot.layers.refusals() { lent.log.lines.push("refused\t${refusal.0.name()}\t${refusal.1}") }
+        if differ > 0 {
+            lent.log.pictures.push(("${height.to_i32()} at rest", rested))
+            lent.log.pictures.push(("${height.to_i32()} alone", alone))
+        }
+        course.clock += 101.0f32
+    }
+}
+/// A picture of the course, and all that are flown while another thread reads the models that it asked for. How many.
+priv fn some_late(own: Late, beside: Beside, source: map.view.Source, parts: map.world.Parts, passes: shade.Passes, mut log: Log, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring) -> u64 needs { All } fails { Broken } {
+    let given = given_by(own.bench, parts, passes, own.asked)
+    one_late(own.hour(parts), given, source, beside, mut course, mut view_, mut over, mut timer, mut card, mut ring, mut log)?
+    if beside.jobs.len() == 0 { return 1 }
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    match move hands.send(card.again()) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.close()
+    }
+    let of = own.hour(parts)
+    let (_, flown) = map.world.beside({ => read_beside(own.bench, given, hands, beside) }, { => try fly_late(of, given, source, beside, mut course, mut view_, mut over, mut timer, mut card, mut ring, mut log) })
+    hands.close_drain { move hand => hand.close() }
+    if flown is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    1 + (flown.ok() ?? 0)
+}
+priv fn read_beside(bench: Bench, given: map.view.MapGiven, hands: std.sync.Channel<wgpu.Card>, beside: Beside) needs { All } {
+    let hand = hands.recv() catch { std.sync.ChannelClosed {} => return }
+    read_one_late(bench, given, beside, mut hand)
+    hand.close()
+}
+priv fn fly_late(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, beside: Beside, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) -> u64 needs { All } fails { Broken } {
+    let count: u64 = 0
+    while beside.answers.len() == 0 {
+        one_late(of, given, source, beside, mut course, mut view_, mut over, mut timer, mut card, mut ring, mut log)?
+        count += 1
+    }
+    count
+}
+/// The course begins anew at its end.
+priv fn one_late(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, beside: Beside, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    if course.is_over() {
+        course.leg = 0
+        course.picture = 0
+    }
+    picture(of, given, source, mut course, mut view_, mut over, beside, mut timer, mut card, mut ring, mut log)?
+}
+priv fn read_one_late(bench: Bench, given: map.view.MapGiven, beside: Beside, mut card: wgpu.Card) needs { All } {
+    if beside.jobs.len() == 0 { return }
+    let asked = beside.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+    let read = asked.read(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, given)
+    let _ = try read.send(mut card)
+    match move beside.answers.send(move read) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => map.view.ModelsRead.discard(move item)
+    }
+}
+priv fn rest_late(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, camera: map.base.Camera, pace: map.view.Pace, ambient: f32, gliding: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let nobody = Out { bytes: std.bytes.Bytes.new() }
+    let turn = map.view.ViewTurn { hour: of.moment.at.hour, pace, clocks: map.view.Clocks { ambient, gliding }, camera, target: .None, options: of.options, marked: of.marked, interface: true, leave_out: STANDING }
+    draw_one(given, source, turn, mut view_, mut card, mut ring, mut nobody, "") catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    while beside.answers.len() > 0 { take_late(given, beside, mut view_, mut card)? }
+    let .Some(asked) = view_.asks() else { return }
+    let _ = beside.jobs.send(asked)
+    read_one_late(of.bench, given, beside, mut card)
+    take_late(given, beside, mut view_, mut card)?
+}
+priv fn take_late(given: map.view.MapGiven, beside: Beside, mut view_: map.view.View, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let read = beside.answers.recv() catch { std.sync.ChannelClosed {} => fail Broken { why: "nobody reads models" } }
+    let notes: Vec<str> = []
+    view_.receive(given, move read, mut card, mut notes) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}

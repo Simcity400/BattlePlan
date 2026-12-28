@@ -1,0 +1,72 @@
+commit     e069bce03b (the first review repaired, on the joined branch at 002e9c5246). 9dc150bb0a merges 2eea7cbf4d (E12, W1), which
+           changes no file of these readers; the four runs of `trace` and `made` and the worlds 18, 90 and, aimed, 7 and 90
+           were run with a program of that commit
+reference  19f46a0997, as blood/Z6-recorder has it (92e1b11778); the Rust side is the example `politics` of trace-replay, laid there by
+           blood/apps/parity/E9/reference.py and built with tools/boat.py
+compiler   the pin of blood/toolchain/pin.toml, without our patches; and the patched one: check of the whole tree and the unit tests
+reader     one, at 6eabc1a699: one finding that had to be repaired and six small ones, all repaired
+
+The two programs, ours as a release build (FRESH=1), run on Boat over the game file and Z6's two packed runs, eng_day (25 captures) and
+eng_paused (1). There the files of both sides were compared byte by byte, and where they differ judged by compare.py.
+    trace  day.trace 25 12 6000             8197918 lines, 0 differ
+    trace  paused.trace 1 12 6000           1847993 lines, 0 differ
+    made   day.trace 25 6 12 150           13865566 lines, 0 differ
+    made   paused.trace 1 8 12 150         18327379 lines, 0 differ
+    single paused.trace 1 1 WORLD 1, about 71500 faults in each world
+        worlds 17 and 21: 388149 and 406996 lines, 0 differ
+        world 90: 409904 lines, 0 differ
+        worlds 18 and 32: 397367 and 391789 lines, 0 differ; 2 and 1 refusals for lack of memory, as E9.toml allows
+    single paused.trace 1 1 WORLD 0, aimed: every word of every record gone once, every list with 1, 70 and 0x400000 entries
+        world 51: 361150 lines, 0 differ
+        worlds 7, 50, 60 and 90: 370193, 375669, 367790 and 366125 lines, 0 differ; 6, 3, 3 and 6 refusals for lack of memory, as
+        E9.toml allows
+World 21 had no result before, because the Rust program was ended while eight of them shared one machine. None of its faults makes Rust
+ask for more than 1 GB at once. Others do, by counts that Rust checks nowhere before it reserves: world 18 for 240 GB (the edges of a
+network, network_auxiliary.rs:223) and world 32 for 25.7 GB (a list of sources, intel_sources.rs:231).
+
+What the comparison found in these readers, and is repaired: the reason that a pointer at the end of memory gets, in 17 places here and
+in three readers of engine/world; pages of pointers of which one can't be read; the order in which countries are looked up; and where a
+source of knowledge goes in a list that is out of order (Rust takes the game's own steps of halving, ours took the library's search).
+
+python tools/blood.py test pkg/engine/politics pkg/engine/intel pkg/engine/world
+    plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1, on Linux     picked=294 passed=294 failed=0
+after the merge, at 9dc150bb0a
+    python tools/blood.py test pkg/engine                                        picked=1565 passed=1565 failed=0 (2 are for Windows)
+    PATCHED=1, politics, intel, world and production                             picked=431 passed=431 failed=0
+    python tools/blood.py check, the whole tree, both compilers                  ok: check
+python tools/blood.py lint pkg/engine/politics pkg/engine/intel pkg/engine/world apps/parity/E9     no warning, only advice
+
+wrong values
+    set A, one for each of 40 readers, in one build of the final code: the comparison finds all 40 in `trace` and `made`, where the
+    program without them shows no difference
+    set B, 33 that are harder to see, in one build: `trace` and `made` find 21, unit tests the other twelve, each by its own test
+    (`single` and the aimed worlds do not count for these two sets: there every program ran into the time limit, the one without
+    wrong values too)
+    19 more that no comparison sees, in one build of the unit tests: all 19 found, each by the test that was written for it (the three
+    texts of engine/world; a name that points at its own header; a network in the place of another; the highest level of an upgrade; a
+    surrender target and a tooltip count below 0; a ring of edges without an end; a state's place outside its graph; and memory sized
+    by a count of the game in nine readers).
+
+memory: no reader of the two folders sizes anything by a count of the game. torn_counts_tests.blood in both folders sets each list of
+the made worlds to 0x400000 entries, 113 lists and the four of the agency window, and no reader asks for 3 MB besides the copies of the
+world that the test makes.
+
+public functions: 101. The comparison reaches all but two: CountryMemory.seed_status and PropagandaHistoryEffort.wrapping_add have
+unit tests.
+
+refusals: 539 texts. 138 were seen neither in a compared answer nor in a unit test (165 before the review):
+    28 are the names of hooked places and no refusals; 16 name the state of an agency's upgrade, which the comparison writes as a
+    number
+    45 say that an address overflows or that a text is longer than any can be, 5 that a place of the program is withheld, 4 that
+    something changed while it was read: no still memory does that
+    40 others. Most are about an agency's shared upgrades and factories, the history of operations, the collaboration of a
+    surrendering country and the operatives the map warns about: nobody hears them, on either side, the value is missing then. The
+    rest are second checks of what an earlier reader has refused already.
+    All of them stand word for word in the Rust crates, except `country census not taken` (before the first hour, ours alone) and
+    two of those that nobody hears.
+
+only made-up memory reaches: agencies and their upgrades, operatives, missions, networks, influence, operations, tokens, the sources
+of knowledge, collaboration, elections and players with names. No recorded run has them.
+
+catch_unwind: none in the four crates.
+speed: not timed.

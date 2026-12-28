@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:35:19 +1100
+Subject: [PATCH 81/85] docs: what the ring cost
+
+---
+ compiler/query/wave.blood | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index 958f3908..567a9ef0 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -4099,8 +4099,9 @@ priv fn speculative_wait_blocked(f: ReadyFrontier, wave: Wave, p: blood_core.Pro
+
+ /// Ask every member of a large recorded loan ring again as a claim of its own, all on the pool, as a
+ /// check from an empty store does: their waits then name the ring that is really there, which
+-/// `frontier_stall` solves jointly. The serial solver attempts one member after the other and copies
+-/// every signature each one reaches, minutes for a few hundred functions that share a large type.
++/// `frontier_stall` solves jointly. The serial solver attempts one member after the other, copies every
++/// signature each one reaches, and goes round again where it can't solve them jointly: 293 proofs, two
++/// minutes, for 25 functions that share one large type.
+ priv fn ReadyFrontier.part_ring(mut f: ReadyFrontier, depth: u64, move ring: Vec<blood_core.Product>) {
+     for m in ring {
+         let i = f.enqueue(m, depth)
+--
+2.52.0.windows.1

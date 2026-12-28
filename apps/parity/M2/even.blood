@@ -1,0 +1,260 @@
+/// Where the figure and counter are drawn, beside the places of their units at the flight's fractional clock.
+///
+/// A layer may still have a stack as it was an hour before. While some units stay, the leader must be one of them. The judge takes the leader's identity from the picture and asks the
+/// rows itself where that unit should be, once for each hour that was shown, going straight from one hour to the next. A
+/// unit on its curve is up to one off that line, so a stack under way is `FAR` from it before it counts: a leap over a province is ten and more. One that stands has no such excuse.
+namespace parity_m2
+
+priv const FAR: f32 = 2.5f32
+priv const BESIDE: f32 = 0.1f32
+
+/// What one flight has shown. `stacks` counts the looks at what stands for more than one unit, `splits` those among them whose first unit had left while others stayed.
+struct EvenIn {
+    flight: str, pictures: u64 = 0, apart: u64 = 0, looks: u64 = 0, moving: u64 = 0, stacks: u64 = 0, splits: u64 = 0, far: u64 = 0, farthest: f32 = 0.0, judged: u64 = 0, wrong: u64 = 0, unknown: u64 = 0, walking: u64 = 0, unsure: u64 = 0
+    worst: str = "", cases: Vec<str> = []
+}
+/// Where the rows of an hour have a unit: its own place and the one of its counter, which is another one in a port.
+@derive(Copy)
+priv struct RowPlace { hour: i32, at: [f32; 3], counter: [f32; 3] }
+/// Something that is drawn for a stack: from `first` on its units, the one that the layer names first before the others.
+@derive(Copy)
+priv struct DrawnAs { is_counter: bool, province: u32, at: [f32; 3], first: u32, count: u32, lead: map.base.Unit }
+
+struct Even {
+    flights: Vec<EvenIn>
+    slow: map.gui.sprites.FrameHead = map.gui.sprites.FrameHead {}
+    /// Of each unit the hours in which it was shown.
+    places: Map<map.base.Unit, Vec<RowPlace>>
+    hour: i32
+    before: i32
+    /// The layers of figures and of counters as they were built last, and the hour of that picture.
+    built: [(u64, i32); 2]
+    /// The counters of this picture, and everything that is drawn in it.
+    counted: Vec<map.base.Unit>
+    counters: Vec<map.counters.land.DrawnStack>
+    figures: Vec<map.units.DrawnFigure>
+    standing: Vec<map.base.Unit>
+    units: Vec<map.base.Unit>
+    drawn: Vec<DrawnAs>
+    room: map.layers.forces.FollowRoom
+    /// Each look at a stack whose first unit had left while others stayed: flight, clock, kind, first unit, province, how many, where it is drawn in the world and on the picture, and how far
+    /// off that is.
+    parted: Vec<str>
+    matrix: [[f32; 4]; 4]
+    size: [u32; 2]
+}
+fn Even.new() -> Even {
+    Even {
+        flights: [], places: Map.new(), hour: 0, before: 0, built: [(0u64, 0i32); 2], counted: [], counters: [], figures: [], standing: [], units: [], drawn: [], room: map.layers.forces.FollowRoom.new()
+        parted: [], matrix: [[0.0f32; 4]; 4], size: [1u32, 1u32]
+    }
+}
+
+priv fn between(a: [f32; 3], b: [f32; 3], share: f32, width: f32) -> [f32; 3] {
+    let out = a
+    for axis in 0..3u64 {
+        let way = b[axis] - a[axis]
+        if axis == 0 { way -= width * (way / width).round() }
+        out[axis] = a[axis] + way * share
+    }
+    out
+}
+priv fn far_apart(a: [f32; 3], b: [f32; 3], width: f32) -> f32 {
+    let (x, z) = (b[0] - a[0], b[2] - a[2])
+    x -= width * (x / width).round()
+    (x * x + z * z).sqrt()
+}
+
+priv const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
+priv fn row_key(id: u64) -> record.file.Key { record.file.Key { high: 0, low: id } }
+
+/// The province in which the rows of the hour have a unit, 0 for one that they do not have.
+priv fn province_of(hour: map.hour.Hour, unit: map.base.Unit) -> u32 fails { map.hour.Withheld } {
+    let (table, column, id): (record.tables.Table, map.hour.NumberColumn, u64) = match unit {
+        .Division(own) => (.Divisions, DIVISION_PROVINCE, own)
+        .TaskForce(own) => (.TaskForces, FORCE_PROVINCE, own)
+        .RailwayGun(own) => (.RailwayGunCounterInputs, GUN_PROVINCE, own)
+    }
+    let rows = hour.known(table)?
+    let .Some(row) = rows.find(row_key(id)) else { return 0 }
+    (rows.numbers(column)?.value(row) ?? 0).to_u32()
+}
+
+/// Reads where the counters of this picture are drawn. Before `look`.
+fn Even.take_counters(mut even: Even, stacks: map.counters.land.StackWindows) { stacks.drawn_stacks(mut even.counted, mut even.counters) }
+
+/// Reads where the figures of this picture are drawn. Before `look`.
+fn Even.take_figures(mut even: Even, units: map.units.UnitsShown) {
+    even.standing.clear()
+    units.drawn_units(mut even.standing, mut even.figures)
+}
+
+/// Lists what is drawn for stacks in this picture.
+priv fn Even.list_drawn(mut even: Even) {
+    even.units.clear()
+    even.drawn.clear()
+    for own in even.counters {
+        even.drawn.push(DrawnAs { is_counter: true, province: own.province, at: own.at, first: even.units.len().to_u32(), count: own.count, lead: own.lead })
+        for at in own.first..own.first + own.count { even.units.push(even.counted[at.to_u64()]) }
+    }
+    let before = even.units.len().to_u32()
+    even.units.append_copy(even.standing)
+    for own in even.figures {
+        even.drawn.push(DrawnAs { is_counter: false, province: own.province, at: own.at, first: before + own.first, count: own.count, lead: own.lead })
+    }
+}
+
+/// Each flight has one speed. Run a separate clock from the flight inputs, independently of the tracks under test.
+fn Even.look(mut even: Even, flight: str, world: map.world.World, shown: map.view.Shown, hour: i32, fraction: f32, speed: f64, mut glides: map.reads.routes.Glides) needs { All } {
+    if even.flights.is_empty() || even.flights[even.flights.len() - 1].flight != flight {
+        even.flights.push(EvenIn { flight: flight.clone() })
+        even.places = Map.new()
+        even.hour = 0
+        even.slow.forget()
+    }
+    let clock = hour.to_f64() + fraction.to_f64()
+    let behind = if speed >= 15.0 { clock - 1.0 } else {
+        let head = even.slow.take(map.gui.sprites.Frame { clock, published: .Some(hour), speed, moving: speed > 0.0, interval: 1.0 / 30.0 })
+        (head.hour.to_f64() + head.fraction.to_f64()).min(hour.to_f64())
+    }
+    let last = even.flights.len() - 1
+    // Where the layer of figures has its units, if it was built in this very picture.
+    let stood: Vec<(map.base.Unit, [f32; 3])> = []
+    for (at, layer) in [(0u64, map.layers.run.Layer.Units), (1u64, map.layers.run.Layer.Counters)] {
+        // One that this height does not ask for, or that is still to come, has lists of any hour, which nobody draws.
+        if shown.layers.out(layer) is .None { continue }
+        let .Some(slot) = shown.layers.slot(layer) else { continue }
+        if even.built[at].0 == slot.version { continue }
+        even.built[at] = (slot.version, hour)
+        if at == 0 && !slot.out.units.is_empty() { for place in slot.out.units[0].places { stood.push((place.unit, place.position.at())) } }
+    }
+    even.list_drawn()
+    even.matrix = shown.matrix
+    even.size = shown.size
+    even.flights[last].pictures += 1
+    if even.built[0].1 != even.built[1].1 { even.flights[last].apart += 1 }
+    if even.hour != hour {
+        even.before = even.hour
+        even.hour = hour
+    }
+    even.look_up(world, shown.hour, stood, hour)
+    for (unit, place) in stood {
+        let .Some(row) = even.place_at(unit, hour) else { continue }
+        even.flights[last].judged += 1
+        if row.at != place {
+            even.flights[last].wrong += 1
+            even.flights[last].note("${named(unit)} at $hour: its layer ${place[0]},${place[1]},${place[2]}, the rows ${row.at[0]},${row.at[1]},${row.at[2]}")
+        }
+    }
+    let width = world.basis().size().x()
+    for at in 0..even.drawn.len() { even.judge(even.drawn[at], shown.hour, behind, width, mut glides) }
+}
+
+/// Asks the rows for the units that nobody has asked them for in this hour. A camera that moves brings some in the middle of one.
+priv fn Even.look_up(mut even: Even, world: map.world.World, rows: map.hour.Hour, stood: [(map.base.Unit, [f32; 3])], hour: i32) needs { All } {
+    let new: Vec<map.base.Unit> = [unit for unit in even.units if even.place_at(unit, hour) is .None]
+    for own in stood { if even.place_at(own.0, hour) is .None { new.push(own.0) } }
+    new.sort()
+    new.dedup()
+    if new.is_empty() { return }
+    // Units that nothing lets glide stand where the rows of the hour have them.
+    let table = map.reads.routes.Glides.new()
+    table.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .None, speeds: [0.0f32; 2], still: false, starts: false })
+    map.layers.forces.follow_units(rows, world, new, mut table, mut even.room)
+    for unit in new {
+        let .Some(spot) = table.spot(unit, true) else { continue }
+        let known = even.places.get_cloned(unit) ?? []
+        known.push(RowPlace { hour, at: spot.at, counter: spot.counter })
+        even.places.insert(unit, known)
+    }
+}
+priv fn Even.place_at(even: Even, unit: map.base.Unit, hour: i32) -> Option<RowPlace> {
+    let known = even.places.get_cloned(unit) ?? []
+    if known.is_empty() || known[known.len() - 1].hour != hour { .None } else { .Some(known[known.len() - 1]) }
+}
+
+/// How far something is drawn from where one of its units would be that goes evenly, and whether that one is under way. None for a unit that was not shown in the hour before: nobody knows
+/// where it comes from.
+priv fn Even.off(even: Even, drawn: DrawnAs, unit: map.base.Unit, behind: f64, width: f32) -> Option<(f32, bool)> {
+    let known = even.places.get_cloned(unit) ?? []
+    if known.len() < 2 { return .None }
+    let (a, b) = (known[known.len() - 2], known[known.len() - 1])
+    // The head can still be before the last two hours that were shown.
+    if b.hour != even.hour || a.hour != even.before || behind < a.hour.to_f64() { return .None }
+    let (from_, to) = if drawn.is_counter { (a.counter, b.counter) } else { (a.at, b.at) }
+    let goal = between(from_, to, ((behind - a.hour.to_f64()) / (b.hour - a.hour).to_f64()).min(1.0).to_f32(), width)
+    .Some((far_apart(goal, drawn.at, width), from_ != to))
+}
+
+/// Check the actual leader against the members that stayed and its own positions from the recording.
+priv fn Even.judge(mut even: Even, drawn: DrawnAs, rows: map.hour.Hour, behind: f64, width: f32, mut glides: map.reads.routes.Glides) needs { All } {
+    let last = even.flights.len() - 1
+    let (has_lead, any_stay, first_stays, lead_stays) = (false, false, false, false)
+    for at in drawn.first..drawn.first + drawn.count {
+        let unit = even.units[at.to_u64()]
+        if unit == drawn.lead { has_lead = true }
+        let province = try province_of(rows, unit)
+        let .Ok(own) = province else {
+            even.flights[last].unsure += 1
+            return
+        }
+        if own != drawn.province { continue }
+        any_stay = true
+        if unit == drawn.lead { lead_stays = true }
+        if at == drawn.first { first_stays = true }
+    }
+    let is_split = any_stay && !first_stays
+    let lead = drawn.lead
+    if !has_lead || (any_stay && !lead_stays) {
+        even.flights[last].wrong += 1
+        even.flights[last].note("stack at $behind in ${drawn.province} follows ${named(lead)} outside the units that can lead")
+        return
+    }
+    if !glides.knows(lead, even.hour) && even.place_at(lead, even.hour) is .Some(_) {
+        even.flights[last].unknown += 1
+        even.flights[last].note("${named(lead)} at ${even.hour}: nobody has looked it up")
+    }
+    let .Some((nearest, is_moving)) = even.off(drawn, lead, behind, width) else {
+        even.flights[last].unsure += 1
+        return
+    }
+    let fits = nearest <= (if is_moving { FAR } else { BESIDE })
+    // A unit finishing its way walks at the speed of the game, outside the straight interpolation.
+    if !fits && glides.spot(lead, true) is .Some(spot) && spot.drawn is .Some(_) && !spot.is_between {
+        even.flights[last].walking += 1
+        return
+    }
+    even.flights[last].looks += 1
+    if is_moving { even.flights[last].moving += 1 }
+    if drawn.count > 1 { even.flights[last].stacks += 1 }
+    if is_split {
+        even.flights[last].splits += 1
+        let seen = map.base.project_with(even.matrix, drawn.at, even.size) ?? [-1.0f32, -1.0f32]
+        even.parted.push("${even.flights[last].flight}\t$behind\t${if drawn.is_counter { "counter" } else { "figure" }}\t${named(even.units[drawn.first.to_u64()])}\t${drawn.province}\t${drawn.count}\t${drawn.at[0]}\t${drawn.at[2]}\t${seen[0]}\t${seen[1]}\t$nearest")
+    }
+    let words = "${if drawn.is_counter { "counter" } else { "figure" }} of ${named(even.units[drawn.first.to_u64()])}${if drawn.count > 1 { " and ${drawn.count - 1} more" } else { "" }} at $behind in ${drawn.province}: drawn at ${drawn.at[0]},${drawn.at[2]}, $nearest from ${named(lead)}, ${if is_split { "which stays while the first has left" } else if !any_stay { "all have left" } else { "which is there" }}"
+    if !fits {
+        even.flights[last].far += 1
+        even.flights[last].note(words)
+    }
+    if nearest > even.flights[last].farthest {
+        even.flights[last].farthest = nearest
+        even.flights[last].worst = words
+    }
+}
+
+priv const TOLD: u64 = 12
+fn EvenIn.note(mut own: EvenIn, words: str) { if own.cases.len() < TOLD { own.cases.push(words.clone()) } }
+priv fn named(unit: map.base.Unit) -> str {
+    match unit {
+        .Division(id) => "division $id"
+        .RailwayGun(id) => "gun $id"
+        .TaskForce(id) => "force $id"
+    }
+}
+
+fn Even.told(even: Even) -> Vec<str> {
+    [std.text.join([own.flight.clone(), "${own.pictures}", "${own.apart}", "${own.looks}", "${own.moving}", "${own.stacks}", "${own.splits}", "${own.far}", "${own.farthest}", "${own.judged}", "${own.wrong}", "${own.unknown}", "${own.walking}", "${own.unsure}", own.worst.clone(), std.text.join(own.cases, "; ")], "\t") for own in even.flights]
+}

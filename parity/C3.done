@@ -1,0 +1,152 @@
+commit     03f6c2ffec, built with FRESH=1 and BLOOD_CPU=generic; since then only comments, the tool and this record have changed in what the
+           unit owns, and nothing in the code that it reads (merge of the joined branch with C1, C2 and D3)
+reference  branch blood/C3-reference: 19f46a0997 with apps/parity/C3/oracle.rs as an example of content-reader-weather
+compiler   v0.0.19 without our patches; our patched compiler accepts pkg/content and apps/parity/C3 and passes the same tests
+reader     two independent reviewers on 24 December: four findings, then six (see below). The second repair has had no reader of its own yet.
+
+In all 0 of 3761333 lines differ, and one more differs on purpose (`look adds made_window`, C3.toml). Run on Boat through Wine 9.
+Everything was run there once more on 25 December, Rust's answers included, because Wine 12, which boat-run.py had used for four hours, hides game content from
+the Rust app. On Windows itself ran `campaign sprites`, `campaign recorded-damaged` and `campaign recorded-short:interface` with the same program, and the whole
+`campaign recorded-exact` with that of 5feb3aea87: 0 of 74674, 229827, 63959 and 269887 lines differ.
+The mod of `made` and the small games are made on the machine itself: which bytes are damaged depends on
+the order in which it lists the files, so their numbers of lines are not those of a run on Windows.
+  the game without mods: 0 of 1071568 lines differ
+    vanilla sounds: 0 of 5868 lines differ
+    vanilla provinces: 0 of 16610 lines differ
+    vanilla scripts: 0 of 17646 lines differ
+    vanilla windows: 0 of 17828 lines differ
+    vanilla bare: 0 of 38867 lines differ
+    vanilla shaders: 0 of 25035 lines differ
+    vanilla models: 0 of 3822 lines differ
+    vanilla sprites: 0 of 74664 lines differ
+    vanilla rest: 0 of 18152 lines differ
+    vanilla texts: 0 of 108212 lines differ
+    vanilla small: 0 of 744864 lines differ
+  the Spain campaign's mod, and the mount of its recording (its facts lie in the recording): 0 of 2098547 lines differ
+    campaign sounds: 0 of 5868 lines differ
+    campaign provinces: 0 of 16610 lines differ
+    campaign scripts: 0 of 17651 lines differ
+    campaign rest: 0 of 18157 lines differ
+    campaign windows: 0 of 17849 lines differ
+    campaign bare: 0 of 38879 lines differ
+    campaign sprites: 0 of 74674 lines differ
+    campaign recorded-build: 0 of 9918 lines differ
+    campaign recorded-none: 0 of 9918 lines differ
+    campaign alone-none: 0 of 137 lines differ
+    campaign texts: 0 of 108213 lines differ
+    campaign alone-damaged: 0 of 191807 lines differ
+    campaign alone-unproven: 0 of 208485 lines differ
+    campaign alone-exact: 0 of 216135 lines differ
+    campaign recorded-allunproven:facts: 0 of 72159 lines differ
+    campaign recorded-allunproven:interface: 0 of 59348 lines differ
+    campaign recorded-damaged: 0 of 229827 lines differ
+    campaign recorded-short:facts: 0 of 75258 lines differ
+    campaign recorded-exact:facts: 0 of 80189 lines differ
+    campaign recorded-short:interface: 0 of 63959 lines differ
+    campaign recorded-exact:interface: 0 of 69562 lines differ
+    campaign models: 0 of 3822 lines differ
+    campaign shaders: 0 of 25035 lines differ
+    campaign recorded-unproven:facts: 0 of 83511 lines differ
+    campaign recorded-short:sprites,shaders,provinces,models: 0 of 113265 lines differ
+    campaign recorded-allunproven:sprites,shaders,provinces,models: 0 of 109743 lines differ
+    campaign recorded-unproven:interface,sprites,shaders,provinces,models: 0 of 178568 lines differ
+  the mount of a recording without mods (its facts are the installation's): 0 of 280036 lines differ
+    uk recorded-exact:facts: 0 of 80151 lines differ
+    uk recorded-exact:shaders,provinces,models: 0 of 45470 lines differ
+    uk recorded-build: 0 of 9918 lines differ
+    uk alone-exact: 0 of 138 lines differ
+    uk alone-none: 0 of 137 lines differ
+    uk recorded-exact:interface,sprites: 0 of 144222 lines differ
+  a mod that breaks 1,250 files a little (no resources: key names come from them): 0 of 311182 lines differ
+    made scripts: 0 of 27468 lines differ
+    made rest: 0 of 3821 lines differ
+    made windows: 0 of 17248 lines differ
+    made shaders: 0 of 22769 lines differ
+    made bare: 0 of 38950 lines differ
+    made models: 0 of 3822 lines differ
+    made sounds: 0 of 5993 lines differ
+    made provinces: 0 of 16610 lines differ
+    made sprites: 0 of 65958 lines differ
+    made texts: 0 of 108543 lines differ
+
+`:facts` stands for the parts withheld, languages, asked, scripts, beside, lazy, rest, climate, sounds and windows of a recorded mount.
+kind `small`: 675 made-up games of 24 provinces, 150 visual mods and four that declare a window again, in seven parts.
+
+--wrong: 42 wrong values in 33 files, all in one program (from 5feb3aea87): 42 found by the comparison
+    found  sound/sound.blood: 'volume: 0.9, priority: 1.0, source: path.clone()', 9402 other lines beside 4862 'sound ' of sounds
+    found  sound/combat_sounds.blood: 'count > combat_sound.min.to_u64()', 16 other lines beside 11 'battle ' of sounds
+    found  sound/music.blood: 'value.is_finite() { volume = -value }', 330 other lines beside 165 'track ' of scripts
+    found  map/positions.blood: 'small: word + 6 <= size.len()', 664 other lines beside 400 'weatherpositions.txt piece' of provinces
+    found  map/railways.blood: 'if provinces.len() >= 3 {', 2 other lines beside 1 'railways ' of scripts
+    found  map/animation.blood: 'let last = animation.samples.saturating_sub(2)', 2492 other lines beside 3218 'gfx/' of models
+    found  map/adjacency_rules.blood: 'made.permissions[2] =', 8 other lines beside 9 'rule ' of scripts
+    found  map/states.blood: 'impassable: true, manpower: .None', 2120 other lines beside 1081 'state ' of scripts
+    found  map/descriptors.blood: 'pub const DEFAULT_STATE: str = "move"', 4032 other lines beside 5470 'entity ' of scripts
+    found  texts/localisation.blood: 'wrapping_abs(whole) <= 1000', 550 other lines beside 60000 'format ' of texts
+    found  texts/wargoals.blood: '.wrapping_add(100_001) }', 16 other lines beside 10 'war goal ' of scripts
+    found  texts/division_names.blood: 'if ordered && order <= 0 {', 3282 other lines beside 1667 'names ' of scripts
+    found  texts/scripted_localisation.blood: '.to_i64() * 200_000', 16 other lines beside 1557 'scripted ' of scripts
+    found  weather/weather.blood: 'range[0] <= value && value <= range[1]', 8 other lines beside 220 'weather at ' of rest
+    found  weather/temperature.blood: 'settings.change_smoothing = value + 1 }', 2 other lines beside 1 'temperature ' of rest
+    found  map/states.blood: 'if token.is_rejected() { return .Null }\n    if resources.tokens.contains(token) {', 16 other lines beside 191 'state note Misread Some(NonStrategicResource)' of small
+    found  map/terrain_images.blood: 'content.image.decode_indexed_bmp(layers.read(path)?) catch', 3 other lines beside 3 'cities !NotFound' of small
+    found  weather/weather.blood: 'let names = effect_names(read_weather(layers)?) catch', 1 other lines beside 1 'weather effects !NotFound' of small
+    found  weather/temperature.blood: 'let rows = content.map.definition_rows(layers.read(path)?) catch', 2 other lines beside 3 'temperature !NotFound' of small
+    found  sound/music.blood: 'settings.txt")? else { return .Some([]) }', 2 other lines beside 1 'stations without a file ' of rest
+    found  gui/elements.blood: 'fade_time: 1001,', 6968 other lines beside 3894 'windows ' of windows
+    found  gui/inherit.blood: '[.MaxResolution { less: 0 }, .MaxResolution { less: 1 }]', 1860 other lines beside 6000 'piece ' of windows
+    found  gui/windows.blood: '(name, fields.frame + 1)', 386 other lines beside 785 'frame ' of windows
+    found  gui/sprites.blood: 'Plain { texture: [], frames: 2,', 448 other lines beside 374 'file ' of sprites
+    found  gui/fonts.blood: 'height: if id == 0x21 {', 376 other lines beside 188 'font ' of sprites
+    found  gui/resources.blood: 'plain.frames > 1 &&', 60460 other lines beside 32377 'registry ' of sprites
+    found  gui/pdxshader.blood: 'fill_mode: 2, cull_mode: 3,', 96 other lines beside 53 'program ' of shaders
+    found  gui/program.blood: 'if count <= 1 {', 96 other lines beside 53 'program ' of shaders
+    found  gui/flags.blood: '(name + 19).to_u64()', 66 other lines beside 22594 'flag ' of shaders
+    found  gui/train_gfx.blood: 'wagon.length = own + 0.5 }', 106 other lines beside 53 'wagon ' of shaders
+    found  gui/native.blood: 'EEN, context.read(layers.words(), bytes))) }\n    let paths = interface_files(layers)?\n    read_into(', 2 other lines beside 1 'windows !' of recorded-build
+    found  gui/sprites.blood: 's.has(BOOTSTRAP[0])?\n    let listed = layers.listed("interface/", ".gfx")?\n    for path in BOOTSTRAP', 2 other lines beside 1 'sprites !' of recorded-build
+    found  gui/resources.blood: '.Missing => (try layers.read_uncovered(path)).ok()', 2 other lines beside 1 'told ' of recorded-exact
+    found  gui/native.blood: '5 => .LowerLeft, _ => .Up', 2 other lines beside 13 'grid format ' of rest
+    found  texts/scripted_localisation.blood: 'if names.files[at].unreadable { continue }', 288 other lines beside 1564 'lazy ' of alone-damaged
+    found  texts/files.blood: 'c == 0xa0 || c == 0x2007 }', 2 other lines beside 18 'space ' of texts
+    found  map/adjacencies.blood: 'fields.bytes[at] != 0xfe { .Some', 58 other lines beside 401 'adjacencies.csv' of provinces
+    found  map/cities.blood: 'city_group.buildings[at].distance < distance', 24 other lines beside 200 'building ' of rest
+    found  map/ambient.blood: 'always_queued: false }', 10 other lines beside 6 'ambient ' of scripts
+    found  map/map.blood: 'rgb, kind: .Land, continent: 1 })', 4 other lines beside 2208 'map ' of small
+    found  map/regions.blood: 'if values.len() < 2 { continue }', 2 other lines beside 175 'year 2 ' of small
+    found  weather/weather.blood: 'let once = true', 16 other lines beside 3063 'effect ' of small
+
+the unit's own tests (73 in the five folders, plain, with BLOOD_RT_SCRUB=1, with --guard and with the patched compiler, on Linux) notice each of them as well,
+put in one after the other, and these 19 more (RULES in compare.py):
+    gui/native.blood: 'bool { element.kind is .Window }'
+    gui/spill.blood: 'if offset + 8 > end.size {'
+    gui/resources.blood: 'is not here ($reason)'
+    map/bitmap.blood: 'if bits == 1 { (row + 7) >> 3 } else'
+    map/lines.blood: 'if error * 2 > dx {'
+    map/mesh.blood: 'values[0].to_u8() != 254 { parent'
+    map/movement.blood: '.Lake => if coastal { 2 } else { 2 }'
+    map/province_geometry.blood: 'if input < 10_000_001 {'
+    map/province_graph.blood: 'if heap[parent].0 <= heap[index].0 { return }'
+    map/raster.blood: ''
+    map/raster.blood: 'at.north_east != 0 && at.id == at.east'
+    map/railways.blood: 'if repeated > 2 * MOST_REPEATED {'
+    map/roster.blood: 'is .Some(stored) && version <= stored.version'
+    map/scripted_map_modes.blood: 'is .Some(_) { modes.modes.push(mode) } else'
+    map/strategic_locations.blood: 'std.bytes.of_str(building) == name'
+    texts/files.blood: 'the text $key is withheld: $name has it, and $why'
+    texts/files.blood: 'if !keep { return "" }'
+    texts/division_names.blood: 'fail .NoGroup'
+    layers/reading.blood: 'read_told(layers, request, true)?'
+
+the second review: the interface readers named another layer than Rust where a recording's files are not to be had (gui/native, gui/sprites); names of
+pictures that no layer holds were told as files that were read (gui/resources); one picture that two sprites spell differently was told twice (C1's
+layers/reading, found by the comparison that came out of it); rules without a test; `GridFormat`; avoidable copies.
+the first: resources whose name is empty or begins with a digit or `-` (map/states); `f(g()?) catch` also catches what g fails with (weather,
+terrain_images, temperature); the player's stations without a settings file (sound/music); no tests.
+C1's own comparison program built from this branch gives the answers of the one built from C1's fbc3890055 byte for byte: mounts, visual and recorded, 41,033 lines.
+
+public functions no case reaches: none.
+no case: the refusal of a particle with more than 2^31 sprites and of a railway far longer than its file; each has a test. Rust would ask for gigabytes.
+catch_unwind: `localisation.rs` observe_files and read_map (a worker each): a file that can't be read is a failure as a value,
+and 9,000 damaged pieces, the broken mod, the small games and the damaged recording trap nowhere. `ogg.rs`: codec.sound of X5.
+Speed and memory use: not measured. Rust keeps texts, sprites and windows packed between uses; ours are plain values the caller keeps.

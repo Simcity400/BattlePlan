@@ -1,0 +1,45 @@
+/// Two who mount the same game at the same time.
+namespace content.layers
+
+test "two mounts of one game walk through each layer once, and both see the same files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-walks")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let walks = Walks.new()
+        let done = try walked_together(root, identity, bytes, walks)
+        walks.close()
+        done?
+    }
+}
+/// The files that pictures come from, by their digest, and what the mount rests on.
+priv fn told_of(identity: Identity, bytes: Vec<u8>, options: ResolveOptions, walks: Option<view Walks>) -> ([u8; 32], Vec<(str, Witness)>) needs { content.Reading } fails { content.Failure } {
+    let memory = Memory.new()
+    let mount = mount_recorded_beside(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut memory, walks)?
+    let out = (mount.layers().art_stack_key(), mount.standing.held.with { mut held => held.seen.rows() })
+    let _ = mount.close()
+    out
+}
+priv fn walked_together(root: str, identity: Identity, bytes: Vec<u8>, walks: Walks) needs { content.Reading } fails { content.Failure } {
+    // Nothing is kept on the disk, so what one has walked the other can only have from here.
+    let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "" }
+    let both = [false, true]
+    // As if a third one were still at it: what was found stays until the last one has it.
+    walks.begin()
+    let told = std.tasks.par_map(both) { _ => try told_of(identity, bytes, options, .Some(walks)) }
+    let (walked, taken) = walks.counts()
+    assert walked > 1 && taken == walked
+    let alone = told_of(identity, bytes, options, .None)?
+    for one in told { assert one is .Ok(own) && own == alone }
+    // What comes later is walked through anew, for it may be other files by then.
+    walks.end()
+    put("$root/steamapps/common/Game/gfx/flags/FRA.tga", "another") catch { error => fail content.Failure.invalid(error.kind.message()) }
+    let later = told_of(identity, bytes, options, .Some(walks))?
+    assert later != alone && walks.counts() == (walked * 2, taken)
+    // One who was asked to stop leaves nothing behind that another one would take for the layer.
+    let stopped = walks.look("a layer", { => LookedThrough { found: .Err(content.Failure.invalid("stopped")), seen: Seen.new() } })
+    assert stopped.found is .Err(_)
+    assert walks.look("a layer", { => LookedThrough { found: .Ok(empty_inventory()), seen: Seen.new() } }).found is .Ok(_)
+}

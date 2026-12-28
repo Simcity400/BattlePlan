@@ -1,0 +1,72 @@
+namespace campaign.navies
+
+priv fn alike(design: u64, strength: i64, name: str) -> Alike {
+    Alike { design, pride: false, strength, organisation: 100_000, crew: 100_000, experience: 20_000, harm: .None, medals: std.BTreeMap.new(), count: 1, names: [name.clone()] }
+}
+priv fn harmed(hits: u32) -> Option<naval.setup.Harm> { .Some(naval.setup.Harm { attack: [1, 2, 3, 4, 5], parts: [(hits, std.BTreeMap.new())] }) }
+
+test "shares stay between nothing and all" {
+    assert share(50, 200) == 25_000 && share(-5, 100) == 0 && share(300, 200) == 100_000 && share(std.i64.MAX, std.i64.MAX) == 100_000 && share(1, 3) == 33_333
+}
+
+test "ships of one design in the same state are a group, the best first" {
+    let kinds: Vec<Alike> = []
+    for one in [alike(1, 100_000, "B"), alike(0, 40_000, "C"), alike(0, 100_000, "D"), alike(1, 100_000, "A")] { put_alike(mut kinds, one) }
+    put_alike(mut kinds, Alike { pride: true, ..alike(0, 10_000, "E") })
+    put_alike(mut kinds, Alike { harm: harmed(2), ..alike(1, 100_000, "F") })
+    put_alike(mut kinds, Alike { harm: harmed(1), ..alike(1, 100_000, "G") })
+    kinds.sort_by { a, b => a.order(b) }
+    // Within a design the pride comes first, then the strongest; what is damaged comes last, the part with the fewest hits first.
+    assert [kind.names.clone() for kind in kinds] == [["E"], ["D"], ["C"], ["B", "A"], ["G"], ["F"]] && [kind.count for kind in kinds] == [1u32, 1, 1, 2, 1, 1]
+}
+
+test "medals keep ships apart that are equal otherwise" {
+    let medals: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    medals.insert("naval_hit_chance", 5_000)
+    let kinds: Vec<Alike> = []
+    for one in [Alike { medals, ..alike(0, 100_000, "A") }, alike(0, 100_000, "B"), alike(0, 100_000, "C")] { put_alike(mut kinds, one) }
+    kinds.sort_by { a, b => a.order(b) }
+    assert [kind.names.clone() for kind in kinds] == [["B", "C"], ["A"]]
+}
+
+test "missions that fight, and where wings stand" {
+    assert mission_of(1) == .Some(.Patrol) && mission_of(4) == .Some(.ConvoyEscort) && mission_of(0) is .None && mission_of(5) is .None && mission_of(-1) is .None
+    let (early, late) = (Flight { hour: 3, index: 9 }, Flight { hour: 4, index: 0 })
+    assert flight_order(.Some(early), .Some(late)) is .Less && flight_order(.None, .Some(late)) is .Greater && flight_order(.Some(late), .None) is .Less && flight_order(.None, .None) is .Equal
+}
+
+test "the harsher weather counts" {
+    let fields = facts.kit.wanted([IS_BLIZZARD, IS_HEAVY_RAIN, IS_SANDSTORM, IS_SNOW, IS_LIGHT_RAIN])
+    // A table without a row for the area says nothing, so it is clear.
+    let tables = facts.kit.Tables.nothing(fields, 100)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    assert rows_in(table).is_empty() && find_in(table, 0, 3) is .None && rows_between(table, keyed(0, 0), keyed(0, 9)).is_empty()
+    assert weather_of(RowAt { table, row: 0 }) == (naval.setup.Weather.Clear, false)
+}
+
+test "the sun rises and sets once a day" {
+    let defines = record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 1_000 }
+    let start = record.tables.base.day_night.EPOCH + 24 * 100
+    // Halfway between the poles. Round the globe the day begins at other hours of the recording.
+    for around in [100_000i64, 125_000, 150_000] {
+        let day = daylight_at([around, 50_000], start + 5, defines)?
+        assert day.hour < 24 && day.sunrise < day.sunset && day.sunset <= 24 && day.place == [around, 50_000i64]
+    }
+    let early = try daylight_at([100_000, 50_000], record.tables.base.day_night.EPOCH - 5, defines)
+    assert early is .Err(why) && why.why.contains("before the native epoch")
+}
+
+test "the centres of a map are taken over from its picture" {
+    let geometry = content.map.province_geometry.ProvinceGeometry { width: 8, height: 4, centroids: std.BTreeMap.new(), bounds: std.BTreeMap.new(), land: std.BTreeSet.new(), lake: std.BTreeSet.new(), nonsea_indices: std.BTreeMap.new() }
+    geometry.centroids.insert(5521, [3, 2])
+    let centres = Centres.of(geometry)
+    assert centres.width == 8 && centres.height == 4 && centres.places.get_cloned(5521) == .Some([3i32, 2]) && centres.unread is .None
+    assert Centres.unread("no map").unread == .Some("no map")
+}
+
+test "the keys of ships and of what stands below an object" {
+    let key = member_key(88, 1, 7)
+    assert side_of(key) == 1 && side_of(member_key(88, 0, 7)) == 0 && key == keyed(0, (88u64 << 33) | (1u64 << 32) | 7)
+    // The number of a combat has 64 bits, so its upper ones stand in the other half of the key.
+    assert member_key(1u64 << 63, 0, 0) == keyed(1u64 << 32, 0) && combat_of(key) == 88 && combat_of(member_key((1u64 << 63) | 5, 1, std.u32.MAX)) == ((1u64 << 63) | 5) && below((3u64 << 32) | 5, 9) == keyed(3, (5u64 << 32) | 9)
+}

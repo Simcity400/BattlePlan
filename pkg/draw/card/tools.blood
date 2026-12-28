@@ -1,0 +1,103 @@
+/// The programs of the card that draw marks, grounds and blurs, and what all of them share.
+namespace draw.card
+
+struct Tools {
+    /// Of every picture that is drawn with them.
+    format: wgpu.TextureFormat
+    marks: wgpu.RenderPipeline
+    generate: wgpu.RenderPipeline
+    down: wgpu.RenderPipeline
+    gauss: wgpu.RenderPipeline
+    blit: wgpu.RenderPipeline
+    /// The groups of `marks.wgsl`: what sheets are made of, and what live glass shows.
+    sheets_group: wgpu.BindGroupLayout
+    band_group: wgpu.BindGroupLayout
+    /// The one of `backdrop.wgsl`.
+    ground_group: wgpu.BindGroupLayout
+    layouts: Vec<wgpu.PipelineLayout>
+    sampler: wgpu.Sampler
+    /// One black texel, where there is nothing to show.
+    blank: wgpu.TextureView
+    bag: Bag
+}
+
+const BLUR_FORMAT: wgpu.TextureFormat = .Rgba16Float
+const GROUND_FORMAT: wgpu.TextureFormat = .Rgba8Unorm
+
+priv fn storage(binding: u32, stage: u64) -> wgpu.Slot { wgpu.Slot { binding, visibility: stage, reads: .Storage { size: 0, moves: false } } }
+priv fn uniform(binding: u32, stage: u64) -> wgpu.Slot { wgpu.Slot { binding, visibility: stage, reads: .Uniform { size: 0, moves: false } } }
+priv fn picture_of(binding: u32, dimension: wgpu.TextureViewDimension) -> wgpu.Slot { wgpu.Slot { binding, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .Float, dimension, multisampled: false } } }
+priv fn filtering(binding: u32) -> wgpu.Slot { wgpu.Slot { binding, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Sampler(.Filtering) } }
+
+/// What covers something hides it by its share, and its colour is multiplied by that already.
+priv const OVER: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha }
+
+/// Side by side, for the driver takes its time for each and none needs another one.
+fn open_tools(card: wgpu.Card, format: wgpu.TextureFormat) -> Tools needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    if card.is_paper() {
+        let (none, group) = (wgpu.RenderPipeline.none(), wgpu.BindGroupLayout.none())
+        return Tools { format, marks: none, generate: none, down: none, gauss: none, blit: none, sheets_group: group, band_group: group, ground_group: group, layouts: [], sampler: wgpu.Sampler.none(), blank: wgpu.TextureView.none(), bag: Bag {} }
+    }
+    let (vertex, fragment) = (wgpu.ShaderStage.VERTEX, wgpu.ShaderStage.FRAGMENT)
+    let marks_code = card.new_wgsl("marks", std.text.from_utf8_lossy(MARKS_WGSL))?
+    defer marks_code.release()
+    let ground_code = card.new_wgsl("backdrop", std.text.from_utf8_lossy(BACKDROP_WGSL))?
+    defer ground_code.release()
+    let sheets_group = card.new_group_layout([
+        uniform(0, vertex | fragment), storage(1, vertex), storage(2, vertex), storage(3, vertex), storage(4, vertex), storage(5, vertex), storage(6, vertex), storage(7, vertex), storage(8, fragment)
+        picture_of(9, .D2Array), picture_of(10, .D2Array), storage(11, fragment), picture_of(12, .D2), filtering(13)
+    ])?
+    errdefer sheets_group.release()
+    let band_group = card.new_group_layout([uniform(0, fragment), picture_of(1, .D2), picture_of(2, .D2), picture_of(3, .D2), picture_of(4, .D2), picture_of(5, .D2)])?
+    errdefer band_group.release()
+    let ground_group = card.new_group_layout([uniform(0, fragment), uniform(1, fragment), picture_of(2, .D2), filtering(3), picture_of(4, .D2)])?
+    errdefer ground_group.release()
+    let marks_layout = card.new_layout([sheets_group, band_group])?
+    errdefer marks_layout.release()
+    let ground_layout = card.new_layout([ground_group])?
+    errdefer ground_layout.release()
+    let grounds: [(str, wgpu.TextureFormat); 4] = [("generate", GROUND_FORMAT), ("down", BLUR_FORMAT), ("gauss", BLUR_FORMAT), ("blit", format)]
+    let tried: Vec<Result<wgpu.RenderPipeline, wgpu.CardFault>> = std.tasks.par_map_dynamic([at for at in 0..grounds.len() + 1], 1) { at =>
+        if at == 0 { try marks_pipeline(card, marks_layout, marks_code, format) } else { try ground_pipeline(card, ground_layout, ground_code, grounds[at - 1].0, grounds[at - 1].1) }
+    }
+    let made: Vec<wgpu.RenderPipeline> = [own for one in tried if one is .Ok(own)]
+    for one in tried { if one is .Err(fault) {
+        for own in made { own.release() }
+        fail fault.clone()
+    } }
+    let (marks, generate, down, gauss, blit) = (made[0], made[1], made[2], made[3], made[4])
+    errdefer for own in [marks, generate, down, gauss, blit] { own.release() }
+    let sampler = card.new_sampler(wgpu.SamplerAsk { mip: .Nearest })?
+    errdefer sampler.release()
+    let bag = Bag {}
+    errdefer bag.empty()
+    let (_, blank) = bag.picture(card, "blank", 1, 1, GROUND_FORMAT, 0)?
+    Tools { format, marks, generate, down, gauss, blit, sheets_group, band_group, ground_group, layouts: [marks_layout, ground_layout], sampler, blank, bag }
+}
+priv fn marks_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, code: wgpu.ShaderModule, format: wgpu.TextureFormat) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk {
+        label: "marks", layout, vertex: wgpu.Stage { module: code, entry: "vs" }, fragment: .Some(wgpu.Stage { module: code, entry: "fs" })
+        targets: [wgpu.ColorTarget { format, blend: .Some(wgpu.Blend { color: OVER, alpha: OVER }) }], topology: .TriangleStrip
+    })?
+}
+priv fn ground_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, code: wgpu.ShaderModule, entry: str, format: wgpu.TextureFormat) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk {
+        label: entry.clone(), layout, vertex: wgpu.Stage { module: code, entry: "fullscreen" }, fragment: .Some(wgpu.Stage { module: code, entry: entry.clone() }), targets: [wgpu.ColorTarget { format }]
+    })?
+}
+fn Tools.release(mut tools: Tools) needs { wgpu.Gpu } {
+    for pipeline in [tools.marks, tools.generate, tools.down, tools.gauss, tools.blit] { pipeline.release() }
+    for layout in tools.layouts { layout.release() }
+    for group in [tools.sheets_group, tools.band_group, tools.ground_group] { group.release() }
+    tools.sampler.release()
+    tools.bag.empty()
+}
+
+/// One full-screen pass of `backdrop.wgsl` into a texture of its own.
+fn run_pass(mut encoder: wgpu.Encoder, pipeline: wgpu.RenderPipeline, group: wgpu.BindGroup, into: wgpu.TextureView) needs { wgpu.Gpu } {
+    let pass = encoder.render("ground", [wgpu.ColorAttachment { view: into, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .None)
+    pass.set_pipeline(pipeline)
+    pass.set_group(0, group, [])
+    pass.draw(3, 1, 0, 0)
+    wgpu.RenderPass.end(move pass)
+}

@@ -1,0 +1,170 @@
+namespace codec.webp.vp8
+
+/// The odds at every place, for the coder. A place below 1056 belongs to the tree of the levels and changes from picture to picture;
+/// `FIXED + p` always has the odds p.
+///
+/// A TOKEN is one bit and the place of its odds: twice the place, and one more for a one.
+struct Weights {
+    /// For each token how much of the range its bit has, in 256ths: the odds p of a zero, and 256 - p. Longer than needed, so that no index
+    /// has to be checked.
+    pairs: [u16; 4096]
+}
+
+const Weights.FIXED: u32 = 1056
+
+@inline
+fn token(place: u32, one: bool) -> i16 { (2 * place + (if one { 1 } else { 0 })).to_i16() }
+
+fn Weights.new() -> Weights {
+    let w = Weights { pairs: [0; 4096] }
+    for p in 0u64..256 { w.set(Weights.FIXED.to_u64() + p, p.to_u16()) }
+    w
+}
+
+priv fn Weights.set(mut w: Weights, place: u64, p: u16) {
+    w.pairs[2 * place] = p
+    w.pairs[2 * place + 1] = 256 - p
+}
+
+fn Weights.take(mut w: Weights, odds: [u8; 1056]) {
+    for place in 0u64..1056 { w.set(place, odds[place].to_u16()) }
+}
+
+/// The arithmetic coder, `VP8BitWriter`: it makes tokens into the bytes of a partition.
+struct Coder {
+    /// All partitions one after another, up to `at`. What follows is room, which stays for the next picture.
+    out: Vec<u8>
+    at: u64
+    /// Where this partition begins.
+    start: u64
+    /// The lower end of what is still possible, and how much is, less one: 127 to 254.
+    low: u64
+    range: u32
+    /// How many bits of `low` wait to be written, above the eight that the range still moves.
+    pending: u32
+}
+
+/// So many tokens are coded between two looks at the room. A token makes seven bits at most.
+priv const Coder.BATCH: u64 = 4096
+
+/// A range below 127 is doubled until it is not: how often, and what it is then (`kNorm` and `kNewRange`). Like every range here it is
+/// less one.
+priv const Coder.SHIFTS: [u8; 256] = shifts()
+priv const Coder.RANGES: [u8; 256] = ranges()
+
+priv fn shifts() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for range in 0u32..127 { out[range.to_u64()] = ((range + 1).leading_zeros() - 24).to_u8() }
+    out
+}
+
+priv fn ranges() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    let by = shifts()
+    for range in 0u32..255 { out[range.to_u64()] = (((range + 1) << by[range.to_u64()].to_u32()) - 1).to_u8() }
+    out
+}
+
+fn Coder.new() -> Coder { Coder { out: [], at: 0, start: 0, low: 0, range: 254, pending: 0 } }
+
+/// Forgets everything written.
+fn Coder.clear(mut c: Coder) {
+    c.at = 0
+    c.start = 0
+}
+
+fn Coder.written(c: Coder) -> [u8] { c.out[..c.at] }
+
+/// Leaves bytes free for what is known only later.
+fn Coder.skip(mut c: Coder, bytes: u64) {
+    c.reserve()
+    c.at += bytes
+    c.start = c.at
+}
+
+fn Coder.write(mut c: Coder, tokens: [i16], weights: Weights) {
+    let from: u64 = 0
+    while from < tokens.len() {
+        let to = std.num.min(from + Coder.BATCH, tokens.len())
+        c.reserve()
+        c.write_batch(tokens[from..to], weights.pairs)
+        from = to
+    }
+}
+
+/// Room for a batch and for the end of a partition.
+priv fn Coder.reserve(mut c: Coder) {
+    let wanted = c.at + Coder.BATCH
+    if c.out.len() < wanted {
+        let _ = c.out.write_zeroed_u8(wanted + c.out.len() / 2 - c.out.len()) { mut fresh => fresh.len() }
+    }
+}
+
+/// A one takes the upper part of the range. Both new ranges are the same product, with p or with 256 - p, so nothing depends on a guess
+/// about the bit. Bytes leave six at a time.
+@inline(never) @overflow(wrap)
+priv fn Coder.write_batch(mut c: Coder, tokens: [i16], pairs: [u16; 4096]) {
+    let low = c.low
+    let range = c.range
+    let pending = c.pending
+    for token in tokens {
+        let one = token.to_u32() & 1
+        let part = ((range * pairs[token.to_u64() & 4095].to_u32() - one) >> 8) & 255
+        let shift = Coder.SHIFTS[part.to_u64()].to_u32() & 7
+        low = (low + ((range - part) & (0 - one)).to_u64()) << shift
+        range = Coder.RANGES[part.to_u64()].to_u32()
+        pending += shift
+        if pending > 48 {
+            pending -= 48
+            let six = low >> (pending + 8)
+            if (six >> 48) != 0 { c.carry() }
+            std.bytes.store_u64_le_slice(mut c.out, c.at, (six << 16).swap_bytes())
+            c.at += 6
+            low &= (1u64 << (pending + 8)) - 1
+        }
+    }
+    c.low = low
+    c.range = range
+    c.pending = pending
+}
+
+/// Adds one to the number that the bytes written so far are.
+@cold
+fn Coder.carry(mut c: Coder) {
+    let i = c.at
+    while i > c.start {
+        i -= 1
+        c.out[i] = c.out[i].wrapping_add(1)
+        if c.out[i] != 0 { return }
+    }
+}
+
+fn Coder.push(mut c: Coder, byte: u64) {
+    if byte > 255 { c.carry() }
+    c.out[c.at] = byte.to_u8()
+    c.at += 1
+}
+
+/// Whole bytes leave until at most eight bits wait, which is where the C library stands after every bit.
+priv fn Coder.drain(mut c: Coder) {
+    while c.pending > 8 {
+        c.push(c.low >> c.pending)
+        c.low &= (1u64 << c.pending) - 1
+        c.pending -= 8
+    }
+}
+
+/// Ends the partition as `VP8BitWriterFinish` does; the next one begins behind it. The zeros push out everything that matters, so the last
+/// byte is always 0, and nothing is left of the bytes of 255 that the library holds back until it knows that no carry comes.
+fn Coder.finish(mut c: Coder, weights: Weights) {
+    c.reserve()
+    c.drain()
+    let zeros: [i16; 17] = [token(Weights.FIXED + 128, false); 17]
+    c.write(zeros[..(17 - c.pending).to_u64()], weights)
+    c.drain()
+    c.push(c.low >> 8)
+    c.start = c.at
+    c.low = 0
+    c.range = 254
+    c.pending = 0
+}

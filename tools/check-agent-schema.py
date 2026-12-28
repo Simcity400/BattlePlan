@@ -2,8 +2,7 @@
 
 usage: python tools/check-agent-schema.py [--against REF]
 
-crates/app-agent/schema-v3.json is the committed `battleplan-cli schema` document; the app's
-command-line test (`agent_cli`) fails when the program prints anything else. This check fails when, against REF's copy
+pkg/agent/schema-v3.json is the published contract for `battleplan-cli schema`. This check fails when, against REF's copy
 of the same schema version, anything was taken away or changed rather than added:
 - a command (other than an unstable `dev` one) is gone, or its effect changed;
 - an argument is gone or changed type, an optional argument became required, or the positional
@@ -20,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_REL = "crates/app-agent/schema-v3.json"
+SCHEMA_REL = "pkg/agent/schema-v3.json"
 
 
 def kinds(schema):

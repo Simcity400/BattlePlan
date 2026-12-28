@@ -1,0 +1,22 @@
+{
+ "about": "A map that can't be drawn opens its whole reason where it stands, not in a window, and closes it again; a failed file on the page of settings has no room for that and opens a window with its title, the whole reason and a button that copies all of it. What the map's own button copies no snapshot tells",
+ "from": [],
+ "folders": {"world": "map-world-keywords"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"app": {"Go": "Map"}}, {"until": {"label": "Map Couldn’t Open", "frames": 6000}}, 3, "settle", 3, {"snapshot": "closed"}, {"press": "Details"}, 3, "settle", 3, {"snapshot": "opened"}, {"press": "Hide Details"}, 3, "settle", 3], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "closed.app.map.state == 'failed' and on(closed, 'Details', 'Button') and not on(closed, 'Copy Details') and not on(closed, 'Hide Details')",
+    "on(opened, 'Hide Details', 'Button') and on(opened, 'Copy Details', 'Button')",
+    "not any(part.role == 'Dialog' for part in opened.accessibility)",
+    "on(it, 'Details', 'Button') and not on(it, 'Hide Details') and not on(it, 'Copy Details')"]},
+  {"fresh": "damaged"},
+  {"write": "$(run)/damaged.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c9cf8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"},
+  {"play": [2, {"app": {"Go": {"Settings": "Appearance"}}}, 3, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/damaged.png", "use_for": "Backdrop"}}}}}, 2, "settle", 3, {"snapshot": "failed"}, {"press": "Details"}, 3, "settle", 3, {"snapshot": "window"}, {"a11y-click": "Copy Details"}, 3, {"snapshot": "after"}, {"key": "Escape"}, 3, "settle", 3],
+   "so": [
+    "failed.fileFailure is not None and on(failed, 'Image Not Added', 'Alert') and not on(failed, 'Copy Details') and failed.copied is None",
+    "len(nodes(window, 'Alert', 'Image Not Added')) > len(nodes(failed, 'Alert', 'Image Not Added'))",
+    "on(window, failed.fileFailure) and on(window, 'Copy Details', 'Button') and on(window, 'Close', 'Button')",
+    "after.copied == failed.fileFailure",
+    "not on(it, 'Copy Details') and on(it, 'Image Not Added', 'Alert')"]}
+ ]
+}

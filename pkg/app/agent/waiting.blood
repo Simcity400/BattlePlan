@@ -1,0 +1,42 @@
+/// What commands take from the parts of the app beside them: where the game lies, where nothing may be written, and the widgets that there are.
+namespace app.agent
+
+/// Where the game and the player's folder were found on this computer, `""` for what was not found: in the registry and in Steam's lists. A Steam library may lie on a disk that sleeps.
+fn found_folders(data: Option<str>) -> Installed needs { Outside } {
+    let config: Option<str> = try folders_for(data).config()
+    let found = provide { std.sys.Env.Fixed(Variables.all()) } { publish.games.find_folders(config) }
+    Installed { game: if found.game is .Some(own) { own.clone() } else { "" }, user: if found.user is .Some(own) { own.clone() } else { "" } }
+}
+/// What nothing may be written over or into: the game's folder and the player's, those of the settings and those that were found.
+fn protection_for(data: Option<str>) -> dash.files.Protection needs { Outside } fails { Unread } { protection_of(chosen_folders(folders_for(data))?, found_folders(data)) }
+priv fn protection_of(saved: settings.choices.Folders, found: Installed) -> dash.files.Protection {
+    dash.files.Protection.of([], saved, settings.choices.Folders { game: path_or_none(found.game), user: path_or_none(found.user), recordings: .None })
+}
+priv fn path_or_none(folder: str) -> Option<settings.paths.Path> { if folder.is_empty() { .None } else { .Some(settings.paths.Path.of(folder)) } }
+/// Why nothing is written into the folder of this path: it is the game's, the player's or one of `own_folders`, by what it leads to and not by its name. `named`: what the refusal calls it.
+fn in_guarded_folder(path: str, named: str, data: Option<str>) -> Option<agent.Failure> needs { Outside } {
+    let protection = protection_for(data) catch { unread => return .Some(protected("Could not verify protected folders: ${unread.why}")) }
+    if protection.judge(path) is .Some(why) { return .Some(protected("$why (it is inside the game install or the Paradox folder, which BattlePlan never writes).")) }
+    let above = dash.files.nearest_existing(path)
+    if above is .Some(folder) && dash.files.within(folder, own_folders(data)) { return .Some(protected("$named is inside the user's BattlePlan data or the agent's session folders, which agents never write.")) }
+    .None
+}
+/// Where whoever reads names finds the game's files, and where hashes of installed ones are kept: in the cache folder, unless it lies where nothing may be written. `program`: the app's version, with
+/// which what readers make of the installed game is kept there too, for the app and for the next command; `""` keeps none of it. The recorder's cache is only read.
+fn content_places(data: Option<str>, program: str) -> content.layers.ResolveOptions needs { Outside } {
+    let folders = folders_for(data)
+    let (saved, found) = (try chosen_folders(folders), found_folders(data))
+    let own = installed_of(match saved { .Ok(known) => known, .Err(_) => settings.choices.Folders.none() }, if data.is_some() { Installed { game: "", user: "" } } else { found })
+    // Data reads and the simulator need the same definition indexes as pages and exports.
+    let cache: Option<str> = try content.settings.config.content_cache_dir(folders)
+    let places = content.layers.ResolveOptions { game_dir: own.game.clone(), user_dir: own.user.clone(), cache_dir: "", program: program.clone() }
+    let data_folder: Option<str> = try folders.data()
+    if data_folder is .Some(folder) { places.recorder_dir = sys.files.join(folder, "recorder") }
+    let .Ok(known) = saved else { return places }
+    let guard = protection_of(known, found)
+    for folder in [own.game.clone(), own.user.clone()] { if !folder.is_empty() && !guard.folders.contains(folder) { guard.folders.push(folder.clone()) } }
+    if cache is .Some(folder) && guard.data_inside(folder) is .None { places.cache_dir = folder.clone() }
+    places
+}
+/// The pages and widgets that the app has by itself, with their titles.
+fn built_in() -> settings.pages.Catalogue { dash.kinds.Kinds.new().built() }

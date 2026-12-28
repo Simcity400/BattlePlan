@@ -1,0 +1,422 @@
+/// Loops as GIF and WebP, which this program writes by itself: which picture comes when, what of a picture is new, and packing them side by side. Rust:
+/// video-export/src/{loops,gif_loop,webp_loop,in_order}.rs.
+///
+/// Pictures are four bytes a pixel and opaque: the app makes no others (Rust writes 255 into every alpha when it reads a picture back, capture.rs `unpack_rgba8`).
+///
+/// ```blood
+/// let (gifs, gifs_done) = (std.sync.Channel.unbounded<GifJob>(), std.sync.Channel.unbounded<GifJob>())
+/// let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
+/// let crew = LoopCrew { threads, gifs, gifs_done, webp: codec.webp.Crew { threads, jobs: webps, done: webps_done, stop: stop.flag() }, stop: stop.flag() }
+/// let bytes = scope {
+///     let helping = fork { crew.help_on(kind, crew.threads - 1) }
+///     let made = try film(crew)                 // `LoopPacker.open(.., path, crew)`, `add` for each picture, `finish`; `close` if something fails
+///     crew.dismiss()
+///     helping.join_ok()
+///     made
+/// }
+/// ```
+///
+/// The channels are the caller's, because a `fork` may borrow a channel but nothing that owns one. A picture of 1080p takes 20 to 60 ms of a thread as a GIF, 40 to 200 as a WebP.
+namespace app.film.encoder
+
+/// How a loop is packed. `colours`: of each picture's palette, 2 to 256; from 17 on they are dithered. `quality`: 0 to 100. `frame_bytes`: at most for each picture, found by packing it up to
+/// six times.
+@derive(Copy, Eq)
+pub enum LoopKind { Gif { colours: u32 }, WebP { quality: f32, frame_bytes: Option<u64> } }
+/// What it takes in memory with so many threads, the finished file not counted: decides how many a loop gets.
+pub fn LoopKind.memory(kind: LoopKind, size: [u32; 2], threads: u64) -> u64 {
+    let (width, height) = (size[0].to_u64(), size[1].to_u64())
+    if kind is .WebP { .. } { return codec.webp.film_bytes(width, height, threads) }
+    // A picture for each thread and one that waits, each with its numbers of colours and what they are packed to.
+    width * height * 6 * (if threads > 1 { threads + 1 } else { 1 })
+}
+/// The first bytes of its file.
+fn LoopKind.magic(kind: LoopKind) -> str { if kind is .Gif { .. } { "GIF89a" } else { "RIFF" } }
+
+/// How many pictures have to be drawn for a loop of so many: with the way back about half of them.
+pub fn drawn_for(frames: u32, goes_back: bool) -> u32 { if goes_back { frames / 2 + 1 } else { frames } }
+/// Which of the drawn pictures comes when. `loop_order(6, true)` is 0 1 2 3 2 1.
+pub fn loop_order(frames: u32, goes_back: bool) -> Vec<u32> {
+    let count = drawn_for(frames, goes_back)
+    let out: Vec<u32> = Vec.with_capacity(frames.to_u64())
+    for at in 0..count { out.push(at) }
+    if !goes_back { return out }
+    // Of an odd number the first one is shown again at the end.
+    let last: u32 = if frames % 2 == 0 { 1 } else { 0 }
+    let at = count.saturating_sub(1)
+    while at > last && out.len() < frames.to_u64() {
+        at -= 1
+        out.push(at)
+    }
+    out.truncate(frames.to_u64())
+    out
+}
+/// How long picture `index` stands, in hundredths and in thousandths of a second, so that all of them together are never late by a whole one.
+priv fn stands(index: u32, fps: u32, units: u64) -> u32 {
+    let rate = std.num.max(fps, 1).to_u64()
+    let (from, to) = ((index.to_u64() * units + rate - 1) / rate, ((index.to_u64() + 1) * units + rate - 1) / rate)
+    (to - from).to_u32()
+}
+
+/// The picture in a smaller size, each pixel the mean of those that it covers. 1080p to half: 5 ms.
+pub fn shrunk(rgba: [u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+    let (wide, high) = (std.num.max(from[0], 1).to_u64(), std.num.max(from[1], 1).to_u64())
+    let (across, down) = (std.num.max(to[0], 1).to_u64(), std.num.max(to[1], 1).to_u64())
+    let columns = [covered(x, wide, across) for x in 0..across]
+    let out: Vec<u8> = Vec.with_capacity(across * down * 4)
+    for y in 0..down {
+        let rows = covered(y, high, down)
+        for x in 0..across {
+            let own = columns[x]
+            let sum: [u32; 4] = [0, 0, 0, 0]
+            for row in rows.0..rows.1 { add_pixels(rgba[(row * wide + own.0) * 4..(row * wide + own.1) * 4], mut sum) }
+            let count = std.num.max((rows.1 - rows.0) * (own.1 - own.0), 1).to_u32()
+            for channel in 0..4 { out.push(((sum[channel] + count / 2) / count).to_u8()) }
+        }
+    }
+    out
+}
+/// Which of `of` places the `at`th of `parts` covers: the first, and the one behind the last.
+priv fn covered(at: u64, of: u64, parts: u64) -> (u64, u64) {
+    let first = at * of / parts
+    (first, std.num.min(std.num.max(((at + 1) * of + parts - 1) / parts, first + 1), of))
+}
+priv fn add_pixels(pixels: [u8], mut sum: [u32; 4]) {
+    let at: u64 = 0
+    while at + 4 <= pixels.len() {
+        for channel in 0..4 { sum[channel] += pixels[at + channel].to_u32() }
+        at += 4
+    }
+}
+
+// GIF: the colours of each picture are chosen for it alone, so pictures can be packed in any order.
+
+/// A picture on its way to a packer and back: first its pixels, then its bytes in the file.
+pub struct GifJob { index: u64, size: [u16; 2], colours: u32, delay: u16, pixels: Vec<u8>, refused: Option<str> }
+/// Every tenth pixel is looked at when the colours are chosen.
+priv const SAMPLE: i32 = 10
+priv fn GifJob.pack(mut job: GifJob) {
+    let (palette, indices) = in_colours(job.pixels, job.size[0].to_u64(), job.colours, job.colours > app.film.SMALLEST_PALETTE)
+    let writer = codec.gif.Writer.new(job.size[0], job.size[1])
+    // The head of a file belongs to the whole loop and not to its pictures.
+    let _ = writer.take()
+    let added = try writer.add(job.delay, palette, indices)
+    if added is .Err(refused) { job.refused = .Some(refused.why.clone()) }
+    job.pixels = writer.take()
+}
+priv fn GifJob.pack_unless(mut job: GifJob, is_stopped: bool) {
+    if is_stopped { job.refused = .Some(CANCELLED.clone()); return }
+    job.pack()
+}
+/// The palette of a picture, and the number of the colour that each pixel gets. With `dithers` what a pixel misses goes on to its neighbours to the right and below.
+fn in_colours(rgba: [u8], width: u64, colours: u32, dithers: bool) -> (Vec<u8>, Vec<u8>) {
+    let chosen = codec.gif.Colours.of(SAMPLE, colours.to_u64(), rgba)
+    let palette = chosen.rgb()
+    let count = rgba.len() / 4
+    let indices: Vec<u8> = Vec.with_capacity(count)
+    if !dithers {
+        for at in 0..count { indices.push(chosen.nearest(rgba[at * 4..at * 4 + 4]).to_u8()) }
+        return (palette, indices)
+    }
+    // What is missed in this row and in the next, three channels a pixel, with a pixel more on either side that nobody looks at.
+    let (here, below): (Vec<f32>, Vec<f32>) = (Vec.filled((width + 2) * 3, 0.0f32), Vec.filled((width + 2) * 3, 0.0f32))
+    for y in 0..(count / std.num.max(width, 1)) {
+        for x in 0..width {
+            let (at, own) = ((y * width + x) * 4, (x + 1) * 3)
+            let wanted: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+            for channel in 0..3 { wanted[channel] = (rgba[at + channel].to_f32() + here[own + channel]).clamp(0.0f32, 255.0f32) }
+            let index = chosen.nearest([wanted[0].to_u8(), wanted[1].to_u8(), wanted[2].to_u8(), rgba[at + 3]])
+            indices.push(index.to_u8())
+            for channel in 0..3 {
+                let miss = wanted[channel] - palette[index * 3 + channel].to_f32()
+                here[own + 3 + channel] += miss * (7.0f32 / 16.0f32)
+                below[own - 3 + channel] += miss * (3.0f32 / 16.0f32)
+                below[own + channel] += miss * (5.0f32 / 16.0f32)
+                below[own + 3 + channel] += miss * (1.0f32 / 16.0f32)
+            }
+        }
+        std.mem.swap(mut here, mut below)
+        for at in 0..below.len() { below[at] = 0.0f32 }
+    }
+    (palette, indices)
+}
+
+// WebP: only what differs from the picture that is shown already is sent.
+
+priv const BLOCK: u64 = 8
+/// The picture as whoever watches has it by now, which is not quite the one that was drawn.
+struct Watched { rgba: Vec<u8>, width: u64, similar: u32 }
+/// How far two channels may lie apart and still pass for the same, as the encoder itself judges it.
+priv fn most_similar(quality: f32) -> u32 {
+    let kept = (quality.to_f64() / 100.0).sqrt()
+    (31.0 * (1.0 - kept) + kept + 0.5).to_u8().to_u32()
+}
+@inline
+fn differs(shown: [u8], drawn: [u8], at: u64, similar: u32) -> bool {
+    if shown[at + 3] != drawn[at + 3] { return true }
+    let weight = drawn[at + 3].to_u32()
+    for channel in 0..3 {
+        let (a, b) = (shown[at + channel].to_u32(), drawn[at + channel].to_u32())
+        if (if a > b { a - b } else { b - a }) * weight > similar * 255 { return true }
+    }
+    false
+}
+/// Takes over the blocks of eight by eight pixels in which something changed, within the smallest rectangle around all that changed. Without this a loop grows a grid: the encoder sends blocks, and
+/// what lies beside a changed one stays as it was sent before.
+fn Watched.show(mut own: Watched, drawn: [u8]) {
+    if own.rgba.is_empty() {
+        own.rgba = drawn.to_vec()
+        return
+    }
+    let stride = own.width * 4
+    let rows = drawn.len() / stride
+    let across = (own.width + BLOCK - 1) / BLOCK
+    let changed: Vec<bool> = Vec.filled(across * ((rows + BLOCK - 1) / BLOCK), false)
+    let (left, right, top, bottom): (u64, u64, u64, u64) = (own.width, 0, rows, 0)
+    for y in 0..rows {
+        let (shown, wanted) = (own.rgba[y * stride..(y + 1) * stride], drawn[y * stride..(y + 1) * stride])
+        if shown == wanted { continue }
+        for column in 0..across {
+            let (first, last) = (column * BLOCK, std.num.min((column + 1) * BLOCK, own.width))
+            if shown[first * 4..last * 4] == wanted[first * 4..last * 4] { continue }
+            let is_changed = false
+            for x in first..last {
+                if !differs(shown, wanted, x * 4, own.similar) { continue }
+                is_changed = true
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+            }
+            if !is_changed { continue }
+            changed[y / BLOCK * across + column] = true
+            top = std.num.min(top, y)
+            bottom = y + 1
+        }
+    }
+    for y in top..bottom {
+        for column in left / BLOCK..(right + BLOCK - 1) / BLOCK {
+            if !changed[y / BLOCK * across + column] { continue }
+            let (from, to) = (y * stride + std.num.max(column * BLOCK, left) * 4, y * stride + std.num.min((column + 1) * BLOCK, right) * 4)
+            sys.bytes.copy(mut own.rgba[from..to], drawn[from..to])
+        }
+    }
+}
+
+/// The threads that pack one loop, and the channels to them.
+@derive(Copy)
+pub struct LoopCrew {
+    /// All that pack, whoever adds the pictures among them.
+    pub threads: u64
+    pub gifs: view std.sync.Channel<GifJob>
+    pub gifs_done: view std.sync.Channel<GifJob>
+    /// The same threads, for a WebP.
+    pub webp: codec.webp.Crew
+    pub stop: view std.sync.Atomic<bool>
+}
+/// Packs pictures on so many threads until there are no more. Forked beside whoever adds them. A function of its own, for the build refuses a loop of forks before what else a scope does.
+pub fn LoopCrew.help_on(crew: LoopCrew, kind: LoopKind, threads: u64) needs { std.tasks.Tasks } {
+    scope {
+        let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..threads { helpers.push_linear(fork { crew.help(kind) }) }
+        Vec.drain_with(move helpers) { move helper => helper.join_ok() }
+    }
+}
+/// Packs pictures until there are no more, on this thread.
+pub fn LoopCrew.help(crew: LoopCrew, kind: LoopKind) {
+    if kind is .WebP { .. } {
+        crew.webp.help()
+        return
+    }
+    loop {
+        let next = next_gif(crew.gifs)
+        let .Some(job) = move next else { return }
+        let mine = move job
+        mine.pack_unless(is_set(crew.stop))
+        let _ = give(crew.gifs_done, move mine)
+    }
+}
+// The library's functions are called on what is lent to a function, not on a field of a struct: the compiler refuses the latter.
+/// Sleeps until there is one. Nothing once the channel is closed and empty.
+priv fn next_gif(jobs: std.sync.Channel<GifJob>) -> Option<GifJob> { (try jobs.recv()).ok() }
+/// The next one if there is one now.
+priv fn waiting_gif(jobs: std.sync.Channel<GifJob>) -> Option<GifJob> { jobs.try_recv().ok() }
+/// Whether it was taken.
+priv fn give(jobs: std.sync.Channel<GifJob>, move job: GifJob) -> bool { jobs.send(move job).is_ok() }
+priv fn is_set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Acquire) }
+/// Lets the helpers go.
+pub fn LoopCrew.dismiss(crew: LoopCrew) {
+    std.sync.Channel.close(crew.gifs)
+    std.sync.Channel.close(crew.webp.jobs)
+}
+
+/// A GIF that is being written, picture after picture. `early`: those that were packed before one that comes first.
+priv struct Gif { colours: u32, sent: u64, written: u64, early: Vec<GifJob> }
+/// A loop that is being packed. It ends with `finish` or `close`; what was written so far stays, for the file is the caller's.
+pub linear struct LoopPacker {
+    priv size: [u32; 2]
+    priv fps: u32
+    priv index: u32
+    /// Where the bytes go, or nowhere when only their number is wanted.
+    priv file: Option<std.os.Fd>
+    priv bytes: u64
+    priv crew: LoopCrew
+    priv gif: Gif
+    /// For a GIF a small one that is given nothing: the build refuses a list or an option of what holds views, though the check takes it.
+    priv webp: codec.webp.Writer
+    priv is_webp: bool
+    priv watched: Watched
+    /// Thousandths of a second until the next picture.
+    priv at_ms: i32
+}
+priv const THREADS_GONE: str = "The loop's encoder threads stopped unexpectedly"
+priv fn unwritten(error: std.sys.IoError) -> EncoderFault { EncoderFault { why: error.kind.message() } }
+
+/// `path`: the file, which is emptied first, or nothing when only its size is wanted. `crew`: with one thread it packs on this thread alone, and its channels are only lent.
+pub fn LoopPacker.open(size: [u32; 2], fps: u32, kind: LoopKind, path: Option<str>, crew: LoopCrew) -> LoopPacker from { crew } needs { std.sys.Fs } fails { EncoderFault } {
+    let colours: u32 = if kind is .Gif { colours } { colours } else { 256 }
+    if kind is .Gif { .. } {
+        for side in size { if side > 65_535 { fail EncoderFault { why: "A GIF frame is at most 65,535 pixels a side, not $side" } } }
+        if colours < 2 || colours > 256 { fail EncoderFault { why: "A GIF palette holds 2 to 256 colours, not $colours" } }
+    }
+    let quality: f32 = if kind is .WebP { quality, .. } { quality } else { 0.0f32 }
+    let file = emptied(path)?
+    let webp = webp_of(size, kind, crew) catch { codec.Refused { why } => {
+        if move file is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
+        fail not_packed(codec.Refused { why })
+    } }
+    let packer = LoopPacker {
+        size, fps: std.num.max(fps, 1), index: 0, file: move file, bytes: 0, crew, gif: Gif { colours, sent: 0, written: 0, early: [] }, webp: move webp, is_webp: kind is .WebP { .. },
+        watched: Watched { rgba: [], width: size[0].to_u64(), similar: most_similar(quality) }, at_ms: 0,
+    }
+    if kind is .Gif { .. } {
+        let head = codec.gif.Writer.new(size[0].to_u16(), size[1].to_u16())
+        let written = try packer.write(head.take())
+        if written is .Err(why) {
+            packer.close()
+            fail why
+        }
+    }
+    packer
+}
+/// The file, empty, if there is to be one.
+priv fn emptied(path: Option<str>) -> Option<std.os.Fd> needs { std.sys.Fs } fails { EncoderFault } {
+    let .Some(own) = path else { return .None }
+    let fd = std.sys.Fs.open(own, .Truncate) catch { error => fail unwritten(error) }
+    .Some(move fd)
+}
+priv fn webp_of(size: [u32; 2], kind: LoopKind, crew: LoopCrew) -> codec.webp.Writer from { crew } fails { codec.Refused } {
+    if kind is .WebP { quality, frame_bytes } { return codec.webp.Writer.with_crew(size[0], size[1], quality, frame_bytes, crew.webp)? }
+    codec.webp.Writer.new(16, 16, 0.0f32, .None)?
+}
+priv fn not_packed(told: codec.Refused) -> EncoderFault { EncoderFault { why: "The WebP encoder refused the loop: ${told.why}" } }
+priv fn LoopPacker.write(mut packer: LoopPacker, bytes: [u8]) needs { std.sys.Fs } fails { EncoderFault } {
+    packer.bytes += bytes.len()
+    if packer.file is .Some(fd) { std.sys.Fs.write_all(fd, bytes) catch { error => fail unwritten(error) } }
+}
+priv fn LoopPacker.is_stopped(packer: LoopPacker) -> bool { is_set(packer.crew.stop) }
+
+/// The next picture, four bytes a pixel. Waits only while all threads are behind. It is taken over when it is a GIF's, so whoever wants to keep it gives a copy.
+pub fn LoopPacker.add(mut packer: LoopPacker, move rgba: Vec<u8>) needs { std.sys.Fs } fails { EncoderFault } {
+    if packer.is_stopped() { fail EncoderFault { why: CANCELLED, is_stopped: true } }
+    let wanted = packer.size[0].to_u64() * packer.size[1].to_u64() * 4
+    if rgba.len() != wanted { fail EncoderFault { why: "A ${if packer.is_webp { "WebP" } else { "GIF" }} frame of ${packer.size[0]} × ${packer.size[1]} takes $wanted bytes of RGBA, not ${rgba.len()}" } }
+    let index = packer.index
+    packer.index += 1
+    if packer.is_webp { packer.add_webp(rgba, index)? } else { packer.add_gif(move rgba, index)? }
+}
+priv fn LoopPacker.add_webp(mut packer: LoopPacker, rgba: [u8], index: u32) fails { EncoderFault } {
+    packer.watched.show(rgba)
+    let at = packer.at_ms
+    packer.at_ms += stands(index, packer.fps, 1000).to_i32()
+    let shown = std.mem.take(mut packer.watched.rgba)
+    let added = try packer.webp.add(shown, at)
+    packer.watched.rgba = shown
+    if added is .Err(told) { fail EncoderFault { why: not_packed(told).why, is_stopped: packer.is_stopped() } }
+}
+priv fn LoopPacker.add_gif(mut packer: LoopPacker, move rgba: Vec<u8>, index: u32) needs { std.sys.Fs } fails { EncoderFault } {
+    let job = GifJob { index: packer.gif.sent, size: [packer.size[0].to_u16(), packer.size[1].to_u16()], colours: packer.gif.colours, delay: stands(index, packer.fps, 100).to_u16(), pixels: move rgba, refused: .None }
+    packer.gif.sent += 1
+    let threads = packer.crew.threads
+    if threads <= 1 {
+        job.pack()
+        packer.gif.early.push(move job)
+        packer.write_ready()?
+        return
+    }
+    // One for each thread and one that waits: more would only take memory.
+    while packer.gif.sent - packer.gif.written > threads + 1 { packer.take_gif()? }
+    if !give(packer.crew.gifs, move job) { fail fault(THREADS_GONE) }
+}
+/// Waits for a packed picture, or packs one where no helper has begun with it.
+priv fn LoopPacker.take_gif(mut packer: LoopPacker) needs { std.sys.Fs } fails { EncoderFault } {
+    let waiting = waiting_gif(packer.crew.gifs)
+    if move waiting is .Some(job) {
+        let mine = move job
+        mine.pack_unless(is_set(packer.crew.stop))
+        packer.gif.early.push(move mine)
+    } else {
+        let done = next_gif(packer.crew.gifs_done)
+        let .Some(job) = move done else { fail fault(THREADS_GONE) }
+        packer.gif.early.push(move job)
+    }
+    packer.write_ready()?
+}
+/// Writes all pictures whose turn it is.
+priv fn LoopPacker.write_ready(mut packer: LoopPacker) needs { std.sys.Fs } fails { EncoderFault } {
+    loop {
+        let next = packer.gif.early.find_index({ job => job.index == packer.gif.written })
+        let .Some(at) = next else { return }
+        let last = packer.gif.early.len() - 1
+        packer.gif.early.swap(at, last)
+        let taken = try packer.gif.early.pop()
+        let .Ok(job) = move taken else { return }
+        if job.refused is .Some(why) { fail EncoderFault { why: why.clone(), is_stopped: packer.is_stopped() } }
+        packer.write(job.pixels)?
+        packer.gif.written += 1
+    }
+}
+/// How many bytes the file has. A WebP is written now, all at once.
+pub fn LoopPacker.finish(move packer: LoopPacker) -> u64 needs { std.sys.Fs } fails { EncoderFault } {
+    if packer.is_webp { return finish_webp(move packer)? }
+    let ended = try packer.end_gif()
+    let bytes = packer.bytes
+    let closed = try packer.close_file()
+    packer.close()
+    if move ended is .Err(why) { fail why }
+    if closed is .Err(error) { fail unwritten(error) }
+    bytes
+}
+priv fn LoopPacker.end_gif(mut packer: LoopPacker) needs { std.sys.Fs } fails { EncoderFault } {
+    if packer.is_stopped() { fail EncoderFault { why: CANCELLED, is_stopped: true } }
+    while packer.gif.written < packer.gif.sent { packer.take_gif()? }
+    packer.write([0x3b])?
+}
+priv fn finish_webp(move packer: LoopPacker) -> u64 needs { std.sys.Fs } fails { EncoderFault } {
+    if packer.is_stopped() {
+        packer.close()
+        fail EncoderFault { why: CANCELLED, is_stopped: true }
+    }
+    let at_ms = packer.at_ms
+    let LoopPacker { webp, file, crew, .. } = move packer
+    let written = try write_webp(move webp, at_ms, file, crew)
+    let closed: Option<EncoderFault> = .None
+    if move file is .Some(fd) { std.sys.Fs.close(move fd) catch { error => { closed = .Some(unwritten(error)) } } }
+    let bytes = written?
+    if closed is .Some(why) { fail why.clone() }
+    bytes
+}
+priv fn write_webp(move webp: codec.webp.Writer, at_ms: i32, file: Option<std.os.Fd>, crew: LoopCrew) -> u64 needs { std.sys.Fs } fails { EncoderFault } {
+    let bytes = webp.finish(at_ms) catch { told => fail EncoderFault { why: not_packed(told).why, is_stopped: is_set(crew.stop) } }
+    if file is .Some(fd) { std.sys.Fs.write_all(fd, bytes) catch { error => fail unwritten(error) } }
+    bytes.len()
+}
+priv fn LoopPacker.close_file(mut packer: LoopPacker) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.mem.replace(mut packer.file, .None)
+    if move file is .Some(fd) { std.sys.Fs.close(move fd)? }
+}
+/// Gives it up. Pictures that are being packed are thrown away when the helpers are dismissed.
+pub fn LoopPacker.close(move packer: LoopPacker) needs { std.sys.Fs } {
+    let _ = try packer.close_file()
+    let LoopPacker { webp, file, .. } = move packer
+    webp.close()
+    if move file is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
+}

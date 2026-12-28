@@ -1,0 +1,78 @@
+/// Exact quotients of two figures.
+namespace value.number
+
+/// In lowest terms, with the sign above the line.
+@derive(Copy, Eq)
+pub struct Ratio { priv numerator: game.number.Wide, priv denominator: game.number.Wide }
+pub const Ratio.ZERO: Ratio = Ratio { numerator: game.number.Wide.ZERO, denominator: ONE }
+priv const ONE: game.number.Wide = game.number.Wide.from_i64(1)
+
+/// `.None` for a denominator of 0 and for what does not fit.
+pub fn Ratio.new(numerator: game.number.Wide, denominator: game.number.Wide) -> Option<Ratio> {
+    if denominator == game.number.Wide.ZERO { return .None }
+    let common = with_sign(false, common_divisor(magnitude(numerator), magnitude(denominator)))
+    if common.is_negative() { return .None }
+    let top = (try numerator.checked_div(common)).ok() ?? return .None
+    let bottom = (try denominator.checked_div(common)).ok() ?? return .None
+    if !bottom.is_negative() { return .Some(Ratio { numerator: top, denominator: bottom }) }
+    let turned_top = (try game.number.Wide.ZERO.checked_sub(top)).ok() ?? return .None
+    let turned_bottom = (try game.number.Wide.ZERO.checked_sub(bottom)).ok() ?? return .None
+    .Some(Ratio { numerator: turned_top, denominator: turned_bottom })
+}
+/// `.None` when `whole` is 0.
+pub fn Ratio.of(part: Fixed, whole: Fixed) -> Option<Ratio> fails { std.Overflow } {
+    if whole.is_zero() { return .None }
+    let scale = std.num.max(part.scale, whole.scale)
+    .Some(Ratio.new(lifted(part, scale)?, lifted(whole, scale)?) ?? fail std.Overflow {})
+}
+pub fn Ratio.numerator(x: Ratio) -> game.number.Wide { x.numerator }
+pub fn Ratio.denominator(x: Ratio) -> game.number.Wide { x.denominator }
+pub fn Ratio.is_zero(x: Ratio) -> bool { x.numerator == game.number.Wide.ZERO }
+/// -1, 0 or 1.
+pub fn Ratio.sign(x: Ratio) -> i32 { if x.numerator.is_negative() { -1 } else if x.is_zero() { 0 } else { 1 } }
+pub fn Ratio.to_f64(x: Ratio) -> f64 { float_of(x.numerator) / float_of(x.denominator) }
+
+impl std.Ord for Ratio {
+    fn unordered(_x: Ratio) -> bool { false }
+    fn cmp(a: Ratio, b: Ratio) -> Ordering {
+        if a.numerator.is_negative() != b.numerator.is_negative() { return if a.numerator.is_negative() { .Less } else { .Greater } }
+        let left = magnitude(a.numerator).mul_wide(magnitude(b.denominator))
+        let right = magnitude(b.numerator).mul_wide(magnitude(a.denominator))
+        if a.numerator.is_negative() { std.Ord.cmp(right, left) } else { std.Ord.cmp(left, right) }
+    }
+}
+
+priv fn common_divisor(a: uint.U128, b: uint.U128) -> uint.U128 {
+    let (x, y) = (a, b)
+    while y.high_u64() != 0 || x.high_u64() != 0 {
+        if y.is_zero() { return x }
+        let rest = x.rem(y) catch { std.DivByZero {} => return x }
+        x = y
+        y = rest
+    }
+    let (low, small) = (x.low_u64(), y.low_u64())
+    while small != 0 {
+        let rest = low % small
+        low = small
+        small = rest
+    }
+    uint.U128.from_u64(low)
+}
+
+/// The amount without its sign.
+priv fn magnitude(x: game.number.Wide) -> uint.U128 {
+    let bits = uint.U128.from_halves(x.shr(64).to_i64_wrapping().to_u64(), x.to_i64_wrapping().to_u64())
+    if x.is_negative() { bits.wrapping_neg() } else { bits }
+}
+/// The amount with a sign; what does not fit wraps.
+priv fn with_sign(negative: bool, amount: uint.U128) -> game.number.Wide {
+    let bits = if negative { amount.wrapping_neg() } else { amount }
+    let half = game.number.Wide.from_u64(1u64 << 32)
+    let high = game.number.Wide.from_u64(bits.high_u64()).wrapping_mul(half).wrapping_mul(half)
+    high.wrapping_add(game.number.Wide.from_u64(bits.low_u64()))
+}
+/// Rust's `x as f64`.
+priv fn float_of(x: game.number.Wide) -> f64 {
+    let amount = game.number.u128_to_f64(magnitude(x))
+    if x.is_negative() { -amount } else { amount }
+}

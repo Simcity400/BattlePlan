@@ -1,0 +1,59 @@
+/// The way of the camera from one of its modes to another: from the map down to whoever walks, and back (Rust: crates/viewer/src/app.rs, `step_mode_transition`).
+namespace map.input.steer
+
+priv const PASSAGE_SECONDS: f64 = 1.05
+/// A picture that took longer brings it no farther than this.
+priv const LONGEST_PASSAGE_STEP: f64 = 0.03333333333333333
+
+/// `begun`: none until it moves for the first time.
+@derive(Copy)
+priv struct PassageFrom { camera: map.base.Camera, begun: Option<(f64, f64)> }
+pub struct Passage { from: Option<PassageFrom> = .None }
+
+pub fn Passage.is_going(own: Passage) -> bool { own.from is .Some(_) }
+pub fn Passage.stop(mut own: Passage) { own.from = .None }
+/// From here on it leads from `camera` to wherever the camera is.
+pub fn Passage.leave_from(mut own: Passage, camera: map.base.Camera) { own.from = .Some(PassageFrom { camera, begun: .None }) }
+
+/// The camera for this picture. `starts`: a place was chosen just now. `chooses`: somebody is choosing one, for which the map itself has to be seen.
+pub fn Passage.step(mut own: Passage, to: map.base.Camera, size: [u32; 2], seconds: f64, starts: bool, chooses: bool) -> map.base.Camera needs { sys.maths.C } {
+    let .Some(way) = own.from else { return to }
+    if starts {
+        own.from = .Some(PassageFrom { camera: way.camera, begun: .Some((seconds, 0.0)) })
+        return way.camera
+    }
+    if chooses && !way.camera.is_free() {
+        own.from = .None
+        return to
+    }
+    let passed: f64 = if way.begun is .Some(clock) { clock.1 + (seconds - clock.0).max(0.0).min(LONGEST_PASSAGE_STEP) } else { 0.0 }
+    let share = passed / PASSAGE_SECONDS
+    if share >= 1.0 {
+        own.from = .None
+        return to
+    }
+    own.from = .Some(PassageFrom { camera: way.camera, begun: .Some((seconds, passed)) })
+    camera_between(way.camera, to, size, share.to_f32())
+}
+
+/// `a` nearer to `b` by the shorter way round.
+priv fn shortest(a: f32, b: f32, round: f32) -> f32 { (b - a + round * 0.5f32).rem_euclid(round) - round * 0.5f32 }
+priv fn pose_of(camera: map.base.Camera, size: [u32; 2]) -> map.base.Free needs { sys.maths.C } {
+    if camera.free() is .Some(free) { return free }
+    let way = camera.look_direction()
+    map.base.Free { yaw: sys.maths.C.atan2(way[0], way[2]), pitch: sys.maths.C.atan2(way[1], way[0].hypot(way[2])), roll: 0.0f32, lens: camera.lens_for(size) }
+}
+/// It starts quickly and comes to rest slowly.
+fn camera_between(from_: map.base.Camera, to: map.base.Camera, size: [u32; 2], share: f32) -> map.base.Camera needs { sys.maths.C } {
+    if share <= 0.0f32 { return from_ }
+    if share >= 1.0f32 { return to }
+    let left = 1.0f32 - share
+    let t = share * share * (3.0f32 - 2.0f32 * share) + 0.55f32 * share * left * left
+    let (a, b, one, other) = (from_.eye(), to.eye(), pose_of(from_, size), pose_of(to, size))
+    let pose = map.base.Free {
+        yaw: one.yaw + shortest(one.yaw, other.yaw, std.f32.TAU) * t, pitch: between(one.pitch, other.pitch, t), roll: one.roll + shortest(one.roll, other.roll, std.f32.TAU) * t
+        lens: map.base.Lens { fov_y: between(one.lens.fov_y, other.lens.fov_y, t), near: between(one.lens.near, other.lens.near, t), far: between(one.lens.far, other.lens.far, t) }
+    }
+    map.base.Camera { center: [a[0] + shortest(a[0], b[0], to.map.x()) * t, between(a[2], b[2], t)], height: between(a[1], b[1], t), pose: .Free(pose), ..to }
+}
+priv fn between(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }

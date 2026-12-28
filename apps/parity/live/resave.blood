@@ -1,0 +1,43 @@
+/// A recorder that comes back to a recording and saves it again and again without a new hour: `parity_live resave COPY.battleplan SAVES PACE`. Behind every second save it lays the end of the file anew. The journals that we keep
+/// have no war in them; with this a battle and chosen units can be looked at over saves, out of any recording that was still open when it was copied.
+namespace parity_live
+
+/// `goes_on`: with the last run alone, as if that one had not ended, and with two days behind its last hour that every table has a new row in: then all columns have something that may still move.
+fn resave(path: str, saves: u64, pace: i64, goes_on: bool = false) needs { publish.Outside } fails { publish.Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail publish.Failed { why: why.text() } }
+    defer container.close()
+    if goes_on {
+        container.root.finished = .None
+        container.root.open = [container.runs[container.runs.len() - 1].clone()]
+    }
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch { why => fail publish.Failed { why: "$why" } }
+    let writer = record.write.Writer.resume(move fd, container, record.write.LIVE_RULES) catch { why => fail publish.Failed { why: why.text() } }
+    defer writer.close()
+    if goes_on { writer.runs[0].directory.finished = false }
+    for save in 1..saves + 1 {
+        wait_ms(pace)
+        let is_laid = saved(mut writer, path, save) catch { why => fail publish.Failed { why: why.text() } }
+        say("save $save, ${writer.len() / 1_024} KB${if is_laid { ", laid anew" } else { "" }}")
+    }
+    if !goes_on { return }
+    more_hours(mut writer, 48) catch { _ => fail publish.Failed { why: "no more hours could be written" } }
+}
+priv fn more_hours(mut writer: record.write.Writer, count: i32) needs { publish.Outside } fails { record.write.NotWritten, record.Invalid } {
+    let last = writer.runs[0].directory.through
+    for hour in last + 1..=last + count {
+        for at in 0..writer.runs[0].states.len() { let _ = writer.runs[0].states[at].born(record.file.Key { high: 0xffff_ffff_0000_0000, low: 0xffff_ffff_0000_0000 + hour.to_u64() })? }
+        writer.end_hour(0, hour)?
+        if hour % 12 == 0 { writer.commit()? }
+    }
+    writer.commit()?
+}
+priv fn saved(mut writer: record.write.Writer, path: str, save: u64) -> bool needs { publish.Outside } fails { record.write.NotWritten } {
+    writer.put_named("parity.save", [(save % 256).to_u8()])?
+    // As if nothing had ever been laid out for good: else only the first compaction would find something to move, for no hour comes to it. Place, pieces, hours, revision, and nothing on its way.
+    if save % 2 == 0 { writer.put_named(record.file.SETTLED_NAME, [record.file.HEADER_BYTES.to_u8(), record.file.HEADER_BYTES.to_u8(), 0, 0, 0])? }
+    writer.commit()?
+    if save % 2 == 1 { return false }
+    let .Some(begun) = writer.begin_compaction(0, false)? else { return false }
+    let image = writer.lay_out_here(path, begun, record.write.Manner { ends: false, groups: .ByTable, budget: 0 })?
+    writer.install(image)? && writer.settle(begun.from)?
+}

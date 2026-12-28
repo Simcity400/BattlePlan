@@ -1,0 +1,59 @@
+/// What the bits of the game's DLC word mean, in a game that nobody knows. The function that fills the word asks for each DLC by its name and then sets that one's bit, so the names and the bits
+/// are read from there. A new DLC may come with a new bit; one that has another bit than before takes the word's meaning away.
+namespace exe.linux
+
+/// The word that `exe.DLC_FEATURES` names, in 1.20.2.0.
+priv const DLC_WORD: u32 = 0x45b6978
+/// 1.20.2.1, 0x20ad690. The bits 0x1e are set for everybody there, for those DLCs have become part of the game.
+priv const DLC_BITS: [(str, u32); 13] = [
+    ("Poland: United and Ready", 0x1), ("La Resistance", 0x20), ("Battle for the Bosporus", 0x40), ("No Step Back", 0x80), ("By Blood Alone", 0x100), ("Arms Against Tyranny", 0x400)
+    ("Trial of Allegiance", 0x800), ("Gotterdammerung", 0x2000), ("Graveyard of Empires", 0x4000), ("No Compromise, No Surrender", 0x8000), ("Peace For Our Time", 0x1_0000)
+    ("Thunder at Our Gates", 0x2_0000), ("To The Bitter End", 0x4_0000)
+]
+priv const DLC_PART_OF_THE_GAME: u32 = 0x1e
+
+/// Whether every DLC that we know still has its bit in the word at `word`: set behind its name, or set for everybody. Reads the whole program once.
+priv fn keeps_dlc_bits(program: exe.program.Program, word: u32) -> bool {
+    let known = DLC_PART_OF_THE_GAME
+    for (_, bit) in DLC_BITS { known |= bit }
+    loaders_of(program, word).any({ extent => (dlc_bits_in(program, extent.0, extent.1, word) ?? 0) & known == known })
+}
+/// All bits that this function sets, or nothing when it sets another one behind a known name.
+priv fn dlc_bits_in(program: exe.program.Program, start: u32, end: u32, word: u32) -> Option<u32> {
+    let .Ok(steps) = try program.instructions(start, end) else { return .None }
+    let bits: u32 = 0
+    let asked: Option<u32> = .None
+    for i in steps {
+        if dlc_named(program, i) is .Some(bit) {
+            asked = .Some(bit)
+            continue
+        }
+        let set = bits_set(program, i, word)
+        if set == 0 { continue }
+        if asked is .Some(bit) && bit != set { return .None }
+        asked = .None
+        bits |= set
+    }
+    .Some(bits)
+}
+/// The bit of the DLC whose name an instruction loads: a long name lies in the program, a short one in the code, eight letters at a time.
+priv fn dlc_named(program: exe.program.Program, i: x86.Instruction) -> Option<u32> {
+    if i.is_ip_rel_memory_operand() {
+        let .Ok(at) = try program.rva_of(i.ip_rel_memory_address()) else { return .None }
+        let .Ok(text) = try program.text_bytes(at) else { return .None }
+        for (name, bit) in DLC_BITS { if text == std.bytes.of_str(name) { return .Some(bit) } }
+    } else if i.op1_kind() == .Immediate64 {
+        for (name, bit) in DLC_BITS { if std.bytes.load_u64_le(std.bytes.of_str(name), 0) == i.immediate64() { return .Some(bit) } }
+    }
+    .None
+}
+/// The bits of the word that an `or` sets, in memory or in a register on the way there.
+priv fn bits_set(program: exe.program.Program, i: x86.Instruction, word: u32) -> u32 {
+    if i.mnemonic() != .Or || !(i.op1_kind() is .Immediate8 | .Immediate32 | .Immediate8to32) { return 0 }
+    let set = i.immediate(1) & 0xffff_ffff
+    if !i.is_ip_rel_memory_operand() { return if i.op0_kind() == .Register { set.to_u32() } else { 0 } }
+    let from = program.address_of(word)
+    let at = i.ip_rel_memory_address()
+    if at < from || at >= from + 4 { return 0 }
+    ((set << ((at - from) * 8)) & 0xffff_ffff).to_u32()
+}

@@ -1,0 +1,61 @@
+/// Who rules the air over a region, from the scores of two sides.
+namespace game.air
+
+pub const SCALE: i32 = 100_000
+priv const BAD_BELOW: u64 = 40_000
+priv const GOOD_ABOVE: u64 = 60_000
+
+@derive(Copy, Eq)
+pub enum SuperiorityState { Friendly, Contested, Enemy }
+
+pub fn SuperiorityState.label(state: SuperiorityState) -> str {
+    match state {
+        .Friendly => "Air Superiority"
+        .Contested => "Contested"
+        .Enemy => "Enemy Superiority"
+    }
+}
+
+/// `(part * scale + extra) / whole` in full width. `part` is no larger than `whole`, which is not zero.
+priv fn share_of(part: u64, whole: u64, scale: u64, extra: u64) -> u64 {
+    let raised = uint.U128.from_u64(part).wrapping_mul_u64(scale).wrapping_add(uint.U128.from_u64(extra))
+    (raised.div(uint.U128.from_u64(whole)) catch { std.DivByZero {} => uint.U128.ZERO }).low_u64()
+}
+
+/// Our share in hundredths of a percent, rounded. Negative scores count as nothing.
+pub fn view_share(friendly: i64, enemy: i64) -> Option<i32> {
+    let ours = std.num.max(friendly, 0).to_u64()
+    let whole = ours + std.num.max(enemy, 0).to_u64()
+    if whole == 0 { .None } else { .Some(share_of(ours, whole, 10_000, whole / 2).to_i32()) }
+}
+
+/// The game's own word for it, or nothing for a negative score or two zeros.
+pub fn superiority_state(friendly: i64, enemy: i64) -> Option<SuperiorityState> {
+    if friendly < 0 || enemy < 0 || (friendly == 0 && enemy == 0) { return .None }
+    let ratio = share_of(friendly.to_u64(), friendly.to_u64() + enemy.to_u64(), SCALE.to_u64(), 0)
+    .Some(if ratio > GOOD_ABOVE { .Friendly } else if ratio < BAD_BELOW { .Enemy } else { .Contested })
+}
+
+/// For sorting: how far one side leads, and both scores together. Without a score the lead is infinite.
+pub fn view_lead_and_total(friendly: i64, enemy: i64) -> (f64, i64) {
+    let (ours, theirs) = (std.num.max(friendly, 0), std.num.max(enemy, 0))
+    let total = ours.saturating_add(theirs)
+    if total <= 0 { return (std.f64.INFINITY, 0) }
+    ((ours - theirs).abs().to_f64() / total.to_f64(), total)
+}
+/// The same for any number of sides: the lead of the first over the second.
+pub fn sides_lead_and_total(scores: [i64]) -> (f64, i64) {
+    let (total, first, second): (i64, i64, i64) = (0, 0, 0)
+    for score in scores {
+        if score <= 0 { continue }
+        total = total.saturating_add(score)
+        if score > first {
+            second = first
+            first = score
+        } else if score > second {
+            second = score
+        }
+    }
+    if total <= 0 { return (std.f64.INFINITY, 0) }
+    ((first - second).to_f64() / total.to_f64(), total)
+}

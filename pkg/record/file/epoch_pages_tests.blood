@@ -1,0 +1,101 @@
+namespace record.file
+
+priv fn of_everything(on: Recording, mut unpacker: Unpacker) -> str needs { Reading } fails { Refused } {
+    let told = ""
+    for run in on.runs {
+        for table in run.directory.tables {
+            for column in table.columns {
+                for place in on.container.every_epoch(column, mut unpacker)? { told = "$told ${place.entry.first}-${place.entry.last}:${place.parts.len()}@${place.parts[0].section.extent.offset}" }
+                for hour in [run.directory.first, (run.directory.first + run.directory.through) / 2, run.directory.through] {
+                    let place = on.container.epoch_at(column, run.directory.first, hour, mut unpacker)?
+                    told = if place is .Some(own) { "$told,${own.entry.first}" } else { "$told,-" }
+                }
+                for entry in on.container.epochs_of_year(column, run.directory.first, 0, mut unpacker)?.entries { told = "$told;${entry.first}" }
+            }
+        }
+    }
+    told
+}
+priv fn is_nowhere(move found: PagesFound) -> bool {
+    match move found {
+        .There(own) => { own.release(); false }
+        .Awaited(done) => { done.release(); false }
+        .Begun => false
+        .Nowhere => true
+    }
+}
+/// How many have the pages while a second hand has them, and what that one reads.
+priv fn another_hand(first: Recording, link: PagesLink, mut unpacker: Unpacker) -> (str, str) needs { Reading, std.tasks.Tasks } fails { NotOpened, Refused } {
+    let second = Recording.open_until("r", first.container.revision(), mut unpacker)?
+    defer second.close()
+    second.hold_epochs_of(link)
+    ("${count_of(first)} ${count_of(second)}", of_everything(second, mut unpacker)?)
+}
+/// What the file says, what a hand that has the pages says, and `another_hand`.
+priv fn three_tell(plain: Recording, first: Recording, link: PagesLink, mut unpacker: Unpacker) -> Option<(str, str, (str, str))> needs { Reading, std.tasks.Tasks } {
+    let (.Ok(by_file), .Ok(by_first)) = (try of_everything(plain, mut unpacker), try of_everything(first, mut unpacker)) else { return .None }
+    let another: Option<(str, str)> = try another_hand(first, link, mut unpacker)
+    .Some((by_file, by_first, another?))
+}
+priv fn count_of(on: Recording) -> u64 { on.container.pages[0].strong_count() }
+
+test "every hand on a campaign looks into the same pages, and they answer as the file does" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let plain = Recording.open_runs("r", .Today, mut unpacker)?
+        defer plain.close()
+        let first = Recording.open_runs("r", .Today, mut unpacker)?
+        defer first.close()
+        let owner = PagesOwner.of(first)
+        let link = owner.link
+        first.hold_epochs_of(link)
+        // The shelf has them, and the hand.
+        let before = count_of(first)
+        let all = three_tell(plain, first, link, mut unpacker)
+        let behind = count_of(first)
+        // Whoever comes when the campaign is closed reads for himself, and who has them keeps them.
+        owner.close()
+        let .Some((told, by_first, by_another)) = all else { assert false; return }
+        assert first.is_holding_epochs() && first.container.bytes_of_pages() > 0 && !plain.is_holding_epochs()
+        assert !told.is_empty() && by_first == told && by_another == ("3 3", told.clone())
+        assert before == 2 && behind == 2 && count_of(first) == 1
+        let late = Recording.open_until("r", first.container.revision(), mut unpacker)?
+        defer late.close()
+        late.hold_epochs_of(link)
+        assert count_of(late) == 1 && of_everything(late, mut unpacker)? == told && of_everything(first, mut unpacker)? == told
+    }
+}
+
+test "pages that were made beside the campaign are taken from its shelf, and those of another state are not" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let shown = Recording.open_runs("r", .Today, mut unpacker)?
+        defer shown.close()
+        let owner = PagesOwner.of(shown)
+        defer owner.close()
+        let link = owner.link
+        shown.take_epochs(link)
+        assert !shown.is_holding_epochs()
+        let beside = Recording.open_until("r", shown.container.revision(), mut unpacker)?
+        defer beside.close()
+        beside.lay_epochs(link)
+        assert !beside.is_holding_epochs()
+        shown.take_epochs(link)
+        assert shown.is_holding_epochs() && count_of(shown) == 2
+        // A second look at the shelf changes nothing.
+        beside.lay_epochs(link)
+        shown.take_epochs(link)
+        assert count_of(shown) == 2
+        let other = PagesOwner.of(beside)
+        defer other.close()
+        let of_other_state = is_nowhere(PagesLink.find(link, (1, 2), true))
+        let of_nobody = is_nowhere(PagesLink.find(other.link, shown.container.digest, false))
+        assert of_other_state && of_nobody
+    }
+}

@@ -1,0 +1,218 @@
+namespace window.changes
+
+/// What the next change is, once something was done. The system may report one deed in more than one piece.
+priv fn settled(watch: Watch) -> Option<Change> needs { Windows, Linux, std.sys.Fs } { watch.next() }
+
+test "a watched folder tells of files, folders below it and its own end" {
+    provide { std.sys.Host, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-changes")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all("$folder/old")?
+        let watch = Watch.open(folder, true)?
+        defer watch.close()
+        std.sys.write_text("$folder/a.battleplan", "a")?
+        assert settled(watch) is .Some(.Listing)
+        std.sys.write_text("$folder/old/b.battleplan", "b")?
+        assert settled(watch) is .Some(.Listing)
+        std.sys.Fs.make_dir_all("$folder/new/deep")?
+        assert settled(watch) is .Some(.Listing)
+        watch.stopper().stop()
+        assert settled(watch) is .None
+    }
+}
+
+test "a folder that is not there cannot be watched" {
+    provide { std.sys.Host, Windows, Linux } {
+        let opened = try Watch.open("no/such/folder", true)
+        match move opened {
+            .Ok(watch) => { watch.close(); assert false }
+            .Err(Failed { why }) => assert why.len() > 0
+        }
+    }
+}
+
+@target(os: "linux")
+test "a folder below that the system will not watch is no secret" {
+    provide { std.sys.Host, std.os.Libc, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-shut")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all("$folder/old")?
+        let watch = Watch.open(folder, true)?
+        defer watch.close()
+        // Nobody may read this one, not even we; it comes while the others are watched.
+        std.os.mkdir("$folder/old/shut", 0)?
+        assert settled(watch) is .Some(.Lost)
+        // And now it is there from the start.
+        let again = try Watch.open(folder, true)
+        match move again {
+            .Ok(second) => { second.close(); assert false }
+            .Err(Failed { why }) => assert why == "inotify cannot watch $folder/old/shut"
+        }
+    }
+}
+
+test "the end of the folder is told" {
+    provide { std.sys.Host, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-gone")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all(folder)?
+        let watch = Watch.open(folder, true)?
+        defer watch.close()
+        std.sys.Fs.remove_tree(folder)?
+        let last = watch.next()
+        if last is .Some(.Listing) { last = watch.next() }
+        assert last is .Some(.Lost)
+    }
+}
+
+/// Nothing is told within a third of a second.
+priv fn silent(watcher: Watcher) -> bool { watcher.heard.next_within(.None, .Some(333_000_000)) is .Quiet }
+
+/// One change or more, and then no more.
+priv fn heard(watcher: Watcher) -> bool {
+    if !(watcher.next(.None) is .Some(.Changed(.Listing))) { return false }
+    while !silent(watcher) {}
+    true
+}
+priv fn is_held(watcher: Watcher) -> bool { Shared.with_mutex(watcher.hold) { mut held => held.stopper is .Some(_) } }
+/// Waits until the folder is open. `false`: not within five seconds.
+priv fn is_open(watcher: Watcher) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5_000_000_000
+    while !is_held(watcher) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(1)) }
+    is_held(watcher)
+}
+
+/// What another program may do in the folder, and whether it is told of.
+priv fn at_work(folder: str, watcher: Watcher) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // As when another game is brought up to date: files that come, are written, get other names and go, and folders.
+    std.sys.write_text("$folder/game/new.bin", "a")?
+    assert silent(watcher)
+    std.sys.write_text("$folder/game/new.bin", "ab")?
+    std.sys.Fs.make_dir_all("$folder/game/more/still more")?
+    std.sys.write_text("$folder/game/data/deep.bin", "a")?
+    assert silent(watcher)
+    std.sys.Fs.rename("$folder/game/new.bin", "$folder/game/old.bin")?
+    std.sys.Fs.remove_tree("$folder/game/more")?
+    assert silent(watcher)
+    // What happens in the folder itself is told, also when something happened inside one of its folders just before.
+    std.sys.write_text("$folder/game/other.bin", "ab")?
+    std.sys.write_text("$folder/list.txt", "ab")?
+    assert heard(watcher)
+    std.sys.write_text("$folder/another.txt", "a")?
+    assert heard(watcher)
+    std.sys.Fs.make_dir_all("$folder/second")?
+    assert heard(watcher)
+    // One that came later is not watched either.
+    std.sys.write_text("$folder/second/new.bin", "a")?
+    assert silent(watcher)
+    std.sys.Fs.rename("$folder/second", "$folder/third")?
+    assert heard(watcher)
+    std.sys.Fs.remove_tree("$folder/third")?
+    assert heard(watcher)
+}
+
+test "a folder watched alone tells nothing of what happens inside its folders" {
+    provide { std.sys.Host, Following } {
+        let room = std.r#test.TempDir.with_prefix("x7-alone")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/common"
+        std.sys.Fs.make_dir_all("$folder/game/data")?
+        std.sys.write_text("$folder/list.txt", "a")?
+        let watcher = Watcher.of(folder, false)
+        let worked: Result<(), std.sys.IoError> = if is_open(watcher) { try at_work(folder, watcher) } else { .Ok(()) }
+        let was_open = is_held(watcher)
+        watcher.close()
+        assert was_open && worked is .Ok(_)
+    }
+}
+
+/// The thread that watches, on a drive that takes its time to open the folder.
+@c_fn("window_test_slow_changes")
+fn follows_slowly(key: u64) -> u32 {
+    provide { std.sys.Host } { std.sys.Clock.sleep(std.time.seconds(3)) }
+    follows(key)
+}
+priv shareable extern service SlowDrive { @c_symbol("window_test_slow_changes") fn follows() -> std.ffi.CFn<fn(u64) -> u32> }
+
+/// Watches until something is told, or until `stop` is said.
+priv fn hears_of(entry: std.ffi.CFn<fn(u64) -> u32>, folder: str, stop: Mutex<sys.threads.Stop>) -> bool needs { sys.threads.Native, Windows, Linux } {
+    let watcher = watched_by(entry, folder, true, false)
+    let heard = watcher.next(.Some(stop)) is .Some(_)
+    watcher.close()
+    heard
+}
+test "nobody waits for a slow drive that still opens the folder" {
+    provide { std.tasks.PoolTasks, std.sys.Host, Following, SlowDrive } {
+        let room = std.r#test.TempDir.with_prefix("x7-slow")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (begun, folder, entry) = (std.sys.Clock.now(), room.path().clone(), SlowDrive.follows())
+        let stop: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+        let told = scope {
+            let listens = fork { hears_of(entry, folder, stop) }
+            std.sys.Clock.sleep(std.time.millis(100))
+            sys.threads.say(stop)
+            listens.join_ok()
+        }
+        let _ = Mutex.into_inner(move stop)
+        assert !told && std.sys.Clock.now() - begun < 2_000_000_000
+    }
+}
+
+test "a stop at any moment ends the thread that watches" {
+    provide { std.sys.Host, Following } {
+        let room = std.r#test.TempDir.with_prefix("x7-stop")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let left = 0u64
+        // From before the folder is opened until well after it is.
+        for round in 0u64..400 {
+            let watcher = Watcher.of(room.path(), true)
+            let until = std.sys.Clock.now() + round * 2_000
+            while std.sys.Clock.now() < until {}
+            end_watch(watcher.hold)
+            // The line ends with the thread, and nothing changes in the folder that could wake it.
+            if !(watcher.heard.next_within(.None, .Some(2_000_000_000)) is .Over) || is_held(watcher) { left += 1 }
+            watcher.close()
+            if left > 0 { break }
+        }
+        assert left == 0
+    }
+}
+
+test "a folder that goes away leaves no hold on its closed watch, and one that was never there is told as such" {
+    provide { std.sys.Host, Following } {
+        let room = std.r#test.TempDir.with_prefix("x7-lost")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all(folder)?
+        let watcher = Watcher.of(folder, true)
+        let was_open = is_open(watcher)
+        let removed = try std.sys.Fs.remove_tree(folder)
+        let is_lost = false
+        while move watcher.heard.next_within(.None, .Some(5_000_000_000)) is .Said(said) { if said is .Changed(.Lost) { is_lost = true } }
+        let is_free = !is_held(watcher)
+        watcher.close()
+        assert was_open && removed is .Ok(_) && is_lost && is_free
+        let none = Watcher.of("${room.path()}/none", true)
+        let is_missing = none.next(.None) is .Some(.Missing)
+        let is_over = none.next(.None) is .None
+        none.close()
+        assert is_missing && is_over
+    }
+}
+
+test "a file arriving after the list and before the watch is picked up without another write" {
+    provide { std.sys.Host, Following } {
+        let room = std.r#test.TempDir.with_prefix("x7-gap")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let before = std.sys.Fs.list(room.path())?
+        std.sys.write_text(room.join("late.battleplan")?, "late")?
+        let watcher = Watcher.after_listing(room.path())
+        let refresh = watcher.heard.next_within(.None, .Some(2_000_000_000)) is .Said(.Changed(.Listing))
+        let armed = is_held(watcher)
+        watcher.close()
+        assert before.is_empty() && refresh && armed
+    }
+}

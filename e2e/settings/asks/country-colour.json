@@ -1,0 +1,32 @@
+{
+ "about": "Settings > Widgets > Country Colours sets a country's own RGB colour in campaign-notes.json, restores it after a restart, and Reset colour removes it again",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"play": [{"opened": "$(campaign)"}, 2],
+   "so": [
+    "rec_id = it.app.shown.recording",
+    "c0 = it.countries.list[0]",
+    "holder = c0.tag.split('#')[0] + '#' + str(c0.slot)",
+    "name = (c0.name or '').strip()",
+    "c_label = (name + ' (' + c0.tag + ')') if name else c0.tag"]},
+  {"play": [{"opened": "$(campaign)"}, 2, {"press": "Settings"}, 2, {"press": "Search Settings"}, 1, {"text": "Country Colours"}, 3, {"key": "Enter"}, 20, "settle", 4, {"press": "This Campaign"}, 6, {"snapshot": "country_list"}, {"press": "$(c_label)"}, 6, {"snapshot": "editor_open"}, {"fill": ["HEX", "#12ab34"]}, 4, {"press": "Apply"}, 6, "settle", 2],
+   "so": [
+    "on(country_list, c_label)",
+    "on(editor_open, 'HEX') and on(editor_open, 'Apply') and not on(editor_open, 'Reset colour')",
+    "it.documents.notes.campaigns[rec_id].country_colours[holder] == [18, 171, 52]",
+    "read_json(config + '/campaign-notes.json').document.campaigns[rec_id].country_colours[holder] == [18, 171, 52]"]},
+  {"play": [{"opened": "$(campaign)"}, 2, {"press": "Settings"}, 2, {"press": "Search Settings"}, 1, {"text": "Country Colours"}, 3, {"key": "Enter"}, 20, "settle", 4, {"press": "This Campaign"}, 6, {"press": "$(c_label)"}, 6, {"snapshot": "reopened_editor"}, {"press": "Reset colour"}, 6, "settle", 2],
+   "so": [
+    "reopened_editor.documents.notes.campaigns[rec_id].country_colours[holder] == [18, 171, 52]",
+    "node(reopened_editor, 'HEX', 'TextInput').value.lower() == '#12ab34'",
+    "on(reopened_editor, 'Reset colour')",
+    "holder not in ((it.documents.notes.campaigns[rec_id] or {}).get('country_colours') or {})",
+    "holder not in ((read_json(config + '/campaign-notes.json').document.campaigns[rec_id] or {}).get('country_colours') or {})"]},
+  {"play": [{"opened": "$(campaign)"}, 2],
+   "so": [
+    "it.app.shown.recording == rec_id",
+    "holder not in ((it.documents.notes.campaigns[rec_id] or {}).get('country_colours') or {})"]}
+ ]
+}

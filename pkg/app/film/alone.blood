@@ -1,0 +1,210 @@
+/// The still map of a recording that is open without a window: for `render` and `export`. For a window `app.turn` reads it beside its turns (still.blood, rounds.blood); here nobody looks
+/// meanwhile, so all of it is there before the first picture. Nobody works beside it either: what a job brings goes in at once.
+///
+/// | What is read | May cost, 4 cores |
+/// |---|---:|
+/// | a hand of its own on the file, the basis, the first hour (`app.turn.read_still`) | 0.15 to 0.45 s |
+/// | every part, for no picture is whole without all of them | 0.3 s |
+/// | the columns of all hours; for a single picture none | 0.5 s |
+/// | what only the hours before tell of an hour, once it is known who looks | 0.05 s |
+namespace app.film
+
+/// Read once, and nothing of it changes. `read`: one. `card`: a hand for whoever loads.
+linear struct AloneBase { read: Vec<app.turn.StillBase>, passes: shade.Passes, events: content.events.LazyEvents, kept: record.hour.Kept, card: wgpu.Card }
+/// `card`: a hand that puts on the card what arrives. `looks`: the countries for which `learn` reads. `notes`: what could not be put in.
+linear struct StillAlone {
+    own: AloneBase
+    hours: app.turn.StillHours
+    parts: map.world.Parts
+    bench: map.input.MapBench
+    card: wgpu.Card
+    looks: Vec<u32>
+    notes: Vec<str>
+}
+/// What the campaign's files say, lent by `campaign.content.Content.lend` for as long as the film is drawn, with what else each call takes.
+@derive(Copy)
+struct AloneLent {
+    scripts: Result<map.cards.CardScripts, view str>
+    facts: Option<view script.triggers.Facts>
+    words: view app.turn.StillWords
+    cursors: Result<view exe.cursors.CursorTable, view str>
+    folding: Result<view exe.folding.Table, view str>
+    shades: view shade.Store
+    stops: view app.turn.Stops
+}
+
+priv const NO_IDENTITY: str = "The map can\u{2019}t be drawn: the recording doesn\u{2019}t say with which game and mods it was made"
+/// Both the command line and the export dialog refuse a map export without the game's folders.
+fn check_map_folders(places: content.layers.ResolveOptions) needs { std.sys.Fs } fails { app.agent.NotFilmed } {
+    if places.game_dir.is_empty() { fail unfilmed(app.bars.NO_GAME) }
+    if content.layers.GameExecutable.find(places.game_dir) is .None { fail unfilmed(app.turn.missing_game()) }
+    if places.user_dir.is_empty() { fail unfilmed(app.bars.NO_USER) }
+}
+/// What a film's map begins with. It stands where the job was framed; the picture's own camera comes with its first hour.
+priv fn still_ask(held: app.turn.Held, recipe: Recipe, places: content.layers.ResolveOptions) -> app.turn.StillAsk needs { std.sys.Fs } fails { app.agent.NotFilmed } {
+    let .Some(records) = held.campaign.records() else { fail unfilmed(NO_IDENTITY) }
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) else { fail no_history(recipe.job.branch) }
+    check_map_folders(places)?
+    app.turn.StillAsk {
+        partial: if records.partial() is .Some(.Partial { reason, .. }) { .Some(reason.clone()) } else { .None }
+        known: held.campaign.known(), identity: records.identity.clone(), capture: records.capture_mode, line: held.campaign.lines[line].clone(), hour: recipe.job.config.first_hour(), places: content.layers.ResolveOptions { compares_later: false, ..places.clone() }
+        kept: settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }, options: options_of(recipe), shown: recipe.settings.clone(), viewport: recipe.job.size(), scale: 1.0f32
+    }
+}
+/// The compiler of shaders and the recording are asked here and nowhere else; what fails is a sentence for the user.
+fn StillAlone.open(held: app.turn.Held, recipe: Recipe, card: wgpu.Card, places: content.layers.ResolveOptions, shades: shade.Store, stops: app.turn.Stops) -> StillAlone needs { LoadingAlone } fails { app.agent.NotFilmed } {
+    let ask = still_ask(held, recipe, places)?
+    let had = Vec.new_linear<app.turn.StillBase>()
+    let read = app.turn.read_still(ask, had, shades, stops, .None, .None, .None)
+    for one in move had { one.close(shades) }
+    let (base, hours) = (Vec.new_linear<app.turn.StillBase>(), Vec.new_linear<app.turn.StillHours>())
+    let refused = read.put(mut base, mut hours)
+    let first = try hours.pop_linear()
+    match move first {
+        .Ok(own_hours) => {
+            for one in move hours { one.close() }
+            let own = AloneBase { read: move base, passes: shade.Passes.open(), events: content.events.LazyEvents.new(), kept: record.hour.Kept.nothing(), card: card.again() }
+            let still = StillAlone { own: move own, hours: move own_hours, parts: map.world.Parts.nothing(), bench: map.input.MapBench.new(), card: card.again(), looks: [], notes: [] }
+            let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
+            let fault = read_all_parts(still.own, mut still.parts, mut still.card, shades, arrivals, stops.files)
+            arrivals.close_drain { move one => one.discard() }
+            if fault is .Some(why) {
+                still.close(shades)
+                fail why.clone()
+            }
+            if still.read_columns(recipe.job.config.output is .Picture, stops) is .Some(why) {
+                still.close(shades)
+                fail unfilmed(why)
+            }
+            still
+        }
+        .Err(_) => {
+            for one in move hours { one.close() }
+            for one in move base { one.close(shades) }
+            fail unfilmed(refused ?? "")
+        }
+    }
+}
+/// They are read on the threads of the computer and put on the card here as they come, so that few of them lie in memory at once.
+priv fn read_all_parts(own: AloneBase, mut parts: map.world.Parts, mut card: wgpu.Card, shades: shade.Store, arrivals: std.sync.Channel<map.world.Arrival>, stop: content.layers.Stop) -> Option<app.agent.NotFilmed> needs { LoadingAlone } {
+    if stop.requested() { return .Some(unfilmed(app.film.encoder.CANCELLED)) }
+    let given = map.world.LoadGiven { stop: .Some(stop), ..load_of(own, shades) }
+    let steps = map.world.later([])
+    let (_, fault) = map.world.beside({ =>
+        // A file that changed meanwhile is taken as it stands, as the Rust app does in the end.
+        let _ = try map.world.read_parts(given, steps, arrivals)
+        arrivals.close()
+        true
+    }, { => put_parts(mut parts, mut card, arrivals, stop) })
+    if stop.requested() { return .Some(unfilmed(app.film.encoder.CANCELLED)) }
+    fault
+}
+/// Until the reader has closed the channel. Behind a fault nothing more is wanted.
+priv fn put_parts(mut parts: map.world.Parts, mut card: wgpu.Card, arrivals: std.sync.Channel<map.world.Arrival>, stop: content.layers.Stop) -> Option<app.agent.NotFilmed> needs { wgpu.Gpu } {
+    let fault: Option<app.agent.NotFilmed> = .None
+    loop {
+        let .Ok(one) = move (try arrivals.recv()) else { return fault }
+        if fault is .Some(_) || stop.requested() {
+            one.discard()
+            continue
+        }
+        parts.arrive(mut card, move one) catch {
+            content.Failure { why, .. } => { fault = .Some(unfilmed(why)) }
+            wgpu.CardFault { why, .. } => { fault = .Some(app.agent.NotFilmed { fault: .Card, why: why.clone() }) }
+        }
+        if fault is .Some(_) { arrivals.close() }
+    }
+}
+/// A film goes through many hours, so all of them come out of memory. A single picture reads its hour from the file, right as well. Why the recording can't be read, when its drive stays away: an
+/// export has to come to an end.
+priv fn StillAlone.read_columns(mut still: StillAlone, is_picture: bool, stops: app.turn.Stops) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    if is_picture { return .None }
+    // Nothing is missing without a word when it was stopped: the film is given up before its first picture.
+    let on: view record.file.Recording = still.hours.hand.recording
+    while !stops.files.requested() && still.hours.held.next() is .Some(step) {
+        let refused = read_step(mut still.hours.held, stops.files) { held => held.read(on, step) }
+        if refused is .Some(_) { return refused }
+    }
+    .None
+}
+/// A film retries a step that made no progress. Held.read waits between attempts and Held.take shrinks the next batch when memory is scarce.
+const TRIES_OF_DRIVE: u32 = 5
+fn read_step(mut held: map.view.Held, stop: content.layers.Stop, read: |map.view.Held| -> map.view.HeldNews) -> Option<str> {
+    for _ in 0..TRIES_OF_DRIVE {
+        let news = read(held)
+        let retry = news.is_nothing()
+        let _ = held.take(move news)
+        if !retry || stop.requested() { return .None }
+    }
+    .Some(held.why_unread() ?? "There isn't enough memory to read the map for this film. Free some memory and try again.")
+}
+
+priv fn load_of(own: AloneBase, shades: shade.Store) -> map.world.LoadGiven from { own, shades } { map.world.LoadGiven { basis: own.read[0].basis, card: own.card, shaders: shades, ask: own.read[0].ask } }
+/// What the jobs read.
+priv fn files_of(own: AloneBase, hours: app.turn.StillHours, with_: AloneLent) -> map.input.MapFiles from { own, hours, with_ } {
+    let words: view app.turn.StillWords = with_.words
+    map.input.MapFiles {
+        source: app.turn.source_of(hours), kept: own.kept, load: load_of(own, with_.shades), passes: own.passes, rules: words.rules, scripts: with_.scripts, events: own.events, program: words.program.get_view(0)
+        cursors: with_.cursors, folding: with_.folding, stop: with_.stops.files
+    }
+}
+/// The map with the hours that are held of the recording, for `Film.step` and `Film.next_job`.
+fn StillAlone.lent(still: StillAlone, with_: AloneLent) -> MapLent from { still, with_ } {
+    MapLent { given: map.view.MapGiven { world: still.parts.world(still.own.read[0].basis), passes: still.own.passes, shaders: with_.shades, facts: with_.facts }, held: still.hours.held }
+}
+/// What only the hours before tell of the hours at which the film's maps stand, and of some behind them. Whether anything was read.
+/// Refused when the drive of the recording stays silent: without it raids, straits and what the player knew of battles would be missing from the film, and it would not say so.
+fn StillAlone.learn(mut still: StillAlone, looks: [FilmLook], with_: AloneLent) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { app.agent.NotFilmed } {
+    for look in looks { if look.viewer is .Some(slot) && !still.looks.contains(slot) { still.looks.push(slot) } }
+    let has_read = false
+    for look in looks {
+        let .Ok(moment) = (try map.hour.Moment.of(still.hours.line, look.hour)) else { continue }
+        let ask = map.view.PastAsk { world: .Some(still.parts.world(still.own.read[0].basis)), facts: with_.facts, countries: still.looks, at: .Some(moment.at) }
+        if learn_hour(mut still.hours.held, still.hours.hand.recording, ask, with_.stops.files)? { has_read = true }
+        if with_.stops.files.requested() { return true }
+    }
+    has_read
+}
+/// Read until this picture has its history. A cancellation belongs to the next step of the film.
+fn learn_hour(mut held: map.view.Held, on: record.file.Recording, ask: map.view.PastAsk, stop: content.layers.Stop) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { app.agent.NotFilmed } {
+    let tries: u32 = 0
+    while held.lacks_shown(on, ask) {
+        if stop.requested() { return true }
+        if tries == TRIES_OF_DRIVE { fail unfilmed(held.why_unread() ?? NOT_TOLD) }
+        tries += 1
+        let news = held.read_past(on, ask, std.perf.now_ns() + AHEAD_OF_FILM)
+        let _ = held.take(move news)
+    }
+    tries > 0
+}
+priv const NOT_TOLD: str = "What the hours before this one tell of it can\u{2019}t be worked out"
+/// So long, in nanoseconds, it reads on behind an hour that was missing.
+priv const AHEAD_OF_FILM: u64 = 250_000_000
+/// Tells the still map of the leaders and agents in the film's picture.
+fn StillAlone.teach(mut still: StillAlone, mut film: Film) { film.teach(mut still.parts, still.own.read[0].basis) }
+/// Does a job and hands its answer to the film, or puts it into the still map. By which ticket it was asked. A card that is lost is told by the film's next step.
+fn StillAlone.do_job(mut still: StillAlone, move job: map.input.MapJob, with_: AloneLent, mut film: Film) -> u64 needs { map.input.MapWorking } {
+    let ticket = job.ticket
+    let files = files_of(still.own, still.hours, with_)
+    let done = job.run(mut still.bench, files.map(still.parts), files)
+    if !done.is_for_still {
+        film.take(files.map(still.parts), move done)
+        return ticket
+    }
+    done.arrive(mut still.parts, mut still.card, mut still.notes) catch {
+        content.Failure { why, .. } => still.notes.push(why.clone())
+        wgpu.CardFault { why, .. } => still.notes.push(why.clone())
+    }
+    ticket
+}
+fn StillAlone.close(move still: StillAlone, shades: shade.Store) needs { std.sys.Fs, wgpu.Gpu } {
+    let StillAlone { own, hours, parts, card, .. } = move still
+    let AloneBase { read, passes, events, card: loads, .. } = move own
+    parts.release()
+    passes.close()
+    events.close()
+    for one in move read { one.close(shades) }
+    hours.close()
+    card.close()
+    loads.close()
+}

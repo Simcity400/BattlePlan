@@ -1,0 +1,435 @@
+/// Sequences, a batch at a time, in passes that each do one thing: walk the states, work out the values,
+/// resolve the repeat offsets, place the copies, copy. No pass has a branch that depends on the data and
+/// goes wrong often, for a wrong guess costs as much as a whole sequence.
+///
+/// A table entry is 8 bytes: tot:8 | nb:8 | next:16 | base:32, where nb is the state bits and tot the state bits plus the
+/// extra bits. Every field is loaded by itself, for plain x86-64 has no shifts by any register.
+namespace codec.zstd.unpack
+
+/// Sequences in a batch.
+priv const BATCH: u64 = 64
+
+/// Where things lie in `run`, in bytes: the three tables, then a row of `u64` for each thing known of the
+/// sequences in a batch. All rows have one shape: then the compiler sees that they are apart.
+priv const T_LL: u64 = 0
+priv const T_OF: u64 = 4096
+priv const T_ML: u64 = 6144
+/// Literals and match length.
+priv const V_LL: u64 = 10_240
+priv const V_ML: u64 = 10_752
+/// What names the offset: 1 to 3 one of the last three, any other the offset plus 3.
+priv const V_NAMED: u64 = 11_264
+/// The offset.
+priv const V_OFF: u64 = 11_776
+/// In a proof, where a sequence starts in the output and in the literals.
+priv const V_POS: u64 = 12_288
+priv const V_CUR: u64 = 12_800
+/// The literals of the block, and as many bytes after them as a wide copy may read.
+priv const LITS: u64 = 13_312
+priv const LITS_MAX: u64 = 131_072
+priv const RUN: u64 = 144_480
+
+/// Writes past a copy stay inside this many bytes of the output.
+priv const SLACK: u64 = 64
+
+/// The three states and the bit position in the whole input below which the stream is unread.
+@derive(Copy)
+priv struct SeqState { ls: u64, os: u64, ms: u64, pos: u64 }
+
+@inline(always)
+@overflow(wrap)
+priv fn low_bits(b: u64, n: u64) -> u64 { b & ((1u64 << (n & 63)) - 1) }
+
+/// Reads the `n <= 56` bits below `pos`.
+@inline
+@overflow(wrap)
+priv fn read_down(input: [u8], mut pos: u64, n: u64) -> u64 fails { Error } {
+    let at: u64 = (pos >> 3) - 7
+    if input.len() < 8 || at > input.len() - 8 { fail .Corrupt }
+    let v: u64 = low_bits(std.bytes.load_u64_le(input, at) >> ((56 + (pos & 7) - n) & 63), n)
+    pos = pos - n
+    v
+}
+
+/// One sequence, field by field, for more than 56 bits or when `last` says that no state bits follow.
+@inline(never)
+@overflow(wrap)
+priv fn state_slow(input: [u8], last: bool, mut s: SeqState, mut run: [u8], t: u64) fails { Error } {
+    if run.len() < RUN || t >= BATCH { fail .Corrupt }
+    let le: u64 = std.bytes.load_u64_le(run, T_LL + (s.ls & 511) * 8)
+    let oe: u64 = std.bytes.load_u64_le(run, T_OF + (s.os & 255) * 8)
+    let me: u64 = std.bytes.load_u64_le(run, T_ML + (s.ms & 511) * 8)
+    let ln: u64 = (le >> 8) & 31; let on: u64 = (oe >> 8) & 31; let mn: u64 = (me >> 8) & 31
+    let pos: u64 = s.pos
+    let ox: u64 = (oe & 63) - on
+    let new: u64 = read_down(input, mut pos, ox)?
+    let ml: u64 = (me >> 32) + read_down(input, mut pos, (me & 63) - mn)?
+    let ll: u64 = (le >> 32) + read_down(input, mut pos, (le & 63) - ln)?
+    if !last {
+        s.ls = ((le >> 16) & 511) + read_down(input, mut pos, ln)?
+        s.ms = ((me >> 16) & 511) + read_down(input, mut pos, mn)?
+        s.os = ((oe >> 16) & 255) + read_down(input, mut pos, on)?
+    }
+    s.pos = pos
+    std.bytes.store_u64_le_slice(mut run, V_LL + t * 8, ll)
+    std.bytes.store_u64_le_slice(mut run, V_ML + t * 8, ml)
+    std.bytes.store_u64_le_slice(mut run, V_NAMED + t * 8, (1u64 << ox) + new)
+}
+
+/// What a step answers: done, one for the slow path, or damaged.
+priv const DONE: u64 = 0
+priv const SLOW: u64 = 1
+priv const BAD: u64 = 2
+
+/// Walks the states over sequences `t..n`, for which state bits must follow, until one needs `state_slow`, and works out
+/// their values.
+@inline(never)
+@overflow(wrap)
+priv fn states(input: [u8], mut t0: u64, n: u64, mut st: SeqState, mut run: [u8]) -> u64 {
+    if input.len() < 8 || run.len() < RUN || n > BATCH { return BAD }
+    let lim: u64 = input.len() - 8
+    let ls: u64 = st.ls; let os: u64 = st.os; let ms: u64 = st.ms
+    let pos: u64 = st.pos
+    let t: u64 = t0
+    let r: u64 = DONE
+    while t < n {
+        let at: u64 = (pos >> 3) - 7
+        if at > lim || ls > 511 || ms > 511 || os > 255 { r = BAD; break }
+        let lt: u64 = run[T_LL + ls * 8].to_u64()
+        let mt: u64 = run[T_ML + ms * 8].to_u64()
+        let ot: u64 = run[T_OF + os * 8].to_u64()
+        let tot: u64 = lt + mt + ot
+        if tot > 56 { r = SLOW; break }
+        let s: u64 = std.bytes.load_u64_le(input, at) >> ((56 + (pos & 7) - tot) & 63)
+        pos = pos - tot
+        let on: u64 = run[T_OF + os * 8 + 1].to_u64()
+        let mn: u64 = run[T_ML + ms * 8 + 1].to_u64()
+        let ln: u64 = run[T_LL + ls * 8 + 1].to_u64()
+        let ox: u64 = (ot - on) & 255
+        let mx: u64 = (mt - mn) & 255
+        let lx: u64 = (lt - ln) & 255
+        let ov: u64 = std.bytes.load_u32_le(run, T_OF + os * 8 + 4).to_u64()
+        let ml: u64 = std.bytes.load_u32_le(run, T_ML + ms * 8 + 4).to_u64()
+        let ll: u64 = std.bytes.load_u32_le(run, T_LL + ls * 8 + 4).to_u64()
+        os = std.bytes.load_u16_le(run, T_OF + os * 8 + 2).to_u64() + (s & MASK[on])
+        s = s >> (on & 63)
+        ms = std.bytes.load_u16_le(run, T_ML + ms * 8 + 2).to_u64() + (s & MASK[mn])
+        s = s >> (mn & 63)
+        ls = std.bytes.load_u16_le(run, T_LL + ls * 8 + 2).to_u64() + (s & MASK[ln])
+        s = s >> (ln & 63)
+        std.bytes.store_u64_le_slice(mut run, V_LL + t * 8, ll + (s & MASK[lx]))
+        s = s >> (lx & 63)
+        std.bytes.store_u64_le_slice(mut run, V_ML + t * 8, ml + (s & MASK[mx]))
+        s = s >> (mx & 63)
+        std.bytes.store_u64_le_slice(mut run, V_NAMED + t * 8, ov + (s & MASK[ox]))
+        t = t + 1
+    }
+    st.ls = ls; st.os = os; st.ms = ms; st.pos = pos
+    t0 = t
+    r
+}
+
+/// Resolves the repeat offsets in order; `last` is the last three, as `u32`. The third repeat is rare enough for a branch.
+/// Returns all literals.
+@inline(never)
+@overflow(wrap)
+priv fn offsets(n: u64, mut run: [u8], mut last: [u8; 16]) -> u64 {
+    if run.len() < RUN || n > BATCH { return 0 }
+    let lits: u64 = 0
+    let r0: u64 = std.bytes.load_u32_le(last, 0).to_u64(); let r1: u64 = std.bytes.load_u32_le(last, 4).to_u64(); let r2: u64 = std.bytes.load_u32_le(last, 8).to_u64()
+    let t: u64 = 0
+    while t < n {
+        // 1 to 3 name one of the last three, or one further behind no literals; 4 and up are new
+        let v: u64 = std.bytes.load_u64_le(run, V_NAMED + t * 8)
+        let ll: u64 = std.bytes.load_u64_le(run, V_LL + t * 8)
+        let key: u64 = v + v + (if ll == 0 { 1u64 } else { 0u64 })
+        lits = lits + ll
+        if key - 5 < 3 {
+            let was: u64 = r0
+            r0 = if key < 7 { r2 } else { r0 - 1 }
+            r2 = r1
+            r1 = was
+        } else {
+            let was: u64 = if key == 2 { r1 } else { r0 }
+            let old: u64 = if key == 2 { r0 } else { r1 }
+            r2 = if key > 7 { r1 } else { r2 }
+            r0 = if key > 7 { v - 3 } else { old }
+            r1 = was
+        }
+        std.bytes.store_u64_le_slice(mut run, V_OFF + t * 8, r0)
+        t = t + 1
+    }
+    std.bytes.store_u32_le_slice(mut last, 0, r0.to_u32()); std.bytes.store_u32_le_slice(mut last, 4, r1.to_u32()); std.bytes.store_u32_le_slice(mut last, 8, r2.to_u32())
+    lits
+}
+
+/// Copies sequence `t`, or answers false when it needs `careful`. It calls nothing: a call that takes
+/// `dst` would bring back every bounds check after it. The first 8 bytes of a match are those at the offset times a number that repeats
+/// them, the next come from 8 or more back.
+@inline(always)
+@overflow(wrap)
+priv fn copy_step(run: [u8], t: u64, mut dst: [u8], mut pos0: u64, mut cur0: u64) -> bool {
+    if run.len() < RUN || dst.len() < SLACK { return false }
+    let dl: u64 = dst.len() - SLACK
+    let pos: u64 = pos0
+    let cur: u64 = cur0
+    if t >= BATCH || pos > dl || cur > LITS_MAX { return false }
+    let ll: u64 = std.bytes.load_u64_le(run, V_LL + t * 8)
+    let ml: u64 = std.bytes.load_u64_le(run, V_ML + t * 8)
+    let off: u64 = std.bytes.load_u64_le(run, V_OFF + t * 8)
+    let mp: u64 = pos + ll
+    let end: u64 = mp + ml
+    let next: u64 = cur + ll
+    let from: u64 = mp - off
+    if end > dl || from >= mp { return false }
+    let d: u64 = (if off < 32 { off } else { 32u64 }) << 3
+    let less: u64 = NEAR[d + 5]
+    let f: u64 = from + 16 - (less & 255)
+    let w: u64 = from + 32 - (less >> 8)
+    let e: u64 = from + NEAR[d + 2]
+    // a copy the match is too short for must not wait for bytes that several stores just wrote
+    f = if ml > 16 { f } else { 0u64 }
+    w = if ml > 32 { w } else { 0u64 }
+    if mp > dl || from > dl || e > dl || f > dl || w > dl { return false }
+    std.simd.u8x16.store(std.simd.u8x16.load(run, LITS + cur), mut dst, pos)
+    std.simd.u8x16.store(std.simd.u8x16.load(run, LITS + cur + 16), mut dst, pos + 16)
+    if ll > 32 {
+        let to: u64 = pos + 32
+        let at: u64 = cur + 32
+        while to < mp {
+            if to > dl || at > LITS_MAX { break }
+            std.simd.u8x32.store(std.simd.u8x32.load(run, LITS + at), mut dst, to)
+            to = to + 32
+            at = at + 32
+        }
+    }
+    let one: u64 = (std.bytes.load_u64_le(dst, from) & NEAR[d]) * NEAR[d + 1]
+    let two: u64 = (std.bytes.load_u64_le(dst, e) & NEAR[d + 3]) + one * NEAR[d + 4]
+    std.bytes.store_u64_le_slice(mut dst, mp, one)
+    std.bytes.store_u64_le_slice(mut dst, mp + 8, two)
+    std.simd.u8x16.store(std.simd.u8x16.load(dst, f), mut dst, mp + 16)
+    std.simd.u8x32.store(std.simd.u8x32.load(dst, w), mut dst, mp + 32)
+    if ml > 64 {
+        let to: u64 = mp + 64
+        w = w + 32
+        while to < end {
+            if to > dl || w > dl { break }
+            std.simd.u8x32.store(std.simd.u8x32.load(dst, w), mut dst, to)
+            std.simd.u8x32.store(std.simd.u8x32.load(dst, w + 32), mut dst, to + 32)
+            to = to + 64
+            w = w + 64
+        }
+    }
+    pos0 = end
+    cur0 = next
+    true
+}
+
+/// Copies sequences `t..n` until one needs `careful`.
+@inline(never)
+@overflow(wrap)
+priv fn copies(run: [u8], mut t0: u64, n: u64, mut dst: [u8], mut pos0: u64, mut cur0: u64) {
+    if n > BATCH { return }
+    let pos: u64 = pos0
+    let cur: u64 = cur0
+    let t: u64 = t0
+    while t < n {
+        if !copy_step(run, t, mut dst, mut pos, mut cur) { break }
+        t = t + 1
+    }
+    pos0 = pos
+    cur0 = cur
+    t0 = t
+}
+
+/// 0 when both, equally long, hold the same bytes.
+@inline(never)
+@overflow(wrap)
+priv fn unlike(a: [u8], b: [u8]) -> u64 {
+    let n: u64 = a.len()
+    if b.len() != n { return 1 }
+    if n >= 32 {
+        let odd: simd<u8, 32> = std.simd.u8x32.splat(0)
+        unlike_wide(a, b, mut odd)
+        return any(odd)
+    }
+    if n >= 8 {
+        // the first 8 and the last 8, and 8 beside each of them when that leaves a gap
+        let two: u64 = (std.bytes.load_u64_le(a, 0) ^ std.bytes.load_u64_le(b, 0)) | (std.bytes.load_u64_le(a, n - 8) ^ std.bytes.load_u64_le(b, n - 8))
+        if n <= 16 { return two }
+        return two | (std.bytes.load_u64_le(a, 8) ^ std.bytes.load_u64_le(b, 8)) | (std.bytes.load_u64_le(a, n - 16) ^ std.bytes.load_u64_le(b, n - 16))
+    }
+    let odd: u8 = 0
+    for i in 0..n { odd = odd | (a[i] ^ b[i]) }
+    odd.to_u64()
+}
+
+/// Gathers in `odd` where the two, equally long and of 32 bytes or more, differ: the ends first, for mostly
+/// nothing lies between.
+@inline(always)
+@overflow(wrap)
+priv fn unlike_wide(a: [u8], b: [u8], mut odd: simd<u8, 32>) {
+    let n: u64 = a.len()
+    assert n >= 32 && b.len() == n
+    odd = odd | (std.simd.u8x32.load(a, 0) ^ std.simd.u8x32.load(b, 0)) | (std.simd.u8x32.load(a, n - 32) ^ std.simd.u8x32.load(b, n - 32))
+    if n <= 64 { return }
+    odd = odd | (std.simd.u8x32.load(a, n - 64) ^ std.simd.u8x32.load(b, n - 64))
+    let at: u64 = 32
+    while at < n - 64 {
+        odd = odd | (std.simd.u8x32.load(a, at) ^ std.simd.u8x32.load(b, at)) | (std.simd.u8x32.load(a, at + 32) ^ std.simd.u8x32.load(b, at + 32))
+        at = at + 64
+    }
+}
+
+/// Anything but 0 when a byte is not 0.
+@inline(always)
+priv fn any(v: simd<u8, 32>) -> u64 { (~(v == std.simd.u8x32.splat(0)).bitmask()).to_u64() }
+
+/// `copies` of a proof: compares what sequences `t..n` would copy with what `raw` holds there, until one needs
+/// `careful`. Of literals or a match under 32 bytes it compares 32 and masks out those past the end. Longer
+/// ones only leave a bit, and where they start, and come after all others: a branch would often go wrong.
+@inline(never)
+@overflow(wrap)
+priv fn checks(mut run: [u8], mut t0: u64, n: u64, raw: [u8], mut o: Out, mut cur0: u64) {
+    if n > BATCH || run.len() < RUN || raw.len() < 32 { return }
+    let rl: u64 = raw.len() - 32
+    let pos: u64 = o.pos
+    let cur: u64 = cur0
+    let t: u64 = t0
+    let long: u64 = 0
+    let none: simd<u8, 32> = std.simd.u8x32.splat(0)
+    let count: simd<i8, 32> = std.simd.i8x32.load(COUNT, 0)
+    let odd: simd<u8, 32> = none
+    while t < n {
+        let ll: u64 = std.bytes.load_u64_le(run, V_LL + t * 8)
+        let ml: u64 = std.bytes.load_u64_le(run, V_ML + t * 8)
+        let mp: u64 = pos + ll
+        let end: u64 = mp + ml
+        let from: u64 = mp - std.bytes.load_u32_le(run, V_OFF + t * 8).to_u64()
+        // the last test refuses a zero offset and one that starts before `raw`
+        if pos > rl || cur > LITS_MAX || mp > rl || end > raw.len() || from >= mp { break }
+        let few: simd<bool, 32> = std.simd.i8x32.splat(ll.to_i8()) > count
+        let some: simd<bool, 32> = std.simd.i8x32.splat(ml.to_i8()) > count
+        odd = odd | std.simd.u8x32.select(few, std.simd.u8x32.load(raw, pos) ^ std.simd.u8x32.load(run, LITS + cur), none)
+        odd = odd | std.simd.u8x32.select(some, std.simd.u8x32.load(raw, mp) ^ std.simd.u8x32.load(raw, from), none)
+        long = long + long + (if (ll | ml) < 32 { 0u64 } else { 1u64 })
+        std.bytes.store_u64_le_slice(mut run, V_POS + t * 8, pos)
+        std.bytes.store_u64_le_slice(mut run, V_CUR + t * 8, cur)
+        cur = cur + ll
+        pos = end
+        t = t + 1
+    }
+    while long != 0 {
+        // the lowest bit is that of the last sequence
+        let i: u64 = ((t - 1 - long.trailing_zeros()) & 63) * 8
+        long = long & (long - 1)
+        let ll: u64 = std.bytes.load_u64_le(run, V_LL + i)
+        let at: u64 = std.bytes.load_u64_le(run, V_POS + i)
+        let lit: u64 = LITS + std.bytes.load_u64_le(run, V_CUR + i)
+        let ml: u64 = std.bytes.load_u64_le(run, V_ML + i)
+        let mp: u64 = at + ll
+        if ll >= 32 { unlike_wide(raw[at..mp], run[lit..(lit + ll)], mut odd) }
+        let from: u64 = mp - std.bytes.load_u32_le(run, V_OFF + i).to_u64()
+        if ml >= 32 { unlike_wide(raw[mp..(mp + ml)], raw[from..(from + ml)], mut odd) }
+    }
+    o.pos = pos
+    o.unlike = o.unlike | any(odd)
+    cur0 = cur
+    t0 = t
+}
+
+/// Any sequence at all, inside its bounds to the byte: near the end of the output, reaching into the
+/// prefix, or damaged.
+@inline(never)
+@overflow(wrap)
+priv fn careful(run: [u8], t: u64, prefix: [u8], raw: [u8], mut dst: [u8], mut o: Out, mut cur: u64) fails { Error } {
+    if run.len() < RUN || t >= BATCH { fail .Corrupt }
+    let ll: u64 = std.bytes.load_u64_le(run, V_LL + t * 8)
+    let ml: u64 = std.bytes.load_u64_le(run, V_ML + t * 8)
+    let off: u64 = std.bytes.load_u32_le(run, V_OFF + t * 8).to_u64()
+    if cur > LITS_MAX || ll > LITS_MAX - cur { fail .Corrupt }
+    let pos: u64 = o.pos
+    if pos > o.len || ll + ml > o.len - pos { fail .WrongSize }
+    let mp: u64 = pos + ll
+    if off == 0 || off > mp + prefix.len() { fail .Corrupt }
+    o.pos = mp + ml
+    if o.proof {
+        let odd: u64 = unlike(raw[pos..mp], run[(LITS + cur)..(LITS + cur + ll)])
+        cur = cur + ll
+        // what comes from the prefix, then the rest, which comes from the start of the output on
+        let back: u64 = if off > mp { off - mp } else { 0u64 }
+        let k: u64 = if ml < back { ml } else { back }
+        if k > 0 { odd = odd | unlike(raw[mp..(mp + k)], prefix[(prefix.len() - back)..(prefix.len() - back + k)]) }
+        if k < ml { odd = odd | unlike(raw[(mp + k)..(mp + ml)], raw[(mp + k - off)..(mp + ml - off)]) }
+        o.unlike = o.unlike | odd
+        return
+    }
+    let n: u64 = dst.len()
+    let to: u64 = pos
+    let at: u64 = LITS + cur
+    while to < mp && to + 16 <= n && at <= RUN - 16 {
+        std.simd.u8x16.store(std.simd.u8x16.load(run, at), mut dst, to)
+        to = to + 16
+        at = at + 16
+    }
+    while to < mp { dst[to] = run[at]; to = to + 1; at = at + 1 }
+    to = mp
+    let end: u64 = mp + ml
+    if off > mp {
+        let back: u64 = off - mp
+        let k: u64 = if ml < back { ml } else { back }
+        let from: u64 = prefix.len() - back
+        sys.bytes.copy(mut dst[to..(to + k)], prefix[from..(from + k)])
+        to = to + k
+    } else {
+        // 16 bytes one by one make room for steps of 16 from the least multiple of the offset over that
+        let far: u64 = off
+        if off < 16 {
+            let few: u64 = if ml < 16 { end } else { to + 16 }
+            while to < few { dst[to] = dst[to - off]; to = to + 1 }
+            far = 16 + OVER_16[off & 15].to_u64()
+        }
+        while to < end && to + 16 <= n {
+            std.simd.u8x16.store(std.simd.u8x16.load(dst, to - far), mut dst, to)
+            to = to + 16
+        }
+    }
+    while to < end { dst[to] = dst[to - off]; to = to + 1 }
+    cur = cur + ll
+}
+
+/// All sequences of a block, whose `lit_len` literals lie in `run`. The stream of `st` must end at bit
+/// `floor`. Returns how many literals are used.
+@overflow(wrap)
+priv fn sequences(input: [u8], mut run: [u8], count: u64, mut st: SeqState, floor: u64, lit_len: u64, prefix: [u8], raw: [u8], mut dst: [u8], mut o: Out, mut last: [u8; 16]) -> u64 fails { Error } {
+    if run.len() < RUN { fail .Corrupt }
+    let left: u64 = count
+    let n: u64 = 0
+    let cur: u64 = 0
+    // literals of all batches so far
+    let lits: u64 = 0
+    loop {
+        // the batch of `n` is complete but for its copies
+        let i: u64 = 0
+        while i < n {
+            if o.proof { checks(mut run, mut i, n, raw, mut o, mut cur) } else { copies(run, mut i, n, mut dst, mut o.pos, mut cur) }
+            if i < n { careful(run, i, prefix, raw, mut dst, mut o, mut cur)?; i = i + 1 }
+        }
+        let m: u64 = if left < BATCH { left } else { BATCH }
+        if m == 0 { break }
+        // no state bits follow the last sequence of a block
+        let most: u64 = if left == m { m - 1 } else { m }
+        let t: u64 = 0
+        while t < m {
+            let r: u64 = states(input, mut t, most, mut st, mut run)
+            if r == BAD { fail .Corrupt }
+            if t < m { state_slow(input, t == most, mut st, mut run, t)?; t = t + 1 }
+        }
+        lits = lits + offsets(m, mut run, mut last)
+        if lits > lit_len { fail .Corrupt }
+        left = left - m
+        n = m
+    }
+    if st.pos != floor { fail .Corrupt }
+    cur
+}

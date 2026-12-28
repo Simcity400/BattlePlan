@@ -1,0 +1,23 @@
+namespace battleplan_cli
+
+priv layer BrokenPipe: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "stdout" } }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+/// `dev` itself needs the console of Windows, so these are the two functions through which it writes everything of its own.
+test "developer help fails when the output pipe has closed" {
+    provide { BrokenPipe } {
+        assert overview() == 1
+        assert agent.registry.find("dev features") is .Some(command) && write_dev(agent.request.help(command)) == 1
+    }
+}
+
+test "dev inspect routes --characters offline and --coverage to the recorder" {
+    assert !uses_offline_inspect(["a.battleplan"])
+    assert !uses_offline_inspect(["a.battleplan", "--coverage"])
+    assert uses_offline_inspect(["a.battleplan", "--characters", "Tito", "--hour", "1", "--branch", "1"])
+}

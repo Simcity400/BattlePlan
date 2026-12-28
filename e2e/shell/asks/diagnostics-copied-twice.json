@@ -1,0 +1,11 @@
+{
+ "about": "A second copy of the report does not hold the first",
+ "from": ["acceptance.rs copying_diagnostics_twice_does_not_embed_the_first_copy"],
+ "steps": [
+  {"play": [1, {"app": {"Go": {"Settings": "About"}}}, 2, {"press": "Copy Report"}, 2, {"press": "Copy Report"}, 2],
+   "so": [
+    "copied = parsed(it.copied)",
+    "copied.versions is not None and isinstance(copied.failures, list)",
+    "'app' not in copied and copied.copied is None"]}
+ ]
+}

@@ -1,0 +1,76 @@
+/// From what was read of task forces, registers and patrols to rows, and what vouches that a row is as it was (Rust: `tables` in `naval_mission_inputs.rs`).
+///
+/// The row is made only when its note differs. **Whatever a row gets, its note has to have too,** or a change in it is never told.
+namespace collector.naval.missions
+
+/// Everything that the row of a task force is made from, but for its officers. What no row shows is 0 here.
+@derive(Eq)
+struct ForceNote { row: engine.naval.NavalMissionInputsOperands, weather: [engine.memory.ModifierValue; 9], grid: Option<engine.naval.RaidingGrid> }
+fn Census.note_force(census: Census, force: Force, mut lists: collector.projection.Record) -> ForceNote {
+    let officers: [u64] = census.officers_of(force)
+    lists.number(officers.len())
+    for officer in officers { lists.number(officer) }
+    ForceNote { row: engine.naval.NavalMissionInputsOperands { stat_block: 0, location: 0, kind: 0, area: 0, expeditionary_owner: 0, ..force.row.clone() }, weather: census.weather_of(force.row.area), grid: force.grid.clone() }
+}
+/// The numbers of a place and of the weather stand in the order of `NavalMissionInputs`, which is that of `COUNTRY_KEYS` without the escort and what follows it.
+fn Census.force_row(census: Census, force: Force) -> record.tables.domains.naval.NavalMissionTaskForceRow {
+    let one: view engine.naval.NavalMissionInputsOperands = force.row
+    let here = one.local
+    let sky = census.weather_of(one.area)
+    let grid = force.grid.clone() ?? engine.naval.RaidingGrid {}
+    record.tables.domains.naval.NavalMissionTaskForceRow {
+        task_force: one.id, mission_owner: one.mission_owner, raiding_factor: one.raiding_factor, range_base: one.range_base, fuel: one.fuel[0], fuel_requested: one.fuel[1], underway: one.underway
+        replenishment: one.replenishment[0], replenishment_limit: one.replenishment[1], leader: one.leader, headquarters: census.officers_of(force).to_vec(), range_fleet: one.range_fleet, range_begin: one.range[0], range_end: one.range[1]
+        convoys: one.convoys
+        local_coordination: shown(here[0]), local_speed: shown(here[1]), local_detection: shown(here[2]), local_spotting: shown(here[3]), local_range: shown(here[4]), local_range_factor: shown(here[5]), local_raiding: shown(here[6])
+        local_night_spotting: shown(here[7]), local_visibility: shown(here[8])
+        weather_coordination: shown(sky[0]), weather_speed: shown(sky[1]), weather_detection: shown(sky[2]), weather_spotting: shown(sky[3]), weather_range: shown(sky[4]), weather_range_factor: shown(sky[5]), weather_raiding: shown(sky[6])
+        weather_night_spotting: shown(sky[7]), weather_visibility: shown(sky[8])
+        raiding_spotting: grid.spotting, raiding_region: grid.area, raiding_targets: grid.targets, raiding_target_country: grid.target.country, raiding_target_convoys: grid.target.convoys, raiding_transport_invasion: grid.target.invasion
+        raiding_convoy_variant: grid.design.variant, raiding_convoy_surface_detection: grid.design.surface_detection, raiding_convoy_sub_detection: grid.design.sub_detection, raiding_convoy_visibility: grid.design.visibility
+        raiding_convoy_maximum_speed: grid.design.maximum_speed, raiding_source_speed: grid.source_speed.base, raiding_source_terrain_class: grid.source_speed.terrain_class
+    }
+}
+
+fn Ledgers.note(ledgers: Ledgers, one: LedgerRow, mut lists: collector.projection.Record) {
+    let counted = one.presence ?? engine.naval.NavalMissionInputsPresence {}
+    lists.number(if one.presence.is_some() { 1 } else { 0 })
+    lists.numbers([counted.positive.to_i64(), counted.total.to_i64()])
+    for id in ledgers.registered(one) { lists.number(id) }
+}
+fn LedgerRow.key(one: LedgerRow) -> uint.U128 { uint.U128.from_u64(one.owner.to_u64() << 32 | one.area.to_u64()) }
+fn Ledgers.row_of(ledgers: Ledgers, one: LedgerRow) -> record.tables.domains.naval.NavalMissionLedgerRow {
+    let counted = one.presence ?? engine.naval.NavalMissionInputsPresence {}
+    record.tables.domains.naval.NavalMissionLedgerRow { owner: one.owner, area: one.area, task_forces: ledgers.registered(one).to_vec(), ring: one.presence.is_some(), positive: counted.positive, total: counted.total }
+}
+
+/// The same for a patrol. `knows_officers`: how many there are could be read, and those are in the lists.
+@derive(Copy, Eq)
+struct PatrolNote {
+    owner: Option<u32>
+    row: engine.naval.NavalPatrolInputsOperands
+    local: Option<engine.memory.ModifierValue>
+    weather: Option<engine.memory.ModifierValue>
+    leader: u64
+    knows_officers: bool
+    spotting: Option<engine.memory.ModifierValue>
+}
+fn Census.note_patrol(census: Census, one: Patrol, mut lists: collector.projection.Record) -> PatrolNote {
+    for officer in census.officers_on(one) { lists.number(officer) }
+    PatrolNote { owner: one.owner, row: one.row, local: one.local, weather: one.weather, leader: one.leader, knows_officers: one.officers.is_some(), spotting: one.spotting }
+}
+priv fn Census.officers_on(census: Census, patrol: Patrol) -> [u64] from { census } {
+    let part = patrol.officers ?? [0, 0]
+    census.officers[part[0]..part[0] + part[1]]
+}
+/// What was read and adds nothing is something else than what couldn't be read.
+priv fn shown_of(value: Option<engine.memory.ModifierValue>) -> Option<i64> { if value is .Some(read) { shown(read) } else { .None } }
+fn Census.patrol_row(census: Census, one: Patrol) -> record.tables.domains.naval.NavalPatrolMissionInputRow {
+    record.tables.domains.naval.NavalPatrolMissionInputRow {
+        task_force: one.id, target: one.row.target, target_live: one.row.target_live, progress: one.row.progress, chance: one.row.chance, surface_detection: one.row.surface_detection, carrier_detection: one.row.carrier_detection
+        local_detection_known: one.local.is_some(), local_detection: shown_of(one.local), weather_detection_known: one.weather.is_some(), weather_detection: shown_of(one.weather), leader: one.leader, headquarters_known: one.officers.is_some()
+        headquarters: census.officers_on(one).to_vec(), surface_visibility: one.row.surface_visibility, submarine_visibility: one.row.submarine_visibility, formation_class: one.row.formation_class, radar_cache: one.row.radar_cache
+        air_cache: one.row.air_cache, submarine_detection: one.row.submarine_detection, carrier_submarine_detection: one.row.carrier_submarine_detection, mission_owner: one.owner, targeted_spotting_known: one.spotting.is_some()
+        targeted_spotting: shown_of(one.spotting)
+    }
+}

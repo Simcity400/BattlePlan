@@ -1,0 +1,60 @@
+/// What the map's cards and the popups take from definitions by themselves, a line each in the form of `kinds.blood`: the readers that do not go through `campaign.content.Content`.
+namespace parity_names_and_gaps
+
+fn readers(layers: content.layers.Layers, lent: campaign.content.Lent, words: str, mut lines: Vec<str>) needs { content.Reading } fails { content.Failure, content.Refused } {
+    let .Ok(products) = lent.key_names else { fail failed("no names of keys") }
+    let .Ok(projects) = lent.projects else { fail failed("no special projects") }
+    let names: view content.script.key_names.KeyNames = products.names
+    let scripted = content.names.scripted_triggers.LazyScriptedTriggers.load(layers)?
+    defer scripted.close()
+    for key in ["should_activate_active_crypto_bonuses", "should_not_activate_active_crypto_bonuses"] {
+        match (try scripted.lookup(layers, names, key)) {
+            .Err(why) => lines.push("scripted|$key|!${why.why}")
+            .Ok(.Some(one)) => lines.push("scripted|$key|${match one.body { .Ok(body) => "${body.len()}", .Err(why) => "!$why" }}")
+            .Ok(.None) => {}
+        }
+    }
+    let blocks = content.politics.static_modifiers.read_blocks(layers, names, ["weather_rain_light", "weather_rain_heavy"])?
+    for at in 0..blocks.blocks.len() {
+        lines.push("static lines|$at|${match blocks.blocks[at] { .Ok(terms) => "${terms.listed().len()}", .Err(why) => "!${why.reason}" }}")
+    }
+    let operations = content.military.intelligence.read(layers, names)?
+    for token in move operations.operations.keys_cloned() {
+        lines.push("map operation|$token|${match (try operations.operation(token)) { .Ok(.Some(own)) => "${own.name} ${own.description}", .Ok(.None) => "-", .Err(why) => "!${why.why}" }}")
+        lines.push("map operation picture|$token|${operations.map_icon(token)? ?? "-"}")
+    }
+    for (name, project) in move projects.projects.entries_cloned() {
+        for at in 0..project.reward_order.len() {
+            let token = match project.reward_order[at] { .Inline(own) => own.token.clone(), .Reference(own) => own.key() }
+            lines.push("chosen reward|$name/$token|${reward_text(try projects.reward_named(name, token))}")
+            lines.push("waiting reward|$name/$token|${reward_text(try projects.reward_at(name, at.to_u32(), token))}")
+        }
+    }
+    let marks = content.politics.occupation_modifiers.read(layers, names)?
+    for token in move marks.definitions.keys_cloned() { lines.push("occupation modifier|$token|${match (try marks.find(token)) { .Ok(.Some(own)) => "${own.tooltip} ${own.state_modifier.len()}", .Ok(.None) => "-", .Err(why) => "!${why.why}" }}") }
+    for rule in content.map.adjacency_rules.read(layers, names)? {
+        let says = match rule.disabled_reason { .Ok(key) => std.text.from_utf8_lossy(key), .Err(why) => why.clone() }
+        lines.push("strait|${rule.name}|${if rule.unproven is .Some(why) { "!$why" } else { "$says ${rule.is_friend.len()} ${rule.is_enemy.len()}" }}")
+    }
+    let medals = content.military.unit_medals.Medals.load(layers, names, { _ => .Some(true) })?
+    medals.vouch(layers)
+    for at in 0..medals.definitions.len() {
+        let token = std.text.from_utf8_lossy(medals.definitions[at].name)
+        lines.push("medal|$token|${match (try medals.get(at.to_i32() + 1, medals.definitions[at].name)) { .Ok(own) => std.text.join(["${one.name} ${one.value}" for one in own.unit.values], " "), .Err(why) => "!${why.why}" }}")
+    }
+    let groups = content.names.equipment.groups.Groups.load(layers)?
+    for word in words.lines() {
+        if word.is_empty() { continue }
+        match (try groups.called(std.bytes.of_str(word))) { .Ok(.Some(key)) => lines.push("equipment group|$word|${std.text.from_utf8_lossy(key)}"), .Ok(.None) => (), .Err(why) => lines.push("equipment group|$word|!${why.why}") }
+    }
+}
+/// The same with one kind of failure.
+fn told_by_readers(layers: content.layers.Layers, lent: campaign.content.Lent, words: str, mut lines: Vec<str>) needs { content.Reading } fails { content.Failure } {
+    readers(layers, lent, words, mut lines) catch {
+        content.Failure { why, .. } => fail failed(why)
+        content.Refused { why } => fail failed(why)
+    }
+}
+priv fn reward_text(told: Result<view content.military.special_projects.PrototypeReward, content.Refused>) -> str {
+    match told { .Ok(own) => "${own.name ?? "-"} ${std.text.join([(option.name.clone() ?? option.token.clone()) for option in own.options], " ")}", .Err(why) => "!${why.why}" }
+}

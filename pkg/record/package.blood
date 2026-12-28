@@ -1,0 +1,9 @@
+/// What a recording holds: rows and their bytes, and the file they are kept in.
+Package {
+    name: "record"
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Clock, .Env]
+    // `Unpacker` stands on the zstd library, and `drives` hands its own functions to the threads that wait for a drive.
+    ffi: Ffi { symbols: ["record_drives_*"] }
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "lz4", source: .Blood }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -1,0 +1,183 @@
+/// The menu of a widget's time: with the page, the whole campaign, one moment, or a stretch of it with its calendar.
+namespace app.menus.widgets
+
+priv struct TimeWay { kind: settings.pages.TimeKind, label: str, tip: str }
+priv const TIME_WAYS: [TimeWay; 4] = [
+    TimeWay { kind: .Follow, label: "Live", tip: "Follow the Playback Clock" }
+    TimeWay { kind: .Campaign, label: "Whole Campaign", tip: "Show the whole campaign as it stood at the end" }
+    TimeWay { kind: .Pin, label: "Pin To A Date", tip: "Hold one moment while playback moves on" }
+    TimeWay { kind: .Range, label: "Date Range", tip: "Show a fixed stretch of the campaign" }
+]
+
+fn range_key(root: draw.marks.Key) -> draw.marks.Key { root.child("time range") }
+priv fn end_key(root: draw.marks.Key, edge: app.menus.Edge) -> draw.marks.Key { range_key(root).child(if edge is .From { "from" } else { "to" }) }
+/// The hours of the campaign that a widget reads; nothing while it is not loaded.
+fn bounds_of(state: settings.app.App, reads: settings.pages.Reads) -> Option<app.menus.Bounds> { if state.read_by(reads) is .Some(read) { .Some(app.menus.Bounds.of_branch(read.0)) } else { .None } }
+/// The hour that the page shows of it, or that of the picture in the export dialog.
+fn hour_now(state: settings.app.App, reads: settings.pages.Reads, pictured: Option<i32>) -> Option<i32> {
+    if pictured is .Some(_) { return pictured }
+    if state.read_by(reads) is .Some(read) { read.1 } else { .None }
+}
+
+fn WidgetMenus.time(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let time = of.placement.time
+    let bounds = bounds_of(given.app, of.placement.reads)
+    let has_campaign = bounds is .Some(_)
+    let window = given.kinds.live_window(of.placement.view, of.placement.options)
+    let times = entry.times_for(of.placement.options)
+    if window is .None { m.caption(popover_name(.Time)) }
+    let (first, chosen): (Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None)
+    m.walk({ mut m =>
+        if window is .Some(current) {
+            m.caption(LIVE)
+            for own in given.kinds.labelled(of.placement.view, views.shared.WINDOW) {
+                let is_chosen = time is .Follow && own.0 == current
+                let row = m.item(of.key.child(("window", own.0.clone())), app.menus.Item { label: own.1.clone(), is_chosen: .Some(is_chosen), keeps_room: false })
+                if first is .None { first = .Some(row) }
+                if is_chosen { chosen = .Some(row) }
+                w.on(row, .Window(own.0.clone()))
+            }
+            m.caption(FIXED)
+        }
+        for at in 0..TIME_WAYS.len() {
+            let kind = TIME_WAYS[at].kind
+            if !times.contains(kind) || window is .Some(_) && kind is .Follow { continue }
+            let is_off = !has_campaign && kind is .Pin | .Range
+            let is_chosen = time.kind() == kind
+            let label: str = if window is .Some(_) && kind is .Pin { UP_TO_A_DATE } else { TIME_WAYS[at].label.clone() }
+            let row = m.item(of.key.child(("time", at)), app.menus.Item { label, is_chosen: .Some(is_chosen), is_off, keeps_room: false })
+            if is_off { continue }
+            m.tip(row, app.menus.Tip { text: TIME_WAYS[at].tip.clone() })
+            if first is .None { first = .Some(row) }
+            if is_chosen { chosen = .Some(row) }
+            w.on(row, .Kind(kind))
+        }
+    })
+    if chosen is .None { chosen = first }
+    if chosen is .Some(row) { m.wants_keys(row) }
+    if w.refused is .Some(why) { m.status(of.key.child("time refused"), ui.controls.Status { tone: .Error, title: CANT_PIN_NOW.clone(), reason: .Some(why.clone()) }, false) }
+    match time {
+        .Pin(hour) => w.pinned(mut m, of, bounds, hour, hour_now(given.app, of.placement.reads, of.hour) is .Some(_))
+        .Range(hours) => if times.contains(settings.pages.TimeKind.Range) { if bounds is .Some(own) { w.stretch(mut m, of, own, hours) } }
+        _ => {}
+    }
+}
+/// The moment that is held, and the button that takes the present one. `has_now`: there is one.
+priv fn WidgetMenus.pinned(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, bounds: Option<app.menus.Bounds>, hour: i32, has_now: bool) needs { draw.text.Measure } {
+    let (text, availability): (str, draw.controls.Availability) = (PINNED_OUTSIDE.clone(), draw.controls.Availability.Held(LOAD_TO_PIN.clone()))
+    if bounds is .Some(own) {
+        availability = draw.controls.Availability.held_if(!has_now, "")
+        if own.holds(hour) {
+            text = "Pinned to ${value.date.format_date_time(hour)}"
+            if own.gap_at(hour) is .Some(_) { text.push(" · ${value.missing.RECORDING_GAP}") }
+        }
+    }
+    m.separator()
+    padded(mut m) { mut m =>
+        m.wrapped(text, .Label, m.kit.c.overlay_ink)
+        m.boxed(ui.flex.row(0.0), { mut m => w.on(m.button(of.key.child("pin to now"), app.menus.Button { label: PIN_TO_NOW, availability: availability.clone() }), .PinNow) })
+    }
+}
+/// Both ends of a stretch, each of which opens the calendar, and the hours in it that nobody recorded.
+priv fn WidgetMenus.stretch(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, bounds: app.menus.Bounds, hours: settings.pages.Hours) needs { draw.text.Measure } {
+    let (gap, is_open) = (m.kit.space(.Md), w.has_dates)
+    padded(mut m) { mut m =>
+        m.boxed(ui.flex.row(gap)) { mut m =>
+            for is_from in [true, false] {
+                let (edge, name, hour): (app.menus.Edge, str, i32) = if is_from { (.From, app.menus.FROM.clone(), hours.from) } else { (.To, app.menus.TO.clone(), hours.to) }
+                m.boxed(app.menus.grow(ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+                    m.text(name, .Label, m.kit.c.overlay_quiet_ink)
+                    w.on(m.date(end_key(of.key, edge), name, value.date.format_day(hour), .None, is_open), .End(edge))
+                }
+            }
+        }
+    }
+    let gaps = [value.date.format_date_range(own.first, own.last) for own in bounds.gaps_in(hours.from, hours.to)]
+    if gaps.is_empty() { return }
+    let note = gap_note(gaps, m.kit.c.recording_details_names_count.to_u64())
+    if note.reason is .Some(_) { m.status(range_key(of.key).child("gaps"), note, false) }
+    else { padded(mut m, { mut m => m.note(note.title) }) }
+}
+
+priv fn gap_note(gaps: Vec<str>, most: u64) -> ui.controls.Status {
+    if gaps.len() > most {
+        return ui.controls.Status { tone: .Quiet, title: value.missing.RECORDING_GAP.clone(), quantity: .Some("${gaps.len()}"), reason: .Some(std.text.join(gaps, ", ")) }
+    }
+    let dates = std.text.join(app.bars.shown_names(gaps, most), ", ")
+    ui.controls.Status { tone: .Quiet, title: "${value.missing.RECORDING_GAP} · $dates" }
+}
+
+// What was done.
+
+fn WidgetMenus.refuse(mut w: WidgetMenus, why: Option<str>) {
+    if w.refused == why { return }
+    w.refused = why.clone()
+    w.revision += 1
+}
+/// The stretch up to the page that a chart follows, by its name. The one that counts already closes the menu.
+fn WidgetMenus.choose_window(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, window: str, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    w.refuse(.None)
+    let is_same = given.kinds.live_window(of.placement.view, of.placement.options) == .Some(window.clone())
+    let is_live = of.placement.time is .Follow
+    if !is_same { deeds.push(.Change(set_option(views.shared.WINDOW, .Choice(window.clone())))) }
+    if !is_live { deeds.push(.Change(.Time(.Follow))) }
+    if is_same && is_live { w.end(mut s, surface, of, mut deeds) }
+}
+fn WidgetMenus.choose_kind(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, kind: settings.pages.TimeKind, of: Of, given: Given, mut deeds: Vec<Deed>) {
+    w.refuse(.None)
+    let time = of.placement.time
+    match kind {
+        .Follow => if time is .Follow { w.end(mut s, surface, of, mut deeds) } else { deeds.push(.Change(.Time(.Follow))) }
+        .Campaign => if time is .Campaign { w.end(mut s, surface, of, mut deeds) } else { deeds.push(.Change(.Time(.Campaign))) }
+        .Pin => {
+            let .Some(bounds) = bounds_of(given.app, of.placement.reads) else { return }
+            // The end of a stretch is the moment that somebody looked at.
+            if time is .Range(hours) {
+                let end = try bounds.checked(hours.to)
+                if end is .Ok(hour) { return deeds.push(.Change(.Time(.Pin(hour)))) }
+            }
+            w.pin(bounds, hour_now(given.app, of.placement.reads, of.hour), mut deeds)
+        }
+        .Range => {
+            let .Some(bounds) = bounds_of(given.app, of.placement.reads) else { return }
+            let next: settings.pages.TimeMode = .Range(carried_range(time, bounds.first_recorded() ?? bounds.first, bounds.last_recorded() ?? bounds.last))
+            if time != next { deeds.push(.Change(.Time(next))) }
+        }
+    }
+}
+/// Holds this moment, or says why it can't be held.
+priv fn WidgetMenus.pin(mut w: WidgetMenus, bounds: app.menus.Bounds, now: Option<i32>, mut deeds: Vec<Deed>) {
+    let .Some(wanted) = now else { return }
+    let valid = try bounds.checked(wanted)
+    if valid is .Err(why) { w.refuse(.Some(why.reason())) }
+    if valid is .Ok(hour) {
+        w.refuse(.None)
+        deeds.push(.Change(.Time(.Pin(hour))))
+    }
+}
+fn WidgetMenus.pin_now(mut w: WidgetMenus, of: Of, given: Given, mut deeds: Vec<Deed>) { if bounds_of(given.app, of.placement.reads) is .Some(bounds) { w.pin(bounds, hour_now(given.app, of.placement.reads, of.hour), mut deeds) } }
+
+// The calendar of a stretch.
+
+fn WidgetMenus.open_dates(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, button: draw.marks.Key, edge: app.menus.Edge, of: Of, given: Given) {
+    let .Range(hours) = of.placement.time else { return }
+    let .Some(bounds) = bounds_of(given.app, of.placement.reads) else { return }
+    w.date_end = edge
+    s.open_calendar(range_key(of.key), button, .Some(surface), .Range { from: hours.from, to: hours.to, next: edge }, bounds)
+}
+fn WidgetMenus.show_calendar(w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, of: Of, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = range_key(of.key)
+    if !s.is_open(key) { return }
+    if !(of.placement.time is .Range(_)) { return s.close(key) }
+    let .Some(bounds) = bounds_of(given.app, of.placement.reads) else { return s.close(key) }
+    let .Some(anchor) = s.place_of(surface, end_key(of.key, w.date_end)) else { return s.close(key) }
+    s.calendar(key, anchor, bounds, hour_now(given.app, of.placement.reads, of.hour), APPLY)
+}
+fn hear_calendar(mut s: app.menus.Surfaces, of: Of, mut deeds: Vec<Deed>) {
+    for one in s.heard(range_key(of.key)) {
+        let .Dated { dates, .. } = one else { continue }
+        let .Range { from, to, .. } = dates else { continue }
+        let next: settings.pages.TimeMode = .Range(settings.pages.Hours { from, to })
+        if of.placement.time != next { deeds.push(.Change(.Time(next))) }
+    }
+}

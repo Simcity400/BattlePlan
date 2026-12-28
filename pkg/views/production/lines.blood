@@ -1,0 +1,102 @@
+/// Production Lines: what each line of a country's factories makes, with how many factories, how well and how much.
+namespace views.production
+
+const LINES_CHOOSE: str = "Choose a country to see its production lines."
+/// The option that draws the efficiency as a bar.
+const EFFICIENCY_BAR: str = "efficiencyBar"
+priv const NO_LINE_READING: str = "The recording holds no reading for this production line at this hour."
+
+/// The rows of question `ask_at` that belong to the chosen country, for a list of its things: none is a list without any. Fails while no country
+/// is chosen, and when its tag stands for two.
+fn listed_rows(options: views.shared.Options, on: views.shared.Ground, ask_at: u64, work: views.shared.Work) -> Vec<u32> fails { views.shared.Fault } {
+    let answer = work.answer(ask_at)?
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let slots = on.world.slots(tag)
+    let (rows, met): (Vec<u32>, Vec<u32>) = ([], [])
+    for row in 0..answer.keys.len() {
+        let .Some(slot) = work.given(ask_at).dataset.country_of(answer, row) else { continue }
+        if !slots.contains(slot) { continue }
+        rows.push(row.to_u32())
+        if !met.contains(slot) { met.push(slot) }
+    }
+    if met.len() > 1 { fail views.shared.shared_tag() }
+    rows
+}
+/// A name with its picture, out of the names of rows.
+fn pictured(names: facts.kit.Names, text: u64, art: u64, place: u64, absent: str) -> widget.table.Who { widget.table.Who { name: views.shared.text_at(names, text, place, absent), art: names.arts[art][place].clone() } }
+
+/// Asks the lines of the country, as question 0.
+fn ask_lines(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { let _ = asks.rows_of_country(.ProductionLines, options, on) }
+fn production_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = listed_rows(options, on, 0, work)?
+    let columns = work.columns(0)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let first = table.names("item", "Equipment")
+    table.pin(first)
+    table.columns[first.at].width = .Cut
+    let (active, requested) = (columns.column("active").label.clone(), columns.column("requested").label.clone())
+    let factories = table.figures_as("active", "$active / $requested", .Integer, .OutOf)
+    table.columns[factories.at].short = .Some(active)
+    let efficiency = table.figures_as("efficiency", columns.column("efficiency").label, .WholePercent, if options.toggle(EFFICIENCY_BAR) { .Track } else { .Figure })
+    table.columns[efficiency.at].priority = 1
+    let output = table.figures("output", "Output/Week", .Decimal1)
+    table.columns[output.at].unit = .Some("Units")
+    table.columns[output.at].short = .Some("Output")
+    table.columns[output.at].priority = 3
+    let produced = table.figures("produced", columns.column("produced").label, .Integer)
+    table.columns[produced.at].unit = .Some("Units")
+    table.columns[produced.at].priority = 2
+    let cost = table.figures("cost", columns.column("cost").label, .Amount)
+    table.columns[cost.at].unit = .Some("IC")
+    table.columns[cost.at].visibility = .Expanded
+    let company = table.names("mio", columns.column("mio").label)
+    table.columns[company.at].visibility = .Expanded
+    let priority = table.figures("priority", columns.column("priority").label, .Integer)
+    table.columns[priority.at].visibility = .Expanded
+    for column in [output, produced, cost] { table.columns[column.at].has_bars = true }
+    for column in [factories, efficiency, output, produced, cost, priority] { table.fill(column, missing_figure(NO_LINE_READING)) }
+    table.sort(factories, .Descending)
+    table.spec.media = .Some(.Standard)
+    table.spec.noun = .Some(("Line", "Lines"))
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let line = widget.table.Line.new(keys[place])
+        let design = pictured(names, columns.text("name"), columns.art("art"), place, NO_LINE_READING)
+        design.sub = .Some(views.shared.text_at(names, columns.text("equipment"), place, NO_LINE_READING))
+        line.put(first, design)
+        let have = views.shared.figure_at(answer, columns.figure("active"), row, NO_LINE_READING)
+        let want = views.shared.figure_at(answer, columns.figure("requested"), row, NO_LINE_READING)
+        let most = widget.table.TipLine.amount(columns.column("max").label, views.shared.figure_at(answer, columns.figure("max"), row, NO_LINE_READING), .Integer)
+        let of: Option<value.Value<value.number.Fixed>> = if is_short(have, want) { .Some(want) } else { .None }
+        line.put(factories, widget.table.Figure { amount: have, of, tips: [most] })
+        let percent = views.shared.figure_at(answer, columns.figure("efficiency"), row, NO_LINE_READING)
+        let bar = filled_part(percent, NO_LINE_READING)
+        line.put(efficiency, widget.table.Figure { amount: percent, bar: .Some(bar) })
+        line.amount(output, views.shared.figure_at(answer, columns.figure("output"), row, NO_LINE_READING))
+        line.amount(produced, views.shared.figure_at(answer, columns.figure("produced"), row, NO_LINE_READING))
+        line.amount(cost, views.shared.figure_at(answer, columns.figure("cost"), row, NO_LINE_READING))
+        line.put(company, pictured(names, columns.text("mio"), columns.art("mio-art"), place, NO_LINE_READING))
+        line.amount(priority, views.shared.figure_at(answer, columns.figure("priority"), row, NO_LINE_READING))
+        table.push(move line)
+    }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Production Lines" }) }
+    table.spec.total = .Some(views.shared.column_total(answer, columns.figure("active"), .Integer, "Factories On Lines"))
+    views.shared.built(move table)?
+}
+/// Whether a line has fewer factories than it asks for, or nobody knows.
+fn is_short(have: value.Value<value.number.Fixed>, want: value.Value<value.number.Fixed>) -> bool {
+    let .Some(there) = have.figure() else { return true }
+    let .Some(asked) = want.figure() else { return true }
+    there < asked
+}
+/// How full the bar behind a percentage is, from 0 to 1.
+fn filled_part(percent: value.Value<value.number.Fixed>, absent: str) -> value.Value<value.number.Fixed> {
+    let .Some(points) = percent.figure() else { return value.not_applicable(value.Reason.of(absent)) }
+    let share: Option<value.number.Fixed> = (try value.number.Fixed.from_wide(points.units(), points.scale().saturating_add(2))).ok()
+    let .Some(own) = share else { return value.not_applicable(value.Reason.of(absent)) }
+    let whole = value.number.Fixed.integer(1)
+    .Known(if own.is_negative() { value.number.Fixed.ZERO } else if own > whole { whole } else { own })
+}

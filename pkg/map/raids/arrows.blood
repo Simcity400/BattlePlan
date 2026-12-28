@@ -1,0 +1,222 @@
+/// The arrows of the viewing country's raids and the planes and ships on their way along them (crates/viewer-raids/src/map/raid_arrows.rs).
+///
+/// Which raids there are, where they start and which provinces their ways lead through says `RaidMemory`. Here they become points, in the few
+/// microseconds that a picture has for them.
+namespace map.raids
+
+/// Why an arrow is not drawn.
+struct NoArrow { why: str }
+
+/// The arrows of raids that are not over, in the country's own order.
+fn RaidIcons.put_arrows(mut out: RaidIcons, given: map.layers.run.LayerGiven, raids: Raids, memory: RaidMemory, run: RunRaids, fault: RaidFault, hour: i32, mut around: Stretch) needs { sys.maths.C } {
+    let own: Vec<u32> = []
+    for at in 0..out.seen.len() {
+        if !out.seen[at].is_ours || out.seen[at].look.phase == ENDED { continue }
+        own.push(at.to_u32())
+        out.begun += 1
+        if out.seen[at].look.phase == LAUNCHED { out.launched += 1 }
+    }
+    if own.is_empty() { return }
+    own.sort_by { a, b => out.seen[a.to_u64()].look.ordinal.cmp(out.seen[b.to_u64()].look.ordinal).then(a.cmp(b)) }
+    let read = try given.world.arrows()
+    let .Ok(arrows) = read else {
+        // They are still being read, or cannot be.
+        if read is .Err(refusal) { out.no_arrows = refusal.why.clone() }
+        return
+    }
+    let .Ok(defines) = arrows.raids else {
+        if arrows.raids is .Err(why) { out.no_arrows = "the raid arrow defines cannot be read: $why" }
+        return
+    }
+    if fault.arrows != 0 {
+        out.no_arrows = memory.words[fault.arrows.to_u64()].clone()
+        return
+    }
+    let has_begun = false
+    for at in own {
+        let seen = out.seen[at.to_u64()]
+        let made = try out.arrow_of(given, raids, memory, seen.look, arrows, defines)
+        match made {
+            .Err(refusal) => note(mut out.arrow_reasons, refusal.why)
+            .Ok(.None) => ()
+            .Ok(.Some(ribbon)) => {
+                out.counts.arrows += 1
+                if seen.look.phase != LAUNCHED { continue }
+                let moving = run.raids[seen.place.to_u64()].moving(hour, mut around) ?? RaidMove {}
+                let flown = try out.flight_of(given, raids, memory, seen, moving, ribbon, defines, mut has_begun)
+                if flown is .Err(refusal) {
+                    out.counts.units_missing += 1
+                    out.no_unit = refusal.why.clone()
+                }
+            }
+        }
+    }
+}
+
+/// Lays out the arrow of a raid and answers its place among the ribbons. None for one that the game does not draw.
+priv fn RaidIcons.arrow_of(mut out: RaidIcons, given: map.layers.run.LayerGiven, raids: Raids, memory: RaidMemory, look: RaidLook, arrows: map.view.Arrows, defines: content.raids.RaidGraphicsDefines) -> Option<u32> fails { NoArrow } {
+    if look.kind == NOWHERE {
+        if look.uncertain == NOWHERE { fail NoArrow { why: memory.words[look.kind_why.to_u64()].clone() } }
+        fail NoArrow { why: "raid type ${raids.catalog.uncertain[look.uncertain.to_u64()].name} is refused by the content port" }
+    }
+    match look.category {
+        .Yes => ()
+        .No => {
+            out.counts.filtered += 1
+            return .None
+        }
+        .Unknown => {
+            for why in memory.words[look.category_why.to_u64()].split("\n") { note(mut out.arrow_reasons, "the raid filter is undecided: $why") }
+            return .None
+        }
+    }
+    let kind: view content.raids.RaidType = raids.catalog.types[look.kind.to_u64()]
+    let .Some(arrow) = arrows.types.find(kind.arrow.arrow_type()) else { fail NoArrow { why: "${map.view.ribbons.FILE} declares no arrowType ${kind.arrow.arrow_type()}" } }
+    if look.arrow_why != 0 { fail NoArrow { why: memory.words[look.arrow_why.to_u64()].clone() } }
+    let color = if look.phase == LAUNCHED { defines.active_color } else if look.is_ready { defines.ready_color } else { defines.preparing_color }
+    let shape: view map.view.ribbons.ArrowType = arrows.types.rows[arrow.to_u64()]
+    let first = out.ribbons.points.len()
+    match kind.arrow {
+        .Naval => out.put_way(given, memory, look.way, defines.naval, shape)?
+        .Land => out.put_way(given, memory, look.way, defines.land, shape)?
+        _ => out.put_line(given, memory, look, kind.arrow, defines)?
+    }
+    let way = out.ribbons.points.view_of()[first..]
+    let lift: map.view.ribbons.Lift = .Ground
+    if map.view.ribbons.Ends.of(way, given.world.basis().heights()) is .Some(ends) { if kind.arrow == .Air { lift = .Air(ends) } else if kind.arrow == .Ballistic { lift = .Ballistic(ends) } }
+    let white: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let ribbon = map.view.ribbons.Ribbon { lift, second: white, outer: white, cut: if shape.culling != 0 { 1.0f32 } else { 0.0f32 }, ..map.view.ribbons.Ribbon.plain(arrow, .Raid, shape.size_of(way.len()), color) }
+    let place = out.ribbons.add(arrows.types, first, ribbon)
+    if place is .None { out.counts.empty_arrows += 1 }
+    place
+}
+
+/// The points of a flight: straight from the source to the target.
+priv fn RaidIcons.put_line(mut out: RaidIcons, given: map.layers.run.LayerGiven, memory: RaidMemory, look: RaidLook, kind: content.raids.RaidArrowKind, defines: content.raids.RaidGraphicsDefines) fails { NoArrow } {
+    let basis = given.world.basis()
+    let .Some(begin) = basis.stacks.at(look.start, map.base.STANDSTILL) else { fail NoArrow { why: "source province ${look.start} has no unit-stack anchor" } }
+    if look.anchor == NOWHERE { fail NoArrow { why: if look.anchor_why != 0 { memory.words[look.anchor_why.to_u64()].clone() } else { "a raid target without a world position" } } }
+    let .Some(end) = basis.stacks.at(look.anchor, map.base.STANDSTILL) else { fail NoArrow { why: "target province ${look.anchor} has no unit-stack anchor" } }
+    let pieces: Option<(f32, i32)> = match kind {
+        .Ballistic => .Some((defines.ballistic_max_segment_length, defines.ballistic_max_segments))
+        .Air => .Some((defines.air_max_segment_length, defines.air_max_segments))
+        _ => .None
+    }
+    map.view.ribbons.straight_way(begin, end, basis.heights().width.to_f32(), pieces, mut out.ribbons.points)
+}
+
+/// The points of a way over land or sea, from province to province. A place that no way leads to gives none.
+priv fn RaidIcons.put_way(mut out: RaidIcons, given: map.layers.run.LayerGiven, memory: RaidMemory, place: u32, spline: content.raids.PathArrowDefines, shape: map.view.ribbons.ArrowType) fails { NoArrow } {
+    let way: view RaidWay = memory.ways.rows[place.to_u64()]
+    if way.why is .Some(why) { fail NoArrow { why: why.clone() } }
+    if way.route.is_empty() { return }
+    let basis = given.world.basis()
+    let read = try basis.movement()
+    let .Ok(movement) = read else { fail NoArrow { why: "the content movement map (native neighbour order and crossings) could not be derived" } }
+    out.points.clear()
+    let width = basis.heights().width.to_f32()
+    way_points<NoArrow>(way.route, width, spline.use_midpoints, { at => stop_at(basis, way, at)? }, { first, last => movement.map.route_crossing(first, last) }, mut out.points)?
+    spline_points(mut out.points, spline, shape.width[0].max(shape.width[1]) * spline.sharp_turn_smoothness, mut out.ribbons.points)
+}
+
+/// Where an arrow passes a province: at its port on land, else where units stand.
+priv fn stop_at(basis: map.world.Basis, way: RaidWay, at: u64) -> [f32; 3] fails { NoArrow } {
+    let kind = if way.is_land[at] { map.base.SHIP_IN_PORT } else { map.base.STANDSTILL }
+    let .Some(place) = basis.stacks.at(way.route[at], kind) else { fail NoArrow { why: "province ${way.route[at]} has no unit-stack anchor $kind" } }
+    place
+}
+
+/// How far the arrow reaches beyond its first and its last province, as a share of the way to the next one.
+priv const HANDLE: f32 = 0.25f32
+
+/// The places that an arrow over land or sea goes through: the provinces, and between two of them where their border is crossed. `anchor` answers
+/// for a place in `route`. The first and the last point only bend it.
+fn way_points<E>(route: [u32], width: f32, midpoints: bool, anchor: (u64) -> [f32; 3] fails E, crossing: (u32, u32) -> Option<Option<[i32; 2]>>, mut points: Vec<[f32; 3]>) fails E {
+    let current: u64 = 0
+    for index in 1..std.num.max(route.len(), 1) {
+        // Provinces that do not touch are left out, but for the count.
+        let .Some(midpoint) = crossing(route[current], route[index]) else { continue }
+        let (a, b) = (anchor(current)?, anchor(index)?)
+        a[1] = 0.0f32
+        b = [map.view.ribbons.beside(b[0], a[0], width), 0.0f32, b[2]]
+        if index == 1 { add_point(mut points, [(a[0] - b[0]) * HANDLE + a[0], 0.0f32, (a[2] - b[2]) * HANDLE + a[2]], width) }
+        add_point(mut points, a, width)
+        if midpoints && midpoint is .Some(at) { add_point(mut points, [at[0].to_f32(), 0.0f32, at[1].to_f32()], width) }
+        if index + 1 == route.len() {
+            add_point(mut points, b, width)
+            add_point(mut points, [(b[0] - a[0]) * HANDLE + b[0], 0.0f32, (b[2] - a[2]) * HANDLE + b[2]], width)
+        }
+        current = index
+    }
+}
+/// Every point lies on the copy of the map that is nearest to the one before.
+priv fn add_point(mut points: Vec<[f32; 3]>, point: [f32; 3], width: f32) {
+    let own = point
+    if !points.is_empty() { own[0] = map.view.ribbons.beside(point[0], points[points.len() - 1][0], width) }
+    points.push(own)
+}
+
+/// Bends the way through its points and hands on what lies between the two outermost.
+fn spline_points(mut points: Vec<[f32; 3]>, spline: content.raids.PathArrowDefines, amount: f32, mut out: Vec<[i64; 2]>) {
+    if 0.0f32 < amount { map.view.ribbons.smooth_sharp_turns(mut points, amount) }
+    if points.is_empty() { return }
+    out.push(map.view.ribbons.from_place(points[0]))
+    let count = points.len()
+    if spline.subdivisions > 0 && count >= 4 {
+        for index in 1..count - 2 {
+            let (p0, p1, p2, p3) = (points[index - 1], points[index], points[index + 1], points[index + 2])
+            for step in 0..spline.subdivisions {
+                let s = step.to_f32() / spline.subdivisions.to_f32()
+                let s2 = s * s
+                let s3 = s2 * s
+                let w2 = (s2 * 4.0f32 - s3 * 3.0f32) + s
+                let w1 = (s3 * 3.0f32 - s2 * 5.0f32) + 2.0f32
+                let w0 = ((s2 + s2) - s3) - s
+                let w3 = s3 - s2
+                out.push(map.view.ribbons.from_place([(p0[0] * w0 + p1[0] * w1 + p2[0] * w2 + p3[0] * w3) * 0.5f32, 0.0f32, (p0[2] * w0 + p1[2] * w1 + p2[2] * w2 + p3[2] * w3) * 0.5f32]))
+            }
+        }
+    }
+    out.push(map.view.ribbons.from_place(points[count - 1]))
+}
+
+priv const NO_MODEL: str = "raid unit has no entity: the type names no model and the raid has no wing"
+
+/// The unit of a raid that is under way. `has_begun` says whether this hour's designs were asked for before.
+priv fn RaidIcons.flight_of(mut out: RaidIcons, given: map.layers.run.LayerGiven, raids: Raids, memory: RaidMemory, seen: SeenRaid, moving: RaidMove, ribbon: u32, defines: content.raids.RaidGraphicsDefines, mut has_begun: bool) fails { NoArrow } {
+    if moving.why != 0 { fail NoArrow { why: memory.words[moving.why.to_u64()].clone() } }
+    let kind: view content.raids.RaidType = raids.catalog.types[seen.look.kind.to_u64()]
+    let own = out.ribbons.rows[ribbon.to_u64()]
+    let way = out.ribbons.points.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()]
+    let .Some(flight) = map.view.ribbons.Flight.of(way, kind.arrow, given.world.basis().heights(), moving.travelled, moving.distance, moving.speed, kind.unit_model.start_offset_raw) else { fail NoArrow { why: "a raid arrow with fewer than two controls" } }
+    let .Some(entity) = out.entity_of(given, memory, moving, mut has_begun)? else { fail NoArrow { why: NO_MODEL } }
+    out.flights.push(RaidFlight { ribbon, flight, entity, kind: seen.look.kind, scale: kind.unit_model.scale_raw.to_f32() / 100000.0f32 * defines.unit_base_scale, seed: (seen.key >> 32).to_u32() })
+}
+
+/// What flies: the model of the design that stands for the kind of raid, else the first of its names that the files declare, else the wing's own
+/// planes.
+priv fn RaidIcons.entity_of(mut out: RaidIcons, given: map.layers.run.LayerGiven, memory: RaidMemory, moving: RaidMove, mut has_begun: bool) -> Option<map.units.EntityId> fails { NoArrow } {
+    let figures = given.world.figures() catch { map.hour.Withheld { why } => fail NoArrow { why } }
+    if moving.designer != 0 {
+        let designed = out.plane_of(given, figures, moving.designer, moving.owner, mut has_begun)?
+        if designed is .Some(_) { return designed }
+    } else if moving.names != 0 {
+        for name in memory.words[moving.names.to_u64()].split("\n") { if figures.entity(name) is .Some(entity) { return .Some(entity) } }
+    }
+    if moving.wing == 0 { return .None }
+    if moving.plane_why != 0 { fail NoArrow { why: memory.words[moving.plane_why.to_u64()].clone() } }
+    if moving.plane == 0 { fail NoArrow { why: "the raid's wing ${moving.wing} holds no equipment" } }
+    out.plane_of(given, figures, moving.plane, moving.owner, mut has_begun)?
+}
+priv fn RaidIcons.plane_of(mut out: RaidIcons, given: map.layers.run.LayerGiven, figures: map.units.Figures, design: u64, owner: u32, mut has_begun: bool) -> Option<map.units.EntityId> fails { NoArrow } {
+    let viewer = given.viewer() catch { map.hour.Withheld { why } => fail NoArrow { why } }
+    let tables = map.units.ChoiceTables.of(given.hour, viewer, given.world) catch { map.hour.Withheld { why } => fail NoArrow { why } }
+    if !has_begun {
+        out.choices.begin(tables, figures) catch { map.hour.Withheld { why } => fail NoArrow { why } }
+        has_begun = true
+    }
+    match out.choices.plane(tables, figures, design, owner, { _, items => given.holds(items) }) {
+        .Ok(entity) => entity
+        .Err(reason) => fail NoArrow { why: out.choices.reason(reason).to_owned() }
+    }
+}

@@ -1,0 +1,17 @@
+{
+ "about": "A widget outside the window asks for nothing and draws nothing until it is scrolled into it",
+ "from": ["acceptance.rs a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "stacked"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true, "so": ["top_of_grid = it.dashboard.widgets[0].shown[1]"]},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3, {"snapshot": "top"}, {"wheel": [700, "$(top_of_grid + 4)", -100000]}, 3, "settle", 3, {"app": {"Playback": "Toggle"}}, 30], "points": true,
+   "so": [
+    "seen = [drawn.source for drawn in top.dashboard.widgets if drawn.hidden is False]",
+    "alone = [drawn for drawn in top.dashboard.widgets if drawn.hidden is True and drawn.source not in seen]",
+    "len(alone) > 0",
+    "all(drawn.requests == 0 and drawn.patches == 0 for drawn in alone)",
+    "last = widget(it, alone[-1].placement)",
+    "last.hidden is False and (last.requests > 0 or last.patches > 0)"]}
+ ]
+}

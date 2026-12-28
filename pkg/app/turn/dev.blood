@@ -1,0 +1,292 @@
+/// For whoever works on BattlePlan itself: `--dev-styles` and `--dev-theme` restyle the running app whenever a file is saved, `--dev-session` keeps where a run is and goes back there with the next
+/// one. Nothing of it is saved among the user's settings, and without these options none of it costs more than a comparison.
+namespace app.turn
+
+pub const TOKENS_FILE: str = "tokens.json"
+pub const STYLES_FILE: str = "family-styles.json"
+pub const ABOUT_DEV_STYLES: str = "dev styles"
+pub const ABOUT_DEV_SESSION: str = "dev session"
+/// So long after a change nothing more has to come before a file is read, in milliseconds: an editor writes in several steps.
+priv const QUIET_MS: i64 = 25
+/// How often the task that follows the folders looks whether the app closes, in milliseconds.
+priv const LOOKS_MS: i64 = 100
+
+/// What stands on the command line. `held`: where the run before was, when no recording was given and it is to be opened there.
+pub struct DevAsk { pub styles: Option<str> = .None, pub theme: Option<str> = .None, pub session: Option<str> = .None, pub held: Option<DevHeld> = .None }
+pub fn DevAsk.is_nothing(ask: DevAsk) -> bool { ask.styles is .None && ask.theme is .None && ask.session is .None }
+
+/// Where a run is, in the Rust app's own form. `scroll`: in points.
+@derive(Eq, game.json.Serde)
+pub struct DevHeld {
+    pub recording: Option<settings.paths.Path>
+    pub branch: Option<u64>
+    pub hour: Option<i32>
+    pub playing: bool
+    pub location: Option<settings.app.Location>
+    pub scroll: f32
+    pub menu: Option<(settings.pages.PlacementId, settings.app.Popover)>
+    pub camera: Option<settings.map.Place>
+}
+/// Nothing when there is no such file yet.
+pub fn DevHeld.read(path: str) -> Option<DevHeld> needs { std.sys.Fs } fails { app.base.NotBegun } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => if kind is .NotFound { return .None } else { fail app.base.NotBegun { why: "$path: ${kind.message()}" } } }
+    let value = game.json.read(bytes) catch { unread => fail app.base.NotBegun { why: "$path: ${unread.text()}" } }
+    .Some(game.json.from_value<DevHeld>(value) catch { unread => fail app.base.NotBegun { why: "$path: ${unread.text()}" } })
+}
+pub fn DevHeld.launch(held: DevHeld) -> Option<settings.app.Launch> {
+    let launch = settings.app.Launch.of(held.recording.clone()?)
+    launch.branch = held.branch
+    launch.hour = held.hour
+    launch.camera = held.camera
+    .Some(launch)
+}
+
+/// What the app keeps of it. `theme`: that of the file, drawn in the place of the chosen one. `is_new`: the dress has to be made anew, whatever it says itself. `wanted`: what the run before had and
+/// this one hasn't yet, since `opened`. `written`, `written_at`: what the file says.
+struct DevKept {
+    ask: DevAsk
+    theme: Vec<settings.look.Theme> = []
+    is_new: bool = false
+    has_read: bool = false
+    has_shown: bool = false
+    wanted: Vec<DevHeld> = []
+    opened: Option<f64> = .None
+    written: Vec<DevHeld> = []
+    written_at: f64 = -1000.0
+}
+fn DevKept.of(ask: DevAsk) -> DevKept {
+    let own = DevKept { ask: ask.clone() }
+    if ask.held is .Some(held) { own.wanted = [held.clone()] }
+    own
+}
+
+// The task beside the turns.
+
+/// Follows the folders of these files and says when something in them has changed (`Made.Changed`); the first word comes at once, for the first reading. Returns when the app closes.
+fn follow_dev_files(ask: DevAsk, stop: record.write.Stop, inbox: Inbox) needs { std.tasks.Tasks, window.changes.Following } {
+    let folders = ask.folders()
+    let over: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+    scope {
+        let watching = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for at in 0..folders.len() {
+            inbox.put(.Changed { folder: folders[at].clone() })
+            watching.push_linear(fork { watch_folder(folders[at], over, inbox) })
+        }
+        while !stop.is_asked() { let _ = try std.tasks.sleep(std.time.millis(LOOKS_MS)) }
+        sys.threads.say(over)
+        for one in move watching { std.tasks.Task.join_ok(move one) }
+    }
+    let _ = Mutex.into_inner(move over)
+}
+/// The folder of the styles, and the one that the theme lies in.
+fn DevAsk.folders(ask: DevAsk) -> Vec<str> {
+    let out: Vec<str> = []
+    if ask.styles is .Some(folder) { out.push(folder.clone()) }
+    if ask.theme is .Some(path) && game.text.parent_path(path) is .Some(folder) && !out.contains(folder) { out.push("$folder") }
+    out
+}
+/// What the files say now. A file that can't be read leaves the last good look.
+pub struct DevRead { pub design: Vec<Result<(draw.style.Design, Vec<str>), str>>, pub theme: Vec<Result<settings.look.Theme, str>> }
+fn read_dev_files(ask: DevAsk, design: draw.style.Design) -> DevRead needs { std.sys.Fs, sys.files.Native, sys.maths.C64, std.tasks.Tasks } {
+    let _ = try std.tasks.sleep(std.time.millis(QUIET_MS))
+    let out = DevRead { design: [], theme: [] }
+    if ask.styles is .Some(folder) {
+        let read = try read_design(folder)
+        out.design.push(match read { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) })
+    }
+    if ask.theme is .Some(path) {
+        let read = try app.pages.read_theme(design, settings.paths.Path.of(path))
+        out.theme.push(match read { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) })
+    }
+    out
+}
+priv fn read_design(folder: str) -> (draw.style.Design, Vec<str>) needs { std.sys.Fs, sys.maths.C64 } fails { draw.style.NotRead } {
+    let tokens = text_of(game.text.join_path(folder, TOKENS_FILE))?
+    let styles = text_of(game.text.join_path(folder, STYLES_FILE))?
+    draw.style.Design.read(tokens, styles)?
+}
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { draw.style.NotRead } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail draw.style.NotRead { why: "$path: ${kind.message()}" } }
+    std.text.from_utf8(bytes) catch { _ => fail draw.style.NotRead { why: "$path isn\u{2019}t text" } }
+}
+
+// In the turn.
+
+/// Whether a change in this folder is one of a developer's files. Then they are read, and the library is left alone.
+fn App.hears_dev_change(mut a: App, folder: str) -> bool needs { Drawing } {
+    if a.dev.is_empty() || !a.dev[0].ask.folders().contains(folder) { return false }
+    Errands.send(.DevRead(a.dev[0].ask.clone()))
+    true
+}
+fn App.take_dev_read(mut a: App, move read: DevRead) needs { Drawing } {
+    if a.dev.is_empty() { return }
+    let when: str = if a.dev[0].has_read { "after a save" } else { "as the run starts" }
+    a.dev[0].has_read = true
+    let about: settings.machine.About = .Fact(ABOUT_DEV_STYLES)
+    for one in read.design {
+        match one {
+            .Ok(own) => {
+                a.design = own.0.clone()
+                a.dev[0].is_new = true
+                a.state.set_grid(settings.pages.GridMetrics { row: a.design.grid.row, gap: a.design.grid.gap, least: a.design.grid.least })
+                Errands.send(.DevTell("$ABOUT_DEV_STYLES: restyled from design/*.json $when"))
+                if own.1.is_empty() { a.end_notice(about) } else { a.post(about, "tokens.json changed in ${std.text.join(own.1, ", ")}, which this build holds compiled in, so that part is not shown: ${draw.style.REBUILD}.", .ByUser) }
+            }
+            .Err(why) => a.keep_dev_styles(why)
+        }
+    }
+    for one in read.theme {
+        match one {
+            .Ok(own) => {
+                a.dev[0].theme = [own.clone()]
+                a.dev[0].is_new = true
+                Errands.send(.DevTell("$ABOUT_DEV_STYLES: restyled from the theme file $when"))
+                a.end_notice(about)
+            }
+            .Err(why) => a.keep_dev_styles(why)
+        }
+    }
+    a.dressed_at = .None
+    a.clock.is_due = true
+}
+priv fn App.keep_dev_styles(mut a: App, why: str) needs { Drawing } {
+    Errands.send(.DevTell("$ABOUT_DEV_STYLES: kept the last good styles: $why"))
+    a.post(.Fact(ABOUT_DEV_STYLES), "The last good styles are kept: $why", .ByUser)
+}
+/// Whether the dress has to be made anew although it fits: the design that it was made of is another. Once.
+fn App.takes_dev_look(mut a: App) -> bool {
+    if a.dev.is_empty() || !a.dev[0].is_new { return false }
+    a.dev[0].is_new = false
+    true
+}
+/// The settings as they are drawn: with the theme that is being edited, else with that of a developer's file.
+fn App.drawn_settings(a: App) -> settings.choices.Settings {
+    let own = app.pages.previewed(a.state)
+    if a.dev.is_empty() || a.dev[0].theme.is_empty() || a.state.theme().editing() is .Some(_) { return own }
+    under_theme(own, a.dev[0].theme[0])
+}
+/// Apart from the app, because no function that has all of it may hold a closure.
+priv fn under_theme(before: settings.choices.Settings, theme: settings.look.Theme) -> settings.choices.Settings {
+    let own = before.clone()
+    own.themes.retain({ held => held.id != theme.id })
+    own.themes.push(theme.clone())
+    own.appearance.theme = theme.id.clone()
+    own
+}
+
+// The session.
+
+/// So long it is tried to bring everything back, and so long an open menu waits for its widget, in seconds.
+priv const GIVE_UP: f64 = 30.0
+priv const MENU_WAITS: f64 = 5.0
+/// How often the file is written while time plays, in seconds.
+priv const PLAYING_EVERY: f64 = 1.0
+priv const SCROLL_NEAR: f32 = 1.0f32
+
+/// How the run stands, for `next_steps`. `is_ready`: the widget of the menu that is wanted has read; `is_listed`: it is on the page.
+struct DevSeen { location: settings.app.Location, is_playing: bool, scroll: f32, is_laid: bool, is_listed: bool, is_ready: bool, menu: Option<(settings.pages.PlacementId, settings.app.Popover)> }
+@derive(Eq)
+enum DevStep { Play, ScrollTo(f32), Open(settings.pages.PlacementId, settings.app.Popover) }
+/// What is to be done in this turn, and what is not as it was. `waited`: seconds since the campaign is open.
+fn next_steps(wanted: DevHeld, seen: DevSeen, waited: f64) -> (Vec<DevStep>, Vec<str>) {
+    let (steps, left): (Vec<DevStep>, Vec<str>) = ([], [])
+    if wanted.playing && !seen.is_playing {
+        steps.push(.Play)
+        left.push("playing")
+    }
+    if !(wanted.location is .Some(.Analytics) && seen.location is .Analytics) { return (steps, left) }
+    let has_menu = false
+    if wanted.menu is .Some(menu) && seen.menu != .Some(menu) {
+        has_menu = true
+        if seen.is_ready || (seen.is_listed && waited >= MENU_WAITS) { steps.push(.Open(menu.0, menu.1)) }
+        left.push("widget menu")
+    }
+    if (seen.scroll - wanted.scroll).abs() > SCROLL_NEAR {
+        // An open menu scrolls the page by itself.
+        if seen.is_laid && (!has_menu || waited >= MENU_WAITS) { steps.push(.ScrollTo(wanted.scroll)) }
+        left.push("scroll")
+    }
+    (steps, left)
+}
+/// Behind each picture: goes on with bringing the last run back, or notes where this one is.
+fn App.follow_dev_session(mut a: App) needs { Drawing } {
+    if a.dev.is_empty() || a.dev[0].ask.session is .None { return }
+    if !a.dev[0].has_shown {
+        a.dev[0].has_shown = true
+        Errands.send(.DevTell("$ABOUT_DEV_SESSION: window shown ${(a.clock.now * 1000.0).to_u64()} ms after start"))
+    }
+    let now = a.dev_held()
+    if !a.dev[0].wanted.is_empty() {
+        let is_open = now.recording is .Some(_) && now.hour is .Some(_)
+        if !is_open { return }
+        let since = a.dev[0].opened ?? a.clock.now
+        a.dev[0].opened = .Some(since)
+        let (steps, left) = next_steps(a.dev[0].wanted[0], a.dev_seen(now), a.clock.now - since)
+        if !left.is_empty() && a.clock.now - since <= GIVE_UP {
+            for step in steps { a.do_dev_step(step) }
+            a.clock.is_due = true
+            return
+        }
+        a.dev[0].wanted = []
+        let missed: str = if left.is_empty() { "" } else { ", without ${std.text.join(left, ", ")}" }
+        Errands.send(.DevTell("$ABOUT_DEV_SESSION: restored at hour ${if now.hour is .Some(hour) { "$hour" } else { "none" }}$missed ${(a.clock.now * 1000.0).to_u64()} ms after start"))
+    }
+    let is_same = !a.dev[0].written.is_empty() && a.dev[0].written[0] == now
+    if is_same || (now.playing && a.clock.now - a.dev[0].written_at < PLAYING_EVERY) { return }
+    let path = a.dev[0].ask.session.clone() ?? ""
+    a.dev[0].written = [now.clone()]
+    a.dev[0].written_at = a.clock.now
+    Errands.send(.DevKeep { path, held: Box.new(now) })
+}
+priv fn App.dev_held(a: App) -> DevHeld {
+    let (recording, branch): (Option<settings.paths.Path>, Option<u64>) = (.None, .None)
+    if a.state.campaigns().shown() is .Some(shown) {
+        recording = .Some(shown.recording.path.clone())
+        branch = .Some(shown.branch.id)
+    }
+    let menu: Option<(settings.pages.PlacementId, settings.app.Popover)> = if a.state.frames().state() is .Open { placement, popover } { .Some((placement, popover)) } else { .None }
+    let sample = a.state.sample()
+    DevHeld {
+        recording, branch, hour: if sample is .Some(own) { .Some(own.hour()) } else { .None }, playing: sample is .Some(own) && own.playing, location: .Some(a.state.location()), scroll: a.page.offset() / a.dress.scale, menu
+        camera: a.state.map().kept().place
+    }
+}
+priv fn App.dev_seen(a: App, now: DevHeld) -> DevSeen {
+    let (is_listed, is_ready) = (false, false)
+    if a.dev[0].wanted[0].menu is .Some(menu) && a.page.at(menu.0) is .Some(at) {
+        is_listed = true
+        if a.page.body(at) is .Some(body) { is_ready = !(body is .Loading { .. } | .Waiting) }
+    }
+    DevSeen { location: a.state.location(), is_playing: now.playing, scroll: now.scroll, is_laid: a.said.laid.height > 0.0, is_listed, is_ready, menu: now.menu }
+}
+priv fn App.do_dev_step(mut a: App, step: DevStep) needs { Drawing } {
+    match step {
+        .Play => { let _ = a.act(.Playback(.Play)) }
+        .ScrollTo(points) => a.ui.scrolls.jump(a.state.pages().shown(), points * a.dress.scale, a.page.most_offset())
+        .Open(placement, popover) => { let _ = a.act(.Frames(.Open(placement, popover))) }
+    }
+}
+/// Whole or not at all. Why it can't be written stands on standard error.
+fn keep_dev_session(path: str, held: DevHeld) needs { std.sys.Fs, std.sys.Stdio } {
+    let text = sys.json.text(game.json.to_value<DevHeld>(held))
+    if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))) is .Err(refused) { std.sys.Stdio.eprintln("battleplan: $ABOUT_DEV_SESSION: not saved: $refused") }
+}
+
+priv fn a_held() -> DevHeld { DevHeld { recording: .Some(settings.paths.Path.of("C:/a.battleplan")), branch: .Some(2), hour: .Some(50), playing: false, location: .Some(.Analytics), scroll: 120.0, menu: .Some((settings.pages.PlacementId { number: 3 }, .Settings)), camera: .None } }
+priv fn a_seen() -> DevSeen { DevSeen { location: .Analytics, is_playing: false, scroll: 0.0, is_laid: true, is_listed: true, is_ready: false, menu: .None } }
+test "the last run comes back piece by piece: first the menu once its widget has read, then the page is scrolled" {
+    let menu = (settings.pages.PlacementId { number: 3 }, settings.app.Popover.Settings)
+    assert next_steps(a_held(), a_seen(), 1.0) == ([], ["widget menu", "scroll"])
+    assert next_steps(a_held(), DevSeen { is_ready: true, ..a_seen() }, 1.0) == ([.Open(menu.0, menu.1)], ["widget menu", "scroll"])
+    assert next_steps(a_held(), DevSeen { menu: .Some(menu), ..a_seen() }, 1.0) == ([.ScrollTo(120.0)], ["scroll"])
+    assert next_steps(a_held(), a_seen(), 6.0) == ([.Open(menu.0, menu.1), .ScrollTo(120.0)], ["widget menu", "scroll"])
+    assert next_steps(a_held(), DevSeen { menu: .Some(menu), scroll: 119.5, ..a_seen() }, 1.0) == ([], [])
+    assert next_steps(DevHeld { playing: true, ..a_held() }, DevSeen { location: .Map, ..a_seen() }, 1.0) == ([.Play], ["playing"])
+}
+test "a session file is read back as it was written" {
+    let value = game.json.to_value<DevHeld>(a_held())
+    assert (try game.json.from_value<DevHeld>(value)) == .Ok(a_held())
+}
+test "the folders of a developer's files are followed, each once" {
+    assert DevAsk { styles: .Some("C:/d"), theme: .Some("C:/d/one.json") }.folders() == ["C:/d"] && DevAsk { theme: .Some("C:/t/one.json") }.folders() == ["C:/t"] && DevAsk {}.is_nothing()
+}

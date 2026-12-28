@@ -1,0 +1,69 @@
+/// One reason for the tension in the world, `CThreatSource`.
+namespace engine.world
+
+@derive(Copy)
+pub struct ThreatSource {}
+
+priv const ThreatSource.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f2ff8 }
+priv const ThreatSource.COUNTRY: engine.memory.Field<ThreatSource, u32> = engine.memory.Field { offset: 0x08 }
+priv const ThreatSource.SECOND_COUNTRY: engine.memory.Field<ThreatSource, u32> = engine.memory.Field { offset: 0x0c }
+priv const ThreatSource.CURRENT: engine.memory.Field<ThreatSource, i64> = engine.memory.Field { offset: 0x10 }
+priv const ThreatSource.FINAL: engine.memory.Field<ThreatSource, i64> = engine.memory.Field { offset: 0x18 }
+priv const ThreatSource.DAILY: engine.memory.Field<ThreatSource, i64> = engine.memory.Field { offset: 0x20 }
+priv const ThreatSource.DATE: engine.memory.Field<ThreatSource, i32> = engine.memory.Field { offset: 0x30 }
+pub const ThreatSource.REASON: engine.memory.Field<ThreatSource, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
+
+priv const ThreatSource.TABLE: engine.memory.Field<ThreatSource, u64> = engine.memory.Field { offset: 0 }
+/// Everything but the reason.
+priv const THREAT_HEAD: engine.memory.Part = ThreatSource.TABLE.through(ThreatSource.DATE.part())
+
+@derive(Copy, Eq)
+pub struct ThreatSourceRow {
+    pub ordinal: u32
+    pub country: u32
+    pub second_country: u32
+    pub current_raw: i64
+    pub final_raw: i64
+    pub daily_raw: i64
+    pub date: i32
+    pub reason_start: u64
+    pub reason_len: u64
+}
+
+/// Reads a source, and pushes its reason onto `reasons`.
+priv fn threat_source_row(ordinal: u32, pointer: u64, mut reasons: Vec<u8>) -> ThreatSourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(ThreatSource.VTABLE_RVA, "threat source module address overflow")?
+    let head: [u8; 64] = [0; 64]
+    let threat: engine.memory.Object<ThreatSource> = engine.memory.Object { address: pointer }
+    if !threat.fill(THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "threat source fields unreadable" } }
+    if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "threat source vtable mismatch" } }
+    let (reason, reason_len) = threat_reason(threat.address_of(ThreatSource.REASON))?
+    let reason_start = reasons.len()
+    engine.memory.push_bytes(reason, reason_len, mut reasons, "threat source reason bytes unreadable")?
+    ThreatSourceRow {
+        ordinal
+        country: std.bytes.load_u32_le(head, ThreatSource.COUNTRY.offset)
+        second_country: std.bytes.load_u32_le(head, ThreatSource.SECOND_COUNTRY.offset)
+        current_raw: std.bytes.load_u64_le(head, ThreatSource.CURRENT.offset).to_i64()
+        final_raw: std.bytes.load_u64_le(head, ThreatSource.FINAL.offset).to_i64()
+        daily_raw: std.bytes.load_u64_le(head, ThreatSource.DAILY.offset).to_i64()
+        date: std.bytes.load_u32_le(head, ThreatSource.DATE.offset).to_i32()
+        reason_start
+        reason_len
+    }
+}
+
+priv const REASON: engine.memory.TextFaults = engine.memory.TextFaults {
+    length: "threat source reason length unreadable"
+    capacity: "threat source reason capacity unreadable"
+    layout: "threat source reason header invalid"
+    pointer: "threat source reason pointer unreadable or null"
+}
+/// Where the bytes of a reason lie, and how many there are.
+priv fn threat_reason(text: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = engine.memory.TextPlace.read(text, REASON)?
+    let length = place.length
+    let source = if place.is_inline { place.source } else { target(.Some(place.source), REASON.pointer)? }
+    if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { fail engine.memory.Refused { why: "threat source reason terminator unreadable or invalid" } }
+    (source, length)
+}

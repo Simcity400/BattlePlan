@@ -1,0 +1,39 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "e7301087e8e6db6b",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-26",
+   "files": {
+    "01-page.nodes.json": "d7e9f396e60f09b60aefccfdf10c8fec2654ca434bd3748d23078e37f91f086a",
+    "01-page.png": "6189e6ea648f4685db12ed9b6b4df44b5b684f08ec4f9608cc4564a6be278585",
+    "01-page.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "02-editing.nodes.json": "b270344c73da49afe01869d2da675e95981f6cd10a973dbe2914d758fbc5b465",
+    "02-editing.png": "7e8f57b087dc5b811c1ed4f870fa8a3e829819cd265fe4b4d4d8b18ceb700c40",
+    "02-editing.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "03-add-widgets.nodes.json": "2399292920471c57bad9dc937e8201246013e1c12d56bf08726d8cf3a22c5200",
+    "03-add-widgets.png": "25e48315698a61049429739faaf18965c4e4fd7160aad5355a3ff83ff1a676c7",
+    "03-add-widgets.state.json": "f3c555efb4a5b0c404c220294c1ddaaf4948fde0e180e32f053661538c16e6fc",
+    "04-save-options.nodes.json": "e8ae8fb7eb157dac22a808ba3f4d79191747a0aaf55dd630041f241f4a71f222",
+    "04-save-options.png": "b30a523bd4d23397030941abeac4f71f584eab6111e201d66e6bfb100d33a3da",
+    "04-save-options.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "05-done.nodes.json": "d7e9f396e60f09b60aefccfdf10c8fec2654ca434bd3748d23078e37f91f086a",
+    "05-done.png": "5907103d6bc90272c72c47a85ec1e245ec6e8222eac75b2378878ade748b9fed",
+    "05-done.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+    "replies.json": "c2420fbeb090e3af220ec00e698222b4c91e6c52b0592b9ef1493c60b3d99efb"
+   },
+   "shows": {
+    "01-page.png": "the first of its kind, measured against nothing",
+    "02-editing.png": "55,892 texels from 212,9 to 1491,949",
+    "03-add-widgets.png": "1,223,174 texels from 0,0 to 1499,949",
+    "04-save-options.png": "1,223,702 texels from 0,0 to 1499,949",
+    "05-done.png": "56,003 texels from 212,9 to 1491,949"
+   }
+  }
+ }
+}

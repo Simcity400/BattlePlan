@@ -1,0 +1,231 @@
+/// A window of the game in the turn: how it follows the app and which window it comes instead of, what the pointer and the keys do in it, where everything in it can be reached, and what the app
+/// draws over it. How it is written and put on the card stands in `game_filled.blood`, what is kept of it in `games/held.blood`.
+///
+/// For the router it is one place with places of its own, like a map: a press, a drag and the wheel come as they are, because some of the game's buttons are hit only where their picture isn't
+/// transparent, and a thumb is pulled from the first pixel on. The controls themselves are listed as well, for the keyboard, for scripts and for readers.
+namespace app.details
+
+/// Before the campaign's folders are known no window of the game can be shown.
+const NO_FOLDERS: str = "Choose the game and user folders in Settings: a game window draws with the installed game\u{2019}s art."
+
+fn Held.is_game(h: Held) -> bool { !h.games.is_empty() }
+/// Takes over what the app and the settings say now, and finds out what it needs of the recording.
+fn Held.follow_game(mut h: Held, window: settings.details.Window, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let own: view settings.choices.Settings = given.app.settings().value()
+    if h.subject != window.subject {
+        // An event that has all of its texts by now says so to the app, which puts it on top for that: so not before it lies there.
+        let is_told = h.kind is .Event && facts.politics.awaited_log(window.subject) is .Some(_) && facts.politics.awaited_log(h.subject) is .None
+        if !is_told { h.subject = window.subject.clone() } else if given.app.details().top() is .Some(top) && top.id == h.id { wishes.push(wish_of(.Retarget { id: h.id, subject: h.subject.clone() })) }
+    }
+    let _ = h.games[0].state.follow(h.subject, h.shown.recording.text, h.shown.branch, own.windows.designs, h.hour, own.windows.designers_unlocked_only)
+    h.games[0].follows = window.clock is .Playhead
+    h.games[0].find_needs()
+}
+
+/// The older windows of the same kind, the topmost last. A window of the game that appears takes the place of all of them: one of each kind is open, and the next one stands where it stood.
+fn older_of_kind(details: settings.details.Details, window: settings.details.Window) -> Vec<settings.details.DetailId> { [own.id for own in details.windows() if own.shown == window.shown && own.endpoint == window.endpoint && own.id.number < window.id.number] }
+/// Gives the app's window the size of the game's in it, at its own place or, as long as nobody has seen it, at that of the window that it comes instead of. Answers the scale at which it is to be
+/// written there.
+fn Held.fit_game(mut h: Held, window: settings.details.Window, details: settings.details.Details, density: f32, mut wishes: Vec<app.bars.Wish>) {
+    let before: Option<settings.details.Area> = .None
+    if !window.seen { for id in older_of_kind(details, window) { if details.window(id) is .Some(old) { before = .Some(old.rect) } } }
+    let rect = h.games[0].fit(before ?? window.rect, details.viewport(), density)
+    if rect == window.rect { return }
+    wishes.push(wish_of(.Resize(settings.details.Resized { id: h.id, rect })))
+    // The app moves what is resized back into its room. In the place of another one it stands exactly where that stood.
+    if before is .Some(old) && old.w == rect.w && old.h == rect.h {
+        let fitted = details.fits(rect)
+        if fitted.x != rect.x || fitted.y != rect.y { wishes.push(wish_of(.Drag(settings.details.Dragged { id: h.id, dx: rect.x - fitted.x, dy: rect.y - fitted.y }))) }
+    }
+}
+
+// The pointer
+
+/// What of the window lies at a point, in pixels from its corner.
+priv fn DetailWindows.game_hit(windows: DetailWindows, held: u64, at: draw.marks.Point) -> app.details.games.Hit {
+    if windows.stage_of(windows.open[held].shown) is .Some(i) && windows.stages[i].is_ready() {
+        return windows.stages[i].ready[0].hosts[0].with { host => windows.open[held].games[0].hit_at(at, .Some(host.art)) }
+    }
+    windows.open[held].games[0].hit_at(at, .None)
+}
+/// A lost capture has no release to follow it.
+priv fn Held.release_game(mut held: Held) -> Option<draw.acts.DetailAct> {
+    held.drag_at = .None
+    held.games[0].let_go()
+}
+/// What the router tells of the pointer and the keys while the window has them. `has_arrived`: the keyboard came to it in this turn.
+fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route.Inner, has_arrived: bool, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+    match what {
+        .Pressed { at, button, mods } => {
+            windows.step_forward(held, given, mut wishes)
+            let inside = windows.open[held].inside(at, look.scale)
+            let hit = windows.game_hit(held, inside)
+            windows.open[held].games[0].hold(hit)
+            if !(button is .Primary) { return }
+            if windows.open[held].games[0].is_thumb(hit) { windows.press_game(held, hit, .Some(inside), mods, given, mut wishes) } else if windows.open[held].games[0].can_drag(hit) { windows.open[held].drag_at = .Some(at) }
+        }
+        .Released { at, button, mods } => {
+            let was = windows.open[held].release_game()
+            let inside = windows.open[held].inside(at, look.scale)
+            let hit = windows.game_hit(held, inside)
+            if was != .Some(windows.open[held].games[0].act_of(hit)) || !(button is .Primary) || hit is .Body || windows.open[held].games[0].is_thumb(hit) { return }
+            windows.press_game(held, hit, .Some(inside), mods, given, mut wishes)
+        }
+        .Moved(at) => {
+            if windows.open[held].drag_at is .Some(from) {
+                windows.open[held].drag_at = .Some(at)
+                if at != from { wishes.push(wish_of(.Drag(settings.details.Dragged { id: windows.open[held].id, dx: at.x - from.x, dy: at.y - from.y }))) }
+                return
+            }
+            let inside = windows.open[held].inside(at, look.scale)
+            windows.open[held].games[0].at = .Some(inside)
+            windows.open[held].games[0].pull(inside)
+        }
+        .Left => {
+            let _ = windows.open[held].release_game()
+            windows.open[held].games[0].at = .None
+        }
+        .Wheel { at, by, .. } => {
+            let inside = windows.open[held].inside(at, look.scale)
+            let .Some(i) = windows.stage_of(windows.open[held].shown) else { return }
+            if !windows.stages[i].is_ready() { return }
+            let list = windows.stages[i].ready[0].hosts[0].with { host => windows.open[held].games[0].list_at(inside, host.art) }
+            windows.open[held].games[0].wheel(list, by.y)
+        }
+        .Key { key, mods, .. } => windows.key(.Some(draw.acts.DetailAct.Body.key(windows.open[held].id.number)), key, mods, given, look, mut wishes)
+        .Typed(event) => windows.type_in_game(held, event)
+        .Tab { back } => windows.tab_in_game(held, back, has_arrived, mut wishes)
+        .Focused(_) => {}
+    }
+}
+/// Text for the name of a draft, typed or pasted.
+fn DetailWindows.type_in_game(mut windows: DetailWindows, held: u64, event: window.input.Event) {
+    if windows.open[held].games.is_empty() { return }
+    match event {
+        .Text(words) | .Composed(words) | .Paste(words) => { let _ = windows.open[held].games[0].state.type_text(words) }
+        _ => {}
+    }
+}
+/// From the window as a whole Tab goes to its first control, or back to the last one. Whoever came back to it from the first one leaves it.
+fn DetailWindows.tab_in_game(mut windows: DetailWindows, held: u64, back: bool, has_arrived: bool, mut wishes: Vec<app.bars.Wish>) {
+    let stops = windows.open[held].games[0].stops()
+    if stops.is_empty() || back && has_arrived {
+        wishes.push(.Focus(.None))
+        return
+    }
+    let act = windows.open[held].games[0].act_of(if back { stops[stops.len() - 1] } else { stops[0] })
+    wishes.push(.Focus(.Some(act.key(windows.open[held].id.number))))
+}
+/// The keyboard came to one of the window's controls or left it. A control that is gone, for the window shows something else now, gives it back to the window as a whole.
+fn DetailWindows.follow_game_focus(mut windows: DetailWindows, from: Option<draw.marks.Key>, to: Option<draw.marks.Key>, mut wishes: Vec<app.bars.Wish>) {
+    for at in 0..windows.open.len() {
+        if !windows.open[at].is_game() { continue }
+        let is_here = if to is .Some(key) { windows.open[at].act_at(key) is .Some(_) } else { false }
+        let before: Option<draw.marks.Key> = windows.open[at].games[0].focus
+        windows.open[at].games[0].focus = if is_here { to } else { .None }
+        if is_here || before is .None || before != from || to is .Some(_) { continue }
+        let is_listed = if from is .Some(key) { windows.open[at].layer.places.find_index({ place => place.key == key && place.sense.stops }) is .Some(_) } else { true }
+        if !is_listed { wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(windows.open[at].id.number)))) }
+    }
+}
+
+/// Does what a press on something of the window means. `at`: nothing when keys, a script or a reader did it.
+fn DetailWindows.press_game(mut windows: DetailWindows, held: u64, hit: app.details.games.Hit, at: Option<draw.marks.Point>, mods: window.input.Mods, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let id = windows.open[held].id
+    let act = windows.open[held].games[0].act_of(hit)
+    let is_stop = windows.open[held].games[0].stops().contains(hit)
+    let hour = windows.open[held].games[0].shown_hour()
+    match windows.open[held].games[0].press(hit, at, mods) {
+        .Close => {
+            wishes.push(wish_of(.Close(id)))
+            return
+        }
+        .Retarget(subject) => wishes.push(wish_of(.Retarget { id, subject: subject.clone() }))
+        .Organisation(number) => {
+            let subject = "${map.windows.organisation.SUBJECT}$number"
+            windows.dismissal = .None
+            if given.app.details().window(id) is .Some(window) { open_link(Link { kind: .Organisation, subject: subject.clone(), title: Kind.Organisation.title(), hour }, window, draw.marks.Key.of(subject), given.app, mut wishes) }
+            return
+        }
+        .Save(kept) => {
+            let own: view settings.choices.Settings = given.app.settings().value()
+            let next: settings.choices.Settings = own.to_owned()
+            // Whether the settings took it is known in the next `show`; until then it stays a draft.
+            windows.saving = [(id, next.windows.designs.len(), kept.clone())]
+            next.windows.designs.push(kept.clone())
+            wishes.push(wish_app(.Settings(move next)))
+        }
+        .Changed | .Nothing => raise(id, given, mut wishes)
+    }
+    if at is .Some(_) && is_stop { wishes.push(.Focus(.Some(act.key(id.number)))) }
+}
+/// A copy that the settings have taken: the window that saved it shows it from now on, and others with the same design offer it. `kept`: those of the settings.
+fn DetailWindows.finish_saving(mut windows: DetailWindows, kept: [settings.choices.CustomDesign]) {
+    if windows.saving.is_empty() { return }
+    let all = std.mem.replace(mut windows.saving, [])
+    for own in all {
+        if own.1 >= kept.len() || kept[own.1] != own.2 { continue }
+        for held in mut windows.open { if held.is_game() { held.games[0].state.saved(own.2, held.id == own.0) } }
+    }
+}
+
+// What is where
+
+priv const GAME_KEYS: ui.route.Keeps = ui.route.Keeps { across: true, down: true, escape: true }
+/// The name of a draft, while it is being written: every key is for it.
+priv const NAME_SENSE: ui.route.Sense = ui.route.Sense { clicks: true, stops: true, types: true, keeps: ui.route.Keeps { across: true, down: true, tab: true, escape: true } }
+priv fn Held.game_sense(h: Held, hit: app.details.games.Hit) -> ui.route.Sense {
+    if hit is .Region(place) {
+        let spot: view map.windows.host.Region = h.games[0].regions()[place]
+        if h.games[0].state.is_typing() && app.details.games.is_rename(spot) { return NAME_SENSE }
+        if app.details.games.is_list(spot) { return ui.route.Sense { stops: true, keeps: GAME_KEYS } }
+    }
+    ui.route.Sense { clicks: true, stops: true, keeps: GAME_KEYS }
+}
+/// Lists the places again when something of them is another. `within`: where windows may be seen, in points.
+priv fn Held.place_game(mut h: Held, within: draw.marks.Rect, scale: f32) {
+    let now = draw.marks.Stamp.of(((h.games[0].revision, h.games[0].state.is_typing()), (h.rect, within), scale))
+    if h.placed_for == .Some(now) { return }
+    h.placed_for = .Some(now)
+    let number = h.id.number
+    h.spots = h.games[0].laid.plan.spots.clone()
+    h.menu_from = h.spots.len()
+    h.key_spots()
+    h.layer.clear()
+    h.menu.clear()
+    h.menu.cover = .None
+    let whole = points_of(h.rect, scale)
+    h.layer.cover = .Some(whole.clipped(.Some(within)))
+    h.layer.places.push(ui.route.Place { key: draw.acts.DetailAct.Body.key(number), rect: whole, clip: .Some(within), sense: ui.route.Sense.INNER })
+    for hit in h.games[0].stops() {
+        let act = h.games[0].act_of(hit)
+        let .Some(at) = h.spot(act) else { continue }
+        h.layer.places.push(ui.route.Place { key: act.key(number), rect: points_of(h.spots[at].rect.moved(h.rect.x0, h.rect.y0), scale), clip: .Some(within), sense: h.game_sense(hit) })
+    }
+}
+
+// Drawing
+
+/// Lays out what the app draws over it, at the size that the app's window has now, lists what is where, and builds what looks different. A comparison when nothing does.
+fn Held.build_game(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    h.rect = pixels_of(window.rect, look.scale)
+    h.room = h.rect.height()
+    h.games[0].spread = h.games[0].spread_in(h.rect)
+    let _ = h.games[0].lay_over(window.title, h.rect.width(), h.rect.height(), look.cx)
+    h.place_game(given.room, look.scale)
+    if !h.is_seen { return }
+    let pointed = h.pointed(look.scale, router)
+    let ring: Option<draw.marks.Key> = if pointed.ring is .Some(act) { .Some(act.key(0)) } else { .None }
+    let refused: str = if h.games[0].tip_refused() is .Some(own) { "${own.0} ${own.1}" } else { "" }
+    let now = draw.marks.Stamp.of(((h.games[0].revision, look.cx.look), ring, refused, (h.rect.width(), h.rect.height())))
+    if h.drawn_for == .Some(now) { return }
+    h.drawn_for = .Some(now)
+    h.games[0].draw_over(mut h.sheet.out, h.rect.width(), h.rect.height(), pointed, look.cx)
+    h.sheet.settle(draw.marks.Fades.NONE)
+}
+/// Its panes in the picture, in pixels of the main window: the game's window, which lies below what the app draws over it, and its tooltip, which lies above all of the window and may reach beyond it.
+fn Held.game_pane(h: Held) -> Option<draw.marks.Rect> {
+    let .Some(own) = h.games[0].picture() else { return .None }
+    .Some(h.games[0].spread.rect([0.0, 0.0, own.size[0].to_f32(), own.size[1].to_f32()]).moved(h.rect.x0, h.rect.y0))
+}
+fn Held.tip_pane(h: Held) -> Option<draw.marks.Rect> { if h.games[0].picture() is .Some(_) && h.games[0].tip is .Some(rect) { .Some(rect.moved(h.rect.x0, h.rect.y0)) } else { .None } }

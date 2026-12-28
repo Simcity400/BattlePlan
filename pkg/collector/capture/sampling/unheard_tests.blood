@@ -1,0 +1,28 @@
+/// Events that nobody plays.
+namespace collector.capture.sampling
+
+priv fn told(number: u64, hook: collector.timing.Hook) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index(hook).to_u32(), thread: 1, fields: [0; 6], world: 1 } }
+
+test "every family that tells something is played by somebody, and nobody waits for one that doesn't" {
+    let families = all_families()
+    assert families.len() == collector.timing.Family.COUNT.to_u64()
+    // The causes only say why something happens to the hooks of the feed.
+    for family in families { assert is_heard(family) == (collector.capture.tells(family) && family != .EventCauses) }
+}
+
+priv fn number_of(hook: collector.timing.Hook) -> u32 { std.arena.Ordinal.index(hook).to_u32() }
+
+test "an event of a family that nobody plays is counted once, and one hook of the family named once" {
+    let unheard = Unheard.new({ _family => true })
+    assert unheard.take([told(5, .LandFinalize), told(6, .Batch), told(7, .Batch)]) == [number_of(.Batch)]
+    // The frame was lost, so its events are handed out again, with a new one.
+    assert unheard.take([told(6, .Batch), told(7, .Batch), told(8, .Batch), told(9, .Hourly)]) == [number_of(.Hourly)]
+    assert unheard.take([]).is_empty()
+    let status = unheard.status({ hook => if hook == number_of(.Batch) { "command_batch" } else { "hourly" } })
+    assert status == UnheardStatus { count: 4, hooks: ["command_batch", "hourly"] }
+}
+
+test "a recording that doesn't keep what a family tells has nobody who plays it" {
+    let unheard = Unheard.new({ family => family != .LandEvents })
+    assert unheard.take([told(1, .LandFinalize), told(2, .OutputCredit)]) == [number_of(.LandFinalize)]
+}

@@ -1,0 +1,35 @@
+{
+ "about": "Carrier bonuses strengthen strikes from carriers only, and fighters over the region stop the share of a strike they are given",
+ "from": ["#2060 naval_simulator.rs carrier_bonuses_strengthen_strikes_from_carriers_only_and_fighters_over_the_region_stop_them"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "scale = 100000",
+    "wing = {'name': 'Kite', 'planes': 60, 'fighter': False, 'carrier': True, 'getting_through': scale, 'strike_attack': 20 * scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale}",
+    "flown = lambda wing: changed(versus({'Perch': 2, 'Picket': 4}, {'Rover': 40}), 'sides.0.nations.0.planes', [wing])",
+    "helped = lambda held, bonus: changed(held, 'sides.0.nations.0.bonuses', {'own_bonuses': {bonus: scale}})",
+    "deck = flown(wing)",
+    "land = flown({**wing, 'carrier': False})",
+    "cases = {'deck': deck, 'harder': helped(deck, 'navy_carrier_air_attack_factor'), 'surer': helped(deck, 'navy_carrier_air_targetting_factor'), 'stopped': flown({**wing, 'getting_through': 10000}), 'ashore': land, 'unmoved': helped(land, 'navy_carrier_air_attack_factor')}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(cases))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(cases[case])"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "struck = lambda case: fights[case].sides[0].dealt[4]",
+    "struck('deck') > 0 and struck('harder') > struck('deck') * 1.2 and struck('surer') > struck('deck') * 1.2",
+    "struck('stopped') < struck('deck') * 0.2",
+    "struck('ashore') > 0 and struck('ashore') == struck('unmoved')"]}
+ ]
+}

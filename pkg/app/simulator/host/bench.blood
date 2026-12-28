@@ -1,0 +1,157 @@
+/// The simulator opened for a set of mods. The app and the commands open it here, by the same two ways: the installed game, or the files that a recording was made with.
+namespace app.simulator.host
+
+/// What battles, searches and recorded fleets are made with, and the catalogue that a search needs. Nobody changes it once it is there, so any number of jobs read it at the same time.
+pub struct Bench { pub lab: simulator.lab.Lab, pub catalogue: naval.setup.Catalogue }
+
+/// An open recording, for a job that reads the game's files as it holds them. It borrows nothing.
+pub struct FromRecording { pub known: campaign.open.Known, pub records: record.session.RecordedCampaign }
+/// Nothing for a campaign that was opened for questions alone. Copies the records: some us, at a click.
+///
+///     let from = FromRecording.of(held.campaign)
+pub fn FromRecording.of(own: campaign.open.Campaign) -> Option<FromRecording> {
+    let .Some(records) = own.records() else { return .None }
+    .Some(FromRecording { known: own.known(), records: records.to_owned() })
+}
+
+/// The files that a lab is read from, mounted for this lab alone. Whoever keeps them can ask later whether they are still the same (`is_sound`).
+///
+/// `starts`: the installed game with the recording's mods, where the starting navies come from; one, or none when it isn't installed. `is_installed`: there is no recording, and `files` have the starts as well.
+pub linear struct Mounts { files: campaign.content.Files, starts: Vec<content.layers.Mount>, is_installed: bool, unavailable: Option<content.Failure> = .None }
+
+/// The files that a recording holds, and the installed game with its mods. `places`: where the game, the player's folder and the cache lie. A tenth of a second for each of the two (a guess), if the cache knows the
+/// files; never in a frame. It never fails: what can't be read is told by `Bench.of`.
+///
+///     let mounts = Mounts.of_recording(own.recording, records, places, stop)
+///     let bench = try Bench.of(mounts, stop)
+///     mounts.close()
+pub fn Mounts.of_recording(on: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Mounts needs { campaign.content.Reading, record.file.Reading } {
+    let memory = content.layers.Memory.new()
+    let files = recorded_files(on, records, places, stop, mut memory)
+    Mounts.of_recorded_files(move files, places, stop, mut memory)
+}
+fn Mounts.of_recorded_files(move opened: campaign.content.Files, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Mounts needs { campaign.content.Reading } {
+    let files = move opened
+    if !files.mounts.is_empty() {
+        let recorded = files.rules()
+        let selected = try simulator.lab.recorded_rules(mut files.mounts[0], move recorded, places, places.program)
+        match move selected {
+            .Ok(rules) => files.rules = rules
+            .Err(why) => return Mounts { files, starts: Vec.new_linear(), is_installed: false, unavailable: .Some(why) }
+        }
+    }
+    let starts = installed_beside(files, places, stop, mut memory)
+    Mounts { files, starts, is_installed: false }
+}
+/// The installed game with the mods that the player has switched on, for a command. In the app `app.base.Installed` has them, once for everybody.
+pub fn Mounts.of_installed(places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Mounts needs { campaign.content.Reading } fails { content.Failure } {
+    let memory = content.layers.Memory.new()
+    let files = campaign.content.Files.installed(places, stop, mut memory)?
+    Mounts { files, starts: Vec.new_linear(), is_installed: true }
+}
+pub fn Mounts.close(move mounts: Mounts) {
+    let Mounts { files, starts, .. } = move mounts
+    files.close()
+    for mount in move starts { let _ = mount.close() }
+}
+/// Whether nobody has changed a file since. A look at the folders and files that count, never in a frame.
+pub fn Mounts.is_sound(mounts: Mounts) -> bool needs { campaign.content.Reading } {
+    for at in 0..mounts.files.mounts.len() { if (try mounts.files.mounts[at].admit()).is_err() { return false } }
+    for at in 0..mounts.starts.len() { if (try mounts.starts[at].admit()).is_err() { return false } }
+    true
+}
+priv fn recorded_files(on: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> campaign.content.Files needs { campaign.content.Reading, record.file.Reading } {
+    let unpacker = record.file.Unpacker.open()
+    let files = campaign.content.Files.open(on, records, places, stop, mut memory, mut unpacker)
+    unpacker.close()
+    files
+}
+/// One, or none when the mods of the recording are not installed or the starts can't be listed. Both sets of files are read with the words of one program, the recording's, as in the Rust app.
+priv fn installed_beside(files: campaign.content.Files, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Vec<content.layers.Mount> needs { campaign.content.Reading } {
+    let recorded = files.art_layers() catch { content.Refused { .. } => return Vec.new_linear() }
+    let mounted = try content.layers.resolve_with(campaign.content.mounted_as(files.identity), places, .Some(stop), mut memory)
+    let .Ok(mount) = move mounted else { return Vec.new_linear() }
+    mount.words = recorded.words().to_owned()
+    let is_there = (try mount.layers().listed("common/bookmarks/", "")).is_ok()
+    if !is_there {
+        let _ = mount.close()
+        return Vec.new_linear()
+    }
+    let found = Vec.new_linear<content.layers.Mount>()
+    found.push_linear(move mount)
+    found
+}
+
+/// The layers of files whose names and definitions may be withheld from the pages: battles are fought with them all the same, as in the Rust app.
+fn layers_of(files: campaign.content.Files) -> content.layers.Layers from { files } fails { content.Failure } { files.art_layers() catch { content.Refused { why } => fail content.Failure.invalid(why) } }
+/// Reads everything that the simulator offers, out of a recording's files or the installed ones.
+///
+/// The longest job of the simulator, and the user waits for it: `simulator.lab.Lab.open`. Never in a frame. `stop` ends it with the cause `.Stopped`.
+pub fn Bench.of(mounts: Mounts, stop: content.layers.Stop) -> Bench needs { campaign.content.Reading, sys.heap.Native } fails { content.Failure } {
+    if mounts.unavailable is .Some(why) { fail why.clone() }
+    let layers = layers_of(mounts.files)?.stopped_by(stop)
+    let starts: simulator.lab.Starts = if mounts.is_installed { .Own } else if mounts.starts.is_empty() { .NotInstalled } else { .Files(mounts.starts[0].layers().stopped_by(stop)) }
+    read_bench(mounts.files, layers, starts)?
+}
+/// The same with files that somebody else has mounted: those that pictures of the installed game come from too (`app.base.Installed.files`). In the app no other mount is made for it.
+///
+///     let bench = Bench.of_installed(installed.files(stop)?, stop)?
+pub fn Bench.of_installed(files: campaign.content.Files, stop: content.layers.Stop) -> Bench needs { campaign.content.Reading, sys.heap.Native } fails { content.Failure } {
+    let layers = layers_of(files)?.stopped_by(stop)
+    read_bench(files, layers, .Own)?
+}
+priv fn read_bench(files: campaign.content.Files, layers: content.layers.Layers, starts: simulator.lab.Starts) -> Bench needs { campaign.content.Reading, sys.heap.Native } fails { content.Failure } {
+    let (lab, catalogue) = simulator.lab.Lab.open(layers, starts, files.rules())?
+    Bench { lab, catalogue }
+}
+
+/// What the texts of the battle window need of the files: one, or none and why, for battles can be fought without it. In the app alone, right behind the lab, while the files are still mounted.
+/// Beside it the game's texts, one as well when there is a room: the window is laid out with the same (`Host.words_of`). The lab lets go of its own as soon as the page has them, and nobody reads them once more for a
+/// window that can't be shown.
+struct Texts { room: Vec<map.windows.simulated.BattleRoom>, why: str }
+fn Texts.read(files: campaign.content.Files, bench: Bench, stop: content.layers.Stop) -> (Texts, Vec<content.texts.localisation.Localisation>) needs { campaign.content.Reading } {
+    let layers = layers_of(files) catch { content.Failure { why, .. } => return (Texts { room: [], why: why.clone() }, []) }
+    let own: view simulator.loadout.Content = bench.lab.own
+    let read = try map.windows.simulated.BattleRoom.read(map.windows.land_combat.texts.CommanderFiles { layers: layers.stopped_by(stop), names: own.library.names, rules: own.defines, terrain: own.terrain })
+    let room = match move read {
+        .Ok(own_room) => own_room
+        .Err(failure) => return (Texts { room: [], why: failure.why.clone() }, [])
+    }
+    let words = simulator.lab.texts(layers.stopped_by(stop)) catch { content.Failure { why, .. } => return (Texts { room: [], why: why.clone() }, []) }
+    (Texts { room: [room], why: "" }, [words])
+}
+/// What the window shows in an hour. The room keeps what it has written once.
+fn Texts.stage(mut own: Texts, words: content.texts.localisation.Localisation, bench: Bench, report: naval.setup.Report, setup: naval.setup.Setup, hour: u64) -> Result<map.windows.simulated.Shown, map.windows.host.Unshown> {
+    if own.room.is_empty() { return .Err(map.windows.host.Unshown.Failed(own.why.clone())) }
+    try own.room[0].stage(map.windows.simulated.StageGiven { texts: words, catalogue: bench.catalogue, setup, report, hour })
+}
+
+/// The middles of the provinces for `campaign.navies.battle`. Never fails: when the map can't be read the battle is given all the same, and says that sunrise is not known.
+///
+/// Reads the map's picture of all provinces: some tenths of a second (a guess), once for each `Bench`, when the first recorded battle is asked for.
+pub fn centres_of(mounts: Mounts, stop: content.layers.Stop) -> campaign.navies.Centres needs { campaign.content.Reading } { centres_in(mounts.files, stop) }
+priv fn centres_in(files: campaign.content.Files, stop: content.layers.Stop) -> campaign.navies.Centres needs { campaign.content.Reading } {
+    let layers = layers_of(files) catch { content.Failure { why, .. } => return campaign.navies.Centres.unread(why) }
+    let read = try content.map.province_geometry.ProvinceGeometry.read(layers.stopped_by(stop))
+    match move read { .Ok(geometry) => campaign.navies.Centres.of(geometry), .Err(failure) => campaign.navies.Centres.unread(failure.why) }
+}
+/// The same for a job of the app, whose lab has let go of its files: opens the recording and mounts what it holds.
+fn centres_from(from: FromRecording, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> campaign.navies.Centres needs { campaign.content.Reading, record.file.Reading } {
+    let on = opened_again(from) catch { content.Failure { why, .. } => return campaign.navies.Centres.unread(why) }
+    let memory = content.layers.Memory.new()
+    let files = recorded_files(on, from.records, places, stop, mut memory)
+    let centres = centres_in(files, stop)
+    files.close()
+    on.close()
+    centres
+}
+/// A hand of its own on the file, at its newest state: the game's files in it are the same at every state.
+fn opened_again(from: FromRecording) -> record.file.Recording needs { campaign.content.Reading, record.file.Reading } fails { content.Failure } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open(from.known.path, mut unpacker)
+    unpacker.close()
+    match move opened {
+        .Ok(on) => on
+        .Err(refused) => fail content.Failure.invalid(refused.text())
+    }
+}

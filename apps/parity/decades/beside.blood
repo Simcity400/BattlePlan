@@ -1,0 +1,72 @@
+/// What a recording holds beside its runs: the packs about the game as they are, and records that name the new campaign and its runs.
+namespace parity_decades
+
+/// The campaign's own name with another end, so that no program takes it for the real one.
+priv fn other_name(campaign: [u8]) -> Vec<u8> {
+    let named = campaign.to_vec()
+    let count = named.len()
+    if count >= 4 { for at in 0..4u64 { named[count - 4 + at] = if named[count - 4 + at] >= 48 { std.bytes.of_str("0022")[at] } else { at.to_u8() } } }
+    named
+}
+
+/// The number of the real campaign's first branch, which the made one begins with too.
+fn first_branch(container: record.file.Container, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { Failed } {
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail unread(why) }
+    if records.branches.is_empty() { fail Failed { why: "the campaign names no branch" } }
+    records.branches[0].id
+}
+
+/// Returns the number of the first branch.
+fn tell_beside(container: record.file.Container, mut writer: record.write.Writer, mut unpacker: record.file.Unpacker, first: i32, hours: u64, runs: u64, keeps_name: bool) -> u64 needs { record.write.Writing } fails { Failed } {
+    for form in container.root.forms { let _ = writer.form(form) }
+    for fact in container.root.facts {
+        let held = container.fact(fact.name, mut unpacker) catch { why => fail unread(why) }
+        if held is .Some(pack) { writer.put_facts(fact.name, pack.format, pack.bytes) catch { why => fail refused(why) } }
+    }
+    let (records, began) = record.session.read_records(container, mut unpacker) catch { why => fail unread(why) }
+    if records.branches.is_empty() || began.is_empty() { fail Failed { why: "the campaign names no branch" } }
+    let campaign = container.campaign(mut unpacker) catch { why => fail unread(why) }
+    // A recorder only goes on with the journal of the same campaign.
+    let named = if keeps_name { campaign ?? [] } else { other_name(campaign ?? []) }
+    let start = records.branches[0]
+    let starts: Vec<record.session.RunStarted> = [record.session.RunStarted { run: 0, branch: start.id, why: began[0].why, first_hour: first }]
+    let branches: Vec<record.records.BranchStart> = [start]
+    for run in 1..runs {
+        let hour = first + (run * hours / runs).to_i32() - 1
+        branches.push(record.records.BranchStart { id: start.id + run, session: start.session, loaded_hour: .Some(hour), first_hour: hour, parent: .Probable { branch: start.id + run - 1, hour }, reason: .LoadSignal })
+        starts.push(record.session.RunStarted { run: run.to_u32(), branch: start.id + run, why: 1, first_hour: hour })
+    }
+    let own = record.records.CampaignRecords { sessions: records.sessions.clone(), branches, gaps: [], controls: [], notes: [], cursors: [], stops: [], doubts: [] }
+    for control in records.controls {
+        let held = control.clone()
+        if held is .PlayerCommands { session, packet } {
+            let other = packet.clone()
+            if other.phase is .Some(phase) { other.phase = .Some(record.records.Phase { campaign: named_as(phase.campaign, named), start: phase.start, qpc: phase.qpc, hour: phase.hour, load_signal: phase.load_signal }) }
+            own.controls.push(.PlayerCommands { session, packet: move other })
+        } else { own.controls.push(move held) }
+    }
+    let link = record.session.encode_records(own, starts) catch { record.Invalid { why } => fail Failed { why: why.clone() } }
+    writer.chain("recorder.records", link) catch { why => fail refused(why) }
+    let state = record.session.RecorderState.outside(named)
+    state.saved = .Now
+    writer.put_named("recorder.resume", closed(state.encode())) catch { why => fail refused(why) }
+    start.id
+}
+
+priv fn named_as(campaign: [u8; 36], named: [u8]) -> [u8; 36] {
+    let own = campaign
+    if named.len() == 36 { for at in 0..36u64 { own[at] = named[at] } }
+    own
+}
+
+/// The recorder's entry for going on, when every run has ended.
+priv fn closed(caller: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(1)
+    out.push_byte(0)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    out.push_u64_le(caller.len())
+    out.push_bytes(caller)
+    out.into_vec()
+}

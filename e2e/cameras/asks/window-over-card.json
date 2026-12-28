@@ -1,0 +1,15 @@
+{
+ "about": "A detail window looks the same over the card that stands where the map is missing as beside it",
+ "from": ["acceptance.rs a_detail_window_covers_the_card_that_stands_where_the_map_is_missing"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], [2, "settle", 60]], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"], "as": "known",
+   "so": [
+    "opening = lambda kind, subject: {'app': {'Details': {'Open': {'endpoint': kind, 'subject': subject, 'title': 'Faction', 'from': 'Chrome', 'source': None, 'size': [700.0, 160.0], 'fit': 'Centred', 'shown': {'recording': known.app.campaigns[0].recording, 'revision': known.map.given.revision, 'branch': known.app.campaigns[0].branch}, 'hour': known.app.playback.first, 'stamp': 0, 'parent': None, 'pauses': False}}}}"]},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], [[2, "settle", 60], [{"snapshot": "failed"}, {"shot": "failed"}], "$(opening('wars:faction', 'faction#1'))", [2, "settle", 60], [{"snapshot": "failed_over"}, {"shot": "failed_over"}], {"app": {"Details": {"Drag": {"id": 1, "dx": 0.0, "dy": 200.0}}}}, [2, "settle", 60], [{"snapshot": "failed_aside"}, {"shot": "failed_aside"}], {"app": {"Details": "Escape"}}], {"app": {"PopOut": "Open"}}, [[2, "settle", 60], [{"snapshot": "popped"}, {"shot": "popped"}], "$(opening('wars:faction', 'faction#1'))", [2, "settle", 60], [{"snapshot": "popped_over"}, {"shot": "popped_over"}], {"app": {"Details": {"Drag": {"id": 2, "dx": 0.0, "dy": 200.0}}}}, [2, "settle", 60], [{"snapshot": "popped_aside"}, {"shot": "popped_aside"}], {"app": {"Details": "Escape"}}]], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "place = lambda seen, down: scaled(seen, [side + (down if at % 2 else 0) for at, side in enumerate([part.bounds for part in seen.accessibility if part.role == 'Dialog'][0])])",
+    "all((lambda under: apart(under, 0 * under + under[0, 0]) > 0)(picture(f'{run}/{name}.png').part(place(seen, 0), 6)) for name, seen in (('failed', failed_over), ('popped', popped_over)))",
+    "all(apart(picture(f'{run}/{name}_over.png').part(place(seen, 0), 6), picture(f'{run}/{name}_aside.png').part(place(seen, 200), 6)) <= 2 for name, seen in (('failed', failed_over), ('popped', popped_over)))"]}
+ ]
+}

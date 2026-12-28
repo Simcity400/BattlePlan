@@ -1,0 +1,279 @@
+namespace settings.files
+
+test "a shared move writes only folders and a refused preference edit cannot move the recorder" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let store = record.settings.FolderStore { path: folder.join("folders.json")?, recorder: folder.join("old.json")?, default_recordings: folder.join("default")? }
+        let before = settings.choices.Settings.new()
+        before.folders.recordings = .Some(settings.paths.Path.of(store.default_recordings))
+        let next = before.clone()
+        let chosen = folder.join("chosen")?
+        next.folders.recordings = .Some(settings.paths.Path.of(chosen))
+        assert settings.machine.written(before) == settings.machine.written(next)
+        let exit = record.settings.Exit.new()
+        let move_only = Sharing.of(settings.machine.Persisted.loaded(before.clone()), next, before.folders)
+        let saved = move_only.save(store, exit, { => .Err(NotSaved { why: "settings locked" }) }).result
+        let after_move = try store.read(exit)
+        let mixed = before.clone()
+        mixed.show_hidden = true
+        let both = Sharing.of(settings.machine.Persisted.loaded(next.clone()), mixed, next.folders)
+        let failed = both.save(store, exit, { => .Err(NotSaved { why: "disk full" }) }).result
+        exit.close()
+        assert saved.is_ok() && after_move is .Ok(read) && store.effective_recordings(read.folders) == chosen
+        assert failed == .Err("disk full")
+        let reopened = store.peek()?
+        assert store.effective_recordings(reopened) == chosen && reopened.earlier_recordings == [store.default_recordings.clone()]
+    }
+}
+
+test "two missing folder stamps still retry migration and a failed read never consumes its stamp" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let store = record.settings.FolderStore { path: folder.join("folders.json")?, recorder: folder.join("old.json")?, default_recordings: folder.join("default")? }
+        let chosen = folder.join("chosen")?
+        std.sys.Fs.write_atomic(store.recorder, "{\"saveFolder\":${game.json.to_text(chosen)}}")?
+        let known: Option<record.settings.FolderStamp> = .None
+        let exit = record.settings.Exit.new()
+        let first = poll(store, exit, mut known)
+        known = .None
+        let blocked = provide { Locked } { poll(store, exit, mut known) }
+        let after = poll(store, exit, mut known)
+        let same = poll(store, exit, mut known)
+        exit.close()
+        assert first is .Some(folders) && folders.recordings == .Some(settings.paths.Path.of(chosen))
+        assert blocked.is_none() && after == first && same.is_none() && known.is_some()
+    }
+}
+
+/// The settings between the app and its worker, as `app.turn` has them (`App.write`, `save`, `App.is_saved`), without the window.
+priv struct Desk { saved: settings.machine.Persisted<settings.choices.Settings>, common: settings.choices.Folders, revision: Revision, path: str, store: record.settings.FolderStore, is_channel_refused: bool = false }
+priv fn Desk.open(folder: str) -> Desk needs { std.sys.Fs, sys.files.Native } fails { std.sys.IoError } {
+    let store = record.settings.FolderStore { path: sys.files.join(folder, "folders.json"), recorder: sys.files.join(folder, "old.json"), default_recordings: sys.files.join(folder, "default") }
+    let path = Documents.under(folder).settings
+    let own = settings.choices.Settings.new()
+    own.folders.recordings = .Some(settings.paths.Path.of(store.default_recordings))
+    std.sys.Fs.write_atomic(path, settings.machine.written(own))?
+    let revision = Revision.none()
+    let _ = load_at<settings.choices.Settings>(path, mut revision)
+    let common = own.folders.clone()
+    Desk { saved: settings.machine.Persisted.loaded(own), common, revision, path, store }
+}
+priv fn Desk.carry(mut desk: Desk, writes: Vec<settings.machine.Write<settings.choices.Settings>>) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { settings.machine.Undone } {
+    for write in writes {
+        let share = Sharing.of(desk.saved, write.document, desk.common)
+        let (revision, kept): (Revision, Option<str>) = (desk.revision, .None)
+        let exit = record.settings.Exit.new()
+        let reached = share.save(desk.store, exit, { => try save_at(exit, desk.path, write.document, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() }) })
+        exit.close()
+        // The channel of the updates comes last (`save_channel`).
+        if desk.is_channel_refused && reached.result.is_ok() { reached.result = .Err("Wait for the update to finish before changing the channel.") }
+        desk.revision = revision
+        if reached.has_folders && share.recordings is .Some(own) { desk.common.recordings = .Some(settings.paths.Path.of(own)) }
+        let answer = settings.machine.SaveEvent.of(write.token, reached.result, reached.is_partly(), reached.is_foreign)
+        let next = desk.saved.step(answer)?
+        assert next.is_empty()
+    }
+}
+priv fn Desk.set(mut desk: Desk, edit: (mut settings.choices.Settings) -> ()) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { settings.machine.Undone } {
+    let next = desk.saved.value().to_owned()
+    edit(mut next)
+    let writes = desk.saved.change(next)?
+    desk.carry(writes)?
+}
+priv fn Desk.shows_hidden(desk: Desk) -> Option<bool> needs { std.sys.Fs, sys.files.Native } { if load<settings.choices.Settings>(desk.path) is .Read(own) { .Some(own.show_hidden) } else { .None } }
+
+/// Keep the worker's copy until its reply. The channel is committed last, after both files.
+priv struct Delayed {
+    saved: settings.machine.Persisted<settings.choices.Settings>
+    common: settings.choices.Folders
+    writing: Vec<settings.machine.Write<settings.choices.Settings>> = []
+    disk: settings.choices.Settings
+    channel: settings.choices.Channel
+    partial: u64 = 0
+}
+priv fn Delayed.edit(mut desk: Delayed, move next: settings.choices.Settings) fails { settings.machine.Undone } {
+    if next == desk.saved.value() { return }
+    let writes = desk.saved.change(move next)?
+    if !writes.is_empty() {
+        assert desk.writing.is_empty()
+        desk.writing = move writes
+    }
+}
+priv fn Delayed.answer(mut desk: Delayed, fault: u64) fails { settings.machine.Undone } {
+    if desk.writing.is_empty() { return }
+    let write = desk.writing[0]
+    let share = Sharing.of(desk.saved, write.document, desk.common)
+    let reached = Reached { result: .Ok(.None) }
+    if share.preferences {
+        if fault == 1 { reached.result = .Err("preferences") } else {
+            desk.disk = write.document.clone()
+            reached.has_preferences = true
+        }
+    }
+    if reached.result.is_ok() && share.changes() {
+        if fault == 2 { reached.result = .Err("folders") } else {
+            desk.common = write.document.folders.clone()
+            reached.has_folders = true
+        }
+    }
+    if reached.result.is_ok() && desk.channel != write.document.channel {
+        if fault == 3 { reached.result = .Err("channel") } else { desk.channel = write.document.channel }
+    }
+    if reached.is_partly() { desk.partial += 1 }
+    desk.writing = desk.saved.step(settings.machine.SaveEvent.of(write.token, reached.result, reached.is_partly(), reached.is_foreign))?
+}
+test "delayed answers, edits and recorder polls agree after sixty orders of 240 steps" {
+    let partial: u64 = 0
+    for seed in 1..61u64 {
+        let first = settings.choices.Settings.new()
+        first.folders.recordings = .Some(settings.paths.Path.of("C:/one"))
+        let desk = Delayed { saved: settings.machine.Persisted.loaded(first.clone()), common: first.folders.clone(), disk: first.clone(), channel: first.channel }
+        let random = seed
+        for _ in 0..240 {
+            random = (random * 48271) % 2147483647
+            let pick = random % 10
+            let next = desk.saved.value().to_owned()
+            if pick < 4 { desk.answer(pick)? }
+            else if pick == 4 {
+                if desk.writing.is_empty() { desk.writing = desk.saved.retry_unasked() }
+            } else if pick == 5 {
+                // A reply requested before a save, or while a move is still owed, is discarded.
+                if desk.writing.is_empty() && !Sharing.of(desk.saved, next, desk.common).changes() {
+                    desk.common.recordings = .Some(settings.paths.Path.of("C:/recorder"))
+                    next.folders = desk.common.clone()
+                    desk.edit(move next)?
+                }
+            } else {
+                if pick == 6 { next.channel = if next.channel is .Stable { .Nightly } else { .Stable } }
+                if pick == 7 { next.folders.recordings = .Some(settings.paths.Path.of("C:/two")) }
+                if pick == 8 { next.show_hidden = !next.show_hidden }
+                if pick == 9 { next = first.clone() }
+                desk.edit(move next)?
+            }
+        }
+        while !desk.writing.is_empty() { desk.answer(0)? }
+        desk.writing = desk.saved.retry_unasked()
+        desk.answer(0)?
+        assert desk.saved.status() is .Saved && desk.common == desk.saved.value().folders
+        assert desk.channel == desk.saved.value().channel && settings.machine.written(desk.disk) == settings.machine.written(desk.saved.value())
+        partial += desk.partial
+    }
+    assert partial > 0
+}
+
+test "a newer preference file stays whole while a simultaneous folder move reaches the recorder" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.open(folder.path())?
+        let newer = "{\"version\":999,\"document\":{}}"
+        std.sys.Fs.write_atomic(desk.path, newer)?
+        let chosen = folder.join("other")?
+        desk.set({ mut next =>
+            next.show_hidden = !next.show_hidden
+            next.folders.recordings = .Some(settings.paths.Path.of(chosen))
+        })?
+        assert desk.saved.status() is .Failed && desk.saved.why() is .Some(why) && why.contains("version 999")
+        assert desk.store.effective_recordings(desk.store.peek()?) == chosen && std.sys.Fs.read_text(desk.path)? == newer
+        assert desk.saved.retry_unasked().is_empty()
+        std.sys.Fs.remove(desk.path)?
+        let retry = desk.saved.step(.Retry)?
+        desk.carry(retry)?
+        assert desk.saved.status() is .Saved && desk.shows_hidden() == .Some(desk.saved.value().show_hidden)
+    }
+}
+
+test "three attempts at a refused folder move replace the preferences only once" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.open(folder.path())?
+        let chosen = folder.join("chosen")?
+        std.sys.Fs.write_atomic(desk.store.path, "{")?
+        let previous = sys.files.read_dated(desk.path)?.0.identity
+        let replaced = 0u64
+        for attempt in 0..3u64 {
+            if attempt == 0 {
+                desk.set({ mut own =>
+                    own.folders.recordings = .Some(settings.paths.Path.of(chosen))
+                    own.show_hidden = true
+                })?
+            } else {
+                let retry = desk.saved.retry_unasked()
+                assert retry.len() == 1
+                desk.carry(retry)?
+            }
+            assert desk.saved.is_mixed() && desk.shows_hidden() == .Some(true)
+            let now = sys.files.read_dated(desk.path)?.0.identity
+            if now != previous { replaced += 1 }
+            previous = now
+        }
+        assert replaced == 1
+        // An identical retry must still notice someone else's edit.
+        let newer = "{\"version\":999,\"document\":{}}"
+        std.sys.Fs.write_atomic(desk.path, newer)?
+        let retry = desk.saved.retry_unasked()
+        desk.carry(retry)?
+        assert std.sys.Fs.read_text(desk.path)? == newer && desk.saved.status() is .Failed
+    }
+}
+
+test "a preference taken back while folders.json is refused is taken back in settings.json" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.open(folder.path())?
+        let chosen = folder.join("chosen")?
+        let untouched = std.sys.Fs.read_text(desk.path)?
+        std.sys.Fs.write_atomic(desk.store.path, "{\"version\":1,\"recordings\":")?
+        desk.set({ mut own => own.folders.recordings = .Some(settings.paths.Path.of(chosen)) })?
+        assert desk.saved.status() is .Failed && !desk.saved.is_mixed() && std.sys.Fs.read_text(desk.path)? == untouched
+        desk.set({ mut own => own.show_hidden = true })?
+        assert desk.saved.status() is .Failed && desk.shows_hidden() == .Some(true)
+        desk.set({ mut own => own.show_hidden = false })?
+        assert desk.saved.status() is .Failed
+        std.sys.Fs.remove(desk.store.path)?
+        let retry = desk.saved.retry_unasked()
+        desk.carry(retry)?
+        assert desk.saved.status() is .Saved && desk.shows_hidden() == .Some(false)
+        assert desk.store.effective_recordings(desk.store.peek()?) == chosen
+    }
+}
+
+test "a preference and a refused move taken back together leave neither behind" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.open(folder.path())?
+        let (chosen, before) = (folder.join("chosen")?, desk.saved.value().to_owned())
+        std.sys.Fs.write_atomic(desk.store.path, "{\"version\":1,\"recordings\":")?
+        desk.set({ mut own =>
+            own.folders.recordings = .Some(settings.paths.Path.of(chosen))
+            own.show_hidden = true
+        })?
+        assert desk.saved.status() is .Failed && desk.shows_hidden() == .Some(true)
+        desk.set({ mut own => own = before.clone() })?
+        assert desk.saved.status() is .Saved && desk.shows_hidden() == .Some(false)
+    }
+}
+
+test "a move that is written though the channel was refused is taken back in folders.json" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let desk = Desk.open(folder.path())?
+        let (chosen, before) = (folder.join("chosen")?, desk.saved.value().to_owned())
+        desk.is_channel_refused = true
+        desk.set({ mut own =>
+            own.folders.recordings = .Some(settings.paths.Path.of(chosen))
+            own.channel = .Nightly
+        })?
+        assert desk.saved.status() is .Failed && desk.store.effective_recordings(desk.store.peek()?) == chosen
+        desk.is_channel_refused = false
+        desk.set({ mut own => own = before.clone() })?
+        assert desk.saved.status() is .Saved && desk.store.effective_recordings(desk.store.peek()?) == desk.store.default_recordings
+        assert load<settings.choices.Settings>(desk.path) is .Read(own) && own.channel is .Stable
+    }
+}

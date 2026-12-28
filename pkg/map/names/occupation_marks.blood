@@ -1,0 +1,316 @@
+/// The occupation_marks layer: how much resistance and compliance there is in each occupied state, and which modifiers they bring.
+namespace map.names
+
+pub struct OccupationMarks {
+    /// All states of the hour, rising.
+    marks: Vec<OccupationMark>
+    /// The slots of countries, rising, each with the lowest number that stands for it.
+    viewers: Vec<(u32, u32)>
+    /// Why there are no marks at all, and why there are no numbers for any state: then only the view says so.
+    withheld: Option<str>
+    missing: Option<str>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    priv recording: u64
+    priv world: u64
+    priv room: MarkRoom
+}
+
+struct OccupationMark {
+    state: u32
+    /// Who holds the state: his number, and his slot if he has one.
+    controller: u32
+    slot: Option<u32>
+    /// A number for all that the state's own row holds. 0 without a row.
+    seen: u64
+    kind: MarkKind
+    level: i64
+    speed: i64
+    compliance: i64
+    /// The modifiers of resistance, rising by their threshold, and behind them those of compliance.
+    badges: Vec<ModifierId>
+    resisting: u64
+    /// Why nobody knows whether it is occupied.
+    refused: Option<str>
+    /// Why the modifiers of resistance, or those of compliance, are not shown, each with its count.
+    unknown: Vec<UnknownBadge>
+}
+@derive(Copy, Eq)
+enum MarkKind {
+    /// Its row was not recorded.
+    Absent
+    /// It is not occupied, and nothing is drawn for it.
+    Free
+    Occupied
+    Refused
+}
+struct UnknownBadge { is_compliance: bool, why: str, count: u64 }
+
+/// Lists that are filled anew at every hour.
+priv struct MarkRoom { there: Vec<u32>, states: Vec<(u32, u32)>, rows: Vec<u32>, bytes: Vec<u8> }
+
+priv const STATE_HOLDER: map.hour.NumberColumn = map.hour.number(.States, "controller")
+priv const LINK_SLOT: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+priv const OCCUPIED: map.hour.NumberColumn = map.hour.number(.StateResistance, "country")
+priv const RESISTANCE: map.hour.NumberColumn = map.hour.number(.StateResistance, "level")
+priv const SPEED: map.hour.NumberColumn = map.hour.number(.StateResistance, "speed")
+priv const COMPLIANCE: map.hour.NumberColumn = map.hour.number(.StateResistance, "compliance")
+priv const MARKERS: map.hour.ByteColumn = map.hour.bytes(.StateResistance, "map")
+
+pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks { marks: [], viewers: [], withheld: .None, missing: .None, version: first_version(), recording: 0, world: 0, room: MarkRoom { there: [], states: [], rows: [], bytes: [] } } }
+
+/// Only a state whose own row changed is worked out again.
+pub fn OccupationMarks.build(mut out: OccupationMarks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let hour = given.hour
+    let icons = given.world.ground_icons()?
+    if out.recording != hour.recording() || out.world != given.world.version() {
+        out.marks.clear()
+        out.version += 1
+        out.recording = hour.recording()
+        out.world = given.world.version()
+    }
+    // The load has told why the files cannot be read.
+    let .Some(rules) = icons.occupation_rules() else { return out.hold_back(.None) }
+    let read = try out.read(hour, rules)
+    match read {
+        .Ok(changed) => {
+            let is_other = changed || out.withheld is .Some(_)
+            out.withheld = .None
+            if is_other { out.version += 1 }
+        }
+        .Err(refused) => out.hold_back(.Some(refused.why.clone()))
+    }
+}
+
+priv fn OccupationMarks.hold_back(mut out: OccupationMarks, move why: Option<str>) {
+    if !out.marks.is_empty() || out.withheld != why { out.version += 1 }
+    out.marks.clear()
+    out.withheld = why
+}
+
+/// Whether anything is another than before.
+priv fn OccupationMarks.read(mut out: OccupationMarks, hour: map.hour.Hour, rules: OccupationRules) -> bool fails { map.hour.Withheld } {
+    let states = hour.whole(.States)?
+    let links = hour.whole(.CountryLinks)?
+    let changed = out.read_viewers(hour.whole(.Countries)?)?
+    let resistance = try hour.whole(.StateResistance)
+    let missing: Option<str> = match resistance { .Err(refused) => .Some(refused.why.clone()), .Ok(_) => .None }
+    if missing != out.missing {
+        out.missing = missing
+        changed = true
+    }
+    if out.list_states(states)? { changed = true }
+    let (holders, slots) = (states.numbers(STATE_HOLDER)?, links.numbers(LINK_SLOT)?)
+    for at in 0..out.marks.len() {
+        let controller = (holders.value(out.room.states[at].1.to_u64()) ?? 0).to_u32()
+        let slot: Option<u32> = if links.find(record.file.Key { high: 0, low: controller.to_u64() }) is .Some(row) && slots.value(row) is .Some(own) { .Some(own.to_u32()) } else { .None }
+        if out.marks[at].controller == controller && out.marks[at].slot == slot { continue }
+        out.marks[at].controller = controller
+        out.marks[at].slot = slot
+        changed = true
+    }
+    match resistance {
+        .Ok(table) => if out.read_rows(table, rules)? { changed = true }
+        .Err(_) => {}
+    }
+    changed
+}
+
+priv fn OccupationMarks.read_viewers(mut out: OccupationMarks, countries: map.hour.TableAt) -> bool fails { map.hour.Withheld } {
+    let slots = countries.numbers(COUNTRY_SLOT)?
+    let found: u64 = 0
+    let changed = false
+    // Each slot is looked for in what is there already, so that nothing is written where nothing changed.
+    for row in countries.there(mut out.room.there) {
+        let .Some(slot) = slots.value(row.to_u64()) else { continue }
+        let raw = countries.key(row.to_u64()).low.to_u32()
+        let at = std.slice.partition_point(out.viewers, { own => own.0 < slot.to_u32() })
+        if at >= out.viewers.len() || out.viewers[at].0 != slot.to_u32() {
+            changed = true
+            break
+        }
+        if raw < out.viewers[at].1 { changed = true }
+        if raw == out.viewers[at].1 { found += 1 }
+    }
+    if !changed && found == out.viewers.len() { return false }
+    out.viewers.clear()
+    for row in countries.there(mut out.room.there) { if slots.value(row.to_u64()) is .Some(slot) { out.viewers.push((slot.to_u32(), countries.key(row.to_u64()).low.to_u32())) } }
+    out.viewers.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let kept: u64 = 0
+    for at in 0..out.viewers.len() {
+        if kept > 0 && out.viewers[kept - 1].0 == out.viewers[at].0 { continue }
+        out.viewers[kept] = out.viewers[at]
+        kept += 1
+    }
+    out.viewers.truncate(kept)
+    true
+}
+
+/// Makes the list that of the hour's states. Marks go along with their states.
+priv fn OccupationMarks.list_states(mut out: OccupationMarks, states: map.hour.TableAt) -> bool fails { map.hour.Withheld } {
+    out.room.states.clear()
+    let is_rising = true
+    for row in states.there(mut out.room.there) {
+        let state = states.key(row.to_u64()).low.to_u32()
+        if state.to_u64() >= SMALL_NUMBERS { continue }
+        if out.room.states.len() > 0 && out.room.states[out.room.states.len() - 1].0 > state { is_rising = false }
+        out.room.states.push((state, row))
+    }
+    if !is_rising { out.room.states.sort_unstable_by { a, b => a.0.cmp(b.0) } }
+    let same = out.marks.len() == out.room.states.len()
+    if same { for at in 0..out.marks.len() { if out.marks[at].state != out.room.states[at].0 { same = false } } }
+    if same { return false }
+    let before = std.mem.replace(mut out.marks, Vec.with_capacity(out.room.states.len()))
+    let next: u64 = 0
+    for (state, _) in out.room.states {
+        while next < before.len() && before[next].state < state { next += 1 }
+        out.marks.push(if next < before.len() && before[next].state == state { std.mem.replace(mut before[next], OccupationMark.of(state)) } else { OccupationMark.of(state) })
+    }
+    true
+}
+fn OccupationMark.of(state: u32) -> OccupationMark { OccupationMark { state, controller: 0, slot: .None, seen: 0, kind: .Absent, level: 0, speed: 0, compliance: 0, badges: [], resisting: 0, refused: .None, unknown: [] } }
+
+/// The rows of the states themselves.
+priv fn OccupationMarks.read_rows(mut out: OccupationMarks, table: map.hour.TableAt, rules: OccupationRules) -> bool fails { map.hour.Withheld } {
+    let (countries, levels, speeds, compliances) = (table.numbers(OCCUPIED)?, table.numbers(RESISTANCE)?, table.numbers(SPEED)?, table.numbers(COMPLIANCE)?)
+    let markers = table.bytes(MARKERS)?
+    // By state its row plus one.
+    for own in mut out.room.rows { own = 0 }
+    for row in table.there(mut out.room.there) {
+        let state = table.key(row.to_u64()).low
+        if state >= SMALL_NUMBERS { continue }
+        while out.room.rows.len() <= state { out.room.rows.push(0) }
+        out.room.rows[state] = row + 1
+    }
+    let changed = false
+    for at in 0..out.marks.len() {
+        let state = out.marks[at].state.to_u64()
+        let held = if state < out.room.rows.len() { out.room.rows[state] } else { 0 }
+        if held == 0 {
+            if out.marks[at].kind == .Absent { continue }
+            out.marks[at] = OccupationMark { controller: out.marks[at].controller, slot: out.marks[at].slot, ..OccupationMark.of(out.marks[at].state) }
+            changed = true
+            continue
+        }
+        let row = held.to_u64() - 1
+        let (country, level, speed, compliance) = ((countries.value(row) ?? 0).to_u32(), levels.value(row) ?? 0, speeds.value(row) ?? 0, compliances.value(row) ?? 0)
+        let bytes = markers.value(row, mut out.room.bytes)
+        let seen = mixed(mixed(mixed(mixed(1, country.to_u64()), level.to_u64()), speed.to_u64()), compliance.to_u64())
+        if bytes is .Some(stored) { seen = mixed(seen, std.hash.xxh64(stored, 0)) }
+        if out.marks[at].kind != .Absent && out.marks[at].seen == seen { continue }
+        let mark = OccupationMark { controller: out.marks[at].controller, slot: out.marks[at].slot, seen, level, speed, compliance, ..OccupationMark.of(out.marks[at].state) }
+        mark.take(rules, country, bytes)
+        out.marks[at] = mark
+        changed = true
+    }
+    changed
+}
+
+/// Works out whether the state is occupied, and which modifiers its row names.
+fn OccupationMark.take(mut mark: OccupationMark, rules: OccupationRules, country: u32, bytes: Option<[u8]>) {
+    let markers: Option<game.values.occupation.Markers> = .None
+    if bytes is .Some(stored) {
+        let read = try record.rows.nested_of<Option<game.values.occupation.Markers>>(stored)
+        match move read {
+            .Ok(found) => { markers = found }
+            .Err(refused) => return mark.refuse(refused.why)
+        }
+    }
+    if country.to_i32() <= 0 {
+        mark.kind = .Free
+        return
+    }
+    if mark.level == 0 && mark.compliance <= 0 {
+        if markers is .None { return mark.refuse("occupation map cached target is not recorded") }
+        let target: Option<i64> = match markers { .Some(own) => own.stored_target, .None => .None }
+        let .Some(cached) = target else { return mark.refuse("occupation map cached target is absent") }
+        if cached < rules.reenable {
+            mark.kind = .Free
+            return
+        }
+    }
+    mark.kind = .Occupied
+    match markers {
+        .Some(own) => {
+            mark.add_badges(rules, own.resistance, false)
+            mark.resisting = mark.badges.len()
+            mark.add_badges(rules, own.compliance, true)
+        }
+        .None => { for is_compliance in [false, true] { mark.unknown.push(UnknownBadge { is_compliance, why: "occupation map active definitions are not recorded", count: 1 }) } }
+    }
+}
+priv fn OccupationMark.refuse(mut mark: OccupationMark, why: str) {
+    mark.kind = .Refused
+    mark.refused = .Some(why.clone())
+}
+
+/// Adds the modifiers of these words, or none of them if one is not known.
+priv fn OccupationMark.add_badges(mut mark: OccupationMark, rules: OccupationRules, tokens: Vec<Vec<u8>>, is_compliance: bool) {
+    let (first, refused) = (mark.badges.len(), mark.unknown.len())
+    for token in tokens {
+        let word = try std.text.from_utf8_slice(token)
+        let why = "occupation map definition identity is not UTF-8"
+        if word is .Ok(own) {
+            let found = try rules.modifier(own)
+            match found {
+                .Ok(id) => {
+                    mark.badges.push(id)
+                    continue
+                }
+                .Err(own_refusal) => { why = own_refusal.why.clone() }
+            }
+        }
+        let held = refused
+        while held < mark.unknown.len() && mark.unknown[held].why != why { held += 1 }
+        if held < mark.unknown.len() { mark.unknown[held].count = mark.unknown[held].count + 1 } else { mark.unknown.push(UnknownBadge { is_compliance, why, count: 1 }) }
+    }
+    if mark.unknown.len() > refused {
+        mark.badges.truncate(first)
+        return
+    }
+    // In the order of their thresholds. Two with the same one stay as they were recorded.
+    for at in first + 1..mark.badges.len() {
+        let own = mark.badges[at]
+        let to = at
+        while to > first && rules.threshold(mark.badges[to - 1]) > rules.threshold(own) {
+            mark.badges[to] = mark.badges[to - 1]
+            to -= 1
+        }
+        mark.badges[to] = own
+    }
+}
+priv fn OccupationRules.threshold(rules: OccupationRules, modifier: ModifierId) -> i64 { if rules.definition(modifier) is .Some(own) { own.threshold } else { 0 } }
+
+/// The badges of a state in one of the two map modes.
+fn OccupationMark.badges_in(mark: OccupationMark, is_compliance: bool) -> [ModifierId] from { mark } { if is_compliance { mark.badges.view_of()[mark.resisting..] } else { mark.badges.view_of()[0..mark.resisting] } }
+
+/// The number over a state. Resistance that rises or falls has an arrow behind it.
+fn occupation_percentage(raw: i64, speed: i64, is_compliance: bool) -> str {
+    let sign = if raw < 0 { "-" } else { "" }
+    let whole = (if raw < 0 { 0i64.wrapping_sub(raw) } else { raw }).to_u64() / 100_000
+    let arrow = if is_compliance || speed == 0 { "" } else { "$ICON_MARK${if speed < 0 { RISING_ARROW } else { FALLING_ARROW }} " }
+    "$sign$whole%$arrow"
+}
+
+/// The colour for a number out of the game's list, where each has its number first. White for a list that is none.
+fn listed_color(list: Vec<f32>, value: f32) -> [f32; 4] {
+    let count = list.len()
+    if count < 10 || count % 5 != 0 { return [1.0f32, 1.0f32, 1.0f32, 1.0f32] }
+    let (part, first): (f32, u64) = (0.0f32, 0)
+    let at: u64 = 5
+    while at <= count - 5 {
+        if list[at] >= value || at == count - 5 {
+            let gap = list[at] - list[at - 5]
+            first = at - 5
+            if gap >= 0.01f32 {
+                let into = (value - list[at - 5]) / gap
+                if into >= 0.0f32 { part = into.min(1.0f32) }
+            }
+            break
+        }
+        at += 5
+    }
+    let out: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for channel in 0u64..4 { out[channel] = (list[first + 6 + channel] - list[first + 1 + channel]) * part + list[first + 1 + channel] }
+    out
+}

@@ -1,0 +1,127 @@
+/// Charts of a long time, drawn beside the task that draws the page. Their lines go through all hours of a campaign, which takes up to seconds; the
+/// widget keeps the picture it had, or says that it is loading, until they are there. Every other answer of the page goes on.
+///
+///     board.lines_beside()                                             // once; without it lines are drawn in the turn that asks
+///     if board.lines_job(campaign, line) is .Some(job) { sends job }   // the task that draws, behind its turn
+///     job.draw(hand.recording, stop, told)?                              // the maker, all charts of the page side by side, each told as soon as it is there: job.drawn(chart)
+///     board.take_lines(campaign, move drawn)                           // the task that draws; the next turn shows it
+///     board.lose_lines()                                               // the same, where the maker failed: from then on they are drawn in the turn
+///
+/// What a line needs of the runs besides their tables goes along, copied: of the datasets that have lines these are few and small findings.
+namespace campaign.open
+
+/// Charts to be drawn. It borrows nothing. `found`, `entries`: what the charts go by; `of_line`: of the line, where
+/// one of them goes by it. `revision`: which state of the file has to be read. One for one with `dues`: `brought`, by stretch, the place in `entries`;
+/// `given`, what the board had of it; `half`, what is drawn of it already, once the job was stopped.
+pub struct LinesJob { state: DrawnFor, pub revision: record.file.RevisionPlace, line: record.hour.Line, of_line: facts.all.LineFacts, found: Vec<facts.all.Found>, entries: Vec<facts.all.Entry>, dues: Vec<facts.all.LinesDue>, brought: Vec<Vec<Option<u64>>>, given: Vec<facts.all.GivenLines>, half: Vec<facts.all.HalfDrawn> = [] }
+/// The state of the campaign that charts are drawn for: that of all, and that of the recording alone.
+@derive(Copy, Eq)
+pub struct DrawnFor { state: u64, recorded: u64, renewed: u64 }
+/// Whether lines of a dataset that were drawn for it are those of the campaign as it is now.
+priv fn DrawnFor.holds(own: DrawnFor, campaign: Campaign, dataset: facts.all.Dataset) -> bool { own.state == campaign.state || own.recorded == campaign.recorded && own.state != campaign.came_from && !campaign.rests_on_news(dataset, own.renewed) }
+/// A chart that was drawn. `left`: how many come behind it.
+pub struct DrawnLines { state: DrawnFor, lines: facts.all.GivenLines, left: u64 }
+/// Whether nothing of its job comes behind it.
+pub fn DrawnLines.is_last(drawn: DrawnLines) -> bool { drawn.left == 0 }
+/// For reports: the dataset that it is of.
+pub fn DrawnLines.told(drawn: DrawnLines) -> str { drawn.lines.dataset.descriptor().name.clone() }
+/// `is_away`: a job is under way, for the campaign in `state`. `sent_for`: the state when it was sent. `sent`: the datasets of the last one. `drawn`: what came back and stands under no question yet. `is_lost`: nobody could draw them in this
+/// state of the recording (`lose_lines`).
+struct Drawing { is_beside: bool = false, is_away: bool = false, state: u64 = 0, sent_for: u64 = 0, sent: Vec<facts.all.Dataset> = [], is_lost: bool = false, drawn: Vec<facts.all.GivenLines> = [] }
+
+/// From now on charts of more than a few hours are drawn by somebody beside the frames.
+pub fn Board.lines_beside(mut board: Board) {
+    if board.drawing.is_beside || board.drawing.is_lost { return }
+    board.drawing.is_beside = true
+    board.given.drawn.is_beside = true
+    board.ahead.drawn.is_beside = true
+    board.is_due = true
+}
+/// The charts that are wanted now, one job at a time: what comes to be wanted while it is under way is drawn afterwards. In a frame: nothing where all
+/// lines are there; else a copy of the steps that they have.
+pub fn Board.lines_job(mut board: Board, campaign: Campaign) -> Option<LinesJob> {
+    if !board.drawing.is_beside || !board.is_laid || board.state != campaign.state { return .None }
+    // Whoever draws for another state of the campaign is not waited for.
+    if board.drawing.is_away && board.drawing.state == campaign.state { return .None }
+    let at = campaign.lines.find_index({ own => own.id == board.line })?
+    if board.given.drawn.due.is_empty() { return .None }
+    let dues = board.given.drawn.due.clone()
+    let line: view record.hour.Line = campaign.lines[at]
+    let by_orders = dues.any({ own => own.question.dataset.goes_by_orders() })
+    let job = LinesJob { state: DrawnFor { state: campaign.state, recorded: campaign.recorded, renewed: campaign.renewed }, revision: campaign.recording.container.revision(), line: line.to_owned(), of_line: if by_orders { campaign.of_line(at).to_owned() } else { nothing_of_a_line() }, found: [], entries: [], dues: [], brought: [], given: [] }
+    let datasets: Vec<facts.all.Dataset> = [own.question.dataset for own in dues]
+    let findings = findings_of(datasets)
+    for own in campaign.found { job.found.push(own.only(findings)) }
+    for own in dues {
+        let brought: Vec<Option<u64>> = []
+        for stretch in 0..line.stretches.len() {
+            let entry = campaign.entry(line.id, stretch, own.question.dataset)
+            if entry is .Some(place) { job.entries.push(campaign.entries[place].clone()); brought.push(.Some(job.entries.len() - 1)) } else { brought.push(.None) }
+        }
+        job.brought.push(brought)
+        job.given.push(board.given.lines_to_go_on(own, line.id))
+    }
+    job.dues = dues
+    board.drawing.is_away = true
+    board.drawing.state = campaign.state
+    board.drawing.sent_for = campaign.state
+    board.drawing.sent = datasets
+    .Some(job)
+}
+/// How many charts it is about. For reports.
+pub fn LinesJob.count(job: LinesJob) -> u64 { job.dues.len() }
+/// Draws all of them side by side, on a worker, and tells each as soon as it is there: a small one waits for no large one. `on`: any opened recording of the state that the campaign had, as for `make`. Those that were told are no
+/// longer of the job, and pieces of the others stay with it, so one that was stopped can be drawn on later and nothing is drawn twice.
+pub fn LinesJob.draw(mut job: LinesJob, on: record.file.Recording, stop: record.write.Stop, told: std.sync.Channel<facts.all.DrawnChart>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let count = job.dues.len()
+    let done = facts.all.draw_lines(on, job.found, job.entries, job.of_line, job.line, job.dues, job.brought, job.given.clone(), mut job.half, stop, told) catch { why => fail not_made(.At(NotOpened.Run { run: job.line.stretches[0].run, why })) }
+    if done.len() == count { job.dues = []; job.brought = []; job.given = []; job.half = []; return }
+    job.dues = [job.dues[at].clone() for at in 0..count if !done.contains(at)]
+    job.brought = [job.brought[at].clone() for at in 0..count if !done.contains(at)]
+    job.given = [job.given[at].clone() for at in 0..count if !done.contains(at)]
+    let (all, left): (Vec<facts.all.HalfDrawn>, Vec<facts.all.HalfDrawn>) = (std.mem.replace(mut job.half, []), [])
+    let place: u64 = 0
+    for one in move all {
+        if !done.contains(place) { left.push(move one) }
+        place += 1
+    }
+    job.half = move left
+    fail NotMade.Stopped
+}
+/// How many pieces of it are drawn that no chart was told of yet. For reports.
+pub fn LinesJob.left_behind(job: LinesJob) -> u64 {
+    let count: u64 = 0
+    for own in job.half { count += own.count() }
+    count
+}
+/// The names are others by now: pieces with the old ones may stand beside none with the new.
+pub fn LinesJob.name_anew(mut job: LinesJob) { job.half = [] }
+/// The state of the campaign that it is of, for `DrawnLines.of`.
+pub fn LinesJob.of_state(job: LinesJob) -> DrawnFor { job.state }
+/// What the board takes in of a chart that was told.
+pub fn DrawnLines.of(state: DrawnFor, move chart: facts.all.DrawnChart) -> DrawnLines {
+    let facts.all.DrawnChart { left, lines, .. } = move chart
+    DrawnLines { state, lines, left }
+}
+/// Takes in a chart, between two frames. No, and nothing is shown of it, when the campaign is in another state by now.
+pub fn Board.take_lines(mut board: Board, campaign: Campaign, move drawn: DrawnLines) -> bool {
+    let DrawnLines { state, lines, left } = move drawn
+    if left == 0 && state.state == board.drawing.sent_for { board.drawing.is_away = false }
+    if !state.holds(campaign, lines.dataset) || board.line == 0 { return false }
+    board.drawing.drawn.push(move lines)
+    board.is_due = true
+    true
+}
+/// The maker cannot draw them, for instance because a drive is away. They are drawn in the turn that asks from here on, which says why it cannot.
+pub fn Board.lose_lines(mut board: Board) {
+    board.drawing = Drawing { is_lost: true }
+    board.behind = .None
+    board.given.drawn = facts.all.Drawn {}
+    board.ahead.drawn = facts.all.Drawn {}
+    board.is_due = true
+}
+/// Lays what came back under the questions of this turn: that of the hour takes it, and the next one goes on from there (`Board.lend_charts`).
+fn Board.lay_drawn(mut board: Board) {
+    if board.drawing.drawn.is_empty() { return }
+    board.given.drawn.drawn = std.mem.replace(mut board.drawing.drawn, [])
+}

@@ -1,0 +1,44 @@
+/// The sound of the map. The program opens one line for the app (`media.sound.open`), plays it on a task of its own and gives this end to the app; without a device it is silent and says so. Of all maps
+/// one is heard: the live one, while somebody sees it.
+namespace app.turn
+
+/// The app's end of the sound, before the first turn. Without it nothing is heard. It is closed with the app, and only then the player's task comes back.
+///
+///     let (line, player) = media.sound.open(media.sound.How { silent: false, log })     // beside the turns: media.sound.play(player)
+///     own.take_sound(move line)
+pub fn App.take_sound(mut a: App, move line: media.sound.Line) {
+    let before = std.mem.replace(mut a.own.line, Vec.new_linear())
+    for one in move before { one.close() }
+    a.own.line.push_linear(move line)
+}
+
+/// Between two rounds, once for each load: the player gets the book of the map's sounds, and `serve_sounds` the other end of its wires.
+fn App.begin_sounds(mut a: App, parts: map.world.Parts, signs: MapSigns) {
+    if a.own.maps.is_heard || a.own.line.is_empty() || parts.sounds.is_empty() { return }
+    a.own.maps.is_heard = true
+    if move parts.sounds[0].wires() is .Some((score, files)) {
+        a.own.line[0].play_from(move score)
+        match move signs.sounds.send(move files) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    }
+}
+/// The rounds of this load are over: its sounds end, and so does the task that reads their files.
+fn App.end_sounds(mut a: App, signs: MapSigns) {
+    a.own.maps.is_heard = false
+    if !a.own.line.is_empty() { a.own.line[0].forget() }
+    signs.sounds.close()
+}
+/// Reads and decodes the files that the player asks for, beside the rounds.
+fn serve_sounds(signs: MapSigns, basis: map.world.Basis, inbox: Inbox) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
+    loop {
+        let .Ok(files) = move (try signs.sounds.recv()) else { break }
+        files.serve(basis.layers())
+        files.close()
+    }
+    signs.are_sounds_over.store(true, std.sync.Ordering.Release)
+    inbox.wake()
+}
+/// Behind each `go` of the live map, once its figures have moved.
+fn App.let_map_sound(mut a: App, given: map.view.MapGiven) needs { std.sys.Clock, sys.maths.C } { if !a.own.line.is_empty() && !a.own.maps.live.is_empty() { sound_live(mut a.own.maps.live[0], given, mut a.own.line[0]) } }
+priv fn sound_live(mut live: map.input.LiveMap, given: map.view.MapGiven, mut line: media.sound.Line) needs { std.sys.Clock, sys.maths.C } { live.sound(given, mut line) }
+/// Nobody sees the map: another page is shown, or the window lies behind others.
+fn App.quieten(mut a: App) { if !a.own.line.is_empty() { a.own.line[0].quiet() } }

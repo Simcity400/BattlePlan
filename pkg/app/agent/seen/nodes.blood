@@ -1,0 +1,213 @@
+/// Everything on the screen by name: what `app ui` lists, and what a script presses by its label.
+namespace app.agent.seen
+
+/// A node of the window with what hangs on where it stands. `box`: in points, nothing for one without a place.
+struct Said { at: u64, depth: u64, box: Option<[f32; 4]>, is_focused: bool }
+/// All nodes as they are read, each before what is in it. `nodes`: those of `ui.spoken.Page.whole`, whose places are pixels.
+fn in_order(tree: window.access.Tree, pixels_per_point: f32) -> Vec<Said> {
+    let places: Map<u64, u64> = Map.new()
+    for at in 0..tree.nodes.len() { let _ = places.insert(tree.nodes[at].id.number, at) }
+    let out: Vec<Said> = Vec.with_capacity(tree.nodes.len())
+    let open: Vec<(u64, u64)> = []
+    let none = tree.nodes.len()
+    let root = places.get(tree.root.number) ?? none
+    if root < none { open.push((root, 0u64)) }
+    while !open.is_empty() {
+        let (at, depth) = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        let own: view window.access.Node = tree.nodes[at]
+        let by = pixels_per_point.to_f64()
+        let box: Option<[f32; 4]> = if own.bounds is .Some(b) { .Some([(b.left / by).to_f32(), (b.top / by).to_f32(), (b.right / by).to_f32(), (b.bottom / by).to_f32()]) } else { .None }
+        out.push(Said { at, depth, box, is_focused: own.id == tree.focus })
+        let count = own.children.len()
+        for i in 0..count {
+            let child = places.get(own.children[count - 1 - i].number) ?? none
+            if child < none { open.push((child, depth + 1)) }
+        }
+    }
+    out
+}
+/// The actions that are told, by their names.
+priv const TOLD: [(window.access.Action, str); 5] = [(.Click, "Click"), (.Focus, "Focus"), (.SetValue, "SetValue"), (.Increment, "Increment"), (.Decrement, "Decrement")]
+fn actions_of(node: window.access.Node) -> Vec<str> {
+    let out: Vec<str> = []
+    for (action, name) in TOLD { if node.actions.contains(action) { out.push(name.clone()) } }
+    out
+}
+
+/// What `app ui` lists: the nodes of the window that have a name, a value or something to do, the map where it is the page, and on a page of widgets their marks, of which most are nodes of
+/// the window already. Those that are out of sight are listed too, and marked. The window itself is none of them.
+fn nodes(parts: Parts) -> Vec<app.agent.Node> {
+    let tree = parts.spoken.whole()
+    let screen = parts.screen()
+    let is_on_page = parts.app.location() is .Analytics
+    let out: Vec<app.agent.Node> = Vec.with_capacity(tree.nodes.len())
+    // Where a node stands in `out`, by its role, name and place in whole pixels.
+    let known: Map<str, u64> = Map.new()
+    for said in in_order(tree, parts.pixels_per_point) {
+        if said.depth == 0 { continue }
+        let own: view window.access.Node = tree.nodes[said.at]
+        let actions = actions_of(own)
+        let name = if own.role is .ScrollBar && own.label.is_empty() { "Scroll Bar" } else { own.label.clone() }
+        if name.is_empty() && actions.is_empty() && own.value.is_none() { continue }
+        let .Some(box) = said.box else { continue }
+        let role = role_name(own.role)
+        if is_on_page { let _ = known.insert(parts.spot(role, name, box), out.len()) }
+        out.push(app.agent.Node {
+            role: app.agent.dashed(role), name, value: own.value.clone(), rect: box, is_visible: is_seen(box, screen.to_list()), depth: said.depth
+            actions: if own.role is .Label { [] } else { [app.agent.dashed(action) for action in actions] }, state: if said.is_focused { ["focused"] } else { [] },
+        })
+    }
+    let area = common(parts.in_points(parts.area).to_list(), screen.to_list())
+    if parts.map.is_on_page { out.push(app.agent.Node { role: "map", name: "Map", rect: area, is_visible: true, depth: 1, actions: ["hover", "click", "scroll"] }) }
+    if !is_on_page { return out }
+    let .Some(page) = parts.page else { return out }
+    // As `Page.say` cuts them, or a mark at the edge would be listed twice.
+    let seen = common(parts.in_points(page.area).to_list(), screen.to_list())
+    for widget in page.widgets() {
+        if widget.is_hidden || widget.is_excluded { continue }
+        let shown = parts.in_points(widget.rect)
+        let clip = common(shown.to_list(), seen)
+        let .Some(held) = parts.marks_of(widget.placement.number) else { continue }
+        for mark in held.marks {
+            let whole = parts.in_points(mark.said.bounds).moved(shown.x0, shown.y0)
+            if whole.is_empty() { continue }
+            let (cut, role) = (common(whole.to_list(), clip), mark_role(mark.said.role))
+            let is_visible = is_there(cut)
+            let box = if is_visible { cut } else { whole.to_list() }
+            let at = known.get(parts.spot(role, mark.said.name, box)) ?? out.len()
+            if at == out.len() { out.push(app.agent.Node { role: app.agent.dashed(role), name: mark.said.name.clone(), value: value_of(mark.said), rect: box, is_visible, depth: 4 }) }
+            let actions: Vec<str> = if mark.said.role is .List | .Label { ["hover"] } else { ["hover", "click"] }
+            for action in actions { if !out[at].actions.contains(action) { out[at].actions.push(action.clone()) } }
+            if mark.said.pressed == .Some(true) { out[at].state.push("pressed") }
+        }
+    }
+    out
+}
+priv fn Parts.spot(parts: Parts, role: str, name: str, box: [f32; 4]) -> str {
+    let by = parts.pixels_per_point
+    "$role ${(box[0] * by).round().to_i32()} ${(box[1] * by).round().to_i32()} ${(box[2] * by).round().to_i32()} ${(box[3] * by).round().to_i32()} $name"
+}
+fn common(a: [f32; 4], b: [f32; 4]) -> [f32; 4] { [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])] }
+priv fn is_there(box: [f32; 4]) -> bool { box[2] > box[0] && box[3] > box[1] }
+priv fn is_seen(box: [f32; 4], screen: [f32; 4]) -> bool { is_there(common(box, screen)) }
+
+/// What bears this name or value: as `app.agent.Labelled` says it.
+fn labelled(parts: Parts, label: str) -> Option<app.agent.Labelled> {
+    let tree = parts.spoken.whole()
+    let said = in_order(tree, parts.pixels_per_point)
+    let as_value: Option<str> = .Some(label.clone())
+    // The last one that can be meant, first of those with a place, and only then a mere word or what holds others.
+    let found: Option<u64> = .None
+    for (needs_place, takes_words) in [(true, false), (true, true), (false, false), (false, true)] {
+        if found.is_some() { break }
+        for i in 0..said.len() {
+            let own: view window.access.Node = tree.nodes[said[i].at]
+            let is_word = own.role is .Label | .Group | .TextRun | .Dialog | .RadioGroup | .Region
+            if (own.label == label || own.value == as_value) && (said[i].box.is_some() || !needs_place) && (takes_words || !is_word) { found = .Some(i) }
+        }
+    }
+    let .Some(i) = found else { return .None }
+    let id = tree.nodes[said[i].at].id
+    let .Some(box) = said[i].box else { return .Some(app.agent.Labelled { node: id }) }
+    let at = window.input.Point { x: (box[0] + box[2]) * 0.5f32, y: (box[1] + box[3]) * 0.5f32 }
+    let screen = parts.screen()
+    let is_on_screen = at.x >= screen.x0 && at.x <= screen.x1 && at.y >= screen.y0 && at.y <= screen.y1
+    .Some(app.agent.Labelled { node: id, at: .Some(at), is_on_screen, cover: parts.cover(id, draw.marks.Point { x: at.x, y: at.y }) })
+}
+priv const UNDER_A_DIALOG: str = "an open dialog"
+priv const UNDER_A_MENU: str = "an open menu or panel"
+/// What a press there would meet instead of this node. Whoever is no place of the router, as most marks of a widget are, is on the plane of what holds it.
+priv fn Parts.cover(parts: Parts, id: window.access.NodeId, at: draw.marks.Point) -> Option<str> {
+    let .Some((group, own, _)) = parts.spoken.who(id) else { return .None }
+    let plane: Option<u64> = .None
+    for i in 0..parts.layers.len() {
+        let layer: view ui.route.Layer = parts.layers[i]
+        if layer.key == own || layer.key == group || layer.places.any({ place => place.key == own || place.key == group }) { plane = .Some(i) }
+    }
+    let first: u64 = if plane is .Some(i) { i + 1 } else { 0 }
+    for i in first..parts.layers.len() { if parts.layers[i].is_modal { return .Some(UNDER_A_DIALOG) } }
+    if plane.is_none() { return .None }
+    for i in first..parts.layers.len() { if parts.layers[i].cover is .Some(cover) && cover.contains(at) { return .Some(UNDER_A_MENU) } }
+    .None
+}
+
+/// The roles by the names that the Rust app has for them; `app.agent.dashed` makes them those of `app ui`.
+fn role_name(role: window.access.Role) -> str {
+    match role {
+        .Unknown => "Unknown"
+        .Window => "Window"
+        .Dialog => "Dialog"
+        .AlertDialog => "AlertDialog"
+        .Alert => "Alert"
+        .Group => "Group"
+        .Pane => "Pane"
+        .Label => "Label"
+        .Heading => "Heading"
+        .Paragraph => "Paragraph"
+        .Image => "Image"
+        .Button => "Button"
+        .CheckBox => "CheckBox"
+        .RadioButton => "RadioButton"
+        .RadioGroup => "RadioGroup"
+        .Switch => "Switch"
+        .Slider => "Slider"
+        .SpinButton => "SpinButton"
+        .ProgressIndicator => "ProgressIndicator"
+        .Link => "Link"
+        .TextInput => "TextInput"
+        .MultilineTextInput => "MultilineTextInput"
+        .PasswordInput => "PasswordInput"
+        .ComboBox => "ComboBox"
+        .ListBox => "ListBox"
+        .ListBoxOption => "ListBoxOption"
+        .List => "List"
+        .ListItem => "ListItem"
+        .Menu => "Menu"
+        .MenuItem => "MenuItem"
+        .MenuItemCheckBox => "MenuItemCheckBox"
+        .MenuItemRadio => "MenuItemRadio"
+        .Tab => "Tab"
+        .TabList => "TabList"
+        .TabPanel => "TabPanel"
+        .Table => "Table"
+        .Row => "Row"
+        .Cell => "Cell"
+        .ColumnHeader => "ColumnHeader"
+        .RowHeader => "RowHeader"
+        .Toolbar => "Toolbar"
+        .Tooltip => "Tooltip"
+        .Status => "Status"
+        .Canvas => "Canvas"
+        .Splitter => "Splitter"
+        .ScrollBar => "ScrollBar"
+        .ScrollView => "ScrollView"
+        .ColorWell => "ColorWell"
+        .GenericContainer => "GenericContainer"
+        .TextRun => "TextRun"
+        .Figure => "Figure"
+        .Region => "Region"
+        .Grid => "Grid"
+        .GridCell => "GridCell"
+    }
+}
+fn mark_role(role: draw.acts.Role) -> str {
+    match role {
+        .Table => "Table"
+        .Row => "Row"
+        .Cell => "Cell"
+        .ColumnHeader => "ColumnHeader"
+        .List => "List"
+        .ListItem => "ListItem"
+        .Chart => "Chart"
+        .Series => "Series"
+        .Point => "Point"
+        .Group => "Group"
+        .Label => "Label"
+        .Image => "Image"
+        .Button => "Button"
+        .Region => "Region"
+        .Status => "Status"
+        .Alert => "Alert"
+    }
+}

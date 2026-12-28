@@ -1,0 +1,562 @@
+/// The recorded values of the map at one hour. Every view of the map owns one of these, and lends it to its layers as an `Hour`.
+namespace map.hour
+
+/// Which hour is held.
+@derive(Copy, Eq)
+enum Shown {
+    Nothing
+    At(Moment)
+    /// Nothing was recorded in this hour.
+    Gap { hour: i32 }
+}
+
+/// Everything in it that was read is of the shown hour.
+pub struct HourColumns {
+    /// The history that the places below are of (`History.stamp`), and how many lanes that had.
+    made_for: u64
+    lanes: u64
+    shown: Shown
+    /// How often eras of the history had been closed when the columns were read last (`History.closings`).
+    closings: u64 = 0
+    tables: Vec<TableHour>
+    columns: Vec<ColumnHour>
+    no_book: NoBook
+    /// What the view read for itself of a run that the history does not know, or not up to the hour: its rules and the recorder's
+    /// notes. It stays for the next hour.
+    own: RunHistory
+}
+
+/// One table at the hour.
+struct TableHour {
+    table: record.file.TableId
+    /// Where its columns begin: the rows that are there, the ones that were read, then the value columns.
+    from: u64
+    to: u64
+    /// Whether it was read for the shown hour. If not, nobody asked for it.
+    is_read: bool
+    standing: record.hour.Standing
+    /// Which standing of the history that is, so that the next hour need not write the same words again.
+    told: Option<(u64, u64, u64)>
+    /// From which hour on it stands so.
+    stands_from: i32
+    truncatable: bool
+    /// A log has all rows that were born by the hour, and these are their keys. Several may be alike.
+    is_log: bool
+    log_keys: Vec<record.file.Key>
+    /// The first hour of the run, from which the births of rows are counted.
+    began: i32
+    /// Whether somebody knows which rows the table has in this run.
+    has_rows: bool
+    /// Whether that is the view itself, because the history does not know it: then they are in `own_rows`, which stay for the next hour.
+    is_own: bool
+    own_rows: RowsOfTable
+    /// How many rows the history gives it in the chapter of the shown hour, and which chapter that is. Every list of codes that is lent of the table is as
+    /// long, whoever answers: an era may end with the last row that it knows, and a row behind that is not there yet.
+    count: u64
+    counted_in: Option<u64>
+    /// The chapter whose rows are picked out of the seed's, which has all of the run, and their numbers there, or none for all of them.
+    seed_chapter: Option<u64>
+    seed_rows: Option<Vec<u32>>
+}
+
+/// What a column's cells are held as.
+@derive(Copy, Eq)
+enum Form {
+    /// The run does not declare the column.
+    Undeclared
+    /// Codes of an era of the history, which is named by its chapter, lane and place there.
+    Codes { chapter: u32, lane: u32, era: u32 }
+    /// Cells of an era that is held row by row, at this hour.
+    Rows { chapter: u32, lane: u32, era: u32, hour: i32 }
+    Plane
+}
+
+/// Which era of the history codes are of.
+@derive(Copy, Eq)
+struct EraKey { chapter: u32, lane: u32, era: u32 }
+
+/// Where codes stand, so that a later hour of the same block needs only the changes since.
+@derive(Copy)
+struct CodesAt {
+    key: EraKey
+    block: u32
+    at: record.held.BlockCursor
+}
+
+/// One column at the hour.
+struct ColumnHour {
+    column: record.file.Column
+    table: u64
+    /// Its lane in the history, if it is held there.
+    lane: Option<u64>
+    /// Its place in the seed, as long as there is one. It answers where the lane has nothing for the hour yet.
+    seed: Option<u64>
+    /// Whether it was read for the shown hour.
+    is_read: bool
+    /// Whether the state of that hour told it (`finish_by_state`), which says nothing of any other hour.
+    is_of_state: bool = false
+    form: Form
+    /// One for each row of the table, and some more where another chapter has more of them. `HourColumns.codes` lends them.
+    codes: Vec<u16>
+    /// What the codes are, also after another hour was begun.
+    cursor: Option<CodesAt>
+    /// The era that it stands in, when the history has that packed and the view had to open it for itself. One, or none.
+    own: Vec<record.held.Era> = []
+    own_of: Option<EraKey> = .None
+    /// The hours that it has open there: an era that is packed is opened in stretches.
+    own_hours: [i32; 2] = [0, 0]
+    /// The codes of all rows of the run, when `codes` are picked out of them for this chapter. Then the cursor is theirs.
+    run_codes: Vec<u16>
+    picked: Option<u64>
+    plane: record.file.Plane
+    /// No cell of it changed after this hour and up to the shown one.
+    since: i32
+}
+
+/// Columns of an `HourColumns` that are read together, picked once and used every hour.
+pub struct Chosen {
+    /// The places of the tables and the columns, ascending.
+    tables: Vec<u64>
+    columns: Vec<u64>
+    /// For every column of the view whether it is one of them.
+    has: Vec<bool>
+    /// Whose columns they are, as the first words of a refusal.
+    who: str
+}
+
+pub fn Chosen.nothing() -> Chosen { Chosen { tables: [], columns: [], has: [], who: "Nobody" } }
+
+/// How many columns they are.
+pub fn Chosen.count(chosen: Chosen) -> u64 { chosen.columns.len() }
+
+/// The same columns as what one reader named: `who` is for the words of a refusal, such as "The radar layer".
+pub fn Chosen.of_reader(move chosen: Chosen, who: str) -> Chosen {
+    chosen.who = who.clone()
+    chosen
+}
+
+/// Lists without anything in them, lent for a column that is not held by code.
+struct NoBook {
+    codes: Vec<u16>
+    states: Vec<record.file.State>
+    small: Vec<i32>
+    large: Vec<i64>
+}
+
+fn NoBook.new() -> NoBook { NoBook { codes: [], states: [], small: [], large: [] } }
+
+fn HourColumns.nothing() -> HourColumns { HourColumns { made_for: 0, lanes: 0, shown: .Nothing, tables: [], columns: [], no_book: NoBook.new(), own: RunHistory.nothing() } }
+
+/// Room for all columns of `wanted`. The room of the held ones is there from the start, so that no hour has to make any.
+pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
+    let made = HourColumns.laid(wanted)
+    made.settle(history)
+    made
+}
+
+/// The same before anybody has looked up where a history has them.
+priv fn HourColumns.laid(wanted: Wanted) -> HourColumns {
+    let made = HourColumns.nothing()
+    for table in wanted.tables {
+        let from = made.columns.len()
+        let place = made.tables.len()
+        let fields: Vec<record.file.Field> = [.Alive, .Read]
+        for field in table.fields { fields.push(field) }
+        for field in fields { made.columns.push(ColumnHour { column: record.file.Column { table: table.table, field }, table: place, lane: .None, seed: .None, is_read: false, form: .Undeclared, codes: [], cursor: .None, run_codes: [], picked: .None, plane: no_plane(), since: std.i32.MIN }) }
+        made.tables.push(TableHour {
+            table: table.table, from, to: made.columns.len(), is_read: false, standing: .NotInSession, told: .None, stands_from: std.i32.MIN, truncatable: false, is_log: false, log_keys: []
+            began: 0, has_rows: false, is_own: false, own_rows: RowsOfTable.nothing(table.table), count: 0, counted_in: .None, seed_chapter: .None, seed_rows: .None
+        })
+    }
+    made
+}
+
+/// Room for more columns. Everything that was read for the hour that is shown stays read, so a picture goes on with it while the new ones are still to come. The columns have other places from then on:
+/// whoever has chosen some chooses again.
+pub fn HourColumns.grow(mut columns: HourColumns, history: History, wanted: Wanted) {
+    let made = HourColumns.laid(wanted)
+    let HourColumns { made_for, lanes, closings, shown, tables, columns: held, own, .. } = std.mem.replace(mut columns, HourColumns.nothing())
+    made.made_for = made_for
+    made.lanes = lanes
+    made.closings = closings
+    made.shown = shown
+    made.own = own
+    let places: Vec<Option<u64>> = []
+    for table in move tables {
+        let place = made.tables.find_index({ other => other.table == table.table })
+        places.push(place)
+        let .Some(at) = place else { continue }
+        table.from = made.tables[at].from
+        table.to = made.tables[at].to
+        made.tables[at] = table
+    }
+    let is_kept: Vec<bool> = Vec.filled(made.columns.len(), false)
+    for column in move held {
+        let .Some(table) = places[column.table] else { continue }
+        for at in made.tables[table].from..made.tables[table].to {
+            if made.columns[at].column != column.column { continue }
+            column.table = table
+            made.columns[at] = column
+            is_kept[at] = true
+            break
+        }
+    }
+    for at in 0..is_kept.len() { if !is_kept[at] { made.columns[at].settle(history) } }
+    columns = made
+}
+
+/// Looks up where the history has the columns. Nothing that was read before counts any more, and what the history knows by now the view
+/// need not know for itself.
+priv fn HourColumns.settle(mut columns: HourColumns, history: History) {
+    columns.made_for = history.stamp
+    columns.lanes = history.lanes.len()
+    columns.forget()
+    if history.run_reaching(record.file.RunHour { run: columns.own.run, hour: columns.own.through }) is .Some(_) { columns.own = RunHistory.nothing() }
+    for table in mut columns.tables {
+        table.told = .None
+        table.counted_in = .None
+        table.seed_chapter = .None
+        table.seed_rows = .None
+        if history.rows.has(table.table) { table.own_rows = RowsOfTable.nothing(table.table) }
+    }
+    for column in mut columns.columns { column.settle(history) }
+}
+priv fn ColumnHour.settle(mut column: ColumnHour, history: History) {
+    column.lane = history.lane_of(column.column)
+    column.seed = history.seed.place_of(column.column)
+    column.cursor = .None
+    column.close_own()
+    column.run_codes = []
+    column.picked = .None
+    // What has no era with codes yet gets its room with the first one (`read_on`).
+    let rows = if column.lane is .Some(lane) && history.has_codes(lane) { history.rows.most_of(column.column.table) } else { 0 }
+    if column.codes.len() != rows { column.codes = Vec.filled(rows, 0u16) }
+}
+
+/// Looks the columns up again when the history has got others since, or has put them into another order. Then nothing counts as read, and the same hour has to be read once more.
+/// Answers whether that is so.
+pub fn HourColumns.follow(mut columns: HourColumns, history: History) -> bool {
+    if columns.is_of(history) && columns.lanes == history.lanes.len() { return false }
+    columns.settle(history)
+    true
+}
+
+/// Whether a lane holds codes by hour in any chapter.
+priv fn History.has_codes(history: History, lane: u64) -> bool { history.chapters.any({ chapter => chapter.lanes[lane].any({ era => !era.is_by_row() }) }) }
+
+/// Whether the values were read out of this history, or beside it. One that has grown since numbers its eras anew.
+fn HourColumns.is_of(columns: HourColumns, history: History) -> bool { columns.made_for == history.stamp }
+
+fn no_plane() -> record.file.Plane { record.file.Plane.with_capacity(.Number, 0) }
+
+/// How many columns stand in an era that the view had to open for itself, because the history has it packed.
+pub fn HourColumns.opened_itself(columns: HourColumns) -> u64 {
+    let count: u64 = 0
+    for column in columns.columns { if column.is_read && !column.own.is_empty() { count += 1 } }
+    count
+}
+
+/// Picks the columns of `wanted` among those there is room for.
+pub fn HourColumns.choose(columns: HourColumns, wanted: Wanted) -> Chosen {
+    let chosen = Chosen.nothing()
+    chosen.has = Vec.filled(columns.columns.len(), false)
+    for i in 0..columns.tables.len() {
+        let table: view TableHour = columns.tables[i]
+        if !wanted.holds(record.file.Column { table: table.table, field: .Alive }) { continue }
+        chosen.tables.push(i)
+        for at in table.from..table.to {
+            if !wanted.holds(columns.columns[at].column) { continue }
+            chosen.columns.push(at)
+            chosen.has[at] = true
+        }
+    }
+    chosen
+}
+
+/// Adds what another reader of the same values has chosen.
+pub fn Chosen.add(mut chosen: Chosen, other: Chosen) {
+    if chosen.has.is_empty() { chosen.has = Vec.filled(other.has.len(), false) }
+    for table in other.tables { if !chosen.tables.contains(table) { chosen.tables.push(table) } }
+    for at in other.columns {
+        if chosen.has[at] { continue }
+        chosen.has[at] = true
+        chosen.columns.push(at)
+    }
+}
+
+/// Parts the chosen ones: those that were read for the hour that is shown, and those that were not. A table with some of both is in both. What the state alone has told counts among the second: no other hour could
+/// be shown as long as it is waited for.
+pub fn HourColumns.part(columns: HourColumns, chosen: Chosen) -> (Chosen, Chosen) {
+    let (read, unread) = (Chosen.nothing(), Chosen.nothing())
+    read.has = Vec.filled(columns.columns.len(), false)
+    unread.has = Vec.filled(columns.columns.len(), false)
+    for table in chosen.tables {
+        let (has_read, has_unread) = (false, !columns.tables[table].is_read)
+        for at in columns.tables[table].from..columns.tables[table].to {
+            if !chosen.has[at] { continue }
+            if columns.columns[at].is_read && !columns.columns[at].is_of_state {
+                read.columns.push(at)
+                read.has[at] = true
+                has_read = true
+            } else {
+                unread.columns.push(at)
+                unread.has[at] = true
+                has_unread = true
+            }
+        }
+        if has_read { read.tables.push(table) }
+        if has_unread { unread.tables.push(table) }
+    }
+    (read, unread)
+}
+
+pub fn Chosen.is_nothing(chosen: Chosen) -> bool { chosen.tables.is_empty() }
+
+/// Whether the history holds all of the chosen ones, so that a frame needs no file.
+pub fn HourColumns.is_held(columns: HourColumns, chosen: Chosen) -> bool { chosen.columns.all({ at => columns.columns[at].lane is .Some(_) }) }
+
+/// The same, and no plan is filling any of them: at every hour the memory has what it will ever have of them.
+pub fn HourColumns.is_filled(columns: HourColumns, history: History, chosen: Chosen) -> bool { chosen.columns.all({ at => columns.columns[at].lane is .Some(lane) && !history.fills(lane) }) }
+
+/// Whether all of the chosen ones were read for the hour that is shown, out of the history as it is: then `show` has nothing to do.
+pub fn HourColumns.has_all(columns: HourColumns, history: History, chosen: Chosen) -> bool { columns.is_of(history) && columns.lanes == history.lanes.len() && columns.has(chosen) && chosen.columns.all({ at => columns.is_lent(history, at) }) }
+
+/// Whether all of the chosen ones were read for the hour that is shown.
+pub fn HourColumns.has(columns: HourColumns, chosen: Chosen) -> bool { chosen.tables.all({ at => columns.tables[at].is_read }) && chosen.columns.all({ at => columns.columns[at].is_read }) }
+
+/// Whether the state told any of the chosen ones, so that nothing is known of the next hour. The memory may have room for them already: a plan that has just begun has no value yet.
+pub fn HourColumns.is_told_by_state(columns: HourColumns, chosen: Chosen) -> bool { chosen.columns.any({ at => columns.columns[at].is_of_state }) }
+
+/// Whether the memory has given for the shown hour all of the chosen ones that it will ever have. What stays with the file, as a log that has rows, a damaged table and an hour that no epoch holds, does not count.
+pub fn HourColumns.has_what_comes(columns: HourColumns, on: record.file.Recording, history: History, chosen: Chosen) -> bool {
+    let .At(moment) = columns.shown else { return false }
+    // An hour that the memory does not know yet has no hole: it comes with the runs (`History.follow`).
+    if history.chapter_at(moment.at) is .None && chosen.columns.any({ at => !columns.columns[at].is_read }) { return false }
+    for at in chosen.tables { if !columns.tables[at].is_read && !history.has_hole(columns.columns[columns.tables[at].from], moment.at) && !history.leaves(on, moment.at.run, columns.tables[at].table) { return false } }
+    for at in chosen.columns { if !columns.columns[at].is_read && !history.has_hole(columns.columns[at], moment.at) && !history.leaves(on, moment.at.run, columns.tables[columns.columns[at].table].table) { return false } }
+    true
+}
+
+/// Whether nothing is left to be filled at the hour of a column that was not found: then no epoch holds it, and the file says why.
+fn History.has_hole(history: History, column: ColumnHour, at: record.file.RunHour) -> bool { column.lane is .Some(lane) && history.brings_nothing(lane, at) }
+
+/// Whether every hour of the table is read from the file in this run.
+fn History.leaves(history: History, on: record.file.Recording, run: u32, table: record.file.TableId) -> bool {
+    if on.run(run) is .Some(own) && own.directory.table(table) is .Some(held) && held.shape == .Log { return true }
+    let (.Some(at), .Some(place)) = (history.run_place(run), history.tables.find_index({ held => held == table })) else { return false }
+    history.runs[at].tables[place].source == .File
+}
+
+/// How many columns of the shown hour the file told, and not the memory. A log without a row is told by the directory.
+pub fn HourColumns.read_from_file(columns: HourColumns) -> u64 {
+    let count: u64 = 0
+    for column in columns.columns { if column.is_read && column.form == .Plane && !(columns.tables[column.table].is_log && columns.tables[column.table].log_keys.is_empty()) { count += 1 } }
+    count
+}
+
+/// Whether the shown hour came out of memory, but for logs, which are read from the file at every hour.
+pub fn HourColumns.came_from_memory(columns: HourColumns, chosen: Chosen) -> bool { chosen.columns.all({ at => columns.columns[at].form != .Plane || columns.tables[columns.columns[at].table].is_log }) }
+
+/// Whether the era that a column was read out of is still open: else its book is gone.
+fn HourColumns.is_lent(columns: HourColumns, history: History, at: u64) -> bool {
+    if columns.closings == history.closings { return true }
+    let held: view ColumnHour = columns.columns[at]
+    match held.form {
+        .Codes { chapter, lane, era } => held.own_of is .Some(_) || history.era(chapter, lane, era).is_open()
+        .Rows { chapter, lane, era, .. } => held.own_of is .Some(_) || history.era(chapter, lane, era).is_open()
+        _ => true
+    }
+}
+
+fn ColumnHour.close_own(mut column: ColumnHour) {
+    column.own = []
+    column.own_of = .None
+}
+
+priv fn HourColumns.forget(mut columns: HourColumns) {
+    for table in mut columns.tables { table.is_read = false }
+    for column in mut columns.columns {
+        column.is_read = false
+        column.is_of_state = false
+    }
+}
+
+/// Turns to an hour. What was read of another one is no longer lent to anybody. For the hour that is shown already nothing has to be
+/// read again.
+pub fn HourColumns.begin(mut columns: HourColumns, moment: Moment) {
+    if columns.shown == .At(moment) { return }
+    columns.shown = .At(moment)
+    columns.forget()
+}
+
+/// Turns to an hour in which nothing was recorded.
+pub fn HourColumns.begin_gap(mut columns: HourColumns, hour: i32) {
+    columns.shown = .Gap { hour }
+    columns.forget()
+}
+
+/// The hour that is shown, also when nothing was recorded in it.
+fn HourColumns.hour(columns: HourColumns) -> Option<i32> {
+    match columns.shown {
+        .At(moment) => .Some(moment.at.hour)
+        .Gap { hour } => .Some(hour)
+        .Nothing => .None
+    }
+}
+
+pub fn HourColumns.moment(columns: HourColumns) -> Option<Moment> { if columns.shown is .At(moment) { .Some(moment) } else { .None } }
+
+/// Writes the chosen columns that the history holds, as they stand at the hour that was begun. No file, no lock, and no memory but
+/// for the words of a standing that is new, and once after the history has grown or got more columns. What it does not hold in this
+/// run is left; `HourColumns.left` names it.
+pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading } {
+    let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
+    let opener = Opener.new()
+    for at in chosen.columns { history.read_column(chapter, moment, out.tables[out.columns[at].table], mut opener, mut out.columns[at]) }
+    opener.close()
+}
+
+/// The same on as many threads as there are, for columns that are many.
+pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
+    let tables: view Vec<TableHour> = out.tables
+    std.tasks.par_for_chunks_mut(mut out.columns, COLUMNS_A_JOB) { index, mut part =>
+        let opener = Opener.new()
+        for i in 0..part.len() {
+            if chosen.has[index * COLUMNS_A_JOB + i] { history.read_column(chapter, moment, tables[part[i].table], mut opener, mut part[i]) }
+        }
+        opener.close()
+    }
+}
+
+/// The chapter of the hour that was begun, once the tables stand as they do then.
+priv fn History.ready(history: History, chosen: Chosen, mut out: HourColumns) -> Option<(u64, Moment)> {
+    let _ = out.follow(history)
+    if out.closings != history.closings {
+        for at in 0..out.columns.len() { if out.columns[at].is_read && !out.is_lent(history, at) { out.columns[at].is_read = false } }
+        out.closings = history.closings
+    }
+    let .At(moment) = out.shown else { return .None }
+    // Of an hour that the recording has got since, and of a run that nobody has read yet, the file tells.
+    let .Some(chapter) = history.chapter_at(moment.at) else { return .None }
+    history.stand(chosen, chapter, moment, mut out)
+    .Some((chapter, moment))
+}
+
+/// How many columns are worth handing to another thread.
+priv const COLUMNS_A_JOB: u64 = 8
+
+/// How the chosen tables stand, as far as they can be answered from here.
+priv fn History.stand(history: History, chosen: Chosen, chapter: u64, moment: Moment, mut out: HourColumns) {
+    for at in chosen.tables {
+        if out.tables[at].counted_in != .Some(chapter) {
+            out.tables[at].count = history.rows.count_in(out.tables[at].table, chapter, history.runs[history.chapters[chapter].run].run)
+            out.tables[at].counted_in = .Some(chapter)
+        }
+        let from = out.tables[at].from
+        if out.columns[from].lane is .Some(lane) {
+            let place = history.lanes[lane].table
+            let held: view RunTable = history.runs[history.chapters[chapter].run].tables[place]
+            // Neither is the seed asked about a table that was left to the file.
+            if held.source == .File { continue }
+            history.stand_as(chapter, held, place, moment, mut out.tables[at])
+        }
+        if out.columns[from].seed is .Some(seed) { history.stand_seed(chapter, history.seed.columns[seed].table, moment, mut out.tables[at]) }
+    }
+}
+
+/// What the file told of the table for this hour is left as it is: it may have found damage in a column that the history does not hold.
+/// `place` tells the table from the others of the run.
+fn History.stand_as(history: History, chapter: u64, table: RunTable, place: u64, moment: Moment, mut out: TableHour) {
+    if out.is_read { return }
+    let run = history.chapters[chapter].run
+    let held: view RunHistory = history.runs[run]
+    let standing: u64 = 0
+    while standing + 1 < table.stands.len() && table.stands[standing + 1].from <= moment.at.hour { standing += 1 }
+    out.is_read = true
+    if out.told == .Some((run, place, standing)) { return }
+    let told = table.told(standing)
+    out.told = .Some((run, place, standing))
+    out.truncatable = table.truncatable
+    out.stands_from = told.from
+    out.standing = told.standing
+    out.is_log = false
+    out.log_keys = []
+    out.began = held.first
+    out.is_own = false
+    out.has_rows = (try history.rows.in_chapter(out.table, chapter, held.run)) is .Ok(.Some(_))
+}
+
+/// Leaves a column alone that was read for the hour already, or whose table is not answered from here. Of a table without values at
+/// the hour nothing is read.
+priv fn History.read_column(history: History, at: u64, moment: Moment, table: TableHour, mut opener: Opener, mut out: ColumnHour) needs { record.file.Reading } {
+    if out.is_read { return }
+    let .Some(lane) = out.lane else { return history.read_seed(at, table, moment, mut opener, mut out) }
+    let held: view Chapter = history.chapters[at]
+    if history.runs[held.run].tables[history.lanes[lane].table].source == .File { return }
+    let eras = held.lanes[lane].view_of()
+    if !table.standing.has_values() || history.runs[held.run].lacking[lane] { return out.take_nothing() }
+    // An hour that no epoch holds is asked of the file, which says why. One that a plan has not filled yet the seed may have.
+    if moment.at.hour < held.first { return }
+    if eras.is_empty() { return history.read_seed(at, table, moment, mut opener, mut out) }
+    let mark = held.marks[((moment.at.hour - held.first) / MARK_HOURS).to_u64() * history.lanes.len() + lane]
+    let is_sorted = held.order.is_empty() || held.order[lane].is_empty()
+    let found = if is_sorted { answering(eras, mark, moment.at.hour) } else { answering_by(eras, held.order[lane], mark, moment.at.hour) }
+    let .Some(place) = found else { return history.read_seed(at, table, moment, mut opener, mut out) }
+    // As long as a plan fills the lane, the epoch before may be missing to which this hour belongs too.
+    if eras[place.era.to_u64()].first == moment.at.hour && history.is_owed(lane, moment.at) { return history.read_seed(at, table, moment, mut opener, mut out) }
+    out.read_era(eras[place.era.to_u64()], EraKey { chapter: at.to_u32(), lane: lane.to_u32(), era: place.era }, place.block, moment.at.hour, table.count, mut opener)
+}
+
+/// Nothing was recorded.
+fn ColumnHour.take_nothing(mut out: ColumnHour) {
+    out.is_read = true
+    out.form = .Undeclared
+    out.since = std.i32.MIN
+}
+
+/// `count` is how many rows the table has.
+fn ColumnHour.read_era(mut out: ColumnHour, era: record.held.Era, key: EraKey, block: u32, hour: i32, count: u64, mut opener: Opener) needs { record.file.Reading } {
+    if era.is_open() { if out.own_of is .Some(_) { out.close_own() } } else if out.own_of != .Some(key) || hour < out.own_hours[0] || out.own_hours[1] < hour {
+        if out.own_of != .Some(key) { out.close_own() }
+        // One that cannot be opened is left to the file.
+        let .Some(open) = opener.opened_at(era, hour, mut out.own) else { return out.close_own() }
+        out.own = [open]
+        out.own_of = .Some(key)
+        let (from, until) = era.stretch_at(hour)
+        out.own_hours = [from, until]
+    }
+    out.is_read = true
+    let is_own = !out.own.is_empty()
+    if era.is_by_row() {
+        out.form = .Rows { chapter: key.chapter, lane: key.lane, era: key.era, hour }
+        out.since = if is_own { out.own[0].quiet_by_row(hour).0 } else { era.quiet_by_row(hour).0 }
+        return
+    }
+    let was: Option<CodesAt> = if out.picked is .None { out.cursor } else { .None }
+    let cursor = if is_own { read_on(out.own[0], key, block, hour, was, count, mut out.codes) } else { read_on(era, key, block, hour, was, count, mut out.codes) }
+    out.form = .Codes { chapter: key.chapter, lane: key.lane, era: key.era }
+    out.cursor = .Some(cursor)
+    out.picked = .None
+    out.since = cursor.at.since
+}
+
+/// Brings the codes to the hour: from where `was` says that they stand, when that is an earlier hour of the same block, else from its full state. There are
+/// at least `count` of them, and those behind the era's rows are not there.
+fn read_on(era: record.held.Era, key: EraKey, block: u32, hour: i32, was: Option<CodesAt>, count: u64, mut codes: Vec<u16>) -> CodesAt {
+    let most = std.num.max(era.rows.to_u64(), count)
+    let is_room = codes.len() >= most
+    if !is_room { codes = Vec.filled(most, 0u16) }
+    if is_room && was is .Some(before) && before.key == key && before.block == block && before.at.hour <= hour {
+        return CodesAt { key, block, at: era.step(hour, block.to_u64(), before.at, mut codes.view_of_mut()) }
+    }
+    CodesAt { key, block, at: era.begin(hour, block.to_u64(), mut codes.view_of_mut()) }
+}
+
+/// The chosen columns that nobody has read for the begun hour yet.
+pub fn HourColumns.left(columns: HourColumns, chosen: Chosen) -> Vec<u64> {
+    let left: Vec<u64> = []
+    if !(columns.shown is .At(_)) { return left }
+    for at in chosen.columns { if !columns.columns[at].is_read { left.push(at) } }
+    left
+}

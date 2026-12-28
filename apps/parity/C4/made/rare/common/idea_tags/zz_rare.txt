@@ -1,0 +1,5 @@
+idea_categories = {
+	zz_category = { type = zz_kind slot = zz_group character_slot = zz_person hidden = yes politics_tab = no ledger = air cost = 1x removal_cost = 7 slot = zz_other }
+	zz_plain = { slot = zz_third_group }
+ 
+}

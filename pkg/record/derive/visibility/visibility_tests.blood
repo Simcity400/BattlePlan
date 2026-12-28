@@ -1,0 +1,153 @@
+namespace record.derive.visibility
+
+const HOUR: i32 = 100
+priv fn countries() -> record.derive.Links { record.derive.Links.of([(1, 1), (2, 2), (3, 3)]) }
+priv fn country(id: u32) -> record.tables.domains.world.CountryRow fails { record.Invalid } {
+    let row: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.canonical_slot = id
+    row
+}
+priv fn member(country: u32, faction: u64) -> record.tables.domains.world.FactionMemberRow { record.tables.domains.world.FactionMemberRow { country, faction, ordinal: 0 } }
+priv fn war(first: u32, second: u32) -> record.tables.domains.world.WarRelationRow {
+    record.tables.domains.world.WarRelationRow { first_country: first, second_country: second, start_hour: 5, end_hour: 0, cancel: 0, first_casualties: 0, second_casualties: 0, first_unknown_casualties: 0, second_unknown_casualties: 0, first_was_instigator: 1 }
+}
+priv fn right(country: u32, target: u32, links: u8) -> record.tables.domains.politics.RelationLinkRow { record.tables.domains.politics.RelationLinkRow { country, target_index: target, links, transport_subject: .Value(.None) } }
+priv fn subject(overlord: u32, under: u32) -> record.tables.domains.politics.SubjectRow fails { record.Invalid } { record.rows.blank_row(uint.U128.from_u64(overlord.to_u64() << 32 | under.to_u64()))? }
+priv const NO_SUBJECT: record.tables.base.ZeroSubjectInputs = record.tables.base.ZeroSubjectInputs { relation_type: .None, parties: .None }
+priv fn cell(target: u32, war: [u8; 2]) -> record.tables.domains.presentation.ReverseZeroVisibilityInputs { record.tables.domains.presentation.ReverseZeroVisibilityInputs { target: .Some(target), war: .Some(war), subject: .Some(NO_SUBJECT), military_access: .Some(0) } }
+/// The country without a number, in the faction 9 and at war with the country 3.
+priv fn reserved_country() -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.ReservedCountryNamingRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    row.faction = .Value(.Some(9))
+    row.reverse_visibility = .Value(.Some(record.tables.domains.presentation.ReservedReverseVisibilityInputs { sample_hour: .Host, cells: [.Some(cell(0, [0, 0])), .Some(cell(1, [0, 0])), .Some(cell(2, [0, 0])), .Some(cell(3, [1, 0]))] }))
+    row.country_intel_sample = .Value(.Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: HOUR, vector_count: 3 }))
+    row
+}
+priv fn inputs(id: u32, war: [u8; 2]) -> record.tables.domains.presentation.CountryCounterInputRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.CountryCounterInputRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.forward_visibility = .Value(.Some(cell(0, war)))
+    row
+}
+/// Three countries; 1 and 2 are in the faction 9.
+priv fn world() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(HOUR, SHARED_READS)
+    frame.put(record.derive.Held.of_rows([country(1)?, country(2)?, country(3)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([member(1, 9), member(2, 9)], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([reserved_country()?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([inputs(1, [0, 0])?, inputs(2, [1, 0])?, inputs(3, [0, 0])?], .Complete, .None)?)
+    frame
+}
+priv fn heard(frame: record.derive.Frame, receiver: u32, target: u32, military: bool) -> str {
+    let links = countries()
+    match (try record.derive.visibility.Shared.read(frame, links)) {
+        .Err(refused) => refused.why.clone()
+        .Ok(shared) => said(try shared.event(receiver, target, military))
+    }
+}
+priv fn said(answer: Result<bool, record.Invalid>) -> str {
+    match answer {
+        .Ok(yes) => if yes { "yes" } else { "no" }
+        .Err(refused) => refused.why.clone()
+    }
+}
+
+test "allies hear of each other until they fight each other" {
+    let frame = world()?
+    assert heard(frame, 1, 1, false) == "yes" && heard(frame, 1, 2, false) == "yes" && heard(frame, 1, 3, false) == "no"
+    frame.put(record.derive.Held.of_rows([war(1, 2)], .Complete, .None)?)
+    assert heard(frame, 1, 2, false) == "no" && heard(frame, 2, 1, true) == "no"
+    assert heard(frame, 7, 1, false) == "visibility country link"
+}
+
+test "a country hears of its subjects, and of armies where it may pass" {
+    let frame = world()?
+    frame.put(record.derive.Held.of_rows([subject(3, 1)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([right(3, 2, record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS)], .Complete, .None)?)
+    assert heard(frame, 1, 3, false) == "yes" && heard(frame, 3, 1, false) == "yes"
+    assert heard(frame, 3, 2, false) == "no" && heard(frame, 3, 2, true) == "yes" && heard(frame, 2, 3, true) == "no"
+    // A holder that nobody knows refuses the answers about its own target, where nothing else says yes.
+    frame.put(record.derive.Held.of_rows([right(3, 2, record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS), right(8, 2, 0), right(8, 3, 0)], .Complete, .None)?)
+    assert heard(frame, 3, 2, true) == "yes" && heard(frame, 1, 2, true) == "yes" && heard(frame, 2, 3, true) == "visibility country link" && heard(frame, 2, 3, false) == "no"
+}
+
+test "rows about factions that contradict each other refuse who they are about" {
+    let (frame, links) = (world()?, record.derive.Links.of([(1, 1), (2, 2), (3, 3), (4, 1)]))
+    frame.put(record.derive.Held.of_rows([member(1, 9), member(2, 9), member(4, 8)], .Complete, .None)?)
+    let shared = Shared.read(frame, links)?
+    assert said(try shared.event(1, 2, false)) == "FactionMembers has inconsistent faction identity"
+    assert said(try shared.event(3, 2, false)) == "no"
+    frame.put(record.derive.Held.of_rows([country(1)?, country(2)?, country(3)?, second_of_slot(4, 1)?], .Complete, .None)?)
+    assert said(try Shared.read(frame, links)?.event(1, 2, false)) == "map text receiver Countries row duplicated"
+}
+priv fn second_of_slot(id: u32, slot: u32) -> record.tables.domains.world.CountryRow fails { record.Invalid } {
+    let row = country(id)?
+    row.canonical_slot = slot
+    row
+}
+
+test "the country without a number shares with itself, with its faction, and not with its enemies" {
+    let (frame, links) = (world()?, countries())
+    let shared = Shared.read(frame, links)?
+    assert shared.reserved_faction()? == 9
+    assert shared.reverse(0)? && shared.reverse(1)? && !shared.reverse(3)?
+    assert shared.forward(1)? && !shared.forward(2)? && !shared.forward(3)?
+    assert said(try shared.reverse(4)) == "ReservedCountryNaming.reverse_visibility cell capture refused"
+    assert shared.event(0, 1, false)? && shared.event(1, 0, true)? && !shared.event(0, 3, true)?
+    // All at once the same comes out.
+    let zero = ZeroVisibility.read(frame, links)?
+    for slot in [1u32, 2, 3] { assert zero.forward_shared(slot)? == shared.forward(slot)? && zero.reverse_shared(slot)? == shared.reverse(slot)? }
+    assert !zero.reverse_stale_at(HOUR + 1) && said(try zero.forward_shared(4)) == "CountryCounterInputs visibility owner missing"
+}
+
+test "a frame without a column of the list refuses every question about sight" {
+    let (frame, links) = (world()?, countries())
+    let members = record.derive.Held.of_rows([member(1, 9), member(2, 9)], .Complete, .None)?
+    members.mask = record.derive.mask_of(record.derive.Reads { table: .FactionMembers, columns: "ordinal" })
+    frame.put(move members)
+    let why = "hour 100 FactionMembers is unavailable: its column faction was not selected"
+    assert heard(frame, 1, 2, false) == why
+    let (families, zero) = (try Families.read(frame, links), try ZeroVisibility.read(frame, links))
+    assert families is .Err(refused) && refused.why == why
+    assert zero is .Err(first) && first.why == why
+}
+
+priv fn knows(owner: u32, target: u32, army: i64) -> record.tables.domains.intelligence.CountryIntelRow { record.tables.domains.intelligence.CountryIntelRow { owner_country: owner, target_index: target, army, air: army + 1, civilian: 0, navy: army + 2 } }
+test "what a country knows is 0 where nothing is recorded, but unknown where the list is not whole" {
+    let (frame, links) = (record.derive.Frame.without_rows(HOUR, INTEL_READS), countries())
+    frame.put(record.derive.Held.of_rows([reserved_country()?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([knows(0, 1, 40), knows(0, 2, 50), knows(1, 2, 60)], .Complete, .None)?)
+    let intel = Intel.read(frame, links)?
+    assert intel.of(1, 2, .Army)? == 60 && intel.of(1, 2, .Air)? == 61 && intel.of(1, 2, .Navy)? == 62 && intel.of(1, 3, .Army)? == 0
+    assert intel.of_zero(1, 1, .Army)? == 40 && intel.of_zero(3, 9, .Army)? == 0 && intel.of_zero(0, 1, .Army)? == 0
+    frame.put(record.derive.Held.of_rows([knows(0, 1, 40), knows(1, 2, 60)], .Complete, .None)?)
+    let cut = Intel.read(frame, links)?
+    let answer = try cut.of_zero(1, 1, .Army)
+    assert answer is .Err(refused) && refused.why == "CountryIntel owner0 final sentinel missing"
+    assert cut.of(1, 2, .Army)? == 60
+}
+
+test "intelligence is a share of the most there can be" {
+    assert intel_fraction(50, 200)? == 25_000 && intel_fraction(50, 0)? == 0xffff_ffff && intel_fraction(std.i64.MAX, 7)? == 0xffff_ffff
+}
+
+test "families, wars and ports" {
+    let links = record.derive.Links.of([(1, 1), (2, 2), (3, 3), (4, 4)])
+    let relations = Relations.of([(1, 9), (2, 9), (3, 0), (4, 0)], [(1, 2)], [(3, 1)], links)?
+    assert relations.same_faction(1, 2) && relations.at_war(2, 1) && !relations.shared(1, 2) && relations.shared(1, 3) && relations.shared(2, 2)
+    assert relations.enemies(1) == [2] && relations.families.partners(1) == [3]
+    // A faction without a number binds nobody on counters.
+    assert relations.families.same_faction(3, 4) && !relations.families.counter_shared(3, 4) && relations.families.counter_shared(1, 3)
+    let access = AccessLinks.of([(4, 2, record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS)], links)?
+    assert relations.known_port(access, 4, 2) && !relations.known_port(access, 2, 4) && !relations.known_port(access, 1, 2) && relations.known_port(access, 1, 3)
+    assert (try Relations.of([], [(1, 8)], [], links)) is .Err(refused) && refused.why == "WarRelations country"
+}
+
+test "where a country's divisions may stand" {
+    let links = countries()
+    let (relations, access) = (Relations.of([], [(1, 2)], [], links)?, AccessLinks.of([], links)?)
+    let land = ProvinceAccess { lake: false, sea: false, state_owner: .Some(3), controller: .Some(3) }
+    assert !relations.province_access(access, 1, land) && relations.province_access(access, 3, land)
+    assert relations.province_access(access, 1, ProvinceAccess { controller: .Some(2), ..land })
+    assert relations.province_access(access, 1, ProvinceAccess { state_owner: .None, ..land }) && !relations.province_access(access, 1, ProvinceAccess { lake: true, ..land })
+    assert relations.province_access(access, 1, ProvinceAccess { sea: true, controller: .None, ..land })
+}

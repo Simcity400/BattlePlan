@@ -1,0 +1,85 @@
+namespace record.write
+
+priv fn begin_noted(mut writer: Writer) fails { NotWritten } {
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    let form = writer.form(record.file.Form { name: record.write.hours.READS.clone(), kind: 1, carry: 0, seed: 0, carry_table: true, version: 0, derived: false })
+    let _ = writer.declare(0, table_of(.Carry(form), .Log, [(.Value(0), .Number, 2), (.Value(1), .Number, 2)]))?
+}
+
+/// A run of 300 hours whose recorder noted, in many blocks, when it did not read table 3: every third hour, from hour 1,100 to 1,200 always, and once the whole of it.
+priv fn write_noted(path: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    begin_noted(mut writer)?
+    for hour in 1_000i32..1_300 {
+        if hour % 3 == 0 || (hour >= 1_100 && hour < 1_200) {
+            let is_whole = hour == 1_290
+            let _ = writer.runs[0].logs[0].born(hour, record.file.Key { high: 0, low: 3 }, [.Number(if is_whole { 1 } else { 0 }), .Number(if is_whole { 1 } else { 0 })])?
+        }
+        // Of another table, in the same blocks.
+        if hour % 5 == 0 { let _ = writer.runs[0].logs[0].born(hour, record.file.Key { high: 0, low: 4 }, [.Number(1), .Number(0)])? }
+        write_hours(mut writer, hour, hour + 1)?
+    }
+    writer.finish_run(0, [])?
+}
+
+test "the last reading out of the blocks that decide it is the one that all notes tell" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_noted("a")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.Run = on.runs[0]
+        let blocks = [table.log_blocks.len() for table in run.directory.tables if table.table is .Carry(_)]
+        assert blocks.len() == 1 && blocks[0] > 3
+        let all = on.read_marks(run, mut unpacker)?
+        let .Some(table) = run.directory.table(.Recorded(3)) else { assert false; return }
+        let reads = record.hour.LastReads.nothing()
+        // To and fro, from hour to hour and far, with a floor at each distance.
+        for step in 0i32..300 {
+            for hour in [1_000 + step, 1_000 + step * 37 % 300] {
+                for floor in [1_000i32, hour - 30, hour] {
+                    let told = reads.last_read(on, run, .Recorded(3), hour, floor)?
+                    assert told == record.hour.sampling(table, all, hour, floor).last
+                }
+            }
+        }
+        assert reads.last_read(on, run, .Recorded(3), 1_199, 1_000)? == .Some(1_099) && reads.last_read(on, run, .Recorded(3), 1_290, 1_000)? == .Some(1_290) && reads.last_read(on, run, .Recorded(3), 1_199, 1_150)? is .None
+        assert reads.last_read(on, run, .Recorded(9), 1_199, 1_000)? is .None
+    }
+}
+
+test "a second read mark for one table at the same hour is damage across a log block boundary" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for (path, second) in [("different", 4u64), ("same", 3)] {
+            let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+            defer writer.close()
+            begin_noted(mut writer)?
+            let _ = writer.runs[0].logs[0].born(1_000, record.file.Key { high: 0, low: 3 }, [.Number(0), .Number(0)])?
+            // Split this hour as if the first note had filled the block.
+            let waiting: Vec<Waiting> = []
+            writer.runs[0].logs[0].flush(mut waiting)?
+            writer.store_all(0, waiting)?
+            let _ = writer.runs[0].logs[0].born(1_000, record.file.Key { high: 0, low: second }, [.Number(1), .Number(1)])?
+            write_hours(mut writer, 1_000, 1_001)?
+            writer.finish_run(0, [])?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let run: view record.file.Run = on.runs[0]
+            let reads = record.hour.LastReads.nothing()
+            let all = try on.read_marks(run, mut unpacker)
+            let last = try reads.last_read(on, run, .Recorded(3), 1_000, 1_000)
+            if second == 3 {
+                assert all is .Err(why) && why.is_damage()
+                assert last is .Err(why) && why.is_damage()
+            } else {
+                assert all is .Ok(_)
+                assert last is .Ok(.None)
+            }
+        }
+    }
+}

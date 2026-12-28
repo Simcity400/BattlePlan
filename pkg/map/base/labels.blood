@@ -1,0 +1,156 @@
+/// The names that the map writes on places: which key of the game's texts a place has, and how a text comes back that the game kept
+/// without its key.
+namespace map.base
+
+/// Kind of a victory point among the things that stand on a province.
+pub const VICTORY_POINT: u32 = 0x26
+
+/// Where the labels of `provinces` stand. `fallbacks` are those whose place is only a guess, sorted.
+pub struct LabelAnchors {
+    pub anchors: std.BTreeMap<u32, [f32; 3]>
+    pub fallbacks: Vec<u32>
+}
+
+pub fn label_anchors(provinces: [u32], anchor: (u32) -> Option<[f32; 3]>, seeded: (u32) -> bool) -> LabelAnchors {
+    let found = LabelAnchors { anchors: std.BTreeMap.new(), fallbacks: [] }
+    for province in provinces {
+        if province == 0 { continue }
+        if anchor(province) is .Some(at) {
+            found.anchors.insert(province, at)
+            if seeded(province) { found.fallbacks.push(province) }
+        }
+    }
+    found.fallbacks.sort()
+    found
+}
+
+/// The keys of a victory point's name. The country that holds it may have a name of its own for it, which comes first.
+pub fn victory_point_keys(tag: Option<str>, province: u32) -> Vec<str> {
+    if tag is .Some(own) && own.is_empty() { return game.values.place_names.victory_point_keys(province, .None) }
+    game.values.place_names.victory_point_keys(province, tag)
+}
+
+/// The name of a victory point: the recorded one if the game was told one, otherwise the text of its key. Nothing if it has none.
+pub fn label_name(localisation: content.texts.localisation.Localisation, recorded: Option<[u8]>, tag: Option<str>, province: u32) -> Option<str> fails { content.texts.localisation.Unlocalised } {
+    if recorded is .Some(bytes) && overrides_ladder(bytes) { return .Some(localisation.localise(bytes)?) }
+    let keys = victory_point_keys(tag, province)
+    let last = keys.len() - 1
+    for at in 0..last { if localisation.defines(keys[at]) { return .Some(localisation.localise(keys[at])?) } }
+    if localisation.get(keys[last]) is .None { return .None }
+    .Some(localisation.localise(keys[last])?)
+}
+
+/// Whether a recorded name takes the place of the keys.
+pub fn overrides_ladder(bytes: [u8]) -> bool { !bytes.is_empty() && !unreadable(bytes) }
+
+/// Whether a name is no text. The game reads up to the first zero byte.
+pub fn unreadable(bytes: [u8]) -> bool {
+    let key = content.parser.c_string(bytes)
+    !key.is_empty() && !std.bytes.is_valid_utf8(key)
+}
+
+/// Why a stored text cannot be shown in another language.
+@derive(Eq)
+enum Unrecovered {
+    Unavailable(str)
+    Unmatched
+    Ambiguous(u64)
+    Localisation(str)
+}
+
+fn Unrecovered.reason(refused: Unrecovered, recorded: str, display: str, what: str) -> str {
+    let stored = "$what is text the game stored in $recorded without its key"
+    match refused {
+        .Unavailable(reason) => "$stored, and the $recorded localisation that would recover its key for $display is unavailable: $reason"
+        .Unmatched => "$stored, and no $recorded localisation key renders to it, so it cannot show in $display"
+        .Ambiguous(count) => "$stored, and $count $recorded localisation readings render to it with different $display texts"
+        .Localisation(reason) => "$what cannot show its recovered $display localisation: $reason"
+    }
+}
+
+/// Each key of the recorded language behind the text that it gives, sorted.
+struct LabelIndex { by_text: Vec<(str, str)> }
+
+fn LabelIndex.new(recorded: content.texts.localisation.Localisation) -> LabelIndex {
+    let by_text: Vec<(str, str)> = []
+    recorded.for_each { key, _ => if (try recorded.localise(key)) is .Ok(text) && !text.is_empty() { by_text.push((text, key.to_owned())) } }
+    by_text.sort()
+    LabelIndex { by_text }
+}
+
+/// The text in the shown language. An icon in front of it may belong to the text or stand before it.
+fn LabelIndex.recover(index: LabelIndex, label: str, display: content.texts.localisation.Localisation) -> Result<str, Unrecovered> {
+    let whole = index.recover_text(label, display)
+    let end = icon_prefix(label)
+    if end == 0 { return whole }
+    let (icon, text) = (label[..end].clone(), label[end..].clone())
+    let prefixed: Result<str, Unrecovered> = if text.is_empty() { .Ok(label.clone()) } else {
+        match index.recover_text(text, display) { .Ok(shown) => .Ok("$icon$shown"), .Err(refused) => .Err(refused.clone()) }
+    }
+    if whole is .Ok(one) && prefixed is .Ok(other) { return if one == other { .Ok(one.clone()) } else { .Err(.Ambiguous(2)) } }
+    if whole is .Err(.Ambiguous(count)) { return .Err(.Ambiguous(count)) }
+    if prefixed is .Err(.Ambiguous(count)) { return .Err(.Ambiguous(count)) }
+    if whole is .Ok(_) { whole } else if prefixed is .Ok(_) { prefixed } else { whole }
+}
+
+priv fn LabelIndex.recover_text(index: LabelIndex, label: str, display: content.texts.localisation.Localisation) -> Result<str, Unrecovered> {
+    let first = std.slice.partition_point(index.by_text, { row => row.0 < label })
+    let end = first
+    while end < index.by_text.len() && index.by_text[end].0 == label { end += 1 }
+    let shown: Option<str> = .None
+    for at in first..end {
+        let bytes = display.localise_bytes(index.by_text[at].1, []) catch { refused => return .Err(.Localisation(refused.why())) }
+        let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => return .Err(.Unmatched) }
+        if shown is .Some(other) && other != text { return .Err(.Ambiguous(end - first)) }
+        shown = .Some(text)
+    }
+    if move shown is .Some(text) { .Ok(text) } else { .Err(.Unmatched) }
+}
+
+/// The byte behind the icon that a text begins with: its sign, up to 128 letters of its name, and the letter that ends it.
+priv fn icon_prefix(label: str) -> u64 {
+    let bytes: [u8] = label
+    if bytes.is_empty() || bytes[0] != 0x13 { return 0 }
+    let (end, count) = (1u64, 0u64)
+    while end < bytes.len() {
+        if count == 128 { return end }
+        let own = bytes[end]
+        end += if own < 0x80 { 1 } else if own < 0xe0 { 2 } else if own < 0xf0 { 3 } else { 4 }
+        if !(own >= 0x30 && own <= 0x39 || own >= 0x41 && own <= 0x5a || own >= 0x61 && own <= 0x7a || own == 0x5f || own == 0x7c) { return end }
+        count += 1
+    }
+    end
+}
+
+/// Texts that the game wrote into the recording in its own language, for a map that is shown in this or another one.
+pub struct RecordedLabels {
+    /// The language of the recording.
+    pub language: str
+    /// None where the map is shown in the recorded language.
+    index: Result<Option<LabelIndex>, str>
+}
+
+/// Made ready to show the texts in the language `display`. Only another language than the recorded one costs anything.
+pub fn RecordedLabels.prepare(language: str, display: str, layers: content.layers.Layers) -> RecordedLabels needs { content.Reading } {
+    if display == language { return RecordedLabels { language: language.clone(), index: .Ok(.None) } }
+    let recorded = content.texts.localisation.read(layers, language) catch { content.Failure { why, .. } => return RecordedLabels { language: language.clone(), index: .Err(why) } }
+    RecordedLabels.of(recorded)
+}
+
+/// The same from the texts of the recorded language.
+pub fn RecordedLabels.of(recorded: content.texts.localisation.Localisation) -> RecordedLabels { RecordedLabels { language: recorded.language.clone(), index: .Ok(.Some(LabelIndex.new(recorded))) } }
+
+/// The stored text in the language of `display`. `what` names it where it cannot be shown.
+pub fn RecordedLabels.text(labels: RecordedLabels, display: content.texts.localisation.Localisation, bytes: [u8], what: str) -> str fails { content.Refused } {
+    if bytes.is_empty() || display.language == labels.language { return content.tables.stored_text(display.language, labels.language, bytes, what)? }
+    let label = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "$what is not UTF-8" } }
+    let shown: Result<str, Unrecovered> = match labels.index {
+        .Ok(.Some(index)) => index.recover(label, display)
+        .Ok(.None) => .Err(.Unavailable("it was prepared for ${labels.language} only"))
+        .Err(reason) => .Err(.Unavailable(reason.clone()))
+    }
+    match shown {
+        .Ok(text) => text.clone()
+        .Err(refused) => fail content.Refused { why: refused.reason(labels.language, display.language, what) }
+    }
+}

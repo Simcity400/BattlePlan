@@ -1,0 +1,135 @@
+/// The lights that the theme editor puts on what a colour is used for, and the box around what Inspect points at. All of it is one sheet over the app.
+namespace app.pages
+
+/// A lit place in pixels, with the radius of its corners.
+@derive(Copy)
+priv struct Cut { rect: draw.marks.Rect, radius: f32 }
+priv fn cut_of(use_: Use, c: draw.style.ChromeStyle, scale: f32) -> Cut {
+    let r = use_.rect.inset(-c.spotlight_pad)
+    Cut { rect: draw.marks.Rect.of(r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale), radius: (use_.radius + c.spotlight_pad).clamp(c.spotlight_radius_min, c.spotlight_radius_max) * scale }
+}
+/// The screen without the holes, as few boxes that don't overlap: from stripe to stripe between the upper and lower edges of the holes, and those below each other that
+/// are as wide are one.
+fn dimmed(screen: draw.marks.Rect, holes: [draw.marks.Rect]) -> Vec<draw.marks.Rect> {
+    let edges: Vec<f32> = [screen.y0, screen.y1]
+    for hole in holes {
+        edges.push(hole.y0.clamp(screen.y0, screen.y1))
+        edges.push(hole.y1.clamp(screen.y0, screen.y1))
+    }
+    edges.sort_by { a, b => game.number.total_cmp_f32(a, b) }
+    let out: Vec<draw.marks.Rect> = []
+    for i in 1..edges.len() {
+        let (top, bottom) = (edges[i - 1], edges[i])
+        if !(bottom > top) { continue }
+        let spans: Vec<(f32, f32)> = []
+        for hole in holes {
+            if !(hole.y0 < bottom && hole.y1 > top) { continue }
+            let span = (hole.x0.max(screen.x0), hole.x1.min(screen.x1))
+            if span.1 > span.0 { spans.push(span) }
+        }
+        spans.sort_by { a, b => game.number.total_cmp_f32(a.0, b.0) }
+        spans.push((screen.x1, screen.x1))
+        let x = screen.x0
+        for span in spans {
+            if span.0 > x { put_stripe(mut out, x, span.0, top, bottom) }
+            x = x.max(span.1)
+        }
+    }
+    out
+}
+/// Only the last boxes that reach this stripe can grow, as in the Rust app.
+priv fn put_stripe(mut out: Vec<draw.marks.Rect>, from: f32, to: f32, top: f32, bottom: f32) {
+    let k = out.len()
+    while k > 0 {
+        k -= 1
+        if !(out[k].y1 >= top) { break }
+        if out[k].y1 == top && out[k].x0 == from && out[k].x1 == to {
+            out[k].y1 = bottom
+            return
+        }
+    }
+    out.push(draw.marks.Rect.of(from, top, to, bottom))
+}
+/// So much of the first colour, the rest of the second. Neither lets light through.
+priv fn mixed(a: draw.marks.Rgba, b: draw.marks.Rgba, share: f32) -> draw.marks.Rgba { draw.marks.Rgba.of(mix_byte(a.r(), b.r(), share), mix_byte(a.g(), b.g(), share), mix_byte(a.b(), b.b(), share), 255) }
+priv fn mix_byte(a: u8, b: u8, share: f32) -> u8 { (a.to_f32() * share + b.to_f32() * (1.0 - share)).round().to_u8() }
+
+/// Says that the sheet is there, while something is lit or found.
+fn EditorPanel.show_lights(own: EditorPanel, mut s: app.menus.Surfaces, look: app.bars.Look) needs { sys.maths.C64 } {
+    let opacity = own.light.value()
+    let is_lit = !own.lights.is_empty() && opacity > 0.0
+    if !is_lit && own.found is .None { return }
+    let d = draw.marks.Digest.new()
+    d.f32(opacity)
+    d.f32(look.scale)
+    if is_lit { for own_use in own.lights { draw.marks.Keyed.feed(own_use.rect, mut d); d.f32(own_use.radius) } }
+    if own.found is .Some(hit) { draw.marks.Keyed.feed(hit.0.rect, mut d); d.f32(hit.0.radius); d.u64(hit.1.at() + 1) }
+    s.overlay(OwnSurface.Spotlight.key(), d.stamp())
+}
+/// `screen`: the window, in points.
+fn EditorPanel.draw_lights(own: EditorPanel, mut out: draw.marks.Out, look: app.bars.Look, screen: draw.marks.Rect) needs { draw.text.Measure, sys.maths.C64 } {
+    let s = look.scale
+    let whole = draw.marks.Rect.of(screen.x0 * s, screen.y0 * s, screen.x1 * s, screen.y1 * s)
+    let opacity = own.light.value()
+    if !own.lights.is_empty() && opacity > 0.0 { draw_spotlight(mut out, look, whole, own.lights, opacity) }
+    if own.found is .Some(hit) { draw_found(mut out, look, whole, hit.0, role_label(hit.1)) }
+}
+priv const TURN_QUARTER: f32 = 1.5707964f32
+priv const ROOT_OF_TWO: f32 = 1.4142135f32
+priv fn draw_spotlight(mut out: draw.marks.Out, look: app.bars.Look, screen: draw.marks.Rect, lights: Vec<Use>, opacity: f32) {
+    let c = look.c()
+    let cuts = [cut_of(own_use, c, look.scale) for own_use in lights]
+    let holes = [cut.rect for cut in cuts]
+    let dim = look.cx.ink(c.spotlight_dim_band).faded(c.spotlight_dim_opacity).faded(opacity)
+    let boxes = dimmed(screen, holes)
+    for n in 0..boxes.len() { out.rect(draw.marks.Key.of(("spotlight dim", n)), boxes[n], draw.marks.RectStyle.filled(dim)) }
+    // The holes have square corners; what lies outside of the round ones is darkened again, unless another hole is there.
+    for n in 0..cuts.len() {
+        let rect = cuts[n].rect
+        let r = cuts[n].radius.min(rect.width() * 0.5).min(rect.height() * 0.5)
+        if !(r > 0.0) { continue }
+        for k in 0u64..4 {
+            let (is_right, is_low) = (k == 1 || k == 2, k >= 2)
+            let (x, y) = (if is_right { rect.x1 - r } else { rect.x0 }, if is_low { rect.y1 - r } else { rect.y0 })
+            let square = draw.marks.Rect.from_size(x, y, r, r)
+            let is_covered = false
+            for other in 0..holes.len() { if other != n && holes[other].x0 <= square.x0 && holes[other].y0 <= square.y0 && holes[other].x1 >= square.x1 && holes[other].y1 >= square.y1 { is_covered = true } }
+            if is_covered { continue }
+            let centre = draw.marks.Point { x: if is_right { x } else { x + r }, y: if is_low { y } else { y + r } }
+            let start = TURN_QUARTER * (match k { 0 => 2.0f32, 1 => 3.0f32, 2 => 0.0f32, _ => 1.0f32 })
+            let clip = out.clip(square)
+            out.set_clip(clip)
+            out.sector(draw.marks.Key.of(("spotlight corner", n, k)), centre, (r, r * ROOT_OF_TWO + look.scale), (start, start + TURN_QUARTER), 0.0, dim)
+            out.set_clip(draw.marks.ClipId.SHEET)
+        }
+    }
+    let focus = look.cx.ink(c.spotlight_glow_tint)
+    let glow = mixed(focus, look.cx.ink(c.spotlight_white_tint), c.spotlight_glow_mix_ratio).faded(c.spotlight_glow_opacity * opacity)
+    let fill = focus.faded(c.spotlight_glow_fill_opacity * c.spotlight_glow_opacity * opacity)
+    for n in 0..cuts.len() {
+        out.shadow(draw.marks.Key.of(("spotlight glow blur", n)), cuts[n].rect, cuts[n].radius, draw.marks.Shadow { dx: 0.0, dy: 0.0, blur: c.spotlight_glow_blur * look.scale, spread: 0.0, color: glow })
+        out.rect(draw.marks.Key.of(("spotlight glow", n)), cuts[n].rect, draw.marks.RectStyle.filled(fill).with_radius(cuts[n].radius).with_stroke(c.spotlight_glow_stroke * look.scale, glow))
+    }
+}
+/// The box around a place, and a small card with the name of its colour above it, or below it where there is no room.
+priv fn draw_found(mut out: draw.marks.Out, look: app.bars.Look, screen: draw.marks.Rect, found: Use, label: str) needs { draw.text.Measure } {
+    let c = look.c()
+    let s = look.scale
+    let cut = cut_of(found, c, s)
+    let focus = look.cx.ink(c.spotlight_glow_tint)
+    let ring = c.inspect_ring_stroke * s
+    out.shadow(draw.marks.Key.of("inspect glow"), cut.rect, cut.radius, draw.marks.Shadow { dx: 0.0, dy: 0.0, blur: c.inspect_glow_blur * s, spread: 0.0, color: focus.faded(c.inspect_glow_opacity) })
+    out.rect(draw.marks.Key.of("inspect ring"), cut.rect.inset(-ring), draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(cut.radius + ring).with_stroke(ring, focus.faded(c.inspect_ring_opacity)))
+    out.rect(draw.marks.Key.of("inspect box"), cut.rect, draw.marks.RectStyle.filled(focus.faded(c.inspect_fill_opacity)).with_radius(cut.radius).with_stroke(c.inspect_stroke * s, mixed(focus, look.cx.ink(c.spotlight_white_tint), c.inspect_mix_ratio)))
+    let (pad_x, pad_y) = (c.text_tooltip_pad_x * s, c.text_tooltip_compact_pad_y * s)
+    let line = look.cx.shape(label, .Label, .Some((screen.width() - pad_x - pad_x).max(0.0)))
+    let (width, height) = (line.width + pad_x + pad_x, look.cx.tokens.type_scale.get(.Label).line_height + pad_y + pad_y)
+    let gap = c.inspect_label_gap * s
+    let above = cut.rect.y0 - gap - height
+    let top = (if cut.rect.y0 < c.inspect_flip_below * s { cut.rect.y1 + gap } else { above }).min(screen.y1 - height).max(screen.y0)
+    let left = cut.rect.x0.min(screen.x1 - width).max(screen.x0)
+    let chip = draw.marks.Rect.from_size(left, top, width, height)
+    draw.controls.floating_surface(mut out, look.paint(1.0), draw.marks.Key.of("inspect chip"), chip, .Hover, look.cx.radius(c.tooltip_radius), .Some(c.tooltip_elevation))
+    let base = draw.marks.midpoint(chip.y0, chip.y1) + (line.ascent - line.descent) * 0.5
+    out.text(draw.marks.Key.of("inspect label"), draw.marks.Point { x: (chip.x0 + pad_x).round(), y: base.round() }, line, look.cx.ink(c.overlay_ink))
+}

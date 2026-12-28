@@ -1,0 +1,7 @@
+/// What the held history of the map takes in memory, and what an hour out of a packed era costs. A program of its own, so that it builds in a minute.
+Package {
+    name: "parity_map_memory_held"
+    entry: "parity_map_memory_held.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -1,0 +1,127 @@
+/// The rounds that every program answers which is timed (`[common]` in `perf/operations.toml`), on the card that the app has: what a picture costs at the very least, and pictures whose price is
+/// known. The programs of the proof have the same (`apps/parity/Z8`).
+namespace gate.card
+
+priv const WIDTH: u32 = 1920
+priv const HEIGHT: u32 = 1080
+/// The corner of the picture that is read back as its answer.
+priv const SIDE: u32 = 32
+/// So long the card rests before operation 1003, as between two frames of a drag.
+priv const REST_NS: i64 = 14_000_000
+
+/// So many layers over the whole picture, each as dear as the one before, whatever the layer: the last sixteen steps of a hash that no driver can leave out.
+priv const LAYERS: str = r#"
+struct Corner {
+    @builtin(position) at: vec4f,
+    @location(0) @interpolate(flat) layer: u32,
+}
+
+@vertex fn corners(@builtin(vertex_index) corner: u32, @builtin(instance_index) layer: u32) -> Corner {
+    let x = f32((corner << 1u) & 2u);
+    let y = f32(corner & 2u);
+    return Corner(vec4f(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0), layer);
+}
+
+@fragment fn paint(corner: Corner) -> @location(0) vec4f {
+    var value = (u32(corner.at.x) + 1920u * u32(corner.at.y)) * 747796405u + corner.layer;
+    for (var step = 0u; step < 16u; step += 1u) {
+        value = (value ^ (value >> 15u)) * 2891336453u + step;
+    }
+    return vec4f(f32(value & 255u), f32((value >> 8u) & 255u), f32((value >> 16u) & 255u), 1.0) / 256.0;
+}
+"#
+
+priv struct Layers {
+    module: wgpu.ShaderModule
+    layout: wgpu.PipelineLayout
+    pipeline: wgpu.RenderPipeline
+    target: wgpu.Texture
+    view_: wgpu.TextureView
+    times: wgpu.QuerySet
+    resolved: wgpu.Buffer
+    corner: wgpu.Buffer
+}
+priv fn Layers.open(card: wgpu.Card) -> Layers needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = card.new_wgsl("layers", LAYERS)?
+    let layout = card.new_layout([])?
+    let part = wgpu.BlendPart { source: .One, destination: .One }
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        layout, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+        targets: [wgpu.ColorTarget { format: .Rgba16Float, blend: .Some(wgpu.Blend { color: part, alpha: part }) }]
+    })?
+    let target = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: WIDTH, height: HEIGHT }, format: .Rgba16Float, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    let view_ = card.new_view(target, wgpu.ViewAsk { format: .Rgba16Float })?
+    let times = card.new_queries(.Timestamp, 2)?
+    let resolved = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
+    let corner = card.new_buffer(wgpu.BufferAsk { size: (SIDE * SIDE * 8).to_u64(), usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    Layers { module, layout, pipeline, target, view_, times, resolved, corner }
+}
+priv fn Layers.release(layers: Layers) needs { wgpu.Gpu } {
+    layers.corner.release()
+    layers.resolved.release()
+    layers.times.release()
+    layers.view_.release()
+    layers.target.release()
+    layers.pipeline.release()
+    layers.layout.release()
+    layers.module.release()
+}
+
+/// Does all rounds of this turn on the app's card, with its clock and its answers. What a round of 1006 takes of the card's memory is kept until the program ends.
+///
+/// Fails when the card can't do it, for want of its clock for example (`wgpu.CardAsk.timed`): the rounds that are missing then say so to `pace.py`.
+///
+///     .Common(turn) => gate.card.answer(mut own.card, turn)?
+pub fn answer(mut card: wgpu.Card, turn: pace.Turn) needs { wgpu.Gpu, pace.Harness, std.sys.Clock } fails { wgpu.CardFault } {
+    let layers = Layers.open(card)?
+    defer layers.release()
+    for _ in 0..turn.rounds {
+        match turn.operation {
+            1000 => send_nothing(mut card, true)?
+            1001 => send_nothing(mut card, false)?
+            1002 => draw(mut card, layers, 1)?
+            1003 => {
+                std.sys.Clock.sleep(std.time.Duration { ns: REST_NS })
+                draw(mut card, layers, 1)?
+            }
+            1005 => draw(mut card, layers, turn.input)?
+            1006 => {
+                pace.start()
+                let _ = card.new_buffer(wgpu.BufferAsk { size: turn.input.to_u64() << 20, usage: wgpu.BufferUsage.STORAGE })?
+                pace.stop()
+            }
+            _ => { return }
+        }
+    }
+}
+
+/// Waits for it in the driver, or by asking again and again.
+priv fn send_nothing(mut card: wgpu.Card, is_blocking: bool) needs { wgpu.Gpu, pace.Harness } fails { wgpu.CardFault } {
+    pace.start()
+    let commands = card.encoder().finish()?
+    let sent = card.send_one(move commands)?
+    if is_blocking { card.wait(sent)? } else { while !card.done(sent)? {} }
+    pace.stop()
+}
+
+priv fn draw(mut card: wgpu.Card, layers: Layers, count: u32) needs { wgpu.Gpu, pace.Harness } fails { wgpu.CardFault } {
+    pace.start()
+    let encoder = card.encoder()
+    encoder.time(layers.times, 0)
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: layers.view_, load: .Clear }], .None)
+    pass.set_pipeline(layers.pipeline)
+    pass.draw(3, count, 0, 0)
+    pass.end()
+    encoder.time(layers.times, 1)
+    encoder.resolve(layers.times, 0, 2, layers.resolved, 0)
+    let sent = card.send_one(encoder.finish()?)?
+    while !card.done(sent)? {}
+    pace.stop()
+    let copying = card.encoder()
+    copying.copy_to_buffer(wgpu.Texels.of(layers.target), layers.corner, 0, SIDE * 8, SIDE, wgpu.Extent { width: SIDE, height: SIDE })
+    let _ = card.send_one(copying.finish()?)?
+    let times = card.read_buffer(layers.resolved, 16)?
+    pace.sent(1)
+    pace.card(std.bytes.load_u64_le(times, 0), std.bytes.load_u64_le(times, 8), card.tick().to_f64())
+    pace.answer(pace.hash(card.read_buffer(layers.corner, (SIDE * SIDE * 8).to_u64())?))
+}

@@ -1,0 +1,281 @@
+/// What `gfx/maparrows/maparrows.txt` and the game's rules say of arrows and bands over the map. It is read once, with the part `Arrows`
+/// of the still map: `given.world.arrows()?.types` and its neighbours.
+namespace map.view.ribbons
+
+pub const FILE: str = "gfx/maparrows/maparrows.txt"
+/// The band of a section of a front line that belongs to one army.
+pub const SECTION: str = "ag_child_defence_line"
+pub const TRADE_ROUTE: str = "traderoute"
+
+/// An `arrowType` of the file.
+@derive(Eq)
+pub struct ArrowType {
+    pub name: str
+    /// Its place among the declarations. The game draws type after type in this order.
+    pub declared: u32
+    pub technique: str
+    /// Drawn behind the models and not before them, and only then does it cast a shadow.
+    pub draw_last: bool
+    pub draw_shadows: bool
+    pub masks: Vec<str>
+    pub patterns: Vec<str>
+    /// How much wider the picture is than the band, for the first and for the second look.
+    pub reach: f32
+    pub second_reach: f32
+    pub mask_inner: [f32; 3]
+    pub mask_outer: [f32; 3]
+    /// Half of its width at both ends.
+    pub width: [f32; 2]
+    /// 0 for a band without a head.
+    pub head_length: f32
+    /// How much of the way one picture covers, or 0 for all of it.
+    pub texture_loop: f32
+    pub variants: u32
+    pub fade_in: f32
+    pub fade_out: f32
+    /// The size of a way with so many points: `least_size` at none, 1 from `most_points` on.
+    pub least_size: f32
+    pub most_points: f32
+    pub speed: f32
+    pub culling: i32
+    pub text_size: f32
+    pub text_offset: f32
+}
+
+/// What a type is that says nothing of itself.
+priv fn ArrowType.unsaid(declared: u32) -> ArrowType {
+    ArrowType {
+        name: "", declared, technique: "", draw_last: false, draw_shadows: true, masks: [], patterns: [], reach: 1.0f32, second_reach: 1.0f32
+        mask_inner: [0.0f32, 1.0f32, 0.0f32], mask_outer: [1.0f32, 0.0f32, 0.0f32], width: [1.0f32, 1.0f32], head_length: 0.0f32, texture_loop: 0.0f32, variants: 1
+        fade_in: 0.0f32, fade_out: 0.0f32, least_size: 1.0f32, most_points: 1.0f32, speed: 0.0f32, culling: 0, text_size: 1.0f32, text_offset: 0.0f32
+    }
+}
+
+/// The size at which the game draws a way with so many points.
+pub fn ArrowType.size_of(kind: ArrowType, points: u64) -> f32 {
+    if kind.most_points <= 1.0f32 { return 1.0f32 }
+    let share = (points.to_f32() / kind.most_points).clamp(0.0f32, 1.0f32)
+    kind.least_size + (1.0f32 - kind.least_size) * share
+}
+
+@derive(Eq)
+pub struct ArrowTypes {
+    /// In the order of the file. Of two with one name the first counts.
+    pub rows: Vec<ArrowType>
+    pub leader_colors: Vec<[f32; 4]>
+    pub text_font: Option<str>
+    pub text_technique: str
+}
+
+/// What the words along the arrows are painted with.
+pub fn text_technique_in(document: content.parser.Document) -> str {
+    let out = ""
+    for block in document.get_all(b"arrowText") {
+        let .Some(entries) = block.items() else { continue }
+        for entry in entries { if entry.has_key(b"technique") && entry.value.scalar_str() is .Some(text) { out = text } }
+    }
+    out
+}
+
+/// Refuses a file without any arrow.
+pub fn ArrowTypes.parse(bytes: [u8]) -> ArrowTypes fails { content.Failure } {
+    let document = content.parser.parse(bytes)?
+    let out = ArrowTypes { rows: [], leader_colors: [], text_font: font_in(document), text_technique: text_technique_in(document) }
+    for block in document.get_all(b"colors") {
+        let .Some(entries) = block.items() else { continue }
+        for entry in entries {
+            if !entry.has_key(b"leader_group") { continue }
+            let color = numbers_in(entry.value)
+            if color.len() >= 3 { out.leader_colors.push([color[0], color[1], color[2], if color.len() > 3 { color[3] } else { 1.0f32 }]) }
+        }
+    }
+    let declared: u32 = 0
+    for block in document.get_all(b"arrowType") {
+        let place = declared
+        declared += 1
+        let .Some(entries) = block.items() else { continue }
+        let kind = arrow_type(entries, place)
+        if !kind.name.is_empty() && out.find(kind.name) is .None { out.rows.push(kind) }
+    }
+    if out.rows.is_empty() { fail content.Failure.invalid("$FILE declares no arrowType") }
+    out
+}
+
+priv fn arrow_type(entries: [content.parser.Item], declared: u32) -> ArrowType {
+    let out = ArrowType.unsaid(declared)
+    let has_second = false
+    for entry in entries {
+        let .Some(key) = entry.key else { continue }
+        let said = entry.value.scalar_str()
+        let number: Option<f32> = if said is .Some(text) { (try std.num.parse_f32(text)).ok() } else { .None }
+        match std.text.from_utf8_lossy(key) {
+            "name" => out.name = said ?? ""
+            "technique" => out.technique = said ?? ""
+            "draw_last" => out.draw_last = said_yes(entry.value) ?? out.draw_last
+            "draw_shadows" => out.draw_shadows = said_yes(entry.value) ?? out.draw_shadows
+            "texture_masks" => out.masks = texts_in(entry.value)
+            "texture_patterns" => out.patterns = texts_in(entry.value)
+            "body_uv_scale" => out.reach = number ?? 1.0f32
+            "body_uv_scale_2" => {
+                has_second = true
+                out.second_reach = number ?? 1.0f32
+            }
+            "mask_inner" => {
+                let three = numbers_in(entry.value)
+                if three.len() >= 3 { out.mask_inner = [three[0], three[1], three[2]] }
+            }
+            "mask_outer" => {
+                let three = numbers_in(entry.value)
+                if three.len() >= 3 { out.mask_outer = [three[0], three[1], three[2]] }
+            }
+            "body_width" => {
+                let two = numbers_in(entry.value)
+                if two.len() >= 2 { out.width = [two[0], two[1]] }
+            }
+            "head_length" => out.head_length = number ?? 0.0f32
+            "texture_loop" => out.texture_loop = number ?? 0.0f32
+            "texture_variant_count" => out.variants = (number ?? 1.0f32).max(1.0f32).to_u32()
+            "fade_in" => out.fade_in = number ?? 0.0f32
+            "fade_out" => out.fade_out = number ?? 0.0f32
+            "global_scale_min_size" => out.least_size = number ?? 1.0f32
+            "global_scale_max_points" => out.most_points = number ?? 1.0f32
+            "texture_anim_speed" => out.speed = number ?? 0.0f32
+            "culling_direction" => out.culling = (number ?? 0.0f32).to_i32()
+            "text_size" => out.text_size = number ?? 1.0f32
+            "text_offset" => out.text_offset = number ?? 0.0f32
+            _ => {}
+        }
+    }
+    if !has_second { out.second_reach = out.reach }
+    out
+}
+
+priv fn said_yes(value: content.parser.Value) -> Option<bool> { if value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None } }
+
+/// The texts in a block, without what is none.
+priv fn texts_in(value: content.parser.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if value.items() is .Some(entries) { for entry in entries { if entry.value.scalar_str() is .Some(text) { out.push(text) } } }
+    out
+}
+
+/// The numbers in a block. What is none is passed over, and what is no block has none.
+priv fn numbers_in(value: content.parser.Value) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for text in texts_in(value) { if (try std.num.parse_f32(text)) is .Ok(number) { out.push(number) } }
+    out
+}
+
+/// The first font of the last block that names one.
+priv fn font_in(document: content.parser.Document) -> Option<str> {
+    let found: Option<str> = .None
+    for block in document.get_all(b"arrowText") {
+        let .Some(entries) = block.items() else { continue }
+        for entry in entries {
+            if !entry.has_key(b"font") { continue }
+            if entry.value.scalar_str() is .Some(text) { found = .Some(text) }
+            break
+        }
+    }
+    found
+}
+
+/// The number of a type, by which a ribbon names it. A search by text: ask once when the still map arrives, not in an hour.
+pub fn ArrowTypes.find(types: ArrowTypes, name: str) -> Option<u32> {
+    let at = types.rows.find_index({ kind => kind.name == name })?
+    .Some(at.to_u32())
+}
+
+/// The font of the letters along arrows, for whoever reads fonts before this part is there (M12). None where the file names none.
+pub fn arrow_text_font(layers: content.layers.Layers) -> Option<str> needs { content.Reading } fails { content.Failure } {
+    let read = try layers.read_uncovered(std.bytes.of_str(FILE))
+    let .Ok(bytes) = read else { return .None }
+    font_in(content.parser.parse(bytes)?)
+}
+
+/// The rules for the arrows of battle plans (`NDefines.NGraphics`).
+@derive(Copy, Eq)
+pub struct OrderDefines {
+    pub order_move: Smoothing
+    pub order_front: Smoothing
+    pub root_front: Smoothing
+    pub snapped_off_front: Smoothing
+    pub root_front_offset: i64
+    /// How many crossings the game looks for before it gives up, for an order and for a front.
+    pub most_tests_order: i32
+    pub most_tests_front: i32
+    pub most_offsets: u8
+    pub text_points_limit: i32
+    pub virtual_color: [f32; 4]
+    pub allied_color: [f32; 4]
+    pub paradrop_height_to_length: f32
+    pub paradrop_height_most: f32
+}
+pub fn OrderDefines.read(defines: content.defines_values.Defines) -> OrderDefines fails { content.Failure } {
+    OrderDefines {
+        order_move: smoothing_of(defines, "ORDER_MOVE_SMOOTHNESS", "ORDER_MOVE_SMOOTHEN_PASSES")?
+        order_front: smoothing_of(defines, "ORDER_FRONT_SMOOTHNESS", "ORDER_FRONT_SMOOTHEN_PASSES")?
+        root_front: smoothing_of(defines, "ROOT_FRONT_SMOOTHNESS", "ROOT_FRONT_SMOOTHEN_PASSES")?
+        snapped_off_front: smoothing_of(defines, "SNAPPED_OFF_FRONT_SMOOTHNESS", "SNAPPED_OFF_FRONT_SMOOTHEN_PASSES")?
+        root_front_offset: defines.fixed5(GRAPHICS, "ROOT_FRONT_OFFSET")?
+        most_tests_order: defines.int32(GRAPHICS, "ROOT_FRONT_MAX_INTERSECTION_TESTS_ORDER")?
+        most_tests_front: defines.int32(GRAPHICS, "ROOT_FRONT_MAX_INTERSECTION_TESTS_FRONT")?
+        most_offsets: most_offsets_of(defines)?
+        text_points_limit: defines.int32(GRAPHICS, "ARROW_EXT_TEXT_POINTS_LIMIT")?
+        virtual_color: color_of(defines, "VIRTUAL_BATTLEPLANS_COLOR")?
+        allied_color: color_of(defines, "ALLIED_BATTLEPLANS_COLOR")?
+        paradrop_height_to_length: defines.number(GRAPHICS, "ARROW_PARADROP_HEIGHT_TO_LEN")?.to_f32()
+        paradrop_height_most: defines.number(GRAPHICS, "ARROW_PARADROP_HEIGHT_MAX")?.to_f32()
+    }
+}
+
+priv const GRAPHICS: str = "NGraphics"
+
+priv fn smoothing_of(defines: content.defines_values.Defines, smoothness: str, passes: str) -> Smoothing fails { content.Failure } {
+    let strength = defines.fixed5(GRAPHICS, smoothness)?
+    let count = defines.int32(GRAPHICS, passes)?
+    if count < 0 { fail content.Failure.invalid("NDefines.$GRAPHICS.$passes is negative") }
+    Smoothing { smoothness: strength, passes: count.to_u32() }
+}
+
+priv fn most_offsets_of(defines: content.defines_values.Defines) -> u8 fails { content.Failure } {
+    let count = defines.int32(GRAPHICS, "ORDER_FRONT_MAX_OFFSETS")?
+    if count < 0 || count > 255 { fail content.Failure.invalid("NDefines.$GRAPHICS.ORDER_FRONT_MAX_OFFSETS is out of range") }
+    count.to_u8()
+}
+
+priv fn color_of(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    let values = defines.numbers(GRAPHICS, name)?
+    if values.len() < 3 { fail content.Failure.invalid("NDefines.$GRAPHICS.$name has ${values.len()} components") }
+    [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), if values.len() > 3 { values[3].to_f32() } else { 1.0f32 }]
+}
+
+/// The rules that say whether a plan can be carried out. Each may lack by itself: then only the orders that ask for it are refused, in
+/// these words.
+@derive(Eq)
+pub struct ExecutionDefines {
+    pub naval_days: Result<i32, str>
+    pub air_days: Result<i32, str>
+    pub unit_weight: Result<i64, str>
+    pub minimum_planes: Result<i32, str>
+}
+pub fn ExecutionDefines.read(defines: content.defines_values.Defines) -> ExecutionDefines {
+    ExecutionDefines {
+        naval_days: whole_or_why(defines, "NNavy", "NAVAL_INVASION_PREPARE_DAYS"), air_days: whole_or_why(defines, "NAir", "AIR_INVASION_PREPARE_DAYS")
+        unit_weight: match move (try defines.fixed5("NAir", "BASE_UNIT_WEIGHT_IN_TRANSPORT_PLANES")) { .Ok(weight) => .Ok(weight), .Err(failure) => .Err(failure.why.clone()) }
+        minimum_planes: whole_or_why(defines, "NAir", "MIN_PLANE_COUNT_PARADROP")
+    }
+}
+
+priv fn whole_or_why(defines: content.defines_values.Defines, section: str, name: str) -> Result<i32, str> { match move (try defines.int32(section, name)) { .Ok(whole) => .Ok(whole), .Err(failure) => .Err(failure.why.clone()) } }
+
+/// Whether an order is being carried out, and whether it could be.
+@derive(Copy, Eq)
+pub struct Execution { pub active: bool = false, pub prerequisites: bool = false }
+
+/// The two numbers that the arrows' shader takes of it: how fast the picture runs along the band, `speed` being that of the type, and
+/// whether it glows, which the rim never does (Rust: `ExecutionState::shader_terms`).
+pub fn Execution.shader_terms(execution: Execution, speed: f32, is_rim: bool) -> [f32; 2] {
+    let stands = speed.abs() <= std.f32.from_bits(0x38d1_b717) || execution.active && !execution.prerequisites
+    [if stands { 0.0f32 } else { speed }, if execution.active && !is_rim { 1.0f32 } else { 0.0f32 }]
+}

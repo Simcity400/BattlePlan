@@ -1,0 +1,311 @@
+/// `dev widgets`: every widget pictured in every state, into a folder of crops for each, with an index and a manifest.
+///
+/// `run` reads what is asked and which widgets there are, cuts it into jobs (`plans.blood`) and lets hidden sessions do them (`working.blood`). A session answers `dev widgets-job` with one
+/// page at a time (`job.blood`), and `told.blood` writes down what came of all. As long as it takes: minutes. Nothing is written into the recording or beside it.
+namespace app.agent.widgets
+
+const COMMAND: str = "dev widgets"
+const JOB_COMMAND: str = "dev widgets-job"
+priv const INDEX: str = "index.md"
+priv const MANIFEST: str = "manifest.json"
+/// As many of the pictures that are missing stand in the reply; the manifest has all.
+priv const SHOWN_UNPICTURED: u64 = 100
+priv const USUAL_SESSIONS: u64 = 6
+/// How many hours are left for playing when nobody names the hour.
+priv const PLAYBACK_ROOM: i32 = 7 * 24
+
+/// Answers `dev widgets`.
+fn run(request: agent.request.Request, asker: app.agent.Asker) -> agent.Reply needs { app.agent.Outside } {
+    let warnings: Vec<agent.Warning> = []
+    let reply = replied(request, asker, mut warnings) catch { refused => agent.Reply.failed(refused.clone()) }
+    reply.warnings.append_cloned(warnings)
+    reply
+}
+
+/// What was asked. `previous`: the manifest of the run whose files are replaced.
+struct Asked {
+    recording: str
+    out: str
+    previous: Option<std.json.Value>
+    also: Vec<i32>
+    countries: Vec<str>
+    schemes: Vec<Scheme>
+    states: Vec<State>
+    size: [u32; 2]
+    scale: f32
+    parallel: u64
+    branch: Option<u64>
+    game: Option<str>
+    user: Option<str>
+    hour: Option<i32>
+}
+priv fn invalid(why: str) -> agent.Failure { agent.Failure.usage("args.invalid", why) }
+/// Looks at everything in the order of the Rust app, so that of two wrong things the same is named.
+priv fn read_asked(request: agent.request.Request) -> Asked needs { app.agent.Outside } fails { agent.Failure } {
+    let recording = app.agent.recording_of(request)?
+    let (out, previous) = out_folder(request)?
+    let also: Vec<i32> = []
+    for text in request.list("alsoHour") {
+        let hour = app.data.when(text)?
+        if !also.contains(hour) { also.push(hour) }
+    }
+    let countries = tags_of(request.list("country"))?
+    let schemes = schemes_of(request.list("scheme"))
+    let states = states_of(request.list("state"))
+    let size = if request.text("size") is .Some(text) { app.agent.size_asked(text)? } else { [1920u32, 1080u32] }
+    let scale = request.number("scale") ?? 1.0
+    if !scale.is_finite() || scale <= 0.0 { fail invalid("--scale takes a number above zero.") }
+    let parallel = USUAL_SESSIONS
+    if request.whole("parallel") is .Some(number) {
+        if number <= 0 { fail invalid("--parallel takes a whole number above zero.") }
+        parallel = number.to_u64()
+    }
+    let branch: Option<u64> = .None
+    if request.whole("branch") is .Some(number) {
+        if number < 0 { fail invalid("--branch takes a history number.") }
+        branch = .Some(number.to_u64())
+    }
+    let (game, user) = (folder_of(request, "game")?, folder_of(request, "user")?)
+    Asked { recording, out, previous, also, countries, schemes, states, size, scale: scale.to_f32(), parallel, branch, game, user, hour: app.agent.hour_of(request, "hour")? }
+}
+fn tags_of(given: [str]) -> Vec<str> fails { agent.Failure } {
+    let tags: Vec<str> = []
+    for text in given {
+        let own = game.text.trim(text).to_owned()
+        let tag = game.text.upper(own).clone()
+        if tag.is_empty() || !std.bytes.of_str(tag).all({ byte => std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) || byte == '_' }) { fail invalid("--country takes a country tag, not ${game.text.quoted(tag)}.") }
+        if !tags.contains(tag) { tags.push(tag) }
+    }
+    tags
+}
+/// Both, if none is named.
+fn schemes_of(given: [str]) -> Vec<Scheme> {
+    let schemes: Vec<Scheme> = []
+    for name in given {
+        let scheme: Scheme = if name == "light" { .Light } else { .Dark }
+        if !schemes.contains(scheme) { schemes.push(scheme) }
+    }
+    if schemes.is_empty() { [.Dark, .Light] } else { schemes }
+}
+/// All, if none is named; always in the same order.
+fn states_of(given: [str]) -> Vec<State> { [state for state in EVERY_STATE if given.is_empty() || given.any({ name => name == state.name() })] }
+priv fn folder_of(request: agent.request.Request, key: str) -> Option<str> needs { std.sys.Fs } fails { agent.Failure } {
+    let folder = request.text(key)
+    if folder is .Some(own) && !app.data.is_folder(own) { fail invalid("--$key names no folder: $own.") }
+    folder
+}
+
+/// The folder of `--out`, and the manifest of an earlier run in it whose files are replaced.
+priv fn out_folder(request: agent.request.Request) -> (str, Option<std.json.Value>) needs { app.agent.Outside } fails { agent.Failure } {
+    let .Some(out) = request.text("out") else { fail agent.Failure.usage("args.missing", "--out names the folder to write.") }
+    if out.starts_with("\\\\.\\") { fail agent.Failure.refused("path.protected", "$out is a device, not a folder.") }
+    if app.agent.small_ending(out) == record.settings.EXTENSION { fail agent.Failure.refused("path.isRecording", "$out is a recording name; BattlePlan never writes into a recording.") }
+    let is_there = app.data.is_folder(out)
+    if !is_there {
+        if app.data.is_file(out) { fail agent.Failure.refused("path.protected", "$out is a file, not a folder.") }
+        if !app.data.is_folder(game.text.parent_path(out) ?? "") { fail invalid("$out is in a folder that doesn't exist.") }
+    }
+    if app.agent.in_guarded_folder(game.text.join_path(out, MANIFEST), out, request.data) is .Some(why) { fail why.clone() }
+    if !is_there || contents(out)?.is_empty() { return (out, .None) }
+    let exists = agent.Failure.refused("path.exists", "$out already holds files, so nothing was written.")
+    if !request.flag("overwrite") { fail (move exists).with_hint("Add --overwrite to replace an earlier `dev widgets` run's files, or name a new folder.") }
+    let previous = manifest_in(out)
+    if previous is .None { fail (move exists).with_hint("--overwrite replaces only an earlier `dev widgets` run's files, and this folder has no manifest.json from one.") }
+    (out, previous)
+}
+priv fn manifest_in(out: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(game.text.join_path(out, MANIFEST))
+    let read: Option<std.json.Value> = try game.json.read(bytes?)
+    let manifest = read?
+    if game.json.text_at(manifest, "command") == .Some(COMMAND) { .Some(manifest) } else { .None }
+}
+
+/// What a name in a manifest leads to below its folder. Nothing for one that leads out of it: a manifest is a file like any other.
+fn inside(folder: str, name: str) -> Option<str> {
+    let is_windows = std.os.target() is .Windows
+    if name.is_empty() || (is_windows && name.contains(":")) { return .None }
+    let plain = if is_windows { name.replace("\\", "/") } else { name.clone() }
+    if plain.split("/").any({ part => part.is_empty() || part == "." || part == ".." }) { return .None }
+    .Some(game.text.join_path(folder, name))
+}
+/// Takes away what the earlier run has written, and nothing else.
+priv fn clear_previous(out: str, previous: std.json.Value) needs { std.sys.Fs } fails { agent.Failure } {
+    for widget in items_of(previous, "widgets") {
+        let .Some(folder) = inside(out, game.json.text_at(widget, "folder") ?? "") else { continue }
+        for file in items_of(widget, "files") { if inside(folder, game.json.text_at(file, "file") ?? "") is .Some(path) { remove_file(path)? } }
+        if contents(folder)?.is_empty() && app.data.is_folder(folder) {
+            std.sys.Fs.remove_tree(folder) catch { refused => fail unwritable(folder, refused) }
+        }
+    }
+    for name in [INDEX, MANIFEST] { remove_file(game.text.join_path(out, name))? }
+}
+priv fn contents(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { agent.Failure } {
+    std.sys.Fs.list(folder) catch { refused => {
+        if refused.kind == .NotFound { return [] }
+        fail unwritable(folder, refused)
+    } }
+}
+priv fn items_of(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let held = game.json.copy_at(value, key)
+    if held is .List { items } { return [items[i].clone() for i in 0..items.len()] }
+    []
+}
+/// One that isn't there is no fault. A folder in its place is one, though `Fs.remove` would take an empty one away.
+priv fn remove_file(path: str) needs { std.sys.Fs } fails { agent.Failure } {
+    if (try std.sys.Fs.stat(path)) is .Ok(found) && found.kind is .Dir { fail unwritable(path, std.sys.IoError { kind: .Denied, path: path.clone() }) }
+    if (try std.sys.Fs.remove(path)) is .Err(refused) && refused.kind != .NotFound { fail unwritable(path, refused) }
+}
+priv fn unwritable(path: str, refused: std.sys.IoError) -> agent.Failure { app.agent.not_written(app.agent.at_path(path, refused)) }
+
+/// The history that is pictured, with its first and last hour. Reads the directories of the recording.
+priv fn history_of(path: str, branch: Option<u64>) -> (u64, game.time.Extent) needs { app.agent.Outside } fails { agent.Failure } {
+    let stop = record.write.Stop.new()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, stop) catch { why => fail app.data.open_failure(path, why) }
+    let found = try line_in(own, path, branch)
+    own.close()
+    found?
+}
+priv fn line_in(own: campaign.open.Campaign, path: str, branch: Option<u64>) -> (u64, game.time.Extent) fails { agent.Failure } {
+    let place = if branch is .Some(id) { own.line_of(record.hour.BranchId { number: id }) } else { own.main_line() }
+    let .Some(campaign.open.LineIndex { index: at }) = place else {
+        if branch is .Some(id) { fail agent.Failure.usage("branch.unknown", "$path holds no history $id.").with_hint("`recording branches` lists them.") }
+        fail agent.Failure.failed("recording.unreadable", "The recording $path ${app.data.UNREADABLE}: it holds no history")
+    }
+    // A line without hours isn't among them.
+    let stretches = own.lines[at].stretches.view_of()
+    (own.lines[at].branch.id, game.time.Extent { first: stretches[0].first, last: stretches[stretches.len() - 1].last })
+}
+
+/// The pages of the app as it comes, with their widgets. `chosen`: for each those that were named, none for all.
+struct Chosen { pages: Vec<PageInfo>, placements: Vec<Vec<u32>> }
+fn chosen_pages(catalogue: settings.pages.Catalogue, only_pages: [str], only_widgets: [str]) -> Chosen fails { agent.Failure } {
+    let all: Vec<PageInfo> = []
+    for page in catalogue.document().pages {
+        let widgets: Vec<Named> = [Named { placement: placed.id.number, title: catalogue.title(placed), kind: placed.view.kind.clone(), view: placed.view.view.clone() } for placed in page.layout().placements]
+        all.push(PageInfo { id: page.id.text.clone(), title: catalogue.page_label(page).to_owned(), widgets })
+    }
+    // For each page: whether it is wanted, whether all of it is, and which of its widgets.
+    let picks: Vec<Pick> = [Pick {} for _ in all]
+    for text in only_pages {
+        let at = page_at(all, text)?
+        picks[at].is_wanted = true
+        picks[at].is_whole = true
+    }
+    for text in only_widgets {
+        for (at, placement) in widgets_named(all, text)? {
+            picks[at].is_wanted = true
+            if !picks[at].placements.contains(placement) { picks[at].placements.push(placement) }
+        }
+    }
+    let takes_all = only_pages.is_empty() && only_widgets.is_empty()
+    let chosen = Chosen { pages: [], placements: [] }
+    for at in 0..all.len() {
+        if !takes_all && !picks[at].is_wanted { continue }
+        chosen.pages.push(all[at].clone())
+        chosen.placements.push(if picks[at].is_whole { [] } else { picks[at].placements.clone() })
+    }
+    chosen
+}
+priv struct Pick { is_wanted: bool = false, is_whole: bool = false, placements: Vec<u32> = [] }
+priv fn page_at(all: [PageInfo], text: str) -> u64 fails { agent.Failure } {
+    if all.find_index({ page => page.id == text || std.text.eq_ignore_ascii_case(page.title, text) }) is .Some(at) { return at }
+    let ids: Vec<str> = [page.id.clone() for page in all]
+    fail agent.Failure.usage("page.unknown", "No page is ${game.text.quoted(text)}.").with_hint("Pages: ${std.text.join(ids, ", ")}.")
+}
+/// `PAGE/N`, or all widgets with this title.
+priv fn widgets_named(all: [PageInfo], text: str) -> Vec<(u64, u32)> fails { agent.Failure } {
+    let found: Vec<(u64, u32)> = []
+    let parts = text.split("/")
+    let last = parts[parts.len() - 1].clone()
+    let number: Option<u32> = if parts.len() > 1 { try std.num.parse_u32(last) } else { .None }
+    if number is .Some(placement) {
+        let at = page_at(all, "${text[..text.len() - last.len() - 1]}")?
+        if all[at].widgets.any({ widget => widget.placement == placement }) { found.push((at, placement)) }
+    } else {
+        for at in 0..all.len() { for widget in all[at].widgets { if widget.title == text { found.push((at, widget.placement)) } } }
+    }
+    if found.is_empty() { fail agent.Failure.usage("widget.unknown", "No widget is ${game.text.quoted(text)}.").with_hint("Name a widget PAGE/N, as `app state --fields page` numbers them, or by its exact title.") }
+    found
+}
+
+/// Only the request that successfully created a directory may remove it.
+fn new_sessions(agents: str, stem: str) -> str needs { std.sys.Fs } fails { agent.Failure } {
+    let parent = game.text.join_path(agents, "widgets")
+    std.sys.Fs.make_dir_all(parent) catch { refused => fail agent.Failure.failed("agent.folder", app.agent.at_path(parent, refused)) }
+    let number = 0u64
+    loop {
+        let path = game.text.join_path(parent, "$stem-$number")
+        match (try std.sys.Fs.create_dir(path)) {
+            .Ok(_) => return path
+            .Err(refused) => {
+                if refused.kind != .Exists { fail agent.Failure.failed("agent.folder", app.agent.at_path(path, refused)) }
+                number += 1
+            }
+        }
+    }
+}
+
+priv fn replied(request: agent.request.Request, asker: app.agent.Asker, mut warnings: Vec<agent.Warning>) -> agent.Reply needs { app.agent.Outside } fails { agent.Failure } {
+    let began = std.sys.Clock.now()
+    let asked = read_asked(request)?
+    let (branch, extent) = history_of(asked.recording, asked.branch)?
+    let hour = asked.hour ?? std.num.max(extent.last.saturating_sub(PLAYBACK_ROOM), extent.first)
+    check_hour(hour, branch, extent)?
+    for other in asked.also { check_hour(other, branch, extent)? }
+    let chosen = chosen_pages(app.agent.built_in(), request.list("page"), request.list("widget"))?
+    let views = views_of(hour, asked.countries, asked.also)
+    let common = Common { recording: asked.recording.clone(), branch, schemes: asked.schemes.clone(), states: asked.states.clone(), size: asked.size, scale: asked.scale, placements: chosen.placements.clone() }
+    let jobs = jobs_of(common, chosen.pages, views)
+    let agents = app.agent.sessions_folder()?
+    let below = new_sessions(agents, "${std.os.current_pid()}-${agent.sessions.now().replace(":", "").replace("-", "")}")?
+    let words: Vec<str> = ["--cache", agent.sessions.shared_cache(agents)]
+    if asked.game is .Some(folder) { words.push("--game"); words.push(folder.clone()) }
+    if asked.user is .Some(folder) { words.push("--user"); words.push(folder.clone()) }
+    let run = Run { jobs, pages: chosen.pages.clone(), views, first: asked.schemes[0], size: asked.size, scale: asked.scale, below: below.clone(), words, out: asked.out.clone() }
+    let worked = try worked_into(run, asked, asker)
+    if worked is .Ok(done) { warnings.append_cloned(done.warnings) }
+    clear_sessions(below, mut warnings)
+    let done = worked?
+    if asker.is_cancelled() { fail app.agent.cancelled() }
+    written(run, done, asked, Header { recording: asked.recording.clone(), branch, size: asked.size, scale: asked.scale, schemes: asked.schemes.clone(), states: asked.states.clone(), seconds: seconds_since(began) }, began)?
+}
+/// A session that couldn't be stopped may still be writing in its folder.
+fn clear_sessions(below: str, mut warnings: Vec<agent.Warning>) needs { std.sys.Fs } {
+    if !warnings.is_empty() { return }
+    if (try std.sys.Fs.remove_tree(below)) is .Err(refused) && refused.kind != .NotFound {
+        warnings.push(agent.Warning { code: "agent.folder", message: "Couldn't remove the widget sessions: ${app.agent.at_path(below, refused)}" })
+    }
+}
+priv fn check_hour(hour: i32, branch: u64, extent: game.time.Extent) fails { agent.Failure } { if hour < extent.first || hour > extent.last { fail app.data.outside(hour, branch, extent) } }
+priv fn seconds_since(began: u64) -> f64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9 }
+priv fn worked_into(run: Run, asked: Asked, asker: app.agent.Asker) -> Worked needs { app.agent.Outside } fails { agent.Failure } {
+    if asked.previous is .Some(previous) { clear_previous(asked.out, previous)? }
+    std.sys.Fs.make_dir_all(asked.out) catch { refused => fail unwritable(asked.out, refused) }
+    work(run, asked.parallel, asker)
+}
+/// Writes the manifest and the index, and makes the reply.
+priv fn written(run: Run, worked: Worked, asked: Asked, header: Header, began: u64) -> agent.Reply needs { app.agent.Outside } fails { agent.Failure } {
+    let told = told_of(run.jobs, run.pages, run.views, worked.done)
+    let manifest_text = sys.json.text(manifest(header, told, run.jobs, run.pages, run.views, worked.done))
+    let manifest_path = write_text(asked.out, MANIFEST, std.json.format_pretty(manifest_text) ?? manifest_text)?
+    let index_path = write_text(asked.out, INDEX, index(header, told, run.views))?
+    let files = told.files()
+    if files == 0 && nothing_pictured(worked) is .Some(why) { fail why.clone() }
+    let shown: Vec<std.json.Value> = [told.unpictured[at].brief() for at in 0..std.num.min(told.unpictured.len(), SHOWN_UNPICTURED)]
+    agent.Reply.ok(game.json.object([
+        ("files", game.json.of_u64(files)), ("hour", app.data.time(run.views[0].hour)), ("index", game.json.of_text(index_path)), ("manifest", game.json.of_text(manifest_path)), ("out", game.json.of_text(asked.out))
+        // What the Rust app would work out anew in a copy is worked out by every session here.
+        ("recording", game.json.object([("path", game.json.of_text(asked.recording)), ("rebuiltCopy", game.json.of_bool(false))])), ("seconds", seconds_json(seconds_since(began))), ("sessions", game.json.of_u64(worked.sessions))
+        ("unpictured", game.json.list(move shown)), ("unpicturedTotal", game.json.of_u64(told.unpictured.len())), ("widgets", game.json.of_u64(told.widgets.len())),
+    ]))
+}
+priv fn write_text(out: str, name: str, text: str) -> str needs { std.sys.Fs } fails { agent.Failure } {
+    let path = game.text.join_path(out, name)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { refused => fail unwritable(path, refused) }
+    path
+}
+/// Why there is no picture at all, if a job says so.
+fn nothing_pictured(worked: Worked) -> Option<agent.Failure> {
+    for done in worked.done { if done.error is .Some(why) { return .Some(agent.Failure.failed(if worked.sessions == 0 { "session.failedToStart" } else { "widgets.failed" }, "Nothing was pictured: $why")) } }
+    .None
+}

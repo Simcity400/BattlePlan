@@ -1,0 +1,11 @@
+{
+ "about": "A change of government is told at its hour, and only the hour whose changes were not looked at is a gap. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "from": ["#1949 government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval"],
+ "recordings": {"campaign": "government-coverage"},
+ "steps": [
+  [["data", "read", "$(campaign)", "politics.government-changes", "--from", "10", "--to", "12"],
+    "it.occurrences[0].cells == [11, 7, 'calm']",
+    "it.count.atLeast == 1",
+    "len(it.gaps) == 1 and it.gaps[0].first.hour == 11 and it.gaps[0].last.hour == 11"]
+ ]
+}

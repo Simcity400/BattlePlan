@@ -1,0 +1,74 @@
+Unit X7: pkg/window
+commit     the programs were built with FRESH=1 from b1e22cb549 on blood/X7; after it came only this file
+reference  19f46a0997: winit 0.30.13, egui-winit 0.36.2, arboard 3.6.1, rfd, ureq 3.6.0, accesskit as Cargo.lock pins them
+compiler   the pin of blood/toolchain/pin.toml; check, build and tests also with our patched one
+reader     read four times on 2026-12-24. First four findings, then six, then three, then three with three smaller ones: a finger that
+           Windows takes away left touch dead until the next start, a finger on a screen to the left was a pixel off, a folder could not
+           be watched alone. All real, all repaired. Found and repaired on the way: a dropped file never arrived, a pen pressed twice, what
+           an input method finished on Windows came as typed text, the mouse's back and forward buttons never went down on Windows, and
+           the first window lost its input method when another one closed that had the keyboard. The last repair has to be read by a
+           fresh reviewer.
+
+COMPARED (parity/X7.toml says how)
+python compare.py x7.exe window-oracle.exe WORK
+    X7: 35 cases, 2267 lines compared, 0 differ
+    X7: 8 cases, 689 lines compared, 0 differ        with BLOOD_RT_SCRUB=1, the cases whose code changed since all 33 passed so
+    X7: 8 cases, 689 lines compared, 0 differ        with BLOOD_RT_GUARD=1, the same
+python3 linux.py x7 window-oracle WORK
+    X7 on Linux: 15 cases, 1377 lines compared, 0 differ
+    X7 on Linux: 2 cases, 77 lines compared, 0 differ      with BLOOD_RT_SCRUB=1, methods and fingers
+    X7 on Linux: 2 cases, 77 lines compared, 0 differ      with BLOOD_RT_GUARD=1, the same
+Random fingers, pens, frames, losses and the mouse, played to both programs on Windows: 15 scripts, 13,942 lines, 0 differ (with the
+program of f1b83edd66, before the last repair, which is about input methods only).
+Not against the Rust program, but against what follows from the C headers, the input itself or winit's source: headers, sound, the
+addresses of fetch, hold on Windows, methods, themes, wayland, scroll, cursors, and on Linux fingers and pick. On Linux `keys` leaves out the lines about modifiers alone (see
+the allowed differences).
+
+WRONG VALUES of the last repair, all found, in six builds and three runs of the tests, because some hide others
+    Windows  desk (a finger that is taken away counts for nothing, as before): taken, 92 lines
+             desk (the frame skipped by a wrong number) fingers, win32 (the raw place) fingers, desk (never a screen saver) shapes and popout
+             win32 (parts of a pixel below 0) beside and its test; win32 (the place of a pen) and desk (order of several) fingers; desk (one that
+             breaks off goes up, the message left to Windows after it was read) taken; input (one that goes up elsewhere) fingers and its test, (an
+             end after a loss) taken and its test; desk (the full screen not looked up) shapes and popout
+             desk (still registered for touch): fingers; desk (a finger's message left to Windows): fingers, each alone
+             desk (the methods not shared out after a window closes): methods, every time
+             changes, by its tests: all below is watched, a folder's new time counts, a new folder does not count, Listing for Lost
+    Linux    changes (all below is watched) by its test
+WRONG VALUES of the rounds before, all found. On Windows three builds, because each of the first two hides everything else about fingers
+    Windows  desk (still registered for touch), alone: fingers, 110 lines
+             desk (the message left to Windows after it was read), alone: fingers, 112 lines
+             all others in one build: desk (back and forward) keys; win32 (parts of a pixel, the place of a pen), desk (the order of
+             several in one message), input (a finger's last place) and sdl (the words around a drop) fingers; desk (Alt with Space, held
+             keys, order when the keyboard goes, wheel to the side) and input keys; desk (told of a full screen) shapes and popout; desk (which
+             window Windows asks about) by its tests; input (marks that end early, SDL's word on a method) by its tests; input (the part
+             being changed) and desk (SDL hears the message too) composing; desk (the caret's x and y swapped, input methods after the
+             keyboard moves) methods; desk (a new theme) themes; desk (theme) theme; desk (place) place; desk (warp hint) hold; tray (light
+             taskbar) and win32 (kind of a setting) system; win32 (frame) shapes; sdl headers; overlay; tray; clipboard clip; dialog pick;
+             access (role) headers; access (size of a set) reader; download fetch; proxy proxies; sound; changes by its tests
+    Linux    (this time only the place of a finger and the dialog's were run again)
+             desk/wayland (a listener for each word of the seat, and a pointer never forgotten, each alone) scroll; desk (place of a finger)
+             fingers; dialog (the place it opens in) pick; changes (a refused folder) by its tests; desk/x11 grab; desk (wheel heard twice) wayland; desk (hand cursor) cursors, on X11 and Wayland;
+             desk (text input) methods; desk (warp hint) hold; clipboard copy; download fetch; proxy proxies; input keys;
+             changes by its tests
+
+TESTS, python tools/blood.py test pkg/window
+    ok listed=0 picked=32 executed=32 passed=32 failed=0 skipped=0 refused=0      Linux; the same guarded, scrubbed and with the patched compiler
+    ok listed=0 picked=31 executed=31 passed=31 failed=0 skipped=1 refused=0      Windows, and the same guarded. The one left out is for Linux only
+    The libraries behind the old code are not ours, so there were no
+    unit tests to port. No stub left.
+
+A held pointer on a busy computer: a step counts twice now and then, in the Rust program as in ours, when the next move overtakes the
+way back to the middle. So `hold` on Linux has four tries.
+
+public functions and asks that no case reaches: a call of window.tray.call_running that is answered (its test calls a program that is not
+there). The question for the screen saver is asked of both windows, but a function of ours takes it before Windows gets it.
+not covered: a real input method, touch screen and pen (only their messages, on Windows and, for fingers, Wayland; that Windows makes the
+mouse of a finger only when its message is left to it follows from Microsoft's documentation), touch on X11, which no
+program can play, composing and a dropped file on Linux (the file goes the same way through SDL as on Windows), a change of scale while
+running, several screens, a real mouse held on Windows, a real touchpad, AltGr with a real layout (only the rule is tested), how the
+overlay blends, the icon in the person's own taskbar, taking the focus on the visible desktop, Linux file dialogs through the desktop's
+portal, screen readers and real sound on Linux, the file clipboard on Wayland, refused certificates, a proxy that is itself reached over HTTPS on Windows (refused in words).
+
+catch_unwind: none in what this package replaces. Those of app-runtime/src/window.rs:902 and app-update/src/lib.rs:245 and :484 belong
+to the units that port these crates. A panic of a library becomes a failure as a value (Failed, Refused, Unreachable, CutOff).
+speed: not timed.

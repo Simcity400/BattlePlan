@@ -1,0 +1,154 @@
+/// A job from beginning to end over an app that has a state, a recording and no window.
+namespace app.agent.widgets
+
+/// What the app of a test is, and how large its frame. `drawn`: how often it was shot.
+priv struct Stage { app: settings.app.App, size: agent.sessions.Size, pointer: Option<window.input.Point> = .None, drawn: u64 = 0 }
+/// Such an app. `out`: the session's folder for pictures.
+priv layer Staged(held: view Mutex<Stage>, out: str): app.agent.Frames {
+    fn place() -> app.agent.Place { app.agent.Place { kind: .Session, session: "w0", out: out.clone() } }
+    fn turn(move turn: app.agent.Turn) -> app.agent.Seen fails { agent.Failure } {
+        held.with { mut stage =>
+            for event in turn.events { step(mut stage.app, event) }
+            for event in turn.input {
+                if event is .Moved(at) { stage.pointer = .Some(at) }
+                if event is .Left { stage.pointer = .None }
+            }
+            seen_on(stage, turn.look)
+        }
+    }
+    fn shoot(shoot: app.agent.Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } {
+        let size = held.with { mut stage => { stage.drawn += 1; stage.size } }
+        let (width, height) = if shoot.clip is .Some(clip) { (clip[2], clip[3]) } else { (size.width, size.height) }
+        (content.image.Rgba { width, height, pixels: Vec.filled(width.to_u64() * height.to_u64() * 4, 255u8) }, 1.0f32)
+    }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } { held.with { mut stage => stage.size = size } }
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+priv const BRANCHES: str = "[{\"id\":1,\"player_slot\":3,\"extent\":{\"first\":0,\"last\":100},\"gaps\":[],\"fork\":null,\"joins\":[],\"main\":true}]"
+/// Gives the app an event and does what it asks for: opens the recording, and says who holds a slot.
+priv fn step(mut now: settings.app.App, event: settings.app.AppEvent) {
+    let effects = now.step(event) ?? []
+    for effect in effects {
+        if effect is .Campaign(role, own) && own is .Open { token, path, .. } {
+            let text = "{\"id\":\"r\",\"origin\":\"o\",\"revision\":\"v1\",\"path\":${sys.json.text(game.json.of_text(path.text))},\"name\":\"A\",\"branches\":$BRANCHES,\"notices\":[]}"
+            let recording: Option<settings.campaigns.Recording> = try game.json.from_bytes<settings.campaigns.Recording>(std.bytes.of_str(text))
+            if recording is .Some(opened) { step(mut now, .Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: opened.clone() }))) }
+        }
+        if effect is .Header(role, asked) && asked is .Resolve { token, .. } { step(mut now, .Header(role, .Resolved(settings.campaigns.Resolved { token, holder: .Some("ENG") }))) }
+    }
+}
+/// Every widget lies 300 points wide below the one before it, an expanded one over all of them. The pointer in one brings its card, right of it.
+priv fn seen_on(stage: Stage, look: app.agent.Look) -> app.agent.Seen {
+    let now: view settings.app.App = stage.app
+    let (wide, high) = (stage.size.width.to_f32(), stage.size.height.to_f32())
+    let seen = app.agent.Seen { size: stage.size, pixels_per_point: 1.0f32, page: [0.0f32, 40.0f32, wide, high], sample: now.sample(), location: now.location(), country: .Some("GER"), asked_country: .Nobody }
+    if look.country == .Some("ENG") { seen.asked_country = .Held(settings.campaigns.Pick { tag: "ENG", slot: 5 }) }
+    if now.campaigns().shown_role() is .Some(role) && now.followed(role) is .Country(pick) { seen.country = .Some(pick.tag.clone()) }
+    if look.is_app_wanted { seen.app = [now.to_owned()] }
+    for at in 0..now.pages().placements().len() {
+        let placed: view settings.pages.Placement = now.pages().placements()[at]
+        let number = placed.id.number
+        let top = 40.0f32 + 200.0f32 * at.to_f32()
+        let is_expanded = now.expanded() == .Some(placed.id)
+        let rect: [f32; 4] = if is_expanded { [0.0f32, 40.0f32, wide, high] } else { [10.0f32, top, 310.0f32, top + 180.0f32] }
+        if look.is_page_wanted { seen.widgets.push(app.agent.WidgetSeen { number, title: "Widget $number", view: "list", kind: "wars", rect, body: "picture", is_excluded: now.expanded().is_some() && !is_expanded }) }
+        if stage.pointer is .Some(at_) && at_.x > rect[0] && at_.x < rect[2] && at_.y > rect[1] && at_.y < rect[3] { seen.card = [app.agent.CardSeen { title: "", widget: number, rect: .Some([rect[2], rect[1], rect[2] + 100.0f32, rect[1] + 50.0f32]) }] }
+    }
+    seen
+}
+priv fn a_stage() -> Stage {
+    let (made, _) = settings.app.App.new(settings.app.Start {
+        catalogue: a_catalogue(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none()
+        set_aside: settings.choices.Folders.none(), paths: settings.paths.PathSyntax.here(), grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    let now = move made
+    step(mut now, .Width(1200))
+    Stage { app: now, size: agent.sessions.Size { width: 1200, height: 300 } }
+}
+priv fn a_plan(states: [State]) -> Plan {
+    Plan { job: 4, recording: "C:/a.battleplan", branch: 1, hour: 50, country: .None, scheme: .Light, is_least: false, page: "world", placements: [], states: states.to_vec(), hovers: 2, size: [1200, 300], scale: 1.0f32 }
+}
+priv layer NoFilms: app.agent.Films {
+    fn make(film: app.agent.Film, now: Option<view settings.app.App>, asker: app.agent.Asker) -> app.agent.Filmed fails { app.agent.NotFilmed } { fail app.agent.NotFilmed { why: "no job makes a film" } }
+}
+priv fn answered(plan: Plan) -> agent.Reply needs { app.agent.Outside, app.agent.Films, app.agent.Frames } {
+    let request = agent.request.Request.new(app.agent.command_of(JOB_COMMAND), game.json.object([("plan", game.json.of_text(game.json.to_text<Plan>(plan)))]))
+    let memory = app.agent.Memory.nothing()
+    app.agent.answer_in_app(request, app.agent.Asker {}, "1.0.0", false, mut memory)
+}
+priv fn line_of(own: Picture) -> str {
+    let size = own.size ?? [0u32, 0u32]
+    "${own.placement} ${own.state.name()}${own.frame.clone() ?? ""} ${size[0]}x${size[1]} ${own.body} ${own.reason.clone() ?? "-"}"
+}
+test "a job opens the recording, brings the page into its state and pictures each widget" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), NoFilms } {
+        let out = std.r#test.TempDir.with_prefix("a6-job")?.keep()
+        let held: Mutex<Stage> = Mutex.new<Stage>(a_stage())
+        provide { Staged(held, out) } {
+            let told = answer_of(answered(a_plan([.Default, .Hover, .Expanded])))
+            assert told.error is .None && told.told is .Some(own) && own.country == .Some("GER") && own.widgets.len() == 2 && own.widgets[1].kind == "trade"
+            let lines: Vec<str> = if told.told is .Some(own) { [line_of(file) for file in own.files] } else { [] }
+            // Six points around each on a frame that has become high enough, the card beside it, and expanded the frame of the plan.
+            assert lines == [
+                "1 default 312x192 picture -", "2 default 312x192 picture -", "1 hovera 412x192 picture -", "1 hoverb 412x192 picture -", "2 hovera 412x192 picture -", "2 hoverb 412x192 picture -", "1 expanded 1200x300 picture -", "2 expanded 1200x300 picture -",
+            ]
+            if told.told is .Some(own) { for file in own.files { assert app.data.is_file(file.path.clone() ?? "") && file.card == (if file.state == .Hover { Option<bool>.Some(true) } else { .None }) } }
+        }
+        let _ = try std.sys.Fs.remove_tree(out)
+        let stage = Mutex.into_inner(move held)
+        // One picture for the page, one for each hover and each expanded widget.
+        assert stage.drawn == 7 && stage.app.settings().value().appearance.scheme == .Light && stage.app.sample() is .Some(sample) && sample.hour() == 50 && stage.app.expanded() is .None
+    }
+}
+test "a job puts another country into the header and lays the widgets at their least size" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), NoFilms } {
+        let out = std.r#test.TempDir.with_prefix("a6-least")?.keep()
+        let held: Mutex<Stage> = Mutex.new<Stage>(a_stage())
+        provide { Staged(held, out) } {
+            let told = answer_of(answered(Plan { country: .Some("ENG"), is_least: true, placements: [2], ..a_plan([.Compact]) }))
+            assert told.error is .None && told.told is .Some(own) && own.country == .Some("ENG") && own.files.len() == 1 && own.files[0].placement == 2 && own.files[0].state == .Compact
+            let nobody = answered(Plan { country: .Some("XXX"), ..a_plan([.Default]) })
+            assert nobody.result is .Err(refused) && refused.code == "country.unknown"
+            let elsewhere = answered(Plan { page: "navy", ..a_plan([.Default]) })
+            assert elsewhere.result is .Err(unknown) && unknown.code == "page.unknown"
+        }
+        let _ = try std.sys.Fs.remove_tree(out)
+        let _ = Mutex.into_inner(move held)
+    }
+}
+
+test "why a picture doesn't show what it should" {
+    assert unpictured(.Current, .None, true) is .None && unpictured(.Named("no-data"), .None, true) is .None && unpictured(.Named("failed"), .Some("torn"), true) == .Some("it failed: torn")
+    assert unpictured(.Pending("other-hour"), .None, true) == .Some("it still showed `other-hour` when pictured") && unpictured(.Pending("other-hour"), .None, false) is .None
+    assert unpictured(.Pending("loading"), .None, false) == .Some("it showed `loading` when pictured")
+}
+test "the least layout fills the shortest column first" {
+    let placed = a_catalogue().document().pages[0].layout().placements.clone()
+    let third = settings.pages.Placement { id: settings.pages.PlacementId { number: 3 }, cell: settings.pages.Cell { y: 6, ..placed[0].cell }, ..placed[0].clone() }
+    placed.push(third)
+    let laid = least_layout(placed, 2, { own => if own.id.number == 1 { 5 } else { 0 } })
+    let cells: Vec<str> = ["${own.id.number} ${own.cell.x.text()} ${own.cell.y} ${own.cell.w.text()} ${own.cell.h}" for own in laid]
+    assert cells == ["1 0 0 1/2 5", "2 1/2 0 1/2 1", "3 1/2 1 1/2 1"] && !same_cells(placed, laid) && same_cells(laid, [laid[2].clone(), laid[0].clone(), laid[1].clone()])
+    assert arranging(laid).len() == 8
+}
+test "the frame grows until its last widget has a margin below it" {
+    let seen = app.agent.Seen { size: agent.sessions.Size { width: 800, height: 600 }, pixels_per_point: 2.0f32, page: [0.0f32, 40.0f32, 400.0f32, 300.0f32], longest_edge: 1000 }
+    assert height_for(seen, 500) == 500
+    seen.widgets = [app.agent.WidgetSeen { number: 1, title: "", view: "", kind: "", rect: [0.0f32, 40.0f32, 100.0f32, 384.0f32], body: "picture" }]
+    assert height_for(seen, 500) == 800
+    seen.widgets[0].rect[3] = 900.0f32
+    assert height_for(seen, 500) == 1000
+    seen.widgets[0].is_excluded = true
+    assert height_for(seen, 500) == 500
+    assert around([0.0f32, 0.0f32, 400.0f32, 301.0f32], seen) == Part { inside: [0.0f32, 0.0f32, 400.0f32, 300.0f32], is_off: true }
+}
+test "a widget is there with all the views that it shows" {
+    let own = app.agent.WidgetSeen { number: 3, title: "", view: "", kind: "", rect: [0.0f32, 0.0f32, 1.0f32, 1.0f32], body: "picture" }
+    let further = app.agent.WidgetSeen { number: 70, owner: 3, standing: .Pending("loading"), ..own.clone() }
+    assert shows_whole([own.clone()], 3) && !shows_whole([own.clone(), further.clone()], 3) && !shows_whole([own.clone()], 4)
+    further.standing = .Pending("pictures")
+    assert !shows_whole([own.clone(), further.clone()], 3)
+    further.is_hidden = true
+    assert shows_whole([own.clone(), further.clone()], 3)
+}

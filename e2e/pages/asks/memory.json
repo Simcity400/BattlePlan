@@ -1,0 +1,15 @@
+{
+ "about": "Every view of the app, page by page, with less than a gigabyte of memory",
+ "from": ["acceptance.rs opening_and_walking_a_recording_stays_under_one_gigabyte"],
+ "recordings": {"campaign": "two-days"},
+ "only": "windows",
+ "drawn": true,
+ "steps": [
+  {"check": ["sheets = {category.lower(): [view for view in defaults.categories[category] if view != 'map/default'] for category in defaults.categories}"]},
+  {"pages": "$(sheets)"},
+  {"play": [{"draw": true}, {"app": {"Go": "Analytics"}}, "$*([step for sheet in sheets for step in ({'app': {'Pages': {'Show': sheet}}}, {'until-pictured': {'name': sheet, 'seconds': 60}})])"], "with": ["--recording", "$(campaign)"],
+   "so": [
+    "all(report[sheet].done is True for sheet in sheets)",
+    "all(1 <= report[sheet].memory.peakPrivateWorkingSetBytes < 1000000000 for sheet in sheets)"]}
+ ]
+}

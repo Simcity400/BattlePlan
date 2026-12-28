@@ -1,0 +1,315 @@
+namespace app.turn
+
+test "each folder that is chosen answers for itself, and the one around the app's own data is refused" {
+    provide { std.tasks.PoolTasks, std.sys.Host, DriveWork, sys.threads.Native, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("a7-folders")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (there, around) = ("${room.path()}/there", "${room.path()}/around")
+        std.sys.Fs.make_dir_all(there)?
+        std.sys.Fs.make_dir_all("$around/own")?
+        let (inbox, stop) = (Inbox.new(), record.write.Stop.new())
+        check_folders(settings.machine.Token { number: 7 }, [.Some(settings.paths.Path.of(there)), .None, .Some(settings.paths.Path.of(around))], ["$around/own"], stop, inbox)
+        let told: Vec<str> = []
+        while move inbox.next_made() is .Some(made) {
+            match move made {
+                .Events(events) => for one in events {
+                    if one is .FolderChecked(checked) {
+                        // On Windows a path is written with its own signs, so a folder is known by what it is and not by its text.
+                        let (name, text) = if checked.folder is .Some(own) { (if own == settings.paths.Path.of(there) { "there" } else if own == settings.paths.Path.of(around) { "around" } else { "another" }, own.text.clone()) } else { ("none", "") }
+                        let found = match checked.found { .Taken => "taken", .Waiting => "waiting", .Refused(why) => if why.starts_with("$text was not taken. ") { "refused" } else { why } }
+                        told.push("${checked.token.number} $name $found")
+                    }
+                }
+                other => other.discard()
+            }
+        }
+        inbox.close()
+        told.sort()
+        assert told == ["7 around refused", "7 none taken", "7 there taken"]
+    }
+}
+
+test "a held file job refreshes protected folders when it begins" {
+    let stale = dash.files.Protection { folders: ["C:/session-game"] }
+    let latest = dash.files.Protection { folders: ["C:/session-game", "C:/picked"] }
+    let token = settings.machine.Token { number: 1 }
+    let theme = settings.choices.Settings.new().theme()
+    let to = settings.paths.Path.of("C:/picked/out.json")
+    let export_work = prepare_queued(.Export { token, theme: Box.new(theme), to: to.clone(), protection: stale.clone() }, latest.clone())
+    let store_work = prepare_queued(.Store { token, from: to, largest: 512, protection: stale.clone() }, latest.clone())
+    let save_work = prepare_queued(.Save { document: .Notes(Box.new(settings.campaigns.CampaignNotes.new())), token, protection: stale, revision: settings.files.Revision.none(), share: settings.files.Sharing {}, channel: .None }, latest.clone())
+    assert export_work is .Export { protection: p1, .. } && p1 == latest
+    assert store_work is .Store { protection: p2, .. } && p2 == latest
+    assert save_work is .Save { protection: p3, .. } && p3 == latest
+}
+
+test "the export dialog gets widget settings even before a preview painter exists" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.maths.C64, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let kinds = dash.kinds.Kinds.new()
+        let (state, _) = settings.app.App.new(settings.app.Start {
+            catalogue: kinds.built(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+            set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+        })
+        let studio = app.film.Studio.new()
+        let page = dash.page.Page.new()
+        let head = Heading {}
+        let has_widgets = widgets_lent(studio, state, kinds, page, head, []) is .Some(_)
+        studio.drop()
+        assert has_widgets
+    }
+}
+
+test "measure book records watches and builds a report" {
+    provide { sys.process.Native } {
+        let sample = sys.process.memory()
+        let held = Holds { process: sample.private, card: 0, by_owner: [] }
+        let book = MeasureBook {}
+        assert book.step("report", .Null, 0, sample, .None, held.clone(), 0) is .Some(.Null)
+        let began = book.step("measure", game.json.object([("name", game.json.of_text("map"))]), 1_000_000, sample, .Some("map"), held.clone(), 0)
+        let lapped = book.step("lap", game.json.object([("name", game.json.of_text("map"))]), 6_000_000, sample, .Some("map"), held.clone(), 0)
+        let reported = book.step("report", .Null, 7_000_000, sample, .Some("map"), held.clone(), 0)
+        let unknown = book.step("map_drag_cold", .Null, 8_000_000, sample, .Some("map"), held, 0)
+        assert began is .Some(.Null) && lapped is .Some(.Null) && unknown is .None
+        assert reported is .Some(own) && game.json.u64_at(own, "measure") == .Some(1) && own.get_view("steps") is .Some(steps) && steps.get_view("map") is .Some(map_entry) && game.json.f64_at(map_entry, "ms") == .Some(5.0)
+    }
+}
+
+test "measure book entries carry Rust memory fields with positive peakPrivateWorkingSetBytes" {
+    provide { sys.process.Native } {
+        let sample = sys.process.memory()
+        let higher = sys.process.Memory {
+            private: sample.private + 4096,
+            peak_private: sample.peak_private + 4096,
+            working_set: sample.working_set + 8192,
+            private_working_set: sample.private_working_set + 2048,
+        }
+        let held = Holds { process: sample.private, card: 16384, by_owner: [("map", 8192)] }
+        let book = MeasureBook {}
+        let _ = book.step("measure", game.json.object([("name", game.json.of_text("overview"))]), 1_000_000, sample, .Some("overview"), held.clone(), 1)
+        book.observe(higher)
+        let _ = book.step("lap", game.json.object([("name", game.json.of_text("overview"))]), 6_000_000, sample, .Some("overview"), held.clone(), 1)
+        let .Some(reported) = book.step("report", .Null, 7_000_000, sample, .Some("overview"), held, 1) else { assert false; return }
+        let .Some(steps) = reported.get_view("steps") else { assert false; return }
+        let .Some(entry) = steps.get_view("overview") else { assert false; return }
+        assert game.json.text_at(entry, "page") == .Some("overview")
+        let .Some(mem) = entry.get_view("memory") else { assert false; return }
+        assert game.json.u64_at(mem, "privateBytes") == .Some(sample.private)
+        assert game.json.u64_at(mem, "workingSetBytes") == .Some(sample.working_set)
+        assert game.json.u64_at(mem, "privateWorkingSetBytes") == .Some(sample.private_working_set)
+        assert game.json.u64_at(mem, "peakPrivateBytes") == .Some(higher.private)
+        assert game.json.u64_at(mem, "peakWorkingSetBytes") == .Some(higher.working_set)
+        assert game.json.u64_at(mem, "peakPrivateWorkingSetBytes") == .Some(higher.private_working_set) && higher.private_working_set >= 1
+        assert game.json.u64_at(mem, "processPeakPrivateBytes") == .Some(sample.peak_private)
+        assert mem.get_view("atPeak") is .Some(.Null)
+        let .Some(owners) = mem.get_view("owners") else { assert false; return }
+        assert game.json.u64_at(owners, "process") == .Some(sample.private) && game.json.u64_at(owners, "card") == .Some(16384) && game.json.u64_at(owners, "openReaders") == .Some(1)
+        assert owners.get_view("byOwner") is .Some(by_owner) && game.json.u64_at(by_owner, "map") == .Some(8192)
+    }
+}
+
+test "until-pictured honours watch start deadline, ignores empty first frames, yields before deadline, and reports done with memory" {
+    provide { sys.process.Native } {
+        let sample = sys.process.memory()
+        let higher = sys.process.Memory {
+            private: sample.private + 1024,
+            peak_private: sample.peak_private + 1024,
+            working_set: sample.working_set + 1024,
+            private_working_set: sample.private_working_set + 1024,
+        }
+        let held = Holds { process: sample.private, card: 0, by_owner: [] }
+
+        // Watch started at 0 s, until-pictured asked at 5 s with seconds=1, turn finishes at 5.01 s with 0 visible widgets:
+        // stops immediately without yielding, done=false, firstFrameMs=null, picturedMs=null, memory present.
+        let slow = ActiveMeasure.begin("slow", 0, 1.0, PeakMemory.of(sample))
+        assert slow.advance(5_010_000_000, sample, PicturedLook { page: .Some("overview"), visible: .Some(0), pending: .Some(0) }, true) == .TimedOut
+        let slow_entry = pictured_entry(slow, 5_010_000_000, sample, held.clone(), 0)
+        assert game.json.bool_at(slow_entry, "done") == .Some(false)
+        assert slow_entry.get_view("failed") is .Some(.Null)
+        assert slow_entry.get_view("firstFrameMs") is .Some(.Null)
+        assert slow_entry.get_view("picturedMs") is .Some(.Null)
+        assert game.json.u64_at(slow_entry, "frames") == .Some(1)
+        assert slow_entry.get_view("memory") is .Some(slow_mem) && game.json.u64_at(slow_mem, "peakPrivateWorkingSetBytes") is .Some(p0) && p0 >= 1
+
+        // Cold map yields on turn 1 with no visible map yet, records firstFrameMs on turn 2, completes on turn 3 with peak memory.
+        let cold = ActiveMeasure.begin("map", 0, 60.0, PeakMemory.of(sample))
+        assert cold.advance(16_000_000, sample, PicturedLook { page: .Some("map") }, true) == .Yield
+        assert cold.first_frame_ms is .None && cold.frames == 1
+        assert cold.advance(80_000_000, higher, PicturedLook { page: .Some("map"), hour: .Some(10), visible: .Some(1), pending: .Some(1) }, false) == .Continue
+        assert cold.first_frame_ms == .Some(80.0) && cold.frames == 2
+        assert cold.advance(120_000_000, sample, PicturedLook { page: .Some("map"), hour: .Some(10), visible: .Some(1), pending: .Some(0) }, false) == .Done
+        let cold_entry = pictured_entry(cold, 120_000_000, sample, held.clone(), 1)
+        assert game.json.bool_at(cold_entry, "done") == .Some(true)
+        assert cold_entry.get_view("failed") is .Some(.Null)
+        assert game.json.f64_at(cold_entry, "firstFrameMs") == .Some(80.0)
+        assert game.json.f64_at(cold_entry, "picturedMs") == .Some(120.0)
+        assert game.json.u64_at(cold_entry, "frames") == .Some(3)
+        assert game.json.text_at(cold_entry, "page") == .Some("map")
+        assert game.json.u64_at(cold_entry, "hour") == .Some(10)
+        assert game.json.u64_at(cold_entry, "visible") == .Some(1) && game.json.u64_at(cold_entry, "pending") == .Some(0)
+        assert cold_entry.get_view("memory") is .Some(cold_mem) && game.json.u64_at(cold_mem, "peakPrivateWorkingSetBytes") == .Some(higher.private_working_set)
+
+        // Failed campaign/map open records done=false and failed reason without aborting the script.
+        let bad = ActiveMeasure.begin("bad", 0, 30.0, PeakMemory.of(sample))
+        assert bad.advance(20_000_000, sample, PicturedLook { page: .Some("map"), failed: .Some("bad file") }, false) == .Failed
+        let bad_entry = pictured_entry(bad, 20_000_000, sample, held, 0)
+        assert game.json.bool_at(bad_entry, "done") == .Some(false)
+        assert game.json.text_at(bad_entry, "failed") == .Some("bad file")
+        assert bad_entry.get_view("picturedMs") is .Some(.Null)
+        assert bad_entry.get_view("memory") is .Some(bad_mem) && game.json.u64_at(bad_mem, "peakPrivateWorkingSetBytes") is .Some(p1) && p1 >= 1
+    }
+}
+
+test "drag is dispatched as a turn measurement and builds a 48-frame report with Rust fields and memory" {
+    assert is_turn_measure("until-pictured") && is_turn_measure("drag") && !is_turn_measure("map_drag_cold")
+    assert drag_sweeps_from(game.json.object([("sweeps", game.json.list([game.json.of_u64(24)]))])) == [24]
+    assert drag_sweeps_from(game.json.object([])) == [24]
+    assert drag_sweeps_from(game.json.object([("sweeps", game.json.list([]))])) == []
+    let forward = drag_sweep_hours(0, 47, 24, true)
+    let backward = drag_sweep_hours(0, 47, 24, false)
+    assert forward.len() == 24 && backward.len() == 24 && forward[0] == 0 && forward[23] == 47 && backward[0] == 47 && backward[23] == 0
+    for i in 0..24 { assert forward[i] == backward[23 - i] }
+
+    // DragPace advances at real 60 Hz cadence and passes actual elapsed dt (including overrun frames).
+    let pace = DragPace.new(1_000_000_000)
+    assert pace.step(1_000_000_000) == 0.0 && pace.next == 1_016_666_667
+    let dt1 = pace.step(1_016_666_667)
+    assert dt1 > 0.016 && dt1 < 0.017 && pace.next == 1_033_333_334
+    // A 25 ms frame (1_016_666_667 -> 1_041_666_667) reports real 25 ms dt and schedules next at 1_033_333_334 + 16_666_667 = 1_050_000_001.
+    let dt2 = pace.step(1_041_666_667)
+    assert dt2 > 0.024 && dt2 < 0.026 && pace.next == 1_050_000_001
+    // A deep overrun past next + FRAME clamps next forward to `after` (never builds debt).
+    let dt3 = pace.step(1_075_000_000)
+    assert dt3 > 0.033 && dt3 < 0.034 && pace.next == 1_075_000_000
+
+    provide { sys.process.Native } {
+        let sample = sys.process.memory()
+        let higher = sys.process.Memory {
+            private: sample.private + 2048,
+            peak_private: sample.peak_private + 2048,
+            working_set: sample.working_set + 4096,
+            private_working_set: sample.private_working_set + 1024,
+        }
+        let peak = PeakMemory.of(sample).with_sample(higher)
+        let held = Holds { process: sample.private, card: 4096, by_owner: [("sheets", 4096)] }
+        let cpu0 = CpuReading { at: 100_000_000, app_ns: 10_000_000, frame_ns: 6_000_000 }
+        let cpu1 = CpuReading { at: 500_000_000, app_ns: 45_000_000, frame_ns: 26_000_000 }
+
+        let fwd_stats = DragSweepStats.new("forward", 24)
+        for i in 0..forward.len() {
+            fwd_stats.work.add(1, 1, 1.25, 0.75)
+            fwd_stats.passes.add(2.0, .None)
+            fwd_stats.record_frame(i, forward[i], 4.5, [DragWidgetRead { at: 0, title: "Factory Race", view_name: "factories/race", is_settled: true, shown_hour: .Some(forward[i]) }])
+        }
+        let bwd_stats = DragSweepStats.new("backward", 24)
+        for i in 0..backward.len() {
+            bwd_stats.work.add(1, 1, 1.5, 0.5)
+            bwd_stats.passes.add(2.5, .None)
+            bwd_stats.record_frame(i, backward[i], 5.0, [DragWidgetRead { at: 0, title: "Factory Race", view_name: "factories/race", is_settled: true, shown_hour: .Some(backward[i]) }])
+        }
+        let all_exact = fwd_stats.exact + bwd_stats.exact
+        let all_frames = fwd_stats.widget_frames + bwd_stats.widget_frames
+        let entry = drag_entry(.Some("fixture"), all_exact, all_frames, [fwd_stats.to_json(0, 47, .Some(12.5), cpu1.since(cpu0)), bwd_stats.to_json(0, 47, .Some(10.0), cpu1.since(cpu0))], sample, peak, held, 1)
+        assert game.json.text_at(entry, "page") == .Some("fixture")
+        assert game.json.u64_at(entry, "widgetFrames") == .Some(48)
+        assert game.json.f64_at(entry, "exactShare") == .Some(1.0)
+        assert entry.get_view("memory") is .Some(mem) && game.json.u64_at(mem, "peakPrivateWorkingSetBytes") == .Some(higher.private_working_set)
+        let .Some(.List { items }) = entry.get_view("sweeps") else { assert false; return }
+        assert items.len() == 2
+        assert game.json.text_at(items[0], "direction") == .Some("forward") && game.json.u64_at(items[0], "frames") == .Some(24) && game.json.u64_at(items[0], "exact") == .Some(24) && game.json.u64_at(items[0], "widgetFrames") == .Some(24) && game.json.u64_at(items[0], "blank") == .Some(0)
+        assert game.json.text_at(items[1], "direction") == .Some("backward") && game.json.u64_at(items[1], "frames") == .Some(24) && game.json.u64_at(items[1], "exact") == .Some(24) && game.json.u64_at(items[1], "widgetFrames") == .Some(24) && game.json.f64_at(items[0], "settledAfterMs") == .Some(12.5)
+        assert items[0].get_view("withinFrames") is .Some(wf0) && game.json.f64_at(wf0, "0") == .Some(1.0)
+        assert items[0].get_view("gpuMs") is .Some(gpu0) && gpu0.get_view("p50") is .Some(.Null)
+        assert items[0].get_view("work") is .Some(w0) && w0.get_view("requestsPerFrame") is .Some(req0) && game.json.f64_at(req0, "p50") == .Some(1.0) && w0.get_view("modelsRebuiltPerFrame") is .Some(reb0) && game.json.f64_at(reb0, "p50") == .Some(1.0) && w0.get_view("modelMsPerFrame") is .Some(mm0) && game.json.f64_at(mm0, "p50") == .Some(1.25) && w0.get_view("buildMsPerFrame") is .Some(bm0) && game.json.f64_at(bm0, "p50") == .Some(0.75) && w0.get_view("patchBytesPerFrame") is .Some(pb0) && pb0.get_view("p50") is .Some(.Null) && w0.get_view("rowsProjectedPerFrame") is .Some(rp0) && rp0.get_view("p50") is .Some(.Null)
+        assert items[0].get_view("passes") is .Some(p0) && game.json.u64_at(p0, "clockReadsPerFrame") == .Some(2)
+        assert items[0].get_view("cpu") is .Some(c0) && game.json.f64_at(c0, "wallMs") == .Some(400.0) && game.json.f64_at(c0, "appCpuMs") == .Some(35.0) && game.json.f64_at(c0, "frameThreadCpuMs") == .Some(20.0) && c0.get_view("poolCpuMs") is .Some(.Null) && c0.get_view("otherThreadsCpuMs") is .Some(.Null) && c0.get_view("machineBusyOthers") is .Some(.Null)
+        assert items[0].get_view("widgets") is .Some(.List { items: wlist }) && wlist.len() == 1 && game.json.f64_at(wlist[0], "exactShare") == .Some(1.0) && game.json.u64_at(wlist[0], "maxLagFrames") == .Some(0) && game.json.u64_at(wlist[0], "maxLagHours") == .Some(0)
+
+        // Lagging, unknown-lag, blank, and over-budget frames (e.g. 2 ms CPU + 18 ms GPU = 20 ms) are accounted accurately.
+        let lagged = DragSweepStats.new("forward", 4)
+        lagged.record_frame(0, 0, 5.0, [DragWidgetRead { at: 0, title: "Map", view_name: "map", is_settled: true, shown_hour: .Some(0) }])
+        lagged.record_frame(1, 2, 10.0, [DragWidgetRead { at: 0, title: "Map", view_name: "map", is_settled: false, shown_hour: .Some(0) }])
+        lagged.record_frame(2, 4, 20.0, [DragWidgetRead { at: 0, title: "Map", view_name: "map", is_settled: false, shown_hour: .Some(99) }])
+        lagged.record_frame(3, 6, 4.0, [DragWidgetRead { at: 0, title: "Map", view_name: "map", is_settled: false, shown_hour: .None }])
+        let lag_json = lagged.to_json(0, 6, .None, cpu1.since(cpu0))
+        assert game.json.u64_at(lag_json, "exact") == .Some(1) && game.json.u64_at(lag_json, "blank") == .Some(1) && game.json.u64_at(lag_json, "lagFramesUnknown") == .Some(1)
+        assert game.json.u64_at(lag_json, "framesOverBudget") == .Some(1) && game.json.u64_at(lag_json, "framesOver120Hz") == .Some(2) && game.json.u64_at(lag_json, "longestDroppedStreak") == .Some(1)
+        assert lag_json.get_view("withinFrames") is .Some(lwf) && game.json.f64_at(lwf, "0") == .Some(0.25) && game.json.f64_at(lwf, "1") == .Some(0.5)
+        assert lag_json.get_view("lagFrames") is .Some(lf) && game.json.f64_at(lf, "max") == .Some(1.0)
+        assert lag_json.get_view("lagHours") is .Some(lh) && game.json.f64_at(lh, "max") == .Some(95.0)
+        assert lag_json.get_view("settledAfterMs") is .Some(.Null)
+    }
+}
+
+test "map folder validation fails by missing game executable or missing user folder" {
+    provide { std.sys.Host } {
+        let room = std.r#test.TempDir.with_prefix("map-folders")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (game, user) = ("${room.path()}/game", "${room.path()}/user")
+        let missing = try map_folders_ok(content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "" })
+        assert missing is .Err(failure) && failure.why == missing_game()
+        std.sys.Fs.make_dir_all(game)?
+        let no_exe = try map_folders_ok(content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "" })
+        assert no_exe is .Err(failure) && failure.why == missing_game()
+        std.sys.Fs.write("$game/hoi4.exe", b"exe")?
+        let no_user = try map_folders_ok(content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "" })
+        assert no_user is .Err(failure) && failure.why == app.bars.NO_USER
+        std.sys.Fs.make_dir_all(user)?
+        assert (try map_folders_ok(content.layers.ResolveOptions { game_dir: game, user_dir: user, cache_dir: "" })) is .Ok(_)
+    }
+}
+
+test "a dispatched theme export stopped before it runs preserves the previous file" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("a7-prev-kept")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let target = "${room.path()}/theme.json"
+        std.sys.Fs.write(target, std.bytes.of_str("previous"))?
+        let beside = Beside.new()
+        defer Beside.close(move beside)
+        let exit = record.settings.Exit.new()
+        defer record.settings.Exit.close(move exit)
+        let faults = app.agent.script.Faults.none()
+        let token = settings.machine.Token { number: 3 }
+        let theme = settings.choices.Settings.new().theme()
+        let to = settings.paths.Path.of(target)
+        let work = Work.Export { token, theme: Box.new(theme.clone()), to: to.clone(), protection: dash.files.Protection {} }
+        assert work.file_key() == .Some(("Files", token))
+        beside.cancel_file("Files", token)
+        assert beside.is_file_cancelled("Files", token)
+        let (cancelled, _) = export_theme(token, theme.clone(), to.clone(), dash.files.Protection {}, exit, faults, { => beside.is_file_cancelled("Files", token) })
+        let stayed = std.text.from_utf8(std.sys.Fs.read(target)?)?
+        assert stayed == "previous"
+        assert cancelled is .NotDone(failed) && failed.token == token && failed.why == dash.files.STOPPED
+        let token2 = settings.machine.Token { number: 4 }
+        let (written, _) = export_theme(token2, theme, to, dash.files.Protection {}, exit, faults, { => beside.is_file_cancelled("Files", token2) })
+        let replaced = std.text.from_utf8(std.sys.Fs.read(target)?)?
+        assert written is .Exported(answer) && answer.token == token2 && replaced.contains("battleplan-theme")
+        // Once the job has run its mark goes, and only its own.
+        beside.cancel_file("Files", token2)
+        beside.forget_cancelled("Files", token)
+        assert !beside.is_file_cancelled("Files", token) && beside.is_file_cancelled("Files", token2)
+    }
+}
+
+test "viewer camera changes sync MapWanted only on Done with matching token and generation" {
+    let token = settings.machine.Token { number: 3 }
+    let wanted = MapWanted {
+        token,
+        generation: 2,
+        camera: settings.map.Camera { mode: .Walk, overlays: true, aircraft: .Some("fighter") },
+        kept: settings.map.Kept { place: .None, projection_scale: .None, options: .None },
+    }
+    let to_map = settings.map.CameraOf { mode: .Map, overlays: false }
+    // Ignored when outcome is not Done, or token/generation does not match.
+    apply_viewer_camera(mut wanted, token, 2, .Nothing, to_map)
+    assert wanted.camera.mode == .Walk && wanted.camera.overlays
+    apply_viewer_camera(mut wanted, token, 2, .Refused("stale"), to_map)
+    assert wanted.camera.mode == .Walk && wanted.camera.overlays
+    apply_viewer_camera(mut wanted, settings.machine.Token { number: 4 }, 2, .Done, to_map)
+    assert wanted.camera.mode == .Walk && wanted.camera.overlays
+    apply_viewer_camera(mut wanted, token, 1, .Done, to_map)
+    assert wanted.camera.mode == .Walk && wanted.camera.overlays
+    // Accepted Done update syncs mode and overlays while preserving aircraft.
+    apply_viewer_camera(mut wanted, token, 2, .Done, to_map)
+    assert wanted.camera.mode == .Map && !wanted.camera.overlays && wanted.camera.aircraft == .Some("fighter")
+}

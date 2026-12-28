@@ -1,0 +1,198 @@
+/// A command's film as a job, and the names of files as the desktop wants them.
+namespace app.film
+
+fn job_for(move media: app.agent.Media) -> app.agent.Film {
+    app.agent.Film {
+        recording: "a.battleplan", target: .Map, out: "C:/a.mp4", data: .None, size: [1920, 1080], is_size_free: false, is_fps_free: false, branch: .None, joins: std.BTreeMap.new(), overwrites: false, page: .None,
+        quality: .High, media, has_date_stamp: true, follows_pinned: false, crop: settings.export.Crop.FULL, camera: .None, viewport: .None, preset: .None, interface: .Auto, size_limit: .None, framings: [], follow: .None,
+        country: .None, follow_zoom: 1.0f32, layout: app.agent.Template { name: "map", slots: 0, arrange: .None }, slots: [], corner: [0.0f32, 0.0f32], found: app.agent.Installed { game: "", user: "" }, guarded: [],
+    }
+}
+
+priv fn check_preview(job: settings.export.Job, lent: AppLent, source: content.settings.map_settings.Game, setting: settings.choices.Switch, on: bool) needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let preview = Recipe.shown(job, lent)?
+    let .Some(dialog) = lent.app.export().configuring() else { assert false; return }
+    let film = dialog.job.clone()
+    film.destination = .Some(settings.paths.Path.of("out.mp4"))
+    let .Some(choices) = film.framed.graphics else { assert false; return }
+    let frozen = app.base.map_settings(source, choices)
+    let saved = Recipe.of(film, AppLent { settings: frozen, ..lent }, .Dialog, nowhere())?
+    assert preview.settings.graphics == saved.settings.graphics
+    assert preview.settings.graphics.day_night == (on && setting is .DayNight)
+    assert preview.settings.graphics.show_allied_plans == (on && setting is .ShowAlliedPlans)
+}
+
+test "the first preview after either pop-out switch draws with the graphics of the film" {
+    provide { sys.maths.C64 } {
+        let (own, _) = settings.app.App.new(settings.app.Start {
+            catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+            session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows
+            grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+        })
+        let recording = chapters()
+        let opening = own.step(.Open(recording.path.clone()))?
+        let .Campaign(role, .Open { token, .. }) = opening[0] else { assert false; return }
+        let _ = own.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording })))?
+        let _ = own.step(.ExportOf(.Map))?
+        let _ = own.step(.Export(.Viewport([800, 600])))?
+        let (kinds, design, drawings) = (dash.kinds.Kinds.of([]), draw.style.Design.built_in(), draw.icons.Drawings.new())
+        let tools = Tools { kinds, design, drawings }
+        let system = app.pages.SystemLook { is_dark: false, is_reduced: false, has_glass: false }
+        let source = content.settings.map_settings.Game.constructed()
+        source.graphics.day_night = false
+        source.graphics.show_allied_plans = false
+        let first = own.step(.Export(.Preview))?
+        let .Export(.RenderPreview { token: initial, .. }) = first[0] else { assert false; return }
+        let _ = own.step(.Export(.PreviewShown(settings.map.Answer { token: initial })))?
+        for setting in [settings.choices.Switch.DayNight, .ShowAlliedPlans] {
+            for on in [true, false] {
+                let _ = own.step(.MapChoice(.Switch(setting, .Some(on))))?
+                assert own.export().configuring() is .Some(open) && open.preview is .Stale
+                let effects = own.step(.Export(.Preview))?
+                let .Export(.RenderPreview { token: next, job }) = effects[0] else { assert false; return }
+                let settings_now = app.base.map_settings(source, own.settings().value().map.choices)
+                let lent = AppLent { app: own, tools, system, grounds: [], settings: settings_now, keymap: own.keymap() }
+                check_preview(job, lent, source, setting, on)?
+                let _ = own.step(.Export(.PreviewShown(settings.map.Answer { token: next })))?
+            }
+        }
+    }
+}
+priv const EXTENT: game.time.Extent = game.time.Extent { first: 0, last: 1000 }
+
+test "a film of a command gets the usual speed, a loop its own shape" {
+    let film = job_for(.Video { from_: 0, to: 600, fps: 30, speed: .None, is_linear: false, cut_seconds: 1.0, loops: .None })
+    let config = config_of(film, EXTENT)?
+    assert config.hours_per_second == 10.0 && config.fps is .Thirty && config.skip_gaps && !config.auto_size
+    let looped = config_of(job_for(.Video { from_: 0, to: 600, fps: 15, speed: .None, is_linear: true, cut_seconds: 0.0, loops: .Some((.Webp, .PingPong)) }), EXTENT)?
+    assert looped.shape is .Square && looped.hours_per_second == 100.0 && looped.loop_fps == 15 && !looped.skip_gaps
+    assert (try config_of(job_for(.Video { from_: 0, to: 600, fps: 48, speed: .None, is_linear: false, cut_seconds: 1.0, loops: .None }), EXTENT)) is .Err(refused) && refused.why == "--fps takes a frame rate of 24, 30, 60 or 120"
+}
+priv fn framing(hour: i32, x: f32) -> settings.export.KeyFraming { settings.export.KeyFraming { hour, place: settings.map.Place { x, z: 0.0f32, height: 1.0f32 } } }
+test "framings lie by their hours, and the first of two for one hour counts" {
+    let film = job_for(.Picture { hour: 5.0 })
+    film.framings = [framing(9, 1.0f32), framing(3, 2.0f32), framing(9, 3.0f32)]
+    let camera = camera_of(film)
+    assert camera.mode is .Scripted && [own.hour for own in camera.framings] == [3, 9] && camera.framings[1].place.x == 1.0f32
+    film.follow = .Some(app.agent.Follow { target: .Unit, unit: .Some(.Army(7)) })
+    assert camera_of(film).mode is .Follow && camera_of(film).unit == .Some(.Army(7))
+}
+test "a name in an address keeps only plain letters" { assert file_uri("/home/a b/Ä.mp4") == "file:///home/a%20b/%C3%84.mp4" }
+
+priv fn chapters() -> settings.campaigns.Recording {
+    let main = settings.campaigns.Branch {
+        id: 7, player_slot: .None, extent: game.time.Extent { first: 60759371, last: 60824154 }, gaps: [], fork: .None, joins: [], main: true
+    }
+    let earlier = settings.campaigns.Branch { id: 0, main: false, extent: game.time.Extent { first: 60759371, last: 60788115 }, ..main.clone() }
+    settings.campaigns.Recording {
+        id: settings.campaigns.RecordingId { text: "r" }, name: "r", path: settings.paths.Path.of("a.battleplan"), origin: "", revision: "", branches: [main, earlier], notices: [], map_levels: .Unread
+    }
+}
+test "render and export use history seven at place zero even where both histories have hours" {
+    let recording = chapters()
+    let pages = settings.pages.Pages.new(settings.pages.Catalogue.new(), .None)
+    for hour in [60780000i32, 60811158] {
+        let picture = job_for(.Picture { hour: hour.to_f64() })
+        picture.out = "a.png"
+        let video = job_for(.Video { from_: hour, to: hour + 1, fps: 30, speed: .None, is_linear: true, cut_seconds: 0.0, loops: .None })
+        for film in [picture, video] {
+            let main = job_of(film, recording, pages)?
+            assert main.branch == 7 && main.extent.last == 60824154
+            let other = app.agent.Film { branch: .Some(0), ..film.clone() }
+            if hour == 60780000 {
+                let early = job_of(other, recording, pages)?
+                assert early.branch == 0 && early.extent.last == 60788115
+            } else {
+                assert (try job_of(other, recording, pages)) is .Err(why) && why.fault is .HourOutside
+            }
+        }
+    }
+}
+
+test "render and export take map choices from a session showing the requested history only" {
+    let (own, _) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    let recording = chapters()
+    let load = own.step(.Load(recording.path.clone()))?
+    let .Campaign(role, .Open { token, .. }) = load[0] else { assert false; return }
+    let _ = own.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: recording.clone() })))?
+    let .Some(map_token) = own.map().awaited() else { assert false; return }
+    let _ = own.step(.Map(.Page, .Created(settings.map.Answer { token: map_token })))?
+    let chosen = settings.map.ViewerOptions { radar: true, player_counters: true, country_counter_colours: .Some(true), map_mode: .Some("terrain"), ..own.map_options() }
+    let change = settings.map.Changed { token: map_token, generation: own.map().generation(), change: .Options(chosen.clone()) }
+    let _ = own.step(.Map(.Page, .Changed(change)))?
+    let film = job_for(.Picture { hour: 60780000.0 })
+    film.out = "a.png"
+    let job = job_of(film, recording, own.pages())?
+    let shown = command_view(film, own, mut job, recording, true)
+    assert shown.role == .Some(role)
+    assert job.framed.map == chosen
+    film.branch = .Some(0)
+    let other = job_of(film, recording, own.pages())?
+    let away = command_view(film, own, mut other, recording, true)
+    assert away.role is .None && away.track() == role
+    assert other.framed.map == settings.map.ViewerOptions { fog: chosen.fog, ..settings.map.ViewerOptions.new() }
+    let alone = command_view(film, own, mut other, recording, false)
+    assert alone.role == .Some(role)
+    let .Some(tile) = dash.kinds.Kinds.new().built().placement(dash.kinds.map_view(), settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+    assert away.shows_map(tile)
+    tile.reads = .Role(role)
+    assert !away.shows_map(tile) && shown.shows_map(tile) && alone.shows_map(tile)
+}
+
+test "render and export match the first and last decoded hours of each branch in an opened multi-branch recording" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        // Revision 5 at byte 1470 holds Saved.This; resuming from it keeps the saved marker on the multi-branch revision.
+        std.sys.Fs.write("multi.battleplan", file[..1470].to_vec())?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let base = record.file.Recording.open("multi.battleplan", mut unpacker)?
+        let parent_run = base.runs[0].directory.run
+        let next_run = parent_run + 1
+        base.close()
+        {
+            let container = record.file.Container.open("multi.battleplan", .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open("multi.battleplan", .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            if !writer.runs.is_empty() {
+                let open_run = writer.runs[0].number()
+                writer.end_run(open_run, [])?
+            }
+            let at = writer.begin_run(next_run, record.file.RunStart {
+                first: 20, join: .Some(record.file.Parent { run: parent_run, hour: 20, evidence: 0 }), loaded: .Some(20), ..record.file.RunStart.nowhere()
+            })?
+            for hour in 20i32..80 { writer.end_hour(at, hour)? }
+            writer.finish_run(next_run, [])?
+        }
+        let opened = campaign.open.Campaign.open("multi.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let recording = opened.about(campaign.open.ToldByContent {})
+        let pages = settings.pages.Pages.new(settings.pages.Catalogue.new(), .None)
+        assert recording.branches.len() == 2 && opened.lines.len() == 2
+        for branch in recording.branches {
+            let .Some(campaign.open.LineIndex { index: line }) = opened.line_of(record.hour.BranchId { number: branch.id }) else { assert false; return }
+            let own: view record.hour.Line = opened.lines[line]
+            let (first, last) = (own.stretches[0].first, own.through())
+            assert branch.extent.first == first && branch.extent.last == last
+            let video = job_for(.Video { from_: first, to: last, fps: 30, speed: .Some(100.0), is_linear: true, cut_seconds: 0.0, loops: .None })
+            video.branch = .Some(branch.id)
+            let job = job_of(video, recording, pages)?
+            let schedule = Schedule.of(own, ScheduleAsk.of(job.config, .Command))?
+            let cursor = schedule.begin()
+            let (first_frame, last_frame): (Option<i32>, Option<i32>) = (.None, .None)
+            while cursor.next(schedule) is .Some(frame) {
+                if first_frame is .None { first_frame = .Some(frame.hour()) }
+                last_frame = .Some(frame.hour())
+            }
+            assert first_frame == .Some(first) && last_frame == .Some(last)
+            let outside = job_for(.Picture { hour: (last + 1).to_f64() })
+            outside.out = "a.png"
+            outside.branch = .Some(branch.id)
+            assert (try job_of(outside, recording, pages)) is .Err(why) && why.fault is .HourOutside
+        }
+    }
+}

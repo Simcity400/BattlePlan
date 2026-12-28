@@ -1,0 +1,851 @@
+/// Scrollbars, lists, edit boxes and drop-downs.
+///
+/// The game's sums may run over; so do these. Its fixed-point numbers count hundred thousandths.
+namespace map.gui.files
+
+/// A float as the game stores it in fixed point.
+fn fixed_point(value: f32) -> i64 {
+    let scaled = (if value >= 0.0 { 1.0f32 } else { 0.0f32 }) + value * 100_000.0f32 - 0.5f32
+    if scaled.is_nan() || scaled >= std.i64.MAX.to_f32() || scaled < std.i64.MIN.to_f32() { std.i64.MIN } else { scaled.to_i64() }
+}
+fn pixels(value: i64) -> f32 { value.to_f32() / 100_000.0f32 }
+fn scroll_pixels(value: i64) -> i32 { content.parser.truncate_f32(pixels(value)) }
+/// To the nearest whole number, halves away from zero.
+priv fn nearest(value: f32) -> i32 { content.parser.truncate_f32(if value >= 0.0 { value + 0.5f32 } else { value - 0.5f32 }) }
+
+/// The values a scrollbar goes through.
+@derive(Copy, Eq)
+struct Range { low: i64, high: i64, step: i64, count: i32 }
+/// Dividing by nothing, and what the game's own division cannot do, gives all ones there.
+priv const UNDIVIDED: i64 = 0xffff_ffff
+priv fn is_undivided(value: i64) -> bool { value == std.i64.MAX || value == std.i64.MIN || value == std.i64.MIN + 1 }
+/// Rust's `wrapping_div`: the lowest number divided by -1 is itself.
+@overflow(wrap)
+fn wrapping_div_i64(a: i64, b: i64) -> i64 { if b == -1 { 0 - a } else { a / b } }
+@overflow(wrap)
+fn Range.new(low: i64, high: i64, step: i64) -> Range {
+    let span = high - low
+    let quotient = if step == 0 || is_undivided(span) { UNDIVIDED } else { wrapping_div_i64(span * 100_000, step) }
+    Range { low, high, step, count: (quotient / 100_000).to_i32() + 1 }
+}
+@overflow(wrap)
+priv fn distance_of(a: i64, b: i64) -> i64 {
+    let own = a - b
+    if own < 0 { 0 - own } else { own }
+}
+/// The nearest value that the range goes through.
+@overflow(wrap)
+fn Range.snap(range: Range, value: i64) -> i64 {
+    if value >= range.high { return range.high }
+    if value <= range.low { return range.low }
+    if range.step == 100 { return value }
+    let (best, distance, point) = (range.low, distance_of(value, range.low), range.low)
+    for _ in 0..std.num.max(range.count, 0) {
+        let own = distance_of(value, point)
+        if own < distance {
+            best = point
+            distance = own
+        }
+        point += range.step
+    }
+    best
+}
+fn Range.clamp(range: Range, value: i64) -> i64 { if value < range.low { range.low } else if value > range.high { range.high } else { value } }
+/// Where a thumb stands that can run so far.
+fn Range.thumb(range: Range, value: i64, travel: i32) -> i32 {
+    let low = pixels(range.low)
+    let span = pixels(range.high) - low
+    nearest(travel.to_f32() * (if span != 0.0 { (pixels(value) - low) / span } else { 0.0f32 }))
+}
+
+/// An old scrollbar as it stands: which way it runs, its size and place, and those of its parts.
+@derive(Copy)
+struct Plain {
+    link: u64
+    horizontal: bool
+    size: [i32; 2]
+    origin: [f32; 2]
+    right_at: [i32; 2]
+    left_at: [i32; 2]
+    track_at: [i32; 2]
+    track_size: [i32; 2]
+    offset: [f32; 2]
+    range: Range
+    value: f32
+    limits: [i64; 2]
+    limited: bool
+    /// The sizes of the right button, the left button and the slider.
+    extents: [[i32; 2]; 3]
+    shift: [i32; 2]
+    speed: i32
+}
+/// What of it lasts from picture to picture.
+@derive(Copy, Eq)
+struct PlainState { range: Range, value: f32, limits: [i64; 2] }
+
+fn Plain.state(plain: Plain) -> PlainState { PlainState { range: plain.range, value: plain.value, limits: plain.limits } }
+fn Plain.restore(mut plain: Plain, state: PlainState) {
+    plain.range = state.range
+    plain.value = state.value
+    plain.limits = state.limits
+    plain.place_slider()
+}
+@overflow(wrap)
+priv fn Plain.lay(mut plain: Plain, origin: [f32; 2]) {
+    let (px, py, sx, sy, r) = (origin[0], origin[1], plain.size[0], plain.size[1], plain.extents[0])
+    let whole = [content.parser.truncate_f32(px), content.parser.truncate_f32(py)]
+    if plain.horizontal {
+        plain.track_at = [content.parser.truncate_f32(r[0].to_f32() + px), whole[1]]
+        plain.left_at = whole
+        plain.right_at = [content.parser.truncate_f32(sx.to_f32() + px - r[0].to_f32()), whole[1]]
+        plain.track_size = [sx - r[0] * 2, sy]
+        return
+    }
+    plain.track_at = [whole[0] + (r[0] / 2 - sx / 2), content.parser.truncate_f32(r[1].to_f32() + py)]
+    plain.left_at = [whole[0], content.parser.truncate_f32(sy.to_f32() + py - r[1].to_f32())]
+    plain.right_at = whole
+    plain.track_size = [sx, sy - r[1] * 2]
+}
+@overflow(wrap)
+fn Plain.travel(plain: Plain) -> i32 {
+    let extents = plain.extents
+    if plain.horizontal { plain.right_at[0] - extents[2][0] - plain.left_at[0] - extents[1][0] } else { plain.left_at[1] - plain.right_at[1] - extents[0][1] - extents[2][1] }
+}
+priv fn Plain.slid(plain: Plain) -> f32 {
+    let (low, high) = (pixels(plain.range.low), pixels(plain.range.high))
+    plain.travel().to_f32() * ((plain.value - low) / (high - low))
+}
+fn Plain.slide(plain: Plain) -> Slide { Slide { vertical: !plain.horizontal, travel: plain.travel(), thumb: content.parser.truncate_f32(plain.slid()) } }
+fn Plain.place_slider(mut plain: Plain) {
+    let slid = plain.slid()
+    if plain.horizontal { plain.offset[0] = slid } else { plain.offset[1] = slid }
+}
+@overflow(wrap)
+priv fn Plain.slider_at(plain: Plain) -> [i32; 2] {
+    let (r, l) = (plain.extents[0], plain.extents[1])
+    let at: [i32; 2] = if plain.horizontal { [content.parser.truncate_f32(plain.left_at[0].to_f32() + plain.offset[0] + l[0].to_f32()), content.parser.truncate_f32(plain.offset[1])] } else { [content.parser.truncate_f32(plain.offset[0]), content.parser.truncate_f32(plain.right_at[1].to_f32() + plain.offset[1] + r[1].to_f32())] }
+    [plain.shift[0] + at[0], plain.shift[1] + at[1]]
+}
+/// -1 leaves a side as it is.
+fn Plain.resize(mut plain: Plain, wide: i32, high: i32) {
+    let saved = plain.origin
+    plain.origin = [0.0, 0.0]
+    let own = plain.size
+    if (wide == -1 || wide == own[0]) && (high == -1 || high == own[1]) { return }
+    let width = if wide == -1 { own[0] } else { wide }
+    let height = if high == -1 { own[1] } else { high }
+    plain.size = [if width < 0 { 40 } else { width }, if height < 0 { 40 } else { height }]
+    plain.lay([0.0, 0.0])
+    if plain.horizontal { plain.offset[1] = 0.0 } else { plain.offset[0] = 0.0 }
+    plain.origin = saved
+    plain.place_slider()
+}
+fn Plain.move_to(mut plain: Plain, at: [i32; 2]) { plain.origin = [at[0].to_f32(), at[1].to_f32()] }
+@overflow(wrap)
+fn Plain.node(plain: Plain, begins: [i32; 2]) -> [i32; 2] { [begins[0] + content.parser.truncate_f32(plain.origin[0]), begins[1] + content.parser.truncate_f32(plain.origin[1])] }
+fn Plain.set_range(mut plain: Plain, range: Range) {
+    plain.range = range
+    plain.limits = [range.low, range.high]
+    let (low, high) = (pixels(range.low), pixels(range.high))
+    if plain.value < low { plain.value = low } else if plain.value > high { plain.value = high }
+    plain.place_slider()
+}
+fn Plain.set_value(mut plain: Plain, to: i64) {
+    let value = to
+    if plain.limited { if value > plain.limits[1] { value = plain.limits[1] } else if value < plain.limits[0] { value = plain.limits[0] } }
+    plain.value = pixels(plain.range.snap(fixed_point(pixels(value))))
+    plain.place_slider()
+}
+/// One step or one turn of the wheel.
+@overflow(wrap)
+fn Plain.input(mut plain: Plain, direction: i32, wheel: bool) {
+    if wheel && plain.range.high <= 0 { return }
+    if wheel {
+        let next = plain.value + pixels(plain.range.step) * plain.speed.to_f32() * direction.to_f32()
+        plain.set_value(fixed_point(min_f32(max_f32(next, pixels(plain.range.low)), pixels(plain.range.high))))
+        return
+    }
+    let step = if plain.range.step == 100 { 1000 } else { plain.range.step }
+    plain.set_value(fixed_point(plain.value) + step * direction.to_i64())
+}
+
+/// The old scrollbar at a place of the window's `plains`, or why the game cannot build it.
+fn Sight.plain_of<P: Pictures>(sight: Sight<P>, mut walk: Walk, link: u64) -> Plain fails { Refusal } {
+    let own: view PlainBar = sight.window.plains[link]
+    if own.element != NOTHING && own.element >= sight.window.count { walk.resolve(sight.element(own.element)) }
+    let parts: u64 = if own.fault is .Some((count, _)) { count } else { 6 }
+    for slot in 0..parts { if own.parts[slot] != NOTHING { walk.resolve(sight.element(own.parts[slot])) } }
+    if own.fault is .Some((_, why)) { fail why.clone() }
+    let element = sight.element(own.element)
+    let .Some(bar) = element.scrollbar() else { fail refusal(element.path, .TypeConfusion, "is no scrollbar") }
+    let right = sight.knob_extent(mut walk, own.parts[0])?
+    let left = sight.knob_extent(mut walk, own.parts[1])?
+    let slider = sight.element(own.parts[3])
+    let extent = sight.part_extent(mut walk, slider.path, sight.authored(own.parts[3]), 1.0) ?? [0, 0]
+    let origin = [bar.position[0].to_f32(), bar.position[1].to_f32()]
+    let plain = Plain {
+        link, horizontal: bar.horizontal != 0, size: bar.size, origin, right_at: [0, 0], left_at: [0, 0], track_at: [0, 0], track_size: [0, 0], offset: origin
+        range: Range.new(fixed_point(bar.min_value() ?? 0.0), fixed_point(bar.max_value()), fixed_point(bar.step_size())), value: bar.start_value(), limits: [bar.range_limit_min, bar.range_limit_max], limited: bar.use_range_limit
+        extents: [right, left, extent], shift: bar.slider_pos_shift(), speed: bar.scroll_speed
+    }
+    plain.lay(origin)
+    plain
+}
+fn Sight.part_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called, scale: f32) -> Option<[i32; 2]> {
+    let .Some(id) = sight.found(mut walk, path, called) else { return .None }
+    if Pictures.sprite<P>(sight.pictures, id) is .Some(info) { .Some(info.measured().scaled_extent(scale)) } else { .None }
+}
+const NO_DRAWABLE: str = "has no drawable (neither its sprite nor the fallback is defined), which the drawable-size query reads through"
+fn Sight.knob_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32) -> [i32; 2] fails { Refusal } {
+    let .Some(extent) = sight.drawable_extent(mut walk, element, sight.own(element))? else { fail refusal(sight.element(element).path, .NullRead, NO_DRAWABLE.clone()) }
+    extent
+}
+
+/// How large an icon or a button is drawn. None if it draws nothing.
+fn Sight.drawable_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32) -> Option<[i32; 2]> fails { Refusal } {
+    let own = sight.element(element)
+    let check_box = own.kind is .Checkbox
+    let scale: f32 = 1.0
+    if own.icon() is .Some(icon) { scale = icon.scale } else if own.button() is .Some(button) { if !check_box { scale = button.scale } } else { return .None }
+    let called = sight.called(object, element)
+    let text: Option<view str> = if sight.written_text(object) is .Some(set) { .Some(set) } else { own.text_view() }
+    let has_font = own.button() is .Some(button) && !button.font.is_empty()
+    if own.button() is .Some(button) && !check_box && called.name.is_empty() {
+        if !has_font { fail refusal(own.path, .UndefinedRead, NO_SPRITE_NO_FONT.clone()) }
+        if !(text is .Some(shown) && shown.is_empty()) { return .Some(sight.text_size(mut walk, own, object, text, TextObject { size: [or_200(button.size[0]), or_200(button.size[1])], border: [0, 0], fixed_size: false, multiline: button.multiline, truncate: false, special: true })?) }
+    }
+    if has_font && own.button() is .Some(button) {
+        let own_sprite = sight.look_up(mut walk, own.path, called, false)
+        if own_sprite is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(found) && found.is_text() { return .Some(sight.bake_extent(mut walk, element, object, button, found, id, text)?) }
+        if check_box && own_sprite is .None { fail refusal(own.path, .MissingInput, "is a check box with font ${quoted(button.font)} whose sprite ${quoted(called.name)} the registry lacks: constructing it registers a new text sprite type whose size query reads a target this module does not establish") }
+    }
+    let .Some(id) = sight.found(mut walk, own.path, called) else { return .None }
+    let .Some(info) = Pictures.sprite<P>(sight.pictures, id) else { return .None }
+    if has_font && info.is_text() { return .Some([0, 0]) }
+    let measured = info.measured()
+    let control = sight.control(object)
+    if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
+    if sight.size_cornered_buttons && !check_box && own.button() is .Some(button) && button.size[0] > 0 && button.size[1] > 0 && measured.kind is .CorneredTile { .. } { return .Some(button.size) }
+    .Some(measured.scaled_extent(control.scale ?? scale))
+}
+/// How large one frame of a button's baked text is: the text is made for it and thrown away.
+priv fn Sight.bake_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, button: content.gui.native.Button, info: SpriteInfo, id: SpriteId, text: Option<view str>) -> [i32; 2] fails { Refusal } {
+    let own = sight.element(element)
+    let unknown = "shows text sprite ${sight.sprite_label(id)} with nothing baked, whose size query reads a target size this module does not establish"
+    let .Some(shown) = text else { fail refusal(own.path, .MissingInput, unknown) }
+    let format = if sight.written_text(object) is .Some(_) { format_value(button.format) } else { 2 }
+    let draw = if own.kind is .Checkbox { BakedText { text: shown, texture: .Type, size: [0, 0], border: [0, 0], format: 0, fixed: true, special: true, multiline: true } } else { BakedText { text: shown, texture: .Type, size: [0, 0], border: button.border_size, format, fixed: true, special: true, multiline: button.multiline } }
+    let scratch = Walk.new()
+    let part = try sight.text_sprite(mut scratch, element, object, info, id, .Some(draw), -1, .Up, [0, 0], [0, 0], 0.0, .None)
+    for refused in move std.mem.replace(mut scratch.refused, []) { walk.refused.push(refused) }
+    if scratch.out.read_flags { walk.out.read_flags = true }
+    match part {
+        .Ok(.Some(_)) => {
+            let bake = scratch.out.bakes[0]
+            [(bake.size[0].to_u32() / info.frames.to_u32()).to_i32(), bake.size[1]]
+        }
+        .Ok(.None) => fail refusal(own.path, .MissingInput, unknown)
+        .Err(refused) => fail refused.clone()
+    }
+}
+
+/// Where the icons of the lowest and the highest allowed value stand.
+@overflow(wrap)
+fn Sight.icon_places<P: Pictures>(sight: Sight<P>, mut walk: Walk, plain: Plain) -> [Option<[i32; 2]>; 2] fails { Refusal } {
+    let places: [Option<[i32; 2]>; 2] = [.None, .None]
+    if !plain.limited { return places }
+    let slider = plain.extents[2]
+    let centre = [slider[0] / 2 + plain.track_at[0], slider[1] / 2 + plain.track_at[1]]
+    let own = sight.window.plains[plain.link].parts[2]
+    let track = sight.sized_extent(mut walk, sight.element(own).path, sight.authored(own), plain.track_size) ?? [0, 0]
+    let room = [track[0] - slider[0], track[1] - slider[1]]
+    let span = plain.range.high - plain.range.low
+    for index in 0u64..2 {
+        let limit = plain.limits[index]
+        if limit == (if index == 0 { plain.range.low } else { plain.range.high }) { continue }
+        let share = limit - plain.range.low
+        let scaled = share * 100_000
+        let quotient = UNDIVIDED
+        if !(span == 0 || is_undivided(share)) {
+            if scaled == std.i64.MIN && span == -1 { fail refusal(sight.element(own).path, .DivideByZero, "places a range icon at a share whose division overflows (i64::MIN / -1), which faults and ends the game") }
+            quotient = scaled / span
+        }
+        let place = plain.track_at
+        let axis: u64 = if plain.horizontal { 0 } else { 1 }
+        place[axis] = content.parser.truncate_f32(room[axis].to_f32() * pixels(quotient) + centre[axis].to_f32() + 0.5f32)
+        places[index] = .Some(place)
+    }
+    places
+}
+fn Sight.sized_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called, sized: [i32; 2]) -> Option<[i32; 2]> {
+    let .Some(id) = sight.found(mut walk, path, called) else { return .None }
+    let .Some(info) = Pictures.sprite<P>(sight.pictures, id) else { return .None }
+    if info.kind is .CorneredTile { .. } { .Some(sized) } else { .Some(info.measured().scaled_extent(1.0)) }
+}
+
+/// What an element builds from another window belongs to it for the pointer, unless it is itself so built.
+priv fn Walk.enter(mut walk: Walk, owner: Element) -> Option<Spot> {
+    let outer = walk.owner
+    if outer is .None { walk.owner = .Some(owner.known) }
+    outer
+}
+priv fn Walk.scrolls_from(mut walk: Walk, first: u64, vertical: bool, step: i32) { for at in first..walk.out.regions.len() { walk.out.regions[at].scroll = .Some((vertical, step)) } }
+
+/// An old scrollbar's button or icon.
+priv fn Sight.knob<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, at: [i32; 2], clip: Option<[i32; 4]>) fails { Refusal } {
+    if !sight.is_shown(object, element) { return }
+    let own = sight.element(element)
+    let place = Placement { origin: at, parent: [0, 0], clip }
+    if own.button() is .Some(button) {
+        sight.button(mut walk, element, object, ButtonForm { position: [0, 0], ..ButtonForm.of(button) }, place)?
+    } else { sight.icon(mut walk, element, object, [0.0, 0.0], place)? }
+}
+/// A track, a thumb or a background, stretched to a size where its sprite can be.
+priv fn Sight.drag_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, frame: i32, at: [i32; 2], sized: Option<[i32; 2]>, clip: Option<[i32; 4]>) fails { Refusal } {
+    if !sight.is_shown(object, element) { return }
+    walk.sized = sized
+    let drawn = try sight.sprite_part(mut walk, element, object, sight.authored(element), frame, at, clip)
+    walk.sized = .None
+    if drawn is .Err(refused) { fail refused.clone() }
+}
+@overflow(wrap)
+priv fn plus(a: [i32; 2], b: [i32; 2]) -> [i32; 2] { [a[0] + b[0], a[1] + b[1]] }
+
+/// The parts of an old scrollbar whose content begins at `node`; without `parts` only the icons of its limits.
+fn Sight.plain_parts<P: Pictures>(sight: Sight<P>, mut walk: Walk, plain: Plain, owner: u32, node: [i32; 2], clip: Option<[i32; 4]>, parts: bool) fails { Refusal } {
+    let own: view PlainBar = sight.window.plains[plain.link]
+    let icons = sight.icon_places(mut walk, plain)?
+    let outer = walk.enter(sight.element(owner))
+    let done = try sight.plain_drawn(mut walk, own, plain, icons, node, clip, parts)
+    walk.owner = outer
+    if done is .Err(refused) { fail refused.clone() }
+}
+priv fn Sight.plain_drawn<P: Pictures>(sight: Sight<P>, mut walk: Walk, own: PlainBar, plain: Plain, icons: [Option<[i32; 2]>; 2], node: [i32; 2], clip: Option<[i32; 4]>, parts: bool) fails { Refusal } {
+    if parts {
+        let vertical = !plain.horizontal
+        let first = walk.out.regions.len()
+        sight.knob(mut walk, own.parts[0], own.objects[0], plus(node, plain.right_at), clip)?
+        walk.scrolls_from(first, vertical, if plain.horizontal { 1 } else { -1 })
+        first = walk.out.regions.len()
+        sight.knob(mut walk, own.parts[1], own.objects[1], plus(node, plain.left_at), clip)?
+        walk.scrolls_from(first, vertical, if plain.horizontal { -1 } else { 1 })
+        sight.drag_part(mut walk, own.parts[2], own.objects[2], -1, plus(node, plain.track_at), .Some(plain.track_size), clip)?
+        let frame = if sight.element(own.parts[3]).button() is .Some(slider) { slider.frame } else { 0 }
+        sight.drag_part(mut walk, own.parts[3], own.objects[3], frame, plus(node, plain.slider_at()), .None, clip)?
+    }
+    for index in 0u64..2 { if own.parts[4 + index] != NOTHING && icons[index] is .Some(place) { sight.knob(mut walk, own.parts[4 + index], own.objects[4 + index], plus(node, place), clip)? } }
+}
+/// An old scrollbar that lies in the window by itself.
+fn Sight.scrollbar_child<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let shown = sight.is_shown(at, at)
+    if !shown && (!element.hide || sight.node(at) is .Some(node) && node.shown.hidden_by_code) { return }
+    let plain = sight.plain_of(mut walk, sight.window.links[at.to_u64()].to_u64())?
+    if shown { plain.place_slider() }
+    let outer = walk.opacity
+    let drawn = try sight.plain_parts(mut walk, plain, at, place.origin, place.clip, shown)
+    walk.opacity = outer
+    if drawn is .Err(refused) { fail refused.clone() }
+}
+/// The scrollbar that a text box or a list names. None if it names none.
+fn Sight.named_plain<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32) -> Option<Plain> fails { Refusal } {
+    let link = sight.window.links[at.to_u64()]
+    if link == NOTHING { return .None }
+    .Some(sight.plain_of(mut walk, link.to_u64())?)
+}
+
+/// The scrollbar of a list, before it knows how much lies in the list.
+@overflow(wrap)
+fn Sight.list_scrollbar<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, list: content.gui.native.ListBox, smooth: bool) -> Option<Plain> fails { Refusal } {
+    let found = sight.named_plain(mut walk, at)?
+    let .Some(named) = found else { return .None }
+    let plain = named
+    let (ox, oy, w, h) = (list.offset[0], list.offset[1], list.size[0], list.size[1])
+    if smooth {
+        if list.horizontal != 0 {
+            plain.horizontal = true
+            plain.resize(w, -1)
+            plain.move_to([ox, oy + h])
+        } else {
+            plain.resize(-1, h)
+            plain.move_to([ox + w, oy])
+        }
+        plain.set_value(0)
+        plain.set_range(Range.new(0, 0, plain.range.step))
+    } else {
+        plain.resize(-1, h)
+        plain.move_to(if list.scrollbar_side != 0 { [w + ox, oy] } else { [ox - plain.size[0], oy] })
+        plain.set_value(0)
+        plain.set_range(Range.new(0, 0, 10_000))
+    }
+    .Some(plain)
+}
+/// A list may hang on a point of the whole interface; a smooth one counts that point twice.
+@overflow(wrap)
+fn list_box_place(list: content.gui.native.ListBox, smooth: bool, viewport: Option<[i32; 2]>, path: str) -> [i32; 2] fails { Refusal } {
+    let orientation: content.gui.native.Orientation = .UpperLeft
+    let known: [content.gui.native.Orientation; 6] = [.UpperRight, .LowerLeft, .LowerRight, .Center, .CenterUp, .CenterDown]
+    for own in known { if content.parser.same_word(list.orientation, own.name()) { orientation = own } }
+    if orientation is .UpperLeft { return list.position }
+    let .Some(around) = viewport else { fail refusal(path, .NoParent, "anchors its orientation to the GUI viewport at construction, which the caller did not bind (Bindings::viewport)") }
+    let anchor = control_anchor(orientation, around)
+    let times = if smooth { 2 } else { 1 }
+    [list.position[0] + anchor[0] * times, list.position[1] + anchor[1] * times]
+}
+@overflow(wrap)
+fn Sight.list_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, smooth: bool, given: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(list) = element.list_box() else { return }
+    let place = list_box_place(list, smooth, sight.viewport, element.path)?
+    let _ = sight.list_scrollbar(mut walk, at, list, smooth)?
+    let to = [given.origin[0] + place[0], given.origin[1] + place[1]]
+    if !element.sprite_name().is_empty() {
+        let outer = walk.opacity
+        walk.opacity = 1.0
+        walk.sized = .Some(list.size)
+        let drawn = try sight.sprite_part(mut walk, at, at, sight.authored(at), -1, to, given.clip)
+        walk.sized = .None
+        walk.opacity = outer
+        if drawn is .Err(refused) { fail refused.clone() }
+    }
+    let clip: Option<[i32; 4]> = if smooth && list.clipping { .Some(intersect(given.clip, [to[0], to[1], to[0] + list.size[0], to[1] + list.size[1]])) } else { given.clip }
+    sight.hold(mut walk, at, Placement { origin: given.origin, parent: given.parent, clip }, 1.0, .Some(place))?
+}
+
+/// The refresh of a text box's scrollbar: nothing new, more text than room, or room enough.
+@derive(Copy, Eq)
+enum Refreshed { Unchanged, Above { flagged: bool }, AtMost }
+/// A text box's scrollbar with the box's own text. The flag says that there is nothing to scroll; the last number is how far the text has moved.
+@overflow(wrap)
+fn Sight.text_bar<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, text_box: content.gui.native.TextBox) -> Option<(Plain, bool, f32)> fails { Refusal } {
+    let found = sight.named_plain(mut walk, at)?
+    let .Some(named) = found else { return .None }
+    let plain = named
+    let size = text_box_size(text_box)
+    plain.resize(-1, size[1])
+    let flag = true
+    let _ = sight.text_refresh(mut walk, at, text_box, mut plain, mut flag, sight.element(at).text_view())?
+    plain.move_to([text_box.position[0] + size[0], text_box.position[1]])
+    plain.set_value(0)
+    .Some((plain, flag, -min_f32(max_f32(plain.value, 0.0), pixels(plain.range.high))))
+}
+@overflow(wrap)
+fn Sight.text_refresh<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, text_box: content.gui.native.TextBox, mut plain: Plain, mut flag: bool, text: Option<view str>) -> Refreshed fails { Refusal } {
+    let lines = sight.text_height(mut walk, sight.element(at), at, text, TextObject.of(text_box))?
+    let range = std.num.max((lines - text_box_size(text_box)[1]).to_i64() * 100_000, 100_000)
+    if range == fixed_point(pixels(plain.range.high)) { return .Unchanged }
+    plain.set_range(Range.new(0, range, fixed_point(pixels(plain.range.step))))
+    if 1.0f32 < pixels(range) {
+        let flagged = flag
+        flag = false
+        plain.place_slider()
+        return .Above { flagged }
+    }
+    flag = true
+    .AtMost
+}
+/// The scrollbar as the window's code has left it, whether it is drawn, and how far the text has moved.
+fn Sight.text_scrollbar<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, text_box: content.gui.native.TextBox) -> Option<(Plain, bool, f32)> fails { Refusal } {
+    let found = sight.text_bar(mut walk, at, text_box)?
+    let .Some((named, begun, moved)) = found else { return .None }
+    let (plain, flag, scroll) = (named, begun, moved)
+    if sight.bound(at) is .Some(node) && node.bar != NOTHING {
+        let held: view TextBar = sight.bars[node.bar.to_u64()]
+        plain.restore(held.state)
+        flag = held.flag
+        scroll = held.scroll
+    } else if sight.written_text(at) is .Some(text) { let _ = sight.text_refresh(mut walk, at, text_box, mut plain, mut flag, .Some(text))? }
+    .Some((plain, !flag && plain.range.high >= 100_000, scroll))
+}
+
+@overflow(wrap)
+fn Sight.text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(text_box) = element.text_box() else { return }
+    let offset = sight.control(at).offset ?? [0, 0]
+    let origin = plus(place.origin, offset)
+    let size = text_box_size(text_box)
+    let anchor = control_anchor(text_box.orientation, place.parent)
+    let shown = sight.shown_text(at, at)
+    if shown is .None { walk.note_no_text(element) }
+    if sight.regions {
+        let hit: Option<HitShape> = .None
+        if !text_box.always_transparent {
+            let measured = sight.text_size(mut walk, element, at, shown, TextObject.of(text_box))?
+            if sight.viewport is .Some(viewport) {
+                let local = [text_box.position[0] + anchor[0] + offset[0], text_box.position[1] + anchor[1] + offset[1]]
+                hit = .Some(HitShape { form: .Frame, position: place.origin, viewport, shape: .Text { local, size, measured_height: measured[1] }, clip: place.clip, alpha: .None, within: walk.within })
+            }
+        }
+        walk.out.regions.push(Region {
+            path: element.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect: [(origin[0] + text_box.position[0] + anchor[0]).to_f32(), (origin[1] + text_box.position[1] + anchor[1]).to_f32(), size[0].to_f32(), size[1].to_f32()]
+            clip: place.clip, disabled: false, hit
+        })
+    }
+    let (scroll, clip, scrollbar): (f32, Option<[i32; 4]>, Option<Plain>) = (0.0, place.clip, .None)
+    if sight.text_scrollbar(mut walk, at, text_box)? is .Some((plain, drawn, moved)) {
+        scroll = moved
+        if drawn {
+            let (x, y) = (origin[0] + text_box.position[0] + anchor[0], origin[1] + text_box.position[1] + anchor[1])
+            let (bx, by) = (text_box.border_size[0], text_box.border_size[1])
+            clip = .Some([x + bx, y + by, x + size[0] - bx, y + size[1] - by])
+            scrollbar = .Some(plain)
+        }
+    }
+    if shown is .Some(text) {
+        let down = if scrollbar is .Some(_) || scroll != 0.0 { content.parser.truncate_f32(text_box.position[1].to_f32() + scroll) } else { text_box.position[1] }
+        sight.text(mut walk, at, at, TextSpec {
+            text, position: [origin[0] + text_box.position[0], origin[1] + down], size, border: text_box.border_size, format: text_box.format, vertical_alignment: text_box.vertical_alignment, orientation: text_box.orientation, extent: place.parent
+            fixed_size: text_box.fixed_size, truncate: text_box.truncate, multiline: text_box.multiline, special: !text_box.ignore_special_chars, color_code: text_box.text_color_code, technique: .None
+        }, clip)?
+    }
+    if scrollbar is .Some(plain) {
+        let outer = walk.opacity
+        walk.opacity = 1.0
+        let drawn = try sight.plain_parts(mut walk, plain, at, plain.node(origin), place.clip, true)
+        walk.opacity = outer
+        if drawn is .Err(refused) { fail refused.clone() }
+    }
+}
+
+/// The scrollbars that a container names: what it has none of is noted each time the window is walked through.
+fn Sight.name_scrollbars<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32) {
+    let link = sight.window.links[at.to_u64()]
+    if link == NOTHING { return }
+    let own: view Scrolling = sight.window.scrolling[link.to_u64()]
+    for note in own.notes { walk.out.diagnostics.push(note.clone()) }
+    for bar in own.bars { walk.resolve(sight.element(bar.element)) }
+}
+fn Sight.scroll_bars<P: Pictures>(sight: Sight<P>, at: u32) -> [ContainerBar] from { sight } {
+    let link = sight.window.links[at.to_u64()]
+    if link == NOTHING { sight.window.nothing.scrollbars } else { sight.window.scrolling[link.to_u64()].bars }
+}
+fn axis_of(vertical: bool) -> u64 { if vertical { 1 } else { 0 } }
+/// Where a scrollbar of a container stands before anything moves it.
+priv fn Sight.scroll_target<P: Pictures>(sight: Sight<P>, own: ContainerBar) -> i64 {
+    let .Some(bar) = sight.element(own.element).extended_scrollbar() else { return 0 }
+    Range.new(bar.min_value, bar.max_value, bar.step_size).snap(0)
+}
+/// By how much a container's content is moved.
+@overflow(wrap)
+fn Sight.scroll_offset<P: Pictures>(sight: Sight<P>, at: u32) -> [i32; 2] {
+    let out: [i32; 2] = [0, 0]
+    for own in sight.scroll_bars(at) { out[axis_of(own.vertical)] = 0 - scroll_pixels(sight.scroll_target(own)) }
+    if sight.bound(at) is .Some(node) { for smooth in node.smooth { if smooth.notified is .Some(value) { out[axis_of(smooth.vertical)] = 0 - value } } }
+    out
+}
+
+/// One scrollbar of a container, and how far its content reaches.
+@derive(Copy)
+struct Bar { own: ContainerBar, state: BarState }
+@derive(Copy, Eq)
+struct BarState { shown: bool, range: Range, value: i64, track_frame: Option<i32> }
+/// The frame of a track that shows how much is above the thumb.
+fn track_frame(bar: content.gui.native.ExtendedScrollbar, range: Range, value: i64) -> Option<i32> {
+    if !bar.set_track_frame_on_change { return .None }
+    .Some(nearest(pixels(value) / (pixels(range.high) - pixels(range.low)) * 100.0f32))
+}
+
+/// Where an element ends that its container may have to scroll to. None for those that never count.
+@overflow(wrap)
+priv fn Sight.overflow_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, around: [i32; 2]) -> Option<([i32; 2], [i32; 2])> fails { Refusal } {
+    let element = sight.element(at)
+    let room = around
+    if sight.bound(at) is .Some(node) && node.control.layout_parent is .Some(own) { room = own }
+    match element.kind {
+        .Container => {
+            let .Some(container) = element.container() else { return .None }
+            let frame = if sight.window_state(at) is .Some(state) { state.frame } else { container_frame(container, .Some(room), element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) } }
+            .Some((sight.position(at) ?? frame.at, frame.size))
+        }
+        .Icon => {
+            let .Some(icon) = element.icon() else { return .None }
+            let anchor = control_anchor(icon.orientation, room)
+            let .Some(size) = sight.part_extent(mut walk, element.path, sight.authored(at), icon.scale) else { fail refusal(element.path, .NullRead, NO_DRAWABLE.clone()) }
+            .Some(([content.parser.truncate_f32(icon.position[0]) + anchor[0], content.parser.truncate_f32(icon.position[1]) + anchor[1]], size))
+        }
+        .Checkbox | .PositionType | .Window | .TextSprite | .Other(_) => .None
+        .Button | .GuiButton | .MultiSpriteButton => {
+            let .Some(button) = element.button() else { return .None }
+            let size = sight.knob_extent(mut walk, at)?
+            .Some((button.position, size))
+        }
+        .Grid => {
+            let .Some(grid) = element.grid() else { return .None }
+            let geometry = grid_geometry(grid, room, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+            let position = sight.position(at) ?? geometry.position
+            if sight.bound(at) is .Some(node) && node.grid is .Some(bounds) { .Some((plus(position, bounds.adjust), bounds.extent)) } else { .Some((position, geometry.size)) }
+        }
+        .List => if element.list() is .Some(list) { .Some((list.position, list.size)) } else { .None }
+        .ExtendedScrollbar => {
+            let .Some(bar) = element.extended_scrollbar() else { return .None }
+            let frame = extended_frame(bar, room, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+            .Some(frame)
+        }
+        .EditBox => if element.edit_box() is .Some(edit) { .Some((edit.position(), edit.size())) } else { .None }
+        .TextBox => {
+            let .Some(text_box) = element.text_box() else { return .None }
+            if element.unlocalised is .Some(why) { fail refusal(element.path, .Reader, why.clone()) }
+            .Some(([0, 0], sight.text_size(mut walk, element, at, element.text_view(), TextObject.of(text_box))?))
+        }
+        .Scrollbar => {
+            let .Some(bar) = element.scrollbar() else { return .None }
+            .Some(([content.parser.truncate_f32(bar.position[0].to_f32()), content.parser.truncate_f32(bar.position[1].to_f32())], bar.size))
+        }
+        .ListBox | .SmoothListBox => {
+            let .Some(list) = element.list_box() else { return .None }
+            .Some((if element.kind is .SmoothListBox { list_box_place(list, true, sight.viewport, element.path)? } else { list.position }, [0, 0]))
+        }
+        .DropDown => {
+            let .Some(drop) = element.drop_down() else { return .None }
+            let position = evaluate_position(drop.position, .Some(room), element.path, "") catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+            .Some((position, sight.drop_down_screen(element)?))
+        }
+        .CurveGraph => {
+            let .Some(browser) = element.browser() else { return .None }
+            let .Some(id) = sight.found(mut walk, element.path, sight.authored(at)) else { fail refusal(element.path, .NullRead, "has no drawable (neither its sprite nor the fallback is defined), which CreateGraphTexture writes through") }
+            let .Some(info) = Pictures.sprite<P>(sight.pictures, id) else { return .None }
+            let (size, measured) = (browser.size(), info.measured())
+            for axis in 0u64..2 { if size[axis] > 0 { measured.texture[axis] = size[axis] } }
+            .Some(([0, 0], measured.scaled_extent(1.0)))
+        }
+        .Browser => {
+            let .Some(size) = sight.part_extent(mut walk, element.path, sight.authored(at), 1.0) else { fail refusal(element.path, .NullRead, NO_DRAWABLE.clone()) }
+            .Some(([0, 0], size))
+        }
+    }
+}
+
+/// How a container's scrollbars stand. `hidden` says whether hidden elements count too; without it the window's own state is told where there is one.
+@overflow(wrap)
+fn Sight.bars_for<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, container: content.gui.native.Container, frame: Frame, hidden: Option<bool>) -> Vec<Bar> fails { Refusal } {
+    let element = sight.element(at)
+    let named = sight.scroll_bars(at)
+    if named.is_empty() { return [] }
+    let room = frame.content_size
+    let has: [bool; 2] = [false, false]
+    for own in named { has[axis_of(own.vertical)] = true }
+    let shown = [!container.autohide_scrollbars, !container.autohide_scrollbars]
+    let (low, high): ([i32; 2], [i32; 2]) = ([0, 0], room)
+    if !element.backgrounds.is_empty() {
+        for child in element.children {
+            if hidden == .Some(false) && !sight.is_shown(child, child) { continue }
+            let reaches = sight.overflow_box(mut walk, child, room)?
+            let .Some((from, size)) = reaches else { continue }
+            for axis in 0u64..2 {
+                let far = from[axis] + size[axis]
+                if (room[axis] < far || from[axis] < 0) && has[axis] {
+                    high[axis] = std.num.max(high[axis], far)
+                    low[axis] = std.num.min(low[axis], from[axis])
+                    shown[axis] = true
+                }
+            }
+        }
+    }
+    let out: Vec<Bar> = []
+    for own in named {
+        let axis = axis_of(own.vertical)
+        let range = Range.new(low[axis].to_i64() * 100_000, (high[axis] - room[axis]).to_i64() * 100_000, fixed_point(if own.vertical { container.vertical_scroll_step } else { container.horizontal_scroll_step }))
+        let target = sight.scroll_target(own)
+        let state = BarState { shown: shown[axis], range, value: range.clamp(target), track_frame: .None }
+        if sight.element(own.element).extended_scrollbar() is .Some(bar) { state.track_frame = track_frame(bar, Range.new(bar.min_value, bar.max_value, bar.step_size), target) }
+        if hidden is .None && sight.bound(at) is .Some(node) { for smooth in node.smooth { if smooth.vertical == own.vertical { state = smooth.state } } }
+        out.push(Bar { own, state })
+    }
+    out
+}
+@overflow(wrap)
+fn Sight.container_scrollbars<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, container: content.gui.native.Container, origin: [i32; 2], frame: Frame, clip: Option<[i32; 4]>) fails { Refusal } {
+    let element = sight.element(at)
+    let room = frame.content_size
+    for held in sight.bars_for(mut walk, at, container, frame, .None)? {
+        if !held.state.shown { continue }
+        let template = sight.element(held.own.element)
+        let .Some(bar) = template.extended_scrollbar() else { continue }
+        if container.smooth_scrolling && (template.parts[2] == NOTHING || sight.element(template.parts[2]).button() is .None) && distance_of(held.state.value, 0) > 10_000 { fail refusal(template.path, .NullRead, "smooths ${element.path}'s scroll to ${held.state.value} (fixed point) with no slider: the first frame reads the null slider's visible bit") }
+        let position = evaluate_position(bar.position, .Some(frame.size), template.path, "position") catch { NoParent { why } => fail refusal(template.path, .NoParent, why) }
+        let evaluated = evaluate_size(bar.size, .Some(frame.size), position, template.path, "size") catch { NoParent { why } => fail refusal(template.path, .NoParent, why) }
+        let size = if held.own.vertical { [evaluated[0], room[1]] } else { [room[0], evaluated[1]] }
+        let anchor = compute_anchor(bar.orientation, bar.origo, frame.size, size)
+        let margin: [i32; 2] = if held.own.vertical { [0, frame.content_at[1]] } else { [frame.content_at[0], 0] }
+        let to = [origin[0] + anchor[0] + position[0] + margin[0], origin[1] + anchor[1] + position[1] + margin[1]]
+        let outer = walk.enter(element)
+        let done = try sight.extended_parts(mut walk, held.own.element, held.own.objects, bar, to, size, held.state, true, clip)
+        walk.owner = outer
+        if done is .Err(refused) { fail refused.clone() }
+    }
+}
+priv fn extended_frame(bar: content.gui.native.ExtendedScrollbar, parent: [i32; 2], path: str) -> ([i32; 2], [i32; 2]) fails { NoParent } {
+    let position = evaluate_position(bar.position, .Some(parent), path, "position")?
+    let size = evaluate_size(bar.size, .Some(parent), position, path, "size")?
+    let anchor = compute_anchor(bar.orientation, bar.origo, parent, size)
+    (plus(position, anchor), size)
+}
+/// A new scrollbar that lies in the window by itself.
+fn Sight.extended_child<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(bar) = element.extended_scrollbar() else { return }
+    let (from, size) = extended_frame(bar, place.parent, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+    let range = Range.new(bar.min_value, bar.max_value, bar.step_size)
+    sight.extended_parts(mut walk, at, element.parts, bar, plus(place.origin, from), size, BarState { shown: true, range, value: bar.start_value, track_frame: .None }, false, place.clip)?
+}
+priv fn Sight.extent_of<P: Pictures>(sight: Sight<P>, mut walk: Walk, part: u32, scaled: bool) -> [i32; 2] {
+    if part == NOTHING { return [0, 0] }
+    let own = sight.element(part)
+    let .Some(button) = own.button() else { return [0, 0] }
+    sight.part_extent(mut walk, own.path, sight.authored(part), if scaled { button.scale } else { 1.0 }) ?? [0, 0]
+}
+priv fn Sight.position_of<P: Pictures>(sight: Sight<P>, part: u32) -> [i32; 2] { if part != NOTHING && sight.element(part).button() is .Some(button) { button.position } else { [0, 0] } }
+/// The parts of a new scrollbar: `objects` are its background, track, slider and the buttons that add and take away. `relaid` ones fill the length between their buttons.
+@overflow(wrap)
+priv fn Sight.extended_parts<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, objects: [u32; 5], bar: content.gui.native.ExtendedScrollbar, at: [i32; 2], size: [i32; 2], state: BarState, relaid: bool, clip: Option<[i32; 4]>) fails { Refusal } {
+    let parts = sight.element(element).parts
+    // What is no button is as good as missing.
+    for slot in 0u64..5 { if parts[slot] != NOTHING && sight.element(parts[slot]).button() is .None { parts[slot] = NOTHING } }
+    let (background, track, slider, increase, decrease) = (parts[0], parts[1], parts[2], parts[3], parts[4])
+    let axis: u64 = if bar.horizontal { 0 } else { 1 }
+    let decrease_at = sight.position_of(decrease)
+    let decrease_size = sight.extent_of(mut walk, decrease, true)
+    let increase_at = plus(sight.position_of(increase), size)
+    let increase_size = sight.extent_of(mut walk, increase, true)
+    let track_at = sight.position_of(track)
+    let track_size = sight.extent_of(mut walk, track, false)
+    track_at[axis] = decrease_at[axis] + decrease_size[axis]
+    track_size[axis] = if relaid { increase_at[axis] - track_at[axis] } else { size[axis] - track_at[axis] - increase_size[axis] }
+    let slider_size = sight.extent_of(mut walk, slider, false)
+    let travel = if relaid { track_size[axis] - slider_size[axis] } else { track_size[axis] }
+    let thumb = state.range.thumb(state.value, travel)
+    if background != NOTHING && sight.element(background).button() is .Some(button) { sight.drag_part(mut walk, background, objects[0], button.frame, plus(at, button.position), .Some(size), clip)? }
+    if track != NOTHING { sight.drag_part(mut walk, track, objects[1], state.track_frame ?? -1, plus(at, track_at), .Some(track_size), clip)? }
+    if increase != NOTHING && sight.is_shown(objects[3], increase) && sight.element(increase).button() is .Some(button) {
+        let first = walk.out.regions.len()
+        sight.button(mut walk, increase, objects[3], ButtonForm.of(button), Placement { origin: plus(at, size), parent: size, clip })?
+        walk.scrolls_from(first, !bar.horizontal, 1)
+    }
+    if decrease != NOTHING && sight.is_shown(objects[4], decrease) && sight.element(decrease).button() is .Some(button) {
+        let first = walk.out.regions.len()
+        sight.button(mut walk, decrease, objects[4], ButtonForm.of(button), Placement { origin: at, parent: size, clip })?
+        walk.scrolls_from(first, !bar.horizontal, -1)
+    }
+    if slider != NOTHING && sight.is_shown(objects[2], slider) && sight.element(slider).button() is .Some(button) {
+        let place = plus(plus(at, button.position), track_at)
+        place[axis] = place[axis] + thumb
+        let first = walk.out.regions.len()
+        sight.drag_button(mut walk, slider, objects[2], button.frame, place, clip)?
+        for own in first..walk.out.regions.len() { walk.out.regions[own].slide = .Some(Slide { vertical: !bar.horizontal, travel, thumb }) }
+    }
+}
+
+priv const CARET: str = "cursor"
+@overflow(wrap)
+fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(edit) = element.edit_box() else { return }
+    let .Some(text) = sight.shown_text(at, at) else {
+        walk.note_no_text(element)
+        return
+    }
+    if sight.control(at).caret is .Some(caret) {
+        let width = sight.edit_measure(mut walk, element, edit, text, caret)?
+        let from = edit_text_origin(edit, place.origin, place.parent)
+        let _ = sight.state_part(mut walk, at, at, Drawing { name: Called { name: CARET, own: sight.window.caret }, frame: -1, by_state: false, state: .Up, scale: 1.0, rotation: 0.0, at: [from[0] + width, from[1]], centre: .None, clip: place.clip })?
+    }
+    let to = plus(place.origin, edit.position())
+    if edit.flags() & 2 == 0 {
+        sight.edit_text_sprite(mut walk, at, edit, text, to, place.clip)?
+        return
+    }
+    let orientation: content.gui.native.Orientation = match edit.orientation() { 1 => .UpperRight, 2 => .LowerLeft, 3 => .LowerRight, 4 => .Center, 5 => .CenterUp, 6 => .CenterDown, _ => .UpperLeft }
+    let size = edit.size()
+    sight.text(mut walk, at, at, TextSpec {
+        text, position: to, size: [or_200(size[0]), or_200(size[1])], border: edit.border_size(), format: .Left, vertical_alignment: .Top, orientation, extent: place.parent, fixed_size: false, truncate: false, multiline: edit.is_multiline()
+        special: edit.flags() & 4 != 0, color_code: 0, technique: .None
+    }, place.clip)?
+}
+/// How wide the first letters of a text are.
+priv fn Sight.edit_measure<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, edit: content.gui.native.EditBox, text: str, count: u64) -> i32 fails { Refusal } {
+    let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
+    letters_of(text, mut walk.letters)
+    walk.letters.truncate(count)
+    sight.lay_out(mut walk, element.path, NOTHING, font, false, Limits { width: 0, height: std.i32.MAX, border: [0, 0], newlines: false, preserve_indent: false, ellipsis: false, multiline: false, special: edit.flags() & 4 != 0, icons_add_height: font.icons_add_height })?
+    if walk.laid.widths.len() > 0 { walk.laid.widths[0] } else { 0 }
+}
+@overflow(wrap)
+priv fn edit_text_origin(edit: content.gui.native.EditBox, origin: [i32; 2], parent: [i32; 2]) -> [i32; 2] {
+    let at = plus(origin, edit.position())
+    let (w, h, border) = (parent[0], parent[1], edit.border_size())
+    let anchor: [i32; 2] = match edit.orientation() { 1 => [w, 0], 2 => [0, h], 3 => [w, h], 4 => [w / 2, h / 2], 5 => [w / 2, 0], 6 => [w / 2, h], _ => [0, 0] }
+    [at[0] + anchor[0] + std.num.max(border[0], 0), at[1] + anchor[1] + std.num.max(border[1], 0)]
+}
+/// The text of an old edit box is made into a picture.
+priv fn Sight.edit_text_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, edit: content.gui.native.EditBox, text: str, to: [i32; 2], clip: Option<[i32; 4]>) fails { Refusal } {
+    let element = sight.element(at)
+    let called = Called { name: [], own: sight.window.unnamed }
+    let bake = BakeInfo { frames: 1, textured: false, texture: [0, 0], has_picture: true, sprite: SpriteId { at: NOTHING } }
+    let effect: Result<EffectId, str> = .Err("")
+    if sight.look_up(mut walk, element.path, called, false) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) {
+        if !info.is_text() {
+            sight.sprite_part(mut walk, at, at, called, -1, to, clip)?
+            return
+        }
+        bake = BakeInfo { frames: info.frames, textured: info.kind is .Text { textured: true }, texture: info.texture, has_picture: info.missing is .None, sprite: id }
+        effect = match info.effect { .Ok(known) => .Ok(known), .Err(why) => .Err(why.clone()) }
+    } else { effect = sight.sprite_effect() }
+    let texture = sight.box_texture(mut walk, element.path, edit.texture, false)?
+    let draw = BakedText { text, texture, size: edit.size(), border: edit.border_size(), format: 0, fixed: false, special: edit.flags() & 4 != 0, multiline: true }
+    let _ = sight.bake(mut walk, at, at, bake, effect, .Some(draw), -1, .Up, to, [0, 0], 0.0, clip)?
+}
+/// Before which letter of an edit box's text a point lies.
+pub fn edit_caret_at<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, text: str, origin: [i32; 2], parent: [i32; 2], point: [i32; 2]) -> u64 fails { Refusals } {
+    let sight: Sight<P> = Sight.bare(given, window, .None)
+    let element = window.element(spot)
+    let .Some(edit) = element.edit_box() else { fail Refusals.one(refusal(element.path, .Reader, "is not an edit box")) }
+    let found = try sight.caret_at(mut walk, element, edit, text, point[0] - edit_text_origin(edit, origin, parent)[0])
+    match found { .Ok(caret) => caret, .Err(refused) => fail Refusals.one(refused.clone()) }
+}
+priv fn Sight.caret_at<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, edit: content.gui.native.EditBox, text: str, x: i32) -> u64 fails { Refusal } {
+    let letters: Vec<u32> = []
+    letters_of(text, mut letters)
+    let caret = letters.len()
+    for count in 1..=letters.len() {
+        if x <= sight.edit_measure(mut walk, element, edit, text, count)? {
+            caret = count - 1
+            break
+        }
+    }
+    if caret < letters.len() {
+        let behind = sight.edit_measure(mut walk, element, edit, text, caret + 1)?
+        let before = sight.edit_measure(mut walk, element, edit, text, caret)?
+        if (behind - x).abs() < (before - x).abs() { caret += 1 }
+    }
+    std.num.min(caret, letters.len())
+}
+
+priv fn Sight.drop_down_viewport<P: Pictures>(sight: Sight<P>, path: str) -> [i32; 2] fails { Refusal } {
+    let .Some(viewport) = sight.viewport else { fail refusal(path, .NoParent, "builds its header in a position object sized to the GUI viewport, which the caller did not bind (Bindings::viewport)") }
+    viewport
+}
+@overflow(wrap)
+priv fn Sight.drop_down_screen<P: Pictures>(sight: Sight<P>, element: Element) -> [i32; 2] fails { Refusal } {
+    let viewport = sight.drop_down_viewport(element.path)?
+    let header = sight.element(element.parts[2])
+    let .Some(container) = header.container() else { fail refusal(element.path, .NoParent, "${header.path} is not a containerWindowType") }
+    let frame = container_frame(container, .Some(viewport), header.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+    let (w, h) = (viewport[0], viewport[1])
+    let x = (frame.at[0] + w / 2).to_f32() + -(w.to_f32()) * 0.5f32
+    let y = h.to_f32() * 0.5f32 - (frame.at[1] + h / 2).to_f32()
+    [content.parser.truncate_f32(x), content.parser.truncate_f32(-y)]
+}
+@overflow(wrap)
+fn Sight.drop_down<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(drop) = element.drop_down() else { return }
+    let viewport = sight.drop_down_viewport(element.path)?
+    let from = evaluate_position(drop.position, .Some(viewport), element.path, "") catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+    let (expand, header) = (element.parts[0], element.parts[2])
+    let .Some(container) = sight.element(header).container() else { return }
+    let frame = container_frame(container, .Some(viewport), sight.element(header).path) catch { NoParent { why } => fail refusal(sight.element(header).path, .NoParent, why) }
+    let to = plus(plus(place.origin, from), frame.at)
+    if sight.is_shown(header, header) { let _ = sight.container(mut walk, header, to, frame, place.clip)? }
+    if expand != NOTHING && sight.is_shown(expand, expand) && sight.element(expand).button() is .Some(button) { sight.button(mut walk, expand, expand, ButtonForm.of(button), Placement { origin: to, parent: frame.size, clip: place.clip })? }
+}

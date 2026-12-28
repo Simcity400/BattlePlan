@@ -1,0 +1,14 @@
+/// Why an adapter can be used or not.
+namespace bgpu_hal.dx12
+
+@derive(Copy) pub enum AdapterOutcome {
+    /// The device could not be made.
+    CreateDeviceError(bgpu_d3d12.HRESULT),
+    UnknownFeatureLevel(i32),
+    /// It has no unbounded arrays of samplers.
+    ResourceBindingTier2Requirement,
+    /// DXC was asked for, and the driver takes nothing that it writes.
+    ShaderModel6Requirement,
+    /// What the device has, whatever the compiler can make of it.
+    Success { feature_level: bgpu_d3d12.D3D_FEATURE_LEVEL, shader_model: bnaga.hlsl.ShaderModel },
+}

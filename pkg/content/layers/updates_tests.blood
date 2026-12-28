@@ -1,0 +1,132 @@
+/// A kept answer must match a fresh read, including when only graphics change.
+namespace content.layers
+
+priv fn listing(layers: Layers, how: str) -> Vec<str> fails { content.Failure } {
+    let folder = "gfx/loadingscreens/"
+    if how == "art" { return [display(path) for path in layers.art_below(folder)] }
+    let ending = if how == "all" { "" } else { ".dds" }
+    [display(path) for (path, _) in layers.effective_below(folder, ending)?]
+}
+priv fn check_listing(root: str, how: str, makes: bool) needs { content.Reading, std.r#test.Asserts } fails { content.Failure } {
+    let mount = keeping(root, "app", 1)?
+    defer { let _ = mount.close() }
+    let layers = mount.layers()
+    let expected = listing(layers, how)?
+    let made = false
+    let found = layers.kept(how, "1", { stack =>
+        made = true
+        try listing(stack, how)
+    })?
+    let errors = mount.keep_made()
+    if found != expected || made != makes || !errors.is_empty() {
+        std.r#test.fail_msg("$how got ${std.text.join(found, ", ")} instead of ${std.text.join(expected, ", ")}, made $made instead of $makes")
+    }
+}
+test "retained content includes added and dropped artwork and the case of its name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/gfx/loadingscreens"
+        let addon = "$root/steamapps/workshop/content/394360/111/gfx/loadingscreens"
+        put("$game/First.dds", "1")?
+        check_listing(root, "art", true)?
+        check_listing(root, "art", false)?
+        put("$addon/first.dds", "1")?
+        check_listing(root, "art", true)?
+        std.sys.Fs.remove("$addon/first.dds")?
+        check_listing(root, "art", true)?
+        std.sys.Fs.rename("$game/First.dds", "$game/first.dds")?
+        check_listing(root, "art", true)?
+    }
+}
+test "retained content includes uncovered files in an effective listing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-effective")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        check_listing(root, "effective", true)?
+        check_listing(root, "effective", false)?
+        put("$root/steamapps/workshop/content/394360/111/gfx/loadingscreens/new.dds", "2")?
+        check_listing(root, "effective", true)?
+    }
+}
+test "retained content tracks all extensions when no suffix was specified" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-all")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        check_listing(root, "all", true)?
+        check_listing(root, "all", false)?
+        put("$root/steamapps/workshop/content/394360/111/gfx/loadingscreens/new.tga", "2")?
+        check_listing(root, "all", true)?
+    }
+}
+test "retained content checks the file behind an alias before serving a warm piece" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-link")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/common/Game/common/ideas/a.txt"
+        let alias = "$root/alias"
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+        let _ = opened(root, "app", 1, "1")?
+        let mount = keeping(root, "app", 1)?
+        defer { let _ = mount.close() }
+        write_into(alias, "ideas = { a = 2 }")?
+        let found = try ideas_of(mount, "1")
+        assert found is .Err(_) || found is .Ok((text, made)) && made && text.contains("a = 2")
+    }
+}
+test "retained content notices a loading screen edited through an alias before its first read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-uncovered-link")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let file = "gfx/loadingscreens/1.dds"
+        let path = "$root/steamapps/workshop/content/394360/111/$file"
+        let alias = "$root/alias"
+        put(path, "one")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+        let mount = keeping(root, "app", 1)?
+        defer { let _ = mount.close() }
+        mount.reports_uncovered = true
+        mount.admit()?
+        write_into(alias, "two")?
+        assert mount.layers().read(file)? == b"two"
+        assert (try mount.admit()) is .Err(_)
+    }
+}
+test "retained content includes the change time of visual files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-visual-change")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/gfx/loadingscreens/1.dds"
+        put(path, "one")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" }
+        let selected = [content.layers.visual.Choice { id: "workshop/111", name: "Mine" }]
+        let stop = Stop.new()
+        let before = visual_revision(options, selected, [], stop)?
+        let stamp = stamp_of(path)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str("$root/alias"))?
+        if stamp_of(path)?.changed != stamp.changed { assert visual_revision(options, selected, [], stop)? != before }
+    }
+}
+test "retained content requires a program version" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-no-program")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let _ = opened(root, "", 1, "1")?
+        assert opened(root, "", 1, "1")?.1
+        assert !std.sys.Fs.exists("$root/cache/pieces")?
+    }
+}

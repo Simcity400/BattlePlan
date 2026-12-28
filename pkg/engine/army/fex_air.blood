@@ -1,0 +1,6 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct FexAir {}
+
+pub const FexAir.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a568 }

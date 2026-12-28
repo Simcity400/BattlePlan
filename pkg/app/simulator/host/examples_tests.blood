@@ -1,0 +1,41 @@
+/// The host as the program and the turn call it, and the lab as somebody opens it without the app. The turn's own half stands in app/turn/elsewhere.blood. Never run: it wants a game, a window or a recording.
+namespace app.simulator.host
+
+/// An answer that an example would look at.
+priv fn look_at(_answer: bool) {}
+
+/// A program around its turns.
+priv fn program() needs { std.sys.Fs, wgpu.Gpu } {
+    let host = Host.new()
+    provide { Through(host) } { around_turns() }
+    host.close()
+}
+priv fn around_turns() needs { Simulating } {
+    look_at(Simulating.art() is .None)
+    Simulating.end()
+}
+
+/// The window in a picture of the simulator's page. The scene stands for `theatre.ask`, `asks` for `pictures.asks`.
+priv fn window_of(own: app.turn.App, asks: Vec<map.windows.simulated.PictureAsk>) -> Vec<Step> needs { Simulating, app.turn.Drawing } {
+    let wanted: Option<map.windows.simulated.Scene> = if play(own.state, Simulating.art()) is .Some(now) { .Some(map.windows.simulated.Scene { title: now.name.to_owned(), hour: now.hour ?? 0, report: now.report, art: now.art }) } else { .None }
+    let steps: Vec<Step> = []
+    if wanted is .Some(scene) { steps = Simulating.stage(own.state.simulator(), scene, asks) }
+    if Simulating.staged() is .Some(staged) { look_at(staged.made.is_ok() && staged.read.is_empty() && staged.setup.name == staged.scene.title) }
+    look_at(waits(own.state.simulator()).is_empty())
+    steps
+}
+
+/// A lab without the app, as a command opens it: of a recording, with a battle out of it.
+priv fn alone(mut held: app.turn.Held, places: content.layers.ResolveOptions) -> str needs { app.turn.Outside } {
+    let stop = content.layers.Stop.new()
+    let .Some(from) = FromRecording.of(held.campaign) else { return "" }
+    let mounts = Mounts.of_recording(held.campaign.recording, from.records, places, stop)
+    let opened = try Bench.of(mounts, stop)
+    let centres = centres_of(mounts, stop)
+    look_at(mounts.is_sound())
+    mounts.close()
+    let bench = match move opened { .Ok(own) => own, .Err(failure) => return failure.why }
+    let keys = battles_of(mut held, 0) catch { Unanswered { why } => return why.clone() }
+    let fought = battle_of(mut held, 0, keys[0].first_hour, keys[0], bench.lab.own, centres) catch { Unanswered { why } => return why.clone() }
+    fought.name
+}

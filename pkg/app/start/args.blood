@@ -1,0 +1,161 @@
+/// What stands behind `battleplan` on the command line.
+namespace app.start
+
+pub const USAGE: str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]
+                  [--branch N] [--hour H] [--camera X,Z,HEIGHT]
+                  [--dev-styles DESIGN_DIR] [--dev-theme THEME_FILE] [--dev-session FILE]
+                  [--headless --script FILE [--shot PNG] [--snapshot JSON]]
+battleplan data ...
+battleplan render ... | battleplan export ... (--help after either lists its options)
+
+--branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
+--dev-styles restyles the running app whenever design/tokens.json or design/family-styles.json in that folder changes, and --dev-theme whenever that theme file changes; neither is saved.
+--dev-session keeps where this run is (recording, page, scroll, playhead, playing, open widget menu) in that file and, without a recording given, opens there.
+--data names the folder that holds this run's settings, pages and caches; without it BattlePlan uses the user's own folder.
+A recording given while BattlePlan already runs on the same data folder opens in that window."
+
+priv const NO_FRACTION: str = "playback rests on whole game hours, so a phase past the hour cannot be opened"
+priv const NO_FREE_CAMERA: str = "--free-camera is not available: the map opens at a map camera given by --camera X,Z,HEIGHT"
+
+/// The options of the window and of a run without one. Paths as they were given; `resolved` makes a full one.
+@derive(Eq)
+pub struct Args {
+    pub data: Option<str> = .None
+    pub recording: Option<str> = .None
+    pub library: Option<str> = .None
+    pub game: Option<str> = .None
+    pub user: Option<str> = .None
+    pub size: Option<agent.sessions.Size> = .None
+    pub scale: Option<f32> = .None
+    pub scheme: Option<settings.choices.Scheme> = .None
+    pub is_headless: bool = false
+    pub script: Option<str> = .None
+    pub shot: Option<str> = .None
+    pub snapshot: Option<str> = .None
+    pub branch: Option<u64> = .None
+    pub hour: Option<i32> = .None
+    pub camera: Option<settings.map.Place> = .None
+    pub dev_styles: Option<str> = .None
+    pub dev_theme: Option<str> = .None
+    pub dev_session: Option<str> = .None
+}
+pub enum Asked { Run(Box<Args>), Help }
+
+/// The exit code of a wrong command line.
+priv const WRONG: u8 = 2
+priv fn wrong(why: str) -> app.base.NotBegun { app.base.NotBegun { why: why.clone(), exit: WRONG } }
+/// With what there is to choose from behind it.
+priv fn wrong_usage(why: str) -> app.base.NotBegun { wrong("$why\n$USAGE") }
+
+/// Reads them. What is no option, lacks its value or has one that doesn't fit is refused in the Rust app's words, with `USAGE` behind it where it helps, and exit code 2. Memory only.
+///
+///     match Asked.read(["--data", "C:\\run", "a.battleplan"])? { .Run(args) => .., .Help => .. }
+pub fn Asked.read(words: [str]) -> Asked fails { app.base.NotBegun } {
+    let out = Args {}
+    let at: u64 = 0
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        if !word.starts_with("-") {
+            if out.recording.is_some() { fail wrong_usage("only one recording can be given, and $word is another") }
+            out.recording = .Some(word)
+            continue
+        }
+        match word {
+            "--headless" => {
+                out.is_headless = true
+                continue
+            }
+            "--help" | "-h" => { return .Help }
+            "--hour-fraction" => fail wrong("--hour-fraction is not available: $NO_FRACTION")
+            "--free-camera" => fail wrong(NO_FREE_CAMERA)
+            _ => if !takes_value(word) { fail wrong_usage("unknown argument $word") }
+        }
+        if at == words.len() { fail wrong_usage("$word needs a value") }
+        let value = words[at].clone()
+        at += 1
+        out.set(word, value)?
+    }
+    if out.recording is .None && (out.branch is .Some(_) || out.hour is .Some(_) || out.camera is .Some(_)) { fail wrong_usage("--branch, --hour and --camera need a recording") }
+    if out.is_headless && out.script is .None { fail wrong_usage("--headless needs --script") }
+    for path in [out.data.clone(), out.library.clone(), out.game.clone(), out.user.clone()] { if path is .Some(own) && !game.text.is_absolute_path(own) { fail wrong("$own is not a full path") } }
+    .Run(Box.new(out))
+}
+priv const WITH_VALUE: [str; 18] = [
+    "--data", "--recording", "--library", "--game", "--game-dir", "--user", "--user-dir", "--script", "--shot", "--snapshot", "--dev-styles", "--dev-theme", "--dev-session", "--size", "--scale",
+    "--branch", "--hour", "--camera",
+]
+priv fn takes_value(word: str) -> bool { WITH_VALUE.any({ one => one == word }) }
+priv fn Args.set(mut args: Args, word: str, value: str) fails { app.base.NotBegun } {
+    match word {
+        "--data" => args.data = .Some(value.clone())
+        "--recording" => args.recording = .Some(value.clone())
+        "--library" => args.library = .Some(value.clone())
+        "--game" | "--game-dir" => args.game = .Some(value.clone())
+        "--user" | "--user-dir" => args.user = .Some(value.clone())
+        "--script" => args.script = .Some(value.clone())
+        "--shot" => args.shot = .Some(value.clone())
+        "--snapshot" => args.snapshot = .Some(value.clone())
+        "--dev-styles" => args.dev_styles = .Some(value.clone())
+        "--dev-theme" => args.dev_theme = .Some(value.clone())
+        "--dev-session" => args.dev_session = .Some(value.clone())
+        "--size" => args.size = .Some(size_of(value)?)
+        "--scale" => args.scale = .Some(std.num.parse_f32(value) catch { _ => fail wrong("--scale takes a number") })
+        "--branch" => args.branch = .Some(std.num.parse_u64(value) catch { _ => fail wrong("--branch takes a history number") })
+        "--hour" => {
+            if value.contains(".") { fail wrong("--hour takes a whole game hour: $NO_FRACTION") }
+            args.hour = .Some(std.num.parse_i32(value) catch { _ => fail wrong("--hour takes a whole game hour") })
+        }
+        _ => args.camera = .Some(camera_of(value)?)
+    }
+}
+priv fn size_of(text: str) -> agent.sessions.Size fails { app.base.NotBegun } {
+    let at = text.find("x") catch { std.NotFound {} => fail wrong("--size takes WxH") }
+    let width = std.num.parse_u32("${text[..at]}") catch { _ => fail wrong("--size takes a whole width") }
+    let height = std.num.parse_u32("${text[at + 1..]}") catch { _ => fail wrong("--size takes a whole height") }
+    agent.sessions.Size { width, height }
+}
+priv fn camera_of(text: str) -> settings.map.Place fails { app.base.NotBegun } {
+    let numbers: Vec<f32> = []
+    for part in text.split(",") { numbers.push(std.num.parse_f32(game.text.trim(part)) catch { _ => fail wrong("--camera takes X,Z,HEIGHT") }) }
+    if numbers.len() != 3 || !numbers.all({ one => one.is_finite() }) || !(numbers[2] > 0.0f32) { fail wrong("--camera takes three numbers X,Z,HEIGHT with a height above zero") }
+    settings.map.Place { x: numbers[0], z: numbers[1], height: numbers[2] }
+}
+
+/// The folders of a run: those of the user, or three below `--data`.
+pub fn Args.folders(args: Args) -> sys.process.Folders needs { std.sys.Env } { if args.data is .Some(data) { sys.process.Folders.under(data, data) } else { sys.process.Folders.from_env() } }
+/// Whether `--data` lies apart from the user's own folders, neither in them nor around them, for `app.base.Places.of`: only then a script may make something fail.
+pub fn Args.has_own_data(args: Args) -> bool needs { std.sys.Env, std.sys.Fs, sys.files.Native } {
+    let .Some(data) = args.data else { return false }
+    let (chosen, usual) = (sys.process.Folders.under(data, data), sys.process.Folders.from_env())
+    let mine: Vec<str> = [data.clone()]
+    let theirs: Vec<str> = []
+    for folder in [sys.process.Folder.Config, sys.process.Folder.Data, sys.process.Folder.Cache] {
+        if (try chosen.get(folder)) is .Ok(path) { mine.push(path.clone()) }
+        if (try usual.get(folder)) is .Ok(path) { theirs.push(path.clone()) }
+    }
+    for own in mine { for other in theirs { if dash.files.overlaps(own, other) { return false } } }
+    true
+}
+/// What was given for this session only, for `settings.app.Start.session` and `app.base.Places.of`.
+pub fn Args.session(args: Args) -> settings.choices.Folders { settings.choices.Folders { game: path_of(args.game), user: path_of(args.user), recordings: path_of(args.library) } }
+priv fn path_of(text: Option<str>) -> Option<settings.paths.Path> { if text is .Some(own) { .Some(settings.paths.Path.of(own)) } else { .None } }
+/// The recording with its history, hour and camera, for `settings.app.Start.launch` and for `app.agent.instance.hand_over`. Nothing without a recording.
+pub fn Args.launch(args: Args) -> Option<settings.app.Launch> needs { std.sys.Fs } fails { app.base.NotBegun } {
+    let .Some(recording) = args.recording else { return .None }
+    let launch = settings.app.Launch.of(settings.paths.Path.of(resolved(recording)?))
+    launch.branch = args.branch
+    launch.hour = args.hour
+    launch.camera = args.camera
+    .Some(launch)
+}
+/// The full path of something that was given relative to where the program was started.
+pub fn resolved(path: str) -> str needs { std.sys.Fs } fails { app.base.NotBegun } {
+    if game.text.is_absolute_path(path) { return path.clone() }
+    let here = std.sys.Fs.resolve(".") catch { refused => fail app.base.NotBegun { why: "Couldn\u{2019}t find where $path is from this folder: $refused" } }
+    let whole = game.text.join_path(without_mark(here), path)
+    // Windows takes `..` out by the letters, Linux follows the links before it.
+    if std.os.target() is .Windows { std.path.normalize_in(std.path.host_flavor(), whole) } else { whole }
+}
+/// Without Windows' mark for long paths, which `resolve` puts in front.
+priv fn without_mark(path: str) -> str { if path.starts_with("\\\\?\\UNC\\") { "\\\\${path[8..]}" } else if path.starts_with("\\\\?\\") { "${path[4..]}" } else { path.clone() } }

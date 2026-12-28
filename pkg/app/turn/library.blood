@@ -1,0 +1,437 @@
+/// The recordings of a folder, and what the user changes about one of them: the jobs behind `AppEffect.Library` and `AppEffect.Edits`.
+///
+/// The Rust app keeps the name of each campaign in `library-index.json`. Ours doesn't, for nothing worked out from a recording lies in another file: a head is some reads at the end of its
+/// file, many at the same time, and the names of the files are shown before the first of them is opened (`LibraryAnswer.Named`).
+namespace app.turn
+
+/// Why a folder can't be listed.
+pub struct NotListed { pub why: str }
+priv fn not_listed(refused: std.sys.IoError) -> NotListed { NotListed { why: "${settings.library.UNREAD} $refused" } }
+
+/// A recording by its file, before or after its head was read.
+priv struct FoundFile { entry: settings.library.Entry, stamp: Option<settings.library.Stamp>, is_read: bool }
+priv fn entry_of(path: str, unread: Option<str>) -> settings.library.Entry {
+    let own = settings.paths.Path.of(path)
+    let name: str = if own.stem() is .Some(stem) { stem.to_owned() } else if own.name() is .Some(whole) { whole.to_owned() } else { "" }
+    settings.library.Entry { id: settings.campaigns.RecordingId { text: "" }, path: own, name, unread: unread.clone() }
+}
+/// A folder that can't be listed, or something in it that can't be looked at.
+priv fn unlisted(path: str, refused: std.sys.IoError) -> FoundFile { FoundFile { entry: entry_of(path, .Some("$refused")), stamp: .None, is_read: true } }
+priv fn FoundFile.is_told(mut named: FoundFile, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>) {
+    named.is_read = true
+    match id {
+        .Ok(own) => named.entry.id = own.clone()
+        // One of a newer BattlePlan stays in the list: whoever opens it is offered the update.
+        .Err(why) => if !(why.refused_as() is .NewerFormat) { named.entry.unread = .Some(why.text()) }
+    }
+}
+priv fn entries_of(found: [FoundFile]) -> Vec<settings.library.Entry> { [named.entry.clone() for named in found] }
+
+/// What the system says of a name without opening the file.
+priv struct Looked { is_left_out: bool, is_folder: bool, stamp: Option<settings.library.Stamp> }
+priv const NOTHING_FOUND: u64 = 0xffff_ffff_ffff_ffff
+/// Between 1601, from where Windows counts, and 1970, in its steps of 100 nanoseconds.
+priv const SINCE_1601: u64 = 116_444_736_000_000_000
+/// Hidden, or a link: one whose mark says that it stands for something else. A file that a cloud drive keeps elsewhere has a mark too and is none.
+fn is_left_out(attributes: u32, link: u32) -> bool { attributes & 0x2 != 0 || (attributes & 0x400 != 0 && link & 0x2000_0000 != 0) }
+fn since_1970(written: u64) -> Option<u64> { if written < SINCE_1601 { .None } else { (try (written - SINCE_1601).checked_mul(100)).ok() } }
+priv fn seen_by_system(path: str) -> Looked needs { std.sys.Fs, sys.files.Native } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        // `WIN32_FIND_DATAW`: attributes at 0, last written at 20, size at 28 with its upper half first, the kind of link at 36.
+        let found: [u8; 592] = [0; 592]
+        let handle = sys.files.Native.find(whole_name(path), mut found)
+        if handle != NOTHING_FOUND {
+            let _ = sys.files.Native.end_find(handle)
+            let (attributes, link) = (std.bytes.load_u32_le(found, 0), std.bytes.load_u32_le(found, 36))
+            let size = (std.bytes.load_u32_le(found, 28).to_u64() << 32) | std.bytes.load_u32_le(found, 32).to_u64()
+            let stamp: Option<settings.library.Stamp> = if since_1970(std.bytes.load_u64_le(found, 20)) is .Some(written) { .Some(settings.library.Stamp { size, written }) } else { .None }
+            return Looked { is_left_out: is_left_out(attributes, link), is_folder: attributes & 0x10 != 0, stamp }
+        }
+    }
+    let stat = std.sys.Fs.stat(path)?
+    let stamp: Option<settings.library.Stamp> = if stat.modified.ns < 0 { .None } else { .Some(settings.library.Stamp { size: stat.len, written: stat.modified.ns.to_u64() }) }
+    Looked { is_left_out: stat.kind is .Symlink, is_folder: stat.kind is .Dir, stamp }
+}
+/// As Windows' own functions take a path, with the mark for long ones where it is one.
+priv fn whole_name(path: str) -> Vec<u16> {
+    if path.len() <= 240 || path.starts_with("\\\\?\\") { return window.win32.wide(path) }
+    window.win32.wide(if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..]}" } else { "\\\\?\\$path" })
+}
+
+/// Puts one name where it belongs: a folder is walked through later, a recording is found, everything else counts for nothing.
+priv fn take(path: str, looked: Looked, mut folders: Vec<str>, mut found: Vec<FoundFile>) {
+    if looked.is_left_out { return }
+    if looked.is_folder { folders.push(path.clone()) } else if record.settings.is_recording(path) { found.push(FoundFile { entry: entry_of(path, .None), stamp: looked.stamp, is_read: false }) }
+}
+priv fn take_all(folder: str, entries: [std.sys.DirEntry], mut folders: Vec<str>, mut found: Vec<FoundFile>) needs { std.sys.Fs, sys.files.Native } {
+    for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        let path = game.text.join_path(folder, entry.name)
+        // Most of what lies there is neither, and then nobody asks the system about it.
+        if entry.kind is .File && !record.settings.is_recording(path) { continue }
+        match (try seen_by_system(path)) { .Ok(looked) => take(path, looked, mut folders, mut found), .Err(refused) => found.push(unlisted(path, refused)) }
+    }
+}
+priv fn walk(move folders: Vec<str>, mut found: Vec<FoundFile>, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native } {
+    while (try folders.pop()) is .Ok(folder) {
+        if stop.is_asked() { return }
+        match (try std.sys.Fs.list(folder)) { .Ok(entries) => take_all(folder, entries, mut folders, mut found), .Err(refused) => found.push(unlisted(folder, refused)) }
+    }
+}
+/// Every recording in the folder and below it. No file is opened. Fails when the folder itself can't be listed.
+priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } fails { std.sys.IoError } {
+    let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])
+    let entries = std.sys.Fs.list(folder)?
+    take_all(folder, entries, mut folders, mut found)
+    walk(move folders, mut found, stop)
+    found
+}
+
+/// One reader's word: the head of the file at this place, or that he has no more.
+priv enum Head { Read { at: u64, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted> }, Over }
+priv fn read_heads(asked: [(u64, str)], next: std.sync.Atomic<u64>, heads: std.sync.Channel<Head>, stop: record.write.Stop) needs { record.file.Reading } {
+    while !stop.is_asked() {
+        let one = next.fetch_add(1, std.sync.Ordering.AcqRel)
+        if one >= asked.len() { break }
+        if heads.send(.Read { at: asked[one].0, id: try campaign.open.campaign_of(asked[one].1) }).is_err() { return }
+    }
+    let _ = heads.send(.Over)
+}
+/// Takes what the readers say until all is said, or nothing came for as long as somebody waits for a folder. True: all is said.
+priv fn hear(heads: std.sync.Channel<Head>, mut readers: u64, mut found: Vec<FoundFile>) -> bool {
+    while readers > 0 {
+        match heads.recv_timeout(app.base.PATIENCE) {
+            .Ok(.Read { at, id }) => found[at].is_told(id)
+            .Ok(.Over) => readers -= 1
+            .Err(_) => return false
+        }
+    }
+    true
+}
+/// Reads the heads and answers the job. A file that takes too long holds nobody up: the job is answered without it, and it is told when it is there.
+priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Vec<FoundFile>, stop: record.write.Stop, inbox: Inbox) needs { Outside } {
+    let folder = match job { .List(list) => list.folder.clone(), .Look(look) => look.folder.clone() }
+    let elsewhere: std.BTreeSet<settings.paths.Path> = match job { .List(list) => list.elsewhere.clone(), .Look(_) => std.BTreeSet.new() }
+    let asked: Vec<(u64, str)> = []
+    for at in 0..found.len() {
+        if found[at].is_read || elsewhere.contains(found[at].entry.path) { continue }
+        asked.push((at, found[at].entry.path.text.clone()))
+    }
+    let (next, heads) = (std.sync.Atomic.new(0u64), std.sync.Channel.unbounded<Head>())
+    scope {
+        let readers = std.num.min(std.tasks.Tasks.width(), asked.len())
+        let reading = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..readers { reading.push_linear(fork { read_heads(asked, next, heads, stop) }) }
+        let is_whole = hear(heads, mut readers, mut found)
+        let late: Vec<settings.paths.Path> = [named.entry.path.clone() for named in found if !named.is_read]
+        inbox.put(.Library(answer(move job, found, move late)))
+        while !is_whole && readers > 0 {
+            match (try heads.recv()) {
+                .Ok(.Read { at, id }) => {
+                    found[at].is_told(id)
+                    inbox.put(.Library(.Read { folder: folder.clone(), read: [settings.library.LateRead { entry: found[at].entry.clone(), stamp: found[at].stamp }] }))
+                }
+                .Ok(.Over) => readers -= 1
+                .Err(_) => break
+            }
+        }
+        for reader in move reading { std.tasks.Task.join_ok(move reader) }
+    }
+    heads.release()
+}
+priv fn answer(move job: settings.library.LibraryEffect, found: [FoundFile], move late: Vec<settings.paths.Path>) -> settings.library.LibraryAnswer needs { std.sys.Fs, sys.files.Native } {
+    match move job {
+        .List(list) => list.listed(entries_of(found), move late)
+        .Look(look) => looked(move look, found, move late)
+    }
+}
+
+/// Does what the library asks for: lists its folder whole, or looks at what the system has named. `default`: where recordings go when nobody chose; it is made only when something is
+/// recorded, so it is empty while it isn't there. Beside the frames.
+fn read_library(move job: settings.library.LibraryEffect, default: str, stop: record.write.Stop, inbox: Inbox) needs { Outside, DriveWork } {
+    let found: Option<Vec<FoundFile>> = match job {
+        .List(list) => list_first(list, default, stop, inbox)
+        .Look(look) => .Some(named_by(look, stop))
+    }
+    if move found is .Some(own) { read_and_answer(move job, move own, stop, inbox) }
+}
+/// Behind the notice about a folder whose recordings are to be listed.
+priv const LISTED_LATER: str = "Its recordings are listed as soon as it does."
+/// The first listing also touches every directory below the chosen one. A child share can stall even after the root answered.
+priv struct Scan { folder: str, back: std.sync.Sink<Result<Vec<FoundFile>, std.sys.IoError>> }
+@c_fn("app_list_folder")
+fn list_folder(key: u64) -> u32 {
+    let Scan { folder, back } = std.hot.box_into_inner<Scan>(key)
+    provide { std.sys.SystemFs, sys.files.Native } {
+        let own = record.write.Stop.new()
+        let _ = back.send(try walked(folder, own))
+    }
+    back.release()
+    0
+}
+priv fn list_first(list: settings.library.ListFolder, default: str, stop: record.write.Stop, inbox: Inbox) -> Option<Vec<FoundFile>> needs { DriveWork, sys.threads.Native } {
+    if stop.is_asked() { return .None }
+    let answers = std.sync.Channel.unbounded<Result<Vec<FoundFile>, std.sys.IoError>>()
+    defer std.sync.Channel.release(move answers)
+    let job = Scan { folder: list.folder.text.clone(), back: answers.sink() }
+    let entry = DriveWork.lists()
+    if move sys.threads.alone(entry, move job) is .Some(left) {
+        let Scan { back, .. } = move left
+        back.release()
+        return list_failed(list, "The system could not start a thread to list the recordings.", inbox)
+    }
+    // The first list is what the user waits for; a later one shows the earlier until then.
+    let about = app.base.silent_about(list.folder.text)
+    let is_told = std.sync.Atomic.new(false)
+    let came = answer_of<Result<Vec<FoundFile>, std.sys.IoError>>(answers, stop, app.base.PATIENCE, { =>
+        if list.names_first {
+            is_told.store(true, std.sync.Ordering.Release)
+            inbox.put(.Failed { about: about.clone(), why: "${app.base.unanswered(list.folder.text)} $LISTED_LATER" })
+        }
+    })
+    if is_told.load(std.sync.Ordering.Acquire) { inbox.put(.Events([.Notice(.End(about))])) }
+    let found = match move came {
+        .Some(.Ok(files)) => files
+        .Some(.Err(refused)) => {
+            if refused.kind is .NotFound && record.settings.same_path(list.folder.text, default) {
+                inbox.put(.Library(list.listed([], [])))
+                return .None
+            }
+            return list_failed(list, not_listed(refused).why, inbox)
+        }
+        .None => return .None
+    }
+    if list.names_first && found.any({ named => !named.is_read }) { inbox.put(.Library(.Named { token: list.token, shelf: settings.library.Shelf.of(entries_of(found), list.folder) })) }
+    .Some(found)
+}
+priv fn list_failed(list: settings.library.ListFolder, why: str, inbox: Inbox) -> Option<Vec<FoundFile>> {
+    inbox.put(.Events([.Library(.NotListed(settings.campaigns.Failed { token: list.token, why: why.clone() }))]))
+    .None
+}
+/// All recordings of a folder with their campaigns, for a command: it waits for every file. In the order of the list, with those that can't be read.
+pub fn recordings_in(folder: str) -> Vec<settings.library.Entry> needs { Listing } fails { NotListed } {
+    let stop = record.write.Stop.new()
+    let found = walked(folder, stop) catch { refused => fail not_listed(refused) }
+    let paths: Vec<str> = [named.entry.path.text.clone() for named in found if !named.is_read]
+    let heads = std.tasks.par_map_dynamic(paths, 1) { path => try campaign.open.campaign_of(path) }
+    let one: u64 = 0
+    for at in 0..found.len() {
+        if found[at].is_read { continue }
+        found[at].is_told(heads[one])
+        one += 1
+    }
+    let keyed: Vec<(str, settings.library.Entry)> = [(game.text.lower(named.entry.path.text), named.entry.clone()) for named in found]
+    keyed.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    [item.1.clone() for item in keyed]
+}
+
+// A look at what was named.
+
+/// The path as the disk spells it, with what the system says of it; nothing when it isn't there any more, or something on the way to it is left out.
+priv fn present(folder: str, root: Option<str>, path: str) -> Option<(str, Looked)> needs { std.sys.Fs, sys.files.Native } {
+    let steps: Vec<str> = []
+    let at = path.clone()
+    while at != folder {
+        steps.push(at.clone())
+        let above = game.text.parent_path(at)?
+        if above.len() >= at.len() { return .None }
+        at = above
+    }
+    let last: Option<Looked> = .None
+    while (try steps.pop()) is .Ok(step) {
+        if game.text.path_name(step).starts_with(".") { return .None }
+        let .Ok(looked) = try seen_by_system(step) else { return .None }
+        if looked.is_left_out { return .None }
+        last = .Some(looked)
+    }
+    let spelled = path.clone()
+    if root is .Some(top) {
+        let .Ok(own) = try sys.files.canonical(path) else { return .None }
+        // Behind a link somewhere above the folder both begin with the same.
+        if !own.starts_with(top) { return .None }
+        spelled = "$folder${own[top.len()..]}"
+    }
+    .Some((spelled, last?))
+}
+/// Whether the path or a folder above it was named.
+priv fn is_touched(moved: std.BTreeMap<settings.paths.Path, Option<settings.library.LateRead>>, path: str) -> bool {
+    let at = path.clone()
+    loop {
+        if moved.contains(settings.paths.Path.of(at)) { return true }
+        let .Some(above) = game.text.parent_path(at) else { return false }
+        if above.len() >= at.len() { return false }
+        at = above
+    }
+}
+priv fn named_by(look: settings.library.LookAt, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } {
+    let folder = look.folder.text.clone()
+    let root: Option<str> = (try sys.files.canonical(folder)).ok()
+    let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])
+    let met: std.BTreeSet<str> = std.BTreeSet.new()
+    let paths: Vec<settings.paths.Path> = []
+    look.moved.for_each { path, _late => paths.push(path.clone()) }
+    for path in paths {
+        // What lies in a folder that was named comes with it.
+        if game.text.parent_path(path.text) is .Some(above) && is_touched(look.moved, above) { continue }
+        let .Some((spelled, looked)) = present(folder, root, path.text) else { continue }
+        if met.contains(spelled) { continue }
+        let _ = met.insert(spelled.clone())
+        let late: Option<settings.library.LateRead> = look.moved.get_cloned(path) ?? .None
+        if late is .Some(read) && read.entry.path.text == spelled && read.stamp is .Some(_) && read.stamp == looked.stamp {
+            found.push(FoundFile { entry: read.entry.clone(), stamp: read.stamp, is_read: true })
+        } else { take(spelled, looked, mut folders, mut found) }
+    }
+    walk(move folders, mut found, stop)
+    found
+}
+/// The list with what was found in the place of what was named.
+priv fn looked(move look: settings.library.LookAt, found: [FoundFile], move late: Vec<settings.paths.Path>) -> settings.library.LibraryAnswer needs { std.sys.Fs, sys.files.Native } {
+    let folder = look.folder.text.clone()
+    let root: Option<str> = (try sys.files.canonical(folder)).ok()
+    let (paths, sounds): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    for named in found {
+        let _ = paths.insert(named.entry.path.text.clone())
+        let _ = sounds.insert(game.text.lower(named.entry.path.text))
+    }
+    let kept: Vec<settings.library.Entry> = []
+    let gone: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for at in 0..look.listed.len() {
+        let path = look.listed[at].path.text.clone()
+        let is_found = paths.contains(path)
+        // Under another spelling, where the system takes large and small letters for the same.
+        if !is_found && sounds.contains(game.text.lower(path)) { is_found = if present(folder, root, path) is .Some((spelled, _)) { spelled != path } else { true } }
+        if is_found || is_touched(look.moved, path) { gone.insert(path, at) } else { kept.push(look.listed[at].clone()) }
+    }
+    let is_same = gone.len() == found.len() && found.all({ named => if gone.get_cloned(named.entry.path.text) is .Some(at) { look.listed[at] == named.entry } else { false } })
+    if is_same { return (move look).found_nothing(move late) }
+    for named in found { kept.push(named.entry.clone()) }
+    look.found(move kept, move late)
+}
+
+// Names and flags.
+
+pub const NAME_REFUSED: str = "Choose a name with a letter or number Windows allows in file names."
+pub const NOT_A_RECORDING: str = "Choose a BattlePlan recording to rename."
+pub const RECORDER_SAVING: str = "BattlePlan Recorder is saving into this folder. Try again in a moment."
+pub const IN_USE: str = "This campaign is being recorded, or another program is using its file. You can rename it afterwards."
+pub const MOVED: str = "This recording has just been given another name. The list shows it, so rename it there."
+pub const OTHER_CAMPAIGN: str = "This file now holds another campaign, so it wasn\u{2019}t renamed."
+pub const NOT_A_CAMPAIGN: str = "This recording names no campaign, so its flag can\u{2019}t be kept."
+/// How long somebody else may be naming recordings in the folder, in nanoseconds.
+priv const NAMES_WITHIN: u64 = 2_000_000_000
+
+/// The campaign as the recorder writes it, out of the pairs of digits that the app has for it.
+fn campaign_named(recording: settings.campaigns.RecordingId) -> Option<str> {
+    let digits = recording.text
+    if digits.is_empty() || digits.len() % 2 != 0 { return .None }
+    let bytes: Vec<u8> = []
+    for at in 0..digits.len() / 2 { bytes.push(digit_at(digits, 2 * at)? * 16 + digit_at(digits, 2 * at + 1)?) }
+    (try std.text.from_utf8(bytes)).ok()
+}
+priv fn digit_at(digits: str, at: u64) -> Option<u8> {
+    let byte = digits.byte(at)
+    if byte >= '0' && byte <= '9' { .Some(byte - '0') } else if byte >= 'a' && byte <= 'f' { .Some(byte - 'a' + 10) } else if byte >= 'A' && byte <= 'F' { .Some(byte - 'A' + 10) } else { .None }
+}
+fn recording_named(campaign: str) -> settings.campaigns.RecordingId {
+    let text = ""
+    for byte in std.bytes.of_str(campaign) { content.push_hex_byte(mut text, byte) }
+    settings.campaigns.RecordingId { text }
+}
+
+/// What the recorder's settings are changed with.
+bundle Naming = { record.file.Reading, sys.places.Native, sys.files.Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+/// Why an edit wasn't made.
+priv struct NotEdited { why: str }
+priv fn not_edited(why: str) -> NotEdited { NotEdited { why: why.clone() } }
+/// Does one edit. `unchecked`: the folder of the recordings when it lies on another computer, and nobody has looked yet whether the app's own data lies in it.
+fn edit(job: settings.library.Job, places: app.base.Places, unchecked: Option<str>, exit: record.settings.Exit) -> settings.library.JobResult needs { Naming } {
+    if unchecked is .Some(folder) && job is .Rename(_) && app.base.holds_own_data(places.roots, folder) is .Some(why) { return .Err(why) }
+    let done = match job {
+        .Rename(own) => try rename(own, places.recorder, exit)
+        .Flag(own) => try set_flag(own, places.recorder, exit)
+    }
+    match done { .Ok(finished) => .Ok(finished.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// The flags of all campaigns, for the start.
+fn flags(recorder: str) -> std.BTreeMap<settings.campaigns.RecordingId, str> needs { std.sys.Fs, sys.files.Native } fails { NotListed } {
+    let read = record.settings.RecorderSettings.load(recorder) catch { refused => fail NotListed { why: "The recorder\u{2019}s settings couldn\u{2019}t be read: ${refused.why}" } }
+    held_flags(read)
+}
+priv fn held_flags(read: record.settings.RecorderSettings) -> std.BTreeMap<settings.campaigns.RecordingId, str> {
+    let out: std.BTreeMap<settings.campaigns.RecordingId, str> = std.BTreeMap.new()
+    read.campaigns.map.for_each { campaign, choice => if choice.flag is .Some(flag) { out.insert(recording_named(campaign), flag.clone()) } }
+    out
+}
+priv fn set_flag(job: settings.library.Flag, recorder: str, exit: record.settings.Exit) -> settings.library.Finished needs { Naming } fails { NotEdited } {
+    let .Some(own) = campaign_named(job.recording) else { fail not_edited(NOT_A_CAMPAIGN) }
+    let flag: Option<str> = .None
+    if job.tag is .Some(tag) {
+        let trimmed = game.text.trim(tag).to_owned()
+        if !trimmed.is_empty() && !trimmed.contains("\0") { flag = .Some(trimmed) }
+    }
+    let applied = record.settings.update_settings(exit, recorder, { mut read =>
+        let choice = read.campaigns.map.remove(own) ?? record.settings.CampaignChoice.nothing()
+        choice.flag = flag.clone()
+        read.campaigns.map.insert(own.clone(), choice)
+    }) catch { refused => fail not_edited("The campaign flag couldn\u{2019}t be saved: ${refused.why}") }
+    let warning: Option<str> = if applied.warning is .Some(why) { .Some("The flag was changed, but Windows didn\u{2019}t confirm it was saved: $why") } else { .None }
+    settings.library.Finished { warning, flags: .Some(held_flags(applied.value)), renamed: .None }
+}
+
+priv fn why_not_renamed(refused: record.settings.Failed) -> NotEdited {
+    let is_in_use = refused.kind is .System(code) && code == (if std.os.target() is .Windows { 32u32 } else { 16u32 })
+    if is_in_use { not_edited(IN_USE) } else { not_edited("The recording couldn\u{2019}t be renamed: ${refused.why}") }
+}
+priv fn why_not_held(refused: sys.places.Refused) -> NotEdited needs { sys.files.Native } { why_not_renamed(record.settings.Failed { kind: .System(refused.code), why: sys.files.system_words(refused.code) }) }
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind is .File } else { false } }
+/// Waits a moment while the recorder names one in the same folder.
+priv fn names_of(folder: str) -> sys.places.Lock needs { Naming } fails { NotEdited } {
+    let until = std.sys.Clock.now() + NAMES_WITHIN
+    loop {
+        let taken = record.settings.try_names(folder) catch { refused => fail why_not_renamed(refused) }
+        if move taken is .Some(lock) { return lock }
+        if std.sys.Clock.now() >= until { fail not_edited(RECORDER_SAVING) }
+        let _ = try std.tasks.sleep(std.time.millis(100))
+    }
+}
+/// The file gets the name, with a number when it is taken, and the recorder is told that the user has chosen it, so that it leaves it alone.
+priv fn rename(job: settings.library.Rename, recorder: str, exit: record.settings.Exit) -> settings.library.Finished needs { Naming } fails { NotEdited } {
+    let path = job.path.text.clone()
+    let .Some(stem) = record.settings.file_stem(job.name) else { fail not_edited(NAME_REFUSED) }
+    if !is_file(path) || !record.settings.is_recording(path) { fail not_edited(NOT_A_RECORDING) }
+    let .Some(above) = game.text.parent_path(path) else { fail not_edited(NOT_A_RECORDING) }
+    let folder = sys.files.canonical(above) catch { refused => fail not_edited("The recording couldn\u{2019}t be renamed: $refused") }
+    let lock = names_of(folder)?
+    defer lock.release()
+    // Whoever had the lock before may have renamed it.
+    if !is_file(path) { fail not_edited(MOVED) }
+    let held = sys.places.HeldFile.open(path) catch { refused => fail why_not_held(refused) }
+    defer held.close()
+    if !job.recording.text.is_empty() {
+        let now = campaign.open.campaign_of(path) catch { refused => fail not_edited("The recording couldn\u{2019}t be renamed: ${refused.text()}") }
+        if now != job.recording { fail not_edited(OTHER_CAMPAIGN) }
+    }
+    let own = campaign_named(job.recording)
+    let warning: Option<str> = .None
+    let renamed = record.settings.hold_settings(exit, recorder, { settings_held, leave =>
+        try {
+            let is_new = false
+            if own is .Some(campaign_id) {
+                let noted = settings_held.update(leave, { mut read =>
+                    is_new = !read.name_chosen(folder, campaign_id)
+                    let _ = read.choose_name(folder, campaign_id, true)
+                })?
+                warning = noted.warning.clone()
+            }
+            let done = try record.settings.rename_held(held, path, stem)
+            if done is .Err(_) && is_new && own is .Some(campaign_id) {
+                let taken_back = settings_held.update(leave, { mut read => let _ = read.choose_name(folder, campaign_id, false) })?
+                if taken_back.warning is .Some(why) { warning = .Some(why.clone()) }
+            }
+            done?
+        }
+    }) catch { refused => fail why_not_renamed(refused) }
+    if warning is .Some(why) { warning = .Some("The recording was renamed, but BattlePlan Recorder may not keep the name: $why") }
+    if renamed.warning is .Some(why) { std.sys.Stdio.eprintln(why) }
+    settings.library.Finished { warning, flags: .None, renamed: .Some(settings.paths.Path.of(renamed.path)) }
+}

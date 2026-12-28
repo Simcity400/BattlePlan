@@ -1,0 +1,181 @@
+unit = "designs"
+folders = ["pkg/map/windows/host", "pkg/map/windows/equipment", "pkg/map/windows/division", "pkg/map/windows/organisation", "pkg/map/windows/event"]
+compare = "python apps/parity/designs/compare.py OURS.txt RUST.txt [--show=N] [--case=NAME] [--kind=designer] [--groups=N]"
+rust = "the app's own `viewer_game_windows::open` and `compose`, in a program of its own (python apps/parity/designs/reference.py TREE OUT): `designs-parity explore RECORDING GAME USER CACHE OUT HOURS TAGS LIMIT` chooses designs, templates and organisations by rule, clicks through every window and writes OUT.cases and OUT.txt; `designs-parity cases RECORDING GAME USER CACHE OUT CASES [FULL]` writes the same list again"
+build = "python tools/blood.py build parity_designs.main -o OURS"
+inputs = """
+`parity_designs RECORDING GAME USER CACHE OUT CASES DXC [FULL] [FRESH]` writes our side of the list that the app has clicked through. Without FRESH one window serves all its cases in turn, as an open one does.
+long8: hours 60792793 and 60822000, GER, ENG, SOV, 900 windows. A recording of today's recorder (plain_USA_1, its first hour 60760105): USA, GER, ENG, 420 windows; there a template can be changed, long8 is too old for that.
+long8 with DP_NO_DLC=400 on both sides: as if Man the Guns, No Step Back and By Blood Alone were missing, for the older designers of ships, tanks and planes, 220 windows: no recording of ours lacks them.
+DP_WHOLE_GRIDS=1 for the Rust side of today's recording: see the first entry below. Both need a graphics card.
+python apps/parity/designs/taken.py CASES OURS.txt OUT makes 271 more cases for divisions out of a list: every unit that a choice offers is taken, every battalion starts a column, and the combat figures are scrolled to their end.
+TIMED on our side, with a list that holds its cases four times: python apps/parity/designs/clicks.py CASES OURS.log RUST.log.
+The short form counts a sprite with -0 in a corner as another one than with 0: the list of companies over the older designers, 23 windows. Write those again with FULL on both sides; there they are equal."""
+
+[[case]]
+name = "windows"
+kind = "texts"
+what = "every place with its words, clicks (also with Shift and Ctrl), previews and lists; every tooltip as it is drawn; texts, missing ones with their reason, placeholders, lines of the report; what the pointer and the wheel meet, by each side's own search; each sprite with picture, corners, colours, constants, shader and technique"
+
+[[allowed]]
+part = "a template that is changed behind its last unit"
+approved = false
+reason = """
+The app drops such a change without a word, because the recorded grids hold no empty squares behind the last unit. Ours fills them up. bugs-found.md, 26 December. With DP_WHOLE_GRIDS both sides are equal."""
+
+[[allowed]]
+part = "division choices above the Rust window art limit"
+approved = false
+reason = """
+Rust viewer-window-host refuses the division window above 128 MiB of art. Support lists in fixture8 and battalion and support menus in uk8 exceed it even in division-only runs. Blood draws the choices. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the popup that says why a window can't be shown"
+approved = false
+reason = """
+The app's own popup is refused by its window code (a text with a scrollbar written the wrong way), so it never appears. Ours shows it. bugs-found.md, 26 December."""
+
+[[allowed]]
+part = "the line of the report on pictures that the check of the files does not cover"
+approved = false
+reason = """
+The app says it for each window anew, ours once for all of them (`Host.warnings`). It is left out on both sides."""
+
+[[allowed]]
+part = "hover over an organisation equipment bonus"
+approved = false
+reason = """
+Both Cammell Laird pictures on uk8 clip Incoming Torpedo Critical Chance at the colon. The recorded text includes -5%. The hover gives the whole recorded line even when it exceeds the authored width. See bugs-found.md, 27 December, E373."""
+
+[[allowed]]
+part = "an organisation with a bonus whose words name an icon"
+approved = false
+reason = """
+The app refuses the whole window, because the sprite GFX_production_cost was not listed beforehand. Ours reads it and shows the window: three of 19 in today's recording. bugs-found.md, 26 December."""
+
+[[allowed]]
+part = "where country and news events put their choices"
+approved = false
+reason = """
+CEventWindow::Build (724a, 1412cc000) keeps at least the middle section's authored height and allows 30 pixels beyond the text. Rust puts short options above that line and sizes both windows by counting choices. See bugs-found.md, 27 December."""
+
+[[case]]
+name = "equipment and division rows"
+kind = "texts"
+what = "python apps/parity/designs/game_rows.py FULL_DUMP checks the game template, text boxes, spacing and speed colour in scale-one tank, ship and plane openings and division speed colour with the game's English files"
+
+[[allowed]]
+part = "rows in the three modular equipment designers"
+approved = false
+reason = """
+Rust uses unitview.gui's stat_entry and its own English formatting. The game uses designer_stat_entry from divisiondesignerview.gui and each stat's _VALUE localisation, including the colour of its figures. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the values in the division designer grids"
+approved = false
+reason = """
+The Rust designer strips colours and other markup from localised grid values. The game writes the full localised text to count, including formatting. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the last combat row of a carrier"
+approved = false
+reason = """
+Game 724a 141827320 adds deck size on carriers, with the submarine deck stat on a carrier submarine. Rust always stops at anti-air. The FULL comparison checks the carrier row on uk8. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "blank designer values on earlier recordings"
+approved = false
+reason = """
+When the recording lacks SubunitDesigns, the Rust app can show a breakdown without saying why the total is blank. Include the missing input on the row's hover. The FULL comparison locates the drawn counts by their bounds and checks the missing notices on long8. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the organisation's funds bar and base factors"
+approved = false
+reason = """
+Rust adds one to the size multiplier, scales the entire sum, uses the current size and shows both neutral factors as +100%. The game scales the base alone and uses the next size. The recording lacks the effective country terms for 0x26c and 0x26d, so the bar and gain label identify both base values. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "minelaying and minesweeping in the plane designer"
+approved = false
+reason = """
+Game 724a 141826e40 removes the last two miscellaneous rows without feature 0x13 (Man the Guns). Rust shows both even when only By Blood Alone enables the plane designer. Compare fixture8 c0006 with DP_NO_DLC=16. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "disabled designer Save button labels"
+approved = false
+reason = """
+The disabled control in Rust reads the authored localisation template, including $VALUE$ or $XPCOST$. Use the resolved caption for the accessible label as well. The game_rows.py check reads the region label for each designer. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the manufacturer upgrade button beside an empty slot"
+approved = false
+reason = """
+The paused USA windows on 1936.2.1.2 show a disabled arrow beside the empty manufacturer slot on the M2A2, PBY, Convoy and M1 Garand. Rust hides it unless an organisation was resolved. game_rows.py checks its position, disabled flag and absence of a click action. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "Create Variant proposed name and Save caption"
+approved = false
+reason = """
+The USA pictures show M1 for M1 Armored Car, Armored Support Vehicle for Sherman T1E3, and Save at zero cost on M1 Garand and Convoy. The game proposes a short equipment name and checks the edited name before choosing Rename. Rust uses the recorded full title and infers Rename from zero cost and no available upgrades. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the opening state of the manufacturer's roster and upgrade"
+approved = false
+reason = """
+On 1942.6.15.1 the USA F4 can take new North American Aviation traits. The carrier cannot. M1 Armored Car has no eligible team. Rust allows the empty roster and misses the F4 update. Evaluate the same eligibility conditions on opening as in the roster, with script tables on demand. game_rows.py checks both buttons against the named USA cases. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the country name of a module in the picker"
+approved = false
+reason = """
+Improved Carrier A1 in the 1942 USA game calls ship_deck_space Open Hangar Deck. When neither short key exists, the Rust picker falls through to Hangar Space. Use the same full name as the tooltip. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the division grid's stat labels"
+approved = false
+reason = """
+The 1936 and 1942 USA pictures show the authored punctuation and Av. Reliability. Rust removes the punctuation and gives the individual label. The value and tooltip still use the underlying stat. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the division equipment list in observer recordings"
+approved = false
+reason = """
+FillStatPanels follows the equipment database. Rust falls back to first need when player logistics has no rows. In the 1936 USA picture Artillery precedes Infantry Eq. Availability carries the same archetype indices in observe. See bugs-found.md, 27 December."""
+
+[[allowed]]
+part = "the price on new battalion groups"
+approved = false
+reason = """
+The game's category rows show the group plus one base change when the edited template already has another battalion group. Rust leaves all group captions empty. See bugs-found.md, 27 December."""
+
+[wrong]
+planted = 10
+found = 10
+what = "26 December, in divisions: the arrow behind the combat width, a count of equipment, the priority that a click leads to, the colour of a cost, the price of a new group of battalions, the line of a hover, a switch's frame, the order of two rows, what a click says, the days of a headquarters. The first list saw eight; the arrow of the width and the price of a group are only in the cases of taken.py"
+
+[[case]]
+name = "passing"
+kind = "texts"
+what = "windows that stay open while time passes (passing.py makes the list out of one that was clicked through): a division, its list of names, the three tabs of an organisation, a design and its companies, each at 34 hours: steps of an hour, a day, a month, and jumps both ways. 26 December, long8 and uk8: 238 of 238 windows equal to the Rust app on each, and byte for byte what ALONE writes, which reads each hour for itself. GOING compares hour by hour every table of the frame and the rows of all 90 tables of scripts: 40 hours, no difference; each table that can change was another one at some hour"
+
+[[allowed]]
+part = "a wheel turned sideways over a list"
+approved = true
+reason = """
+The app scrolls the list up by a step, because the sign of 0.0 is 1.0 in Rust. Ours leaves it where it is. bugs-found.md, 26 December. Read in the source, not in the comparison."""
+
+[cost.passing]
+how = "passed.py: a new hour in an open window, reading and writing, ms, ours / Rust, medians of the best of each hour's rounds (long8 three, uk8 two, both programs in turn on this computer while the real game and other jobs ran). No hour of the 448 slower at its best; of the 1,120 single readings 21 were"
+long8 = "all 9.2 / 55.6, 7.3 times, the least 1.4. Steps of an hour: division 3.3 / 43, names 3.7 / 177, traits 0.6 / 26, policy 0.2 / 34, history 2.0 / 37, design 14 / 119, companies 16 / 196. Months and jumps: division 15 / 45, names 17 / 133, organisation 8 / 34, design 28 / 125, companies 34 / 145"
+uk8 = "all 9.7 / 196, 12.5 times, the least 2.2"
+where = "Below ten times: jumps, of which two thirds are sections that are read and unpacked for other epochs, a third of that waiting for the threads of the pool; and designs, whose window writes for 10 ms at each hour"
+before = "57 / 29 for a division, 139 / 103 for its names: every hour was read from nothing, and rows were made of every table that scripts could ask"
+
+[cost]
+how = "clicks.py on this computer, both programs in turn, --final against the app's release build, each click the best of its warm ones, ms, medians. Ours with what a click reads of the hour, as Rust's"
+division_today = "207 clicks: 0.72, 0.47, 0.58 / 8.1, 4.8, 8.2 in three rounds, no click slower. List of names 0.7 / 19.8, symbols 1.4 / 171, models 0.9 / 76"
+division_long8 = "169 clicks: 0.46 / 3.8; slower only where the list goes to another hour and that one is read"
+equipment_today = "194 clicks: 1.1 / 25, no click slower. Teams 2.0 / 66"
+organisation_today = "19: 0.64 / 3.1; the tab policy 0.64 / 0.80, one of three slower by less than 0.1"
+first_time = "Medians 0.9 / 10.4 (division, today's), 1.7 / 24.6 (equipment), 5.8 / 29 (organisation). A new hour: see cost.passing"
+before = "division 8.8 / 8.9, symbols 36, list of names 350 / 23 at each opening, teams 220 / 66, tab policy 57 / 1.2: each define asked copied all define tables, each picture of a design the equipment database, and a menu threw the hour away that the window had read"

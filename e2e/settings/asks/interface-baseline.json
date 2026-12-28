@@ -1,0 +1,15 @@
+{
+ "about": "Settings of an older version with an interface of 90 percent open at the size that is called 100 percent now",
+ "from": ["acceptance.rs a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["fresh = it"]},
+  {"write": "$(config + '/settings.json')", "text": "$('{\"version\":1,\"document\":' + compact(changed(changed(defaults.settings, 'map.interface_scale', 90), 'map.map_scale', 125)) + '}')"},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]],
+   "so": [
+    "it.app.settings.map.map_scale == 125",
+    "all(seen.app.settings.map.interface_scale == 100 and abs(box(seen, 'Close')[2] * 0.9 - 1280) <= 1 for seen in (fresh, it))",
+    "it.dashboard.area == fresh.dashboard.area"]}
+ ]
+}

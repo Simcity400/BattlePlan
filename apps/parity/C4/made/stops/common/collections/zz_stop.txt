@@ -1,0 +1,3 @@
+zz_first = { input = game:scope }
+zz_stop = { input = game:scope operators = { limit = { any_war_participation = { a = b } } } }
+zz_after = { input = game:scope }

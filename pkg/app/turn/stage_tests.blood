@@ -1,0 +1,34 @@
+/// What of the battle window in the simulator's page can be told without a card and without the game's files.
+namespace app.turn
+
+test "the page is told of each window that comes or goes, also when the new one counts from the beginning" {
+    // A theatre that was told three times goes, and one comes that was never told.
+    assert stage_version(1, 3) != stage_version(2, 0) && stage_version(2, 0) != stage_version(1, 0) && stage_version(1, 3) == stage_version(1, 3) && stage_version(0, 0xffff_ffff) < stage_version(1, 0)
+}
+
+test "a window that begins outside of the picture is cut at its edges" {
+    let target: [u32; 2] = [1920, 1080]
+    assert area_at([100, 50], [300, 200], target) == draw.Area.of(100, 50, 400, 250) && area_at([-40, -10], [100, 60], target) == draw.Area.of(0, 0, 60, 50)
+    assert area_at([1900, 1000], [100, 200], target) == draw.Area.of(1900, 1000, 1920, 1080) && area_at([2000, 0], [10, 10], target).is_empty() && area_at([-50, 0], [20, 20], target).is_empty()
+}
+
+test "the clock of the window never goes back and knows no time before the first turn" { assert stage_time(0.0) == 0 && stage_time(-1.0) == 0 && stage_time(1.5) == 1_500_000_000 && stage_time(100_000.0) == 100_000_000_000_000 }
+
+test "while its files are read the page turns its wheel, a refusal stands in its place, and what is taken down leaves the counts" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let own = StageKept.new()
+        let is_quiet = own.shown() is .Setting && own.awaits().is_empty() && !own.has_any()
+        let first = own.next_job()
+        let is_waited_for = own.awaits() == ["the battle window is still being drawn"] && own.has_any()
+        own.job = .None
+        own.fault = [StageFault { report: 3, why: "no files" }]
+        let is_said = own.shown() is .Failed(why) && why == "no files"
+        let is_drawn = own.drawn([1920, 1080]) is .Some(_)
+        let before = own.version()
+        own.taken_down().close()
+        let is_new = own.version() != before && own.shown() is .Setting && own.fault.is_empty()
+        let second = own.next_job()
+        own.close()
+        assert is_quiet && is_waited_for && is_said && !is_drawn && is_new && first == 1 && second == 2
+    }
+}

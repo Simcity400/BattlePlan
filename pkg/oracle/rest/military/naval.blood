@@ -1,0 +1,250 @@
+/// Fleets, task forces and ships, and the battles they are in.
+namespace oracle.rest.military
+
+/// The step in which `Ships.experience` is recorded.
+priv const EXPERIENCE_STEP: record.rows.Step = record.rows.Step { raw: 1_000, rounding: .TowardZero }
+priv const NO_CREW: str = "crew not recorded at this hour: the crew writers were not observed, or one ran across the read"
+
+/// Where a unit at sea is by the save, 0 for nowhere.
+priv fn saved_place(province: Option<u32>, known: content.save.PartialMapMembership) -> u32 fails { record.Invalid } {
+    let .Some(place) = province else { return 0 }
+    if place == 0 || !known.contains_province(place) { fail oracle.invalid("saved naval unit province is absent from verified map or explicitly zero") }
+    place
+}
+
+fn compare_naval_units(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let known = oracle.required("known map membership", membership)?
+    let countries = captured.countries()?
+    compare_fleets(captured, save, known, countries, mut report)?
+    compare_forces(captured, save, known, countries, mut report)?
+    compare_ships(captured, save, mut report)?
+    report.limitation("ship naming flags serialize Boolean meaning only; raw non-Boolean bits need matched native evidence", "Ships.naming.ordered and programmatic")
+    report.limitation("retained ship display cache is unsaved; matched native evidence at the same full reference and supplying hour is required", "Ships.name")
+    report.limitation("ship category and numeric class id are not independently serialized; saved definition names are not substituted for native ids", "Ships")
+    report.limitation("task-force serializer omits signed-nonpositive expeditionary references; absent fields verify the omission predicate, not those raw bits", "TaskForces")
+    report.limitation("the task-force save record holds no combat-reference count; it needs a same-hour live comparison", "TaskForces.combat_references")
+}
+priv fn compare_fleets(captured: oracle.Captured, save: content.save.Save, known: content.save.PartialMapMembership, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.FleetRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate fleet handle") }
+    save.fleets.for_each { id, expected =>
+        let label = "fleet ${handle_text(id)}"
+        let home = saved_place(expected.home_base, known)?
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_fleet(label, rows[at], expected, home, countries, mut report)? } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.fleets.contains(row.id) { report.difference("fleet ${row.id}", "present", "absent") } }
+}
+priv fn compare_fleet(label: str, actual: record.tables.domains.naval.FleetRow, expected: content.save.units.Fleet, home: u32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.fleets += 1
+    let .Some(name) = oracle.there(expected.name) else { fail oracle.invalid("fleet stored name missing from ordinary text save") }
+    if oracle.read_of(actual.name) is .Some(read) {
+        let .Some(bytes) = oracle.there(read) else { fail oracle.invalid("fleet stored name capture refused") }
+        let text = content.parser.c_string(bytes.view_of())
+        if text.len() != bytes.len() { report.limitation("native name serialization ends at the first NUL; trailing owned bytes need a live comparison", "$label.name") }
+        report.equal({ => "$label.name" }, text, name.view_of())
+    } else { report.limitation("fleet stored name not in this recording", "$label.name") }
+    if actual.leader is .Value(read) {
+        let .Some(leader) = read else { fail oracle.invalid("fleet leader reference capture refused") }
+        report.equal({ => "$label.leader" }, leader, expected.leader ?? 0)
+    } else { report.limitation("fleet leader reference not in this recording", "$label.leader") }
+    let owner = countries.required_tag(actual.owner)?
+    compare_tag({ => "$label.owner" }, .Some(owner), oracle.present(expected.owner), mut report)
+    if actual.home_base != home { report.difference("$label.home_base", actual.home_base, expected.home_base) }
+}
+priv fn compare_forces(captured: oracle.Captured, save: content.save.Save, known: content.save.PartialMapMembership, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate task force handle") }
+    save.task_forces.for_each { id, expected =>
+        let label = "task force ${handle_text(id)}"
+        let place = saved_place(expected.province, known)?
+        if !save.fleets.contains(expected.fleet) { fail oracle.invalid("saved task force references missing fleet") }
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_force(label, rows[at], expected, place, countries, mut report)? } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.task_forces.contains(row.id) { report.difference("task force ${row.id}", "present", "absent") } }
+}
+priv fn compare_force(label: str, actual: record.tables.domains.naval.TaskForceRow, expected: content.save.units.TaskForce, place: u32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.task_forces += 1
+    report.equal({ => "$label.fleet" }, actual.fleet, expected.fleet)
+    if actual.province != place { report.difference("$label.province", actual.province, expected.province) }
+    report.equal({ => "$label.mission" }, actual.mission.to_i32(), expected.mission)
+    if actual.route_count < 0 || actual.route_count.to_u64() != expected.path.len() { report.difference("$label.route_count", actual.route_count, expected.path.len()) }
+    compare_tag({ => "$label.roster_owner" }, countries.tag(actual.roster_owner)?, oracle.present(expected.roster_owner), mut report)
+    compare_tag({ => "$label.logical_owner" }, countries.tag(actual.logical_owner)?, oracle.present(expected.logical_owner), mut report)
+    // A number that is not above zero stands for nobody.
+    let abroad: Option<view Vec<u8>> = .None
+    if actual.expeditionary_owner.to_i32() > 0 { abroad = countries.tag(actual.expeditionary_owner)? }
+    compare_tag({ => "$label.expeditionary_owner" }, abroad, oracle.lent(expected.expeditionary_owner), mut report)
+}
+priv fn compare_ships(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.ShipRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate ship handle") }
+    save.ships.for_each { id, expected =>
+        let label = "ship ${handle_text(id)}"
+        if !save.task_forces.contains(expected.task_force) { fail oracle.invalid("saved ship references missing task force") }
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_ship(label, rows[at], expected, mut report) } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.ships.contains(row.id) { report.difference("ship ${row.id}", "present", "absent") } }
+}
+priv fn compare_ship(label: str, actual: record.tables.domains.naval.ShipRow, expected: content.save.units.Ship, mut report: oracle.Report) {
+    report.ships += 1
+    compare_ship_name("$label.ship_name", actual, oracle.there(expected.ship_name), mut report)
+    compare_crew(label, "manpower", actual.acquired_manpower, expected.manpower, mut report)
+    compare_crew(label, "max_manpower", actual.required_manpower, expected.max_manpower, mut report)
+    report.equal({ => "$label.task_force" }, actual.task_force, expected.task_force)
+    report.equal({ => "$label.sunk_convoys" }, actual.sunk_convoys, expected.sunk_convoys)
+    report.scalar(label, "strength", .Some(actual.strength), .Some(expected.strength.raw))
+    report.scalar(label, "organisation", .Some(actual.organisation), .Some(expected.organisation.raw))
+    report.scalar_displayed(label, "experience", .Some(actual.experience), .Some(expected.experience.raw), "Ships.experience", EXPERIENCE_STEP)
+}
+priv fn compare_crew(label: str, field: str, actual: record.rows.Recorded<Option<i32>>, expected: Option<i32>, mut report: oracle.Report) {
+    let known: Option<i32> = if actual is .Value(read) { read } else { .None }
+    let .Some(crew) = known else {
+        report.limitation(NO_CREW, "$label.$field")
+        return
+    }
+    report.compared("Ships.$field", 1)
+    if expected != .Some(crew) { report.difference("$label.$field", crew, expected) }
+}
+
+impl oracle.Debug for content.save.units.ShipName {
+    fn debug(value: Self, mut out: str) {
+        out.push("ShipName { kind: ${value.kind}, name_order: ${oracle.debugged(value.name_order)}, is_name_ordered: ${oracle.debugged(value.is_name_ordered)}, override_name: ${oracle.debugged(value.override_name)}")
+        out.push(", override_set_programmatically: ${oracle.debugged(value.override_set_programmatically)}, equipment: ${oracle.debugged(value.equipment)} }")
+    }
+}
+/// What the name of a ship is put together from.
+priv fn compare_ship_name(label: str, row: record.tables.domains.naval.ShipRow, saved: Option<view content.save.units.ShipName>, mut report: oracle.Report) {
+    report.compared("Ships.naming", 1)
+    let .Some(expected) = saved else {
+        report.difference(label, "naming operands expected", "missing wrapper")
+        return
+    }
+    if oracle.read_of(row.naming) is .Some(read) && oracle.there(read) is .Some(actual) {
+        check_part(label, "type", actual.kind, expected.kind, mut report)
+        let order: Option<i32> = if actual.order != 0 { .Some(actual.order) } else { .None }
+        check_part(label, "name_order", order, expected.name_order, mut report)
+        let ordered: Option<bool> = if actual.ordered == 0 { .Some(false) } else { .None }
+        check_part(label, "is_name_ordered", ordered, expected.is_name_ordered, mut report)
+        let text = report.saved_text({ => "$label.override" }, actual.override_name).to_vec()
+        let own: Option<Vec<u8>> = if actual.override_name.is_empty() { .None } else { .Some(text) }
+        check_part(label, "override", own, expected.override_name, mut report)
+        let programmatic: Option<bool> = if actual.programmatic != 0 { .Some(true) } else { .None }
+        check_part(label, "override_set_programmatically", programmatic, expected.override_set_programmatically, mut report)
+        check_part(label, "equipment", actual.equipment, expected.equipment, mut report)
+        return
+    }
+    report.difference(label, "naming operands not recorded", expected)
+}
+priv fn check_part<T: Eq + oracle.Debug>(label: str, name: str, actual: T, expected: T, mut report: oracle.Report) {
+    report.compared("Ships.naming.$name", 1)
+    report.equal({ => "$label.$name" }, actual, expected)
+}
+
+/// Which battles a province has, which transports are in a battle, and which units are on a transport.
+fn compare_sources(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let naval: Vec<record.tables.domains.naval.NavalCombatRow> = captured.frame.complete()?
+    let land: Vec<record.tables.domains.land.LandCombatRow> = captured.frame.complete()?
+    let provinces: Vec<record.tables.domains.weather.NavalProvinceCombatRow> = captured.frame.complete()?
+    for row in provinces {
+        for at in 0..std.num.min(row.combats.len(), row.kinds.len()) {
+            let combat = row.combats[at]
+            let is_there = if row.kinds[at] == record.tables.domains.weather.NavalProvinceCombatRow.NAVAL { oracle.found(naval.len(), { place => naval[place].id }, combat).is_some() } else { oracle.found(land.len(), { place => land[place].id }, combat).is_some() }
+            if !is_there { report.difference("NavalProvinceCombats province ${row.province} entry", (combat, row.kinds[at]), "absent from its combat census") }
+        }
+    }
+    let transfers: Vec<record.tables.domains.weather.NavalCombatTransferRow> = captured.frame.complete()?
+    let nothing: Vec<u64> = []
+    save.naval_combats.for_each { combat, expected =>
+        let place = oracle.found(transfers.len(), { at => transfers[at].combat }, combat)
+        let actual: [u64] = if place is .Some(at) { transfers[at].transfers.view_of() } else { nothing.view_of() }
+        report.equal({ => "NavalCombatTransfers combat ${handle_text(combat)}" }, actual, expected.transfers.view_of())
+    }
+    for row in transfers { if !save.naval_combats.contains(row.combat) { report.difference("NavalCombatTransfers combat", row.combat, "absent") } }
+    let named = compare_transported(captured, save, mut report)?
+    report.compared("NavalProvinceCombats", provinces.len())
+    report.compared("NavalCombatTransfers", save.naval_combats.len())
+    report.compared("NavalTransferUnits", named)
+    report.limitation("the province combat vectors are not serialized; each entry is only joined to the combat census of its class", "NavalProvinceCombats")
+}
+/// Answers how many transports of the save are in a battle.
+priv fn compare_transported(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let saved: view std.BTreeMap<u64, Vec<u64>> = save.counter_inputs.naval_transfers
+    let named: std.BTreeSet<u64> = std.BTreeSet.new()
+    save.naval_combats.for_each { _, combat => for transfer in combat.transfers { if transfer != 0 && saved.contains(transfer) { let _ = named.insert(transfer) } } }
+    let rows: Vec<record.tables.domains.weather.NavalTransferUnitRow> = captured.frame.complete()?
+    named.for_each { transfer =>
+        let label = "NavalTransferUnits transfer ${handle_text(transfer)}"
+        if saved.get_view(transfer) is .Some(expected) {
+            if oracle.found(rows.len(), { at => rows[at].transfer }, transfer) is .Some(at) { report.equal({ => label.clone() }, rows[at].units.view_of(), expected.view_of()) } else { report.difference(label, "absent", expected.view_of()) }
+        }
+    }
+    for row in rows { if !named.contains(row.transfer) { report.difference("NavalTransferUnits transfer", row.transfer, "not a saved transfer of a saved combat") } }
+    named.len()
+}
+
+fn compare_naval_combats(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let known = oracle.required("known map membership", membership)?
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.naval.NavalCombatRow> = captured.frame.complete()?
+    let ordinals: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        if row.id == 0 { fail oracle.invalid("null or duplicate full naval combat handle") }
+        if !ordinals.insert(row.registry_ordinal) { fail oracle.invalid("two naval combats share a registry ordinal") }
+    }
+    report.limitation("the mixed combat registry order is not serialized; only its uniqueness is checked", "NavalCombats.registry_ordinal")
+    save.naval_combats.for_each { id, expected =>
+        let label = "naval combat ${handle_text(id)}"
+        if expected.province == 0 || !known.contains_province(expected.province) { fail oracle.invalid("saved naval combat location is absent from verified map") }
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            report.naval_combats += 1
+            report.equal({ => "$label.province" }, rows[at].province, expected.province)
+            report.scalar(label, "attacker_positioning", .Some(rows[at].attacker_positioning), .Some(expected.attacker_positioning.raw))
+            report.scalar(label, "defender_positioning", .Some(rows[at].defender_positioning), .Some(expected.defender_positioning.raw))
+            report.scalar(label, "attacker_anti_air", .Some(rows[at].attacker_anti_air), .Some(expected.attacker_anti_air.raw))
+            report.scalar(label, "defender_anti_air", .Some(rows[at].defender_anti_air), .Some(expected.defender_anti_air.raw))
+        } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.naval_combats.contains(row.id) { report.difference("naval combat ${row.id}", "present", "absent") } }
+    compare_participants(captured, save, countries, mut report)?
+    report.limitation("naval combat comparison covers captured location, side scalars and participant identity/state; convoy/client handles and other reduced save details are not recorded, and hourly state cannot certify intervening events", "NavalCombats / NavalCombatParticipants")
+}
+/// The ships and convoys of the battles, each known by its battle, its side and its place there.
+priv fn compare_participants(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalCombatParticipantRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, u8, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if rows[at].combat == 0 || rows[at].side > 1 { fail oracle.invalid("invalid or duplicate naval combat participant identity") }
+        left.insert((rows[at].combat, rows[at].side, rows[at].battle_slot), at)
+    }
+    save.naval_combat_participants.for_each { key, expected =>
+        let label = "naval participant combat=${key.0} side=${key.1} slot=${key.2}"
+        if !save.naval_combats.contains(expected.combat) { fail oracle.invalid("saved participant has missing combat") }
+        if left.remove(key) is .Some(at) {
+            report.naval_combat_participants += 1
+            if rows[at].ship != (expected.ship ?? 0) { report.difference("$label.ship", rows[at].ship, expected.ship) }
+            report.equal({ => "$label.state" }, rows[at].state, expected.state)
+            let owner = written_tag(rows[at].owner, countries)?
+            if owner != expected.owner { report.difference("$label.owner", oracle.text_of(owner), oracle.text_of(expected.owner)) }
+        } else { report.difference(label, "absent", "present") }
+    }
+    left.for_each { key, _ => report.difference("naval participant combat=${key.0} side=${key.1} slot=${key.2}", "present", "absent") }
+}
+
+test "the parts of a ship's name are counted one by one" {
+    let row: record.tables.domains.naval.ShipRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.naming = .Value(.Some(record.tables.domains.naval.ShipNamingOperands { kind: 1, order: 0, ordered: 0, override_name: b"Hood".to_vec(), programmatic: 0, equipment: .Some(5) }))
+    let saved = content.save.units.ShipName { kind: 1, name_order: .None, is_name_ordered: .Some(false), override_name: .Some(b"Hood".to_vec()), override_set_programmatically: .None, equipment: .Some(5) }
+    let report = oracle.Report.new(.None)
+    let own: Option<content.save.units.ShipName> = .Some(saved)
+    compare_ship_name("x", row, oracle.there(own), mut report)
+    assert report.differences.is_empty() && report.compared_tables.get_cloned("Ships.naming.override") == .Some(1) && report.compared_tables.len() == 7
+    row.naming = .NotRecorded
+    compare_ship_name("x", row, oracle.there(own), mut report)
+    assert report.differences == ["x: replay \"naming operands not recorded\", save ShipName { kind: 1, name_order: None, is_name_ordered: Some(false), override_name: Some([72, 111, 111, 100]), override_set_programmatically: None, equipment: Some(5) }"]
+}
+test "a crew that was not read is noted" {
+    let report = oracle.Report.new(.None)
+    compare_crew("x", "manpower", .Value(.None), .Some(5), mut report)
+    compare_crew("x", "manpower", .Value(.Some(4)), .Some(5), mut report)
+    assert report.differences == ["x.manpower: replay 4, save Some(5)"] && report.limitations.len() == 1 && report.compared_tables.get_cloned("Ships.manpower") == .Some(1)
+}

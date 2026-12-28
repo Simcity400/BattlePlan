@@ -1,0 +1,81 @@
+/// What a writer has to know of the rows that a run ever had, table by table.
+///
+///     keys RECORDING
+///     kept RECORDING        KEPT|run|table|version: what a run has besides what the game told, whoever put it there
+///
+///     KEYS|table|rows ever|whole blocks|bytes in the file|blocks for a new key by the span of each 32 bits|by that of each 16 bits
+///
+/// The last two: how many of the blocks before its own hold a key between their least and greatest for every part of it, for each hundredth key on average.
+namespace parity_growth
+
+/// The least and the greatest of each part of the keys of a block.
+priv struct Spans { least: Vec<u64>, most: Vec<u64> }
+priv fn part_of(key: record.file.Key, part: u64, bits: u64) -> u64 {
+    let word = if part * bits < 64 { key.low } else { key.high }
+    (word >> ((part * bits) % 64)) & ((1u64 << bits) - 1)
+}
+priv fn Spans.of(keys: [record.file.Key], bits: u64) -> Spans {
+    let spans = Spans { least: Vec.filled(128 / bits, std.u64.MAX), most: Vec.filled(128 / bits, 0) }
+    for key in keys {
+        for part in 0..128 / bits {
+            let own = part_of(key, part, bits)
+            spans.least[part] = std.num.min(spans.least[part], own)
+            spans.most[part] = std.num.max(spans.most[part], own)
+        }
+    }
+    spans
+}
+priv fn Spans.may_hold(spans: Spans, key: record.file.Key, bits: u64) -> bool {
+    for part in 0..128 / bits {
+        let own = part_of(key, part, bits)
+        if own < spans.least[part] || own > spans.most[part] { return false }
+    }
+    true
+}
+priv const BLOCK: u64 = 16_384
+
+/// A reader that takes less than another one may only have found its answer in the file.
+fn kept_told(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let forms: view Vec<record.file.Form> = on.container.root.forms
+    for run in on.runs {
+        for table in run.directory.tables { if table.table is .Form(number) && number.to_u64() < forms.len() { say("KEPT|${run.directory.run}|${forms[number.to_u64()].name}|${forms[number.to_u64()].version}")? } }
+    }
+}
+fn keys_told(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    for run in on.runs {
+        for table in run.directory.tables {
+            if table.shape != .State { continue }
+            let sections = on.container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+            let keys = sections.keys(table.key_blocks) catch { why => fail failed(why.text()) }
+            let stored: u64 = 0
+            for block in table.key_blocks { if block.section.slot is .None { stored += block.section.extent.stored.to_u64() } }
+            let (wide, narrow): (Vec<Spans>, Vec<Spans>) = ([], [])
+            let (asked, by_wide, by_narrow): (u64, u64, u64) = (0, 0, 0)
+            let from: u64 = 0
+            while from < keys.len() {
+                let to = std.num.min(from + BLOCK, keys.len())
+                let at = from
+                while at < to {
+                    asked += 1
+                    for spans in wide { if spans.may_hold(keys[at], 32) { by_wide += 1 } }
+                    for spans in narrow { if spans.may_hold(keys[at], 16) { by_narrow += 1 } }
+                    at += 100
+                }
+                wide.push(Spans.of(keys.view_of()[from..to], 32))
+                narrow.push(Spans.of(keys.view_of()[from..to], 16))
+                from = to
+            }
+            let name = match table.table { .Recorded(id) => if record.tables.Table.of(id) is .Some(known) { known.name() } else { "table $id" }, .Form(id) => "form $id", .Carry(id) => "carry $id" }
+            let each = std.num.max(asked, 1).to_f64()
+            say("KEYS|$name|${keys.len()}|${keys.len() / BLOCK}|$stored|${game.text.fixed(by_wide.to_f64() / each, 2)}|${game.text.fixed(by_narrow.to_f64() / each, 2)}")?
+        }
+    }
+}

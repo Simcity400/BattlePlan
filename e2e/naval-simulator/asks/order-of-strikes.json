@@ -1,0 +1,27 @@
+{
+ "about": "Planes strike in the order in which they entered the battle, so those of carriers that were there from the start go first",
+ "from": ["#2060 naval_simulator.rs planes_strike_in_the_order_they_entered_the_battle_so_carriers_there_from_the_start_go_first"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "scale = 100000",
+    "wing = lambda name, planes, carrier, joins: {'name': name, 'planes': planes, 'fighter': False, 'carrier': carrier, 'joins': joins, 'strike_attack': 200 * scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale}",
+    "deck = wing('Deck', 60, True, None)",
+    "wings = {'told': [deck, wing('Shore', 350, False, -7)], 'untold': [wing('Shore', 350, False, None), deck]}"]},
+  {"for": "case", "in": "$(list(wings))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(changed(versus({'Perch': 2, 'Picket': 4}, {'Rover': 1}), 'sides.0.nations.0.planes', wings[case]))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "whole = it.report.sides[0].dealt[4]",
+      "whole > 0 and one(it.report.sides[0].classes, name='Perch').dealt[4] > whole * 0.8"]]}
+ ]
+}

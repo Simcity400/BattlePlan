@@ -1,0 +1,20 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct CombatLogSites {}
+
+pub const CombatLogSites.BATTLE_ALLOCATE_RVA: exe.Rva = exe.Rva { at: 0xd394e0 }
+pub const CombatLogSites.BATTLE_LOAD_RVA: exe.Rva = exe.Rva { at: 0xd3d690 }
+pub const CombatLogSites.BATTLE_RELEASE_RVA: exe.Rva = exe.Rva { at: 0xd3fd60 }
+pub const CombatLogSites.BATTLE_RESET_RVA: exe.Rva = exe.Rva { at: 0xd3ade0 }
+pub const CombatLogSites.ENEMY_RVA: exe.Rva = exe.Rva { at: 0xd39440 }
+pub const CombatLogSites.GROUP_APPEND_RVA: exe.Rva = exe.Rva { at: 0x121d60 }
+pub const CombatLogSites.GROUP_CREATE_CALL_RVA: exe.Rva = exe.Rva { at: 0xd39417 }
+pub const CombatLogSites.GROUP_DESTROY_RVA: exe.Rva = exe.Rva { at: 0xd38570 }
+pub const CombatLogSites.GROUP_PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3aae0 }
+pub const CombatLogSites.MANPOWER_RVA: exe.Rva = exe.Rva { at: 0xd3a3f0 }
+pub const CombatLogSites.OWN_EQUIPMENT_RVA: exe.Rva = exe.Rva { at: 0xd39de0 }
+pub const CombatLogSites.OWN_VARIANT_RVA: exe.Rva = exe.Rva { at: 0xd39c10 }
+pub const CombatLogSites.RECOVERED_RVA: exe.Rva = exe.Rva { at: 0xd3a140 }
+pub const CombatLogSites.RESULT_RVA: exe.Rva = exe.Rva { at: 0xd3b290 }
+pub const CombatLogSites.TEMPLATE_COUNTER_RVA: exe.Rva = exe.Rva { at: 0xd3b44c }

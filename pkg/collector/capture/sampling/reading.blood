@@ -1,0 +1,374 @@
+/// What is read behind the closed gate, and in which order (Rust: `sampling/hour`, where a batch of jobs waits for one another).
+///
+/// **A beginning, a round of jobs, and an end.** At first comes what many others go by, and nothing else, for it is read on one thread: the list of the countries, the roots of the armies and the census. Behind it nobody needs what another one reads in this same hour, so the
+/// rest is dealt out (dealt.blood). At last comes what goes by several jobs: who fights in a border war, and a grid of the weather that the game was drawing. **Within a job each line stands behind what it needs.** Whatever is added here has
+/// to keep to that: a part that goes by another one's reading of the same hour belongs into its job, or into the beginning.
+///
+/// What a unit asks of another one's hooks (`STORES`, `FIGURES`, `SHIP_PARTS` ..) is no such thing: only hooks touch a watch, and those of the hour have all been played before anybody reads.
+///
+/// **Many small functions, one a group.** `check` takes one that has too many closures, and the build refuses it at a harmless line (K7's `PlainTables.walk`). A closure over one field of a value borrows all of it, so whoever reads
+/// with another part's help goes into a function with both as parameters.
+///
+/// **What a map recording doesn't have isn't read.** The parts that take the kind of recording see to it themselves. Of the others those are left out here of which such a recording has no table, as in Rust (`records_any`); each of them then
+/// tells `.NotRead`, or a table that the writer drops.
+namespace collector.capture.sampling
+
+/// What the readers use besides: the pictures of people as they were when the gate closed.
+bundle Behind = { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances, engine.equipment.PreImages }
+
+/// The hour of the readers: each part's own, for one of them may have to read everything.
+@derive(Copy)
+struct When { at: collector.projection.At, owed: Owed, is_unbroken: bool }
+fn When.of(when: When, part: DailyPart) -> collector.projection.At { hour_of_part(when.at, when.owed, part) }
+/// All events since the last capture belong to this hour only if that one was an hour ago, and was handed over (`Stretch.goes_on`).
+fn When.of_events(when: When, is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: when.at.world, is_unbroken: when.is_unbroken, is_hooked } }
+
+/// Compares the kept pictures (comparing.blood), and reads an hour of all parts, in the order above. `.None` when a helper has trapped or there is no memory for the census: then the capture is given up, and `forget` follows.
+///
+/// It asks nothing of the core, so a comparison can play a recorded run of the game with it. Whoever calls it in the game has asked the core before: the look has begun, the texts are prepared, the images are
+/// watched and `intel.before_look` was called right before the look.
+///
+/// The keywords of the program come out of `collector.core.LOCATED`. A comparison opens that itself, or the railway guns say that a word is missing.
+///
+/// **Cost.** All of it while the gate is shut. The game waits only for as much of it as is left when its next batch comes. So it is dealt out: the work stays the same, and it is over sooner. While nobody waits the crew leaves the game its processors but
+/// one (`beside_threads`); once somebody does, his processors have nothing else to do and all of the crew comes.
+pub fn Parts.read(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, standing: Standing, mut costs: Costs) -> Option<HourRead> needs { collector.core.Reading, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances } {
+    parts.read_with(at, stretch, move given, standing, mut costs, false)
+}
+/// The same with nothing but what the caller provides, on his thread: the crew's jobs read the living game with a memory of their own. For a comparison that watches every read.
+pub fn Parts.read_alone(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, standing: Standing, mut costs: Costs) -> Option<HourRead> needs { collector.core.Reading, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances } {
+    parts.read_with(at, stretch, move given, standing, mut costs, true)
+}
+priv fn Parts.read_with(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, standing: Standing, mut costs: Costs, is_alone: bool) -> Option<HourRead> needs { collector.core.Reading, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances } {
+    parts.compare(at, given.closing, mut costs)
+    // Out of the way, for it is lent to all while they change.
+    let known = std.mem.replace(mut parts.known, engine.intel.CountryMemory.new())
+    costs.reading(.Sampling) { mut times => times.timed(.Countries) { mut _times => known.prepare(at.game) } }
+    let read = provide { engine.memory.Known.Countries(known), engine.equipment.PreImages.Logged } { parts.read_known(at, stretch, move given, standing, known, mut costs, is_alone) }
+    parts.known = move known
+    parts.count_pictures(mut costs)
+    read
+}
+
+priv fn Parts.read_known(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, standing: Standing, known: engine.intel.CountryMemory, mut costs: Costs, is_alone: bool) -> Option<HourRead> needs { Behind } {
+    let HourGiven { clock, counters, events, owed, no_portraits, .. } = move given
+    let when = When { at, owed, is_unbroken: stretch.goes_on(at.hour) }
+    costs.reading(.Production) { mut times => times.timed(.ArmyOrders) { mut _t => parts.production.orders.read_groups() } }
+    if !parts.read_census(when, mut costs) { return .None }
+    let sight = Sight { when, roots: parts.production.orders.groups().to_vec(), roots_went: parts.production.orders.groups_outcome(), stretch: stretch.clone(), standing: standing.clone(), events: move events, no_portraits: move no_portraits, is_full: parts.is_full, known: known.clone() }
+    let Some(left) = parts.deal_out(move sight, mut costs, is_alone) else { return .None }
+    parts.read_borders_of_war(when, mut costs)
+    // The very last: a grid that the game was drawing anew when it was copied is there by now. In an ordinary hour this looks at one text.
+    costs.reading(.World) { mut times => times.timed(.WeatherProvinces) { mut _t => parts.world.weather.read_again(when.at) } }
+    let Left { launch, transports, new_divisions, market, feed, events } = move left
+    .Some(HourRead { at, owed, clock: move clock, counters, events: move events, launch: given_by(move launch), transports: given_by(move transports), new_divisions: given_by(move new_divisions), market: move market, feed: move feed })
+}
+
+/// False: a helper has trapped. The planes first, then who sees which divisions from the air.
+fn AirWork.read(mut work: AirWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    let is_done = took.reading(.Air) { mut times => work.air.read(when.of(.Air), sight.standing.air, mut times) }
+    if is_done { took.reading(.Air) { mut times => read_viewers(mut work.air, when.of(.Air), mut times) } }
+    is_done
+}
+
+/// The census. It stays open until the next one, for K18 tells the panels, the icons and the plans by it. False: no memory for it.
+priv fn Parts.read_census(mut parts: Parts, when: When, mut costs: Costs) -> bool needs { Behind } {
+    if move collector.divisions.CENSUS.take() is .Some(before) { parts.army.census.takes_back(move before) }
+    let census = costs.reading(.Army) { mut times => times.timed(.DivisionCensus) { mut _t => parts.army.census.read(when.at) } }
+    collector.divisions.CENSUS.open(move census)
+}
+priv fn read_divisions(mut divisions: collector.divisions.Divisions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let _ = collector.divisions.CENSUS.look { census => times.timed(.Divisions) { mut _t => divisions.read(at, census) } }
+}
+/// The model of a division is only told where its state isn't.
+fn MarchWork.read(mut work: MarchWork, sight: Sight, mut took: Took) needs { Behind } {
+    took.reading(.Army) { mut times => read_marches(mut work, sight.when.at, sight.standing.sees_buildings, sight.is_full, mut times) }
+}
+priv fn read_marches(mut work: MarchWork, at: collector.projection.At, sees_buildings: bool, is_full: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let _ = collector.divisions.CENSUS.look { census =>
+        times.timed(.ProvinceUnitOrder) { mut _t => work.provinces.read(at, census) }
+        if is_full { times.timed(.DivisionTransportSpeeds) { mut _t => read_speeds(mut work.speeds, at, census, sees_buildings) } } else { times.timed(.DivisionModelInputs) { mut _t => work.models.read(at, census) } }
+    }
+}
+priv fn read_speeds(mut speeds: collector.divisions.speeds.Speeds, at: collector.projection.At, census: collector.divisions.Census, sees_buildings: bool) needs { collector.core.Reading } {
+    speeds.read(at, census, collector.divisions.speeds.Templates { templates: collector.designs.templates.TEMPLATES, subunits: collector.designs.subunits.LOCAL_SUBUNITS }, sees_buildings)
+}
+priv fn read_viewers(mut air: collector.air.Air, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let _ = collector.divisions.CENSUS.look { census => air.read_viewers(at, census.viewers, census.viewers_outcome, mut times) }
+}
+/// It takes the census itself, for its helpers need it too.
+fn read_panels(mut panels: collector.divisions.panels.Panels, sight: Sight, mut took: Took) needs { Behind } {
+    let (at, is_full) = (sight.when.at, sight.is_full)
+    took.reading(.Army) { mut times => times.timed(.DivisionPanelStats) { mut _t => read_all_panels(mut panels, at, is_full) } }
+}
+priv fn read_all_panels(mut panels: collector.divisions.panels.Panels, at: collector.projection.At, is_full: bool) needs { collector.core.Reading, collector.workers.Crews } {
+    panels.read(at, collector.divisions.panels.Variants { terrain: collector.production.designs.FIGURES, lifetimes: collector.production.designs.LIVES }, is_full)
+}
+
+/// The table of the divisions, and those who go by it: their equipment, the new ones among them, their counters. Then what is made, and of what. Answers the table of the new divisions. The designs of a map recording are those of its counters; what a
+/// country makes it has not.
+fn GoodsWork.read(mut work: GoodsWork, sight: Sight, mut took: Took) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { Behind } {
+    let (when, at) = (sight.when, sight.when.of(.Equipment))
+    took.reading(.Army) { mut times => read_divisions(mut work.divisions, when.at, mut times) }
+    took.reading(.Production) { mut times => times.timed(.DivisionEquipment) { mut _t => read_equipment(mut work.equipment, work.divisions, at) } }
+    took.reading(.World) { mut times => read_icons(mut work.icons, work.divisions, when.at, mut times) }
+    let new_divisions = took.reading(.Workers) { mut times => times.timed(.NewDivisionEquipment) { mut _t => read_new_divisions(mut work.new_divisions, work.divisions, at) } }
+    took.reading(.Production) { mut times => times.timed(.VariantDefinitions) { mut _t => work.designs.read(when.of(.Designs), sight.events, sight.standing.no_design_changes.clone()) } }
+    if sight.is_full { took.reading(.Production) { mut times => times.timed(.DesignObserverContext) { mut _t => read_factories(mut work, when) } } }
+    new_divisions
+}
+priv fn read_factories(mut work: GoodsWork, when: When) needs { collector.core.Reading, collector.workers.Crews } {
+    work.industry.read(when.of(.Industry))
+    work.organisations.read(when.of(.Organisations), collector.intel.variables.STORES, collector.intel.flags.MANAGERS)
+    work.modifiers.read(when.of(.Modifiers))
+}
+priv fn read_equipment(mut equipment: collector.production.equipment.Equipment, divisions: collector.divisions.Divisions, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
+    equipment.read(at, divisions.sources(), divisions.outcome())
+}
+priv fn read_icons(mut icons: collector.world.map.Icons, divisions: collector.divisions.Divisions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let _ = collector.divisions.CENSUS.look { census => icons.read(at, divisions.sources(), divisions.outcome(), census.seeds, mut times) }
+}
+/// In the hour in which the equipment of all divisions is read none is new.
+priv fn read_new_divisions(mut new_divisions: collector.workers.divisions.NewDivisions, divisions: collector.divisions.Divisions, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { collector.core.Reading } {
+    let table: record.tables.Table = .DivisionEquipment
+    if table.should_walk(at.hour, at.is_forced) { new_divisions.begin_day() } else { new_divisions.read(divisions.sources(), divisions.outcome()) }
+}
+
+/// The orders, the plans by them, then what a country lives on, and what its hooks have told. Answers how the divisions of an invasion or a paradrop get there, for the panels. A map recording has that too: it draws those orders by it.
+fn EconomyWork.read(mut work: EconomyWork, sight: Sight, mut took: Took) -> Result<Vec<engine.land.UnitRow>, engine.memory.Refused> needs { Behind } {
+    let when = sight.when
+    took.reading(.Production) { mut times => times.timed(.ArmyOrders) { mut _t => work.orders.read() } }
+    took.reading(.Economy) { mut times => read_all_plans(mut work.economy.plans, work.orders, when.at, mut times) }
+    let transports = took.reading(.Economy) { mut times => times.timed(.InvasionPreparations) { mut _t => read_transports(mut work.economy.plans, work.orders, when.at) } }
+    took.reading(.Economy) { mut times => read_supplies(mut work.economy, when, mut times) }
+    if sight.is_full { took.reading(.Economy) { mut times => read_nations(mut work.economy, when, sight.standing.sees_manpower, mut times) } }
+    took.reading(.Workers) { mut times => read_words(mut work.words, when.of(.Words), mut times) }
+    if sight.is_full { took.reading(.Economy) { mut times => read_ledgers(mut work.economy, when, sight.events, sight.standing, mut times) } }
+    transports
+}
+priv fn read_all_plans(mut plans: collector.economy.plans.Plans, orders: collector.production.orders.Orders, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    plans.read(at, orders.walked(), orders.plan_parts(), mut times)
+}
+priv fn read_transports(mut plans: collector.economy.plans.Plans, orders: collector.production.orders.Orders, at: collector.projection.At) -> Result<Vec<engine.land.UnitRow>, engine.memory.Refused> needs { collector.core.Reading } {
+    let read = collector.divisions.CENSUS.look { census => try plans.transports(at, orders.walked(), census.seeds, census.outcome) }
+    read ?? .Err(engine.memory.Refused { why: "division census not captured" })
+}
+
+/// What a border war asks for on top (borders.blood), once the states, the provinces and the armies are read.
+priv fn Parts.read_borders_of_war(mut parts: Parts, when: When, mut costs: Costs) needs { Behind } {
+    let asked = costs.reading(.Sampling) { mut times => times.timed(.Countries) { mut _times => read_borders(parts.world.states, parts.provinces, parts.army.provinces, mut parts.countries, when.at.game) } }
+    let .Some(divisions) = move asked else { return }
+    costs.reading(.Army) { mut times => times.timed(.DivisionPanelStats) { mut _t => read_border_stats(mut parts.army.panels, divisions) } }
+}
+priv fn read_border_stats(mut panels: collector.divisions.panels.Panels, divisions: Result<Vec<u64>, engine.memory.Refused>) needs { collector.core.Reading } {
+    match divisions {
+        .Ok(all) => panels.read_border_stats(all)
+        .Err(refused) => panels.refuse_status(refused.why)
+    }
+}
+
+/// The battles on land for the map, along with their progress, and once more in full for their own tables.
+fn BattlesWork.read(mut work: BattlesWork, sight: Sight, mut took: Took) needs { Behind } {
+    let (at, is_full) = (sight.when.at, sight.is_full)
+    took.reading(.World) { mut times => if is_full { read_progress(mut work.combats, mut work.progress, at, mut times) } else { let _ = work.combats.read(at, mut times) { _battle => {} } } }
+    took.reading(.Workers) { mut times => times.timed(.LandCombats) { mut _t => read_land_battles(mut work, at) } }
+}
+priv fn read_progress(mut combats: collector.world.map.Combats, mut progress: collector.combat.progress.Progress, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    progress.begin(at)
+    let went = combats.read(at, mut times) { battle => progress.visit(battle) }
+    progress.finish(went)
+}
+priv fn read_land_battles(mut work: BattlesWork, at: collector.projection.At) needs { collector.core.Reading, engine.equipment.PreImages } {
+    let since = work.battles_looked
+    work.battles.read(at.game) { holder => since != 0 && collector.observe.changes.leaders.MODIFIER_TREES.is_same(holder, since) }
+    work.battles_looked = at.look
+}
+
+/// Everything that floats is counted once, and the ships and the repairs go by that. Then the bases with their repairs, the battles at sea, and what the navies do. The theatres go by the roots of the armies. False: a helper has trapped.
+fn SeaWork.read(mut work: SeaWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    let follows_repairs = sight.standing.follows_repairs
+    work.forces.has_crews = sight.standing.sees_crews
+    took.reading(.Naval) { mut times => work.naval.theatres.read(when.of(.NavalTheatres), sight.roots, sight.roots_went, mut times) }
+    let fleets = took.reading(.World) { mut times => work.forces.read(when.at, mut times) }
+    let has_ships = took.reading(.Designs) { mut times => read_ships(mut work.ships, work.forces, fleets, when.at, mut times) }
+    if !has_ships { return false }
+    took.reading(.Naval) { mut times => read_fleet_repairs(mut work.naval.fleets, work.forces, fleets, when.at, sight.events, follows_repairs, mut times) }
+    let went = took.reading(.World) { mut times => read_places(mut work.places, mut work.naval.ports, when.at, mut times) }
+    took.reading(.Naval) { mut times => work.naval.ports.read(when.at, sight.events, went, follows_repairs, mut times) }
+    took.reading(.Naval) { mut times => read_navies(mut work.naval, when, sight.standing, mut times) }
+    took.reading(.Naval) { mut times => work.naval.history.read(when.of(.NavalHistory), sight.events, when.of_events(sight.standing.hears_naval_results), mut times) }
+    true
+}
+priv fn read_ships(mut ships: collector.designs.ships.Ships, forces: collector.world.map.Forces, went: engine.ship.FleetCapture, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    ships.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
+}
+priv fn read_fleet_repairs(
+    mut fleets: collector.naval.repairs.FleetRepairs, forces: collector.world.map.Forces, went: engine.ship.FleetCapture, at: collector.projection.At, events: [collector.core.Event], is_followed: bool, mut times: collector.timing.TableTimes
+) needs { collector.core.Reading } {
+    fleets.read(at, events, forces.met(), forces.pointers(), forces.ships(), went, is_followed, mut times)
+}
+
+priv fn read_places(mut places: collector.world.places.Places, mut ports: collector.naval.repairs.PortRepairs, at: collector.projection.At, mut times: collector.timing.TableTimes) -> engine.memory.Outcome needs { collector.core.Reading } {
+    places.read(at, mut times) { address, base => ports.visit(address, base) }
+}
+priv fn read_navies(mut naval: Naval, when: When, standing: Standing, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+    naval.battles.read(when.at, mut times)
+    naval.counters.read(when.at, standing.sees_buildings, standing.no_arrivals.clone(), collector.designs.ships.SHIP_PARTS, mut times)
+    naval.missions.read(when.at, mut times)
+    naval.rails.read(when.at, mut times)
+}
+
+fn read_people(mut people: People, sight: Sight, mut took: Took) needs { Behind } {
+    let when = sight.when
+    took.reading(.People) { mut times => people.headquarters.walk(when.at, sight.roots, sight.roots_went, mut times) }
+    took.reading(.People) { mut times => read_all_people(mut people, when, first_of(sight.standing.no_portraits, sight.no_portraits), mut times) }
+}
+priv fn read_all_people(mut people: People, when: When, no_portraits: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+    people.characters.walk(when.of(.Characters), no_portraits, mut times)
+    people.advisors.walk(when.at, mut times)
+    people.abilities.walk(when.at, mut times)
+}
+
+/// False: a helper has trapped. So do the next two.
+fn read_intel(mut intel: collector.intel.Intel, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    took.reading(.Intel) { mut times => intel.walk(when.of(.Intel), sight.events, sight.standing.intel, mut times) }
+}
+
+/// The tables of this folder first, for the government goes by the countries and the factions.
+fn GovernmentWork.read(mut work: GovernmentWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    took.reading(.Sampling) { mut times =>
+        work.countries.read(when.at, mut times)
+        work.provinces.read(when.at, mut times)
+        work.factions.read(when.at, mut times)
+    }
+    let has_politics = took.reading(.Government) { mut times => read_politics(mut work.government.politics, work.countries, when.of(.Politics), sight.standing.sees_elections, mut times) }
+    if !has_politics { return false }
+    if !sight.is_full { return true }
+    took.reading(.Government) { mut times => read_factions(mut work.government.factions, work.factions, when.at, sight.events, sight.standing.factions, mut times) }
+    took.reading(.Government) { mut times => read_research(mut work.government.research, work.countries, when.of(.Research), sight.standing.sees_research, mut times) }
+}
+priv fn read_politics(mut politics: collector.governance.politics.Politics, countries: Countries, at: collector.projection.At, sees_elections: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    politics.read(at, countries.listed(), sees_elections, mut times)
+}
+priv fn read_research(mut research: collector.governance.research.Research, countries: Countries, at: collector.projection.At, sees_research: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    research.read(at, countries.listed(), sees_research, mut times)
+}
+priv fn read_factions(
+    mut government: collector.governance.factions.Factions, factions: Factions, at: collector.projection.At, events: [collector.core.Event], hooks: collector.governance.factions.Hooks, mut times: collector.timing.TableTimes
+) needs { collector.core.Reading } {
+    government.read(at, factions.known(), factions.is_whole(), factions.members(), events, hooks, collector.intel.variables.STORES, mut times)
+}
+
+fn DesignsWork.read(mut work: DesignsWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    took.reading(.Designs) { mut times => work.groups.walk(when.at, sight.roots, sight.roots_went, mut times) }
+    let has_subunits = took.reading(.Designs) { mut times => work.subunits.walk(when.of(.Subunits), sight.stretch, mut times) }
+    has_subunits && took.reading(.Designs) { mut times => work.templates.walk(when.at, mut times) }
+}
+
+/// A map recording has the raids' launches, the resources of the states, the ways of trade and the railway guns of all this.
+fn ProjectsWork.read(mut work: ProjectsWork, sight: Sight, mut took: Took) needs { Behind } {
+    let (when, sees_buildings) = (sight.when, sight.standing.sees_buildings)
+    took.reading(.Projects) { mut times => read_sorties(mut work.sorties, when.at, mut times) }
+    if sight.is_full {
+        took.reading(.Projects) { mut times => read_programs(mut work.projects, when, mut times) }
+        took.reading(.Projects) { mut times => read_raids(mut work.projects, when.at, mut times) }
+    }
+    took.reading(.Projects) { mut times => read_goods(mut work.projects, when, sees_buildings, mut times) }
+    took.reading(.Projects) { mut times => read_guns(mut work.projects.guns, when.at, mut times) }
+}
+priv fn read_sorties(mut sorties: Sorties, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    times.timed(.AirRegionCombat, { mut _times => sorties.combats.read(at) })
+    times.timed(.AirNavalPatrolHistories, { mut _times => sorties.patrols.read(at) })
+    times.timed(.AirCountryRelations, { mut _times => sorties.partners.read(at) })
+}
+priv fn read_programs(mut projects: Projects, when: When, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    times.timed(.Projects, { mut _times => projects.projects.read(when.at, collector.intel.variables.STORES) })
+    times.timed(.ProjectPrograms, { mut _times => projects.programs.read(when.of(.Programs)) })
+    times.timed(.Scientists, { mut _times => projects.scientists.read(when.of(.Scientists)) })
+    times.timed(.Nukes, { mut _times => projects.arsenal.read(when.of(.Arsenal)) })
+    times.timed(.SupplyNodes, { mut _times => projects.supply.read(when.at) })
+}
+priv fn read_raids(mut projects: Projects, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.Raids, { mut _times => projects.raids.read(at) })
+    times.timed(.RaidTargetStatuses, { mut _times => projects.sights.read(at) })
+    times.timed(.RaidPathDistances, { mut _times => projects.paths.read(at) })
+    times.timed(.RaidIntelInputs, { mut _times => projects.intel.read(at) })
+    times.timed(.RaidSpeedInputs, { mut _times => projects.forces.read(at, collector.production.designs.Quiet.now()) })
+}
+priv fn read_goods(mut projects: Projects, when: When, sees_buildings: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    times.timed(.RaidCountryInputs, { mut _times => projects.launch.read(when.at, collector.designs.subunits.EQUIPMENT_CONTENT) })
+    times.timed(.StateResourceInputs, { mut _times => projects.states.read(when.at) })
+    times.timed(.ResourceOrigins, { mut _times => projects.trade.read(when.of(.Trade), collector.observe.changes.world_inputs.is_map_stable(sees_buildings)) })
+}
+priv fn read_guns(mut guns: collector.projects.guns.Guns, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.RailwayGunCounterInputs, { mut _times => if collector.core.LOCATED.look({ found => guns.read(at, found.keywords) }).is_none() { guns.read(at, exe.keywords.KeywordTables.recorded([], [], .None)) } })
+}
+
+/// The states with their marks, the weather, the wars, what is seen, and the log of the events of the map. False: a helper has trapped.
+fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
+    let when = sight.when
+    if !took.reading(.World, { mut times => work.states.read(when.at, mut times) }) { return false }
+    took.reading(.World) { mut times => read_sky(mut work, when.at, mut times) }
+    took.reading(.World) { mut times => read_land(mut work, when, mut times) }
+    took.reading(.World) { mut times => work.doctrines.read(when.at, sight.events, sight.standing.hears_doctrines, mut times) }
+    true
+}
+priv fn read_sky(mut world: LandWork, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    world.weather.read(at, mut times)
+    world.wars.read(at, mut times)
+    world.players.read(at, mut times)
+    world.visibility.read(at, mut times)
+}
+priv fn read_land(mut world: LandWork, when: When, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
+    world.factories.read(when.of(.Factories), mut times)
+    world.theatres.read(when.at, mut times)
+    world.definitions.read(when.of(.Definitions), mut times)
+    world.ledgers.read(when.at, mut times)
+}
+
+priv fn read_supplies(mut economy: Economy, when: When, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    economy.buildings.read(when.at, mut times)
+    economy.supply.read(when.of(.Supply), mut times)
+    economy.resources.read(when.of(.Resources), mut times)
+    economy.names.read(when.at, mut times)
+}
+priv fn read_nations(mut economy: Economy, when: When, sees_manpower: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    economy.construction.read(when.of(.Construction), mut times)
+    economy.tension.read(when.at, mut times)
+    economy.stability.read(when.at, sees_manpower, mut times)
+}
+/// Asked at every hour: scripts add words while the game runs.
+priv fn read_words(mut words: collector.workers.words.Words, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if words.is_due(at.hour, at.is_forced) { times.timed(.LexicalTokens) { mut _times => words.walk() } }
+}
+
+/// How countries look, and from where the one that stands for nobody could launch, which its row says. Then what a map recording has nothing of: the armies' logs, the market and the feed of events.
+fn RestWork.read(mut work: RestWork, sight: Sight, mut took: Took) -> RestLeft needs { Behind } {
+    let when = sight.when
+    let launch = took.reading(.Naval) { mut _times => collector.naval.launch_bases(when.at) }
+    took.reading(.Combat) { mut times => times.timed(.CountryAppearance) { mut _t => work.looks.walk(when.at) } }
+    let left = RestLeft { launch, market: [], feed: [] }
+    if !sight.is_full { return left }
+    took.reading(.Combat) { mut times => times.timed(.CountryCivilWars) { mut _t => work.log.walk(when.of(.CombatLog), sight.events, sight.standing.combat_log) } }
+    left.market.push(look_at_market(mut work.events.market, sight, mut took))
+    left.feed.push(look_at_feed(mut work.events.feed, sight, mut took))
+    left
+}
+priv fn read_ledgers(mut economy: Economy, when: When, events: [collector.core.Event], standing: Standing, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    economy.fuel.read(when.of(.Fuel), events, when.of_events(standing.hears_fuel), mut times)
+    economy.experience.read(when.of(.Experience), events, when.of_events(standing.hears_experience), mut times)
+    economy.peace.read(when.at, events, when.of_events(standing.hears_peace), mut times)
+    economy.wars.read(when.at, events, when.of_events(standing.hears_wars), mut times)
+}
+priv fn look_at_market(mut market: collector.observe.events.market.Market, sight: Sight, mut took: Took) -> collector.observe.events.market.Tables needs { Behind } {
+    took.reading(.Events) { mut times => times.timed(.CountryMarket) { mut _times => market.look(sight.when.at, sight.events, sight.stretch, sight.standing.market, collector.intel.variables.STORES) } }
+}
+priv fn look_at_feed(mut feed: collector.observe.events.feed.Feed, sight: Sight, mut took: Took) -> record.tables.domains.events.EventFeedHistoryRow needs { Behind } {
+    let at = sight.when.at
+    took.reading(.Events) { mut times => times.timed(.EventFeedHistory) { mut _times => feed.look(sight.events, at.world, at.hour, at.is_forced, sight.standing.feed) } }
+}

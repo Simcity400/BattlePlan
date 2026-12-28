@@ -1,0 +1,291 @@
+/// Which of the open panes lies above which, and how the keyboard goes through the controls of the map and of the open window.
+namespace map.windows.land_combat.host
+
+/// What opens over the map: the window of a battle, state or region, the list of map modes, the search.
+@derive(Copy, Eq, Hash)
+pub enum Pane { Window, Modes, Find }
+
+/// The open panes, the topmost last.
+@derive(Eq)
+pub struct Stack { order: Vec<Pane> = [] }
+pub fn Stack.new() -> Stack { Stack {} }
+/// Drops those that are closed and puts new ones on top.
+pub fn Stack.settle(mut stack: Stack, open: (Pane) -> bool) {
+    let kept: Vec<Pane> = []
+    for pane in stack.order { if open(pane) { kept.push(pane) } }
+    for pane in [Pane.Window, Pane.Modes, Pane.Find] { if open(pane) && !kept.contains(pane) { kept.push(pane) } }
+    stack.order = kept
+}
+/// Puts an open pane on top.
+pub fn Stack.raise(mut stack: Stack, pane: Pane) {
+    if !stack.order.contains(pane) { return }
+    stack.order.retain { own => own != pane }
+    stack.order.push(pane)
+}
+pub fn Stack.order(stack: Stack) -> [Pane] from { stack } { stack.order }
+pub fn Stack.top(stack: Stack) -> Option<Pane> { if stack.order.is_empty() { .None } else { .Some(stack.order[stack.order.len() - 1]) } }
+/// Whether a pane lies above another one, or above the map's own buttons.
+pub fn Stack.above(stack: Stack, pane: Pane, under: Option<Pane>) -> bool {
+    let .Some(at) = stack.order.find_index({ own => own == pane }) else { return false }
+    let .Some(other) = under else { return true }
+    let .Some(below) = stack.order.find_index({ own => own == other }) else { return true }
+    at > below
+}
+
+/// What the keyboard can rest on: one of M21's controls by its key, which stays the same from picture to picture (`slot:3`, `entry:supply`), or one of the open window's.
+@derive(Eq)
+pub enum FocusTarget { Control(str), Window(str) }
+
+/// Controls that belong together: Tab goes from group to group, the arrows go through one.
+@derive(Copy, Eq, Ord, Hash)
+pub enum FocusGroup { Modes, Options, Minimap, FindButton, Slots, Entries, Field, Results, FindButtons, Window }
+
+/// One of M21's controls as the keyboard sees it, in the order in which they are drawn.
+pub struct PlacedStop {
+    pub key: str
+    pub rect: [f32; 4]
+    pub group: FocusGroup
+    /// Its place in the group, where that is not where it lies: map modes by their number.
+    pub rank: u64 = 0
+    pub pane: Option<Pane> = .None
+    pub name: str
+    pub is_disabled: bool = false
+    /// Whether another control lies over its middle: then the keyboard passes it by.
+    pub is_covered: bool = false
+    /// Which pane a press opens, and which one the second button opens. A control that has nothing for the second button ignores it.
+    pub opens: Option<Pane> = .None
+    pub opens_secondary: Option<Pane> = .None
+    pub has_secondary: bool = false
+}
+
+/// A control of the open window: `Drawn.targets`.
+@derive(Eq)
+pub struct WindowTarget { pub key: str, pub path: str, pub rect: [f32; 4], pub name: str }
+/// The key of the button that closes the window.
+pub const CLOSE: str = "close"
+
+/// How a control stands, for whoever has it read to him.
+@derive(Eq)
+pub enum HeldState { Selected(bool), Toggled(bool), Unavailable(str) }
+
+/// A place where the keyboard can stop.
+@derive(Eq)
+pub struct Stop {
+    pub target: FocusTarget
+    pub rect: [f32; 4]
+    pub group: FocusGroup
+    pub pane: Option<Pane>
+    pub name: str
+    pub held: Option<HeldState>
+    pub shortcut: Option<str>
+    opens: Option<Pane>
+    opens_secondary: Option<Pane>
+    has_secondary: bool
+}
+pub fn Stop.is_unavailable(stop: Stop) -> bool { stop.held is .Some(.Unavailable(_)) }
+
+/// All stops in the order of Tab: the map's own buttons as one reads them, then the panes from the topmost down (Rust: `focus::order`).
+pub fn focus_order(placed: [PlacedStop], window: [WindowTarget], stack: Stack) -> Vec<Stop> {
+    let fixed: Vec<Ranked> = []
+    // By pane, in the order in which the panes come first.
+    let panes: Vec<(Pane, Vec<Ranked>)> = []
+    let seen: Set<str> = Set.new()
+    for own in placed {
+        if own.is_covered || !seen.insert(own.key.clone()) { continue }
+        let held: Option<HeldState> = if own.is_disabled { .Some(.Unavailable("")) } else { .None }
+        let stop = Stop { target: .Control(own.key.clone()), rect: own.rect, group: own.group, pane: own.pane, name: own.name.clone(), held, shortcut: .None, opens: own.opens, opens_secondary: own.opens_secondary, has_secondary: own.has_secondary }
+        let ranked = Ranked { rank: own.rank, stop }
+        let .Some(pane) = own.pane else {
+            fixed.push(ranked)
+            continue
+        }
+        let at = panes.find_index({ one => one.0 == pane }) ?? panes.len()
+        if at == panes.len() { panes.push((pane, [])) }
+        panes[at].1.push(ranked)
+    }
+    let out = in_reading_order(fixed)
+    if window.len() > 0 {
+        let stops: Vec<Ranked> = []
+        for own in window {
+            let shortcut: Option<str> = if own.key == CLOSE { .Some("Escape") } else { .None }
+            stops.push(Ranked { rank: 0, stop: Stop { target: .Window(own.key.clone()), rect: own.rect, group: .Window, pane: .Some(.Window), name: own.name.clone(), held: .None, shortcut, opens: .None, opens_secondary: .None, has_secondary: false } })
+        }
+        panes.push((Pane.Window, stops))
+    }
+    for at in 0..panes.len() { panes[at].1.sort_by_key { own => (own.stop.group, own.rank) } }
+    let taken: Vec<Pane> = []
+    for back in 0..stack.order.len() {
+        let pane = stack.order[stack.order.len() - 1 - back]
+        let .Some(at) = panes.find_index({ one => one.0 == pane }) else { continue }
+        taken.push(pane)
+        for own in panes[at].1 { out.push(own.stop.clone()) }
+    }
+    for own in panes { if !taken.contains(own.0) { for one in own.1 { out.push(one.stop.clone()) } } }
+    out
+}
+/// A stop with its place in its group.
+priv struct Ranked { rank: u64, stop: Stop }
+/// Where something stands for whoever reads from left to right: the line, then the way along it.
+@derive(Copy)
+priv struct Reading { line: u64, x: f32, y: f32 }
+priv fn Reading.cmp(a: Reading, b: Reading) -> Ordering {
+    if a.line != b.line { return a.line.cmp(b.line) }
+    let along = game.number.total_cmp_f32(a.x, b.x)
+    if along == .Equal { game.number.total_cmp_f32(a.y, b.y) } else { along }
+}
+/// One for each rectangle. What begins above the middle of the line before it still belongs to that line.
+priv fn readings(rects: [[f32; 4]]) -> Vec<Reading> {
+    let by_top: Vec<u64> = [at for at in 0..rects.len()]
+    by_top.sort_by { a, b => reading_order(rects[a], rects[b]) }
+    let out: Vec<Reading> = Vec.filled(rects.len(), Reading { line: 0, x: 0.0, y: 0.0 })
+    let line: u64 = 0
+    let bottom: f32 = -std.f32.INFINITY
+    for at in by_top {
+        let rect = rects[at]
+        if rect[1] + rect[3] / 2.0f32 >= bottom {
+            line += 1
+            bottom = rect[1] + rect[3]
+        }
+        out[at] = Reading { line, x: rect[0], y: rect[1] }
+    }
+    out
+}
+/// Group after group by where each begins, and in a group as one reads. The modes of the map go by their rank.
+priv fn in_reading_order(stops: [Ranked]) -> Vec<Stop> {
+    let rects: Vec<[f32; 4]> = [own.stop.rect for own in stops]
+    let all = readings(rects)
+    let starts: Vec<(FocusGroup, Reading)> = []
+    for at in 0..stops.len() {
+        let group = stops[at].stop.group
+        let place = starts.find_index({ one => one.0 == group }) ?? starts.len()
+        if place == starts.len() { starts.push((group, all[at])) } else if all[at].cmp(starts[place].1) == .Less { starts[place].1 = all[at] }
+    }
+    starts.sort_by { a, b => a.1.cmp(b.1) }
+    let out: Vec<Stop> = []
+    for (group, _) in starts {
+        let members: Vec<u64> = [at for at in 0..stops.len() if stops[at].stop.group == group]
+        let theirs: Vec<[f32; 4]> = [stops[at].stop.rect for at in members]
+        let within = readings(theirs)
+        if group == .Modes { for at in 0..members.len() { within[at] = Reading { line: stops[members[at]].rank, x: 0.0, y: 0.0 } } }
+        let order: Vec<u64> = [at for at in 0..members.len()]
+        order.sort_by { a, b => within[a].cmp(within[b]) }
+        for at in order { out.push(stops[members[at]].stop.clone()) }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum FocusKey { Tab, BackTab, Next, Previous, First, Last, Activate, Secondary, Escape }
+
+/// What a key asks for.
+@derive(Eq)
+pub enum FocusAct {
+    /// A press, with the second button or not. The window's go to `CombatWindow.press`.
+    Press { target: FocusTarget, secondary: bool }
+    Close(Pane)
+}
+/// Whether the key was for the map, and what follows from it.
+@derive(Eq)
+pub struct FocusAnswer { pub is_taken: bool, pub act: Option<FocusAct> = .None }
+
+/// Where the keyboard rests, and from where each pane was opened, so that it goes back there.
+@derive(Eq)
+pub struct Focus {
+    focused: Option<FocusTarget> = .None
+    openers: Vec<(Pane, FocusTarget)> = []
+    pending: Option<Pane> = .None
+    shown: Vec<Pane> = []
+}
+pub fn Focus.new() -> Focus { Focus {} }
+pub fn Focus.focused(focus: Focus) -> Option<FocusTarget> { focus.focused.clone() }
+/// The stop that it rests on, by its place among `stops`.
+pub fn Focus.stop(focus: Focus, stops: [Stop]) -> Option<u64> { if focus.focused is .Some(own) { place_of_target(stops, own) } else { .None } }
+priv fn place_of_target(stops: [Stop], target: FocusTarget) -> Option<u64> { stops.find_index({ stop => stop.target == target }) }
+/// Whether two stops belong together, so that the arrows go from one to the other.
+priv fn is_beside(a: Stop, b: Stop) -> bool { a.group == b.group && a.pane == b.pane }
+pub fn Focus.set(mut focus: Focus, target: Option<FocusTarget>) { focus.focused = target.clone() }
+/// The keyboard comes to the map, `back` from behind.
+pub fn Focus.enter(mut focus: Focus, stops: [Stop], back: bool) {
+    focus.focused = .None
+    if !back || stops.len() == 0 { return }
+    let last = stops.len() - 1
+    let at = stops.find_index({ stop => is_beside(stop, stops[last]) }) ?? last
+    focus.focused = .Some(stops[at].target.clone())
+}
+/// Follows the stops of a new picture: into a pane that has just opened, back to where a closed one was opened.
+pub fn Focus.settle(mut focus: Focus, stops: [Stop]) {
+    let shown: Vec<Pane> = []
+    for stop in stops { if stop.pane is .Some(pane) && !shown.contains(pane) { shown.push(pane) } }
+    if focus.pending is .Some(pane) && stops.find_index({ stop => stop.pane == .Some(pane) }) is .Some(first) {
+        focus.focused = .Some(stops[first].target.clone())
+        focus.pending = .None
+    }
+    if focus.focused is .Some(_) && focus.stop(stops) is .None {
+        let gone: Option<Pane> = .None
+        for pane in focus.shown { if gone is .None && !shown.contains(pane) { gone = .Some(pane) } }
+        let opener: Option<FocusTarget> = if gone is .Some(pane) { focus.opener(pane) } else { .None }
+        focus.focused = if opener is .Some(own) && place_of_target(stops, own) is .Some(_) { .Some(own.clone()) } else { .None }
+    }
+    let pending = focus.pending
+    focus.openers.retain { own => shown.contains(own.0) || pending == .Some(own.0) }
+    focus.shown = shown
+}
+/// The control from which a pane was opened.
+priv fn Focus.opener(focus: Focus, pane: Pane) -> Option<FocusTarget> {
+    for own in focus.openers { if own.0 == pane { return .Some(own.1.clone()) } }
+    .None
+}
+pub fn Focus.key(mut focus: Focus, stops: [Stop], key: FocusKey) -> FocusAnswer {
+    let .Some(at) = focus.stop(stops) else {
+        focus.focused = .None
+        if key != .Tab || stops.len() == 0 { return FocusAnswer { is_taken: false } }
+        focus.focused = .Some(stops[0].target.clone())
+        return FocusAnswer { is_taken: true }
+    }
+    let beside: Vec<u64> = [other for other in 0..stops.len() if is_beside(stops[other], stops[at])]
+    let place = beside.find_index({ own => own == at }) ?? 0
+    let next: u64 = match key {
+        .Tab => {
+            let after = at + 1
+            while after < stops.len() && is_beside(stops[after], stops[at]) { after += 1 }
+            if after == stops.len() {
+                focus.focused = .None
+                return FocusAnswer { is_taken: false }
+            }
+            after
+        }
+        .BackTab => {
+            if beside[0] == 0 {
+                focus.focused = .None
+                return FocusAnswer { is_taken: true }
+            }
+            // The first of the group before.
+            let before = beside[0] - 1
+            let start = before
+            while start > 0 && is_beside(stops[start - 1], stops[before]) { start -= 1 }
+            start
+        }
+        .Next => beside[std.num.min(place + 1, beside.len() - 1)]
+        .Previous => beside[place.saturating_sub(1)]
+        .First => beside[0]
+        .Last => beside[beside.len() - 1]
+        .Activate | .Secondary => return focus.press(stops[at], key == .Secondary)
+        .Escape => {
+            let pane = stops[at].pane
+            focus.focused = if pane is .Some(own) { focus.opener(own) } else { .None }
+            return FocusAnswer { is_taken: true, act: if pane is .Some(own) { .Some(.Close(own)) } else { .None } }
+        }
+    }
+    focus.focused = .Some(stops[next].target.clone())
+    FocusAnswer { is_taken: true }
+}
+priv fn Focus.press(mut focus: Focus, stop: Stop, secondary: bool) -> FocusAnswer {
+    if stop.is_unavailable() || (secondary && !stop.has_secondary) { return FocusAnswer { is_taken: true } }
+    let opens = if secondary { stop.opens_secondary } else { stop.opens }
+    if opens is .Some(pane) {
+        focus.pending = .Some(pane)
+        focus.openers.retain { own => own.0 != pane }
+        focus.openers.push((pane, stop.target.clone()))
+    }
+    FocusAnswer { is_taken: true, act: .Some(.Press { target: stop.target.clone(), secondary }) }
+}

@@ -1,0 +1,340 @@
+/// Where the epochs of finished years lie. A campaign of 22 years has some four hundred thousand of them, and the map, the keeper and the maker each have a hand of their own on the file: so they are read
+/// once for a state of the recording, and every hand on that state looks into the same ones.
+///
+/// Who opens a campaign has a shelf for them (`PagesOwner`), and whoever opens the same state again says its link (`Recording.hold_epochs_of`): the first one reads, the others wait for him or
+/// take what is there. When the shelf is closed they stay for as long as somebody has them.
+namespace record.file
+
+/// The epochs of a year's page.
+@derive(Copy)
+struct YearPage { entries: [EpochEntry], parts: [EpochPart] }
+fn YearPage.parts_of(page: YearPage, entry: EpochEntry) -> [EpochPart] { entry.parts_in(page.parts) }
+priv fn YearPage.places(page: YearPage) -> Vec<EpochPlace> { [EpochPlace { entry, parts: page.parts_of(entry).to_vec() } for entry in page.entries] }
+
+/// The pages of all years of all columns, in the order of the runs, their tables, their columns and the years, one behind the other in memory. Nobody changes them.
+struct EpochPages {
+    /// Where the epochs and the parts of each page begin, and at last where those of the last one end.
+    starts: Vec<(u32, u32)>
+    entries: Vec<EpochEntry>
+    parts: Vec<EpochPart>
+    /// By the place of the page: a page that is damaged refuses only its own column.
+    refused: Vec<(u32, Refused)>
+    /// Those that could not be read because a drive was away: whoever asks for one reads it himself.
+    unread: Vec<u32>
+}
+/// Whether each could be read. Those that were damaged may be right the next time: a file that is being copied, a drive that lies once.
+priv fn EpochPages.is_whole(pages: EpochPages) -> bool { pages.unread.is_empty() && pages.refused.is_empty() }
+priv fn EpochPages.len(pages: EpochPages) -> u64 { pages.starts.len() - 1 }
+fn EpochPages.bytes(pages: EpochPages) -> u64 { 8 * pages.starts.cap() + 24 * pages.entries.cap() + 64 * pages.parts.cap() }
+priv fn EpochPages.page(pages: EpochPages, place: u64) -> YearPage {
+    let (from, until) = (pages.starts[place], pages.starts[place + 1])
+    YearPage { entries: pages.entries.view_of()[from.0.to_u64()..until.0.to_u64()], parts: pages.parts.view_of()[from.1.to_u64()..until.1.to_u64()] }
+}
+priv fn EpochPages.look<R>(pages: EpochPages, place: u64, use: (YearPage) -> R) -> Looked<R> {
+    if place >= pages.len() || pages.unread.contains(place.to_u32()) { return .Unheld }
+    if pages.refused.find_index({ own => own.0.to_u64() == place }) is .Some(at) { return .Damaged(pages.refused[at].1.clone()) }
+    .There(use(pages.page(place)))
+}
+
+/// What is known of the page of a year without reading the file.
+enum Looked<R> { There(R), Damaged(Refused), Unheld }
+
+/// Hands `use` the page of a year, if somebody has read it.
+fn Container.look_at_page<R>(container: Container, column: ColumnDirectory, year: u64, use: (YearPage) -> R) -> Looked<R> {
+    if year < column.held.len() && column.held[year] is .Some(own) {
+        return match own {
+            .Epochs(list) => .There(use(list.page()))
+            .Refused(why) => .Damaged(why.clone())
+        }
+    }
+    if column.pages == 0 || container.pages.is_empty() || year >= column.years.len() { return .Unheld }
+    let place = column.pages.to_u64() - 1 + year
+    container.pages[0].with { pages => pages.look(place, use) }
+}
+
+/// The first hours of a column's epochs, as far as the pages of its finished years are held.
+pub fn Container.first_hours(container: Container, column: ColumnDirectory, mut hours: Vec<i32>) {
+    for year in 0..column.years.len() {
+        let looked = container.look_at_page(column, year, { page => [entry.first for entry in page.entries] })
+        if looked is .There(own) { hours.append_copy(own) }
+    }
+    for entry in column.recent.entries { hours.push(entry.first) }
+}
+/// Adds every section that holds a part of the column. A page that is not held, or that can't be read, adds nothing: whoever
+/// asks for its hours is told why.
+pub fn Container.sections_of(container: Container, column: ColumnDirectory, mut wanted: Vec<Extent>) {
+    for year in 0..column.years.len() {
+        let looked = container.look_at_page(column, year, { page => [part.section.extent for part in page.parts] })
+        if looked is .There(own) { wanted.append_copy(own) }
+    }
+    for part in column.recent.page().parts { wanted.push(part.section.extent) }
+}
+/// Every epoch of a column, in the order of the file, or why its list cannot be read.
+pub fn Container.every_epoch(container: Container, column: ColumnDirectory, mut unpacker: Unpacker) -> Vec<EpochPlace> needs { Reading } fails { Refused } {
+    let places: Vec<EpochPlace> = []
+    for year in 0..column.years.len() {
+        match move container.look_at_page(column, year, { page => page.places() }) {
+            .There(own) => for place in move own { places.push(move place) }
+            .Damaged(refused) => fail refused
+            .Unheld => {
+                let list = container.epochs_written(column, year, std.u64.MAX, mut unpacker)?
+                let own = list.page().places()
+                for place in move own { places.push(move place) }
+            }
+        }
+    }
+    let last = column.recent.page().places()
+    for place in move last { places.push(move place) }
+    places
+}
+/// The bytes of the pages that are held, however many hands share them.
+pub fn Container.bytes_of_pages(container: Container) -> u64 { if container.pages.is_empty() { 0 } else { container.pages[0].with { pages => pages.bytes() } } }
+
+/// A page, by its place among all of them.
+@derive(Copy)
+priv struct PageDue { place: u32, coding: Coding, extent: Extent }
+
+/// Reads all of them. They lie side by side in the file.
+priv fn Container.read_all_pages(container: Container, runs: [Run]) -> EpochPages needs { Reading, std.tasks.Tasks } {
+    let (due, count): (Vec<PageDue>, u64) = ([], 0)
+    for run in runs {
+        for table in run.directory.tables {
+            for column in table.columns {
+                for year in column.years {
+                    if year is .Some(extent) { due.push(PageDue { place: count.to_u32(), coding: column.coding, extent }) }
+                    count += 1
+                }
+            }
+        }
+    }
+    due.sort_by { a, b => a.extent.offset.cmp(b.extent.offset) }
+    let read: Vec<Option<HeldPage>> = Vec.from_fn(count) { _ => .None }
+    let (entries, parts): (u64, u64) = (0, 0)
+    if !due.is_empty() {
+        let sections = [page.extent for page in due]
+        let stretches = stretches_of(sections)
+        let next = std.sync.Atomic.new(0u64)
+        let all = std.tasks.run_workers(readers_for(raw_bytes_of(sections), stretches.len())) { _worker => container.read_pages(due, stretches, next) }
+        let _ = std.sync.Atomic.into_inner(move next)
+        for own in move all {
+            for (at, page) in move own {
+                if page is .Epochs(list) {
+                    entries += list.page().entries.len()
+                    parts += list.page().parts.len()
+                }
+                read[due[at.to_u64()].place.to_u64()] = .Some(move page)
+            }
+        }
+    }
+    let pages = EpochPages { starts: Vec.with_capacity(count + 1), entries: Vec.with_capacity(entries), parts: Vec.with_capacity(parts), refused: [], unread: [] }
+    for at in due { if read[at.place.to_u64()] is .None { pages.unread.push(at.place) } }
+    let place: u32 = 0
+    for own in move read {
+        pages.starts.push((pages.entries.len().to_u32(), pages.parts.len().to_u32()))
+        if move own is .Some(page) {
+            match move page {
+                .Epochs(list) => {
+                    for entry in list.page().entries { pages.entries.push(entry) }
+                    for part in list.page().parts { pages.parts.push(part) }
+                }
+                .Refused(why) => pages.refused.push((place, why))
+            }
+        }
+        place += 1
+    }
+    pages.starts.push((pages.entries.len().to_u32(), pages.parts.len().to_u32()))
+    pages
+}
+/// Takes one stretch of the file after the other until none is left.
+priv fn Container.read_pages(container: Container, due: Vec<PageDue>, stretches: Vec<FileStretch>, next: std.sync.Atomic<u64>) -> Vec<(u32, HeldPage)> needs { Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (read, room): (Vec<(u32, HeldPage)>, Vec<u8>) = ([], [])
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= stretches.len() { return read }
+        let own = stretches[at]
+        container.read_ahead(own.from, own.until, mut unpacker)
+        for place in own.first..own.last {
+            let page = try container.page_of(due[place].extent, due[place].coding, mut unpacker, mut room)
+            match move page {
+                .Ok(list) => read.push((place.to_u32(), HeldPage.Epochs(list)))
+                .Err(refused) => if refused.is_damage() { read.push((place.to_u32(), HeldPage.Refused(refused))) }
+            }
+        }
+    }
+}
+
+/// Reads the pages of the directory that say where the epochs of finished years are. Worth it for whoever asks often: from
+/// then on no question reads the directory. Asked again it reads them anew if some were damaged or a drive didn't give them.
+pub fn Recording.hold_epochs(mut recording: Recording) needs { Reading, std.tasks.Tasks } { recording.hold_epochs_of(PagesLink.nowhere()) }
+/// The same for another hand on a campaign that is open: `link` is that of the campaign (`PagesOwner.link`), and what lies on its shelf is not read again.
+pub fn Recording.hold_epochs_of(mut recording: Recording, link: PagesLink) needs { Reading, std.tasks.Tasks } {
+    if recording.has_every_page() { return }
+    let pages = recording.container.pages_from(recording.runs, link)
+    recording.take_pages(move pages)
+}
+pub fn Recording.is_holding_epochs(recording: Recording) -> bool { !recording.container.pages.is_empty() }
+priv fn Recording.has_every_page(recording: Recording) -> bool { recording.is_holding_epochs() && recording.container.pages[0].with { pages => pages.is_whole() } }
+/// Sees to it that the pages lie on this shelf, beside whoever uses the recording: `take_epochs` then has nothing to read.
+pub fn Recording.lay_epochs(recording: Recording, link: PagesLink) needs { Reading, std.tasks.Tasks } {
+    if recording.has_every_page() { link.lay(recording) } else { recording.container.pages_from(recording.runs, link).release() }
+}
+/// Takes the pages that lie on this shelf, if there are any. Reads and copies nothing.
+pub fn Recording.take_epochs(mut recording: Recording, link: PagesLink) {
+    if recording.is_holding_epochs() { return }
+    match move link.find(recording.container.digest, false) {
+        .There(own) => recording.take_pages(move own)
+        .Awaited(done) => done.release()
+        .Begun | .Nowhere => {}
+    }
+}
+priv fn Recording.take_pages(mut recording: Recording, move pages: Shared<EpochPages>) {
+    let place: u32 = 1
+    for run in mut recording.runs { for table in mut run.directory.tables { for column in mut table.columns {
+        column.pages = place
+        place += column.years.len().to_u32()
+    } } }
+    let before = std.mem.replace(mut recording.container.pages, Vec.new_linear<Shared<EpochPages>>())
+    before.drain_with { move own => own.release() }
+    recording.container.pages.push_linear(move pages)
+    // The same state of a file has the same pages.
+    assert recording.container.pages[0].with { own => own.len() } == place.to_u64() - 1
+}
+priv fn Container.pages_from(container: Container, runs: [Run], link: PagesLink) -> Shared<EpochPages> needs { Reading, std.tasks.Tasks } {
+    loop {
+        match move link.find(container.digest, true) {
+            .There(own) => return move own
+            .Awaited(done) => {
+                done.with { latch => latch.wait() }
+                done.release()
+                // They were read just now: also when some are damaged nobody reads them a second time for that.
+                match move link.find(container.digest, false) {
+                    .There(own) => return move own
+                    .Awaited(other) => other.release()
+                    .Begun | .Nowhere => {}
+                }
+            }
+            .Begun => {
+                let made = Shared.new(container.read_all_pages(runs))
+                link.put(made.share())
+                return move made
+            }
+            .Nowhere => return Shared.new(container.read_all_pages(runs))
+        }
+    }
+}
+
+/// `now`: one, or none before somebody has read them. `making`: one while somebody does.
+priv linear struct PagesShelf { digest: (u64, u64), now: Vec<Shared<EpochPages>>, making: Vec<Shared<std.sync.Latch>>, is_closed: bool = false }
+linear enum PagesFound {
+    There(Shared<EpochPages>)
+    /// Somebody else reads them.
+    Awaited(Shared<std.sync.Latch>)
+    /// The caller reads them and puts them there.
+    Begun
+    /// There is no shelf for them.
+    Nowhere
+}
+priv const SHELF: std.hot.BoxKey<Shared<std.sync.Mutex<PagesShelf>>> = std.hot.box_key()
+/// Which shelf, by a number that anybody may copy. Without one everybody reads for himself, and so does whoever comes when it is closed.
+@derive(Copy)
+pub struct PagesLink { priv number: u64 }
+/// Whoever opened the shelf. It can't be copied or forgotten: the compiler refuses whoever takes a campaign apart and doesn't close it.
+pub linear struct PagesOwner { pub link: PagesLink }
+/// A shelf for the state that this recording was opened at, with its pages if it has them.
+pub fn PagesOwner.of(recording: Recording) -> PagesOwner {
+    let shelf = PagesShelf { digest: recording.container.digest, now: Vec.new_linear<Shared<EpochPages>>(), making: Vec.new_linear<Shared<std.sync.Latch>>() }
+    let link = match move std.hot.try_box_new_shared<Shared<std.sync.Mutex<PagesShelf>>>(Shared.new_mutex(move shelf)) {
+        .Ok(number) => PagesLink { number }
+        .Err(own) => {
+            put_away(move own)
+            PagesLink.nowhere()
+        }
+    }
+    link.lay(recording)
+    PagesOwner { link }
+}
+/// Everybody reads for himself.
+pub fn PagesLink.nowhere() -> PagesLink { PagesLink { number: 0 } }
+pub fn PagesLink.is_open(link: PagesLink) -> bool { link.number != 0 }
+/// Whoever waits reads for himself then.
+pub fn PagesOwner.close(move owner: PagesOwner) {
+    let PagesOwner { link } = move owner
+    if link.number == 0 { return }
+    loop {
+        match move std.hot.try_box_lease(link.number, SHELF) {
+            .Claimed((lease, shelf)) => {
+                std.hot.box_retire(move lease)
+                Shared.with_mutex(shelf) { mut own =>
+                    // A hand may have shared the shelf before retirement and still be waiting for this lock.
+                    own.is_closed = true
+                    own.end_waiting()
+                }
+                return put_away(move shelf)
+            }
+            .Busy => wait_a_little()
+            .Invalid => return
+        }
+    }
+}
+priv fn put_away(move shelf: Shared<std.sync.Mutex<PagesShelf>>) {
+    Shared.release_mutex_with(move shelf) { move own =>
+        let PagesShelf { now, making, .. } = move own
+        now.drain_with { move one => one.release() }
+        making.drain_with { move one => one.release() }
+    }
+}
+priv fn PagesShelf.end_waiting(mut shelf: PagesShelf) {
+    std.mem.replace(mut shelf.making, Vec.new_linear<Shared<std.sync.Latch>>()).drain_with { move one =>
+        one.with { latch => latch.count_down() }
+        one.release()
+    }
+}
+/// Another hand has the number at this very moment, for as long as it takes to count one more.
+priv fn wait_a_little() {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(50_000)
+    flag.close()
+}
+priv fn PagesLink.shelf(link: PagesLink) -> Option<Shared<std.sync.Mutex<PagesShelf>>> {
+    if link.number == 0 { return .None }
+    loop {
+        match move std.hot.try_box_lease(link.number, SHELF) {
+            .Claimed((lease, shelf)) => {
+                let own = shelf.share()
+                std.hot.box_restore(move lease, move shelf)
+                return .Some(move own)
+            }
+            .Busy => wait_a_little()
+            .Invalid => return .None
+        }
+    }
+}
+/// `makes`: the caller reads them if nobody has. Pages of which some could not be read are read again.
+fn PagesLink.find(link: PagesLink, digest: (u64, u64), makes: bool) -> PagesFound {
+    let .Some(shelf) = link.shelf() else { return .Nowhere }
+    let found = Shared.with_mutex(shelf) { mut own => own.find(digest, makes) }
+    put_away(move shelf)
+    found
+}
+priv fn PagesShelf.find(mut shelf: PagesShelf, digest: (u64, u64), makes: bool) -> PagesFound {
+    if shelf.is_closed || shelf.digest != digest { return .Nowhere }
+    if !shelf.now.is_empty() && (!makes || shelf.now[0].with { pages => pages.is_whole() }) { return .There(shelf.now[0].share()) }
+    if !shelf.making.is_empty() { return .Awaited(shelf.making[0].share()) }
+    if !makes { return .Nowhere }
+    shelf.making.push_linear(Shared.new(std.sync.Latch.new(1)))
+    .Begun
+}
+priv fn PagesLink.put(link: PagesLink, move pages: Shared<EpochPages>) {
+    let .Some(shelf) = link.shelf() else { return pages.release() }
+    let before = Shared.with_mutex(shelf) { mut own =>
+        let old = std.mem.replace(mut own.now, Vec.new_linear<Shared<EpochPages>>())
+        own.now.push_linear(move pages)
+        own.end_waiting()
+        move old
+    }
+    before.drain_with { move one => one.release() }
+    put_away(move shelf)
+}
+priv fn PagesLink.lay(link: PagesLink, recording: Recording) { if recording.is_holding_epochs() { link.put(recording.container.pages[0].share()) } }

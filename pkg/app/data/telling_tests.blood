@@ -1,0 +1,426 @@
+/// Readings over made-up tables: how requests are understood, and every kind of reading as JSON and as CSV.
+namespace app.data
+
+priv fn number(units: i64, decimals: u8) -> Cell { .Figure(.Known(value.number.Fixed.from_i64(units, decimals) ?? value.number.Fixed.ZERO)) }
+priv fn text(words: str) -> Cell { .Text(value.text_or(.Some(words.clone()), value.Reason.of("no text"))) }
+
+priv fn refusal(made: Result<Chosen, agent.Failure>) -> str { match made { .Ok(own) => own.instance.clone(), .Err(refused) => refused.code.clone() } }
+test "a dataset is found by its name, and one that isn't there by those like it" {
+    assert refusal(try chosen("world.score", [])) == "world.score"
+    assert refusal(try chosen("world.scores", [])) == "dataset.unknown" && refusal(try chosen("world.score", [("count", "host")])) == "param.unknown"
+    let unknown = try chosen("world.scor", [])
+    assert unknown is .Err(refused) && refused.message == "No dataset is named world.scor." && (refused.hint ?? "").contains("world.score")
+}
+test "every dataset can be asked for as it is by itself" {
+    for descriptor in every_descriptor() { assert refusal(try chosen(descriptor.name, [])).starts_with(descriptor.name) }
+}
+test "each of a dataset's choices leads to that one and no other" {
+    for dataset in facts.all.every_dataset() {
+        let descriptor = dataset.descriptor()
+        let given: Vec<(str, str)> = []
+        for choice in std.text.split(descriptor.choices, "&") {
+            let at = std.bytes.find_byte(choice, 0, choice.len(), '=')
+            // One without a value is a list of numbers, which the dataset doesn't know.
+            if at + 1 < choice.len() { given.push(("${choice[..at]}", "${choice[at + 1..]}")) }
+        }
+        let found = try chosen(descriptor.name, given)
+        assert found is .Ok(own) && own.dataset == dataset
+    }
+    let by_area = try chosen(FACTION_STRENGTH, [("rule", "owned"), ("measure", "territory"), ("territoryMeasure", "area")])
+    assert by_area is .Ok(own) && own.dataset == .FactionStrength(facts.wars.Strength { measure: .Territory, count: .Free, territory: .Area, rule: .Owned })
+}
+
+priv fn params() -> Vec<facts.all.Param> {
+    [facts.all.Param { name: "split", choices: ["type", "group"], default: "type", meaning: "" }, facts.all.Param { name: "count", choices: ["owner", "host"], default: "owner", meaning: "" }, facts.all.Param { name: "regions", choices: [], default: "", meaning: "" }]
+}
+priv fn chosen_words(given: [(str, str)]) -> str { match (try choices_of("a.b", params(), given)) { .Ok(choices) => choices.spelled(), .Err(refused) => refused.message.clone() } }
+test "parameters stand by name, and what is no choice is refused with all of them" {
+    assert chosen_words([]) == "count=owner&regions=&split=type"
+    assert chosen_words([("count", "host"), ("regions", "4,2")]) == "count=host&regions=4,2&split=type"
+    let all = "its parameters: split=type|group (default type), count=owner|host (default owner), regions= (default )"
+    assert chosen_words([("sort", "x")]) == "\"sort\" is not a parameter of a.b; $all"
+    assert chosen_words([("count", "both")]) == "a.b parameter count cannot be \"both\"; $all"
+}
+test "numbers of a list are sorted, and anything else says which list it is" {
+    let list = Choice { name: "regions", value: "4,2,4", is_list: true }
+    let numbers = numbers_of(list) ?? []
+    assert numbers == [2u32, 4]
+    list.value = "4,x"
+    let wrong = try numbers_of(list)
+    assert wrong is .Err(refused) && refused.why == "The region filter \"4,x\" is not a list of region ids"
+}
+test "the list and the description of datasets" {
+    let all = sys.json.text(datasets_json(.Some("SCORE"), .Some("series")))
+    assert all.contains("{\"cadence\":\"hourly\",\"kind\":\"series\",\"name\":\"world.score\",\"parameters\":0,\"title\":\"Game score by country\",\"version\":1}") && !all.contains("economy.fuel")
+    assert sys.json.text(datasets_json(.Some("score"), .Some("log"))) == "{\"datasets\":[]}"
+    for name in ["politics.feed", "world.countries", "world.factories", "world.holders", "land.army", "production.stat-panels", "production.lines"] {
+        let own = chosen(name, [])?
+        assert sys.json.text(descriptor_json(own.descriptor)).contains("\"content\":true")
+    }
+    let lines = chosen("production.lines", [])?
+    assert !lines.descriptor.key.is_empty() && !lines.descriptor.missing.is_empty()
+    assert !lines.descriptor.columns.any({ column => column.meaning.is_empty() })
+    // Both are binary figures. Their public descriptors declare different decimal counts.
+    let day = chosen("economy.fuel-day", [])?
+    let burned = day.descriptor.columns[2]
+    assert burned.scale() == .Binary(15) && sys.json.text(column_json(burned, "burned", "Burned")).contains("\"decimals\":0")
+    // Fifteen times halved are fifteen decimals to an agent.
+    let fuel = chosen("economy.fuel", [])?
+    assert sys.json.text(column_json(fuel.descriptor.columns[0], "fuel", "Fuel")) == "{\"decimals\":15,\"key\":\"fuel\",\"kind\":\"value\",\"label\":\"Fuel\",\"unit\":\"Fuel\"}"
+    assert sys.json.text(descriptor_json(fuel.descriptor)).contains("\"family\":false,\"indexed\":false,\"key\":\"capacity\"")
+}
+
+priv fn stepped(from_: i32, to: i32, every: u32) -> Vec<i32> {
+    let ask = Ask { from_, to, every }
+    ask.hours()
+}
+test "hours go in steps, and the last one is always there" {
+    assert stepped(10, 13, 1) == [10i32, 11, 12, 13] && stepped(10, 15, 2) == [10i32, 12, 14, 15]
+    assert stepped(10, 10, 0) == [10i32] && stepped(10, 12, std.u32.MAX) == [10i32, 12]
+}
+test "a key means all rows of a country" {
+    let ask = Ask { from_: 0, to: 0, keys: ["GER", "ITA#2"] }
+    let found: Vec<bool> = []
+    assert ask.keeps_key("GER", mut found) && ask.keeps_key("GER#1", mut found) && ask.keeps_key("GER:army", mut found) && !ask.keeps_key("GERX", mut found) && !ask.keeps_key("ITA#1", mut found)
+    assert ask.unmatched(found, false) == ["ITA#2"] && ask.unmatched(found, true).is_empty() && ask.unmatched([], false) == ["GER", "ITA#2"]
+}
+priv fn pages(limit: u64, after: u64, counts: [u64]) -> str {
+    let paging = Paging.of(Ask { from_: 0, to: 0, limit, after })
+    let told: Vec<str> = []
+    for count in counts {
+        told.push(if paging.rows(count) is .Some((from_, until)) { "$from_-$until" } else { "none" })
+        if paging.is_cut { told.push("cut"); break }
+    }
+    std.text.join(told, " ")
+}
+test "a reply is cut at its limit and goes on behind it" {
+    assert pages(0, 0, [2, 3]) == "0-2 0-3" && pages(4, 0, [2, 3]) == "0-2 0-2 cut" && pages(4, 4, [2, 3]) == "none 2-3"
+    // A table that ends with the limit doesn't cut; the next one that has a row does, and one without rows is still told.
+    assert pages(2, 0, [2, 3]) == "0-2 none cut" && pages(2, 0, [2]) == "0-2" && pages(0, 0, [0, 1]) == "0-0 0-1"
+}
+test "columns that a dataset doesn't have, and what a log can't do" {
+    let (score, feed) = (chosen("world.score", [])?, chosen("politics.feed", [])?)
+    let right = try check_selection(score.descriptor, Ask { from_: 0, to: 0, columns: ["army", "slot", "paint"], sort: .Some("total") })
+    assert right is .Ok(_)
+    let wrong = try check_selection(score.descriptor, Ask { from_: 0, to: 0, columns: ["name"] })
+    assert wrong is .Err(refused) && refused.hint == .Some("Its columns: paint, art, total, army, navy, air, industry, land, slot, part, key.")
+    let keyed = try check_selection(feed.descriptor, Ask { from_: 0, to: 0, keys: ["GER"] })
+    assert keyed is .Err(refused) && refused.code == "args.invalid"
+}
+
+test "cells as JSON and as CSV" {
+    let reasons = agent.Reasons.new()
+    let cells: Vec<Cell> = [
+        .Empty, number(1_250_000, 5), number(3, 0), text("Ger, \"many\""), .Word("#0a0b0cff"), .Whole(-7)
+        .Figure(.Part { value: value.number.Fixed.integer(5), reason: value.Reason.of("in part"), bound: .AtLeast }), .Text(value.not_applicable(value.Reason.of("none"))), .Text(value.pending(value.Reason.of("in part")))
+        .List([value.text_or(.Some("a"), value.Reason.of("x")), value.not_recorded(value.Reason.of("none"))])
+    ]
+    let told: Vec<str> = []
+    for cell in cells { told.push(sys.json.text(cell_json(cell, mut reasons))) }
+    assert told == ["null", "12.5", "3", "\"Ger, \\\"many\\\"\"", "\"#0a0b0cff\"", "-7", "{\"atLeast\":5,\"reason\":0}", "{\"notApplicable\":1}", "{\"pending\":0}", "[\"a\",{\"notRecorded\":1}]"]
+    assert sys.json.text(reasons.to_json()) == "[\"in part\",\"none\"]"
+    let lines: Vec<str> = []
+    for cell in cells {
+        let own = cell_csv(cell)
+        lines.push("${csv_field(own.shown)},${csv_field(own.state)}")
+    }
+    assert lines == [",empty", "12.5,recorded", "3,recorded", "\"Ger, \"\"many\"\"\",recorded", "#0a0b0cff,recorded", "-7,recorded", "5,atLeast: in part", "notApplicable,notApplicable: none", "pending,pending: in part", "a; notRecorded,notRecorded: none"]
+}
+test "what isn't known stands behind, whichever way the rest is sorted" {
+    let cells: Vec<Cell> = [.Empty, .Text(value.not_recorded(value.Reason.of("x"))), number(2, 0), .Figure(.Part { value: value.number.Fixed.integer(9), reason: value.Reason.of("x"), bound: .Partial }), number(10, 0)]
+    for descending in [false, true] {
+        let keys: Vec<SortKey> = [sort_key(cell) for cell in cells]
+        let order: Vec<u64> = [at for at in 0..cells.len()]
+        order.sort_by { a, b => keys[a].compare(keys[b], descending) }
+        let expected: Vec<u64> = if descending { [4, 2, 3, 1, 0] } else { [2, 4, 3, 1, 0] }
+        assert order == expected
+    }
+}
+
+/// What `world.holders` says: GER had slot 1 and has it still, ITA left slot 2, and two countries are in slot 3.
+priv fn holders_sheet() -> Sheet {
+    Sheet { columns: ["name", "paint", "art", "tag", "slot", "first", "last"], rows: [holder("GER", "Germany", 1, .Empty), holder("ITA", "Italy", 2, number(50, 0)), holder("SOV", "Soviets", 3, .Empty), holder("POL", "Poland", 3, .Empty)] }
+}
+priv fn holder(tag: str, name: str, slot: i64, last: Cell) -> Row { Row { key: "$tag#$slot@0", cells: [text(name), .Word("#000000ff"), .Word("flag/$tag"), text(tag), number(slot, 0), number(0, 0), last.clone()] } }
+/// The score of slots 0, 1, 2, 3 and 9 with army and total for slot 1.
+priv fn score_answer() -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 100 }, [5, 5, 5, 5, 5, 5])
+    for (slot, part, units) in [(3u64, 0u64, 300_000i64), (0, 0, 100_000), (1, 1, 50_000), (1, 0, 150_000), (2, 0, 200_000), (9, 0, 900_000)] {
+        answer.keys.push(facts.kit.RowKey { high: slot, low: part })
+        answer.ids.push(.Number(part))
+        answer.push_alone(part, .Known(units))
+    }
+    answer
+}
+test "the lines of a series are called by who holds their slots, or held them last" {
+    let score = chosen("world.score", [])?
+    let descriptor: view facts.all.Descriptor = score.descriptor
+    let bare = series_sheet(descriptor, score_answer())
+    assert [row.key.clone() for row in bare.rows] == ["#0:total", "#1:total", "#1:army", "#2:total", "#3:total", "#9:total"]
+    let named = who_holds(descriptor, move bare, Holders.of(holders_sheet()))
+    // Slot 0 is the world's as long as no country has it; slot 9 was nobody's.
+    assert [row.key.clone() for row in named.rows] == ["#0:total", "GER#1:total", "GER#1:army", "ITA#2:total", "#3:total"]
+    let names: Vec<str> = []
+    for row in named.rows { names.push(cell_csv(row.cells[0]).shown.clone()) }
+    assert names == ["Total Score", "Germany", "Germany", "Italy", "notRecorded"]
+    // Army stands in its own column, slot, part and key behind the measures.
+    let army: view Row = named.rows[2]
+    assert army.cells[3] == .Empty && army.cells[4] == number(50_000, 5) && army.cells[9] == .Whole(1) && army.cells[10] == .Whole(1) && army.cells[11] == .Whole((1i64 << 32) | 1)
+    let unknown = who_holds(descriptor, series_sheet(descriptor, score_answer()), Holders.of(Sheet.untold("gone")))
+    assert unknown.rows.len() == 6 && unknown.rows[1].key == "#1:total" && cell_csv(unknown.rows[1].cells[0]).state == "notRecorded: gone"
+}
+
+priv fn column(key: str, kind: facts.all.CellKind) -> facts.all.Column { facts.all.Column { key: key.clone(), label: key.clone(), kind } }
+test "an answer becomes a table, with the columns of its parts and cells of another kind" {
+    let descriptor = facts.all.Descriptor { name: "a.b", version: 1, choices: "", columns: [column("name", .Text), column("art", .Art), column("kind", .Text), column("count", .Figure), facts.all.Column { is_family: true, ..column("part:", .Figure) }] }
+    let at = record.file.RunHour { run: 0, hour: 5 }
+    let answer = facts.kit.Answer.new(at, [0])
+    let place = answer.add_part(4, "part:tank", .Nothing, .Decimal(0))
+    let names = facts.kit.Names.of(2, 1)
+    for row in 0u64..2 {
+        answer.keys.push(facts.kit.RowKey { high: row, low: 0 })
+        answer.push(0, .Known(row.to_i64()))
+        answer.push(place, if row == 0 { .Known(8) } else { .Nothing })
+        names.texts[0].push(.Some(value.text_or(.Some("row $row"), value.Reason.of("x"))))
+        names.texts[1].push(.None)
+        names.arts[0].push(.None)
+    }
+    // The second row counts something where the first has a text.
+    answer.put_loose(2, .Figure(77))
+    let parts = facts.kit.PartNames { labels: [value.text_or(.Some("Tanks"), value.Reason.of("x"))], paints: [.None], arts: [.None], held: record.hour.Held.EVER }
+    // After a load, the spelled keys can put row 1 (#10) ahead of row 0 (#5).
+    let sheet = sheet_of(descriptor, answer, [1, 0], names, ["#10", "#5"], parts)
+    assert sheet.columns == ["name", "art", "kind", "count", "part:tank"] && sheet.families.len() == 1 && sheet.families[0].label == "Tanks" && sheet.families[0].column == 4
+    assert sheet.rows[0].key == "#10" && sheet.rows[0].cells == [text("row 0"), Cell.Empty, Cell.Whole(77), number(1, 0), Cell.Empty]
+    assert sheet.rows[1].key == "#5" && sheet.rows[1].cells == [text("row 1"), Cell.Empty, Cell.Empty, number(0, 0), number(8, 0)]
+}
+test "the command includes live production counts and leaves a missing rule subtitle empty" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 100 }, [0u8; 14])
+    answer.keys.push(facts.kit.RowKey { high: 0, low: 1 })
+    for at in 0..14u64 {
+        answer.push(at, if at == 2 || at == 10 { .Known(99) } else if at == 5 || at == 13 { .Known(0) } else { .Nothing })
+    }
+    let names = facts.kit.Names.with(0, 0, 0, 1)
+    names.lists[0].push([])
+    let models = chosen("production.produced-models", [])?
+    assert cells_of(places_of(models.descriptor), answer, 0, names, 0)[10] == .Word("99,,,0;;99,,,0")
+    let rules = chosen("wars.faction-rules", [])?
+    assert cells_of(places_of(rules.descriptor), answer, 0, names, 0)[3] == .Empty
+}
+test "factions are called by their names, and by none when it isn't known" {
+    let sheet = Sheet { columns: ["name", "paint", "art", "factories", "slot", "part", "key"], rows: [Row { key: "faction#12", cells: [.Empty, .Empty, .Empty, number(40, 0), .Empty, .Empty, .Whole(12)] }, Row { key: "faction#13", cells: [.Empty, .Empty, .Empty, number(4, 0), .Empty, .Empty, .Whole(13)] }] }
+    let names = Sheet { columns: ["name", "faction", "since"], rows: [Row { key: "faction#12", cells: [text("Axis"), .Empty, .Empty] }, Row { key: "faction#13/at/1", cells: [text("Old"), .Empty, .Empty] }] }
+    let named = name_factions(move sheet, names)
+    assert named.rows[0].cells[0] == text("Axis") && named.rows[0].cells[6] == number(12, 0)
+    assert cell_csv(named.rows[1].cells[0]).state == "notRecorded: wars.faction-names holds no name for this line at this hour."
+}
+
+/// Tables at three hours, a log of three rows and a history.
+priv fn staged_sheet(asked: Mutex<Vec<str>>, dataset: Chosen, hour: i32) -> Sheet fails { agent.Failure } {
+    asked.with { mut all => all.push("${dataset.descriptor.name} $hour") }
+    if dataset.descriptor.name != "world.score" { return holders_sheet() }
+    if hour == 101 { return Sheet.untold("a gap") }
+    if hour == 103 { fail agent.Failure.failed("data.unreadable", "torn") }
+    let answer = score_answer()
+    if hour == 104 { answer.note = .Some("counts since the load") }
+    series_sheet(dataset.descriptor, answer)
+}
+priv fn staged_page(hour: i32, offset: u64, limit: u32, is_bare: bool) -> LogPage {
+    let born: [i32; 3] = [90, 100, 110]
+    let total: u64 = 0
+    for own in born { if own <= hour { total += 1 } }
+    let page = LogPage { total, gaps: [LogGap { first: 80, last: 85, is_gap: true, why: "old" }, LogGap { first: 104, last: 105, is_gap: false, why: "dim" }], rows: [] }
+    if is_bare { return page }
+    let end = total.saturating_sub(offset)
+    for at in end.saturating_sub(limit.to_u64())..end {
+        // The oldest row is one that the game never shows.
+        if at > 0 { page.rows.push(Occurrence { position: at, born: born[at], id: 7 + at, amended: .None, cells: [number(born[at].to_i64(), 0), text("kind")], below: if at == 2 { [Below { hour: 111, cells: [number(111, 0)] }] } else { [] } }) }
+    }
+    page
+}
+priv fn staged_spans() -> facts.kit.Spans {
+    let span = facts.kit.Span { key: 4, lane: 2, id: -1, start: 95, end: .None, held_before: true, unseen: false }
+    facts.kit.Spans { spans: [facts.kit.Span { start: 10, end: .Some(20), ..span }, span, facts.kit.Span { key: 5, start: 96, end: .Some(99), unseen: true, ..span }], gaps: [facts.kit.SpanGap { first: 97, last: .None, light: .Blind(0) }], reasons: ["dim"] }
+}
+priv fn staged(asked: Mutex<Vec<str>>, wanted: ReadAsk) -> Result<ReadAnswer, agent.Failure> {
+    match wanted {
+        .Sheet { dataset, hour } => match move (try staged_sheet(asked, dataset, hour)) { .Ok(sheet) => .Ok(.Sheet(sheet)), .Err(refused) => .Err(refused) }
+        .Page { hour, offset, limit, is_bare, .. } => .Ok(.Page(staged_page(hour, offset, limit, is_bare)))
+        .Spans { .. } => .Ok(.Spans(staged_spans()))
+    }
+}
+priv layer Counted(asked: view Mutex<Vec<str>>): Heard {
+    fn progress(done: u64, of_: u64) { asked.with { mut all => all.push("$done of $of_") } }
+}
+priv fn wanted(name: str, ask: Ask, is_csv: bool) -> Prepared fails { agent.Failure } {
+    let dataset = chosen(name, [])?
+    // `world.holders` comes with F3; until then the test names any other dataset for it.
+    Prepared { path: "a.battleplan", branch: .None, joins: std.BTreeMap.new(), is_all_shown: false, names: [chosen("economy.fuel", [])?], dataset, ask: ask.clone(), is_csv, out: "" }
+}
+/// What goes out, or what was refused and how much had gone out before.
+priv fn told(all: Prepared, log: view Mutex<Vec<str>>) -> str {
+    let bytes: Mutex<Vec<u8>> = Mutex.new<Vec<u8>>([])
+    let out = Out.new(false, false)
+    let ended = provide { Counted(log), Gathered(bytes, std.u64.MAX) } {
+        let ended = try tell(all, Head { recording: "a.battleplan", branch: 3, warnings: [] }, mut out, { asked => staged(log, asked) })
+        let _ = try out.flush()
+        ended
+    }
+    let taken: Vec<u8> = Mutex.into_inner(move bytes)
+    let whole = std.text.from_utf8_lossy(taken)
+    match ended { .Ok(summary) => "$whole|${summary.readings} ${summary.rows} ${std.text.join(summary.unmatched, " ")}", .Err(refused) => "$whole|${refused.code} ${out.has_begun}" }
+}
+priv fn said(name: str, ask: Ask, is_csv: bool) -> str fails { agent.Failure } {
+    let all = wanted(name, ask, is_csv)?
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let text = told(all, log)
+    let _ = Mutex.into_inner(move log)
+    text
+}
+const HEAD: str = "{\"branch\":3,\"dataset\":\"world.score\",\"from\":{\"date\":null,\"hour\":100},\"instance\":\"world.score\",\"kind\":\"series\",\"recording\":\"a.battleplan\",\"to\":{\"date\":null,\"hour\":101},\"version\":1"
+test "a count lost at a load is explained beside the affected hour in JSON and CSV" {
+    let ask = Ask { from_: 104, to: 104, columns: ["total"], keys: ["GER"] }
+    let json = said("world.score", ask, false)?
+    assert json.contains("\"notes\":{\"missing\":{\"partial\":null,\"reason\":0}}") && json.contains("\"reasons\":[\"counts since the load\"")
+    assert json.contains("\"GER#1:total\",\"Germany\"")
+    assert said("world.score", ask, true)?.contains(",*,*,missing,,partial: counts since the load\n")
+}
+test "a series as JSON" {
+    let ask = Ask { from_: 100, to: 101, columns: ["army", "slot"], keys: ["GER", "JAP"], sort: .Some("army") }
+    assert said("world.score", ask, false)? == "$HEAD,\"readings\":[{\"date\":null,\"hour\":100,\"quality\":\"exact\",\"rows\":[[\"GER#1:army\",\"Germany\",0.5,1],[\"GER#1:total\",\"Germany\",null,1]],\"shownDate\":null,\"shows\":100},{\"date\":null,\"hour\":101,\"notes\":{\"missing\":{\"notRecorded\":0}},\"quality\":\"exact\",\"rows\":[],\"shownDate\":null,\"shows\":101}],\"note\":\"$SERIES_ROW\",\"columns\":[{\"decimals\":5,\"key\":\"army\",\"kind\":\"value\",\"label\":\"Army\",\"unit\":\"Points\"},{\"decimals\":0,\"key\":\"slot\",\"kind\":\"value\",\"label\":\"Slot\",\"unit\":null}],\"unmatchedKeys\":[\"JAP\"],\"reasons\":[\"a gap\"],\"truncated\":false}|2 2 JAP"
+}
+test "a cut reply says where it goes on, and reads no hour more than it needs" {
+    let all = wanted("world.score", Ask { from_: 100, to: 102, columns: ["slot"], limit: 2, after: 1 }, false)?
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let whole = told(all, log)
+    assert whole.ends_with(",\"reasons\":[],\"truncated\":true,\"next\":\"r3\"}|1 2 ") && whole.contains("\"rows\":[[\"GER#1:total\",\"Germany\",1],[\"GER#1:army\",\"Germany\",1]]")
+    assert Mutex.into_inner(move log) == ["0 of 3", "world.score 100", "economy.fuel 100"]
+}
+/// The hours up to `last` that a page of the score tells, of which each hour but the empty 101 has five rows.
+priv fn hours_told(ask: Ask, last: i32) -> Vec<i32> fails { agent.Failure } {
+    let all = wanted("world.score", ask, false)?
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let told = try told_through(all, ask.from_, last, { asked => staged(log, asked) })
+    let _ = Mutex.into_inner(move log)
+    told?
+}
+test "an hour that is not on the page is not told, so nothing is said of it" {
+    let ask = Ask { from_: 100, to: 102, limit: 5 }
+    assert hours_told(ask, 102)? == [100i32] && hours_told(Ask { limit: 6, ..ask.clone() }, 102)? == [100i32, 101, 102] && hours_told(Ask { after: 5, ..ask.clone() }, 102)? == [101i32, 102]
+    // Without a page, or behind the last marked hour, nothing is read for it: 103 can't be.
+    assert hours_told(Ask { from_: 100, to: 103 }, 103)? == [100i32, 101, 102, 103] && hours_told(Ask { to: 103, limit: 99, ..ask.clone() }, 102)? == [100i32, 101, 102] && hours_told(ask, std.i32.MIN)?.is_empty()
+}
+test "a run of a history that began in a marked hour before the asked ones is told with that hour" {
+    let cases: Vec<(Ask, i32, i32, Vec<i32>)> = [
+        (Ask { from_: 98, to: 100 }, 95, 95, [95, 96]), (Ask { from_: 98, to: 100, limit: 1 }, 95, 99, [95, 98, 99]), (Ask { from_: 98, to: 100, after: 1 }, 95, 98, [96, 98]), (Ask { from_: 98, to: 100 }, 98, 98, [98]), (Ask { from_: 90, to: 100 }, 20, 91, [90, 91])
+    ]
+    for (ask, first, last, wanted) in cases {
+        let all = past_wanted(ask, false)?
+        let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+        let told = try told_through(all, first, last, { asked => staged(log, asked) })
+        let _ = Mutex.into_inner(move log)
+        assert told? == wanted
+    }
+    let doubt = record.records.Doubt { branch: 1, first: 4, last: 6, how: .Newer }
+    assert before([record.records.Doubt { first: 5, last: 9, how: .HalfDone, ..doubt }, doubt], 8) == [4i32, 5, 6, 7] && before([doubt], 4).is_empty()
+}
+test "a warning names the hours, what that means and the tables" {
+    let mark = campaign.open.HourMark { how: .Newer, tables: ["players"] }
+    let hours = [MarkedHour { hour: 5, mark: mark.clone() }, MarkedHour { hour: 7, mark: campaign.open.HourMark { how: .HalfDone, tables: [] } }, MarkedHour { hour: 9, mark: campaign.open.HourMark { how: .Newer, tables: ["provinces", "players"] } }]
+    let told: Vec<str> = [warning.message.clone() for warning in mark_warnings(hours)]
+    assert told == ["2 of the hours from 5 to 9 · ${mark.how.words()} · players, provinces", "Hour 7 · ${record.records.Lateness.HalfDone.words()}"] && mark_warnings([]).is_empty()
+}
+test "the same as CSV" {
+    let ask = Ask { from_: 100, to: 101, columns: ["total"], keys: ["#3", "ITA"] }
+    assert said("world.score", ask, true)? == "hour,date,shows,key,name,column,value,state\n100,not a date,100,ITA#2:total,Italy,total,2,recorded\n100,not a date,100,#3:total,notRecorded,name,notRecorded,\"notRecorded: $TWO_NOW\"\n100,not a date,100,#3:total,notRecorded,total,3,recorded\n101,not a date,101,*,*,missing,notRecorded,notRecorded: a gap\n|2 2 "
+}
+test "nothing goes out when the first hour can't be read, and a later one breaks it off" {
+    assert said("world.score", Ask { from_: 103, to: 103 }, false)? == "|data.unreadable false"
+    let broken = said("world.score", Ask { from_: 102, to: 103 }, false)?
+    assert broken.starts_with("{\"branch\":3") && broken.ends_with("|data.unreadable true")
+}
+test "live reads refuse stored analytics by name, including the probe before the log window" {
+    let all = wanted("politics.feed", Ask { from_: 90, to: 111 }, false)?
+    let probe = not_up_to_date(all, 89)
+    assert probe.code == "data.notUpToDate" && probe.message == "politics.feed before hour 90: ${campaign.open.UPDATES_WHEN_FINISHED}"
+    assert not_up_to_date(all, 90).message == campaign.open.UPDATES_WHEN_FINISHED
+    assert all.dataset.over_time() && chosen("politics.ideas", [])?.over_time()
+    assert chosen("production.produced", [("measure", "day")])?.over_time()
+    assert !chosen("world.factories", [])?.over_time() && !chosen("wars.faction-strength", [])?.over_time()
+}
+test "a land battle step has its own date independent of its first figure and the last refresh" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 120 }, [0])
+    answer.keys = [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 1, low: (3u64 << 32) | 108 }]
+    answer.push(0, .Known(789))
+    answer.push(0, .Known(1427))
+    let row = facts.kit.PageRow { position: 0, run: 0, row: 0, born: 100, id: 1, first: 0, count: 2, amended: .Some(110) }
+    let page = facts.kit.Page { answer: move answer, rows: [row], total: 1, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let names = facts.kit.Names.of(0, 0)
+    let descriptor = facts.all.Descriptor { name: "land.battle-details", version: 1, choices: "", columns: [column("combat", .Figure)] }
+    let log = log_page(descriptor, page, .Some(names))
+    assert log.rows[0].amended is .None && log.rows[0].below[0].hour == 108
+}
+test "a log tells its rows from the oldest on, and counts those that it keeps back" {
+    let ask = Ask { from_: 90, to: 111, columns: ["date"] }
+    let whole = said("politics.feed", ask, false)?
+    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":111},\"occurrences\":[{\"amended\":null,\"born\":100,\"cells\":[100],\"children\":[],\"date\":null,\"id\":8,\"position\":1},{\"amended\":null,\"born\":110,\"cells\":[110],\"children\":[{\"cells\":[111],\"date\":null,\"hour\":111}],\"date\":null,\"id\":9,\"position\":2}],\"gaps\":[{\"first\":{\"date\":null,\"hour\":104},\"kind\":\"blind\",\"last\":{\"date\":null,\"hour\":105},\"reason\":1}],\"count\":{\"atLeast\":3,\"reason\":0},\"hidden\":{\"count\":1,\"reason\":2}")
+    assert whole.ends_with("\"reasons\":[\"$IN_PART\",\"dim\",\"$HELD_BACK\"],\"truncated\":false}|0 2 ")
+    // What is older than the asked hours isn't counted.
+    let later = said("politics.feed", Ask { from_: 95, to: 100, columns: ["date"] }, true)?
+    assert later == "record,position,born,id,hour,date,column,value,state\noccurrence,1,100,8,100,not a date,date,100,recorded\ncount,*,*,*,100,not a date,occurrences,1,recorded\n|0 1 "
+}
+/// A history isn't among the datasets yet, so one is made out of another.
+priv fn past_wanted(ask: Ask, is_csv: bool) -> Prepared fails { agent.Failure } {
+    let all = wanted("world.score", ask, is_csv)?
+    all.dataset.descriptor.shape = .History
+    all
+}
+test "a history" {
+    let ask = Ask { from_: 90, to: 100, limit: 1 }
+    let (json, csv) = (past_wanted(ask, false)?, past_wanted(Ask { limit: 0, ..ask.clone() }, true)?)
+    let log: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let (whole, lines) = (told(json, log), told(csv, log))
+    let _ = Mutex.into_inner(move log)
+    assert whole.contains("\"asOf\":{\"date\":null,\"hour\":100},\"runFields\":[\"key\",\"lane\",\"id\",\"start\",\"end\",\"heldBefore\",\"unseen\"],\"runs\":[[4,2,-1,95,null,true,false]],\"runDates\":[[null,null]],\"gaps\":[{\"first\":{\"date\":null,\"hour\":97},\"kind\":\"blind\",\"last\":null,\"reason\":0}],\"count\":2,")
+    assert whole.ends_with("\"truncated\":true,\"next\":\"r1\"}|0 1 ")
+    assert lines == "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state\nrun,4,2,-1,95,not a date,open,open,true,false,recorded\nrun,5,2,-1,96,not a date,99,open,true,true,recorded\nblind,*,*,*,97,not a date,open,open,*,*,notRecorded: dim\n|0 2 "
+}
+
+test "the text of a table inside a text of JSON, and more than can be sent" {
+    let bytes: Mutex<Vec<u8>> = Mutex.new<Vec<u8>>([])
+    let out = Out.new(true, false)
+    out.before = "{\"csv\":\""
+    let sent = provide { Gathered(bytes, 26) } {
+        let _ = try out.push("a,\"b\"\n")
+        try out.end("\"}\n")
+    }
+    let taken: Vec<u8> = Mutex.into_inner(move bytes)
+    assert sent is .Ok(_) && std.text.from_utf8_lossy(taken) == "{\"csv\":\"a,\\\"b\\\"\\n\"}\n"
+    let more: Mutex<Vec<u8>> = Mutex.new<Vec<u8>>([])
+    let refused = provide { Gathered(more, 3) } { try out.end("four") }
+    let _ = Mutex.into_inner(move more)
+    assert refused is .Err(why) && why.code == "session.replyTooLarge"
+}
+test "the envelope that a command line prints has its warnings before the result" {
+    let head = Head { recording: "a", branch: 1, warnings: [agent.Warning { code: "recording.damaged", message: "torn" }] }
+    assert head.envelope("data read") == "{\"schemaVersion\":3,\"ok\":true,\"command\":\"data read\",\"warnings\":[{\"code\":\"recording.damaged\",\"message\":\"torn\"}],\"result\":"
+}
+test "carry note stays off whole refusals and adjacent equal log gaps merge across load seams" {
+    let whole = Sheet { missing: .Some(value.missing.Missing.whole("Bombing damage is not available at this hour")), carry: .Some("counts from start") }
+    assert missing_for_reply(whole) == .Some(value.missing.Missing.whole("Bombing damage is not available at this hour"))
+    let part = Sheet { missing: .Some(value.missing.Missing.part("partial")), carry: .Some("counts from start") }
+    assert missing_for_reply(part) == .Some(value.missing.Missing.part("partial. counts from start"))
+    // Two reasons are two sentences, and the same one is said once.
+    let dotted = Sheet { missing: .Some(value.missing.Missing.part("partial.")), carry: .Some("counts from start") }
+    assert missing_for_reply(dotted) == .Some(value.missing.Missing.part("partial. counts from start"))
+    let same = Sheet { missing: .Some(value.missing.Missing.part("counts from start")), carry: .Some("counts from start") }
+    assert missing_for_reply(same) == .Some(value.missing.Missing.part("counts from start"))
+    let only_carry = Sheet { carry: .Some("counts from start") }
+    assert missing_for_reply(only_carry) == .Some(value.missing.Missing.part("counts from start"))
+    let merged = merge_log_gaps([
+        LogGap { first: 24, last: 24, is_gap: false, why: "Peace settlements are not available at this hour" }
+        LogGap { first: 0, last: 23, is_gap: false, why: "Peace settlements are not available at this hour" }
+        LogGap { first: 25, last: 30, is_gap: true, why: "Not recorded" }
+    ])
+    assert merged.len() == 2 && merged[0].first == 0 && merged[0].last == 24 && !merged[0].is_gap && merged[1].first == 25 && merged[1].last == 30 && merged[1].is_gap
+}

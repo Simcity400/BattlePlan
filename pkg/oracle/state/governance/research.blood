@@ -1,0 +1,430 @@
+/// Technologies, what is being researched, and what makes it cheaper or faster.
+namespace oracle.state.governance
+
+/// A technology as the recording has it: its number in the game's list, its name as a save has it, and the number of its word.
+priv struct Definition { index: u32, word: Vec<u8>, max_level: i32, handle: u32 }
+/// All of them, rising by number. Refuses one whose name and word do not belong together, and says so in a difference.
+priv fn definitions_of(captured: oracle.Captured, tokens: oracle.Tokens, mut report: oracle.Report) -> Vec<Definition> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.TechnologyDefinitionRow> = captured.frame.complete()?
+    let spellings = tokens.spellings()
+    let handles: std.BTreeMap<Vec<u8>, u32> = std.BTreeMap.new()
+    let definitions: Vec<Definition> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let name = report.saved_text({ => "TechnologyDefinitions.id" }, row.id).to_vec()
+        let quoted = game.text.quoted(oracle.text_of(row.id))
+        let subject = "technology $quoted handle ${row.technology_handle} lexical binding"
+        let spelled = try tokens.respelled(spellings, name, "technology")
+        if spelled is .Err(refused) {
+            report.difference(subject, row.id, refused.why)
+            fail oracle.invalid(refused.why.clone())
+        }
+        let .Some(literal) = tokens.word(row.technology_handle) else {
+            let why = "technology $quoted handle ${row.technology_handle} is absent from the recorded lexical dictionary"
+            report.difference(subject, row.id, why)
+            fail oracle.invalid(why)
+        }
+        let word = report.saved_text({ => "TechnologyDefinitions.handle" }, literal.view_of()).to_vec()
+        let identity = content.parser.Token.c_str(row.id)
+        let is_same = spelled is .Ok(own) && own == word.view_of()
+        let is_bound = if identity.is_rejected() { row.technology_handle == 0 } else { identity == content.parser.Token.c_str(word) }
+        if !is_same || !is_bound {
+            report.difference(subject, row.id, word)
+            fail oracle.invalid("technology $quoted has contradictory lexical binding to handle ${row.technology_handle} (${game.text.quoted(oracle.text_of(word))})")
+        }
+        let earlier = handles.replace(word.clone(), row.technology_handle)
+        if row.database_index <= 0 || (earlier is .Some(handle) && handle != row.technology_handle) { fail oracle.invalid("technology occurrence has inconsistent token identity") }
+        let index = row.database_index.to_u32()
+        if !definitions.is_empty() && definitions[definitions.len() - 1].index == index { fail oracle.invalid("duplicate technology definition occurrence") }
+        definitions.push(Definition { index, word, max_level: row.max_level, handle: row.technology_handle })
+    }
+    definitions
+}
+/// Where the technology with this number stands.
+priv fn place_of(definitions: [Definition], index: i32) -> Option<u64> {
+    let wanted = index.to_u32()
+    let at = definitions.partition_point({ own => own.index < wanted })
+    if at < definitions.len() && definitions[at].index == wanted { .Some(at) } else { .None }
+}
+
+/// Whether the technologies of every country were read in the hour.
+priv fn is_technology_current(captured: oracle.Captured, report: oracle.Report) -> bool {
+    if !captured.frame.is_complete(.ResearchTechnologies) { return true }
+    if report.read_hours.is_some() { return report.full_refresh() }
+    let read: Result<Vec<record.tables.domains.politics.ResearchTechnologyRow>, record.Invalid> = try captured.frame.complete()
+    let .Ok(rows) = read else { return true }
+    let known = try captured.slices()
+    let .Ok(slices) = known else { return false }
+    for at in 0..rows.len() {
+        if at > 0 && rows[at - 1].country == rows[at].country { continue }
+        if slices.read_hour(.ResearchTechnologies, rows[at].country) != .Some(captured.frame.hour) { return false }
+    }
+    true
+}
+priv fn note_schedule(captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) {
+    report.limitation("Research family ${record.tables.STAGGER_LIMITATION}", "${table.name()} refreshes on ${table.cadence().text()} (oracle hour ${captured.frame.hour})")
+}
+
+fn compare_research(captured: oracle.Captured, modifiers: Result<Vec<record.tables.domains.politics.ResearchModifierRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let is_current = is_technology_current(captured, report)
+    let definitions = definitions_of(captured, tokens, mut report)?
+    report.compared("TechnologyDefinitions", 0)
+    report.limitation("technology definitions join through the recorded lexical writer spelling; runtime handles, database ordinals, year, max level and authored cost are not directly certified by a text save", "TechnologyDefinitions")
+    let are_slots_current = report.refresh_is_current(.ResearchSlots, captured.frame.hour)
+    let slots: Result<Vec<record.tables.domains.politics.ResearchSlotRow>, record.Invalid> = try captured.frame.complete()
+    let whole = true
+    if !report.attempt("governance research grant inventory", { mut report => try compare_grants(captured, modifiers, pack, countries, tokens, mut report) }) { whole = false }
+    if are_slots_current || report.read_hours.is_some() {
+        if !report.attempt("governance ResearchSlots", { mut report => try compare_slots(captured, slots, pack, countries, definitions, mut report) }) { whole = false }
+    } else { note_schedule(captured, .ResearchSlots, mut report) }
+    if is_current && are_slots_current {
+        if !report.attempt("governance ResearchTechnologies", { mut report => try compare_technologies(captured, slots, pack, countries, definitions, mut report) }) { whole = false }
+    } else if report.read_hours.is_some() {
+        let known = try captured.slices()
+        let oldest: Option<i32> = if known is .Ok(slices) { slices.oldest_before(.ResearchTechnologies, captured.frame.hour) } else { .None }
+        report.carried.insert("governance ResearchTechnologies (owners not read at this hour)", oldest)
+    } else { note_schedule(captured, .ResearchTechnologies, mut report) }
+    if !whole { fail oracle.invalid("research comparisons incomplete; independent results retained") }
+}
+
+impl oracle.Debug for content.save.governance.ResearchGrant {
+    fn debug(value: Self, mut out: str) {
+        out.push("ResearchGrant { cost: ${if value.cost { "true" } else { "false" }}, id: ${value.id}, name: ")
+        oracle.Debug.debug(value.name, mut out)
+        out.push(", uses: ${value.uses}, claims: ${value.claims}, speed_raw: ${value.speed_raw}, ahead_raw: ${value.ahead_raw}, cost_raw: ${value.cost_raw}, technologies: ")
+        oracle.Debug.debug(value.technologies, mut out)
+        out.push(", categories: ")
+        oracle.Debug.debug(value.categories, mut out)
+        out.push(" }")
+    }
+}
+/// Under this number of a technology stand the grants of a country, which belong to none.
+priv const INVENTORY_INDEX: u32 = 0xffff_fffe
+/// What of a country's grants was read in the hour, by number and by tag.
+priv struct Current { owners: std.BTreeSet<u32>, tags: std.BTreeSet<Vec<u8>> }
+/// Nothing when all of it counts.
+priv fn current_grants(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) -> Option<Current> fails { record.Invalid } {
+    if report.read_hours.is_none() || report.full_refresh() { return .None }
+    let reads: Vec<record.tables.domains.politics.SliceReadRow> = captured.frame.of_first(record.tables.Table.ResearchModifiers.id().to_u32())?
+    let current = Current { owners: std.BTreeSet.new(), tags: std.BTreeSet.new() }
+    let oldest: Option<i32> = .None
+    for read in reads {
+        if read.sample_hour == captured.frame.hour {
+            let tag = countries.required_tag(read.owner)?
+            let _ = saved_country(pack, tag)?
+            let _ = current.owners.insert(read.owner)
+            let _ = current.tags.insert(tag.to_owned())
+        } else if oldest is .None || oldest is .Some(earlier) && read.sample_hour < earlier { oldest = .Some(read.sample_hour) }
+    }
+    if oldest.is_some() || current.owners.is_empty() { report.carried_owners(.ResearchModifiers, oldest) }
+    .Some(current)
+}
+/// The grants of a country and the number that the next one gets.
+priv struct Inventory { next: Option<i32>, grants: Vec<content.save.governance.ResearchGrant> }
+priv fn narrow(raw: i64, why: str) -> i32 fails { record.Invalid } {
+    if raw < std.i32.MIN.to_i64() || raw > std.i32.MAX.to_i64() { fail oracle.invalid(why.clone()) }
+    raw.to_i32()
+}
+priv fn restriction_word(tokens: oracle.Tokens, raw: i64) -> Vec<u8> fails { record.Invalid } {
+    if raw < 0 || raw > 0xffff_ffff { fail oracle.invalid("research restriction token width invalid") }
+    let .Some(word) = tokens.word(raw.to_u32()) else { fail oracle.invalid("research restriction token $raw missing") }
+    word.to_owned()
+}
+/// What a row is, among the kinds of its table.
+priv fn is_kind(row: record.tables.domains.politics.ResearchModifierRow, kind: u8) -> bool { row.kind == kind }
+/// The rows of a country in the game's order: a counter, and each grant with its uses and restrictions behind it.
+priv fn inventory_of(rows: [record.tables.domains.politics.ResearchModifierRow], tokens: oracle.Tokens, mut report: oracle.Report) -> Inventory fails { record.Invalid } {
+    let inventory = Inventory { next: .None, grants: [] }
+    for row in rows {
+        if is_kind(row, record.tables.domains.politics.ResearchModifierRow.GRANT_COUNTER) {
+            let next = narrow(row.raw, "grant counter width invalid")?
+            if inventory.next.is_some() { fail oracle.invalid("duplicate research grant counter") }
+            inventory.next = .Some(next)
+            continue
+        }
+        let is_cost = is_kind(row, record.tables.domains.politics.ResearchModifierRow.COST_GRANT)
+        if is_cost || is_kind(row, record.tables.domains.politics.ResearchModifierRow.SPEED_GRANT) {
+            let name = report.saved_text({ => "Research grant name" }, row.name).to_vec()
+            inventory.grants.push(content.save.governance.ResearchGrant { cost: is_cost, id: row.source_id.to_i32(), name, uses: 0, claims: 0, speed_raw: if is_cost { 0 } else { row.raw }, ahead_raw: row.auxiliary, cost_raw: if is_cost { row.raw } else { 0 }, technologies: [], categories: [] })
+            continue
+        }
+        let is_uses = is_kind(row, record.tables.domains.politics.ResearchModifierRow.GRANT_USES)
+        let is_technology = is_kind(row, record.tables.domains.politics.ResearchModifierRow.GRANT_TECHNOLOGY)
+        if !is_uses && !is_technology && !is_kind(row, record.tables.domains.politics.ResearchModifierRow.GRANT_CATEGORY) { fail oracle.invalid("unknown grant inventory row kind") }
+        if inventory.grants.is_empty() { fail oracle.invalid(ORPHAN.clone()) }
+        let last = inventory.grants.len() - 1
+        let parent = if inventory.grants[last].cost { 1u32 } else { 0u32 }
+        if inventory.grants[last].id != row.source_id.to_i32() || parent != row.count { fail oracle.invalid(ORPHAN.clone()) }
+        if is_uses {
+            inventory.grants[last].uses = narrow(row.raw, "grant uses width invalid")?
+            inventory.grants[last].claims = narrow(row.auxiliary, "grant claims width invalid")?
+        } else {
+            let word = restriction_word(tokens, row.raw)?
+            if is_technology { inventory.grants[last].technologies.push(word) } else { inventory.grants[last].categories.push(word) }
+        }
+    }
+    inventory
+}
+priv const ORPHAN: str = "grant child lacks its ordered parent"
+priv fn compare_grants(captured: oracle.Captured, read: Result<Vec<record.tables.domains.politics.ResearchModifierRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let current = current_grants(captured, pack, countries, mut report)?
+    let recorded: std.BTreeMap<Vec<u8>, (Option<i32>, Vec<content.save.governance.ResearchGrant>)> = std.BTreeMap.new()
+    let from: u64 = 0
+    while from < rows.len() {
+        // The table rises by country, and within one by the number of the technology.
+        let owner = rows[from].country
+        let to = from + rows[from..].partition_point({ row => row.country <= owner })
+        let first = from + rows[from..to].partition_point({ row => row.index < INVENTORY_INDEX })
+        let last = from + rows[from..to].partition_point({ row => row.index <= INVENTORY_INDEX })
+        from = to
+        if first == last || oracle.there(current) is .Some(now) && !now.owners.contains(owner) { continue }
+        let tag = countries.required_tag(owner)?
+        let _ = saved_country(pack, tag)?
+        let own = inventory_of(rows[first..last], tokens, mut report)?
+        if recorded.replace(tag.to_owned(), (own.next, own.grants.clone())).is_some() { fail oracle.invalid("multiple grant inventories resolve to one country") }
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        let is_read = !(oracle.there(current) is .Some(now) && !now.tags.contains(tag))
+        if report.is_canonical(tag) && is_read && oracle.there(country.research) is .Some(research) {
+            let actual = recorded.remove(tag)
+            let expected: Option<(Option<i32>, Vec<content.save.governance.ResearchGrant>)> = .Some((research.next_bonus_id, research.grants.clone()))
+            if actual != expected { report.difference("${oracle.text_of(tag)}.research grant inventory", actual, expected) }
+            count += research.grants.len() + 1
+        }
+    }
+    recorded.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.research grant inventory", "present", "absent") }
+    report.compared("Research grant inventory", count)
+}
+
+impl oracle.Debug for content.save.governance.ResearchSlot {
+    fn debug(value: Self, mut out: str) {
+        out.push("ResearchSlot { technology: ")
+        oracle.Debug.debug(value.technology, mut out)
+        out.push(", points: ")
+        oracle.Debug.debug(value.points, mut out)
+        out.push(", used_saved_points: ")
+        oracle.Debug.debug(value.used_saved_points, mut out)
+        out.push(", points_factor: ")
+        oracle.Debug.debug(value.points_factor, mut out)
+        out.push(" }")
+    }
+}
+impl oracle.Debug for record.tables.domains.politics.ResearchSlotRow {
+    fn debug(value: Self, mut out: str) {
+        out.push("ResearchSlotRow { country: ${value.country}, index: ${value.index}, technology_handle: ${value.technology_handle}, technology_present: ${value.technology_present}, research_speed_raw: ${value.research_speed_raw}, banked_days_raw: ${value.banked_days_raw}, applied_days_raw: ${value.applied_days_raw}, database_index: ")
+        if value.database_index is .Value(index) { out.push("Value($index)") } else { out.push("NotRecorded") }
+        out.push(" }")
+    }
+}
+priv const NUMBER: str = "ResearchSlots.database_index"
+priv fn slot_number(row: record.tables.domains.politics.ResearchSlotRow) -> i32 fails { record.Invalid } { row.database_index.require(NUMBER)?.to_owned() }
+/// The name of what is researched in a slot; `idle` when it is nothing.
+priv fn slot_word(row: record.tables.domains.politics.ResearchSlotRow, idle: Option<Vec<u8>>, definitions: [Definition]) -> Vec<u8> fails { record.Invalid } {
+    if row.technology_handle == game.values.fixed_tokens.FixedToken.IdleResearch.id() { return idle.clone() ?? [] }
+    let .Some(at) = place_of(definitions, slot_number(row)?) else { fail oracle.invalid("research slot has no definition") }
+    if definitions[at].handle != row.technology_handle { fail oracle.invalid("research slot handle disagrees with definition occurrence") }
+    definitions[at].word.clone()
+}
+priv fn compare_slots(captured: oracle.Captured, read: Result<Vec<record.tables.domains.politics.ResearchSlotRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, definitions: [Definition], mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let idle: Option<Vec<u8>> = .None
+    if rows.any({ row => row.technology_handle == game.values.fixed_tokens.FixedToken.IdleResearch.id() }) { idle = .Some(captured.fixed(.IdleResearch)?.to_owned()) }
+    let listed = Listed.new()
+    let words: Vec<Vec<u8>> = Vec.with_capacity(rows.len())
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let _ = saved_country(pack, tag)?
+        if rows[at].technology_present > 1 { fail oracle.invalid("invalid research technology presence") }
+        listed.add(tag, rows[at].index, at, "duplicate research slot index")?
+        words.push(slot_word(rows[at], idle, definitions)?)
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.research) is .Some(research) {
+            let places = listed.take(tag)?
+            let actual: Vec<(Vec<u8>, i64, i64, i64)> = [(words[at].clone(), rows[at].research_speed_raw, rows[at].banked_days_raw, rows[at].applied_days_raw) for at in places]
+            let expected: Vec<(Vec<u8>, i64, i64, i64)> = [(slot.technology.clone(), oracle.raw(slot.points_factor) ?? 100_000, oracle.raw(slot.points) ?? 0, oracle.raw(slot.used_saved_points) ?? 0) for slot in research.slots]
+            actual.sort()
+            expected.sort()
+            if actual != expected {
+                // Shown as they are recorded, and not in the order in which they were compared.
+                places.sort()
+                let shown: Vec<(Vec<u8>, record.tables.domains.politics.ResearchSlotRow)> = [(words[at].clone(), rows[at]) for at in places]
+                report.difference("${oracle.text_of(tag)}.research_slots.values_with_multiplicity", shown, research.slots)
+            }
+            count += std.num.min(actual.len(), expected.len())
+        }
+    }
+    if listed.by_tag.len() != 0 { fail oracle.invalid("research slots have no saved technology container") }
+    report.compared("ResearchSlots", count)
+    report.limitation("research slots serialize technology token and three fixed5 operands, but not native index or technology-pointer presence; complete entry multiplicity is compared", "ResearchSlots")
+}
+
+impl oracle.Debug for content.save.governance.Technology {
+    fn debug(value: Self, mut out: str) {
+        out.push("Technology { level: ")
+        oracle.Debug.debug(value.level, mut out)
+        out.push(", progress: ")
+        oracle.Debug.debug(value.progress, mut out)
+        out.push(", ahead_reduction: ")
+        oracle.Debug.debug(value.ahead_reduction, mut out)
+        out.push(" }")
+    }
+}
+impl oracle.Debug for record.tables.domains.politics.ResearchTechnologyRow {
+    /// In the order of the fields in the Rust app.
+    fn debug(value: Self, mut out: str) {
+        out.push("ResearchTechnologyRow { country: ${value.country}, technology_handle: ${value.technology_handle}, database_index: ${value.database_index}, applied_bonus_count: ${value.applied_bonus_count}, classifier: ${value.classifier}, level: ${value.level}, researched: ${value.researched}, progress_raw: ${value.progress_raw}, ahead_reduction_years_raw: ${value.ahead_reduction_years_raw} }")
+    }
+}
+/// What each country has in a slot, by its number: the game writes such a technology even when nothing is done on it.
+priv fn active_technologies(read: Result<Vec<record.tables.domains.politics.ResearchSlotRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, definitions: [Definition]) -> std.BTreeMap<Vec<u8>, Vec<i32>> fails { record.Invalid } {
+    let active: std.BTreeMap<Vec<u8>, Vec<i32>> = std.BTreeMap.new()
+    for row in record.derive.kept(read)?.view_of() {
+        if row.technology_present > 1 { fail oracle.invalid("invalid research technology presence") }
+        if row.technology_present == 0 { continue }
+        let index = slot_number(row)?
+        if index <= 0 { fail oracle.invalid("active research slot lacks positive occurrence") }
+        if !(place_of(definitions, index) is .Some(at) && definitions[at].handle == row.technology_handle) { fail oracle.invalid("active research slot handle disagrees with definition occurrence") }
+        let tag = countries.required_tag(row.country)?
+        let _ = saved_country(pack, tag)?
+        let own = active.remove(tag) ?? []
+        own.push(index)
+        active.insert(tag.to_owned(), own)
+    }
+    active
+}
+/// The technologies that a save must have, by country, and what is known of the others.
+priv struct Written {
+    /// Where the row stands and where its definition does.
+    by_tag: std.BTreeMap<Vec<u8>, Vec<(u64, u64)>>
+    /// The countries for which a technology may be missing here, because nobody knows what is in the slots.
+    ambiguous: std.BTreeSet<Vec<u8>>
+    omitted: u64
+}
+priv fn written_technologies(rows: [record.tables.domains.politics.ResearchTechnologyRow], active: Result<std.BTreeMap<Vec<u8>, Vec<i32>>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, definitions: [Definition]) -> Written fails { record.Invalid } {
+    let written = Written { by_tag: std.BTreeMap.new(), ambiguous: std.BTreeSet.new(), omitted: 0 }
+    // The rows of a country under each of its numbers, to find one that is there twice.
+    let blocks: std.BTreeMap<Vec<u8>, Vec<(u64, u64)>> = std.BTreeMap.new()
+    let in_all_slots = try record.derive.kept(active)
+    let from: u64 = 0
+    while from < rows.len() {
+        let owner = rows[from].country
+        let to = from + rows[from..].partition_point({ row => row.country <= owner })
+        let tag = countries.required_tag(owner)?
+        let _ = saved_country(pack, tag)?
+        let earlier = blocks.remove(tag) ?? []
+        let own = written.by_tag.remove(tag) ?? []
+        let in_slots: Vec<i32> = if in_all_slots is .Ok(known) { known.get_cloned(tag) ?? [] } else { [] }
+        for at in from..to {
+            let row = rows[at]
+            let .Some(place) = place_of(definitions, row.database_index) else { fail oracle.invalid("research technology occurrence has no definition") }
+            if row.database_index <= 0 || row.technology_handle != definitions[place].handle { fail oracle.invalid("research technology handle disagrees with definition occurrence") }
+            if has_row(rows, earlier, row.database_index) { fail oracle.invalid("duplicate research technology occurrence") }
+            let is_open = row.level < definitions[place].max_level
+            if row.level > 0 || row.progress_raw > 0 || (is_open && in_slots.contains(row.database_index)) || row.applied_bonus_count != 0 { own.push((at, place)) } else {
+                if active.is_err() && is_open { let _ = written.ambiguous.insert(tag.to_owned()) }
+                written.omitted += 1
+            }
+        }
+        earlier.push((from, to))
+        blocks.insert(tag.to_owned(), earlier)
+        if !own.is_empty() { written.by_tag.insert(tag.to_owned(), own) }
+        from = to
+    }
+    written
+}
+priv fn has_row(rows: [record.tables.domains.politics.ResearchTechnologyRow], blocks: [(u64, u64)], index: i32) -> bool {
+    for (from, to) in blocks {
+        let at = from + rows[from..to].partition_point({ row => row.database_index.to_u32() < index.to_u32() })
+        if at < to && rows[at].database_index == index { return true }
+    }
+    false
+}
+/// Whether a saved technology is the recorded one.
+priv fn is_saved_as(row: record.tables.domains.politics.ResearchTechnologyRow, word: Vec<u8>, saved: (Vec<u8>, content.save.governance.Technology)) -> bool {
+    word == saved.0 && row.level == (saved.1.level ?? 0) && row.progress_raw == (oracle.raw(saved.1.progress) ?? 0) && row.ahead_reduction_years_raw == (oracle.raw(saved.1.ahead_reduction) ?? 0)
+}
+priv fn compare_technologies(captured: oracle.Captured, slots: Result<Vec<record.tables.domains.politics.ResearchSlotRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, definitions: [Definition], mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.ResearchTechnologyRow> = captured.frame.complete()?
+    let active = try active_technologies(slots, pack, countries, definitions)
+    let written = written_technologies(rows, active, pack, countries, definitions)?
+    let count: u64 = 0
+    let nothing: Vec<(Vec<u8>, content.save.governance.Technology)> = []
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let own = written.by_tag.remove(tag) ?? []
+            own.sort_by { a, b => rows[a.0].database_index.cmp(rows[b.0].database_index) }
+            let is_ambiguous = written.ambiguous.contains(tag)
+            if oracle.there(country.research) is .Some(research) { count += compare_country_technologies(rows, own, definitions, research.technologies, oracle.text_of(tag), is_ambiguous, mut report) } else {
+                count += compare_country_technologies(rows, own, definitions, nothing, oracle.text_of(tag), is_ambiguous, mut report)
+            }
+        }
+    }
+    if written.by_tag.len() != 0 { fail oracle.invalid("research occurrences have no saved country") }
+    report.compared("ResearchTechnologies", count)
+    report.limitation("the game filters each indexed instance; omitted nonpositive state is not serialized, and a text save does not certify omitted database indexes", "ResearchTechnologies: ${written.omitted} omitted records")
+    report.limitation("technology classifier and independent researched-vector membership are not serialized directly; saved level is not substituted for either", "ResearchTechnologies")
+    if active is .Err(refused) { fail oracle.invalid("active-slot omission checks unavailable after serialized technology comparisons: ${refused.why}") }
+}
+/// Answers how many were compared one by one.
+priv fn compare_country_technologies(rows: [record.tables.domains.politics.ResearchTechnologyRow], own: [(u64, u64)], definitions: [Definition], expected: [(Vec<u8>, content.save.governance.Technology)], tag: str, is_ambiguous: bool, mut report: oracle.Report) -> u64 {
+    if is_ambiguous {
+        report.limitation("research occurrence order, multiplicity and serialized fields cannot be certified without exact active-slot filtering", "$tag.technology")
+        // What must be there has to stand in the save in this order, with others between.
+        let next: u64 = 0
+        for (at, place) in own {
+            while next < expected.len() && !is_saved_as(rows[at], definitions[place].word, expected[next]) { next += 1 }
+            if next == expected.len() {
+                report.difference("$tag.technology.serializer_required_occurrence[${rows[at].database_index}]", rows[at], expected)
+                break
+            }
+            next += 1
+        }
+        return 0
+    }
+    report.equal({ => "$tag.technology.serialized_occurrences" }, own.len(), expected.len())
+    let both = std.num.min(own.len(), expected.len())
+    for ordinal in 0..both {
+        let (at, place) = own[ordinal]
+        let saved: view (Vec<u8>, content.save.governance.Technology) = expected[ordinal]
+        let label = "$tag.technology.${oracle.text_of(definitions[place].word)}[$ordinal]"
+        if definitions[place].word != saved.0 { report.difference("$label.token_order", definitions[place].word, saved.0) }
+        report.equal({ => "$label.level" }, rows[at].level, saved.1.level ?? 0)
+        report.equal({ => "$label.research_points" }, rows[at].progress_raw, oracle.raw(saved.1.progress) ?? 0)
+        report.equal({ => "$label.ahead_reduction" }, rows[at].ahead_reduction_years_raw, oracle.raw(saved.1.ahead_reduction) ?? 0)
+    }
+    both
+}
+
+/// The groups of shared research that each country has in its own list. The save lacks that list, so only the rows are held against each
+/// other: one says how many there are, the others which.
+fn check_rosters(rows: [record.tables.domains.politics.ResearchModifierRow], countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.limitation("research modifier operands and sources outside the separately compared grant inventory have synthetic coverage, but no fresh-save or live-rate oracle validation", "ResearchModifiers")
+    let places: Vec<u64> = [at for at in 0..rows.len() if rows[at].kind == record.tables.domains.politics.ResearchModifierRow.SHARING_ROSTER]
+    for at in places { let _ = countries.required_tag(rows[at].country)? }
+    let owners: u64 = 0
+    let from: u64 = 0
+    while from < places.len() {
+        let owner = rows[places[from]].country
+        let to = from
+        // How many rows give a number, and whether all are in order.
+        let (counts, is_valid) = (0u64, true)
+        let told: u64 = 0
+        while to < places.len() && rows[places[to]].country == owner {
+            let row: view record.tables.domains.politics.ResearchModifierRow = rows[places[to]]
+            if row.raw == -1 {
+                counts += 1
+                told = row.count.to_u64()
+            }
+            if row.index != std.u32.MAX || row.technology_handle != 0 || (row.raw != -1 && (row.raw < 0 || row.raw > 0xffff_ffff)) { is_valid = false }
+            to += 1
+        }
+        if counts != 1 || told + 1 != to - from || !is_valid { report.difference("ResearchModifiers sharing roster $owner", "invalid count/identity witness", "one count witness and its native group IDs") }
+        owners += 1
+        from = to
+    }
+    report.compared("ResearchModifiers.SharingRoster self-check", owners)
+    report.limitation("the country technology-status sharing roster is not serialized; the global sharing members cannot certify this separate roster. Count/identity checks need matched native observations for membership, including an idle country", "ResearchModifiers.SharingRoster")
+}

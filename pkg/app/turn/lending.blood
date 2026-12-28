@@ -1,0 +1,213 @@
+/// A film, a command beside the app and the simulator read from a campaign that is open here. They get a hand of their own on its file, so that nothing they do is waited for, and nothing here
+/// takes away what they still read.
+namespace app.turn
+
+/// What a film or a command beside the app gets of a campaign that is open: a hand of its own on the file at the same state, and the same content. The hand is opened by a job, not by the turn;
+/// `App.lend_out` only asks for it, and it comes to `inbox` of whoever wants it.
+///
+/// `card`: a second hand on the app's card, for a task that sends while the window draws. Whoever has it closes it.
+pub linear struct Apart { pub held: Held, pub card: wgpu.Card }
+/// Where it goes. Whoever listens hears it when the list is let go of without anything in it.
+priv linear enum Borrower { Film(FilmSource, std.sync.Sink<Apart>), Reader(settings.machine.Token, u64, std.sync.Sink<Held>) }
+priv fn Borrower.drop(move to: Borrower) {
+    match move to {
+        .Film(_, sink) => sink.release()
+        .Reader(_, _, sink) => sink.release()
+    }
+}
+/// Somebody who waits for a hand. `ticket`: the job that opens it. `opened`: the hand once it is there, one or none. `kept`: what a film gets with it, whatever history is shown by then.
+linear struct Lending { role: settings.campaigns.Role, to: Borrower, ticket: Option<u64> = .None, opened: Vec<campaign.open.Hand>, failed: Option<str> = .None, asked_parts: bool = false, kept: Option<OfHistory> = .None }
+fn Lending.drop(move lending: Lending) needs { std.sys.Fs } {
+    let Lending { to, opened, .. } = move lending
+    for hand in move opened { hand.close() }
+    to.drop()
+}
+
+/// What a campaign that is open knows of one history alone: the names and groups of its countries. They make room as soon as another history is shown.
+struct OfHistory { token: settings.machine.Token, mount: Option<u64>, revision: record.file.RevisionPlace, line: Option<u64>, names: Vec<campaign.content.Countries>, names_of: Option<u64>, groups: Vec<campaign.content.Memberships>, groups_of: Option<u64>, listed: Vec<dash.countries.Countries>, listed_of: Option<u64> }
+fn Held.of_history(held: Held, line: Option<u64>) -> OfHistory {
+    OfHistory {
+        token: held.token, mount: held.preview_source().mount, revision: held.campaign.recording.container.revision(), line, names: held.names.clone(), names_of: held.names_of, groups: held.groups.clone(), groups_of: held.groups_of
+        listed: held.listed.clone(), listed_of: held.listed_of
+    }
+}
+/// Whether the campaign still reads the same save and the same files of the game, whatever history it shows.
+fn OfHistory.goes_with(kept: OfHistory, held: Held) -> bool { kept.token == held.token && kept.mount == held.preview_source().mount && kept.revision == held.campaign.recording.container.revision() }
+
+/// A film can wait for its page's names, but it cannot borrow a newer save or a new occupant of the same slot.
+struct FilmSource { files_era: u64, revision: record.file.RevisionPlace, branch: u64, needs_names: bool }
+fn FilmSource.matches(source: FilmSource, files_era: u64, revision: record.file.RevisionPlace, branch: u64) -> bool {
+    source.files_era == files_era && source.revision == revision && source.branch == branch
+}
+fn Held.film_source(held: Held, branch: u64, needs_names: bool) -> FilmSource {
+    FilmSource { files_era: held.files_era, revision: held.campaign.recording.container.revision(), branch, needs_names }
+}
+fn FilmSource.line(source: FilmSource, held: Held) -> Option<u64> {
+    let .Some(line) = held.campaign.line_of(record.hour.BranchId { number: source.branch }) else { return .None }
+    if !source.matches(held.files_era, held.campaign.recording.container.revision(), held.campaign.lines[line.index].branch.id) { return .None }
+    .Some(line.index)
+}
+
+/// A film of the history shown. The app's own exports also know whether the frame contains a page.
+pub fn App.lend_out(mut a: App, role: settings.campaigns.Role, move to: std.sync.Sink<Apart>) -> bool needs { Drawing } {
+    let .Some(shown) = a.state.campaigns().shown_in(role) else { to.release(); return false }
+    let branch = shown.branch.id
+    a.lend_film(role, branch, true, move to)
+}
+fn App.lend_film(mut a: App, role: settings.campaigns.Role, branch: u64, needs_names: bool, move to: std.sync.Sink<Apart>) -> bool needs { Drawing } {
+    let .Some(at) = a.place_of(role) else { to.release(); return false }
+    if a.own.screen.is_empty() {
+        to.release()
+        return false
+    }
+    let source = a.own.held[at].film_source(branch, needs_names)
+    a.own.lending.push_linear(Lending { role, to: .Film(source, move to), opened: Vec.new_linear() })
+    a.finish_lending()
+    true
+}
+/// A bare campaign handle without keeper tasks, for host tests that do not construct `App`.
+pub fn bare_held(role: settings.campaigns.Role, token: settings.machine.Token, move own: campaign.open.Campaign) -> Held {
+    let held = Held.of(role, token, move own, Vec.new_linear(), 1)
+    held.no_content = .Some("none")
+    held
+}
+
+/// The same without the card, for whoever only reads (NS12's lists of fleets). While the campaign is still opening it waits; when it can't be lent, or is closed before, `to` is let go of.
+pub fn App.lend_held(mut a: App, role: settings.campaigns.Role, opening: settings.machine.Token, branch: u64, move to: std.sync.Sink<Held>) needs { Drawing } {
+    a.own.lending.push_linear(Lending { role, to: .Reader(opening, branch, move to), opened: Vec.new_linear() })
+    a.finish_lending()
+}
+/// Late successes and failures belong only to the request that opened this hand.
+fn App.take_hand(mut a: App, ticket: u64, move opened: Result<campaign.open.Hand, str>) needs { Drawing } {
+    for held in a.own.held { if held.asked_hand == .Some(ticket) { return a.take_play_hand(ticket, move opened) } }
+    let place: Option<u64> = .None
+    for i in 0..a.own.lending.len() { if a.own.lending[i].ticket == .Some(ticket) { place = .Some(i); break } }
+    match move opened {
+        .Ok(hand) => if place is .Some(at) { a.own.lending[at].opened.push_linear(move hand) } else { hand.close() }
+        .Err(why) => if place is .Some(at) { a.own.lending[at].failed = .Some(why) }
+    }
+}
+/// Hands over to whoever has his hand by now, and asks for the hands of those whose campaign has come. A state that was overtaken meanwhile is asked for once more.
+fn App.finish_lending(mut a: App) needs { Drawing } {
+    if a.own.lending.is_empty() { return }
+    let all = std.mem.replace(mut a.own.lending, Vec.new_linear())
+    for lending in move all { a.lend_to(move lending) }
+}
+priv fn App.lend_to(mut a: App, move lending: Lending) needs { Drawing } {
+    let place = a.place_of(lending.role)
+    let is_on_its_way = is_underway(a.own.opening, lending.role)
+    if place is .None && !is_on_its_way { return lending.drop() }
+    if lending.to is .Reader(_, _, _) && a.state.campaigns().shown_role() != .Some(lending.role) { return lending.drop() }
+    let is_ready = false
+    // A copy is made of what is there.
+    if place is .Some(at) && a.own.held[at].is_away() { return a.own.lending.push_linear(move lending) }
+    if place is .Some(at) {
+        if lending.to is .Reader(opening, branch, _) {
+            // Drop a superseded order instead of waiting for names the keeper will never send.
+            let wanted: Option<u64> = if a.own.held[at].campaign.line_of(record.hour.BranchId { number: branch }) is .Some(line) { .Some(line.index) } else { .None }
+            if a.own.held[at].token != opening || wanted is .None || wanted != a.line_shown(at) { return lending.drop() }
+            is_ready = campaign.navies.ready(a.own.held[at].own, a.is_named(at), a.own.held[at].no_content)
+            if !is_ready && !lending.asked_parts && !a.own.held[at].own.is_empty() && !a.own.held[at].reached.is_empty() {
+                let missing = campaign.navies.missing(a.own.held[at].own[0])
+                if !missing.is_empty() { a.own.held[at].ask(.Lacked(missing)) }
+                lending.asked_parts = true
+            }
+        } else if lending.kept is .Some(kept) {
+            if !kept.goes_with(a.own.held[at]) { return lending.drop() }
+            // The user may have gone on to another history since. The film was begun with this one.
+            is_ready = true
+        } else if lending.to is .Film(source, _) {
+            let held: view Held = a.own.held[at]
+            let .Some(line) = source.line(held) else { return lending.drop() }
+            let of: view record.hour.Line = held.campaign.lines[line]
+            let is_over = held.no_content is .Some(_) || held.reached.is_empty()
+            // Both the screen and the film need the maker's tenures before asking for members of a faction.
+            if source.needs_names && !is_over && held.campaign.awaits_tenures() { return a.own.lending.push_linear(move lending) }
+            if !source.needs_names || held.line == .Some(of.id) && held.is_named(of.id) && !held.waits_for_names() {
+                is_ready = is_over || !held.own.is_empty()
+                if is_ready { lending.kept = .Some(held.of_history(.Some(of.id))) }
+            } else if is_over {
+                return lending.drop()
+            } else if held.line != .Some(of.id) && !held.own.is_empty() && lending.ticket is .None {
+                // The normal request follows the screen. Read the film's history once, on the same ticket as its hand.
+                let tenures = held.campaign.of_line(line).tenures.clone()
+                held.ask(.Groups { line: of.to_owned(), tenures, film: .Some(a.next_hand) })
+                is_ready = true
+            }
+        }
+        if lending.failed is .Some(why) {
+            a.post(.Fact(app.bars.ABOUT_EXPORT), why, .ByUser)
+            return lending.drop()
+        }
+    }
+    if !is_ready || (lending.ticket.is_some() && lending.opened.is_empty()) {
+        a.own.lending.push_linear(move lending)
+        return
+    }
+    if lending.ticket is .None {
+        let ticket = a.next_hand
+        a.next_hand += 1
+        lending.ticket = .Some(ticket)
+        Errands.send(.Hand { ticket, known: a.own.held[place ?? 0].campaign.known() })
+        a.own.lending.push_linear(move lending)
+        return
+    }
+    let Lending { role, to, opened, kept, .. } = move lending
+    let at = place ?? 0
+    let own_history = kept ?? a.own.held[at].of_history(a.own.held[at].line)
+    let made: Vec<Held> = Vec.new_linear()
+    for hand in move opened { if move a.copy_of(at, own_history, move hand) is .Some(own) { made.push_linear(move own) } }
+    // The file went on between the job and now.
+    if made.is_empty() {
+        for one in move made { one.close() }
+        a.own.lending.push_linear(Lending { role, to: move to, opened: Vec.new_linear(), kept })
+    } else { a.hand_over(move to, move made) }
+}
+priv fn is_underway(opening: [Underway], role: settings.campaigns.Role) -> bool {
+    for under in opening { if under.role == role { return true } }
+    false
+}
+/// The campaign once more, on a hand of its own, with one of its histories.
+fn App.copy_of(a: App, at: u64, history: OfHistory, move hand: campaign.open.Hand) -> Option<Held> needs { Drawing } {
+    match move (try a.own.held[at].campaign.apart(history.line, move hand)) {
+        .Ok(own) => {
+            let apart = Held.of(a.own.held[at].role, a.own.held[at].token, move own, Vec.new_linear(), a.own.held[at].era)
+            apart.no_content = a.own.held[at].no_content.clone()
+            if !a.own.held[at].own.is_empty() {
+                apart.own.push_linear(a.own.held[at].own[0].share())
+                apart.telling.push_linear(a.own.held[at].telling[0].apart())
+            }
+            apart.names = history.names.clone()
+            apart.names_of = history.names_of
+            apart.groups = history.groups.clone()
+            apart.groups_of = history.groups_of
+            apart.listed = history.listed.clone()
+            apart.listed_of = history.listed_of
+            apart.line = history.line
+            .Some(move apart)
+        }
+        .Err(_) => .None
+    }
+}
+priv fn App.hand_over(a: App, move to: Borrower, move made: Vec<Held>) needs { Drawing } {
+    match move to {
+        .Film(_, sink) => {
+            for held in move made { if a.own.screen.is_empty() { held.close() } else { send_apart(sink, Apart { held: move held, card: a.own.screen[0].card.again() }) } }
+            sink.release()
+        }
+        .Reader(_, _, sink) => {
+            for held in move made { match move sink.send(move held) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+            sink.release()
+        }
+    }
+}
+priv fn send_apart(sink: std.sync.Sink<Apart>, move apart: Apart) needs { std.sys.Fs, wgpu.Gpu } {
+    match move sink.send(move apart) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let Apart { held, card } = move item
+            held.close()
+            card.close()
+        }
+    }
+}

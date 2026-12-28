@@ -1,0 +1,61 @@
+Unit R5: pkg/record/columnar (leaf, table, section, texts, writer, store), pkg/record/records, and the setting tells_length of pkg/codec/zstd
+commit       816f6bd8b0 on blood/R5; behind it only a merge that touches nothing of this unit, and this file. The stores of the three recordings and the
+             grown values were compared at 6a7207293d; what follows changes nothing they read
+reference    crates/replay-columnar and crates/replay-recording at 71e97dd60d (blood-reference)
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one accepts the tree and passes the 46 tests
+reader       one, on f26ae38905. Its findings are repaired here; nobody has read the repair yet
+
+COMPARED (the commands are in R5.toml), release program for an old processor. Made-up cases on Boat, grown values and recordings here, on Windows
+out/writer-41: 120 sessions, 2519 hours, 5775 sections of 24705484 bytes, 23 times a packed table was read, 29800192 bytes held at the end, 0 differ
+out/writer-42: 120 sessions, 2669 hours, 6604 sections of 14335465 bytes, 22 times a packed table was read, 14970759 bytes held at the end, 0 differ
+out/store-41: 40 sessions, 1332830 lines, 0 refused, 17088972 bytes held at the end, 0 differ
+out/store-42: 40 sessions, 1051611 lines, 0 refused, 10470029 bytes held at the end, 0 differ
+out/damage-41: 900 sessions, 1339340 lines, 722 refused, 19014603 bytes held at the end, 0 differ
+out/damage-42: 900 sessions, 1236835 lines, 716 refused, 19506721 bytes held at the end, 0 differ
+out/given-41: 150 rounds, 4469 lines, 1963 refused whole, 0 differ
+out/given-42: 150 rounds, 4419 lines, 1981 refused whole, 0 differ
+out/records-41: 6000 records, 237408 lines, 2349 refused whole, 0 differ
+out/records-42: 6000 records, 239995 lines, 2271 refused whole, 0 differ
+out/branches-41: 4000 campaigns, 595764 lines, 0 refused whole, 0 differ
+out/journals-41: 4000 journals, 4000 lines, 0 refused whole, 0 differ
+grown-writer-nested: 142 sessions, 1694 hours, 1690 sections of 18008355 bytes, 0 times a packed table was read, 0 differ
+kept-writer-loads8: 12 hours, 1011 sections of 12441059 bytes, 125 times a packed table was read, 0 differ
+kept-writer-uk8: 4 hours, 839 sections of 29118732 bytes, 56 times a packed table was read, 0 differ
+kept-writer-fixture8: 24 hours, 1590 sections of 21313002 bytes, 264 times a packed table was read, 0 differ
+grown-store-nested: 142 sessions, 773918 lines, 0 refused, 0 differ
+kept-store-loads8: 1652861 lines, 0 refused, 0 differ
+kept-store-uk8: 2306137 lines, 0 refused, 0 differ
+kept-store-fixture8: 1785116 lines, 0 refused, 0 differ
+No journal of a real session lies on the disk, so the hours of the three recordings were written as journals by the Rust app's own writer.
+Nothing is allowed to differ.
+
+MEMORY, by each side's own count, at the end (ours, Rust)
+writers: loads8 30818634, 33326943; uk8 58002524, 63573314; fixture8 39409914, 42151927; made up 29800192, 29329352 and 14970759, 16477627
+stores: loads8 6981705, 8624422; uk8 11713827, 11695975; fixture8 11257083, 15771340; made up 17088972, 42829917 and 10470029, 33112809
+
+WRONG VALUES
+First round: 39 put in, in 18 builds, several together where different commands show them. The comparison finds 35:
+    leaf (write, read), table (index, lists, narrow, frozen), section (manifest, apply, envelope), texts, writer (hunks, compare, section, batch),
+    store (intake, given twice, lent, listed, hour, store, change, saved), records (batch, packet, control, identity, records, fields, branch and
+    4 in tracker), zstd
+The other 4: the lowest pinned text needs 2^31 texts to matter, and a test of the folder finds it. One showed that a line did nothing (it cleared
+    bits behind the last row), and the line is gone. Two change no answer: when a packed page of lists is tidied, and a shift by 8 for one by 7.
+4 of the 35 went unseen at first. The Rust side now makes what shows them: a column of a log filled with one value, a branch whose parent's hour
+    is lost, the same rows read in part twice, numbers from 32768 to 65535.
+After the review: 15 put in, in 6 builds. Both the comparison and the folder's tests find all of them:
+    writer: a packed table handed out, not unpacked by `thaw`, not unpacked by `look`; the last read not taken away, not given, not noted; the status of
+    a partly read table; one value for all rows only from more than half on. store: `undo` that keeps deletes, set rows, changes or new rows; a partly
+    read table that fills any row; the last slot taken; a log with an index. (`table()` without its check shows in the comparison only with the second.)
+A 16th, the reviewer's own, changes nothing: `fill_column` decided a second time what `settle` decides. That code is gone.
+
+NOT REACHED
+Public functions that neither a test nor the comparison names, by r5-work/reach.py: only helpers that the compared code calls.
+
+TESTS
+python tools/blood.py test pkg/record/columnar pkg/record/records pkg/codec/zstd
+ok listed=0 picked=46 executed=46 passed=46 failed=0 skipped=0 refused=0
+The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler, all on Linux.
+python tools/blood.py check, the whole tree: ok: check. lint: advice only in these folders.
+
+catch_unwind: none in the old code.
+speed: not timed.

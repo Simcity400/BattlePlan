@@ -1,0 +1,215 @@
+/// Reading the rows of an hour out of a recording: what is taken over from another hour, and a table that has not all of its rows.
+namespace script.triggers
+
+test "a partial country list cannot hide damage to the surviving countries' manpower" {
+    let rows = Rows.empty(100)
+    rows.set_state(.Countries, .Truncated { missing: 3 })
+    let .Some(place) = moving_place(.Countries) else { assert false; return }
+    let residual = place - TABLES.len()
+    assert rows.moving_state(.Countries) == .Truncated { missing: 3 }
+    rows.moving[residual] = .Unavailable { reason: "manpower_residual is damaged" }
+    assert rows.moving_state(.Countries).refusal(.Countries, 100) == .Some("hour 100 Countries is unavailable: manpower_residual is damaged")
+    assert rows.state(.Countries) == .Truncated { missing: 3 }
+    rows.moving[residual] = .NotRecorded { capture: .Full }
+    assert rows.moving_state(.Countries) is .NotRecorded { .. }
+    rows.moving[residual] = .Complete
+    assert rows.moving_state(.Countries) == .Truncated { missing: 3 }
+}
+
+/// Opens extremes.recording with its table under the name of CountryLinks: its fifth column holds the number of each of its 3,000 rows.
+/// From hour 100 on three rows are missing.
+priv fn links_opened() -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    recording.runs[0].directory.tables[0].table = .Recorded(record.tables.Table.CountryLinks.id())
+    let own: Vec<record.file.ColumnDirectory> = []
+    for column in recording.runs[0].directory.tables[0].columns {
+        if column.field == .Alive { own.push(column.clone()) }
+        if column.field == .Value(4) { own.push(record.file.ColumnDirectory { field: .Value(0), ..column.clone() }) }
+    }
+    recording.runs[0].directory.tables[0].columns = own
+    // States without any of its columns: its rows can't say that these were not recorded.
+    let bare = recording.runs[0].directory.tables[0].clone()
+    bare.table = .Recorded(record.tables.Table.States.id())
+    bare.columns.truncate(1)
+    recording.runs[0].directory.tables.push(bare)
+    // The three levels of the factories and nothing else, as in a recording from before `sinks` was there.
+    let levels = recording.runs[0].directory.tables[0].clone()
+    levels.table = .Recorded(record.tables.Table.CountryFactories.id())
+    let names = [column.name.clone() for column in record.tables.Table.CountryFactories.columns()]
+    let number = levels.columns[1].clone()
+    levels.columns.truncate(1)
+    for at in 0..names.len() { if names[at].ends_with("_levels") { levels.columns.push(record.file.ColumnDirectory { field: .Value(at.to_u16()), ..number.clone() }) } }
+    recording.runs[0].directory.tables.push(levels)
+    recording.runs[0].directory.tables[0].standings = [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: 100, standing: .Truncated { missing: 3 } }]
+    recording.runs[0].words = ["", "the game was loading"]
+    recording
+}
+test "a table with missing rows keeps those that were read, and one that stays as it was is not read again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let run = on.runs[0].directory.run
+        let whole = Rows.read(on, kept, record.file.RunHour { run, hour: 99 }, 0)
+        let cut = Rows.read(on, kept, record.file.RunHour { run, hour: 100 }, 0)
+        assert whole.is_complete(.CountryLinks) && whole.country_links.len() == 3000 && whole.country_links[7].canonical_slot == 7
+        assert cut.state(.CountryLinks) == .Truncated { missing: 3 }
+        assert cut.country_links.len() == 3000 && cut.country_links == whole.country_links
+        let held = whole.held[place_of(.CountryLinks)]
+        assert held.holds(99) && !held.holds(100)
+        let near = if held.holds(98) { 98 } else { 99 }
+        let (marks, following) = (record.hour.LastReads.nothing(), record.hour.Following.nothing())
+        let (next, same) = Rows.after(whole.clone(), mut marks, mut following, on, kept, record.file.RunHour { run, hour: near }, 0, TableSet.ALL)
+        assert same.holds([.CountryLinks]) && next.hour == near && next.country_links == whole.country_links && next.state(.CountryLinks) == .Complete
+        // A table that the run does not hold is as missing in the next hour.
+        assert same.holds([.Countries]) && next.state(.Countries) == whole.state(.Countries) && !next.is_complete(.Countries)
+        // So is one whose rows were read and refused.
+        assert whole.state(.States) is .Unavailable { reason } && reason == "States.owner is not recorded and its row cannot say so"
+        assert same.holds([.States]) && next.state(.States) == whole.state(.States)
+        let (later, other) = Rows.after(next, mut marks, mut following, on, kept, record.file.RunHour { run, hour: 100 }, 0, TableSet.ALL)
+        assert !other.holds([.CountryLinks]) && other.holds([.Countries]) && later == cut
+        // Rows that were made up are of no recording.
+        let made = Rows { hour: 99, ..sample_rows() }
+        assert !Rows.after(made, mut marks, mut following, on, kept, record.file.RunHour { run, hour: 99 }, 0, TableSet.ALL).1.holds([.CountryLinks])
+    }
+}
+
+priv layer MissingOnce(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) == 0 { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "a refused script table is asked for again at the very same hour" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let at = record.file.RunHour { run: on.runs[0].directory.run, hour: 40 }
+        let (kept, links) = (record.hour.Kept.nothing(), TableSet.of([.CountryLinks]))
+        let left = Shared.new_atomic<i64>(0)
+        defer Shared.release_atomic(move left)
+        let since = on.container.asked()
+        let missed = provide { MissingOnce(left) } { World.on_demand(World.nothing(40), on, kept, at, 0, links) }
+        assert (try on.container.answered(since)) is .Err(_) && !missed.is_complete(.CountryLinks)
+        let retry = on.container.asked()
+        let next = World.on_demand(move missed, on, kept, at, 0, links)
+        assert (try on.container.answered(retry)).is_ok() && next.is_complete(.CountryLinks) && next.rows.country_links.len() == 3000
+        // A truncated table has a second read for the rows that were recorded. Interrupt each read in turn.
+        let cut = record.file.RunHour { run: at.run, hour: 100 }
+        let expected = World.on_demand(World.nothing(100), on, kept, cut, 0, links)
+        assert expected.rows.country_links.len() == 3000
+        let nth: i64 = 0
+        loop {
+            Shared.with(left) { own => own.store(nth, .Release) }
+            let before = on.container.asked()
+            let interrupted = provide { MissingOnce(left) } { World.on_demand(World.nothing(100), on, kept, cut, 0, links) }
+            if Shared.with(left, { own => own.load(.Acquire) }) >= 0 { break }
+            assert (try on.container.answered(before)) is .Err(_)
+            let again = on.container.asked()
+            let restored = World.on_demand(move interrupted, on, kept, cut, 0, links)
+            assert (try on.container.answered(again)).is_ok()
+            assert restored.state(.CountryLinks) == .Truncated { missing: 3 }
+            assert restored.rows.country_links == expected.rows.country_links
+            nth += 1
+        }
+        assert nth > 0
+    }
+}
+
+test "a world on demand has the tables that were looked at since it was read, and names those that a question lacked" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let (kept, run) = (record.hour.Kept.nothing(), on.runs[0].directory.run)
+        let (at, links) = (record.file.RunHour { run, hour: 40 }, TableSet.of([.CountryLinks]))
+        let first = World.on_demand(World.nothing(40), on, kept, at, 0, TableSet {})
+        assert first.unread().is_empty() && !first.has_read(links) && first.rows.country_links.is_empty()
+        // Nobody may take the empty table for an answer: whoever looks finds it among those that were not read.
+        assert !first.is_complete(.CountryLinks) && first.unread() == links
+        let second = World.on_demand(move first, on, kept, at, 0, TableSet {})
+        assert second.unread().is_empty() && second.has_read(links) && !second.has_read(TableSet.of([.States])) && second.is_complete(.CountryLinks) && second.rows.country_links.len() == 3000
+        assert second.rows == World.after(World.nothing(40), on, kept, at, 0, links).rows
+        // Another table beside it, at the same hour: the first one stays. At an hour where it stands still it stays as well, looked at or not; behind that it is gone until somebody looks again.
+        second.begin_looks()
+        let third = World.on_demand(move second, on, kept, at, 0, TableSet.of([.States]))
+        assert third.has_read(TableSet.of([.CountryLinks, .States])) && third.rows.country_links.len() == 3000
+        third.begin_looks()
+        let last = World.on_demand(move third, on, kept, record.file.RunHour { run, hour: 100 }, 0, TableSet {})
+        assert !last.has_read(links) && last.rows.country_links.is_empty() && !last.is_complete(.CountryLinks) && last.unread() == links
+    }
+}
+
+test "two worlds that are read in turn, one handing on to the other, say what each hour says by itself" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let (kept, run) = (record.hour.Kept.nothing(), on.runs[0].directory.run)
+        let now = World.read(on, kept, record.file.RunHour { run, hour: 40 }, 0)
+        let spare = World.read(on, kept, record.file.RunHour { run, hour: 40 }, 0)
+        for hour in 41i32..104 {
+            let at = record.file.RunHour { run, hour }
+            let before = std.mem.replace(mut spare, World.of(Rows.empty(0)))
+            let next = World.after(move before, on, kept, at, 0, TableSet.ALL)
+            spare = std.mem.replace(mut now, move next)
+            now.hand_on(mut spare)
+            assert now.rows == Rows.read(on, kept, at, 0)
+        }
+    }
+}
+
+test "factories answer in a recording that lacks a column which no script reads" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let rows = Rows.read(on, record.hour.Kept.nothing(), record.file.RunHour { run: on.runs[0].directory.run, hour: 99 }, 0)
+        assert rows.state(.CountryFactories) == .Complete && rows.country_factories.len() == 3000
+        let row = rows.country_factories[7]
+        assert (row.country, row.military_levels, row.naval_levels, row.civilian_levels) == (7u32, 7i32, 7i32, 7i32)
+    }
+}
+
+test "what a world has worked out stays as long as its tables do" {
+    let rows = sample_rows()
+    let first = World.of(rows)
+    let notes = Notes.new()
+    assert (first.token_of(mut notes, "MADE_FLAG") ?? .None) == .Some(102) && first.members_of(3) == [30, 31] && first.country(mut notes, "ENG") == .Some(ENG)
+    let before = first.rows.clone()
+    let same = Unchanged.nothing()
+    same.tables[place_of(.LexicalTokens)] = true
+    same.members = true
+    let second = first.follow(move before, same)
+    assert second.lists.tokens.table.is_made() && second.lists.members.is_made() && !second.lists.tags.table.is_made()
+    assert (second.token_of(mut notes, "land") ?? .None) == .Some(104) && second.members_of(4) == [40, 41] && second.country(mut notes, "FRA") == .Some(FRA)
+    let moved = sample_rows()
+    moved.provinces[2].state = 4
+    assert same_members(moved.provinces, moved.provinces) && !same_members(sample_rows().provinces, moved.provinces) && !same_members([], moved.provinces)
+}
+
+test "many threads ask a new world at the same time" {
+    provide { std.tasks.PoolTasks } {
+        let facts = sample_facts()
+        for _ in 0..20 {
+            let world = sample_world()
+            let answers = std.tasks.par_map_dynamic([at for at in 0u64..64], 1) { at =>
+                let notes = Notes.new()
+                let token = TOKENS[at % 14]
+                ((world.token_of(mut notes, token.1) ?? .None) == .Some(token.0)) && world.members_of((at % 4 + 1).to_u32()).len() == 2 && world.country(mut notes, "GER") == .Some(GER) && asked_of(world, facts, "num_of_controlled_states > 0", .Country(GER)) == "yes"
+            }
+            assert std.slice.all(answers, { held => held })
+        }
+    }
+}

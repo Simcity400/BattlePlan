@@ -1,0 +1,53 @@
+/// The layers that are being looked through, for mounts that are made at the same time: at an opening the campaign's keeper and the map mount the same game, and where nothing is kept yet each walked
+/// through its forty thousand files. Now the first who comes to a layer walks through it, and the other one waits for that and takes over what was found.
+namespace content.layers
+
+/// One for a program, lent to all who mount (`mount_recorded_beside`). Nothing stays in it once no mount is being made: whoever comes later finds the layers in the cache folder, and asks whether they
+/// are as they were. It has to be closed.
+pub struct Walks { priv turns: sys.turns.Turns, priv held: std.sync.Mutex<HeldWalks> }
+/// `mounts`: how many are being made. `walked`: how many layers were walked through and how many taken over, for tests.
+priv struct HeldWalks { mounts: u64, found: Map<str, LookedThrough>, walked: (u64, u64) }
+pub fn Walks.new() -> Walks { Walks { turns: sys.turns.Turns.new(), held: std.sync.Mutex.new(HeldWalks { mounts: 0, found: Map.new(), walked: (0, 0) }) } }
+pub fn Walks.close(move walks: Walks) {
+    let Walks { turns, held } = move walks
+    turns.close()
+    let _ = held.into_inner()
+}
+fn Walks.begin(walks: Walks) { walks.held.with { mut held => held.mounts += 1 } }
+fn Walks.end(walks: Walks) {
+    let left = walks.held.with { mut held =>
+        held.mounts -= 1
+        if held.mounts == 0 { std.mem.replace(mut held.found, Map.new()) } else { Map.new<str, LookedThrough>() }
+    }
+    // Some megabytes, and nobody waits for the lock meanwhile.
+    let _ = left
+}
+fn Walks.counts(walks: Walks) -> (u64, u64) { walks.held.with { mut held => held.walked } }
+priv fn Walks.found(walks: Walks, name: str) -> Option<LookedThrough> {
+    walks.held.with { mut held =>
+        let there = held.found.get_cloned(name)
+        if there is .Some(_) { held.walked.1 += 1 }
+        there
+    }
+}
+/// `name` says which layer it is and how it is looked through. What failed is no answer for others: the one who walked may have been stopped.
+fn Walks.look(walks: Walks, name: str, walk: () -> LookedThrough) -> LookedThrough {
+    let key = std.hash.blake3(name)
+    loop {
+        if walks.found(name) is .Some(there) { return there }
+        if !walks.turns.begin(key) { continue }
+        // Whoever had the turn before may have found it since the question above.
+        let there = walks.found(name)
+        if there is .None {
+            let own = walk()
+            walks.held.with { mut held =>
+                held.walked.0 += 1
+                if own.found is .Ok(_) { held.found.insert(name.clone(), own.clone()) }
+            }
+            walks.turns.done(key)
+            return own
+        }
+        walks.turns.done(key)
+        if there is .Some(own) { return own }
+    }
+}

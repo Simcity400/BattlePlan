@@ -1,0 +1,34 @@
+namespace agent.channel
+
+priv shareable extern service Rights {
+    @target(os = "windows") fn of(handle: u64, kind: i32, what: u32, owner: u64, group: u64, list: u64, audit: u64, mut descriptor: u64) -> u32 = "GetSecurityInfo"
+    @target(os = "windows") fn in_words(descriptor: u64, revision: u32, what: u32, mut text: u64, length: u64) -> i32 = "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+}
+/// The list of those who may open a pipe, as Windows writes it.
+priv fn rights_of(name: str) -> str needs { Windows, Rights } {
+    if !(std.os.target() is .Windows) { return "" }
+    let pipe = Windows.open(wide(name), 0xc000_0000, 7, 0, 3, 0, 0)
+    let (descriptor, text): (u64, u64) = (0, 0)
+    // Of a file or pipe, its list.
+    let code = Rights.of(pipe, 1, 4, 0, 0, 0, 0, mut descriptor)
+    let _ = Windows.close(pipe)
+    if code != 0 || Rights.in_words(descriptor, 1, 4, mut text, 0) == 0 { return "error $code" }
+    let letters = Windows.length(text).to_u64()
+    let units: Vec<u16> = [0 for _ in 0..letters]
+    Windows.copy(mut units, text, letters * 2)
+    let _ = Windows.free(text)
+    let _ = Windows.free(descriptor)
+    game.text.from_utf16(units)
+}
+
+test "only this user may open the pipe" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, System, Rights } {
+        let name = endpoint("test", [part("rights"), part("${std.os.current_pid()}")])?
+        let user = user_sid()?
+        let listener = Listener.bind(name)?
+        let rights = rights_of(name)
+        listener.close()
+        assert rights == "D:P(A;;FA;;;$user)"
+    }
+}

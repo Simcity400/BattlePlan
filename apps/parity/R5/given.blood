@@ -1,0 +1,65 @@
+/// The keys that logs were given, and the saved states that hold them.
+namespace parity_r5
+
+fn compare_given(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let out = std.bytes.Bytes.new()
+    let count = case.u32()
+    for number in 0..count {
+        out.push_str("round $number\n")
+        tell_keys(mut case, mut out)
+        for _ in 0..case.u32() { tell_state(mut case, mut out) }
+    }
+    compare_lines(name, out, "$count rounds")?
+}
+
+priv fn runs_text(runs: [record.columnar.store.KeyRun]) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity(runs.len() * 32)
+    for run in runs {
+        for key in [run.first, run.last] {
+            bytes.push_u64_le(key.low_u64())
+            bytes.push_u64_le(key.high_u64())
+        }
+    }
+    "${runs.len()} runs ${bytes_text(bytes)}"
+}
+
+/// Keys one by one, and after every few thousand what is held and how it is saved.
+priv fn tell_keys(mut case: Case, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    let given = record.columnar.store.GivenKeys.new()
+    for _ in 0..case.u32() {
+        for _ in 0..case.u32() { given.add(case.key()) }
+        let saved = std.bytes.Bytes.new()
+        given.put(mut saved)
+        out.push_str("${runs_text(given.runs())} saved ${bytes_text(saved)} ")
+        for _ in 0..case.u32() { out.push_str(bit(given.holds(case.key()))) }
+        out.push_str("\n")
+    }
+    for _ in 0..case.u32() {
+        let at: u64 = 0
+        let read = try record.columnar.store.GivenKeys.take(case.block(), mut at)
+        match read {
+            .Ok(given) => {
+                let saved = std.bytes.Bytes.new()
+                given.put(mut saved)
+                out.push_str("read $at ${runs_text(given.runs())} saved ${bytes_text(saved)}\n")
+            }
+            .Err(record.Invalid { why }) => out.push_str("refused: $why\n")
+        }
+    }
+}
+
+/// The saved state of a journal with one log, whole or damaged.
+priv fn tell_state(mut case: Case, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    let intake = record.columnar.store.Intake.new(1, [])
+    let state = case.block().to_vec()
+    let read = try intake.load(state)
+    match read {
+        .Ok(_) => {
+            let saved = std.bytes.Bytes.new()
+            intake.save(mut saved)
+            out.push_str("state ${bytes_text(saved)}\n")
+        }
+        .Err(record.Invalid { why }) => out.push_str("refused: $why\n")
+    }
+}

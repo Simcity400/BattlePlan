@@ -1,14 +1,19 @@
-# 1392. Tests run on a synthetic game, never the installed one
+# 1392. Test without an installed game
 
-No test reads the installed game. Tests run on a hosted Windows runner that has no game. They get the game's formats from a synthetic game: made-up content files, localisation and executable tables, authored by us. A synthetic table never copies rows, ids or masks from the real one. It names only what our code or test inputs already name, so it is a model of our readers' expectations, not an excerpt.
+A test that opens the nearest installation can pass on one developer's mod stack and fail on another's. It can even reach the player's own folders.
 
-Each test's fate follows one rule. A test that checks our logic is rewritten on synthetic data. A test whose only work was to confirm facts about the real build is deleted. That covers table counts, digests and the ids of named triggers, plus every read sweeping the installed files or the Workshop. The real build is checked at run time instead: each build-specific part verifies itself and is withheld by name, and `executable-tables-check <game folder>` reports every part (`--pin` regenerates the pinned registry identities).
+## Decision
 
-The fixture has three layers.
+Give package tests just the vocabulary, files and rows they need. Build a small executable image when testing how a reader finds a table. Withhold a name or change a field to exercise the failure. Use made-up values. A list of the current game's identifiers or a digest of its files would test the installation.
 
-- `synthetic-game` is a dev-only crate. `Executable` builds executable tables declaratively. Keywords, triggers and effects are declared by name with ids assigned automatically, or at the id our code names. Auxiliary tables, variables, numeric properties, commands and folding can be declared too, and any part can be withheld. `pinned()` marks the keyword table as holding the fixed ids our code names. `build()` assembles them and `enter()` scopes them to the calling thread, as a recording's tables are scoped in production. `synthetic_game::enter()` alone enters empty tables for tests that only need tables to exist. `Installation` writes a game folder, DLC, localisation, a user folder and a mod stack under the temp folder and removes them on drop.
-- `engine-executable` exposes `fixture::Executable` and `executable_tables::synthetic` (constructors for assembled tables) under its `test-support` feature, which `synthetic-game` enables. A shipped build never compiles it. Its own tests locate tables in synthetic PE images from one shared builder (`executable_tables::synthetic_image`), because a crate's unit tests cannot depend on a crate built on it. Anchors the decoders find by hashed game text are not reproduced. Tests drive the locating steps below them on synthetic images.
-- A crate whose readers dispatch on identities named in its own code declares the vocabulary bound to those identities beside that code. `content-reader-script` does this in `test_game` (enabled by `test-support`, so dependent crates reuse it). The effect, trigger, keyword, category, stat, rule and strategy rows bind test vocabulary to the reader addresses, token ids and category bits its code names. Bits a normalisation names are honoured, and all others are free. A test needing more declares it with `test_game::with`.
+Keep small cases beside the package in `*_tests.blood`. A regression that crosses the window or the command line belongs in [an end-to-end table](../../e2e/). A command case checks the answer. A picture case checks what appeared on screen.
 
-[Synthetic tables](../../crates/engine-executable/src/fixture.rs) · [Installations](../../crates/synthetic-game/src/installation.rs)
-[Content reader vocabulary](../../crates/content-reader-script/src/test_game.rs)
+Some comparisons need a real campaign and its artwork. Name the recording and stack in [the inputs](../../e2e/inputs.toml) and supply copies in a separate folder. A missing input must be reported by name. The test runner has no reason to search the player's folders.
+
+## Checks
+
+Run one command table with `python tools/blood.py asks SURFACE/CASE` or one picture script with `python tools/blood.py e2e SURFACE/CASE`. The first reads `e2e/SURFACE/asks/CASE.json`, the second `e2e/SURFACE/CASE.json`. Leave off the case to run the surface. [The list](../../e2e/tests.txt) gives each command case and its last result.
+
+Point `python tools/blood.py inputs at DIR` at the collection. Run `python tools/blood.py inputs check` and `python tools/blood.py made --verify` to check the inputs and the [made-up worlds](../../e2e/made.json).
+
+[Command tables](../../tools/blood/asks.py) · [Pictures](../../tools/blood/e2e.py) · [Inputs](../../tools/blood/inputs.py)

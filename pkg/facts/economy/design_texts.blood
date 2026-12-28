@@ -1,0 +1,44 @@
+/// What findings of the economy keep of designs: from what the name and the picture of each follow, as `facts.shared.DesignQuery` spells it,
+/// so that a deal or a licence that is long over is still called what it was called then.
+namespace facts.economy
+
+/// What all names need. It is worked out when something has to be named, and holds as long as nothing of it moves (`DesignTexts.follow`).
+priv struct Naming { designs: facts.shared.Designs, holding: facts.kit.Holding }
+/// `texts`: each once, for the finding. `naming`: one, or none yet.
+struct DesignTexts { texts: Vec<Vec<u8>>, places: Map<Vec<u8>, u32>, naming: Vec<Naming>, rests_on: Vec<facts.kit.Table> }
+fn DesignTexts.new() -> DesignTexts { DesignTexts { texts: [], places: Map.new(), naming: [], rests_on: facts.shared.naming_tables() } }
+/// Called in every hour that a sweep is called for, before anything is named.
+fn DesignTexts.follow(mut own: DesignTexts, past: facts.sweep.Past) {
+    if own.naming.is_empty() { return }
+    if past.whole || own.rests_on.any({ table => past.moved(table) || past.moves(table).stood }) { own.naming = [] }
+}
+
+/// A design as it is called in the hour of the tables: its place in `texts`, and whether it is to be asked again because the recording
+/// could not tell its name.
+@derive(Copy, Eq)
+struct KeptDesign { text: u32, is_unread: bool }
+fn DesignTexts.keep(mut own: DesignTexts, tables: facts.kit.Tables, variant: u64) -> KeptDesign {
+    if own.naming.is_empty() {
+        own.naming = [Naming { designs: facts.shared.Designs.at(tables), holding: facts.kit.Holding.at(tables) }]
+    }
+    let query = own.naming[0].designs.query(tables, own.naming[0].holding, variant)
+    let is_unread = match query {
+        // Nothing says that this design was ever there.
+        .Missing(why) => why != facts.shared.NOT_NAMED
+        .Read { name, .. } => name is .Failed(_)
+    }
+    let text = own.put(query.spelled())
+    KeptDesign { text, is_unread }
+}
+priv fn DesignTexts.put(mut own: DesignTexts, move spelled: Vec<u8>) -> u32 {
+    if own.places.get_cloned(spelled) is .Some(place) { return place }
+    let place = own.texts.len().to_u32()
+    own.texts.push(spelled.clone())
+    own.places.insert(move spelled, place)
+    place
+}
+/// The design that a kept text tells of.
+fn design_kept(texts: [Vec<u8>], place: u64) -> facts.shared.Design needs { facts.kit.Content } {
+    let read: Option<facts.shared.DesignQuery> = if place < texts.len() { facts.shared.DesignQuery.read(texts[place]) } else { .None }
+    if read is .Some(query) { query.design() } else { facts.shared.DesignQuery.Missing(facts.shared.NOT_NAMED).design() }
+}

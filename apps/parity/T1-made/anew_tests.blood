@@ -1,0 +1,88 @@
+/// Exercises `tell_amendment` in `anew.blood` on an older log row amended during continuing work.
+namespace parity_t1_made
+
+priv fn log_table_def() -> record.file.TableDirectory {
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [
+        (.Value(0), .Number, 0),
+        (.Value(1), .Bytes, 1),
+    ]
+    record.write.table_of(.Recorded(9), .Log, fields)
+}
+
+/// Writes a recording with a log table whose row 0 (born at hour 10) is amended at hour 20
+/// during continuing work (row 1 at hour 15, row 2 at hour 20). When `amend` is false, plants
+/// a stale un-amended row 0; when `duplicate` is true, plants a duplicate born row 0 at hour 20.
+priv fn fill_log_recording(mut writer: record.write.Writer, amend: bool, duplicate: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let run = writer.begin_run(0, record.file.RunStart { first: 10, ..record.file.RunStart.nowhere() })?
+    match writer.declare(run, log_table_def())? {
+        .Log(place) => {
+            let table = place.to_u64()
+
+            let _ = writer.runs[run].logs[table].born(10, record.file.Key { high: 1, low: 100 }, [.Number(100), .Bytes(std.bytes.of_str("ongoing"))])?
+            writer.end_hour(run, 10)?
+            for hour in 11..15i32 { writer.end_hour(run, hour)? }
+
+            let _ = writer.runs[run].logs[table].born(15, record.file.Key { high: 1, low: 200 }, [.Number(50), .Bytes(std.bytes.of_str("ongoing"))])?
+            writer.end_hour(run, 15)?
+            for hour in 16..20i32 { writer.end_hour(run, hour)? }
+
+            let _ = writer.runs[run].logs[table].born(20, record.file.Key { high: 1, low: 300 }, [.Number(75), .Bytes(std.bytes.of_str("ongoing"))])?
+            if amend {
+                writer.runs[run].logs[table].amend(20, 0, 0, .Number(250))?
+                writer.runs[run].logs[table].amend(20, 0, 1, .Bytes(std.bytes.of_str("victory")))?
+            }
+            if duplicate {
+                let _ = writer.runs[run].logs[table].born(20, record.file.Key { high: 1, low: 100 }, [.Number(250), .Bytes(std.bytes.of_str("victory"))])?
+            }
+            writer.end_hour(run, 20)?
+            writer.commit()?
+            writer.finish_run(0, [])?
+        }
+        .State(_) => assert false
+    }
+}
+
+priv fn write_log_recording(path: str, amend: bool, duplicate: bool) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    let done = try fill_log_recording(mut writer, amend, duplicate)
+    writer.close()
+    (move done)?
+}
+
+test "amended older log row appears once during continuing work and stale or duplicated rows fail" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_log_recording("src.battleplan", true, false)?
+        write_anew("src.battleplan", "dst.battleplan", .ByReader)?
+
+        // Verify the rewritten recording has the 3 born rows (row 0 once) and both amendments at hour 20.
+        let container = open("dst.battleplan")?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let run = container.read_run(container.runs[0])?
+        let table = run.directory.tables[0]
+        assert table.log_blocks.len() == 1
+        let rows = container.log_rows(table, table.log_blocks[0], mut unpacker)?
+        assert rows.born.len() == 3
+        assert rows.born[0] == 10 && rows.born[1] == 15 && rows.born[2] == 20
+        assert table.amendments.len() == 1
+        let amends = container.log_amendments(table, table.amendments[0], mut unpacker)?
+        assert amends.hours.len() == 2
+        assert amends.hours[0] == 20 && amends.rows[0] == 0 && amends.columns[0] == 0 && amends.numbers[0] == 250
+        assert amends.hours[1] == 20 && amends.rows[1] == 0 && amends.columns[1] == 1 && amends.cells.bytes(1) == std.bytes.of_str("victory")
+
+        // Planted stale recording (missing the amendment of row 0) must fail tells_the_same.
+        write_log_recording("stale.battleplan", false, false)?
+        let stale = open("stale.battleplan")?
+        defer stale.close()
+        let stale_ok = try record.write.tells_the_same(container, stale, record.write.Stop.new())
+        assert stale_ok is .Err(_)
+
+        // Planted duplicate recording (re-emitting row 0 instead of amending once) must fail tells_the_same.
+        write_log_recording("dup.battleplan", false, true)?
+        let dup = open("dup.battleplan")?
+        defer dup.close()
+        let dup_ok = try record.write.tells_the_same(container, dup, record.write.Stop.new())
+        assert dup_ok is .Err(_)
+    }
+}

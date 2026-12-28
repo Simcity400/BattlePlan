@@ -1,0 +1,116 @@
+/// The report of a raid that is over (the game's `raid_feedback_view`): how it ended, whose it was, and what it did to either side.
+namespace map.raids
+
+/// The sign of an outcome on both sides of the title. None for one that has none.
+fn outcome_sign(outcome: i32) -> Option<str> {
+    match outcome {
+        1 => .Some("GFX_raid_outcome_failure")
+        2 => .Some("GFX_raid_outcome_limited_success")
+        3 => .Some("GFX_raid_outcome_success")
+        4 => .Some("GFX_raid_outcome_critical_success")
+        _ => .None
+    }
+}
+/// Whether the target was struck as planned.
+fn is_success(outcome: i32) -> bool { outcome == game.values.raids.OUTCOME_SUCCESS || outcome == game.values.raids.OUTCOME_CRITICAL_SUCCESS }
+
+fn RaidSheet.write_report(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, mut pen: RaidPen) {
+    let raid = sheet.raid
+    let is_ours = raid.parent_slot == sheet.own.ours
+    let is_hit = is_success(raid.outcome)
+    sheet.text(mut out, "dismiss_button", try sheet.own.plain("RAID_OUTCOME_DISMISS"))
+    sheet.text(mut out, "raid_name", try sheet.outcome_text())
+    sheet.text(mut out, "raid_outcome", try sheet.headline(is_ours))
+    sheet.write_names(mut out, mut pen, "raid_victim_window/raid_victim_title_window/target_text", "raid_actor_window/raid_actor_title_window/unit_text")
+    sheet.write_pictures(mut out, mut pen, is_hit)
+    out.bind("outcome_frame", .Sprite(.Ok(if is_hit == is_ours { "GFX_province_view_frame_success" } else { "GFX_province_view_frame_fail" })))
+    for path in ["outcome_icon_left", "outcome_icon_right"] {
+        if outcome_sign(raid.outcome) is .Some(sign) {
+            let _ = sheet.desk.has_sprite(sign)
+            out.bind(path, .Sprite(.Ok(sign)))
+        } else { out.values.hide(path) }
+    }
+    sheet.flag(mut out, "actor_flag", .Ok(.Some(raid.parent_slot)))
+    let victim = try sheet.victim(mut pen)
+    sheet.flag(mut out, "victim_flag", victim)
+    let (actor_path, victim_path) = ("raid_actor_window/raid_actor_text_window/actor_effects_text", "raid_victim_window/raid_victim_text_window/victim_effects_text")
+    if sheet.kind.shown.level(raid.outcome) is .Some(level) {
+        let told = sheet.effects(mut out, mut speech, level.actor, .Raid(reference_of(raid)), "actor_effects")
+        // The game asks the unit itself, so a division that did not come back tells nothing.
+        if raid.unit != 0 && !level.division.is_empty() && (try sheet.has_division()) == .Ok(true) { told = told.then(sheet.effects(mut out, mut speech, level.division, .Unit(raid.unit), "division_effects")) }
+        sheet.text(mut out, actor_path, .Ok(told.shown()))
+        let suffered = sheet.effects(mut out, mut speech, level.victim, .Raid(reference_of(raid)), "victim_effects")
+        sheet.text(mut out, victim_path, .Ok(suffered.shown()))
+    } else {
+        let why = "raid outcome ${raid.outcome} has no effects of its own"
+        for path in [actor_path, victim_path] { sheet.text(mut out, path, .Err(refused(why))) }
+    }
+}
+/// What some effects do in words, and of how many it cannot be told.
+@derive(Eq)
+struct ToldEffects { text: str = "", lost: u64 = 0 }
+fn ToldEffects.then(told: ToldEffects, more: ToldEffects) -> ToldEffects { ToldEffects { text: "${told.text}${more.text}", lost: told.lost + more.lost } }
+/// What the window shows. A side of which something cannot be told may not look as if that were all.
+fn ToldEffects.shown(told: ToldEffects) -> str {
+    if told.lost == 0 { return told.text.clone() }
+    let line = "Not known: ${told.lost}${if told.lost == 1 { " effect" } else { " effects" }}"
+    if told.text.is_empty() { line } else if told.text.ends_with("\n") { "${told.text}$line" } else { "${told.text}\n$line" }
+}
+/// `Raid Critical Success`.
+priv fn RaidSheet.outcome_text(sheet: RaidSheet) -> str fails { content.Refused } {
+    let .Some(key) = game.values.raids.known_outcome_key(sheet.raid.outcome) else { fail refused("unsupported raid outcome (${sheet.raid.outcome})") }
+    let name = sheet.own.plain(key)?
+    sheet.own.say("raid_outcome_title", [("OUTCOME", .Text(name))])?
+}
+priv fn RaidSheet.headline(sheet: RaidSheet, is_ours: bool) -> str fails { content.Refused } {
+    let name = sheet.type_text()?
+    sheet.own.say(if is_ours { "raid_type_outcome_header_actor" } else { "raid_type_outcome_header_victim" }, [("RAID_TYPE", .Text(name))])?
+}
+/// Whose the target was when the raid ended, or whose it is now where the game had noted nobody.
+priv fn RaidSheet.victim(sheet: RaidSheet, mut pen: RaidPen) -> Option<u32> fails { content.Refused } {
+    match sheet.raid.completion_country_recorded() {
+        .Value(.Some(number)) if number != 0 => {
+            let slot = map.cards.present(sheet.own.hour.given.world.slot(mut pen.e.notes, number), "the raided country $number has no CountryLinks row")?
+            .Some(slot)
+        }
+        .Value(_) => sheet.own.hour.target_country(mut pen.e, sheet.scope)?
+        .NotRecorded => fail refused("the raided country is not recorded")
+    }
+}
+/// The flag of a country by its slot, with its frame. Nobody's shows neither.
+priv fn RaidSheet.flag(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, path: str, country: Result<Option<u32>, content.Refused>) {
+    let told: Result<str, content.Refused> = match country {
+        .Err(refusal) => .Err(refused(refusal.why))
+        .Ok(.None) => .Err(refused("the target belongs to nobody"))
+        .Ok(.Some(slot)) => {
+            let raws = sheet.desk.links.raws_of(slot)
+            if raws.is_empty() { .Err(refused("country slot $slot has no CountryLinks row")) } else { try sheet.desk.flags.key(raws[0]) }
+        }
+    }
+    if told is .Err(_) { out.values.hide("${path}_frame") }
+    out.bind(path, .Flag((move told).map_err({ move refusal => refused("Raid window: $path is hidden: ${refusal.why}.") })))
+}
+priv fn RaidSheet.has_division(sheet: RaidSheet) -> bool fails { content.Refused } {
+    let found: Option<record.tables.domains.land.DivisionRow> = sheet.own.desk.maybe(sheet.raid.unit)?
+    found is .Some(_)
+}
+/// What effects of the raid's file do, told in the scope of the raid or of its division. What cannot be told goes to the report, line by line.
+priv fn RaidSheet.effects(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, items: [content.parser.Item], object: script.triggers.EventObject, what: str) -> ToldEffects {
+    if items.is_empty() { return ToldEffects {} }
+    let source = "common/raids ${sheet.kind.name} $what"
+    let plain = sheet.desk.telling(source, sheet.own.ours) catch { content.Refused { why } => {
+        out.refuse("Raid window: $what: $why.")
+        return ToldEffects { lost: 1 }
+    } }
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(object)])
+    graph.target_province = sheet.own.hour.province_of(sheet.scope)
+    graph.target_state = (try sheet.own.state_of(sheet.scope)).ok() ?? .None
+    graph.target_leader = if sheet.scope.leader_reference != 0 { .Some(sheet.scope.leader_reference) } else { .None }
+    let told = script.effects.Telling { events: true, nato_counters: sheet.desk.asked.nato, ..plain }.describe(mut speech.teller, mut speech.expander, items, mut graph)
+    let lost: u64 = 0
+    told.refusals.for_each { why, count => {
+        lost += count
+        for _ in 0..count { out.refuse("Raid window: $why") }
+    } }
+    ToldEffects { text: told.text, lost }
+}

@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 08:53:51 +1100
+Subject: [PATCH 47/85] test(query): the tests follow InstKeys
+
+---
+ compiler/drive/dbg_release_tests.blood      |  2 +-
+ compiler/query/close/csym_reach_tests.blood |  2 +-
+ compiler/query/close/delta_tests.blood      |  5 +++--
+ compiler/query/rest_tests.blood             |  2 +-
+ compiler/query/session/release_tests.blood  |  6 +++---
+ compiler/query/stage_inst_tests.blood       |  2 +-
+ compiler/query/stage_unit_tests.blood       | 10 +++++-----
+ 7 files changed, 15 insertions(+), 14 deletions(-)
+
+diff --git a/compiler/drive/dbg_release_tests.blood b/compiler/drive/dbg_release_tests.blood
+index e28c9463..414a33d5 100644
+--- a/compiler/drive/dbg_release_tests.blood
++++ b/compiler/drive/dbg_release_tests.blood
+@@ -110,7 +110,7 @@ priv fn dr_pack(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, frame
+     let index = blood.link.string_index(strings)
+     let body = blood.link.write_exact_indexed(f, frames, mut strings, mut index)?
+     let id = dr_h(1u64)
+-    blood.link.LinkUnit { id, unit: blood.Unit { hash: id, strings, types: types.clone(), refs: [blood.UnitRef.Here], body, type_args: [] }, refs: [Option.Some(id)], nominals: blood.link.InstKeys {}, symbol: sym.clone(), origin: origin.clone() }
++    blood.link.LinkUnit { id, unit: blood.Unit { hash: id, strings, types: types.clone(), refs: [blood.UnitRef.Here], body, type_args: [] }, refs: [Option.Some(id)], nominals: blood.link.InstKeys.of([]), symbol: sym.clone(), origin: origin.clone() }
+ }
+
+ priv fn dr_base(is_take: bool) -> (Vec<compiler.BirTypeNode>, compiler.BirFunction, compiler.BirFrames) {
+diff --git a/compiler/query/close/csym_reach_tests.blood b/compiler/query/close/csym_reach_tests.blood
+index 9dc41d07..0798e035 100644
+--- a/compiler/query/close/csym_reach_tests.blood
++++ b/compiler/query/close/csym_reach_tests.blood
+@@ -711,7 +711,7 @@ test "Reach budget boundary and branching polymorphic recursion refusal under st
+     let pbody = InstanceBody {
+         id: ph0,
+         unit: blood.Unit { hash: ph0, strings: [], types: [], refs: [], body: [], type_args: [] },
+-        refs: [], nominals: blood.link.InstKeys {}, origin: .Plain,
++        refs: [], nominals: blood.link.InstKeys.of([]), origin: .Plain,
+     }
+     let pre = ClosePredecoded { slots: [.Some(PredecodedUnit { body: pbody, calls: [UnitCall.root(pid1)] })] }
+     pre.index.insert(pk0, 0u32)
+diff --git a/compiler/query/close/delta_tests.blood b/compiler/query/close/delta_tests.blood
+index 96cb5223..8d3268ad 100644
+--- a/compiler/query/close/delta_tests.blood
++++ b/compiler/query/close/delta_tests.blood
+@@ -1149,8 +1149,9 @@ test "close delta: borrowed bucket and tail packers match the cloned wire byte f
+             bundle.units[1].unit.origin = .Lifted { parent: bundle.units[0].content, ordinal: 7u32 }
+             bundle.units[3].unit.symbol = .None
+             for i in 0..bundle.units.len() {
+-                if bundle.units[i].unit.nominals.len() != 0 {
+-                    let key = bundle.units[i].unit.nominals[0].clone()
++                let keys = bundle.units[i].unit.nominals.list()
++                if keys.len() != 0 {
++                    let key = keys[0].clone()
+                     bundle.units[2].unit.origin = .Instance { key: move key }
+                     break
+                 }
+diff --git a/compiler/query/rest_tests.blood b/compiler/query/rest_tests.blood
+index abd02340..f1d9a096 100644
+--- a/compiler/query/rest_tests.blood
++++ b/compiler/query/rest_tests.blood
+@@ -22,7 +22,7 @@ test "a body at rest is smaller, and every reader sees the plain bytes" {
+     let key = output_key(product, .CheckedUnit)
+     let digest = blood_core.projection(plain[0]).digest
+     let read = rows_read(rested.view_of(), .Some(digest), key)
+-    assert read is .Some(row) && row.answer == .Some(plain[0].answer) && row.seen == .Present(digest)
++    assert read is .Some(row) && row.answer is .Some(back) && back == plain[0].answer && row.seen == .Present(digest)
+     let decoded = rows_decode(rested.view_of(), .Some(digest), key, |raw: [u8]| -> Option<u64> { if raw.to_vec() == rest_body(50_000) { .Some(raw.len) } else { .None } })
+     assert decoded.kind is .Ready && decoded.value == .Some(50_000u64) && decoded.seen == .Present(digest)
+     assert presence_of(rested.view_of(), .CheckedUnit) == .Present(digest)
+diff --git a/compiler/query/session/release_tests.blood b/compiler/query/session/release_tests.blood
+index 4b0bb4f1..d2c5cd21 100644
+--- a/compiler/query/session/release_tests.blood
++++ b/compiler/query/session/release_tests.blood
+@@ -728,9 +728,9 @@ test "collect_verified_unit_digests excludes ambiguous inputs_units memos withou
+     ]
+     let pre = ClosePredecoded {
+         slots: [
+-            .Some(PredecodedUnit { body: InstanceBody { id: h_shared, unit: blood.Unit { hash: h_shared, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys {} }, calls: [] })
+-            .Some(PredecodedUnit { body: InstanceBody { id: h_shared, unit: blood.Unit { hash: h_shared, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys {} }, calls: [] })
+-            .Some(PredecodedUnit { body: InstanceBody { id: h_other, unit: blood.Unit { hash: h_other, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys {} }, calls: [] })
++            .Some(PredecodedUnit { body: InstanceBody { id: h_shared, unit: blood.Unit { hash: h_shared, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys.of([]) }, calls: [] })
++            .Some(PredecodedUnit { body: InstanceBody { id: h_shared, unit: blood.Unit { hash: h_shared, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys.of([]) }, calls: [] })
++            .Some(PredecodedUnit { body: InstanceBody { id: h_other, unit: blood.Unit { hash: h_other, strings: [], types: [], refs: [], body: [], type_args: [] }, refs: [], origin: .Plain, nominals: blood.link.InstKeys.of([]) }, calls: [] })
+         ]
+     }
+     pre.index.insert(k_a, 0u32)
+diff --git a/compiler/query/stage_inst_tests.blood b/compiler/query/stage_inst_tests.blood
+index 43690cd3..17f20971 100644
+--- a/compiler/query/stage_inst_tests.blood
++++ b/compiler/query/stage_inst_tests.blood
+@@ -380,7 +380,7 @@ test "a direct bake vouches only for plain, non-generic nominals its signature r
+
+ /// An initializer body `here` whose unit names `refs`, resolved to `ids`.
+ priv fn bake_direct_body(here: blood.Hash, move refs: Vec<blood.UnitRef>, move ids: Vec<Option<blood.Hash>>) -> InstanceBody {
+-    InstanceBody { id: here, unit: blood.Unit { hash: here, strings: [], types: [], refs, body: [], type_args: [] }, refs: ids, origin: .Plain, nominals: blood.link.InstKeys {} }
++    InstanceBody { id: here, unit: blood.Unit { hash: here, strings: [], types: [], refs, body: [], type_args: [] }, refs: ids, origin: .Plain, nominals: blood.link.InstKeys.of([]) }
+ }
+
+ test "a direct bake reads only its own unit and reached layout slots resolved to their rows" {
+diff --git a/compiler/query/stage_unit_tests.blood b/compiler/query/stage_unit_tests.blood
+index 787ab4fd..ada22ebf 100644
+--- a/compiler/query/stage_unit_tests.blood
++++ b/compiler/query/stage_unit_tests.blood
+@@ -731,7 +731,7 @@ test "Release stage_unit validates CheckedUnit digest binding across malformed,
+     // 1. Same id, memo and ref counts as a prepared body, but empty inner BIR: refused as malformed BIR.
+     let bad = blood_core.packed(InstanceBody {
+         id: memo, unit: blood.Unit { hash: memo, strings: [], types: [], refs: [], body: [], type_args: [] }
+-        refs: [], origin: .Plain, nominals: blood.link.InstKeys {}
++        refs: [], origin: .Plain, nominals: blood.link.InstKeys.of([])
+     })
+     let refused = su_release_stage(self_id, name.clone(), move bad, stale)?
+     assert refused == close_refused(display_name(name), "malformed BIR")
+@@ -772,7 +772,7 @@ priv fn su_release_stamp(face: UnitAbi, failure: Option<blood.link.FailureSet>)
+     let memo = close_identity(self_id)
+     let checked = blood_core.packed(InstanceBody {
+         id: memo, unit: blood.Unit { hash: memo, strings: [], types: [], refs: [], body: [], type_args: [] }
+-        refs: [], origin: .Plain, nominals: blood.link.InstKeys {}
++        refs: [], origin: .Plain, nominals: blood.link.InstKeys.of([])
+     })
+     let bound = blood.digest(CHECKED_UNIT_DOMAIN, checked.view_of())
+     let name = blood_core.DefName { pkg: "app", ns: "app", label: "main" }
+@@ -910,7 +910,7 @@ priv fn su_probe_raw(move strings: Vec<str>, move types: Vec<compiler.BirTypeNod
+         unit: blood.Unit { hash: here, strings, types, refs: [blood.UnitRef.Here], body, type_args: [] },
+         refs: [Option.Some(here)],
+         origin: .Plain,
+-        nominals: blood.link.InstKeys {}
++        nominals: blood.link.InstKeys.of([])
+     }
+ }
+
+@@ -1006,7 +1006,7 @@ priv fn su_probe_buf_unit(move reg_types: Vec<u32>, move ops: Vec<compiler.BirOp
+         let raw = InstanceBody {
+             id: here,
+             unit: blood.Unit { hash: here, strings: [], types, refs: urefs, body: [], type_args: [] },
+-            refs: resolved, origin: .Plain, nominals: blood.link.InstKeys {}
++            refs: resolved, origin: .Plain, nominals: blood.link.InstKeys.of([])
+         }
+         su_prepare_raw(move raw, Option.Some(f))?
+     } else {
+@@ -1016,7 +1016,7 @@ priv fn su_probe_buf_unit(move reg_types: Vec<u32>, move ops: Vec<compiler.BirOp
+         let raw = InstanceBody {
+             id: here,
+             unit: blood.Unit { hash: here, strings, types, refs: urefs, body, type_args: [] },
+-            refs: resolved, origin: .Plain, nominals: blood.link.InstKeys {}
++            refs: resolved, origin: .Plain, nominals: blood.link.InstKeys.of([])
+         }
+         su_prepare_raw(move raw, Option.None)?
+     }
+--
+2.52.0.windows.1

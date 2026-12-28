@@ -1,0 +1,99 @@
+/// `dev inspect --characters`: every character whose token or name holds some text.
+namespace battleplan_cli
+
+struct CharacterQuery {
+    needle: str
+    hour: i32
+    branch: u64
+}
+
+const INSPECT_USAGE: str = "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
+
+/// What `dev inspect` prints, up to its closing line.
+fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let query = parse_query(options)?
+    let path = options[0]
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: "$path: ${refused.text()}" } }
+    defer recording.close()
+    let .Some(run) = recording.run_holding(query.branch, query.hour) else {
+        fail Failed { message: "branch ${query.branch}, hour ${query.hour} is a gap: ${recording.records.gap_reason(query.branch, query.hour)}" }
+    }
+    if query.needle.is_empty() { fail Failed { message: "--characters needs a nonempty substring" } }
+    let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Characters, .LexicalTokens], query.hour)
+    match tables[0] {
+        .Ok(characters) => print_characters(characters, tables[1], query)?
+        .Err(refused) => fail Failed { message: refused.told_at(query.hour) }
+    }
+}
+
+priv fn parse_query(options: Vec<str>) -> CharacterQuery fails { Failed } {
+    let needle = value_of(options, "--characters")?
+    let hour = value_of(options, "--hour")?
+    let branch = value_of(options, "--branch")?
+    let hour = std.num.parse_i32(hour) catch { _ => fail Failed { message: "--hour requires an engine i32 hour" } }
+    let branch = std.num.parse_u64(branch) catch { _ => fail Failed { message: "--branch requires a u64 branch id" } }
+    CharacterQuery { needle, hour, branch }
+}
+
+/// The value of an option, each of which must be given once after the path.
+priv fn value_of(options: Vec<str>, name: str) -> str fails { Failed } {
+    if options.len() != 7 { fail Failed { message: INSPECT_USAGE.clone() } }
+    for i in 0..3 {
+        if options[2 * i + 1] == name { return options[2 * i + 2].clone() }
+    }
+    fail Failed { message: INSPECT_USAGE.clone() }
+}
+
+priv fn print_characters(characters: record.hour.TableRows, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, query: CharacterQuery) -> std.bytes.Bytes fails { Failed } {
+    let lines = std.bytes.Bytes.new()
+    let (count, cells) = (0u64, record.rows.Cells.new())
+    for live in characters.rows {
+        let character: record.tables.domains.intelligence.CharacterRow = characters.typed(live.to_u64(), mut cells) catch { record.Invalid { why } => fail Failed { message: "hour ${query.hour} Characters is unavailable: $why" } }
+        if contains(character.token, query.needle) || contains(character.name, query.needle) {
+            count += 1
+            push_character(mut lines, character, tokens, query.hour)
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(lines.len() + 256)
+    out.push_str("characters branch=${query.branch} hour=${query.hour} matching ")
+    push_quoted(mut out, query.needle)
+    out.push_str(": $count\n")
+    out.push_bytes(lines)
+    out
+}
+
+priv fn contains(text: [u8], needle: [u8]) -> bool { text.find(0, text.len(), needle) < text.len() }
+
+priv fn push_character(mut out: std.bytes.Bytes, character: record.tables.domains.intelligence.CharacterRow, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, hour: i32) {
+    out.push_str("character id=${character.id} country=${character.country} token=")
+    push_quoted(mut out, character.token)
+    out.push_str(" name=")
+    push_quoted(mut out, character.name)
+    out.push_str(" template_present=${character.template_present} template_tag=${character.template_tag} (")
+    push_literal(mut out, tokens, character.template_tag, hour)
+    out.push_str(") template_file=")
+    push_quoted(mut out, character.template_file)
+    out.push_str(" template_line=${character.template_line} template_generated=${character.template_generated}\n")
+}
+
+priv fn push_literal(mut out: std.bytes.Bytes, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, tag: u32, hour: i32) {
+    let table = match tokens {
+        .Err(refused) => {
+            out.push_str("LexicalTokens unreadable: ${refused.told_at(hour)}")
+            return
+        }
+        .Ok(rows) => rows
+    }
+    let .Some(place) = table.row_of(record.file.Key { high: 0, low: tag.to_u64() }) else {
+        out.push_str("not in LexicalTokens")
+        return
+    }
+    let cells = record.rows.Cells.new()
+    let token: record.tables.domains.politics.LexicalTokenRow = table.typed(place, mut cells) catch { record.Invalid { why } => {
+        out.push_str("LexicalTokens unreadable: hour $hour LexicalTokens is unavailable: $why")
+        return
+    } }
+    push_quoted(mut out, token.literal)
+}

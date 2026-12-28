@@ -1,0 +1,126 @@
+/// A recording's own opening as the app's keeper does it: `parity_content opening GAME USER CACHE OUT RECORDING`. The mount of its files, the texts that the map waits for, the parts of a page,
+/// the rest; then the map's basis on a mount of its own with what is kept in CACHE, and what is written behind the first picture.
+namespace parity_content
+
+/// `parity_content page GAME USER CACHE OUT RECORDING DATASETS`: what a page of these datasets (`NAME` or `NAME[CHOICES]`, one a line of a file) waits for, as the app's keeper has it: the files, the
+/// page's parts, and then all that comes behind it, with the longest piece of that, for whoever asks for something meanwhile waits for one of them.
+fn page(args: Vec<str>, stop: content.layers.Stop, mut lines: Vec<str>) needs { All, record.file.Reading } fails { content.Failure } {
+    if args.len() < 7 { fail broken("page needs RECORDING DATASETS") }
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: if args[3] == "-" { "" } else { args[3].clone() }, program: "parity", compares_later: true }
+    let named = std.sys.Fs.read_text(args[6]) catch { _ => fail broken("cannot read ${args[6]}") }
+    let wanted: Vec<str> = [line.trim().clone() for line in named.split("\n") if line.trim() != ""]
+    let shown: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let own = dataset.descriptor()
+        if wanted.contains(if own.choices == "" { own.name.clone() } else { "${own.name}[${own.choices}]" }) { shown.push(dataset) }
+    }
+    if shown.len() != wanted.len() { fail broken("${wanted.len()} datasets are named, and ${shown.len()} of them are there") }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[5].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail broken(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail broken("${args[5]} does not say what it was recorded with") }
+    let (records, memory) = (told_of.to_owned(), content.layers.Memory.new())
+    let from = begun()
+    let files = campaign.content.Files.open(own.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    told(mut lines, "page: files", from)
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let reading = begun()
+    known.read(files, campaign.content.parts_of(shown), stop)?
+    told(mut lines, "page: its parts", reading)
+    lines.push("page: ${campaign.content.parts_of(shown).len()} parts|0|0|0")
+    told(mut lines, "page: files and parts", from)
+    let (behind, longest): (Begun, u64) = (begun(), 0)
+    while known.next() is .Some(part) {
+        let one = begun()
+        known.read(files, [part], stop)?
+        longest = std.num.max(longest, sys.process.Native.cycle_counter() - one.ticks)
+    }
+    told(mut lines, "behind it: all other parts", behind)
+    let settling = begun()
+    loop {
+        let one = begun()
+        let more = files.settle(stop)?
+        longest = std.num.max(longest, sys.process.Native.cycle_counter() - one.ticks)
+        if !more { break }
+    }
+    told(mut lines, "behind it: kept, words, compared", settling)
+    lines.push("behind it: the longest piece|$longest|$longest|0")
+    for line in files.told() { std.sys.Stdio.eprintln(line) }
+}
+priv fn broken(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
+fn opening(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut lines: Vec<str>) needs { All, record.file.Reading } fails { content.Failure } {
+    if args.len() < 6 { fail broken("opening needs RECORDING") }
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: if args[3] == "-" { "" } else { args[3].clone() }, program: "parity" }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[5].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail broken(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail broken("${args[5]} does not say what it was recorded with") }
+    let records = told_of.to_owned()
+    let memory = content.layers.Memory.new()
+    let from = begun()
+    let files = campaign.content.Files.open(own.recording, records, places, stop, mut memory, mut unpacker)
+    told(mut lines, "files", from)
+    let done = try read_parts(files, stop, mut lines)
+    let warnings = files.told().len()
+    files.close()
+    done?
+    lines.push("files: $warnings lines told|0|0|0")
+    // The map's own mount.
+    let again = begun()
+    let mount = carried_by(own.recording, records, places, stop, mut memory, mut unpacker)?
+    told(mut lines, "map: mount", again)
+    let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { cause, why } => fail content.Failure { cause, why }
+        map.world.Changed { why } => fail broken("changed: $why")
+    }
+    told(mut lines, "map: mount and basis", again)
+    for one in basis.costs { lines.push("  map: ${one.what}, own thread|${one.cycles}|${one.cycles}|0") }
+    let after = begun()
+    let faults = basis.keep()
+    told(mut lines, "map: kept for the next start", after)
+    basis.close()
+    if faults.len() > 0 { fail broken(std.text.join(faults, "; ")) }
+}
+priv fn read_parts(files: campaign.content.Files, stop: content.layers.Stop, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    for (name, parts) in [("texts", [facts.kit.ContentPart.Texts].to_vec()), ("a page", campaign.content.parts_of([.ProductionLines])), ("political power's page", campaign.content.parts_of([.PowerSpending { currency: .Political }]))] {
+        let from = begun()
+        known.read(files, parts, stop)?
+        told(mut lines, "files: $name", from)
+        rested(files)?
+    }
+    let all = begun()
+    while known.next() is .Some(part) {
+        let from = begun()
+        known.read(files, [part], stop)?
+        told(mut lines, "  files: part ${part.index()} and what it stands on", from)
+    }
+    told(mut lines, "files: all else, one after the other", all)
+    let settling = begun()
+    while files.settle(stop)? {}
+    told(mut lines, "files: kept, words, compared", settling)
+    let alone = campaign.content.Content.nothing(files)
+    defer alone.close()
+    for part in campaign.content.parts_of([.PowerSpending { currency: .Political }]) {
+        let from = begun()
+        alone.read(files, [part], stop)?
+        told(mut lines, "  files: of political power part ${part.index()} alone", from)
+    }
+    rested(files)?
+}
+/// These files stay open for as long as the campaign is: hardly anything of what the recording carries may stay unpacked behind a reader.
+priv fn rested(files: campaign.content.Files) fails { content.Failure } {
+    let mount = files.mount() catch { content.Refused { .. } => return }
+    for at in 0..mount.packs.len() { if mount.packs[at].unpacked_now() > 1 { fail broken("${mount.packs[at].unpacked_now()} chunks stay unpacked behind the readers") } }
+}
+priv fn carried_by(recording: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> content.layers.Mount needs { All, record.file.Reading } fails { content.Failure } {
+    let fact = recording.container.fact(campaign.content.SESSION_FACTS, mut unpacker) catch { refused => fail broken(refused.named_text()) }
+    let .Some(own) = fact else { fail broken("the recording has no game facts") }
+    let length = own.bytes.len()
+    content.layers.mount_recorded_with(campaign.content.mounted_as(records.identity), .Some(content.layers.Pack.open(.Held(own.bytes), length)?), "", places, .Some(stop), mut memory)?
+}

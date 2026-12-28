@@ -1,0 +1,193 @@
+/// The job that a command describes, and what is done with a file that is finished. Rust: `job_of`, `board_of`, `open` in app-render/src/export.rs, app-render/src/reveal.rs.
+namespace app.film
+
+fn unfilmed(why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { why: why.clone() } }
+/// A refusal of the settings in the command's words.
+priv fn told(refused: settings.machine.Undone) -> app.agent.NotFilmed { app.agent.NotFilmed { why: if refused is .Refused { why } { why.clone() } else { "The export could not be set up" } } }
+
+/// The job that a command describes, over the recording that it names: which history, hours and speed where none were given, camera and board. Refuses in the words of the Rust app what the
+/// dialog could not have set up. Some us, no file.
+///
+///     let job = job_of(film, recording, app.pages())?
+///     let recipe = Recipe.of(job, lent, .Command, Writes { overwrite: if film.overwrites { .Confirmed } else { .CreateOnly }, protection })?
+pub fn job_of(film: app.agent.Film, recording: settings.campaigns.Recording, pages: settings.pages.Pages) -> settings.export.Job fails { app.agent.NotFilmed } {
+    check_targets(film, pages)?
+    let id = if film.branch is .Some(number) {
+        record.hour.BranchId { number }
+    } else {
+        settings.campaigns.default_branch(recording.branches) ?? fail unfilmed("The recording holds no history")
+    }
+    let .Some(branch) = recording.branch(id) else { fail app.agent.NotFilmed { why: "The recording holds no history ${id.number}" } }
+    let extent = branch.extent
+    let config = config_of(film, extent)?
+    let is_outside = match film.media {
+        .Picture { hour } => !(hour >= extent.first.to_f64() && hour <= extent.last.to_f64())
+        .Video { from_, to, .. } => from_ < extent.first || to > extent.last
+    }
+    config.check(extent) catch { refused => fail app.agent.NotFilmed { fault: if is_outside { .HourOutside } else { .Export }, why: told(refused).why } }
+    let destination = settings.export.destination_for(settings.paths.Path.of(film.out), config.output) catch { refused => fail told(refused) }
+    if film.target is .Map && settings.export.interface_held([config.width, config.height], config.interface, true) is .Some(why) { fail unfilmed(why) }
+    let framed = settings.export.Framed { hour: extent.first, place: film.camera, viewport: film.viewport, camera: camera_of(film), ..settings.export.Framed.new() }
+    let job = settings.export.Job { recording: recording.id.clone(), branch: id.number, extent, target: film.target.clone(), config, destination: .Some(destination), framed }
+    job.framed.board = board_of(film, job, pages)?
+    job
+}
+/// Whether the page and all widgets that are named are there. That is told before anything else, because it says that a name is wrong and nothing about a film.
+priv fn check_targets(film: app.agent.Film, pages: settings.pages.Pages) fails { app.agent.NotFilmed } {
+    match film.target {
+        .Map => {}
+        .Page(page) => check_target(pages, page, .None)?
+        .Widget(page, id) => check_target(pages, page, .Some(id))?
+    }
+    for slot in film.slots { check_target(pages, slot.page, .Some(slot.widget))? }
+}
+priv fn check_target(pages: settings.pages.Pages, page: settings.pages.PageId, id: Option<settings.pages.PlacementId>) fails { app.agent.NotFilmed } {
+    let .Some(held) = pages.placements_of(page) else { fail app.agent.NotFilmed { fault: .Target, why: "${settings.export.NO_PAGE}: ${page.text}" } }
+    if id is .Some(own) && !held.any({ placement => placement.id == own }) { fail app.agent.NotFilmed { fault: .Target, why: "${settings.export.NO_PLACEMENT}: ${page.text}/${own.number}" } }
+}
+priv fn config_of(film: app.agent.Film, extent: game.time.Extent) -> settings.export.ExportConfig fails { app.agent.NotFilmed } {
+    let has_limit = film.size_limit.is_some()
+    let config = settings.export.ExportConfig {
+        width: film.size[0], height: film.size[1], quality: film.quality, audio: false, date_stamp: film.has_date_stamp, follow_pinned: film.follows_pinned, crop: film.crop, interface: film.interface,
+        size_limit: film.size_limit, auto_size: has_limit && film.is_size_free, auto_fps: has_limit && film.is_fps_free, ..settings.export.ExportConfig.new(extent)
+    }
+    if film.preset is .Some(shape) { config.shape = shape }
+    match film.media {
+        .Picture { hour } => {
+            config.output = .Picture
+            config.at = hour
+        }
+        .Video { from_, to, fps, speed, is_linear, cut_seconds, loops } => {
+            config.from = from_
+            config.to = to
+            config.skip_gaps = !is_linear
+            config.cut_card_seconds = cut_seconds
+            if loops is .Some(own) {
+                config.output = .Loop(own.0)
+                config.seam = own.1
+                config.loop_fps = fps
+                config.shape = film.preset ?? settings.export.Shape.Square
+                config.hours_per_second = speed ?? settings.export.default_loop_speed(from_, to)
+            } else {
+                config.output = .Video
+                config.fps = settings.export.Fps.of(fps) ?? fail app.agent.NotFilmed { why: "--fps takes ${settings.export.FPS_CHOICES}" }
+                config.hours_per_second = speed ?? settings.export.default_speed(from_, to)
+            }
+        }
+    }
+    config
+}
+priv fn camera_of(film: app.agent.Film) -> settings.export.CameraSpec {
+    let camera = settings.export.CameraSpec { zoom: film.follow_zoom, country: film.country.clone(), ..settings.export.CameraSpec.new() }
+    if !film.framings.is_empty() {
+        camera.mode = .Scripted
+        // By the hour; of two for one hour the first counts.
+        let sorted = film.framings.clone()
+        sorted.sort_by { a, b => a.hour.cmp(b.hour) }
+        for framing in sorted { if camera.framings.is_empty() || camera.framings[camera.framings.len() - 1].hour != framing.hour { camera.framings.push(framing) } }
+    }
+    if film.follow is .Some(own) {
+        camera.mode = .Follow
+        camera.follow = own.target
+        camera.unit = own.unit
+    }
+    camera
+}
+/// What is in the frame, and where the user has put it.
+priv fn board_of(film: app.agent.Film, job: settings.export.Job, pages: settings.pages.Pages) -> settings.export.Board fails { app.agent.NotFilmed } {
+    let board = settings.export.Board.opening(film.target, pages) catch { refused => fail told(refused) }
+    let (size, hand): ([u32; 2], Vec<(settings.pages.PlacementId, Option<settings.export.Placed>)>) = (job.size(), [])
+    match film.target {
+        .Map => {
+            board.arrange = film.layout.arrange ?? board.arrange
+            for slot in film.slots {
+                let .Some(held) = pages.placements_of(slot.page) else { continue }
+                let .Some(at) = held.find_index({ placement => placement.id == slot.widget }) else { continue }
+                // The widget gets a number of its own in the frame, for two pages may have the same one.
+                let (next, id) = board.with(size, settings.export.Tile.of(held[at], .Some(slot.page.clone())))
+                board = next
+                hand.push((id, slot.placed))
+            }
+        }
+        .Page(_) => {
+            board.arrange = film.page ?? settings.export.Arrange.Grid
+            for slot in film.slots { hand.push((slot.widget, slot.placed)) }
+            if !hand.is_empty() { board.shown = .Some([own.0 for own in hand]) }
+        }
+        .Widget(_, _) => {}
+    }
+    let is_cornered = hand.len() == 1 && hand[0].1.is_none() && board.arrange is .Corners
+    if !is_cornered && !hand.any({ own => own.1.is_some() }) { return board }
+    let places = board.places(job.config.shape, size)
+    for at in 0..places.len() {
+        let (id, own) = places[at]
+        for wanted in hand {
+            if wanted.0 != id { continue }
+            if wanted.1 is .Some(placed) { places[at] = (id, placed) } else if is_cornered {
+                places[at] = (id, settings.export.Placed { x: film.corner[0] * (1.0f32 - own.w), y: film.corner[1] * (1.0f32 - own.h), ..own })
+            }
+            break
+        }
+    }
+    board.hand.insert(job.config.shape, places)
+    board
+}
+
+/// Why the system did not do it: `C:/a.mp4 could not be opened: ..`.
+@derive(Eq)
+pub struct NotShown { pub why: str }
+/// Opens a finished file with the program that the system has for it, and shows it in its folder, selected: the effects `Open` and `Reveal`. (`Copy` is `window.Ask.CopyFile`.) They start a
+/// program and don't wait for it: 10 to 50 ms, beside the frames.
+pub fn open_file(path: str) needs { app.agent.Outside } fails { NotShown } {
+    let command = std.sys.command(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" })
+    command.args.push(path.clone())
+    start_alone(command) catch { refused => fail NotShown { why: "$path could not be opened: ${refused.kind.message()}" } }
+}
+pub fn show_in_folder(path: str) needs { app.agent.Outside } fails { NotShown } {
+    if std.os.target() is .Windows {
+        // Explorer reads its own words and knows no quoting but this.
+        let command = std.sys.Command { raw_win_args: .Some("/select,\"$path\""), ..std.sys.command("explorer.exe") }
+        start_alone(command) catch { refused => fail NotShown { why: "$path could not be shown: ${refused.kind.message()}" } }
+        return
+    }
+    if !game.text.is_absolute_path(path) { fail NotShown { why: "$path is not a full path" } }
+    let why = shown_by_manager(path) catch { refused => refused.why.clone() }
+    if why.is_empty() { return }
+    let folder = game.text.parent_path(path) ?? path.clone()
+    let command = std.sys.command("xdg-open")
+    command.args.push(folder.clone())
+    start_alone(command) catch { refused => fail NotShown { why: "$path could not be shown: the file manager did not answer ($why), and xdg-open could not start to open $folder: ${refused.kind.message()}" } }
+}
+priv fn start_alone(command: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    match move child.detach() {
+        .Ok(_) => {}
+        .Err(left) => {
+            let std.sys.IoDetachError { child: other, .. } = move left
+            other.abort()
+        }
+    }
+}
+/// Asks the desktop's file manager, whichever it is. `""`: it has shown the file.
+priv fn shown_by_manager(path: str) -> str needs { std.sys.Process } fails { NotShown } {
+    let command = std.sys.command("dbus-send")
+    for word in ["--session", "--print-reply", "--reply-timeout=5000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:${file_uri(path)}", "string:"] { command.args.push(word.clone()) }
+    let output = std.sys.Process.run_status(command) catch { refused => fail NotShown { why: "dbus-send could not start: ${refused.kind.message()}" } }
+    match output.status {
+        .Code { code } => if code == 0 { "" } else { "dbus-send exit status: $code: ${game.text.trim(output.stderr)}" }
+        .Signal { number } => "dbus-send signal: $number: ${game.text.trim(output.stderr)}"
+        .Unknown => "dbus-send did not report how it exited"
+    }
+}
+/// `file:///home/a/Ein%20Film.mp4`.
+fn file_uri(path: str) -> str {
+    let out = "file://"
+    for byte in std.bytes.of_str(path) {
+        let is_plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '/' || byte == '-' || byte == '.' || byte == '_' || byte == '~'
+        if is_plain { out.push_byte(byte) } else {
+            out.push("%")
+            for digit in [byte >> 4, byte & 15] { out.push_byte(if digit < 10 { '0' + digit } else { 'A' + (digit - 10) }) }
+        }
+    }
+    out
+}

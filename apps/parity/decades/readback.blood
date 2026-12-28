@@ -1,0 +1,144 @@
+/// `readback`: hours of a made campaign, read as any program reads one hour, against the hours of the real one that they came from. Nothing of the
+/// making is used but the rules: which lap a row belongs to, and what a lap changes.
+namespace parity_decades
+
+priv struct Count { cells: u64, wrong: u64, rows: u64, missing: u64, stayed: u64, unexplained: u64, shown: u64 }
+
+/// The cells of a column at an hour, or nothing where it has none.
+priv fn cells_of(container: record.file.Container, run: record.file.Run, column: record.file.ColumnDirectory, hour: i32, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { Failed } {
+    let found = container.epoch_at(column, run.directory.first, hour, mut unpacker) catch { why => fail unread(why) }
+    let .Some(place) = found else { return record.file.Plane.with_capacity(column.kind, 0) }
+    let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+    sections.cells_at(place.entry, place.parts, hour) catch { why => fail unread(why) }
+}
+
+priv struct Side { alive: record.file.Plane, moves: Moves, hour: i32 }
+
+/// The next number of a row that is the same everywhere for the same start.
+priv fn next_of(mut seed: u64) -> u64 {
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    seed >> 33
+}
+
+fn readback(layouts: Layouts, plan: Plan, from: str, made: str, count: u64, start: u64) needs { record.write.Writing, std.sys.Stdio } fails { Failed } {
+    let real = open(from)?
+    defer real.close()
+    let new = open(made)?
+    defer new.close()
+    let reader = real.unpacker()
+    defer reader.close()
+    let other = new.unpacker()
+    defer other.close()
+    let source = real.read_run(real.runs[0]) catch { why => fail unread(why) }
+    let first = source.directory.first
+    let runs: Vec<record.file.Run> = []
+    for listed in new.runs { runs.push(new.read_run(listed) catch { why => fail unread(why) }) }
+    let last = runs[runs.len() - 1].directory.through
+    let (seed, all) = (start, Count { cells: 0, wrong: 0, rows: 0, missing: 0, stayed: 0, unexplained: 0, shown: 0 })
+    let hours = (last - first).to_u64() + 1
+    line("${new.runs.len()} runs, $hours hours from $first to $last")
+    let source_keys: Vec<Vec<record.file.Key>> = []
+    for table in source.directory.tables { source_keys.push(if table.shape == .State { keys_of(real, table, mut reader) catch { why => fail unread(why) } } else { [] }) }
+    let made_keys: Vec<Vec<Vec<record.file.Key>>> = []
+    for run in runs {
+        let held: Vec<Vec<record.file.Key>> = []
+        for table in run.directory.tables { held.push(if table.shape == .State { keys_of(new, table, mut other) catch { why => fail unread(why) } } else { [] }) }
+        made_keys.push(move held)
+    }
+    for turn in 0..count {
+        // A third of the hours lie where rows go over from lap to lap, and the first and the last hour are always among them.
+        let offset = if turn == 0 { 0 } else if turn == 1 { hours - 1 } else if turn % 3 == 0 && hours > LAP.to_u64() { (1 + next_of(mut seed) % ((hours - 1) / LAP.to_u64())) * LAP.to_u64() + next_of(mut seed) % WINDOW.to_u64() } else { next_of(mut seed) % hours }
+        let at = std.num.min(offset, hours - 1)
+        let hour = first + at.to_i32()
+        let own: u64 = 0
+        for place in 0..runs.len() { if runs[place].directory.first <= hour { own = place } }
+        let before = all.wrong + all.missing + all.unexplained
+        compare_hour(layouts, plan, real, source, source_keys, new, runs[own], made_keys[own], at, mut reader, mut other, mut all)?
+        line("hour $hour, lap ${at / LAP.to_u64()} hour ${at % LAP.to_u64()}, run $own: ${all.wrong + all.missing + all.unexplained - before} differences")
+    }
+    line("${all.cells} cells of ${all.rows} rows equal what they came from but for ${all.wrong}; ${all.missing} rows missing; ${all.stayed} rows stay from earlier laps, ${all.unexplained} more than there may be")
+    if all.wrong + all.missing + all.unexplained > 0 { fail Failed { why: "it does not read back" } }
+}
+
+priv fn compare_hour(layouts: Layouts, plan: Plan, real: record.file.Container, source: record.file.Run, source_keys: [Vec<record.file.Key>], new: record.file.Container, run: record.file.Run, made_keys: [Vec<record.file.Key>], at: u64, mut reader: record.file.Unpacker, mut other: record.file.Unpacker, mut all: Count) needs { record.file.Reading, std.sys.Stdio } fails { Failed } {
+    let lap = at / LAP.to_u64()
+    let inside = (at % LAP.to_u64()).to_i32()
+    let hour = source.directory.first + at.to_i32()
+    let is_window = lap > 0 && inside.to_i64() < WINDOW
+    for number in 0..source.directory.tables.len() {
+        let table: view record.file.TableDirectory = source.directory.tables[number]
+        if table.shape != .State { continue }
+        let made: view record.file.TableDirectory = run.directory.tables[number]
+        let name = real.root.table_name(table.table)
+        let rule = plan.table(name)
+        let known = layouts.table(name)
+        let sides: Vec<Side> = []
+        let laps: Vec<u64> = if is_window { [lap - 1, lap] } else { [lap] }
+        for one in laps {
+            let own_hour = source.directory.first + inside + ((lap - one).to_i64() * LAP).to_i32()
+            sides.push(Side { alive: cells_of(real, source, table.columns[0], own_hour, mut reader)?, moves: Moves { lap: one, hours: LAP * one.to_i64(), handles: plan.handles.clone() }, hour: own_hour })
+        }
+        let there = cells_of(new, run, made.columns[0], hour, mut other)?
+        let places: Map<(u64, u64), u64> = Map.new()
+        for row in 0..made_keys[number].len() { let _ = places.insert((made_keys[number][row].high, made_keys[number][row].low), row) }
+        // The rows that must be there: of which lap, in the real campaign, and in the made one.
+        let pairs: Vec<(u64, u64, u64)> = []
+        for side in 0..sides.len() {
+            for row in 0..source_keys[number].len() {
+                if sides[side].alive.state(row) == .Absent { continue }
+                let key = source_keys[number][row]
+                let phase = if rule is .Some(place) { phase_of(.Some(plan.tables[place]), key) } else { phase_of(.None, key) }
+                if is_window && (phase <= inside.to_u32()) != (side == 1) { continue }
+                let moved = if rule is .Some(place) { plan.tables[place].key(key, sides[side].moves) } else { key }
+                let found = try places.get((moved.high, moved.low))
+                if found is .Ok(held) && there.state(held) != .Absent { pairs.push((side, row, held)) } else {
+                    all.missing += 1
+                    all.tell("$name at $hour: row $row of lap ${sides[side].moves.lap} is not there")
+                }
+            }
+        }
+        all.rows += pairs.len()
+        let alive: u64 = 0
+        for row in 0..there.len() { if there.state(row) != .Absent { alive += 1 } }
+        if alive > pairs.len() {
+            let keeps_rows = if rule is .Some(place) { plan.tables[place].keeps } else { false }
+            if keeps_rows && lap > 0 { all.stayed += alive - pairs.len() } else {
+                all.unexplained += alive - pairs.len()
+                all.tell("$name at $hour: $alive rows where ${pairs.len()} belong")
+            }
+        }
+        for column in 1..table.columns.len() {
+            let field = table.columns[column].field
+            let .Value(index) = field else { continue }
+            let what = if rule is .Some(place) { plan.tables[place].columns[index.to_u64()] } else { SAME }
+            let shape = shape_of(layouts, known, field)
+            let is = cells_of(new, run, made.columns[column], hour, mut other)?
+            let was: Vec<record.file.Plane> = []
+            for side in sides { was.push(cells_of(real, source, table.columns[column], side.hour, mut reader)?) }
+            for (side, row, held) in pairs {
+                all.cells += 1
+                let moves: view Moves = sides[side].moves
+                let state = was[side].state(row)
+                let good = if state != is.state(held) { false } else if state != .Value { was[side].number(row) == is.number(held) } else if was[side].kind == .Number {
+                    let value = what.number(was[side].number(row), moves)
+                    if what.what == .Total { is.number(held) >= value && (moves.lap > 0 || is.number(held) == value) } else { is.number(held) == value }
+                } else { bytes_match(layouts, what, shape, moves, was[side].bytes(row), is.bytes(held)) }
+                if !good {
+                    all.wrong += 1
+                    all.tell("$name at $hour: column $column of row $row, lap ${moves.lap}: ${was[side].number(row)} became ${is.number(held)}")
+                }
+            }
+        }
+    }
+}
+
+priv fn bytes_match(layouts: Layouts, what: Rule, shape: Option<u32>, moves: Moves, was: [u8], is: [u8]) -> bool {
+    if moves.lap > 0 && what.what == .Handles { return std.bytes.eq(moved_handles(was, moves), is) }
+    if moves.lap > 0 && what.what == .Value && shape is .Some(number) { if layouts.shapes.moved(number, false, was, moves) is .Some(moved) { return std.bytes.eq(moved, is) } }
+    std.bytes.eq(was, is)
+}
+
+priv fn Count.tell(mut count: Count, text: str) needs { std.sys.Stdio } {
+    count.shown += 1
+    if count.shown <= 20 { line(text) }
+}

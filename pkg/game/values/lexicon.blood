@@ -1,0 +1,84 @@
+/// The game's word list, read backwards: from a word to its number. Upper and lower case are the same word.
+namespace game.values.lexicon
+
+/// All words lie one behind the other in one list, and numbers of four bytes find them. A recording has some 100,000 words and every desk that answers for a page has a list of its own: with a text and
+/// a place in a map for each word it took 14 MB and as many allocations, 3 MB now.
+pub struct Spellings {
+    /// As they came, with their large letters.
+    priv letters: Vec<u8>
+    /// By word: where it ends in `letters`, and its number.
+    priv ends: Vec<u32>
+    priv tokens: Vec<u32>
+    /// A power of two of slots. A word is looked for from the slot of its hash on; there stands its place counted from one, 0 where the search ends.
+    priv slots: Vec<u32>
+    /// Words that several numbers share, by the place of the first: the place of the last one.
+    priv shared: Map<u32, u32>
+}
+priv const FEWEST_SLOTS: u64 = 16
+
+/// Small letters and large ones give the same.
+priv fn hash_of(name: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for letter in name { hash = (hash ^ std.text.ascii_lower(letter).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    hash ^ (hash >> 32)
+}
+priv fn is_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if std.text.ascii_lower(a[at]) != std.text.ascii_lower(b[at]) { return false } }
+    true
+}
+
+pub fn Spellings.new() -> Spellings { Spellings { letters: [], ends: [], tokens: [], slots: [], shared: Map.new() } }
+/// Room for so many more words of so many letters in all, so that nothing is moved while they are added.
+pub fn Spellings.expect(mut spellings: Spellings, words: u64, letters: u64) {
+    spellings.letters.reserve(letters)
+    spellings.ends.reserve(words)
+    spellings.tokens.reserve(words)
+    spellings.make_slots(spellings.tokens.len() + words)
+}
+/// At least a third of the slots stays free.
+priv fn Spellings.make_slots(mut spellings: Spellings, words: u64) {
+    let count = std.num.max(spellings.slots.len(), FEWEST_SLOTS)
+    while count / 3 * 2 < words { count *= 2 }
+    if count == spellings.slots.len() { return }
+    spellings.slots = Vec.filled(count, 0u32)
+    for place in 0..spellings.tokens.len() {
+        // One that stands there already shares its word with an earlier one.
+        let (slot, found) = spellings.find(spellings.word(place.to_u32()))
+        if found is .None { spellings.slots[slot] = place.to_u32() + 1 }
+    }
+}
+/// The word at a place, as it was added.
+pub fn Spellings.word(spellings: Spellings, place: u32) -> [u8] from { spellings } {
+    let at = place.to_u64()
+    spellings.letters.view_of()[(if at == 0 { 0u64 } else { spellings.ends[at - 1].to_u64() })..spellings.ends[at].to_u64()]
+}
+/// The slot of a word and its place, or the free slot where it belongs. Only with slots.
+priv fn Spellings.find(spellings: Spellings, name: [u8]) -> (u64, Option<u32>) {
+    let mask = spellings.slots.len() - 1
+    let slot = hash_of(name) & mask
+    while spellings.slots[slot] != 0 {
+        let place = spellings.slots[slot] - 1
+        if is_same(spellings.word(place), name) { return (slot, .Some(place)) }
+        slot = (slot + 1) & mask
+    }
+    (slot, .None)
+}
+/// The answer is the word's place, for `word`.
+pub fn Spellings.add(mut spellings: Spellings, token: u32, literal: [u8]) -> u32 {
+    spellings.make_slots(spellings.tokens.len() + 1)
+    let place = spellings.tokens.len().to_u32()
+    let (slot, found) = spellings.find(literal)
+    if found is .Some(first) { spellings.shared.insert(first, place) } else { spellings.slots[slot] = place + 1 }
+    for letter in literal { spellings.letters.push(letter) }
+    spellings.ends.push(spellings.letters.len().to_u32())
+    spellings.tokens.push(token)
+    place
+}
+/// `.None` for a word the game does not know. A word that several numbers share has a reason in place of its number.
+pub fn Spellings.token_of(spellings: Spellings, name: [u8]) -> Option<u32> fails { game.Refused } {
+    if spellings.slots.is_empty() { return .None }
+    let .Some(place) = spellings.find(name).1 else { return .None }
+    if spellings.shared.get_view(place) is .Some(last) { fail game.Refused { why: "${std.text.from_utf8_lossy(spellings.word(last))} names several lexer tokens" } }
+    .Some(spellings.tokens[place.to_u64()])
+}

@@ -1,0 +1,92 @@
+/// GLSL output. That it is what naga writes is checked by `tools/parity.sh`.
+namespace bnaga
+
+/// The module of `src`, valid.
+priv fn ready_for_glsl(src: str) -> Specialized fails { bnaga.wgsl.Error, ValidationError } {
+    let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+    let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+    Specialized { module: m, info }
+}
+
+/// What the entry point `main` gives, or the text of the error.
+priv fn glsl(s: Specialized, o: bnaga.glsl_out.Options, stage: ShaderStage) -> Result<bnaga.glsl_out.Output, str> {
+    let p = bnaga.glsl_out.PipelineOptions { shader_stage: stage, entry_point: "main" }
+    try { .Ok(bnaga.glsl_out.write(s.module, s.info, o, p, bnaga.back.BoundsChecks {})?) } catch { e => .Err(e.text()) }
+}
+
+priv fn glsl_error(s: Specialized, o: bnaga.glsl_out.Options, stage: ShaderStage) -> str {
+    match glsl(s, o, stage) { .Ok(_) => "accepted", .Err(text) => text }
+}
+
+priv const TEXTURED: str = """
+@group(0) @binding(1) var t: texture_2d<f32>;
+@group(0) @binding(2) var s: sampler;
+@group(1) @binding(0) var<uniform> tint: Tint;
+struct Tint { color: vec4f }
+@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return textureSample(t, s, uv) * tint.color; }
+"""
+
+test "glsl joins textures and samplers and says so" {
+    let binding_map: Vec<bnaga.glsl_out.Remapping> = [bnaga.glsl_out.Remapping { from: ResourceBinding { group: 0, binding: 1 }, to: 5 }]
+    let .Ok(made) = glsl(ready_for_glsl(TEXTURED)?, bnaga.glsl_out.Options { binding_map }, .Fragment) else { return assert false }
+    assert made.text.starts_with("#version 310 es\n\nprecision highp float;\n")
+    assert made.text.contains("layout(binding = 5) uniform highp sampler2D _group_0_binding_1_fs;\n")
+    assert made.text.contains("layout(location = 0) smooth in vec2 _vs2fs_location0;\n")
+    let r = made.reflection
+    assert r.textures == [bnaga.glsl_out.TextureMapping { name: "_group_0_binding_1_fs", texture: GlobalId { ix: 0 }, sampler: .Some(GlobalId { ix: 1 }) }]
+    assert r.uniforms == [bnaga.glsl_out.Uniform { global: GlobalId { ix: 2 }, name: "Tint_block_0Fragment" }]
+    assert r.varyings.is_empty() && r.immediates.is_empty() && r.clip_distance_count == 0
+}
+
+test "old desktop versions report the locations they cannot write" {
+    let src = "@fragment fn main(@location(3) x: f32) -> @location(1) vec4f { return vec4f(x); }"
+    let .Ok(made) = glsl(ready_for_glsl(src)?, bnaga.glsl_out.Options { version: .Desktop(140) }, .Fragment) else { return assert false }
+    assert made.reflection.varyings == [bnaga.glsl_out.Varying { name: "_fs2p_location1", location: 1, index: 0 }]
+    assert made.text.contains("smooth in float _vs2fs_location3;\nout vec4 _fs2p_location1;\n")
+}
+
+test "immediates are listed one uniform at a time" {
+    let src = """
+struct Inner { a: f32, b: vec3f }
+struct Data { x: u32, inner: Inner, m: mat2x2f }
+var<immediate> data: Data;
+@fragment fn main() -> @location(0) vec4f { return vec4f(data.inner.b, data.m[1].x); }
+"""
+    let s = ready_for_glsl(src)?
+    let .Ok(made) = glsl(s, bnaga.glsl_out.Options {}, .Fragment) else { return assert false }
+    let paths: Vec<str> = [i.access_path.clone() for i in made.reflection.immediates]
+    assert paths == ["_immediates_binding_fs.x", "_immediates_binding_fs.inner.a", "_immediates_binding_fs.inner.b", "_immediates_binding_fs.m"]
+    let offsets: Vec<u32> = [i.offset for i in made.reflection.immediates]
+    assert offsets == [0, 16, 32, 48]
+
+    // WGSL has no arrays here, but the IR does: each element is a uniform.
+    let list = s.module.types.insert(.None, .Array { base: s.module.globals[0].ty, size: .Constant(2), stride: 64 }, Span {})
+    s.module.globals[0].ty = list
+    let .Ok(more) = glsl(s, bnaga.glsl_out.Options { writer_flags: 0 }, .Fragment) else { return assert false }
+    assert more.reflection.immediates.len() == 8
+    assert more.reflection.immediates[7].access_path == "_immediates_binding_fs[1].m" && more.reflection.immediates[7].offset == 112
+}
+
+test "glsl errors that validation would have stopped" {
+    let plain = bnaga.glsl_out.Options {}
+    let s = ready_for_glsl("var<immediate> a: u32; @fragment fn main() -> @location(0) vec4f { return vec4f(f32(a)); }")?
+    s.module.globals.push(GlobalVariable { name: .None, space: .Immediate, binding: .None, ty: s.module.globals[0].ty, init: .None, memory: 0 })
+    s.info.entry_points[0].global_uses.push(USE_READ)
+    assert glsl_error(s, plain, .Fragment) == "Multiple immediates aren't supported"
+
+    let o = ready_for_glsl("override n: u32 = 4; var<workgroup> list: array<u32, n>; @compute @workgroup_size(1) fn main() { list[0] = n; }")?
+    let zero = bnaga.glsl_out.Options { zero_initialize_workgroup_memory: false }
+    assert glsl_error(o, zero, .Compute) == "overrides should not be present at this stage"
+    o.module.overrides[0].init = .None
+    assert glsl_error(o, zero, .Compute) == "internal: array size override has not been resolved"
+    o.module.overrides[0].init = .Some(o.module.global_exprs.push(.Literal(.U32(0)), Span {}))
+    assert glsl_error(o, zero, .Compute) == "array element count must be positive (> 0)"
+}
+
+test "glsl says what a version is missing" {
+    let s = ready_for_glsl("@compute @workgroup_size(1) fn main() {}")?
+    let error = glsl_error(s, bnaga.glsl_out.Options { version: .gles(300) }, .Compute)
+    assert error == "GLSL 300 es doesn't support the required feature(s): COMPUTE_SHADER"
+    assert glsl_error(s, bnaga.glsl_out.Options { version: .Desktop(435) }, .Compute) == "The specified version isn't supported"
+    assert glsl_error(s, bnaga.glsl_out.Options {}, .Vertex) == "The requested entry point couldn't be found"
+}

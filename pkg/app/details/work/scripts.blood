@@ -1,0 +1,175 @@
+/// What the game's scripts do at an hour, told in the game's words: the world that they are asked in, and what was read of the files for them.
+///
+/// A description that lacks something says what (`script.effects.Missing`). So everything about an hour is told first, then what it lacked is read, and it is told once more.
+namespace app.details.work
+
+/// The parts of the content that `Means` is made of.
+const SCRIPT_PARTS: [facts.kit.ContentPart; 5] = [.Texts, .Defines, .Keys, .Scripts, .SpecialProjects]
+
+/// The content that descriptions are made of, lent for as long as somebody tells.
+@derive(Copy)
+struct Means {
+    texts: view content.texts.localisation.Localisation
+    defines: view content.defines_values.Defines
+    products: view content.names.key_name_products.KeyNameProducts
+    facts: view script.triggers.Facts
+    scripts: view script.texts.Content
+    /// The rules that the game's program knows.
+    rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    layers: content.layers.Layers
+}
+fn lent_part<T>(part: Result<view T, content.Refused>) -> view T from { part } fails { content.Refused } { match part { .Ok(own) => own, .Err(refused) => fail refused.clone() } }
+/// The first part that can't be had says why nothing is told.
+fn Means.of(lent: campaign.content.Lent, files: campaign.content.Files) -> Means from { lent, files } fails { content.Refused } {
+    let layers = files.layers()?
+    let scripts = lent_part(lent.script_texts)?
+    Means { texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, products: lent_part(lent.key_names)?, facts: lent_part(lent.trigger_facts)?, scripts, rules: lent.rules, layers }
+}
+
+/// Kept from job to job: what was read of the files stays for the campaign, and of the world and the tables only what changed between two hours is read again.
+struct Scripts {
+    /// The state of the recording and the hour that the world stands at.
+    at: Option<((u64, u64), record.file.RunHour)> = .None
+    world: script.triggers.World
+    /// Nothing or one: in a field that may be empty every look would copy them.
+    names: Vec<script.texts.Names> = []
+    code: script.triggers.Code
+    effects: script.effects.Content
+    operands: script.effects.Operands
+    /// Where the traits of commanders were read last: they depend on the modifiers of the world.
+    leaders_at: Option<((u64, u64), record.file.RunHour)> = .None
+}
+fn Scripts.new() -> Scripts {
+    Scripts { world: script.triggers.World.of(script.triggers.Rows.empty(0)), code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing() }
+}
+/// What changes while something is told.
+struct Voice { teller: script.effects.Describer, speaker: script.texts.Expander }
+fn Voice.new() -> Voice { Voice { teller: script.effects.Describer.new(), speaker: script.texts.Expander.new() } }
+
+/// The first hour whose values the run of an hour has read.
+priv fn floor_of(line: record.hour.Line, hour: i32) -> i32 { if line.stretch_at(hour) is .Some(stretch) { line.stretches[stretch].read_from } else { hour } }
+
+/// Takes the world to an hour, with the tables that the descriptions of the hour before looked at: `reads_on` reads the others. Hours in rising order cost least.
+fn Scripts.go_to(mut own: Scripts, means: Means, given: WorkGiven, at: record.file.RunHour) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let asked = (given.recording.container.digest, at)
+    if own.at == .Some(asked) { return }
+    own.bring(means, given, at, script.triggers.TableSet {})
+    own.operands.read(given.recording, given.kept, at, floor_of(given.line, at.hour), [])
+    own.at = .Some(asked)
+}
+priv fn Scripts.bring(mut own: Scripts, means: Means, given: WorkGiven, at: record.file.RunHour, more: script.triggers.TableSet) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    script.texts.bring(mut own.world, mut own.names, script.texts.WorldGiven { on: given.recording, kept: given.kept, at, floor: floor_of(given.line, at.hour), layers: means.layers, key_names: means.products.names, content: means.scripts }, more)
+}
+/// Reads the tables that somebody looked at and that were not there. False: there are none, so what he was told stands.
+fn Scripts.reads_on(mut own: Scripts, means: Means, given: WorkGiven, at: record.file.RunHour) -> bool needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    if own.world.unread().is_empty() { return false }
+    own.bring(means, given, at, script.triggers.TableSet {})
+    true
+}
+/// Reads what the last telling asked for and nobody had read. False: nothing came of it, so what was told stands. Each time it is true something is there that was not, so
+/// whoever tells again until it is false comes to an end.
+priv fn Scripts.catch_up(mut own: Scripts, mut voice: Voice, means: Means, given: WorkGiven, at: record.file.RunHour) -> bool needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let missing = voice.teller.take_missing()
+    // What was asked for in a world without some of its tables is asked again in the one that has them.
+    if own.reads_on(means, given, at) { return true }
+    // Traits that were read stand for the modifiers of their hour alone, so they may be asked for again.
+    let sources = [source for source in missing.sources if !own.effects.has(source) || source == .UnitLeaders && own.leaders_at != own.at]
+    let tables = [table for table in missing.tables if !own.operands.has(table)]
+    let traits = script.triggers.TableSet.of(script.texts.TRAIT_TABLES)
+    if sources.contains(.UnitLeaders) && !own.world.has_read(traits) { own.bring(means, given, at, traits) }
+    if !sources.is_empty() {
+        own.effects.read(means.layers, script.effects.ReadBefore { defines: means.defines, products: means.products, rules: means.rules }, own.world, sources)
+        if sources.contains(.UnitLeaders) { own.leaders_at = own.at }
+    }
+    if !tables.is_empty() { own.operands.read(given.recording, given.kept, at, floor_of(given.line, at.hour), tables) }
+    sources.any({ source => own.effects.has(source) }) || tables.any({ table => own.operands.has(table) })
+}
+
+/// Tells something in the world of an hour: as often as it takes until nothing is lacking that can be read. What `tell` answers before that is thrown away, so it changes
+/// nothing but the voice.
+///
+///     let told = bench.tell(given, means, at) { scripts, mut voice => Described.of(scripts.telling(means, "technology effects", slot).technology(..)) }
+fn Bench.tell<T>(mut bench: Bench, given: WorkGiven, means: Means, at: record.file.RunHour, tell: (Scripts, mut Voice) -> T) -> T needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    bench.scripts.go_to(means, given, at)
+    let told = tell(bench.scripts, mut bench.voice)
+    while !given.stop.requested() && bench.scripts.catch_up(mut bench.voice, means, given, at) { told = tell(bench.scripts, mut bench.voice) }
+    told
+}
+
+/// What a trigger is answered from.
+fn Scripts.asked(own: Scripts, means: Means) -> script.triggers.Given from { own, means } {
+    script.triggers.Given { world: own.world, facts: means.facts, words: means.layers.words(), battle: .None, code: own.code, texts: .Some(means.texts), no_texts: .None }
+}
+/// Tells effects as a country reads them, with the names of things marked so that the window can open them. `source`: what a refusal begins with.
+fn Scripts.telling(own: Scripts, means: Means, source: str, country: u32) -> script.effects.Telling from { own, means, source } {
+    let lent = script.effects.Lent { content: own.effects, operands: own.operands, products: means.products }
+    // `tell` has brought the names.
+    let texts = script.texts.Texts { given: own.asked(means), content: means.scripts, names: own.names[0], key_names: means.products.names, localisation: means.texts, country, viewer: .None, effects: .Some(lent) }
+    script.effects.Telling { texts, lent, source, perspective: country, links: true }
+}
+
+// Descriptions
+
+/// A description taken apart. `withheld`: why something in it could not be said, and how often.
+@derive(Eq, Default)
+struct Described { runs: Vec<campaign.content.GameRun>, withheld: std.BTreeMap<str, u64> }
+/// Nothing could be said, for one reason.
+fn Described.refused(why: str) -> Described {
+    let out = Described.default()
+    out.refuse(why)
+    out
+}
+fn Described.of(told: script.effects.Description) -> Described {
+    let out = Described { runs: [], withheld: told.refusals.clone() }
+    out.runs = out.apart(told.text) ?? []
+    out
+}
+fn Described.refuse(mut out: Described, why: str) {
+    let count = out.withheld.get_cloned(why) ?? 0
+    out.withheld.insert(why.clone(), count + 1)
+}
+/// The runs of a text. Nothing where it can't be shown; that counts among what is withheld.
+priv fn Described.apart(mut out: Described, text: str) -> Option<Vec<campaign.content.GameRun>> {
+    let read = try campaign.content.game_runs(text)
+    match move read {
+        .Ok(runs) => .Some(runs)
+        .Err(refused) => {
+            out.refuse(refused.why)
+            .None
+        }
+    }
+}
+/// What a choice of a prototype brought. `no_changes`: it was empty, and nothing was refused.
+@derive(Eq, Default)
+struct Iteration { described: Described, no_changes: bool }
+fn line_end() -> campaign.content.GameRun { .Text { text: "\n", tone: .None } }
+/// The sections one below the other. One whose heading or text can't be shown is left out, and the heading over all of them goes when none is left.
+fn Iteration.of(told: script.effects.IterationDescription) -> Iteration {
+    let out = Described { runs: [], withheld: told.refusals.clone() }
+    let body: Vec<campaign.content.GameRun> = []
+    let has_sections = false
+    for section in told.sections {
+        let own: Vec<campaign.content.GameRun> = []
+        if section.heading is .Some(heading) {
+            let shown = out.apart(heading)
+            let .Some(runs) = move shown else { continue }
+            own = runs
+            own.push(line_end())
+        }
+        let shown = out.apart(section.text)
+        let .Some(runs) = move shown else { continue }
+        own.append_move(move runs)
+        own.push(line_end())
+        body.append_move(move own)
+        has_sections = true
+    }
+    if has_sections && told.heading is .Some(heading) {
+        let shown = out.apart(heading)
+        if move shown is .Some(runs) {
+            out.runs = runs
+            out.runs.push(line_end())
+        }
+    }
+    out.runs.append_move(move body)
+    Iteration { described: out, no_changes: told.no_changes }
+}

@@ -1,0 +1,15 @@
+{
+ "about": "What civilian factories make is banked hour by hour as the power changed, beside the count of factories, and output that is not known is at least nothing and never exactly nothing",
+ "from": ["widgets_sweep.rs civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts"],
+ "recordings": {"campaign": "civilian-ic"},
+ "steps": [
+  [["data", "read", "$(campaign)", "production.civilian-use", "--hour", "32"],
+    "rows = it.readings[0].rows",
+    "keys = [column.key for column in it.columns]",
+    "cell_of = lambda row, key: [each for each in rows if each[0] == row][0][2 + keys.index(key)]",
+    "cell_of('?>7>0', 'ic') == 14",
+    "cell_of('?>7>0', 'banked:ic') == (6 * 8 + 10 * 24) * 100000",
+    "cell_of('?>8>0', 'banked:factories') == 2 * 32 * 100000",
+    "cell_of('?>8>0', 'banked:ic').atLeast == 0"]
+ ]
+}

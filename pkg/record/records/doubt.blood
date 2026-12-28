@@ -1,0 +1,121 @@
+/// Hours of a recording whose values may be others than the game's at their end. The collector tells of them as `Control.Late`; a recording holds them in a section of its own.
+///
+/// **Why not among its controls.** The Rust app refuses a whole recording for one control that it doesn't know. A named section that it doesn't know it passes over, and carries along when it lays the file out anew. So it opens such a
+/// recording as any other and says nothing of the doubt, and ours reads it here.
+namespace record.records
+
+/// The name of the section, for `Container.named` and `Writer.put_named`.
+pub const DOUBTS_NAME: str = "recorder.doubts"
+
+/// Hours of a branch from the first to the last, all read late in the same way.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Doubt { pub branch: u64, pub first: i32, pub last: i32, pub how: Lateness }
+
+pub fn Lateness.label(how: Lateness) -> str {
+    match how { .Newer => "Read late", .HalfDone => "Read during a change" }
+}
+pub fn Lateness.words(how: Lateness) -> str {
+    match how {
+        .Newer => "${how.label()}. Some values may be too new."
+        .HalfDone => "${how.label()}. Some values may not agree."
+    }
+}
+
+/// What a control says of doubtful hours, if it does.
+pub fn Control.doubt(control: Control) -> Option<Doubt> {
+    if control is .Late { branch, hour, how, .. } { .Some(Doubt { branch, first: hour, last: hour, how }) } else { .None }
+}
+
+/// Adds hours, together with those of the same kind that they touch. False when all of them were there.
+pub fn add_doubt(mut doubts: Vec<Doubt>, doubt: Doubt) -> bool {
+    let all = doubt
+    let at: u64 = 0
+    while at < doubts.len() {
+        let held = doubts[at]
+        if held.branch != all.branch || held.how != all.how || held.first.to_i64() > all.last.to_i64() + 1 || all.first.to_i64() > held.last.to_i64() + 1 {
+            at += 1
+            continue
+        }
+        if held.first <= all.first && held.last >= all.last { return false }
+        all.first = std.num.min(all.first, held.first)
+        all.last = std.num.max(all.last, held.last)
+        let _ = doubts.try_remove(at)
+    }
+    doubts.push(all)
+    true
+}
+
+/// Everything that is in doubt about one hour.
+///
+/// **Which tables of a late hour.** Those that were looked at in it. One that wasn't stands as it was read before, and was right then; and what an hour has read a little too new is what the next hour has anyway, so it is in doubt in no other.
+/// Half of a change is right in no hour: it stands until the table is read again, and behind each such hour the collector reads everything. So from the first of such hours in a row every table that was looked at is in doubt, up to the last.
+@derive(Copy, Eq)
+pub struct HourDoubt {
+    /// `.HalfDone` before `.Newer`, should both have been said.
+    pub how: Option<Lateness>
+    /// A table that was looked at in this hour or later is meant by `how`.
+    pub since: i32
+}
+/// Only the marks of the selected history, clipped at its joins by RecordedCampaign.mark_hours.
+pub fn doubt_at(doubts: [Doubt], hour: i32) -> HourDoubt {
+    let found = HourDoubt { how: .None, since: hour }
+    for doubt in doubts {
+        if hour < doubt.first || hour > doubt.last { continue }
+        if doubt.how == .HalfDone { return HourDoubt { how: .Some(.HalfDone), since: doubt.first } }
+        found.how = .Some(.Newer)
+    }
+    found
+}
+pub fn HourDoubt.is_none(doubt: HourDoubt) -> bool { doubt.how.is_none() }
+/// Whether what a table says in that hour is in doubt. `last_read`: when it was looked at last, as the recording marks it (`map.hour.Hour.last_read`).
+pub fn HourDoubt.covers(doubt: HourDoubt, last_read: Option<i32>) -> bool { if last_read is .Some(hour) { doubt.how.is_some() && hour >= doubt.since } else { false } }
+
+const DOUBTS_FORMAT: u64 = 1
+const NEWER: u8 = 1
+const HALF: u8 = 2
+
+/// The section: its form, and then each doubt behind its length, so that a kind of a later build is passed over by whoever doesn't know it.
+pub fn doubts_section(doubts: [Doubt]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, DOUBTS_FORMAT)
+    record.codec.push_varint_u64(mut out, doubts.len())
+    let item = std.bytes.Bytes.new()
+    for doubt in doubts {
+        item.clear()
+        item.push_byte(if doubt.how == .Newer { NEWER } else { HALF })
+        record.codec.push_varint_u64(mut item, doubt.branch)
+        put_i32(mut item, doubt.first)
+        put_i32(mut item, doubt.last)
+        record.codec.push_varint_u64(mut out, item.len())
+        out.push_bytes(item)
+    }
+    out.into_vec()
+}
+
+/// Adds the marks we understand. A newer section is optional and has its own notice.
+pub fn read_doubts(bytes: [u8], mut doubts: Vec<Doubt>) -> Option<str> fails { record.Invalid } {
+    let at: u64 = 0
+    let format = record.codec.take_varint_u64(bytes, mut at)?
+    if format != DOUBTS_FORMAT { return .Some("This version of BattlePlan can’t read the hour marks in format $format.") }
+    let count = record.codec.take_varint_u64(bytes, mut at)?
+    for _ in 0..count {
+        let length = record.codec.take_varint_u64(bytes, mut at)?
+        if length > bytes.len() - at { fail record.Invalid { why: "doubtful hours end in the middle" } }
+        let item: [u8] = bytes[at..at + length]
+        at += length
+        if read_doubt(item)? is .Some(doubt) { let _ = add_doubt(mut doubts, doubt) }
+    }
+    record.codec.finish(bytes, at)?
+    .None
+}
+/// `.None` for a kind that only a later build knows.
+priv fn read_doubt(item: [u8]) -> Option<Doubt> fails { record.Invalid } {
+    let at: u64 = 0
+    let kind = record.codec.take_byte(item, mut at)?
+    if kind != NEWER && kind != HALF { return .None }
+    let branch = record.codec.take_varint_u64(item, mut at)?
+    let first = take_i32(item, mut at)?
+    let last = take_i32(item, mut at)?
+    if first > last { fail record.Invalid { why: "doubtful hours end before they begin" } }
+    .Some(Doubt { branch, first, last, how: if kind == NEWER { .Newer } else { .HalfDone } })
+}

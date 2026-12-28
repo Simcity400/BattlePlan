@@ -1,0 +1,27 @@
+/// Answers that a test puts together itself, for whoever makes pictures out of answers (`views`).
+namespace facts.all
+
+/// One for each question for rows, in their order.
+pub fn Answers.made_of(rows: [(Dataset, facts.kit.Answer)]) -> Answers {
+    let answers = Answers.nothing()
+    for (dataset, answer) in rows {
+        answers.of.push(Given { dataset, which: .All, lists: [], entry: .None, hour: 0, answer: answer.clone(), book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+    }
+    answers
+}
+pub fn Answers.made_page(dataset: Dataset, page: facts.kit.Page) -> Answers {
+    let answers = Answers.nothing()
+    answers.pages.push(GivenPage { dataset, ask: facts.kit.PageAsk { limit: 256, offset: page.offset }, line: 0, page: page.clone(), book: facts.kit.NameBook.new(), aside: .None })
+    answers
+}
+pub fn Answers.made_lines(dataset: Dataset, lines: facts.kit.Lines) -> Answers {
+    let answers = Answers.nothing()
+    answers.charts.push(GivenLines { dataset, reach: facts.kit.Reach { across: 100 }, lists: [], which: .All, line: 0, lines: lines.clone() })
+    answers
+}
+
+test "answers that a test made stand where the questions of a page would" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 1, hour: 5 }, [0])
+    let answers = Answers.made_of([(.GameScores, answer.clone()), (.GameScoreMultipliers, answer)])
+    assert answers.of.len() == 2 && answers.of[1].dataset == .GameScoreMultipliers
+}

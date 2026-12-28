@@ -1,0 +1,35 @@
+/// The examples of the signatures that take something from outside, never run: the compiler looks into a signature only once somebody calls it. What needs nothing is tested in `base_tests`.
+namespace app.base
+
+priv fn look_at(_answer: bool) {}
+
+/// Folders on a computer that sleeps: the turn reads what is known, tasks ask.
+priv fn folders(mut answering: Answering, state: settings.app.App, places: Places) needs { std.sys.Fs, sys.files.Native, Drives } {
+    for folder in answering.to_ask(state.folders(), false) {
+        // On a task of its own.
+        look_at(answering.heard(folder, look(places.roots, folder)))
+    }
+    look_at(answering.usable(state.folders()).game is .None && answering.is_in_reach("L:/game"))
+    answering.doubt("L:/game/a.battleplan")
+    look_at(answering.holds_up("L:/game/a.battleplan") && answering.holding(state.folders()).is_empty() && answering.edition() == 0)
+    look_at(places.protection(state).judge("C:/a.json") is .None)
+}
+/// The folders of a run.
+priv fn begins(at: sys.process.Folders) needs { std.sys.Fs, sys.files.Native, Drives, sys.process.Native, std.sys.Env } fails { NotBegun } {
+    let (places, aside) = Places.of(at, settings.choices.Folders.none(), true)?
+    look_at(aside.game is .None && places.driver_shaders() == "")
+}
+/// The installed game, on the task that keeps it.
+priv fn game_files(mut installed: Installed, folders: settings.choices.Folders, stop: content.layers.Stop) -> bool needs { campaign.content.Reading } fails { content.Failure } {
+    look_at(installed.follow(folders) && installed.places() is .None && installed.folders().game is .None && installed.edition() == 0)
+    installed.files(stop)?.refusal() is .None
+}
+priv fn a_task(places: Places, folders: settings.choices.Folders) needs { campaign.content.Reading } {
+    let installed = Installed.new(places, "1")
+    look_at((try game_files(mut installed, folders, content.layers.Stop.new())) is .Ok(_))
+    installed.close()
+}
+priv fn keys(folders: settings.choices.Folders) needs { content.Files } {
+    let read = read_keybinds(folders)
+    look_at(game_keys(.None, .Some(read)) == settings.keys.GameKeys.new())
+}

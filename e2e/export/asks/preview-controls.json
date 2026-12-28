@@ -1,0 +1,58 @@
+{
+ "about": "In a narrow export dialog the failure and its details leave both tabs usable. An unmeasured widget has no size until shown. Only that measured size survives leaving the page.",
+ "from": [],
+ "recordings": {"campaign": "fixture8", "small": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"fresh": "missing"},
+  {"folder": "$(run)/missing-game-folder-with-a-name-long-enough-to-wrap-over-the-preview"},
+  {"folder": "$(run)/player"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/missing-game-folder-with-a-name-long-enough-to-wrap-over-the-preview')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"play": [
+    {"opened": "$(campaign)"}, {"app": {"ExportOf": "Map"}}, 1,
+    {"frames": {"count": 3, "dt": 1}}, {"snapshot": "early"}, {"shot": "preparing"},
+    "settle", 5, {"snapshot": "failed"}, {"shot": "failed"},
+    {"press": "Settings"}, 4, {"snapshot": "panel"}, {"shot": "panel"},
+    {"press": "Preview"}, 4, {"snapshot": "back"},
+    {"press": "Details"}, 24, {"snapshot": "detail"}, {"shot": "details"},
+    {"key": "Escape"}, 24],
+   "size": "420x320", "points": true,
+   "so": [
+    "tabs = lambda seen: [box(seen, name, 'RadioButton') for name in ('Preview', 'Settings')]",
+    "all(tabs(seen) == tabs(early) for seen in (failed, panel, back))",
+    "tabs(early)[0][2] <= tabs(early)[1][0]",
+    "failed.exportPreview.state == 'failed' and back.exportPreview.state == 'failed'",
+    "box(failed, 'Details', 'Button')[1] >= max(tab[3] for tab in tabs(failed))",
+    "not on(panel, 'Details', 'Button') and on(back, 'Details', 'Button')",
+    "on(detail, 'Copy Details', 'Button') and not on(back, 'Copy Details', 'Button')",
+    "[item.label for item in detail.accessibility if item.role == 'Dialog'][-1] == 'Preview Unavailable'",
+    "not on(it, 'Copy Details', 'Button') and on(it, 'Details', 'Button')",
+    "it.exportPreview.state == 'failed' and tabs(it) == tabs(early)"]},
+  {"fresh": "widgets"},
+  {"pages": {
+    "beta": ["army-size/table"],
+    "alpha": [
+      {"view": "factories/race", "cell": ["0", 0, "1/2", 8]},
+      {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}]}},
+  {"check": ["export_one = {'app': {'ExportOf': {'Widget': ['alpha', 2]}}}"]},
+  {"play": [
+    {"opened": "$(small)"}, {"app": {"Pages": {"Show": "beta"}}}, 8, "settle",
+    "$(export_one)", 12, "settle", 2, {"snapshot": "away"}, {"shot": "away"},
+    {"app": {"Pages": {"Show": "alpha"}}}, 12, "settle", 2, {"snapshot": "near"},
+    {"app": {"Pages": {"Show": "beta"}}}, 8, "settle", {"snapshot": "kept"},
+    {"app": {"Export": "Dismiss"}}, 4, {"app": {"Pages": {"Show": "alpha"}}}, 8, "settle", {"snapshot": "page"},
+    {"app": {"Pages": "Edit"}}, 3, {"app": {"Pages": {"Remove": 2}}}, 3, {"app": {"Pages": "Done"}}, 4, "settle", {"snapshot": "removed"},
+    "$(export_one)", 12, "settle", 2],
+   "size": "1120x520", "points": true,
+   "so": [
+    "away.app.export.viewport is None and away.exportPreview.state == 'failed' and on(away, 'Preview Unavailable')",
+    "bounds = widget(page, 2).shown",
+    "near.app.export.viewport == [round(bounds[2] - bounds[0]), round(bounds[3] - bounds[1])]",
+    "kept.app.export.viewport == near.app.export.viewport",
+    "kept.exportPreview.state == near.exportPreview.state == 'shown'",
+    "not any(w.placement == 2 for w in removed.dashboard.widgets)",
+    "it.app.export.state == 'idle' and it.app.export.viewport is None and it.exportPreview is None",
+    "any(notice.text == 'The widget to export is not on its page: alpha/2' for notice in it.app.notices)"]}
+ ]
+}

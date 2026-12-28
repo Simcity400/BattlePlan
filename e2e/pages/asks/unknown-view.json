@@ -1,0 +1,14 @@
+{
+ "about": "A widget of a kind that the app does not have says so in plain words and never stands empty",
+ "from": ["acceptance.rs a_widget_whose_family_is_not_built_shows_the_named_body"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", {"view": "army-size/lines", "called": "time-chart/line", "id": 999, "cell": ["0", 99, "1/3", 6]}]}},
+  {"play": [{"opened": "$(campaign)"}],
+   "so": [
+    "unknown = widget(it, 999)",
+    "unknown.body == 'unavailable'",
+    "unknown.reason == 'This widget’s family isn’t built in the native app yet. Its saved settings are retained.'",
+    "len(parts(it, 999, name=unknown.reason)) > 0"]}
+ ]
+}

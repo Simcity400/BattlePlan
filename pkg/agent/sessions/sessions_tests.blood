@@ -1,0 +1,71 @@
+namespace agent.sessions
+
+priv fn record(id: str, run: u64) -> Record {
+    Record { id: id.clone(), pid: 7, pipe: "p", build: "b", schema_version: 3, started: "s", idle_minutes: 15, keep: false, run, size: Size { width: 1, height: 2 }, scale: 1.5, gpu: .Null, started_by: .None, stop_if_idle: false }
+}
+
+priv fn held_again(folder: str) -> bool needs { std.sys.Fs } {
+    let second = hold(folder) catch { std.sys.IoError { .. } => return false }
+    let .Some(second) = move second else { return false }
+    second.release()
+    true
+}
+/// Steps on one folder: `held` says who holds it afterwards.
+priv fn steps(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, agent.Failure } {
+    let said: str = "${standing(folder)? == .Gone(.None)}"
+    if hold(folder)? is .Some(held) {
+        if held_again(folder) { said.push(" twice") }
+        said.push(" ${(try standing(folder)) is .Ok(.Starting)} ${held.prepare() ?? 9}")
+        let _ = try write(folder, record("a", 0))
+        said.push(" ${(try standing(folder)) is .Ok(.Live(current)) && current == record("a", 0)} ${held.prepare() ?? 9} ${(try read(folder)) is .Ok(.None)}")
+        let _ = try write(folder, record("a", 1))
+        held.discard_run(1)?
+    }
+    said.push(" ${standing(folder)? == .Gone(.Some(record("a", 0)))}")
+    if hold(folder)? is .Some(held) { held.remove()? }
+    said
+}
+
+test "a session's folder has one holder, and each run a folder of its own" {
+    provide { std.sys.Host } {
+        let below = std.r#test.TempDir.with_prefix("sessions")?.keep()
+        let said = steps(folder(below, "a"))?
+        let left = list(below)?.len()
+        std.sys.Fs.remove_tree(below)?
+        assert said == "true true 0 true 1 true true" && left == 0
+    }
+}
+
+test "a broken session record or inaccessible lock is not a gone session" {
+    provide { std.sys.Host } {
+        let below = std.r#test.TempDir.with_prefix("unreadable")?.keep()
+        let own = folder(below, "a")
+        std.sys.Fs.make_dir_all(own)?
+        let record = sys.files.join(own, RECORD)
+        std.sys.Fs.write(record, std.bytes.of_str("{"))?
+        let broken = try list(below)
+        std.sys.Fs.remove(record)?
+        let lock = sys.files.join(own, LOCK)
+        std.sys.Fs.create_dir(lock)?
+        let inaccessible = try list(below)
+        std.sys.Fs.remove_tree(below)?
+        assert broken is .Err(why) && why.code == "agent.folder" && why.message.contains(record)
+        assert inaccessible is .Err(why) && why.code == "agent.folder" && why.message.contains(lock)
+    }
+}
+
+test "a run's pipe has a name of its own" {
+    provide { std.sys.Host, agent.channel.System } {
+        let name = pipe_name("C:\\folder", "default")?
+        assert name == agent.channel.endpoint("agent", pipe_parts("C:\\folder", "default", std.os.current_pid()))?
+        assert name != pipe_name("C:\\folder", "other")? && name != pipe_name("C:\\other", "default")?
+        let parts = pipe_parts("a", "b", 0x01020304)
+        assert parts[0] == [97] && parts[1] == [98]
+        assert if std.os.target() is .Windows { parts.len() == 3 && parts[2] == [4, 3, 2, 1] } else { parts.len() == 2 }
+    }
+}
+
+test "names and times" {
+    assert valid_id("a-1") && !valid_id("window") && !valid_id("A") && !valid_id("") && !valid_id("a.b")
+    assert iso(0) == "1970-01-01T00:00:00Z" && iso(951_782_399) == "2000-02-28T23:59:59Z" && iso(951_868_800) == "2000-03-01T00:00:00Z"
+}

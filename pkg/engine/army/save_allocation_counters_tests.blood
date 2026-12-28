@@ -1,0 +1,60 @@
+namespace engine.army
+
+const STATE: u64 = 0x1000_0000
+fn counters() -> Vec<(u64, u32)> {
+    [
+        (SITES.base + SaveAllocationCounters.ID_COUNTER_RVA.at, std.u32.MAX)
+        (SITES.base + SaveAllocationCounters.NEXT_ID_RVA.at, 4012)
+        (SITES.base + SaveAllocationCounters.ORDER_INDEX_RVA.at, 7693)
+        (SITES.base + SaveAllocationCounters.FRONT_INDEX_RVA.at, 8230)
+        (SITES.base + SaveAllocationCounters.THEATRE_INDEX_RVA.at, 112)
+        (SITES.base + SaveAllocationCounters.THEATER_GROUP_INDEX_RVA.at, 924)
+        (SITES.base + SaveAllocationCounters.MILITARY_DEPLOYMENT_LINE_INDEX_RVA.at, 7841)
+        (SITES.base + SaveAllocationCounters.MILITARY_DEPLOYMENT_CONVEYOR_INDEX_RVA.at, 744)
+        (SITES.base + SaveAllocationCounters.EQUIPMENT_VARIANT_INDEX_RVA.at, 6295)
+        (SITES.base + SaveAllocationCounters.COUNTRY_LEADER_INDEX_RVA.at, 1)
+        (STATE + 0x74c, 8263)
+        (STATE + 0x748, 15359)
+        (SITES.base + SaveAllocationCounters.MULTIPLAYER_RANDOM_COUNT_RVA.at, (-1_333_963_091i32).to_u32())
+    ]
+}
+/// The memory of all counters but one.
+fn counters_without(missing: u64) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = []
+    for (address, value) in counters() {
+        if address == missing { continue }
+        let bytes = Vec.zeroed_u8(4)
+        bytes.put_u32_le(0, value)
+        stretches.push(engine.memory.Stretch { address, bytes: move bytes })
+    }
+    engine.memory.Image.new(move stretches)
+}
+fn present(found: AllocationCounters) -> [bool; 13] {
+    [
+        found.debug_current_ref_id.is_some(), found.unit.is_some(), found.order_index.is_some(), found.front_index.is_some()
+        found.theatre_index.is_some(), found.theater_group_index.is_some(), found.military_deployment_line_index.is_some()
+        found.military_deployment_conveyor_index.is_some(), found.equipment_variant_index.is_some(), found.country_leader_index.is_some()
+        found.navy_id.is_some(), found.land_combat_id.is_some(), found.multiplayer_random_count.is_some()
+    ]
+}
+
+test "every counter keeps the width in which the save writes it" {
+    provide { engine.memory.Memory.Recorded(counters_without(0)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert SaveAllocationCounters.read_counters(STATE) == AllocationCounters {
+            debug_current_ref_id: .Some(std.u32.MAX), unit: .Some(4012), order_index: .Some(7693), front_index: .Some(8230)
+            theatre_index: .Some(112), theater_group_index: .Some(924), military_deployment_line_index: .Some(7841)
+            military_deployment_conveyor_index: .Some(744), equipment_variant_index: .Some(6295), country_leader_index: .Some(1)
+            navy_id: .Some(8263), land_combat_id: .Some(15359), multiplayer_random_count: .Some(-1_333_963_091)
+        }
+    }
+}
+
+test "a counter that cannot be read is missing and the others stay" {
+    let all = counters()
+    for missing in 0..all.len() {
+        provide { engine.memory.Memory.Recorded(counters_without(all[missing].0)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let known = present(SaveAllocationCounters.read_counters(STATE))
+            for i in 0..known.len() { assert known[i] == (i != missing) }
+        }
+    }
+}

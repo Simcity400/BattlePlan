@@ -1,0 +1,146 @@
+/// `parity_recorder_cpu FOLDER RECORDING FACTS [GAME USER CACHE]`: writes a campaign's journal into a recording as the recorder does while the game runs,
+/// and says what the first hour, every stretch of 24 hours behind it, each commit and the end cost: milliseconds of processors of the writer's own
+/// thread, counted by its cycles, and of the whole program. With the folders of the game, of a player and of a cache the writers of derived tables get what
+/// they must know of the game's files, as beside a real game. With `rests` in front the writer works as beside a game that is played: some milliseconds at once, with rests between.
+///
+/// `rhythm=HOURS` sets how many hours lie between two commits; with `put-off` compactions wait as behind a backlog, and with `alone` the writer lays them out itself, at the commit behind.
+/// `over=HOURS`: behind so many hours somebody presses Stop, and the end is told from there on, as the recorder comes to it: hurrying, with everything laid out that is still open.
+///
+/// `parity_recorder_cpu looks`: what one look at the running games costs the recorder's own process, by their numbers and with the states of all threads.
+namespace parity_recorder_cpu
+
+struct Failed { why: str }
+priv const USAGE: str = "[rests] [alone] [put-off] [rhythm=HOURS] [over=HOURS] FOLDER RECORDING FACTS [GAME USER CACHE] | looks"
+
+priv fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+priv fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+
+/// Where the counters stand.
+@derive(Copy)
+priv struct Spent { cycles: u64, all: u64, parts: publish.live.Spent, clock: u64 }
+priv fn Spent.now(writer: publish.live.LiveWriter) -> Spent needs { publish.Outside } { Spent { cycles: sys.process.Native.thread_cycles(), all: sys.process.process_ns(), parts: writer.spent(), clock: std.sys.Clock.now() } }
+
+priv fn ms(nanoseconds: u64) -> str { game.text.fixed(nanoseconds.to_f64() / 1e6, 2) }
+priv fn tell(name: str, hours: u64, from_: Spent, to: Spent, speed: f64) needs { std.sys.Stdio } {
+    let own = (to.cycles - from_.cycles).to_f64() / speed
+    let each = if hours == 0 { "" } else { "  ${game.text.fixed(own / 1e6 / hours.to_f64(), 3)} an hour" }
+    let parts = "journal ${ms(to.parts.journal - from_.parts.journal)}, store ${ms(to.parts.store - from_.parts.store)}, derived ${ms(to.parts.derived - from_.parts.derived)}, recording ${ms(to.parts.recording - from_.parts.recording)}"
+    line("$name: ${game.text.fixed(own / 1e6, 2)} ms of the writer's thread$each; ${ms(to.all - from_.all)} of the program; by the clock ${ms(to.clock - from_.clock)}: $parts")
+}
+/// Cycles in a nanosecond, by the fastest of some looks: whoever lost the processor meanwhile was slower.
+priv fn speed() -> f64 needs { publish.Outside } {
+    let best = 0.0
+    for _ in 0..40u32 {
+        let (began, cycles) = (std.perf.now_ns(), sys.process.Native.thread_cycles())
+        while std.perf.now_ns() - began < 1_000_000 {}
+        let found = (sys.process.Native.thread_cycles() - cycles).to_f64() / (std.perf.now_ns() - began).to_f64()
+        if found > best { best = found }
+    }
+    best
+}
+
+/// Milliseconds of this thread for each of twenty looks.
+priv fn look_often(name: str, speed: f64, look: () -> u64) needs { publish.Outside } {
+    let found = look()
+    let before = sys.process.Native.thread_cycles()
+    for _ in 0..20u32 { let _ = look() }
+    line("$name: ${game.text.fixed((sys.process.Native.thread_cycles() - before).to_f64() / speed / 1e6 / 20.0, 3)} ms, $found found")
+}
+priv fn looks() needs { publish.Outside, publish.games.Native } {
+    let speed = speed()
+    look_often("the numbers of the games that run", speed, { => (publish.games.game_numbers() ?? []).len() })
+    look_often("the same with the states of their threads", speed, { => (publish.games.game_processes() ?? []).len() })
+}
+
+priv fn write(args: [str], rhythm: publish.live.Rhythm, over: u64, lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let start = publish.encode.journal_start(args[0], 0) catch { publish.Failed { why } => fail failed(why) }
+    let pack = publish.encode.facts_pack(args[2], start.session.identity, true) catch { publish.Failed { why } => fail failed(why) }
+    let speed = speed()
+    let writer = publish.encode.open(args[1], 0, lent) catch { publish.Failed { why } => fail failed(why) }
+    defer writer.close()
+    let journal = record.journal.Journal.open(args[0], 0, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail failed(why.text()) }
+    let orders = publish.live.Orders.everything()
+    orders.rhythm = rhythm
+    orders.facts = .Held(pack)
+    let heard = publish.live.Heard.nothing()
+    let (since, before, hours) = (Spent.now(writer), Spent.now(writer), 0u64)
+    let stopped: Option<Spent> = .None
+    loop {
+        if over > 0 && heard.written.count >= over && stopped is .None {
+            stopped = .Some(Spent.now(writer))
+            orders.is_over = true
+            orders.rhythm = publish.live.AT_THE_END
+            lent.pace.promote()
+        }
+        let commits = heard.commits.len()
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { _ => true }) catch { why => fail failed(why.text()) }
+        let now = Spent.now(writer)
+        let came = heard.written.count
+        if heard.commits.len() != commits {
+            tell("the record with a commit, at hour $came", 0, before, now, speed)
+            since = now
+            hours = came
+        } else if came == 1 && hours == 0 {
+            tell("the first hour", 0, since, now, speed)
+            since = now
+            hours = 1
+        } else if came - hours == 24 {
+            tell("hours ${hours + 1} to $came", 24, since, now, speed)
+            since = now
+            hours = came
+        }
+        before = now
+        if progress == .Waiting {
+            writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail failed(why.text()) }
+            tell("the end", 0, before, Spent.now(writer), speed)
+            break
+        }
+        if progress == .Finished {
+            if stopped is .Some(asked) { tell("the end, asked for at hour $over", 0, asked, now, speed) }
+            break
+        }
+        if progress != .Paused { fail failed("the journal waits for somebody") }
+    }
+    line(std.json.encode(publish.encode.written_line(writer, args[1], heard.commits.len(), heard.written.count, since.clock) catch { publish.Failed { why } => fail failed(why) }))
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let has_looks = args.len() > 0 && args[0] == "looks"
+    let (has_rests, is_alone, rhythm, over) = (false, false, publish.live.WHILE_PLAYING, 0u64)
+    while args.len() > 0 {
+        if args[0] == "rests" { has_rests = true } else if args[0] == "alone" { is_alone = true } else if args[0] == "put-off" { rhythm.defers = true } else if args[0].starts_with("over=") { over = std.num.parse_u64(args[0][5..]) ?? 0 } else if args[0].starts_with("rhythm=") {
+            rhythm.cadence.hours = (std.num.parse_u32(args[0][7..]) ?? 168).to_i32()
+        } else { break }
+        args = args[1..].to_vec()
+    }
+    if args.len() < 3 && !has_looks {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        if has_looks {
+            provide { publish.games.Native } { looks() }
+            return 0
+        }
+        let (pace, beside) = (record.session.Pace.new(), publish.live.Beside.new())
+        if !has_rests { pace.set_behind(true) }
+        let installed = if args.len() < 6 { content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } } else { content.layers.ResolveOptions { game_dir: args[3].clone(), user_dir: args[4].clone(), cache_dir: args[5].clone() } }
+        let done: Result<(), Failed> = scope {
+            let works = fork { beside.work(pace) }
+            let done = try write(args, rhythm, over, publish.live.Lent { pace, beside: if is_alone { .None } else { .Some(beside) }, installed })
+            beside.end()
+            works.join_ok()
+            done
+        }
+        beside.close()
+        pace.close()
+        if done is .Err(Failed { why }) {
+            line(why)
+            return 1
+        }
+    }
+    0
+}

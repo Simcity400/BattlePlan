@@ -1,0 +1,29 @@
+{
+ "about": "The menu of an icon, of a widget and of the sidebar, its choosers of icon and colour, and what a chosen one looks like. No Rust test opens any of them",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "Icons", "--no-settle"],
+  ["app", "page", "Icons", "--add", "aces/default", "--add", "factories/race", "--timeout", "120"],
+  {"keep": "plain"},
+  {"click": "Aces", "in": "Aces", "role": "image", "also": ["--button", "secondary"]},
+  {"keep": "widget-menu"},
+  ["app", "click", "Change Icon"],
+  {"keep": "choose-icon"},
+  ["app", "type", "anchor"],
+  {"keep": "icon-found"},
+  ["app", "key", "Escape"],
+  {"click": "Aces", "in": "Aces", "role": "image", "also": ["--button", "secondary"]},
+  ["app", "click", "Change Icon Colour"],
+  {"keep": "choose-colour"},
+  ["app", "key", "Escape"],
+  ["app", "settings", "--set", "widget_icons={\"aces\":{\"colour\":\"#ff8800\",\"icon\":{\"Named\":\"anchor\"}}}", "--set", "sidebar_icons={\"map\":{\"colour\":\"#ff0000\",\"icon\":{\"Named\":\"anchor\"}}}"],
+  {"keep": "chosen"},
+  ["app", "click", "Campaign Map", "--role", "button", "--button", "secondary"],
+  {"keep": "sidebar-menu"},
+  ["app", "click", "Reset Icon"],
+  {"keep": "icon-reset"}
+ ]
+}

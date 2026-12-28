@@ -1,0 +1,247 @@
+/// Verifies every cache in `Trial` and `Battle` against an uncached calculation from scratch, plus reused-`Room` vs fresh-`Room`.
+namespace simulator.battle
+
+@overflow(wrap)
+priv fn chooses_uncached(trial: Trial, battle: Battle, side: u64, lanes: u32, gunner: u64, mut dice: Dice) -> u64 {
+    let options: Vec<(u64, i64)> = []
+    let (favourite, best, total): (u64, i64, i64) = (0, 0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        let member = battle.members[who]
+        let role = trial.ships[who].role
+        if !member.phase.fighting() || (role == .Submarine && member.revealed == 0) { continue }
+        let bit: u32 = match role {
+            .Screen => 1
+            .Capital => 2
+            .Carrier | .Support => 4
+            .Convoy => 8
+            .Submarine => if member.phase is .Escaping { 32 } else { 16 }
+        }
+        let own = weight(role, member.phase, wholeness(member), gunner)
+        if lanes & bit == 0 || own <= 0 { continue }
+        if best < own {
+            favourite = options.len()
+            best = own
+        }
+        options.push((who - trial.first[side], own))
+        total += own
+    }
+    if options.is_empty() { return NOBODY }
+    let rolled = dice.roll()
+    let drawn = share_of(total, rolled)
+    let reached = best
+    if reached < drawn {
+        for at in 0..options.len() {
+            if at == favourite { continue }
+            reached += options[at].1
+            if drawn <= reached { return options[at].0 }
+        }
+    }
+    options[favourite].0
+}
+
+@overflow(wrap)
+priv fn sighting_uncached(trial: Trial, battle: Battle, side: u64) -> Seen {
+    let seen = Seen.default()
+    let own_scene = scene(trial, battle, side)
+    let hunted = trial.sides[1 - side].has_submarines
+    for who in trial.first[side]..trial.first[side + 1] {
+        let phase = battle.members[who].phase
+        if !phase.fighting() { continue }
+        let role = trial.ships[who].role
+        if hunted && role != .Convoy && depth_charges(trial, battle, who, own_scene) > 0 { seen.hunters += 1 }
+        if role == .Submarine && battle.members[who].revealed == 0 { continue }
+        if !(phase is .Escaping) { seen.engaged += 1 }
+        match role {
+            .Capital => { seen.capitals += 1 }
+            .Screen => { seen.screens += 1 }
+            .Carrier | .Support | .Convoy => { seen.rear += 1 }
+            .Submarine => {}
+        }
+    }
+    seen
+}
+
+@overflow(wrap)
+priv fn shooter_mult_uncached(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let member: view Member = battle.members[who]
+    let order = scaled(SCALE - ratio(member.organisation, member.maximum_organisation), rules.low_organisation_hit_penalty) + SCALE
+    let crew: i64 = 0
+    if ship.role != .Convoy && ship.full.crew > 0 {
+        let aboard = within(ratio(member.crew.to_i64() * SCALE, ship.full.crew.to_i64() * SCALE), 0, SCALE)
+        crew = scaled(SCALE - aboard, rules.low_manpower_hit_penalty)
+    }
+    high(order + crew, 0)
+}
+
+@overflow(wrap)
+priv fn check_marks(trial: Trial, battle: Battle, mut tries: Dice) -> Option<str> {
+    for side in 0u64..2 {
+        let marks: view Marks = battle.sides[side].marks
+        for gunner in 0u64..4 {
+            for lane in 0u8..6 {
+                let (total, best, first): (i64, i64, u64) = (0, 0, NOBODY)
+                for at in 0..marks.stride {
+                    if marks.lanes[at] != lane { continue }
+                    let w = marks.weights[gunner * marks.stride + at]
+                    total += w
+                    if w > best {
+                        best = w
+                        first = at
+                    }
+                }
+                let cell = lane.to_u64() * 4 + gunner
+                if marks.totals[cell] != total { return .Some("marks.totals side=$side lane=$lane gunner=$gunner") }
+                if marks.heaviest[cell] != best { return .Some("marks.heaviest side=$side lane=$lane gunner=$gunner") }
+                if marks.favourites[cell] != first { return .Some("marks.favourites side=$side lane=$lane gunner=$gunner") }
+                for block in 0..marks.blocks {
+                    if marks.tops[cell * marks.blocks + block] != marks.top_of(block, lane, gunner).0 {
+                        return .Some("marks.tops side=$side lane=$lane gunner=$gunner block=$block")
+                    }
+                }
+            }
+        }
+        for lanes in [1u32, 3, 15, 63, tries.roll().to_u32() & 63] {
+            for gunner in 0u64..4 {
+                let (quick, slow) = (tries, tries)
+                let found = battle.sides[side].marks.choose(lanes, gunner, mut quick)
+                let expected = chooses_uncached(trial, battle, side, lanes, gunner, mut slow)
+                if found != expected || quick != slow {
+                    return .Some("marks.choose side=$side lanes=$lanes gunner=$gunner found=$found expected=$expected")
+                }
+            }
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn check_state(trial: Trial, battle: Battle, after_survey: bool) -> Option<str> {
+    let rules = trial.rules
+    let most_xp = rules.learning.most
+    let n_levels = trial.level_thresholds.len().to_i64()
+    for side in 0u64..2 {
+        let foe = 1 - side
+        let counts = Counts.default()
+        let s = scene(trial, battle, side)
+        let cmd_admiral = heeded(trial, battle, side, battle.sides[side].commander)
+        let arms_fresh = battle.sides[side].arms_ready && battle.sides[side].arms_darkness == s.darkness && battle.sides[side].arms_pride == s.pride_attack && battle.sides[side].arms_admiral == cmd_admiral && battle.sides[side].arms_cover == battle.sides[side].cover
+        let tgt_fresh = battle.sides[side].target_ready && battle.sides[side].target_pride == s.pride_defence && battle.sides[side].target_cover == battle.sides[side].cover
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            let member = battle.members[who]
+            counts.count(ship, member.phase, member.revealed, 1)
+            if after_survey {
+                if battle.now[who] != under(trial, battle, who, cmd_admiral, true) { return .Some("bonuses.now ship=$who") }
+                let apart = ship.role != .Convoy && ship.admiral != battle.sides[side].commander
+                if member.apart != apart { return .Some("member.apart ship=$who") }
+                if apart && battle.own[who] != under(trial, battle, who, heeded(trial, battle, side, ship.admiral), true) { return .Some("bonuses.own ship=$who") }
+                let want_worth = if apart { worth_of(trial, ship, battle.stats[who], battle.now[who], battle.own[who]) } else { worth_of(trial, ship, battle.stats[who], battle.now[who], battle.now[who]) }
+                if battle.worths[who].profile != want_worth.profile || battle.worths[who].organisation != want_worth.organisation || battle.worths[who].least_org != want_worth.least_org || battle.worths[who].hit_base != want_worth.hit_base || battle.worths[who].torpedo_cooldown != want_worth.torpedo_cooldown || battle.worths[who].anti_air != want_worth.anti_air || battle.worths[who].rested != want_worth.rested || battle.worths[who].attrition != want_worth.attrition {
+                    return .Some("worth ship=$who")
+                }
+                if ship.role != .Convoy && !(member.phase is .Away | .Sunk) && member.organisation > member.maximum_organisation {
+                    return .Some("org.cap ship=$who org=${member.organisation} max=${member.maximum_organisation}")
+                }
+            }
+            if member.xp_gain_15 != fifteen(battle.base[who].of(.ExperienceGain)) { return .Some("xp_gain_15 ship=$who") }
+            if member.xp_factor_15 != fifteen(battle.base[who].of(.ExperienceGainFactor) + SCALE) { return .Some("xp_factor_15 ship=$who") }
+            if trial.fast_levels && member.experience >= 0 && member.experience <= most_xp {
+                let lv = rules.crew_level(ratio(member.experience, most_xp))
+                let ok_lo = lv == 0 || member.experience >= trial.level_thresholds[(lv - 1).to_u64()]
+                let ok_hi = lv == n_levels || member.experience < trial.level_thresholds[lv.to_u64()]
+                if !ok_lo || !ok_hi { return .Some("fast_levels ship=$who exp=${member.experience} lv=$lv") }
+            }
+            if below_floor(member, ship.floor) != (strength_ratio(member) < ship.floor) { return .Some("below_floor ship=$who") }
+            if shooter_hit_mult(trial, battle, who) != shooter_mult_uncached(trial, battle, who) { return .Some("shooter_hit_mult ship=$who") }
+            // Nobody asks for the guns or the armour of a ship that has left the battle.
+            if member.phase.fighting() && arms_fresh && battle.arms[who].gen == battle.sides[side].arms_gen {
+                let own_scene = led(trial, battle, who, s)
+                let want = [
+                    attack(ship, battle.stats[who].heavy_attack, rules.no_fuel_attack, battle.now[who], own_scene),
+                    attack(ship, battle.stats[who].torpedo_attack, rules.no_fuel_torpedo, battle.now[who], own_scene),
+                    attack(ship, battle.stats[who].light_attack, rules.no_fuel_attack, battle.now[who], own_scene),
+                    if ship.role == .Convoy { 0 } else { depth_charges(trial, battle, who, own_scene) },
+                ]
+                let arms = battle.arms[who]
+                if arms.attacks != want { return .Some("arms.attacks ship=$who") }
+                let base_hit = valued(trial, battle, who, .HitChance) + SCALE
+                let want_hit = [
+                    base_hit + battle.stats[who].heavy_hit_chance + valued(trial, battle, who, .HeavyHitChance),
+                    base_hit + battle.stats[who].torpedo_hit_chance + valued(trial, battle, who, .TorpedoHitChance),
+                    base_hit + battle.stats[who].light_hit_chance + valued(trial, battle, who, .LightHitChance),
+                ]
+                if arms.hit_bonus != want_hit { return .Some("arms.hit_bonus ship=$who") }
+                if arms.damage_bonus != valued(trial, battle, who, .Damage) { return .Some("arms.damage_bonus ship=$who") }
+                if arms.crit_bonus != valued(trial, battle, who, .CriticalChance) { return .Some("arms.crit_bonus ship=$who") }
+                let want_tp = if ship.role == .Convoy { 0 } else { valued(trial, battle, who, .TorpedoPenetration) }
+                if arms.torp_penetration != want_tp { return .Some("arms.torp_penetration ship=$who") }
+                if arms.torpedo_cooldown != battle.worths[who].torpedo_cooldown { return .Some("arms.torpedo_cooldown ship=$who") }
+                let want_mask: u8 = (if want[HEAVY] >= 1 { 1u8 } else { 0 }) | (if want[TORPEDOES] >= 1 { 2u8 } else { 0 }) | (if want[LIGHT] >= 1 || want[3] >= 1 { 4u8 } else { 0 })
+                if arms.weapons_mask != want_mask { return .Some("arms.weapons_mask ship=$who") }
+                if arms.guaranteed_mask != 0 && battle.sides[foe].target_ready {
+                    let lost_pos = rules.positioning_damage_penalty - scaled(rules.positioning_damage_penalty, battle.sides[side].position.value)
+                    for target in trial.first[foe]..trial.first[foe + 1] {
+                        if battle.targets[target].gen != battle.sides[foe].target_gen { continue }
+                        let tgt = battle.targets[target]
+                        let is_sub = (tgt.flags & 1u8) != 0
+                        for weapon in 0u64..3 {
+                            let gbit: u8 = if is_sub { 8u8 } else { 1u8 << weapon.to_u8() }
+                            if (arms.guaranteed_mask & gbit) == 0 { continue }
+                            if is_sub && !(weapon == LIGHT && arms.attacks[3] > 0) { continue }
+                            if aim_shot(trial, battle, who, target, weapon, arms, tgt, lost_pos, SCALE) is .None {
+                                return .Some("arms.guaranteed_mask ship=$who target=$target weapon=$weapon")
+                            }
+                        }
+                    }
+                }
+            }
+            if member.phase.fighting() && tgt_fresh && battle.targets[who].gen == battle.sides[side].target_gen {
+                let tgt = battle.targets[who]
+                if tgt.armour != armour(trial, battle, who, s) { return .Some("target.armour ship=$who") }
+                if tgt.hit_base != battle.worths[who].hit_base { return .Some("target.hit_base ship=$who") }
+                if tgt.defence != valued(trial, battle, who, .Defence) { return .Some("target.defence ship=$who") }
+                if tgt.crit_received != valued(trial, battle, who, .CriticalReceived) { return .Some("target.crit_received ship=$who") }
+            }
+        }
+        let own = battle.sides[side].counts
+        if own.there != counts.there || own.fighting != counts.fighting || own.fighting_submarines != counts.fighting_submarines || own.engaged_seen != counts.engaged_seen || own.escorts != counts.escorts || own.carriers_seen != counts.carriers_seen || own.capitals_seen != counts.capitals_seen || own.submarines != counts.submarines || own.prides != counts.prides || own.capitals_only_seen != counts.capitals_only_seen || own.screens_seen != counts.screens_seen || own.rear_seen != counts.rear_seen {
+            return .Some("counts side=$side")
+        }
+        let got_seen = sighting(trial, battle, side)
+        let want_seen = sighting_uncached(trial, battle, side)
+        if got_seen.capitals != want_seen.capitals || got_seen.screens != want_seen.screens || got_seen.rear != want_seen.rear || got_seen.hunters != want_seen.hunters || got_seen.engaged != want_seen.engaged {
+            return .Some("sighting side=$side")
+        }
+        if battle.sides[side].shields != shielding(trial, battle.sides[side].cover) { return .Some("shields side=$side") }
+    }
+    .None
+}
+
+/// Runs one battle comparing every cache against an uncached calculation on every hour and comparing a reused `room` against a fresh `Room.new()`.
+/// Returns `.None` when every cache matches, or `.Some(reason)` naming the first mismatch.
+pub fn Trial.verify_caches(trial: Trial, mut room: Room, seed: u32) -> Option<str> fails { Unfought } {
+    let fresh = Room.new()
+    let expected = trial.fight(mut fresh, seed)?.to_owned()
+    let reused = trial.fight(mut room, seed)?.to_owned()
+    if reused != expected { return .Some("room.reuse seed=$seed") }
+    if !trial.brings_together(mut room, seed, false) { return .None }
+    let tries = Dice.new(seed.wrapping_add(1_000))
+    let more = true
+    while more {
+        dawns(trial, mut room.battle)
+        if check_state(trial, room.battle, true) is .Some(why) { return .Some("hour=${room.battle.hours} dawns $why") }
+        if check_marks(trial, room.battle, mut tries) is .Some(why) { return .Some("hour=${room.battle.hours} dawns $why") }
+        let attacker = room.battle.attacker
+        round(trial, mut room.battle, attacker)?
+        if check_state(trial, room.battle, false) is .Some(why) { return .Some("hour=${room.battle.hours} round0 $why") }
+        if check_marks(trial, room.battle, mut tries) is .Some(why) { return .Some("hour=${room.battle.hours} round0 $why") }
+        round(trial, mut room.battle, 1 - attacker)?
+        if check_state(trial, room.battle, false) is .Some(why) { return .Some("hour=${room.battle.hours} round1 $why") }
+        if check_marks(trial, room.battle, mut tries) is .Some(why) { return .Some("hour=${room.battle.hours} round1 $why") }
+        learns(trial, mut room.battle)
+        more = ends(trial, mut room.battle)
+    }
+    .None
+}

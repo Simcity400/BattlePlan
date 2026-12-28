@@ -1,0 +1,331 @@
+/// Which of the held eras lie open. A campaign has hundreds of columns of which a drag needs the hours around the hand at a time, so all eras but the small ones lie
+/// packed (`record.held.Era.pack`), and only those near the hand are open:
+///
+/// ```blood
+/// if history.wants_open(hand) {                                   // every picture may ask: a few comparisons
+///     let news = history.open_near(hand)                          // beside the pictures
+///     let gone = history.take_open(move news, shown)              // between two of them; then drop `gone` on a task that nobody waits for
+/// }
+/// ```
+///
+/// Nobody has to: an hour out of an era that is packed is exact too. The view that shows it opens the era for itself, which costs that picture the time.
+namespace map.hour
+
+/// Where somebody holds the time line, and how he moves it.
+@derive(Copy, Eq)
+pub struct Hand {
+    pub asked: record.file.RunHour
+    /// Above zero when it goes to later hours, and below it when it goes back.
+    pub direction: i32
+    /// How many hours it goes with every picture. 0 for one that rests, and for a single jump.
+    pub stride: u32
+    /// The hour that the picture shows meanwhile.
+    pub shown: Option<record.file.RunHour>
+    /// Whether something else is still being read, during which nothing can be opened.
+    pub is_shared: bool = false
+}
+pub fn Hand.resting(asked: record.file.RunHour, direction: i32) -> Hand { Hand { asked, direction, stride: 0, shown: .None } }
+
+/// Hours of a run.
+@derive(Copy, Eq)
+struct Around { run: u32, first: i32, last: i32 }
+
+/// For how many pictures the eras lie open on either side of the hand, which can turn at any time: it takes a second to come to the end of them, and half of one until the next ones are asked for. So what lies
+/// open goes by how fast the hand is, and not by how long the campaign is.
+priv const PICTURES_NEAR: i64 = 60
+/// The same as long as battles are followed: a stretch of them is not broken off, and one takes up to a second and a half (`MarksFold.follow`).
+priv const PICTURES_NEAR_SHARED: i64 = 240
+/// So many hours lie open at least before the hand and behind it, also while it rests: opening them takes some 30 ms of one thread.
+priv const LEAST_BEFORE: i64 = 1_440
+priv const LEAST_BEHIND: i64 = 240
+
+/// How many hours lie open before the hand, and how many behind it.
+priv fn Hand.hours(hand: Hand) -> (i64, i64) {
+    let near = hand.stride.to_i64() * (if hand.is_shared { PICTURES_NEAR_SHARED } else { PICTURES_NEAR })
+    (std.num.max(near, LEAST_BEFORE), std.num.max(near, LEAST_BEHIND))
+}
+
+fn Around.of(hand: Hand) -> Around {
+    let (before, behind) = hand.hours()
+    let (back, on) = if hand.direction < 0 { (before, behind) } else { (behind, before) }
+    let (low, high) = (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    Around { run: hand.asked.run, first: std.num.max(low, hand.asked.hour.to_i64() - back).to_i32(), last: std.num.min(high, hand.asked.hour.to_i64() + on).to_i32() }
+}
+
+priv fn Around.has(around: Around, run: u32, era: record.held.Era) -> bool { around.run == run && era.first <= around.last && around.first <= era.last }
+priv fn Around.holds(around: Around, at: record.file.RunHour) -> bool { around.run == at.run && around.first <= at.hour && at.hour <= around.last }
+priv fn Around.length(around: Around) -> i64 { around.last.to_i64() - around.first.to_i64() }
+
+/// Whether the eras of an hour that the hand comes to soon are not known to be open, or many lie open that it no longer comes to.
+pub fn History.wants_open(history: History, hand: Hand) -> bool {
+    let .Some(open) = history.around else { return !history.chapters.is_empty() }
+    let .Some(run) = history.run_place(hand.asked.run) else { return false }
+    if !open.holds(hand.asked) || history.is_littered { return true }
+    if history.kept is .Some(hour) && hand.shown != .Some(hour) { return true }
+    let (before, behind) = hand.hours()
+    // A hand that has come to rest needs less than one that was fast.
+    if history.reach is .Some(reach) && reach.length() > 2 * (before + behind) { return true }
+    let (back, on) = if hand.direction < 0 { (before, behind) } else { (behind, before) }
+    let hour = hand.asked.hour.to_i64()
+    open.first > history.runs[run].first && hour - back / 2 < open.first.to_i64() || open.last < history.runs[run].through && open.last.to_i64() < hour + on / 2
+}
+
+/// Whether an hour is known to lie open: showing it costs what a step of a drag does.
+pub fn History.lies_open(history: History, at: record.file.RunHour) -> bool { history.around is .Some(open) && open.holds(at) }
+
+/// Eras that were opened, and those that are to be closed, for `History.take_open`.
+pub struct OpenNews {
+    made_for: u64
+    lanes: u64
+    protected: Option<record.file.RunHour> = .None
+    reach: Around
+    /// The part of it that lies open with these.
+    around: Around
+    opened: Vec<OpenedEra>
+    closing: Vec<ClosingEra>
+    /// Whether more are left to be closed.
+    is_littered: bool
+    /// Whether opening or packing stopped early for want of memory.
+    pub is_put_off: bool = false
+}
+
+@derive(Copy)
+priv struct EraPlace { chapter: u64, lane: u64, era: u64 }
+priv struct OpenedEra { place: EraPlace, open: record.held.Era }
+/// `packed` when it never was: it was new when the hand was near.
+priv struct ClosingEra { place: EraPlace, packed: Option<record.held.Packed> }
+
+/// How many eras are opened at a time, those nearest to the hand first (`History.eras_at_once`): `take_open` puts them in place between two pictures, in under a millisecond.
+/// What an hour itself needs is opened as a whole.
+const ERAS_AT_ONCE: u64 = 1_000
+/// How many eras are checked against memory at a time inside one step.
+priv const ERAS_A_WAVE: u64 = 64
+
+/// How many bytes `open_near_if` will need to unpack near the hand and pack what it leaves behind.
+pub fn History.open_near_bytes(history: History, hand: Hand, limit: u64 = 0) -> u64 {
+    let reach = Around.of(hand)
+    let (closed, left): (Vec<(u64, EraPlace)>, Vec<EraPlace>) = ([], [])
+    for chapter in 0..history.chapters.len() {
+        let held: view Chapter = history.chapters[chapter]
+        let run = history.runs[held.run].run
+        for lane in 0..held.lanes.len() {
+            for era in 0..held.lanes[lane].len() {
+                let own: view record.held.Era = held.lanes[lane][era]
+                let place = EraPlace { chapter, lane, era }
+                if reach.has(run, own) {
+                    if !own.is_open() { closed.push((hand.waits_for(own), place)) }
+                } else if own.is_open() && (own.is_packed() || own.is_unpacked(history.packs_from)) {
+                    if !(hand.shown is .Some(at) && run == at.run && own.first <= at.hour && at.hour <= own.last) { left.push(place) }
+                }
+            }
+        }
+    }
+    closed.sort_by { a, b => a.0.cmp(b.0) }
+    let most = if limit > 0 { std.num.min(history.eras_at_once, limit) } else { history.eras_at_once }
+    let count: u64 = 0
+    while count < closed.len() && (count < most || (limit == 0 && closed[count].0 == 0)) { count += 1 }
+    let closes = std.num.max(most / 2, 1)
+    let close_count = std.num.min(left.len(), closes)
+    let bytes: u64 = 0
+    for at in 0..count { bytes += history.era_at(closed[at].1).open_bytes() }
+    for at in 0..close_count { bytes += history.era_at(left[at]).pack_bytes() }
+    bytes
+}
+
+/// Opens what lies packed near the hand, or the next part of it, and packs what it has left. All threads help.
+pub fn History.open_near(history: History, hand: Hand) -> OpenNews needs { record.file.Reading, std.tasks.Tasks } { history.open_near_if(hand, { _ => true }, 0) }
+
+priv fn sort_closed(mut closed: Vec<(u64, EraPlace)>) { closed.sort_by { a, b => a.0.cmp(b.0) } }
+priv fn History.pack_wave(history: History, slice: [EraPlace]) -> Vec<ClosingEra> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<ClosingEra> = []
+    let packed = std.tasks.par_map_dynamic(jobs_of(slice.len()), 1) { job => history.pack_all(slice[job * ERAS_A_JOB..std.num.min(slice.len(), (job + 1) * ERAS_A_JOB)]) }
+    for own in move packed { out.append_move(own) }
+    out
+}
+priv fn History.open_wave(history: History, slice: [(u64, EraPlace)]) -> Vec<OpenedEra> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<OpenedEra> = []
+    let made = std.tasks.par_map_dynamic(jobs_of(slice.len()), 1) { job => history.open_all(slice[job * ERAS_A_JOB..std.num.min(slice.len(), (job + 1) * ERAS_A_JOB)]) }
+    for own in move made { out.append_move(own) }
+    out
+}
+
+/// The same, checking `fits` before each wave of packing or opening. Already-packed eras are always closed first so their memory can be freed.
+pub fn History.open_near_if(history: History, hand: Hand, fits: |u64| -> bool, limit: u64 = 0) -> OpenNews needs { record.file.Reading, std.tasks.Tasks } {
+    let reach = Around.of(hand)
+    let news = OpenNews { made_for: history.stamp, lanes: history.lanes.len(), reach, around: reach, opened: [], closing: [], is_littered: false }
+    let (closed, left): (Vec<(u64, EraPlace)>, Vec<EraPlace>) = ([], [])
+    for chapter in 0..history.chapters.len() {
+        let held: view Chapter = history.chapters[chapter]
+        let run = history.runs[held.run].run
+        for lane in 0..held.lanes.len() {
+            for era in 0..held.lanes[lane].len() {
+                let own: view record.held.Era = held.lanes[lane][era]
+                let place = EraPlace { chapter, lane, era }
+                if reach.has(run, own) {
+                    if !own.is_open() { closed.push((hand.waits_for(own), place)) }
+                } else if own.is_open() && (own.is_packed() || own.is_unpacked(history.packs_from)) {
+                    // The displayed hour cannot be closed. It must not use up the closing batch.
+                    if hand.shown is .Some(at) && run == at.run && own.first <= at.hour && at.hour <= own.last {
+                        news.protected = hand.shown
+                    } else { left.push(place) }
+                }
+            }
+        }
+    }
+    sort_closed(mut closed)
+    let most = if limit > 0 { std.num.min(history.eras_at_once, limit) } else { history.eras_at_once }
+    let count: u64 = 0
+    while count < closed.len() && (count < most || (limit == 0 && closed[count].0 == 0)) { count += 1 }
+    let closes = std.num.max(most / 2, 1)
+    news.is_littered = left.len() > closes
+    left.truncate(closes)
+    let to_pack: Vec<EraPlace> = []
+    for place in left {
+        if history.era_at(place).is_packed() { news.closing.push(ClosingEra { place, packed: .None }) } else { to_pack.push(place) }
+    }
+    let pack_at: u64 = 0
+    while pack_at < to_pack.len() {
+        let end = std.num.min(pack_at + ERAS_A_WAVE, to_pack.len())
+        let wave_bytes: u64 = 0
+        for i in pack_at..end { wave_bytes += history.era_at(to_pack[i]).pack_bytes() }
+        if wave_bytes > 0 && !fits(wave_bytes) {
+            news.is_put_off = true
+            news.is_littered = true
+            break
+        }
+        news.closing.append_move(history.pack_wave(to_pack.view_of()[pack_at..end]))
+        pack_at = end
+    }
+    let opened_until: u64 = 0
+    if !news.is_put_off {
+        while opened_until < count {
+            let end = std.num.min(opened_until + ERAS_A_WAVE, count)
+            let wave_bytes: u64 = 0
+            for i in opened_until..end { wave_bytes += history.era_at(closed[i].1).open_bytes() }
+            if wave_bytes > 0 && !fits(wave_bytes) {
+                news.is_put_off = true
+                break
+            }
+            news.opened.append_move(history.open_wave(closed.view_of()[opened_until..end]))
+            opened_until = end
+        }
+    }
+    // What is not opened yet ends the hours that are known to lie open.
+    for at in opened_until..closed.len() {
+        let own: view record.held.Era = history.era_at(closed[at].1)
+        if own.first > hand.asked.hour { news.around.last = std.num.min(news.around.last, own.first - 1) } else { news.around.first = std.num.max(news.around.first, own.last + 1) }
+    }
+    news
+}
+
+/// How many hours the hand has to go until it comes to the era. 0 for one that has the asked hour. The way back counts as `FillPlan.waits` has it.
+priv fn Hand.waits_for(hand: Hand, era: record.held.Era) -> u64 {
+    let hour = hand.asked.hour.to_i64()
+    let (ahead, back) = (std.num.max(era.first.to_i64() - hour, 0).to_u64(), std.num.max(hour - era.last.to_i64(), 0).to_u64())
+    if hand.direction >= 0 { ahead + BEHIND * back } else { BEHIND * ahead + back }
+}
+priv fn History.era_at(history: History, place: EraPlace) -> view record.held.Era from { history } {
+    let lanes = history.chapters[place.chapter].lanes.view_of()
+    let eras = lanes[place.lane].view_of()
+    eras[place.era]
+}
+
+/// How many eras are worth handing to another thread.
+priv const ERAS_A_JOB: u64 = 16
+priv fn jobs_of(eras: u64) -> Vec<u64> { Vec.from_fn((eras + ERAS_A_JOB - 1) / ERAS_A_JOB) { job => job } }
+
+/// One that cannot be opened stays as it is: whoever shows an hour of it learns that from the file.
+priv fn History.open_all(history: History, closed: [(u64, EraPlace)]) -> Vec<OpenedEra> needs { record.file.Reading } {
+    let out: Vec<OpenedEra> = []
+    let unfolder = record.held.Unfolder.open()
+    for (_, place) in closed {
+        let open = try history.era_at(place).opened(mut unfolder)
+        if move open is .Ok(era) { out.push(OpenedEra { place, open: era }) }
+    }
+    unfolder.close()
+    out
+}
+
+/// One that cannot be packed stays open.
+priv fn History.pack_all(history: History, left: [EraPlace]) -> Vec<ClosingEra> needs { record.file.Reading } {
+    let out: Vec<ClosingEra> = []
+    let folder = record.held.Folder.open(history.packs_from, history.stretches_of) catch { _ => return out }
+    for place in left {
+        let own: view record.held.Era = history.era_at(place)
+        if own.is_packed() {
+            out.push(ClosingEra { place, packed: .None })
+            continue
+        }
+        let packed = try own.packing(mut folder)
+        if move packed is .Ok(made) { out.push(ClosingEra { place, packed: .Some(made) }) }
+    }
+    folder.close()
+    out
+}
+
+/// Has these eras open from now on and closes those that the hand has left, but for the ones of the hour that the picture shows: these are closed when it shows another one. No file is
+/// read and no cell is copied, so it fits between two pictures. Returns what is no longer needed, which takes a while to drop. When the history is another one by now nothing changes. A
+/// view that shows an hour of an era that was closed has to show it again (`HourColumns.has_all` says so); until then it refuses the table.
+pub fn History.take_open(mut history: History, move news: OpenNews, shown: Option<record.file.RunHour>) -> Vec<record.held.Era> {
+    let gone: Vec<record.held.Era> = []
+    let OpenNews { made_for, lanes, protected, reach, around, opened, closing, is_littered } = move news
+    if made_for != history.stamp || lanes != history.lanes.len() { return gone }
+    for own in move opened {
+        let OpenedEra { place, open } = move own
+        if history.chapters[place.chapter].lanes[place.lane][place.era].is_open() { continue }
+        history.chapters[place.chapter].lanes[place.lane][place.era].take_open(mut open)
+    }
+    let (closes, kept) = (false, protected is .Some(_) && protected == shown)
+    for own in move closing {
+        let ClosingEra { place, packed } = move own
+        if move packed is .Some(made) { history.chapters[place.chapter].lanes[place.lane][place.era].take_packed(made) }
+        if shown is .Some(at) && history.runs[history.chapters[place.chapter].run].run == at.run {
+            let era: view record.held.Era = history.era_at(place)
+            if era.first <= at.hour && at.hour <= era.last {
+                kept = true
+                continue
+            }
+        }
+        // One that could not be packed stays open.
+        gone.push(history.chapters[place.chapter].lanes[place.lane][place.era].closed())
+        closes = true
+    }
+    history.reach = .Some(reach)
+    history.around = .Some(around)
+    history.is_littered = is_littered || protected is .Some(_) && protected != shown
+    history.kept = if kept { shown } else { .None }
+    if closes { history.closings += 1 }
+    gone
+}
+
+/// Packs eras that are new, but for those near the hand.
+fn History.pack_lanes(history: History, mut lanes: Vec<Vec<record.held.Era>>, run: u32) needs { record.file.Reading, std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut lanes, LANES_A_JOB) { _, mut part =>
+        // Without a packer they all stay open.
+        let folder = record.held.Folder.open(history.packs_from, history.stretches_of) catch { _ => return }
+        for eras in mut part { for era in mut eras { pack_one(mut era, run, history.reach, mut folder) } }
+        folder.close()
+    }
+}
+priv const LANES_A_JOB: u64 = 8
+
+/// Packs an era and closes it, unless the hand is near: then it lies open, and is packed when the hand has left it (`History.open_near`).
+fn pack_one(mut era: record.held.Era, run: u32, reach: Option<Around>, mut folder: record.held.Folder) needs { record.file.Reading } {
+    if reach is .Some(open) && open.has(run, era) { return }
+    let packed = try era.pack(mut folder)
+    if packed is .Ok(_) { let _ = era.closed() }
+}
+
+/// Opens eras for one view, with what one thread keeps for that.
+linear struct Opener { priv all: Vec<record.held.Unfolder> }
+fn Opener.new() -> Opener { Opener { all: [] } }
+fn Opener.close(move opener: Opener) needs { record.file.Reading } {
+    let Opener { all } = move opener
+    for own in move all { own.close() }
+}
+/// The stretch of an era that has the hour. `known` is what the view has open of it already.
+fn Opener.opened_at(mut opener: Opener, era: record.held.Era, hour: i32, mut known: Vec<record.held.Era>) -> Option<record.held.Era> needs { record.file.Reading } {
+    if opener.all.is_empty() { opener.all.push(record.held.Unfolder.open()) }
+    let open = try era.opened_at(hour, mut known, mut opener.all[0])
+    if move open is .Ok(own) { .Some(own) } else { .None }
+}

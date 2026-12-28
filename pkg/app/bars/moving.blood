@@ -1,0 +1,152 @@
+/// What of the bars is on its way: a sidebar that comes or goes, play turning into pause, a playhead that glides to the hour that was asked.
+namespace app.bars
+
+/// Where everything is to go.
+struct Goals {
+    side: f32
+    over: f32
+    page: Option<u64>
+    is_playing: bool
+    position: Option<f64>
+    /// The playhead stays with the hour: it plays or is pulled.
+    is_followed: bool
+    is_editing: bool
+    level: f32
+    is_map_speed: bool
+    actions: PageActions
+    expanded: Option<settings.pages.PlacementId>
+}
+struct Motion {
+    side: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    over: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    play: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    edit: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    level: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    /// The widget that has the whole page: how large it is, and how clearly the others are seen.
+    grow: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    others: ui.motion.Tween = ui.motion.Tween.at(1.0f32)
+    expanded: Option<settings.pages.PlacementId> = .None
+    /// The plate of the current page, by its place in the list.
+    tint: Option<ui.motion.Tween> = .None
+    /// The speed before, while it fades.
+    was_speed: str = ""
+    speed: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    shown_speed: str = ""
+    /// The buttons the page had before, while they fade.
+    was_actions: Option<PageActions> = .None
+    actions: PageActions = .None
+    is_map_speed: Option<bool> = .None
+    /// The playhead goes from one place to another.
+    seek: Option<(f64, f64)> = .None
+    glide: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    position: Option<f64> = .None
+    has_begun: bool = false
+}
+/// Goes on by one frame and turns to where everything is to go now. The first time, and with less motion, all of it is there at once.
+fn Motion.turn(mut m: Motion, goals: Goals, look: Look, dt: f32) needs { sys.maths.C64 } {
+    m.step(dt)
+    let own = look.tokens.motion
+    let snap = look.is_reduced || !m.has_begun
+    m.has_begun = true
+    m.side.aim(goals.side, own.sidebar, snap)
+    m.over.aim(goals.over, own.sidebar, snap)
+    let is_turned = false
+    if goals.page is .Some(page) {
+        let to = page.to_f32()
+        if m.tint is .Some(tint) {
+            is_turned = (tint.goal() - to).abs() > std.f32.EPSILON
+            let next = tint
+            next.aim(to, own.page, snap)
+            m.tint = .Some(next)
+        } else { m.tint = .Some(ui.motion.Tween.at(to)) }
+    } else { m.tint = .None }
+    m.play.aim(if goals.is_playing { 1.0 } else { 0.0 }, own.control, snap)
+    if snap { m.was_speed = "" }
+    m.edit.aim(if goals.is_editing { 1.0 } else { 0.0 }, own.control, snap)
+    let before = m.actions
+    m.actions = goals.actions
+    if snap { m.was_actions = .None } else if before.is_arranging() != goals.actions.is_arranging() && !(before is .None) && !(goals.actions is .None) { m.was_actions = .Some(before) }
+    m.aim_expanded(goals.expanded, look, snap || is_turned)
+    let is_switched = m.is_map_speed is .Some(was) && was != goals.is_map_speed
+    m.is_map_speed = .Some(goals.is_map_speed)
+    m.level.aim(goals.level, if is_switched { own.page } else { own.hover }, snap)
+    let last = m.position
+    m.position = goals.position
+    if snap || goals.is_followed { m.seek = .None } else if last is .Some(was) && goals.position is .Some(now) {
+        if (now - was).abs() >= 1.0 {
+            m.seek = .Some((m.drawn(was), now))
+            m.glide = ui.motion.Tween.at(0.0)
+            m.glide.aim(1.0, own.control, false)
+        }
+    }
+}
+/// Another speed is chosen: the words of the one before fade.
+fn Motion.change_speed(mut m: Motion, move speed: str, look: Look) needs { sys.maths.C64 } {
+    if m.shown_speed == speed { return }
+    let before = std.mem.replace(mut m.shown_speed, speed)
+    if before.is_empty() || !m.has_begun || look.is_reduced { return }
+    m.was_speed = before
+    m.speed = ui.motion.Tween.at(1.0)
+    m.speed.aim(0.0, look.tokens.motion.control, false)
+}
+/// A widget takes the page while the others fade. They are there again below it in the picture in which it sets out to its place.
+fn Motion.aim_expanded(mut m: Motion, goal: Option<settings.pages.PlacementId>, look: Look, is_quick: bool) needs { sys.maths.C64 } {
+    let own = look.tokens.motion
+    if is_quick {
+        m.expanded = goal
+        m.grow = ui.motion.Tween.at(if goal is .Some(_) { 1.0 } else { 0.0 })
+        m.others = ui.motion.Tween.at(if goal is .Some(_) { 0.0 } else { 1.0 })
+        return
+    }
+    if goal is .None {
+        if m.expanded is .Some(_) {
+            m.grow.aim(0.0, own.layout, false)
+            m.others.appear(own.overlay_in, false)
+        } else if !m.others.is_moving() { m.others = ui.motion.Tween.at(1.0) }
+        return
+    }
+    if m.expanded != goal {
+        if m.expanded is .Some(_) { m.grow = ui.motion.Tween.at(0.0) }
+        m.expanded = goal
+    }
+    m.grow.aim(1.0, own.layout, false)
+    m.others.aim(0.0, own.overlay_out, false)
+}
+/// Where the playhead stands for this hour.
+fn Motion.drawn(m: Motion, position: f64) -> f64 needs { sys.maths.C64 } {
+    if m.seek is .Some(way) { if (way.1 - position).abs() < std.f64.EPSILON { return way.0 + (way.1 - way.0) * m.glide.value().to_f64() } }
+    position
+}
+fn Motion.step(mut m: Motion, dt: f32) {
+    m.side.step(dt)
+    m.over.step(dt)
+    m.play.step(dt)
+    m.edit.step(dt)
+    m.level.step(dt)
+    m.grow.step(dt)
+    m.others.step(dt)
+    if m.grow.goal() <= 0.0 && !m.grow.is_moving() { m.expanded = .None }
+    if m.tint is .Some(tint) {
+        let next = tint
+        next.step(dt)
+        m.tint = .Some(next)
+    }
+    if !m.edit.is_moving() { m.was_actions = .None }
+    m.speed.step(dt)
+    if !m.speed.is_moving() { m.was_speed = "" }
+    m.glide.step(dt)
+    if !m.glide.is_moving() { m.seek = .None }
+}
+/// Which of it is on its way, for whoever measures.
+fn Motion.name(m: Motion, mut out: Vec<str>) {
+    if m.side.is_moving() || m.over.is_moving() { out.push("bars.sidebar") }
+    if m.tint is .Some(tint) && tint.is_moving() { out.push("bars.plate") }
+    if m.play.is_moving() || m.level.is_moving() || !m.was_speed.is_empty() { out.push("bars.play") }
+    if m.edit.is_moving() { out.push("bars.actions") }
+    if m.grow.is_moving() || m.others.is_moving() { out.push("page.expand") }
+    if m.seek is .Some(_) { out.push("bars.playhead") }
+}
+fn Motion.is_moving(m: Motion) -> bool {
+    let is_tint = if m.tint is .Some(tint) { tint.is_moving() } else { false }
+    m.side.is_moving() || m.over.is_moving() || m.play.is_moving() || m.edit.is_moving() || m.level.is_moving() || m.grow.is_moving() || m.others.is_moving() || is_tint || !m.was_speed.is_empty() || m.seek is .Some(_)
+}

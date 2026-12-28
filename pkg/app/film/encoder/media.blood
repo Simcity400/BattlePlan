@@ -1,0 +1,528 @@
+/// The program that encodes for Windows Media Foundation: this one, started once more. It reads pictures from its input until that ends, and answers on its output. Rust:
+/// video-export/src/{mf_worker,mf}.rs.
+///
+/// Media Foundation is loaded when it is asked for, because editions of Windows without media features lack it, and is called through its COM tables.
+namespace app.film.encoder
+
+/// The functions of Windows by name, and those that are found while the program runs. `main` provides it for `serve`.
+///
+/// A function that calls one of those by name asks for the system itself, also where its only caller has asked already: a program for Linux that holds one that does not is refused.
+pub shareable extern service Media {
+    @target(os = "windows") priv fn load(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    @target(os = "windows") priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    @target(os = "windows") priv fn module(flags: u32, @ptr name: [u16], mut module: u64) -> i32 = "GetModuleHandleExW"
+    @target(os = "windows") priv fn message(flags: u32, source: u64, code: u32, language: u32, @ptr mut text: [u16], room: u32, more: u64) -> u32 = "FormatMessageW"
+    @target(os = "windows") priv fn standard(which: u32) -> u64 = "GetStdHandle"
+    @target(os = "windows") priv fn read(file: u64, into: u64, room: u32, mut count: u32, overlapped: u64) -> i32 = "ReadFile"
+    @target(os = "windows") priv fn join_com(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    @indirect priv fn start(function: u64, version: u32, flags: u32) -> i32
+    @indirect priv fn stop(function: u64) -> i32
+    /// `MFCreateMediaType` and `MFCreateSample`.
+    @indirect priv fn make(function: u64, out: u64) -> i32
+    /// `MFCreateMemoryBuffer`.
+    @indirect priv fn make_buffer(function: u64, bytes: u32, out: u64) -> i32
+    /// `MFCreateAttributes`: the number comes behind.
+    @indirect priv fn make_attributes(function: u64, out: u64, count: u32) -> i32
+    @indirect priv fn make_writer(function: u64, @ptr path: [u16], stream: u64, attributes: u64, out: u64) -> i32
+    @indirect priv fn make_factory(function: u64, interface: Guid, out: u64) -> i32
+    @indirect priv fn make_device(function: u64, adapter: u64, kind: i32, software: u64, flags: u32, levels: u64, level_count: u32, version: u32, device: u64, level: u64, context: u64) -> i32
+    // Calls of an object: `this` is the object itself.
+    @indirect priv fn release(function: u64, this: u64) -> u32
+    @indirect priv fn plain(function: u64, this: u64) -> i32
+    @indirect priv fn set_word(function: u64, this: u64, key: Guid, value: u32) -> i32
+    @indirect priv fn set_long(function: u64, this: u64, key: Guid, value: u64) -> i32
+    @indirect priv fn set_guid(function: u64, this: u64, key: Guid, value: Guid) -> i32
+    @indirect priv fn add_stream(function: u64, this: u64, kind: u64, out: u64) -> i32
+    @indirect priv fn set_input(function: u64, this: u64, stream: u32, kind: u64, parameters: u64) -> i32
+    @indirect priv fn with_stream(function: u64, this: u64, stream: u32, other: u64) -> i32
+    @indirect priv fn lock(function: u64, this: u64, out: u64, most: u64, current: u64) -> i32
+    @indirect priv fn with_length(function: u64, this: u64, length: u32) -> i32
+    @indirect priv fn with_object(function: u64, this: u64, other: u64) -> i32
+    @indirect priv fn with_time(function: u64, this: u64, time: i64) -> i32
+    @indirect priv fn nth(function: u64, this: u64, index: u32, out: u64) -> i32
+}
+/// What that program takes from outside.
+pub bundle Serving = { Media, wgpu.Memory, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+
+/// `GUID`.
+@repr(C) @derive(Copy)
+priv struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+priv const CONTAINER: Guid = Guid { a: 0x150f_f23f, b: 0x4abc, c: 0x478b, d: [0xac, 0x4f, 0xe1, 0x91, 0x6f, 0xba, 0x1c, 0xca] }
+priv const MPEG4: Guid = Guid { a: 0xdc6c_d05d, b: 0xb9d0, c: 0x40ef, d: [0xbd, 0x35, 0xfa, 0x62, 0x2c, 0x1a, 0xb2, 0x8a] }
+priv const USES_HARDWARE: Guid = Guid { a: 0xa634_a91c, b: 0x822b, c: 0x41b9, d: [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0] }
+priv const LOW_LATENCY: Guid = Guid { a: 0x9c27_891a, b: 0xed7a, c: 0x40e1, d: [0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee] }
+priv const MAJOR: Guid = Guid { a: 0x48eb_a18e, b: 0xf8c9, c: 0x4687, d: [0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f] }
+priv const SUBTYPE: Guid = Guid { a: 0xf7e3_4c9a, b: 0x42e8, c: 0x4714, d: [0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5] }
+priv const BIT_RATE: Guid = Guid { a: 0x2033_2624, b: 0xfb0d, c: 0x4d9e, d: [0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e] }
+priv const INTERLACED: Guid = Guid { a: 0xe272_4bb8, b: 0xe676, c: 0x4806, d: [0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd] }
+priv const FRAME_SIZE: Guid = Guid { a: 0x1652_c33d, b: 0xd6b2, c: 0x4012, d: [0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d] }
+priv const FRAME_RATE: Guid = Guid { a: 0xc459_a2e8, b: 0x3d2c, c: 0x4e44, d: [0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0] }
+priv const PIXEL_SHAPE: Guid = Guid { a: 0xc637_6a1e, b: 0x8d0a, c: 0x4027, d: [0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6] }
+priv const PROFILE: Guid = Guid { a: 0xad76_a80b, b: 0x2d5c, c: 0x4e0b, d: [0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36] }
+priv const MATRIX: Guid = Guid { a: 0x3e23_d450, b: 0x2c75, c: 0x4d25, d: [0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27] }
+priv const PRIMARIES: Guid = Guid { a: 0xdbfb_e4d7, b: 0x0740, c: 0x4ee0, d: [0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35] }
+priv const TRANSFER: Guid = Guid { a: 0x5fb0_fce9, b: 0xbe5c, c: 0x4935, d: [0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93] }
+priv const RANGE: Guid = Guid { a: 0xc21b_8ee5, b: 0xb956, c: 0x4071, d: [0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11] }
+priv const RATE_MODE: Guid = Guid { a: 0x1c06_08e9, b: 0x370c, c: 0x4710, d: [0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23] }
+priv const RATE_QUALITY: Guid = Guid { a: 0xfcbf_57a3, b: 0x7ea5, c: 0x4b0c, d: [0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91] }
+priv const RATE_MEAN: Guid = Guid { a: 0xf722_2374, b: 0x2144, c: 0x4815, d: [0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52] }
+priv const RATE_MOST: Guid = Guid { a: 0x9651_eae4, b: 0x39b9, c: 0x4ebf, d: [0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65] }
+priv const RATE_BUFFER: Guid = Guid { a: 0x0db9_6574, b: 0xb6a4, c: 0x4c8b, d: [0x81, 0x06, 0x37, 0x73, 0xde, 0x03, 0x10, 0xcd] }
+priv const ADAPTERS: Guid = Guid { a: 0x770a_ae78, b: 0xf26f, c: 0x4dba, d: [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87] }
+/// The kinds of media are four letters in front of the same end.
+priv fn kind_of(name: str) -> Guid { Guid { a: std.bytes.load_u32_le(std.bytes.of_str(name), 0), b: 0, c: 0x10, d: [0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71] } }
+
+// Places of calls in the tables of objects. Every table begins with three that all have.
+priv const RELEASE: u64 = 2
+priv const SET_WORD: u64 = 21
+priv const SET_LONG: u64 = 22
+priv const SET_GUID: u64 = 24
+priv const SAMPLE_TIME: u64 = 36
+priv const SAMPLE_LENGTH: u64 = 38
+priv const SAMPLE_BUFFER: u64 = 42
+priv const BUFFER_LOCK: u64 = 3
+priv const BUFFER_UNLOCK: u64 = 4
+priv const BUFFER_LENGTH: u64 = 6
+priv const WRITER_ADD: u64 = 3
+priv const WRITER_INPUT: u64 = 4
+priv const WRITER_BEGIN: u64 = 5
+priv const WRITER_WRITE: u64 = 6
+priv const WRITER_FINALIZE: u64 = 11
+priv const WRITER_STATISTICS: u64 = 13
+priv const FACTORY_NTH: u64 = 12
+priv const ADAPTER_TOLD: u64 = 10
+
+/// Why it went wrong, for whoever waits on the other side.
+@derive(Eq)
+priv struct Broken { why: str }
+priv fn broken(why: str) -> Broken { Broken { why: why.clone() } }
+
+priv fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+priv fn long_at(at: u64) -> u64 needs { wgpu.Memory } { std.bytes.load_u64_le(wgpu.bytes_at(at, 8), 0) }
+priv fn method(this: u64, place: u64) -> u64 needs { wgpu.Memory } { long_at(long_at(this) + 8 * place) }
+priv fn let_go(this: u64) needs { Media, wgpu.Memory } { if this != 0 { let _ = Media.release(method(this, RELEASE), this) } }
+/// As Rust prints a number of COM: `0x80070057`.
+priv fn hex(code: i32) -> str {
+    let out = "0x"
+    for at in 0..8u32 {
+        let digit = (code.to_u32() >> (28 - 4 * at) & 15).to_u8()
+        out.push_byte(if digit < 10 { '0' + digit } else { 'A' + (digit - 10) })
+    }
+    out
+}
+/// `The parameter is incorrect. (0x80070057)`.
+priv fn told(code: i32) -> str needs { Media } {
+    if !(std.os.target() is .Windows) { return hex(code) }
+    let room: Vec<u16> = Vec.filled(2048, 0u16)
+    // From the system, without filling anything in, in the user's language.
+    let length = std.num.min(Media.message(0x1200, 0, code.to_u32(), 0, mut room, 2048, 0).to_u64(), 2048)
+    while length > 0 && room[length - 1] <= 32 { length -= 1 }
+    if length == 0 { return hex(code) }
+    "${game.text.from_utf16(room[..length])} (${hex(code)})"
+}
+priv fn check(code: i32) needs { Media } fails { Broken } { if code < 0 { fail Broken { why: told(code) } } }
+priv fn check_as(what: str, code: i32) needs { Media } fails { Broken } { if code < 0 { fail Broken { why: "$what: ${told(code)}" } } }
+
+/// The functions of Media Foundation, where they lie.
+@derive(Copy)
+priv struct Library { start: u64, stop: u64, attributes: u64, media_type: u64, buffer: u64, sample: u64, writer: u64 }
+priv const NO_PLATFORM: str = "Windows Media Foundation (mfplat.dll) is unavailable on this system. Windows N editions require the Media Feature Pack, or configure FFmpeg in Settings → Export encoding."
+priv const NO_WRITER: str = "Windows Media Foundation (mfreadwrite.dll) is unavailable on this system. Install the Media Feature Pack or configure FFmpeg in Settings → Export encoding."
+const NOT_WINDOWS: str = "Windows Media Foundation is only available on Windows"
+priv fn found(module: u64, name: std.ffi.CStr, said: str) -> u64 needs { Media } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail broken(NOT_WINDOWS) }
+    let at = Media.address(module, name)
+    if at == 0 { fail Broken { why: "Missing Media Foundation entry point $said" } }
+    at
+}
+/// Loads it and starts it on this thread, which every call has to come from.
+priv fn Library.open() -> Library needs { Media } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail broken(NOT_WINDOWS) }
+    let platform = Media.load(wide("mfplat.dll"))
+    if platform == 0 { fail broken(NO_PLATFORM) }
+    let files = Media.load(wide("mfreadwrite.dll"))
+    if files == 0 { fail broken(NO_WRITER) }
+    let library = Library {
+        start: found(platform, c"MFStartup", "MFStartup")?, stop: found(platform, c"MFShutdown", "MFShutdown")?, attributes: found(platform, c"MFCreateAttributes", "MFCreateAttributes")?,
+        media_type: found(platform, c"MFCreateMediaType", "MFCreateMediaType")?, buffer: found(platform, c"MFCreateMemoryBuffer", "MFCreateMemoryBuffer")?,
+        sample: found(platform, c"MFCreateSample", "MFCreateSample")?, writer: found(files, c"MFCreateSinkWriterFromURL", "MFCreateSinkWriterFromURL")?,
+    }
+    // `COINIT_MULTITHREADED`; `RPC_E_CHANGED_MODE` says that somebody else has chosen another way, which will do.
+    let joined = Media.join_com(0, 0)
+    if joined < 0 && joined.to_u32() != 0x8001_0106 { fail Broken { why: "COM initialization failed: HRESULT(${hex(joined)})" } }
+    // `MF_SDK_VERSION`, `MF_API_VERSION` and `MFSTARTUP_LITE`.
+    let started = Media.start(library.start, 0x0002_0070, 1)
+    if started < 0 { fail Broken { why: "Windows Media Foundation startup failed: HRESULT(${hex(started)})" } }
+    library
+}
+
+/// AMD's encoder unloads a helper of its driver while threads of it still run. A device that was made once and the helper pinned keep it loaded (#2163).
+priv fn keep_amd_helper_loaded(mut room: wgpu.Room) needs { Media, wgpu.Memory } {
+    if !(std.os.target() is .Windows) { return }
+    let (graphics, direct) = (Media.load(wide("dxgi.dll")), Media.load(wide("d3d11.dll")))
+    if graphics == 0 || direct == 0 { return }
+    let (make_factory, make_device) = (Media.address(graphics, c"CreateDXGIFactory1"), Media.address(direct, c"D3D11CreateDevice"))
+    if make_factory == 0 || make_device == 0 { return }
+    let out = room.space(8)
+    if Media.make_factory(make_factory, ADAPTERS, out) < 0 { return }
+    let factory = long_at(out)
+    let (adapter, index): (u64, u32) = (0, 0)
+    // `DXGI_ADAPTER_DESC1`: the name of 256 bytes, then the maker's number.
+    let description = room.space(312)
+    while Media.nth(method(factory, FACTORY_NTH), factory, index, out) >= 0 {
+        let one = long_at(out)
+        index += 1
+        let is_amd = Media.with_object(method(one, ADAPTER_TOLD), one, description) >= 0 && std.bytes.load_u32_le(wgpu.bytes_at(description + 256, 4), 0) == 4098
+        if is_amd {
+            adapter = one
+            break
+        }
+        let_go(one)
+    }
+    if adapter != 0 {
+        // `D3D_DRIVER_TYPE_UNKNOWN`, because the adapter says it, and `D3D11_SDK_VERSION`.
+        if Media.make_device(make_device, adapter, 0, 0, 0, 0, 0, 7, out, 0, 0) >= 0 {
+            let device = long_at(out)
+            let helper: u64 = 0
+            // `GET_MODULE_HANDLE_EX_FLAG_PIN`.
+            let _ = Media.module(1, wide("amdihk64.dll"), mut helper)
+            let_go(device)
+        }
+        let_go(adapter)
+    }
+    let_go(factory)
+}
+
+/// What is to be encoded, as it came in.
+priv struct Asked { size: [u32; 2], fps: u32, rate: Rate, is_software: bool, path: str }
+priv struct Way { is_hardware: bool, profile: u32, label: str }
+priv const WAYS: [Way; 4] = [
+    Way { is_hardware: true, profile: 100, label: "Windows Media Foundation (Hardware H.264 High)" }
+    Way { is_hardware: true, profile: 77, label: "Windows Media Foundation (Hardware H.264 Main)" }
+    Way { is_hardware: false, profile: 100, label: "Windows Media Foundation (Software H.264 High)" }
+    Way { is_hardware: false, profile: 77, label: "Windows Media Foundation (Software H.264 Main)" }
+]
+/// The even quality that samples for a need are encoded with, 0 to 100.
+priv const PROBE_QUALITY: u32 = 70
+/// So many pictures may wait in the writer: it would take all of them, and memory with them.
+priv const MOST_WAITING: u64 = 4
+priv const STALLS_AFTER: u64 = 30_000_000_000
+
+/// A file that is being written.
+priv struct Making { library: Library, asked: Asked, writer: u64, stream: u32, is_hardware: bool, label: str, frames: u64, picture_bytes: u32, out: u64, statistics: u64 }
+
+priv fn set_words(object: u64, words: [(Guid, u32)]) needs { Media, wgpu.Memory } fails { Broken } { for word in words { check(Media.set_word(method(object, SET_WORD), object, word.0, word.1))? } }
+priv fn pair(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
+/// What input and output have in common: progressive pictures of this size and rate in the colours of BT.709 and the range of television.
+priv fn Making.describe(making: Making, kind: u64, subtype: Guid) needs { Media, wgpu.Memory } fails { Broken } {
+    check(Media.set_guid(method(kind, SET_GUID), kind, MAJOR, kind_of("vids")))?
+    check(Media.set_guid(method(kind, SET_GUID), kind, SUBTYPE, subtype))?
+    set_words(kind, [(INTERLACED, 2), (MATRIX, 1), (PRIMARIES, 2), (TRANSFER, 5), (RANGE, 2)])?
+    let longs: [(Guid, u64); 3] = [(FRAME_SIZE, pair(making.asked.size[0], making.asked.size[1])), (FRAME_RATE, pair(making.asked.fps, 1)), (PIXEL_SHAPE, pair(1, 1))]
+    for one in longs { check(Media.set_long(method(kind, SET_LONG), kind, one.0, one.1))? }
+}
+priv fn Making.new_type(making: Making) -> u64 needs { Media, wgpu.Memory } fails { Broken } {
+    check(Media.make(making.library.media_type, making.out))?
+    long_at(making.out)
+}
+priv fn Making.new_attributes(making: Making, words: [(Guid, u32)]) -> u64 needs { Media, wgpu.Memory } fails { Broken } {
+    check(Media.make_attributes(making.library.attributes, making.out, words.len().to_u32()))?
+    let made = long_at(making.out)
+    let set = try set_words(made, words)
+    if set is .Err(why) {
+        let_go(made)
+        fail Broken { why: why.why.clone() }
+    }
+    made
+}
+/// The mean rate that stands in the file's head, and what the encoder is told besides.
+priv fn Rate.mean(rate: Rate) -> u32 {
+    match rate {
+        .Good { bps, .. } => bps
+        .Capped(bps) => bps
+        .Even { bps } => bps
+    }
+}
+priv fn word(key: Guid, value: u32) -> (Guid, u32) { (key.clone(), value) }
+priv fn parameters_of(rate: Rate) -> Vec<(Guid, u32)> {
+    match rate {
+        .Good { .. } => []
+        // The same number of bits all the time, in a buffer of a second.
+        .Capped(bps) => [word(RATE_MODE, 0), word(RATE_MEAN, bps), word(RATE_MOST, bps), word(RATE_BUFFER, buffer_bits(bps))]
+        .Even { .. } => [word(RATE_MODE, 3), word(RATE_QUALITY, PROBE_QUALITY)]
+    }
+}
+
+/// Opens the writer in one of the ways. What has failed is closed again.
+priv fn Making.open(mut making: Making, way: Way) needs { Serving } fails { Broken } {
+    let _ = try std.sys.Fs.remove(making.asked.path)
+    let attributes = making.new_attributes([(USES_HARDWARE, if way.is_hardware { 1 } else { 0 }), (LOW_LATENCY, 1)]) catch { why => fail Broken { why: "MFCreateSinkWriterFromURL: ${why.why}" } }
+    let contained = Media.set_guid(method(attributes, SET_GUID), attributes, CONTAINER, MPEG4)
+    let made = if contained < 0 { contained } else { Media.make_writer(making.library.writer, wide(making.asked.path), 0, attributes, making.out) }
+    let_go(attributes)
+    check_as("MFCreateSinkWriterFromURL", made)?
+    making.writer = long_at(making.out)
+    let configured = try making.configure(way)
+    if configured is .Err(why) {
+        making.close_writer()
+        fail Broken { why: why.why.clone() }
+    }
+    making.is_hardware = way.is_hardware
+    making.label = way.label.clone()
+}
+priv fn Making.configure(mut making: Making, way: Way) needs { Media, wgpu.Memory } fails { Broken } {
+    let output = making.new_type()?
+    defer let_go(output)
+    making.describe(output, kind_of("H264"))?
+    set_words(output, [(BIT_RATE, making.asked.rate.mean()), (PROFILE, way.profile)])?
+    let writer = making.writer
+    check_as("AddStream(video)", Media.add_stream(method(writer, WRITER_ADD), writer, output, making.out))?
+    making.stream = std.bytes.load_u32_le(wgpu.bytes_at(making.out, 4), 0)
+    let input = making.new_type()?
+    defer let_go(input)
+    making.describe(input, kind_of("NV12"))?
+    let words = parameters_of(making.asked.rate)
+    let parameters: u64 = if words.is_empty() { 0 } else { making.new_attributes(words)? }
+    defer let_go(parameters)
+    check_as("SetInputMediaType(video)", Media.set_input(method(writer, WRITER_INPUT), writer, making.stream, input, parameters))?
+    check_as("BeginWriting", Media.plain(method(writer, WRITER_BEGIN), writer))?
+}
+priv fn Making.close_writer(mut making: Making) needs { Media, wgpu.Memory } {
+    let_go(making.writer)
+    making.writer = 0
+}
+/// Tries one way after the other.
+priv fn Making.begin(mut making: Making, only_software: bool) needs { Serving } fails { Broken } {
+    let last = "unknown error"
+    for way in WAYS {
+        if only_software && way.is_hardware { continue }
+        let opened = try making.open(way)
+        match opened {
+            .Ok(_) => return
+            .Err(why) => last = why.why.clone()
+        }
+    }
+    let _ = try std.sys.Fs.remove(making.asked.path)
+    fail Broken { why: last }
+}
+
+/// The next picture, which comes in now. Says whether another encoder had to take its place: the first picture shows whether the card's own really works.
+priv fn Making.add(mut making: Making) -> bool needs { Serving } fails { Broken } {
+    let from = making.frames * 10_000_000 / making.asked.fps.to_u64()
+    let until = (making.frames + 1) * 10_000_000 / making.asked.fps.to_u64()
+    let sample = making.sample(from.to_i64(), std.num.max((until - from).to_i64(), 1))?
+    defer let_go(sample)
+    let is_other = false
+    let written = Media.with_stream(method(making.writer, WRITER_WRITE), making.writer, making.stream, sample)
+    if written < 0 {
+        if !making.is_hardware || making.frames > 0 { check_as("WriteSample(video)", written)? }
+        making.close_writer()
+        making.begin(true)?
+        check_as("WriteSample(video-sw)", Media.with_stream(method(making.writer, WRITER_WRITE), making.writer, making.stream, sample))?
+        is_other = true
+    }
+    making.frames += 1
+    making.wait_for_room()?
+    is_other
+}
+/// Reads a picture from the input into memory of the encoder's.
+priv fn Making.sample(making: Making, from: i64, length: i64) -> u64 needs { Media, wgpu.Memory } fails { Broken } {
+    check(Media.make_buffer(making.library.buffer, making.picture_bytes, making.out))?
+    let buffer = long_at(making.out)
+    defer let_go(buffer)
+    check(Media.lock(method(buffer, BUFFER_LOCK), buffer, making.out, 0, 0))?
+    let read = try read_into(long_at(making.out), making.picture_bytes.to_u64())
+    check(Media.plain(method(buffer, BUFFER_UNLOCK), buffer))?
+    if read is .Err(why) { fail Broken { why: why.why.clone() } }
+    if read is .Ok(false) { fail broken(INPUT_CLOSED) }
+    check(Media.with_length(method(buffer, BUFFER_LENGTH), buffer, making.picture_bytes))?
+    check(Media.make(making.library.sample, making.out))?
+    let sample = long_at(making.out)
+    let filled = try fill(sample, buffer, from, length)
+    if filled is .Err(why) {
+        let_go(sample)
+        fail Broken { why: why.why.clone() }
+    }
+    sample
+}
+priv fn fill(sample: u64, buffer: u64, from: i64, length: i64) needs { Media, wgpu.Memory } fails { Broken } {
+    check(Media.with_object(method(sample, SAMPLE_BUFFER), sample, buffer))?
+    check(Media.with_time(method(sample, SAMPLE_TIME), sample, from))?
+    check(Media.with_time(method(sample, SAMPLE_LENGTH), sample, length))?
+}
+/// Waits until the writer has no more than some pictures before it.
+priv fn Making.wait_for_room(making: Making) needs { Media, wgpu.Memory, std.sys.Clock } fails { Broken } {
+    let (last, since): (Option<u64>, u64) = (.None, std.sys.Clock.now())
+    loop {
+        check_as("GetStatistics", Media.with_stream(method(making.writer, WRITER_STATISTICS), making.writer, making.stream, making.statistics))?
+        // How many came in stands at 48, how many were encoded at 56.
+        let counts = wgpu.bytes_at(making.statistics + 48, 16)
+        let (received, encoded) = (std.bytes.load_u64_le(counts, 0), std.bytes.load_u64_le(counts, 8))
+        if received.saturating_sub(encoded) <= MOST_WAITING { return }
+        let now = std.sys.Clock.now()
+        if last != .Some(encoded) {
+            last = .Some(encoded)
+            since = now
+        } else if now.saturating_sub(since) > STALLS_AFTER { fail Broken { why: "the H.264 encoder stopped taking frames after $encoded of $received" } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+priv fn Making.finish(mut making: Making) needs { Serving } fails { Broken } {
+    let ended = Media.plain(method(making.writer, WRITER_FINALIZE), making.writer)
+    let why = if ended < 0 { "Finalize: ${told(ended)}" } else { "" }
+    making.close_writer()
+    if why.is_empty() {
+        let moved = try bring_index_forward(making.asked.path)
+        if moved is .Err(refused) { why = refused.why.clone() }
+    }
+    if why.is_empty() { return }
+    let _ = try std.sys.Fs.remove(making.asked.path)
+    fail Broken { why }
+}
+
+// What the two programs tell each other: a letter, how many bytes follow, and those.
+
+/// Before the first answer, because a driver may print something of its own on the way.
+const MAGIC: str = "BPVENC\x02\n"
+const OPEN: u8 = 'O'
+/// Only whether there is a Media Foundation.
+const ASK: u8 = 'Q'
+const PICTURE: u8 = 'V'
+const FINISH: u8 = 'F'
+const READY: u8 = 'R'
+const RELABEL: u8 = 'L'
+/// How many pictures the file has, in eight bytes, and what has made it.
+const DONE: u8 = 'D'
+const FAULT: u8 = 'E'
+/// Longer texts are nobody's.
+const LONGEST_TEXT: u64 = 1 << 16
+priv const INPUT_CLOSED: str = "the encoder's input closed before it finished"
+
+fn message(letter: u8, holds: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(holds.len() + 5)
+    out.push(letter)
+    out.push_u32_le(holds.len().to_u32())
+    out.push_bytes(holds)
+    out
+}
+/// What `OPEN` holds.
+fn opening(ask: VideoAsk, path: str) -> Vec<u8> {
+    let (mode, crf): (u32, u32) = match ask.rate {
+        .Good { crf, .. } => (0, crf)
+        .Capped(_) => (1, 0)
+        .Even { .. } => (2, 0)
+    }
+    let out: Vec<u8> = []
+    for word in [ask.size[0], ask.size[1], ask.fps, mode, crf, ask.rate.mean(), if ask.is_software { 1 } else { 0 }] { out.push_u32_le(word) }
+    out.append_copy(std.bytes.of_str(path))
+    out
+}
+priv fn malformed() -> EncoderFault { EncoderFault { why: "malformed encoder open message" } }
+/// And back.
+fn opened_with(bytes: [u8]) -> (VideoAsk, str) fails { EncoderFault } {
+    if bytes.len() <= 28 { fail malformed() }
+    let words = [std.bytes.load_u32_le(bytes, at * 4) for at in 0..7u64]
+    let rate: Rate = match words[3] {
+        0 => .Good { crf: words[4], bps: words[5] }
+        1 => .Capped(words[5])
+        2 => .Even { bps: words[5] }
+        _ => fail malformed()
+    }
+    let path = std.text.from_utf8_slice(bytes[28..]) catch { _ => fail EncoderFault { why: "encoder stage path is not valid text" } }
+    (VideoAsk { size: [words[0], words[1]], fps: words[2], rate, is_software: words[6] == 1 }, path)
+}
+
+/// Reads so many bytes of the input to an address. False when it ends before the first of them.
+priv fn read_into(at: u64, bytes: u64) -> bool needs { Media } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail broken(NOT_WINDOWS) }
+    // `STD_INPUT_HANDLE`.
+    let input = Media.standard(0xffff_fff6)
+    let done: u64 = 0
+    while done < bytes {
+        let count: u32 = 0
+        let is_read = Media.read(input, at + done, std.num.min(bytes - done, 1 << 30).to_u32(), mut count, 0) != 0
+        if !is_read || count == 0 {
+            if done == 0 { return false }
+            fail broken(INPUT_CLOSED)
+        }
+        done += count.to_u64()
+    }
+    true
+}
+priv fn answer(letter: u8, holds: [u8]) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(message(letter, holds)) }
+
+/// That program, from its first message to its exit code. `app.start.run` and `run_cli` call it before anything else, when the only word is `WORKER_WORD`: it needs no folder, no lock, no card.
+/// It reads pictures from its input until that ends, and answers on its output.
+///
+///     if words.len() == 1 && words[0] == app.film.encoder.WORKER_WORD { return app.film.encoder.serve() }
+pub fn serve() -> u8 needs { Serving } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(MAGIC))
+    if !(std.os.target() is .Windows) {
+        answer(FAULT, std.bytes.of_str(NOT_WINDOWS))
+        return 1
+    }
+    let room = wgpu.Room.open()
+    let served = try serve_on_windows(mut room)
+    wgpu.Room.close(move room)
+    if served is .Err(why) {
+        answer(FAULT, std.bytes.of_str(why.why))
+        return 1
+    }
+    0
+}
+priv fn serve_on_windows(mut room: wgpu.Room) needs { Serving } fails { Broken } {
+    let head = room.space(8)
+    if !read_into(head, 5)? { return }
+    let first = wgpu.bytes_at(head, 5)
+    let length = std.bytes.load_u32_le(first, 1).to_u64()
+    let library = Library.open()?
+    if first[0] == ASK {
+        answer(READY, std.bytes.of_str("Windows Media Foundation (H.264)"))
+        return
+    }
+    if first[0] != OPEN || length == 0 || length > LONGEST_TEXT { fail broken("the encoder worker expected an open message") }
+    let at = room.space(length)
+    if !read_into(at, length)? { fail broken(INPUT_CLOSED) }
+    let (ask, path) = opened_with(wgpu.bytes_at(at, length)) catch { why => fail Broken { why: why.why.clone() } }
+    ask.check() catch { why => fail Broken { why: why.why.clone() } }
+    if !ask.is_software { keep_amd_helper_loaded(mut room) }
+    let making = Making {
+        library, asked: Asked { size: ask.size, fps: ask.fps, rate: ask.rate, is_software: ask.is_software, path }, writer: 0, stream: 0, is_hardware: false, label: "", frames: 0,
+        picture_bytes: ask.picture_bytes().to_u32(), out: room.space(8),
+        // `MF_SINK_WRITER_STATISTICS`, whose own size stands first.
+        statistics: room.longs([112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    }
+    making.begin(ask.is_software) catch { why => fail Broken { why: "Media Foundation rejected ${ask.size[0]}x${ask.size[1]} @ ${ask.fps} fps H.264 (hardware and software): ${why.why}" } }
+    answer(READY, std.bytes.of_str(making.label))
+    let done = try making.take_pictures(head)
+    if done is .Ok(true) { return }
+    let count = making.frames
+    making.close_writer()
+    let _ = try std.sys.Fs.remove(making.asked.path)
+    if done is .Err(why) { fail Broken { why: "${why.why} (after $count frames)" } }
+    fail broken(INPUT_CLOSED)
+}
+/// Takes pictures until it is to finish. False when the input ended without a word.
+priv fn Making.take_pictures(mut making: Making, head: u64) -> bool needs { Serving } fails { Broken } {
+    loop {
+        if !read_into(head, 5)? { return false }
+        let next = wgpu.bytes_at(head, 5)
+        let length = std.bytes.load_u32_le(next, 1)
+        if next[0] == FINISH {
+            making.finish()?
+            let holds: Vec<u8> = []
+            holds.push_u64_le(making.frames)
+            holds.append_copy(std.bytes.of_str(making.label))
+            answer(DONE, holds)
+            let _ = Media.stop(making.library.stop)
+            return true
+        }
+        if next[0] != PICTURE { fail Broken { why: "unknown encoder message ${next[0]}" } }
+        if length != making.picture_bytes { fail Broken { why: "video frame holds $length bytes, not ${making.picture_bytes}" } }
+        if making.add()? { answer(RELABEL, std.bytes.of_str(making.label)) }
+    }
+}

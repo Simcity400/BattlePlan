@@ -1,0 +1,137 @@
+unit = "M2"
+folders = ["pkg/map/view", "pkg/map/view/ribbons", "pkg/map/view/steering"]
+compare = "not written yet"
+rust = "for the steps of a drag in `view` the app's own still picture: viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720 --layers counters,labels --presentation-time T --map-time T --out FILE (it draws the buttons of the map modes over it). Not written yet for playing, which needs Scene::render with the same hours and clocks, and for the other commands, which need PostPass, Volumes::select and OrderAssets::load by themselves"
+build = "python tools/blood.py build apps/parity/M2 --final -o OURS"
+wrong = "not written yet"
+inputs = """
+The commands stand at the head of apps/parity/M2/main.blood. GAME is our copy of the game, a recording is one of the frozen ones."""
+
+[[case]]
+name = "view"
+kind = "pictures"
+what = "a recording drawn by the view itself at four heights, in a drag and while the campaign plays: the finished ground of each picture"
+
+[[case]]
+name = "finish"
+kind = "pictures"
+what = "made-up scenes finished one behind the other, with light, snow and the time between them"
+
+[[case]]
+name = "arrows"
+kind = "lines"
+what = "what the game's files say of arrows, ribbons and signs"
+
+[[case]]
+name = "held"
+kind = "lines"
+what = "hours of a recording straight from the file, and step by step out of memory: which layers are refused, and the report"
+
+[[case]]
+name = "shots"
+kind = "pictures"
+what = """
+Stills of an hour with everything that lies over the ground, beside `viewer --dump` with the same hour, place, clocks (10 s) and mode, 1280 x 720. Outside of the
+map's own buttons (x 1198 to 1279, y 476 to 719) every texel is equal with `winter` left out on our side:
+long8, hour 60805091, at 2816,1400 from 1500, 600, 300 and 130, at 2745,1270,90 and 3000,1250,70 (figures, trains, towns, portraits), all 17 map modes at
+2816,1400,600, and with `night` (--day-night on) from 600 and 130; long8, hour 60792793 (battles, arrows, plans) at 2816,1400 from 500 and 180; long8, January and
+July 1941 (60803500, 60807800) at 3150,1500,300; uk8, hour 60815000, at 2900,1500,500 (raids, missions, words along plans); open8, hour 60787400, at
+3000,1250,400; fixture8, hour 60760000, at 2816,1400,600, alone and with a mod that is only looked at (M2_VISUAL). apps/parity/M2/over.blood lays the icons
+in the order of the live map; it goes once map.input.Overlay is in the same tree. The two places near the ground read a second share of models, at which the
+program ended once: keep them in every run."""
+
+[[case]]
+name = "past naval results"
+kind = "pictures"
+what = """
+python apps/parity/M2/results.py OURS RUST [--run12]
+In each folder save the result of app map --report as NAME.json and app shot as NAME.png, then set map.navalMarkers=off
+and save NAME-off.png. Restore game markers before each view. Use uk8, branch 0, hour 60800060, default mode, ENG,
+dark 1500 x 950 at scale 1. NAME is 01-world at 2700,1100,1800, north at 2700,1360,1800 and south at 3040,600,1800.
+Only the old run12 needs --run12 for its truncated page origin. The world view shows eight whole icons, two overlapping
+in the Channel, and the rim of a ninth exposed by moving north. Moving southeast reveals the tenth behind the mode picker.
+To plant a fault paste x=594..630, y=523..560 from 01-world-off.png
+over 01-world.png in a copy of OURS. The judge must report the missing marker at 613,541 even with a loaded report."""
+
+[[case]]
+name = "the province at the edge of the map"
+kind = "pictures"
+what = """
+In the 1500 x 950 app at scale 1, dark, default mode, both interface scales 100%, wait for each app map --report
+to show the chosen hour, loaded, without waits or a stale layer. Read report.counters.
+On uk8, branch 0, hour 60800060 as ENG, move to 2900,1350,600. Expect landCombats 0 and navalCombats 2.
+The battle in province 7003 is outside the camera even though its midpoint fits the padded icon layout.
+Move to 3000,1350,600. The same battle now gives landCombats 1. Return to the first camera and expect 0 again.
+On long8, branch 7, hour 60803500 as SPR, move to 3150,1500,500. The division group beginning 29368986374761
+has 16 members. Move west to 3149,1500,500 and expect 22 with province 9444. A map one pixel too wide admits
+those six divisions at both places."""
+
+[[case]]
+name = "winter fighting at Ioannina"
+kind = "pictures"
+what = """
+Use the T043 capture with fog off. Play the published recording at the hours in pictures.jsonl, using the eye
+and target of the corresponding photograph. Keep the viewport at 1280 x 720. In the desktop app a session scale
+of 2/3 gives the game's vertical field of view at this size. Use Default, map fog off, the game's own graphics
+settings and day/night on. Compare the loaded hour, free of waits and stale layers, with the settled photograph.
+Keep the first and moving views for changes within a tick. At Durrës the lights go out at 07 and return at 18.
+Ioannina's name and square remain. The marker between the first attacker and the defender moves from south
+of the town to its northwest at 60803172 (13h). The battle at 841 ends at 60803162 (03h).
+At noon check the Italian division sailing west of Corfu in sea province 5864. Its transport spans about
+two land counters bow to stern. Applying SHIP_IN_PORT_SCALE here shrinks it to half a counter.
+Use the second capture's own camera and recording. With fog on in the game its Ioannina marker moves at
+60803181 (22h). In both recordings the winter factor in the rome volume is zero throughout the day.
+"""
+
+[[allowed]]
+part = "winter"
+approved = true
+agreed = "the lead, 2026-12-26, 02:20"
+reason = """
+Snow under a box of gfx/posteffect_volumes.txt turns the finished picture wintry, as the game does: BuildPostEffectVolumeResources (0x14131b690) has
+post_effect_region_weights (0x14131a940) make the list of regions of each box, whose snow decides between posteffect_values_day and .._day_winter. The Rust app
+did the same until 098343c1f1 (#1973, 17 December) took `Volumes::set_regions` away, the only place that filled the lists; since then every box has an empty one,
+in the running app too (document.rs gives `volumes.winter()` to the snow of the hour), and winter never shows (notes/bugs-found.md, map-stills)."""
+
+[[allowed]]
+part = "a refused finish"
+approved = true
+agreed = "the lead, 2026-12-25, for M2's second stretch"
+reason = """
+A finish or a blur of shadows whose shader is refused, as a visual mod's may be, costs only itself and one line. The Rust app draws no map then."""
+
+[[allowed]]
+part = "samples"
+approved = true
+agreed = "the lead, 2026-12-25, for M2's second stretch"
+reason = """
+More samples a pixel than the card can draw go down to what it can, and one note says so. The Rust app refuses the map with a message."""
+
+[[allowed]]
+part = "the sea bed behind the shadows"
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
+reason = """
+The sea bed shows the shadows of its own picture. In the Rust app it is drawn before them and shows those of the picture before, which differs
+only while the camera, the light or a figure moves."""
+
+[[allowed]]
+part = "offers of raids"
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
+reason = """
+The offers of an hour are all there or none is (M22's rule 2). The Rust app works out some an hour and shows the others as they were."""
+
+[[allowed]]
+part = "nuclear strikes of an hour without map texts"
+approved = true
+agreed = "the lead, 2026-12-25, 13:34"
+reason = """
+A jump to an hour whose map texts are refused keeps the nuclear strikes that the recording has there. The Rust app wipes them together with the texts."""
+
+[[allowed]]
+part = "nuclear strikes while the campaign plays"
+approved = true
+reason = """
+Each strike burns once, from its hour on. As far as its source tells, the Rust app lights all strikes of the run anew at every hour that is played, because it
+composes the layer again whenever a log has rows (notes/bugs-found.md)."""

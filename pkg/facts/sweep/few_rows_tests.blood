@@ -1,0 +1,124 @@
+namespace facts.sweep
+
+priv const TOLD: facts.kit.Field = facts.kit.TAG_HOLDERS.field("tag")
+priv const PASS_FIRST: i32 = 5_000
+priv const PASS_HOURS: i32 = 300
+priv fn declared_passing(mut writer: record.write.Writer, at: u64, field: facts.kit.Field) -> u64 fails { record.write.NotWritten } {
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(field.table), .State, [(.Alive, .Number, 2), (.Value(field.column), field.kind(), 2)]))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+/// Every hour a row comes that stays for six hours and says something else in its third; the first one stays. The keys of later rows are smaller.
+priv fn write_passing(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: PASS_FIRST, ..record.file.RunStart.nowhere() })?
+    let place = declared_passing(mut writer, at, TOLD)?
+    let rows: Vec<u32> = []
+    for hour in PASS_FIRST..PASS_FIRST + PASS_HOURS {
+        let number = (hour - PASS_FIRST).to_u64()
+        let own = writer.runs[at].states[place].born(record.file.Key { high: 0, low: 1_000 - number })?
+        writer.runs[at].states[place].set(own, TOLD.column, .Bytes(std.bytes.of_str("$number")))?
+        rows.push(own)
+        if number > 3 { writer.runs[at].states[place].set(rows[number - 3], TOLD.column, .Bytes(std.bytes.of_str("$number again")))? }
+        if number > 6 { writer.runs[at].states[place].died(rows[number - 6])? }
+        writer.end_hour(at, hour)?
+        if number % 50 == 49 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Every row that is there, in the order of the keys, and those that moved, hour by hour. `most`: how many rows it holds.
+priv struct Passing { told: Vec<(i32, str)>, most: u64 }
+impl Sweep for Passing {
+    fn reads(sweep: Passing) -> Vec<facts.kit.Field> { let _ = sweep.most; [TOLD] }
+    fn hour(mut sweep: Passing, mut past: Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        sweep.most = std.num.max(sweep.most, table.every_row().len())
+        let told: str = ""
+        for row in table.rows() { told.push("${table.key(row).low} ${std.text.from_utf8_lossy(table.bytes(TOLD, row) ?? [])};") }
+        if !past.whole {
+            for row in past.touched(facts.kit.TAG_HOLDERS) { told.push(" +${table.key(row).low}") }
+            for row in past.died(facts.kit.TAG_HOLDERS) { told.push(" -${table.key(row).low}") }
+        }
+        sweep.told.push((past.hour, told))
+    }
+    fn wake(sweep: Passing) -> i32 { let _ = sweep.most; std.i32.MAX }
+    fn remembers(sweep: Passing) -> i32 { let _ = sweep.most; std.i32.MAX }
+    fn end(mut sweep: Passing, through: i32) { let _ = (sweep.most, through) }
+}
+
+test "a sweep of the last hours holds only the rows that are there in one of them, and sees in each what the whole sweep sees" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_passing("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let whole: Vec<Passing> = [Passing { told: [], most: 0 }]
+        assert sweep(on, on.runs[0], mut whole, record.write.Stop.new(), mut unpacker)?
+        assert whole[0].told.len() == PASS_HOURS.to_u64() && whole[0].most == PASS_HOURS.to_u64()
+        for (from, last) in [(PASS_FIRST + PASS_HOURS - 20, PASS_FIRST + PASS_HOURS - 1), (PASS_FIRST + 120, PASS_FIRST + 140), (PASS_FIRST + 1, PASS_FIRST + 9)] {
+            let end: Vec<Passing> = [Passing { told: [], most: 0 }]
+            assert sweep_between(on, on.runs[0], (from, last), mut end, record.write.Stop.new(), mut unpacker)?
+            let first = (from - PASS_FIRST).to_u64()
+            assert end[0].told.len() == (last - from).to_u64() + 1
+            // In its first hour everything is new, so nothing is said to have moved.
+            assert whole[0].told[first].1.starts_with(end[0].told[0].1)
+            for at in 1..end[0].told.len() { assert end[0].told[at] == whole[0].told[first + at] }
+            assert end[0].most <= (last - from).to_u64() + 8
+        }
+    }
+}
+
+/// Two tables: how the first one stands, and which rows of the other are there.
+priv const BESIDE: facts.kit.Field = facts.kit.DIVISIONS.field("roster_owner")
+priv struct Beside { told: Vec<(i32, bool, bool, u64)> }
+impl Sweep for Beside {
+    fn reads(sweep: Beside) -> Vec<facts.kit.Field> { let _ = sweep.told.len(); [TOLD, BESIDE] }
+    fn hour(mut sweep: Beside, mut past: Past) {
+        let (words, beside): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.TAG_HOLDERS), past.at(facts.kit.DIVISIONS))
+        assert words.complete() || words.rows().is_empty()
+        sweep.told.push((past.hour, words.complete(), beside.complete(), beside.rows().len()))
+    }
+    fn wake(sweep: Beside) -> i32 { let _ = sweep.told.len(); std.i32.MAX }
+    fn remembers(sweep: Beside) -> i32 { let _ = sweep.told.len(); std.i32.MAX }
+    fn end(mut sweep: Beside, through: i32) { let _ = (sweep.told.len(), through) }
+}
+/// In every hour a row more in both tables.
+priv fn write_beside(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: PASS_FIRST, ..record.file.RunStart.nowhere() })?
+    let words = declared_passing(mut writer, at, TOLD)?
+    let beside = declared_passing(mut writer, at, BESIDE)?
+    for hour in PASS_FIRST..PASS_FIRST + PASS_HOURS {
+        let key = record.file.Key { high: 0, low: (hour - PASS_FIRST).to_u64() + 1 }
+        let (word, own) = (writer.runs[at].states[words].born(key)?, writer.runs[at].states[beside].born(key)?)
+        writer.runs[at].states[words].set(word, TOLD.column, .Bytes(std.bytes.of_str("GER")))?
+        writer.runs[at].states[beside].set(own, BESIDE.column, .Number(1))?
+        writer.end_hour(at, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+test "a table whose keys are damaged is not there in a sweep of the last hours, and every other one is told as ever" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_beside("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let .Some(table) = on.runs[0].directory.table(.Recorded(TOLD.table)) else { assert false; return }
+        let bytes = std.sys.Fs.read("r")?
+        for block in table.key_blocks { bytes[block.section.extent.offset] = bytes[block.section.extent.offset] ^ 1 }
+        write_over(bytes)?
+        let last = PASS_FIRST + PASS_HOURS - 1
+        for from in [PASS_FIRST, last - 20] {
+            let end: Vec<Beside> = [Beside { told: [] }]
+            assert !sweep_between(on, on.runs[0], (from, last), mut end, record.write.Stop.new(), mut unpacker)?
+            assert end[0].told.len() == (last - from).to_u64() + 1
+            for own in end[0].told { assert own == (own.0, false, true, (own.0 - PASS_FIRST).to_u64() + 1) }
+        }
+    }
+}

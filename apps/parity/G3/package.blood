@@ -1,0 +1,17 @@
+/// The Blood side of unit G3's comparison: films by every encoder of this computer (films.py plays them back).
+Package {
+    name: "parity_g3"
+    entry: "parity_g3.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "value" }
+        Dep { name: "shade", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "record", allow_ffi: true, caps: [.Fs, .Scheduler] }
+        Dep { name: "map", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler] }
+        Dep { name: "app", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+    ]
+}

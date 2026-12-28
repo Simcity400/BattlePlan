@@ -1,0 +1,116 @@
+/// The states from which their countries get resources: what their supply and their infrastructure make of these goes up and down by itself.
+namespace collector.projects.resources
+
+/// Which states and countries there are, and the rows of `StateResourceInputs` for the states that send resources somewhere.
+///
+/// **A kept picture.** The list of the countries is one piece, that of the states another, and each country with its states from which it gets resources is a third kind (`engine.raids.RaidStateInputs.read_origins`). All of it is compared at every hour.
+struct Sources {
+    priv picture: collector.raw.Picture
+    priv game: u64
+    priv roster: collector.economy.Roster
+    countries: Result<Vec<engine.memory.Country>, engine.memory.Refused>
+    /// The numbers of all states, rising.
+    census: Result<Vec<u32>, engine.memory.Refused>
+    /// By the place of the country.
+    priv rows: Vec<Result<Vec<engine.raids.InputRow>, engine.memory.Refused>>
+    /// The states in `rows`, rising, and those that were there in the hour before and aren't any more.
+    states: Vec<u32>
+    gone: Vec<u32>
+    /// Whether the list of the countries or that of the states is another than in the hour before.
+    has_new_countries: bool
+    has_new_states: bool
+}
+priv const NOT_YET: str = "states were not read"
+fn Sources.new() -> Sources {
+    Sources {
+        picture: collector.raw.Picture.new("StateResourceInputs"), game: 0, roster: collector.economy.Roster.nobody(), countries: .Err(engine.memory.Refused { why: NOT_YET }), census: .Err(engine.memory.Refused { why: NOT_YET }), rows: [], states: [], gone: [], has_new_countries: true, has_new_states: true
+    }
+}
+fn Sources.each_picture(mut sources: Sources, visit: (mut collector.raw.Picture) -> ()) { visit(mut sources.picture) }
+fn Sources.forget(mut sources: Sources) {
+    sources.picture.forget()
+    sources.countries = .Err(engine.memory.Refused { why: NOT_YET })
+    sources.census = .Err(engine.memory.Refused { why: NOT_YET })
+    sources.rows.clear()
+    sources.states.clear()
+    sources.gone.clear()
+}
+
+/// The keys besides the places of the countries.
+priv const COUNTRY_LIST: u64 = 1 << 40
+priv const STATE_LIST: u64 = COUNTRY_LIST + 1
+priv const INPUTS: u32 = 1
+
+/// Behind the closed gate, and behind the pass.
+fn Sources.read(mut sources: Sources, game: u64) needs { engine.memory.Game } {
+    if collector.projects.is_other(mut sources.roster, game) { sources.picture.forget() }
+    if game != sources.game { sources.forget() }
+    sources.game = game
+    sources.gone.clear()
+    let before: Vec<engine.memory.Country> = if sources.countries is .Ok(countries) { countries.clone() } else { [] }
+    sources.has_new_countries = look_at_countries(mut sources.picture, game, mut sources.countries) != .Same
+    if sources.has_new_countries && !before.is_empty() && !(sources.countries is .Ok(countries) && countries == before) {
+        // The countries' pieces were found by the old ones.
+        let old = std.mem.take(mut sources.states)
+        sources.forget()
+        sources.states = move old
+        let _ = look_at_countries(mut sources.picture, game, mut sources.countries)
+    }
+    sources.has_new_states = look_at_states(mut sources.picture, game, mut sources.census) != .Same
+    let count: u64 = if sources.countries is .Ok(countries) { countries.len() } else { 0 }
+    let is_moved = sources.rows.len() != count
+    sources.rows.truncate(count)
+    while sources.rows.len() < count { sources.rows.push(.Ok([])) }
+    if sources.countries is .Ok(countries) { for place in 0..count { if look_at_origins(mut sources.picture, game, place, countries[place], mut sources.rows[place]) != .Same { is_moved = true } } }
+    if is_moved { sources.list_states() }
+}
+priv fn Sources.list_states(mut sources: Sources) {
+    let now: Vec<u32> = []
+    for own in sources.rows { if own is .Ok(rows) { for row in rows { now.push(row.state) } } }
+    now.sort()
+    for state in sources.states { if (try now.binary_search(state)).is_err() { sources.gone.push(state) } }
+    sources.states = move now
+}
+/// Why the row of some state isn't known.
+fn Sources.failure(sources: Sources) -> Option<str> {
+    if sources.countries is .Err(refused) { return .Some(refused.why.clone()) }
+    for own in sources.rows { if own is .Err(refused) { return .Some(refused.why.clone()) } }
+    .None
+}
+/// Pushes the rows of all states but those that `is_read` names.
+fn Sources.push_rows(sources: Sources, is_read: (u32) -> bool, mut to: Vec<engine.raids.InputRow>) {
+    for own in sources.rows { if own is .Ok(rows) { for row in rows { if !is_read(row.state) { to.push(row.clone()) } } } }
+}
+
+priv fn look_at_countries(mut picture: collector.raw.Picture, game: u64, mut countries: Result<Vec<engine.memory.Country>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(COUNTRY_LIST) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            countries = try collector.projects.list_countries(game)
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if countries.is_err() { log.fail_tables(INPUTS) }
+    }
+}
+priv fn look_at_states(mut picture: collector.raw.Picture, game: u64, mut census: Result<Vec<u32>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(STATE_LIST) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            census = try list_states(game)
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if census.is_err() { log.fail_tables(INPUTS) }
+    }
+}
+priv fn list_states(game: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let listed: Vec<u32> = []
+    engine.raids.RaidStateInputsCensus.state_census(game, mut listed)?
+    listed
+}
+priv fn look_at_origins(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut rows: Result<Vec<engine.raids.InputRow>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(place) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            rows = try engine.raids.RaidStateInputs.read_origins(game, country)
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if rows.is_err() { log.fail_tables(INPUTS) }
+    }
+}

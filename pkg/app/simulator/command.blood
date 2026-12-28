@@ -1,0 +1,155 @@
+/// The editor of a side's admiral: who he is, his skills and traits, and the headquarters that help the ships of a country.
+namespace app.simulator
+
+const NO_ADMIRAL: str = "No Admiral"
+priv const ADD_HEADQUARTERS: str = "Add Headquarters"
+priv const NO_HEADQUARTERS: str = "An admiral at a headquarters helps every ship of this country in range."
+priv const NONE_LISTED: str = "Choose a fleet with its own admirals, or set the skills below."
+
+// What is changed.
+
+@derive(Copy, Eq)
+enum Skill { Level, Attack, Defence, Maneuvering, Coordination, TaskForces, Rests, Experience }
+/// `Choose`: another admiral of the side, the first entry being none.
+enum CommanderChange { Choose, Skill(Skill), Trait { key: str, is_on: bool } }
+fn CommanderChange.change(own: CommanderChange, mut side: naval.setup.Side, one: app.menus.Heard) {
+    match own {
+        .Choose => if place_in(one) is .Some(at) {
+            // The entry behind all others is the one who commands now, whom nobody can choose anew.
+            let next: Option<naval.setup.Commander> = if at == 0 { .None } else { side.admirals.get_cloned(at - 1) }
+            side.commander = next ?? naval.setup.Commander.usual()
+        }
+        .Skill(skill) => if number_in(one) is .Some(number) { skill.set(mut side.commander, number.to_i32()) }
+        .Trait { key, is_on } => if is_press(one) { if is_on { side.commander.traits.push(key.clone()) } else { side.commander.traits.retain({ held => held != key }) } }
+    }
+}
+priv fn Skill.set(skill: Skill, mut admiral: naval.setup.Commander, to: i32) {
+    match skill {
+        .Level => admiral.level = to
+        .Attack => admiral.attack = to
+        .Defence => admiral.defence = to
+        .Maneuvering => admiral.maneuvering = to
+        .Coordination => admiral.coordination = to
+        .TaskForces => admiral.fleet_task_forces = to.to_u32()
+        .Rests => admiral.rests = to.to_u32()
+        .Experience => admiral.experience = naval.setup.wording.of_whole(to.to_f64())
+    }
+}
+priv fn Skill.of(skill: Skill, admiral: naval.setup.Commander) -> i32 {
+    match skill {
+        .Level => admiral.level
+        .Attack => admiral.attack
+        .Defence => admiral.defence
+        .Maneuvering => admiral.maneuvering
+        .Coordination => admiral.coordination
+        .TaskForces => admiral.fleet_task_forces.to_i32()
+        .Rests => admiral.rests.to_i32()
+        .Experience => naval.setup.wording.whole(admiral.experience).to_i32()
+    }
+}
+priv struct SkillRow { skill: Skill, label: str, span: naval.setup.wording.Span }
+priv const SKILLS: [SkillRow; 8] = [
+    SkillRow { skill: .Level, label: "Level", span: naval.setup.wording.LEVEL }, SkillRow { skill: .Attack, label: "Attack", span: naval.setup.wording.SKILL }
+    SkillRow { skill: .Defence, label: "Defence", span: naval.setup.wording.SKILL }, SkillRow { skill: .Maneuvering, label: "Maneuvering", span: naval.setup.wording.SKILL }
+    SkillRow { skill: .Coordination, label: "Coordination", span: naval.setup.wording.SKILL }, SkillRow { skill: .TaskForces, label: "Task Forces In Fleet", span: naval.setup.wording.TASK_FORCES }
+    SkillRow { skill: .Rests, label: "Bonuses Start After", span: naval.setup.wording.REST }, SkillRow { skill: .Experience, label: "Experience", span: naval.setup.wording.ADMIRAL_EXPERIENCE }
+]
+/// The four skills of a headquarters, by their place in `HEADQUARTERS_SKILLS`.
+priv const HEADQUARTERS_SKILLS: [str; 4] = ["Attack", "Defence", "Maneuvering", "Coordination"]
+enum HeadquartersChange { Add, Drop, Skill(u64) }
+/// `at`: which headquarters of the country it is about.
+fn HeadquartersChange.change(own: HeadquartersChange, mut nation: naval.setup.Nation, at: u64, one: app.menus.Heard) {
+    match own {
+        .Add => if is_press(one) { nation.headquarters.push(naval.setup.Headquarters { attack: 1, defence: 1, maneuvering: 1, coordination: 1 }) }
+        .Drop => if is_press(one) { let _ = nation.headquarters.try_remove(at) }
+        .Skill(skill) => if number_in(one) is .Some(number) && at < nation.headquarters.len() {
+            let to = number.to_i32()
+            match skill {
+                0 => nation.headquarters[at].attack = to
+                1 => nation.headquarters[at].defence = to
+                2 => nation.headquarters[at].maneuvering = to
+                _ => nation.headquarters[at].coordination = to
+            }
+        }
+    }
+}
+
+// The editor.
+
+fn SimulatorPage.commander(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let key = page_part("admiral").child(side)
+    let held: view naval.setup.Commander = desk.setup.sides[side].commander
+    padded(mut m, { mut m => page.portrait(mut m, desk, key, side, held) })
+    line_across(mut m)
+    section(mut m, "Skills", "")
+    padded(mut m) { mut m =>
+        wrapped(mut m, m.kit.space(.Xl)) { mut m => for own in SKILLS { page.steps(stepped(mut m, key.child(own.label), own.label, own.label, own.skill.of(held).to_f64(), own.span), .Commander(side, .Skill(own.skill))) } }
+    }
+    line_across(mut m)
+    page.headquarters(mut m, desk, key.child("headquarters"), side)
+    line_across(mut m)
+    section(mut m, "Traits", naval.setup.wording.count(held.traits.len().to_u32()))
+    padded(mut m, { mut m => { let _ = page.search(mut m, .Page, key.child("find"), "Search Traits") } })
+    let wanted = page.wanted_in(key.child("find"))
+    let shown: Vec<u64> = []
+    // Those he has come first.
+    for has_it in [true, false] {
+        for at in 0..desk.catalogue.traits.len() {
+            let known: view naval.setup.Named = desk.catalogue.traits[at]
+            if held.traits.contains(known.key) == has_it && (wanted.is_empty() || game.text.lower(known.name).contains(wanted)) { shown.push(at) }
+        }
+    }
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, shown.len()) { mut m, i =>
+        let known: view naval.setup.Named = desk.catalogue.traits[shown[i]]
+        let is_on = held.traits.contains(known.key)
+        page.changes(choice(mut m, key.child(("trait", known.key.clone())), known, .Star, is_on), .Commander(side, .Trait { key: known.key.clone(), is_on: !is_on }))
+    }
+}
+priv fn SimulatorPage.headquarters(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, side: u64) needs { draw.text.Measure } {
+    let at = desk.sim.view().nation[side]
+    if at >= desk.setup.sides[side].nations.len() { return }
+    let nation: view naval.setup.Nation = desk.setup.sides[side].nations[at]
+    section(mut m, "Naval Headquarters", desk.country(nation.tag))
+    padded(mut m) { mut m =>
+        if nation.headquarters.is_empty() { m.note(NO_HEADQUARTERS) }
+        for row in 0..nation.headquarters.len() {
+            let post = nation.headquarters[row]
+            let spot = Spot { side, nation: at, item: row }
+            let own = key.child(row)
+            let skills = [post.attack, post.defence, post.maneuvering, post.coordination]
+            wrapped(mut m, m.kit.space(.Xl)) { mut m =>
+                for i in 0..skills.len() {
+                    let name = HEADQUARTERS_SKILLS[i]
+                    page.steps(stepped(mut m, own.child(name), name, "Headquarters ${row + 1} $name", skills[i].to_f64(), naval.setup.wording.SKILL), .Headquarters(spot, .Skill(i)))
+                }
+                page.changes(trash_button(mut m, own.child("remove"), "Remove Headquarters ${row + 1}"), .Headquarters(spot, .Drop))
+            }
+        }
+        m.row(m.kit.c.button_gap, { mut m => page.changes(small_button(mut m, key.child("add"), ADD_HEADQUARTERS, .Secondary, .Some(.Plus), true), .Headquarters(Spot { side, nation: at }, .Add)) })
+    }
+}
+/// The names of a side's admirals behind the entry for none, which of them commands, and that one at the end if he is not among them.
+fn admiral_choices(side: naval.setup.Side) -> (Vec<str>, Option<u64>) {
+    let names: Vec<str> = [NO_ADMIRAL]
+    for own in side.admirals { names.push("${own.name} \u{b7} ${own.level}") }
+    if side.admirals.find_index({ own => own.name == side.commander.name }) is .Some(at) { return (names, .Some(at + 1)) }
+    let .Some(title) = side.commander.title() else { return (names, .Some(0)) }
+    names.push(title.to_owned())
+    let last = names.len() - 1
+    (names, .Some(last))
+}
+priv fn SimulatorPage.portrait(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, side: u64, held: naval.setup.Commander) needs { draw.text.Measure } {
+    let (width, height, radius) = (m.kit.c.simulator_portrait_width, m.kit.c.simulator_portrait_height, m.kit.tokens.radius.get(m.kit.c.chip_radius))
+    let name: str = if held.title() is .Some(title) { title.to_owned() } else { NO_ADMIRAL }
+    let has_admirals = !desk.setup.sides[side].admirals.is_empty()
+    let (names, chosen) = admiral_choices(desk.setup.sides[side])
+    let list = listed(m, "Admiral", names, chosen)
+    m.row(m.kit.c.simulator_gap) { mut m =>
+        if art_of(held.portrait, held.name) is .Some(art) { m.art(art, width, height, radius) } else { m.add(ui.flex.fixed(width, height), .Hatch { radius }) }
+        m.boxed(app.menus.grow(ui.flex.column(m.kit.menu.gap))) { mut m =>
+            m.label(name, m.kit.c.heading_font, m.kit.c.overlay_ink)
+            if held.title() is .Some(_) { quiet(mut m, "Level ${held.level}") }
+            if has_admirals { m.row(0.0, { mut m => page.changes(m.select(key.child("choose"), list), .Commander(side, .Choose)) }) } else { m.note(NONE_LISTED) }
+        }
+    }
+}

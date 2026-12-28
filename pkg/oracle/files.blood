@@ -1,0 +1,213 @@
+/// What the checks ask of the game's files.
+namespace oracle
+
+/// Read once for all checks. A part that could not be read says why, and the checks that need it refuse with these words.
+struct GameFiles {
+    membership: Result<content.save.PartialMapMembership, str>
+    base_resources: Result<content.save.construction.BaseResources, str>
+    railways: Result<content.map.railways.RailwayAdjacency, str>
+    buildings: Result<content.names.buildings.Buildings, str>
+    defines: Result<content.defines_values.Defines, str>
+    graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>
+    equipment: Result<content.names.equipment.Database, str>
+    essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>
+    leader_traits: Result<content.military.leader_traits.LeaderTraits, str>
+    sub_units: Result<content.script.sub_units.SubUnits, str>
+    areas: Result<content.map.regions.StrategicRegions, str>
+    agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>
+    temperature: Result<game.weather.temperature.Content, str>
+    province_modifiers: Result<oracle.state.weather.ProvinceModifierContent, str>
+    /// The next three are of the installed program.
+    families: Result<content.script.CategoryFamilies, str>
+    /// The names of the stats of equipment, by their numbers.
+    stats: Result<Vec<str>, str>
+    /// The bits of the equipment that flies troops, if the game has such a category.
+    air_transport: Result<Option<u64>, str>
+}
+
+/// The names that keys can have are read once for all parts; the Rust app reads them again for each.
+fn GameFiles.read(layers: content.layers.Layers, save: content.save.Save) -> GameFiles from {} needs { content.Reading, lua.Native } {
+    let numbers = try content.defines.read(layers)
+    let products = try content.names.key_name_products.KeyNameProducts.read(layers, numbers)
+    let history = with_names(products, { own => match numbers {
+        .Ok(defines) => try content.save.read_partial_state_history(layers, defines, own.names)
+        .Err(failure) => .Err(failure.clone())
+    } })
+    let membership: Result<content.save.PartialMapMembership, str> = .Err("")
+    let base_resources: Result<content.save.construction.BaseResources, str> = .Err("")
+    match move history {
+        .Ok(found) => {
+            let (known, resources) = move found
+            membership = .Ok(known)
+            base_resources = content_read(move resources)
+        }
+        .Err(why) => {
+            membership = .Err(why.clone())
+            base_resources = .Err(why)
+        }
+    }
+    let equipment = with_names(products, { own => whole_equipment(own.equipment) })
+    let raids = with_names(products, { own => try content.raids.read(layers, own.names, own.equipment, own.buildings.clone() ?? content.names.buildings.Buildings.default()) })
+    let graph = with_names(products, { own => try content.map.province_graph.ProvinceGraph.read(layers, own.names) })
+    let traits = with_names(products, { own => try content.military.leader_traits.read(layers, own.names) })
+    GameFiles {
+        membership
+        base_resources
+        railways: content_read(try content.map.railways.RailwayAdjacency.read(layers))
+        buildings: with_names(products, { own => try content.names.buildings.read(layers, own.names) })
+        essential_caps: caps_of(raids, equipment)
+        leader_traits: match move traits {
+            .Ok(found) => .Ok(found.0)
+            .Err(why) => .Err(why)
+        }
+        sub_units: content_read(try content.names.unit_leader.sub_units.sub_units(layers))
+        areas: content_read(try content.map.regions.read(layers))
+        agency_upgrades: with_names(products, { own => try content.military.intelligence.read_agency_upgrades(layers, own.names) })
+        temperature: match graph {
+            .Ok(own) => content_read(try content.weather.temperature.read_with(layers, own.0, own.1))
+            .Err(why) => .Err(why.clone())
+        }
+        province_modifiers: with_names(products, { own => try oracle.state.weather.ProvinceModifierContent.read(layers, own.names, save) })
+        families: families_of(layers.words())
+        stats: stats_of(layers.words())
+        air_transport: transport_of(layers.words())
+        defines: content_read(move numbers)
+        graph
+        equipment
+    }
+}
+/// A part that is read with the names of keys, or why there are none.
+priv fn with_names<T>(products: Result<content.names.key_name_products.KeyNameProducts, content.Failure>, read: (content.names.key_name_products.KeyNameProducts) -> Result<T, content.Failure>) -> Result<T, str> {
+    match products {
+        .Ok(own) => content_read(read(own))
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+priv fn whole_equipment(database: content.names.equipment.Database) -> Result<content.names.equipment.Database, content.Failure> {
+    match (try database.complete()) {
+        .Ok(_) => .Ok(database.clone())
+        .Err(failure) => .Err(failure.clone())
+    }
+}
+priv fn caps_of(raids: Result<content.raids.Catalog, str>, equipment: Result<content.names.equipment.Database, str>) -> Result<std.BTreeMap<Vec<u8>, i32>, str> {
+    let catalog = match raids {
+        .Ok(own) => own
+        .Err(why) => return .Err(why.clone())
+    }
+    let database = match equipment {
+        .Ok(own) => own
+        .Err(why) => return .Err(why.clone())
+    }
+    match (try catalog.essential_caps(database)) {
+        .Ok(caps) => .Ok(caps)
+        .Err(content.Refused { why }) => .Err(why)
+    }
+}
+/// The categories of equipment by family, as a program of the game has them.
+fn families_of(words: content.script.Vocabulary) -> Result<content.script.CategoryFamilies, str> {
+    match words.auxiliary.category_families {
+        .Ok(own) => .Ok(own)
+        .Err(withheld) => .Err("$withheld")
+    }
+}
+priv fn stats_of(words: content.script.Vocabulary) -> Result<Vec<str>, str> {
+    match (try content.script.equipment_stats.stat_metadata(words)) {
+        .Ok(stats) => .Ok([stat.0.clone() for stat in stats])
+        .Err(content.Refused { why }) => .Err(why)
+    }
+}
+priv fn transport_of(words: content.script.Vocabulary) -> Result<Option<u64>, str> {
+    match (try content.script.equipment_stats.category_mask(words, b"air_transport")) {
+        .Ok(mask) => .Ok(mask)
+        .Err(content.Refused { why }) => .Err(why)
+    }
+}
+
+/// The words of the program that the recording was made with, out of the files it carries.
+priv const FACTS: str = "session facts"
+fn recorded_words(recording: record.file.Recording, identity: record.identity.Identity, mut unpacker: record.file.Unpacker) -> Result<content.script.Vocabulary, str> from {} needs { content.Reading } {
+    let read = recording.container.fact(FACTS, mut unpacker) catch { refused => return .Err(refused.text()) }
+    let .Some(fact) = read else { return .Err("the recording carries no game facts") }
+    let length = fact.bytes.len()
+    let pack = content.layers.Pack.open(.Held(fact.bytes), length) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+    if content.layers.pack_differs(pack, mounted_as(identity)) is .Some(why) {
+        pack.close()
+        return .Err(why)
+    }
+    let words = try content.script.Vocabulary.recorded(pack.executable, identity.exe_hash)
+    pack.close()
+    match move words {
+        .Ok(own) => .Ok(own)
+        .Err(content.Refused { why }) => .Err(why)
+    }
+}
+/// The recorded identity as the reader of layers takes it.
+fn mounted_as(identity: record.identity.Identity) -> content.layers.Identity {
+    let loaded = identity.verification.loaded() ?? record.identity.Loaded.nothing()
+    content.layers.Identity {
+        exe_hash: identity.exe_hash
+        vanilla_hash: identity.vanilla_hash
+        dlc: [content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: layer.declared_checksum.clone() } for layer in identity.dlc]
+        mods: [content.layers.Mod { id: layer.id.clone(), display_name: layer.display_name.clone(), declared_version: layer.declared_version.clone(), hash: layer.hash } for layer in identity.mods]
+        loaded: content.layers.Loaded { unproven: roster_as(loaded.unproven), absent: roster_as(loaded.absent), order: roster_as(loaded.order), shadowed: roster_as(loaded.shadowed) }
+    }
+}
+priv fn roster_as(roster: record.identity.Roster) -> content.layers.Roster { content.layers.Roster { dlc: roster.dlc.clone(), mods: roster.mods.clone() } }
+/// The line about files that were read and are no part of what the recording proves.
+fn uncovered_warning(notes: content.layers.Notes) -> Option<str> {
+    let lines: Vec<str> = []
+    notes.append_to(mut lines)
+    for line in lines { if line.starts_with("Content: ") { return .Some(line.clone()) } }
+    .None
+}
+
+/// What a country holds of its own and of all states, weighed as the game weighs it for a surrender: held cores, all cores, held states, all
+/// states.
+fn recounted_weights(save: content.save.Save, tag: Vec<u8>, files: GameFiles, layers: content.layers.Layers) -> [i32; 4] needs { content.Reading } fails { record.Invalid } {
+    let membership = lent_or_refused(files.membership)?
+    let defines = lent_or_refused(files.defines)?
+    let .Some(country) = save.countries.get_view(tag) else { fail invalid("recount witness country ${text_of(tag)} is absent from the save") }
+    let (terrain, map) = told_by_content(try content.map.terrain.read(layers))?
+    let path = told_by_content(try map.file("definitions"))?
+    let definitions = told_by_content(try layers.read(path))?
+    let terrains = told_by_content(try content.map.province_terrains(definitions))?
+    let factor = told_by_content(try defines.fixed5("NDiplomacy", "VICTORY_POINT_WORTH_FACTOR"))?
+    let cores: std.BTreeMap<u32, i32> = std.BTreeMap.new()
+    for state in country.cores {
+        let known = cores.remove(state) ?? 0
+        cores.insert(state, known + 1)
+    }
+    let weights: [i32; 4] = [0, 0, 0, 0]
+    for province in told_by_content(try save.province_control(membership))? {
+        if !province.membership_known { fail invalid("province ${province.id} lacks state membership for the recount witness") }
+        let .Some(id) = province.state else { continue }
+        let .Some(state) = save.states.get_view(id) else { continue }
+        let is_owned = state.owner is .Some(owner) && owner == tag
+        if !is_owned && !state.contested_owners.contains(tag) { continue }
+        let worth: Option<i32> = .None
+        if terrains.get_view(province.id) is .Some(name) && terrain.category(name.view_of()) is .Some(at) && at < terrain.categories.len() { worth = terrain.categories[at].control_weight }
+        let .Some(own_worth) = worth else { fail invalid("province ${province.id} has no verified terrain weight") }
+        let points = if save.provinces.get_view(province.id) is .Some(own) { own.victory_points ?? 0 } else { 0 }
+        let weight = weight_of(points, factor, own_worth)
+        let core = cores.get_cloned(state.id) ?? 0
+        weights[3] = weights[3].wrapping_add(weight)
+        if is_owned { weights[1] = weights[1].wrapping_add(weight.wrapping_mul(core)) }
+        if province.controller is .Some(controller) && controller == tag {
+            weights[2] = weights[2].wrapping_add(weight)
+            if core > 0 { weights[0] = weights[0].wrapping_add(weight) }
+        }
+    }
+    weights
+}
+/// `factor` is what a victory point is worth, in hundred-thousandths.
+fn weight_of(points: i32, factor: i64, worth: i32) -> i32 { ((points.to_i64() * 100_000).wrapping_mul(factor) / 10_000_000_000).to_i32().wrapping_add(worth).wrapping_add(1) }
+
+test "a province weighs its victory points and its terrain" {
+    assert weight_of(0, 100_000, 3) == 4 && weight_of(5, 100_000, 3) == 9 && weight_of(5, 150_000, 0) == 8 && weight_of(-5, 100_000, 0) == -4
+}
+test "only uncovered files warn" {
+    let notes = content.layers.Notes.new()
+    assert uncovered_warning(notes).is_none()
+    notes.uncovered_path(1, b"a/b.txt")
+    assert uncovered_warning(notes) == .Some("Content: 1 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: a/b.txt.")
+}

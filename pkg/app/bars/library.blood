@@ -1,0 +1,255 @@
+/// The list of recordings in the sidebar: what is open, what went wrong, and what else lies in the folder.
+///
+/// A row shows as soon as the name of its file is known. Until the head of the file was read it has no pin and no flag, and can't be renamed.
+namespace app.bars
+
+/// What a line does when it is pressed.
+@derive(Eq)
+enum Enter { Nothing, Show(settings.campaigns.Role), Open(settings.paths.Path), ListAgain, ReadAgain, PickFolder, EditAgain, DropEdit, Recover(settings.campaigns.Role), Detail(FailureDetail) }
+/// `Loaded`: a recording that is open, is being opened or didn't open. `Listed`: another one of the folder, by its place among the entries. A `Note` only says
+/// something; `reason` is its tip.
+@derive(Eq)
+enum LibLine { Loaded(settings.campaigns.Role), Listed(u64), Note { text: str, reason: Option<str> }, Action { label: str, icon: draw.icons.Icon, enter: Enter } }
+/// All lines, those out of sight as well. Of a recording that is only listed no more is written down than where it stands, so that a folder with
+/// thousands of them costs no more than its names. `sole`: what Enter does when the search finds one thing only.
+@derive(Eq)
+struct Shelf { lines: Vec<LibLine> = [], sole: Option<settings.library.Sole> = .None }
+
+@derive(Eq)
+enum Lead { Flag(value.Art), Icon(draw.icons.Icon) }
+/// A recording in sight. `is_pinned`: nothing where that can't be said yet. `closes`: it can be taken off the list, and what the button says.
+@derive(Eq)
+struct LibRow {
+    line: u32
+    lead: Lead
+    title: str
+    said: str
+    path: Option<settings.paths.Path>
+    recording: Option<settings.campaigns.RecordingId>
+    role: Option<settings.campaigns.Role> = .None
+    is_current: bool = false
+    is_pinned: Option<bool> = .None
+    is_upgrading: bool = false
+    progress: Option<f32> = .None
+    is_renaming: bool = false
+    can_rename: bool = false
+    has_menu: bool = false
+    closes: str = ""
+    enter: Enter
+}
+
+/// How the parts of a status box stand in the list: its title, its button and the way to its details.
+fn Shelf.put_status(mut shelf: Shelf, status: ui.controls.Status, icon: draw.icons.Icon, enter: Enter) {
+    shelf.lines.push(.Note { text: status.title.clone(), reason: status.reason.clone() })
+    if status.action is .Some(label) { shelf.lines.push(.Action { label: label.clone(), icon, enter: enter.clone() }) }
+    if FailureDetail.of(status) is .Some(detail) { shelf.put_detail(detail) }
+}
+fn Shelf.put_detail(mut shelf: Shelf, detail: FailureDetail) { shelf.lines.push(.Action { label: "Details", icon: .Info, enter: .Detail(detail.clone()) }) }
+
+/// The rows that lay under the pointer, by their files. When the folder is listed anew meanwhile they stay where they are (`is_held`), until the pointer leaves the
+/// list, a key is pressed, something else is searched or the user renamed a file. A file that is gone leaves its row, a new one waits. `unread`: those that couldn't be
+/// read then, whose lines stand above.
+struct Still { rows: Vec<settings.paths.Path> = [], unread: Vec<settings.library.Entry> = [], edition: u64 = 0, is_held: bool = false, is_unfolded: bool = false, search: str = "", folder: str = "" }
+/// The file that the user renamed last, whether the list had it under that name, and the edition of the list that this was.
+struct Named { path: str = "", is_there: bool = false, edition: u64 = 0 }
+/// Whether the list has come with that file under its new name just now. A comparison while neither is another one.
+fn Named.has_come(mut named: Named, renamed: Option<view settings.paths.Path>, library: settings.library.Shelf, edition: u64) -> bool {
+    let is_listed_anew = named.edition != edition
+    named.edition = edition
+    let .Some(path) = renamed else { return false }
+    let is_other = named.path != path.text
+    if !is_other && !is_listed_anew { return false }
+    let was_there = !is_other && named.is_there
+    if is_other { named.path = path.text.clone() }
+    named.is_there = library.place(path) is .Some(_)
+    is_listed_anew && named.is_there && !was_there
+}
+const NO_LONGER_HERE: str = "No Longer In This Folder"
+fn folder_text(library: settings.library.Library) -> str { if library.folder() is .Some(path) { path.text.clone() } else { "" } }
+fn Bars.is_on_library(bars: Bars) -> bool { if bars.laid.library is .Some(list) { if bars.pointer is .Some(at) { list.seen.contains(at) } else { false } } else { false } }
+/// Looks whether the rows have to stay, before the list is made for this turn. Two comparisons while the pointer is elsewhere.
+fn Bars.hold_rows(mut bars: Bars, state: settings.app.App) {
+    let library = state.library()
+    let has_typed = bars.has_typed
+    bars.has_typed = false
+    // Whoever renames a file wants to see it at its new place.
+    let has_new_name = bars.named.has_come(state.edits().renamed(), library.shelf(), library.edition())
+    if bars.still.rows.is_empty() { return }
+    let search: str = if bars.is_unfolded { bars.search.text.clone() } else { "" }
+    if has_typed || has_new_name || !bars.is_on_library() || bars.still.is_unfolded != bars.is_unfolded || bars.still.search != search || bars.still.folder != folder_text(library) {
+        bars.still = Still {}
+        return
+    }
+    if bars.still.edition == library.edition() { return }
+    bars.still.edition = library.edition()
+    bars.still.is_held = true
+}
+/// Writes down which rows the pointer is among, once the list is made: when it comes to them, and when they are others.
+fn Bars.note_rows(mut bars: Bars, state: settings.app.App, is_new: bool) {
+    if bars.still.is_held || !bars.is_on_library() || !is_new && !bars.still.rows.is_empty() { return }
+    let library = state.library()
+    let rows: Vec<settings.paths.Path> = []
+    for line in bars.model.shelf.lines { if line is .Listed(entry) { rows.push(library.entries()[entry].path.clone()) } }
+    bars.still = Still { rows, unread: [entry.clone() for entry in library.unread()], edition: library.edition(), is_unfolded: bars.is_unfolded, search: if bars.is_unfolded { bars.search.text.clone() } else { "" }, folder: folder_text(library) }
+}
+/// The rows that stay, as far as they are not open now.
+fn Shelf.put_still(mut shelf: Shelf, still: Still, open: Vec<settings.paths.Path>, library: settings.library.Shelf) {
+    for path in still.rows {
+        if open.contains(path) { continue }
+        if library.place(path) is .Some(at) { shelf.lines.push(.Listed(at)) } else { shelf.lines.push(.Note { text: NO_LONGER_HERE, reason: .None }) }
+    }
+}
+
+/// What a search finds among what is open and in the folder, whose recordings it names by their places among the entries. `is_whole`: the archive is unfolded, or
+/// nothing is open; if not, only pinned recordings count.
+fn find_campaigns(state: settings.app.App, search: str, is_whole: bool) -> settings.library.Found {
+    let campaigns = state.campaigns()
+    let roles = campaigns.roles()
+    let names: Vec<str> = []
+    for role in roles { names.push(if campaigns.slot(role) is .Some(slot) { campaign_name(state, slot) } else { "" }) }
+    let paths = open_paths(campaigns)
+    let open: Vec<settings.library.OpenEntry> = []
+    for i in 0..roles.len() { open.push(settings.library.OpenEntry.of(roles[i], names[i], .Some(paths[i]))) }
+    let library = state.library()
+    settings.library.find(search, open, library.shelf(), if is_whole { .None } else { .Some(state.pinned()) }, library.has_been_read())
+}
+/// The file of each campaign that is there, in the order of their roles.
+fn open_paths(campaigns: settings.campaigns.Campaigns) -> Vec<settings.paths.Path> {
+    let paths: Vec<settings.paths.Path> = []
+    for role in campaigns.roles() { paths.push(path_in(campaigns, role)) }
+    paths
+}
+
+/// Everything the list shows for this search.
+fn Shelf.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Shelf {
+    let state = given.app
+    let shelf = Shelf {}
+    if state.edits().task() is .Failed { job, why } {
+        shelf.put_status(ui.controls.failure(job.failure(), TRY_AGAIN, why.clone()), .Refresh, .EditAgain)
+        shelf.lines.push(.Action { label: DISMISS, icon: .Close, enter: .DropEdit })
+    }
+    if state.edits().task() is .Warned { why } {
+        shelf.lines.push(.Note { text: "Finished With A Warning", reason: .None })
+        shelf.put_detail(FailureDetail.technical(.Warning, "Finished With A Warning", why.clone()))
+        shelf.lines.push(.Action { label: DISMISS, icon: .Close, enter: .DropEdit })
+    }
+
+    let campaigns = state.campaigns()
+    let entries = state.library().entries()
+    let found = find_campaigns(state, search, is_unfolded || campaigns.shown() is .None)
+    shelf.sole = found.sole.clone()
+
+    for role in found.open {
+        shelf.lines.push(.Loaded(role))
+        let .Some(slot) = campaigns.slot(role) else { continue }
+        if slot.state() is .Failed { why, .. } {
+            let recovery = app.menus.Recovery.of(state, role) ?? app.menus.Recovery.TryAgain
+            shelf.put_status(not_opened(why.clone(), recovery), recovery.icon(), .Recover(role))
+        }
+    }
+    let is_troubled = false
+    match state.library().state() {
+        .NoFolder => {
+            is_troubled = true
+            shelf.lines.push(.Note { text: "No Recordings Folder", reason: .None })
+            shelf.lines.push(.Action { label: "Choose Folder", icon: .Folder, enter: .PickFolder })
+        }
+        .Reading { .. } => if entries.is_empty() {
+            is_troubled = true
+            shelf.lines.push(.Note { text: value.missing.BUSY, reason: .None })
+        }
+        .Listed => {}
+        .Failed { why } => {
+            is_troubled = true
+            shelf.put_status(ui.controls.failure("Recordings Folder Unreadable", TRY_AGAIN, why.clone()), .Refresh, .ListAgain)
+            shelf.lines.push(.Action { label: "Choose Folder", icon: .Folder, enter: .PickFolder })
+        }
+    }
+    // Their lines neither come nor go above rows that stay.
+    let unread: [settings.library.Entry] = if still.is_held && still.unread.is_empty() != state.library().unread().is_empty() { still.unread } else { state.library().unread() }
+    if !is_troubled {
+        if found.searching && found.open.is_empty() && found.library.is_empty() { shelf.lines.push(.Note { text: "No Matching Recordings", reason: .None }) } else if found.open.is_empty() && entries.is_empty() && state.library().unread().is_empty() {
+            let folder = state.library().folder()
+            shelf.lines.push(.Note { text: "No Recordings", reason: if folder is .Some(path) { .Some("New recordings are saved in ${path.name() ?? path.text}.") } else { .None } })
+        }
+    }
+    if !unread.is_empty() {
+        let title = "${value.format.counted(unread.len().to_i64(), "Recording", "Recordings")} Unreadable"
+        let reasons: Vec<str> = []
+        for entry in unread { reasons.push("${entry.path.name() ?? entry.name}: ${entry.unread ?? ""}") }
+        shelf.lines.push(.Note { text: title.clone(), reason: .None })
+        shelf.lines.push(.Action { label: "Read The Folder Again", icon: .Refresh, enter: .ReadAgain })
+        shelf.put_detail(FailureDetail { tone: .Warning, title: title.clone(), reason: .None, detail: std.text.join(reasons, "\n") })
+    }
+    if still.is_held { shelf.put_still(still, open_paths(campaigns), state.library().shelf()) } else { for at in found.library { shelf.lines.push(.Listed(at)) } }
+    shelf
+}
+fn path_in(campaigns: settings.campaigns.Campaigns, role: settings.campaigns.Role) -> settings.paths.Path {
+    if campaigns.slot(role) is .Some(slot) { if slot.path() is .Some(path) { return path.to_owned() } }
+    settings.paths.Path.of("")
+}
+/// The flag that a country has now, for a recording whose user chose it.
+fn chosen_flag(given: Given, recording: settings.campaigns.RecordingId) -> Option<value.Art> {
+    let .Some(tag) = given.app.edits().flag(recording) else { return .None }
+    for own in given.flags { if own.tag == tag { return .Some(value.Art.of(own.art, own.tag)) } }
+    .None
+}
+/// The flag of the campaign that is shown: the chosen one, or else that of the country in the header.
+fn shown_flag(given: Given, recording: Option<view settings.campaigns.RecordingId>) -> Option<value.Art> {
+    if recording is .Some(id) && given.app.edits().flag(id) is .Some(_) { return chosen_flag(given, id) }
+    if given.country is .Some(country) { if country.art is .Some(art) { return .Some(value.Art.of(art, country.tag)) } }
+    .None
+}
+/// A line as it is drawn and pressed; nothing for one that is no recording.
+fn row_of(shelf: Shelf, at: u64, given: Given) -> Option<LibRow> {
+    match shelf.lines[at] {
+        .Loaded(role) => loaded_row(at, role, given)
+        .Listed(entry) => .Some(listed_row(at, given.app.library().entries()[entry], given.app.library().shelf().label(entry).to_owned(), given))
+        _ => .None
+    }
+}
+fn is_renamed(given: Given, path: settings.paths.Path) -> bool { if given.renaming is .Some(own) { own == path } else { false } }
+fn listed_row(at: u64, entry: settings.library.Entry, label: str, given: Given) -> LibRow {
+    let is_known = !entry.id.text.is_empty()
+    let flag = chosen_flag(given, entry.id)
+    let recording: Option<settings.campaigns.RecordingId> = if is_known { .Some(entry.id.clone()) } else { .None }
+    LibRow {
+        line: at.to_u32(), lead: if flag is .Some(art) { .Flag(art) } else { .Icon(.File) }, title: label.clone(), said: label.clone(), path: .Some(entry.path.clone()), recording
+        is_pinned: if is_known { .Some(given.app.notes().value().is_pinned(entry.id, entry.path)) } else { .None }, is_renaming: is_renamed(given, entry.path)
+        can_rename: is_known && !given.app.edits().is_busy(), has_menu: is_known, enter: .Open(entry.path.clone())
+    }
+}
+fn loaded_row(at: u64, role: settings.campaigns.Role, given: Given) -> Option<LibRow> {
+    let state = given.app
+    let .Some(slot) = state.campaigns().slot(role) else { return .None }
+    let file = file_name_of(slot)
+    let upgrade = given.upgrades.find_index { own => own.role == role }
+    let is_opening = slot.state() is .Opening { .. }
+    let is_failed = slot.state() is .Failed { .. }
+    let is_gone = if slot.state() is .Failed { gone, .. } { gone } else { false }
+    let title = if is_opening && upgrade is .None { "$file · opening…" } else { campaign_name(state, slot) }
+    let is_current = state.campaigns().shown_role() == .Some(role)
+
+    // Until it is open its entry in the list knows what it is.
+    let recording: Option<settings.campaigns.RecordingId> = .None
+    let is_pinned: Option<bool> = .None
+    let path: Option<settings.paths.Path> = .None
+    if slot.open_now() is .Some(open) { recording = .Some(open.recording.id.clone()) }
+    if slot.path() is .Some(own) {
+        path = .Some(own.to_owned())
+        if state.library().shelf().holding(own) is .Some(entry) {
+            if recording is .None { recording = .Some(entry.id.clone()) }
+            if !entry.id.text.is_empty() && recording == .Some(entry.id.clone()) { is_pinned = .Some(state.notes().value().is_pinned(entry.id, own)) }
+        }
+    }
+    let flag: Option<value.Art> = .None
+    if recording is .Some(id) { flag = if is_current { shown_flag(given, .Some(id)) } else { chosen_flag(given, id) } } else if is_current { flag = shown_flag(given, .None) }
+    let is_known = if recording is .Some(id) { !id.text.is_empty() } else { false }
+    let can_rename = is_known && !is_opening && !state.edits().is_busy() && !is_gone
+    let lead: Lead = if is_failed { .Icon(.Alert) } else if flag is .Some(art) { .Flag(art) } else { .Icon(.Flag) }
+    .Some(LibRow {
+        line: at.to_u32(), lead, said: if is_current { "$title, shown campaign" } else { "Show $title" }, title, is_renaming: if path is .Some(own) { is_renamed(given, own) } else { false }, path, recording: if is_known { recording } else { .None }, role: .Some(role)
+        is_current, is_pinned, is_upgrading: upgrade is .Some(_), progress: if upgrade is .Some(i) { given.upgrades[i].progress } else { .None }, can_rename
+        has_menu: is_failed || is_pinned is .Some(_) || can_rename || slot.open_now() is .Some(_), closes: "Close $file", enter: .Show(role)
+    })
+}

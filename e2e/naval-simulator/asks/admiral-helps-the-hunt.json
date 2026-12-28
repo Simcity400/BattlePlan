@@ -1,0 +1,24 @@
+{
+ "about": "An admiral new to the fleet helps the hunt only from the hour at which they count: the later that is, the later the enemy is found",
+ "from": ["#2060 naval_simulator.rs an_admiral_new_to_the_fleet_helps_the_hunt_from_the_hour_they_count"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "hunt = battle(fleet('ZZA', 'Patrol', 'AlwaysEngage', {'Rover': 2}), fleet('ZZB', 'Patrol', 'Low', {'Picket': 1}), 'Hunting')",
+    "hours = {}"]},
+  {"for": "rests", "in": [0, 6, 9000], "do": [
+    {"write": "$(run)/battles/rests-$(rests).json", "json": "$(changed(hunt, 'sides.0.commander', {'name': 'Falke', 'level': 1, 'attack': 1, 'defence': 1, 'maneuvering': 1, 'coordination': 1, 'traits': ['zz_keen_watch'], 'rests': rests}))"},
+    [["simulator", "run", "$(run)/battles/rests-$(rests).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "hours = {**hours, rests: it.report.meeting.meanHours}"]]},
+  {"check": ["hours[0] < hours[6] < hours[9000]"]}
+ ]
+}

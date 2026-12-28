@@ -1,0 +1,256 @@
+/// One window for each data folder: the second launch hands its recording to the first and ends.
+///
+///     match move (try claim(config)) {
+///         .Ok(.Some(owner)) => ..                                             // ours: `fork { owner.serve(door, desk) }`
+///         .Ok(.None) => match hand_off(config, .Open(path), WITHIN) { .Took => return 0, .Refused(why) => .., .Ending(_) | .Unclear(_) => claim again until WITHIN is over }
+///         .Err(refused) => refused.why
+///     }
+///
+/// Who has the folder is told by a lock on a file in it, which ends with the program that holds it. The window answers at one name for later launches and for agents.
+/// Nothing here belongs in a frame but `Door.take`.
+namespace app.agent.instance
+
+/// How long a second launch waits for the first to say that it took the recording: 10 s.
+pub const WITHIN: u64 = 10_000_000_000
+pub const NOT_ACKNOWLEDGED: str = "The BattlePlan already running on this data folder didn\u{2019}t say it took the recording, so nothing was opened"
+pub const NOT_SEEN_OPEN: str = "The BattlePlan already running on this data folder took the recording, but didn\u{2019}t say it opened"
+pub const CLOSING: str = "The BattlePlan already running on this data folder is closing, so it can\u{2019}t take the recording; open it again once it has closed"
+pub const GONE: str = "The BattlePlan that was running on this data folder closed before it took the recording; open it again"
+pub const TOO_LONG: str = "The path handed to the running BattlePlan is longer than any path the system allows"
+/// A file lock alone says nothing about which process owns it or whether it has a window.
+pub const IN_USE: str = "This data folder is locked. Wait for the other program or script to finish, then open BattlePlan again"
+/// The longest path of Windows, in units of UTF-16.
+priv const LONGEST_PATH: u64 = 32_767
+priv const LOCK: str = "instance.lock"
+priv const SECOND: u64 = 1_000_000_000
+
+/// What a second launch wants: a file, by its full path, or only the window in front.
+@derive(Eq)
+pub enum Arrival { Open(str), Activate }
+
+/// Why nobody can own the data folder. `is_held`: somebody has it who doesn't answer, a script or a window at its very end.
+@derive(Eq)
+pub struct NotClaimed { pub why: str, pub is_held: bool = false }
+priv fn refused_with(why: str) -> NotClaimed { NotClaimed { why: why.clone() } }
+priv fn at_path(what: str, path: str, refused: std.sys.IoError) -> NotClaimed { NotClaimed { why: "$what $path: ${refused.kind.message()}" } }
+
+/// The right to the data folder, until it is closed.
+/// Its listener lies in a channel until `serve` takes it, and what ends that one until `stop`. It has to be closed, but isn't marked `linear`: the compiler lends no value with
+/// that mark to a task. The same goes for `Door`.
+pub struct Owner { priv lock: std.os.Fd, priv listener: std.sync.Channel<agent.channel.Listener>, priv stopper: std.sync.Channel<agent.channel.Stopper> }
+/// Holds a data folder against every other window and script, or `.None` when one of them has it. The folder is made if need be. For whoever has no window; a window
+/// takes `claim`.
+pub fn hold(config: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { NotClaimed } {
+    std.sys.Fs.make_dir_all(config) catch { refused => fail at_path("Couldn\u{2019}t prepare the data folder", config, refused) }
+    let path = game.text.join_path(config, LOCK)
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { refused => fail at_path("Couldn\u{2019}t open", path, refused) }
+    match (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) {
+        .Ok(_) => .Some(file)
+        .Err(refused) => {
+            std.sys.Fs.close_quiet(move file)
+            if refused.kind == .WouldBlock { return .None }
+            fail at_path("Couldn\u{2019}t lock", path, refused)
+        }
+    }
+}
+/// Takes the data folder of these settings, or `.None` when a window has it already. Makes the folder if need be. A lock and a pipe.
+pub fn claim(config: str) -> Option<Owner> needs { app.agent.Outside } fails { NotClaimed } {
+    // A window that is just starting has the lock a moment before it can be asked, and one that ends stops answering a moment before it lets go.
+    let until = std.sys.Clock.now() + 2 * SECOND
+    loop {
+        if move hold(config)? is .Some(lock) { return .Some(owned(move lock, config)?) }
+        if app.agent.is_served(control_name(config)?) { return .None }
+        if std.sys.Clock.now() >= until { fail NotClaimed { why: "$IN_USE: $config", is_held: true } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+priv fn owned(move lock: std.os.Fd, config: str) -> Owner needs { app.agent.Outside } fails { NotClaimed } {
+    errdefer std.sys.Fs.close_quiet(move lock)
+    let name = control_name(config)?
+    let listener = agent.channel.Listener.bind(name) catch { broken => fail refused_with("Couldn\u{2019}t open the way a second BattlePlan hands this one its recordings: ${broken.why}") }
+    let owner = Owner { lock, listener: std.sync.Channel.unbounded<agent.channel.Listener>(), stopper: std.sync.Channel.unbounded<agent.channel.Stopper>() }
+    app.agent.lay_down(owner.listener, owner.stopper, move listener)
+    owner
+}
+/// Takes what later launches bring and lays the questions of agents on the desk, until `stop`. A task of its own.
+pub fn Owner.serve(owner: Owner, door: Door, desk: app.agent.Desk) needs { app.agent.Outside } {
+    let .Ok(listener) = owner.listener.try_recv() else { return }
+    if app.agent.accept_all(move listener, desk, true, .Some(door)) is .Some(why) { std.sys.Stdio.eprintln("BattlePlan stopped taking recordings from a second launch and requests of agents: $why") }
+}
+/// From here on every launch and every agent hears that this window is closing. `serve` returns, once the desk is shut and what lies at the door is answered or a tenth of a second has passed.
+pub fn Owner.stop(owner: Owner) needs { app.agent.Outside } {
+    if move owner.stopper.try_recv() is .Ok(stopper) { stopper.stop() }
+}
+/// After `serve` has returned. The next launch gets the folder.
+pub fn Owner.close(move owner: Owner) needs { app.agent.Outside } {
+    let Owner { lock, listener, stopper } = move owner
+    listener.close_drain { move own => own.close() }
+    stopper.close_drain { move own => own.close() }
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Where arrivals wait for the task that draws. `bell`: what wakes that task; several launches ring it, and each waits for its turn.
+pub struct Door { priv asked: std.sync.Channel<Asked>, priv bell: Mutex<std.sync.Sink<bool>> }
+/// `bell` wakes that task.
+pub fn Door.new(move bell: std.sync.Sink<bool>) -> Door { Door { asked: std.sync.Channel.unbounded<Asked>(), bell: Mutex.new<std.sync.Sink<bool>>(move bell) } }
+/// Somebody who waits for an answer.
+pub linear struct Asked { pub arrival: Arrival, pub launcher: Option<u64>, priv back: std.sync.Sink<bool> }
+/// Says whether it is opened. A launch that is refused hears `CLOSING`.
+pub fn Asked.answer(move asked: Asked, takes: bool) {
+    let Asked { back, .. } = move asked
+    let _ = back.send(takes)
+    back.release()
+}
+/// How many wait. 20 ns.
+pub fn Door.waiting(door: Door) -> u64 { door.asked.len() }
+/// The next one. 20 ns and no memory while there is none: ask it in every frame.
+pub fn Door.take(door: Door) -> Option<Asked> { match move door.asked.try_recv() { .Ok(asked) => .Some(asked), .Err(_) => .None } }
+pub fn Door.close(move door: Door) {
+    let Door { asked, bell } = move door
+    asked.close_drain { move one => one.answer(false) }
+    let own = Mutex.into_inner(move bell)
+    own.release()
+}
+/// One launch knocks until WITHIN, even across a slow turn. Older callers leave out their process number.
+pub struct Knocks { priv recent: Vec<(u64, u64)>, priv last: Option<u64> }
+pub fn Knocks.none() -> Knocks { Knocks { recent: [], last: .None } }
+pub fn Knocks.is_first(mut knocks: Knocks, launcher: Option<u64>, now: u64) -> bool {
+    if launcher is .Some(pid) {
+        knocks.recent.retain({ one => now.saturating_sub(one.1) < WITHIN })
+        if knocks.recent.any({ one => one.0 == pid }) { return false }
+        knocks.recent.push((pid, now))
+        return true
+    }
+    let before = std.mem.replace(mut knocks.last, .Some(now))
+    if before is .Some(then) { now.saturating_sub(then) >= SECOND } else { true }
+}
+/// Lays an arrival down and waits until the task that draws has answered, or the desk is shut.
+priv fn Door.bring(door: Door, arrival: Arrival, launcher: Option<u64>, desk: app.agent.Desk) -> bool {
+    let answers = std.sync.Channel.unbounded<bool>()
+    match move door.asked.send(Asked { arrival: arrival.clone(), launcher, back: answers.sink() }) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.answer(false)
+    }
+    door.bell.with { mut bell => let _ = bell.send(true) }
+    let takes = loop {
+        match answers.recv_timeout(100_000_000) {
+            .Ok(said) => { break said }
+            .Err(.Closed) => { break false }
+            .Err(.Timeout) => if desk.is_shut() { break false }
+        }
+    }
+    answers.release()
+    takes
+}
+
+/// The word with which a second launch turns to the window: `{"control": "arrive", "open": "C:\\a.battleplan"}`, or without a file.
+const ARRIVE: str = "arrive"
+priv fn arrival_json(arrival: Arrival) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("control", game.json.of_text(ARRIVE))]
+    members.push(("launcher", game.json.of_u64(std.os.current_pid().to_u64())))
+    if arrival is .Open(path) { members.push(("open", game.json.of_text(path))) }
+    game.json.object(move members)
+}
+/// The window's answer to it: `{"arrived": true}`, or why not.
+fn arrived(asked: std.json.Value, desk: app.agent.Desk, door: Option<view Door>) -> std.json.Value {
+    let arrival: Arrival = if game.json.text_at(asked, "open") is .Some(path) { .Open(path) } else { .Activate }
+    let takes = if desk.turns_away() { false } else if door is .Some(own) { own.bring(arrival, game.json.u64_at(asked, "launcher"), desk) } else { false }
+    if takes { game.json.object([("arrived", game.json.of_bool(true))]) } else { game.json.object([("refused", game.json.of_text(CLOSING))]) }
+}
+/// What an agent hears from a window that closes.
+fn closing() -> agent.Reply { agent.Reply.failed(agent.Failure.unavailable("window.notOpen", CLOSING)) }
+fn closing_reply() -> std.json.Value { closing().envelope("window") }
+/// The note with which a window says that it took the recording it was handed, before it is open.
+fn taken() -> std.json.Value { game.json.object([("handoff", game.json.of_text("taken"))]) }
+
+/// What the running window made of it. `Ending`: it closes, and the data folder is free soon. `Unclear`: nobody knows; don't open anything.
+@derive(Eq)
+pub enum Handed { Took, Ending(str), Refused(str), Unclear(str) }
+/// Brings the window that runs what this launch was given, and lets it come to the front. Waits up to `within` nanoseconds.
+pub fn hand_off(config: str, arrival: Arrival, within: u64, known: Option<u32> = .None) -> Handed needs { app.agent.Outside } {
+    if arrival is .Open(path) && (path.is_empty() || game.text.utf16(path).len() > LONGEST_PATH) { return .Refused("$TOO_LONG: $path") }
+    let name = control_name(config) catch { refused => return .Refused(refused.why.clone()) }
+    let began = std.sys.Clock.now()
+    let owner = if known.is_some() { known } else { owner_of(config, within) }
+    if owner is .Some(pid) { app.agent.let_come_forward(pid) }
+    let left = within.saturating_sub(std.sys.Clock.now().saturating_sub(began))
+    match (try app.agent.ask(name, arrival_json(arrival), .Some(left), app.agent.Asker {})) {
+        .Ok(answer) => handed_by(answer)
+        .Err(unheard) => not_handed(unheard, within)
+    }
+}
+fn handed_by(answer: std.json.Value) -> Handed {
+    if game.json.bool_at(answer, "arrived") == .Some(true) { return .Took }
+    let refused = game.json.text_at(answer, "refused")
+    // An older BattlePlan answers what it doesn't understand as it answers agents.
+    if refused is .None { refused = game.json.text_at(game.json.copy_at(answer, "error"), "message") }
+    let .Some(why) = refused else { return .Unclear(NOT_ACKNOWLEDGED.clone()) }
+    if why == CLOSING { .Ending(why) } else { .Refused(why) }
+}
+fn not_handed(unheard: app.agent.Unanswered, within: u64) -> Handed {
+    match unheard.kind {
+        .NotFound => .Ending(GONE.clone())
+        .TimedOut => .Unclear("$NOT_ACKNOWLEDGED within ${within / SECOND} seconds")
+        _ => .Unclear("$NOT_ACKNOWLEDGED: ${unheard.why}")
+    }
+}
+/// The process that has the data folder, to notice that another one took its place.
+pub fn owner_of(config: str, within: u64) -> Option<u32> needs { app.agent.Outside } {
+    let found = window_at(config, within)?
+    .Some(found.pid)
+}
+/// A close click pending on the drawing task is different from a question
+/// that has returned to the screen and needs the next launch to raise it.
+@derive(Copy, Eq)
+pub struct WindowAt { pub pid: u32, pub closing_by_hand: bool }
+pub fn window_at(config: str, within: u64) -> Option<WindowAt> needs { app.agent.Outside } {
+    let name: Option<str> = try control_name(config)
+    let answer = (try app.agent.ask(name?, game.json.object([("control", game.json.of_text("ping"))]), .Some(within), app.agent.Asker {})).ok()?
+    let pid = game.json.u64_at(answer, "pid")?
+    if pid > std.u32.MAX.to_u64() { return .None }
+    .Some(WindowAt { pid: pid.to_u32(), closing_by_hand: game.json.bool_at(answer, "closingByHand") ?? false })
+}
+
+/// A launch that names more than a file. It goes to the window as the command `app open`.
+@derive(Eq)
+pub struct Launch { pub recording: str, pub branch: Option<u64> = .None, pub hour: Option<i32> = .None, pub camera: Option<settings.map.Place> = .None }
+/// As `hand_off`. Once the window has taken it, `within` is over and it has as long as `app open` has: three and a half minutes.
+///
+///     let handed = hand_over(config, Launch { recording: path, hour: .Some(1000) }, WITHIN)
+pub fn hand_over(config: str, launch: Launch, within: u64) -> Handed needs { app.agent.Outside } {
+    let name = control_name(config) catch { refused => return .Refused(refused.why.clone()) }
+    let (was_taken, opens) = (false, app.agent.open_reply_within())
+    let answered = try app.agent.ask_noting(name, launch_json(launch), .Some(within), .Some(opens), mut was_taken, app.agent.Asker {})
+    match answered {
+        .Ok(answer) => match agent.Reply.from_envelope(answer) {
+            .None => .Unclear(NOT_ACKNOWLEDGED.clone())
+            .Some(reply) => match reply.result {
+                .Ok(_) => .Took
+                .Err(failure) => if failure.message == CLOSING { .Ending(failure.message.clone()) } else { .Refused(failure.message.clone()) }
+            }
+        }
+        .Err(unheard) => if unheard.kind == .TimedOut && was_taken { .Refused("$NOT_SEEN_OPEN within ${opens / SECOND} seconds") } else { not_handed(unheard, within) }
+    }
+}
+fn launch_json(launch: Launch) -> std.json.Value {
+    let args: Vec<(str, std.json.Value)> = [("recording", game.json.of_text(launch.recording))]
+    if launch.branch is .Some(branch) { args.push(("branch", game.json.of_u64(branch))) }
+    if launch.hour is .Some(hour) { args.push(("hour", game.json.of_text("$hour"))) }
+    if launch.camera is .Some(place) { args.push(("camera", game.json.of_text(camera_text(place)))) }
+    game.json.object([("args", game.json.object(move args)), ("command", game.json.of_text("app open")), ("handoff", game.json.of_bool(true)), ("schemaVersion", game.json.of_u64(agent.SCHEMA_VERSION.to_u64()))])
+}
+priv fn camera_text(place: settings.map.Place) -> str {
+    let out: str = ""
+    game.text.push_display_f32(mut out, place.x)
+    out.push(",")
+    game.text.push_display_f32(mut out, place.z)
+    out.push(",")
+    game.text.push_display_f32(mut out, place.height)
+    out
+}
+/// Where the window of a data folder is asked by agents and by later launches: the name for `agent.channel.connect`. The folder is made if need be, for only one that is there has a true name.
+pub fn control_name(config: str) -> str needs { app.agent.Outside } fails { NotClaimed } {
+    std.sys.Fs.make_dir_all(config) catch { refused => fail at_path("Couldn\u{2019}t prepare the data folder", config, refused) }
+    let own = sys.files.canonical(config) catch { refused => fail at_path("Couldn\u{2019}t read the data folder", config, refused) }
+    provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { agent.channel.endpoint("window", [agent.channel.part(own)]) catch { broken => fail refused_with(broken.why) } }
+}

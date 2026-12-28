@@ -1,0 +1,16 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct StrategicAirManager {}
+
+pub const StrategicAirManager.ADD_CARRIER_AIR_BASE_RVA: exe.Rva = exe.Rva { at: 0xca8850 }
+pub const StrategicAirManager.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xca4960 }
+pub const StrategicAirManager.COUNTRY_AIR: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+pub const StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+pub const StrategicAirManager.KIND1_STATE_PROVINCE_LISTS: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+pub const StrategicAirManager.KIND2_STATE_PROVINCE_LISTS: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0x78 }
+pub const StrategicAirManager.STATELESS_AIR_BASES: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0xd8 }
+pub const StrategicAirManager.STATE_AIR_BASES: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0x90 }
+pub const StrategicAirManager.STATE_GUN_BASES: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0xc0 }
+pub const StrategicAirManager.STATE_ROCKET_BASES: engine.memory.Field<StrategicAirManager, engine.memory.List> = engine.memory.Field { offset: 0xa8 }
+pub const StrategicAirManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d5218 }

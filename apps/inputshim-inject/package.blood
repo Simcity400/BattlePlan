@@ -1,0 +1,13 @@
+/// `inputshim-inject.exe`, which loads `inputshim.dll` into the game. A tool for `tools/smoke.ps1` and `tools/bench.ps1`; no release holds it.
+Package {
+    name: "inputshim_inject"
+    entry: "inputshim_inject.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: ["OpenFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "CloseHandle", "RtlMoveMemory"] }
+    deps: [
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "game" }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

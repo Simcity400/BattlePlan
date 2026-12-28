@@ -1,0 +1,84 @@
+namespace record.derive
+
+test "some rows of a table are those of the whole table, and nobody takes them for all" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (run, kept, book, rows, tables): (u32, record.hour.Kept, RowBook, u64, u64) = (on.runs[0].directory.run, record.hour.Kept.nothing(), RowBook.new(), 0, 0)
+        for known in known_tables(on) {
+            let table = known.table
+            for hour in [on.runs[0].directory.first, 1_200, on.runs[0].directory.through] {
+                let at = record.file.RunHour { run, hour }
+                let (frame, _) = read_frame(on, kept, [Reads { table, columns: "*" }], at)
+                let .Some(whole) = frame.table(table) else { assert false; continue }
+                tables += 1
+                // The first, every third, one that was never there, and those between the second and the fourth.
+                let keys: Vec<(record.file.Key, record.file.Key)> = [(record.file.Key { high: 7, low: 7 }, record.file.Key { high: 7, low: 7 })]
+                for place in 0..whole.keys.len() { if place % 3 == 0 { keys.push((whole.keys[place], whole.keys[place])) } }
+                if whole.keys.len() > 3 { keys.push((whole.keys[1], whole.keys[3])) }
+                let parts = book.read(on, kept, [RowsAsked { wanted: wanted_of(table, "*"), keys }], at)
+                let part: view Held = parts[0]
+                // In one that is refused for a cell of another row the asked rows still stand.
+                if whole.stand is .Unavailable { reason } && reason == "A Missing cell in a text column" { continue }
+                assert part.stand == whole.stand && part.is_part && part.mask == whole.mask
+                let there: u64 = 0
+                for place in 0..whole.keys.len() {
+                    let is_asked = place % 3 == 0 || (whole.keys.len() > 3 && place >= 1 && place <= 3)
+                    let .Some(found) = part.place_of(whole.keys[place]) else { assert !is_asked; continue }
+                    assert is_asked
+                    there += 1
+                    for column in 0..whole.columns.len() {
+                        if whole.mask >> column & 1 == 1 { assert part.columns[column].same_cell(part.places[found].to_u64(), whole.columns[column], whole.places[place].to_u64()) }
+                    }
+                }
+                assert part.keys.len() == there
+                rows += there
+                let only = Frame.empty(hour)
+                for held in move parts { only.put(move held) }
+                if whole.stand == .Complete {
+                    only.check_complete(table)?
+                    assert (try only.check_all_there(table)) is .Err(refused) && refused.why.contains(ONLY_SOME)
+                    // A row that nobody asked for is not told as one that isn't there.
+                    let (never, other) = (record.file.Key { high: 7, low: 7 }, record.file.Key { high: 7, low: 8 })
+                    only.check_told(table, never, never)?
+                    assert (try only.check_told(table, other, other)) is .Err(unasked) && unasked.why.contains(ONLY_SOME) && (try only.check_told(table, never, other)) is .Err(_)
+                    frame.check_told(table, other, other)?
+                    frame.check_all_there(table)?
+                }
+            }
+        }
+        assert tables == 9 && rows > 0
+    }
+}
+
+/// Hour after hour from one book, forwards in steps of all lengths, back, and into another run: what it goes through in steps is what a book that has seen nothing reads.
+test "rows that are asked for again are those of their hour, however far on it is" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (kept, book, ahead, changed): (record.hour.Kept, RowBook, u64, u64) = (record.hour.Kept.nothing(), RowBook.new(), 0, 0)
+        let last: Vec<str> = []
+        for (run, hour) in [(1u32, 1_490i32), (1, 1_491), (1, 1_492), (1, 1_507), (1, 1_557), (1, 1_600), (1, 1_590), (1, 4_050), (1, 4_052), (1, 4_100), (1, 4_101), (1, 6_002), (1, 6_010), (2, 8_700), (2, 8_701), (2, 8_750), (1, 1_490)] {
+            let asked: Vec<RowsAsked> = []
+            for known in known_tables(on) { asked.push(RowsAsked { wanted: wanted_of(known.table, "*"), keys: [(record.file.Key { high: 0, low: 0 }, record.file.Key { high: std.u64.MAX, low: std.u64.MAX })] }) }
+            let at = record.file.RunHour { run, hour }
+            let fresh = RowBook.new()
+            let now = [cells_of(held) for held in fresh.read(on, kept, asked, at)]
+            assert [cells_of(held) for held in book.read(on, kept, asked, at)] == now
+            if now != last { changed += 1 }
+            last = now
+            for own in book.followed { if !own.steps.is_empty() { ahead += 1 } }
+        }
+        assert ahead > 5 && changed > 5
+    }
+}

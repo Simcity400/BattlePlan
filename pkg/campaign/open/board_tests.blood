@@ -1,0 +1,832 @@
+namespace campaign.open
+
+priv fn asking(key: u64, time: settings.pages.TimeMode, datasets: [facts.all.Dataset]) -> WidgetAsk { WidgetAsk { key, time, questions: facts.all.Questions.of(datasets) } }
+/// Makes everything that is missing and takes it in.
+priv fn make_all(mut opened: Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let missing = opened.missing()
+    let never = record.write.Stop.new()
+    loop {
+        let piece = make(opened.recording, mut missing, never)?
+        let .Some(own) = move piece else { return }
+        let _ = opened.take(move own)
+    }
+}
+
+test "a question keeps its place when others come and go, and no place stays empty" {
+    assert places_for([.None, .Some(0), .Some(5)]) == [1u64, 0, 2]
+    assert places_for([.Some(0), .Some(1), .Some(2)]) == [0u64, 1, 2]
+    // The first of three is gone: the last one fills its place, the middle one stays.
+    assert places_for([.Some(1), .Some(2)]) == [1u64, 0]
+    assert places_for([.None, .None]) == [0u64, 1] && places_for([]).is_empty()
+}
+
+priv fn range(from: i32, to: i32) -> settings.pages.TimeMode { .Range(settings.pages.Hours { from, to }) }
+test "a widget with a time of its own is asked at that hour, or says why it never can be" {
+    let extent = value.body.Span { first: 100, last: 200 }
+    assert fixed_hour(.Follow, 100, 200) is .None && fixed_hour(.Campaign, 100, 200) == .Some(200)
+    assert fixed_hour(.Pin(100), 100, 200) == .Some(100) && fixed_hour(.Pin(99), 100, 200) is .None && fixed_hour(.Pin(201), 100, 200) is .None
+    assert fixed_hour(range(150, 180), 100, 200) == .Some(180) && fixed_hour(range(50, 900), 100, 200) == .Some(200)
+    assert fixed_hour(range(180, 150), 100, 200) is .None && fixed_hour(range(10, 99), 100, 200) is .None && fixed_hour(range(201, 300), 100, 200) is .None
+    assert time_fault(.Follow, extent) is .None && time_fault(.Campaign, extent) is .None && time_fault(.Pin(150), extent) is .None && time_fault(range(150, 180), extent) is .None
+    assert time_fault(.Pin(99), extent) is .Some(why) && why.reason() == .Some("The pinned moment is not in this campaign")
+    assert time_fault(range(180, 150), extent) is .Some(order) && order.reason() == .Some("A date range ends after it starts.")
+    assert time_fault(range(201, 300), extent) == .Some(value.body.Body.OutsideRecording { covers: .Some(extent) })
+    assert chip_of(.Pin(99), extent, true) == .Pinned { hour: .None } && chip_of(.Pin(100), extent, true) == .Pinned { hour: .Some(100) }
+    assert chip_of(range(180, 150), extent, true) == .Range { span: .None } && chip_of(.Follow, extent, true) == .Live { playing: true }
+}
+
+test "names that came later are asked for in the same hour, and nothing is made anew for them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let board = Board.nothing()
+        board.ask([asking(7, .Follow, [.ProductionLines])])
+        opened.want([.ProductionLines], [])
+        make_all(mut opened)?
+        let now = PageHour { hour: 5_000 }
+        assert opened.turn(0, now, mut board) == .Answered && opened.turn(0, now, mut board) == .Rested
+        opened.name_anew()
+        assert opened.is_ready(.ProductionLines) && opened.missing().left() == 0
+        // Beside a campaign that has not begun a widget reads nothing.
+        let early = Board.nothing()
+        early.ask([asking(7, .Follow, [.ProductionLines]), asking(8, .Campaign, [.ProductionLines])])
+        let first = opened.lines[0].stretches[0].first
+        assert opened.turn(0, PageHour { hour: first - 1 }, mut early) == .Answered && early.asked(7) == 0 && early.asked(8) == 1
+        assert opened.turn(0, PageHour { hour: first }, mut early) == .Answered && early.asked(7) == 1
+        assert opened.turn(0, now, mut board) == .Answered && board.did().asked > 0 && opened.turn(0, now, mut board) == .Rested
+    }
+}
+
+test "a load without a recorded start needs the lines of the earlier run again when the game supplies its start" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.PRODUCTION_LINE_OUTPUT.field("units"), mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines])?
+        let .Some(at) = opened.lines.find_index({ own => own.stretches.len() > 1 }) else { assert false; return }
+        let line = opened.lines[at].id
+        assert opened.entry(line, 1, .ProductionLines) is .Some(_)
+        opened.renew_for(campaign.content.Lacked { events: ["some.1"] })
+        assert opened.is_ready(.ProductionLines)
+        opened.renew_for(campaign.content.Lacked { parts: [.Defines] })
+        assert !opened.is_ready(.ProductionLines) && opened.entry(line, 1, .ProductionLines) is .None
+        opened.prepare([.ProductionLines])?
+        opened.renew()
+        assert !opened.is_ready(.ProductionLines)
+    }
+}
+
+test "army charts split line and support battalions again when the game's unit groups come" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let before = opened.renewed
+        opened.renew_for(campaign.content.Lacked { parts: [.SubUnits] })
+        for dataset in facts.all.every_dataset() {
+            if dataset is .Army { .. } { assert opened.stays_since(dataset, before) == .Nothing }
+        }
+        assert opened.stays_since(.PoliticalPower, before) == .Lines
+    }
+}
+
+test "events that came later ask nothing again but what may have asked for them, and anything else asks everything again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let (events, texts) = (campaign.content.Lacked { events: ["some.1"] }, campaign.content.Lacked { texts: ["SOME_KEY"] })
+        assert events.touches(.EventChoices) && events.touches(.Feed) && !events.touches(.ProductionLines) && !events.touches(.EquipmentStockpile) && texts.touches(.ProductionLines)
+        let board = Board.nothing()
+        board.ask([asking(7, .Follow, [.ProductionLines, .EquipmentStockpile])])
+        opened.want([.ProductionLines, .EquipmentStockpile], [])
+        make_all(mut opened)?
+        let now = PageHour { hour: 5_000 }
+        assert opened.turn(0, now, mut board) == .Answered && board.did().asked > 0 && opened.turn(0, now, mut board) == .Rested
+        opened.renew_for(events)
+        assert opened.is_ready(.EquipmentStockpile) && opened.missing().left() == 0
+        assert opened.turn(0, now, mut board) == .Answered && board.did().asked == 0 && opened.turn(0, now, mut board) == .Rested
+        // Names that came with them are asked for all the same.
+        opened.name_anew()
+        opened.renew_for(events)
+        assert opened.missing().left() == 0 && opened.turn(0, now, mut board) == .Answered && board.did().asked > 0
+        opened.renew_for(texts)
+        assert !opened.is_ready(.EquipmentStockpile)
+        make_all(mut opened)?
+        assert opened.turn(0, now, mut board) == .Answered && board.did().asked > 0
+    }
+}
+
+/// As if everything had to be made once more.
+priv fn begin_again(mut opened: Campaign) {
+    opened.forget_all()
+    opened.enter_state()
+}
+test "the old picture stays while something is being made, and only then" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let board = Board.nothing()
+        board.ask([asking(7, .Follow, [.ProductionLines]), asking(8, .Pin(3), [.ProductionLines])])
+        assert board.shown(7).body is .Loading { .. } && board.shown(99).body is .Loading { .. }
+        opened.want([.ProductionLines, .ProductionLines], [LOSSES, .ProductionLines])
+        assert opened.wants.others == [LOSSES] && opened.readiness(.ProductionLines) == .Making
+        assert opened.turn(0, PageHour { hour: 5_000, is_playing: true }, mut board) == .Answered
+        // It never had a picture, so it says how far things are. The other one can never have one.
+        assert board.shown(7).body is .UpdatingAnalytics { progress, .. } && progress == .Some("0%") && board.shown(7).time == .Reading { hour: 5_000, spinner: true }
+        assert board.shown(8).body is .NotRecorded { .. } && board.waiting() == [7u64] && board.place(7) is .None
+        make_all(mut opened)?
+        assert opened.progress() == .Settled && opened.missing().left() == 0
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        // The recording has none of the tables: that is an answer.
+        assert board.shown(7).body is .NotRecorded { reason, .. } && reason is .Some(why) && why.why == "Countries are not available at this hour" && board.waiting().is_empty()
+        assert board.without(7, .Rows, 0) is .Some(_) && board.without(7, .Lines, 0) is .None
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Rested
+        // As if it had been a picture.
+        board.widgets[0].shown.body = .Picture
+        board.widgets[0].shown.version = 40
+        begin_again(mut opened)
+        assert opened.turn(0, PageHour { hour: 6_000 }, mut board) == .Answered
+        assert board.shown(7).body == .Held { since: 5_000 } && board.shown(7).hour == 5_000 && board.shown(7).version == 40 && board.waiting() == [7u64]
+        // Still being made an hour later: nothing else happens to it.
+        assert opened.turn(0, PageHour { hour: 6_001 }, mut board) == .Answered && board.shown(7).body == .Held { since: 5_000 }
+        make_all(mut opened)?
+        assert opened.turn(0, PageHour { hour: 6_001 }, mut board) == .Answered
+        assert board.shown(7).body is .NotRecorded { .. } && board.shown(7).hour == 6_001 && board.shown(7).version != 40
+        // Nobody could make it: that is told as well, until somebody tries again.
+        board.widgets[0].shown.body = .Picture
+        begin_again(mut opened)
+        opened.could_not(.Unreadable(.CutShort))
+        assert opened.readiness(.ProductionLines) is .Refused(_)
+        assert opened.turn(0, PageHour { hour: 6_001 }, mut board) == .Answered && board.shown(7).body == .NotUpToDate { reason: NOT_UPDATED.clone() }
+    }
+}
+
+test "an hour that nobody recorded refuses the rows and leaves every place as it is" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let run = opened.recording.runs[0].directory
+        let made = line([(run.run, run.first, 5_000), (run.run, 5_011, run.through)])
+        made.gaps = [record.hour.Gap { first: 5_001, last: 5_010, reason: "nobody was there" }]
+        opened.lines = [made]
+        opened.prepare([.ProductionLines, LOSSES])?
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, [LOSSES, .ProductionLines]), asking(2, .Pin(5_020), [.ProductionLines])])
+        assert opened.turn(0, PageHour { hour: 5_005 }, mut board) == .Answered
+        assert board.shown(1).body is .NotRecorded { reason, span } && reason is .Some(why) && why.why == "nobody was there" && span == .Some(value.body.Span { first: 5_001, last: 5_010 })
+        assert board.given.of.len() == 3 && board.given.of[2].answer.at.hour == 5_020 && board.shown(2).hour == 5_020
+        assert board.held() == (record.hour.Held { from: 5_001, until: 5_011 })
+        // Within the gap nothing changes but the hour that the widget is asked for.
+        assert opened.turn(0, PageHour { hour: 5_009 }, mut board) == .Rested && board.shown(1).hour == 5_009 && board.shown(2).hour == 5_020
+        let version = board.shown(2).version
+        assert opened.turn(0, PageHour { hour: 5_011 }, mut board) == .Answered && board.shown(2).version == version
+        // Outside of the campaign a widget that follows stays blank.
+        assert opened.turn(0, PageHour { hour: 3 }, mut board) == .Answered && board.shown(1).body == .Unavailable { message: "" } && board.shown(1).time == .Reading { hour: 3, spinner: false }
+    }
+}
+
+test "the hour that was read ahead becomes the one that is shown, and what shows the same keeps its version" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines])?
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, [.ProductionLines])])
+        assert opened.turn(0, PageHour { hour: 5_000, next: .Some(5_001) }, mut board) == .Answered && board.ahead_for == .Some(5_001) && board.ahead.of[0].answer.at.hour == 5_001
+        let version = board.shown(1).version
+        // As if the campaign changed in every hour.
+        board.held = record.hour.Held.at(5_000)
+        assert opened.turn(0, PageHour { hour: 5_001, next: .Some(5_002) }, mut board) == .Answered
+        assert board.given.of[0].answer.at.hour == 5_001 && board.ahead.of[0].answer.at.hour == 5_002 && board.shown(1).version == version
+        // What shows the same has one version in both sets, and what shows something else has another, though each set counts by itself.
+        let own = board.given.of[0].answer.version
+        assert own >= OWN_VERSIONS && board.ahead.of[0].answer.version == own
+        let reason = board.given.of[0].answer.missing.clone()
+        for (why, same) in [(value.missing.Missing.whole("another reason"), false), (reason ?? value.missing.Missing.whole(""), true)] {
+            board.given.of[0].answer.held = record.hour.Held.at(5_001)
+            board.ahead.of[0].answer.missing = .Some(why.clone())
+            board.ahead.of[0].answer.version = 1
+            number_anew(mut board.ahead, board.given, true, board.asked, 5_002, mut board.count)
+            assert (board.ahead.of[0].answer.version == own) == same && board.ahead.of[0].answer.version >= OWN_VERSIONS
+        }
+        // Written anew: the board keeps what it has.
+        write_over([])?
+        board.held = record.hour.Held.at(5_001)
+        assert opened.turn(0, PageHour { hour: 9_000 }, mut board) == .Rewritten && board.shown(1).hour == 5_001 && board.shown(1).version == version
+        // Another question that nobody could answer: the places of the answers are not told, for they are those of the old questions.
+        board.widgets[0].shown.body = .Picture
+        assert board.place(1) is .Some(_)
+        board.ask([asking(1, .Follow, [LOSSES, .ProductionLines])])
+        assert board.place(1) is .None && opened.turn(0, PageHour { hour: 9_000 }, mut board) == .Rewritten && board.place(1) is .None && board.without(1, .Rows, 0) is .None
+    }
+}
+
+test "a board that nobody looks at lets go of its tables and shows the same to whoever comes back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let datasets: [facts.all.Dataset; 3] = [.ProductionLines, .Factories, .PoliticalPower]
+        opened.prepare(datasets)?
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, datasets)])
+        let now = PageHour { hour: 5_000, next: .Some(5_001), is_playing: true }
+        assert opened.turn(0, now, mut board) == .Answered && board.tables_held() > 0 && board.ahead.tables_held() > 0
+        let version = board.shown(1).version
+        board.rest()
+        assert board.tables_held() == 0 && board.ahead_for is .None && board.shown(1).next is .None && board.shown(1).version == version
+        // In the hour in which it was left the picture is there without a table, and only the next hour is read.
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered && board.did().asked == 0 && board.tables_held() == 0 && board.shown(1).version == version
+        board.rest()
+        // As if the campaign changed in every hour.
+        board.held = record.hour.Held.at(5_000)
+        for own in mut board.given.of { own.answer.held = record.hour.Held.at(5_000) }
+        assert opened.turn(0, PageHour { hour: 5_001, next: .Some(5_002), is_playing: true }, mut board) == .Answered && board.ahead_for == .Some(5_002) && board.tables_held() > 0
+        let alone = facts.all.Answers.nothing()
+        opened.answers(0, 5_001, facts.all.Questions.of(datasets), mut alone)?
+        for at in 0u64..3 { assert board.given.of[at].answer.at.hour == 5_001 && board.given.of[at].answer.shows_the_same(alone.of[at].answer) }
+    }
+}
+
+test "a widget counts how often its questions had to be worked out, and a turn what was new" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines, LOSSES])?
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, [.ProductionLines]), asking(2, .Follow, [.ProductionLines, LOSSES])])
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        // Two widgets share a question: it is asked once and counts for both.
+        assert board.did() == (Did { asked: 2, made: 2 }) && board.asked(1) == 1 && board.asked(2) == 1 && board.asked(3) == 0
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Rested && board.did() == (Did {}) && board.asked(1) == 1
+        // What the second reads beside the first is tried again, and shows the same.
+        board.given.of[1].answer.held = facts.kit.no_hour(5_000)
+        board.is_due = true
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        assert board.did() == (Did { asked: 1, made: 0 }) && board.asked(1) == 1 && board.asked(2) == 2
+        // The hour that is read along counts as well.
+        board.held = record.hour.Held.at(5_000)
+        assert opened.turn(0, PageHour { hour: 5_000, next: .Some(5_001) }, mut board) == .Answered && board.did().asked == 2 && board.asked(1) == 2
+        // One that goes out of sight begins anew when it comes back.
+        board.ask([asking(2, .Follow, [.ProductionLines, LOSSES])])
+        assert board.asked(1) == 0 && board.asked(2) == 3
+    }
+}
+
+test "a search is looked for beside the frames, and the widget keeps its picture until it is there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        // The choices of a run are told once it has ended.
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let log: facts.all.Dataset = .EventChoices
+        opened.want([log], [])
+        make_all(mut opened)?
+        let (board, searcher, now) = (Board.nothing(), Searcher.nothing(), PageHour { hour: 5_000 })
+        board.search_beside()
+        board.ask([searching_for(log, "")])
+        // The first page is made there too, for its rows have to be named.
+        assert opened.turn(0, now, mut board) == .Answered && board.shown(7).body is .Loading { .. } && board.given.searches.due.len() == 1
+        // As long as the log is being made for the page nobody works it out a second time beside that.
+        opened.forget([log])
+        assert board.search_job(opened, true) is .None
+        opened.prepare([log])?
+        let first = board.search_job(opened, true)
+        assert first is .Some(job) && !job.due.is_ahead() && job.missing.len() == 1 && board.search_job(opened, true) is .None
+        if move first is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(opened, move found) }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.given.searches.due.is_empty()
+        // An hour later it goes on from there, and after a jump it is made anew.
+        assert opened.turn(0, PageHour { hour: 5_001 }, mut board) == .Answered && board.waiting().is_empty()
+        board.held = record.hour.Held.at(5_001)
+        board.given.pages[0].page.answer.held = record.hour.Held.at(5_001)
+        assert opened.turn(0, PageHour { hour: 5_900 }, mut board) == .Answered && board.waiting() == [7u64]
+        assert opened.turn(0, PageHour { hour: 5_001 }, mut board) == .Answered && board.waiting().is_empty()
+        // Nobody has typed anything yet: the names are made ahead, once.
+        // Not while something of the screen is missing.
+        assert board.search_job(opened, false) is .None
+        let ahead = board.search_job(opened, true)
+        assert ahead is .Some(job) && job.due.is_ahead() && job.missing.is_empty() && board.search_job(opened, true) is .None
+        if move ahead is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(opened, move found) }
+        assert board.search_job(opened, true) is .None
+        let had_one = board.shown(7).body is .Picture
+        board.ask([searching_for(log, "road")])
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [7u64] && board.place(7) is .None && board.given.pages[0].is_waiting
+        assert !had_one || board.shown(7).body is .Held { .. }
+        let asked = board.search_job(opened, true)
+        // The searcher has the log already, and is sent nothing else before it is back.
+        assert asked is .Some(job) && job.missing.is_empty() && job.due.question.ask.sift.search == "road" && board.search_job(opened, true) is .None
+        if move asked is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(opened, move found) }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && !board.given.pages[0].is_waiting && board.given.pages[0].page.total == 0
+        // Whoever asks once finds the same where it stands.
+        let out = facts.all.Answers.nothing()
+        opened.answers(0, 5_000, searching_for(log, "road").questions, mut out)?
+        assert out.pages[0].page.shows_the_same(board.given.pages[0].page)
+        // What was found for words that nobody asks for any more is let go of, also in the answers of an hour that is not read ahead now.
+        for (words, next) in [("ro", Option<i32>.Some(5_001)), ("roa", .None)] {
+            board.ask([searching_for(log, words)])
+            assert opened.turn(0, PageHour { hour: 5_000, next }, mut board) == .Answered
+            let late = board.search_job(opened, true)
+            assert late is .Some(_)
+            board.ask([searching_for(log, "$words of")])
+            if move late is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(opened, move found) }
+            assert board.given.searches.found.len() == 1 && opened.turn(0, now, mut board) == .Answered
+            assert board.given.searches.found.is_empty() && board.ahead.searches.found.is_empty()
+            if move board.search_job(opened, true) is .Some(job) { let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(opened, move found) }
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.given.searches.found.is_empty() && board.ahead.searches.found.is_empty()
+        }
+        // The names go along with the page: not while a hand passes over the hours, but where it rests, and not while it plays. A page whose hour is far from the one that
+        // stands there is looked for itself first.
+        board.ask([searching_for(log, "")])
+        for (hour, is_playing, wanted) in [(4_900i32, false, "page"), (4_800, false, "page"), (4_800, false, "names"), (4_800, false, ""), (4_801, true, ""), (4_802, true, ""), (4_802, false, "names"), (4_802, false, "")] {
+            let _ = opened.turn(0, PageHour { hour, is_playing }, mut board)
+            assert searched_next(mut board, opened, mut searcher, hour)? == wanted
+        }
+        // Nobody types while it plays, however many rows come.
+        let _ = opened.turn(0, PageHour { hour: 4_803, is_playing: true }, mut board)
+        board.given.pages[0].page.total += 40
+        assert board.search_job(opened, true) is .None
+        // Two pages of one log, one at an hour of its own: the names go along with the other one, and nobody makes them in turn for both.
+        let pinned = WidgetAsk { key: 8, time: .Pin(4_700), questions: searching_for(log, "").questions }
+        board.ask([pinned, searching_for(log, "")])
+        let made: Vec<str> = []
+        for _ in 0..8 {
+            let _ = opened.turn(0, PageHour { hour: 4_600 }, mut board)
+            made.push(searched_next(mut board, opened, mut searcher, 4_600)?)
+        }
+        assert [one.clone() for one in made if one == "names"].len() == 1 && made[5..].all({ one => one == "" })
+        // A search limited to one country leaves the other countries' rows unnamed.
+        let filtered = searching_for(log, "road")
+        filtered.questions.pages[0].ask.filter = .Some(facts.kit.Filter.of(0, [5]))
+        board.ask([filtered])
+        let _ = opened.turn(0, now, mut board)
+        assert searched_next(mut board, opened, mut searcher, now.hour)? == "page"
+        let _ = opened.turn(0, now, mut board)
+        assert searched_next(mut board, opened, mut searcher, now.hour)? == "names"
+        assert board.search_job(opened, true) is .None
+        // A searcher that failed is asked again with everything that it needs.
+        board.ask([searching_for(log, "roads")])
+        let _ = opened.turn(0, now, mut board)
+        assert board.search_job(opened, true) is .Some(job) && job.missing.is_empty()
+        board.lose_search()
+        let .Some(retry) = move board.search_job(opened, true) else { assert false; return }
+        assert retry.missing.len() == 1
+        // A result in flight when the campaign is replaced must not finish the new page.
+        let old = Searcher.nothing()
+        let late = old.search(opened.recording, move retry, record.write.Stop.new(), { => true })?
+        opened.renew()
+        opened.prepare([log])?
+        assert !board.take_search(opened, move late)
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [7u64]
+        assert board.search_job(opened, true) is .Some(job) && job.state == opened.state && job.missing.len() == 1
+    }
+}
+priv fn playing(hour: i32) -> PageHour { PageHour { hour, is_playing: true, pace: 1_440.0 } }
+test "a page of a log that comes back late is gone on from while the campaign plays, however late, and the next one is looked for at the hour at which it will come" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let log: facts.all.Dataset = .EventChoices
+        opened.prepare([log])?
+        let last = opened.lines[0].through()
+        for late in [72i32, 500, 5_000] {
+            let (board, searcher, hour) = (Board.nothing(), Searcher.nothing(), last - late - 400)
+            assert opened.lines[0].place(hour - 1_000) is .At(_)
+            board.search_beside()
+            board.ask([searching_for(log, "")])
+            assert opened.turn(0, playing(hour), mut board) == .Answered && board.waiting() == [7u64]
+            let sent = board.search_job(opened, true)
+            let .Some(job) = move sent else { assert false; return }
+            // Nobody has been away yet, so nobody knows how long it takes.
+            assert job.due.hour == hour
+            let there = hour + late
+            while hour < there {
+                hour = std.num.min(hour + 240, there)
+                let _ = opened.turn(0, playing(hour), mut board)
+                assert board.waiting() == [7u64] && board.search_job(opened, true) is .None
+            }
+            assert board.take_search(opened, move searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?)
+            // From the picture on in which it comes the widget has the hour of every one, also behind turns of a tenth of a second and more.
+            for step in [0i32, 24, 73, 200] {
+                hour += step
+                // As if the log changed in every hour.
+                board.held = record.hour.Held.at(hour - 1)
+                board.given.pages[0].page.answer.held = record.hour.Held.at(hour - 1)
+                assert opened.turn(0, playing(hour), mut board) == .Answered && board.waiting().is_empty() && board.shown(7).hour == hour && board.given.pages[0].page.answer.at.hour == hour
+                let alone = facts.all.Answers.nothing()
+                opened.answers(0, hour, searching_for(log, "").questions, mut alone)?
+                assert alone.pages[0].page.shows_the_same(board.given.pages[0].page)
+            }
+            // A page that plays is asked for the hour at which it will be there: behind a slow job that is a leap of many hours, and behind a quick one after it hours that lie back.
+            for step in [3_000i32, -432, 100] {
+                if hour + step > last - 100 { continue }
+                hour += step
+                board.held = record.hour.Held.at(hour - step)
+                board.given.pages[0].page.answer.held = record.hour.Held.at(hour - step)
+                assert opened.turn(0, playing(hour), mut board) == .Answered && board.waiting().is_empty() && board.shown(7).hour == hour && board.given.pages[0].page.answer.at.hour == hour
+                let alone = facts.all.Answers.nothing()
+                opened.answers(0, hour, searching_for(log, "").questions, mut alone)?
+                assert alone.pages[0].page.shows_the_same(board.given.pages[0].page)
+            }
+            // A rule chooses something else to ask of the same log. Beside the frames it is made at once, and a turn of the task that draws leaves it to the searcher.
+            for (limit, has_time) in [(20u32, true), (30, false)] {
+                board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask: facts.kit.PageAsk { limit } }] } }])
+                assert opened.turn(0, PageHour { has_time, ..playing(hour) }, mut board) == .Answered && board.waiting().is_empty() == has_time
+                if !has_time { continue }
+                let alone = facts.all.Answers.nothing()
+                opened.answers(0, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask: facts.kit.PageAsk { limit } }] }, mut alone)?
+                assert alone.pages[0].page.shows_the_same(board.given.pages[0].page)
+            }
+            board.ask([searching_for(log, "")])
+            // A hand sets another hour: most rows are others there, so they are looked for, and by the time they come the campaign is as far as it was the last time.
+            board.held = record.hour.Held.at(hour)
+            board.given.pages[0].page.answer.held = record.hour.Held.at(hour)
+            hour -= late + 1_200
+            assert opened.turn(0, PageHour { jumps: 1, ..playing(hour) }, mut board) == .Answered && board.waiting() == [7u64]
+            assert board.search_job(opened, true) is .Some(next) && next.due.hour == hour + late
+        }
+    }
+}
+/// Does what the board wants of the searcher now: whether that was a page, the names of a log at the hour of the page, or nothing.
+priv fn searched_next(mut board: Board, opened: Campaign, mut searcher: Searcher, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let wanted = board.search_job(opened, true)
+    let .Some(job) = move wanted else { return "" }
+    let is_ahead = job.due.is_ahead()
+    assert job.missing.is_empty() && (!is_ahead || job.due.hour == hour)
+    let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?
+    assert board.take_search(opened, move found)
+    if is_ahead { "names" } else { "page" }
+}
+priv fn searching_for(log: facts.all.Dataset, words: str) -> WidgetAsk {
+    WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask: facts.kit.PageAsk { limit: 40, sift: facts.kit.Sift { search: words.clone() } } }] } }
+}
+
+priv fn charted(key: u64, dataset: facts.all.Dataset, across: u32) -> WidgetAsk { WidgetAsk { key, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across } }] } } }
+/// What a job tells, in the order in which it does.
+priv fn drawn_of(mut job: LinesJob, on: record.file.Recording, stop: record.write.Stop) -> Vec<DrawnLines> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let (told, state) = (std.sync.Channel.unbounded<facts.all.DrawnChart>(), job.of_state())
+    let done = try job.draw(on, stop, told)
+    let out: Vec<DrawnLines> = []
+    while move told.try_recv() is .Ok(chart) { out.push(DrawnLines.of(state, move chart)) }
+    told.release()
+    done?
+    out
+}
+test "a chart of a long time is drawn beside the frames, its widget alone waits for it, and it comes to what the turn would draw" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        // While a run goes on some charts wait for its end.
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let stop = record.write.Stop.new()
+        let (stock, power): (facts.all.Dataset, facts.all.Dataset) = (.EquipmentStockpile, .PoliticalPower)
+        let board = Board.nothing()
+        board.lines_beside()
+        board.ask([charted(1, stock, 256), charted(2, power, 256), asking(3, .Follow, [.ProductionLines])])
+        // Of what is not ready nothing is asked of anybody.
+        opened.want([stock, power, .ProductionLines], [])
+        let from = opened.lines[0].stretches[0].first
+        let now = PageHour { hour: from + 3_000 }
+        assert opened.turn(0, now, mut board) == .Answered && board.given.drawn.due.is_empty() && board.lines_job(opened) is .None
+        make_all(mut opened)?
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64, 2]
+        assert board.shown(1).body is .Loading { .. } && !(board.shown(3).body is .Loading { .. } | .UpdatingAnalytics { .. })
+        let sent = board.lines_job(opened)
+        assert board.lines_job(opened) is .None
+        let .Some(job) = move sent else { assert false; return }
+        // Both are drawn in one go, and each is shown as soon as it is taken in.
+        assert job.count() == 2
+        let left: u64 = 2
+        for drawn in move drawn_of(mut job, opened.recording, stop)? {
+            left -= 1
+            assert drawn.left == left && (drawn.lines.dataset == power) == (left == 0)
+            assert board.take_lines(opened, move drawn)
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting().len() == left
+        }
+        // None is drawn twice, so whoever stops a job sends it once more as it is.
+        assert job.count() == 0
+        assert left == 0 && board.lines_job(opened) is .None
+        let alone = facts.all.Answers.nothing()
+        opened.answers(0, now.hour, facts.all.Questions { lines: board.asked.lines.clone() }, mut alone)?
+        for at in 0u64..2 {
+            let (one, other): (view facts.kit.Lines, view facts.kit.Lines) = (board.given.charts[at].lines, alone.charts[at].lines)
+            assert one.frame == other.frame && one.steps == other.steps && one.edge == other.edge && one.stepped() == other.stepped() && one.reasons == other.reasons
+            for step in 0..one.steps { assert one.cover(step) == other.cover(step) }
+        }
+        // The next hour goes on from there. Where more is to be drawn for another width the picture stays until it is.
+        assert opened.turn(0, PageHour { hour: now.hour + 1 }, mut board) == .Answered && board.waiting().is_empty()
+        board.ask([charted(1, stock, 32), charted(2, power, 256)])
+        board.widgets[0].shown.body = .Picture
+        assert opened.turn(0, PageHour { hour: now.hour + 1 }, mut board) == .Answered && board.waiting() == [1u64]
+        // The other widgets fade out while the new steps are still due. A second question must keep the old picture held.
+        assert board.shown(1).body is .Held { .. }
+        board.ask([charted(1, stock, 32)])
+        assert opened.turn(0, PageHour { hour: now.hour + 1 }, mut board) == .Answered && board.waiting() == [1u64] && board.shown(1).body is .Held { .. }
+        if move board.lines_job(opened) is .Some(more) { let rest = more; for drawn in move drawn_of(mut rest, opened.recording, stop)? { assert drawn.left == 0 && board.take_lines(opened, move drawn) } }
+        assert opened.turn(0, PageHour { hour: now.hour + 1 }, mut board) == .Answered && board.waiting().is_empty()
+        assert board.given.charts[0].lines.frame.shift == 8
+        // Another state of the campaign: what comes of the one before is not shown.
+        board.ask([charted(1, .Factories, 256)])
+        opened.prepare([.Factories])?
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64]
+        let late = board.lines_job(opened)
+        // As if the recording had gone on.
+        opened.state += 1
+        opened.recorded += 1
+        opened.prepare([.Factories])?
+        if move late is .Some(old) { 
+            let rest = old
+            // Stopped before it began it is as whole as it was.
+            let halt = record.write.Stop.new()
+            halt.ask()
+            assert (try drawn_of(mut rest, opened.recording, halt)) is .Err(.Stopped) && rest.count() == 1
+            for drawn in move drawn_of(mut rest, opened.recording, stop)? { assert !board.take_lines(opened, move drawn) } }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64] && board.lines_job(opened) is .Some(_)
+        // Where nobody can draw it, the turn does.
+        board.lose_lines()
+        board.lines_beside()
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.lines_job(opened) is .None
+    }
+}
+test "a part of the game's files that comes later draws no chart again that does not go by it, also when somebody is drawing it at that moment" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let (stock, power, stop): (facts.all.Dataset, facts.all.Dataset, record.write.Stop) = (.EquipmentStockpile, .PoliticalPower, record.write.Stop.new())
+        let events = campaign.content.Lacked { events: ["some.1"] }
+        let board = Board.nothing()
+        board.lines_beside()
+        board.ask([charted(1, stock, 256), charted(2, power, 256)])
+        opened.want([stock, power], [])
+        make_all(mut opened)?
+        let now = PageHour { hour: opened.lines[0].stretches[0].first + 3_000 }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64, 2]
+        if move board.lines_job(opened) is .Some(own) { let job = own; for drawn in move drawn_of(mut job, opened.recording, stop)? { assert board.take_lines(opened, move drawn) } }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty()
+        let (one, other) = (board.shown(1).version, board.shown(2).version)
+        // No chart tells of events, and nothing is made again for them.
+        opened.renew_for(events)
+        assert opened.missing().left() == 0 && opened.is_ready(stock) && opened.is_ready(power)
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.lines_job(opened) is .None && board.shown(1).version == one && board.shown(2).version == other
+        // Names that come later are of no line either.
+        opened.name_anew()
+        let _ = opened.turn(0, now, mut board)
+        assert !board.waiting().contains(2) && board.shown(2).version == other
+        // Drawn while the part came: it is taken in, and nobody draws it a second time.
+        board.ask([charted(1, stock, 32), charted(2, power, 256)])
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64]
+        let sent = board.lines_job(opened)
+        opened.renew_for(events)
+        assert opened.turn(0, now, mut board) == .Answered && board.lines_job(opened) is .None
+        let .Some(under) = move sent else { assert false; return }
+        for drawn in move drawn_of(mut under, opened.recording, stop)? { assert board.take_lines(opened, move drawn) }
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.lines_job(opened) is .None
+        // Other files altogether: what goes by them is drawn again, and nothing else.
+        opened.renew()
+        assert !opened.is_ready(stock) && opened.is_ready(power)
+        make_all(mut opened)?
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [1u64] && board.shown(2).version == other
+    }
+}
+/// A drive on which somebody asks for the end as soon as it is read.
+priv layer Hurried(stop: std.sync.Shared<record.write.Stop>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sync.Shared.with(stop, { own => own.ask() })
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+test "charts that are stopped again and again get done, for no piece of them is drawn twice, and they come to what is drawn in one go" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        // The chart of power is read out of the file, in several pieces.
+        let opened = opened_with(facts.kit.COUNTRIES.field("political_power_raw"), mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let datasets: Vec<facts.all.Dataset> = [.EquipmentStockpile, .PoliticalPower]
+        opened.want(datasets, [])
+        make_all(mut opened)?
+        let board = Board.nothing()
+        board.lines_beside()
+        board.ask([charted(1, datasets[0], 256), charted(2, datasets[1], 256)])
+        let now = PageHour { hour: opened.lines[0].through() }
+        assert opened.turn(0, now, mut board) == .Answered
+        let .Some(job) = move board.lines_job(opened) else { assert false; return }
+        let (rounds, most_behind, told): (u64, u64, u64) = (0, 0, 0)
+        let own = job
+        while own.count() > 0 && rounds < 50 {
+            rounds += 1
+            let stop = std.sync.Shared.new(record.write.Stop.new())
+            let (charts, state) = (std.sync.Channel.unbounded<facts.all.DrawnChart>(), own.of_state())
+            // Each round gets as far as its first read.
+            let _ = provide { Hurried(stop) } { std.sync.Shared.with(stop, { asked => try own.draw(opened.recording, asked, charts) }) }
+            while move charts.try_recv() is .Ok(chart) { told += 1; assert board.take_lines(opened, DrawnLines.of(state, move chart)) }
+            charts.release()
+            stop.release()
+            most_behind = std.num.max(most_behind, own.left_behind())
+        }
+        assert told == 2 && own.count() == 0 && own.left_behind() == 0
+        assert rounds > 2 && most_behind > 0
+        assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty()
+        let alone = facts.all.Answers.nothing()
+        opened.answers(0, now.hour, facts.all.Questions { lines: board.asked.lines.clone() }, mut alone)?
+        for at in 0u64..2 {
+            let (one, other): (view facts.kit.Lines, view facts.kit.Lines) = (board.given.charts[at].lines, alone.charts[at].lines)
+            assert one.frame == other.frame && one.steps == other.steps && one.edge == other.edge && one.stepped() == other.stepped() && one.reasons == other.reasons
+            for step in 0..one.steps { assert one.cover(step) == other.cover(step) }
+        }
+    }
+}
+test "what rests on nothing that has to be swept is told before the rest, and the rest of a page together" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        // The choices of a run are told once it has ended.
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.want([LOSSES, .ProductionLines, .FeedMoments], [.EventChoices])
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        let order: Vec<facts.all.Dataset> = []
+        loop {
+            let .Some(made) = make(opened.recording, mut missing, never)? else { break }
+            assert opened.take(move made)
+            for dataset in [LOSSES, .ProductionLines, .FeedMoments, .EventChoices] { if opened.is_ready(dataset) && !order.contains(dataset) { order.push(dataset) } }
+        }
+        assert order == [facts.all.Dataset.ProductionLines, LOSSES, .FeedMoments, .EventChoices]
+        assert opened.has_tenures && opened.missing().left() == 0
+    }
+}
+test "what a widget waits for is told by name, also before anything is ready" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, [.Factories]), asking(2, .Follow, [.ProductionLines])])
+        assert board.waits_for(1).is_empty()
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        assert board.waits_for(1)[0] == "rows of ${facts.all.Dataset.Factories.descriptor().name} is being made" && board.waits_for(2)[0] == "rows of ${facts.all.Dataset.ProductionLines.descriptor().name} is being made"
+        opened.prepare([.Factories])?
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered && board.waits_for(1).is_empty() && !board.waits_for(2).is_empty()
+    }
+}
+test "a turn that has no time left leaves widgets to the next one, and each comes in its turn" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let datasets: [facts.all.Dataset; 3] = [.ProductionLines, .Factories, .PoliticalPower]
+        opened.prepare(datasets)?
+        let board = Board.nothing()
+        board.lines_beside()
+        let asks: Vec<WidgetAsk> = [asking(at + 1, .Follow, [datasets[at]]) for at in 0u64..3]
+        board.ask(asks)
+        // However long a widget takes, one of them is answered in every turn.
+        board.answering = 0
+        for left in [2u64, 1, 0] {
+            assert opened.turn_in_time(0, PageHour { hour: 5_000 }, std.time.Timer.start(), mut board) == .Answered && board.waiting().len() == left && board.is_behind() == (left > 0)
+        }
+        assert opened.turn_in_time(0, PageHour { hour: 5_000 }, std.time.Timer.start(), mut board) == .Rested
+        let alone = facts.all.Answers.nothing()
+        opened.answers(0, 5_000, facts.all.Questions.of(datasets), mut alone)?
+        for at in 0u64..3 { assert board.given.of[at].answer.shows_the_same(alone.of[at].answer) }
+        // While the hour goes on none of them waits for ever, and what waits keeps the hour that it had.
+        let last: Vec<i32> = [0, 0, 0]
+        for hour in 5_001i32..5_010 {
+            board.given.of[0].answer.held = record.hour.Held.at(hour - 1)
+            for own in mut board.given.of { own.answer.held = facts.kit.no_hour(hour) }
+            assert opened.turn_in_time(0, PageHour { hour, is_playing: true }, std.time.Timer.start(), mut board) == .Answered
+            for at in 0u64..3 { if board.given.of[at].answer.at.hour == hour { last[at] = hour } }
+        }
+        assert last.all({ hour => hour >= 5_007 })
+    }
+}
+test "a turn begins with the rows of the widget that the page had no time to make a picture of, also when the widgets are asked anew" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let datasets: [facts.all.Dataset; 3] = [.ProductionLines, .Factories, .PoliticalPower]
+        opened.prepare(datasets)?
+        let board = Board.nothing()
+        board.lines_beside()
+        let asks: Vec<WidgetAsk> = [asking(at + 1, .Follow, [datasets[at]]) for at in 0u64..3]
+        board.ask(asks)
+        board.answering = 0
+        // One widget is answered in a turn, and its picture is wanted in this hour: whichever the page names has to be that one.
+        for (hour, key) in [(5_000i32, 3u64), (5_001, 3), (5_002, 2), (5_003, 1)] {
+            for own in mut board.given.of { own.answer.held = facts.kit.no_hour(hour) }
+            board.began = board.place_or_first(.Some(key))
+            board.go_round(.Some(key))
+            // Asked anew in another order, as after a step into a widget.
+            if hour == 5_002 { board.ask([asks[2].clone(), asks[1].clone(), asks[0].clone()]) }
+            assert opened.turn_in_time(0, PageHour { hour, is_playing: true }, std.time.Timer.start(), mut board) == .Answered
+            let left = board.waiting()
+            assert left.len() == 2 && !left.contains(key) && board.shown(key).hour == hour
+        }
+    }
+}
+test "rows and pictures go one round together, so each widget of a page has its turn, however many charts want a new picture in every hour" {
+    // By widget: whether it is a chart, which has its answer in every hour. The others have one only in the hour in which a turn worked it out.
+    let is_chart: Vec<bool> = [true, false, false, true, true, false, false, false, false, true, false, true]
+    let count = is_chart.len()
+    // In a turn there is time for the rows of one or two widgets, and for one to four pictures.
+    for (rows, pictures) in [(1u64, 1u64), (1, 3), (2, 1), (2, 3), (1, 4)] {
+        let (start, last): (u64, Vec<u64>) = (0, Vec.filled(count, 0))
+        for turn in 1u64..200 {
+            let (began, left, behind): (u64, u64, Option<u64>) = (start, rows, .None)
+            let has_answer = is_chart.clone()
+            for step in 0..count {
+                let at = (began + step) % count
+                if is_chart[at] { continue }
+                if left == 0 { behind = .Some(at); break }
+                has_answer[at] = true
+                left -= 1
+            }
+            let (made, unpictured): (u64, Option<u64>) = (0, .None)
+            for step in 0..count {
+                let at = (began + step) % count
+                if !has_answer[at] { continue }
+                if made == pictures { unpictured = .Some(at); break }
+                last[at] = turn
+                made += 1
+            }
+            start = next_start(began, count, behind, unpictured)
+            // Nobody waits longer than a round in which every turn gets one widget further.
+            assert last.all({ own => turn - own <= count })
+        }
+    }
+    assert next_start(3, 12, .None, .None) == 3 && next_start(3, 12, .Some(1), .Some(11)) == 11 && next_start(3, 12, .Some(5), .Some(9)) == 5 && next_start(0, 0, .None, .None) == 0
+}
+test "a turn that was held up before it comes to rows or pictures still makes some of them" {
+    // In time: until the limit of the turn, however long it has been at them.
+    assert has_time(1_000_000, 0, ANSWERING, 2_500_000) && has_time(3_900_000, 3_900_000, ANSWERING, 2_500_000)
+    // Late: only what they get in any case.
+    assert has_time(90_000_000, 0, ANSWERING, 2_500_000) && has_time(90_000_000, 2_400_000, ANSWERING, 2_500_000)
+    assert !has_time(90_000_000, 2_500_000, ANSWERING, 2_500_000) && !has_time(4_000_000, 4_000_000, ANSWERING, 2_500_000)
+}

@@ -1,0 +1,82 @@
+namespace record.spool
+
+priv const SEGMENTS: u32 = 3
+
+/// A branch, an hour that needs no other, a witness, an hour.
+priv fn records_of(mut frames: record.frame.FrameWriter, first: i32) -> Vec<Sealed> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, first, true)?, Sealed.record(a_witness(first + 1))?, a_frame(mut frames, 1, first + 1, false)?]
+}
+
+/// Writes segments of two hours. Whatever the disk refuses is left out, as a collector does that goes on. Returns how many records of
+/// each segment were taken.
+priv fn write_segments() -> Vec<u64> needs { std.sys.Fs, codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let taken: Vec<u64> = Vec.filled(SEGMENTS.to_u64(), 0)
+    let writer = SpoolWriter.new(FOLDER, 0)
+    defer writer.close()
+    if (try std.sys.Fs.make_dir_all(FOLDER)).is_err() { return taken }
+    let frames = a_writer()
+    for segment in 0..SEGMENTS {
+        let records = records_of(mut frames, FIRST + segment.to_i32() * 2)?
+        if (try writer.start(records[..2], true, 0)).is_ok() { taken[segment.to_u64()] = 2 }
+        for sealed in records[2..] { if (try writer.append(sealed, 0)).is_ok() { taken[segment.to_u64()] += 1 } }
+        let _ = try writer.finish(0)
+    }
+    taken
+}
+
+priv fn files() -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let bytes: Vec<Vec<u8>> = []
+    for segment in 0..SEGMENTS { bytes.push((try std.sys.Fs.read(std.path.join(FOLDER, segment_name(segment)))).ok() ?? []) }
+    bytes
+}
+
+test "a disk that is full keeps every record it took" {
+    provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library } {
+        assert write_segments()? == [4, 4, 4]
+        let whole = files()
+        let total = whole[0].len() + whole[1].len() + whole[2].len()
+        let space: u64 = 1
+        while space < total + 40 {
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space })
+            let taken = write_segments()?
+            assert (taken == [4, 4, 4]) == (space >= total)
+            for segment in 0..SEGMENTS.to_u64() {
+                let found = recover(files()[segment])
+                assert found.found.len() >= taken[segment]
+            }
+            space += 97
+        }
+    }
+}
+
+/// Writes the segments on a disk that may stop at any write, and looks at what is left.
+priv layer Stopping(whole: Vec<Vec<u8>>): std.sim.CutSweepTarget needs { std.sys.Fs, codec.zstd.Library } {
+    fn setup() fails { std.sys.IoError } { () }
+    fn run() fails { std.sys.IoError } {
+        let taken = write_segments() catch { _ => fail std.sys.io(.Invalid, "not made") }
+        if taken != [4, 4, 4] { fail std.sys.io(.Invalid, "cut") }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let left = files()
+        for segment in 0..left.len() {
+            let good = recover(left[segment]).valid_bytes
+            if good > whole[segment].len() || left[segment].view_of()[..good] != whole[segment].view_of()[..good] { return false }
+            // The next one begins only when all of this one is on the disk. A name can be lost with a power cut, not what is in the file.
+            if segment + 1 < left.len() && !left[segment].is_empty() && !left[segment + 1].is_empty() && good != whole[segment].len() { return false }
+        }
+        true
+    }
+}
+
+test "a power cut at any write leaves whole records, and every segment before the last one whole" {
+    provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library } {
+        let _ = write_segments()?
+        let whole = files()
+        provide { Stopping(whole) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 15
+            assert swept.passed()
+        }
+    }
+}

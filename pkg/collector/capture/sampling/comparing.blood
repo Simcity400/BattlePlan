@@ -1,0 +1,92 @@
+/// The pass over the kept pictures of all units, before anybody reads: what has changed is known in one go, and each unit then walks only that (`collector.raw.Pass` and `Picture` say how).
+///
+/// **For a unit** there is nothing to do here: its folder's `each_picture` shows its pictures, and everything else follows. An hour that is read whole begins with empty ones.
+namespace collector.capture.sampling
+
+/// Every kept picture, and whose it is, always in the same order.
+pub fn Parts.each_picture(mut parts: Parts, visit: (Unit, mut collector.raw.Picture) -> ()) {
+    each_own_picture(mut parts.countries, mut parts.provinces, mut parts.factions) { mut picture => visit(.Sampling, mut picture) }
+    collector.divisions.each_picture(mut parts.army) { mut picture => visit(.Army, mut picture) }
+    collector.characters.each_picture(mut parts.people) { mut picture => visit(.People, mut picture) }
+    parts.intel.each_picture() { mut picture => visit(.Intel, mut picture) }
+    collector.production.each_picture(mut parts.production) { mut picture => visit(.Production, mut picture) }
+    collector.governance.each_picture(mut parts.government) { mut picture => visit(.Government, mut picture) }
+    collector.designs.each_picture(mut parts.designs) { mut picture => visit(.Designs, mut picture) }
+    parts.air.each_picture() { mut picture => visit(.Air, mut picture) }
+    collector.naval.each_picture(mut parts.naval) { mut picture => visit(.Naval, mut picture) }
+    collector.sorties.each_picture(mut parts.sorties) { mut picture => visit(.Projects, mut picture) }
+    collector.projects.each_picture(mut parts.projects) { mut picture => visit(.Projects, mut picture) }
+    collector.world.each_picture(mut parts.world) { mut picture => visit(.World, mut picture) }
+    collector.combat.each_picture(mut parts.combat) { mut picture => visit(.Combat, mut picture) }
+    collector.economy.each_picture(mut parts.economy) { mut picture => visit(.Economy, mut picture) }
+    collector.observe.events.each_picture(mut parts.events) { mut picture => visit(.Events, mut picture) }
+}
+
+/// The pass itself. Nothing is compared while the gate is open: then `Pass.begins` stops the recording.
+///
+/// The crew helps with it: it is all that anybody does in that time, and everybody waits for it.
+fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.workers.Crews, std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    if at.is_forced { parts.each_picture() { _, mut picture => picture.forget() } }
+    let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
+    costs.note_list(parts.upkeep_ns, pass.facts())
+    parts.upkeep_ns = 0
+    pass.begins(closing)
+    parts.each_picture() { _, mut picture => pass.shows(mut picture) }
+    pass.runs_shared({ jobs => assert collector.workers.Crew.Readers.run(collector.workers.Crews.pass_part(), jobs) })
+    parts.each_picture() { _, mut picture => pass.takes(mut picture) }
+    parts.pass = move pass
+    costs.note_pass(clock.elapsed_ns())
+}
+/// The door of the crew: a share of the pass.
+@c_fn("collector_pass_part")
+fn pass_part(job: u64) -> u32 {
+    provide { collector.raw.Comparing } { collector.raw.do_share(job) }
+    1
+}
+/// The hour is told: what it has found is what the next pass compares with. With the gate open, on the reader's thread.
+fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
+    parts.each_picture() { _, mut picture => pass.keeps(mut picture) }
+    pass.joins()
+    parts.upkeep_ns = clock.elapsed_ns()
+    parts.each_picture() { _, mut picture => picture.settled() }
+    parts.pass = move pass
+}
+/// What the pictures have cost, once everybody has read.
+fn Parts.count_pictures(mut parts: Parts, mut costs: Costs) { parts.each_picture() { unit, mut picture => costs.note_picture(unit, picture.cost()) } }
+
+/// For whoever reads some part a second time, outside of the hour's pass: every picture begins an hour with nothing, and all of it is walked. Before each such reading, or the first `piece` stops the recording.
+pub fn Parts.begin_alone(mut parts: Parts) { parts.each_picture() { _, mut picture => picture.begins_alone() } }
+
+/// For a comparison: from now on every piece is walked besides, and `unlike` names those that aren't what the pass has taken them for.
+pub fn Parts.walks_everything(mut parts: Parts) { parts.pass.walks_everything() }
+pub fn Parts.unlike(mut parts: Parts) -> Vec<str> {
+    let all: Vec<str> = []
+    parts.each_picture() { _, mut picture => for one in picture.unlike() { all.push(one.clone()) } }
+    all
+}
+
+/// For a comparison: of each picture its name, the reads of it by lines, how many lines that are, and how many of these a picture before it has as well.
+pub fn Parts.lines(mut parts: Parts) -> Vec<(str, u64, u64, u64)> {
+    let all: Vec<(str, u64, u64, u64)> = []
+    let seen: Set<u64> = Set.new()
+    parts.each_picture() { _, mut picture =>
+        let lines: Vec<u64> = []
+        picture.push_lines(mut lines)
+        let reads = lines.len()
+        lines.sort()
+        lines.dedup()
+        let again: u64 = 0
+        for line in lines { if !seen.insert(line) { again += 1 } }
+        all.push((picture.name(), reads, lines.len(), again))
+    }
+    all
+}
+
+/// What the one list has cost in the hour that was settled last.
+pub fn Parts.list(parts: Parts) -> (u64, collector.raw.ListFacts) needs { collector.raw.Comparing } { (parts.upkeep_ns, parts.pass.facts()) }
+
+/// The recording is over. A thread of the game that has helped may still be on its way out, and what it looks at stays.
+pub fn Parts.close(mut parts: Parts) needs { collector.raw.Comparing } { parts.pass.close() }

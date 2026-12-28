@@ -1,0 +1,21 @@
+60759371 DockyardRepairRates complete
+  + 1000000000000000000 rate=200000 used_dockyards=2 output=100000 split_known=1
+  + 1010000000000000000 rate=0 used_dockyards=? output=? split_known=?
+  + 1020000000000000021 rate=100000 used_dockyards=? output=? split_known=?
+  + 1020000000000000022 rate=100000 used_dockyards=? output=? split_known=?
+60759372 DockyardRepairRates complete
+  ~ 1010000000000000000 rate=100000
+  - 1020000000000000021
+60759373 DockyardRepairRates complete
+  + 1020000000000000021 rate=100000 used_dockyards=? output=? split_known=?
+  ~ 1010000000000000000 rate=0
+60759374 DockyardRepairRates complete
+  ~ 1010000000000000000 rate=100000
+  - 1020000000000000022
+60759376 DockyardRepairRates complete
+  + 1020000000000000022 rate=100000 used_dockyards=? output=? split_known=?
+  ~ 1010000000000000000 rate=0
+60759378 DockyardRepairRates complete
+  ~ 1010000000000000000 rate=200000
+  - 1020000000000000021
+  - 1020000000000000022

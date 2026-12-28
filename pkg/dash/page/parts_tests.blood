@@ -1,0 +1,75 @@
+/// What a built-in page waits for at an opening.
+namespace dash.page
+
+test "every dataset of the built-in pages names the parts of the game's content that its names ask for" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let main = settings.campaigns.Role { number: 0 }
+    let missing: Vec<str> = []
+    for page in catalogue.pages {
+        for dataset in datasets_of(kinds, catalogue, page.placements, main, main) {
+            // One that names none has a page wait for all 44 of them.
+            if !campaign.content.names_its_parts(dataset) { missing.push("${page.id.text}: ${dataset.descriptor().name}[${dataset.descriptor().choices}]") }
+        }
+    }
+    assert std.text.join(missing, "\n") == ""
+}
+
+/// A widget of each view, as it comes out of the list, and those of the built-in pages with all that is stacked in them.
+priv fn every_widget(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) -> Vec<settings.pages.Placement> {
+    let all: Vec<settings.pages.Placement> = []
+    for page in catalogue.pages { for own in page.placements { all.push(own.clone()) } }
+    for own in catalogue.views { if catalogue.placement(own.view, settings.pages.PlacementId { number: 1 }, .None) is .Some(placement) { all.push(placement) } }
+    let boxes: Vec<draw.marks.Rect> = Vec.filled(all.len(), draw.marks.Rect {})
+    let (every, _) = dash.stack.with_panes(kinds, catalogue, all, boxes, 0.0)
+    every
+}
+test "whatever a widget asks was announced with its page" {
+    let (kinds, main) = (dash.kinds.Kinds.new(), settings.campaigns.Role { number: 0 })
+    let catalogue = kinds.built()
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
+    let (untold, looked): (Vec<str>, u64) = ([], 0)
+    for placement in every_widget(kinds, catalogue) {
+        let .Some(at) = kinds.at(placement.view) else { continue }
+        let told = datasets_of(kinds, catalogue, [placement.clone()], main, main)
+        let rules: Vec<str> = [offer.name.clone() for offer in kinds.sheet(at).offers]
+        let players: [Option<str>; 2] = [.None, .Some("SPR")]
+        for player in players {
+            let .Some((_, options)) = begins_with(kinds, catalogue, placement, player, 60_811_158) else { continue }
+            for is_led in [false, true] {
+                let led = std.BTreeMap.new<str, str>()
+                if is_led { for name in rules { led.insert(name.clone(), "SPR") } }
+                let asks = asked_of(kinds, at, options, views.shared.Known { hour: 60_811_158, world, tenures, room: views.shared.Room { across: 512 } }, led)
+                looked += 1
+                for dataset in asks.questions.datasets() { if !told.contains(dataset) { untold.push("${placement.view.kind}/${placement.view.view}: ${dataset.descriptor().name}") } }
+            }
+        }
+    }
+    assert std.text.join(untold, "\n") == ""
+    assert looked > 400
+}
+
+test "a chart that can be drawn for one country asks for the slots that this country ever had, and for all while nobody knows them" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let (world, nobody) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
+    let rows = facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 5, tag: 0, first: 0, last: 40, country: 11 }, facts.shared.TenureSpan { slot: 9, tag: 0, first: 41, last: 100, country: 12 }, facts.shared.TenureSpan { slot: 7, tag: 1, first: 0, last: 100, country: 13 }], tags: [std.bytes.of_str("SPR"), std.bytes.of_str("FRA")] }
+    let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 100, rows }])
+    let (looked, lit, names): (u64, u64, Vec<str>) = (0, 0, [])
+    for placement in every_widget(kinds, catalogue) {
+        let .Some((at, options)) = begins_with(kinds, catalogue, placement, .Some("SPR"), 100) else { continue }
+        for is_told in [false, true] {
+            let known = if is_told { views.shared.Known { hour: 100, world, tenures, room: views.shared.Room { across: 512 } } } else { views.shared.Known { hour: 100, world, tenures: nobody, room: views.shared.Room { across: 512 } } }
+            let asks = asked_of(kinds, at, options, known, std.BTreeMap.new<str, str>())
+            for own in asks.questions.lines {
+                // Bars by month are made of a table and ask of their lines only which hours are known.
+                if own.asks_lights() { lit += 1; continue }
+                if !own.dataset.draws_countries() { assert own.which.is_all(); continue }
+                looked += 1
+                assert if is_told { own.which == facts.kit.Which.Of([5, 9]) } else { own.which.is_all() }
+                if !names.contains(own.dataset.descriptor().name) { names.push(own.dataset.descriptor().name.clone()) }
+            }
+        }
+    }
+    assert looked >= 4 && names.len() == 2 && lit >= 6
+}

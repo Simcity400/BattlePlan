@@ -1,0 +1,68 @@
+namespace dash.groups
+
+priv const EXTENT: game.time.Extent = game.time.Extent { first: 0, last: 500 }
+/// Two widgets: one ranks countries and lets them be chosen, the other knows of none.
+priv fn catalogue() -> settings.pages.Catalogue {
+    let views: Vec<settings.pages.ViewEntry> = []
+    for kind in ["army-size", "campaign-clock"] {
+        let options: Vec<settings.widgets.OptionEntry> = []
+        if kind == "army-size" {
+            options.push(settings.widgets.OptionEntry.new("top", "Countries Shown", .Count { min: 1, max: 1500, default: .Some(10) }, false, .None))
+            options.push(settings.widgets.OptionEntry.new("countries", "Countries", .Countries, false, .None))
+        }
+        views.push(settings.pages.ViewEntry {
+            view: settings.pages.ViewRef { kind: kind.clone(), view: "default" }, title: kind.clone(), category: "", least_rows: 7, size: settings.pages.Size { w: settings.pages.Share.new(1, 3), h: 10 }, options
+            times: [.Follow, .Pin], totals: .None, is_map: false
+        })
+    }
+    settings.pages.Catalogue { views, ..settings.pages.Catalogue.new() }
+}
+priv fn widget_of(kind: str, countries: settings.pages.Countries) -> settings.pages.Placement {
+    let asked = catalogue().placement(settings.pages.ViewRef { kind: kind.clone(), view: "default" }, settings.pages.PlacementId { number: 1 }, .None)
+    let .Some(own) = asked else { assert false; return widget_of(kind, countries) }
+    own.countries = countries.clone()
+    own
+}
+priv fn told(members: Result<Vec<str>, str>) -> Known { Known { wanted: Wanted { group: .Faction("12"), hour: 40 }, members: members.clone(), name: .Some("Axis"), leader: .Some("GER"), held: record.hour.Held.EVER } }
+priv fn resolved(countries: settings.pages.Countries, known: Option<view Known>) -> Resolved {
+    let own = widget_of("army-size", countries)
+    resolve(catalogue(), own, own.options.clone(), known)
+}
+
+test "a widget shows its own hour" {
+    assert shown_hour(.Follow, 40, EXTENT) == 40 && shown_hour(.Campaign, 40, EXTENT) == 500 && shown_hour(.Pin(7), 40, EXTENT) == 7
+    assert shown_hour(.Range(settings.pages.Hours { from: 3, to: 90 }), 40, EXTENT) == 90 && shown_hour(.Range(settings.pages.Hours { from: 3, to: 900 }), 40, EXTENT) == 500
+}
+test "a page asks only for groups that a widget can show" {
+    let own = widget_of("army-size", .Ever(.Faction("12")))
+    own.time = .Pin(7)
+    assert wanted(catalogue(), own, 40, EXTENT) == .Some(Wanted { group: .Faction("12"), ever: true, hour: 7 })
+    assert wanted(catalogue(), widget_of("army-size", .Group(.Top(5))), 40, EXTENT).is_none() && wanted(catalogue(), widget_of("army-size", .Follow), 40, EXTENT).is_none()
+    assert wanted(catalogue(), widget_of("campaign-clock", .Group(.Humans)), 40, EXTENT).is_none()
+}
+test "a group becomes the countries of the widget" {
+    let axis = told(.Ok(["GER", "ITA"]))
+    assert resolved(.Group(.Faction("12")), .Some(axis)) is .Options(options) && options.get_cloned("countries") == .Some(.Countries(["GER", "ITA"]))
+    assert resolved(.Group(.Humans), .None) == .Waiting
+    let nobody = told(.Err("Nobody is in it"))
+    assert resolved(.Group(.Humans), .Some(nobody)) == .Without("Nobody is in it")
+    assert resolved(.Group(.Faction("axis")), .None) == .Without(campaign.content.GROUP_UNAVAILABLE.clone())
+}
+test "an answer is found by what was asked, not by its place" {
+    let axis = Known { held: record.hour.Held { from: 30, until: 50 }, ..told(.Ok(["GER"])) }
+    assert axis.answers(Wanted { group: .Faction("12"), hour: 40 }) && axis.answers(Wanted { group: .Faction("12"), hour: 49 })
+    assert !axis.answers(Wanted { group: .Faction("12"), hour: 50 }) && !axis.answers(Wanted { group: .Faction("13"), hour: 40 })
+    assert !axis.answers(Wanted { group: .Faction("12"), ever: true, hour: 40 }) && !axis.answers(Wanted { group: .Humans, hour: 40 })
+}
+test "the first few are a matter of the ranking" {
+    let .Options(options) = resolved(.Group(.Top(5)), .None) else { assert false; return }
+    assert options.get_cloned("top") == .Some(.Count(.Some(5))) && options.get_cloned("countries") == .Some(.Countries([]))
+    assert resolved(.All, .None) is .Options(all) && !all.contains("top")
+}
+test "the header says which group it is" {
+    let axis = told(.Ok([]))
+    assert label(.Humans, .None, { tag => tag.clone() }) == "Human Players" && label(.Top(10), .None, { tag => tag.clone() }) == "Top 10"
+    assert label(.War("POL"), .None, { tag => "Land $tag" }) == "At war with Land POL"
+    assert label(.Faction("12"), .Some(axis), { tag => tag.clone() }) == "Axis" && label(.Faction("12"), .None, { tag => tag.clone() }) == "Loading faction…"
+    assert label(.Faction("x"), .Some(axis), { tag => tag.clone() }) == campaign.content.UNNAMED_FACTION
+}

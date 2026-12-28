@@ -1,0 +1,54 @@
+/// Where the middle of each state lies, for radar, for how far planes reach, for the search and for the camera that opens a map. Unit M10 writes
+/// it (Rust: `viewer-aircraft/src/radar_symbols.rs`, `Centers`).
+namespace map.base
+
+/// By state, rising.
+pub struct StateCenters { priv states: Vec<u32>, priv centers: Vec<Result<[i32; 2], str>> }
+
+pub fn StateCenters.nothing() -> StateCenters { StateCenters { states: [], centers: [] } }
+
+/// As the game reckons it from the boxes of the pixels of its provinces. Some 50 us, once for a map.
+pub fn StateCenters.of(states: content.map.states.States, boxes: [Option<[f32; 4]>], width: u32) -> StateCenters {
+    let made = StateCenters { states: [], centers: [] }
+    states.definitions().for_each { state, own =>
+        made.states.push(state)
+        made.centers.push(match (try center_of(own.provinces, boxes, width.to_i32())) { .Ok(at) => .Ok(at), .Err(refused) => .Err(refused.why.clone()) })
+    }
+    made
+}
+
+/// The words are those for how far planes reach. Radar says it in its own when the content lacks the state (`StateCenters.has`).
+pub fn StateCenters.get(centers: StateCenters, state: u32) -> [i32; 2] fails { content.Refused } {
+    let at = centers.states.view_of().partition_point({ own => own < state })
+    if at >= centers.states.len() || centers.states[at] != state { fail content.Refused { why: "host state $state is not in recorded content" } }
+    match centers.centers[at] { .Ok(middle) => middle, .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// Whether the content has the state.
+pub fn StateCenters.has(centers: StateCenters, state: u32) -> bool {
+    let at = centers.states.view_of().partition_point({ own => own < state })
+    at < centers.states.len() && centers.states[at] == state
+}
+
+priv fn around(held: Option<[i32; 4]>, box: [i32; 4]) -> [i32; 4] {
+    let .Some(own) = held else { return box }
+    [std.num.min(own[0], box[0]), std.num.min(own[1], box[1]), std.num.max(own[2], box[2]), std.num.max(own[3], box[3])]
+}
+
+/// The middle of the box around the provinces. A state over the seam is measured with its western provinces moved behind the eastern ones.
+@overflow(wrap)
+priv fn center_of(provinces: [u32], boxes: [Option<[f32; 4]>], width: i32) -> [i32; 2] fails { content.Refused } {
+    let (plain, moved): (Option<[i32; 4]>, Option<[i32; 4]>) = (.None, .None)
+    for province in provinces {
+        let own: Option<[f32; 4]> = if province.to_u64() < boxes.len() { boxes[province.to_u64()] } else { .None }
+        let .Some(corners) = own else { fail content.Refused { why: "radar host province $province has no proved pixel bounds" } }
+        let box = [corners[0].to_i32(), corners[1].to_i32(), corners[2].to_i32(), corners[3].to_i32()]
+        plain = .Some(around(plain, box))
+        let shift: i32 = if box[0] < width / 2 { width } else { 0 }
+        moved = .Some(around(moved, [box[0] + shift, box[1], box[2] + shift, box[3]]))
+    }
+    let (.Some(near), .Some(far)) = (plain, moved) else { return [0, 0] }
+    let box = if far[2] - far[0] < near[2] - near[0] { far } else { near }
+    let x = box[0] + (box[2] - box[0]) / 2
+    if x < 0 { x = x + width } else if x >= width { x = x - width }
+    [x, box[1] + (box[3] - box[1]) / 2]
+}

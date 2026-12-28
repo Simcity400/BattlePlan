@@ -1,0 +1,25 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Designs` and calls these three; whoever adds a part adds it here.
+namespace collector.designs
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut designs: collector.capture.sampling.Designs, visit: (mut collector.raw.Picture) -> ()) {
+    designs.groups.each_picture(visit)
+    designs.ships.each_picture(visit)
+    designs.templates.each_picture(visit)
+}
+
+/// The hour was handed over.
+pub fn settle_group(mut designs: collector.capture.sampling.Designs) {
+    designs.groups.settled()
+    designs.ships.settled()
+    designs.subunits.settled()
+    designs.templates.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut designs: collector.capture.sampling.Designs) {
+    designs.groups.forget()
+    designs.ships.forget()
+    designs.subunits.forget()
+    designs.templates.forget()
+}

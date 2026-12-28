@@ -45,6 +45,8 @@ SetCompressor zlib
 !define BP_COLLECTOR_DLL "collector.dll"
 !define BP_DXC_DLL "dxcompiler.dll"
 !define BP_DXIL_DLL "dxil.dll"
+!define BP_SDL_DLL "SDL3.dll"
+!define BP_GRAPHICS_DLL "wgpu_native.dll"
 !define BP_LICENSE_FILE "LICENSE"
 !define BP_NOTICES_FILE "THIRD-PARTY-NOTICES.txt"
 !define BP_UNINSTALL_EXE "uninstall.exe"
@@ -56,6 +58,30 @@ SetCompressor zlib
 !define BP_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define BP_RUN_VALUE "BattlePlan Recorder"
 !define BP_SETUP_MUTEX "Local\BattlePlan.Setup"
+
+!define BP_SAID_NOT_64_BIT "${BP_APP_NAME} requires 64-bit Windows."
+!define BP_SAID_RUNTIME "BattlePlan requires Microsoft Visual C++ Redistributable (x64).$\r$\n$\r$\nInstall it, then choose Retry."
+!define BP_SAID_NOT_WRITTEN "Setup couldn't write all required files to $INSTDIR. Close programs using these files and run setup again."
+!define BP_SAID_DISK_FULL "Setup couldn't write all required files to $INSTDIR because there is not enough free disk space. Free up disk space and run setup again."
+
+!macro BP_EACH_SHIPPED action
+  !insertmacro ${action} "${BP_APP_EXE}"
+  !insertmacro ${action} "${BP_RECORDER_EXE}"
+  !insertmacro ${action} "${BP_CLI_EXE}"
+  !insertmacro ${action} "${BP_COLLECTOR_DLL}"
+  !insertmacro ${action} "${BP_DXC_DLL}"
+  !insertmacro ${action} "${BP_DXIL_DLL}"
+  !insertmacro ${action} "${BP_SDL_DLL}"
+  !insertmacro ${action} "${BP_GRAPHICS_DLL}"
+  !insertmacro ${action} "${BP_LICENSE_FILE}"
+  !insertmacro ${action} "${BP_NOTICES_FILE}"
+!macroend
+
+!macro BP_LAY_FILE name
+  StrCpy $BpWriting "$INSTDIR\${name}"
+  File "${BP_STAGE_DIR}\${name}"
+  IfErrors bp_payload_failed
+!macroend
 
 Name "${BP_APP_NAME}"
 OutFile "${BP_OUT_FILE}"
@@ -70,6 +96,7 @@ VIAddVersionKey "CompanyName" "${BP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${BP_APP_NAME} Setup"
 VIAddVersionKey "FileVersion" "${BP_VERSION}"
 VIAddVersionKey "ProductVersion" "${BP_VERSION}"
+VIAddVersionKey "BattlePlanAtomicSetup" "1"
 VIAddVersionKey "LegalCopyright" "Copyright (c) BattlePlan contributors"
 
 Var BpPassiveMode
@@ -84,9 +111,55 @@ Var BpMenuRecorderBox
 Var BpDesktopAppBox
 Var BpDesktopRecorderBox
 Var BpInstalled
+Var BpStage
 Var BpMissingVcDlls
 Var BpRemoveSettings
 Var BpRemoveSettingsBox
+Var BpLogFile
+Var BpWhy
+Var BpWriting
+
+!macro BP_LOG line
+  DetailPrint "${line}"
+  ${If} $BpLogFile != ""
+    Push $9
+    ClearErrors
+    FileOpen $9 "$BpLogFile" a
+    ${IfNot} ${Errors}
+      FileSeek $9 0 END
+      FileWrite $9 "${line}"
+      FileWriteByte $9 13
+      FileWriteByte $9 10
+      FileClose $9
+    ${EndIf}
+    Pop $9
+  ${EndIf}
+!macroend
+
+!macro BP_FIND_WHY
+  StrCpy $BpWhy "${BP_SAID_NOT_WRITTEN}"
+  SectionGetSize ${SecMain} $2
+  System::Int64Op $2 * 1024
+  Pop $2
+  StrCpy $1 $BpWriting
+  System::Call 'kernel32::CreateFileW(w r1, i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r3 ?e'
+  Pop $4
+  ${If} $3 P<> -1
+    System::Call 'kernel32::CloseHandle(p r3)'
+  ${ElseIf} $4 = 32
+  ${OrIf} $4 = 33
+    StrCpy $2 0
+  ${EndIf}
+  StrCpy $1 $INSTDIR 3
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w r1, *l .r4, p 0, p 0) i .r3'
+  ${If} $3 <> 0
+    System::Int64Op $4 < $2
+    Pop $4
+    ${If} $4 = 1
+      StrCpy $BpWhy "${BP_SAID_DISK_FULL}"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 !ifdef BP_COORDINATION_INCLUDE
   !include "${BP_COORDINATION_INCLUDE}"
@@ -162,6 +235,7 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
   StrCpy $BpRelaunchReplay 0
   StrCpy $BpRelaunchRecorder 0
   StrCpy $BpInstalled 0
+  StrCpy $BpLogFile ""
   ${GetParameters} $0
   ${GetOptions} $0 "/P" $1
   ${IfNot} ${Errors}
@@ -174,6 +248,10 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
   ${GetOptions} $0 "/BATTLEPLANRECORDER" $1
   ${IfNot} ${Errors}
     StrCpy $BpRelaunchRecorder 1
+  ${EndIf}
+  ${GetOptions} $0 "/LOG=" $1
+  ${IfNot} ${Errors}
+    StrCpy $BpLogFile $1
   ${EndIf}
 !macroend
 
@@ -189,7 +267,8 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
 
 Function BpCheckVcRuntime
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP|MB_OK "${BP_APP_NAME} requires 64-bit Windows." /SD IDOK
+    !insertmacro BP_LOG "${BP_SAID_NOT_64_BIT}"
+    MessageBox MB_ICONSTOP|MB_OK "${BP_SAID_NOT_64_BIT}" /SD IDOK
     SetErrorLevel 1603
     Abort
   ${EndIf}
@@ -205,10 +284,11 @@ Function BpCheckVcRuntime
     ${EndIf}
     ${If} ${Silent}
     ${OrIf} $BpPassiveMode == 1
+      !insertmacro BP_LOG "Missing Visual C++ Redistributable DLLs: $BpMissingVcDlls"
       SetErrorLevel 1603
       Abort
     ${EndIf}
-    MessageBox MB_ICONSTOP|MB_RETRYCANCEL "BattlePlan requires Microsoft Visual C++ Redistributable (x64).$\r$\n$\r$\nInstall it, then choose Retry." /SD IDCANCEL IDRETRY bp_vc_retry
+    MessageBox MB_ICONSTOP|MB_RETRYCANCEL "${BP_SAID_RUNTIME}" /SD IDCANCEL IDRETRY bp_vc_retry
     SetErrorLevel 1603
     Abort
     bp_vc_retry:
@@ -230,6 +310,7 @@ FunctionEnd
 !macro BP_REMOVE_OBSOLETE_FILES
   Delete "$INSTDIR\replay-desktop.exe"
   Delete "$INSTDIR\viewer.exe"
+  Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\LICENSES\DirectXShaderCompiler-LICENSE-LLVM.txt"
   Delete "$INSTDIR\LICENSES\DirectXShaderCompiler-LICENSE-MIT.txt"
   Delete "$INSTDIR\LICENSES\DirectXShaderCompiler-LICENSE-MS.txt"
@@ -438,10 +519,6 @@ Function BpFinishLeave
   ${EndIf}
 FunctionEnd
 
-Function .onInstFailed
-  !insertmacro BP_HOOK_INSTFAILED
-FunctionEnd
-
 Function un.onInit
   SetShellVarContext current
   SetAutoClose true
@@ -456,8 +533,8 @@ Function un.BpConfirmShow
   !insertmacro BP_LABEL 18 19 294 17 "Install location" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
   !insertmacro BP_LABEL 18 38 294 38 "$INSTDIR" $BpBodyFont 626877 "${MUI_BGCOLOR}"
   !insertmacro BP_LABEL 18 81 290 1 "" $BpBodyFont E8EAF0 E8EAF0
-  !insertmacro BP_CHOICE 18 99 164 "Remove user settings" $BpRemoveSettingsBox $BpRemoveSettings
-  !insertmacro BP_LABEL 228 102 84 16 "Recordings are kept" $BpSmallFont 626877 "${MUI_BGCOLOR}"
+  !insertmacro BP_CHOICE 18 95 294 "Remove settings, pages and campaign notes" $BpRemoveSettingsBox $BpRemoveSettings
+  !insertmacro BP_LABEL 18 117 294 16 "Recordings are kept" $BpSmallFont 626877 "${MUI_BGCOLOR}"
   nsDialogs::Show
 FunctionEnd
 
@@ -490,42 +567,32 @@ Section "BattlePlan" SecMain
   SetRegView 64
   !insertmacro BP_HOOK_PREINSTALL
 
+  StrCmp $BpStage "" bp_payload_failed
   ClearErrors
+  StrCpy $1 $INSTDIR
+  StrCpy $INSTDIR $BpStage
   SetOutPath "$INSTDIR"
+  StrCpy $INSTDIR $1
   IfErrors bp_payload_failed
   AllowSkipFiles off
-  File "${BP_STAGE_DIR}\${BP_APP_EXE}"
-  File "${BP_STAGE_DIR}\${BP_RECORDER_EXE}"
-  File "${BP_STAGE_DIR}\${BP_CLI_EXE}"
-  File "${BP_STAGE_DIR}\${BP_COLLECTOR_DLL}"
-  File "${BP_STAGE_DIR}\${BP_DXC_DLL}"
-  File "${BP_STAGE_DIR}\${BP_DXIL_DLL}"
-  File "${BP_STAGE_DIR}\${BP_LICENSE_FILE}"
-  File "${BP_STAGE_DIR}\${BP_NOTICES_FILE}"
+  !insertmacro BP_EACH_SHIPPED BP_LAY_FILE
   AllowSkipFiles on
   IfErrors bp_payload_failed
-  WriteUninstaller "$INSTDIR\${BP_UNINSTALL_EXE}"
+  StrCpy $BpWriting "$INSTDIR\${BP_UNINSTALL_EXE}"
+  WriteUninstaller "$BpStage\${BP_UNINSTALL_EXE}"
   IfErrors bp_payload_failed bp_payload_complete
 
   bp_payload_failed:
-    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't write all required files to $INSTDIR. Close programs using these files and run setup again." /SD IDOK
+    !insertmacro BP_FIND_WHY
+    MessageBox MB_ICONSTOP|MB_OK "$BpWhy" /SD IDOK
     SetErrorLevel 1603
     Abort
 
   bp_payload_complete:
+  !ifmacrodef BP_HOOK_PAYLOAD_COMPLETE
+    !insertmacro BP_HOOK_PAYLOAD_COMPLETE
+  !endif
   !insertmacro BP_REMOVE_OBSOLETE_FILES
-
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "DisplayName" "${BP_APP_NAME}"
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "DisplayVersion" "${BP_VERSION}"
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "Publisher" "${BP_PUBLISHER}"
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "DisplayIcon" '"$INSTDIR\${BP_APP_EXE}",0'
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "UninstallString" '"$INSTDIR\${BP_UNINSTALL_EXE}"'
-  WriteRegStr HKCU "${BP_UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\${BP_UNINSTALL_EXE}" /S'
-  WriteRegDWORD HKCU "${BP_UNINST_KEY}" "NoModify" 1
-  WriteRegDWORD HKCU "${BP_UNINST_KEY}" "NoRepair" 1
-  SectionGetSize ${SecMain} $0
-  WriteRegDWORD HKCU "${BP_UNINST_KEY}" "EstimatedSize" $0
 
   WriteRegStr HKCU "Software\Classes\${BP_PROG_ID}" "" "${BP_FILE_DESC}"
   WriteRegStr HKCU "Software\Classes\${BP_PROG_ID}\DefaultIcon" "" '"$INSTDIR\${BP_APP_EXE}",0'
@@ -546,6 +613,10 @@ Section "BattlePlan" SecMain
   !insertmacro BP_HOOK_POSTINSTALL
 SectionEnd
 
+Function .onInstFailed
+  !insertmacro BP_HOOK_INSTFAILED
+FunctionEnd
+
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64
@@ -554,22 +625,16 @@ Section "Uninstall"
   Call un.BpCleanData
   DetailPrint "Removing ${BP_PRODUCT_NAME} and ${BP_RECORDER_PRODUCT_NAME}"
   SetOutPath "$PLUGINSDIR"
-  ClearErrors
-  Delete "$INSTDIR\${BP_APP_EXE}"
-  Delete "$INSTDIR\${BP_RECORDER_EXE}"
-  Delete "$INSTDIR\${BP_CLI_EXE}"
-  Delete "$INSTDIR\${BP_COLLECTOR_DLL}"
-  Delete "$INSTDIR\${BP_DXC_DLL}"
-  Delete "$INSTDIR\${BP_DXIL_DLL}"
-  Delete "$INSTDIR\${BP_LICENSE_FILE}"
-  Delete "$INSTDIR\${BP_NOTICES_FILE}"
-  IfErrors bp_remove_failed
+  !ifmacrodef BP_REMOVE_PAYLOAD
+    !insertmacro BP_REMOVE_PAYLOAD
+  !else
+    Goto bp_remove_failed
+  !endif
   !insertmacro BP_REMOVE_OBSOLETE_FILES
-  ClearErrors
-  ${If} "$EXEPATH" != "$INSTDIR\${BP_UNINSTALL_EXE}"
-    Delete "$INSTDIR\${BP_UNINSTALL_EXE}"
-    IfErrors bp_remove_failed
-  ${EndIf}
+  !ifmacrodef BP_DROP_FOLDERS
+    !insertmacro BP_DROP_FOLDERS stage
+    !insertmacro BP_DROP_FOLDERS recovery
+  !endif
   RMDir "$INSTDIR"
 
   ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"

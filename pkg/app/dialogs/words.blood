@@ -1,0 +1,47 @@
+/// Words of these dialogs that other parts of the app and the scripts say as well, and what is said of an export that runs. The words of the page editor (`Edit Layout`,
+/// `Add Widget`, `Save Layout`, `Discard`) are in `app.bars`, those of its questions (`Delete Page`, `Remove Widget`) in `app.menus`: they are not here a second time.
+namespace app.dialogs
+
+pub const EXPORT: str = "Export"
+/// In the menu of a widget.
+pub const EXPORT_WIDGET: str = "Export Widget"
+
+pub const ADD_WIDGETS: str = "Add Widgets"
+/// The cross of that dialog.
+pub const CLOSE_PICKER: str = "Done Adding"
+/// Its search.
+pub const FIND_VIEW: str = "Find A Widget"
+pub const ALL_WIDGETS: str = "All Widgets"
+pub const ON_THIS_PAGE: str = "On This Page"
+pub const NOT_IN_RECORDING: str = "Not In This Recording"
+pub const ADD_DRILL: str = "Add Drill-Down"
+pub const LIST: str = "List"
+pub const GALLERY: str = "Gallery"
+
+/// What is held of a widget while its page is laid out. Its title follows in “”: `Resize “Army Size”`.
+pub const MOVE_OR_RESIZE: str = "Move or Resize"
+pub const MOVE: str = "Move"
+pub const RESIZE: str = "Resize"
+
+// An export that runs. Texts of a few letters, so ask when `App.changes` is another one.
+
+/// For the button of the top bar while an export runs behind: `Exporting 42%`, and `Exporting` as long as nothing is counted.
+///
+///     if app.export().state() is .Running { progress, .. } { chip_text(progress) }
+pub fn chip_text(progress: settings.export.Progress) -> str {
+    if !(progress.phase is .Rendering) || progress.frames == 0 { return app.bars.EXPORTING }
+    "${app.bars.EXPORTING} ${value.format.percent_text(settings.export.done_percent(progress.frame, progress.frames).to_i64())}"
+}
+/// How far it is, from 0 to 1, for the ring beside it; nothing while it is prepared or finished.
+pub fn fraction(progress: settings.export.Progress) -> Option<f32> {
+    if progress.phase is .Rendering && progress.frames > 0 { .Some((progress.frame.to_f64() / progress.frames.to_f64()).clamp(0.0, 1.0).to_f32()) } else { .None }
+}
+/// What it does now and how much of it is done: `("Rendering", "1,200 of 3,600 frames")`.
+pub fn progress_text(progress: settings.export.Progress) -> (str, str) {
+    let phase: str = match progress.phase {
+        .Preparing => "Preparing"
+        .Rendering => "Rendering"
+        .Finalising => "Finishing"
+    }
+    (phase, "${value.format.grouped(progress.frame.to_u64())} of ${value.format.grouped(progress.frames.to_u64())} frames")
+}

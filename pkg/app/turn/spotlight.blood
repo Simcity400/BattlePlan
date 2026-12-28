@@ -1,0 +1,92 @@
+/// For the page of themes: where a colour that is edited is used, and which colour lies under the pointer. Every owner is asked with a look in which these colours are others and answers with what
+/// looks different then; that builds its sheets twice, so an answer stays until the question is another one or half a second has passed.
+namespace app.turn
+
+priv const ASKED_AGAIN: f64 = 0.5
+priv const PROBE_LOOK: u64 = 0x5072_6f62_6501
+/// What was asked last, and when.
+struct Spotlight { uses_of: Vec<app.pages.UsageAsk> = [], at: f64 = -1.0 }
+
+fn App.follow_spotlight(mut a: App) needs { Drawing } {
+    let ask: Vec<app.pages.UsageAsk> = if a.ui.own_pages.usage_ask() is .Some(own) { [own.to_owned()] } else { [] }
+    if ask.is_empty() {
+        if !a.said.uses.is_empty() { a.said.uses = [] }
+        a.said.spotlight.uses_of = []
+    } else if a.said.spotlight.uses_of != ask || a.clock.now - a.said.spotlight.at >= ASKED_AGAIN {
+        a.said.uses = a.uses_of(ask[0])
+        a.said.spotlight = Spotlight { uses_of: ask, at: a.clock.now }
+    }
+    let point: Option<app.pages.InspectAsk> = if a.ui.own_pages.inspect_ask() is .Some(own) { .Some(own.to_owned()) } else { .None }
+    let .Some(wanted) = point else {
+        a.said.inspected = .None
+        return
+    }
+    if a.said.inspected is .Some(held) && held.at == wanted.at { return }
+    a.said.inspected = .Some(app.pages.Inspected { at: wanted.at, found: a.inspected_at(wanted) })
+}
+priv fn is_skipped(rect: draw.marks.Rect, skip: [draw.marks.Rect]) -> bool { skip.any({ own => own.x0 <= rect.x0 && own.y0 <= rect.y0 && own.x1 >= rect.x1 && own.y1 >= rect.y1 }) }
+priv fn App.uses_of(mut a: App, ask: app.pages.UsageAsk) -> Vec<app.pages.Use> needs { Drawing } {
+    let (tokens, points) = (a.dress.tokens.probing(ask.roles, ask.series), a.dress.point_tokens.probing(ask.roles, ask.series))
+    let found: Vec<app.pages.Use> = []
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
+        let live = a.dress.look(a.design, a.drawings, .Full)
+        let probe = app.bars.Look { design: a.design, tokens: points, styles: a.dress.point_styles.view(), cx: widget.core.Cx { tokens, styles: a.dress.styles.view(), drawings: a.drawings, look: live.cx.look ^ PROBE_LOOK, ..live.cx }, scale: live.scale, tier: live.tier, is_reduced: live.is_reduced }
+        let of_bars = a.ui.bars.probed(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), probe, live, a.ui.router)
+        for one in of_bars { found.push(app.pages.Use { rect: one.0, radius: one.1 }) }
+        for rect in a.ui.surfaces.probed(probe, live, a.ui.router) { found.push(app.pages.Use { rect, radius: 0.0 }) }
+        if a.is_page_shown() {
+            for at in 0..a.page.widgets().len() {
+                if a.page.widgets()[at].is_hidden { continue }
+                for key in a.page.probed(at, probe.cx, live.cx, a.design) { if a.page.painted_bounds(at, key) is .Some(own) { found.push(app.pages.Use { rect: shrunk(own.0, live.scale), radius: own.1 / live.scale }) } }
+            }
+        }
+    } } } }
+    let seen: Vec<app.pages.Use> = [one for one in found if !is_skipped(one.rect, ask.skip)]
+    app.pages.once(seen)
+}
+@derive(Copy)
+enum Marked { Surface(draw.marks.Key), Widget(u64), Bar(app.bars.Plane) }
+
+/// Match `Screen.send_all` paint order, topmost first: popups/menus (`.Over`), floating bars and dividers (`.Above`),
+/// docked bars (`.Below`), dashboard widgets, then full-page surfaces (`.Page`).
+fn App.ink_at(a: App, at: draw.marks.Point) -> Option<(Marked, app.bars.InkAt)> needs { sys.maths.C } {
+    let point = draw.marks.Point { x: at.x * a.dress.scale, y: at.y * a.dress.scale }
+    if a.ui.surfaces.ink_at_plane(.Over, point) is .Some((surface, hit)) { return .Some((.Surface(surface), hit)) }
+    if a.ui.bars.ink_at_plane(.Above, point) is .Some((plane, hit)) { return .Some((.Bar(plane), hit)) }
+    if a.ui.bars.ink_at_plane(.Below, point) is .Some((plane, hit)) { return .Some((.Bar(plane), hit)) }
+    if a.is_page_shown() && widget_ink(a.page, at, point) is .Some(hit) { return .Some(hit) }
+    let (surface, hit) = a.ui.surfaces.ink_at_plane(.Page, point)?
+    .Some((.Surface(surface), hit))
+}
+priv fn widget_ink(page: dash.page.Page, at: draw.marks.Point, point: draw.marks.Point) -> Option<(Marked, app.bars.InkAt)> needs { sys.maths.C } {
+    let index = page.under(at)?
+    let hit = app.bars.smallest_ink(page.painted(index), point, { key => page.painted_bounds(index, key) })?
+    .Some((.Widget(index), hit))
+}
+/// A unique ink identifies its role. For equal colours, change each candidate in turn and
+/// check that the very same mark changes, even when several share its box.
+fn App.inspected_at(mut a: App, ask: app.pages.InspectAsk) -> Option<(draw.style.ColourRole, app.pages.Use)> needs { Drawing } {
+    if is_skipped(draw.marks.Rect { x0: ask.at.x, y0: ask.at.y, x1: ask.at.x, y1: ask.at.y }, ask.skip) { return .None }
+    let (owner, hit) = a.ink_at(ask.at)?
+    let candidates = draw.controls.roles_drawing(a.dress.tokens, hit.mark.inks)
+    for role in candidates {
+        if candidates.len() == 1 || a.repaints(owner, hit.mark.key, role) {
+            return .Some((role, app.pages.Use { rect: shrunk(hit.rect, a.dress.scale), radius: hit.radius / a.dress.scale }))
+        }
+    }
+    .None
+}
+priv fn App.repaints(mut a: App, owner: Marked, key: draw.marks.Key, role: draw.style.ColourRole) -> bool needs { Drawing } {
+    let (tokens, points) = (a.dress.tokens.probing([role], []), a.dress.point_tokens.probing([role], []))
+    let changed = false
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
+        let live = a.dress.look(a.design, a.drawings, .Full)
+        let probe = app.bars.Look { design: a.design, tokens: points, styles: a.dress.point_styles.view(), cx: widget.core.Cx { tokens, styles: a.dress.styles.view(), drawings: a.drawings, look: live.cx.look ^ PROBE_LOOK, ..live.cx }, scale: live.scale, tier: live.tier, is_reduced: live.is_reduced }
+        changed = match owner {
+            .Surface(surface) => a.ui.surfaces.repaints(surface, key, probe, a.ui.router)
+            .Widget(at) => a.page.probed(at, probe.cx, live.cx, a.design).contains(key)
+            .Bar(plane) => a.ui.bars.repaints(plane, key, bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), probe, a.ui.router)
+        }
+    } } } }
+    changed
+}

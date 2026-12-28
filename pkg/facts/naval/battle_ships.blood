@@ -1,0 +1,142 @@
+/// The ships of one battle hour by hour, for its window.
+namespace facts.naval
+
+/// How many kinds of damage the game keeps apart: light guns, heavy guns, torpedoes, depth charges, aircraft, and one without a text.
+pub const LANES: u64 = 6
+/// The keys of the game's texts for the first five.
+pub const LANE_KEYS: [str; 5] = ["damage_dealt_light_guns", "damage_dealt_heavy_guns", "damage_dealt_torpedoes", "damage_dealt_depth_charges", "damage_dealt_air"]
+priv const NOT_AT_THE_HOUR: str = "The battle's ships were not recorded at this hour"
+@derive(Copy, Eq, Hash)
+pub enum ShipKey { Ship(u64), Convoy(u64), Unnamed { side: u8, position: u32 } }
+@derive(Copy, Eq)
+pub struct DamageFrom { pub source: u64, pub country: u32, pub damage: i64 }
+/// Strength and organisation in hundred-thousandths. `entered`: the strength it came with. `sunk`: the hour in which it was gone.
+@derive(Eq)
+pub struct BattleShip {
+    pub key: ShipKey
+    pub side: u8
+    pub owner: u32
+    pub name: Option<str>
+    pub class: Option<str>
+    pub sprite: Option<str>
+    pub is_convoy: bool
+    pub first_hour: i32
+    pub last_hour: i32
+    pub entered: i64
+    pub maximum: i64
+    pub base_organisation: i64
+    pub hit_points: i64
+    pub organisation: i64
+    pub received: [i64; 6]
+    pub sunk: Option<i32>
+    pub sunk_by: Option<str>
+    pub damage_from: Vec<DamageFrom>
+}
+pub fn BattleShip.damage_taken(ship: BattleShip) -> i64 {
+    let sum: i64 = 0
+    for damage in ship.received { sum = sum.saturating_add(damage) }
+    sum
+}
+@derive(Copy, Eq, Default)
+pub struct FleetSide { pub ships: u32 = 0, pub hit_points: i64 = 0, pub maximum: i64 = 0, pub organisation: i64 = 0, pub base_organisation: i64 = 0, pub received: [i64; 6] = [0, 0, 0, 0, 0, 0] }
+/// Of its maximum in hundred-thousandths, or nothing without one.
+pub fn FleetSide.strength(side: FleetSide) -> Option<i64> { share_of(side.hit_points, side.maximum) }
+pub fn FleetSide.organisation_share(side: FleetSide) -> Option<i64> { share_of(side.organisation, side.base_organisation) }
+/// Cut, and 0 for one that needs more than 64 bits.
+priv fn share_of(part: i64, whole: i64) -> Option<i64> {
+    if whole <= 0 { return .None }
+    let share = try game.number.mul_div(part, 100_000, whole)
+    .Some(share.ok() ?? 0)
+}
+@derive(Eq)
+pub struct FleetHour { pub hour: i32, pub sides: Result<[FleetSide; 2], str> }
+
+/// The ships of one battle, gathered hour by hour for its window. Whoever reads the hours puts them in, each once and in their order.
+///
+///     let battle = facts.naval.BattleShips.nothing()
+///     battle.push(hour, rows)             // the rows of `NavalCombatShips` with this combat
+///     battle.not_read(hour, why)          // or why there are none
+///     let sunk = [battle.ships()[at.to_u64()] for at in battle.sunk(hour, 0)]
+pub struct BattleShips { ships: Vec<BattleShip>, places: Map<ShipKey, u32>, hours: Vec<FleetHour> }
+pub fn BattleShips.nothing() -> BattleShips { BattleShips { ships: [], places: Map.new(), hours: [] } }
+/// An hour that was put in already, or one before it, changes nothing.
+priv fn BattleShips.is_new(battle: BattleShips, hour: i32) -> bool { battle.hours.is_empty() || battle.hours[battle.hours.len() - 1].hour < hour }
+pub fn BattleShips.not_read(mut battle: BattleShips, hour: i32, why: str) { if battle.is_new(hour) { battle.hours.push(FleetHour { hour, sides: .Err("$NOT_AT_THE_HOUR: $why") }) } }
+pub fn BattleShips.push(mut battle: BattleShips, hour: i32, rows: [record.tables.domains.land.NavalCombatShipRow]) {
+    if rows.is_empty() || !battle.is_new(hour) { return }
+    let unnamed: [u32; 2] = [0, 0]
+    let sides: [FleetSide; 2] = [FleetSide {}, FleetSide {}]
+    for row in rows {
+        let side = std.num.min(row.side, 1).to_u64()
+        let key: ShipKey = if row.ship != 0 { .Ship(row.ship) } else if row.convoy != 0 { .Convoy(row.convoy) } else { .Unnamed { side: row.side, position: unnamed[side] } }
+        if key is .Unnamed { .. } { unnamed[side] += 1 }
+        let at = battle.place_of(key, row, hour).to_u64()
+        battle.ships[at].take(row, hour)
+        if battle.ships[at].is_afloat(row) {
+            sides[side].ships += 1
+            sides[side].hit_points = sides[side].hit_points.saturating_add(row.strength)
+            sides[side].organisation = sides[side].organisation.saturating_add(row.organisation)
+        }
+    }
+    // Also ships that are gone count for what a side could have.
+    for ship in battle.ships {
+        let side = std.num.min(ship.side, 1).to_u64()
+        sides[side].maximum = sides[side].maximum.saturating_add(ship.maximum)
+        sides[side].base_organisation = sides[side].base_organisation.saturating_add(ship.base_organisation)
+        for lane in 0..LANES { sides[side].received[lane] = sides[side].received[lane].saturating_add(ship.received[lane]) }
+    }
+    battle.hours.push(FleetHour { hour, sides: .Ok(sides) })
+}
+/// Where the ship of a row stands, which is there from now on.
+priv fn BattleShips.place_of(mut battle: BattleShips, key: ShipKey, row: record.tables.domains.land.NavalCombatShipRow, hour: i32) -> u32 {
+    if battle.places.get_cloned(key) is .Some(at) { return at }
+    let at = battle.ships.len().to_u32()
+    battle.places.insert(key, at)
+    battle.ships.push(BattleShip {
+        key, side: row.side, owner: row.owner, name: clean_text(row.name), class: clean_text(row.type_name), sprite: clean_text(row.sprite), is_convoy: row.is_convoy != 0, first_hour: hour, last_hour: hour
+        entered: row.strength, maximum: 0, base_organisation: 0, hit_points: row.strength, organisation: row.organisation, received: [0, 0, 0, 0, 0, 0], sunk: .None, sunk_by: .None, damage_from: []
+    })
+    at
+}
+priv fn BattleShip.is_afloat(ship: BattleShip, row: record.tables.domains.land.NavalCombatShipRow) -> bool { if ship.is_convoy { row.live_convoy != 0 } else { row.live_ship != 0 } }
+priv fn BattleShip.take(mut ship: BattleShip, row: record.tables.domains.land.NavalCombatShipRow, hour: i32) {
+    ship.last_hour = hour
+    ship.maximum = std.num.max(ship.maximum, row.maximum_hit_points)
+    ship.base_organisation = std.num.max(ship.base_organisation, row.base_organisation)
+    ship.received = row.received_damage
+    if !row.damage_entries.is_empty() { ship.damage_from = [DamageFrom { source: entry.source, country: entry.country, damage: entry.damage } for entry in row.damage_entries] }
+    if ship.is_afloat(row) {
+        ship.hit_points = row.strength
+        ship.organisation = row.organisation
+        return
+    }
+    if ship.sunk is .None { ship.sunk = .Some(hour) }
+    ship.hit_points = 0
+    ship.organisation = 0
+    if clean_text(row.sunk_by) is .Some(by) { ship.sunk_by = .Some(by) }
+}
+
+pub fn BattleShips.ships(battle: BattleShips) -> [BattleShip] from { battle } { battle.ships.view_of() }
+/// The hours up to one, that hour included.
+pub fn BattleShips.hours_to(battle: BattleShips, hour: i32) -> [FleetHour] from { battle } { battle.hours.view_of()[..battle.hours.view_of().partition_point({ held => held.hour <= hour })] }
+/// The last hour that was put in.
+pub fn BattleShips.reached(battle: BattleShips) -> Option<i32> { if battle.hours.is_empty() { .None } else { .Some(battle.hours[battle.hours.len() - 1].hour) } }
+/// Where the ship with this number stands in `ships`.
+pub fn BattleShips.place(battle: BattleShips, ship: u64) -> Option<u32> { battle.places.get_cloned(.Ship(ship)) }
+/// The ships of a side that were gone by an hour, by that hour and then by name, and those that were hit and are still there, the worst first:
+/// their places in `ships`.
+pub fn BattleShips.sunk(battle: BattleShips, hour: i32, side: u8) -> Vec<u32> {
+    let gone: Vec<u32> = []
+    for at in 0..battle.ships.len() { if battle.ships[at].side == side && battle.ships[at].sunk is .Some(when) && when <= hour { gone.push(at.to_u32()) } }
+    gone.sort_by_key { at => (battle.ships[at.to_u64()].sunk, battle.ships[at.to_u64()].name.clone()) }
+    gone
+}
+pub fn BattleShips.damaged(battle: BattleShips, side: u8) -> Vec<u32> {
+    let hit: Vec<u32> = []
+    for at in 0..battle.ships.len() { if battle.ships[at].side == side && battle.ships[at].sunk is .None && battle.ships[at].damage_taken() > 0 { hit.push(at.to_u32()) } }
+    hit.sort_by { a, b =>
+        let (first, second): (view BattleShip, view BattleShip) = (battle.ships[a.to_u64()], battle.ships[b.to_u64()])
+        second.damage_taken().cmp(first.damage_taken()).then(first.name.cmp(second.name))
+    }
+    hit
+}

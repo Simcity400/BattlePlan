@@ -1,0 +1,49 @@
+/// Whether a transport may pass because of a subject relation that the game had cached.
+namespace record.derive.wars
+
+/// What `transport_subject` looks at.
+pub const TRANSPORT_READS: record.derive.Reads = record.derive.Reads { table: .RelationLinks, columns: "transport_subject" }
+
+/// The packet that `owner` keeps about the country at `target`, both slots, or nothing when the owner's list is whole and does not
+/// name it. `rows` are all of RelationLinks with the column of `TRANSPORT_READS`.
+pub fn transport_subject(rows: [record.tables.domains.politics.RelationLinkRow], owner: u32, owner_slot: u32, target_slot: u32, hour: i32) -> Option<record.tables.domains.politics.TransportSubjectAccess> fails { record.Invalid } {
+    let .Some(at) = status_row(rows, owner, owner_slot)? else { fail record.Invalid { why: "transport subject owner coverage not recorded" } }
+    let .Some(certificate) = rows[at].transport_subject.require("RelationLinks.transport_subject")? else { fail record.Invalid { why: "transport subject owner coverage refused" } }
+    if !certificate.sample_hour.fresh_at(hour) { fail record.Invalid { why: "transport subject owner coverage stale" } }
+    if !certificate.complete_owner || certificate.target_raw.is_some() || certificate.subject.is_some() { fail record.Invalid { why: "transport subject owner coverage malformed" } }
+    let .Some(found) = status_row(rows, owner, target_slot)? else { return .None }
+    let .Some(packet) = rows[found].transport_subject.require("RelationLinks.transport_subject")? else { fail record.Invalid { why: "transport subject status capture refused" } }
+    if !packet.sample_hour.fresh_at(hour) { fail record.Invalid { why: "transport subject status stale" } }
+    if packet.complete_owner { fail record.Invalid { why: "transport subject reached owner certificate as a status" } }
+    .Some(packet)
+}
+priv fn status_row(rows: [record.tables.domains.politics.RelationLinkRow], owner: u32, slot: u32) -> Option<u64> fails { record.Invalid } {
+    let found: Option<u64> = .None
+    for at in 0..rows.len() {
+        if rows[at].country != owner || rows[at].target_index != slot { continue }
+        if found.is_some() { fail record.Invalid { why: "transport subject status key duplicated" } }
+        found = .Some(at)
+    }
+    found
+}
+
+/// Whether the cached relation joins its country with `target`. `slot_of` places a number in the country list.
+pub fn subject_matches(subject: record.tables.base.ZeroSubjectInputs, target: Result<u32, record.Invalid>, slot_of: u32 -> Result<u32, record.Invalid>) -> bool fails { record.Invalid } {
+    let is_subject = if subject.relation_type is .Some(kind) { kind == game.values.fixed_tokens.FixedToken.SubjectRelation.id() } else { false }
+    if is_subject != subject.parties.is_some() { fail record.Invalid { why: "transport subject native branches malformed" } }
+    let .Some(parties) = subject.parties else { return false }
+    let first = try is_target(parties[0], target, slot_of)
+    if first is .Ok(yes) && yes { return true }
+    let second = try is_target(parties[1], target, slot_of)
+    if second is .Ok(yes) && yes { return true }
+    let _ = record.derive.settled(first)?
+    record.derive.settled(second)?
+}
+priv fn is_target(party: Option<u32>, target: Result<u32, record.Invalid>, slot_of: u32 -> Result<u32, record.Invalid>) -> bool fails { record.Invalid } {
+    let .Some(own) = party else { fail record.Invalid { why: "transport subject endpoint refused or unreached" } }
+    let wanted = record.derive.settled(target)?
+    if own == wanted { return true }
+    if own == 0 || wanted == 0 { return false }
+    let (a, b) = (slot_of(own), slot_of(wanted))
+    record.derive.settled(a)? == record.derive.settled(b)?
+}

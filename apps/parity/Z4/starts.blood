@@ -1,0 +1,173 @@
+/// What the same hour of the same save holds otherwise in another start of the game, and how far it must be the same all the same.
+///
+/// Every rule here stands on the game's code, or on two recordings of today's app that differ in the same column (England on 14 August 1939, twice from a fresh start). None leaves a column out: each says
+/// what a right value looks like, and `compared` tells how many cells it was asked about.
+namespace parity_z4
+
+/// `Right`: another value, and right by a rule. `Open`: nothing to hold it against.
+priv enum Verdict { Wrong(str), Right(str), Open(str) }
+
+/// One start of the game, as its recording knows it.
+priv struct Start {
+    /// The session identifier (100 ns since 1601 when the game's process began). Equal for two recordings of one running game.
+    session: u64
+    /// When the game's process began, in seconds of the wall clock.
+    begun: i64
+    /// When the save was loaded, in seconds of the wall clock (`Clock.play_session_started_at`).
+    loaded: i64
+    /// The first hour that was recorded.
+    first: i32
+    through: i32 = 0
+    /// The countries that are in a faction.
+    members: Set<u32>
+}
+/// The number of a session is the time at which the game's process began, in 100 ns since 1601.
+priv const TICKS_A_SECOND: u64 = 10_000_000
+priv const SECONDS_TO_1970: i64 = 11_644_473_600
+priv const DAY_SECONDS: i64 = 86_400
+
+priv fn start_of(path: str, hour: i32) -> Start needs { record.file.Reading, std.tasks.Tasks } fails { Problem } {
+    let read = read_hour(path, hour, [.FactionMembers, .Clock])?
+    let members: Set<u32> = Set.new()
+    for row in typed<record.tables.domains.world.FactionMemberRow>(read[0], hour)? { let _ = members.insert(row.country) }
+    let clocks = typed<record.tables.domains.world.ClockRow>(read[1], hour)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
+    defer recording.close()
+    let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { fail Problem { why: "no run holds hour $hour" } }
+    let branch = recording.records.branch_of(recording.runs[at].directory.run)
+    let .Some(place) = recording.records.branches.find_index({ one => branch is .Some(known) && known == one.branch }) else { fail Problem { why: "no session holds hour $hour" } }
+    let session = recording.records.branches[place].session
+    let begun = (session / TICKS_A_SECOND).to_i64() - SECONDS_TO_1970
+    let loaded = if !clocks.is_empty() { clocks[0].play_session_started_at } else { begun }
+    Start { session, begun, loaded, first: recording.runs[at].directory.first, through: recording.runs[at].directory.through, members: move members }
+}
+/// The game was there when the save was loaded, and nobody leaves it in the menu for a day.
+priv fn Start.can_load_at(start: Start, seconds: i64) -> bool { seconds >= start.begun && seconds < start.begun + DAY_SECONDS }
+/// When the game last drew the snow, in seconds since its process began: finite, after process start, on the same day, and not long before the save was loaded.
+priv fn Start.can_draw_at(start: Start, bits: u64) -> bool {
+    let seconds = std.f64.from_bits(bits)
+    if !std.f64.is_finite(seconds) || seconds <= 0.0 || seconds >= DAY_SECONDS.to_f64() { return false }
+    let since_load = (start.loaded - start.begun).to_f64()
+    since_load <= 60.0 || seconds + 60.0 >= since_load
+}
+
+/// Which number there stands for which one here.
+struct Pairs { there: Map<i64, i64>, here: Map<i64, i64> }
+fn no_pairs() -> Pairs { Pairs { there: Map.new(), here: Map.new() } }
+/// False when one of the two stood for another one before.
+fn Pairs.stand_for(mut pairs: Pairs, here: i64, there: i64) -> bool {
+    let is_right = (pairs.there.get(here) ?? there) == there && (pairs.here.get(there) ?? here) == here
+    let _ = pairs.there.insert(here, there)
+    let _ = pairs.here.insert(there, here)
+    is_right
+}
+
+/// Columns with the address of something of the game. Every row of them is looked at, also one that is the same in both.
+priv const ADDRESSES: [str; 3] = ["BattleSounds.object", "AgencyUpgradeLevels.definition_pointer", "AgencyUpgradeLevels.branch_pointer"]
+priv fn is_address(what: str) -> bool { ADDRESSES.any({ one => one == what }) }
+
+/// Columns that today's app leaves out in its first hour until its hooks have heard of them.
+priv const FIRST_HOUR_UNVOUCHED: [str; 6] = [
+    "StateResourceInputs.local_manpower", "StateResourceInputs.local_noncore_manpower", "StateResourceInputs.recruitment_add", "StateResourceInputs.recruitment_factor"
+    "ShipModels.air_capacity_kind", "AirRegionalMissions.active_order"
+]
+priv fn is_first_hour_unvouched(what: str) -> bool { FIRST_HOUR_UNVOUCHED.any({ one => one == what }) }
+
+/// The cell of a column in a row that both have.
+@derive(Copy)
+priv struct Cell { key: record.file.Key, column: u64, here: u64, there: u64 }
+
+/// `later` is the table an hour later in their recording.
+priv fn judged_cell(what: str, cell: Cell, hour: i32, ours: record.hour.TableRows, theirs: record.hour.TableRows, later: Option<record.hour.TableRows>, starts: (Start, Start), mut pairs: Pairs) -> Verdict fails { record.Invalid } {
+    let mine = ours.columns[cell.column]
+    let other = theirs.columns[cell.column]
+    if starts.1.first == hour && mine.state(cell.here) == .Value && other.state(cell.there) == .Missing
+        && (what == "AirTransferInputs.ordinal" || what == "AirTransferInputs.distance_raw") {
+        return judge_air_transfer_unvouched(what["AirTransferInputs.".len()..], ours, cell.here, .None, later, cell.key, cell.column)
+    }
+    match what {
+        "StateResourceInputs.local_manpower" | "StateResourceInputs.local_noncore_manpower" | "StateResourceInputs.recruitment_add" | "StateResourceInputs.recruitment_factor"
+        | "ShipModels.air_capacity_kind" | "AirRegionalMissions.active_order" => {
+            if mine.state(cell.here) != .Value || other.state(cell.there) != .Missing || starts.1.first != hour { return .Wrong("") }
+            let .Some(next) = later else { return .Open(NO_LATER_HOUR) }
+            let .Some(at) = next.row_of(cell.key) else { return .Wrong(", and their next hour has no such row") }
+            return if mine.same_cell(cell.here, next.columns[cell.column], at) { .Right(LEFT_OUT) } else { .Wrong(", in their next hour ${told_cell(next.columns[cell.column], at, mine, cell.here)}") }
+        }
+        _ => {}
+    }
+    if mine.state(cell.here) != .Value || other.state(cell.there) != .Value { return .Wrong("") }
+    let (own, their) = (mine.numbers[cell.here], other.numbers[cell.there])
+    let cells = record.rows.Cells.new()
+    match what {
+        "Clock.play_session_started_at" => ruled(starts.0.can_load_at(own) && starts.1.can_load_at(their), "the time by the wall clock when the save was loaded: after the game's process began, on the same day")
+        "BattleSounds.object" | "AgencyUpgradeLevels.definition_pointer" | "AgencyUpgradeLevels.branch_pointer" => {
+            let is_tied = pairs.stand_for(own, their)
+            let is_place = own != 0 && their != 0 && own % 8 == 0 && their % 8 == 0
+            ruled(is_tied && (is_place || own == their), "an address of the game: rows that share one here share one there")
+        }
+        // The game has four flags in this byte (140f4c400, 140f4adf0, 140f4af30), and its checksum takes no other (140f46080). Nobody ever writes the upper bits.
+        "ProvinceSupply.flags" => ruled(own & 0xf == their & 0xf, "the upper four bits, which the game never writes: its own four are the same")
+        "WeatherProvinces.display" => {
+            let here: record.tables.domains.weather.WeatherProvinceRow = ours.typed(cell.here, mut cells)?
+            let there: record.tables.domains.weather.WeatherProvinceRow = theirs.typed(cell.there, mut cells)?
+            ruled(is_same_display(here.display, there.display, starts), "when the game last drew the snow, in seconds since its process began: size, pace and edges are the same")
+        }
+        // The game makes a province with everything but its staged temperature (140fa2d90), and works none out for number 0, which is no province.
+        "WeatherProvinces.temperature.staged" => ruled(cell.key == record.file.Key { high: 0, low: 0 }, "the staged temperature of province 0, which the game never writes")
+        // The game makes a deployment with 0xaa in the lowest byte of a reason that it hasn't got, and leaves the other three as they were (140d4a410).
+        "DeploymentLines.halting_reason" => {
+            let here: record.tables.domains.economy.DeploymentLineRow = ours.typed(cell.here, mut cells)?
+            let there: record.tables.domains.economy.DeploymentLineRow = theirs.typed(cell.there, mut cells)?
+            ruled(here.halting_reason_present == 0 && there.halting_reason_present == 0 && own & 0xff == their & 0xff, "a reason to halt that isn't there: the game sets its lowest byte only, and that is the same")
+        }
+        // The game makes an account without a rank (14121d6a0) and gives one to the members of a faction only (140dfd830).
+        "FactionAccounts.projection_rank" => {
+            let here: record.tables.domains.wars.FactionAccountRow = ours.typed(cell.here, mut cells)?
+            let there: record.tables.domains.wars.FactionAccountRow = theirs.typed(cell.there, mut cells)?
+            let is_free = here.kind == 0 && here.rank_derived == 0 && there.rank_derived == 0 && !starts.0.members.contains(here.country) && !starts.1.members.contains(there.country)
+            ruled(is_free, "the rank of a country in no faction, which the game never writes")
+        }
+        "EventFeedHistory.events" => {
+            let here: record.tables.domains.events.EventFeedHistoryRow = ours.typed(cell.here, mut cells)?
+            let there: record.tables.domains.events.EventFeedHistoryRow = theirs.typed(cell.there, mut cells)?
+            if other_event(here, there)? is .Some(why) { .Wrong(", $why") } else { .Right("the numbers that a recorder gives to decisions and coming events: each stands for the same one throughout") }
+        }
+        _ => .Wrong("")
+    }
+}
+priv const NO_LATER_HOUR: str = "today's app leaves it out in its first hour, and has recorded no next one"
+priv const LEFT_OUT: str = "today's app leaves it out in its first hour, and its next one has what ours has"
+priv fn ruled(is_right: bool, why: str) -> Verdict { if is_right { .Right(why.clone()) } else { .Wrong("") } }
+
+priv fn is_same_display(ours: record.rows.Recorded<Option<record.tables.domains.weather.WeatherDisplay>>, theirs: record.rows.Recorded<Option<record.tables.domains.weather.WeatherDisplay>>, starts: (Start, Start)) -> bool {
+    if ours is .Value(.Some(here)) && theirs is .Value(.Some(there)) {
+        if here.width != there.width || here.height != there.height || here.refresh_interval != there.refresh_interval || here.edges != there.edges { return false }
+        if !starts.0.can_draw_at(here.refresh_identity) || !starts.1.can_draw_at(there.refresh_identity) { return false }
+        if starts.0.session != 0 && starts.0.session == starts.1.session && starts.1.first > starts.0.first {
+            return std.f64.from_bits(there.refresh_identity) >= std.f64.from_bits(here.refresh_identity)
+        }
+        return true
+    }
+    false
+}
+
+/// The rows of `DivisionPanelSources` with what designs give a division.
+priv const DESIGNS: u64 = 3
+priv const NOT_VOUCHED: str = "held variant terrain writer certificate unavailable"
+/// Whether they have put one row with this word in the place of all that the design gives.
+priv fn lacks_design(theirs: record.hour.TableRows, key: record.file.Key) -> bool fails { record.Invalid } {
+    if key.high >> 32 != DESIGNS { return false }
+    let .Some(at) = theirs.row_of(record.file.Key { high: key.high, low: key.low & 0xffff_ffff_0000_0000 }) else { return false }
+    let cells = record.rows.Cells.new()
+    let row: record.tables.domains.land.DivisionPanelSourceRow = theirs.typed(at, mut cells)?
+    row.node.is_none() && (row.reason == std.bytes.of_str(NOT_VOUCHED) || row.reason == std.bytes.of_str("held variant terrain availability capability expired"))
+}
+/// A row of ours of such a design.
+priv fn judged_design(place: u64, key: record.file.Key, ours: record.hour.TableRows, later: Option<record.hour.TableRows>) -> Verdict {
+    let .Some(next) = later else { return .Open(NO_LATER_HOUR) }
+    let .Some(at) = next.row_of(key) else { return .Wrong(", and their next hour has no such row") }
+    for i in 0..ours.columns.len() { if !ours.columns[i].same_cell(place, next.columns[i], at) { return .Wrong(", and their next hour has it otherwise") } }
+    .Right(LEFT_OUT)
+}

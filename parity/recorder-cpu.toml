@@ -1,0 +1,103 @@
+how = """
+What our recorder's program costs beside the game (26 December 2026; the user: on 4 threads an hour takes less than 5 % more with our recorder than without one).
+
+  parity_recorder_cpu [rests] [alone] [put-off] [rhythm=HOURS] [over=HOURS] FOLDER RECORDING FACTS [GAME USER CACHE]   the writer alone over a campaign's journal: the first hour, stretches of 24 hours, commits, the end, by the cycles of its thread. Any time
+  parity_recorder_cpu looks                                      one look at the running games, by their numbers and with the states of all threads
+  recorder-app/kept.py HELPER CACHE RECORDING GAME USER          whether the pass over finished recordings leaves what is kept for the next one; only behind the ticket `game`
+  recorder-app/pairs.py A.exe B.exe ROUNDS ROOM ..               two builds of it in turn; fails nobody, but says whether the recordings are the same bytes
+  recorder-app/beside.py HELPER ROOM GAME USER OUT ..            the recorder's helper as the recorder leads it, beside a journal that grows hour by hour; only behind the ticket `game`
+  Z4/pace.py run --threads 4 | 16                                beside the real game (the lead plays it)
+
+ROOM is made by q5_session.exe `made RECORDING ROOM hours=N whole` (Q5): room36 and room42 of the recordings of pictures1 and whole4b (1936, 168 hours; the war, 145), roomlong of long8
+(720 hours), roomuk of uk8 (600 hours), roomwar of audit/run04 of the captures (the war, 409 hours).
+"""
+folders = ["pkg/recorder/session", "pkg/derived/kit", "pkg/record/write", "pkg/record/session", "pkg/publish/live", "pkg/publish/games", "pkg/content/weather"]
+
+cost = """The writer's thread, ms, this computer (full), both builds in turn, three rounds, before (the writer of 7997f786db) and after (bf183b9a2d):
+            first hour                     an hour behind it
+room36      948 917 895   718 753 725     1.97 1.95 1.87   1.70 1.72 1.83
+room42      1231 1196 1220  935 954 954   7.62 7.92 7.97   7.13 7.04 7.51
+roomuk      924 881 875   693 681 704     4.00 3.91 4.87   4.05 3.82 3.79
+roomlong    1265 1262 1237  1038 1077 1081  2.05 2.13 2.19   2.10 1.99 2.15
+A commit with its compaction, every 168 hours: 100 to 280 ms, so about 1 ms an hour in 1936; in the war about 130 for a commit and some 100 for a compaction, 1.5 ms an hour.
+
+What comes once, before: all texts of the game 1.6 to 2.0 s (only to name the recording's country), what derived tables must know of the game's files 2.6 s on all threads together (one
+run), and always 40 looks a second for more hours, 16 to 20 ms a second. After: both are read from the recorder's cache, which doesn't show beside the rest, and the looks take 1 ms a second. The first recording with a game, DLC, mod set, recorder or collector that is new still reads them.
+
+The recorder's helper beside a journal that grows hour by hour (beside.py), our build of 26 December, 00:56 (044839f869) and bf183b9a2d in turn, two rounds, the files of the game known to
+both; ms of processors:
+                      the whole session          an hour, all behind the installation   hours 97 to 144, an hour   MB, the most
+1936, 4 threads       6234 6484   2062 1906     32.1 33.6    7.9  7.2                  3.04  3.17   0.81 1.70     260 259   195 196
+1936, 16 threads      8328 8594   1984 2203     44.3 45.5    7.5  8.5                  3.27  7.37   1.63 1.29     264 263   196 198
+the war, 4 threads    8328 7422   2828 2953     51.0 45.5   14.7 15.1                 10.40  9.83   7.41 8.97     332 339   263 264
+the war, 16 threads   9656 9297   2734 2906     60.2 57.5   13.7 15.0                 10.17 10.83   6.44 7.28     340 343   273 275
+Looking when nothing comes: 16 to 24 ms a second before, 1 now.
+
+The real game, 4 threads, 1936 (captures/z4/ours1/run01, one stretch, the build before the last four commits): 12.76 ms of processors an hour in 120 hours. Every figure before that
+(32.8 in pictures1, 52.7 in whole4b) was today's Rust recorder behind our DLL.
+
+SECOND PART, 26 December, evening. The real game with bf183b9a2d in it (captures/z4/base1, run02 and run03, 4 threads, stretches of 120 hours): 1936 28.65, then 4.30, 5.08, 10.29, 8.46, 8.33 ms an hour; the war 20.83, 15.36, 11.98. Where they went: hours 1.7
+and 8.2; the recorder's own process, which had Windows list all threads of all programs every two seconds, 0.9 and 2.8; the first hour 700 and 950 ms once; definitions of the game 2,100 ms once, and again after each game with the tray open; the rest what a full
+computer adds. No stretch holds a commit: the writer counted as fallen behind from its first hour on, so the first one came at hour 336.
+
+The writer's thread, ms, both builds in turn, before (bf183b9a2d) and after with rests as beside the game (f72c4850f4), the same rhythm, the same bytes in all five journals:
+            first hour              an hour behind it           commits
+room36      732 716    641 628      1.77 1.69   1.43 1.44       121 88              162 163   (packing on the pool's threads before, on its own now)
+roomwar     941 915    872 846      7.40 7.40   7.35 6.61       162 199, 157 181    326 269, 321 263
+roomuk      697        626          3.81        3.39            151 127 86          284 170 114
+roomlong    1102       1027         2.17        1.85            128 102 42 106 36   243 116 53 108 40
+room42      981        873          7.11        6.69
+The most memory, MB: roomwar 257 and 258, roomlong 209 and 191; the same program differs by up to 25 from run to run.
+
+The helper as base1 has it and as of 1b33dcae58 in turn, on 4 threads, with the rhythm of base1's stretches (beside.py like=run02,3 and run03,3), four rounds; ms:
+                                               1936, 720 hours                       the war, 409 hours
+an hour in hours 49 to 336                     2.16 (1.77 to 2.66)  1.76 (1.24 to 1.99)     7.70 (6.80 to 8.23)  7.01 (6.09 to 8.13)
+all behind the installation                    3250 (2874 to 3468)  2691 (2142 to 3222)     5466 (4627 to 5924)  4860 (3911 to 5631)
+a commit with its compaction, at hour 336      397  345                                     1124  1101
+one thread at once then, the longest           60 to 140  34 to 77                          231 to 590  47 to 102
+The reported build in the same comparison, one round behind the ticket, base1's and it: 1936 2.11 and 1.84, the war 7.86 and 7.36 ms an hour in hours 49 to 336; the stretch with the commit and its compaction 521 and 557, 1,590 and 1,609 ms; one thread at once
+there 76 and 72, 606 and 64; the recordings of both rooms are as long as base1's (8,451,508 and 11,738,667 bytes).
+ For two commits (03ea55de67) compactions waited for the end of the session instead. That went back: the end lays out what the last compaction left open, so it grew with
+every hour that was played, up to about 1,700. The figures that were given for it here compared two equal runs, for the program's number for compactions did nothing. With `put-off` it does; compactions beside the hours, against put off; ms of processors of the whole
+program at the end alone, behind the last hour, two rounds:
+roomlong, 720 hours, rhythm=84     328 344     1172 1109    (a quarter of the real rhythm: as 2,880 hours)
+roomuk, 600 hours, rhythm=84       313 359     1906 1766
+roomlong, 720 hours, rhythm=336    969 969     1344 1078
+roomwar, 409 hours, rhythm=336     2578 2547   2750 2297    (no compaction is installed before hour 672, so both do the same)
+So the end is bounded, by the 1,008 hours that lie open at most, and not short: about 6 ms of processors for each open hour of the war. Under a second for any length is finish-1s's.
+One look at the running games beside a real one: 0.107 ms by numbers, 9.15 with all threads, which base1 did twice."""
+
+[[case]]
+name = "bytes"
+kind = "bytes"
+what = "the recording of each of the four journals, byte for byte that of the writer before: 2,373,953, 5,520,209, 6,563,190 and 19,748,596 bytes"
+
+[[case]]
+name = "in steps"
+kind = "test"
+what = "record.write.hours `every hour of the store reads back ..`: hours, commits and compactions with rests between their steps, on one thread, leave the same file as without; and the writer alone with `rests` over five journals, 2,373,953 to 19,748,596 bytes"
+
+[[case]]
+name = "left as it was"
+kind = "run"
+what = "kept.py: base1's program FAIL (706,297 bytes of definitions become 899), this one PASS"
+
+[[case]]
+name = "killed"
+kind = "digests"
+what = "Q5's rooms.py killed:o,ro daily:o plain:o never-saved:o behind:o with this writer: programs that are killed after any record, alone and in turn with Rust's; 5,765 digests each, 0 differ; again with the writer of f72c4850f4"
+
+[[case]]
+name = "kept"
+kind = "test"
+what = "derived.kit `what the game's files say is kept ..` and recorder.session `the texts that recordings are named with ..`: read once, taken from the kept file the next time, read anew when a file, the collector or the recorder is another; a list that is asked for between two questions for another one leaves that where it is; texts of a stack that the game didn't prove are kept too"
+
+[[case]]
+name = "the end does not grow"
+kind = "test"
+what = "recorder.session `however long a campaign is, ..`: 2,400 and 4,800 hours in the rhythm beside the game never leave more than 1,008 hours behind the newest compaction; with compactions put off it says 1776 > 1008"
+
+[[case]]
+name = "wrong values"
+kind = "planted"
+what = "seven in one build, each found by the test meant for it: one file for all lists of definitions; no folder for unproven stacks; a segment that waits for a commit counted as a backlog; the first hour counted as one; a thread that never rests; a game that ends kept as known; a number's change written without the state before it"

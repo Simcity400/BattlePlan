@@ -1,0 +1,55 @@
+/// How a map gets all of its hours while the game goes on writing its recording: `parity_live watch FILE.battleplan SECONDS`. The file is only read. One step of the hours follows the other, as in the rounds of the app,
+/// with a look at the file each second.
+namespace parity_live
+
+fn watch(path: str, seconds: i64) needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    let never = record.write.Stop.new()
+    let ask = campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }
+    let open = Vec.new_linear<campaign.open.Campaign>()
+    defer { for own in move open { own.close() } }
+    let began = std.sys.Clock.now()
+    while open.is_empty() {
+        match move (try campaign.open.Campaign.start(ask, never)) {
+            .Ok(own) => open.push_linear(move own)
+            .Err(why) => if ms_of(began) > 30_000 { fail publish.Failed { why: why.text() } } else { wait_ms(200) }
+        }
+    }
+    let kept = MapKept.open_slowly(open[0])?
+    defer kept.close()
+    say("open after ${ms_of(began)} ms: revision ${open[0].known().revision.number}, ${open[0].recording.container.length / 1_048_576} MB, ${kept.told_of_moves()}")
+    let (looked, whole, steps, read_ns, states): (u64, Option<i64>, u64, i64, u64) = (std.sys.Clock.now(), .None, 0, 0, 0)
+    while ms_of(began) < seconds * 1_000 {
+        if ms_of(looked) >= 1_000 {
+            looked = std.sys.Clock.now()
+            if campaign.open.look(open[0].known()) is .Saved | .Rewritten | .Damaged { .. } {
+                match move (try campaign.open.Campaign.start_again(open[0].known(), never)) {
+                    .Ok(own) => {
+                        let old = open[0].change_to(move own)
+                        old.close()
+                        states += 1
+                    }
+                    .Err(_) => {}
+                }
+            }
+            let before = kept.began_anew
+            let went = kept.went_on
+            let _ = kept.go_on(open[0])?
+            if kept.began_anew != before { say("${ms_of(began)} ms: begun anew at revision ${open[0].known().revision.number}, behind $steps steps, ${kept.held.bytes() / 1_048_576} MB; ${kept.told_of_moves()}") } else if kept.went_on != went { say("${ms_of(began)} ms: on to revision ${open[0].known().revision.number}") }
+        }
+        if kept.held.next() is .Some(step) {
+            let at = std.sys.Clock.now()
+            let _ = kept.held.take(kept.held.read(kept.hand.recording, step))
+            read_ns += (std.sys.Clock.now() - at).to_i64()
+            steps += 1
+        } else {
+            if whole is .None {
+                whole = .Some(ms_of(began))
+                say("${ms_of(began)} ms: every hour is held, behind $steps steps of ${read_ns / 1_000_000} ms, ${kept.held.bytes() / 1_048_576} MB, begun anew ${kept.began_anew} times")
+            }
+            wait_ms(20)
+        }
+    }
+    say("$states newer states; the map ${kept.told()}; ${if whole is .Some(at) { "whole after $at ms" } else { "NEVER WHOLE" }}")
+    if kept.hand.recording.container.revision() == open[0].recording.container.revision() { say("${kept.check(open[0])?} cells as in the file") }
+}
+fn ms_of(since: u64) -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() - since).to_i64() / 1_000_000 }

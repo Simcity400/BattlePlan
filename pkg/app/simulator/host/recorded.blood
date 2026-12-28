@@ -1,0 +1,73 @@
+/// What a recording says of fleets and battles: `campaign.navies`, asked with the names of the campaign and settled with the lab. The jobs of the app and the commands both ask it here.
+///
+/// `held` is a campaign that nobody else changes meanwhile: lent by the app (lending.blood), or opened by a command. `branch`: the history, by its number in the app and in commands. Never in a frame.
+namespace app.simulator.host
+
+/// What it takes from outside: less than the app's jobs have, so that a command needs no card.
+pub bundle Asking = { record.file.Reading, campaign.content.Reading, sys.maths.C64 }
+
+/// Why there is no answer, as a sentence for the user. `is_late`: it will be there in a moment.
+@derive(Eq)
+pub struct Unanswered { pub why: str, pub is_late: bool = false }
+
+/// Names that nobody has read yet are refused, for the user could take a key for the name.
+priv const NAMES_LATE: str = "The names of this campaign are still being read. Try again in a moment."
+priv const NO_HISTORY: str = "The recording doesn\u{2019}t hold this history."
+/// For a recording whose game files tell nothing: names are then what the recording itself has, as in the Rust app.
+priv layer Nameless: facts.kit.Content {}
+
+/// The place of the history, with everything worked out that `campaign.navies` rests on. For a campaign that nobody made ready for it that takes as long as going through its battles; afterwards nothing.
+priv fn made_ready(mut held: app.turn.Held, branch: u64) -> u64 needs { Asking } fails { Unanswered } {
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: branch }) else { fail Unanswered { why: NO_HISTORY.clone() } }
+    // What is worked out holds numbers alone, so it needs no names.
+    provide { Nameless } { held.campaign.prepare(campaign.navies.needed()) catch { refused => fail Unanswered { why: refused.text() } } }
+    line
+}
+/// Whether the names of this history are there. False where the game's files tell none.
+priv fn is_named(held: app.turn.Held, line: u64) -> bool fails { Unanswered } {
+    if held.no_content is .Some(_) { return false }
+    if !held.own.is_empty() && !held.names.is_empty() && !held.telling.is_empty() && (held.names_of is .None || held.names_of == .Some(held.campaign.lines[line].id)) { return true }
+    fail Unanswered { why: NAMES_LATE.clone(), is_late: true }
+}
+/// Fails when an answer has asked for names whose files nobody has read yet.
+priv fn refuse_late(held: app.turn.Held) fails { Unanswered } { if !held.own.is_empty() && !held.own[0].surprises().parts.is_empty() { fail Unanswered { why: NAMES_LATE.clone(), is_late: true } } }
+
+/// The task forces at an hour and all battles of the history.
+///
+///     let shown = list_of(mut held, branch, hour)?        // shown.recorded.battles[3] is "battle 3", shown.battles[3] its key
+pub fn list_of(mut held: app.turn.Held, branch: u64, hour: i32) -> campaign.navies.Listed needs { Asking } fails { Unanswered } {
+    let line = made_ready(mut held, branch)?
+    let shown = if is_named(held, line)? {
+        provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], false) } { campaign.navies.listed(held.campaign, line, hour) }
+    } else { provide { Nameless } { campaign.navies.listed(held.campaign, line, hour) } }
+    refuse_late(held)?
+    shown
+}
+/// The keys of all battles, in the order of the list.
+pub fn battles_of(mut held: app.turn.Held, branch: u64) -> Vec<campaign.navies.BattleKey> needs { Asking } fails { Unanswered } {
+    let line = made_ready(mut held, branch)?
+    campaign.navies.battles(held.campaign, line)
+}
+/// Some task forces as a side that is ready to fight. `own`: the content of the lab of the same recording.
+pub fn fleets_of(mut held: app.turn.Held, branch: u64, hour: i32, ids: [u64], own: simulator.loadout.Content) -> naval.setup.Side needs { Asking } fails { Unanswered } {
+    let line = made_ready(mut held, branch)?
+    let read: Result<naval.setup.Side, campaign.navies.NotTaken> = if is_named(held, line)? {
+        provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], false) } { try campaign.navies.side(held.campaign, line, hour, ids, own) }
+    } else { provide { Nameless } { try campaign.navies.side(held.campaign, line, hour, ids, own) } }
+    let side = match move read { .Ok(found) => found, .Err(refused) => fail Unanswered { why: refused.why.clone() } }
+    refuse_late(held)?
+    simulator.lab.settle_side(own, mut side, std.BTreeMap.new())
+    side
+}
+/// A battle as it stood at an hour, with all that came later, ready to be fought again. `centres`: of the map of the same recording.
+pub fn battle_of(mut held: app.turn.Held, branch: u64, hour: i32, key: campaign.navies.BattleKey, own: simulator.loadout.Content, centres: campaign.navies.Centres) -> naval.setup.Setup needs { Asking } fails { Unanswered } {
+    let line = made_ready(mut held, branch)?
+    let read: Result<campaign.navies.Fought, campaign.navies.NotTaken> = if is_named(held, line)? {
+        provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], false) } { try campaign.navies.battle(held.campaign, line, key, hour, own, centres) }
+    } else { provide { Nameless } { try campaign.navies.battle(held.campaign, line, key, hour, own, centres) } }
+    let fought = match move read { .Ok(found) => found, .Err(refused) => fail Unanswered { why: refused.why.clone() } }
+    refuse_late(held)?
+    let campaign.navies.Fought { setup, bonuses } = move fought
+    simulator.lab.settle(own, mut setup, bonuses)
+    setup
+}

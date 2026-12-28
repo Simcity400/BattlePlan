@@ -206,7 +206,7 @@ def _mib(value):
 
 
 def _seed_startup_caches(src_data, dst_data):
-    for name in ("gpu-startup.json", "scene-pipeline-cache.bin"):
+    for name in ("gpu-startup.json", "pipelines.bin"):
         for src in src_data.rglob(name):
             dst = dst_data / src.relative_to(src_data)
             dst.parent.mkdir(parents=True, exist_ok=True)

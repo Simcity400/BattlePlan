@@ -1,0 +1,58 @@
+/// Events that nobody plays. Each unit that plays events names its families, and passes over all others; so an event of a family that stands in no list is lost without a word, and what it holds of kept texts is never let go of.
+/// Here it is counted and named, in `progress` and in `status.json`. The recording goes on.
+namespace collector.capture.sampling
+
+priv fn is_one_of(family: collector.timing.Family, families: [collector.timing.Family]) -> bool { families.any({ one => one == family }) }
+/// Whether some unit plays the events of a family, by the lists of the units. In a map recording some of them aren't asked at all: `collector.core.is_played` knows which.
+fn is_heard(family: collector.timing.Family) -> bool {
+    is_one_of(family, collector.observe.events.feed.HEARS) || is_one_of(family, collector.observe.events.market.HEARS) || is_one_of(family, collector.governance.power.HEARS) || is_one_of(family, collector.governance.factions.HEARS)
+        || is_one_of(family, collector.intel.HEARS) || is_one_of(family, collector.production.designs.HEARS) || is_one_of(family, collector.designs.losses.HEARS) || is_one_of(family, collector.naval.history.HEARS)
+        || is_one_of(family, collector.naval.repairs.HEARS) || is_one_of(family, collector.world.doctrines.HEARS) || is_one_of(family, collector.world.ledgers.HEARS) || is_one_of(family, collector.world.events.HEARS)
+        || is_one_of(family, collector.combat.log.HEARS) || is_one_of(family, collector.combat.land.HEARS) || is_one_of(family, collector.combat.output.LINE_HEARS) || is_one_of(family, collector.combat.output.CONSTRUCTION_HEARS)
+        || is_one_of(family, collector.economy.fuel.HEARS) || is_one_of(family, collector.economy.experience.HEARS) || is_one_of(family, collector.economy.peace.HEARS) || is_one_of(family, collector.economy.wars.HEARS)
+}
+/// All families of hooks.def, in its order.
+fn all_families() -> Vec<collector.timing.Family> {
+    let all: Vec<collector.timing.Family> = []
+    for number in 0u64..collector.timing.Family.COUNT.to_u64() { all.push(std.arena.Ordinal.of(number)) }
+    all
+}
+
+pub struct Unheard {
+    /// By the family's place: whether nobody plays it.
+    priv nobodys: Vec<bool>
+    /// The highest number that was looked at: the events of a lost frame are handed out again.
+    priv seen: Option<u64>
+    priv count: u64
+    /// Those of which one was met, in the order in which they came, each once, and the hook that told it.
+    priv met: Vec<(collector.timing.Family, u32)>
+}
+/// `is_played`: whether the recording keeps what a family tells (`collector.core.is_played`). Once the hooks stand.
+pub fn Unheard.new(is_played: collector.timing.Family -> bool) -> Unheard {
+    let nobodys: Vec<bool> = []
+    for family in all_families() { nobodys.push(!is_heard(family) || !is_played(family)) }
+    Unheard { nobodys, seen: .None, count: 0, met: [] }
+}
+
+/// Counts those of an hour. The gate is open by then. Answers the hooks of families that weren't met before, for a line each in `progress`. A look into a list for each event.
+pub fn Unheard.take(mut unheard: Unheard, events: [collector.core.Event]) -> Vec<u32> {
+    let new: Vec<u32> = []
+    let before = unheard.seen
+    for event in events {
+        if before is .Some(last) { if event.number <= last { continue } }
+        unheard.seen = .Some(std.num.max(unheard.seen ?? 0, event.number))
+        let family = collector.timing.Hook.of(event.hook).family()
+        if !unheard.nobodys[std.arena.Ordinal.index(family)] { continue }
+        unheard.count += 1
+        if unheard.met.any({ one => one.0 == family }) { continue }
+        unheard.met.push((family, event.hook))
+        new.push(event.hook)
+    }
+    new
+}
+/// `name` gives a hook its name in hooks.def (`collector.core.hook_name`).
+pub fn Unheard.status(unheard: Unheard, name: u32 -> str) -> UnheardStatus {
+    let hooks: Vec<str> = []
+    for (_, hook) in unheard.met { hooks.push(name(hook)) }
+    UnheardStatus { count: unheard.count, hooks }
+}

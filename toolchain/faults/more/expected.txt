@@ -1,0 +1,45 @@
+refused a_shift_convert: invalid_operator
+refused a_shift_index: invalid_operator
+refused a_shift_let: invalid_operator
+refused a_shift_mask_less: invalid_operator
+refused a_shift_range: invalid_operator
+refused a_shift_text: invalid_operator
+refused b_if_value: not_copyable
+refused b_let_param: not_copyable
+refused b_let_then_call: use_after_move
+refused b_let_then_loop: not_copyable
+refused b_let_through_param: unbound_name
+refused b_nested_vec: not_copyable
+refused c_is_and: cannot_mutate_immutable_borrow
+refused c_is_index: cannot_mutate_immutable_borrow
+refused c_is_index_call: cannot_mutate_immutable_borrow
+refused c_is_struct: cannot_mutate_immutable_borrow
+refused c_let_else: cannot_mutate_immutable_borrow
+refused c_match_let_inside: not_copyable
+refused c_not_is: unsupported_pattern
+refused c_while_is: cannot_mutate_immutable_borrow
+refused d_before_after: aliased_call_arguments
+refused d_dot_eq: aliased_call_arguments
+refused d_generic: aliased_call_arguments
+refused d_operator_equal: live_view
+refused d_operator_equal_text: live_view
+refused d_param_mut: unbound_name
+refused d_question: aliased_call_arguments
+refused d_two_texts: aliased_call_arguments
+refused d_view_param: live_view
+refused through: aliased_call_arguments
+ok    a_shift_equal got true want true
+ok    a_shift_and_not got false want false
+ok    a_not_literal got false want false
+ok    a_mul_literal got true want true
+ok    b_match_let got 1 want 1
+WRONG b_let_copy_field got 1 want 9
+ok    b_let_written_back got 77 want 77
+WRONG b_array_row got 1 want 9
+ok    b_tuple_part got 501 want 501
+ok    d_operator_equal_four got false want false
+ok    d_method_chain got 5 want 5
+ok    d_slice_arg got 22 want 22
+ok    d_let_first got 1 want 1
+ok    d_clone_first got 0 want 0
+exit 0

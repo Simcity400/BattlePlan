@@ -1,0 +1,313 @@
+/// One open window of the game: what the user does in it, its form with the last whole window, what was read of its hour, how large it is, and what is under the pointer.
+///
+/// It is written anew only when `Written` is another one. Until the new one is whole the last one stays, on the card and under the pointer; so both always mean the same window.
+namespace app.details.games
+
+/// What a window was written for last: the user's changes, the hour that was read, its scale, and what had come of pictures and files.
+@derive(Copy, Eq)
+struct Written { changes: u64, hours: u64, scale: f32, art: u64, stage: (u64, u64) }
+
+struct GameHeld {
+    state: State
+    // One of them, once it was written for the first time. `refusals`: the game's popup with the reason, while the window can't be shown.
+    events: Vec<map.windows.event.EventWindow> = []
+    organisations: Vec<map.windows.organisation.OrganisationWindow> = []
+    designers: Vec<map.windows.equipment.EquipmentWindow> = []
+    divisions: Vec<map.windows.division.DivisionWindow> = []
+    refusals: Vec<map.windows.host.RefusalWindow> = []
+
+    // Its hours: one for each menu or tab that reads other tables, the shown one first; how many there have been, the one that is on its way, and the tables that effects have asked for. `needs`: the tables of the window as it is asked for now, and for
+    // which changes and hour that was found out.
+    hours: Vec<GameHour> = []
+    hours_read: u64 = 0
+    follows: bool = false
+    asked: Option<HourAsked> = .None
+    tables: Vec<record.tables.Table> = []
+    needs: Option<HourAsked> = .None
+    needs_for: Option<(u64, i32)> = .None
+
+    // What came of writing it. `refused`: why the window can't be shown. `is_unnamed`: the popup that should say so can't be shown either. `failed`: the card refused it. `current`: for which
+    // changes and hour the window is that is shown.
+    written: Option<Written> = .None
+    is_waiting: bool = false
+    lacks_sources: bool = false
+    refused: Option<str> = .None
+    is_unnamed: bool = false
+    failed: Option<str> = .None
+    /// Why there is nothing that windows of the game could be drawn with.
+    unhosted: Option<str> = .None
+    current: Option<(u64, i32)> = .None
+    /// Lines that went into the report last.
+    warnings: Vec<str> = []
+    told_for: u64 = 0
+    unsaid: Vec<(str, str, Option<i32>)> = []
+
+    /// Pixels of the screen for one of the interface. `is_whole`: it was there once at the size that it is shown at.
+    scale: f32 = 1.0
+    is_whole: bool = false
+    spread: Spread = Spread { corner: draw.marks.Point {}, scale: 1.0 }
+    /// The place, the room and the pixels of a point that its scale was found for.
+    fitted_for: Option<(settings.details.Area, Option<settings.details.Area>, f32)> = .None
+
+    // The pointer, in pixels from the corner of the app's window, and what a button went down on, by its name: the window can be written anew before the button comes up.
+    pointing: map.windows.host.Pointing
+    at: Option<draw.marks.Point> = .None
+    pressed: Option<draw.acts.DetailAct> = .None
+    is_held: bool = false
+    /// The region that has the keyboard, by its key, also while it is not listed.
+    focus: Option<draw.marks.Key> = .None
+    /// Where the tooltip stands in the app's window, and how large it is there.
+    tip: Option<draw.marks.Rect> = .None
+    /// Why the card can't show it.
+    tip_lost: Option<str> = .None
+    has_news: bool = true
+    /// Something of the app's own over the window may look different.
+    revision: u64 = 0
+    laid: GameLaid = GameLaid {}
+    nothing: Vec<map.windows.host.Region> = []
+}
+fn GameHeld.of(kind: app.details.Kind, subject: str, hour: i32, unlocked_only: bool) -> GameHeld { GameHeld { state: State.of(kind, subject, hour, unlocked_only), pointing: map.windows.host.Pointing.new() } }
+
+// What is shown
+
+/// The form that counts: its own, or the popup with the reason. Nothing before it was written, and where neither can be shown.
+fn GameHeld.form(g: GameHeld) -> Option<view map.windows.host.Form> from { g } {
+    if g.failed is .Some(_) { return .None }
+    if g.refused is .Some(_) { return if g.is_unnamed || g.refusals.is_empty() { .None } else { .Some(g.refusals[0].form) } }
+    if !g.events.is_empty() { return .Some(g.events[0].form) }
+    if !g.organisations.is_empty() { return .Some(g.organisations[0].form) }
+    if !g.designers.is_empty() { return .Some(g.designers[0].form) }
+    if !g.divisions.is_empty() { return .Some(g.divisions[0].form) }
+    .None
+}
+/// The last whole window, whatever its scale.
+fn GameHeld.composition(g: GameHeld) -> Option<view map.windows.host.Composition> from { g } {
+    let .Some(form) = g.form() else { return .None }
+    form.composition()
+}
+/// The same once it can be seen: at the size that it has room for.
+fn GameHeld.picture(g: GameHeld) -> Option<view map.windows.host.Composition> from { g } { if g.is_whole { g.composition() } else { .None } }
+fn GameHeld.regions(g: GameHeld) -> [map.windows.host.Region] from { g } { if g.picture() is .Some(own) { own.regions } else { g.nothing } }
+/// Whether it can appear: whole, or with the reason why it won't be.
+fn GameHeld.is_ready(g: GameHeld) -> bool { g.is_whole || g.is_unnamed || g.failed is .Some(_) || g.unhosted is .Some(_) }
+/// Whether the app shows a button of its own to close it: no window of the game is there that has one.
+fn GameHeld.own_close(g: GameHeld) -> bool { g.picture() is .None }
+/// Whether the installed window lacks the button for a copy, so that the app shows one.
+fn GameHeld.needs_button(g: GameHeld) -> bool { g.state.version() is .Some(_) && (if g.picture() is .Some(own) { own.told.lacks_design_button } else { false }) }
+/// Whether the shown window is the one that was asked for last.
+fn GameHeld.is_current(g: GameHeld) -> bool { g.current == .Some((g.state.changes, g.state.hour)) }
+/// The hour whose values it shows.
+fn GameHeld.shown_hour(g: GameHeld) -> i32 {
+    if g.composition() is .Some(own) && own.told.read_hour is .Some(hour) { return hour }
+    if g.current is .Some(own) { own.1 } else { g.state.hour }
+}
+/// What stands where no window is.
+fn GameHeld.note(g: GameHeld) -> str {
+    if g.failed is .Some(why) { return why.clone() }
+    if g.unhosted is .Some(why) { return why.clone() }
+    if g.refused is .Some(why) { return why.clone() }
+    value.missing.BUSY.clone()
+}
+
+// Its hour
+
+/// Finds out which tables the window needs as it is asked for now. Once for a change or another hour; else a comparison.
+fn GameHeld.find_needs(mut g: GameHeld) {
+    let now = (g.state.changes, g.state.hour)
+    if g.needs_for == .Some(now) { return }
+    g.needs_for = .Some(now)
+    let found = try hour_asked(g.state.kind, g.state.hour, g.state.asked_view(1.0))
+    // A view that is none of this window's is refused when it is written, whatever tables there are.
+    g.needs = match found { .Ok(own) => own, .Err(_) => .None }
+    g.turn_to_hour()
+}
+/// A following clock can overtake the reply before the next draw. Use the newest
+/// complete answer on the way to it, never a future hour, another tab or an older picture.
+fn GameHeld.has_hour(g: GameHeld) -> bool {
+    // An event that asks for its texts has none to be written with.
+    if g.state.kind is .Event && facts.politics.awaited_log(g.state.subject) is .Some(_) { return false }
+    let .Some(own) = g.needs else { return true }
+    if g.hours.is_empty() { return false }
+    let read: view GameHour = g.hours[0]
+    if read.of.what != own.what { return false }
+    if read.lost is .Some(_) { return read.of.hour == own.hour }
+    if read.tables != g.tables.len() || read.lacks_rows() { return false }
+    if read.of.hour == own.hour { return true }
+    if !g.follows || read.of.hour > own.hour { return false }
+    true
+}
+fn GameHeld.at_target(g: GameHeld) -> bool {
+    let .Some(own) = g.needs else { return true }
+    g.has_hour() && g.hours[0].of == own
+}
+/// The hour that was read for what it is asked for now: it is the first.
+fn GameHeld.turn_to_hour(mut g: GameHeld) {
+    let .Some(own) = g.needs else { return }
+    if std.slice.find_index(g.hours, { hour => hour.of.what == own.what }) is .Some(at) && at > 0 {
+        g.hours.swap(0, at)
+        g.hours_read += 1
+    }
+}
+/// What the task beside the frames is to read for it; nothing while that is on its way. A second hour waits until the first came, so a drag asks only for where it is. The hour that it had for the
+/// same tables goes along and comes back as the new one: until then the window stands as it was written last.
+fn GameHeld.next_hour(mut g: GameHeld) -> Option<GameAsk> {
+    if g.asked is .Some(_) || g.at_target() { return .None }
+    let .Some(own) = g.needs else { return .None }
+    g.asked = .Some(own)
+    let before: Option<Box<GameHour>> = .None
+    if std.slice.find_index(g.hours, { hour => hour.of.what == own.what }) is .Some(at) && (try g.hours.remove(at)) is .Ok(held) { before = .Some(Box.new(held)) }
+    .Some(.Hour { of: own, seen: g.state.asked_view(1.0), tables: g.tables.clone(), before })
+}
+fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
+    if g.asked != .Some(own.of) { return }
+    g.asked = .None
+    g.hours_read += 1
+    if std.slice.find_index(g.hours, { hour => hour.of.what == own.of.what }) is .Some(at) {
+        g.hours[at] = move own
+    } else {
+        g.hours.push(move own)
+    }
+    g.turn_to_hour()
+}
+/// The same as it comes from the task beside the frames.
+fn GameHeld.take_done(mut g: GameHeld, move piece: GameDone) needs { wgpu.Gpu } {
+    match move piece {
+        .Hour(own) => {
+            let held = own
+            g.take_hour(held.take())
+        }
+        other => other.discard()
+    }
+}
+/// The files were read again, or the card is another one: all of it is made once more, but what the user did stays.
+fn GameHeld.begin_anew(mut g: GameHeld) {
+    g = GameHeld { state: g.state.clone(), at: g.at, focus: g.focus, revision: g.revision + 1, pointing: map.windows.host.Pointing.new() }
+}
+
+/// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames.
+fn GameHeld.put_waits(g: GameHeld, is_out: bool, mut out: Vec<str>) {
+    if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
+}
+
+// Its size
+
+/// The size and the place that the app's window needs for it, in points, and the scale at which it is written then. `place`: where it is to stand, its own place or that of the window that it
+/// comes instead of. `density`: pixels of a point.
+fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, room: Option<settings.details.Area>, density: f32) -> settings.details.Area {
+    let size: Option<[u32; 2]> = if g.composition() is .Some(own) { .Some(own.size) } else { .None }
+    let .Some(own) = size else {
+        g.scale = density
+        return place
+    }
+    let rect = snug(own, place, room) ?? place
+    g.scale = scale_in(own, rect, density)
+    rect
+}
+/// Where the game's window lies in the app's, whose size in pixels is `rect`.
+fn GameHeld.spread_in(g: GameHeld, rect: draw.marks.Rect) -> Spread {
+    let size: [u32; 2] = if g.composition() is .Some(own) { own.size } else { [1, 1] }
+    Spread { corner: corner_in(draw.marks.Rect.of(0.0, 0.0, rect.width(), rect.height()), size, g.scale), scale: g.scale }
+}
+
+// The pointer and the keyboard
+
+/// A point of the app's window in the game's.
+fn GameHeld.inside(g: GameHeld, at: draw.marks.Point) -> [f32; 2] { g.spread.inside(at) }
+/// What a press at a point would meet: the app's own buttons first, for they lie above the game's window. `art`: with the pictures by which some buttons are hit only where they aren't
+/// transparent.
+fn GameHeld.hit_at(g: GameHeld, at: draw.marks.Point, art: Option<view map.gui.sprites.Art>) -> Hit {
+    if g.laid.button_at(at) is .Some(own) { return own }
+    let (.Some(shown), .Some(pictures)) = (g.picture(), art) else { return .Body }
+    if shown.region_at(pictures, g.inside(at), false) is .Some(place) { .Region(place) } else { .Body }
+}
+/// Whether the app's window is pulled there.
+fn GameHeld.can_drag(g: GameHeld, hit: Hit) -> bool {
+    match hit {
+        .Body => true
+        .Region(place) => place < g.regions().len() && app.details.games.can_drag(g.regions()[place])
+        _ => false
+    }
+}
+fn GameHeld.is_thumb(g: GameHeld, hit: Hit) -> bool { if hit is .Region(place) { place < g.regions().len() && app.details.games.is_thumb(g.regions()[place]) } else { false } }
+
+/// What a hit is for the router, for scripts and for readers. One of the game's own is called after the path of its element, for its place in the list is another one in the next window.
+fn GameHeld.act_of(g: GameHeld, hit: Hit) -> draw.acts.DetailAct {
+    match hit {
+        .Close => .Close
+        .Body => .Body
+        .PreviousDesign => .PreviousDesign
+        .NextDesign => .NextDesign
+        .DesignButton => .DesignButton
+        .Region(place) => if place < g.regions().len() { .Region(draw.acts.region_of(g.regions()[place].path)) } else { .Body }
+    }
+}
+/// The same way back. Nothing for what is not there any more.
+fn GameHeld.hit_of(g: GameHeld, act: draw.acts.DetailAct) -> Option<Hit> {
+    match act {
+        .Close => .Some(.Close)
+        .PreviousDesign => .Some(.PreviousDesign)
+        .NextDesign => .Some(.NextDesign)
+        .DesignButton => .Some(.DesignButton)
+        .Region(key) => if std.slice.find_index(g.regions(), { own => draw.acts.region_of(own.path) == key }) is .Some(place) { .Some(.Region(place)) } else { .None }
+        _ => .None
+    }
+}
+/// A button went down on it.
+fn GameHeld.hold(mut g: GameHeld, hit: Hit) {
+    g.pressed = .Some(g.act_of(hit))
+    g.is_held = true
+}
+/// The button came up, or the pointer is gone. Answers what it had gone down on.
+fn GameHeld.let_go(mut g: GameHeld) -> Option<draw.acts.DetailAct> {
+    g.is_held = false
+    g.state.let_go()
+    std.mem.replace(mut g.pressed, .None)
+}
+
+/// Where the keyboard stops, one after the other.
+fn GameHeld.stops(g: GameHeld) -> Vec<Hit> { g.state.stops(g.regions(), g.own_close(), g.needs_button()) }
+
+/// Does what a press or a key on it means.
+fn GameHeld.press(mut g: GameHeld, hit: Hit, at: Option<draw.marks.Point>, mods: window.input.Mods) -> Pressed {
+    let point: Option<[f32; 2]> = if at is .Some(own) { .Some(g.inside(own)) } else { .None }
+    let (is_current, needs_button, hour) = (g.is_current(), g.needs_button(), g.shown_hour())
+    // The state is another field than the window that it is asked about.
+    let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
+    let done = state.press(hit, point, map.windows.host.Modifiers { shift: mods.shift, ctrl: mods.ctrl }, g.regions(), is_current, needs_button, hour)
+    g.state = move state
+    done
+}
+/// The pointer moves with a button held: a thumb goes with it.
+fn GameHeld.pull(mut g: GameHeld, at: draw.marks.Point) {
+    let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
+    let _ = state.pull(g.inside(at), g.regions())
+    g.state = move state
+}
+/// What a wheel is for at a point, by its place.
+fn GameHeld.list_at(g: GameHeld, at: draw.marks.Point, art: map.gui.sprites.Art) -> Option<u64> { if g.picture() is .Some(shown) { shown.region_at(art, g.inside(at), true) } else { .None } }
+/// A wheel over a list scrolls it by one step, however far it was turned.
+fn GameHeld.wheel(mut g: GameHeld, place: Option<u64>, by: f32) {
+    let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
+    let _ = state.wheel(g.regions(), place, by)
+    g.state = move state
+}
+/// A key that means something in a list that has the keyboard.
+fn GameHeld.list_key(mut g: GameHeld, on: Option<Hit>, key: window.input.Key) {
+    let place: Option<u64> = if on is .Some(.Region(own)) { .Some(own) } else { .None }
+    let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
+    let _ = state.key(g.regions(), place, key)
+    g.state = move state
+}
+/// Goes back from a menu to what it was opened from. False: Escape closes the window.
+fn GameHeld.back(mut g: GameHeld) -> bool {
+    let told: Option<map.windows.host.Told> = if g.picture() is .Some(own) { .Some(own.told.clone()) } else { .None }
+    if told is .Some(own) { g.state.back(own) } else { false }
+}
+/// What the pointer rests on is tried out. True: the window is to be written once more.
+fn GameHeld.try_out(mut g: GameHeld, focused: Option<u64>) -> bool {
+    let over = g.pointing.over()
+    let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
+    let is_other = state.look_at(g.regions(), over, focused)
+    g.state = move state
+    is_other
+}

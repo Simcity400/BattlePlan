@@ -1,0 +1,598 @@
+namespace map.units
+
+test "the recorded stack supplies cursor artwork and reports the uncovered path" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-cursor")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let path = "gfx/cursors/normal.cur"
+        std.sys.Fs.make_dir_all("$root/game/gfx/cursors")?
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/user/mod")?
+        std.sys.Fs.make_dir_all("$root/over/gfx/cursors")?
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\":[],\"enabled_mods\":[\"mod/over.mod\"]}")?
+        std.sys.Fs.write("$root/user/mod/over.mod", std.bytes.of_str("name=\"Over\"\npath=\"$root/over\"\n"))?
+        std.sys.Fs.write("$root/game/$path", b"replaced")?
+        // One BGRA pixel with a transparent AND mask.
+        let bytes: Vec<u8> = Vec.filled(70, 0u8)
+        for (at, value) in [(2u64, 2u8), (4, 1), (6, 1), (7, 1), (14, 48), (18, 22), (22, 40), (26, 1), (30, 2), (34, 1), (36, 32), (62, 7), (65, 255)] { bytes[at] = value }
+        std.sys.Fs.write("$root/over/$path", bytes)?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let table = exe.cursors.CursorTable.from_slots([.Path(path)], [(.Normal, 0u32)])
+        let cursors = Cursors.read(mount.layers(), .Some(table), "")
+        assert cursors.whys[0].is_empty()
+        let current = cursors.at(.Normal, 0.0)?
+        assert cursors.picture(.Normal, current.picture).image.pixels == [0u8, 0, 7, 255]
+        assert !mount.layers().notes.so_far().uncovered.is_empty()
+    }
+}
+
+test "a unit model is looked for from the closest name to the plainest" {
+    let names = model_names(.Some("ENG_blue"), .Some("ENG"), .Some("western"), "infantry", .Some("inf"))
+    assert [own.1.clone() for own in names] == ["ENG_blue_infantry_entity", "ENG_infantry_entity", "western_infantry_entity", "infantry_entity", "ENG_blue_inf_entity", "ENG_inf_entity", "western_inf_entity", "inf_entity"]
+    assert names[0].0 == .Cosmetic && names[1].0 == .Tag && names[2].0 == .Culture && names[3].0 == .Bare
+    // A name that stands twice is asked for once, and an empty culture still has its line between the words.
+    let twice = model_names(.Some("ENG"), .Some("ENG"), .Some(""), "tank", .Some("tank"))
+    assert [own.1.clone() for own in twice] == ["ENG_tank_entity", "_tank_entity", "tank_entity"]
+    let blank = model_names(.Some(""), .Some("ENG"), .Some(""), "tank", .None)
+    assert [own.1.clone() for own in blank] == ["_tank_entity", "ENG_tank_entity", "tank_entity"]
+}
+
+test "a reason is counted once however often it comes" {
+    let report = ModelReport {}
+    report.refuse(4)
+    report.refuse(1)
+    report.refuse(4)
+    let more = ModelReport { stacks: 3 }
+    more.refuse(2)
+    more.refuse(4)
+    report.absorb(more)
+    assert report.reasons == [(1, 1), (2, 1), (4, 3)] && report.stacks == 3
+    report.clear()
+    assert report.reasons.is_empty() && report.stacks == 0
+}
+
+test "a visual mod that breaks something gives way to the recording and comes back when that breaks too" {
+    let known = FallBacks.new()
+    let key = FallBackKey { recording: "a@1", revision: "mods" }
+    let mods = Under.Mods { excused: [] }
+    // Two whole pictures of the mods, then a refusal.
+    for _ in 0..2 { assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: [], settled: true }]).is_empty() }
+    assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: ["x"], settled: true }]) == [key.clone()]
+    let below = Under.Recording { failures: ["x"] }
+    assert known.under(key) == below
+    // A map that was opened before that tells nothing any more.
+    assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: ["y"], settled: true }]).is_empty()
+    assert known.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: [], settled: true }]).is_empty()
+    assert known.decisions("a@1")[0].1 == .Probing { failures: ["x"], excused: [], frames_needed: 2, frames_seen: 1 }
+    let other = FallBacks.new()
+    other.adopt(key, known.decisions("a@1")[0].1)
+    assert other.under(key) == below
+    assert known.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: [], settled: true }]).is_empty()
+    assert known.decisions("a@1")[0].1 == .Confirmed { failures: ["x"], excused: [] }
+    // The recording alone refuses the same: then the mods are not to blame.
+    assert other.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: ["x"], settled: false }]) == [key.clone()]
+    assert other.under(key) == .Mods { excused: ["x"] } && other.decisions("a@1")[0].1.reason() is .None
+}
+
+test "a line of trade shows as many ships as the settings allow" {
+    let own = ConvoyDefines { scale_factor: 0.25, most: 4, speed: 1.0, sleep: 1.0, route_offset: 0.0, cutoff: 100.0 }
+    assert convoy_count(0, own) == 0 && convoy_count(1, own) == 1 && convoy_count(-3, own) == 1 && convoy_count(10, own) == 3 && convoy_count(400, own) == 4
+    assert convoy_count(5, ConvoyDefines { most: -1, ..own }) == 0
+    assert convoys_are_shown(own, 99.0, true, true) && !convoys_are_shown(own, 100.0, true, true) && !convoys_are_shown(own, 1.0, true, false)
+}
+
+test "the second colour of a line stands between two bad provinces and spreads as it is divided" {
+    let mark = WayMark { used: 0, in_port: false, is_bad: false }
+    let bad = WayMark { is_bad: true, ..mark }
+    let variants: Vec<u8> = []
+    line_variants([mark, bad, bad, mark], mut variants)
+    assert variants == [0, 0, 1, 1, 1, 0, 0]
+}
+
+test "a route is found under country, class and the other end" {
+    assert RouteKey { country: 0x1234_5678, class: 2, other: 7 }.key() == record.file.Key { high: 0x12, low: 0x3456_7802_0000_0007 }
+}
+
+test "the figure under a ray is found by the ground it stands on" {
+    provide { sys.maths.C } {
+        let shape = map.models.PickShape.Box { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] }
+        let own = map.models.Instance { position: [10.0, 0.0, 10.0], scale: 1.0 }
+        assert is_hit(shape, own, [], [10.0, 50.0, 10.0], [0.0, -1.0, 0.0]) && !is_hit(shape, own, [], [13.0, 50.0, 10.0], [0.0, -1.0, 0.0])
+        // The joints of a figure that plays take the place of its box.
+        assert is_hit(shape, own, [[2.0, 0.0, -1.0], [4.0, 1.0, 1.0]], [13.0, 50.0, 10.0], [0.0, -1.0, 0.0])
+        let corners = map.models.PickShape.Triangles { positions: [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]], indices: [0, 1, 2, 0, 1, 9] }
+        assert is_hit(corners, own, [], [10.0, 50.0, 10.0], [0.0, -1.0, 0.0]) && !is_hit(corners, own, [], [10.9, 50.0, 10.9], [0.0, -1.0, 0.0])
+    }
+}
+
+test "what a figure does follows from its way and its battle" {
+    let still = LandStack { province: 1, owner: 1, oldest: 9, route: .None, placing: .None, retreats: false, side: .None, exercises: .Some(true), looks_move: false, scale: 1.0 }
+    assert deed(.None, 0, false, still) == .Some(.Training) && deed(.None, 0, false, LandStack { side: .Some(.Attacks), ..still }) == .Some(.Attack)
+    assert deed(.None, 0, false, LandStack { exercises: .None, ..still }) is .None
+    let path: Vec<u32> = [2]
+    let route = map.reads.routes.UnitRoute { class: .Division, combat_role: 0, combat_count: 0, combat_province: 0, target: 0, naval_transfer: false, path_total: 1, path, alternate_total: 0, alternate_path: [] }
+    let going = LandStack { route: .Some(route), ..still }
+    assert deed(going.route, 1, true, going) == .Some(.Move) && deed(going.route, 1, true, LandStack { retreats: true, ..going }) == .Some(.Retreat)
+    assert deed(going.route, 1, false, LandStack { side: .Some(.Attacks), ..going }) == .Some(.Support) && deed(going.route, map.base.DEFENDING, true, going) == .Some(.Defend)
+    assert deed(going.route, map.base.SHIP_IN_PORT, true, going) == .Some(.Idle) && deed(going.route, 0, true, going) == .Some(.Training)
+}
+
+test "a value that comes back is found where it was" {
+    let past: Past<str> = Past.new()
+    past.begin(Since.never())
+    assert past.keep(7, "a") == 0 && past.keep(8, "a") == 1 && past.known(7) == .Some(0)
+    past.begin(Since.never())
+    assert past.known(7) is .None
+    assert past.keep(7, "b") == 2 && past.keep(7, "a") == 0 && past.keep(7, "b") == 2 && past.keep(8, "b") == 3
+    // As long as the cells hold, nothing is asked again.
+    let since = Since { is_known: true, ..Since.never() }
+    past.begin(since)
+    let _ = past.keep(7, "a")
+    past.begin(since)
+    assert past.known(7) == .Some(0)
+}
+
+priv fn some_label(text: str) -> Result<Vec<u8>, str> { .Ok(std.bytes.of_str(text)) }
+
+test "labels that come again are numbered, and the second row of a list is the one shown" {
+    let labels: Vec<Result<Vec<u8>, str>> = [some_label("Tank"), some_label("Gun"), some_label("Tank"), some_label("Tank")]
+    number_repeats(mut labels)
+    assert labels == [some_label("Tank"), some_label("Gun"), some_label("Tank 2"), some_label("Tank 3")]
+    assert second_row(std.bytes.of_str("Gun"), labels)? == .Some(1) && second_row(std.bytes.of_str("None"), labels)? == .Some(0) && second_row(std.bytes.of_str("None"), [])? is .None
+    let unknown: Vec<Result<Vec<u8>, str>> = [some_label("Tank"), .Err("lost"), some_label("Tank")]
+    number_repeats(mut unknown)
+    assert unknown[0] is .Ok(_) && unknown[2] == .Err("its repeat number depends on an earlier unknown label (lost)")
+    assert (try second_row(std.bytes.of_str("None"), unknown)).is_err()
+}
+
+test "how a unit looks in the heat and the cold is read from the game's file" {
+    let rules = CamouflageRules.parse(std.bytes.of_str("cold = { change_camo_when = { a b } forbid_camo_when = { c } }\nhot = { change_camo_when = { d } }"), 1, 2)?
+    assert rules.names == ["cold", "hot"] && rules.kind("hot")? == 1 && (try rules.kind("wet")).is_err()
+    assert (try CamouflageRules.parse(std.bytes.of_str("cold = { } cold = { }"), 1, 2)).is_err()
+}
+
+priv fn some_picture(was: bool, now: bool, passed: f32) -> PictureStep {
+    PictureStep { was: [was, was], now: [now, now], passed, whole: false, defines: FigureDefines { grow: 1.0, shrink: 0.5, ships_shrink: 0.5, ..NO_DEFINES } }
+}
+priv fn some_standing(unit: map.base.Unit, occupant: u64, part: u32) -> Standing {
+    Standing { entity: EntityId { at: 1 }, unit, occupant, province: 1, order: 0, part, origin: [0.0, 0.0, 0.0], instance: map.models.Instance { scale: 2.0 } }
+}
+test "figures on land grow when they come and shrink when nobody sees them any more" {
+    let shown = UnitsShown.new()
+    shown.lands = [some_standing(.Division(1), 1, 0), some_standing(.Division(2), 2, 0)]
+    // One may come in a picture, the other one waits.
+    shown.stand_lands(some_picture(false, true, 0.5), 0, 2, 0, 0, 1)
+    assert [own.scale for own in shown.figures] == [0.0f32] && shown.grows
+    shown.begin_figures()
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 2, 0, 1, 1)
+    assert [own.scale for own in shown.figures] == [0.5f32, 1.0f32] && shown.figures[0].identity == 1 && shown.figures[1].identity == 2
+    // From too high they shrink, in the first picture twice.
+    shown.begin_figures()
+    shown.stand_lands(some_picture(true, false, 0.5), 0, 2, 0, 2, 1)
+    assert [own.scale for own in shown.figures] == [0.0f32, 0.5f32] && shown.figures[1].is_shrinking
+    shown.begin_figures()
+    shown.stand_lands(some_picture(false, false, 0.5), 0, 2, 0, 2, 1)
+    assert [(own.identity, own.scale) for own in shown.figures] == [(2u32, 0.25f32)]
+    // Who is not in the hour any more is gone at once, and another model comes in place of the old one.
+    shown.begin_figures()
+    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 1)
+    assert shown.figures.len() == 1 && shown.figures[0].standing.entity == EntityId { at: 5 } && shown.figures[0].scale == 1.0f32 && shown.figures[0].identity == 3
+    shown.begin_figures()
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 0, 0, 1, 1)
+    assert shown.figures.is_empty()
+}
+
+priv fn some_hull(ship: u64, flags: u64) -> Hull {
+    let hull = Hull { ship, flags, graphics: 0, places: [.None; 4] }
+    for part in 0u64..4 { hull.places[part] = .Some(some_standing(.TaskForce(7), ship, part.to_u32())) }
+    hull
+}
+
+test "a formation grows from the first picture even while its first ship waits" {
+    let shown = UnitsShown.new()
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 1 } }]
+    shown.chosen = [0]
+    let allowed = 0u32
+    for _ in 0..2 {
+        shown.lay_ships(some_picture(false, true, 0.25), 0, 0, mut allowed)
+        assert shown.figures.is_empty() && shown.grows
+        shown.begin_figures()
+    }
+    allowed = 1
+    shown.lay_ships(some_picture(false, true, 0.25), 0, 0, mut allowed)
+    assert shown.figures.len() == 1 && shown.figures[0].scale == 0.75f32
+    shown.begin_figures()
+    shown.lay_ships(some_picture(false, true, 0.25), 0, 1, mut allowed)
+    assert shown.figures[0].scale == 1.0f32
+    // A formation with no patrol shrinks twice on crossing the limit, then once per picture.
+    shown.begin_figures()
+    shown.lay_ships(some_picture(true, false, 0.25), 0, 1, mut allowed)
+    assert shown.figures[0].scale == 0.75f32
+    shown.begin_figures()
+    shown.lay_ships(some_picture(false, false, 0.25), 0, 1, mut allowed)
+    assert shown.figures[0].scale == 0.625f32
+}
+
+priv const NO_FIELD_RULES: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const CAMERA_RULES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD_RULES, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+
+priv const WINDOW: [u32; 2] = [1920, 1080]
+priv fn camera_over(x: f32) -> map.base.Camera { map.base.Placement.over([x, 1024.0f32], 100.0f32).on(map.base.MapSize { width: 5632, height: 2048 }, CAMERA_RULES) }
+/// Whether the province counts as seen for a picture from above it.
+priv fn was_shown(sights: Vec<Sight>, province: u32) -> [bool; 2] needs { sys.maths.C } {
+    let last = LastSight { camera: camera_over(1000.0f32), size: WINDOW, admissions: [] }
+    last.shown(sights, province, [990.0f32, 1014.0f32, 1010.0f32, 1034.0f32])
+}
+
+test "a province without units counts as seen only once more figures could come there" {
+    provide { sys.maths.C } {
+        let sight = Sight { camera: camera_over(1000.0f32), size: WINDOW, shown: [true, false], spent_from: 5 }
+        let sights: Vec<Sight> = []
+        assert was_shown(sights, 4) == [false, false]
+        note_sight(mut sights, sight)
+        assert was_shown(sights, 4) == [true, false] && was_shown(sights, 5) == [false, false]
+        // The next picture of the same view gets further, and a later one that spends more does not take that back.
+        note_sight(mut sights, Sight { spent_from: 9, ..sight })
+        note_sight(mut sights, Sight { spent_from: 2, ..sight })
+        assert sights.len() == 1 && was_shown(sights, 8) == [true, false] && was_shown(sights, 9) == [false, false]
+        // From elsewhere the province was out of view, and so all before counts no more.
+        note_sight(mut sights, Sight { camera: camera_over(3000.0f32), spent_from: 1, ..sight })
+        assert sights.len() == 2 && was_shown(sights, 4) == [false, false]
+        // Near by it stayed in view.
+        sights.truncate(1)
+        note_sight(mut sights, Sight { camera: camera_over(1005.0f32), spent_from: 1, ..sight })
+        assert was_shown(sights, 8) == [true, false] && was_shown(sights, 9) == [false, false]
+        // Above their height nothing is shown, whatever was before.
+        note_sight(mut sights, Sight { shown: [false, false], spent_from: 1, ..sight })
+        assert was_shown(sights, 4) == [false, false]
+        note_sight(mut sights, Sight { spent_from: std.u32.MAX, ..sight })
+        assert sights.len() == 1 && was_shown(sights, 4_000_000) == [true, false]
+    }
+}
+
+test "a division and a ship that arrived in a drag have their own animation on release" {
+    let shown = UnitsShown.new()
+    shown.lands = [some_standing(.Division(1), 1, 0)]
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 1 } }]
+    shown.chosen = [0]
+    let allowed = std.u32.MAX
+    let step = some_picture(true, true, 0.25)
+    let drag = PictureStep { whole: true, ..step }
+    shown.stand_lands(drag, 0, 1, 0, 0, allowed)
+    shown.lay_ships(drag, 0, 0, mut allowed)
+    assert [own.scale for own in shown.figures] == [1.0f32, 1.0f32]
+    shown.begin_figures()
+    shown.stand_lands(step, 0, 1, 0, 2, allowed)
+    shown.lay_ships(step, 0, 2, mut allowed)
+    provide { sys.maths.C } {
+        let stock = Stock.new()
+        stock.shelves = Vec.filled(2, Shelf { place: 0, name: "", why: "" })
+        shown.place(stock, false)
+        assert [own.instance.epoch for own in shown.placed] == [1u32, 2]
+    }
+}
+
+/// Where the campaign is in a picture at 24 hours a second and sixty pictures.
+priv fn clock_at(tick: i32) -> f64 { 100.0 + tick.to_f64() * 0.4 }
+priv fn hour_at(tick: i32) -> i32 { clock_at(std.num.max(tick, 0)).to_i32() }
+
+/// Where a unit is that goes ten further with every hour, or only once from 0 to 10.
+priv fn place_at(hour: i32, goes_once: bool) -> [f32; 3] { [if goes_once { if hour < 107 { 0.0f32 } else { 10.0f32 } } else { (hour - 100).to_f32() * 10.0f32 }, 0.0f32, 0.0f32] }
+
+priv fn stood_alone(unit: map.base.Unit, at: [f32; 3]) -> StoodAt { StoodAt.of(UnitPlace { unit, position: map.reads.routes.Position.still(at), rotation: 0.0, scale: 1.0 }) }
+
+test "a figure and its counter are at one place and go evenly, whichever layer is late" {
+    provide { sys.maths.C } {
+        // For how many pictures the layer of figures and the one of counters show an hour before.
+        for (figures, counters) in [(1i32, 0i32), (0, 4), (2, 2), (0, 0)] {
+            for goes_once in [false, true] {
+                let (shown, glides, unit) = (UnitsShown.new(), map.reads.routes.Glides.new(), map.base.Unit.Division(9))
+                let (last, longest, stood): (f32, f32, u32) = (0.0, 0.0, 0)
+                for tick in 0..60i32 {
+                    let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
+                    let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
+                    glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+                    if !glides.knows(unit, hour) { glides.follow(unit, hour, hour.to_u32(), 0, .None, place_at(hour, goes_once), .None, .None, 4096.0) }
+                    shown.places = [stood_alone(unit, place_at(hour_at(tick - figures), goes_once))]
+                    shown.glide(mut glides)
+                    let figure = if shown.glides.is_empty() { shown.places[0].at } else { shown.glides[0].at }
+                    let counter = if glides.spot(unit, true) is .Some(spot) { spot.counter } else { place_at(hour_at(tick - counters), goes_once) }
+                    assert figure == counter
+                    let step = figure[0] - last
+                    // Behind the first hour both units go 4 in each picture, or the rest of the way.
+                    assert step >= -0.001f32 && step < 4.01f32
+                    if !goes_once && tick > 4 { assert step > 3.99f32 }
+                    longest = longest.max(step)
+                    if step > 0.001f32 { stood += 1 }
+                    last = figure[0]
+                }
+                // The one that goes once is on its way for an hour, that is in three pictures, and leaps in none.
+                assert longest > 3.99f32 && (!goes_once || stood == 3 && last == 10.0f32)
+            }
+        }
+    }
+}
+
+test "the figure of a stack stays with the divisions that stay, however late its layer is" {
+    provide { sys.maths.C } {
+        // 1 goes from 0 to 10 in hour 107. 2 stays, or goes with it, or two hours later into a third province.
+        for goes_in in [std.i32.MAX, 107i32, 109] { for late in [0i32, 1, 3, 5] {
+            let (shown, glides, built, last): (UnitsShown, map.reads.routes.Glides, i32, f32) = (UnitsShown.new(), map.reads.routes.Glides.new(), 0, 0.0)
+            for tick in 0..60i32 {
+                let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
+                let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
+                glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+                let of = hour_at(tick - late)
+                let (is_split, goal) = (of >= 107 && goes_in != 107, if goes_in == 107 { 2u32 } else { 3 })
+                let figure: map.base.Unit = .Division(if is_split { 2 } else { 1 })
+                if built != of {
+                    built = of
+                    // The figure under test is the one of the stack with 2 in it.
+                    let (x, province): (f32, u32) = (if of < goes_in { 0.0 } else { 10.0 }, if of < goes_in { 1 } else { goal })
+                    let place = UnitPlace { unit: figure, position: map.reads.routes.Position.still([x, 0.0, 0.0]), rotation: 0.0, scale: 1.0, stack: map.reads.routes.StackAt { province, kind: 0, count: if is_split { 1 } else { 2 } }, first: 0 }
+                    if is_split {
+                        let left = UnitPlace { unit: .Division(1), position: map.reads.routes.Position.still([10.0, 0.0, 0.0]), rotation: 0.0, scale: 1.0, stack: map.reads.routes.StackAt { province: 2, kind: 0, count: 1 }, first: 0 }
+                        shown.take([], [left, place], [], .None, false)
+                    } else { shown.take([], [place], [.Division(1), .Division(2)], .None, false) }
+                }
+                shown.follow(mut glides, { units, mut glides =>
+                    for unit in units {
+                        if glides.knows(unit, hour) { continue }
+                        let goes = hour >= (if unit == .Division(1) { 107 } else { goes_in })
+                        glides.follow(unit, hour, if !goes { 1 } else if unit == .Division(1) { 2 } else { goal }, 0, .None, [if goes { 10.0f32 } else { 0.0f32 }, 0.0, 0.0], .None, .None, 4096.0)
+                    }
+                })
+                shown.glide(mut glides)
+                let at = if shown.glide_of(figure) is .Some(own) { own.at[0] } else if of < goes_in { 0.0f32 } else { 10.0f32 }
+                assert at - last >= -0.001f32 && at - last < 4.01f32 && (goes_in < 110 || at == 0.0f32)
+                // Whoever left goes from the one place to the other in the hour in which it does, also when its own figure comes only later.
+                if is_split {
+                    let own = if shown.glide_of(.Division(1)) is .Some(there) { there.at[0] } else { 10.0f32 }
+                    assert (own - ((behind - 106.0) * 10.0).clamp(0.0, 10.0).to_f32()).abs() < 0.01f32
+                }
+                last = at
+            }
+            assert last == (if goes_in < 110 { 10.0f32 } else { 0.0f32 })
+        } }
+    }
+}
+
+test "a counter goes into a port and out of it without a leap" {
+    provide { sys.maths.C } {
+        let (glides, unit) = (map.reads.routes.Glides.new(), map.base.Unit.TaskForce(9))
+        let last: f32 = 0.0
+        // The force comes from 0 into the province of a port at 10, whose own place is 13, and goes on to 20.
+        for tick in 0..60i32 {
+            let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
+            let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            let stands: f32 = if hour < 105 { 0.0 } else if hour < 112 { 10.0 } else { 20.0 }
+            let is_in_port = hour >= 105 && hour < 112
+            if !glides.knows(unit, hour) { glides.follow(unit, hour, stands.to_u32(), 0, .None, [stands, 0.0, 0.0], if is_in_port { .Some([13.0f32, 0.0f32, 0.0f32]) } else { .None }, .None, 4096.0) }
+            let found = glides.spot(unit, true)
+            assert found is .Some(_)
+            let .Some(spot) = found else { return }
+            let step = spot.counter[0] - last
+            assert step >= -0.001f32 && step < 5.3f32 && (spot.counter == spot.at || spot.at[0] < 20.0f32)
+            if behind > 106.1 && behind < 110.9 { assert spot.counter == [13.0f32, 0.0f32, 0.0f32] && spot.at == [10.0f32, 0.0f32, 0.0f32] }
+            last = spot.counter[0]
+        }
+        assert last == 20.0f32
+    }
+}
+
+test "where nothing glides a figure and its counter stand at the hour" {
+    provide { sys.maths.C } {
+        let (shown, glides, unit) = (UnitsShown.new(), map.reads.routes.Glides.new(), map.base.Unit.Division(9))
+        for tick in 0..4i32 {
+            let hour = 100 + (if tick < 3 { std.num.min(tick, 1) } else { 2 })
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: if tick == 3 { .None } else { .Some(2) }, speeds: [1.0, 1.0], still: tick == 2, starts: tick == 0 })
+            if !glides.knows(unit, hour) { glides.follow(unit, hour, hour.to_u32(), 0, .None, place_at(hour, false), .None, .None, 4096.0) }
+            // In the pause the layer of figures still shows the hour before, and so it does at the end, where the speed of the game's clock is not recorded and nothing glides. In a drag all
+            // are of one hour.
+            let own = place_at(if tick == 1 { 100 } else if tick == 3 { 101 } else { hour }, false)
+            shown.places = [stood_alone(unit, own)]
+            shown.glide(mut glides)
+            assert (if shown.glides.is_empty() { own } else { shown.glides[0].at }) == place_at(hour, false) && (if glides.spot(unit, true) is .Some(spot) { spot.counter } else { place_at(hour, false) }) == place_at(hour, false)
+        }
+    }
+}
+
+test "a ship keeps its place in the formation while another one goes" {
+    let shown = UnitsShown.new()
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS), some_hull(2, FIRST_AROUND), some_hull(3, THEN_AROUND), some_hull(4, FIRST_AROUND)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 4 } }]
+    shown.chosen = [0]
+    let allowed: u32 = 9
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 0, mut allowed)
+    assert [own.standing.occupant for own in shown.figures] == [1, 2, 4, 3] && allowed == 5
+    shown.begin_figures()
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS), some_hull(3, THEN_AROUND), some_hull(4, FIRST_AROUND)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 3 } }]
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 4, mut allowed)
+    assert [(own.standing.occupant, own.standing.part) for own in shown.figures] == [(1, 0), (4, 2), (3, 3)] && allowed == 5
+    // Without a formation the ships go.
+    shown.begin_figures()
+    shown.chosen = []
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 3, mut allowed)
+    assert shown.figures.is_empty()
+}
+
+priv fn some_candidate(unit: map.base.Unit, ordinal: u32, priority: u8, province: u32, path: Span) -> Candidate {
+    Candidate { unit, province, ordinal, kind: 3, priority, is_ours: priority == 3, may_stand_on_land: false, points: path.count, next_arc: 0.5, path, speed: 1.0, least_arc: 0.0, may_arrive: true }
+}
+
+test "a force that has reached the next province goes there to the end before it goes on" {
+    let shown = UnitsShown.new()
+    let fleet = Fleet { candidates: [some_candidate(.TaskForce(7), 0, 3, 1, Span { first: 0, count: 2 })], paths: [2, 3] }
+    shown.take([], [], [], .Some(fleet), false)
+    let step = some_picture(true, true, 0.2)
+    shown.choose(0, 1, step, [], map.reads.routes.Glides.new())
+    assert shown.progress[0].arc == 0.2f32 && !shown.progress[0].has_arrived
+    let next = Fleet { candidates: [some_candidate(.TaskForce(7), 0, 3, 2, Span { first: 0, count: 1 })], paths: [3], day: 1 }
+    shown.take([], [], [], .Some(next), false)
+    assert shown.progress[0].has_arrived && shown.progress[0].province == 1
+    shown.choose(0, 1, step, [], map.reads.routes.Glides.new())
+    assert shown.progress[0].arc == 0.4f32 && shown.progress[0].deadline == .Some(1 + ARRIVAL_DAYS)
+    shown.choose(0, 1, step, [], map.reads.routes.Glides.new())
+    assert shown.progress[0].arc == 0.0f32 && !shown.progress[0].has_arrived && shown.progress[0].province == 2 && shown.progress[0].path.count == 1
+    // After a jump nothing goes on.
+    shown.take([], [], [], .Some(fleet), true)
+    assert shown.progress[0].arc == 0.0f32 && shown.progress[0].path.count == 2
+}
+
+test "our own force stands for its province, and among ours the one that is chosen" {
+    let shown = UnitsShown.new()
+    let still = Span { first: 0, count: 0 }
+    let fleet = Fleet {
+        candidates: [some_candidate(.TaskForce(9), 0, 1, 1, still), some_candidate(.TaskForce(8), 1, 3, 1, still), some_candidate(.TaskForce(7), 2, 3, 1, still)]
+        formations: [Formation { force: 9, province: 1, kind: 3, hulls: still }, Formation { force: 8, province: 1, kind: 3, hulls: still }, Formation { force: 7, province: 1, kind: 3, hulls: still }]
+    }
+    shown.take([], [], [], .Some(fleet), false)
+    let step = some_picture(true, true, 0.2)
+    shown.choose(0, 3, step, [], map.reads.routes.Glides.new())
+    assert shown.chosen == [0]
+    shown.choose(0, 3, step, [.TaskForce(8)], map.reads.routes.Glides.new())
+    assert shown.chosen == [1]
+    // Nor does one that has left since the layer was made, as long as another one is there. 9 is there, but does something else.
+    let glides = map.reads.routes.Glides.new()
+    glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 11, head: map.reads.routes.Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false })
+    for (force, province, kind) in [(7u64, 2u32, 3u32), (8, 1, 3), (9, 1, 4)] { glides.follow(.TaskForce(force), 11, province, kind, .None, [0.0, 0.0, 0.0], .None, .None, 100.0) }
+    shown.choose(0, 3, step, [], glides)
+    assert shown.chosen == [1]
+    glides.follow(.TaskForce(8), 11, 2, 3, .None, [0.0, 0.0, 0.0], .None, .None, 100.0)
+    shown.choose(0, 3, step, [.TaskForce(7)], glides)
+    assert shown.chosen == [2]
+    // Where all have left, the one that stood for it goes on doing so.
+    glides.follow(.TaskForce(9), 11, 2, 3, .None, [0.0, 0.0, 0.0], .None, .None, 100.0)
+    shown.choose(0, 3, step, [], glides)
+    assert shown.chosen == [0]
+    // The one that is chosen comes first only while it is there.
+    glides.follow(.TaskForce(7), 11, 1, 3, .None, [0.0, 0.0, 0.0], .None, .None, 100.0)
+    shown.choose(0, 3, step, [.TaskForce(8)], glides)
+    assert shown.chosen == [0]
+    // From too high nobody stands for it.
+    shown.choose(0, 3, some_picture(true, false, 0.2), [], map.reads.routes.Glides.new())
+    assert shown.chosen.is_empty()
+}
+
+priv fn some_sea(province: u32, x: i32, first: u32) -> Sea { Sea { province, area: 5, at: [x, 0], scale: 1.0, near: Span { first, count: 1 } } }
+
+test "ships on a mission sail to and fro in their region and go home with it" {
+    provide { sys.maths.C } {
+        let waters = Waters { seas: [some_sea(1, 0, 0), some_sea(2, 100, 1)], near: [(1, [50, 0]), (0, [50, 0])], regions: [(5, Span { first: 0, count: 2 })], members: [0, 1] }
+        assert waters.members_of(5) == [0, 1] && waters.members_of(4).is_empty()
+        let own = SailedRegion { area: 5, random: map.models.Random.new(5), ships: [], is_shown: true }
+        let missions = [Mission { area: 5, force: 9, regions: 1, hulls: Span { first: 0, count: 2 } }]
+        let hulls: Vec<Option<EntityId>> = [.Some(EntityId { at: 3 }), .None]
+        let identity: u32 = 0
+        own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, mut identity)
+        assert own.ships.len() == 2 && identity == 2 && own.ships[0].is_crossing && own.ships[0].target == [50.0, 0.0] && own.ships[0].toward[0].abs() == 1.0f32
+        // A picture that took long moves them by half a second.
+        let defines = FigureDefines { mission_speed: 10.0, mission_turn_radius: 2.0, mission_target_size: 1.0, ..NO_DEFINES }
+        let before = own.ships[0].at[0]
+        own.sail(waters, 1000.0, 3.0, defines)
+        assert (own.ships[0].at[0] - before).abs() == 5.0f32
+        let (west, east): (f32, f32) = (1000.0, 0.0)
+        for _ in 0..200 {
+            own.sail(waters, 1000.0, 0.1, defines)
+            for ship in own.ships {
+                assert ship.at[0] > -10.0f32 && ship.at[0] < 110.0f32 && ship.at[1].abs() < 10.0f32
+                west = west.min(ship.at[0])
+                east = east.max(ship.at[0])
+            }
+        }
+        assert west < 50.0f32 && east > 50.0f32
+        // A force spreads its ships over its regions, at least one in each. Who has no model counts too.
+        assert missions[0].wanted() == 2 && Mission { regions: 2, ..missions[0] }.wanted() == 1 && Mission { regions: 0, ..missions[0] }.wanted() == 2
+        let lost = CrewShip { ordinal: 0, ship: 4, flags: 0, graphics: 0, model: .Nothing, is_recorded: false }
+        assert lost.sails_as() is .None && CrewShip { model: .Model { entity: EntityId { at: 3 }, level: .Bare }, is_recorded: true, ..lost }.sails_as() == .Some(EntityId { at: 3 })
+        // One that sails goes on while its mission lasts, and home when it ends.
+        own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, mut identity)
+        assert own.ships.len() == 2 && identity == 2
+        own.crew(waters, waters.members_of(5), [], hulls, 1000.0, mut identity)
+        assert own.ships.is_empty()
+    }
+}
+
+test "the provinces of a state are found by its number, however high that is" {
+    let facts = HourFacts.new()
+    facts.state_ids = [3, 4000000000]
+    facts.states.begin()
+    facts.states.add(0, 7)
+    facts.states.add(1, 8)
+    facts.states.add(1, 9)
+    facts.states.settle(2)
+    assert facts.provinces_of(4000000000) == [8, 9] && facts.provinces_of(3) == [7] && facts.provinces_of(0).is_empty() && facts.provinces_of(5).is_empty()
+}
+
+test "ships are called by the tag of their country, also where nothing else is known of its looks" {
+    let facts = HourFacts.new()
+    let bare = record.derive.names.ModelCountry { slot: 1, tag: "", cosmetic: "", graphical_culture: .None, original_tag: .Some("ENG"), original_graphical_culture: .None, ruling_ideology: .None }
+    let nobody = record.derive.names.ModelCountry { slot: 2, original_tag: .None, ..bare.clone() }
+    assert facts.looks.keep(1, bare) == 0 && facts.looks.keep(2, nobody) == 1
+    assert facts.country(0) is .None && facts.ship_tag(0) == .Some("ENG") && facts.ship_tag(1) is .None && facts.ship_tag(NOBODY) is .None
+}
+
+test "a division whose model is another one shows the old one until its turn comes" {
+    let shown = UnitsShown.new()
+    shown.lands = [some_standing(.Division(2), 2, 0)]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 0, 1)
+    shown.begin_figures()
+    assert !shown.grows
+    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 0)
+    assert shown.figures[0].standing.entity == EntityId { at: 1 } && shown.grows
+}
+
+test "a picture counts for the fall-back when all of the hour that was asked for stands" {
+    let own = record.file.RunHour { run: 2, hour: 40 }
+    let other = record.file.RunHour { run: 1, hour: 40 }
+    assert is_settled(true, own, .Some(own), .Some((own, false)), false) && recording_key("a", "1") == "a@1"
+    assert !is_settled(false, own, .Some(own), .Some((own, false)), false) && !is_settled(true, own, .Some(other), .Some((own, false)), false) && !is_settled(true, own, .Some(own), .Some((other, false)), false)
+    assert !is_settled(true, own, .Some(own), .Some((own, true)), false) && !is_settled(true, own, .Some(own), .None, false) && !is_settled(true, own, .Some(own), .Some((own, false)), true)
+}
+
+test "look2 the only ship of a new patrol is placed once even when zooming out" {
+    provide { sys.maths.C } {
+        let stock = Stock.new()
+        stock.shelves = Vec.filled(2, Shelf { place: 0, name: "", why: "" })
+        let waters = Waters { seas: [some_sea(1, 0, 0), some_sea(2, 100, 1)], near: [(1, [50, 0]), (0, [50, 0])], regions: [(5, Span { first: 0, count: 2 })], members: [0, 1] }
+        for close in [true, false] {
+            let shown = UnitsShown.new()
+            shown.hulls = [some_hull(1, CAPITAL_SHIPS)]
+            shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 1 } }]
+            shown.chosen = [0]
+            let allowed = 1u32
+            shown.lay_ships(some_picture(true, true, 0.1), 0, 0, mut allowed)
+            assert shown.figures.len() == 1 && shown.figures[0].scale == 1.0f32
+            shown.begin_figures()
+            shown.chosen.clear()
+            shown.formations.clear()
+            shown.hulls.clear()
+            let area = SailedRegion { area: 5, random: map.models.Random.new(5), ships: [], is_shown: true }
+            let missions = [Mission { area: 5, force: 7, regions: 1, hulls: Span { first: 0, count: 1 } }]
+            let hulls: Vec<Option<EntityId>> = [.Some(EntityId { at: 1 })]
+            area.crew(waters, waters.members_of(5), missions, hulls, 1000.0, mut shown.identity)
+            assert area.ships.len() == 1 && area.ships[0].force == 7
+            shown.patrols.regions = [area]
+            shown.lay_ships(some_picture(true, close, 0.1), 0, 1, mut allowed)
+            shown.place(stock, false)
+            shown.patrols.place(stock, 1.0, false, mut shown.placed)
+            assert [one.instance.scale for one in shown.placed] == [1.0f32]
+        }
+    }
+}

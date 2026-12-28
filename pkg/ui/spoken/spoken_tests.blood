@@ -1,0 +1,232 @@
+namespace ui.spoken
+
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv fn stamp(n: u64) -> draw.marks.Stamp { draw.marks.Stamp { bits: n } }
+priv const RECT: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 10.0f32, y1: 10.0f32 }
+priv fn build(mut g: Group, text: str) {
+    let menu = g.say(ui.route.Place { key: key("menu"), rect: RECT, sense: ui.route.Sense.HOVER }, holder(.Menu, "Menu"), .None)
+    let _ = g.say(ui.route.Place { key: key("name"), rect: RECT, sense: ui.route.Sense.FIELD }, field("Name", text, .Open), .Some(menu))
+    let _ = g.say(ui.route.Place { key: key("note"), rect: RECT, sense: ui.route.Sense.HOVER }, words(.Label, "Ready"), .None)
+}
+priv fn turn(mut page: Page, names: [str], n: u64, text: str) -> Option<window.access.Tree> {
+    page.begin("App", 100.0, 50.0, 2.0)
+    for name in names { page.group(key(name), stamp(n), RECT, holder(.Group, name), { mut g => if name == "bar" { build(mut g, text) } }) }
+    page.finish(.Some(key("name")))
+}
+
+test "a reader hears everything once and afterwards only what changed" {
+    let page = Page.new()
+    let first = turn(mut page, ["bar", "map"], 1, "a") ?? { assert false; return }
+    assert first.nodes.len() == 6 && first.nodes.any({ node => node.id == first.focus && node.label == "Name" }) && page.whole().nodes.len() == 6
+    assert turn(mut page, ["bar", "map"], 1, "a") is .None
+    let more = turn(mut page, ["bar", "map"], 2, "b") ?? { assert false; return }
+    assert more.nodes.len() == 1 && more.nodes[0].value == .Some("b") && more.nodes[0].bounds == .Some(window.access.Box { left: 0.0, top: 0.0, right: 20.0, bottom: 20.0 })
+    let less = turn(mut page, ["map"], 2, "b") ?? { assert false; return }
+    assert less.nodes.len() == 1 && less.nodes[0].children.len() == 1 && less.focus == less.root
+}
+priv fn turn_in_region(mut page: Page, before: [str], within: [str], behind: [str]) -> Option<window.access.Tree> {
+    page.begin("App", 100.0, 50.0, 1.0)
+    for name in before { page.group(key(name), stamp(1), RECT, holder(.Group, name), { mut g => }) }
+    page.begin_region(key("region"), "Dashboard", RECT)
+    for name in within { page.group(key(name), stamp(1), RECT, holder(.Group, name), { mut g => }) }
+    page.end_region()
+    for name in behind { page.group(key(name), stamp(1), RECT, holder(.Group, name), { mut g => }) }
+    page.finish(.None)
+}
+priv fn ids(names: [str]) -> Vec<window.access.NodeId> { [window.access.NodeId { number: key(name).bits } for name in names] }
+test "what lies in a region hangs on it and on nothing else, and only a region that changed is told again" {
+    let page = Page.new()
+    let first = turn_in_region(mut page, ["bar"], ["one", "two"], ["map"]) ?? { assert false; return }
+    for tree in [first, page.whole()] {
+        assert tree.nodes.len() == 6
+        for node in tree.nodes {
+            if node.id == tree.root { assert node.children == ids(["bar", "region", "map"]) }
+            if node.role is .Region { assert node.label == "Dashboard" && node.children == ids(["one", "two"]) }
+        }
+        assert tree.nodes.any({ node => node.role is .Region })
+    }
+    assert turn_in_region(mut page, ["bar"], ["one", "two"], ["map"]) is .None
+    let less = turn_in_region(mut page, ["bar"], ["two"], ["map"]) ?? { assert false; return }
+    assert less.nodes.any({ node => node.role is .Region && node.children == ids(["two"]) }) && !less.nodes.any({ node => node.label == "map" })
+    // A region with nothing in it is still there; one that is not said any more is gone.
+    let empty = turn_in_region(mut page, ["bar"], [], []) ?? { assert false; return }
+    assert empty.nodes.any({ node => node.id == empty.root && node.children == ids(["bar", "region"]) })
+    let gone = turn(mut page, ["bar"], 1, "a") ?? { assert false; return }
+    assert gone.nodes.any({ node => node.id == gone.root && node.children == ids(["bar"]) }) && !page.whole().nodes.any({ node => node.role is .Region })
+}
+/// What accesskit asks of an update, or it ends the program: no child twice, and each node of it is the root or somebody's child.
+priv fn is_accepted(tree: window.access.Tree) -> bool {
+    let children: Vec<window.access.NodeId> = []
+    for node in tree.nodes {
+        for child in node.children {
+            if children.contains(child) { return false }
+            children.push(child)
+        }
+    }
+    tree.nodes.all({ node => node.id == tree.root || children.contains(node.id) }) && children.all({ child => tree.nodes.any({ node => node.id == child }) })
+}
+test "lines that share a key, in one group or in two, also that of their group, are each a node of their own" {
+    let page = Page.new()
+    page.begin("App", 100.0, 50.0, 1.0)
+    let groups = ["window", "beside"]
+    for group in groups {
+        page.group(key(group), stamp(1), RECT, holder(.Group, group), { mut g =>
+            for name in ["window", "line", "line", "line"] {
+                let place = ui.route.Place { key: key(name), rect: RECT, sense: ui.route.Sense.HOVER }
+                let id = g.say(place, holder(.Label, name), .None)
+                let _ = g.say(ui.route.Place { key: key("figure"), ..place }, holder(.Label, "in $name"), .Some(id))
+            }
+        })
+    }
+    let tree = page.finish(.None) ?? { assert false; return }
+    assert tree.nodes.len() == 19 && is_accepted(tree) && is_accepted(page.whole())
+    // A request for any of them finds its group and the key.
+    for group in groups {
+        let lines: u64 = 0
+        for node in tree.nodes { if node.label == "line" && page.who(node.id) == .Some((key(group), key("line"), stamp(1))) && node.children.len() == 1 { lines += 1 } }
+        assert lines == 3
+    }
+}
+test "a status exposes the same words as its name and value" {
+    let status = words(.Status, "Game Folder Not Set")
+    assert status.label == "Game Folder Not Set" && status.value == .Some(status.label)
+}
+test "a request finds its thing and the stamp under which it was said" {
+    let page = Page.new()
+    let tree = turn(mut page, ["bar"], 5, "a") ?? { assert false; return }
+    assert page.who(tree.focus) == .Some((key("bar"), key("name"), stamp(5)))
+    assert page.who(window.access.NodeId { number: 77 }) is .None
+}
+test "a turn in which nothing changed takes no memory" {
+    let page = Page.new()
+    let _ = turn(mut page, ["bar", "map"], 1, "a")
+    let own = holder(.Group, "")
+    page.begin("App", 100.0, 50.0, 2.0)
+    let before = std.perf.heap_allocs()
+    page.group(key("bar"), stamp(1), RECT, own, { mut g => build(mut g, "a") })
+    assert std.perf.heap_allocs() == before
+    assert is_read_before(RECT, draw.marks.Rect.of(1.0, 0.0, 2.0, 1.0)) && !is_read_before(RECT, RECT) && is_read_before(draw.marks.Rect.of(5.0, 0.0, 2.0, 1.0), draw.marks.Rect.of(1.0, 3.0, 2.0, 1.0))
+}
+priv fn mark(n: u64, rect: draw.marks.Rect) -> draw.acts.Spoken { draw.acts.Spoken { said: draw.acts.Said { key: draw.marks.Key { bits: n }, role: .Button, bounds: rect, name: "Button" }, parent: .None, hour: .None } }
+test "the marks of a widget are pixels of its sheet, and lie in the window where they are drawn at every scale" {
+    // A widget at 100, 100 with 400 by 300 points; its sheet has 800 by 600 pixels at a scale of 2.
+    let frame = draw.marks.Rect.of(100.0, 100.0, 500.0, 400.0)
+    let marks = [mark(7, draw.marks.Rect.of(0.0, 0.0, 200.0, 40.0)), mark(8, draw.marks.Rect.of(600.0, 0.0, 900.0, 40.0)), mark(9, draw.marks.Rect.of(810.0, 0.0, 900.0, 40.0))]
+    let page = Page.new()
+    page.begin("", 1000.0, 1000.0, 2.0)
+    page.group(key("widget"), stamp(1), frame, holder(.Group, "Widget"), { mut group => group.sheet(marks, frame, frame, .None, "") })
+    let tree = page.finish(.None) ?? { assert false; return }
+    let said: Vec<window.access.Box> = []
+    for node in tree.nodes { if node.role is .Button { said.push(node.bounds ?? { assert false; return }) } }
+    assert said == [window.access.Box { left: 200.0, top: 200.0, right: 400.0, bottom: 240.0 }, window.access.Box { left: 800.0, top: 200.0, right: 1000.0, bottom: 240.0 }]
+}
+test "a reader goes to something grey to hear why, where that is allowed" {
+    let page = Page.new()
+    page.begin("", 100.0, 100.0, 1.0)
+    page.group(key("map"), stamp(1), RECT, holder(.Group, "Map"), { mut g =>
+        let grey = window.access.Node { disabled: true, description: "Not in this recording", ..button("Supply", .Open) }
+        let id = g.say(ui.route.Place { key: key("supply"), rect: RECT, sense: ui.route.Sense.CLICK }, grey, .None)
+        g.allow(id, [.Focus])
+        g.allow(id, [.Focus])
+    })
+    let nodes = page.whole().nodes
+    assert nodes[2].disabled && nodes[2].actions == [window.access.Action.Focus]
+}
+test "the marks of a widget hang on the group that has its title" {
+    let frame = draw.marks.Rect.of(0.0, 0.0, 100.0, 50.0)
+    let marks = [mark(7, frame), draw.acts.Spoken { said: draw.acts.Said { key: draw.marks.Key { bits: 8 }, role: .Button, bounds: frame, name: "Inner" }, parent: .Some(0), hour: .None }]
+    let page = Page.new()
+    page.begin("", 100.0, 100.0, 1.0)
+    page.group(key("widget"), stamp(1), frame, holder(.Group, "Army Size · Lines"), { mut group =>
+        let title = group.say(ui.route.Place { key: key("title"), rect: frame, sense: ui.route.Sense.HOVER }, holder(.Group, "Army Size"), .None)
+        group.sheet(marks, frame, frame, .None, "", .Some(title))
+    })
+    let nodes = page.whole().nodes
+    assert [node.label.clone() for node in nodes] == ["", "Army Size · Lines", "Army Size", "Button", "Inner"]
+    assert nodes[1].children == [nodes[2].id] && nodes[2].children == [nodes[3].id] && nodes[3].children == [nodes[4].id]
+    // Pressing a mark still means the widget.
+    assert page.who(nodes[4].id) == .Some((key("widget"), draw.marks.Key { bits: 8 }, stamp(1)))
+}
+/// The tree with one field whose letters are 8 points wide.
+priv fn field_said(field: ui.field.Field, has_keys: bool, a: draw.controls.Availability) -> window.access.Tree {
+    let page = Page.new()
+    let line = draw.marks.Rect.of(10.0, 20.0, 210.0, 36.0)
+    page.begin("App", 400.0, 200.0, 2.0)
+    page.group(key("bar"), stamp(1), RECT, holder(.Group, "Bar"), { mut g =>
+        let id = g.say(ui.route.Place { key: key("search"), rect: line, sense: ui.route.Sense.FIELD }, ui.spoken.field("Search", field.text, a), .None)
+        g.letters(id, field, "Filter Campaigns", has_keys, line, { i => i.to_f32() * 8.0 })
+    })
+    page.finish(.None) ?? window.access.Tree { root: ROOT, focus: ROOT, nodes: [] }
+}
+priv fn selected(field: ui.field.Field, from: u64, to: u64) -> ui.field.Field {
+    let own = field.clone()
+    own.set_selection(from, to)
+    own
+}
+test "a field tells a reader its placeholder, its caret and where each letter and word begins" {
+    // Root, bar, field and the empty piece of letters that the caret stands in.
+    let empty = field_said(ui.field.Field.new(""), true, .Open).nodes
+    assert empty.len() == 4 && empty[1].placeholder == "Filter Campaigns" && empty[1].children == [empty[2].id] && empty[2].role is .TextRun && empty[2].value == .Some("")
+    let start = window.access.TextPosition { node: empty[2].id, character_index: 0 }
+    assert empty[1].text_selection == .Some(window.access.TextSelection { anchor: start, focus: start })
+    let words = field_said(ui.field.Field.new("aö hi_1 x"), false, .Open).nodes
+    assert words[1].text_selection is .None && words[1].actions.contains(.SetTextSelection) && words[2].word_starts == [3, 8]
+    assert words[2].character_lengths == [1, 2, 1, 1, 1, 1, 1, 1, 1] && words[2].character_positions[..3] == [0.0f32, 16.0, 32.0] && words[2].character_widths[0] == 16.0
+    assert words[2].bounds == .Some(window.access.Box { left: 20.0, top: 40.0, right: 164.0, bottom: 72.0 })
+    let held = field_said(ui.field.Field.new("a"), true, .Held("why")).nodes
+    assert held[1].actions.is_empty() && held[1].text_selection is .None
+}
+test "a long field is told in pieces, and what a reader marks in them comes back as the same letters" {
+    let text = "ab "
+    for _ in 0..300u64 { text.push("x") }
+    let nodes = field_said(selected(ui.field.Field.new(text), 1, 260), true, .Open).nodes
+    let (first, second) = (nodes[2].clone(), nodes[3].clone())
+    assert nodes.len() == 5 && first.character_lengths.len() == 255 && second.character_lengths.len() == 48
+    // The word goes on in the second piece and doesn't begin there.
+    assert first.word_starts == [3] && second.word_starts.is_empty() && first.next_on_line == .Some(second.id) && second.previous_on_line == .Some(first.id)
+    let marked = nodes[1].text_selection ?? { assert false; return }
+    assert marked.anchor == window.access.TextPosition { node: first.id, character_index: 1 } && marked.focus == window.access.TextPosition { node: second.id, character_index: 5 }
+    assert marked_letters(key("search"), text, marked) == .Some((1, 260))
+    // At the border it is the end of the first piece, as in the Rust app.
+    let border = field_said(selected(ui.field.Field.new(text), 255, 255), true, .Open).nodes[1].text_selection ?? { assert false; return }
+    assert border.focus == window.access.TextPosition { node: first.id, character_index: 255 } && marked_letters(key("search"), text, border) == .Some((255, 255))
+    // The text may be another one by the time the reader asks, and a reader may ask for anything.
+    assert marked_letters(key("search"), "ab", window.access.TextSelection { anchor: marked.anchor, focus: window.access.TextPosition { node: first.id, character_index: std.u64.MAX } }) == .Some((1, 2))
+    assert marked_letters(key("search"), "ab", marked) is .None && marked_letters(key("other"), text, marked) is .None
+}
+
+test "a scale change re-emits root, field bounds and TextRun metrics even with the same stamp" {
+    let page = Page.new()
+    let line = draw.marks.Rect.of(10.0, 20.0, 210.0, 36.0)
+    let f = ui.field.Field.new("ab")
+    page.begin("App", 400.0, 200.0, 1.0)
+    page.group(key("bar"), stamp(1), RECT, holder(.Group, "Bar"), { mut g =>
+        let id = g.say(ui.route.Place { key: key("search"), rect: line, sense: ui.route.Sense.FIELD }, ui.spoken.field("Search", f.text, .Open), .None)
+        g.letters(id, f, "Find", true, line, { i => i.to_f32() * 8.0 })
+    })
+    let first = page.finish(.Some(key("search"))) ?? { assert false; return }
+    assert first.nodes.any({ n => n.role is .TextRun && n.character_widths == [8.0f32, 8.0] && n.bounds == .Some(window.access.Box { left: 10.0, top: 20.0, right: 26.0, bottom: 36.0 }) })
+    page.begin("App", 400.0, 200.0, 2.0)
+    page.group(key("bar"), stamp(1), RECT, holder(.Group, "Bar"), { mut g =>
+        let id = g.say(ui.route.Place { key: key("search"), rect: line, sense: ui.route.Sense.FIELD }, ui.spoken.field("Search", f.text, .Open), .None)
+        g.letters(id, f, "Find", true, line, { i => i.to_f32() * 8.0 })
+    })
+    let scaled = page.finish(.Some(key("search"))) ?? { assert false; return }
+    assert scaled.nodes.any({ n => n.id == scaled.root && n.bounds == .Some(window.access.Box { left: 0.0, top: 0.0, right: 800.0, bottom: 400.0 }) })
+    assert scaled.nodes.any({ n => n.role is .TextRun && n.character_positions == [0.0f32, 16.0] && n.character_widths == [16.0f32, 16.0] && n.bounds == .Some(window.access.Box { left: 20.0, top: 40.0, right: 52.0, bottom: 72.0 }) })
+}
+
+test "expanded returns the published state of disclosures and combos and nothing for plain buttons" {
+    let page = Page.new()
+    page.begin("App", 400.0, 200.0, 1.0)
+    page.group(key("bar"), stamp(1), RECT, holder(.Group, "Bar"), { mut g =>
+        let _ = g.say(ui.route.Place { key: key("closed"), rect: RECT, sense: ui.route.Sense.CLICK }, disclosure("Details", false), .None)
+        let _ = g.say(ui.route.Place { key: key("open"), rect: RECT, sense: ui.route.Sense.CLICK }, combo("Speed", "1x", true, .Open), .None)
+        let _ = g.say(ui.route.Place { key: key("plain"), rect: RECT, sense: ui.route.Sense.CLICK }, button("Play", .Open), .None)
+    })
+    let _ = page.finish(.None)
+    let .Some(closed_id) = page.node_of(key("closed")) else { assert false; return }
+    let .Some(open_id) = page.node_of(key("open")) else { assert false; return }
+    let .Some(plain_id) = page.node_of(key("plain")) else { assert false; return }
+    assert page.expanded(closed_id) == .Some(false) && page.expanded(open_id) == .Some(true) && page.expanded(plain_id) is .None && page.expanded(window.access.NodeId { number: 99 }) is .None
+}

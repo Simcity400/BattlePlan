@@ -1,0 +1,187 @@
+/// The rows that the card of a sea region tells of, and no others: who dominates it, what our buildings on its shores add, and the task forces that somebody registered there. Whole tables of the hour, with every division and every
+/// ship, take fifty times as long as its text, and while the campaign plays the card is made for every hour that is shown.
+namespace map.cards
+
+/// What stays of them from card to card, for one thread and one recording. In `near.rows.frame` lies all that the card is written from.
+struct SeaRows {
+    near: OwnRows
+    /// How the countries stand to each other, for the straits (`map.reads.moves.TIE_READS`).
+    ties: HourRows
+    ports: Vec<(u32, u32)>
+    /// The hours that `ports` are of.
+    ported: Option<(u32, record.hour.Held)>
+}
+fn SeaRows.new() -> SeaRows { SeaRows { near: OwnRows.new(), ties: HourRows.new(), ports: [], ported: .None } }
+
+/// What the rows are enough for. `Straits`: a strike force has to get somewhere, and the scripts say through which straits.
+@derive(Copy, Eq)
+enum SeaBrought { Nothing, Card, Straits }
+
+/// Small tables of which all rows are read.
+const SEA_SMALL: Vec<record.derive.Wanted> = record.derive.gathered([
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .Subjects, columns: "" }, record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .RelationTuples, columns: "first_country second_country" }
+])
+/// The same once somebody is registered in the region.
+const FORCE_SMALL: Vec<record.derive.Wanted> = record.derive.gathered([
+    record.derive.Reads { table: .NavalBases, columns: "" }, record.derive.Reads { table: .NavalMissionCountries, columns: "coordination raiding range range_factor detection spotting night_spotting visibility speed escort weather_reduction underway hubs" }
+    record.derive.Reads { table: .NavalMissionCommanders, columns: "*" }, record.derive.Reads { table: .ModifierDefinitions, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+])
+const FLEET_LISTS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .TaskForces, columns: "fleet" }, record.derive.Reads { table: .Ships, columns: "task_force" }])
+const PORT_LIST: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .Provinces, columns: "port_sea" }])
+const TIE_TABLES: Vec<record.derive.Wanted> = record.derive.gathered([
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Subjects, columns: "start_hour end_hour" }, record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "co_belligerents zero_war" }
+])
+
+priv const SHORES: record.derive.Wanted = record.derive.wanted_of(.Provinces, "state")
+priv const HOLDERS: record.derive.Wanted = record.derive.wanted_of(.Provinces, "controller")
+const SUPREMACY: record.derive.Wanted = record.derive.wanted_of(.NavalSupremacy, "*")
+const ROSTERS: record.derive.Wanted = record.derive.wanted_of(.AirCountryRelations, "other")
+/// The country without a number: hardly ever at sea, and its cell is long and another one in every hour. Who asks for it gets whole tables.
+const RESERVED: record.derive.Wanted = record.derive.wanted_of(.ReservedCountryNaming, "*")
+priv const FIGHTS: record.derive.Wanted = record.derive.wanted_of(.CountryCounterInputs, "directed_wars forward_visibility")
+priv const YARDS: record.derive.Wanted = record.derive.wanted_of(.StateBuildings, "*")
+priv const REGISTERS: record.derive.Wanted = record.derive.wanted_of(.NavalMissionLedgers, "task_forces")
+priv const FORCES: record.derive.Wanted = record.derive.wanted_of(.TaskForces, "fleet roster_owner mission province expeditionary_owner")
+priv const FORCE_STATES: record.derive.Wanted = record.derive.wanted_of(.TaskForceCounterInputs, "is_in_regions engagement_rule")
+priv const FORCE_AREAS: record.derive.Wanted = record.derive.wanted_of(.TaskForceMissions, "current_region regions")
+priv const CREWS: record.derive.Wanted = record.derive.wanted_of(.Ships, "task_force class_id")
+priv const DESIGNS: record.derive.Wanted = record.derive.wanted_of(.ShipModels, "variant formation_flags naval_power")
+priv const ORDERS: record.derive.Wanted = record.derive.wanted_of(.NavalMissionTaskForces, "*")
+priv const FAR_ORDERS: record.derive.Wanted = record.derive.wanted_of(.NavalDominanceTaskForceRanges, "*")
+priv const HOMES: record.derive.Wanted = record.derive.wanted_of(.Fleets, "home_base")
+priv const WITNESSES: record.derive.Wanted = record.derive.wanted_of(.SliceReads, "sample_hour")
+const SEA_WORDS: record.derive.Wanted = record.derive.wanted_of(.LexicalTokens, "literal")
+/// Worked out while compiling, as `NAMED` in own_rows.blood.
+const SEA_NAMED: Vec<record.derive.Wanted> = [
+    SHORES, HOLDERS, SUPREMACY, ROSTERS, RESERVED, FIGHTS, YARDS, REGISTERS, FORCES, FORCE_STATES, FORCE_AREAS, CREWS, DESIGNS, ORDERS, FAR_ORDERS, HOMES, WITNESSES, SEA_WORDS
+]
+
+/// What `map.counters.naval` needs to ask who is registered; the scripts have no part in that.
+priv fn SeaRows.asker(own: SeaRows, given: CardGiven, scripts: script.triggers.Given) -> map.counters.naval.CardGiven from { own, given, scripts } {
+    map.counters.naval.CardGiven { frame: own.near.rows.frame, links: own.near.rows.links, world: given.world, viewer: given.viewer, vision: given.vision, scripts }
+}
+/// Beside the rows of the region.
+fn SeaRows.apart(own: SeaRows) -> map.counters.naval.SeaApart from { own } { map.counters.naval.SeaApart { ties: own.ties.frame, ports: own.ports } }
+
+/// Brings what the card of the province's region tells of this hour, step by step, for a row says which others are needed. What is missing of a table, or refused, the card says by itself; for what was not brought it is made of whole
+/// tables. `scripts` are asked for nothing.
+fn SeaRows.bring(mut own: SeaRows, given: CardGiven, province: u32, area: u32, scripts: script.triggers.Given) -> SeaBrought needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    let ours = given.vision.seen.ours
+    if ours == 0 { return .Nothing }
+    if own.near.named != .Some(at) {
+        own.near.names = CountryWords.new()
+        own.near.named = .Some(at)
+    }
+    own.near.add_whole(given, SEA_SMALL)
+    let .Some(sea) = given.world.basis().regions.get_view(area) else { return .Nothing }
+    let shores = [id.to_u64() for id in sea.provinces]
+    if !sea.provinces.contains(province) { shores.push(province.to_u64()) }
+    own.near.add(given, [
+        record.derive.RowsAsked.of(SHORES, shores), record.derive.RowsAsked.all_of(SUPREMACY, [area]), record.derive.RowsAsked.nothing_of(RESERVED), roster_asked(ours)
+    ])
+    own.near.rows.note_dominance(given.on, given.moment)
+
+    // The states on its shores, and whom the countries fight that have ships there.
+    let states: Vec<u32> = []
+    if (try own.near.rows.frame.told_column(.Provinces, "state")) is .Ok(column) { for place in 0..column.len() { if column.number(place) != 0 { states.push(column.number(place).to_u32()) } } }
+    states.sort()
+    states.dedup()
+    let slots: Vec<u32> = []
+    for row in (try own.near.rows.frame.of_first<record.tables.domains.weather.NavalSupremacyRow>(area)).ok() ?? [] {
+        let .Some(slot) = own.near.rows.links.slot(row.country) else { continue }
+        if slot == 0 { return .Nothing }
+        slots.push(slot)
+    }
+    own.near.bring_names(given, slots)
+    let owners: Vec<u64> = []
+    for id in own.near.numbers_of(slots) { owners.push(id.to_u64()) }
+    own.near.add(given, [record.derive.RowsAsked.all_of(YARDS, states), record.derive.RowsAsked.of(FIGHTS, owners)])
+    let tokens: Vec<u64> = []
+    for state in states { for row in (try state_buildings(own.near.rows.frame, state)).ok() ?? [] { if row.active { tokens.push(row.building_type.to_u64()) } } }
+
+    let sides = (try map.counters.naval.dominance_sides(own.asker(given, scripts))).ok() ?? []
+    let books: Vec<(u32, u32)> = []
+    for side in sides { books.push((side, area)) }
+    own.near.add(given, [record.derive.RowsAsked.pairs(REGISTERS, books)])
+    let registers = (try map.counters.naval.dominance_registers(own.asker(given, scripts), area)).ok() ?? []
+    if registers.all({ one => one.1.is_empty() }) {
+        own.near.add(given, [record.derive.RowsAsked.of(SEA_WORDS, tokens)])
+        return .Card
+    }
+    let ids: Vec<u64> = []
+    for one in registers { for id in one.1 { ids.push(id) } }
+    let sails = own.bring_forces(given, ids, mut tokens)
+    own.near.add(given, [record.derive.RowsAsked.of(SEA_WORDS, tokens)])
+    if !sails { return .Card }
+    own.bring_ties(given)
+    .Straits
+}
+/// The task forces and all others of their fleets, with their ships, orders and commanders. The words that they need go into `tokens`. True: one of them is a strike force.
+priv fn SeaRows.bring_forces(mut own: SeaRows, given: CardGiven, registered: [u64], mut tokens: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = own.near.lists.fill_wanted(given.on, given.kept, given.moment.at, FLEET_LISTS)
+    let (forces, fleets) = fleets_of(own.near.lists.frame, registered)
+    let ships = keys_with(own.near.lists.frame, .Ships, "task_force", forces)
+    own.near.add_whole(given, FORCE_SMALL)
+    own.near.add(given, [
+        record.derive.RowsAsked.of(FORCES, forces), record.derive.RowsAsked.of(FORCE_STATES, forces), record.derive.RowsAsked.of(FORCE_AREAS, forces), record.derive.RowsAsked.of(ORDERS, forces)
+        record.derive.RowsAsked.of(FAR_ORDERS, forces), record.derive.RowsAsked.of(HOMES, fleets), record.derive.RowsAsked.of(CREWS, ships), record.derive.RowsAsked.of(DESIGNS, ships)
+    ])
+    let frame: view record.derive.Frame = own.near.rows.frame
+    let (sails, slots): (bool, Vec<u32>) = (false, [])
+    for id in forces {
+        let .Some(row) = row_in<record.tables.domains.naval.TaskForceRow>(frame, id) else { continue }
+        if row.mission == map.counters.naval.STRIKERS { sails = true }
+        // By the number that stands for all numbers of its slot, which is that of Countries.
+        if own.near.rows.links.slot(row.roster_owner) is .Some(slot) { slots.push(slot) }
+    }
+    if (try frame.told_column(.Ships, "class_id")) is .Ok(kinds) { for place in 0..kinds.len() { tokens.push(kinds.number(place).to_i32().to_u32().to_u64()) } }
+    if (try frame.column(.ModifierDefinitions, "token")) is .Ok(names) { for key in map.counters.naval.MISSION_TERMS { if names.find(key.to_u64()) is .Some(place) { tokens.push(names.number(place).to_u32().to_u64()) } } }
+    tokens.sort()
+    tokens.dedup()
+    let witnesses: Vec<(u32, u32)> = []
+    for country in own.near.numbers_of(slots) { witnesses.push((record.tables.Table.NavalMissionCommanders.id().to_u32(), country)) }
+    own.near.add(given, [record.derive.RowsAsked.pairs(WITNESSES, witnesses)])
+    sails
+}
+/// For the ways through straits: the ports, how the countries stand to each other, and who holds the shores of the straits.
+priv fn SeaRows.bring_ties(mut own: SeaRows, given: CardGiven) needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    if !(own.ported is .Some((run, held)) && run == at.run && held.holds(at.hour)) {
+        let held = own.near.lists.fill_wanted(given.on, given.kept, at, PORT_LIST)
+        own.ports = (try map.counters.naval.ports_in(own.near.lists.frame)).ok() ?? []
+        own.ported = .Some((at.run, held))
+    }
+    let _ = own.ties.fill_wanted(given.on, given.kept, at, TIE_TABLES)
+    let shores = strait_shores(given.world)
+    for held in move own.near.book.read(given.on, given.kept, [record.derive.RowsAsked.of(HOLDERS, shores)], at) { own.ties.frame.put(move held) }
+}
+/// The provinces that the rules of straits ask for.
+priv fn strait_shores(world: map.world.World) -> Vec<u64> {
+    let ways = ways_of(world) catch { _ => return [] }
+    let shores: Vec<u64> = []
+    for rule in ways.graph.rules() { for province in rule.required_provinces { shores.push(province.to_u64()) } }
+    shores
+}
+/// All task forces of the fleets that these are in, and the fleets.
+priv fn fleets_of(frame: record.derive.Frame, registered: [u64]) -> (Vec<u64>, Vec<u64>) {
+    let fleets: Vec<u64> = []
+    if (try frame.column(.TaskForces, "fleet")) is .Ok(column) { for id in registered { if column.find(id) is .Some(place) { fleets.push(column.number(place).to_u64()) } } }
+    fleets.sort()
+    fleets.dedup()
+    let forces = keys_with(frame, .TaskForces, "fleet", fleets)
+    // One that is not there is asked for all the same: that it isn't has to be known.
+    for id in registered { if !forces.contains(id) { forces.push(id) } }
+    (move forces, move fleets)
+}
+/// The keys of the rows that have one of these numbers in a column. `wanted` rises or is short.
+priv fn keys_with(frame: record.derive.Frame, table: record.tables.Table, name: str, wanted: [u64]) -> Vec<u64> {
+    let sorted = wanted.to_vec()
+    sorted.sort()
+    let read = try frame.column(table, name)
+    let .Ok(column) = read else { return [] }
+    [column.keys()[place].low for place in 0..column.len() if holds(sorted, column.number(place).to_u64())]
+}

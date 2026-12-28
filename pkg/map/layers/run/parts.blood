@@ -1,0 +1,68 @@
+/// Which parts of the still map each layer reads. They come one after the other into a map that is seen already, and only who reads one is built anew behind it.
+namespace map.layers.run
+
+/// The parts that the layer asks its `given.world` for, those that it only tries included. What it takes from the basis is none of them. A part that is missing here leaves the layer as it was
+/// made without that part: whoever writes `given.world.NAME()` into a layer, or into something that a layer calls, adds it.
+fn Layer.parts(layer: Layer) -> Vec<map.world.Step> {
+    match layer {
+        .Political | .ModeFills => [.Fills, .Borders]
+        .Vision => [.UnitRules]
+        // The raids with the figures along their arrows, and which songs play.
+        .Scripts => [.Raids, .Arrows, .UnitRules, .Figures, .Sounds]
+        .Intel => [.Intel]
+        .Snow => [.Snow, .Finish]
+        .Sounds => [.Sounds]
+        .Convoys => [.Figures, .UnitRules, .Arrows]
+        .Ships => [.Figures, .Counters]
+        .Aircraft => [.Aircraft, .Figures]
+        .Units => [.Figures]
+        .Orders => [.Arrows, .Sprites, .UnitRules]
+        .Buildings => [.Buildings]
+        .Naval => [.Fills]
+        .IntelIcons => [.Raids, .UnitRules]
+        .ResourceIcons | .OccupationMarks => [.GroundIcons]
+        .LandMarkers | .NavalMarkers | .BaseCounters | .GunCounters | .AirMissionCounters | .Pins | .NavalForces | .NavalResults => [.Counters]
+        .Installations => [.Counters, .NavalCounters]
+        .NavalMissions => [.Counters, .NavalCounters, .UnitRules]
+        .Rails => [.Rails]
+        .Trains => [.Trains, .Rails]
+        .Names => [.Fills, .Letters, .Sprites]
+        .Viewer | .Radar | .Weather | .Strikes | .MapText | .Engagements | .Relations | .Counters | .Labels | .Countries | .Geography => []
+    }
+}
+
+/// How much of a still map is there.
+@derive(Copy, Eq)
+struct PartsSeen {
+    /// Another number for each map. `World.version` begins with the clock and goes up by one with each part that has come or was given up.
+    map: u64 = 0
+    /// By step whether the part is there, and whether it was given up.
+    here: u64 = 0
+    refused: u64 = 0
+}
+fn PartsSeen.of(world: map.world.World) -> PartsSeen {
+    let out = PartsSeen {}
+    let count: u64 = 0
+    for at in 0..map.world.STEPS {
+        let step = map.world.Step.of(at)
+        if world.parts.holds(step) {
+            out.here |= 1u64 << at
+            count += 1
+        }
+        if world.parts.faults[at] is .Some(_) {
+            out.refused |= 1u64 << at
+            count += 1
+        }
+    }
+    out.map = world.version().wrapping_sub(count)
+    out
+}
+/// The steps of which it says something else than another look at the same map did, as bits.
+fn PartsSeen.news(seen: PartsSeen, before: PartsSeen) -> u64 { (seen.here ^ before.here) | (seen.refused ^ before.refused) }
+
+/// Whether the layer reads one of these steps.
+fn Layer.reads_any(layer: Layer, steps: u64) -> bool {
+    if steps == 0 { return false }
+    for step in layer.parts() { if steps >> step.index() & 1 != 0 { return true } }
+    false
+}

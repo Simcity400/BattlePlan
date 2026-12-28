@@ -1,0 +1,55 @@
+/// The twin of upgrades.rs.
+namespace parity.w3
+
+priv fn read_reading(mut g: Given) -> widget.upgrades.Reading { if g.word() == "words" { .Words(g.name()) } else { .Figure(g.figure()) } }
+/// A whole number: an hour or a level.
+priv fn read_whole(mut g: Given) -> value.Value<i32> {
+    match g.figure() {
+        .Known(own) => .Known(whole_of(own))
+        .Part { value: own, reason, bound } => .Part { value: whole_of(own), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+priv fn whole_of(own: value.number.Fixed) -> i32 { own.to_f64().to_i32() }
+priv fn read_upgrades(mut g: Given) -> widget.upgrades.Upgrades {
+    let hour = g.int().to_i32()
+    let flag = g.maybe_art()
+    let name = g.name()
+    let sub = g.name()
+    let status = g.maybe_name()
+    let figures = g.all({ mut g =>
+        let label = g.word()
+        let reading = read_reading(mut g)
+        let of = g.maybe(read_reading)
+        let format = g.format()
+        widget.upgrades.LeadFigure { label, reading, of, format, is_compact: g.flag() }
+    })
+    let lead = widget.upgrades.LeadLine { flag, name, sub, status, figures }
+    let tree: widget.upgrades.Tree = if g.word() == "lost" { .NotRecorded(value.Reason.of(g.word())) } else { .Branches(g.all(read_branch)) }
+    widget.upgrades.Upgrades.of(hour, lead, tree) catch { widget.upgrades.Refused { .. } => return read_upgrades(mut g) }
+}
+priv fn read_branch(mut g: Given) -> widget.upgrades.Branch {
+    let key = g.word()
+    let name = g.name()
+    widget.upgrades.Branch { key, name, upgrades: g.all(read_upgrade) }
+}
+priv fn read_upgrade(mut g: Given) -> widget.upgrades.Upgrade {
+    let key = g.word()
+    let name = g.name()
+    let art = g.maybe_art()
+    let levels = g.int().to_u32()
+    let held: widget.upgrades.Held = if g.word() == "lost" { .NotRecorded(value.Reason.of(g.word())) } else { .Levels(g.all(read_whole)) }
+    widget.upgrades.Upgrade { key, name, art, levels, held, work: g.maybe(read_work) }
+}
+priv fn read_work(mut g: Given) -> widget.upgrades.Work {
+    let level: value.Value<u32> = match read_whole(mut g) {
+        .Known(own) => .Known(own.to_u32())
+        .Part { value: own, reason, bound } => .Part { value: own.to_u32(), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+    let done = g.figure()
+    let cost = g.figure()
+    let left = g.figure()
+    let started = read_whole(mut g)
+    widget.upgrades.Work { level, done, cost, left, started, unit: g.word() }
+}

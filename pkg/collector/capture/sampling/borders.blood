@@ -1,0 +1,75 @@
+/// What an hour with a border war asks for besides (Rust: `border_inputs.rs`): three numbers of each division that stands in such a province, and how far the doctrine of whoever controls one is. Behind the gate, when the marks of the states, the
+/// provinces, the divisions and the countries were read. Without a border war it costs a look at the marks that are here already.
+///
+/// It tells the same refusals as Rust, for they stand in the recording: when nobody can say whether there is a border war, the state of the divisions can't be told, and the countries can't either.
+namespace collector.capture.sampling
+
+/// The marks of all states, or why they can't be asked. `States.has_border_conflict` alone won't do: it says no as well when they couldn't be read.
+fn marks_of(states: collector.world.states.States) -> [engine.world.FlagRow] from { states } fails { engine.memory.Refused } {
+    match states.flags_outcome() {
+        .Rows(_) => states.flags()
+        .Unavailable(why) => fail engine.memory.Refused { why: why.clone() }
+        .Partial { .. } => fail engine.memory.Refused { why: "border demand state flags truncated" }
+    }
+}
+fn has_conflict(marks: [engine.world.FlagRow]) -> bool { marks.any({ one => one.border_conflict_active != 0 }) }
+
+priv fn mark_of(marks: [engine.world.FlagRow], state: u32) -> Option<bool> {
+    let at = std.slice.partition_point(marks) { one => one.state < state }
+    if at < marks.len() && marks[at].state == state { .Some(marks[at].border_conflict_active != 0) } else { .None }
+}
+/// Whether the provinces can be asked: all of them, each once, and each in a state that has marks.
+fn check_provinces(provinces: [engine.world.ProvinceRow], outcome: engine.memory.Outcome, marks: [engine.world.FlagRow]) fails { engine.memory.Refused } {
+    match outcome {
+        .Rows(count) => if count > provinces.len() { fail engine.memory.Refused { why: "border demand census exceeds buffer" } }
+        .Unavailable(why) => fail engine.memory.Refused { why: why.clone() }
+        .Partial { .. } => fail engine.memory.Refused { why: "border demand census incomplete" }
+    }
+    for i in 1..std.num.max(provinces.len(), 1) { if provinces[i - 1].id >= provinces[i].id { fail engine.memory.Refused { why: "border demand province identities unordered or duplicate" } } }
+    for one in provinces { if one.state != 0 && mark_of(marks, one.state).is_none() { fail engine.memory.Refused { why: "border demand province state absent from census" } } }
+}
+/// Whether somebody fights over the border in this province. A state without a number has no marks.
+priv fn is_fought_over(province: engine.world.ProvinceRow, marks: [engine.world.FlagRow]) -> bool { mark_of(marks, province.state) ?? false }
+
+/// The divisions that stand in a province with a border war. `land` are all divisions on land with their provinces.
+fn fighting(land: [(u32, u64)], provinces: [engine.world.ProvinceRow], marks: [engine.world.FlagRow]) -> Vec<u64> fails { engine.memory.Refused } {
+    let divisions: Vec<u64> = []
+    // All are looked at first: one that stands nowhere refuses every one.
+    for (province, division) in land {
+        let at = std.slice.partition_point(provinces) { one => one.id < province }
+        if at == provinces.len() || provinces[at].id != province { fail engine.memory.Refused { why: "border demand army province absent from census" } }
+        if is_fought_over(provinces[at], marks) { divisions.push(division) }
+    }
+    divisions
+}
+
+/// The same for all that the armies have found, or their words for why they have found nothing.
+priv fn fighting_of(units: collector.divisions.provinces.ProvinceUnits, provinces: [engine.world.ProvinceRow], marks: [engine.world.FlagRow]) -> Vec<u64> fails { engine.memory.Refused } { fighting(units.land()?, provinces, marks)? }
+
+/// Fills in how far the doctrine of each country is that controls such a province.
+fn note_doctrines(mut countries: Countries, game: u64, provinces: [engine.world.ProvinceRow], marks: [engine.world.FlagRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if countries.outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let rows = countries.rows()
+    for i in 1..std.num.max(rows.len(), 1) { if rows[i - 1].canonical_slot >= rows[i].canonical_slot { fail engine.memory.Refused { why: "border demand country census unordered or duplicate" } } }
+    let reader = engine.country.CountryReader.new(game)?
+    for one in provinces { if is_fought_over(one, marks) { countries.note_doctrine(reader.resolve(one.controller)?)? } }
+}
+
+/// The whole of it. `land` is asked only when there is a border war, or when nobody knows. Answers whose three numbers are wanted, or why the state of the divisions can't be told; `.None`: there is none.
+fn read_borders(states: collector.world.states.States, provinces: Provinces, land: collector.divisions.provinces.ProvinceUnits, mut countries: Countries, game: u64) -> Option<Result<Vec<u64>, engine.memory.Refused>> needs { collector.core.Reading } {
+    let marks = marks_of(states) catch { engine.memory.Refused { why } => {
+        countries.refuse(why)
+        return .Some(.Err(engine.memory.Refused { why: why.clone() }))
+    } }
+    if !has_conflict(marks) { return .None }
+    if (try check_provinces(provinces.rows(), provinces.outcome(), marks)) is .Err(refused) {
+        countries.refuse(refused.why)
+        return .Some(.Err(engine.memory.Refused { why: refused.why.clone() }))
+    }
+    let divisions = try fighting_of(land, provinces.rows(), marks)
+    let withheld = std.mem.replace(mut countries.withheld, collector.memory.Withheld.nothing())
+    let noted = withheld.reading(.Countries, { => try note_doctrines(mut countries, game, provinces.rows(), marks) })
+    countries.withheld = move withheld
+    if noted is .Err(refused) { countries.refuse(refused.why) }
+    .Some(move divisions)
+}

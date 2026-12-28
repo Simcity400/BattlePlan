@@ -1,0 +1,25 @@
+{
+ "about": "A menu of the header lies over a detail window and has the press and Escape first; a press on the window does not reach the button under it",
+ "from": ["acceptance.rs a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before_it"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], [2, "settle", 60], [{"press": "Map Settings"}, 2, "settle", 60], [{"snapshot": "plain"}, {"shot": "plain"}], [{"key": "Escape"}, 2, "settle", 60], {"app": {"PopOut": "Open"}}, [2, "settle", 60]], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "lowest = lambda seen, label: max([part.bounds for part in seen.accessibility if part.label == label and part.bounds], key=lambda place: place[1])",
+    "row = lowest(plain, 'All Map Settings')",
+    "button = lowest(it, 'Bring Map Back')",
+    "known = it",
+    "opening = lambda kind, subject: {'app': {'Details': {'Open': {'endpoint': kind, 'subject': subject, 'title': 'Faction', 'from': 'Chrome', 'source': None, 'size': [700.0, 160.0], 'fit': 'Centred', 'shown': {'recording': known.app.campaigns[0].recording, 'revision': known.map.given.revision, 'branch': known.app.campaigns[0].branch}, 'hour': known.app.playback.first, 'stamp': 0, 'parent': None, 'pauses': False}}}}",
+    "placed = lambda window, place: {'app': {'Details': {'Resize': {'id': window, 'rect': {'x': place[0], 'y': place[1], 'w': 700.0, 'h': 160.0}}}}}"]},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], "$(opening('battle:land', 'land:1:1@1.1'))", [2, "settle", 60], "$(placed(1, [row[0] - 200, row[1] - 60]))", [2, "settle", 60], [{"snapshot": "window"}, {"shot": "window"}], [{"press": "Map Settings"}, 2, "settle", 60], [{"snapshot": "menu"}, {"shot": "menu"}], [{"key": "Escape"}, 2, "settle", 60], [{"snapshot": "escaped"}, {"shot": "escaped"}], [{"press": "Map Settings"}, 2, "settle", 60], {"click": "$(middle(row))"}, [2, "settle", 60], [{"snapshot": "pressed"}, {"shot": "pressed"}], [{"key": "Escape"}, 2, "settle", 60], {"app": {"PopOut": "Open"}}, [2, "settle", 60], "$(placed(1, [button[0] - 200, button[1] - 60]))", [2, "settle", 60], [{"press": "Map Settings"}, 2, "settle", 60], [{"snapshot": "covering"}, {"shot": "covering"}], {"click": "$(middle(button))"}, [2, "settle", 60], [{"snapshot": "beside_it"}, {"shot": "beside_it"}]], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "dialog = lambda seen: [part.bounds for part in seen.accessibility if part.role == 'Dialog' and part.label != 'Map Settings'][0]",
+    "covers(dialog(menu), row)",
+    "place = scaled(menu, box(menu, 'All Map Settings'))",
+    "apart(picture(run + '/menu.png').part(place, 6), picture(run + '/window.png').part(place, 6)) > 0",
+    "not on(escaped, 'All Map Settings') and len(dialog(escaped)) == 4",
+    "isinstance(pressed.app.location['Settings']['Map'], str)",
+    "covers(dialog(covering), lowest(covering, 'Bring Map Back'))",
+    "not on(beside_it, 'All Map Settings') and len(dialog(beside_it)) == 4 and on(beside_it, 'Bring Map Back')"]}
+ ]
+}

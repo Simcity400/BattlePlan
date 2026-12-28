@@ -1,0 +1,633 @@
+/// Characters and their roles, agencies, operatives, networks and operations.
+namespace record.tables.domains.intelligence
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CharacterRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub country: u32
+    pub name_token_id: i32
+    pub roster: u8
+    pub ordinal: u32
+    pub name: Vec<u8>
+    pub token: Vec<u8>
+    pub template_present: u8
+    pub template_tag: u32
+    pub template_file: Vec<u8>
+    pub template_line: i32
+    pub template_generated: u8
+    pub gender: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryLeaderRoleRow {
+    @record.rows.Row(key_shift: 32) pub character: u32
+    @record.rows.Row(key_shift: 0) pub ideology: i32
+    pub country: u32
+    @record.rows.Row(nested: true) pub current_ideology: record.rows.Recorded<Option<Option<u32>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AdvisorRoleRow {
+    @record.rows.Row(key_shift: 32) pub character: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub key: Vec<u8>
+    pub idea: Vec<u8>
+    pub slot: Vec<u8>
+    @record.rows.Row(nested: true) pub modifier_cache: record.rows.Recorded<Option<AdvisorModifierCache>>
+    @record.rows.Row(nested: true) pub tooltip_keys: record.rows.Recorded<Option<Vec<Vec<u8>>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.intelligence.check_unit_leader)
+pub struct UnitLeaderRow {
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    pub character_type: u32
+    pub character_id: u32
+    pub category: i32
+    pub experience: i64
+    pub kind: u8
+    pub skill_status: u8
+    pub skill_valid: u8
+    pub skill_level: i32
+    pub skill_required_experience: i32
+    pub skill_category: i32
+    @record.rows.Row(name: "components[0]") pub components_0: i32
+    @record.rows.Row(name: "components[1]") pub components_1: i32
+    @record.rows.Row(name: "components[2]") pub components_2: i32
+    @record.rows.Row(name: "components[3]") pub components_3: i32
+    pub inherited_text_a: Vec<u8>
+    pub inherited_text_b: Vec<u8>
+    pub owner: u32
+    pub captured: u8
+    pub visibility_choice: u8
+    pub template_visibility: u8
+    pub exile_country: record.rows.Recorded<i32>
+    @record.rows.Row(nested: true) pub codename: record.rows.Recorded<Option<record.tables.base.NameOperands>>
+    pub formation_reference: record.rows.Recorded<Option<u64>>
+    @record.rows.Row(nested: true) pub visible_state: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub visible_origin: record.rows.Recorded<Option<ScientistTemplateOrigin>>
+    pub deployment_command_power: record.rows.Recorded<Option<i64>>
+}
+
+/// The columns `components` as one value.
+pub fn UnitLeaderRow.components(row: UnitLeaderRow) -> [i32; 4] {
+    [row.components_0, row.components_1, row.components_2, row.components_3]
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct UnitLeaderTraitRow {
+    @record.rows.Row(key_shift: 32) pub leader_reference: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub token: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 97)
+pub struct UnitLeaderTraitExperienceRow {
+    @record.rows.Row(key_shift: 33) pub leader_reference: u64
+    @record.rows.Row(key_shift: 32) pub list: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub experience: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ActiveAbilityRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub scope_country: u32
+    pub token: Vec<u8>
+    pub caster: Option<u64>
+    pub strategic_region: Option<u32>
+    pub division_count: i32
+    pub activation_hour: i32
+    pub phase: u8
+    pub allocate_cost: u8
+    pub allocated_command_power: i64
+    pub duration_hours: i32
+    pub cooldown_hours: i32
+    pub target_kind: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct IntelligenceAgencyRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub upgrade_progress_raw: i64
+    pub defense_raw: i64
+    pub active_count: i32
+    pub admission_ceiling: i32
+    pub unknown_f0: u32
+    pub name: Vec<u8>
+    pub created: u8
+    pub upgrade_token: record.rows.Recorded<Option<u32>>
+    pub upgrade_branch_token: record.rows.Recorded<Option<u32>>
+    pub upgrade_level: record.rows.Recorded<Option<i32>>
+    pub upgrade_identity_status: record.rows.Recorded<u8>
+    pub upgrade_time_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub upgrade_factory_use_raw: record.rows.Recorded<Option<i64>>
+    pub upgrade_factories_available: record.rows.Recorded<Option<i32>>
+    pub upgrade_shared_slots: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AgencyUpgradeLevelRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub definition_pointer: u64
+    pub branch_pointer: u64
+    pub upgrade_token: Option<u32>
+    pub branch_token: Option<u32>
+    pub level: i32
+    pub identity_status: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct OperativeMembershipRow {
+    @record.rows.Row(key_shift: 40) pub id: u64
+    @record.rows.Row(key_shift: 8) pub roster_country: u32
+    @record.rows.Row(key_shift: 0) pub roster_kind: u8
+    pub owner_country: u32
+    pub legacy_description_length: u8
+    pub assignment: u32
+    pub experience_raw: i64
+    pub skill: Option<i32>
+    pub capturer_country: u32
+    pub captured_hour: i32
+    pub action_variant: Option<u32>
+    pub ordinal: record.rows.Recorded<u32>
+    pub target_country: record.rows.Recorded<Option<u32>>
+    pub operation: record.rows.Recorded<Option<u64>>
+    pub name: record.rows.Recorded<Vec<u8>>
+    pub cooldown_kind: record.rows.Recorded<Option<u32>>
+    pub cooldown_start_hour: record.rows.Recorded<Option<i32>>
+    pub cooldown_end_hour: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct OperativeMissionRow {
+    @record.rows.Row(key_shift: 64) pub roster_country: u32
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub ordinal: u32
+    pub owner_country: u32
+    pub assignment: u32
+    pub cooldown_kind: Option<u32>
+    pub cooldown_start_hour: Option<i32>
+    pub cooldown_end_hour: Option<i32>
+    pub variant: Option<u32>
+    pub target_country: Option<u32>
+    pub target_state: Option<i32>
+    pub ideology: Vec<u8>
+    pub pending_variant: Option<u32>
+    pub pending_country: Option<u32>
+    pub pending_state: Option<i32>
+    pub pending_ideology: Vec<u8>
+    pub portrait: Vec<u8>
+    pub root_out_country_factor: Option<i64>
+    pub root_out_operative_factor: Option<i64>
+    @record.rows.Row(nested: true) pub root_out_nationality: Option<u8>
+    @record.rows.Row(nested: true) pub map_selected: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub map_warning: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub active_effect: record.rows.Recorded<Option<OperativeEffect>>
+    @record.rows.Row(nested: true) pub pending_effect: record.rows.Recorded<Option<OperativeEffect>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct StrategicOperativeRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub slot: u32
+    pub mission_activity: i64
+    pub operation_activity: i64
+    @record.rows.Row(nested: true) pub trade_influence: Vec<TradeInfluence>
+    @record.rows.Row(nested: true) pub diplomatic_pressure: Vec<DiplomaticPressure>
+    @record.rows.Row(nested: true) pub mission_rosters: record.rows.Recorded<Option<[Vec<u64>; 5]>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.intelligence.check_propaganda_effort)
+pub struct PropagandaEffortRow {
+    @record.rows.Row(key_shift: 64) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub stability: i64
+    pub war_support: i64
+    pub derived_drift: u8
+    pub country: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CryptologyRow {
+    @record.rows.Row(key_shift: 32) pub owner_country: u32
+    @record.rows.Row(key_shift: 0) pub target_country: u32
+    pub amount_raw: i64
+    pub bonus_days: i32
+    pub bonus_active: u8
+    pub decrypting: u8
+    pub ordinal: record.rows.Recorded<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct IntelNetworkRow {
+    @record.rows.Row(key_shift: 64) pub owner_country: u32
+    @record.rows.Row(key_shift: 32) pub target_country: u32
+    @record.rows.Row(key_shift: 0) pub state_id: i32
+    pub strength_raw: Option<i64>
+    pub subnetwork_selector: i32
+    pub local_strength_raw: i64
+    pub gain_raw: i64
+    pub gain_from_operatives_raw: i64
+    pub gain_from_adjacency_raw: i64
+    pub local_quiet: u8
+    pub gain_factor_raw: Option<i64>
+    pub strength_target_raw: Option<i64>
+    pub target_from_operatives_raw: Option<i64>
+    pub target_from_counterintelligence_raw: Option<i64>
+    pub subnetwork_quiet: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct IntelNetworkSummaryRow {
+    @record.rows.Row(key_shift: 32) pub owner_country: u32
+    @record.rows.Row(key_shift: 0) pub target_country: u32
+    pub covered_core_states: i32
+    pub covered_controlled_states: i32
+    pub covered_worth: i32
+    pub controlled_strength_sum: i64
+    pub core_strength_sum: i64
+    pub max_state_strength: i64
+    pub ordinal: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OperationRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub owner: u32
+    pub target: u32
+    pub target_province: Option<u32>
+    pub definition_token: u32
+    pub preparation_current: i64
+    pub preparation_required: i64
+    pub flag_40: u8
+    pub auto_repeat: u8
+    pub terminal: u8
+    pub start_hour: i32
+    pub duration_days: i32
+    pub phase_count: u32
+    pub assigned_slots: u32
+    pub bonus: record.rows.Recorded<u8>
+    pub detected: record.rows.Recorded<u8>
+    pub effect_description: record.rows.Recorded<Vec<u8>>
+    pub phases: Vec<u32>
+    @record.rows.Row(nested: true) pub requirements: Vec<OperationRequirement>
+    @record.rows.Row(nested: true) pub equipment: Vec<OperationEquipment>
+    @record.rows.Row(nested: true) pub equipment_totals: Vec<OperationEquipmentTotal>
+    pub equipment_allow_zero: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.intelligence.check_operation_completion)
+pub struct OperationCompletionRow {
+    @record.rows.Row(key_shift: 64) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub id: u64
+    pub target: u32
+    pub definition_token: u32
+    pub completion_hour: i32
+    pub terminal: u8
+    pub bonus: u8
+    pub detected: u8
+    pub effect_description: Vec<u8>
+    pub description_error: u8
+    pub description_required: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct OperationAssignmentRow {
+    @record.rows.Row(key_shift: 32) pub operation: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub operative: u64
+    pub selection: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.domains.intelligence.check_character_role_trait)
+pub struct CharacterRoleTraitRow {
+    @record.rows.Row(key_shift: 40) pub character: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub role: u32
+    pub tokens: Vec<u32>
+    pub definitions: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.intelligence.check_character_operative)
+pub struct CharacterOperativeRow {
+    @record.rows.Row(key_shift: 0) pub character: u32
+    pub reference: u64
+    pub resolved: bool
+    pub category: i32
+    pub owner: u32
+    pub skill_level: Option<i32>
+    pub trait_definitions: Vec<u32>
+    @record.rows.Row(nested: true) pub codename: record.rows.Recorded<Option<record.tables.base.NameOperands>>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryCharacterRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub character: Option<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AdvisorTokenRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionAdvisorRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OperationTokensRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub target: u32
+    pub tokens: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct HiredAdvisorRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub character: u32
+    pub idea: Vec<u8>
+    pub slot: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct UnitIntelRow {
+    @record.rows.Row(key_shift: 32) pub unit: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub viewer: u32
+    pub level: i8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ScientistRow {
+    @record.rows.Row(key_shift: 0) pub character: u32
+    pub country: u32
+    pub ordinal: u32
+    pub trait_count: i32
+    pub skill_count: i32
+    @record.rows.Row(nested: true) pub active: record.rows.Recorded<Option<u8>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ScientistDailyRow {
+    @record.rows.Row(key_shift: 0) pub character: u32
+    pub country: u32
+    pub injury_days: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub template_visibility: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub template_origin: record.rows.Recorded<Option<ScientistTemplateOrigin>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CapturedOperativeReferenceRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub operative: u64
+    pub owner: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ScientistSkillRow {
+    @record.rows.Row(key_shift: 32) pub character: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: u32
+    pub level: i32
+    pub experience_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryIntelRow {
+    @record.rows.Row(key_shift: 32) pub owner_country: u32
+    @record.rows.Row(key_shift: 0) pub target_index: u32
+    pub army: i64
+    pub air: i64
+    pub civilian: i64
+    pub navy: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AvailableAdvisorRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub character: u32
+    pub idea: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 8)
+pub struct AgencyOperationBuffersRow {
+    @record.rows.Row(key_shift: 0) pub snapshot: u8
+    @record.rows.Row(nested: true) pub completed: Vec<AgencyBufferedOperation>
+    @record.rows.Row(nested: true) pub running: Vec<AgencyBufferedOperation>
+    @record.rows.Row(nested: true) pub ready: Vec<AgencyBufferedOperation>
+    @record.rows.Row(nested: true) pub unready: Vec<AgencyBufferedOperation>
+    @record.rows.Row(nested: true) pub offers: record.rows.Recorded<Vec<AgencyBufferedOffer>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct IntelContributionRow {
+    @record.rows.Row(key_shift: 72) pub owner: u32
+    @record.rows.Row(key_shift: 64) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub pool: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub target: i32
+    pub civilian: i64
+    pub army: i64
+    pub navy: i64
+    pub air: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct IntelSourceRow {
+    @record.rows.Row(key_shift: 96) pub owner: u32
+    @record.rows.Row(key_shift: 64) pub pool: u32
+    @record.rows.Row(key_shift: 32) pub source: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub target: i32
+    pub civilian: i64
+    pub army: i64
+    pub navy: i64
+    pub air: i64
+    pub id: i32
+    pub removed: u8
+    pub next_id: i32
+    pub discriminant: u32
+    pub count: u32
+    pub other_count: u32
+    pub reference_country: u32
+    pub reference_pool: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct IntelNetworkAuxiliaryRow {
+    @record.rows.Row(key_shift: 96) pub owner: u32
+    @record.rows.Row(key_shift: 64) pub target: u32
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub kind: u8
+    pub subnetwork: u32
+    pub ordinal: u64
+    pub country: u32
+    pub count_a: i32
+    pub count_b: i32
+    pub count_c: i32
+    pub first: i64
+    pub second: i64
+    pub third: i64
+}
+
+/// What `UnitLeaderRow.visible_state` can be.
+pub const UnitLeaderRow.NO_ROLE: u8 = 0
+pub const UnitLeaderRow.VISIBLE: u8 = 1
+pub const UnitLeaderRow.EMPTY_VISIBLE: u8 = 2
+
+priv fn check_unit_leader(row: UnitLeaderRow) fails { record.Invalid } {
+    if row.codename is .Value(name) && name.is_some() && row.kind != 3 { fail record.Invalid { why: "codename requires an operative leader" } }
+}
+
+/// What the propaganda efforts of a slot change in a week: stability and war support. `rows` is the whole table, in key order.
+/// The last row of a slot is its header; it says whether the sum is its own or that of the rows before it.
+pub fn PropagandaEffortRow.weekly_drift(rows: [PropagandaEffortRow], slot: u32) -> Option<(i64, i64)> {
+    let begin = rows.partition_point { row => row.slot < slot }
+    let end = rows.partition_point { row => row.slot <= slot }
+    if begin == end || rows[end - 1].sequence != std.u64.MAX { return .None }
+    if rows[end - 1].derived_drift == 0 { return .Some((rows[end - 1].stability, rows[end - 1].war_support)) }
+    let stability: i64 = 0
+    let war_support: i64 = 0
+    for i in begin..end - 1 {
+        stability = stability.wrapping_add(rows[i].stability)
+        war_support = war_support.wrapping_add(rows[i].war_support)
+    }
+    .Some((stability, war_support))
+}
+
+priv fn check_propaganda_effort(row: PropagandaEffortRow) fails { record.Invalid } {
+    if row.derived_drift > 1 || (row.sequence != std.u64.MAX && row.derived_drift != 0) || (row.derived_drift == 1 && (row.stability != 0 || row.war_support != 0)) {
+        fail record.Invalid { why: "invalid propaganda effort header" }
+    }
+}
+
+/// Why the description of a completed operation is missing, if it is.
+pub fn OperationCompletionRow.description_refusal(row: OperationCompletionRow) -> Option<str> {
+    match row.description_error {
+        1 => .Some("operation completion description exceeds byte budget")
+        2 => .Some("operation completion description byte ring short")
+        _ => .None
+    }
+}
+
+priv fn check_operation_completion(row: OperationCompletionRow) fails { record.Invalid } {
+    if row.description_error > 2 { fail record.Invalid { why: "operation completion description error is unknown" } }
+    if row.description_error == 0 {
+        if row.description_required != row.effect_description.len() { fail record.Invalid { why: "operation completion description length differs from its stored bytes" } }
+    } else if !row.effect_description.is_empty() {
+        fail record.Invalid { why: "operation completion refused description carries bytes" }
+    }
+}
+
+pub const CharacterRoleTraitRow.COUNTRY_LEADER: u8 = 0
+pub const CharacterRoleTraitRow.ADVISOR: u8 = 1
+pub const CharacterRoleTraitRow.SCIENTIST: u8 = 2
+
+priv fn check_character_role_trait(row: CharacterRoleTraitRow) fails { record.Invalid } {
+    if row.kind > CharacterRoleTraitRow.SCIENTIST { fail record.Invalid { why: "character role trait kind must be country leader, advisor or scientist" } }
+    let scientist = row.kind == CharacterRoleTraitRow.SCIENTIST
+    if scientist && row.role != 0 { fail record.Invalid { why: "a character's scientist role key is zero" } }
+    if row.tokens.is_empty() { fail record.Invalid { why: "a role with no traits has no CharacterRoleTraits row" } }
+    if row.definitions.len() != (if scientist { 0 } else { row.tokens.len() }) {
+        fail record.Invalid { why: "a country-leader or advisor trait has one definition ordinal and a scientist trait none" }
+    }
+}
+
+priv fn check_character_operative(row: CharacterOperativeRow) fails { record.Invalid } {
+    if row.reference == 0 { fail record.Invalid { why: "a character with no unit-leader reference has no CharacterOperatives row" } }
+    if row.resolved { return }
+    let named = (row.codename is .Value(codename) && codename.is_some()) || (row.name is .Value(name) && name.is_some())
+    if named || row.category != 0 || row.owner != 0 || row.skill_level.is_some() || !row.trait_definitions.is_empty() {
+        fail record.Invalid { why: "an unresolved unit-leader reference has no leader operands" }
+    }
+}
+
+/// How many countries each country keeps intel on, by the country.
+pub fn CountryIntelRow.native_counts(rows: [CountryIntelRow]) -> std.BTreeMap<u32, u32> {
+    let counts: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for row in rows {
+        let known = counts.remove(row.owner_country) ?? 0
+        counts.insert(row.owner_country, std.num.max(known, row.target_index.saturating_add(1)))
+    }
+    counts
+}
+
+/// What a row of `IntelNetworkAuxiliaries` tells.
+pub fn IntelNetworkAuxiliaryRow.label(row: IntelNetworkAuxiliaryRow) -> Option<str> {
+    match row.kind {
+        0 => .Some("Network topology")
+        1 => .Some("Vertex")
+        2 => .Some("Edge")
+        3 => .Some("Previous gain source")
+        4 => .Some("Local quiet flag")
+        5 => .Some("Operative")
+        6 => .Some("Country record")
+        7 => .Some("Subnetwork")
+        8 => .Some("Coverage")
+        9 => .Some("Total coverable")
+        10 => .Some("Strength aggregates and national coverage")
+        11 => .Some("Operative detection")
+        12 => .Some("State")
+        13 => .Some("Core state")
+        14 => .Some("Unselected subnetwork strength")
+        15 => .Some("Unselected subnetwork target")
+        16 => .Some("Unselected subnetwork quiet")
+        _ => .None
+    }
+}

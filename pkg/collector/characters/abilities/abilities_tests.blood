@@ -1,0 +1,80 @@
+namespace collector.characters.abilities
+
+priv const GAME: u64 = 0x1000
+priv const FIRST: u64 = 0x4000
+priv const SECOND: u64 = 0x6000
+priv const GENERAL: u64 = 0x9000
+priv const HANDLE: u64 = (7u64 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+
+/// Country 1 has one ability, which a general uses, and country 2 has another, which nobody does.
+priv fn powers() -> collector.characters.Made {
+    let made = collector.characters.Made.new(0xb000)
+    made.put_countries(GAME, 0x2000, [FIRST, SECOND])
+    made.put_64(GENERAL, engine.army.ArmyLeader.VTABLE_RVA.at)
+    made.put_64(GENERAL + engine.army.UnitLeader.TYPE.offset, HANDLE)
+    for (country, definition, name) in [(FIRST, 0xa000u64, "rush"), (SECOND, 0xa200, "dig")] {
+        let ability = country + 0x1800
+        made.put_head(country + engine.country.Country.ACTIVE_ABILITIES.offset, ability, 1)
+        made.put_64(ability, definition)
+        made.put_32(ability + engine.land.ActiveAbilityRecord.COUNTRY.offset, 2)
+        made.put_64(definition, engine.land.Ability.VTABLE_RVA.at)
+        made.put_text(definition + engine.land.Ability.TOKEN.offset, name)
+    }
+    made.put_64(FIRST + 0x1800 + engine.land.ActiveAbilityRecord.CASTER.offset, GENERAL)
+    made
+}
+priv fn row(country: u32, name: str, caster: Option<u64>) -> record.tables.domains.intelligence.ActiveAbilityRow {
+    record.tables.domains.intelligence.ActiveAbilityRow {
+        country, ordinal: 0, scope_country: 2, token: std.bytes.of_str(name), caster, strategic_region: .None, division_count: 0, activation_hour: 0, phase: 0, allocate_cost: 0
+        allocated_command_power: 0, duration_hours: 0, cooldown_hours: 0, target_kind: 0
+    }
+}
+priv fn play(mut abilities: Abilities, hour: i32, made: collector.characters.Made, sites: exe.sites.Synthetic) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { collector.characters.Outfit } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        let at = collector.characters.at_hour(GAME, hour, 1, false)
+        abilities.walk(at, mut times)
+        let told = abilities.tell(collector.projection.Stretch.from_hour(1, 0), at, mut times)
+        abilities.settled()
+        assert times.take()[std.arena.Ordinal.index<record.tables.Table>(.ActiveAbilities)] > 0
+        told
+    }
+}
+
+test "abilities are read at every hour, and only what differs is told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let abilities = Abilities.new()
+        let sites = exe.sites.Synthetic {}
+        let made = powers()
+        assert play(mut abilities, 1, made, sites) == .Whole([row(1, "rush", .Some(HANDLE)), row(2, "dig", .None)])
+        assert play(mut abilities, 2, made, sites) == .Same { on: 1 }
+        // A name of the same length lies at the same place of the names.
+        made.put_text(0xa000 + engine.land.Ability.TOKEN.offset, "push")
+        assert play(mut abilities, 3, made, sites) == .Changed { on: 2, rows: [row(1, "push", .Some(HANDLE))], gone: [], kept: [] }
+        // The name before it gets longer: the second ability is as it was.
+        made.put_text(0xa000 + engine.land.Ability.TOKEN.offset, "pushing")
+        assert play(mut abilities, 4, made, sites) == .Changed { on: 3, rows: [row(1, "pushing", .Some(HANDLE))], gone: [], kept: [] }
+        made.put_head(FIRST + engine.country.Country.ACTIVE_ABILITIES.offset, 0, 0)
+        assert play(mut abilities, 5, made, sites) == .Changed { on: 4, rows: [], gone: [uint.U128.from_u64(1u64 << 32)], kept: [] }
+    }
+}
+
+test "one ability that can't be read costs the table its hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let abilities = Abilities.new()
+        let sites = exe.sites.Synthetic {}
+        assert play(mut abilities, 1, powers(), sites) is .Whole(_)
+        let torn = powers()
+        torn.put_64(0xa200, 0)
+        assert play(mut abilities, 2, torn, sites) == .Unavailable("active ability definition vtable mismatch")
+        assert play(mut abilities, 3, powers(), sites) is .Whole(rows) && rows.len() == 2
+        let at = collector.characters.at_hour(GAME, 4, 1, false)
+        assert abilities.missed(collector.projection.Stretch.from_hour(1, 0), at, "gone") == .Unavailable("gone")
+        assert play(mut abilities, 5, powers(), sites) is .Whole(_)
+        // A build that withholds what an ability is known by.
+        let other = exe.sites.Synthetic { withheld: .Some(engine.land.Ability.VTABLE_RVA) }
+        assert play(mut abilities, 6, powers(), other) is .Unavailable(_)
+        let told = provide { exe.sites.Sites.Synthetic(other) } { abilities.withheld.told() }
+        assert told.len() == 1 && told[0].0 == TABLE
+    }
+}

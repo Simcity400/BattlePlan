@@ -1,0 +1,148 @@
+/// Sums, differences and shares of recorded figures, which carry on what was missing in their parts.
+namespace value
+
+/// What can be compared with nothing.
+pub trait Figure { fn sign(x: Self) -> i32 }
+impl Figure for value.number.Fixed { fn sign(x: value.number.Fixed) -> i32 { x.sign() } }
+impl Figure for value.number.Ratio { fn sign(x: value.number.Ratio) -> i32 { x.sign() } }
+
+pub fn Value.kind<T: Figure>(value: Value<T>) -> Kind {
+    match value {
+        .Known(known) => if Figure.sign(known) == 0 { .Zero } else { .Known }
+        .Part { bound, .. } => match bound { .Partial => .Partial, .AtLeast => .AtLeast }
+        .Absent { gap, .. } => match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }
+    }
+}
+/// Recorded, whole and 0.
+pub fn Value.is_zero<T: Figure>(value: Value<T>) -> bool { value.kind() is .Zero }
+/// 0 as far as it is known.
+pub fn Value.is_nothing<T: Figure>(value: Value<T>) -> bool { value.sign() == .Some(0) }
+pub fn Value.is_below_zero<T: Figure>(value: Value<T>) -> bool { value.sign() == .Some(-1) }
+priv fn Value.sign<T: Figure>(value: Value<T>) -> Option<i32> {
+    match value {
+        .Known(x) => .Some(Figure.sign(x))
+        .Part { value: x, .. } => .Some(Figure.sign(x))
+        .Absent { .. } => .None
+    }
+}
+
+/// What was missing among the parts of a figure. Of each kind the first reason stays.
+@derive(Eq)
+priv struct Gaps { pending: Option<Reason> = .None, missing: Option<Reason> = .None, partial: Option<Reason> = .None, at_least: Option<Reason> = .None, absent: Option<(Gap, Reason)> = .None }
+priv fn Gaps.note<T>(mut gaps: Gaps, value: Value<T>) {
+    match value {
+        .Known(_) => {}
+        .Part { reason, bound, .. } => match bound {
+            .Partial => keep_first(mut gaps.partial, reason)
+            .AtLeast => keep_first(mut gaps.at_least, reason)
+        }
+        .Absent { gap, reason } => {
+            if gap is .Pending { keep_first(mut gaps.pending, reason) }
+            if gap is .NotRecorded { keep_first(mut gaps.missing, reason) }
+            let earlier = if gaps.absent is .Some(held) { gap < held.0 } else { true }
+            if earlier { gaps.absent = .Some((gap, reason.clone())) }
+        }
+    }
+}
+priv fn keep_first(mut slot: Option<Reason>, reason: Reason) { if slot is .None { slot = .Some(reason.clone()) } }
+/// The figure made of those parts; `.None` stands for no part with a figure.
+priv fn Gaps.finish<T: std.Copy>(gaps: Gaps, figure: Option<T>) -> Option<Value<T>> {
+    if gaps.pending is .Some(reason) { return .Some(pending(reason)) }
+    let .Some(x) = figure.clone() else {
+        let .Some(absent) = gaps.absent else { return .None }
+        return .Some(.Absent { gap: absent.0, reason: absent.1.clone() })
+    }
+    if gaps.missing is .Some(reason) { return .Some(part(x, reason, .Partial)) }
+    if gaps.partial is .Some(reason) { return .Some(part(x, reason, .Partial)) }
+    if gaps.at_least is .Some(reason) { return .Some(part(x, reason, .AtLeast)) }
+    .Some(.Known(x))
+}
+
+/// Adds up figures one by one. A part that is missing makes the sum incomplete, one that is still being read makes all of it
+/// wait.
+@derive(Eq)
+pub struct Sum { priv gaps: Gaps = Gaps {}, priv total: Option<value.number.Fixed> = .None }
+pub fn Sum.add(mut sum: Sum, part: Value<value.number.Fixed>) fails { std.Overflow } {
+    if sum.gaps.pending is .Some(_) { return }
+    sum.gaps.note(part)
+    let .Some(more) = part.measured() else { return }
+    let before = sum.total ?? value.number.Fixed.ZERO
+    sum.total = .Some(before.checked_add(more)?)
+}
+/// 0 when nothing was added.
+pub fn Sum.value(sum: Sum) -> Value<value.number.Fixed> { sum.gaps.finish(sum.total) ?? Value.Known(value.number.Fixed.ZERO) }
+pub fn sum(values: [Value<value.number.Fixed>]) -> Value<value.number.Fixed> fails { std.Overflow } {
+    let sum = Sum {}
+    for part in values { sum.add(part)? }
+    sum.value()
+}
+/// The largest, with the same rules; `.None` without any value.
+pub fn largest<T: std.Copy + std.Ord>(values: [Value<T>]) -> Option<Value<T>> {
+    let gaps = Gaps {}
+    let best: Option<T> = .None
+    for value in values {
+        gaps.note(value)
+        let .Some(x) = value.figure() else { continue }
+        let above = if best is .Some(held) { std.Ord.cmp(held, x) is .Less } else { true }
+        if above { best = .Some(x) }
+    }
+    gaps.finish(best)
+}
+
+/// Why a figure made of these two is missing.
+priv fn missing_of<A, B, T>(a: Value<A>, b: Value<B>) -> Option<Value<T>> {
+    let other: Option<Gap> = if b is .Absent { gap, .. } { .Some(gap) } else { .None }
+    if a is .Absent { gap, reason } {
+        let later = if other is .Some(held) { held < gap } else { false }
+        if !later { return .Some(.Absent { gap, reason: reason.clone() }) }
+    }
+    if b is .Absent { gap, reason } { .Some(.Absent { gap, reason: reason.clone() }) } else { .None }
+}
+/// A figure made of two others, as incomplete as they are. `stays_least`: more of the first makes more of the whole.
+priv fn joined<A, B, T: std.Copy>(figure: T, a: Value<A>, b: Value<B>, stays_least: bool) -> Value<T> {
+    if a is .Part { reason, bound, .. } {
+        let least = bound is .AtLeast && stays_least && !(b is .Part { .. })
+        return part(figure, reason, if least { .AtLeast } else { .Partial })
+    }
+    if b is .Part { reason, .. } { part(figure, reason, .Partial) } else { .Known(figure.clone()) }
+}
+pub fn difference(a: Value<value.number.Fixed>, b: Value<value.number.Fixed>) -> Value<value.number.Fixed> fails { std.Overflow } {
+    if missing_of<value.number.Fixed, value.number.Fixed, value.number.Fixed>(a, b) is .Some(missing) { return missing }
+    let (x, y) = (figure_of(a), figure_of(b))
+    joined(x.checked_sub(y)?, a, b, true)
+}
+/// `part` of `whole`.
+pub fn share(part: Value<value.number.Fixed>, whole: Value<value.number.Fixed>) -> Value<value.number.Ratio> fails { std.Overflow } { divided(part, whole, "The total is zero.")? }
+pub fn ratio(a: Value<value.number.Fixed>, b: Value<value.number.Fixed>) -> Value<value.number.Ratio> fails { std.Overflow } { divided(a, b, "Nothing to divide by.")? }
+priv fn divided(a: Value<value.number.Fixed>, b: Value<value.number.Fixed>, by_nothing: str) -> Value<value.number.Ratio> fails { std.Overflow } {
+    if missing_of<value.number.Fixed, value.number.Fixed, value.number.Ratio>(a, b) is .Some(missing) { return missing }
+    let below = figure_of(b)
+    let .Some(quotient) = value.number.Ratio.of(figure_of(a), below)? else {
+        return if b is .Part { reason, .. } { not_recorded(reason) } else { not_applicable(Reason.of(by_nothing)) }
+    }
+    joined(quotient, a, b, !below.is_negative())
+}
+/// Only for a value that is known not to be absent.
+priv fn figure_of(held: Value<value.number.Fixed>) -> value.number.Fixed { held.figure() ?? value.number.Fixed.ZERO }
+
+/// Whether a ranking in this direction has a use for rows at 0: from the largest down only below zero makes them one.
+pub fn ranks_zero<T: Figure>(direction: Direction, values: [Value<T>]) -> bool {
+    if direction != .Descending { return true }
+    for value in values { if value.is_below_zero() { return true } }
+    false
+}
+/// Whether a row that shows these has something to show.
+pub fn holds_place<T: Figure>(shown: [Value<T>]) -> bool {
+    for value in shown { if !value.is_nothing() { return true } }
+    false
+}
+/// Drops the rows that hold no place, except those that are followed. When none holds one, all go and the answer is true:
+/// the list has nothing to rank.
+pub fn keep_places<P>(mut rows: Vec<P>, followed: P -> bool, holds: P -> bool) -> bool {
+    if rows.is_empty() { return false }
+    let held = false
+    for row in rows { if holds(row) { held = true } }
+    if !held { rows.clear(); return true }
+    rows.retain({ row => holds(row) || followed(row) })
+    false
+}

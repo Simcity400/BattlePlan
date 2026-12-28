@@ -1,0 +1,187 @@
+/// What keys and a held pointer ask of a walker or a plane from one picture to the next (Rust: crates/viewer/src/controls.rs, crates/map-keys).
+namespace map.input.steer
+
+/// After a picture that took longer than this, a step is made as if it had taken so long.
+priv const LONGEST_STEP: f64 = 0.1
+/// Within how many seconds a key has to go down again to count twice.
+priv const TWICE_WITHIN: f64 = 0.3
+
+/// A key as shortcuts are kept: letters small, plus and minus of the number block for themselves. `pad`: from `window.input.Event.Key`.
+pub fn key_of(key: window.input.Key, pad: bool) -> settings.keys.Key {
+    match key {
+        .Escape => .Escape
+        .Space => .Char(' ')
+        .Enter => .Enter
+        .Tab => .Tab
+        .Backspace => .Backspace
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .PageUp => .PageUp
+        .PageDown => .PageDown
+        .Home => .Home
+        .End => .End
+        .Insert => .Insert
+        .Delete => .Delete
+        .Menu => .Menu
+        .Plus | .Equals => if pad { .NumPlus } else { .Char('+') }
+        .Minus => if pad { .NumMinus } else { .Char('-') }
+        _ => named_key(key)
+    }
+}
+/// Letters, digits and `F1` to `F24` by their names, signs by themselves.
+priv fn named_key(key: window.input.Key) -> settings.keys.Key {
+    let name = key.name()
+    if name.len() > 1 && name.starts_with("F") {
+        let number: Option<u8> = try std.num.parse_u8("${name[1..]}")
+        if number is .Some(n) && n <= 24 { return .F(n) }
+    }
+    if only_letter(name) is .Some(letter) { return .Char(letter) }
+    let sign = "${key.symbol()}"
+    if only_letter(sign) is .Some(letter) { return .Char(letter) }
+    .Other(key.number())
+}
+/// The one letter of a text, small.
+priv fn only_letter(text: view str) -> Option<u32> {
+    let found: Option<u32> = .None
+    for letter in text.chars() {
+        if found.is_some() { return .None }
+        found = .Some(if letter >= 'A' && letter <= 'Z' { letter + 32 } else { letter })
+    }
+    found
+}
+
+/// What is held down now and what went down since the last picture. Keys count by their place on the keyboard, so walking lies under the same fingers whatever its letters are.
+///
+/// ```blood
+/// steering.hear(events, seconds)                                       // as often as events come
+/// steering.begin(seconds, is_led)                                      // once a picture
+/// walker.update(steering, keymap, wheel, height, ground)
+/// steering.done()
+/// ```
+pub struct Steering {
+    is_captured: bool = false
+    is_led: bool = false
+    held: Vec<settings.keys.Key> = []
+    taps: Vec<(settings.keys.Key, f64)> = []
+    last: Option<f64> = .None
+    mods: window.input.Mods = window.input.Mods {}
+    // Of this picture.
+    pressed: Vec<settings.keys.Key> = []
+    twice: Vec<settings.keys.Key> = []
+    look: [f32; 2] = [0.0f32, 0.0f32]
+    passed: f32 = 0.0f32
+}
+
+/// Whether the whole pointer is wanted.
+pub fn Steering.is_captured(own: Steering) -> bool { own.is_captured }
+/// Whether something is held that has to be let go some time.
+pub fn Steering.is_active(own: Steering) -> bool { own.is_captured || !own.held.is_empty() }
+pub fn Steering.capture(mut own: Steering) { own.is_captured = true }
+pub fn Steering.release(mut own: Steering) {
+    own.is_captured = false
+    own.held.clear()
+    own.taps.clear()
+}
+/// The same, and nothing that was heard since the last picture counts.
+pub fn Steering.forget(mut own: Steering) {
+    own.release()
+    own.done()
+}
+
+pub fn Steering.hear(mut own: Steering, events: [window.input.Event], seconds: f64) {
+    for at in 0..events.len() {
+        match events[at] {
+            .Focused(is_led) => if !is_led { own.forget() }
+            .Mods(mods) => own.mods = mods
+            .Pulled(by) => if own.is_captured {
+                own.look[0] += by.x
+                own.look[1] += by.y
+            }
+            .Key { key, physical, pad, pressed, repeat, mods } => {
+                own.mods = mods
+                own.key(key_of(physical ?? key, pad), pressed, repeat, seconds)
+            }
+            _ => {}
+        }
+    }
+}
+priv fn Steering.key(mut own: Steering, key: settings.keys.Key, is_down: bool, is_repeat: bool, seconds: f64) {
+    if !is_down {
+        own.held.retain({ other => other != key })
+        return
+    }
+    if key is .Escape {
+        own.release()
+        return
+    }
+    if !own.held.contains(key) { own.held.push(key) }
+    if is_repeat { return }
+    own.pressed.push(key)
+    let is_second = false
+    for tap in own.taps { if tap.0 == key && seconds - tap.1 <= TWICE_WITHIN { is_second = true } }
+    own.taps.retain({ tap => tap.0 != key })
+    if is_second { own.twice.push(key) } else { own.taps.push((key, seconds)) }
+}
+/// Begins a picture. `is_led`: the map has the keyboard.
+pub fn Steering.begin(mut own: Steering, seconds: f64, is_led: bool) {
+    own.passed = if own.last is .Some(last) { (seconds - last).max(0.0).min(LONGEST_STEP).to_f32() } else { 0.0f32 }
+    own.last = .Some(seconds)
+    if !is_led { own.forget() }
+    own.is_led = is_led
+    own.taps.retain({ tap => seconds - tap.1 <= TWICE_WITHIN })
+}
+/// Ends it: what went down and how far the pointer was pulled has been used.
+pub fn Steering.done(mut own: Steering) {
+    own.pressed.clear()
+    own.twice.clear()
+    own.look = [0.0f32, 0.0f32]
+}
+
+fn Steering.modifiers(own: Steering) -> window.input.Mods { if own.is_led { own.mods } else { window.input.Mods {} } }
+/// Whether one of the chords of the action is held. Other modifiers than its own don't matter: whoever runs can turn.
+fn Steering.holds(own: Steering, keys: settings.keys.Keymap, action: settings.keys.Action) -> bool {
+    let mods = own.modifiers()
+    for chord in keys.chords(action) {
+        if own.held.contains(chord.key) && (!chord.ctrl || mods.ctrl) && (!chord.alt || mods.alt) && (!chord.shift || mods.shift) { return true }
+    }
+    false
+}
+fn Steering.has_pressed(own: Steering, keys: settings.keys.Keymap, action: settings.keys.Action) -> bool {
+    let mods = own.modifiers()
+    for chord in keys.chords(action) { if own.pressed.contains(chord.key) && mods.ctrl == chord.ctrl && mods.alt == chord.alt { return true } }
+    false
+}
+fn Steering.has_pressed_twice(own: Steering, keys: settings.keys.Keymap, action: settings.keys.Action) -> bool {
+    for chord in keys.chords(action) { if own.twice.contains(chord.key) { return true } }
+    false
+}
+/// 1 while the second action is held, -1 for the first, 0 for both.
+fn Steering.axis(own: Steering, keys: settings.keys.Keymap, less: settings.keys.Action, more: settings.keys.Action) -> f32 {
+    (if own.holds(keys, more) { 1.0f32 } else { 0.0f32 }) - (if own.holds(keys, less) { 1.0f32 } else { 0.0f32 })
+}
+/// Whether somebody has begun to walk or to look around: then the hint how to do it may go.
+pub fn Steering.has_moved(own: Steering) -> bool {
+    if own.look[0] != 0.0f32 || own.look[1] != 0.0f32 || own.modifiers().shift { return true }
+    for key in own.held { if key is .Char('w') | .Char('a') | .Char('s') | .Char('d') | .Char(' ') | .Left | .Right | .Up | .Down { return true } }
+    false
+}
+
+/// Goes from a value towards another one, two thirds of the way in `time` seconds.
+pub fn approach(value: f32, target: f32, time: f32, passed: f32) -> f32 needs { sys.maths.C } {
+    if time <= 0.0f32 { return target }
+    value + (target - value) * (1.0f32 - sys.maths.C.exp(-passed / time))
+}
+/// An angle between half a turn to the left and half a turn to the right.
+fn wrap_angle(angle: f32) -> f32 { (angle + std.f32.PI).rem_euclid(std.f32.TAU) - std.f32.PI }
+
+/// What lies under whoever walks or flies. `ceiling`: the greatest height of the map's camera.
+@derive(Copy)
+pub struct Footing { pub field: map.base.HeightField, pub map: [f32; 2], pub ceiling: f32 }
+pub fn Footing.of(camera: map.base.Camera, field: map.base.HeightField) -> Footing { Footing { field, map: [camera.map.x(), camera.map.y()], ceiling: camera.defines.heights[1] } }
+/// The drawn ground or the water on it.
+pub fn Footing.floor(own: Footing, x: f32, z: f32) -> f32 { own.field.surface_height(x, z).max(map.base.WATER_HEIGHT) }
+/// The same for a place that may lie beyond the edge at which east and west meet.
+fn Footing.around(own: Footing, x: f32, z: f32) -> f32 { own.floor(x.rem_euclid(own.width()), z) }
+fn Footing.width(own: Footing) -> f32 { own.map[0].max(1.0f32) }

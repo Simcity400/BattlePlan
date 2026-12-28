@@ -1,0 +1,14 @@
+{
+ "about": "A step goes the whole way with its sign, and stops at the ends of the branch",
+ "from": ["agent_cli.rs playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends"],
+ "recordings": {"campaign": "far-hours"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)", "--hour", "3"]],
+  [["app", "playback", "--step", "1200", "--no-settle"], "it.playhead.hour == 1203"],
+  [["app", "playback", "--step", "-1200", "--no-settle"], "it.playhead.hour == 3"],
+  [["app", "playback", "--step", "9223372036854775807", "--no-settle"], "it.playhead.hour == 1204"],
+  [["app", "playback", "--step", "-9223372036854775808", "--no-settle"], "it.playhead.hour == 0"],
+  [["app", "playback", "--seek", "1203", "--step", "-1200"], "it.playhead.hour == 3"]
+ ]
+}

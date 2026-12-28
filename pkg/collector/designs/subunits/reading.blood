@@ -1,0 +1,192 @@
+/// Reading the five tables behind the closed gate. The crew shares the three that are due once a day: the designs, by far the longest, are cut by country, and each of the others is a job.
+namespace collector.designs.subunits
+
+/// Whether a table was read in this hour.
+enum Look { NotDue, Read, Refused(str) }
+fn Look.of(read: Result<(), engine.memory.Refused>) -> Look { if read is .Err(refused) { .Refused(refused.why.clone()) } else { .Read } }
+fn Look.refusal(look: Look) -> Option<str> { if look is .Refused(why) { .Some(why.clone()) } else { .None } }
+
+/// The countries' own versions of battalions.
+struct Locals { keys: collector.projection.Keys, nations: Nations, found: engine.research.LocalSubunits, look: Look }
+fn Locals.new() -> Locals { Locals { keys: collector.projection.Keys.new(), nations: Nations.new(), found: engine.research.LocalSubunits.new(), look: .NotDue } }
+fn Locals.walk(mut locals: Locals, game: u64) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let is_quiet = locals.nations.are_quiet()
+    let found = std.mem.replace(mut locals.found, engine.research.LocalSubunits.new())
+    found.clear()
+    let now: Vec<Nation> = []
+    let walked = try engine.research.DeploymentStatus.walk_local_subunits(game, mut found, { country => locals.nations.wanted(country, is_quiet) }, { visit, mut _found => now.push(locals.nations.visited(visit)) })
+    locals.found = move found
+    locals.nations.now = move now
+    walked?
+}
+fn Locals.tell(mut locals: Locals, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryLocalSubunitRow> {
+    let moment = stretch.at(.CountryLocalSubunits, at.hour)
+    let refusal = locals.look.refusal()
+    if refusal is .Some(why) { return locals.keys.missed(.CountryLocalSubunits, moment, at.is_forced, why) }
+    let found = std.mem.replace(mut locals.found, engine.research.LocalSubunits.new())
+    let told: collector.projection.Told<record.tables.domains.economy.CountryLocalSubunitRow> = locals.nations.tell(mut locals.keys, moment, found.rows.len(), { first, end => print_local(found, first, end) }, { place => local_row(found, place) })
+    locals.found = move found
+    told
+}
+
+/// What each country may build into its designs. The memo of pkg/engine looks at the addresses and lengths of the lists, and reads those that moved.
+struct Modules { rows: collector.projection.Rows<record.tables.domains.economy.CountryEquipmentModuleRow>, memo: engine.equipment.ProductionStatusEquipmentModulesMemo, has_changed: bool, look: Look }
+fn Modules.new() -> Modules { Modules { rows: collector.projection.Rows.new(), memo: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), has_changed: true, look: .NotDue } }
+fn Modules.walk(mut modules: Modules, game: u64, is_forced: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_forced { modules.memo.forget() }
+    if !modules.memo.refresh(game)? { return }
+    modules.has_changed = true
+    let countries = modules.memo.countries()
+    let numbers: Vec<u32> = Vec.from_fn(countries.len()) { i => countries[i].country }
+    numbers.sort()
+    let is_twice = false
+    for i in 1..std.num.max(numbers.len(), 1) { if numbers[i - 1] == numbers[i] { is_twice = true } }
+    if is_twice {
+        modules.memo.forget()
+        fail engine.memory.Refused { why: "two countries share a native country id" }
+    }
+}
+fn Modules.tell(mut modules: Modules, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryEquipmentModuleRow> {
+    let moment = stretch.at(.CountryEquipmentModules, at.hour)
+    let refusal = modules.look.refusal()
+    if refusal is .Some(why) { return modules.rows.missed(.CountryEquipmentModules, moment, at.is_forced, why) }
+    if !modules.has_changed { if modules.rows.carried(moment, [1]) is .Some(on) { return .Same { on } } }
+    let countries = modules.memo.countries()
+    let rows: Vec<record.tables.domains.economy.CountryEquipmentModuleRow> = Vec.from_fn(countries.len()) { i => module_row(countries[i]) }
+    let told = modules.rows.tell(moment, .Rows(rows.len()), move rows)
+    modules.rows.vouch([1])
+    modules.has_changed = false
+    told
+}
+
+/// All designs of battalions: the game's own, and those that a country has changed. The rows lie in the order of the countries, in as many parts as there were jobs, and those of one country in one of them.
+struct Designs { keys: collector.projection.Keys, nations: Nations, parts: Vec<engine.research.SubunitDesignTables>, look: Look }
+fn Designs.new() -> Designs { Designs { keys: collector.projection.Keys.new(), nations: Nations.new(), parts: [], look: .NotDue } }
+/// Finds out whose designs are to be read, and answers their lists: none when all are what they were. Those that were found before a refusal are answered as well, for a refusal in one of them comes first.
+fn Designs.find(mut designs: Designs, game: u64) -> Vec<engine.research.DefinitionList> needs { engine.memory.Game, collector.timing.Marking } {
+    designs.look = .Read
+    designs.parts.clear()
+    let is_quiet = designs.nations.are_quiet()
+    // The first of them is nobody: the game's own definitions.
+    if is_quiet && designs.nations.told.len() > 1 {
+        let countries: Vec<engine.memory.Country> = Vec.from_fn(designs.nations.told.len() - 1) { i => designs.nations.told[i + 1].country }
+        if engine.research.SubunitDesigns.has_countries(game, countries) {
+            for one in designs.nations.told { designs.nations.now.push(Nation { is_read: false, ..one }) }
+            return []
+        }
+    }
+    designs.nations.begin_with_all()
+    let now = std.mem.replace(mut designs.nations.now, [])
+    let lists: Vec<engine.research.DefinitionList> = []
+    let found = try engine.research.SubunitDesigns.find_lists(game, mut lists, { country => designs.nations.wanted(country, is_quiet) }, { visit => now.push(designs.nations.visited(visit)) })
+    designs.nations.now = move now
+    designs.look = Look.of(found)
+    lists
+}
+/// About a third of a millisecond, in rows.
+const PART_ROWS: u64 = 128
+/// Cuts the lists into jobs of about as many rows. Twice as many as there are threads, so that nobody waits long for the last one, and one alone when it isn't worth waking anybody.
+fn cut(lists: [engine.research.DefinitionList], lanes: u64, at_least: u64) -> Vec<Vec<engine.research.DefinitionList>> {
+    let total: u64 = 0
+    for one in lists { total = total.saturating_add(one.rows()) }
+    let share = std.num.max(total / std.num.clamp(total / at_least, 1, lanes * 2), 1)
+    let parts: Vec<Vec<engine.research.DefinitionList>> = []
+    let part: Vec<engine.research.DefinitionList> = []
+    let sum: u64 = 0
+    for one in lists {
+        part.push(one)
+        sum = sum.saturating_add(one.rows())
+        if sum >= share {
+            parts.push(std.mem.replace(mut part, []))
+            sum = 0
+        }
+    }
+    if !part.is_empty() { parts.push(move part) }
+    parts
+}
+/// The part that has the row at a place among all, and its place there.
+fn part_at(parts: [engine.research.SubunitDesignTables], place: u64) -> (u64, u64) {
+    let (part, first) = (0u64, 0u64)
+    while part + 1 < parts.len() && place >= first + parts[part].rows.len() {
+        first += parts[part].rows.len()
+        part += 1
+    }
+    (part, place - first)
+}
+fn Designs.tell(mut designs: Designs, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.SubunitDesignRow> {
+    let moment = stretch.at(.SubunitDesigns, at.hour)
+    let refusal = designs.look.refusal()
+    // They are tens of megabytes when every country was read, so nothing of them stays.
+    let parts = std.mem.take(mut designs.parts)
+    if refusal is .Some(why) { return designs.keys.missed(.SubunitDesigns, moment, at.is_forced, why) }
+    let count: u64 = 0
+    for one in parts { count += one.rows.len() }
+    designs.nations.tell(mut designs.keys, moment, count, { first, end =>
+        // One without rows may stand behind the last of all.
+        if first == end { collector.workers.owners.Digest.new().value() } else {
+            let (part, place) = part_at(parts, first)
+            print_designs(parts[part], place, place + (end - first))
+        }
+    }, { place =>
+        let (part, own) = part_at(parts, place)
+        design_row(parts[part], own)
+    })
+}
+
+/// What ideas, technologies and the like give a country's battalions.
+struct Bonuses { held: collector.projection.Held<BonusNote>, tables: engine.research.UnitBonusTables, look: Look }
+fn Bonuses.new() -> Bonuses { Bonuses { held: collector.projection.Held.new(), tables: engine.research.UnitBonusTables.new(), look: .NotDue } }
+fn Bonuses.tell(mut bonuses: Bonuses, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow> {
+    let moment = stretch.at(.CountryUnitBonuses, at.hour)
+    let refusal = bonuses.look.refusal()
+    let tables = std.mem.replace(mut bonuses.tables, engine.research.UnitBonusTables.new())
+    if refusal is .Some(why) { return bonuses.held.missed(.CountryUnitBonuses, moment, at.is_forced, why) }
+    bonuses.held.tell_noted(moment, .Rows(tables.rows.len()), tables.rows, { row, mut record => note_bonus(tables, row, mut record) }, { row => bonus_row(tables, row) })
+}
+
+/// The equipment that a country may choose from.
+struct Rosters { rows: collector.projection.Rows<record.tables.domains.economy.AvailableEquipmentVariantRow>, found: Vec<engine.equipment.AvailableEquipmentRow>, look: Look }
+fn Rosters.new() -> Rosters { Rosters { rows: collector.projection.Rows.new(), found: [], look: .NotDue } }
+fn Rosters.tell(mut rosters: Rosters, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.AvailableEquipmentVariantRow> {
+    let moment = stretch.at(.AvailableEquipmentVariants, at.hour)
+    let refusal = rosters.look.refusal()
+    let found = std.mem.take(mut rosters.found)
+    if refusal is .Some(why) { return rosters.rows.missed(.AvailableEquipmentVariants, moment, at.is_forced, why) }
+    let rows: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow> = Vec.from_fn(found.len()) { i => roster_row(found[i]) }
+    rosters.rows.tell(moment, .Rows(rows.len()), move rows)
+}
+
+/// What a job is to read of the daily tables, and what it has read.
+enum Daily { Designs(Vec<engine.research.DefinitionList>), Bonuses, Rosters }
+enum Found { Designs(engine.research.SubunitDesignTables), Bonuses(engine.research.UnitBonusTables), Rosters(Vec<engine.equipment.AvailableEquipmentRow>) }
+struct Errand { game: u64, what: Daily }
+struct Done { found: Found, look: Look, withheld: collector.memory.Withheld }
+
+fn read_daily(move errand: Errand) -> Done needs { engine.memory.Game } {
+    let Errand { game, what } = move errand
+    let withheld = collector.memory.Withheld.nothing()
+    match move what {
+        .Designs(lists) => {
+            let tables = engine.research.SubunitDesignTables.new()
+            let look = Look.of(try withheld.reading(.SubunitDesigns, { => engine.research.SubunitDesigns.read_lists(lists, mut tables)? }))
+            Done { found: .Designs(move tables), look: move look, withheld: move withheld }
+        }
+        .Bonuses => {
+            let tables = engine.research.UnitBonusTables.new()
+            let look = Look.of(try withheld.reading(.CountryUnitBonuses, { => engine.research.UnitBonuses.walk(game, mut tables)? }))
+            Done { found: .Bonuses(move tables), look: move look, withheld: move withheld }
+        }
+        .Rosters => {
+            let rows: Vec<engine.equipment.AvailableEquipmentRow> = []
+            let look = Look.of(try withheld.reading(.AvailableEquipmentVariants, { => engine.equipment.ProductionStatus.walk_available_equipment(game, mut rows)? }))
+            Done { found: .Rosters(move rows), look: move look, withheld: move withheld }
+        }
+    }
+}
+/// The door for the crew's threads. Each finds the sites for itself.
+@c_fn("collector_subunits_part")
+fn read_part(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Errand, Done>(job, { move errand => read_daily(move errand) }) } } ?? 0
+    }
+}

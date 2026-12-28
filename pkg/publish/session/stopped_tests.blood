@@ -1,0 +1,354 @@
+/// Sessions that the power, the game or a disk ended, one line of the table in publish/live/left.blood after the other. Each goes the user's way:
+/// what is left of the first session is brought into the recording, and then the campaign is recorded further.
+namespace publish.session
+
+/// Where the records of a segment begin and end.
+priv fn borders(bytes: [u8]) -> Vec<u64> {
+    let ends: Vec<u64> = [8]
+    while ends[ends.len() - 1] < bytes.len() { ends.push(ends[ends.len() - 1] + 9 + std.bytes.load_u32_le(bytes, ends[ends.len() - 1] + 1).to_u64()) }
+    ends
+}
+
+/// What the stop did to one record of a segment.
+@derive(Copy, Eq)
+priv enum Harm {
+    None
+    /// The file ends within it, or before it.
+    Cut
+    Before
+    /// The file has its length, and zeros from the record's middle on, or up to it. Nothing follows it.
+    Zeros
+    Hole
+    /// One byte is another one, and everything behind it is whole.
+    Flip
+}
+
+priv fn harmed(bytes: [u8], record: u64, harm: Harm) -> Vec<u8> {
+    let ends = borders(bytes)
+    let (from, to) = (ends[record], ends[record + 1])
+    let middle = from + (to - from) / 2
+    let left: Vec<u8> = match harm {
+        .None | .Flip => bytes.to_vec()
+        .Cut => bytes[..middle].to_vec()
+        .Before => bytes[..from].to_vec()
+        .Zeros | .Hole => bytes[..to].to_vec()
+    }
+    if harm == .Flip { left[middle] ^= 1 }
+    if harm == .Zeros { for at in middle..to { left[at] = 0 } }
+    if harm == .Hole { for at in from + 12..middle { left[at] = 0 } }
+    left
+}
+
+priv fn session_at(root: str, name: str) -> Places { Places { session: sys.files.join(sys.files.join(root, "sessions"), name), recordings: sys.files.join(root, "recordings") } }
+
+/// The next session of the campaign: four hours of a branch of its own.
+priv fn write_second(places: Places) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let segment = publish.made.segment_for(CAMPAIGN, 2, [publish.made.Stretch { branch: 9, first: publish.made.FIRST + 40, count: 4, load: 0, players: 1 }])?
+    publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+}
+
+/// Records the campaign further. How many hours the recording has then; fails when any of it was refused.
+priv fn hours_after_second(root: str) -> u64 needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, record.file.Refused, record.file.NotOpened } {
+    let places = session_at(root, "2")
+    write_second(places)?
+    let ended = finish_all(places)?
+    if !ended.errors.is_empty() || !ended.concerns.is_empty() || ended.recordings.len() != 1 { fail publish.Failed { why: std.text.join([std.text.join(ended.errors, "; "), std.text.join(ended.concerns, "; "), "${ended.recordings.len()} recordings"], " | ") } }
+    assert journal_campaigns(places.session)?.is_empty()
+    publish.made.count_right_hours(ended.recordings[0])?
+}
+
+priv fn kept_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(folder)? if entry.name.ends_with(record.journal.KEPT)]
+    names.sort()
+    names
+}
+
+/// One stop: which record of which segment, whether the recorder had read along until then, how many whole hours lie before the damage or can go
+/// on behind it, the segments that stay, and a piece of what the user reads.
+priv struct Stop { segment: u64, record: u64, harm: Harm, has_gap: bool, was_read: bool, hours: u64, kept: [bool; 3], words: str }
+
+priv const NOTHING: [bool; 3] = [false, false, false]
+// Segment 1 has the run's beginning, hours 0 to 2, the next branch's beginning and the link; segment 2 a run's beginning, hours 10 and 11, and the end.
+priv const STOPS: [Stop; 11] = [
+    Stop { segment: 2, record: 2, harm: .Cut, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
+    Stop { segment: 2, record: 2, harm: .Cut, has_gap: false, was_read: true, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
+    Stop { segment: 2, record: 2, harm: .Zeros, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
+    Stop { segment: 2, record: 2, harm: .Hole, has_gap: false, was_read: true, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
+    Stop { segment: 2, record: 2, harm: .Before, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "" }
+    Stop { segment: 2, record: 0, harm: .Cut, has_gap: false, was_read: false, hours: 3, kept: NOTHING, words: "" }
+    Stop { segment: 1, record: 5, harm: .Cut, has_gap: false, was_read: false, hours: 5, kept: NOTHING, words: "" }
+    // A torn segment before another one, and damage in the middle.
+    Stop { segment: 1, record: 3, harm: .Cut, has_gap: false, was_read: false, hours: 2, kept: [false, true, true], words: "The hours after 1 January 1936, 02:00 couldn\u{2019}t be read back" }
+    Stop { segment: 1, record: 2, harm: .Flip, has_gap: false, was_read: false, hours: 1, kept: [false, true, true], words: "The hours after 1 January 1936, 01:00 couldn\u{2019}t be read back" }
+    // The next run is of the same branch, so it needs nothing of what is damaged.
+    Stop { segment: 1, record: 2, harm: .Flip, has_gap: true, was_read: false, hours: 3, kept: [false, true, false], words: "later ones are in the recording again" }
+    // Nothing says whose hours they were.
+    Stop { segment: 0, record: 0, harm: .Flip, has_gap: false, was_read: false, hours: 0, kept: [true, true, true], words: "The hours of this session couldn\u{2019}t be read back" }
+]
+
+priv fn gap_spool() -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    publish.made.segment_for(CAMPAIGN, 1, [
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST + 10, count: 2, load: 0, players: 1, goes_on: true }
+    ])?
+}
+
+priv fn stop_and_go_on(root: str, stop: Stop) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, record.file.Refused, record.file.NotOpened, std.sys.IoError } {
+    let places = session_at(root, "1")
+    let folder = places.campaign(CAMPAIGN)
+    publish.made.write_journal(folder, 0, std.bytes.of_str(CAMPAIGN), [if stop.has_gap { gap_spool()? } else { short_spool(CAMPAIGN)? }], true)?
+    let names: Vec<str> = [sys.files.join(folder, "columnar.0.$at.h4j") for at in 0..3u8]
+    let last = std.sys.Fs.read(names[stop.segment])?
+    let left = harmed(last, stop.record, stop.harm)
+    if stop.was_read {
+        // The recorder had come as far as the segment's last whole record.
+        std.sys.Fs.write(names[stop.segment], harmed(last, stop.record, .Before))?
+        assert read_live(places)?
+    }
+    std.sys.Fs.write(names[stop.segment], left)?
+    let before: Vec<Vec<u8>> = [std.sys.Fs.read(name) ?? [] for name in names]
+    let ended = finish_all(places)?
+    assert ended.errors == [] && record.journal.segments(folder)?.is_empty()
+    // The user reads it once, and only when there is something to say.
+    assert ended.concerns.len() == if stop.words == "" { 0u64 } else { 1 }
+    if stop.words != "" { assert ended.concerns[0].contains(stop.words) }
+    let kept: Vec<str> = ["columnar.0.$at.h4j.kept" for at in 0..3u64 if stop.kept[at]]
+    assert kept_in(folder)? == kept
+    for at in 0..3u64 { if stop.kept[at] { assert std.sys.Fs.read("${names[at]}.kept")? == before[at] } }
+    if stop.hours > 0 { assert ended.recordings.len() == 1 && publish.made.count_right_hours(ended.recordings[0])? == stop.hours }
+    assert hours_after_second(root)? == stop.hours + 4
+    assert kept_in(folder)? == kept
+    remove_names(places)?
+}
+
+test "whatever a stop leaves of a session, its whole hours are saved and the next session goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        for stop in STOPS {
+            let folder = std.r#test.TempDir.with_prefix("stopped")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            stop_and_go_on(folder.path(), stop)?
+        }
+    }
+}
+
+/// Changes a byte of the recording, or changes it back.
+priv fn flip(path: str, at: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    bytes[at] ^= 1
+    std.sys.Fs.write(path, bytes)?
+}
+
+/// A session whose recording has everything that the collector told until now, and the journal once more, as a stop before its deletion leaves it.
+priv fn read_and_stopped(places: Places, ends: bool) -> str needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
+    let journal = places.campaign(CAMPAIGN)
+    let segment = short_spool(CAMPAIGN)?
+    publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment.clone()], ends)?
+    assert read_live(places)?
+    for held in record.journal.segments(journal)? { std.sys.Fs.remove(sys.files.join(journal, held.text()))? }
+    publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+    record.settings.unsaved_path(places.recordings, CAMPAIGN)
+}
+
+test "hours that can't be read in the recording keep their journal, and recording goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        for ends in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("own-damage")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let journal = places.campaign(CAMPAIGN)
+            let path = read_and_stopped(places, ends)?
+            let at = first_keys(path)?
+            let before: Vec<(str, Vec<u8>)> = [(held.text(), std.sys.Fs.read(sys.files.join(journal, held.text()))?) for held in record.journal.segments(journal)?]
+            // A disk that refuses is no damage: nothing changes, and only the hours that the recording lacks are named.
+            provide { RefuseRecordingSync(path.clone()) } {
+                let unsynced = finish_all(places)?
+                assert unsynced.failed_campaigns.contains(CAMPAIGN) && unsynced.concerns.is_empty() && record.journal.segments(journal)?.len() == before.len()
+                let first = publish.made.FIRST
+                assert unsynced.errors[0].ends_with(if ends { "(the recording has every whole hour of it)" } else { "(branch 2 hours ${first + 10} to ${first + 11})" })
+            }
+            flip(path, at)?
+            let ended = finish_all(places)?
+            assert ended.errors == [] && ended.concerns.len() == 1 && ended.concerns[0].starts_with("A part of this recording is damaged") && ended.concerns[0].contains(journal)
+            assert record.journal.segments(journal)?.is_empty()
+            for (name, bytes) in before { assert std.sys.Fs.read(sys.files.join(journal, "$name.kept"))? == bytes }
+            assert write_and_finish_second(folder.path())?
+            // With the byte as it was, everything can be read: what came behind the damage is whole.
+            let saved = locate(places.recordings, CAMPAIGN)? ?? ""
+            flip(saved, at)?
+            assert publish.made.count_right_hours(saved)? == 9
+            remove_names(places)?
+        }
+    }
+}
+
+/// The next session, on a recording of which not every hour can be read. Whether nothing was refused and nothing told.
+priv fn write_and_finish_second(root: str) -> bool needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let places = session_at(root, "2")
+    write_second(places)?
+    let ended = finish_all(places)?
+    ended.errors.is_empty() && ended.recordings.len() == 1
+}
+
+test "damage that another session left stops nobody and is told once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("old-damage")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
+        let path = finish_all(first)?.recordings[0].clone()
+        let segment = publish.made.segment_for(CAMPAIGN, 2, [
+            publish.made.Stretch { branch: 8, first: publish.made.FIRST + 40, count: 4, load: 0, players: 1 }
+            publish.made.Stretch { branch: 9, first: publish.made.FIRST + 60, count: 3, load: 88, players: 1 }
+        ])?
+        let journal = second.campaign(CAMPAIGN)
+        publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment], false)?
+        // The recorder has written some hours of this session when something happens to an old one, and starts again.
+        assert read_live(second)?
+        flip(path, first_keys(path)?)?
+        assert read_live(second)?
+        let ended = finish_all(second)?
+        assert ended.errors == [] && ended.concerns == ["An earlier part of this recording is damaged. Recording goes on behind it."]
+        assert record.journal.segments(journal)?.is_empty() && kept_in(journal)?.is_empty()
+        let third = session_at(folder.path(), "3")
+        publish.made.write_journal(third.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [publish.made.segment_for(CAMPAIGN, 3, [publish.made.Stretch { branch: 10, first: publish.made.FIRST + 80, count: 2, load: 0, players: 1 }])?], true)?
+        let last = finish_all(third)?
+        assert last.errors == [] && last.concerns == []
+        flip(path, first_keys(path)?)?
+        assert publish.made.count_right_hours(path)? == 14
+        remove_names(first)?
+    }
+}
+
+/// Makes a file longer by a byte whenever a recording is opened.
+priv layer CountOpens(counter: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(".battleplan") {
+            let file = std.sys.Fs.open(counter, .Append)?
+            let written = try std.sys.Fs.write_all(file, b"x")
+            std.sys.Fs.close_quiet(move file)
+            written?
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "a recording that nobody can write on is left for a new file, and is not read again and again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("beyond-use")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
+        let path = finish_all(first)?.recordings[0].clone()
+        // What the recorder wrote of its sessions fails its check, so nobody can say what goes on.
+        flip(path, records_at(path)?)?
+        write_second(second)?
+        let journal = second.campaign(CAMPAIGN)
+        let before: Vec<Vec<u8>> = [std.sys.Fs.read(sys.files.join(journal, held.text()))? for held in record.journal.segments(journal)?]
+        let counter = sys.files.join(folder.path(), "opens")
+        std.sys.Fs.write(counter, [])?
+        let opens = provide { CountOpens(counter) } { with_recorder(folder.path(), { naming, lent => {
+            let live = Live.new()
+            let done = try try_twice(mut live, second, naming, lent, counter)
+            live.close()
+            done
+        } })? }
+        assert opens.1 < opens.0
+        // The recorder reads this and begins anew.
+        let told = read_json_if_whole(sys.files.join(second.session, record.witness.NOT_CONTINUED_FILE_NAME)) ?? .Null
+        assert game.json.text_at(told, "campaign") == .Some(CAMPAIGN.clone()) && game.json.bool_at(told, "new_file") == .Some(true)
+        let ended = finish_all(second)?
+        assert ended.errors == [] && ended.recordings == [] && ended.concerns.len() == 1 && ended.concerns[0].contains("can\u{2019}t be continued") && ended.concerns[0].contains(journal)
+        assert written_campaigns(second.session)?.is_empty() && kept_in(journal)?.len() == before.len()
+        for at in 0..before.len() { assert std.sys.Fs.read(sys.files.join(journal, "columnar.0.$at.h4j.kept"))? == before[at] }
+        remove_names(first)?
+    }
+}
+
+/// Where the newest link of the recorder's records lies.
+priv fn records_at(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    for held in container.root.named { if held.name == record.write.RECORDS_NAME { return held.extent.offset + 2 } }
+    fail record.file.damaged("the test recording", "has no records")
+}
+
+/// How often recordings were opened by the first try and by the second, which comes as if ten seconds had gone by.
+priv fn try_twice(mut live: Live, places: Places, naming: Naming, lent: publish.live.Lent, counter: str) -> (u64, u64) needs { publish.Outside } fails { publish.Failed } {
+    let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+    let first = length_of(counter)
+    assert live.campaigns[0].error.is_some() && live.campaigns[0].fault == .Recording
+    live.campaigns[0].error = .None
+    let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+    assert live.campaigns[0].error.is_some()
+    (first, length_of(counter) - first)
+}
+priv fn length_of(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(found) { found.len } else { 0 } }
+
+test "a capture whose number comes back is not taken for the one that is saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        for is_same in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("number")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let journal = places.campaign(CAMPAIGN)
+            let first = short_spool(CAMPAIGN)?
+            publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [first.clone()], true)?
+            assert read_live(places)? && record.journal.segments(journal)?.is_empty()
+            let other = publish.made.segment_for(CAMPAIGN, 1, [publish.made.Stretch { branch: 5, first: publish.made.FIRST + 30, count: 6, load: 99, players: 1 }])?
+            publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [if is_same { first } else { other }], true)?
+            let ended = finish_all(places)?
+            assert ended.errors == [] && record.journal.segments(journal)?.is_empty()
+            assert kept_in(journal)?.len() == if is_same { 0u64 } else { 2 }
+            assert ended.concerns.len() == if is_same { 0u64 } else { 1 }
+            assert hours_after_second(folder.path())? == 9
+            remove_names(places)?
+        }
+    }
+}
+
+/// Takes over what the journal has, with a commit after every hour, and stops as a program does that is ended.
+priv fn read_hourly(places: Places) needs { publish.Outside } fails { publish.Failed } {
+    let grew = with_recorder(places.session, { naming, lent => {
+        let live = Live.new()
+        live.rhythm = publish.live.Rhythm { cadence: record.write.hours.Cadence { hours: 1, bytes: 1 }, compacts: 0, defers: false }
+        let done = try live.advance(places, { _ => true }, naming, lent, { => false })
+        live.close()
+        done
+    } })?
+    assert grew
+}
+
+test "damage in hours that the recording has already is nothing to anybody" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("taken")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = session_at(folder.path(), "1")
+        let journal = places.campaign(CAMPAIGN)
+        publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], false)?
+        read_hourly(places)?
+        let last = sys.files.join(journal, "columnar.0.2.h4j")
+        std.sys.Fs.write(last, harmed(std.sys.Fs.read(last)?, 1, .Flip))?
+        let ended = finish_all(places)?
+        assert ended.errors == [] && ended.concerns == [] && kept_in(journal)?.is_empty()
+        assert hours_after_second(folder.path())? == 9
+        remove_names(places)?
+    }
+}
+
+test "a run whose session is gone is ended by the next session, and one that somebody will still finish is waited for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("gone")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], false)?
+        read_hourly(first)?
+        write_second(second)?
+        let waits = finish_all(second)?
+        assert waits.errors.len() == 1 && waits.errors[0].contains("under way") && waits.concerns.is_empty() && !record.journal.segments(second.campaign(CAMPAIGN))?.is_empty()
+        std.sys.Fs.remove_tree(first.session)?
+        let ended = finish_all(second)?
+        assert ended.errors == [] && ended.recordings.len() == 1 && publish.made.count_right_hours(ended.recordings[0])? == 9
+        remove_names(first)?
+    }
+}

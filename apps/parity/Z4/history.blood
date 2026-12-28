@@ -1,0 +1,47 @@
+namespace parity_z4
+
+/// Rows of one table through some hours of a recording: at each hour what has come, gone or changed since the hour before. `key` is the beginning of the row's key as `compared` tells it, `0x` for all.
+priv fn history(path: str, name: str, key: str, first: i32, through: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let .Some(number) = record.file.TABLE_NAMES.find_index({ one => one == name }) else { fail Problem { why: "no table is called $name" } }
+    let table: record.tables.Table = std.arena.Ordinal.of(number)
+    let names: Vec<str> = [column.name.clone() for column in table.columns()]
+    let before: Option<record.hour.TableRows> = .None
+    for hour in first..=through {
+        let now = match read_hour(path, hour, [table])?[0] {
+            .Ok(rows) => rows.clone()
+            .Err(refused) => {
+                std.sys.Stdio.write_out("${refused.told_at(hour)}\n")?
+                before = .None
+                continue
+            }
+        }
+        for place in now.rows {
+            let at = place.to_u64()
+            let told = told_key(now.keys[at])
+            if !told.starts_with(key) { continue }
+            let line = ""
+            let old: Option<u64> = if before is .Some(rows) { rows.row_of(now.keys[at]) } else { .None }
+            for i in 0..names.len() {
+                match old {
+                    .Some(was) => if before is .Some(rows) && !now.columns[i].same_cell(at, rows.columns[i], was) { line.push(" ${names[i]} ${told_cell(rows.columns[i], was, now.columns[i], at)} -> ${told_cell(now.columns[i], at, rows.columns[i], was)}") }
+                    .None => line.push(" ${names[i]} ${whole_cell(now.columns[i], at)}")
+                }
+            }
+            if line != "" { std.sys.Stdio.write_out("$hour $told${if old.is_none() { " NEW" } else { "" }}$line\n")? }
+        }
+        if before is .Some(rows) {
+            for place in rows.rows {
+                let gone = rows.keys[place.to_u64()]
+                if now.row_of(gone).is_none() && told_key(gone).starts_with(key) { std.sys.Stdio.write_out("$hour ${told_key(gone)} GONE\n")? }
+            }
+        }
+        before = .Some(move now)
+    }
+}
+
+priv fn whole_cell(plane: record.file.Plane, row: u64) -> str {
+    if plane.kind != .Bytes || plane.state(row) != .Value { return told_cell(plane, row, plane, row) }
+    let bytes = plane.bytes(row)
+    let shown: u64 = std.num.min(bytes.len(), 48u64)
+    "${bytes.len()} bytes ${hex_bytes(bytes[..shown])}"
+}

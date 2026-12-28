@@ -32,25 +32,6 @@ For recurring draws, retain bindings against persistent buffers and update the c
 
 The retained sea-bed target can be reused only when the compiled program's read constant bytes, sampled texture contents, block cover and destination match the last submitted pass. A texture with no described writer leaves the key unformed and causes a draw on every frame with a named reason. Commit the key after submission so a lost frame cannot certify the target. A skipped draw still counts as using its bindings, preventing an idle period from evicting the resources needed by the first changed frame.
 
-### Leave land unlit where opaque water hides it
-
-The game lights every pixel of sea floor and then covers it with water whose alpha is exactly 1. The viewer splits each block of land into 64 tiles. A tile that such water hides is drawn with the same vertices and depth, but by a pixel program that only writes black and no glow. Nothing else changes, so whatever reads the depth afterwards finds what it always found.
-
-A tile counts as hidden when every height texel around it is below the depth at which the checked water program stops being transparent. "Around it" covers the nine heights the water averages, one step of the block's own detail, and eight map pixels for a slanted view. The ground picture must hold no city light there, because the glow reads that. Nothing of this starts before the first picture with water has been submitted, so a map load never waits for it. The tiles are then worked out once per map, at low priority, from the heights and from the ground picture, which is read again and dropped. If that reading finds no picture, or comes from other mods than the picture on the graphics card, the land stays lit. The scan and the building of the small program belong to the map: closing it stops them between two steps, and its graphics device waits for them. Until both are ready, land is lit as before.
-
-Land is also lit as before when:
-
-- the land or water program is not the checked one, or the low-detail shaders are chosen, because at night their land writes glow without asking for city light;
-- the water did not draw over every copy of the map in the last frame, its program was replaced since, or something it needs has already been refused in this frame. If the water is refused only afterwards, that one frame shows black sea floor, and the next one is drawn at once and never skipped as a repeat;
-- the map draws for an export, also while the export still waits for its picture, or for a dump, so that neither ever depends on whether the tiles were ready;
-- the installed mods give the water other heights than the land;
-- a pixel reaches further than eight map pixels under the water, because the view is slanted or the picture is very small, or the camera is so low that the water in front of it is cut away;
-- trees or railways are drawn. A tree is drawn before the water, keeps the water off its pixels and has see-through edges, so the ground behind it shows even over sea. In the unmodded game trees are gone above a camera height of 350.
-
-Borders and rivers are drawn before the water too, but they leave no depth behind, so the water covers them.
-
-A second pixel program, not a branch in the first, keeps the land that can be seen exact. A branch can make the driver round code beside it differently.
-
 ### Skip country colours where their amount is zero
 
 The game's shaders work out both country-colour layers (nine texture reads each) for every pixel of land and water, then multiply them by an amount that is zero over much of the map. When the land and water programs are loaded, the viewer edits these functions to test the amount first. Both amounts are read before any branch, and every read inside one names its detail level, so no read needs derivatives where Vulkan leaves them undefined. The colour maps have one detail level, so naming it changes nothing.
@@ -66,12 +47,6 @@ These were measured on the same GPU and rejected, so they need no second try wit
 - **Skipping the day and night geometry while the night is off.** 1.2 to 1.5 ms slower.
 - **A depth sheet over covered sea bed.** From far out the sea bed lies only about seven depth steps under the water, less than the sheet's safety margin, so it hid nothing there.
 
-[Edits and the programs they were checked with](../../crates/viewer-gpu/src/zero_work.rs) · [Edited effects and their fallback](../../crates/shader-pipeline/src/library.rs)
-
-[Hidden tiles](../../crates/viewer-terrain/src/sea_cover.rs)
-
-[Terrain cover](../../crates/viewer-terrain/src/terrain.rs) · [Coastal caps](../../crates/viewer-terrain/src/terrain_coast.rs) · [Terrain pipeline](../../crates/viewer-terrain/src/terrain_shader.rs)
-
 ## Share authored tree geometry across the lit and shadow passes
 
 Generate one canopy instance for each nonzero tree bitmap pixel. Walk north to south and west to east so only placed trees consume the rotation stream. Tile assignment happens before the alternate north-first row's half-cell offset. Position uses bottom-up world rows, independent bitmap pitch on both axes, and bilinear terrain samples whose fractional coordinates follow the clamped base. Scale is baked into canopy positions, while the instance record keeps position, rotation and terrain slope. Preserve the native linear partition behavior at an x or z remainder: a pixel past the last whole tile takes the next linear partition, so it joins the next row's first tile, or a tile past the grid on the last row. The game's tile view cache never writes a tile past the grid, so whether it draws those trees depends on memory it never set; the viewer culls them as the tile their partition names, so one edge pixel never refuses the forest.
@@ -84,4 +59,4 @@ The three techniques share the fixed tree vertex declaration. The caster replace
 
 Build the canopy mask at half river-bitmap resolution. Classify indices below the bulk land/sea classes as river, flip input rows for the filter, and use the last 2 × 2 write for each output texel. That write begins on the odd row and column of the input pair. Clamp the last row and column to avoid indexing past the recorded bitmap. Average the four bytes with integer truncation so the authored mask threshold divides canopy pixels as expected.
 
-[Tree field and masks](../../crates/viewer-terrain/src/trees.rs) · [Tree ordering](../../crates/viewer-terrain/src/tree_order.rs) · [Caster](../../crates/viewer-scene-base/src/tree_caster.rs) · [Receiver](../../crates/viewer-terrain/src/tree_receiver.rs) · [Lit pass](../../crates/viewer-terrain/src/tree_shader.rs)
+[Cover](../../pkg/map/ground/cover.blood) · [Tree field](../../pkg/map/ground/tree_field.blood) · [Trees](../../pkg/map/ground/trees.blood)

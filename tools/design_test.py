@@ -2,7 +2,6 @@
 
 import contextlib
 import decimal
-import difflib
 import importlib.util
 import io
 import json
@@ -27,6 +26,10 @@ def run(root, command):
     return code, out.getvalue()
 
 
+def generated(root, name="tokens_design"):
+    return (root / design.design_blood.FOLDER / f"{name}.blood").read_text(encoding="utf-8")
+
+
 def tokens(**options):
     return json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"), **options)
 
@@ -36,14 +39,17 @@ def first(table):
 
 
 PENDING: list[str] = []
+FOLDER = design.design_blood.FOLDER
+WRITTEN = ("reads", "roles", "tokens_design", "themes_design", "families")
 
 
 class Design(unittest.TestCase):
     def copy(self, temp):
         root = Path(temp)
         shutil.copytree(ROOT / "design", root / "design")
-        (root / design.OUTPUT).parent.mkdir(parents=True)
-        shutil.copy(ROOT / design.OUTPUT, root / design.OUTPUT)
+        (root / FOLDER).mkdir(parents=True)
+        for name in WRITTEN:
+            shutil.copy(ROOT / FOLDER / f"{name}.blood", root / FOLDER / f"{name}.blood")
         return root
 
     def edit(self, root, name, change):
@@ -52,30 +58,30 @@ class Design(unittest.TestCase):
         change(data)
         path.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
-    def test_the_committed_module_matches_the_design_source(self):
+    def test_the_committed_files_match_the_design_source(self):
         self.assertEqual(run(ROOT, "check")[0], 0)
 
     def test_one_edited_value_changes_one_generated_line_and_check_fails_until_generated(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            before = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
-            tokens = json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8"))
-            old = next(s for s in tokens["space"] if s["role"] == "space-md")["value"]
+            before = {name: generated(root, name).splitlines() for name in WRITTEN}
+            old = next(s for s in tokens()["space"] if s["role"] == "space-md")["value"]
             new = old + 1
             self.edit(root, "tokens.json", lambda t: next(s for s in t["space"] if s["role"] == "space-md").update(value=new))
             code, out = run(root, "check")
             self.assertEqual(code, 1)
             self.assertIn("run python tools/design.py generate", out)
             self.assertEqual(run(root, "generate")[0], 0)
-            after = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
-            changed = [l for l in difflib.unified_diff(before, after, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
-            copy = [l for l in changed if l[1:].startswith("pub(crate) const COMPILED_TOKENS: ")]
-            self.assertEqual(len(copy), 2, "the compiled copy of tokens.json follows the edit")
-            self.assertEqual(json.loads(copy[1].split('r##"', 1)[1].rsplit('"##', 1)[0]), json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8")))
-            line = next(l for l in before if l.startswith("pub(crate) const SPACE: Space = "))
-            self.assertEqual([l for l in changed if l not in copy], [f"-{line}", "+" + line.replace(f"md: {float(old)!r},", f"md: {float(new)!r},")])
+            after = {name: generated(root, name).splitlines() for name in WRITTEN}
+            changed = [(name, was, now) for name in WRITTEN for was, now in zip(before[name], after[name], strict=True) if was != now]
+            (copy, _, held), (place, was, now) = changed
+            self.assertEqual((copy, place), ("reads", "tokens_design"), "the copy that the running app compares with follows the edit")
+            text = held.split(" = ", 1)[1].replace("\\$", "$")
+            self.assertEqual(json.loads(json.loads(text)), json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8")))
+            self.assertTrue(was.startswith("pub const SPACE: Space = "))
+            self.assertEqual(now, was.replace(f"md: {float(old)!r}f32,", f"md: {float(new)!r}f32,"))
             self.assertEqual(run(root, "check")[0], 0)
-            output = root / design.OUTPUT
+            output = root / FOLDER / "tokens_design.blood"
             os.utime(output, (100, 100))
             stamp = output.stat().st_mtime_ns
             self.assertEqual(run(root, "generate")[0], 0)
@@ -119,7 +125,7 @@ class Design(unittest.TestCase):
         shutil.copy(ROOT / "design" / name, root / "design" / name)
 
     def test_no_opacity_changes_with_scale_and_a_unit_word_ends_its_key(self):
-        scaled = [l.strip() for l in design.render(ROOT).splitlines() if re.search(r"opacity\w*: .*scale", l)]
+        scaled = [l.strip() for l in generated(ROOT, "families").splitlines() if re.search(r"opacity\w*: .*scale", l)]
         self.assertEqual(scaled, [])
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
@@ -165,9 +171,8 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", lambda t: t["colour"].append(unseen))
             self.edit(root, "family-styles.json", lambda s: (s["legend"].update(ink="unseen"), s["meter"].update(fill="unseen")))
             self.assertEqual(run(root, "generate")[0], 0)
-            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
-            self.assertIn('Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::Unseen), text: true', generated)
-            self.assertIn('Pairing { name: "meter.fill", ink: Ink::Role(ColourRole::Unseen), text: false', generated)
+            self.assertIn('Pairing { name: "legend.ink", ink: .Role(.Unseen), text: true', generated(root))
+            self.assertIn('Pairing { name: "meter.fill", ink: .Role(.Unseen), text: false', generated(root))
 
     def test_a_translucent_canvas_or_floor_target_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -181,7 +186,7 @@ class Design(unittest.TestCase):
                 role(t, "accent").update(dark="=accent", light="=accent/0.8", derive=None)
             self.refused(root, "tokens.json", floored_on_a_translucent_target, "colour.text-on-accent.light", "accent", "translucent")
 
-    def test_a_value_the_rust_side_cannot_hold_is_refused_by_name(self):
+    def test_a_value_its_type_cannot_hold_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.refused(root, "family-styles.json", lambda s: s["legend"].update(ink="invisible-typo"), "legend.ink", "invisible-typo", "ColourRole")
@@ -203,11 +208,10 @@ class Design(unittest.TestCase):
             path.write_text(re.sub(r"\"contrastRange\": \[\s*[0-9.]+,", f"\"contrastRange\": [{lower},", path.read_text(encoding="utf-8")), encoding="utf-8")
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
-            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
-            self.assertIn("alpha: Some(0.00001)", generated)
-            self.assertIn(f"CONTRAST_RANGE: (f64, f64) = ({lower}, ", generated)
+            self.assertIn("alpha: .Some(0.00001f32)", generated(root))
+            self.assertIn(f"CONTRAST_RANGE: (f64, f64) = ({lower}, ", generated(root))
 
-    def test_references_that_cross_between_modes_resolve_in_each_mode_s_own_order(self):
+    def test_references_that_cross_between_modes_are_no_cycle_but_those_of_one_mode_are(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
 
@@ -217,9 +221,6 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", lambda t: t["colour"].extend([first, second]))
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
-            dark, light = [l for l in (root / design.OUTPUT).read_text(encoding="utf-8").split("pub(crate) const RESOLVE_ORDER:")[1].splitlines()[1:3]]
-            self.assertLess(dark.index("CrossB"), dark.index("CrossA"))
-            self.assertLess(light.index("CrossA"), light.index("CrossB"))
             self.refused(root, "tokens.json", lambda t: next(e for e in t["colour"] if e["role"] == "cross-a").update(light="=cross-b", derive=None), "cycle in light", "cross-a", "cross-b")
 
     def test_a_value_of_the_wrong_shape_is_refused_by_the_schema_by_name(self):
@@ -241,7 +242,7 @@ class Design(unittest.TestCase):
                 ("tokens.json", lambda t: t["spring"].update(omegaSettle=-1), ("spring.omegaSettle",)),
                 ("tokens.json", lambda t: follower(t, "rank-follower").update(minMs=500, maxMs=400), ("followers.rank-follower.minMs", "maxMs")),
                 ("tokens.json", lambda t: motion(t, "motion-hover").update(easing="cubic-bezier(1.5, 0, 0, 1)"), ("motion.motion-hover", "0 to 1")),
-                ("tokens.json", lambda t: t["colour"][0].update(role="self"), ("self", "reserved")),
+                ("tokens.json", lambda t: t["colour"][0].update(role="self"), ("self", "a word that Blood keeps")),
             ]
             for name, change, needles in cases:
                 with self.subTest(needles[0]):
@@ -255,9 +256,8 @@ class Design(unittest.TestCase):
             path.write_text(re.sub(r'"saturation": [0-9.]+', '"saturation": 1.00000005960464477539062500001', path.read_text(encoding="utf-8")), encoding="utf-8")
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
-            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
-            self.assertIn("1.00000005960464477539062500001", generated)
-            self.assertIn("weight: 650,", generated)
+            self.assertIn("saturation: 1.00000005960464477539062500001f32", generated(root))
+            self.assertIn("weight: 650,", generated(root))
 
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
@@ -275,8 +275,11 @@ class Design(unittest.TestCase):
                 busyLowOpacity=0.25,
             ))
             self.assertEqual(run(root, "generate")[0], 0)
-            line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 0.25)]), (Ground::Backdrop, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
+            line = next(l for l in generated(root).splitlines() if '"frame.titleInk"' in l)
+            chip = "(.FillControl, 0.25f32)"
+            laid = [f"Laid {{ ground: {ground}, bands: [{bands}] }}" for ground, bands in (
+                (".Glass(.Panel)", ""), (".Glass(.Panel)", f"{chip}, (.AccentSoft, 1.0f32)"), (".Glass(.Chrome)", ""), (".Glass(.Chrome)", chip), (".Backdrop", chip))]
+            self.assertIn(f"on: [{', '.join(laid)}], opacity: 0.37f32 }}", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
@@ -308,11 +311,11 @@ class Design(unittest.TestCase):
             self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("holdMs"))
             self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(holdMs=2))
             self.assertEqual(run(root, "generate")[0], 0)
-            scaled = (root / design.OUTPUT).read_text(encoding="utf-8").split("fn scaled(", 1)[1].split("\n    }\n", 1)[0]
+            scaled = generated(root, "roles").split("pub fn Followers.timed(", 1)[1].split("\n}\n", 1)[0]
             for field in ("rank_follower.min_ms", "rank_follower.max_ms", "rank_follower.hold_ms", "axis_follower.shrink_delay_ms"):
-                self.assertIn(f"ms(self.{field})", scaled)
+                self.assertIn(f"ms(rules.{field})", scaled)
             for field in ("rank_follower.interval_count", "axis_follower.grow_ratio", "axis_follower.shrink_ratio"):
-                self.assertIn(f": self.{field}", scaled)
+                self.assertIn(f": rules.{field}", scaled)
 
     def test_follower_field_named_ms_scales_at_every_chart_motion_choice(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -320,7 +323,7 @@ class Design(unittest.TestCase):
             self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("ms"))
             self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(ms=2))
             self.assertEqual(run(root, "generate")[0], 0)
-            self.assertIn("ms: ms(self.rank_follower.ms)", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.assertIn("ms: ms(rules.rank_follower.ms)", generated(root, "roles"))
             self.refused(root, "tokens.json", lambda t: t["appearance"]["chartMotion"].update(smoothMs=1000), "appearance.chartMotion.snappyMs", "followers.rank-follower.ms from 2 ms to 0 ms")
 
     def test_a_built_in_theme_is_refused_by_name_unless_every_part_is_one_the_app_draws(self):
@@ -345,7 +348,7 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below))
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
-            self.assertIn(f"max: {below}.0", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.assertIn(f"max: {below}.0f32", generated(root))
             self.refused(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below + 1), "appearance.chromeGlass", "too large")
 
     def test_glass_reference_and_max_must_be_distinct_as_f32(self):
@@ -391,23 +394,18 @@ class Design(unittest.TestCase):
             self.assertEqual(run(root, "generate")[0], 0)
 
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
-        tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
-        schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
-        gen = design.Gen(tokens, styles, schema)
-        text = design.render(ROOT)
+        styles, gen, held = source("family-styles.json"), checked(), resolved(ROOT)
         for family in styles:
-            body = text.split(f"impl {design.pascal(family)}Style {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0]
-            exprs = dict(re.findall(r"^\s+([a-z0-9_]+): (.*),$", body.split("fn at(", 1)[1].split("fn read(", 1)[0], re.M))
             for key in styles[family]:
-                kind = gen.kind_of(family, key)
-                expr = exprs.get(design.snake(key), f"d.{design.snake(key)}")
+                kind, shown = gen.kind_of(family, key), held[f"{design.pascal(family)}Style", design.snake(key)]
                 with self.subTest(f"{family}.{key}"):
                     if kind in ("size", "size0", "size:control"):
-                        self.assertTrue(expr.startswith("scale.px("), expr)
+                        self.assertTrue(shown.startswith("scale.px("), shown)
+                        self.assertEqual("control_density" in shown, kind == "size:control")
                     elif kind == "density":
-                        self.assertTrue(expr.endswith(".at(scale)"), expr)
+                        self.assertTrue(shown.endswith(".at(scale)"), shown)
                     else:
-                        self.assertNotIn("scale", expr.replace(f"d.{design.snake(key)}", "d.value"))
+                        self.assertNotIn("scale", shown)
 
     def test_control_density_changes_its_constants_and_refuses_invalid_choices(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -416,16 +414,13 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["controlDensity"]["scale"].update(compact=1.2), "controlDensity.scale")
             self.edit(root, "tokens.json", lambda t: t["controlDensity"].update(choice="comfortable"))
             self.assertEqual(run(root, "generate")[0], 0)
-            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
-            self.assertIn("pub const CONTROL_DENSITY: Density = Density::Comfortable;", generated)
-            self.assertIn("pub const CONTROL_DENSITY_SCALE: f32 = 1.15;", generated)
+            self.assertIn("pub const CONTROL_DENSITY: Density = .Comfortable\n", generated(root))
+            self.assertIn("pub const CONTROL_DENSITY_SCALE: f32 = 1.15f32\n", generated(root))
 
     def test_a_floored_colour_reference_follows_its_referent_and_keeps_its_floor(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            self.assertEqual(run(root, "generate")[0], 0)
-            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
-            self.assertIn("Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } }", generated)
+            self.assertIn(".Floored { role: .Warning, alpha: .None, floor: Floor { ratio: 4.5, on: .Panels } }", generated(root))
             self.refused(
                 root,
                 "tokens.json",
@@ -438,9 +433,9 @@ class Design(unittest.TestCase):
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
         names = [f"{family}.{key}" for family, keys in schema["families"].items() for key in keys]
         fields = [f".{design.snake(family)}." for family in schema["families"]]
-        for source in ("gate.rs", "theme.rs", "palette.rs", "colour.rs"):
-            text = (ROOT / "crates" / "scene-style" / "src" / source).read_text(encoding="utf-8")
-            with self.subTest(source):
+        for name in ("gate", "theme", "palette", "colour"):
+            text = generated(ROOT, name)
+            with self.subTest(name):
                 self.assertNotIn("FamilyStyles", text)
                 self.assertEqual([n for n in names if f'"{n}"' in text], [])
                 self.assertEqual([f for f in fields if f in text], [])
@@ -452,40 +447,48 @@ SCALAR_KINDS = ("size", "size0", "size:control", "ms", "count", "opacity", "opac
 
 
 def real(value):
-    return design.real(design.Decimal(str(value)), "edit")
+    return design.real(design.Decimal(str(value)), "edit") + "f32"
 
 
-def resolved(text):
-    field = re.compile(r"^\s+([a-z0-9_]+): (.*),$", re.M)
-    tables = {name: dict(re.findall(r"([a-z0-9_]+): ([^,]+)", body)) for name, body in re.findall(r"^pub\(crate\) const ([A-Z_]+): (?:\w+) = \w+ \{ (.*) \};$", text, re.M)}
-    rows = lambda name: [l.strip().rstrip(",") for l in text.split(f"pub(crate) const {name}:", 1)[1].split(chr(10) + "];", 1)[0].splitlines()[1:] if l.strip() not in ("[", "],")]
-    types, shadows = rows("TYPE_SPECS"), rows("ELEVATIONS")
-    element = {"TypeScale": lambda i: types[i], "Elevations": lambda i: f"{shadows[i]} | {shadows[len(shadows) // 2 + i]}"}
-    blocks = {}
-    for head in [h for h in re.findall(r"^impl (\w+) \{$", text, re.M) if h != "ColourRoles"]:
-        body = text.split(f"impl {head} {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0].split("fn read(", 1)[0]
-        read = re.search(r"map_or\(&([A-Z_]+),", body)
-        design_values = tables.get(read[1], {}) if read else {}
-        if "const DESIGN: Self = Self {" in body:
-            design_values = dict(field.findall(body.split("const DESIGN: Self = Self {", 1)[1].split("};", 1)[0]))
-            body = body.split("fn at(", 1)[1]
-            blocks |= {(head, k): v for k, v in design_values.items()}
-        fill = lambda v: re.sub(r"\bd\[(\d+)\]", lambda m: element[head](int(m[1])), re.sub(r"\bd\.([a-z0-9_]+)", lambda m: design_values[m[1]], v))
-        blocks |= {(head, k): fill(v) for k, v in field.findall(body)}
-    body = text.split("pub(crate) const MOTIONS: Motions = Motions {", 1)[1].split(chr(10) + "};", 1)[0]
-    return blocks | {("MOTIONS", k): v for k, v in re.findall(r"^\s+([a-z0-9_]+): (.*),$", body, re.M)}
+def source(name):
+    return json.loads((ROOT / "design" / name).read_text(encoding="utf-8"), parse_float=design.Decimal)
+
+
+def checked():
+    return design.Design(source("tokens.json"), source("family-styles.json"), source("schema.json")).check()
+
+
+def resolved(root):
+    """What the generated files say of each family's keys, of the spaces, strokes, type styles, shadows and motions, by what they
+    belong to and their name, so that the order in which the source lists them does not count."""
+    families, design_, roles = (generated(root, name) for name in ("families", "tokens_design", "roles"))
+    line = re.compile(r"^\s+([a-z0-9_]+): (.*),$", re.M)
+    held = {}
+    for struct, body in re.findall(r"^pub const (\w+)\.DESIGN: \w+ = \w+ \{\n(.*?)^\}$", families, re.M | re.S):
+        if struct != "FamilyStyles":
+            held |= {(struct, name): value for name, value in line.findall(body)}
+    for struct, body in re.findall(r"^priv fn \w+_at\(design: (\w+), .*?\{\n(.*?)^\}$", families, re.M | re.S):
+        for name, value in line.findall(body):
+            held[struct, name] = value.replace(f"design.{name}", held[struct, name])
+    cases = {name: listed.split(", ") for name, listed in re.findall(r"^pub enum (\w+) \{ (.*) \}$", roles, re.M)}
+    rows = lambda const: [text.strip().rstrip(",") for text in design_.split(f"pub const {const}: ", 1)[1].split("\n]", 1)[0].splitlines()[1:] if text.strip() not in ("[", "],")]
+    tables = {struct: re.findall(r"([a-z0-9_]+): ([^,]+)", body) for struct, body in re.findall(r"^pub const [A-Z]+: (\w+) = \w+ \{ (.*) \}$", design_, re.M)}
+    held |= {("Space", name): value for name, value in tables["Space"]}
+    device = re.search(r"STROKE_DEVICE: .* = \[(.*)\]", design_)[1].split(", ")
+    held |= {("Strokes", name): f"{value} {'device' if fixed == 'true' else 'px'}" for (name, value), fixed in zip(tables["Strokes"], device, strict=True)}
+    held |= {("TypeScale", name): value for name, value in zip(cases["TypeRole"], rows("TYPE_SPECS"), strict=True)}
+    held |= {("Elevations", at, name): value for at, (name, value) in enumerate(zip(cases["ElevationRole"] * 2, rows("ELEVATIONS"), strict=True))}
+    return held | {("Motions", name): value for name, value in line.findall(design_.split("pub const MOTIONS: ", 1)[1].split("\n}", 1)[0])}
 
 
 class Property(unittest.TestCase):
-    """Seeded valid edits, one at a time; each is generated and compared with the committed module."""
+    """Seeded valid edits, one at a time; each is generated and compared with the committed files."""
 
     def setUp(self):
         self.rng = random.Random(SEED)
         self.tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.styles = json.loads((ROOT / "design" / "family-styles.json").read_text(encoding="utf-8"))
-        self.schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
-        self.gen = design.Gen(json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"), parse_float=design.Decimal), self.styles, self.schema)
-        self.base = design.render(ROOT)
+        self.gen = checked()
 
     def permutations(self):
         for n, table in enumerate(("colour", "colour", "colour", "type", "space", "radius", "stroke", "blur", "motion")):
@@ -530,28 +533,27 @@ class Property(unittest.TestCase):
             fields = self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind)
             (family, key), value = self.fresh(fields, lambda f: self.styles[f[0]][f[1]], draw)
             written = str(value) if kind in ("ms", "count") else real(value)
-            expect = f"scale.px({written} * control_density())" if kind == "size:control" else f"scale.px({written})" if kind in ("size", "size0") else written
+            expect = f"scale.px({written} * control_density)" if kind == "size:control" else f"scale.px({written})" if kind in ("size", "size0") else written
             yield f"range-{kind.replace(':', '-')}-{family}.{key}", (f"{design.pascal(family)}Style", expect), lambda t, s, family=family, key=key, value=value: s[family].update({key: value})
         space, value = self.fresh(list(range(len(self.tokens["space"]))), lambda i: self.tokens["space"][i]["value"], lambda: round(self.rng.uniform(0.5, 48), 2))
-        yield f"size-{self.tokens['space'][space]['role']}", ("Space", f"scale.px({real(value)})"), lambda t, s: t["space"][space].update(value=value)
+        yield f"size-{self.tokens['space'][space]['role']}", ("Space", real(value)), lambda t, s: t["space"][space].update(value=value)
         stroke = self.rng.randrange(len(self.tokens["stroke"]))
         entry = self.tokens["stroke"][stroke]
         device, width = not entry["device"], round(self.rng.uniform(0.5, 4), 2)
-        rule = "scale.device" if device else "scale.px"
-        yield f"stroke-{entry['role']}", ("Strokes", f"{rule}({real(width)})"), lambda t, s: t["stroke"][stroke].update(device=device, value=width)
+        yield f"stroke-{entry['role']}", ("Strokes", f"{real(width)} {'device' if device else 'px'}"), lambda t, s: t["stroke"][stroke].update(device=device, value=width)
         motion, ms = self.fresh(list(range(len(self.tokens["motion"]))), lambda i: self.tokens["motion"][i]["ms"], lambda: self.rng.randrange(1, 2001))
-        yield f"motion-{self.tokens['motion'][motion]['role']}", ("MOTIONS", f"Motion {{ duration_ms: {ms}, "), lambda t, s: t["motion"][motion].update(ms=ms)
+        yield f"motion-{self.tokens['motion'][motion]['role']}", ("Motions", f"Motion {{ duration_ms: {ms}, "), lambda t, s: t["motion"][motion].update(ms=ms)
 
     def test_seeded_valid_edits_keep_what_the_design_resolves_to(self):
         cases = [("base", None, lambda t, s: None), *self.permutations(), *self.ranges()]
-        before = resolved(self.base)
+        before = resolved(ROOT)
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             for i, (label, follows, change) in enumerate(cases):
                 with self.subTest(label):
                     root = temp / f"{i:03}"
                     shutil.copytree(ROOT / "design", root / "design")
-                    (root / design.OUTPUT).parent.mkdir(parents=True)
+                    (root / FOLDER).mkdir(parents=True)
                     tokens = json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8"))
                     styles = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))
                     change(tokens, styles)
@@ -560,7 +562,7 @@ class Property(unittest.TestCase):
                     code, text = run(root, "generate")
                     self.assertEqual(code, 0, f"{label}: {text}")
                     self.assertEqual(run(root, "check")[0], 0, label)
-                    after = resolved((root / design.OUTPUT).read_text(encoding="utf-8"))
+                    after = resolved(root)
                     moved = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
                     if follows is None:
                         self.assertEqual(moved, set(), label)

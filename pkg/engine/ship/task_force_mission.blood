@@ -1,0 +1,18 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct TaskForceMission {}
+
+pub const TaskForceMission.CHARACTER_UNIT_LEADER: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset: 0xa8 }
+pub const TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset: 0xc8 }
+pub const TaskForceMission.COMMANDER_CHARACTER: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset: 0x8 }
+pub const TaskForceMission.FUEL: engine.memory.Field<TaskForceMission, i64> = engine.memory.Field { offset: 0x4f8 }
+pub const TaskForceMission.HEADQUARTERS_COMMANDER: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset: 0x40 }
+pub const TaskForceMission.LEADER_MODIFIERS: engine.memory.Field<TaskForceMission, engine.memory.Place> = engine.memory.Field { offset: 0x418 }
+pub const TaskForceMission.LOCAL_MODIFIERS: engine.memory.Field<TaskForceMission, engine.memory.Place> = engine.memory.Field { offset: 0x668 }
+pub const TaskForceMission.REPLENISHMENT: engine.memory.Field<TaskForceMission, i32> = engine.memory.Field { offset: 0x478 }
+pub const TaskForceMission.SOURCE_MODIFIERS: engine.memory.Field<TaskForceMission, engine.memory.Place> = engine.memory.Field { offset: 0xe0 }
+pub const TaskForceMission.STAT_RANGE: engine.memory.Field<TaskForceMission, engine.memory.Place> = engine.memory.Field { offset: 0x1b0 }
+pub const TaskForceMission.UNDERWAY: engine.memory.Field<TaskForceMission, u8> = engine.memory.Field { offset: 0x468 }
+pub const TaskForceMission.UNIT_LEADER_KIND: engine.memory.Field<TaskForceMission, i32> = engine.memory.Field { offset: 0xe7c }
+pub const TaskForceMission.UNIT_LEADER_SOURCES: [u64; 4] = [0xf70, 0xf80, 0xfa0, 0xf90]

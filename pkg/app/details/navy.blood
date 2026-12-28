@@ -1,0 +1,164 @@
+/// The window of a country's navy: its fleets and task forces with their orders, what they are made of, and the ports that repair.
+namespace app.details
+
+priv const NAVY: str = "Navy"
+/// Why the window has nothing to say.
+const NO_NAVY: str = "the country holds no fleet, task force, repair port or repair budget at this hour"
+const NO_COUNTRY: str = "the window's subject names no country"
+priv const TASK_FORCE: str = "Task Force"
+priv const SHIPS: str = "Ships"
+priv const FLEETS: str = "Fleets"
+priv const TASK_FORCES: str = "Task Forces"
+priv const PORTS: str = "Repair Ports"
+
+/// A class of ships as the widgets about navies call and colour it. `key`: `class:destroyer`.
+@derive(Eq)
+struct NavyLook { key: str, name: str, paint: widget.core.Paint }
+/// The parts of `naval.navy-classes`, whose names all windows share.
+fn navy_looks(answer: facts.kit.Answer, names: facts.kit.PartNames) -> Vec<NavyLook> {
+    let out: Vec<NavyLook> = []
+    for at in 0..answer.parts.len() {
+        let mark = "part:"
+        if !answer.parts[at].key.starts_with(mark) || answer.parts[at].key.len() == mark.len() { continue }
+        let slot = out.len().to_u8()
+        let paint: widget.core.Paint = if names.paints[at] is .Some(own) { match own { .Recorded(rgb) => widget.core.Paint.rgb(rgb.red, rgb.green, rgb.blue), .Series(number) => .Series(number) } } else { .Series(slot) }
+        out.push(NavyLook { key: "${answer.parts[at].key[mark.len()..]}", name: text_known(.Some(names.labels[at].clone())), paint })
+    }
+    out
+}
+
+/// The slot that a subject names: `GER#1/fleet`, `7`, or a tag alone, which `slots` looks up.
+fn navy_slot(subject: str, slots: str -> Vec<u32>) -> Option<u32> {
+    let end = std.bytes.find_byte(subject, 0, subject.len(), '/')
+    let first = "${subject[..end]}"
+    let mark = std.bytes.find_byte(first, 0, first.len(), '#')
+    if mark < first.len() {
+        let last = mark + 1
+        while last < first.len() && std.text.is_ascii_digit(first.byte(last)) { last += 1 }
+        let named: Option<u32> = try std.num.parse_u32(first[mark + 1..last])
+        if named is .Some(_) { return named }
+    }
+    let number: Option<u32> = try std.num.parse_u32(first)
+    if number is .Some(_) { return number }
+    let held = slots(first)
+    if held.is_empty() { .None } else { .Some(held[0]) }
+}
+
+/// How many ships of each class, by the place of the class in the list of looks.
+priv struct Fleet { of: Option<u64>, ships: u64, classes: Vec<u64>, rows: Vec<widget.core.TipRow> }
+priv fn count_in(mut classes: Vec<u64>, at: u64, ships: u64) {
+    while classes.len() <= at { classes.push(0) }
+    classes[at] = classes[at].saturating_add(ships)
+}
+priv fn mix_of(looks: [NavyLook], classes: [u64]) -> Vec<widget.core.TipShare> {
+    let out: Vec<widget.core.TipShare> = []
+    for at in 0..std.num.min(looks.len(), classes.len()) { if classes[at] > 0 { out.push(widget.core.TipShare { name: looks[at].name.clone(), figure: value.format.grouped(classes[at]), paint: looks[at].paint, amount: classes[at] }) } }
+    out
+}
+priv fn amount_of(figure: value.Value<value.number.Fixed>) -> u64 {
+    let whole = whole_of(figure) ?? 0
+    if whole > 0 { whole.to_u64() } else { 0 }
+}
+/// What is known of a text. That something was not recorded goes into the report, but not that there is none.
+priv fn words_of(text: value.Value<value.Text>) -> str needs { value.missing.Met } {
+    if text is .Absent { gap, reason } { if !(gap is .NotApplicable) { value.missing.Met.met(NAVY, reason.text(), .None, .None) } }
+    text_known(.Some(text.clone()))
+}
+priv fn order_of(text: Option<value.Value<value.Text>>) -> str needs { value.missing.Met } { if text is .Some(own) { words_of(own) } else { "" } }
+priv fn figure_of(figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Option<str> needs { value.missing.Met } { if figure_said(figure, format, NAVY) is .Figure(words) { .Some(words) } else { .None } }
+/// `120 / 300 IC`, or without the second where that is not known.
+priv fn of_two(done: value.Value<value.number.Fixed>, all: value.Value<value.number.Fixed>, unit: str) -> widget.core.TipValue needs { value.missing.Met } {
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 0 })
+    let (a, b) = (figure_of(done, format), figure_of(all, format))
+    let .Some(first) = a else { return .NotRecorded }
+    if b is .Some(second) { .Figure("$first / $second $unit") } else { .Figure("$first $unit") }
+}
+priv fn orders_of(force: facts.naval.NavyForce) -> Vec<str> needs { value.missing.Met } {
+    let out: Vec<str> = []
+    let port = order_of(force.repairs_at)
+    if !port.is_empty() { out.push("Repairing At $port") }
+    let other = order_of(force.rejoins)
+    if !other.is_empty() { out.push("Then Rejoins $other") }
+    let design = order_of(force.design)
+    if !design.is_empty() { out.push("Refits To $design") }
+    let after = order_of(force.after_repair)
+    if !after.is_empty() { out.push("Refits To $after After Repair") }
+    if force.splits_for_repair { out.push("Splits For Repair") }
+    if force.reinforces { out.push("Reinforces Automatically") }
+    out
+}
+/// The most ships first; those with as many as in the recording.
+priv fn by_ships(forces: [facts.naval.NavyForce]) -> Vec<u64> {
+    let order: Vec<u64> = [at for at in 0..forces.len()]
+    order.sort_by { a, b => amount_of(forces[b].ships).cmp(amount_of(forces[a].ships)) }
+    order
+}
+priv fn plural(count: u64, one: str, many: str) -> str { if count == 1 { one.clone() } else { many.clone() } }
+
+/// `who`: what the country is called at the hour, and its flag. `looks` gets the classes that no widget lists.
+fn navy_told(orders: facts.naval.NavyOrders, who: (str, Option<value.Art>), move looks: Vec<NavyLook>, hour: i32) -> Told needs { value.missing.Met } {
+    if orders.fleets_missing is .Some(missing) { skip(FLEETS, missing.why, .Some(hour)) }
+    if orders.forces_missing is .Some(missing) { skip(TASK_FORCES, missing.why, .Some(hour)) }
+    if orders.ports_missing is .Some(missing) { skip(PORTS, missing.why, .Some(hour)) }
+    let (total, all): (u64, Vec<u64>) = (0, [])
+    let fleets: Vec<Fleet> = [Fleet { of: .Some(at), ships: 0, classes: [], rows: [] } for at in 0..orders.fleets.len()]
+    for place in by_ships(orders.forces) {
+        let force: view facts.naval.NavyForce = orders.forces[place]
+        // A task force of a fleet that isn't listed stands with those that have none.
+        let owner: Option<u64> = if force.fleet is .Some(id) { orders.fleets.find_index({ own => own.id == id }) } else { .None }
+        let at = fleets.find_index({ own => own.of == owner }) ?? fleets.len()
+        if at == fleets.len() { fleets.push(Fleet { of: owner, ships: 0, classes: [], rows: [] }) }
+        let own: Vec<u64> = []
+        for class in force.classes {
+            let key = "class:${class.token}"
+            let slot = looks.find_index({ look => look.key == key }) ?? looks.len()
+            if slot == looks.len() { looks.push(NavyLook { key, name: text_known(.Some(class.name.clone())), paint: .Series(std.num.min(slot, 255).to_u8()) }) }
+            let ships = amount_of(class.ships)
+            count_in(mut own, slot, ships)
+            count_in(mut fleets[at].classes, slot, ships)
+            count_in(mut all, slot, ships)
+        }
+        let ships = amount_of(force.ships)
+        fleets[at].ships = fleets[at].ships.saturating_add(ships)
+        total = total.saturating_add(ships)
+        let cells: Vec<str> = [words_of(force.mission), words_of(force.engagement), words_of(force.policy)]
+        fleets[at].rows.push(widget.core.TipRow { label: text_known(.Some(force.name.clone())), tip: figure_said(force.ships, .Integer, NAVY), indent: true, cells, mix: mix_of(looks, own) })
+        let said = orders_of(force)
+        if !said.is_empty() { fleets[at].rows.push(indented(line(std.text.join(said, " · "), ""))) }
+        for refit in force.refits { fleets[at].rows.push(widget.core.TipRow { label: "${text_known(.Some(refit.ship.clone()))} → ${words_of(refit.design)}", tip: of_two(refit.done, refit.cost, "IC"), indent: true }) }
+    }
+
+    let (used, limit) = (figure_of(orders.used, .Integer), figure_of(orders.limit, .Integer))
+    let dockyards = if used is .Some(now) && limit is .Some(most) { "$now / $most Repair Dockyards" } else { "" }
+    let rows: Vec<widget.core.TipRow> = [widget.core.TipRow { strong: true, mix: mix_of(looks, all), ..line("${value.format.grouped(total)} ${plural(total, "Ship", SHIPS)}", dockyards) }]
+    fleets.retain { fleet => !fleet.rows.is_empty() }
+    fleets.sort_by { a, b => if a.of.is_none() != b.of.is_none() { a.of.is_none().cmp(b.of.is_none()) } else { b.ships.cmp(a.ships) } }
+    if !fleets.is_empty() { rows.push(widget.core.TipRow { divider: true, cells: ["Mission", "Engagement", "Repair Priority"], ..line(TASK_FORCE, SHIPS) }) }
+    for fleet in fleets {
+        let count: u64 = 0
+        for row in fleet.rows { if !row.cells.is_empty() { count += 1 } }
+        // What a single task force is made of stands in its own line.
+        let is_several = count > 1
+        let head = widget.core.TipRow { label: "Unassigned", tip: if is_several { .Figure(value.format.grouped(fleet.ships)) } else { .Text("") }, strong: true, cells: ["", "", ""], mix: if is_several { mix_of(looks, fleet.classes) } else { [] } }
+        if fleet.of is .Some(at) {
+            head.label = text_known(.Some(orders.fleets[at].name.clone()))
+            let home = words_of(orders.fleets[at].home)
+            if !home.is_empty() { head.aside = .Some((widget.core.Of.sub(), home)) }
+        }
+        rows.push(head)
+        for row in fleet.rows { rows.push(row.clone()) }
+    }
+
+    let repairs: Vec<widget.core.TipRow> = []
+    for port in orders.ports {
+        let assigned = amount_of(port.dockyards)
+        if port.queue.is_empty() && assigned == 0 { continue }
+        repairs.push(widget.core.TipRow { label: text_known(.Some(port.name.clone())), tip: figure_said(port.dockyards, .Integer, NAVY).with_unit(plural(assigned, "Dockyard", "Dockyards")) })
+        for ship in port.queue { repairs.push(widget.core.TipRow { label: text_known(.Some(ship.ship.clone())), tip: of_two(ship.hull, ship.maximum, "HP"), indent: true }) }
+    }
+    if !repairs.is_empty() {
+        rows.push(heading("Repairs"))
+        rows.append_move(move repairs)
+    }
+    told_facts("${who.0} $NAVY", hour, move rows, who.1)
+}

@@ -1,0 +1,86 @@
+/// Findings that the recorder wrote while the campaign was played: a log for each, with a row for every part and a marked last one (`record.write.put_parts`).
+namespace facts.all
+
+priv fn span(first: i32, last: i32, key: u64) -> facts.kit.FoundSpan { facts.kit.FoundSpan { first, last, key, lane: 1, id: key.to_i64() * 10, began: true } }
+/// Two spans begin in the first part, one of them ends in the second and the other never.
+priv fn histories() -> Vec<facts.kit.SpanRows> {
+    let still = facts.kit.STILL
+    [
+        facts.kit.SpanRows { spans: [span(100, still, 1), span(110, still, 2)], ..facts.kit.SpanRows.nothing() }
+        facts.kit.SpanRows { spans: [span(130, 140, 3)], ended: [facts.kit.SpanEnd { place: 0, last: 129 }], ..facts.kit.SpanRows.nothing() }
+        facts.kit.SpanRows { spans: [span(150, still, 1)], ..facts.kit.SpanRows.nothing() }
+    ]
+}
+priv fn whole() -> facts.kit.SpanRows { facts.kit.SpanRows { spans: [span(100, 129, 1), span(110, facts.kit.STILL, 2), span(130, 140, 3), span(150, facts.kit.STILL, 1)], ..facts.kit.SpanRows.nothing() } }
+
+/// The last part says nothing but that a span of the first one has ended: no span of its own, no dark hours, no reasons.
+priv fn ended_alone() -> Vec<facts.kit.SpanRows> { [facts.kit.SpanRows { spans: [span(100, facts.kit.STILL, 1)], ..facts.kit.SpanRows.nothing() }, facts.kit.SpanRows { ended: [facts.kit.SpanEnd { place: 0, last: 129 }], ..facts.kit.SpanRows.nothing() }] }
+
+/// A recording of 481 hours with the first `count` parts of ideas and research. `is_ended`: whether the last of them is marked.
+priv fn write_parts(path: str, parts: [facts.kit.SpanRows], is_ended: bool) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.Invalid } {
+    let names: Vec<record.write.FoundName> = [record.write.FoundName { name: "finding.${own.0}", version: own.1 } for own in [Finding.Ideas.called(), Finding.Research.called()]]
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.CLOCK.id), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))? else { return }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    let _ = writer.declare_parts(at, names)?
+    for hour in 100i32..=580 {
+        let row = writer.runs[at].states[place.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+        writer.runs[at].states[place.to_u64()].set(row, 0, .Number(hour.to_i64()))?
+        writer.end_hour(at, hour)?
+        if hour % 24 == 0 { writer.commit()? }
+    }
+    let rows: Vec<record.write.FoundPart> = []
+    for number in 0..parts.len() {
+        let is_last = is_ended && number + 1 == parts.len()
+        let ideas = facts.politics.IdeaFound { spans: parts[number].clone(), holdings: [] }
+        let research = facts.research.ResearchFound { spans: facts.kit.HeldRows.of(parts[number]), technologies: [], texts: [] }
+        rows.push(record.write.FoundPart { finding: 0, number, is_last, bytes: facts.sweep.bytes_of(ideas)? })
+        rows.push(record.write.FoundPart { finding: 1, number, is_last, bytes: facts.sweep.bytes_of(research)? })
+    }
+    writer.put_parts(at, names, rows)?
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+priv fn read_parts(path: str) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let .Some(run) = on.run(0) else { return Found.nothing(0) }
+    held_in(on, run, [.Ideas, .Research])
+}
+
+test "a finding that the recorder wrote in parts is there as if it had been written whole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_parts("three", histories(), true)?
+        let found = read_parts("three")?
+        let (.Some(ideas), .Some(research)) = (found.ideas, found.research) else { std.r#test.fail_msg("a finding in parts counts as missing"); return }
+        assert ideas.spans == whole()
+        assert research.spans.rows() == whole()
+        // It stays in memory packed, as a sweep leaves it.
+        assert research.spans.memory() == facts.kit.HeldRows.of(whole()).memory()
+        write_parts("ended", ended_alone(), true)?
+        let ended = read_parts("ended")?
+        let (.Some(own), .Some(other)) = (ended.ideas, ended.research) else { std.r#test.fail_msg("a part that only ends a span is lost"); return }
+        assert own.spans.spans == [span(100, 129, 1)] && other.spans.rows().spans == [span(100, 129, 1)]
+        // One that a session of a few days told at its end alone.
+        write_parts("one", [whole()], true)?
+        let one = read_parts("one")?
+        let .Some(short) = one.ideas else { std.r#test.fail_msg("a finding in one part counts as missing"); return }
+        assert short.spans == whole()
+    }
+}
+
+test "parts without the last one, or that don't belong together, are no finding" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_parts("broken off", histories(), false)?
+        let found = read_parts("broken off")?
+        assert found.ideas is .None && found.research is .None
+        // The first part is another campaign's: what the second one ends isn't there.
+        write_parts("lost", [facts.kit.SpanRows.nothing(), histories()[1].clone()], true)?
+        let lost = read_parts("lost")?
+        assert lost.ideas is .None && lost.research is .None
+    }
+}

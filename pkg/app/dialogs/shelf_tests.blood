@@ -1,0 +1,243 @@
+/// The list of widgets, its search and the dialog around it.
+namespace app.dialogs
+
+/// Every letter is as wide as half its size.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 1000.0f32 }
+priv fn view_of(kind: str, name: str) -> settings.pages.ViewRef { settings.pages.ViewRef { kind: kind.clone(), view: name.clone() } }
+priv fn entry(kind: str, name: str, title: str, category: str) -> settings.pages.ViewEntry {
+    settings.pages.ViewEntry {
+        view: view_of(kind, name), title: title.clone(), category: category.clone(), least_rows: 4, size: settings.pages.Size { w: settings.pages.Share.new(1, 2), h: 10 }, options: [], times: [.Follow], totals: .None,
+        is_map: kind == "map",
+    }
+}
+/// Two kinds of the army, one with three views, the map and a kind of the navy.
+priv fn some_catalogue() -> settings.pages.Catalogue {
+    let catalogue = settings.pages.Catalogue {
+        views: [entry("size", "race", "Army Size", "Army"), entry("size", "lines", "Army Size", "Army"), entry("size", "table", "Army Size", "Army"), entry("losses", "race", "Losses", "Army"), entry("map", "default", "Campaign Map", "Map"), entry("fleet", "race", "Fleet", "Navy")],
+        ..settings.pages.Catalogue.new()
+    }
+    catalogue.pages = [settings.pages.DefaultPage { id: settings.pages.PageId { text: "overview" }, label: "Overview", placements: [] }]
+    catalogue
+}
+priv fn some_shelf(catalogue: settings.pages.Catalogue) -> Shelf {
+    Shelf.made(
+        catalogue, { name => if name == "Navy" { draw.icons.Icon.Flag } else { draw.icons.Icon.Grid } },
+        { kind => KindFacts { icon: .Sliders, about: .Some("About $kind"), measures: if kind == "losses" { ["Manpower", "Tanks"] } else { [] }, figures: if kind == "fleet" { ["Tonnage"] } else { [] } } },
+        { own => ViewFacts { label: if own.kind == "map" { .None } else { .Some(match own.view { "race" => "Ranking", "lines" => "Over Time", _ => "Table" }) }, icon: .Map, has_rows: own.view == "race" } },
+    )
+}
+priv fn placed(number: u32, view_ref: settings.pages.ViewRef, catalogue: settings.pages.Catalogue) -> Vec<settings.pages.Placement> { if catalogue.placement(view_ref, settings.pages.PlacementId { number }, .None) is .Some(own) { [own] } else { [] } }
+
+test "views of one kind are one card, and in the gallery each is by itself" {
+    let catalogue = some_catalogue()
+    let shelf = some_shelf(catalogue)
+    assert [card.kind.clone() for card in shelf.cards] == ["size", "losses", "map", "fleet"] && [own.name.clone() for own in shelf.categories] == ["Army", "Map", "Navy"]
+    assert shelf.offers(false).len() == 4 && shelf.offers(true).len() == 6
+    assert shelf.label(catalogue, view_of("size", "lines")) == "Over Time" && shelf.label(catalogue, view_of("map", "default")) == "Map" && shelf.label(catalogue, view_of("gone", "x")).is_empty()
+    // A view that is gone has the icon of its kind, a kind that is gone the usual one.
+    assert shelf.icon(catalogue, view_of("size", "lines")) == .Map && shelf.icon(catalogue, view_of("size", "gone")) == .Sliders && shelf.icon(catalogue, view_of("gone", "x")) == .Grid
+}
+test "a search marks every place that has its letters, large or small" {
+    assert hits_in("Army Size, army", letters_of(" ARMY ")) == [Piece { from: 0, to: 4 }, Piece { from: 11, to: 15 }]
+    assert hits_in("aaa", letters_of("aa")) == [Piece { from: 0, to: 2 }] && hits_in("Üben", letters_of("üb")) == [Piece { from: 0, to: 3 }]
+    assert hits_in("Army", letters_of("  ")).is_empty() && !holds("Army", letters_of("")) && !holds("Arm", letters_of("army"))
+}
+test "something is found by its name, by that of a view, and by what it measures" {
+    let catalogue = some_catalogue()
+    let shelf = some_shelf(catalogue)
+    let (size, losses, fleet) = (Offer { card: 0 }, Offer { card: 1 }, Offer { card: 3 })
+    assert shelf.found(catalogue, size, letters_of("over")) == .Some(.Named) && shelf.found(catalogue, losses, letters_of("tank")) == .Some(.Measure(["Tanks"]))
+    assert shelf.found(catalogue, fleet, letters_of("tonn")) == .Some(.Figure(["Tonnage"])) && shelf.found(catalogue, fleet, letters_of("tank")).is_none()
+    let stock = Stock.of(catalogue, [(view_of("size", "race"), "No table")], [])
+    // The view that was found, if the recording has it; without a search the first that it has.
+    assert shelf.preferred(catalogue, size, letters_of("table"), stock) == 2 && shelf.preferred(catalogue, size, letters_of("ranking"), stock) == 1 && shelf.preferred(catalogue, size, letters_of(""), stock) == 1
+    let tanks: Found = .Measure(["Tanks"])
+    assert shelf.line(size, .None, 2) == ("Ranking · Over Time · 1 More", 0) && shelf.line(losses, .Some(tanks), 2) == ("Measure: Tanks", 9)
+}
+test "what is called as the search comes first, and a filter leaves out the rest" {
+    let catalogue = some_catalogue()
+    catalogue.views[3].title = "Size"
+    let shelf = some_shelf(catalogue)
+    let offers = shelf.offers(false)
+    let page = placed(1, view_of("fleet", "race"), catalogue)
+    let stock = Stock.of(catalogue, [], page)
+    let founds = [shelf.found(catalogue, offer, letters_of("size")) for offer in offers]
+    let groups = shelf.listing(catalogue, offers, founds, "size", .All, stock)
+    assert groups.len() == 1 && [offer.card for offer in groups[0].offers] == [1, 0]
+    let all = [shelf.found(catalogue, offer, []) for offer in offers]
+    assert [group.category.clone() for group in shelf.listing(catalogue, offers, all, "", .All, stock)] == ["Army", "Map", "Navy"]
+    let here = shelf.listing(catalogue, offers, all, "", .OnPage, stock)
+    assert here.len() == 1 && here[0].category == "Navy" && shelf.placed(Offer { card: 3 }, stock) == 1
+    assert has_headings("", .OnPage) && !has_headings(" ", .Category("Army")) && has_headings("x", .Category("Army"))
+    assert listing_title(" tank ", .All) == "Results For “tank”" && listing_title("", .Category("Army")) == "Army"
+}
+test "the arrows stop at both ends of the list" {
+    assert stepped_card(3, .None, true) == .Some(0) && stepped_card(3, .Some(0), true) == .Some(1) && stepped_card(3, .Some(2), true).is_none() && stepped_card(3, .Some(0), false).is_none() && stepped_card(0, .None, true).is_none()
+}
+test "a narrow gallery offers what fits" {
+    let faces = column_faces(.Three, 1)
+    assert faces.len() == 3 && faces[0].is_shown && !faces[1].fits && !faces[2].fits
+    let wide = column_faces(.Two, 4)
+    assert wide.len() == 2 && wide[0].is_shown && wide[1].fits && !wide[1].is_shown
+}
+test "the newest widget is the one that was not there before" {
+    let catalogue = some_catalogue()
+    let page = placed(4, view_of("size", "race"), catalogue)
+    for own in placed(7, view_of("fleet", "race"), catalogue) { page.push(own.clone()) }
+    assert newest([settings.pages.PlacementId { number: 4 }], page) == .Some(settings.pages.PlacementId { number: 7 })
+    assert newest([settings.pages.PlacementId { number: 4 }, settings.pages.PlacementId { number: 7 }], page).is_none()
+}
+test "a picture covers a box in its own shape" {
+    let box = draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)
+    assert cover_box([200, 100], box) == draw.marks.Rect.of(-50.0, 0.0, 150.0, 100.0) && cover_box([100, 200], box) == draw.marks.Rect.of(0.0, -50.0, 100.0, 150.0)
+}
+
+// The dialog, turn by turn.
+
+/// The app with a campaign open, on the page of it.
+priv fn started() -> settings.app.App {
+    let (state, _) = settings.app.App.new(settings.app.Start {
+        catalogue: some_catalogue(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    let path = settings.paths.Path.of("C:/r/one.battleplan")
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first: 0, last: 100 }, gaps: [], fork: .None, joins: [], main: true }
+    let recording = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "one" }, origin: "o", revision: "v1", path: path.clone(), name: "one", branches: [branch], notices: [], map_levels: .Unread }
+    let _ = try state.step(.Load(path))
+    let _ = try state.step(.Campaign(settings.campaigns.Role { number: 0 }, .Opened(settings.campaigns.OpenedAs { token: settings.machine.Token { number: 1 }, recording })))
+    let _ = try state.step(.Go(.Analytics))
+    state
+}
+priv struct Stage { state: settings.app.App, shelf: Shelf, s: app.menus.Surfaces, dialogs: Dialogs, router: ui.route.Router, now: f64 = 0.0, drilled: Vec<settings.pages.Placement> = [] }
+priv fn given_of(state: settings.app.App, shelf: Shelf, unavailable: [(settings.pages.ViewRef, str)]) -> Given from { state, shelf, unavailable } { Given { app: state, shelf, unavailable, film: .None, adding: .None, playhead: .None } }
+/// One turn as the app runs it: what is wished for is done before anything is shown.
+priv fn Stage.turn(mut g: Stage, look: app.bars.Look, move event: window.input.Event) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    g.now += 0.1
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    let wishes: Vec<app.bars.Wish> = []
+    let none: Vec<(settings.pages.ViewRef, str)> = []
+    g.s.put_layers(.Over, mut layers)
+    g.dialogs.put_places(given_of(g.state, g.shelf, none), look, mut layers)
+    g.router.turn(layers, [move event], g.now, mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+    let adding = AddingGiven { drilled: g.drilled }
+    g.dialogs.hear(mut g.s, told, Given { adding: .Some(adding), ..given_of(g.state, g.shelf, none) }, look, g.router, g.now, mut wishes)
+    for wish in wishes { if wish is .App(event) { let _ = try g.state.step(event.view().clone()) } }
+    g.s.begin(look, WINDOW, g.now, 1.0)
+    g.dialogs.show(mut g.s, Given { adding: .Some(adding), ..given_of(g.state, g.shelf, none) }, look, g.router, WINDOW, g.now, 1.0)
+    g.s.finish(layers, mut g.router, mut told)
+}
+priv fn Stage.press(mut g: Stage, look: app.bars.Look, control: draw.marks.Key) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let place = g.s.place_of(DialogSurface.AddWidgets.key(), control)
+    let .Some(rect) = place else { assert false; return }
+    let at = window.input.Point { x: rect.centre().x, y: rect.centre().y }
+    for pressed in [true, false] { g.turn(look, .Button { at, button: .Primary, pressed, mods: window.input.Mods {} }) }
+}
+priv layer Unmet: value.missing.Met {
+    fn met(data: str, reason: str, cause: Option<value.missing.Cause>, hour: Option<i32>) {}
+    fn subject() -> str { "" }
+}
+test "a widget is added out of its card, and the newest one is told once when the dialog has closed" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true }
+        let state = started()
+        for event in [settings.pages.PagesEvent.Edit, settings.pages.PagesEvent.Picker] { let _ = try state.step(.Pages(event.clone())) }
+        let g = Stage { state, shelf: some_shelf(some_catalogue()), s: app.menus.Surfaces.new(), dialogs: Dialogs.new(), router: ui.route.Router.new() }
+        g.turn(look, .Focused(true))
+        assert g.s.is_open(DialogSurface.AddWidgets.key()) && g.dialogs.find(mut g.s)
+        // It belongs to its page: the page keeps its draft, but nothing of that lies over the map.
+        let _ = try g.state.step(.Go(.Map))
+        g.turn(look, .Focused(true))
+        assert !g.s.is_open(DialogSurface.AddWidgets.key()) && open_draft(g.state).is_none()
+        let _ = try g.state.step(.Go(.Analytics))
+        g.turn(look, .Focused(true))
+        assert g.s.is_open(DialogSurface.AddWidgets.key()) && open_draft(g.state).is_some()
+        g.press(look, adding_key("add"))
+        assert g.state.pages().placements().len() == 1 && g.state.pages().placements()[0].view == view_of("size", "race")
+        assert g.dialogs.added().is_none()
+        g.press(look, adding_key("close"))
+        assert !g.s.is_open(DialogSurface.AddWidgets.key())
+        assert g.dialogs.added() == .Some(g.state.pages().placements()[0].id) && g.dialogs.added().is_none()
+    }
+}
+
+test "a preview drilled into another view adds that view and leaves the gallery's own tile alone" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let state = started()
+        for event in [settings.pages.PagesEvent.Edit, settings.pages.PagesEvent.Picker] { let _ = try state.step(.Pages(event.clone())) }
+        let drilled = placed(dash.stack.preview(0).number, view_of("size", "lines"), state.pages().catalogue())
+        drilled[0].root = ["y:1939", "n:1939"]
+        let g = Stage { state, shelf: some_shelf(some_catalogue()), s: app.menus.Surfaces.new(), dialogs: Dialogs.new(), router: ui.route.Router.new(), drilled }
+        g.shelf.cards[0].views[2].label = "Army Size"
+        g.turn(look, .Focused(true))
+        g.press(look, adding_key("add"))
+        assert g.state.pages().placements()[0].view == view_of("size", "lines")
+        assert g.state.pages().placements()[0].root == ["y:1939", "n:1939"]
+        g.press(look, adding_key("look").child(1u64))
+        let spoken = ui.spoken.Page.new()
+        spoken.begin("", WINDOW.width(), WINDOW.height(), 1.0)
+        g.s.say(mut spoken, g.router)
+        let .Some(gallery) = spoken.finish(g.router.focused) else { assert false; return }
+        assert gallery.nodes.any({ node => node.role is .Button && node.label == "Add Army Size · Over Time" })
+        assert gallery.nodes.any({ node => node.role is .Button && node.label == "Add Drill-Down Army Size · Ranking" })
+        assert gallery.nodes.any({ node => node.role is .Button && node.label == "Add Army Size" })
+        g.press(look, view_key(1).child("add"))
+        assert g.state.pages().placements()[1].view == view_of("size", "lines")
+        assert g.state.pages().placements()[1].root.is_empty()
+    }
+}
+
+test "Add Widgets keeps the previews through the fade and its layout switch leaves the chosen card alone" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat }
+        let state = started()
+        for event in [settings.pages.PagesEvent.Edit, settings.pages.PagesEvent.Picker] { let _ = try state.step(.Pages(event.clone())) }
+        let g = Stage { state, shelf: some_shelf(some_catalogue()), s: app.menus.Surfaces.new(), dialogs: Dialogs.new(), router: ui.route.Router.new() }
+        for _ in 0..2 { g.turn(look, .Focused(true)) }
+        let none: Vec<(settings.pages.ViewRef, str)> = []
+        let surface = DialogSurface.AddWidgets.key()
+        let before = g.dialogs.adding.selected
+        let wishes: Vec<app.bars.Wish> = []
+        let down = ui.route.Told.Key { to: .Some(adding_key("look").child(0u64)), key: .Down, mods: window.input.Mods {}, repeat: false }
+        g.dialogs.adding.hear(mut g.s, [down], given_of(g.state, g.shelf, none), look, g.now, mut wishes)
+        assert wishes.is_empty() && g.dialogs.adding.selected == before
+        let previews: Vec<WidgetPreview> = []
+        g.dialogs.put_previews(g.s, given_of(g.state, g.shelf, none), mut previews)
+        assert !previews.is_empty() && previews[0].opacity == 1.0
+        let first = previews[0]
+        let _ = try g.state.step(.Pages(.Back))
+        let told: Vec<ui.route.Told> = []
+        // Popups draws the last open frame, aims the fade and then steps it.
+        for now in [1.0f64, 1.01f64, 1.02f64] {
+            g.s.begin(look, WINDOW, now, 0.01)
+            g.dialogs.show(mut g.s, given_of(g.state, g.shelf, none), look, g.router, WINDOW, now, 0.01)
+            g.s.finish([], mut g.router, mut told)
+        }
+        g.dialogs.put_previews(g.s, given_of(g.state, g.shelf, none), mut previews)
+        assert !g.s.is_open(surface) && !previews.is_empty() && previews[0].slot == first.slot
+        assert previews[0].opacity == g.s.opacity_of(surface) && previews[0].opacity > 0.0 && previews[0].opacity < 1.0
+        g.now = 1.02
+        g.turn(look, .Focused(true))
+        g.dialogs.put_previews(g.s, given_of(g.state, g.shelf, none), mut previews)
+        assert previews.is_empty()
+    }
+}

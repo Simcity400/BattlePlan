@@ -33,44 +33,16 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("git stash list --format='%H %gs'"), [])
         self.assertEqual(rules("git stash apply 1a2b3c"), [])
 
-    def test_the_shared_cargo_cache_is_left_alone(self):
-        self.assertEqual(rules("python tools/cargo.py build --target-dir C:/t -p recorder"), ["cargo-target-dir"])
-        self.assertEqual(rules("CARGO_TARGET_DIR=x python tools/cargo.py build"), ["cargo-target-dir"])
-        self.assertEqual(rules("$env:CARGO_TARGET_DIR = 'x'; python tools/cargo.py build"), ["cargo-target-dir"])
-        self.assertEqual(rules("python tools/cargo.py clippy -j 4 -p a"), ["cargo-jobs"])
-        self.assertEqual(rules("python tools/cargo.py build --jobs=2"), ["cargo-jobs"])
-        self.assertEqual(rules("echo $CARGO_TARGET_DIR"), [])
-        self.assertEqual(rules("python tools/cargo.py build --release -p app-shell"), [])
+    def test_a_wait_leaves_no_tail_behind(self):
+        self.assertEqual(rules("until x; do read -t 10 < <(tail -f /dev/null); done"), ["endless-tail"])
+        self.assertEqual(rules("tail -5 log 2>/dev/null"), [])
 
-    def test_bare_build_commands_name_the_entry_point(self):
-        for command in ("build", "clippy", "test -p replay -- spool", "run", "rustc", "+nightly --locked build"):
-            refusal = dict(agent_guard.check("cargo " + command))
-            self.assertIn("python tools/cargo.py", refusal["cargo-entry"])
-        self.assertEqual(rules("cargo test -p replay"), ["cargo-entry", "test-suite"])
-        self.assertEqual(rules("cargo build --jobs=2"), ["cargo-entry", "cargo-jobs"])
-        self.assertEqual(rules("cargo build --target-dir scratch"), ["cargo-entry", "cargo-target-dir"])
-        self.assertEqual(rules("python tools/cargo.py --local run -- cargo"), [])
-        self.assertEqual(rules("python tools/cargo.py --portable test -p replay"), ["test-suite"])
-
-    def test_cargo_check_points_at_clippy(self):
-        self.assertEqual(rules("cargo check -p replay"), ["cargo-check"])
-        self.assertEqual(rules("cargo +nightly check"), ["cargo-check"])
-        self.assertEqual(rules("python tools/cargo.py clippy -p replay --all-targets --no-deps"), [])
-
-    def test_a_test_run_names_its_crate_and_its_test(self):
-        self.assertEqual(rules("python tools/cargo.py test"), ["test-suite"])
-        self.assertEqual(rules("python tools/cargo.py test -p replay"), ["test-suite"])
-        self.assertEqual(rules("python tools/cargo.py test --workspace -- spool"), ["test-suite"])
-        self.assertEqual(rules("python tools/cargo.py nextest run -p replay"), ["test-suite"])
-        self.assertEqual(rules("python tools/cargo.py test -p replay --test format"), ["test-suite"])
-        self.assertEqual(rules("python tools/cargo.py test -p replay -- spool_recovers"), [])
-        self.assertEqual(rules("python tools/cargo.py test -p replay spool_recovers"), [])
-        self.assertEqual(rules("python tools/cargo.py nextest run -p replay spool_recovers"), [])
-        self.assertEqual(rules("python tools/cargo.py test -p replay --features test-support -- spool"), [])
-        self.assertEqual(rules("python tools/boat.py test -p replay"), ["test-suite"])
-        self.assertEqual(rules("python tools/boat.py test -p replay -- spool_recovers"), [])
-        self.assertEqual(rules("python tools/boat.py clippy -p replay --all-targets --no-deps"), [])
-        self.assertEqual(rules("python tools/boat.py build --release -p app-shell"), [])
+    def test_a_test_run_names_what_it_tests(self):
+        for command in ("python tools/blood.py test", "PATCHED=1 python tools/blood.py test --guard", "python tools/blood.py test --slowest 5"):
+            self.assertEqual(rules(command), ["test-suite"], command)
+        for command in ("python tools/blood.py test pkg/record", "python tools/blood.py test -k rows", "python tools/blood.py test --slowest 5 pkg/record pkg/value", "python tools/blood.py check",
+                        "python tools/blood.py ci", "grep test tools/blood.py"):
+            self.assertEqual(rules(command), [], command)
 
     def test_the_recorder_cli_needs_its_own_out(self):
         self.assertEqual(rules("target/release/battleplan-cli.exe dev record --once"), ["recorder-out"])
@@ -93,6 +65,11 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("battleplan-cli.exe dev inspect D:/scratch/cap/a.battleplan"), [])
         self.assertEqual(rules("battleplan-recorder.exe"), [])
 
+        self.assertEqual(rules("battleplan-recorder-cli inspect a.battleplan"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder.exe record --out D:/scratch/cap"), ["recorder-cli-gone"])
+        self.assertEqual(rules("build/release/recorder.exe record --once"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder --once"), ["recorder-cli-gone"])
+
     def test_user_data_is_read_but_never_written(self):
         self.assertEqual(rules(r"Remove-Item -Recurse $env:LOCALAPPDATA\BattlePlan\captures\x"), ["user-data"])
         self.assertEqual(rules(r"rm -rf ~/AppData/Local/BattlePlan/cache"), ["user-data"])
@@ -109,43 +86,75 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("start steam://rungameid/394360"), ["game-lock"])
         self.assertEqual(rules(r"$exe = 'F:\Games\hoi4.exe'; Get-FileHash $exe", powershell=True), [])
 
+        self.assertEqual(rules(r"python tools/blood.py ticket game -- powershell -File tools/smoke.ps1 -Action Launch -ContinueLastSave"), [])
+        self.assertEqual(rules(r"python tools/blood.py ticket heavy,game --why pan -- powershell -File tools/smoke.ps1 -Action Launch"), [])
+        self.assertEqual(rules(r"python tools/blood.py ticket heavy --why game -- powershell -File tools/smoke.ps1 -Action Launch"), ["game-lock"])
+
+    def test_the_game_itself_is_started_only_under_the_lock(self):
+        self.assertEqual(rules(r"& 'D:\copy of the game\hoi4.exe' -debug"), ["game-lock"])
+        self.assertEqual(rules("Start-Process D:/game/hoi4.exe"), ["game-lock"])
+        self.assertEqual(rules("steam -applaunch 394360"), ["game-lock"])
+        self.assertEqual(rules("start steam://rungameid/394360"), ["game-lock"])
+        self.assertEqual(rules("python tools/blood.py ticket game -- D:/game/hoi4.exe -debug"), [])
+        self.assertEqual(rules("nice -n 10 python tools/blood.py ticket game -- steam -applaunch 394360"), [])
+        for command in ("$p = Start-Process D:/game/hoi4.exe -PassThru", "$p = (Start-Process D:/game/hoi4.exe -PassThru).Id",
+                        "if (-not (Get-Process hoi4)) { Start-Process D:/game/hoi4.exe }", "Invoke-Item D:/game/hoi4.exe", "cd D:/game && ./hoi4.exe",
+                        "FOO=1 D:/game/hoi4.exe -debug", "env FOO='a b' D:/game/hoi4.exe", "nohup D:/game/hoi4.exe &", "nice -n 10 timeout 60s D:/game/hoi4.exe",
+                        r"/d/Hearts\ of\ Iron\ IV/hoi4.exe -debug", "powershell -Command D:/game/hoi4.exe", "powershell -NoProfile -Command \"& 'D:/my game/hoi4.exe'\"",
+                        "bash -lc 'cd /d/game && ./hoi4.exe'", 'cmd /c start "" "D:/game/hoi4.exe"', "$exe = 'D:/game/hoi4.exe'; Start-Process $exe",
+                        "$env:EXE = 'D:/game/hoi4.exe'; & $env:EXE -debug", 'exe=/d/game/hoi4.exe; nohup "${exe}" &', "python tools/blood.py ticket heavy -- D:/game/hoi4.exe",
+                        "python tools/blood.py ticket timing --why 'a -- b' -- bash -c D:/game/hoi4.exe", "python tools/dev.py run --label l -- D:/game/hoi4.exe"):
+            self.assertEqual(rules(command), ["game-lock"], command)
+
+    def test_the_file_of_the_game_can_be_read(self):
+        for command in ("ls D:/game/hoi4.exe", "grep 394360 tools/check-game-content.py", "nice -n 10 sha256sum D:/game/hoi4.exe", "HOI4_EXE=D:/game/hoi4.exe bash run.sh",
+                        "bash run.sh D:/game/hoi4.exe", "bash -c 'ls -l D:/game/hoi4.exe'", "powershell -File tools/x.ps1 -GameExe D:/game/hoi4.exe",
+                        "$exe = 'D:/game/hoi4.exe'; (Get-Item $exe).VersionInfo", "$p = Get-Process hoi4; if ($p) { 'it runs' }", "$OBJDUMP -d D:/game/hoi4.exe",
+                        "python tools/blood.py run exe.main -- D:/game/hoi4.exe", "python tools/blood.py ticket heavy -- python tools/sites.py D:/game/hoi4.exe",
+                        "$p = Start-Process python -ArgumentList 'tools/blood.py ticket game -- D:/game/hoi4.exe' -PassThru"):
+            self.assertEqual(rules(command), [], command)
+
+    def test_the_blood_compiler_runs_only_through_its_tool(self):
+        for command in ("blood check", "blood.exe test pkg/game", r"& .\toolchain\blood.exe build cli.main -o cli.exe", "nice -n 10 timeout 60 blood lint pkg/sys",
+                        "BLOOD_JOBS=2 blood --all-errors check", "blood --db store run k7.main", "bdev bootstrap --seed blood.exe",
+                        "python tools/blood.py ticket heavy -- blood check"):
+            self.assertEqual(rules(command), ["blood-entry"], command)
+        for command in ("python tools/blood.py check", "python tools/blood.py build cli --dev", "python tools/blood.py ticket heavy -- python tools/sites.py check", "ls tools/blood",
+                        "git add tools/blood", "grep -rn check tools/blood", "blood --version", "git add blood check", "echo blood.py test"):
+            self.assertEqual(rules(command), [], command)
+
     def test_text_is_not_a_command(self):
-        for text in ("git commit -F - <<'EOF'\nRecorder tests: cargo check is gone\n\ngit stash\npkill hoi4\nEOF",
+        self.assertEqual(rules("$p.CommandLine.Contains('D:/game/hoi4.exe')", powershell=True), [])
+        for text in ("git commit -F - <<'EOF'\nRecorder tests: blood check is gone\n\ngit stash\npkill hoi4\nEOF",
                      "cat >> notes.txt <<EOF\ncargo test; Recorder panel & git stash\nEOF",
-                     "git commit -m 'Recorder panel: say more\n\ncargo check no longer runs'",
+                     "git commit -m 'Recorder panel: say more\n\nblood check no longer runs'",
                      "grep -rn 'smoke.ps1 -Action Launch\\|cargo test' docs",
                      "sed -n 5p tools/cargo.py # cargo test",
                      "which cargo rustc",
                      "command -v cargo rustc python",
                      "python x.py box 'cd /home/user && CARGO_TARGET_DIR=/t cargo test'"):
             self.assertEqual(rules(text), [], text)
-        self.assertEqual(rules("cat <<'EOF' > a.txt\ncargo check\nEOF\ngit stash"), ["git-stash"], "what follows a heredoc is read again")
-        self.assertEqual(rules("$body = @'\ncargo check\n'@\ngit stash", powershell=True), ["git-stash"])
+        self.assertEqual(rules("cat <<'EOF' > a.txt\nblood check\nEOF\ngit stash"), ["git-stash"], "what follows a heredoc is read again")
+        self.assertEqual(rules("$body = @'\nblood check\n'@\ngit stash", powershell=True), ["git-stash"])
 
     def test_what_runs_inside_another_command_is_found(self):
-        for text in ("bash -c 'cargo check'", "bash <<'EOF'\ncargo check\nEOF", "x=$(cargo check 2>&1)", 'echo "$(cargo check)"', "if cargo check; then ls; fi",
-                     "(cd a && cargo check)", "nice -n 15 timeout 600 cargo check", "RUST_LOG=info cargo check", 'powershell -Command "cargo check"',
-                     "python tools/dev.py run --label x -- cargo check", "for c in a b; do cargo check -p $c; done"):
-            self.assertEqual(rules(text), ["cargo-check"], text)
-        self.assertEqual(rules("$o = cargo check 2>&1 | Out-String", powershell=True), ["cargo-check"])
-        self.assertEqual(rules("Get-Content a | ForEach-Object { cargo check -p $_ }", powershell=True), ["cargo-check"])
+        for text in ("bash -c 'blood check'", "bash <<'EOF'\nblood check\nEOF", "x=$(blood check 2>&1)", 'echo "$(blood check)"', "if blood check; then ls; fi",
+                     "(cd a && blood check)", "nice -n 15 timeout 600 blood check", "RUST_LOG=info blood check", 'powershell -Command "blood check"',
+                     "python tools/dev.py run --label x -- blood check", "for c in a b; do blood check -p $c; done"):
+            self.assertEqual(rules(text), ["blood-entry"], text)
+        self.assertEqual(rules("$o = blood check 2>&1 | Out-String", powershell=True), ["blood-entry"])
+        self.assertEqual(rules("Get-Content a | ForEach-Object { blood check -p $_ }", powershell=True), ["blood-entry"])
 
     def test_a_redirection_is_not_an_argument(self):
         for end in (" 2>&1 | tail -5", " > t.log 2>&1", " 2>/dev/null", " &> t.log"):
-            self.assertEqual(rules("python tools/cargo.py test -p replay" + end), ["test-suite"], end)
-            self.assertEqual(rules("python tools/cargo.py test -p replay -- spool_recovers" + end), [], end)
+            self.assertEqual(rules("python tools/blood.py test" + end), ["test-suite"], end)
+            self.assertEqual(rules("python tools/blood.py test -k spool_recovers" + end), [], end)
             self.assertEqual(rules("kill 2051 2049" + end), [], end)
 
-    def test_a_name_that_matches_every_test_is_no_name(self):
-        for name in ("_", "::", "tests", "tests::"):
-            self.assertEqual(rules(f"python tools/cargo.py test -p replay -- {name}"), ["test-suite"], name)
-        self.assertEqual(rules("python tools/cargo.py nextest run -p replay -E 'test(spool_recovers)'"), [])
-
     def test_asking_runs_nothing(self):
-        for text in ("cargo nextest --version", "python tools/boat.py test --help", "cargo check --help | head -1",
+        for text in ("cargo nextest --version", "python tools/boat.py test --help", "blood check --help | head -1",
                      "python tools/agent_guard.py -- cargo test -p replay", "battleplan-cli dev record -h"):
             self.assertEqual(rules(text), [], text)
-        self.assertEqual(rules("cargo run -p battleplan-cli -- --help"), ["cargo-entry"], "that help is the program's, which is built first")
 
     def test_an_agent_stops_its_own_process_and_no_other(self):
         for text in ("kill %1", "kill -0 $pid", "sleep 9 & P=$!; kill $P 2>/dev/null", "taskkill //PID 41 //F"):
@@ -163,8 +172,8 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("diff <(tail -1 a.log 2>/dev/null) b"), [])
 
     def test_each_segment_of_a_chain_is_checked(self):
-        self.assertEqual(rules("git status && git stash; cargo check"), ["git-stash", "cargo-check"])
-        self.assertEqual(rules('git commit -m "no git stash here; cargo check"'), [])
+        self.assertEqual(rules("git status && git stash; blood check"), ["git-stash", "blood-entry"])
+        self.assertEqual(rules('git commit -m "no git stash here; blood check"'), [])
 
 
 class RealCommands(unittest.TestCase):
@@ -173,7 +182,7 @@ class RealCommands(unittest.TestCase):
     def test_each_is_refused_or_allowed_as_it_should_be(self):
         lines = (Path(__file__).resolve().parent / "evals" / "guard.jsonl").read_text(encoding="utf-8").splitlines()
         for case in map(json.loads, lines):
-            if "blind" not in case:
+            if "blind" not in case and case.get("rule") not in {"cargo-check", "cargo-entry", "test-suite"}:
                 with self.subTest(case["command"][:200]):
                     self.assertEqual("refuse" if rules(case["command"]) else "allow", case["expected"])
 
@@ -192,10 +201,10 @@ class Hook(unittest.TestCase):
             changed = agent_guard.lengthened({"command": command, "run_in_background": True, **given})
             return changed and changed["timeout"]
 
-        self.assertEqual(limit("python tools/cargo.py test -p replay -- spool 2>&1 | tail -5"), 7_200_000)
-        self.assertEqual(limit("cd a && python tools/boat.py clippy -p replay", timeout=600_000), 7_200_000)
-        self.assertIsNone(limit("python tools/cargo.py build", timeout=7_200_000))
-        self.assertIsNone(limit("python tools/cargo.py build", run_in_background=False))
+        self.assertEqual(limit("python tools/blood.py test -- spool 2>&1 | tail -5"), 7_200_000)
+        self.assertEqual(limit("cd a && python tools/ci.py check", timeout=600_000), 7_200_000)
+        self.assertIsNone(limit("python tools/blood.py build", timeout=7_200_000))
+        self.assertIsNone(limit("python tools/blood.py build", run_in_background=False))
         self.assertIsNone(limit("python serve.py"))
 
     def test_a_refusal_blocks_the_call_and_says_why(self):

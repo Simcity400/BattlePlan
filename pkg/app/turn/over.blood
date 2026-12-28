@@ -1,0 +1,89 @@
+/// What the app itself writes over the map: the cover until its first picture is whole, the box that is dragged, how to walk and to fly, the list of what the map leaves out
+/// (`map.input.LiveMap.paint_over`). It comes as shapes, not as a sheet, so it has letters and a press of its own, and is drawn right above the map in the map's own step: on its page, in a widget and
+/// in a battle's pane alike.
+namespace app.turn
+
+/// What letters take from outside: fonts are read from files.
+bundle Lettering = { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs }
+
+/// One for each live map. `painted`: what stands there now, one or none. `is_new`: it differs from the picture that was sent last. `is_outdated`: the picture that is being made goes without it, for its
+/// letters are gone.
+linear struct OverMap { letters: draw.shapes.Letters, press: draw.shapes.Press, painted: Vec<draw.shapes.Painted>, is_new: bool, is_outdated: bool = false }
+
+/// A texture of letters may be so wide.
+priv const LETTERS_SIDE: u32 = 2048
+/// No other letters of the program have this number.
+priv const LETTERS_OF_MAP: u32 = 1
+/// Reads the fonts and makes the pipeline, some 10 ms: beside the turns, with the live map. `fonts`: those of the theme then; another theme's come with the next map.
+fn OverMap.open(card: wgpu.Card, format: wgpu.TextureFormat, fonts: draw.shapes.OwnFonts) -> OverMap needs { wgpu.Gpu, Lettering } fails { wgpu.CardFault } {
+    let press = draw.shapes.Press.open(card, format, true)?
+    OverMap { letters: draw.shapes.Letters.open(.App(fonts.clone()), LETTERS_SIDE, .Dark, LETTERS_OF_MAP), press, painted: [], is_new: false }
+}
+fn OverMap.close(move own: OverMap) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let OverMap { letters, press, .. } = move own
+    press.close()
+    letters.close()
+}
+/// Takes what there is to write in this picture. Nothing nearly always: 0.2 us.
+fn OverMap.write(mut own: OverMap, mut live: map.input.LiveMap, area: draw.marks.Rect, look: ui.controls.Look, seconds: f64) needs { glyph.shape.HarfBuzz, sys.maths.C } {
+    let _ = own.letters.next_frame(if look.tokens.mode is .Dark { .Dark } else { .Light })
+    let s = ui.controls.Sketch.new(area)
+    live.paint_over(mut s, area, look, mut own.letters, seconds)
+    let made: Vec<draw.shapes.Painted> = []
+    if !s.shapes.is_empty() {
+        let painter = draw.shapes.Painter.new(own.letters, look.scale)
+        for one in s.shapes { painter.add(own.letters, one.0, one.1) }
+        // All of it was laid out in this very picture, so nothing of it is too old.
+        if move (try painter.finish()) is .Ok(painted) { made.push(move painted) }
+    }
+    if own.painted.len() != made.len() || (!made.is_empty() && !is_painted_alike(own.painted[0], made[0])) { own.is_new = true }
+    own.painted = move made
+}
+/// The pixels in which it stands; nothing when nothing is written.
+fn OverMap.area(own: OverMap) -> Option<draw.Area> {
+    if own.painted.is_empty() { return .None }
+    let (painted, out): (view draw.shapes.Painted, Option<draw.Area>) = (own.painted[0], .None)
+    for at in 0..painted.parts.len() {
+        let clip = painted.parts[at].clip
+        let area = draw.Area.touched(draw.marks.Rect.of(clip.x0 * painted.scale, clip.y0 * painted.scale, clip.x1 * painted.scale, clip.y1 * painted.scale))
+        if !area.is_empty() { out = with_all(out, [area]) }
+    }
+    out
+}
+/// Whether two pictures of shapes look the same: then the card has nothing to draw again.
+fn is_painted_alike(one: draw.shapes.Painted, other: draw.shapes.Painted) -> bool {
+    if one.scale != other.scale || one.parts.len() != other.parts.len() { return false }
+    for at in 0..one.parts.len() {
+        let (a, b): (view draw.shapes.Drawn, view draw.shapes.Drawn) = (one.parts[at], other.parts[at])
+        if a.clip != b.clip || a.mesh.texture != b.mesh.texture || a.mesh.corners != b.mesh.corners || a.mesh.order != b.mesh.order { return false }
+    }
+    true
+}
+/// Draws it into the picture that the frame is at, behind the map.
+fn OverMap.draw(mut own: OverMap, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if own.painted.is_empty() { return }
+    own.press.draw(card, mut ring, mut frame, mut own.letters, own.painted[0]) catch {
+        // The letters began anew since: the next turn writes all of it again.
+        draw.shapes.Outdated {} => { own.is_outdated = true }
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+}
+/// The picture is with the card. Words that it lacks are still to come.
+fn OverMap.sent(mut own: OverMap) {
+    own.is_new = own.is_outdated
+    own.is_outdated = false
+}
+
+/// Step 10, behind the map's second half.
+fn App.write_over_map(mut a: App) needs { Drawing } {
+    if a.own.maps.live.is_empty() || a.own.maps.over.is_empty() || a.own.maps.box is .None || a.own.maps.wanted.is_empty() { return }
+    if !a.own.maps.is_popped { return write_over(mut a.own.maps, over_look(a.dress, a.design, a.drawings), a.clock.now) }
+    // The map's window of its own may have another scale.
+    if !a.ui.popped.dress.is_empty() { write_over(mut a.own.maps, over_look(a.ui.popped.dress[0], a.design, a.drawings), a.clock.now) }
+}
+/// The look of what is drawn in points.
+fn over_look(dress: app.pages.Dress, design: draw.style.Design, drawings: draw.icons.Drawings) -> ui.controls.Look from { dress, design, drawings } {
+    let look = dress.look(design, drawings, .Full)
+    ui.controls.Look { c: look.styles.chrome, frame: look.styles.frame, tokens: look.tokens, drawings, scale: dress.scale, reduced: dress.is_reduced }
+}
+priv fn write_over(mut maps: Maps, look: ui.controls.Look, seconds: f64) needs { glyph.shape.HarfBuzz, sys.maths.C } { maps.over[0].write(mut maps.live[0], maps.area, look, seconds) }

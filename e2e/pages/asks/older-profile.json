@@ -1,0 +1,19 @@
+{
+ "about": "A profile from before the Country Overview gets that page, keeps every change of its own, and can delete the new page for good",
+ "from": ["acceptance.rs an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": [
+    "front = defaults.layouts.pages[0]",
+    "standings = {**front.layouts[0].placements[0], 'title': 'Our standings'}",
+    "others = [{**sheet, 'layouts': [{**sheet.layouts[0], 'placements': []}]} for sheet in defaults.layouts.pages[2:]]",
+    "old = [{**front, 'layouts': [{**front.layouts[0], 'placements': [standings]}]}, others[0], {**others[1], 'label': 'My empty page'}, *others[2:]]"]},
+  {"write": "$(config)/pages.json", "json": {"version": 3, "document": {"pages": "$(old)", "shown": "overview"}}},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "upgraded"}, {"press": "Country Overview"}, 2, {"key": "shift+F10"}, 2, {"press": "Delete Page"}, 2, {"press": "Delete Page"}, 2, "settle", 2],
+   "so": [
+    "upgraded.app.pages[1].label == 'Country Overview'",
+    "kept = read_json(config + '/pages.json').document.pages",
+    "kept[0] == old[0] and kept[2] == old[2] and len(kept[1].layouts[0].placements) == len(defaults.layouts.pages[2].layouts[0].placements)"]},
+  {"play": [{"opened": "$(campaign)"}], "so": ["not any(each.label == 'Country Overview' for each in it.app.pages)"]}
+ ]
+}

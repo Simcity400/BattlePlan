@@ -1,0 +1,191 @@
+/// Reading the forms of the collector's journal. The bytes stay a parameter of their own and `at` moves past what was read.
+namespace record.columnar.leaf
+
+pub const SLOT_LIMIT: u64 = 4_294_967_296
+
+@cold
+priv fn short() -> record.Invalid { record.Invalid { why: "Section ends inside a value" } }
+
+pub fn take(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    if at > bytes.len() || count > bytes.len() - at { fail short() }
+    let from = at
+    at += count
+    bytes[from..from + count]
+}
+
+@inline
+pub fn take_byte(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } {
+    if at >= bytes.len() { fail short() }
+    at += 1
+    bytes[at - 1]
+}
+
+@inline
+pub fn take_varint(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    if at < bytes.len() && bytes[at] < 0x80 {
+        at += 1
+        return bytes[at - 1].to_u64()
+    }
+    take_long(bytes, mut at)?
+}
+
+priv fn take_long(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while shift < 64 {
+        let byte = take_byte(bytes, mut at)?
+        let part = (byte & 0x7f).to_u64()
+        if shift == 63 && part > 1 { fail record.Invalid { why: "Varint overflows 64 bits" } }
+        value |= part << shift
+        if byte < 0x80 {
+            if byte == 0 && shift != 0 { fail record.Invalid { why: "Varint is not in its shortest form" } }
+            return value
+        }
+        shift += 7
+    }
+    fail record.Invalid { why: "Varint overflows 64 bits" }
+}
+
+pub fn take_varint_u32(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } {
+    let value = take_varint(bytes, mut at)?
+    if value > std.u32.MAX.to_u64() { fail record.Invalid { why: "Varint exceeds 32 bits" } }
+    value.to_u32()
+}
+
+pub fn finish(bytes: [u8], at: u64) fails { record.Invalid } {
+    if at != bytes.len() { fail record.Invalid { why: "Section has ${bytes.len() - at} bytes after its last value" } }
+}
+
+/// Room for `count` items is made only as far as the bytes that are left could hold them.
+priv fn room(bytes: [u8], at: u64, count: u64) -> u64 { std.num.min(count, bytes.len() - at) }
+
+/// Where each of `count` items ends, from how long each is.
+pub fn take_lengths(bytes: [u8], mut at: u64, count: u64, mut ends: Vec<u32>) fails { record.Invalid } {
+    ends.clear()
+    ends.reserve(room(bytes, at, count))
+    let end: u64 = 0
+    for _ in 0..count {
+        end += take_varint_u32(bytes, mut at)?.to_u64()
+        if end > std.u32.MAX.to_u64() { fail record.Invalid { why: "Cell lengths pass 4 GiB of items" } }
+        ends.push(end.to_u32())
+    }
+}
+
+pub fn take_keys(bytes: [u8], mut at: u64, count: u64, mut keys: Vec<uint.U128>) fails { record.Invalid } {
+    keys.clear()
+    keys.reserve(room(bytes, at, count))
+    let before = uint.U128.ZERO
+    for _ in 0..count {
+        before = before.wrapping_add(wide_unzigzag(take_wide(bytes, mut at)?))
+        keys.push(before)
+    }
+}
+
+priv fn take_wide(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let value = uint.U128.ZERO
+    let shift: u64 = 0
+    loop {
+        let byte = take_byte(bytes, mut at)?
+        let part = byte & 0x7f
+        if (shift == 126 && part > 3) || shift > 126 { fail record.Invalid { why: "Key varint overflows 128 bits" } }
+        value = value.bit_or(uint.U128.from_u8(part).shl(shift))
+        if byte < 0x80 {
+            if byte == 0 && shift != 0 { fail record.Invalid { why: "Key varint is not in its shortest form" } }
+            return value
+        }
+        shift += 7
+    }
+}
+
+pub fn skip_padding(bytes: [u8], mut at: u64, width: u64) fails { record.Invalid } {
+    let padding = take(bytes, mut at, (width - at % width) % width)?
+    for byte in padding { if byte != 0 { fail record.Invalid { why: "Alignment padding is not zero" } } }
+}
+
+/// The bytes of `count` words of eight bytes each.
+pub fn take_words(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    skip_padding(bytes, mut at, 8)?
+    if count > std.u64.MAX / 8 { fail short() }
+    take(bytes, mut at, count * 8)?
+}
+
+/// Whether bit `index` is set in words that `take_words` gave.
+@inline
+pub fn has_bit(words: [u8], index: u64) -> bool { (words[index / 8] >> (index % 8).to_u8()) & 1 != 0 }
+
+pub fn count_bits(words: [u8]) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < words.len() {
+        count += std.bytes.load_u64_le(words, at).popcount()
+        at += 8
+    }
+    count
+}
+
+/// Slots that rise and lie below `end`.
+pub fn take_slots(bytes: [u8], mut at: u64, end: u64, mut slots: Vec<u32>) fails { record.Invalid } {
+    slots.clear()
+    let count = take_varint(bytes, mut at)?
+    if count > end { fail record.Invalid { why: "Slot list holds more slots than it may" } }
+    match take_byte(bytes, mut at)? {
+        SLOT_DELTAS => {
+            slots.reserve(room(bytes, at, count))
+            let next: u64 = 0
+            for _ in 0..count {
+                let gap = take_varint(bytes, mut at)?
+                if gap >= end - next { fail record.Invalid { why: "Slot list passes the last slot" } }
+                slots.push((next + gap).to_u32())
+                next += gap + 1
+            }
+        }
+        SLOT_BITMAP => {
+            let words = take_varint(bytes, mut at)?
+            if words > (end + 63) / 64 { fail record.Invalid { why: "Slot bitmap passes the last slot" } }
+            let map = take_words(bytes, mut at, words)?
+            if words != 0 && std.bytes.load_u64_le(map, words * 8 - 8) == 0 { fail record.Invalid { why: "Slot bitmap ends in an empty word" } }
+            if count_bits(map) != count { fail record.Invalid { why: "Slot bitmap disagrees with its count" } }
+            slots.reserve(count)
+            push_bits(map, end, "Slot bitmap passes the last slot", mut slots)?
+        }
+        form => fail record.Invalid { why: "Slot list form $form" }
+    }
+}
+
+/// Places in a list of `of` items.
+pub fn take_positions(bytes: [u8], mut at: u64, of: u64, mut positions: Vec<u32>) fails { record.Invalid } {
+    positions.clear()
+    match take_byte(bytes, mut at)? {
+        POSITION_BITMAP => {
+            let map = take_words(bytes, mut at, (of + 63) / 64)?
+            positions.reserve(count_bits(map))
+            push_bits(map, of, "Position bitmap passes its list", mut positions)?
+        }
+        POSITION_RUNS => {
+            let end: u64 = 0
+            for _ in 0..take_varint(bytes, mut at)? {
+                let gap = take_varint(bytes, mut at)?
+                if gap > std.u64.MAX - end { fail record.Invalid { why: "Position run overflows" } }
+                let past = take_varint(bytes, mut at)?
+                if past == std.u64.MAX { fail record.Invalid { why: "Position run overflows" } }
+                let start = end + gap
+                if start > of || past + 1 > of - start { fail record.Invalid { why: "Position run passes its list" } }
+                end = start + past + 1
+                for position in start..end { positions.push(position.to_u32()) }
+            }
+        }
+        form => fail record.Invalid { why: "Position form $form" }
+    }
+}
+
+priv fn push_bits(words: [u8], end: u64, refusal: str, mut into: Vec<u32>) fails { record.Invalid } {
+    for index in 0..words.len() / 8 {
+        let rest = std.bytes.load_u64_le(words, index * 8)
+        while rest != 0 {
+            let bit = index * 64 + rest.trailing_zeros()
+            if bit >= end { fail record.Invalid { why: refusal.clone() } }
+            into.push(bit.to_u32())
+            rest &= rest - 1
+        }
+    }
+}

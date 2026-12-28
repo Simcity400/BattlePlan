@@ -1,0 +1,84 @@
+unit = "app-start"
+folders = ["pkg/draw/card/paper.blood", "pkg/draw/card/paper_marks.blood", "pkg/wgpu/paper.blood", "pkg/app/start", "pkg/app/base/steps.blood"]
+compare = "python parity/app-start/start.py always PROGRAM --home DIR --file {recording:fixture8}; python parity/app-start/start.py again PROGRAM --home DIR --file {recording:fixture8}; python parity/app-start/start.py times PROGRAM RUST --home DIR --rounds 5; python parity/app-start/start.py unsaved PROGRAM --home DIR --file {recording:fixture8}; python parity/app-start/start.py asks PROGRAM --home DIR --file {recording:fixture8}"
+reference = """
+The Rust app itself, started and closed in turns with ours by parity/app-start/start.py, which looks at the window from outside as a user does. The painter without a card is compared with
+the Rust renderer's own pictures, the tapes of unit D2: `parity_d2 TAPE --paper`."""
+
+[[case]]
+name = "always"
+kind = "scenario"
+what = "twenty starts in four kinds of home: new, used, with a recording on the command line, and started by a program that says hidden and a place on no screen. Each shows a window with a picture in it on a screen, is gone 0.2 s after it was closed, and ends with 0 by itself"
+
+[[case]]
+name = "again"
+kind = "scenario"
+what = "closed 0.2 to 1.5 s behind its window and started once more 0 to 1 s later in the same home, with a recording and without, new and used homes, on two processors and on all: twenty pairs. A window stands each time, and the closed one is gone within 0.2 s and doesn't come back"
+
+[[case]]
+name = "unsaved"
+kind = "scenario"
+what = "another program holds the files of the settings and notes while the app closes: past ten seconds, and for good. Past ten seconds the hidden window returns without the keyboard showing 'Finishing before BattlePlan closes…' and waits until the save finishes, with no box and exit 0; while held for good it returns after ten seconds and keeps waiting rather than aborting at the deadline; with nobody in the way there is no box and it ends with 0"
+
+[[case]]
+name = "asks"
+kind = "scenario"
+what = "closed while minimised, with a widget taken off a page, so that the app asks; then started once more, with a recording and without. The question is up and in front within a second, as in the Rust app, and what the second start asks for again while it waits doesn't bring it up a second time"
+
+[[case]]
+name = "stopped"
+kind = "scenario"
+what = "pkg/app/start/stopped_tests.blood triggers a trap in a child, checks the immediate notice and the one on the next start, and opens the published settings again"
+
+[[case]]
+name = "line"
+kind = "timing"
+what = "`parity_app_start line`: a save while every processor reads files. Forked anew it waits until the last file is read, 3.0 to 4.0 s in three runs; handed to a task that stands ready, as `Beside.run` does with a document, 0.1 ms. Exit 1 from a tenth of a second on"
+
+[[case]]
+name = "share"
+kind = "timing"
+what = "`parity_app_start share`: the bands of one painted picture on a quiet pool, 4 to 10 ms, and while a recording's content is read beside it, 11 to 388 ms. Nothing is held back for it: what counts is when everything stands, and the painting costs the reading beside it a few milliseconds"
+
+[[case]]
+name = "paper"
+kind = "pictures"
+what = "what the processor paints until the card is there, against the Rust renderer's pictures: the eleven pages, dark and light, and every kind of mark of the made-up sessions. A pixel may be 3 steps of colour off"
+
+[[allowed]]
+case = "paper"
+line = "pictures in which others draw, or that have a ground image"
+reason = "the map, the game's windows and a theme's pictures wait for the card, which comes within the same second. The tape's pictures with either are counted as left out"
+approved = true
+
+[[allowed]]
+case = "paper"
+line = "the grain of a ground, the ends of dashes and edges that lie on the middle of a pixel"
+reason = "grain is the sine of a large number, which each card rounds in its own way; the others are ties. By 15 steps in the grain, single pixels else, for less than a second"
+approved = true
+
+[[allowed]]
+case = "again"
+line = "the window that says that it finishes saving before it closes"
+reason = "closed from the taskbar or with Alt and F4 while a save is under way, the Rust app stays with that prompt until it is written. Ours hides at the click for up to ten seconds; if the save takes longer than ten seconds the window returns without the keyboard showing 'Finishing before BattlePlan closes…' and waits as long as the save needs (a click offers Rust's choices), and only a save that fails asks. The next launch waits for its end"
+approved = true
+agreed = "the lead, 2026-12-27, 08:10: agreed as allowed on condition that a save over ten seconds brings the window back with Finishing before BattlePlan closes"
+
+[[allowed]]
+case = "again"
+line = "a restart while the previous window still reports its close click"
+reason = "Rust gives closing and handoff a single ten seconds. A recording on two processors kept the profile for 12.038 seconds after the window disappeared. While the owner answers that it is handling the close, allow that window its existing finishing interval before charging the next launch for acknowledgement. A returned question, an older owner and an unanswered launch keep the ordinary deadline."
+approved = false
+
+[[allowed]]
+case = "asks"
+line = "a second launch that specifies a branch, hour or camera raises the pending question once"
+reason = "Rust brings the window forward only for a plain arrival. The pending question can prevent the user from opening the requested history when it stays hidden."
+approved = false
+
+[[allowed]]
+case = "stopped"
+line = "the desktop reports a trap immediately and leaves a note for the next start"
+reason = "A trap ends the Blood process. The first notice lets other threads finish their writes while the user reads it. They still own the profile. The next start warns once that the last changes may have been interrupted, even if someone ended the process before reading the notice."
+approved = true
+agreed = "the lead, 2026-12-27, 02:46"

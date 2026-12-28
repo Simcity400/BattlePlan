@@ -1,0 +1,272 @@
+/// What the controls of the page and of its menus are there for, and what follows when one is used. A change of the battle is made on a copy of all of it, as in the Rust app: the state compares, writes and fights.
+namespace app.simulator
+
+/// A place in a battle. `item`: a task force, a design, a wing or a headquarters of the country. `part`: ships of one design in the task force.
+@derive(Copy, Eq)
+struct Spot { side: u64, nation: u64 = 0, item: u64 = 0, part: u64 = 0 }
+/// Whether they are still there: between the build and the press the battle may have become another one.
+priv fn Spot.has_nation(spot: Spot, setup: naval.setup.Setup) -> bool { spot.side < 2 && spot.nation < setup.sides[spot.side].nations.len() }
+priv fn Spot.has_force(spot: Spot, setup: naval.setup.Setup) -> bool { spot.has_nation(setup) && spot.item < setup.sides[spot.side].nations[spot.nation].forces.len() }
+priv fn Spot.has_ships(spot: Spot, setup: naval.setup.Setup) -> bool { spot.has_force(setup) && spot.part < setup.sides[spot.side].nations[spot.nation].forces[spot.item].ships.len() }
+priv fn Spot.has_design(spot: Spot, setup: naval.setup.Setup) -> bool { spot.has_nation(setup) && spot.item < setup.sides[spot.side].nations[spot.nation].designs.len() }
+priv fn Spot.has_wing(spot: Spot, setup: naval.setup.Setup) -> bool { spot.has_nation(setup) && spot.item < setup.sides[spot.side].nations[spot.nation].planes.len() }
+
+// What was heard, in the form in which a change needs it.
+
+fn is_press(one: app.menus.Heard) -> bool { one is .Pressed { .. } }
+/// The place that was chosen among several.
+fn place_in(one: app.menus.Heard) -> Option<u64> { if one is .Chose { at, .. } { .Some(at) } else { .None } }
+fn number_in(one: app.menus.Heard) -> Option<f64> { if one is .Moved { number, .. } { .Some(number) } else { .None } }
+/// What stood in a field when the keyboard left it, however it left.
+fn text_left(one: app.menus.Heard) -> Option<str> { if one is .Left { text, .. } { .Some(text.clone()) } else { .None } }
+/// Another number with five digits after the point that was typed in place of `value`; Escape takes back what was typed.
+fn typed_in(one: app.menus.Heard, value: i64) -> Option<i64> {
+    let .Left { text, how, .. } = one else { return .None }
+    if how is .Escape || text == naval.setup.wording.fixed(value) { return .None }
+    let next = naval.setup.wording.parsed(text)?
+    if next == value { .None } else { .Some(next) }
+}
+
+/// Something of the battle that becomes another. The number, the entry or the text that it becomes is in what was heard. `Edit` and `Setting` hold a number of the rules as it is before.
+enum Change {
+    Condition(Condition)
+    Patrols
+    DropNation(Spot)
+    Disengage(u64, bool)
+    DisengageAfter(u64)
+    AddForce(Spot)
+    DropForce(Spot)
+    Force(Spot, ForceChange)
+    DropShips(Spot)
+    Ships(Spot, GroupChange)
+    DropDesign(Spot)
+    Design(Spot, DesignChange)
+    Knowledge(Spot, KnowledgeChange)
+    Commander(u64, CommanderChange)
+    Headquarters(Spot, HeadquartersChange)
+    AddWing(Spot)
+    DropWing(Spot)
+    Wing(Spot, WingChange)
+    Situation(u64, SituationChange)
+    Edit(naval.setup.Edit)
+    Setting { setting: naval.setup.Setting, at: u64 }
+    Unedit(naval.setup.Edit)
+    UneditAll
+}
+fn Change.change(own: Change, mut setup: naval.setup.Setup, one: app.menus.Heard, catalogue: naval.setup.Catalogue) {
+    match own {
+        .Condition(condition) => condition.change(mut setup.conditions, one)
+        .Patrols => if is_press(one) { send_patrols(mut setup, catalogue) }
+        .DropNation(spot) => if is_press(one) && spot.has_nation(setup) { let _ = setup.sides[spot.side].nations.try_remove(spot.nation) }
+        .Disengage(side, is_on) => if is_press(one) { setup.sides[side].disengages = if is_on { [0] } else { [] } }
+        .DisengageAfter(side) => if number_in(one) is .Some(hours) { setup.sides[side].disengages = [hours.to_u32()] }
+        .AddForce(spot) => if is_press(one) && spot.has_nation(setup) {
+            let force = fresh_force(setup.sides[spot.side].nations[spot.nation].forces.len())
+            setup.sides[spot.side].nations[spot.nation].forces.push(force)
+        }
+        .DropForce(spot) => if is_press(one) && spot.has_force(setup) { let _ = setup.sides[spot.side].nations[spot.nation].forces.try_remove(spot.item) }
+        .Force(spot, force) => if spot.has_force(setup) { force.change(mut setup.sides[spot.side].nations[spot.nation].forces[spot.item], one) }
+        .DropShips(spot) => if is_press(one) && spot.has_ships(setup) { let _ = setup.sides[spot.side].nations[spot.nation].forces[spot.item].ships.try_remove(spot.part) }
+        .Ships(spot, ships) => if spot.has_ships(setup) { ships.change(mut setup.sides[spot.side].nations[spot.nation].forces[spot.item].ships[spot.part], one) }
+        .DropDesign(spot) => if is_press(one) { setup.remove_design(spot.side, spot.nation, spot.item) }
+        .Design(spot, design) => if spot.has_design(setup) { design.change(mut setup.sides[spot.side].nations[spot.nation].designs[spot.item], one, catalogue) }
+        .Knowledge(spot, known) => if spot.has_nation(setup) { known.change(mut setup.sides[spot.side].nations[spot.nation], one, catalogue) }
+        .Commander(side, commander) => commander.change(mut setup.sides[side], one)
+        .Headquarters(spot, post) => if spot.has_nation(setup) { post.change(mut setup.sides[spot.side].nations[spot.nation], spot.item, one) }
+        .AddWing(spot) => if place_in(one) is .Some(at) { if spot.has_nation(setup) && at < catalogue.planes.len() { setup.sides[spot.side].nations[spot.nation].planes.push(fresh_wing(catalogue.planes[at])) } }
+        .DropWing(spot) => if is_press(one) && spot.has_wing(setup) { let _ = setup.sides[spot.side].nations[spot.nation].planes.try_remove(spot.item) }
+        .Wing(spot, wing) => if spot.has_wing(setup) { wing.change(mut setup.sides[spot.side].nations[spot.nation].planes[spot.item], one) }
+        .Situation(side, situation) => situation.change(mut setup, side, one)
+        .Edit(edit) => {
+            match edit {
+                .Factor(held) => if typed_in(one, held.value) is .Some(value) { setup.edit(.Factor(naval.setup.Changed { reach: held.reach.clone(), name: held.name.clone(), value })) }
+                .Stat(held) => if typed_in(one, held.value) is .Some(value) { setup.edit(.Stat(naval.setup.Changed { reach: held.reach.clone(), name: held.name.clone(), value })) }
+                .Setting(_) => {}
+            }
+        }
+        .Setting { setting, at } => if at < setting.values.len() {
+            if typed_in(one, setting.values[at]) is .Some(value) {
+                let next = setting.clone()
+                next.values[at] = value
+                setup.edit(.Setting(next))
+            }
+        }
+        .Unedit(edit) => if is_press(one) { setup.unedit(edit) }
+        .UneditAll => if is_press(one) { setup.edits = [] }
+    }
+}
+/// A wing of a plane of the catalogue, as large as one step of its number.
+priv fn fresh_wing(plane: naval.setup.Plane) -> naval.setup.AirGroup { naval.setup.AirGroup { name: plane.item.name.clone(), planes: naval.setup.wording.PLANES.step.to_i32(), ..plane.group.clone() } }
+
+/// What a control does. `Say`: this event, when it is pressed; `Pick`: the same, and the menu around it closes. `Step`: a change whose neighbours by the same control are undone together, as those of a slider that is
+/// pulled. `Fold`: what belongs to it is unfolded or folded.
+enum Act {
+    Say(Box<settings.app.AppEvent>)
+    Pick(Box<settings.app.AppEvent>)
+    Detail(app.bars.FailureDetail)
+    Change(Change)
+    Step(Change)
+    Tab
+    Menu(SimulatorSurface)
+    Fold
+    Play { is_at_end: bool }
+    Hour
+    /// A press on the game's window while this hour is shown.
+    Order(i32)
+    /// Another country of a side.
+    Nation(u64)
+    NewDesign(Spot, Vec<str>)
+    CopyDesign(Spot)
+    RenameDesign(Spot)
+    Hunt(HuntChange)
+    // What only the page remembers.
+    Battles
+    BattleName
+    SaveBattle
+    Code
+    UseCode
+    Year(u64, Vec<i32>)
+    Ally(u64)
+    From(u64)
+    Choose(u64, u64)
+    TakeFleets(u64)
+    Numbers
+    Class(u64, u64)
+}
+
+// Filled in while the page or a menu is built.
+
+fn SimulatorPage.on(mut page: SimulatorPage, key: draw.marks.Key, move act: Act) { if page.is_in_menu { page.menu_acts.on(key, act) } else { page.acts.on(key, act) } }
+fn SimulatorPage.says(mut page: SimulatorPage, key: draw.marks.Key, move event: settings.simulator.SimulatorEvent) { page.on(key, .Say(Box.new(settings.app.AppEvent.Simulator(event)))) }
+fn SimulatorPage.picks(mut page: SimulatorPage, key: draw.marks.Key, move event: settings.simulator.SimulatorEvent) { page.on(key, .Pick(Box.new(settings.app.AppEvent.Simulator(event)))) }
+fn SimulatorPage.changes(mut page: SimulatorPage, key: draw.marks.Key, move change: Change) { page.on(key, .Change(change)) }
+fn SimulatorPage.steps(mut page: SimulatorPage, key: draw.marks.Key, move change: Change) { page.on(key, .Step(change)) }
+
+// When something was heard.
+
+/// What is said in this turn. `next`: the battle after the changes that were said in it already, or none: two changes in one turn both count.
+struct Said { wishes: Vec<app.bars.Wish> = [], next: Vec<naval.setup.Setup> = [] }
+fn Said.event(mut said: Said, move event: settings.simulator.SimulatorEvent) { said.wishes.push(.App(Box.new(settings.app.AppEvent.Simulator(event)))) }
+/// Says the battle that `change` makes of it, if that is another one. `is_last`: nothing else was heard in this turn, so it need not be kept.
+fn Said.change(mut said: Said, given: Given, step: Option<str>, is_last: bool, change: (mut naval.setup.Setup) -> ()) {
+    let held: view naval.setup.Setup = given.app.simulator().setup()
+    let next = if said.next.is_empty() { held.to_owned() } else { said.next[0].clone() }
+    change(mut next)
+    let is_same = if said.next.is_empty() { next == held } else { next == said.next[0] }
+    if is_same { return }
+    if !is_last { said.next = [next.clone()] }
+    said.event(.Change(settings.simulator.NewSetup { setup: next, step: step.clone() }))
+}
+/// The key that says which changes are undone together.
+priv fn step_of(one: app.menus.Heard) -> Option<str> { if one.key() is .Some(key) { .Some("${key.bits}") } else { .None } }
+
+/// Does what the control is there for that was used. `one`: how it was used.
+fn SimulatorPage.take(mut page: SimulatorPage, move act: Act, one: app.menus.Heard, mut s: app.menus.Surfaces, given: Given, now: f64, is_last: bool, mut said: Said) {
+    let sim = given.app.simulator()
+    match move act {
+        .Say(event) => if is_press(one) { said.wishes.push(.App(move event)) }
+        .Pick(event) => if is_press(one) {
+            said.wishes.push(.App(move event))
+            page.close_menus(mut s)
+        }
+        .Detail(detail) => if is_press(one) { said.wishes.push(.ShowDetail(detail)) }
+        .Change(change) => if sim.catalogue() is .Some(catalogue) { said.change(given, .None, is_last, { mut setup => change.change(mut setup, one, catalogue) }) }
+        .Step(change) => if sim.catalogue() is .Some(catalogue) { said.change(given, step_of(one), is_last, { mut setup => change.change(mut setup, one, catalogue) }) }
+        .Tab => if place_in(one) is .Some(at) { if at < settings.simulator.Tab.ALL.len() { said.event(.Tab(settings.simulator.Tab.ALL[at])) } }
+        .Menu(menu) => if is_press(one) {
+            // The name begins anew as that of the battle.
+            if menu is .Saved { page.battle_name = .None }
+            let _ = s.toggle(menu.key(), .Some(menu.trigger()), .None)
+        }
+        .Fold => if one is .Pressed { key, .. } { if page.folded.contains(key) { page.folded.retain({ own => own != key }) } else { page.folded.push(key) } }
+        .Play { is_at_end } => if is_press(one) {
+            if page.playing is .Some(_) { page.playing = .None } else {
+                page.playing = .Some(now)
+                if is_at_end { said.event(.Hour(.Some(0))) }
+            }
+        }
+        .Hour => if number_in(one) is .Some(hour) { said.event(.Hour(.Some(hour.to_u64()))) }
+        .Order(hour) => if is_press(one) && given.is_on_order { said.change(given, .None, is_last, { mut setup => order_out(mut setup, hour.unsigned_abs()) }) }
+        .Nation(side) => if place_in(one) is .Some(at) { said.event(.Nation(settings.simulator.Spot { side: side.to_u8(), at })) }
+        .NewDesign(spot, hulls) => if place_in(one) is .Some(at) { if at < hulls.len() { said.new_design(given, spot, hulls[at], is_last) } }
+        .CopyDesign(spot) => if is_press(one) && spot.has_design(sim.setup()) { said.copy_design(given, spot, is_last) }
+        .RenameDesign(spot) => if text_left(one) is .Some(text) { if spot.has_design(sim.setup()) { said.rename_design(given, spot, text, is_last) } }
+        .Hunt(change) => if sim.catalogue() is .Some(catalogue) {
+            let hunt = sim.hunt().to_owned()
+            if change.change(mut hunt, one, catalogue) { said.event(.Hunt(hunt)) }
+        }
+        .Battles => if place_in(one) is .Some(at) { page.has_every_battle = at > 0 }
+        .BattleName => {
+            if one is .Wrote { text, .. } { page.battle_name = .Some(text.clone()) }
+            if one is .Left { text, how, .. } {
+                page.battle_name = .Some(text.clone())
+                if how is .Enter { said.event(.Save(text.clone())) }
+            }
+        }
+        .SaveBattle => if is_press(one) { said.event(.Save(page.battle_name.clone() ?? sim.setup().name.clone())) }
+        // Each change is heard as it is written. What stood in the field when the keyboard left it is not: the press that uses the code closes the menu, and only then does the field say its old text.
+        .Code => if one is .Wrote { text, .. } { page.code = text.clone() }
+        .UseCode => if is_press(one) {
+            said.event(.Import(std.mem.replace(mut page.code, "")))
+            page.close_menus(mut s)
+        }
+        .Year(side, years) => if place_in(one) is .Some(at) { if at < years.len() { page.fleets[side].year = .Some(years[at]) } }
+        .Ally(side) => if is_press(one) { page.fleets[side].is_ally = !page.fleets[side].is_ally }
+        .From(side) => if place_in(one) is .Some(at) { page.fleets[side].is_from_game = at > 0 }
+        .Choose(side, id) => if is_press(one) { toggle(mut page.fleets[side].chosen, id) }
+        .TakeFleets(side) => if is_press(one) {
+            let ids = std.mem.replace(mut page.fleets[side].chosen, [])
+            said.event(.TakeFleets(settings.simulator.FleetsAsked { side: side.to_u8(), ally: page.fleets[side].is_ally && !sim.setup().sides[side].nations.is_empty(), ids }))
+            page.close_menus(mut s)
+        }
+        .Numbers => if place_in(one) is .Some(at) { page.numbers = if at == 0 { .Ships } else { .Settings } }
+        .Class(side, at) => if is_press(one) { page.class = .Some((side, at)) }
+    }
+}
+fn SimulatorPage.close_menus(page: SimulatorPage, mut s: app.menus.Surfaces) { for menu in MENUS { if s.is_open(menu.key()) { s.close(menu.key()) } } }
+
+/// The user's side turns to flee from this hour of the battle on; what was ordered for later no longer counts.
+fn order_out(mut setup: naval.setup.Setup, hour: u32) { order_at(mut setup.sides[0].disengages, hour) }
+priv fn order_at(mut hours: Vec<u32>, hour: u32) {
+    hours.retain { own => own < hour }
+    hours.push(hour)
+}
+priv fn toggle(mut ids: Vec<u64>, id: u64) { if ids.contains(id) { ids.retain({ own => own != id }) } else { ids.push(id) } }
+/// A design of a hull as it comes, which is shown then.
+priv fn Said.new_design(mut said: Said, given: Given, spot: Spot, hull: str, is_last: bool) {
+    let sim = given.app.simulator()
+    let .Some(catalogue) = sim.catalogue() else { return }
+    let .Some(known) = catalogue.hull(hull) else { return }
+    if !spot.has_nation(sim.setup()) { return }
+    let next = sim.setup().sides[spot.side].nations[spot.nation].designs.len()
+    said.change(given, .None, is_last) { mut setup =>
+        if spot.has_nation(setup) {
+            let name = setup.sides[spot.side].nations[spot.nation].unused_name(known.item.name)
+            setup.sides[spot.side].nations[spot.nation].designs.push(naval.setup.Design { name, ..known.default.clone() })
+        }
+    }
+    said.event(.Design(settings.simulator.Spot { side: spot.side.to_u8(), at: next }))
+}
+priv fn Said.copy_design(mut said: Said, given: Given, spot: Spot, is_last: bool) {
+    let next = given.app.simulator().setup().sides[spot.side].nations[spot.nation].designs.len()
+    said.change(given, .None, is_last) { mut setup =>
+        if spot.has_design(setup) {
+            let copy = setup.sides[spot.side].nations[spot.nation].designs[spot.item].clone()
+            let name = setup.sides[spot.side].nations[spot.nation].unused_name(copy.name)
+            copy.name = name
+            setup.sides[spot.side].nations[spot.nation].designs.push(copy)
+        }
+    }
+    said.event(.Design(settings.simulator.Spot { side: spot.side.to_u8(), at: next }))
+}
+/// Another name for a design, also in the changes to it. One that is taken gets a number.
+priv fn Said.rename_design(mut said: Said, given: Given, spot: Spot, text: str, is_last: bool) {
+    let wanted: str = game.text.trim(text).to_owned()
+    if wanted.is_empty() || text == given.app.simulator().setup().sides[spot.side].nations[spot.nation].designs[spot.item].name { return }
+    said.change(given, .None, is_last) { mut setup =>
+        if spot.has_design(setup) {
+            let name = setup.sides[spot.side].nations[spot.nation].unused_name(wanted)
+            setup.rename_design(spot.side, spot.nation, spot.item, name)
+        }
+    }
+}

@@ -1,0 +1,246 @@
+/// Efforts 0 to 3 and short sources at 4 and 5: the frame driver and block writer. Everything here is made
+/// to start cheaply, since most frames of the recorder are a few hundred bytes to a few kilobytes.
+///
+/// Work memory: the fixed part at constant offsets, the match table, then literals, sequence records
+/// and one Huffman stream. Nothing outlives a frame: the table is zeroed when a frame begins, unless
+/// the memory is new, and everything else is written before it is read. Blocks go straight to `out`.
+namespace codec.zstd.pack
+
+// The fixed part, behind the state words: counts of the sequence codes, code lengths in use and new,
+// norms, code costs, encoding tables, literal codes, scratch.
+priv const Q_SEQH: u64 = 192
+priv const Q_LENS: u64 = Q_SEQH + 1536
+priv const Q_NEW: u64 = Q_LENS + 256
+priv const Q_NORM: u64 = Q_NEW + 256
+priv const Q_COST: u64 = Q_NORM + 512
+priv const Q_TAB: u64 = Q_COST + 768
+priv const Q_WTAB: u64 = Q_TAB + 4608
+priv const Q_WTT: u64 = Q_WTAB + 128
+priv const Q_SPREAD: u64 = Q_WTT + 128
+priv const Q_CODES: u64 = Q_SPREAD + 640
+priv const Q_SYMS: u64 = Q_CODES + 2048
+priv const Q_KEYA: u64 = Q_SYMS + 256
+priv const Q_KEYB: u64 = Q_KEYA + 1056
+priv const Q_KEYC: u64 = Q_KEYB + 1056
+priv const Q_NODE: u64 = Q_KEYC + 1056
+priv const Q_PAR: u64 = Q_NODE + 1056
+priv const Q_DEP: u64 = Q_PAR + 1024
+priv const Q_NUM: u64 = Q_DEP + 256
+priv const Q_WTS: u64 = Q_NUM + 256
+priv const Q_HIST: u64 = Q_WTS + 256
+/// Where the match table starts.
+priv const Q_T: u64 = 21_504
+
+// Further state words. What table each of the three code streams holds: nothing the decoder knows,
+// the predefined one, or one this frame described. H_ENT says whether the decoder holds a tree.
+priv const QS_KIND: u64 = 96
+/// Which codes the described table of each stream has.
+priv const QS_HAS: u64 = 128
+priv const QK_NONE: u64 = 0
+priv const QK_PRE: u64 = 1
+priv const QK_OWN: u64 = 2
+
+/// What one frame uses. `lits` and `seqs` are the most one block holds; `plain` says that literals are
+/// not worth coding.
+@derive(Copy)
+priv struct Quick {
+    lo: u64
+    wlog: u64
+    kind: u64
+    plain: bool
+    lit: u64
+    lits: u64
+    seq: u64
+    seqs: u64
+    slot: u64
+    end: u64
+}
+
+/// Efforts 0 and 1 stand for levels that never code literals, so small sources get by without a tree.
+priv const Q_PLAIN0: u64 = 8192
+priv const Q_PLAIN1: u64 = 2048
+
+@overflow(wrap)
+priv fn quick_plan(effort: u64, len: u64, start: u64) -> Quick {
+    let wlog: u64 = umin(23, umax(10, ceil_log2(len)))
+    let lo: u64 = start - umin(start, 1u64 << wlog)
+    let span: u64 = ceil_log2(len)
+    let raw: u64 = umax(len - start, 1)
+    let kind: u64 = if effort == 4 { pair_log(span) } else if effort == 3 { dual_kind(span) } else { fast_kind(effort, span) }
+    let lits: u64 = umin((raw + 63) & ~63u64, if effort == 2 { 32_768 } else { 65_536 })
+    let seqs: u64 = umin((raw >> 3) + 16, if effort == 2 { 2560 } else { 8192 })
+    let lit: u64 = if effort == 4 { pair_end(kind) } else { Q_T + (if effort == 3 { dual_bytes(kind) } else { fast_bytes(kind) }) }
+    let seq: u64 = lit + lits + 64
+    let slot: u64 = seq + ((seqs * 16 + 63) & ~63u64)
+    Quick { lo: lo, wlog: wlog, kind: kind, plain: effort < 2 && raw <= (if effort == 0 { Q_PLAIN0 } else { Q_PLAIN1 }), lit: lit, lits: lits, seq: seq, seqs: seqs, slot: slot, end: umax(slot + (((lits * 11) >> 5) & ~63u64) + 128, if effort == 4 { pair_need(kind > P_TRIO) } else { 0 }) }
+}
+
+@overflow(wrap)
+priv fn quick_begin(src: [u8], mut m: [u8], effort: u64, start: u64, p: Quick) {
+    if effort == 4 { pair_claim(mut m) }
+    let was: u64 = r64(m, H_EFFORT)
+    if was != effort + 1 {
+        if was != 0 { w64(mut m, H_DIRTY, 1) }
+        w64(mut m, H_EFFORT, effort + 1)
+    }
+    if effort == 4 { pair_begin(src, mut m, start, p.kind) } else { clean(mut m, Q_T, p.lit - Q_T, false) }
+    if effort != 4 && p.lo < start {
+        if effort == 3 { seed_dual(src, mut m, p.lo, start, p.kind) } else { seed_fast(src, mut m, p.lo, start, p.kind) }
+    }
+    w64(mut m, H_REPS, 1)
+    w64(mut m, H_REPS + 8, 4)
+    w64(mut m, H_ENT, 0)
+    w64(mut m, QS_KIND, 0)
+    w64(mut m, QS_KIND + 8, 0)
+    w64(mut m, QS_KIND + 16, 0)
+}
+
+/// One call of `compress` for these; the arguments are checked, the memory is not.
+@overflow(wrap)
+priv fn quick(effort: u64, src: [u8], start: u64, from: u64, mut out: [u8], mut m: [u8]) -> u64 fails { Misused } {
+    let n: u64 = src.len
+    let p: Quick = quick_plan(effort, n, start)
+    if m.len < p.end { fail .BadCall }
+    let to: u64 = from + umin(n - from, BLOCK)
+    let op: u64 = 0
+    // With this much room no write below can miss it, whatever the data.
+    let room: u64 = to - from + ((to - from) >> 9) + 16
+    if from == start {
+        w64(mut m, H_NEXT, 0)
+        if out.len < room { fail .NoRoom }
+        quick_begin(src, mut m, effort, start, p)
+        op = frame_head(p.wlog, mut out)
+    } else {
+        let next: u64 = r64(m, H_NEXT)
+        if next != from || r64(m, H_LEN) != n || r64(m, H_START) != start || r64(m, H_EFFORT) != effort + 1 { fail .BadCall }
+        w64(mut m, H_NEXT, 0)
+        if out.len < room { fail .NoRoom }
+    }
+    let at: u64 = from
+    loop {
+        // A block ends early when its literals or sequences fill their buffers.
+        for i: u64 in 0..24u64 { std.simd.u8x32.store(std.simd.u8x32.splat(0), mut m, Q_SEQH + i * 32) }
+        let f: Found = Found { seq: p.seq, lit: p.lit, a: r64(m, H_REPS), b: r64(m, H_REPS + 8) }
+        let (seqs, lits, stop): (u64, u64, u64) = if effort == 4 { parse_pair(mut m, p, f, at, to) } else if effort == 3 { parse_dual(src, mut m, p, f, at, to) } else { parse_fast(src, mut m, p, f, at, to) }
+        op = quick_block(src, mut m, p, effort, at, stop, seqs, lits, stop == n, mut out, op)
+        at = stop
+        if at >= to { break }
+    }
+    if to < n {
+        w64(mut m, H_NEXT, to)
+        w64(mut m, H_LEN, n)
+        w64(mut m, H_START, start)
+    }
+    op
+}
+
+/// Where a parse stands: the next sequence record, the next literal, and the last two distances.
+@derive(Copy)
+priv struct Found {
+    seq: u64
+    lit: u64
+    a: u64
+    b: u64
+}
+
+/// Takes the match of `ml` bytes at distance `d` behind the `ll` literals at `at`: copies the
+/// literals, writes the sequence's extra bits and codes, and counts the codes.
+@inline(always) @overflow(wrap)
+priv fn quick_match(src: [u8], mut m: [u8], mut f: Found, at: u64, ll: u64, ml: u64, d: u64) {
+    copy_lits(src, at, mut m, f.lit, ll)
+    f.lit = f.lit + ll
+    quick_code(mut m, mut f, ll, ml, d)
+}
+/// Writes a sequence and counts its codes.
+@inline(always) @overflow(wrap)
+priv fn quick_code(mut m: [u8], mut f: Found, ll: u64, ml: u64, d: u64) {
+    // A match cut at a block's edge goes on at distance `a` with no literals: that is a new entry.
+    let same: bool = d == f.a && ll != 0
+    let v: u64 = if same { 1 } else if d == f.b { 1 + bit(ll != 0) } else { d + 3 }
+    f.b = if same { f.b } else { f.a }
+    f.a = d
+    let le: u64 = ll_ent(ll)
+    let me: u64 = ml_ent(ml - 3)
+    let oc: u64 = hb(v)
+    let lb: u64 = (le >> 8) & 255
+    let mb: u64 = (me >> 8) & 255
+    let x: u64 = (ll - (le >> 16)) | ((ml - 3 - (me >> 16)) << (lb & 63)) | ((v - (1u64 << (oc & 63))) << ((lb + mb) & 63))
+    w64(mut m, f.seq, x)
+    w64(mut m, f.seq + 8, (le & 255) | (oc << 8) | ((me & 255) << 16) | ((lb + mb + oc) << 24))
+    quick_tick(mut m, Q_SEQH + (le & 63) * 4)
+    quick_tick(mut m, Q_SEQH + 256 + (oc & 63) * 4)
+    quick_tick(mut m, Q_SEQH + 512 + (me & 63) * 4)
+    f.seq = f.seq + 16
+}
+/// Ends a parse: the literals from `at` to `to`, and the counts for the block writer. The distances
+/// wait in `Q_NUM` for the block's fate.
+@overflow(wrap)
+priv fn quick_done(src: [u8], mut m: [u8], p: Quick, f: Found, at: u64, to: u64) -> (u64, u64, u64) {
+    assert at <= to && f.lit + (to - at) <= p.lit + p.lits
+    copy_lits(src, at, mut m, f.lit, to - at)
+    w64(mut m, Q_NUM, f.a)
+    w64(mut m, Q_NUM + 8, f.b)
+    ((f.seq - p.seq) >> 4, f.lit + (to - at) - p.lit, to)
+}
+
+/// Writes `src[from..to]` as one block at `op`, compressed when that is shorter; returns its end.
+@overflow(wrap)
+priv fn quick_block(src: [u8], mut m: [u8], p: Quick, effort: u64, from: u64, to: u64, seqs: u64, lits: u64, last: bool, mut out: [u8], op: u64) -> u64 {
+    let raw: u64 = to - from
+    let size: u64 = 0
+    if raw >= 8 {
+        let a: u64 = r64(m, Q_NUM)
+        let b: u64 = r64(m, Q_NUM + 8)
+        size = quick_body(mut m, p, effort, lits, seqs, raw, mut out, op + 3)
+        if size != 0 {
+            w64(mut m, H_REPS, a)
+            w64(mut m, H_REPS + 8, b)
+        }
+    }
+    let n: u64 = if size != 0 { size } else { raw }
+    let h: u64 = (n << 3) | (if size != 0 { 4u64 } else { 0u64 }) | bit(last)
+    out[op] = h.to_u8()
+    out[op + 1] = (h >> 8).to_u8()
+    out[op + 2] = (h >> 16).to_u8()
+    if size == 0 { sys.bytes.copy(mut out[(op + 3)..(op + 3 + raw)], src[from..to]) }
+    op + 3 + n
+}
+
+/// Stores at `at`, or as much of it as `o` has room for. What a block writes past the size it had raw
+/// is never used, so nothing below needs to know how near the end it is.
+@inline(always) @overflow(wrap)
+priv fn out64(mut o: [u8], at: u64, v: u64) {
+    if o.len >= 8 && at <= o.len - 8 { std.bytes.store_u64_le_slice(mut o, at, v) } else { out_end(mut o, at, v) }
+}
+@inline(never) @overflow(wrap)
+priv fn out_end(mut o: [u8], at: u64, v: u64) {
+    for i: u64 in 0..8u64 { if at + i < o.len { o[at + i] = (v >> (i * 8)).to_u8() } }
+}
+@inline(always)
+priv fn out8(mut o: [u8], at: u64, v: u64) { if at < o.len { o[at] = v.to_u8() } }
+
+/// Writes the compressed form of `raw` bytes at `at`; returns its size, or 0 when it would not
+/// shrink them.
+@overflow(wrap)
+priv fn quick_body(mut m: [u8], p: Quick, effort: u64, lits: u64, seqs: u64, raw: u64, mut out: [u8], at: u64) -> u64 {
+    let stop: u64 = at + raw
+    // Few matches of a few bytes cannot pay for the headers.
+    if lits + 6 >= raw && lits < 64 { return 0 }
+    let op: u64 = quick_lits(mut m, p, effort, lits, raw, mut out, at)
+    if op == 0 || op + 1 >= stop { quick_forget(mut m); return 0 }
+    if seqs < 128 { out8(mut out, op, seqs); op = op + 1 }
+    else if seqs < 0x7f00 { out8(mut out, op, (seqs >> 8) + 128); out8(mut out, op + 1, seqs); op = op + 2 }
+    else { out8(mut out, op, 255); out8(mut out, op + 1, seqs - 0x7f00); out8(mut out, op + 2, (seqs - 0x7f00) >> 8); op = op + 3 }
+    if seqs != 0 { op = quick_codes(mut m, effort, p.seq, seqs, mut out, op, stop) }
+    if op == 0 || op + 2 >= stop { quick_forget(mut m); return 0 }
+    op - at
+}
+
+/// A block written and dropped again has changed tables the decoder never saw.
+@overflow(wrap)
+priv fn quick_forget(mut m: [u8]) {
+    w64(mut m, H_ENT, 0)
+    w64(mut m, QS_KIND, 0)
+    w64(mut m, QS_KIND + 8, 0)
+    w64(mut m, QS_KIND + 16, 0)
+}

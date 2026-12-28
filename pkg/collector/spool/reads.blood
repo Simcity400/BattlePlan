@@ -1,0 +1,153 @@
+/// The table `SliceReads`: in which hour each owner's part of a table was read last, for the tables that are read owner by owner.
+///
+/// What `note` changes is remembered by its key, table and owner in one number, and `tell` hands on just these rows. So an hour costs what was read in it.
+namespace collector.spool
+
+pub struct OwnerReads {
+    /// By table, and there by owner.
+    priv hours: Vec<Vec<(u32, i32)>>
+    /// Kept from table to table: the list that is made takes the place of the old one.
+    priv next: Vec<(u32, i32)>
+    /// The keys whose rows may differ from what was told last.
+    priv touched: Vec<u64>
+    /// What this hour alone says, of a table that could be read only in part. The next hour goes on from `hours`, as in Rust.
+    priv once: Vec<(u64, i32)>
+    priv held: collector.projection.Keys
+}
+
+priv fn nobody() -> Vec<(u32, i32)> { [] }
+
+pub fn OwnerReads.new() -> OwnerReads {
+    OwnerReads { hours: Vec.from_fn(record.tables.TABLE_COUNT) { _ => nobody() }, next: [], touched: [], once: [], held: collector.projection.Keys.new() }
+}
+
+priv fn key_of(table: u64, owner: u32) -> u64 { (table << 32) | owner.to_u64() }
+
+/// The owners of some rows, rising. The owner stands in the highest 32 bits of a key.
+priv fn owners_of(rows: record.tables.TableRows, table: record.tables.Table) -> Vec<u32> fails { record.Invalid } {
+    let bits = table.key_bits()
+    let owners: Vec<u32> = []
+    if bits < 32 { return owners }
+    let cells = record.rows.Cells.new()
+    for row in 0..rows.len() {
+        cells.clear()
+        let key = rows.put_cells(row, 0, mut cells)?
+        let owner = key.shr(bits - 32).low_u64().to_u32()
+        if owners.is_empty() || owners[owners.len() - 1] != owner { owners.push(owner) }
+    }
+    owners.sort()
+    owners.dedup()
+    owners
+}
+
+priv fn owners_in(keys: [uint.U128], table: record.tables.Table) -> Vec<u32> {
+    let bits = table.key_bits()
+    if bits < 32 { return [] }
+    let owners: Vec<u32> = [key.shr(bits - 32).low_u64().to_u32() for key in keys]
+    owners.dedup()
+    owners
+}
+
+/// Notes who was read of a table, by what the hour tells of it: behind its `Hour.tell`, and before the unit's next `read`, for `selection` stands only until then.
+/// Once for each table of `collector.workers.owners.sliced()`; one whose rows have keys of their own is passed over, as in Rust.
+pub fn OwnerReads.note(mut reads: OwnerReads, hour: Hour, table: record.tables.Table, selection: collector.workers.owners.Selection) {
+    if table == .TechnologyDefinitions || selection.hour != hour.head.hour { return }
+    let at = std.arena.Ordinal.index(table)
+    match hour.given(table) {
+        .Whole(rows) => if (try owners_of(rows, table)) is .Ok(owners) { reads.take(at, owners, selection) }
+        .Changed { rows, .. } => if (try owners_of(rows, table)) is .Ok(owners) { reads.take(at, owners, selection) }
+        .ChangedCells { cells, .. } => reads.take(at, owners_in(cells.keys(), table), selection)
+        .Same { .. } => reads.take(at, [], selection)
+        .Truncated { rows, .. } => if (try owners_of(rows, table)) is .Ok(owners) {
+            for owner in owners {
+                if !selection.contains(owner) { continue }
+                reads.once.push((key_of(at, owner), selection.hour))
+                reads.touched.push(key_of(at, owner))
+            }
+        }
+        .NotRead | .Unavailable { .. } | .NotRecorded => ()
+    }
+}
+
+/// Who has rows, who was read, and who was there before: three lists that rise, gone through side by side.
+fn OwnerReads.take(mut reads: OwnerReads, table: u64, returned: [u32], selection: collector.workers.owners.Selection) {
+    let read = selection.read_owners()
+    reads.next.clear()
+    let count = reads.hours[table].len()
+    let (old, row, one): (u64, u64, u64) = (0, 0, 0)
+    let walk = collector.workers.owners.Walk.new()
+    while old < count || row < returned.len() || one < read.len() {
+        let owner = std.u32.MAX
+        if old < count { owner = std.num.min(owner, reads.hours[table][old].0) }
+        if row < returned.len() { owner = std.num.min(owner, returned[row]) }
+        if one < read.len() { owner = std.num.min(owner, read[one]) }
+        let before: Option<i32> = .None
+        if old < count && reads.hours[table][old].0 == owner {
+            before = .Some(reads.hours[table][old].1)
+            old += 1
+        }
+        let has_rows = row < returned.len() && returned[row] == owner
+        if has_rows { row += 1 }
+        let is_read = one < read.len() && read[one] == owner
+        if is_read { one += 1 }
+        let is_chosen = walk.contains(selection, owner)
+        let now: Option<i32> = .None
+        if is_read || (has_rows && is_chosen) { now = .Some(selection.hour) } else if has_rows || (!is_chosen && walk.is_there(selection, owner)) { now = before }
+        if now is .Some(hour) { reads.next.push((owner, hour)) }
+        if now != before { reads.touched.push(key_of(table, owner)) }
+    }
+    std.mem.swap(mut reads.next, mut reads.hours[table])
+}
+
+/// What the hour at hand says of a key.
+priv fn OwnerReads.hour_of(reads: OwnerReads, key: u64) -> Option<i32> {
+    let at = std.slice.partition_point(reads.once) { one => one.0 < key }
+    if at < reads.once.len() && reads.once[at].0 == key { return .Some(reads.once[at].1) }
+    let (table, owner) = (key >> 32, key.to_u32())
+    let place = std.slice.partition_point(reads.hours[table]) { one => one.0 < owner }
+    if place < reads.hours[table].len() && reads.hours[table][place].0 == owner { .Some(reads.hours[table][place].1) } else { .None }
+}
+
+priv fn row_of(key: u64, hour: i32) -> record.tables.domains.politics.SliceReadRow {record.tables.domains.politics.SliceReadRow { table: (key >> 32).to_u32(), owner: key.to_u32(), sample_hour: hour } }
+
+/// Behind the last `note`.
+pub fn OwnerReads.tell(mut reads: OwnerReads, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.SliceReadRow> {
+    reads.once.sort_by { a, b => a.0.cmp(b.0) }
+    let told = if reads.held.stands(at) { reads.tell_touched(at) } else { reads.tell_all(at) }
+    reads.touched.clear()
+    // It is told in the next hour again, as it stood before.
+    let once = std.mem.take(mut reads.once)
+    for one in once { reads.touched.push(one.0) }
+    told
+}
+
+priv fn OwnerReads.tell_touched(mut reads: OwnerReads, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.SliceReadRow> {
+    reads.touched.sort()
+    reads.touched.dedup()
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(reads.touched.len())
+    let rows: Vec<record.tables.domains.politics.SliceReadRow> = Vec.with_capacity(reads.touched.len())
+    for key in reads.touched {
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(key)))
+        if reads.hour_of(key) is .Some(hour) { rows.push(row_of(key, hour)) }
+    }
+    reads.held.tell(at, covers, move rows)
+}
+
+priv fn OwnerReads.tell_all(mut reads: OwnerReads, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.SliceReadRow> {
+    let keys: Vec<u64> = [one.0 for one in reads.once]
+    for table in 0..reads.hours.len() { for one in reads.hours[table] { keys.push(key_of(table, one.0)) } }
+    keys.sort()
+    keys.dedup()
+    let rows: Vec<record.tables.domains.politics.SliceReadRow> = Vec.with_capacity(keys.len())
+    for key in keys { if reads.hour_of(key) is .Some(hour) { rows.push(row_of(key, hour)) } }
+    let count = rows.len()
+    reads.held.tell_whole(at, .Rows(count), move rows)
+}
+
+/// Another world, or a lost frame.
+pub fn OwnerReads.forget(mut reads: OwnerReads) {
+    for hours in mut reads.hours { hours.clear() }
+    reads.touched.clear()
+    reads.once.clear()
+    reads.held.forget()
+}

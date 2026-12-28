@@ -1,0 +1,169 @@
+/// What a recorder writes with every commit so that another one can go on from there: how far it took the journal over, the run that
+/// is being written, and what it holds in memory. `HourWriter.commit` takes it as `caller`.
+namespace record.session
+
+const STATE_FORMAT: u64 = 1
+
+fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+/// How far a journal was read: the segment, and how many records of it.
+@derive(Copy, Eq, Ord)
+pub struct JournalPlace { pub segment: u32, pub read: u64 }
+
+/// The last revision that was written when the game was saved.
+@derive(Copy, Eq)
+pub enum SavedAt {
+    Never
+    /// It is the revision that says so.
+    Now
+    Earlier(record.file.RevisionPlace)
+}
+
+/// A run and why it began.
+@derive(Copy, Eq)
+pub struct RunStarted {
+    pub run: u32
+    pub branch: u64
+    /// `record.columnar.section.RUN_START` or one of its neighbours.
+    pub why: u8
+    pub first_hour: i32
+}
+
+@derive(Eq)
+pub struct RecorderState {
+    /// Which session's journal it is, and which capture of it.
+    pub source: str
+    pub capture: u32
+    pub at: JournalPlace
+    pub saved: SavedAt
+    /// What the journal says about itself, or nothing before it was read.
+    pub identity: Vec<u8>
+    pub campaign: Vec<u8>
+    /// What is known of branches whose hours nobody admitted yet.
+    pub records: Vec<u8>
+    pub run: Option<RunStarted>
+    /// `Intake.save`.
+    pub intake: Vec<u8>
+    /// What the writers of derived tables hold. Ours have none; the Rust app's may.
+    pub writers: Vec<u8>
+}
+
+/// The state of a recording that no journal writes.
+pub fn RecorderState.outside(campaign: [u8]) -> RecorderState {
+    RecorderState { source: "", capture: 0, at: JournalPlace { segment: 0, read: 0 }, saved: .Never, identity: [], campaign: campaign.to_vec(), records: [], run: .None, intake: [], writers: [] }
+}
+
+fn put_blob(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+fn take_blob(bytes: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = record.columnar.leaf.take_varint(bytes, mut at)?
+    record.columnar.leaf.take(bytes, mut at, length)?.to_vec()
+}
+
+fn RunStarted.put(run: RunStarted, mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, run.run.to_u64())
+    record.codec.push_varint_u64(mut out, run.branch)
+    out.push_byte(run.why)
+    record.codec.push_varint_u64(mut out, run.first_hour.to_u32().to_u64())
+}
+
+fn RunStarted.take(bytes: [u8], mut at: u64) -> RunStarted fails { record.Invalid } {
+    let run = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    let branch = record.columnar.leaf.take_varint(bytes, mut at)?
+    let why = record.columnar.leaf.take_byte(bytes, mut at)?
+    RunStarted { run, branch, why, first_hour: record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32() }
+}
+
+pub fn RecorderState.encode(state: RecorderState) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, STATE_FORMAT)
+    put_blob(mut out, std.bytes.of_str(state.source))
+    record.codec.push_varint_u64(mut out, state.capture.to_u64())
+    record.codec.push_varint_u64(mut out, state.at.segment.to_u64())
+    record.codec.push_varint_u64(mut out, state.at.read)
+    match state.saved {
+        .Never => out.push_byte(0)
+        .Now => out.push_byte(1)
+        .Earlier(place) => {
+            out.push_byte(2)
+            record.codec.push_varint_u64(mut out, place.number)
+            record.codec.push_varint_u64(mut out, place.length)
+            out.push_u64_le(place.digest.0)
+            out.push_u64_le(place.digest.1)
+        }
+    }
+    put_blob(mut out, state.identity)
+    put_blob(mut out, state.campaign)
+    put_blob(mut out, state.records)
+    out.push_byte(if state.run.is_some() { 1 } else { 0 })
+    if state.run is .Some(run) { run.put(mut out) }
+    put_blob(mut out, state.intake)
+    put_blob(mut out, state.writers)
+    out.into_vec()
+}
+
+priv fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let eight = record.columnar.leaf.take(bytes, mut at, 8)?
+    std.bytes.load_u64_le(eight, 0)
+}
+
+pub fn RecorderState.read(bytes: [u8]) -> RecorderState fails { record.Invalid } {
+    let at: u64 = 0
+    let format = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    if format.to_u64() != STATE_FORMAT { fail record.Invalid { why: "The recording's resume entry is of format $format; this build takes up format $STATE_FORMAT" } }
+    // The Rust app keeps the source as bytes. It is the path of a folder there, which is always UTF-8.
+    let source = std.text.from_utf8_lossy(take_blob(bytes, mut at)?)
+    let capture = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    let segment = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    let read = record.columnar.leaf.take_varint(bytes, mut at)?
+    let saved: SavedAt = match record.columnar.leaf.take_byte(bytes, mut at)? {
+        0 => .Never
+        1 => .Now
+        _ => {
+            let number = record.columnar.leaf.take_varint(bytes, mut at)?
+            let length = record.columnar.leaf.take_varint(bytes, mut at)?
+            let first = take_u64(bytes, mut at)?
+            .Earlier(record.file.RevisionPlace { number, length, digest: (first, take_u64(bytes, mut at)?) })
+        }
+    }
+    let identity = take_blob(bytes, mut at)?
+    let campaign = take_blob(bytes, mut at)?
+    let records = take_blob(bytes, mut at)?
+    let run: Option<RunStarted> = if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { .None } else { .Some(RunStarted.take(bytes, mut at)?) }
+    let intake = take_blob(bytes, mut at)?
+    let writers = take_blob(bytes, mut at)?
+    record.columnar.leaf.finish(bytes, at)?
+    RecorderState { source, capture, at: JournalPlace { segment, read }, saved, identity, campaign, records, run, intake, writers }
+}
+
+/// The campaign that the state names, itself or through what the journal says.
+pub fn RecorderState.campaign_named(state: RecorderState) -> Option<Vec<u8>> fails { record.Invalid } {
+    if !state.campaign.is_empty() { return .Some(state.campaign.clone()) }
+    if state.identity.is_empty() { return .None }
+    .Some(record.columnar.section.CaptureIdentity.read(state.identity)?.campaign)
+}
+
+/// A piece of the recorder's records, as `Writer.chain` adds it: what became known since the last commit, and the runs that began.
+pub fn encode_records(records: record.records.CampaignRecords, runs: [RunStarted]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid } {
+    let body = std.bytes.Bytes.new()
+    records.put(mut body)?
+    let out = std.bytes.Bytes.new()
+    put_blob(mut out, body.view_of())
+    record.codec.push_varint_u64(mut out, runs.len())
+    for run in runs { run.put(mut out) }
+    out.into_vec()
+}
+
+/// Adds what such a piece says.
+pub fn add_records(bytes: [u8], mut records: record.records.CampaignRecords, mut runs: Vec<RunStarted>) fails { record.Invalid } {
+    let at: u64 = 0
+    let body = take_blob(bytes, mut at)?
+    records.add_from(body)?
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() { fail invalid("The recording's records count more runs than they hold") }
+    for _ in 0..count { runs.push(RunStarted.take(bytes, mut at)?) }
+    record.columnar.leaf.finish(bytes, at)?
+}

@@ -1,0 +1,14 @@
+folders = ["pkg/facts/all", "pkg/facts/air", "pkg/facts/production", "pkg/facts/shared", "pkg/views/air", "pkg/views/production", "pkg/views/shared", "pkg/views/world", "apps/parity/charts-now"]
+
+
+[[cost]]
+what = "one chart from nothing, uk8, the shortest of 15 on a sandbox of eight threads that others used too (f681bbd960), before: all lines of the dataset (535b2c1c64 and before)"
+ours = "Army Size manpower 3.3 ms (757), Factories 21 ms (510 to 610 of processors), battalions 17, equipment 42 to 50, split by army group 124 to 147, one country by army group 33 to 45"
+
+[[cost]]
+what = "processor time of one chart, uk8, the middle of three, the same sandbox: before (75578a0a6f) and after (f681bbd960)"
+ours = "Equipment Produced 2,330 to 250; stockpile of one country 2,220 to 900; air superiority over time 1,450 to 370; wings, not split 790 to 10; convoys of one country 800 to 340; a month of all production 4,090 to 940"
+
+[[cost]]
+what = "blocks of half a year cut in two on eight threads, by turns, three rounds"
+ours = "one and a half to three times as long: each part reads its tables from the beginning. Taken out again (146bf77f5d)"

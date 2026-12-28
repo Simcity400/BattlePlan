@@ -1,0 +1,11 @@
+/// What the hours of a journal cost our recorder's writer, part by part (parity/recorder-cpu.toml).
+Package {
+    name: "parity_recorder_cpu"
+    entry: "parity_recorder_cpu.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,95 @@
+/// What a control of the game's window is for the app: what a press does, whether the keyboard stops at it, and what it is called for whoever can't see it.
+namespace app.details.games
+
+/// `Note`: it only has a tooltip.
+@derive(Copy, Eq)
+enum Control { Close, Act, Scroll(map.windows.host.ScrollPart), Note }
+/// Closing comes before scrolling, and scrolling before everything else that a press does.
+fn control_of(spot: map.windows.host.Region) -> Option<Control> {
+    let acts = match spot.press { .Some(press) => if press.act is .Close { return .Some(.Close) } else { true }, .None => false }
+    let part: Option<map.windows.host.ScrollPart> = match spot.scroll { .Some(scroll) => .Some(scroll.part), .None => .None }
+    if part is .Some(own) { return .Some(.Scroll(own)) }
+    if acts { return .Some(.Act) }
+    match spot.hover { .Some(_) => .Some(.Note), .None => .None }
+}
+/// Whether a press or the keys can do something with it now.
+fn can_act(spot: map.windows.host.Region) -> bool {
+    if spot.is_disabled { return false }
+    match control_of(spot) {
+        .Some(.Close | .Act) => true
+        .Some(.Scroll(part)) => part is .List | .Step(_)
+        _ => false
+    }
+}
+/// Whether the app's window can be pulled there: everywhere but on what does something itself.
+fn can_drag(spot: map.windows.host.Region) -> bool {
+    match control_of(spot) {
+        .None | .Some(.Note) => true
+        .Some(.Scroll(_)) => false
+        .Some(.Close | .Act) => spot.is_disabled
+    }
+}
+fn is_list(spot: map.windows.host.Region) -> bool { match spot.scroll { .Some(scroll) => scroll.part is .List, .None => false } }
+/// Whether it is the field with the name of a draft.
+fn is_rename(spot: map.windows.host.Region) -> bool { match spot.press { .Some(press) => press.act is .Rename, .None => false } }
+fn is_thumb(spot: map.windows.host.Region) -> bool { match spot.scroll { .Some(scroll) => scroll.part is .Thumb { .. }, .None => false } }
+
+// Lists
+
+/// A position moved on, within its range.
+fn scrolled(scroll: map.windows.host.Scroll, by: f32) -> f32 { (scroll.at + by).max(0.0).min(scroll.range.max(0.0)) }
+fn step_of(scroll: map.windows.host.Scroll) -> f32 { scroll.step.max(1.0) }
+fn page_of(scroll: map.windows.host.Scroll) -> f32 { scroll.page.max(1.0) * scroll.step.max(1.0) }
+
+// Words
+
+const LIST: str = "List"
+const UNAVAILABLE: str = "unavailable"
+/// A text of the game without its colours, icons and flags.
+fn plain_text(text: str) -> str {
+    let out = ""
+    for piece in content.texts.localisation.pieces(text) { match piece { .Text(words) => out.push(words), _ => () } }
+    "${game.text.trim(out)}"
+}
+/// `title`: of the app's window.
+fn region_name(spot: map.windows.host.Region, title: str) -> str {
+    let has_hover = match spot.hover { .Some(_) => true, .None => false }
+    match control_of(spot) {
+        .Some(.Close) => return "Close $title"
+        .Some(.Scroll(_)) => if !has_hover { return LIST.clone() }
+        .Some(.Act) => if !has_hover {
+            let done: str = match spot.press { .Some(press) => press.act.text(), .None => "" }
+            return spot.label.clone() ?? done
+        }
+        _ => {}
+    }
+    match spot.hover { .Some(hover) => plain_text(hover.title), .None => spot.path.clone() }
+}
+fn region_value(spot: map.windows.host.Region) -> Option<str> {
+    let parts: Vec<str> = []
+    if spot.is_disabled { parts.push(UNAVAILABLE.clone()) }
+    match spot.scroll {
+        .Some(scroll) => if scroll.part is .List { parts.push("${whole(scroll.at)} of ${whole(scroll.range)}") }
+        .None => {}
+    }
+    match spot.hover {
+        .Some(hover) => for words in [hover.body.clone() ?? "", hover.detail.clone() ?? ""] {
+            let own = plain_text(words)
+            if !own.is_empty() { parts.push(own) }
+        }
+        .None => {}
+    }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, ", ")) }
+}
+priv fn whole(number: f32) -> i64 { number.round().to_i64() }
+fn region_role(spot: map.windows.host.Region) -> window.access.Role {
+    match control_of(spot) {
+        .Some(.Close | .Act) => .Button
+        .Some(.Scroll(part)) => match part {
+            .List => .ScrollView
+            .Step(_) => .Button
+            .Track | .Thumb { .. } => .GenericContainer
+        }
+        _ => .Label
+    }
+}

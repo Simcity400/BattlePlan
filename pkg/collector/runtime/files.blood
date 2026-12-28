@@ -1,0 +1,21 @@
+/// The small files by which the recorder and we talk.
+namespace collector.runtime
+
+/// Why a file couldn't be read or put, in the system's words.
+struct Trouble { why: str }
+fn Trouble.of(error: std.sys.IoError) -> Trouble { Trouble { why: std.text.show(error) } }
+
+fn path_in(folder: str, name: str) -> str { sys.files.join(folder, name) }
+/// One that can't be asked for isn't there.
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { error => fail Trouble.of(error) }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Trouble { why: "$path: it isn't valid text" } }
+}
+/// Whole and on the disk, or not at all: the other side looks for the file twenty times a second and reads it as soon as it has its name.
+fn put(path: str, text: str) needs { std.sys.Fs } fails { Trouble } { std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Stable) catch { error => fail Trouble.of(error) } }
+
+priv const REQUEST: str = ".request"
+/// The tokens of the requests in a folder.
+fn asked_in(entries: [std.sys.DirEntry]) -> Vec<str> { [entry.name[..entry.name.len() - REQUEST.len()].clone() for entry in entries if is_request(entry.name)] }
+fn is_request(name: str) -> bool { name.len() > REQUEST.len() && name.ends_with(REQUEST) }

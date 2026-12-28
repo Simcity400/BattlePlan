@@ -1,0 +1,95 @@
+/// The largest of many figures, in the order in which Rust's `select_nth_unstable_by` leaves them. Of figures that are equally
+/// large that order decides which is measured, so it is followed step by step.
+namespace widget.table
+
+priv const FEW: u64 = 16
+/// Keeps the `most` largest, without their signs. There are more than that.
+priv fn keep_largest(mut values: Vec<value.number.Fixed>, most: u64) {
+    let all: Vec<(f64, value.number.Fixed)> = [(x.approx_f64().abs(), x) for x in values]
+    select_nth(mut all, most - 1)
+    values = [all[i].1 for i in 0..most]
+}
+priv fn comes_before(a: (f64, value.number.Fixed), b: (f64, value.number.Fixed)) -> bool { a.0 > b.0 }
+priv fn swap(mut all: Vec<(f64, value.number.Fixed)>, a: u64, b: u64) {
+    let held = all[a]
+    all[a] = all[b]
+    all[b] = held
+}
+priv fn select_nth(mut all: Vec<(f64, value.number.Fixed)>, nth: u64) {
+    if nth == all.len() - 1 || nth == 0 {
+        let at: u64 = 0
+        for i in 1..all.len() { if (if nth == 0 { comes_before(all[i], all[at]) } else { comes_before(all[at], all[i]) }) { at = i } }
+        swap(mut all, at, nth)
+        return
+    }
+    let (from, end): (u64, u64) = (0, all.len())
+    // The last pivot, when all that is left comes after it.
+    let above: Option<(f64, value.number.Fixed)> = .None
+    // Rust gives up on bad pivots after 16 of them; here the rest is sorted then.
+    let tries: u64 = 16
+    while end - from > FEW && tries > 0 {
+        tries -= 1
+        let pivot = from + pivot_of(all, from, end - from)
+        if above is .Some(last) { if !comes_before(last, all[pivot]) {
+            // Many equal ones: those that do not come after the pivot go to the front.
+            let next = split(mut all, from, end, pivot, true) + 1
+            if next > nth { return }
+            from = next
+            above = .None
+            continue
+        } }
+        let middle = split(mut all, from, end, pivot, false)
+        if middle == nth { return }
+        if middle < nth {
+            above = .Some(all[middle])
+            from = middle + 1
+        } else { end = middle }
+    }
+    for i in from + 1..end {
+        let own = all[i]
+        let at = i
+        while at > from && comes_before(own, all[at - 1]) {
+            all[at] = all[at - 1]
+            at -= 1
+        }
+        all[at] = own
+    }
+}
+/// Puts the pivot in its place, with what comes before it in front. `is_equal`: what is equal to it as well.
+priv fn split(mut all: Vec<(f64, value.number.Fixed)>, from: u64, end: u64, pivot: u64, is_equal: bool) -> u64 {
+    swap(mut all, from, pivot)
+    let own = all[from]
+    let first = from + 1
+    if first == end { return from }
+    let held = all[first]
+    let (gap, less): (u64, u64) = (first, first)
+    for at in first + 1..end {
+        let is_less = goes_front(all[at], own, is_equal)
+        all[gap] = all[less]
+        all[less] = all[at]
+        gap = at
+        if is_less { less += 1 }
+    }
+    let is_less = goes_front(held, own, is_equal)
+    all[gap] = all[less]
+    all[less] = held
+    if is_less { less += 1 }
+    swap(mut all, from, less - 1)
+    less - 1
+}
+priv fn goes_front(one: (f64, value.number.Fixed), pivot: (f64, value.number.Fixed), is_equal: bool) -> bool { if is_equal { !comes_before(pivot, one) } else { comes_before(one, pivot) } }
+priv fn pivot_of(all: Vec<(f64, value.number.Fixed)>, from: u64, count: u64) -> u64 {
+    let eighth = count / 8
+    let (a, b, c) = (from, from + eighth * 4, from + eighth * 7)
+    (if count < 64 { middle_of(all, a, b, c) } else { middle_among(all, a, b, c, eighth) }) - from
+}
+priv fn middle_among(all: Vec<(f64, value.number.Fixed)>, a: u64, b: u64, c: u64, count: u64) -> u64 {
+    if count * 8 < 64 { return middle_of(all, a, b, c) }
+    let n = count / 8
+    middle_of(all, middle_among(all, a, a + n * 4, a + n * 7, n), middle_among(all, b, b + n * 4, b + n * 7, n), middle_among(all, c, c + n * 4, c + n * 7, n))
+}
+priv fn middle_of(all: Vec<(f64, value.number.Fixed)>, a: u64, b: u64, c: u64) -> u64 {
+    let x = comes_before(all[a], all[b])
+    if x != comes_before(all[a], all[c]) { return a }
+    if comes_before(all[b], all[c]) != x { c } else { b }
+}

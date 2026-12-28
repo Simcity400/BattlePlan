@@ -1,0 +1,54 @@
+/// The job of the people: K6.
+namespace collector.capture.extended
+
+struct PeopleSaid {
+    characters: collector.characters.CharacterTables
+    advisors: collector.characters.advisors.AdvisorTables
+    abilities: collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow>
+    headquarters: collector.characters.headquarters.HeadquartersTables
+}
+
+fn tell_people(mut people: collector.capture.sampling.People, hour: Common, mut took: Took) -> PeopleSaid needs { std.sys.Clock } {
+    took.telling(.People) { mut times => tell_people_parts(mut people, hour, mut times) }
+}
+priv fn tell_people_parts(mut people: collector.capture.sampling.People, hour: Common, mut times: collector.timing.TableTimes) -> PeopleSaid needs { std.sys.Clock } {
+    PeopleSaid {
+        characters: people.characters.tell(hour.stretch, hour.at_of(.Characters), mut times)
+        advisors: people.advisors.tell(hour.stretch, hour.at, mut times)
+        abilities: people.abilities.tell(hour.stretch, hour.at, mut times)
+        headquarters: people.headquarters.tell(hour.stretch, hour.at, mut times)
+    }
+}
+
+fn hand_people(move said: PeopleSaid, mut hour: collector.spool.Hour) {
+    let PeopleSaid { characters, advisors, abilities, headquarters } = move said
+    hour.tell(.ActiveAbilities, move abilities, { move rows => .ActiveAbilities(rows) })
+    hand_characters(move characters, mut hour)
+    hand_advisors(move advisors, mut hour)
+    hand_headquarters(move headquarters, mut hour)
+}
+priv fn hand_characters(move told: collector.characters.CharacterTables, mut hour: collector.spool.Hour) {
+    let collector.characters.CharacterTables { characters, country_leader_roles, advisor_roles, unit_leaders, unit_leader_traits, unit_leader_trait_experience, character_role_traits, character_operatives, character_portraits } = move told
+    hour.tell(.Characters, move characters, { move rows => .Characters(rows) })
+    hour.tell(.CountryLeaderRoles, move country_leader_roles, { move rows => .CountryLeaderRoles(rows) })
+    hour.tell(.AdvisorRoles, move advisor_roles, { move rows => .AdvisorRoles(rows) })
+    hour.tell(.UnitLeaders, move unit_leaders, { move rows => .UnitLeaders(rows) })
+    hour.tell(.UnitLeaderTraits, move unit_leader_traits, { move rows => .UnitLeaderTraits(rows) })
+    hour.tell(.UnitLeaderTraitExperience, move unit_leader_trait_experience, { move rows => .UnitLeaderTraitExperience(rows) })
+    hour.tell(.CharacterRoleTraits, move character_role_traits, { move rows => .CharacterRoleTraits(rows) })
+    hour.tell(.CharacterOperatives, move character_operatives, { move rows => .CharacterOperatives(rows) })
+    hour.tell(.CharacterPortraits, move character_portraits, { move rows => .CharacterPortraits(rows) })
+}
+priv fn hand_advisors(move told: collector.characters.advisors.AdvisorTables, mut hour: collector.spool.Hour) {
+    let collector.characters.advisors.AdvisorTables { hired_advisors, country_characters, country_retired_characters, advisor_tokens, available_advisors } = move told
+    hour.tell(.HiredAdvisors, move hired_advisors, { move rows => .HiredAdvisors(rows) })
+    hour.tell(.CountryCharacters, move country_characters, { move rows => .CountryCharacters(rows) })
+    hour.tell(.CountryRetiredCharacters, move country_retired_characters, { move rows => .CountryRetiredCharacters(rows) })
+    hour.tell(.AdvisorTokens, move advisor_tokens, { move rows => .AdvisorTokens(rows) })
+    hour.tell(.AvailableAdvisors, move available_advisors, { move rows => .AvailableAdvisors(rows) })
+}
+priv fn hand_headquarters(move told: collector.characters.headquarters.HeadquartersTables, mut hour: collector.spool.Hour) {
+    let collector.characters.headquarters.HeadquartersTables { leader_portraits, leader_portrait_paths } = move told
+    hour.tell(.LeaderPortraits, move leader_portraits, { move rows => .LeaderPortraits(rows) })
+    hour.tell(.LeaderPortraitPaths, move leader_portrait_paths, { move rows => .LeaderPortraitPaths(rows) })
+}

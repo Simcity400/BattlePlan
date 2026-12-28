@@ -1,0 +1,170 @@
+namespace engine.army
+
+const STATS: u64 = 0x2000
+const ADJUSTERS: u64 = 0x3000
+
+/// The sums of a division with so many terrains. `more` is what Postern 1.20.2 moved its later fields by.
+fn stats_scene(entries: u32, more: u64) -> Scene {
+    let scene = Scene.new(0x1000, 0x4000)
+    scene.table(STATS, SubUnitDefinition.VTABLE_RVA)
+    for (offset, value) in [(0x340u64, -50_000i64), (0x368, 1), (0x370, 2), (0x390, -30_000), (0x398, std.i64.MIN), (0x3e0, std.i64.MAX)] { scene.i64(STATS + offset + more, value) }
+    scene.list(STATS + 0x3f8 + more, ADJUSTERS, entries)
+    for i in 0..entries.to_u64() {
+        scene.table(ADJUSTERS + i * 0x28, SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA)
+        scene.i64(ADJUSTERS + i * 0x28 + 0x10, -(i.to_i64()) * 1000)
+        scene.i64(ADJUSTERS + i * 0x28 + 0x20, i.to_i64() * 7 - 9)
+    }
+    scene
+}
+fn stats_of(scene: Scene, game: exe.sites.Synthetic, maxima: Option<DivisionMaxima>) -> SubUnitDefinitionAttackStats fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(game), engine.memory.Known.Nothing } { SubUnitDefinition.capture_attack_stats(STATS, maxima)? }
+}
+
+/// Where the panel's numbers lie, and suppression as the last one.
+const PANEL_OFFSETS: [u64; 24] = [
+    0x288, 0x280, 0xa0, 0xd0, 0xf8, 0x2a8, 0x2b0, 0xe8, 0x110, 0xc0, 0xc8, 0x220
+    0xa8, 0xb0, 0x298, 0x2a0, 0xe0, 0xd8, 0x118, 0x2b8, 0x2c8, 0xb8, 0x290, 0x100
+]
+
+test "the panel keeps every word of the sums, in both layouts" {
+    let old = stats_scene(0, 0)
+    let new = stats_scene(0, 8)
+    for i in 0..24 {
+        let at = STATS + PANEL_OFFSETS[i]
+        old.i64(at, std.i64.MIN + i.to_i64())
+        new.i64(if PANEL_OFFSETS[i] >= 0x290 { at + 8 } else { at }, std.i64.MIN + i.to_i64())
+    }
+    new.i64(STATS + 0x290, -173)
+    new.u8(STATS + 0x5c8, 1)
+    let stats = stats_of(old, SITES, .None)?
+    for i in 0..23 { assert stats.panel[i] == .Some(std.i64.MIN + i.to_i64()) }
+    assert stats.suppression == .Some(std.i64.MIN + 23)
+    assert stats_of(new, POSTERN, .None)? == stats
+    provide { engine.memory.Memory.Recorded(new.image()), exe.sites.Sites.Synthetic(POSTERN), engine.memory.Known.Nothing } {
+        assert SubUnitDefinition.division_maxima(STATS)? == DivisionMaxima { pointer: STATS, organisation: std.i64.MIN + 1, strength: std.i64.MIN, can_exfiltrate_from_coast: 1 }
+    }
+}
+
+test "maxima of the same sums take the place of two reads" {
+    let scene = stats_scene(0, 0)
+    let held = DivisionMaxima { pointer: STATS, organisation: 5, strength: 6, can_exfiltrate_from_coast: 0 }
+    assert stats_of(scene, SITES, .Some(held))?.panel[..2] == [.Some(6), .Some(5)]
+    assert stats_of(scene, SITES, .Some(DivisionMaxima { pointer: 1, ..held }))?.panel[..2] == [.Some(0), .Some(0)]
+}
+
+test "numbers of the panel behind one that cannot be read are missing" {
+    provide { engine.memory.Memory.Recorded(stats_scene(0, 0).torn([STATS + 0xc8])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let stats = SubUnitDefinition.capture_attack_stats(STATS, .None)?
+        for i in 0..23 { assert stats.panel[i].is_some() == (i < 10 || i == 11) }
+        assert stats.suppression.is_none()
+    }
+}
+
+test "the attack reads every terrain and the numbers beside them" {
+    let stats = stats_of(stats_scene(35, 0), SITES, .None)?
+    assert stats.terrain.len() == 35 && stats.terrain[34] == -34_000
+    assert stats.river == [-30_000, std.i64.MIN] && stats.fort == [1, 2]
+    assert stats.snow == std.i64.MAX && stats.night == -50_000
+}
+
+test "movement comes from the same sums" {
+    let scene = stats_scene(4, 0)
+    for (adjuster, value) in [(0x358u64, -10_000i64), (0x380, 5), (0x3d0, -25_000)] {
+        scene.table(STATS + adjuster, SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA)
+        scene.i64(STATS + adjuster + 0x20, value)
+    }
+    scene.i64(STATS + 0x120, 123)
+    scene.i64(STATS + 0x220, -4)
+    let stats = stats_of(scene, SITES, .None)?
+    assert stats.movement_terrain == [-9, -2, 5, 12]
+    assert stats.movement == .Some([-10_000, 5, -25_000])
+    assert stats.fuel_rate == 123 && stats.air_defense == -4
+    scene.u64(STATS + 0x380, 0)
+    let without = stats_of(scene, SITES, .None)?
+    assert without.movement.is_none() && without.movement_terrain.len() == 4
+}
+
+test "a foreign terrain or foreign sums are refused" {
+    let scene = stats_scene(3, 0)
+    scene.u64(ADJUSTERS + 0x28, 0)
+    assert why(try stats_of(scene, SITES, .None)) == "stat block terrain adjuster identity mismatch"
+    let foreign = stats_scene(3, 0)
+    foreign.u64(STATS, 0)
+    assert why(try stats_of(foreign, SITES, .None)) == "movement stat block identity mismatch"
+}
+
+test "maxima say what is wrong with the sums, alone and among others" {
+    let scene = Scene.new(0x1000, 0x2000)
+    for at in [0x1000u64, 0x1800] {
+        scene.table(at, SubUnitDefinition.VTABLE_RVA)
+        scene.i64(at + 0x280, 70_000)
+        scene.i64(at + 0x288, 50)
+        scene.u8(at + 0x5c0, 1)
+    }
+    scene.table(0x2000, SubUnitDefinition.NULL_VTABLE_RVA)
+    let good = DivisionMaxima { pointer: 0x1000, organisation: 70_000, strength: 50, can_exfiltrate_from_coast: 1 }
+    provide { engine.memory.Memory.Recorded(scene.torn([0x1800 + 0x5c0])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let answers: Vec<Result<DivisionMaxima, engine.memory.Refused>> = []
+        SubUnitDefinition.stage_division_maxima([0x1000, 0x1800, 0, 0x2000, 0x9000, 0x1000], mut answers)
+        assert answers.len() == 6
+        assert answers[0] == .Ok(good) && answers[5] == .Ok(good)
+        assert why(answers[1]) == "division maxima unreadable"
+        for i in 2..5 { assert why(answers[i]) == "division stat block identity mismatch" }
+        assert SubUnitDefinition.division_maxima(0x1000)? == good
+        assert why(try SubUnitDefinition.division_maxima(0x1800)) == "division maxima unreadable"
+    }
+    assert good.effective() == (100, 70_000)
+}
+
+test "a terrain's speed is the battalions' part and its own" {
+    let scene = Scene.new(0x1000, 0x2000)
+    let terrain: u64 = 0x1600
+    let cache: u64 = 0x2000
+    scene.table(0x1000, SubUnitDefinition.VTABLE_RVA)
+    scene.list(0x1000 + 0x3f8, cache, 1)
+    scene.table(terrain, engine.parts.TerrainType.VTABLE_RVA)
+    scene.u32(terrain + 8, 123)
+    scene.i32(terrain + 0x88, 1)
+    for at in [cache, terrain + 0x168] { scene.table(at, SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA) }
+    scene.u32(cache + 8, 123)
+    scene.i64(cache + 0x20, std.i64.MAX)
+    scene.i64(terrain + 0x188, 1)
+    assert terrain_speed(scene, 0x1000, terrain)? == std.i64.MIN
+    scene.i32(terrain + 0x88, 0)
+    assert why(try terrain_speed(scene, 0x1000, terrain)) == "movement terrain index outside stat cache"
+    scene.i32(terrain + 0x88, 1)
+    scene.u32(cache + 8, 124)
+    assert why(try terrain_speed(scene, 0x1000, terrain)) == "movement terrain adjuster identity mismatch"
+    assert why(try terrain_speed(scene, 0, terrain)) == "movement stat block identity mismatch"
+    assert why(try terrain_speed(scene, 0x1000, 0)) == "movement stat operand unreadable"
+}
+fn terrain_speed(scene: Scene, stats: u64, terrain: u64) -> i64 fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { SubUnitDefinition.movement_terrain(stats, terrain)? }
+}
+
+test "a template's symbol follows its flags, then its first number" {
+    let bytes: [u8; 13] = [0; 13]
+    for (kind, category) in [(1u8, 3i32), (2, 8), (3, 7), (4, 1), (9, 2), (10, 10), (20, 6), (29, 4), (30, 5), (31, 9), (0, 0), (5, 0)] {
+        bytes[0] = kind
+        assert SubUnitDefinition.category_of(bytes) == category
+    }
+    for (flag, category) in [(5u64, 6i32), (10, 5), (12, 4), (8, 9)] {
+        bytes[flag] = 1
+        assert SubUnitDefinition.category_of(bytes) == category
+    }
+}
+
+test "the list of definitions has no entry for none" {
+    let scene = Scene.new(0x1000, 0x200)
+    scene.list(0x1040, 0x1100, 3)
+    scene.u64(0x1108, 0x77)
+    let program = Scene.new(SITES.base + SubUnitDefinitionDatabase.RVA.at, 8)
+    program.u64(program.base, 0x1000)
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: scene.base, bytes: scene.bytes.clone() }, engine.memory.Stretch { address: program.base, bytes: program.bytes.clone() }])
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let database = SubUnitDefinitionDatabase.read()?
+        assert database.vector().count == 3
+        assert database.entry(1)? == 0x77
+        for index in [-1i32, 0, 2, 3] { assert (try database.entry(index)).is_err() }
+    }
+}

@@ -1,0 +1,213 @@
+/// The wars of an hour laid out for whoever groups them as many countries see them: `World.grouping` for one country after the other, a hundred times an hour and in every hour in
+/// which a war changes. Countries have places from 0 on in the order of their slots, so that who fights whom is one bit and nothing is looked up by hash.
+namespace game.model.war_overview
+
+pub struct Board {
+    /// By place: the slot.
+    countries: Vec<u32>
+    /// Numbers of 64 bits that a row of bits takes.
+    words: u64
+    /// By place and then by place: whether there is a relation between the two.
+    fights: Vec<u64>
+    /// The same after `World.adjacent`.
+    near: Vec<u64>
+    factions: Vec<u64>
+    /// `World.owned` and `World.adjacent` by places, one list behind the other, and where that of each country begins. `starts`: when the relation of each of `adjacent` began.
+    owned: Vec<u32>
+    owned_from: Vec<u32>
+    adjacent: Vec<u32>
+    adjacent_from: Vec<u32>
+    starts: Vec<i32>
+    /// Countries with the same number have the same enemies, neighbours and faction.
+    situations: Vec<u32>
+    /// Whether every list of `adjacent` names each country once.
+    is_plain: bool
+}
+/// A war as one country sees it: the hour in which its oldest relation began, and its relations in which the country itself stands.
+@derive(Eq)
+pub struct SeenWar { pub oldest: i32, pub own: Vec<(u32, u32)> }
+
+pub fn World.board(world: World) -> Board {
+    let countries: Vec<u32> = []
+    for slot in world.owned.keys_view() { countries.push(slot); for other in enemies_of(world, slot) { countries.push(other) } }
+    for slot in world.adjacent.keys_view() { countries.push(slot); for other in fought_by(world, slot) { countries.push(other) } }
+    for war in world.relations.keys_view() { countries.push(war.0); countries.push(war.1) }
+    countries.sort()
+    countries.dedup()
+    let count = countries.len()
+    let words = count / 64 + 1
+    let board = Board { countries, words, fights: Vec.filled(count * words, 0u64), near: Vec.filled(count * words, 0u64), factions: [], owned: [], owned_from: [], adjacent: [], adjacent_from: [], starts: [], situations: [], is_plain: true }
+    for war in world.relations.keys_view() {
+        let (a, b) = (board.place(war.0), board.place(war.1))
+        put_bit(mut board.fights, a * words, b)
+        put_bit(mut board.fights, b * words, a)
+    }
+    let known: Map<Situation, u32> = Map.new()
+    for at in 0..count {
+        let slot = board.countries[at]
+        board.factions.push(world.factions.get(slot) ?? 0)
+        board.owned_from.push(board.owned.len().to_u32())
+        board.adjacent_from.push(board.adjacent.len().to_u32())
+        let owned: Vec<u32> = [board.place(other).to_u32() for other in enemies_of(world, slot)]
+        let neighbours: Vec<u32> = []
+        for other in fought_by(world, slot) {
+            let place = board.place(other)
+            if has_bit(board.near, at * words, place) { board.is_plain = false }
+            put_bit(mut board.near, at * words, place)
+            neighbours.push(place.to_u32())
+            board.starts.push(if world.relations.get_view(pair(slot, other)) is .Some(held) { held.start_hour } else { 0 })
+        }
+        for place in owned { board.owned.push(place) }
+        for place in neighbours { board.adjacent.push(place) }
+        neighbours.sort()
+        let situation = Situation { owned, neighbours, faction: board.factions[at] }
+        let number = known.get(situation) ?? known.len().to_u32()
+        known.insert(situation, number)
+        board.situations.push(number)
+    }
+    board.owned_from.push(board.owned.len().to_u32())
+    board.adjacent_from.push(board.adjacent.len().to_u32())
+    board
+}
+/// The place of a country that is on the board.
+priv fn Board.place(board: Board, slot: u32) -> u64 { board.countries.view_of().partition_point({ held => held < slot }) }
+@inline
+priv fn put_bit(mut bits: Vec<u64>, from: u64, at: u64) { let place = from + at / 64; let whole = bits[place] | (1u64 << (at % 64)); bits[place] = whole }
+@inline
+priv fn has_bit(bits: [u64], from: u64, at: u64) -> bool { (bits[from + at / 64] >> (at % 64)) & 1 != 0 }
+@inline
+priv fn Board.enemies(board: Board, at: u64) -> [u32] from { board } { board.owned.view_of()[board.owned_from[at].to_u64()..board.owned_from[at + 1].to_u64()] }
+@inline
+priv fn Board.active(board: Board, a: u64, b: u64) -> bool { has_bit(board.fights, a * board.words, b) }
+
+/// The wars as a country sees them, as `World.grouping` has them, and every country that was looked at, in the order of the slots. Nothing about them changes while nothing about these does.
+pub fn Board.seen_by(board: Board, slot: u32) -> (Vec<SeenWar>, Vec<u32>) {
+    let view = board.place(slot)
+    if view == board.countries.len() || board.countries[view] != slot { return ([], [slot]) }
+    let words = board.words
+    let looked: Vec<u64> = Vec.filled(words, 0u64)
+    put_bit(mut looked, 0, view)
+    let times: Vec<u8> = Vec.filled(board.countries.len(), 0u8)
+    for enemy in board.enemies(view) {
+        put_bit(mut looked, 0, enemy.to_u64())
+        times[enemy.to_u64()] = std.num.min(times[enemy.to_u64()], 1) + 1
+        if board.active(view, enemy.to_u64()) { for other in board.enemies(enemy.to_u64()) { put_bit(mut looked, 0, other.to_u64()) } }
+    }
+    let wars: Vec<SeenWar> = []
+    let shapes: Vec<Shape> = []
+    // An enemy whose whole situation was seen before leads to the same blob, if that one held.
+    let settled: Vec<bool> = Vec.filled(board.countries.len(), false)
+    let covered: Vec<bool> = Vec.filled(board.countries.len(), false)
+    for own in board.enemies(view) {
+        let enemy = own.to_u64()
+        if covered[enemy] || !board.active(view, enemy) { continue }
+        let situation = board.situations[enemy].to_u64()
+        if times[enemy] == 1 && settled[situation] { continue }
+        let first = board.candidate(view, enemy)
+        let whole = true
+        for at in 1..first.len() { whole = whole && board.active(enemy, first[at].to_u64()) }
+        settled[situation] = whole
+        let second = board.facing(first, board.candidate(enemy, view))
+        let shape = Shape { first: members_of(first), second: members_of(second), lengths: (first.len(), second.len()) }
+        let unique = shape.first.len() == first.len() && shape.second.len() == second.len()
+        if shapes.any({ held => is_within(held, shape, unique) }) { continue }
+        if unique && board.closed(shape.first, shape.second) { for at in shape.second { covered[at.to_u64()] = true } }
+        wars.push(board.war_of(view, first, shape.second))
+        shapes.push(move shape)
+    }
+    let countries: Vec<u32> = []
+    for at in 0..board.countries.len() { if has_bit(looked, 0, at) { countries.push(board.countries[at]) } }
+    (wars, countries)
+}
+priv fn Board.candidate(board: Board, a: u64, b: u64) -> Vec<u32> {
+    let side: Vec<u32> = [a.to_u32()]
+    for other in board.enemies(b) { if other.to_u64() != a && !board.active(a, other.to_u64()) { side.push(other) } }
+    // Who is on the side behind the first.
+    let there: Vec<u64> = Vec.filled(board.words, 0u64)
+    for at in 1..side.len() { put_bit(mut there, 0, side[at].to_u64()) }
+    let gone: Vec<u64> = Vec.filled(board.words, 0u64)
+    let faction = board.factions[a]
+    let has_gone = false
+    for at in 1..side.len() {
+        let x = side[at].to_u64()
+        let is_mine = faction != 0 && board.factions[x] == faction
+        for word in 0..board.words {
+            let bits = board.near[x * board.words + word] & there[word]
+            while bits != 0 {
+                let y = word * 64 + bits.trailing_zeros()
+                bits = bits & (bits - 1)
+                if x >= y { continue }
+                let is_theirs = faction != 0 && board.factions[y] == faction
+                if !is_mine || is_theirs { put_bit(mut gone, 0, x) }
+                if !is_theirs || is_mine { put_bit(mut gone, 0, y) }
+                has_gone = true
+            }
+        }
+    }
+    if has_gone { side_without(move side, gone) } else { side }
+}
+/// The countries of a side but for those whose bit is set: from the last on, each filled with the country at the end, as the game does. The first one stays.
+priv fn side_without(move side: Vec<u32>, gone: [u64]) -> Vec<u32> {
+    let at = side.len()
+    while at > 1 {
+        at -= 1
+        if has_bit(gone, 0, side[at].to_u64()) { let _ = (try side.swap_remove(at)).ok() }
+    }
+    side
+}
+priv fn Board.facing(board: Board, first: [u32], move second: Vec<u32>) -> Vec<u32> {
+    let (counts, bits): (Vec<u32>, Vec<u64>) = (Vec.filled(board.countries.len(), 0u32), Vec.filled(board.words, 0u64))
+    let is_plain = board.is_plain
+    for country in first[1..] {
+        if counts[country.to_u64()] != 0 { is_plain = false }
+        counts[country.to_u64()] += 1
+        put_bit(mut bits, 0, country.to_u64())
+    }
+    let gone: Vec<u64> = Vec.filled(board.words, 0u64)
+    let has_gone = false
+    for at in 1..second.len() {
+        let own = second[at].to_u64()
+        let fought: u64 = 0
+        if is_plain { for word in 0..board.words { fought += (board.near[own * board.words + word] & bits[word]).popcount() } } else {
+            for enemy in board.adjacent.view_of()[board.adjacent_from[own].to_u64()..board.adjacent_from[own + 1].to_u64()] { fought += counts[enemy.to_u64()].to_u64() }
+        }
+        if fought != first.len() - 1 { put_bit(mut gone, 0, own); has_gone = true }
+    }
+    if has_gone { side_without(move second, gone) } else { second }
+}
+/// Whether everybody on each side fights exactly the other side. Both name each country once, in the order of the places.
+priv fn Board.closed(board: Board, first: [u32], second: [u32]) -> bool { board.faces_only(first, second) && board.faces_only(second, first) }
+priv fn Board.faces_only(board: Board, side: [u32], opposite: [u32]) -> bool {
+    let bits: Vec<u64> = Vec.filled(board.words, 0u64)
+    for at in opposite { put_bit(mut bits, 0, at.to_u64()) }
+    for country in side {
+        let at = country.to_u64()
+        let owned = board.enemies(at)
+        let adjacent = (board.adjacent_from[at + 1] - board.adjacent_from[at]).to_u64()
+        if owned.len() != opposite.len() || adjacent != opposite.len() { return false }
+        let listed: Vec<u64> = Vec.filled(board.words, 0u64)
+        for other in owned { put_bit(mut listed, 0, other.to_u64()) }
+        for word in 0..board.words { if listed[word] != bits[word] || (board.near[at * board.words + word] & ~bits[word]) != 0 { return false } }
+    }
+    true
+}
+/// The relations between the two sides, each once, in the order in which the first side and its neighbours name them.
+priv fn Board.war_of(board: Board, view: u64, first: [u32], second: [u32]) -> SeenWar {
+    let (is_second, is_done): (Vec<u64>, Vec<u64>) = (Vec.filled(board.words, 0u64), Vec.filled(board.words, 0u64))
+    for at in second { put_bit(mut is_second, 0, at.to_u64()) }
+    let war = SeenWar { oldest: std.i32.MAX, own: [] }
+    for country in first {
+        let a = country.to_u64()
+        if has_bit(is_done, 0, a) { continue }
+        put_bit(mut is_done, 0, a)
+        for at in board.adjacent_from[a].to_u64()..board.adjacent_from[a + 1].to_u64() {
+            let b = board.adjacent[at].to_u64()
+            if !has_bit(is_second, 0, b) { continue }
+            war.oldest = std.num.min(war.oldest, board.starts[at])
+            if a != view && b != view { continue }
+            let own = pair(board.countries[a], board.countries[b])
+            if !war.own.contains(own) { war.own.push(own) }
+        }
+    }
+    war
+}

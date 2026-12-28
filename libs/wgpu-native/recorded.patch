@@ -1,0 +1,72 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -129,3 +129,4 @@
+ impl Drop for WGPUCommandBufferImpl {
+     fn drop(&mut self) {
++        places::COMMAND_BUFFERS.fetch_sub(1, atomic::Ordering::Relaxed);
+         if !thread::panicking() {
+@@ -144,3 +145,4 @@
+ impl Drop for WGPUCommandEncoderImpl {
+     fn drop(&mut self) {
++        places::COMMAND_ENCODERS.fetch_sub(1, atomic::Ordering::Relaxed);
+         if !thread::panicking() {
+@@ -158,3 +160,4 @@
+ impl Drop for WGPUComputePassEncoderImpl {
+     fn drop(&mut self) {
++        places::PASS_ENCODERS.fetch_sub(1, atomic::Ordering::Relaxed);
+         if !thread::panicking() {
+@@ -314,3 +317,4 @@
+ impl Drop for WGPURenderPassEncoderImpl {
+     fn drop(&mut self) {
++        places::PASS_ENCODERS.fetch_sub(1, atomic::Ordering::Relaxed);
+         if !thread::panicking() {
+@@ -1410,3 +1414,4 @@
+     }
++    places::PASS_ENCODERS.fetch_add(1, atomic::Ordering::Relaxed);
+     Arc::into_raw(Arc::new(WGPUComputePassEncoderImpl {
+         context: context.clone(),
+@@ -1523,3 +1528,4 @@
+     }
++    places::PASS_ENCODERS.fetch_add(1, atomic::Ordering::Relaxed);
+     Arc::into_raw(Arc::new(WGPURenderPassEncoderImpl {
+         context: context.clone(),
+@@ -1759,4 +1765,5 @@
+     }
+-
++
++    places::COMMAND_BUFFERS.fetch_add(1, atomic::Ordering::Relaxed);
+     Arc::into_raw(Arc::new(WGPUCommandBufferImpl {
+         context: context.clone(),
+@@ -2294,4 +2301,5 @@
+     }
+-
++
++    places::COMMAND_ENCODERS.fetch_add(1, atomic::Ordering::Relaxed);
+     Arc::into_raw(Arc::new(WGPUCommandEncoderImpl {
+         context: context.clone(),
+diff --git a/src/places.rs b/src/places.rs
+--- a/src/places.rs
++++ b/src/places.rs
+@@ -126,2 +126,7 @@
++// These objects are held by Arc, outside the tables of handles.
++pub static COMMAND_BUFFERS: AtomicUsize = AtomicUsize::new(0);
++pub static COMMAND_ENCODERS: AtomicUsize = AtomicUsize::new(0);
++pub static PASS_ENCODERS: AtomicUsize = AtomicUsize::new(0);
++
+ macro_rules! objects {
+     ($($object:ident $name:literal),* $(,)?) => {
+@@ -142,3 +147,13 @@
+             })*
++            for (name, held) in [
++                ("command buffer", &COMMAND_BUFFERS),
++                ("command encoder", &COMMAND_ENCODERS),
++                ("pass encoder", &PASS_ENCODERS),
++            ] {
++                let count = held.load(Ordering::Relaxed);
++                if count > 0 {
++                    kinds.push(format!("{count} {name}"));
++                }
++            }
+             kinds.join(", ")
+         }

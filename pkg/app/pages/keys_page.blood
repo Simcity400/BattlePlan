@@ -1,0 +1,311 @@
+/// The keys in the settings: every action with what it is bound to, a field that waits for a new key, and the question when that key is taken.
+namespace app.pages
+
+priv const RESET_TO_DEFAULT: str = "Reset To Default"
+priv const FIND_KEY: str = "Find An Action Or Key"
+priv const NO_KEY: str = "None"
+/// The key that Windows has for itself, as a part of what is held.
+priv const PARTS: [str; 3] = ["Ctrl", "Shift", "Alt"]
+
+/// What a control on the page does. `Change`: the key in this place is pressed anew; `Field` waits for it, and `Clear` takes it away.
+@derive(Copy, Eq)
+enum KeyAct { Change(settings.keys.Action, u64), Clear(settings.keys.Action, u64), Reset(settings.keys.Action), Field(settings.keys.Action) }
+/// The key that is being pressed anew. `refused`: why the last one that was pressed can't be used.
+@derive(Eq)
+priv struct NewKey { action: settings.keys.Action, slot: u64, refused: Option<str> = .None }
+/// A key that another action has: `chords` are those that `action` gets, `chord` is taken from `from`.
+@derive(Eq)
+priv struct Moving { action: settings.keys.Action, chords: Vec<settings.keys.Chord>, from: settings.keys.Action, chord: settings.keys.Chord }
+/// What the page keeps. `pointed`: the row under the pointer; `held`: the keys that are down beside others; `bound`: what every action was bound to when it was looked
+/// at last, and since when, so that a new key comes in slowly.
+struct KeysPage {
+    recording: Option<NewKey> = .None
+    moving: Option<Moving> = .None
+    pointed: Option<settings.keys.Action> = .None
+    held: settings.keys.Mods = settings.keys.Mods {}
+    changes: Option<u64> = .None
+    bound: Vec<(draw.marks.Stamp, f64)> = []
+    fades: Vec<f32> = []
+}
+priv fn key_row(action: settings.keys.Action) -> draw.marks.Key { own_key_of("key row", action.id()) }
+priv fn key_field(action: settings.keys.Action) -> draw.marks.Key { own_key_of("key field", action.id()) }
+priv fn moving_key() -> draw.marks.Key { settings_key().child("move key") }
+priv fn move_yes() -> draw.marks.Key { moving_key().child("yes") }
+priv fn move_no() -> draw.marks.Key { moving_key().child("no") }
+/// `Map › Zoom In`.
+fn action_path(action: settings.keys.Action) -> str { "${action.section().label()} › ${action.label()}" }
+priv fn stamp_bound(bound: settings.keys.Bound) -> draw.marks.Stamp { match bound { .Keys(chords) => draw.marks.Stamp.of(settings.keys.chords_text(chords)), .NotRead(why) => draw.marks.Stamp.of(("not read", why.clone())) } }
+
+/// Looks which row is pointed at and which keys are held, and how far new keys have come in. Only while the page is shown: 15 us.
+fn KeysPage.step(mut keys: KeysPage, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, now: f64) needs { sys.maths.C64 } {
+    keys.pointed = .None
+    if router.pointer() is .Some(at) {
+        if s.rect_of(settings_key()) is .Some(all) && all.contains(at) {
+            for action in settings.keys.actions() { if s.place_of(settings_key(), key_row(action)) is .Some(rect) { if rect.contains(at) { keys.pointed = .Some(action); break } } }
+        }
+    }
+    let map = given.app.keymap()
+    if keys.changes != .Some(given.app.changes()) {
+        let is_first = keys.bound.is_empty()
+        keys.changes = .Some(given.app.changes())
+        let actions = settings.keys.actions()
+        for at in 0..actions.len() {
+            let stamp = stamp_bound(map.bound(actions[at]))
+            if is_first { keys.bound.push((stamp, -1.0)) } else if keys.bound[at].0 != stamp { keys.bound[at] = (stamp, now) }
+        }
+    }
+    keys.fades.clear()
+    for own in keys.bound { keys.fades.push(if own.1 < 0.0 { 1.0 } else { ui.motion.appeared(look.tokens.motion.control, now - own.1, look.is_reduced) }) }
+    if keys.recording is .None { keys.held = settings.keys.Mods {} }
+    if keys.recording is .Some(recording) {
+        if !router.has_keys(key_field(recording.action)) { s.focus(key_field(recording.action)) }
+    }
+}
+fn KeysPage.feed(keys: KeysPage, mut d: draw.marks.Digest) {
+    if keys.recording is .Some(recording) {
+        d.text(recording.action.id())
+        d.u64(recording.slot)
+        d.text(recording.refused.clone() ?? "")
+    }
+    if keys.pointed is .Some(action) { d.text(action.id()) }
+    for on in [keys.held.ctrl, keys.held.shift, keys.held.alt] { d.u8(if on { 1 } else { 0 }) }
+    for fade in keys.fades { if fade < 1.0 { d.f32(fade) } }
+}
+fn KeysPage.is_moving(keys: KeysPage) -> bool { keys.fades.any({ fade => fade < 1.0 }) }
+
+// The page.
+
+/// What a row reads: the bindings, their conflicts, what is searched, and the mode that a number key of the game shows.
+priv struct KeyRows { map: view settings.keys.Keymap, conflicts: Vec<settings.keys.Conflict>, query: str }
+/// The other action that a key of this one means as well.
+priv fn KeyRows.outside(rows: KeyRows, action: settings.keys.Action) -> Option<settings.keys.Action> {
+    for own in rows.conflicts {
+        if own.one == action { return .Some(own.other) }
+        if own.other == action { return .Some(own.one) }
+    }
+    .None
+}
+fn SettingsDialog.keys_page(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let query = own.find_key.clone()
+    let shown = [action for action in settings.keys.actions() if settings.keys.matches(action, query, given.app.keymap())]
+    own.keys_head(mut m, query, shown.len(), given.app.keymap().changed_count())
+    m.space(m.kit.space(.Md))
+    if shown.is_empty() { return no_actions(mut m) }
+    let rows = KeyRows { map: given.app.keymap(), conflicts: given.app.keymap().conflicts(), query }
+    for group in settings.keys.Section.ALL { own.key_group(mut m, given, rows, group, [action for action in shown if action.section() == group]) }
+}
+priv fn no_actions(mut m: app.menus.Menu) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.space(.Xs), m.kit.space(.Sm)), ..ui.flex.column(0.0) }, { mut m => m.wrapped("No Matching Actions", .Body, m.kit.c.quiet_ink) })
+}
+/// The search, how many it finds, and the way back when `changed` keys are the user's own.
+priv fn SettingsDialog.keys_head(mut own: SettingsDialog, mut m: app.menus.Menu, query: str, count: u64, changed: u64) needs { draw.text.Measure, sys.maths.C64 } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_section_head_height), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => { let _ = m.field(own_key("find key"), app.menus.Field { name: FIND_KEY, saved: query.clone(), placeholder: FIND_KEY, icon: .Some(.Search) }) } })
+        m.text(value.format.counted(count.to_i64(), "Action", "Actions"), .Label, m.kit.c.quiet_ink)
+        if changed > 0 { own.button(mut m, "reset keys", RESET_ALL_KEYS, .Quiet, .Some(.Refresh), .Ask(.ResetKeys(changed))) }
+    }
+}
+priv fn SettingsDialog.key_group(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, rows: KeyRows, group: settings.keys.Section, actions: Vec<settings.keys.Action>) needs { draw.text.Measure, sys.maths.C64 } {
+    if actions.is_empty() { return }
+    let count: u64 = 0
+    for action in settings.keys.actions() { if action.section() == group && rows.map.is_changed(action) { count += 1 } }
+    section(mut m, group.label(), if count > 0 { "$count Changed" } else { "" }) { mut m =>
+        for at in 0..actions.len() { own.key_row(mut m, rows, actions[at], at == 0, slot_mode_of(given, actions[at])) }
+    }
+}
+/// The map mode that a number key of the game shows.
+priv fn slot_mode_of(given: Given, action: settings.keys.Action) -> Option<str> {
+    let .Slot(slot) = action else { return .None }
+    if given.app.slot_mode(slot) is .Some(name) { .Some(name.to_owned()) } else { .None }
+}
+/// Warns that the key means another action as well.
+priv fn outside_sign(mut m: app.menus.Menu, action: settings.keys.Action, other: settings.keys.Action) needs { draw.text.Measure } {
+    let winner = settings.keys.winner(action, other)
+    let loser = if winner == action { other } else { action }
+    let words = "Also ${loser.label()}. ${winner.label()} Wins."
+    let size = m.kit.c.catalogue_clear_size
+    let hit = app.menus.Hit { said: ui.spoken.words(.Label, words), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: words }) }
+    let _ = m.hit(key_row(action).child("outside"), hit, app.menus.centred(ui.flex.fixed(size, size)), { mut m => m.icon(.Alert, m.kit.c.catalogue_clear_glyph_size, m.kit.c.warning_ink) })
+}
+priv fn SettingsDialog.key_row(mut own: SettingsDialog, mut m: app.menus.Menu, rows: KeyRows, action: settings.keys.Action, is_first: bool, mode: Option<str>) needs { draw.text.Measure, sys.maths.C64 } {
+    let is_pointed = own.keys.pointed == .Some(action)
+    let shade = m.toward(key_row(action).child("shade"), is_pointed && own.keys.recording is .None, m.kit.tokens.motion.hover)
+    let ground: Option<app.menus.Tint> = if shade > 0.0 { .Some(app.menus.Tint { role: m.kit.c.row_hover_band, opacity: shade }) } else { .None }
+    let gap = m.kit.space(.Xs)
+    own.row(mut m, action.id(), is_first, .Tight, ground) { mut own, mut m =>
+        // As high as the row, which is lit when the pointer is in it.
+        m.keyed(key_row(action), app.menus.grow(ui.flex.row(gap))) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.row(gap)), { mut m => own.key_label(mut m, rows, action, mode) })
+            if rows.outside(action) is .Some(other) { outside_sign(mut m, action, other) }
+            own.key_slots(mut m, rows, action, is_pointed)
+        }
+    }
+}
+/// The name of the action, with a dot and a button to take it back when it isn't bound as it always is.
+priv fn SettingsDialog.key_label(mut own: SettingsDialog, mut m: app.menus.Menu, rows: KeyRows, action: settings.keys.Action, mode: Option<str>) needs { draw.text.Measure, sys.maths.C64 } {
+    let is_changed = rows.map.is_changed(action)
+    let marked = m.toward(key_row(action).child("changed"), is_changed, m.kit.tokens.motion.control)
+    if is_changed || marked > 0.0 {
+        let dot = m.kit.c.campaign_dot_size
+        m.add(ui.flex.fixed(dot, dot), .Plate(app.menus.Plate { fill: .Some(app.menus.Tint { role: .Accent, opacity: marked }), radius: dot * 0.5 }))
+    }
+    let role = draw.controls.row_size(m.kit.c, m.kit.density).label
+    let tip: Option<app.menus.Tip> = if mode is .Some(name) { .Some(app.menus.Tip { text: name.clone() }) } else { .None }
+    let _ = m.hit(key_row(action).child("label"), app.menus.Hit { said: ui.spoken.words(.Label, action.label()), sense: ui.route.Sense.HOVER, tip }, ui.flex.row(0.0)) { mut m =>
+        for run in marked_runs(action.label(), rows.query) { m.text(run.0, role, if run.1 { .AccentInk } else { m.kit.c.overlay_ink }) }
+    }
+    if is_changed {
+        let lead = if action.is_from_game() { "Reset To Game Default" } else { RESET_TO_DEFAULT }
+        let usual = rows.map.defaulted(action)
+        let words: str = if usual is .Keys(chords) { if chords.is_empty() { lead } else { "$lead ${settings.keys.chords_text(chords)}" } } else { lead }
+        own.acts.on(m.icon_button(key_row(action).child("reset"), app.menus.IconButton { icon: .Undo, label: words }), .Keys(.Reset(action)))
+    }
+    m.filler()
+}
+/// The caps of its keys, or the field that waits for a new one.
+priv fn SettingsDialog.key_slots(mut own: SettingsDialog, mut m: app.menus.Menu, rows: KeyRows, action: settings.keys.Action, is_pointed: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    let is_here = if own.keys.recording is .Some(recording) { recording.action == action } else { false }
+    let came_in = m.toward(key_field(action).child("on"), is_here, m.kit.tokens.motion.hover)
+    let fresh: f32 = if settings.keys.actions().find_index({ one => one == action }) is .Some(at) { if at < own.keys.fades.len() { own.keys.fades[at] } else { 1.0 } } else { 1.0 }
+    let opacity = fresh.min(1.0 - came_in)
+    m.row(draw.controls.keycap_size(m.kit.c, .Regular).alternative_gap) { mut m =>
+        if is_here {
+            if own.keys.recording is .Some(recording) {
+                let down = [own.keys.held.ctrl, own.keys.held.shift, own.keys.held.alt]
+                let held = [PARTS[at].clone() for at in 0..PARTS.len() if down[at]]
+                let field = m.key_field(key_field(action), held, "Press Keys", recording.refused, came_in)
+                m.takes_chords(field)
+                own.acts.on(field, .Keys(.Field(action)))
+                own.acts.on(app.menus.none_key(field), .Keys(.Clear(action, recording.slot)))
+            }
+            return
+        }
+        let row = key_row(action)
+        if rows.map.bound(action) is .NotRead(why) {
+            let hit = app.menus.Hit { said: ui.spoken.words(.Label, "Not Read"), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: why.clone() }) }
+            let _ = m.hit(row.child("not read"), hit, ui.flex.row(0.0), { mut m => m.text("Not Read", .Body, m.kit.c.warning_ink) })
+            return
+        }
+        let chords = rows.map.chords(action)
+        if chords.is_empty() {
+            let name = "Change ${action.label()}, $NO_KEY"
+            let key = m.hit(row.child("none"), app.menus.Hit { face: .Keys, said: ui.spoken.button(name, .Open) }, ui.flex.row(0.0), { mut m => m.text(NO_KEY, .Body, m.kit.c.quiet_ink) })
+            own.acts.on(key, .Keys(.Change(action, 0)))
+            return
+        }
+        let query = game.text.trim(rows.query).to_owned()
+        for slot in 0..chords.len() {
+            if slot > 0 { m.text("or", .Label, m.kit.c.quiet_ink) }
+            let lit: Vec<bool> = if query.is_empty() { [] } else { settings.keys.matched_parts(chords[slot], query) }
+            own.acts.on(m.key_group(row.child(("key", slot)), chords[slot], "Change ${action.label()}, ${chords[slot].text()}", lit, opacity), .Keys(.Change(action, slot)))
+        }
+        if chords.len() < settings.keys.MOST_CHORDS && is_pointed { own.acts.on(m.icon_button(row.child("add"), app.menus.IconButton { icon: .Plus, label: "Add A Key" }), .Keys(.Change(action, chords.len()))) }
+    }
+}
+
+// What is done.
+
+priv fn bind(given: Given, overrides: std.BTreeMap<str, Vec<settings.keys.Chord>>, mut wishes: Vec<app.bars.Wish>) {
+    if overrides == given.app.settings().value().keys { return }
+    wishes.push(app_wish(app.bars.with_settings(given.app, { mut next => next.keys = overrides.clone() })))
+}
+/// The keys of an action with a new one in this place, each once and no more than there may be.
+fn with_key(held: [settings.keys.Chord], slot: u64, chord: settings.keys.Chord) -> Vec<settings.keys.Chord> {
+    let all = [own for own in held]
+    if slot < all.len() { all[slot] = chord } else { all.push(chord) }
+    let out: Vec<settings.keys.Chord> = []
+    for own in all { if !out.contains(own) { out.push(own) } }
+    out.truncate(settings.keys.MOST_CHORDS)
+    out
+}
+priv fn KeysPage.ask_to_move(mut keys: KeysPage, move moving: Moving, opener: draw.marks.Key, mut s: app.menus.Surfaces) {
+    keys.moving = .Some(move moving)
+    s.open(moving_key(), .Some(opener), .Some(settings_key()))
+}
+fn KeysPage.take(mut keys: KeysPage, act: KeyAct, one: app.menus.Heard, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let map = given.app.keymap()
+    let bound: view std.BTreeMap<str, Vec<settings.keys.Chord>> = given.app.settings().value().keys
+    match act {
+        .Field(action) => if one is .Keys { pressed, mods, .. } {
+            keys.held = mods
+            if pressed is .Some(key) { keys.press(action, key, mods, mut s, given, mut wishes) }
+        }
+        .Change(action, slot) => if one is .Pressed { .. } {
+            keys.recording = .Some(NewKey { action, slot })
+            keys.moving = .None
+        }
+        .Clear(action, slot) => if one is .Pressed { .. } {
+            let left: Vec<settings.keys.Chord> = []
+            let chords = map.chords(action)
+            for at in 0..chords.len() { if at != slot { left.push(chords[at]) } }
+            if left.len() < chords.len() { bind(given, settings.keys.set(bound, given.app.game_keys(), action, left), mut wishes) }
+            keys.recording = .None
+        }
+        .Reset(action) => if one is .Pressed { key, .. } {
+            let usual: Vec<settings.keys.Chord> = if map.defaulted(action) is .Keys(chords) { chords.clone() } else { [] }
+            for chord in usual {
+                if map.holder(action, chord) is .Some(from) { return keys.ask_to_move(Moving { action, chords: usual.clone(), from, chord }, key, mut s) }
+            }
+            bind(given, settings.keys.reset(bound, action), mut wishes)
+        }
+    }
+}
+/// A key went down while the field waits for one.
+priv fn KeysPage.press(mut keys: KeysPage, action: settings.keys.Action, key: settings.keys.Key, mods: settings.keys.Mods, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(recording) = keys.recording.clone() else { return }
+    if recording.action != action { return }
+    let is_plain = !mods.ctrl && !mods.shift && !mods.alt && !mods.logo
+    if is_plain && (key is .Escape || key is .Tab) {
+        keys.recording = .None
+        return
+    }
+    if settings.keys.kept_for(key, mods) is .Some(why) {
+        keys.recording = .Some(NewKey { refused: .Some(why), ..recording })
+        return
+    }
+    let .Some(chord) = settings.keys.Chord.of(key, mods) else { return }
+    let map = given.app.keymap()
+    let chords = with_key(map.chords(action), recording.slot, chord)
+    keys.recording = .None
+    if map.holder(action, chord) is .Some(from) { return keys.ask_to_move(Moving { action, chords, from, chord }, key_field(action), mut s) }
+    bind(given, settings.keys.set(given.app.settings().value().keys, given.app.game_keys(), action, chords), mut wishes)
+}
+/// The question whether a key goes from one action to another.
+fn KeysPage.show(mut keys: KeysPage, mut s: app.menus.Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(moving) = keys.moving.clone() else { return }
+    if !s.is_open(moving_key()) {
+        keys.moving = .None
+        return
+    }
+    let anchor = s.place_of(settings_key(), key_field(moving.action)) ?? (s.place_of(settings_key(), key_row(moving.action)) ?? draw.marks.Rect {})
+    let from = action_path(moving.from)
+    let label = "Move ${moving.chord.text()} here from $from?"
+    s.menu(moving_key(), app.menus.Popover { label: label.clone(), anchor: ui.popup.Anchor { rect: anchor }, align: .End, within: .Some(settings_key()) }, draw.marks.Stamp.of(label)) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.menu_row_pad_x, m.kit.c.menu_row_pad_y), ..ui.flex.row(m.kit.space(.Xs)) }) { mut m =>
+            m.text("Move", .Body, m.kit.c.overlay_ink)
+            m.keycaps(moving.chord, .Menu, [])
+            m.text("here from $from?", .Body, m.kit.c.overlay_ink)
+        }
+        m.buttons { mut m =>
+            m.filler()
+            let _ = m.button(move_no(), app.menus.Button { label: app.bars.CANCEL.clone() })
+            let _ = m.button(move_yes(), app.menus.Button { label: "Move Key", kind: .Primary })
+        }
+    }
+}
+fn KeysPage.hear(mut keys: KeysPage, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    for one in s.heard(moving_key()) {
+        if one is .Pressed { key, .. } {
+            if key == move_yes() { if keys.moving is .Some(own) { bind(given, settings.keys.moved(given.app.settings().value().keys, given.app.game_keys(), given.app.keymap(), own.action, own.chords, own.from, own.chord), mut wishes) } }
+            keys.moving = .None
+            s.close(moving_key())
+        }
+        if one is .Closed(_) { keys.moving = .None }
+    }
+}
+/// Tells the app whether a key is being pressed anew, so that it does nothing else meanwhile.
+fn KeysPage.sync(mut keys: KeysPage, given: Given, is_here: bool, mut wishes: Vec<app.bars.Wish>) {
+    if !is_here { keys.recording = .None }
+    let is_recording = keys.recording is .Some(_)
+    if is_recording != given.app.input().is_recording() { wishes.push(app_wish(.RecordingKey(is_recording))) }
+}

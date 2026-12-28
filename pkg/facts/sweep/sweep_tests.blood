@@ -1,0 +1,202 @@
+namespace facts.sweep
+
+const NUMBER: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("active_factories")
+const TEXT: facts.kit.Field = facts.kit.TAG_HOLDERS.field("tag")
+
+priv fn change(hour: i32, row: u32, number: i64) -> Change { Change.of(hour, row.to_u64(), .Value, number) }
+priv fn two_tables() -> Past {
+    let past = Past.new([facts.kit.made_table([NUMBER], .Complete, [(facts.kit.key(0, 5), [.Number(1)]), (facts.kit.key(0, 6), [.Number(2)])]), facts.kit.made_table([TEXT], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("GER")])])])
+    past.begin(100, 0)
+    past
+}
+
+test "an hour can be taken back and done again" {
+    let past = two_tables()
+    past.change(0, 0, change(100, 0, 9), [])
+    past.change(0, ALIVE, Change.of(100, 1, .Absent, 0), [])
+    past.change(1, 0, Change.of(100, 0, .Value, 0), "ITA")
+    past.stand(1, .InPart)
+    past.settle()
+    assert past.moves(facts.kit.PRODUCTION_LINES).touched == [0u32] && past.moves(facts.kit.PRODUCTION_LINES).died == [1u32]
+    assert past.moves(facts.kit.TAG_HOLDERS).stood && past.at(facts.kit.TAG_HOLDERS).stand == .InPart
+    past.go_to(99)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1) && past.at(facts.kit.PRODUCTION_LINES).holds(1)
+    assert past.at(facts.kit.TAG_HOLDERS).complete() && (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("GER")
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(9) && !past.at(facts.kit.PRODUCTION_LINES).holds(1)
+    assert (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("ITA") && past.at(facts.kit.TAG_HOLDERS).stand == .InPart
+}
+
+test "a cell that changes twice in an hour goes back to what it was" {
+    let past = two_tables()
+    past.change(0, 0, change(100, 0, 4), [])
+    past.change(0, 0, change(100, 0, 7), [])
+    past.settle()
+    past.go_to(99)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1)
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(7)
+}
+
+test "changes are sorted by hour and keep their order within one" {
+    let sorted = by_hour([change(7, 1, 10), change(5, 2, 20), change(7, 0, 30), change(5, 1, 40)])
+    assert [(held.hour, held.row(), held.number) for held in sorted] == [(5, 2u32, 20i64), (5, 1, 40), (7, 1, 10), (7, 0, 30)]
+}
+
+test "what is left of one year comes before the next year's changes" {
+    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2)], heap: [], ends: [], next: 1 }
+    let column = ColumnHearing.new(Looks { count: 1, named: [], chunks: [record.file.EVERY_CHUNK] }, false, [], changes.left())
+    column.hearing.notes.add(0, 12, .Value, 3, [])
+    let heard = column.heard()?.changes
+    assert [held.hour for held in heard.list] == [9, 12] && heard.next == 0
+}
+
+test "what is left of a stretch is put in order with what an epoch tells that begins before its end" {
+    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2), change(14, 0, 4)], heap: [], ends: [], next: 1 }
+    let column = ColumnHearing.new(Looks { count: 1, named: [], chunks: [record.file.EVERY_CHUNK] }, false, [], changes.left(), 0, 0, .Some(11))
+    for (hour, number) in [(12i32, 3i64), (14, 5)] { column.hearing.notes.add(0, hour, .Value, number, []) }
+    let heard = column.heard()?
+    assert [(held.hour, held.number) for held in heard.changes.list] == [(9, 2i64), (12, 3), (14, 4), (14, 5)] && heard.closed == .Some(11)
+}
+
+priv fn part(offset: u64, raw: u32) -> record.file.Extent { record.file.Extent { offset, stored: 10, raw, codec: .Packed, check: 0 } }
+test "a year is cut where the epochs that begin would unpack to more than is held at once" {
+    // Two columns share the section at 100. The first hour holds more than the most and stays whole.
+    let due: Vec<(i32, record.file.Extent)> = [(0, part(100, 50)), (0, part(100, 50)), (0, part(200, 70)), (168, part(300, 60)), (200, part(400, 30)), (200, part(500, 20)), (900, part(600, 90))]
+    assert stretches_in(due.clone(), 0, 100) == [0, 168, 200, 900] && stretches_in(due.clone(), 0, 110) == [0, 168, 900]
+    assert stretches_in(due, 0, 1_000) == [0] && stretches_in(Vec.new<(i32, record.file.Extent)>(), 8_760, 1) == [8_760]
+}
+
+test "a sweep goes back over several hours, and what nobody needs is dropped" {
+    let past = two_tables()
+    for hour in 100..104i32 {
+        if hour > 100 { past.begin(hour, 0) }
+        past.change(0, 0, change(hour, 0, hour.to_i64()), [])
+        past.settle()
+    }
+    past.go_to(101)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(101)
+    past.go_to(102)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(102)
+    past.go_to(103)
+    past.forget(102)
+    assert past.others.len() == 1
+    past.go_to(102)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(102)
+    past.go_to(103)
+}
+
+test "values in bytes stay with their changes when these are sorted, joined and cut" {
+    let changes = Changes.none(.Bytes)
+    for (hour, text) in [(7i32, "seven"), (5, ""), (6, "six")] { changes.add(1, hour, .Value, 0, std.bytes.of_str(text)) }
+    changes.add(1, 8, .Missing, 3, [])
+    changes.list = by_hour(changes.list)
+    changes.next = 1
+    changes = changes.left()
+    changes.add(1, 9, .Value, 0, std.bytes.of_str("nine"))
+    let told: Vec<str> = ["${held.hour} ${std.text.from_utf8_lossy(changes.bytes(held))}" for held in changes.list]
+    assert told == ["6 six", "7 seven", "8 ", "9 nine"] && changes.list[2].number == 3
+}
+
+/// Asks for one row of the production lines, or for all of them.
+priv struct Picky { one: bool }
+impl Sweep for Picky {
+    fn reads(sweep: Picky) -> Vec<facts.kit.Field> { let _ = sweep.one; [NUMBER, TEXT] }
+    fn only(sweep: Picky) -> Vec<facts.kit.KeyRange> { if sweep.one { [facts.kit.PRODUCTION_LINES.between(facts.kit.key(0, 6), facts.kit.key(0, 9))] } else { [] } }
+    fn hour(mut sweep: Picky, mut past: Past) { let _ = (sweep.one, past.hour) }
+    fn wake(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
+    fn remembers(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
+    fn end(mut sweep: Picky, through: i32) { let _ = (sweep.one, through) }
+}
+
+priv fn rows_of_all(sweeps: [Picky]) -> Vec<facts.kit.KeyRange> {
+    let ranges: Vec<Vec<facts.kit.KeyRange>> = []
+    for sweep in sweeps { ranges.push(sweep.only()) }
+    looked_at(sweeps, ranges)
+}
+
+test "a table is looked at in part only when every sweep that reads it says so" {
+    assert rows_of_all([Picky { one: true }]).len() == 1 && rows_of_all([Picky { one: true }, Picky { one: true }]).len() == 2
+    assert rows_of_all([Picky { one: true }, Picky { one: false }]).is_empty()
+    let past = two_tables()
+    past.look_only_at(rows_of_all([Picky { one: true }]))
+    let lines: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINES)
+    assert lines.find(0, 6) is .Some(_) && lines.between(facts.kit.key(0, 6), facts.kit.key(0, 8)).len() == 1 && past.at(facts.kit.TAG_HOLDERS).rows().len() == 1
+    let looks = Looks.at(lines)
+    assert looks.named == [false, true] && looks.passes_over(0) && !looks.passes_over(1) && !looks.passes_over(2)
+    assert !Looks.at(past.at(facts.kit.TAG_HOLDERS)).passes_over(0)
+}
+
+test "few changes far apart are sorted as well" {
+    let sorted = by_hour([change(2_000_000_000, 0, 1), change(-2_000_000_000, 0, 2), change(5, 0, 3)])
+    assert [held.number for held in sorted] == [2i64, 3, 1]
+}
+
+/// Follows the production lines, and looks at who holds the tags in the first hour alone.
+priv struct Early { hour: i32 }
+impl Sweep for Early {
+    fn reads(sweep: Early) -> Vec<facts.kit.Field> { let _ = sweep.hour; [NUMBER] }
+    fn reads_first(sweep: Early) -> Vec<facts.kit.Field> { let _ = sweep.hour; [TEXT] }
+    fn hour(mut sweep: Early, mut past: Past) { sweep.hour = past.hour }
+    fn wake(sweep: Early) -> i32 { let _ = sweep.hour; std.i32.MAX }
+    fn remembers(sweep: Early) -> i32 { let _ = sweep.hour; std.i32.MAX }
+    fn end(mut sweep: Early, through: i32) { sweep.hour = through }
+}
+
+test "what is looked at in the first hour alone is let go of after it, unless another sweep goes on looking" {
+    let tables = two_tables().tables.held.clone()
+    assert over_after_first([NUMBER], [TEXT], tables) == [(1u64, 0u32), (1, ALIVE)]
+    assert over_after_first([NUMBER, TEXT], [TEXT], tables).is_empty() && over_after_first([NUMBER, facts.kit.TAG_HOLDERS.rows()], [TEXT], tables) == [(1u64, 0u32)]
+    let past = Past.starting_for(Early { hour: 0 }, tables)
+    past.becomes(100, 100, tables)
+    assert (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("GER") && !past.is_closed(1, 0) && !past.is_closed(1, ALIVE)
+    past.forget(100)
+    past.becomes(101, 100, [facts.kit.made_table([NUMBER], .Complete, [(facts.kit.key(0, 5), [.Number(4)]), (facts.kit.key(0, 6), [.Number(2)])]), facts.kit.made_table([TEXT], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("ITA")])])])
+    assert past.is_closed(1, 0) && past.is_closed(1, ALIVE) && !past.is_closed(0, 0) && !past.is_closed(0, ALIVE)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(4) && past.moves(facts.kit.PRODUCTION_LINES).touched == [0u32] && past.moves(facts.kit.TAG_HOLDERS).touched.is_empty()
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1)
+    past.go_to(101)
+}
+
+test "a change keeps its row, its state and its number, and a row that no table has is none that has a key" {
+    for state in [record.file.State.Value, record.file.State.Missing, record.file.State.Unrecorded, record.file.State.Absent] {
+        for row in [0u64, 1, 70_000, (1 << 30) - 2] {
+            let own = Change.of(-5, row, state, -9)
+            assert own.row().to_u64() == row && own.state() == state && own.is_value() == (state == .Value) && own.hour == -5 && own.number == -9
+        }
+        assert Change.of(0, 1 << 30, state, 0).row() == (1 << 30) - 1 && Change.of(0, 1 << 40, state, 0).state() == state
+    }
+}
+
+/// What a table says of its rows: all that are there, those between two keys, and each of them by its key.
+priv fn rows_told(table: facts.kit.TableAt) -> (Vec<u32>, Vec<u32>, Vec<Option<u32>>) {
+    (table.rows(), table.rows_between(facts.kit.key(0, 40), facts.kit.key(1, 60)), [table.find(row % 3, row * 7 % 100) for row in 0..100u64])
+}
+test "a table that is led from hour to hour knows the rows that are there as one that was read then does, also an hour before" {
+    for seed in 1..5u64 {
+        // The first rows lie in the order of their keys in every second table.
+        let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(if seed % 2 == 0 { facts.kit.key(row / 34, row) } else { facts.kit.key(row % 3, row * 7 % 100) }, [.Number(1)]) for row in 0..100u64]
+        let past = Past.new([facts.kit.made_table([NUMBER], .Complete, rows)])
+        let state = seed
+        let before = rows_told(past.at(facts.kit.PRODUCTION_LINES))
+        for hour in 1..40i32 {
+            past.begin(hour, 0)
+            // Few rows in most hours, nearly all in some, and a row that goes and comes back in the same hour.
+            for _ in 0..if hour % 10 == 0 { 90u64 } else { state % 4 } {
+                state = state * 1_103_515_245 % 2_147_483_648 + 12_345
+                past.change(0, ALIVE, Change.of(hour, state / 7 % 100, if state / 1_000 % 2 == 0 { .Absent } else { .Value }, 0), [])
+            }
+            past.settle()
+            let plain: facts.kit.TableAt = past.tables.held[0].clone()
+            plain.is_led = false
+            let now = rows_told(past.at(facts.kit.PRODUCTION_LINES))
+            assert now == rows_told(plain)
+            past.go_to(hour - 1)
+            assert rows_told(past.at(facts.kit.PRODUCTION_LINES)) == before
+            past.go_to(hour)
+            assert rows_told(past.at(facts.kit.PRODUCTION_LINES)) == now
+            before = now
+        }
+    }
+}

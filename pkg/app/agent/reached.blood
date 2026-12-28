@@ -1,0 +1,199 @@
+/// How an agent reaches everything that a person can do in the app.
+namespace app.agent
+
+priv const ANSWER: agent.reach.Reach = .Inside("an answer the app gives itself")
+priv const CLOCK: agent.reach.Reach = .Inside("the app's own clock and layout")
+priv const DIALOG: agent.reach.Reach = .Inside("a step in the export dialog, which `export` replaces")
+priv const PRESETS: agent.reach.Reach = .Click("the export dialog's own presets; `export` takes each choice as an option")
+priv const EDITOR: agent.reach.Reach = .Inside("a step in the page editor, which `app page` takes for its caller")
+priv const UNUSED: agent.reach.Reach = .Inside("nothing in the app offers it")
+priv const PLACE_LEFT: agent.reach.Reach = .Inside("where the user left off")
+priv const ON_SCREEN: agent.reach.Reach = .Click("the export dialog, under On Screen, when it shows widgets")
+priv const UNSAVED: agent.reach.Reach = .Click("the question about unsaved work")
+priv const THEME_EDITOR: agent.reach.Reach = .Click("the theme editor")
+priv const FILE_ROW: agent.reach.Reach = .Click("the file's own row in Settings")
+
+/// A table for each enum of controls or events and for each struct of settings. `agent.reach.Table.gap` holds each against the names of its enum; the owner of an enum adds his table here,
+/// in the place of its name: the bars (A1), menus (A2), pages (A3), dialogs (A4), detail windows (A5), the map's own controls (M21), a widget's parts (W1) and the game's windows (N1).
+/// What the Rust app says of each stands in `agent/reach.rs` and `app-ui/src/reach.rs`. For tests: some 600 texts.
+pub fn tables() -> Vec<agent.reach.Table> {
+    let all = app_tables()
+    all.append_move(page_tables())
+    all.append_move(export_tables())
+    all.append_move(settings_tables())
+    all
+}
+priv fn table(name: str, move lines: Vec<(str, agent.reach.Reach)>) -> agent.reach.Table { agent.reach.Table { name: name.clone(), lines } }
+
+priv fn app_tables() -> Vec<agent.reach.Table> {
+    [
+        table("settings.app.AppEvent", [
+            ("Go", .Command("app show", "place")), ("Load", .Command("app open", "recording")), ("Open", .Command("app open", "recording")), ("Launch", .Command("app open", "recording"))
+            ("Show", .Command("app open", "recording")), ("Campaign", .In("settings.campaigns.CampaignEvent")), ("ChooseJoin", .Command("app open", "join")), ("Header", .In("settings.campaigns.HeaderEvent"))
+            ("Map", .In("settings.map.MapEvent")), ("PopOut", .In("settings.map.PopOutEvent")), ("MapHere", .Click("the map widget's own button brings the map there")), ("Notice", .In("settings.machine.NoticeEvent"))
+            ("Files", .In("settings.app.FilesEvent")), ("Library", .In("settings.library.LibraryEvent")), ("Edits", .In("settings.library.EditsEvent")), ("Note", .In("settings.campaigns.NoteEdit")), ("NotesWrite", ANSWER)
+            ("Playback", .In("settings.play.PlaybackEvent")), ("Speeds", .In("settings.play.SpeedEvent")), ("Pages", .In("settings.pages.PagesEvent")), ("LayoutsWrite", ANSWER), ("Frames", .In("settings.app.FramesEvent"))
+            ("Expand", .In("settings.app.Expand")), ("Assign", .Command("app widget", "campaign")), ("ResetWidget", .Command("app widget", "reset")), ("ExportOf", .Command("export", "target"))
+            ("Export", .In("settings.export.ExportEvent")), ("ExportWidget", .Click("a widget's own controls in the export dialog; `app widget` changes the page's"))
+            ("ExportToPage", .Click("Save To Page on a widget in the export dialog")), ("ExportPreset", .In("settings.app.PresetEvent")), ("Update", .In("settings.app.UpdateEvent")), ("Leave", .In("settings.app.Leave"))
+            ("Leaving", .In("settings.app.LeavingEvent")), ("Settings", .Command("app settings", "set")), ("MapChoice", .In("settings.choices.MapChange")), ("FolderChecked", ANSWER), ("FolderAside", ANSWER)
+            ("FoldersShared", .Inside("the recorder changed the shared folders")), ("SettingsWrite", ANSWER), ("Theme", .In("settings.choices.ThemeEvent")), ("Input", .In("settings.app.InputEvent"))
+            ("GameKeys", .Inside("the game's own key file was read")), ("RecordingKey", .Click("a key binding's own row listens for the next key")), ("Details", .In("settings.details.DetailsEvent")), ("MapBorrowed", CLOCK)
+            ("Visible", CLOCK), ("Width", CLOCK), ("Room", CLOCK), ("TimelineSpan", CLOCK), ("Tick", CLOCK), ("RetryArt", .Click("the notice about missing pictures has the button"))
+            ("Simulator", .Click("the naval simulator's own page has the controls")),
+        ])
+        table("settings.campaigns.CampaignEvent", [
+            ("Open", .Command("app open", "recording")), ("Retry", .Command("app open", "recording")), ("Close", .Click("a campaign's menu in the header closes it")), ("ChooseBranch", .Command("app open", "branch"))
+            ("ChooseJoin", .Command("app open", "join")), ("Rejoin", .Command("app open", "join")), ("Moved", ANSWER), ("Opened", ANSWER), ("NotOpened", ANSWER), ("Repointed", ANSWER), ("NotRepointed", ANSWER)
+            ("Superseded", ANSWER), ("AnalyticsUpdated", ANSWER), ("LevelsRead", ANSWER),
+        ])
+        table("settings.campaigns.HeaderEvent", [("Pick", .Click("the header's country list picks a country")), ("Choose", ANSWER), ("Follow", UNUSED), ("At", CLOCK), ("Resolved", ANSWER), ("Reset", ANSWER)])
+        table("settings.campaigns.NoteEdit", [
+            ("Rename", UNUSED), ("Flag", UNUSED), ("Pin", .Click("a recording's menu in the library pins it")), ("Faction", UNUSED), ("CountryColour", .Click("Settings, Widgets gives a country its colour"))
+            ("Join", .Command("app open", "join")), ("Aircraft", .Click("the aircraft list in the free camera")), ("Branch", .Command("app open", "branch")), ("Place", PLACE_LEFT), ("Last", PLACE_LEFT), ("Shared", UNUSED)
+            ("ColourSet", UNUSED), ("DropColourSet", UNUSED),
+        ])
+        table("settings.map.MapEvent", [
+            ("Open", .Command("app show", "place")), ("Close", .Command("app show", "place")), ("Retry", .Click("the message about a map that couldn't open has the button")), ("Camera", .In("settings.map.Camera"))
+            ("Mode", .Command("app map", "mode")), ("Shows", ANSWER), ("Created", ANSWER), ("NotCreated", ANSWER), ("Stopped", ANSWER), ("Changed", ANSWER),
+        ])
+        table("settings.map.Camera", [
+            ("mode", .Click("Map, Fly and Walk in the map's top bar; `app map --move` places any of them")), ("overlays", .Click("Overlays in the map's top bar")), ("aircraft", .Click("the aircraft list in the free camera")),
+        ])
+        table("settings.map.PopOutEvent", [
+            ("Open", .Click("Pop Out Map in the top bar")), ("Close", .Click("Bring Map Back in the top bar")), ("NextMonitor", .Inside("the user owns where the popped-out map is"))
+            ("Retry", .Click("the message about a pop-out that couldn't open has the button")), ("Made", ANSWER), ("NotMade", ANSWER), ("Lost", ANSWER), ("Moved", ANSWER), ("NotMoved", ANSWER),
+        ])
+        table("settings.machine.NoticeEvent", [("Dismiss", .Click("a notice's own close button")), ("Post", ANSWER), ("End", ANSWER)])
+        table("settings.app.FilesEvent", [
+            ("Start", .In("settings.app.Job")), ("Cancel", FILE_ROW), ("Retry", FILE_ROW), ("Dismiss", FILE_ROW), ("Imported", ANSWER), ("Exported", ANSWER), ("Stored", ANSWER), ("NotDone", ANSWER),
+        ])
+        table("settings.app.Job", [("ImportTheme", .Command("app click", "file")), ("ExportTheme", .Command("app click", "file")), ("StoreImage", .Command("app click", "file"))])
+        table("settings.library.LibraryEvent", [("Refresh", .Command("library list", "")), ("Retry", .Command("library list", "")), ("Moved", .Inside("Windows names files that changed")), ("NotListed", ANSWER)])
+        table("settings.library.EditsEvent", [
+            ("Do", .In("settings.library.Job")), ("Done", ANSWER), ("Retry", .Command("recording edit", "recording")), ("Dismiss", .Click("the message about the change has the button")), ("Loaded", ANSWER),
+        ])
+        table("settings.library.Job", [("Rename", .Command("recording edit", "name")), ("Flag", .Command("recording edit", "flag"))])
+        table("settings.play.PlaybackEvent", [
+            ("Open", ANSWER), ("Follow", ANSWER), ("Extend", ANSWER), ("Close", ANSWER), ("Play", .Command("app playback", "play")), ("Pause", .Command("app playback", "pause")), ("Toggle", .Command("app playback", "play"))
+            ("Seek", .Command("app playback", "seek")), ("Step", .Command("app playback", "step")), ("Speed", .Command("app playback", "hours-per-second")), ("ScrubBegin", .Command("app drag", "by"))
+            ("ScrubMove", .Command("app drag", "by")), ("ScrubEnd", .Command("app drag", "by")), ("Tick", CLOCK),
+        ])
+        table("settings.play.SpeedEvent", [("Level", .Command("app playback", "speed")), ("Up", .Command("app playback", "speed")), ("Down", .Command("app playback", "speed"))])
+        table("settings.app.UpdateEvent", [
+            ("Check", .Click("Settings, About & Data")), ("Download", .Click("the sidebar's update button")), ("Tick", CLOCK), ("Checked", ANSWER), ("NotChecked", ANSWER), ("Progress", ANSWER), ("Downloaded", ANSWER)
+            ("NotDownloaded", ANSWER), ("NotInstalled", ANSWER),
+        ])
+        table("settings.app.Leave", [("Close", .Click("the window's own close button; `session stop` ends a hidden session")), ("Restart", .Click("the sidebar's update button"))])
+        table("settings.app.LeavingEvent", [("Stay", UNSAVED), ("Discard", UNSAVED), ("Save", UNSAVED)])
+        table("settings.app.InputEvent", [
+            ("PointerDown", .Command("app click", "target")), ("PointerUp", .Command("app click", "target")), ("PointerCancel", ANSWER), ("PointerMove", .Command("app hover", "target")), ("Wheel", .Command("app scroll", "by"))
+            ("KeyDown", .Command("app key", "combo")), ("KeyUp", .Command("app key", "seconds")), ("Text", .Command("app type", "text")), ("Paste", .Command("app type", "text")), ("Compose", .Command("app type", "text"))
+            ("Focus", .Command("app click", "target")), ("FocusLost", ANSWER), ("Grab", ANSWER), ("SpeedKeys", ANSWER),
+        ])
+        table("settings.details.DetailsEvent", [
+            ("Open", .Click("the row or the map object the window is about")), ("Raise", .Click("the window itself")), ("Retarget", .Click("a name inside the window")), ("Drag", .Command("app drag", "by"))
+            ("Resize", .Command("app drag", "by")), ("Home", .Click("the window's own title bar")), ("Close", .Click("the window's own close button")), ("Escape", .Command("app key", "combo")), ("Viewport", CLOCK), ("Playhead", CLOCK)
+            ("Seen", .Inside("the window has appeared")), ("Late", .Inside("the window took too long to appear")),
+        ]),
+    ]
+}
+
+priv fn page_tables() -> Vec<agent.reach.Table> {
+    [
+        table("settings.pages.PagesEvent", [
+            ("Show", .Command("app show", "place")), ("AddPage", .Command("app page", "new")), ("BeginRename", .Command("app page", "rename")), ("MovePage", .Command("app page", "position"))
+            ("DeletePage", .Command("app page", "delete")), ("ResetPages", .Click("Settings puts every page back at once; `app page --reset` does one")), ("ResetOverrides", .Click("Settings puts one widget default back everywhere"))
+            ("Edit", EDITOR), ("Undo", EDITOR), ("Redo", EDITOR), ("Done", EDITOR), ("Discard", EDITOR), ("Reset", .Command("app page", "reset")), ("Confirm", EDITOR), ("Back", EDITOR), ("Picker", .Command("app page", "views"))
+            ("Query", .Command("app page", "views")), ("Pick", .Command("app page", "add")), ("Add", .Command("app page", "add")), ("Move", .Command("app page", "place")), ("Resize", .Command("app page", "place"))
+            ("Remove", .Command("app page", "remove")), ("Name", .Command("app page", "rename")), ("Save", .Command("app page", "duplicate")), ("Change", .In("settings.pages.Change"))
+            ("AddRooted", .Click("a drilled-into row's own menu adds it as a widget")), ("AddDrawn", .Click("a drilled-into widget's own menu adds it to the page")), ("Collect", .Click("a row's own menu collects it into a widget"))
+            ("CommitAll", EDITOR), ("AddPreset", .Click("the widget picker's presets, in Edit Layout")),
+        ])
+        table("settings.app.FramesEvent", [
+            ("Open", .Command("app widget", "menu")), ("Close", .Command("app widget", "menu")), ("Set", .In("settings.pages.Change")), ("Undo", .Command("app widget", "undo")), ("Tick", CLOCK),
+        ])
+        table("settings.pages.Change", [
+            ("View", .Click("the widget's view menu, which `app widget --menu view` opens")), ("Option", .Command("app widget", "option"))
+            ("Countries", .Click("the widget's country menu, which `app widget --menu countries` opens")), ("Time", .Click("the widget's time menu, which `app widget --menu time` opens")), ("Title", .Command("app widget", "title"))
+            ("Zoom", .Command("app widget", "zoom")), ("Reads", .Command("app widget", "campaign")), ("Table", .Click("a table's column headings and its settings menu")), ("Folded", .Click("a table row's own arrow"))
+            ("Stack", .Click("the widget's view menu ticks and orders its views, and their handles drag")), ("Settings", .Command("app widget", "option")), ("UseDefault", .Click("an option's own menu goes back to the default")),
+        ])
+        table("settings.app.Expand", [("Toggle", .Command("app widget", "expand")), ("Restore", .Command("app widget", "restore"))]),
+    ]
+}
+
+priv fn export_tables() -> Vec<agent.reach.Table> {
+    [
+        table("settings.export.ExportEvent", [
+            ("Configure", .Command("export", "recording")), ("Moved", ANSWER), ("Edit", .In("settings.export.ExportConfig")), ("Drilled", .Click("a drilled-into widget's own menu exports what it shows"))
+            ("Camera", .In("settings.export.CameraSpec")), ("Board", .In("settings.export.Board")), ("Select", DIALOG), ("Undo", DIALOG), ("Redo", DIALOG), ("Placed", .Command("export", "camera")), ("Seek", DIALOG)
+            ("Frame", .Command("export", "framing")), ("Refix", .Command("export", "camera")), ("ResetFraming", DIALOG), ("Reframe", .Command("export", "crop")), ("Destination", .Command("export", "out"))
+            ("Viewport", .Command("export", "viewport")), ("Preview", .Command("render", "out")), ("PreviewShown", ANSWER), ("PreviewFailed", ANSWER), ("Start", .Command("export", "out")), ("Picked", .Command("app click", "file"))
+            ("Progress", ANSWER), ("Finished", ANSWER), ("NotFinished", ANSWER), ("Cancel", DIALOG), ("Retry", DIALOG), ("SavePartial", .Click("the export dialog, when an export stops early"))
+            ("Reveal", .Click("the export dialog shows the file in its folder")), ("OpenFile", .Click("Open on a finished export")), ("CopyFile", .Click("Copy File on a finished export")), ("Another", DIALOG), ("Dismiss", DIALOG)
+            ("Hide", DIALOG), ("Show", DIALOG), ("Closed", ANSWER),
+        ])
+        table("settings.export.ExportConfig", [
+            ("from", .Command("export", "from")), ("to", .Command("export", "to")), ("hours_per_second", .Command("export", "speed")), ("skip_gaps", .Command("export", "linear")), ("cut_card_seconds", .Command("export", "cut-seconds"))
+            ("width", .Command("export", "size")), ("height", .Command("export", "size")), ("fps", .Command("export", "fps")), ("quality", .Command("export", "quality")), ("date_stamp", .Command("export", "date-stamp"))
+            ("audio", .Inside("the app exports no sound yet, and says so")), ("output", .Command("export", "out")), ("at", .Command("render", "hour")), ("crop", .Command("export", "crop"))
+            ("follow_pinned", .Command("export", "follow-pinned")), ("header", .In("settings.export.Header")), ("shape", .Command("export", "preset")), ("interface", .Command("export", "interface-scale"))
+            ("size_limit", .Command("export", "size-limit")), ("auto_size", .Command("export", "size")), ("auto_fps", .Command("export", "fps")), ("speed_kept", .Inside("whether the speed was chosen or worked out"))
+            ("seam", .Command("export", "seam")), ("loop_fps", .Command("export", "fps")),
+        ])
+        table("settings.export.Header", [("title", ON_SCREEN), ("country", ON_SCREEN), ("path", ON_SCREEN), ("total", ON_SCREEN)])
+        table("settings.export.CameraSpec", [
+            ("mode", .Command("export", "framing")), ("framings", .Command("export", "framing")), ("follow", .Command("export", "follow")), ("country", .Command("export", "country")), ("country_slot", .Command("export", "country"))
+            ("unit", .Command("export", "follow")), ("zoom", .Command("export", "follow-zoom")),
+        ])
+        table("settings.export.Board", [
+            ("map", .Command("export", "target")), ("tiles", .Command("export", "slot")), ("shown", .Command("export", "slot")), ("arrange", .In("settings.export.Arrange")), ("hand", .Command("export", "slot")),
+        ])
+        table("settings.export.Arrange", [
+            ("Grid", .Command("export", "framing")), ("Page", .Command("export", "framing")), ("Viewport", .Command("export", "framing")), ("Beside", .Command("export", "layout")), ("Corners", .Command("export", "layout")),
+        ])
+        table("settings.app.PresetEvent", [("Use", PRESETS), ("Save", PRESETS), ("Delete", PRESETS)]),
+    ]
+}
+
+/// A line for each name, reached by the setting of that name behind `prefix`.
+priv fn settings_named(prefix: str, names: str) -> Vec<(str, agent.reach.Reach)> { [(name.to_owned(), .Setting("$prefix$name")) for name in game.text.words(names)] }
+priv fn settings_tables() -> Vec<agent.reach.Table> {
+    let window_views = settings_named("windows.", "dossier_columns designers_unlocked_only designs")
+    window_views.push(("battle", .In("settings.choices.BattleView")))
+    let battles = settings_named("windows.battle.", "land naval collapsed")
+    battles.push(("folds", .Setting("windows.battle.folds.land.Course")))
+    battles.push(("choices", .Setting("windows.battle.choices.land.Course")))
+    let map = settings_named("map.", "vsync interface_scale map_scale frame_limit fog diagnostics muted overlay")
+    map.push(("choices", .In("settings.choices.MapChoices")))
+    let defaults = settings_named("widgets.", "footers highlight always_show top rank_changes row_height bars legend end_labels bar_labels area ratio time_axis art ended count_for")
+    defaults.push(("names", .Setting("widgets.country_names")))
+    [
+        table("settings.choices.Settings", [
+            ("appearance", .In("settings.choices.Appearance")), ("typography", .In("settings.look.Typography")), ("sidebar_icons", .Setting("sidebar_icons")), ("widget_icons", .Setting("widget_icons"))
+            ("themes", .Command("app click", "file")), ("backdrops", .Setting("backdrops")), ("sidebar", .In("settings.choices.Sidebar")), ("folders", .In("settings.choices.Folders")), ("review_folders", .Setting("review_folders"))
+            ("map", .In("settings.choices.MapSettings")), ("channel", .Setting("channel")), ("export_backend", .Setting("export_backend")), ("catalogue", .In("settings.choices.CatalogueView")), ("show_hidden", .Setting("show_hidden"))
+            ("windows", .In("settings.choices.WindowViews")), ("exports", PRESETS), ("widgets", .In("settings.widgets.WidgetDefaults")), ("keys", .Setting("keys.map.pan-right")),
+        ])
+        table("settings.choices.Appearance", settings_named("appearance.", "scheme theme motion transparency chart_motion smooth_numbers frame_rate country_colours expanded_align colour_saturation"))
+        table("settings.look.Typography", settings_named("typography.", "size word_wrap"))
+        table("settings.choices.Sidebar", settings_named("sidebar.", "shown width"))
+        table("settings.choices.Folders", settings_named("folders.", "game user recordings"))
+        table("settings.choices.MapSettings", move map)
+        table("settings.choices.MapChoices", [
+            ("switches", .Setting("map.shadows")), ("samples", .Setting("map.samples")), ("texture", .Setting("map.texture")), ("volumes", .Setting("map.volume.music")), ("visual_mods", .Setting("map.visual_mods")),
+        ])
+        table("settings.choices.MapChange", [
+            ("Switch", .Setting("map.shadows")), ("Samples", .Setting("map.samples")), ("Texture", .Setting("map.texture")), ("Volume", .Setting("map.volume.music")), ("VisualMods", .Setting("map.visual_mods"))
+            ("Fog", .Setting("map.fog")), ("Inherit", .Click("Settings, Map puts every choice back to the game's at once")),
+        ])
+        table("settings.choices.CatalogueView", settings_named("catalogue.", "look columns"))
+        table("settings.choices.WindowViews", move window_views)
+        table("settings.choices.BattleView", move battles)
+        table("settings.choices.ThemeEvent", [
+            ("Begin", .Click("Settings, Appearance: New Theme, or a theme's own buttons")), ("Edit", THEME_EDITOR), ("Half", THEME_EDITOR), ("Save", THEME_EDITOR), ("Cancel", THEME_EDITOR),
+        ])
+        table("settings.widgets.WidgetDefaults", move defaults),
+    ]
+}

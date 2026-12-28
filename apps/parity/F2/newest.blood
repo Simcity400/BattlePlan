@@ -1,0 +1,78 @@
+/// The first page of a log out of the end of a run (`facts.all.NewestLog`) against the same page out of the whole log: opened as the app opens it, at
+/// hours all over every line.
+namespace parity_f2
+
+fn check_newest(path: str, hours: u32, image: str, name: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    let named = facts.all.every_dataset().find({ own => own.descriptor().name == name })
+    if named is .None && !name.is_empty() { fail Failed { message: "$name is no dataset" } }
+    let dataset: facts.all.Dataset = named ?? .FeedMoments
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = campaign.open.Campaign.open(path, [dataset], mut unpacker) catch { why => fail Failed { message: why.text() } }
+        defer whole.close()
+        let (told, whole_ones, rows, differ): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        let elsewhere: Vec<str> = []
+        let given = facts.all.Answers.nothing()
+        for line in 0..whole.lines.len() {
+            let (first, last) = (whole.lines[line].stretches[0].first, whole.lines[line].through())
+            for step in 0..hours {
+                let hour = last - ((last.to_i64() - first.to_i64()) * step.to_i64() / hours.to_i64()).to_i32()
+                let (early, is_early) = newest_text(path, dataset, line, hour)?
+                let (own, count) = top_text(whole, dataset, line, hour, mut given)?
+                if is_early { told += 1; rows += count } else { whole_ones += 1; elsewhere.push("$line:$hour") }
+                if own == early { continue }
+                differ += 1
+                if differ <= 3 { say("line $line hour $hour: out of the whole log\n$own\nout of the end of the run\n$early")? }
+            }
+        }
+        say("$told first pages with $rows rows out of the end of a run and $whole_ones that waited for the whole log or hold all of it, $differ differ")?
+        if !elsewhere.is_empty() { say("told by the whole log or complete: ${std.text.join(elsewhere, " ")}")? }
+        if differ > 0 { fail Failed { message: "the end of a run tells another first page" } }
+    }
+}
+/// The page as it stands as soon as it can be asked, and whether it goes by the end of a run.
+priv fn newest_text(path: str, dataset: facts.all.Dataset, line: u64, hour: i32) -> (str, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let never = record.write.Stop.new()
+    let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    opened.want([dataset], [])
+    opened.begins_at(line, hour)
+    let missing = opened.missing()
+    while opened.readiness(dataset) != .Ready {
+        let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+        let .Some(piece) = move made else { break }
+        let _ = opened.take(move piece)
+    }
+    // Only such a page says that the earlier hours are still being read.
+    let given = facts.all.Answers.nothing()
+    let (text, _) = top_text(opened, dataset, line, hour, mut given)?
+    let is_early = given.pages[0].page.reasons.any({ reason => reason == facts.all.EARLIER_UNREAD || reason == facts.all.EARLIER_BATTLES_UNREAD })
+    (text, is_early)
+}
+/// The newest forty moments or battles with their names, counted from the newest, and the gaps between them. Which battle of its place one is, the end of a
+/// run cannot say, so that is left out.
+priv fn top_text(opened: campaign.open.Campaign, dataset: facts.all.Dataset, line: u64, hour: i32, mut given: facts.all.Answers) -> (str, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let ask = facts.kit.PageAsk { limit: 40 }
+    if dataset is .FeedMoments { ask.moments = .Some(facts.politics.FeedKinds.usual().bits) }
+    opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] }, mut given) catch { why => return ("refused ${why.text()}", 0) }
+    let places: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let names = opened.page_names(line, mut given, 0, places) catch { why => fail Failed { message: why.text() } }
+    let page: view facts.kit.Page = given.pages[0].page
+    let out: str = ""
+    let oldest = if page.rows.is_empty() { std.i32.MIN } else { page.rows[page.rows.len() - 1].born }
+    for gap in page.gaps { if gap.last >= oldest { out.push("? ${std.num.max(gap.first, oldest)} ${gap.last} ${gap.loaded} ${match gap.light { .Gap(place) | .Blind(place) => page.reasons[place.to_u64()].clone(), .Lit => "lit" }}\n") } }
+    for row in page.rows {
+        out.push("# ${page.total - row.position} ${row.run} ${row.born} ${row.amended ?? -1}\n")
+        for place in row.first..row.first + row.count {
+            let is_counted = dataset is .LandBattlesLog
+            if dataset is .FeedMoments { out.push(feed_line(page.answer, place.to_u64(), .None)) } else if dataset is .EventChoices { out.push(choice_line(page.answer, place.to_u64())) } else { for column in 0..page.answer.figures.len() { if !(is_counted && column == 8) { out.push("\t${figure_text(page.answer, column, place.to_u64())}") } } }
+            for column in 0..names.texts.len() { out.push("\t${if names.texts[column][place.to_u64()] is .Some(text) { if is_counted && column == 0 && text.measured() is .Some(own) { own.text().to_owned() } else { told_text(text) } } else { "" }}") }
+            for column in 0..names.arts.len() { out.push("\t${if names.arts[column][place.to_u64()] is .Some(art) { art.handle.clone() } else { "" }}") }
+            out.push("\n")
+        }
+    }
+    (out, page.rows.len())
+}

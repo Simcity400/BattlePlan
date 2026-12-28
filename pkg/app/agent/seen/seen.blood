@@ -1,0 +1,212 @@
+/// What agents and scripts are told of the app. The task that draws makes it right after a turn, and only what was asked for:
+///
+///     let marks = [app.agent.seen.Marks { number: page.widgets()[at].placement.number, marks: page.marks_said(at) } for at in app.agent.seen.wanted_marks(page, turn.look)]
+///     desk.answer(.Seen(Box.new(look(parts, turn.look))))
+///
+/// Without an agent and without a script nothing here runs, and `Parts` need not be filled.
+namespace app.agent.seen
+
+/// The running app, lent by whoever runs the turn (A7). Filling it takes no memory but for what `map`, `card`, `windows`, `marks` and `tallies` say.
+///
+/// `page`: nothing before the first page of the open campaign was shown. `spoken`: all nodes of the window, made for a reader or a script (`Bars.say`, `Page.say`, `Surfaces.say`). `area`: the
+/// page's part of the window, in pixels. `map`, `moving`: as `app.agent.Seen` has them. `card`: the one under the pointer, as `app.menus.card_printed` cuts it; `tip`: the same uncut, for the
+/// snapshot. `windows`: why a picture of a window of its own is not whole yet, a sentence each. `is_updating`: the campaign's analytics
+/// are being made. `scale`, `zoom`, `longest_edge`, `is_still`, `is_working`, `country`, `is_country_late`, `released`, `is_leaving`, `map_work`: as `app.agent.Seen` has them.
+///
+/// `countries`: those of the shown campaign, once they are read. `layers`: what the router was given in this turn, from the lowest to the highest. `marks`: of the widgets that `wanted_marks`
+/// names. `tallies` and `counts`: for the snapshot alone, else empty.
+pub struct Parts {
+    pub app: view settings.app.App
+    pub page: Option<view dash.page.Page> = .None
+    pub kinds: view dash.kinds.Kinds
+    pub spoken: view ui.spoken.Page
+    pub size: agent.sessions.Size
+    pub pixels_per_point: f32
+    pub scale: f32 = 1.0
+    pub zoom: f32 = 1.0
+    pub longest_edge: u32 = 8192
+    pub is_dark: bool = true
+    pub area: draw.marks.Rect
+    pub map: view app.agent.MapSeen
+    pub moving: view app.agent.Moving
+    pub card: Option<view app.agent.CardSeen> = .None
+    pub tip: Option<view dash.page.HoverCard> = .None
+    pub windows: [str]
+    pub file: view app.agent.FileUse
+    pub countries: Option<view dash.countries.Countries> = .None
+    pub country: Option<str> = .None
+    pub is_country_late: bool = false
+    pub layers: [ui.route.Layer]
+    pub hovered: Option<settings.app.Surface> = .None
+    pub marks: [Marks]
+    pub tallies: [Tally]
+    pub counts: Counts = Counts {}
+    pub is_updating: bool = false
+    pub is_still: bool = true
+    pub is_working: bool = false
+    pub is_typing: bool = false
+    pub is_user_active: bool = false
+    pub is_leaving: bool = false
+    pub frames_drawn: u64 = 0
+    pub released: Option<window.input.Point> = .None
+    pub map_work: Option<app.agent.script.MapHeld> = .None
+}
+/// What a widget says of itself, all of it, seen or not (`draw.marks.Sheet.spoken`), by the widget's number. In pixels from the widget's corner.
+pub struct Marks { pub number: u32, pub marks: Vec<draw.acts.Spoken> }
+/// The places in `Page.widgets` of the widgets whose marks `look` needs for this question. Mostly none.
+pub fn wanted_marks(page: dash.page.Page, ask: app.agent.Look) -> Vec<u64> {
+    let widgets = page.widgets()
+    [at for at in 0..widgets.len() if ask.is_snapshot_wanted || ask.is_ui_wanted && !widgets[at].is_hidden || ask.spoken == .Some(widgets[at].placement.number)]
+}
+
+/// What the page counts of one widget, for the snapshot (`dash.page`, H3). It says of a work that ours does in another way:
+///
+/// | Field | In the Rust app | Here |
+/// |---|---|---|
+/// | `requests` | readings that its source was asked for | `asked`: how often its questions were put to the recording, because the answer it had did not hold for the hour or the options. 0 for one that is hidden, also when another widget with the same question was answered; nothing for one that reads no open campaign |
+/// | `source` | the number of the reading that it shares | `source`: what it reads, as a text: `production.lines?country=GER`, several with a blank between them. Two widgets that share an answer have the same text, and it stays when a page comes back; nothing for one that reads nothing |
+/// | `lookahead` | the hour that is read ahead for it while time plays | `next`: the hour whose picture lies ready; nothing when time stands, at a frame an hour or faster, and where nothing changes |
+/// | `patches` | how often its marks were changed on the card | `changed`: how often its sheet was |
+///
+/// `country`, `counted`: what its header says of the country, and its foot of what was counted.
+@derive(Eq)
+pub struct Tally { pub number: u32, pub asked: Option<u64> = .None, pub source: Option<str> = .None, pub next: Option<i32> = .None, pub changed: u64 = 0, pub country: Option<str> = .None, pub counted: Option<str> = .None }
+/// The same of the page. `arranged`, `placed`: how often it was arranged anew and its widgets moved; `generation`: how often another campaign or a page without a widget of the one before was shown.
+/// `leaving`, `entering`: widgets that fade out and that come in while a page is turned. Of the last turn: `asked` questions, `made` new answers, `built` pictures (`built` of `Page.build`).
+@derive(Copy, Eq)
+pub struct Counts { pub arranged: u64 = 0, pub placed: u64 = 0, pub generation: u64 = 0, pub leaving: u64 = 0, pub entering: u64 = 0, pub asked: u64 = 0, pub made: u64 = 0, pub built: u64 = 0 }
+
+/// What was seen after a turn. Nothing asked for: 15 us, one walk over the widgets of the page and the texts of the notices. The rest stands at `app.agent.Look`.
+/// `framed`, `refused` and `measured` are left for the caller, who did the acts, and so is `snapshot`, for which he has what only the program knows: `snapshot(parts, rest)`.
+pub fn look(parts: Parts, ask: app.agent.Look) -> app.agent.Seen {
+    let (awaited, is_blank) = parts.awaited(ask.since)
+    let seen = app.agent.Seen {
+        sample: parts.app.sample(), size: parts.size, pixels_per_point: parts.pixels_per_point, scale: parts.scale, zoom: parts.zoom
+        page: parts.in_points(parts.page_area()).to_list(), longest_edge: parts.longest_edge, is_dark: parts.is_dark, location: parts.app.location(), behind: parts.app.page(), has_window: !parts.app.details().windows().is_empty()
+        is_updating: parts.is_updating, awaited, is_blank, moving: parts.moving.to_owned(), is_still: parts.is_still, is_working: parts.is_working, country: parts.country.clone()
+        is_country_late: parts.is_country_late, map: parts.map.to_owned(), file: parts.file.to_owned(), notices: [notice.text.clone() for notice in parts.app.notices().shown()], is_typing: parts.is_typing
+        is_user_active: parts.is_user_active, released: parts.released, is_leaving: parts.is_leaving, frames_drawn: parts.frames_drawn,
+    }
+    if !ask.is_map_wanted { seen.map.report = .None }
+    if ask.country is .Some(tag) { seen.asked_country = parts.country_of(tag) }
+    if ask.is_ui_wanted { seen.ui = nodes(parts) }
+    if ask.is_app_wanted { seen.app = [parts.app.light()] }
+    if ask.is_page_wanted || ask.spoken.is_some() { seen.widgets = parts.widgets(ask.spoken) }
+    if ask.is_card_wanted && parts.card is .Some(card) { seen.card = [card.to_owned()] }
+    if ask.words_of is .Some(view_) && parts.app.pages().catalogue().entry(view_) is .Some(entry) {
+        seen.words = [app.agent.ChoiceWords { option: option.name.clone(), choices: parts.kinds.labelled(view_, option.name) } for option in entry.options]
+    }
+    if ask.labelled is .Some(label) { seen.labelled = labelled(parts, label) }
+    if ask.map_work.is_some() && parts.map_work is .Some(work) { seen.map_work = [work] }
+    seen
+}
+/// The page's own area in pixels when a page is shown, else the raw main area.
+fn Parts.page_area(parts: Parts) -> draw.marks.Rect { if parts.page is .Some(page) && !page.area().is_empty() { page.area() } else { parts.area } }
+/// Pixels of the window as points.
+fn Parts.in_points(parts: Parts, rect: draw.marks.Rect) -> draw.marks.Rect {
+    let by = parts.pixels_per_point
+    draw.marks.Rect { x0: rect.x0 / by, y0: rect.y0 / by, x1: rect.x1 / by, y1: rect.y1 / by }
+}
+/// The whole window in points.
+fn Parts.screen(parts: Parts) -> draw.marks.Rect { parts.in_points(draw.marks.Rect.from_size(0.0f32, 0.0f32, parts.size.width.to_f32(), parts.size.height.to_f32())) }
+fn Parts.marks_of(parts: Parts, number: u32) -> Option<view Marks> from { parts } { if parts.marks.find_index({ own => own.number == number }) is .Some(at) { .Some(parts.marks[at]) } else { .None } }
+/// Who has this tag at the hour shown.
+priv fn Parts.country_of(parts: Parts, tag: str) -> app.agent.CountrySeen {
+    let .Some(countries) = parts.countries else { return .Unread }
+    let .Some(sample) = parts.app.sample() else { return .Unread }
+    if countries.by_tag(tag, sample.hour()) is .Some(found) { .Held(settings.campaigns.Pick { tag: found.tag.clone(), slot: found.slot }) } else { .Nobody }
+}
+
+// Whether what is on the screen shows what it is to show.
+
+/// What is waited for, and whether nothing on the screen could show the campaign at all. `since`: while time plays the map may be behind, but not before this hour.
+priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaited>, bool) {
+    // The simulator needs no campaign, and waits for nothing of one.
+    if parts.app.page() is .Simulator { return ([app.agent.Awaited { title: "Simulator", reason: .Some(why.clone()) } for why in app.simulator.host.waits(parts.app.simulator())], false) }
+    let out: Vec<app.agent.Awaited> = []
+    if parts.app.campaigns().shown().is_none() { return (out, false) }
+    let (is_on_map, is_on_page) = (parts.app.page() is .Map, parts.app.page() is .Analytics)
+    if is_on_map {
+        if !parts.map.is_open && !parts.map.is_loading { return (out, true) }
+        if !parts.map_standing(since).is_settled() { out.push(app.agent.Awaited { title: "Map" }) }
+        if parts.map.is_loading { out.push(app.agent.Awaited { title: "Map", reason: .Some("the map is still loading ${std.text.join(parts.map.loading.clone(), ", ")}") }) }
+    } else if is_on_page {
+        let .Some(page) = parts.page else { return (out, true) }
+        let (count, is_updating): (u64, bool) = (0, false)
+        for own in page.widgets() {
+            if own.is_hidden { continue }
+            count += 1
+            if page.at(own.placement) is .Some(at) && page.body(at) is .Some(body) && body is .UpdatingAnalytics { .. } { is_updating = true }
+            if !parts.standing(page, own, since).is_settled() { out.push(app.agent.Awaited { widget: own.placement.number, title: own.title.clone() }) }
+        }
+        if count == 0 { return (out, true) }
+        if is_updating { out.push(app.agent.Awaited { title: "Analytics", reason: .Some(ANALYTICS_UPDATING) }) }
+    }
+    if parts.is_updating && parts.moving.is_opening { out.push(app.agent.Awaited { title: "Analytics", reason: .Some(ANALYTICS_UPDATING) }) }
+    for why in parts.windows { out.push(app.agent.Awaited { title: "Window", reason: .Some(why.clone()) }) }
+    (out, false)
+}
+const ANALYTICS_UPDATING: str = "BattlePlan is bringing this recording's analytics up to date in the background."
+fn Parts.map_standing(parts: Parts, since: Option<i32>) -> app.agent.Standing {
+    let map: view app.agent.MapSeen = parts.map
+    if map.refused.is_some() { return .Named("map-refused") }
+    let .Some(shown) = map.hour else { return .Pending("map-loading") }
+    if map.is_loading { return .Pending("map-loading") }
+    if map.is_stale { return .Pending("map-stale") }
+    let is_wanted = if map.hour_wanted is .Some(own) { shown == own } else if parts.app.sample() is .Some(now) {
+        shown == now.hour() || now.playing && since is .Some(first) && shown >= first && shown <= now.hour()
+    } else { false }
+    if is_wanted { .Current } else { .Pending("map-other-hour") }
+}
+/// A picture is always that of its turn; only the map's, which its widget shows, may be of another hour.
+fn Parts.standing(parts: Parts, page: dash.page.Page, own: dash.page.WidgetAt, since: Option<i32>) -> app.agent.Standing {
+    let .Some(at) = page.at(own.placement) else { return .Pending("absent") }
+    let .Some(body) = page.body(at) else { return .Pending("absent") }
+    if body is .Picture && page.waits_for_art(at) { return .Pending("pictures") }
+    match body {
+        .Picture => if own.is_map && parts.app.map_shows(.Widget(own.placement)) is .Live { parts.map_standing(since) } else { .Current }
+        .Loading { .. } | .Waiting | .Held { .. } | .UpdatingAnalytics { .. } => .Pending(body.kind().name())
+        _ => .Named(body.kind().name())
+    }
+}
+
+// The widgets of the page.
+
+/// `spoken`: the widget whose marks are told too.
+priv fn Parts.widgets(parts: Parts, spoken: Option<u32>) -> Vec<app.agent.WidgetSeen> {
+    let out: Vec<app.agent.WidgetSeen> = []
+    let .Some(page) = parts.page else { return out }
+    for own in page.widgets() {
+        let number = own.placement.number
+        let seen = app.agent.WidgetSeen {
+            number, title: own.title.clone(), view: own.name.clone(), kind: "", rect: parts.in_points(own.rect).to_list(), body: "absent", standing: parts.standing(page, own, .None)
+            is_hidden: own.is_hidden, is_excluded: own.is_excluded,
+        }
+        if dash.stack.owner_of(own.placement) is .Some(owner) { seen.owner = owner.0.number }
+        if parts.app.pages().placement(own.placement) is .Some(placed) { seen.kind = placed.view.kind.clone() }
+        if page.at(own.placement) is .Some(at) && page.body(at) is .Some(body) { say_body(mut seen, body) }
+        if spoken == .Some(number) && parts.marks_of(number) is .Some(held) {
+            for mark in held.marks {
+                if seen.spoken.len() == MOST_SPOKEN { break }
+                seen.spoken.push(app.agent.Spoken { role: mark_role(mark.said.role), name: mark.said.name.clone(), hour: mark.hour, value: value_of(mark.said) })
+            }
+        }
+        out.push(seen)
+    }
+    out
+}
+const MOST_SPOKEN: u64 = 200
+fn value_of(said: draw.acts.Said) -> Option<str> { if said.value is .Some(value) { .Some(value.spoken.clone()) } else { .None } }
+/// What its body is, asks for and gives as the reason.
+priv fn say_body(mut seen: app.agent.WidgetSeen, body: value.body.Body) {
+    seen.body = body.kind().name()
+    seen.reason = body.reason()
+    match body {
+        .Blocked { ask, .. } => {
+            seen.says = ask.title.clone()
+            if ask.control is .Some(control) { seen.control = .Some(control.label()) }
+        }
+        .Failed { failure, .. } => seen.failure = .Some(if failure.reason is .Some(reason) { reason.clone() } else { failure.detail.clone() })
+        _ => {}
+    }
+}

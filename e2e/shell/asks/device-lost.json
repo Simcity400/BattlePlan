@@ -1,0 +1,8 @@
+{
+ "about": "A graphics device that is lost while the window is hidden is noticed and made anew",
+ "from": ["acceptance.rs a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Map"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "hide", "device-lost", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"snapshot": "lost"}, "unhide", {"draw": true}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 2, "dt": 0.016666666666666666}}], "so": ["lost.frames.deviceLosses == 1", "any('graphics device was lost' in notice.text for notice in lost.app.notices)", "lost.app.map.state != 'ready'", "it.frames.drawn > lost.frames.drawn", "len(it.dashboard.widgets) > 0"]}
+ ]
+}

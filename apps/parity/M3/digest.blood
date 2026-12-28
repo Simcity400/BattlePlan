@@ -1,0 +1,75 @@
+/// Digests of cells as the reference makes them (`reference cells`, crates/reference/src/digests.rs).
+namespace parity_m3
+
+const K: u64 = 0x9e37_79b9_7f4a_7c15
+
+@inline @overflow(wrap)
+fn mix(value: u64) -> u64 {
+    let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    y ^ (y >> 31)
+}
+
+@overflow(wrap)
+fn hash_bytes(bytes: [u8]) -> u64 {
+    let hash = mix(bytes.len() + K)
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        hash = mix(hash ^ std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let tail: u64 = 0
+    for i in 0..bytes.len() - whole { tail |= bytes[whole + i].to_u64() << (8 * i) }
+    mix(hash ^ tail)
+}
+
+@inline @overflow(wrap)
+fn tagged(tag: u64, value: u64) -> u64 { mix(mix(value) + K * (tag + 1)) }
+
+@inline @overflow(wrap)
+fn hash_of_key(key: record.file.Key) -> u64 { mix(key.low + mix(key.high + K)) }
+
+@inline @overflow(wrap)
+fn chained(digest: u64, value: u64) -> u64 { mix((digest * K) ^ value) }
+
+@inline @overflow(wrap)
+fn placed(place: u64, cell: u64) -> u64 { mix(place + mix(cell)) }
+
+/// The words of a run by number, hashed: the numbers differ between files.
+struct Words { reasons: Vec<u64> }
+
+fn Words.of(run: record.file.Run) -> Words { Words { reasons: [hash_bytes(word) for word in run.words] } }
+
+fn Words.reason(words: Words, number: i64) -> u64 {
+    if number < 0 || number >= std.u32.MAX.to_i64() { return tagged(3, 0) }
+    if number.to_u64() < words.reasons.len() { tagged(2, words.reasons[number.to_u64()]) } else { tagged(6, number.to_u64()) }
+}
+
+fn standing_hash(standing: record.hour.Standing) -> u64 {
+    match standing {
+        .Complete => tagged(10, 0)
+        .Truncated { missing } => tagged(11, missing.to_u64())
+        .Unavailable { reason } => tagged(12, tagged(2, hash_bytes(reason)))
+        .NotRecorded { reason, .. } => tagged(13, tagged(2, hash_bytes(reason)))
+        .Withheld { reason } => tagged(14, tagged(2, hash_bytes(reason)))
+        _ => 0
+    }
+}
+
+fn hex(digest: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(digest, 16, .Lower)
+    out.to_str() ?? ""
+}
+
+/// Numbers from a seed (splitmix64), for hours that nobody picked.
+struct Random { state: u64 }
+
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state += K
+    mix(random.state)
+}
+
+fn Random.below(mut random: Random, end: u64) -> u64 { random.next() % std.num.max(end, 1) }

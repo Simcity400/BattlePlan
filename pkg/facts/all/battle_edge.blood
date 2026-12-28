@@ -1,0 +1,58 @@
+/// Which battle has a number of a combat where a line leaves a run or comes into the next one. It looks at one row in the few hours around a load.
+namespace facts.all
+
+/// The first hour of a run in which battles can be told, or the last one that the line has of it. `start`: by which hour the run dates the battle with the number that is asked for, nothing when none is on.
+@derive(Copy)
+struct CombatEdge { hour: i32, start: Option<i32> }
+/// `is_last`: the last hour is looked for and not the first. `left`: the hour in which it was no longer on, and how it was dated.
+priv struct EdgeWatch { combat: u64, is_land: bool, is_last: bool, is_lit: bool, edge: Option<CombatEdge>, left: Option<(i32, i32)> }
+priv fn EdgeWatch.battles(watch: EdgeWatch) -> facts.kit.Table { if watch.is_land { facts.kit.LAND_BATTLES } else { facts.kit.NAVAL_BATTLES } }
+priv fn EdgeWatch.others(watch: EdgeWatch) -> facts.kit.Table { if watch.is_land { facts.kit.LAND_BATTLE_ENDS } else { facts.kit.NAVAL_RESULTS } }
+/// The column with the hour in which a battle began.
+priv fn EdgeWatch.began(watch: EdgeWatch) -> facts.kit.Field { if watch.is_land { facts.land.BATTLE_BIRTHS.field } else { facts.naval.BATTLE_BIRTHS.field } }
+impl facts.sweep.Sweep for EdgeWatch {
+    /// Everything by which the lists know whether battles can be told in an hour.
+    fn reads(watch: EdgeWatch) -> Vec<facts.kit.Field> {
+        let (battles, others) = (watch.battles().id, watch.others().id)
+        [field for field in reads_of(if watch.is_land { .LandBattles } else { .NavalBattleLog }) if field.table == battles || field.table == others]
+    }
+    fn only(watch: EdgeWatch) -> Vec<facts.kit.KeyRange> {
+        let key = record.file.Key { high: 0, low: watch.combat }
+        [watch.battles().between(key, key)]
+    }
+    fn hour(mut watch: EdgeWatch, mut past: facts.sweep.Past) {
+        if watch.is_last && watch.is_lit && watch.edge is .Some(held) { watch.edge = .Some(CombatEdge { hour: past.hour - 1, ..held }) }
+        watch.is_lit = past.at(watch.battles()).complete() && past.at(watch.others()).complete()
+        if !watch.is_lit || (!watch.is_last && watch.edge is .Some(_)) { return }
+        let battles: view facts.kit.TableAt = past.at(watch.battles())
+        let start: Option<i32> = if battles.find(0, watch.combat) is .Some(row) { .Some(battles.small_number(watch.began(), row) ?? past.hour) } else { .None }
+        if start is .None && watch.edge is .Some(held) && held.start is .Some(since) { watch.left = .Some((past.hour, since)) }
+        watch.edge = .Some(CombatEdge { hour: past.hour, start })
+    }
+    fn wake(_watch: EdgeWatch) -> i32 { std.i32.MAX }
+    fn remembers(_watch: EdgeWatch) -> i32 { std.i32.MAX }
+    fn goes_back(_watch: EdgeWatch) -> bool { false }
+    fn end(mut watch: EdgeWatch, through: i32) {
+        if !watch.is_last { return }
+        let .Some(held) = watch.edge else { return }
+        let hour = if watch.is_lit { through } else { held.hour }
+        // The next run may read the last hour again and tell of it what this one had an hour earlier.
+        watch.edge = .Some(CombatEdge { hour, start: if held.start is .None && watch.left is .Some((gone, since)) && gone == hour { .Some(since) } else { held.start } })
+    }
+}
+/// Nothing when the run can tell of battles in none of the hours that the line has of it. `is_last`: where the line leaves the run.
+fn RunsAsked.edge(asked: RunsAsked, at: u64, combat: u64, is_land: bool, is_last: bool, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<CombatEdge> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let run = asked.run(at)?
+    let (first, last) = asked.hours(run, at)
+    let reach = AROUND_A_LOAD
+    loop {
+        let hours: (i32, i32) = if is_last { (std.num.max(last.saturating_sub(reach), first), last) } else { (first, std.num.min(first.saturating_add(reach), last)) }
+        let watches: Vec<EdgeWatch> = [EdgeWatch { combat, is_land, is_last, is_lit: false, edge: .None, left: .None }]
+        let _ = gone_through(asked.on, run, hours, mut watches, stop, mut unpacker)?
+        if watches[0].edge is .Some(own) { return .Some(own) }
+        if hours == (first, last) { return .None }
+        reach = reach.saturating_mul(8)
+    }
+}
+/// So many hours are looked at beside the load, and eight times as many as long as nobody can tell of battles in them.
+priv const AROUND_A_LOAD: i32 = 3

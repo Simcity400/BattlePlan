@@ -1,0 +1,118 @@
+namespace parity_z4
+
+priv const DIVISION: u64 = 0x635_0000_0033
+priv const ARMIES: [u64; 2] = [0xca_0000_0035, 0xcc_0000_0035]
+priv const WING: u64 = 0x34_0000_0045
+priv const TRADE: u64 = 0xe5d_0000_1269
+
+/// Ours ended at 1:00 with these commands behind it. Country 31 has the division and both armies, country 3 the wing, and country 56 a trade with country 68 that ending still has.
+priv fn behind(text: str, has_commands: bool) -> SharedContext fails { Problem, record.Invalid } {
+    let ctx = shared_ctx(25, false, false, has_commands)
+    ctx.ordered = ordered_of(text, 25)?
+    for one in [DIVISION, ARMIES[0], ARMIES[1]] { let _ = ctx.owners.objects.insert(one, 31) }
+    let _ = ctx.owners.objects.insert(WING, 3)
+    ctx.owners.add_trades([trade()?], [])
+    ctx
+}
+priv fn trade() -> record.tables.domains.economy.ResourceExchangeRow fails { record.Invalid } { record.tables.domains.economy.ResourceExchangeRow { importer: 56, exporter: 68, ..blank(0, TRADE)? } }
+
+/// Two rows, and the second of them another one in the fresh look.
+priv fn judged_apart<T: record.rows.Row>(table: record.tables.Table, move old: T, move new: T, ctx: SharedContext) -> (u64, u64, u64) fails { record.Invalid, record.file.Refused } {
+    let (a, b): (Vec<T>, Vec<T>) = ([move old], [move new])
+    judged_shared(table, a, a, b, b, ctx)?
+}
+
+// captures/z4/play1/run03 at 60762481, categories 2 (battle plans) and 4 (air).
+priv const BOTH: str = "25,31:2:COrderAssignCommand:1,3:4:CStratAirSetMissionCommand:1"
+test "one leader order without a target cannot clear two formations or reassign a division" {
+    let ctx = behind("25,31:1:CSetArmyLeaderCommand:1", false)?
+    let old = [record.tables.domains.land.OrdersGroupRow { country: 31, ..blank(0, id)? } for id in ARMIES]
+    let new = old.clone()
+    new[0].leader = 3
+    new[1].leader = 4
+    assert judged_shared(.OrdersGroups, old, old, new, new, ctx)? == (0, 2, 0)
+    let unit = record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, ..blank(0, DIVISION)? }
+    assert judged_apart(.Divisions, unit.clone(), record.tables.domains.land.DivisionRow { orders_group: ARMIES[1], ..unit }, ctx)? == (1, 0, 0)
+}
+
+test "an order without its target leaves only the ordering country's division open" {
+    let old = record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, orders_group: ARMIES[0], ..blank(0, DIVISION)? }
+    let new = record.tables.domains.land.DivisionRow { orders_group: ARMIES[1], ..old.clone() }
+    assert judged_apart(.Divisions, old.clone(), new.clone(), behind(BOTH, false)?)? == (0, 1, 0)
+    // An old value: no command, one for another country, one that moves no army, and all that with the game's counters moved by somebody else.
+    for text in ["25", "25,30:2:COrderAssignCommand:1", "25,31:4:CStratAirSetMissionCommand:1"] {
+        assert judged_apart(.Divisions, old.clone(), new.clone(), behind(text, false)?)? == (1, 0, 0)
+        assert judged_apart(.Divisions, old.clone(), new.clone(), behind(text, true)?)? == (1, 0, 0)
+    }
+    // Nobody knows what was ordered.
+    for text in ["unknown", "24", "24,31:2:COrderAssignCommand:1"] { assert judged_apart(.Divisions, old.clone(), new.clone(), behind(text, false)?)? == (0, 1, 0) }
+}
+
+test "the rows of an army are its country's by the army's reference, also those that came or went" {
+    let member: record.tables.domains.land.OrdersGroupMemberRow = record.tables.domains.land.OrdersGroupMemberRow { group: ARMIES[1], ordinal: 2, unit: DIVISION }
+    let none: Vec<record.tables.domains.land.OrdersGroupMemberRow> = []
+    assert judged_shared(.OrdersGroupMembers, none, none, [member.clone()], [member.clone()], behind(BOTH, false)?)? == (0, 1, 0)
+    assert judged_shared(.OrdersGroupMembers, [member.clone()], [member.clone()], none, none, behind(BOTH, false)?)? == (0, 1, 0)
+    assert judged_shared(.OrdersGroupMembers, none, none, [member.clone()], [member.clone()], behind("25", true)?)? == (1, 0, 0)
+    let status: record.tables.domains.land.DivisionStatusRow = blank(0, DIVISION)?
+    assert judged_apart(.DivisionStatus, status.clone(), record.tables.domains.land.DivisionStatusRow { has_order: 1, ..status.clone() }, behind(BOTH, false)?)? == (0, 1, 0)
+    assert judged_apart(.DivisionStatus, status.clone(), record.tables.domains.land.DivisionStatusRow { has_order: 1, ..status.clone() }, behind("25,3:4:CStratAirSetMissionCommand:1", false)?)? == (1, 0, 0)
+}
+
+test "a wing's mission is an order of the wing's country in the air" {
+    let old: record.tables.domains.air.AirWingRow = record.tables.domains.air.AirWingRow { owner: 3, ..blank(0, WING)? }
+    let new = record.tables.domains.air.AirWingRow { mission_mask: 2048, ..old.clone() }
+    assert judged_apart(.AirWings, old.clone(), new.clone(), behind(BOTH, false)?)? == (0, 1, 0)
+    assert judged_apart(.AirWings, old.clone(), new.clone(), behind("25,3:2:COrderAssignCommand:1", true)?)? == (1, 0, 0)
+}
+
+// captures/z4/play1/run05 at 60760809: country 2 took a line of its deployment away, and country 56 ended a trade.
+test "whoever ends a trade answers for his partner, and nobody for a third" {
+    let ctx = behind("25,2:12:CRemoveConveyorLineCommand:1,56:9:CCreateTradeCommand:1", false)?
+    let state: record.tables.domains.world.StateRow = record.tables.domains.world.StateRow { owner: 2, controller: 2, ..blank(0, 0x74)? }
+    assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: 676, ..state.clone() }, ctx)? == (0, 1, 0)
+    let foreign = record.tables.domains.world.StateRow { owner: 4, controller: 4, ..state.clone() }
+    assert judged_apart(.States, foreign.clone(), record.tables.domains.world.StateRow { manpower_available: 676, ..foreign.clone() }, ctx)? == (1, 0, 0)
+    assert judged_shared(.ResourceExchanges, [trade()?], [trade()?], [], [], ctx)? == (0, 1, 0)
+    for (country, wrong) in [(56u64, 0u64), (68, 0), (69, 1)] {
+        let resource: record.tables.domains.economy.CountryResourceRow = blank(0, country << 32 | 1)?
+        assert judged_apart(.CountryResources, resource.clone(), record.tables.domains.economy.CountryResourceRow { exported: 5, ..resource.clone() }, ctx)? == (wrong, 1 - wrong, 0)
+    }
+}
+
+test "what the hooks have vouched for longer than a day may have been ordered away behind the look" {
+    let route: record.tables.domains.economy.TradeRouteRow = blank(0, 68u64 << 40 | 1 << 32 | 56)?
+    for (text, wrong) in [("25,56:9:CCreateTradeCommand:1", 0u64), ("25", 1)] {
+        let ctx = behind(text, false)?
+        let _ = ctx.slices.insert(slice_key(.TradeRoutes, 68), 25 - 51)
+        assert judged_shared(.TradeRoutes, [route.clone()], [route.clone()], [], [], ctx)? == (wrong, 1 - wrong, 0)
+    }
+}
+
+test "only the country choosing its event can leave its new flag unexplained" {
+    let ctx = behind("25,31:2:CSelectEventOptionCommand:1", false)?
+    let flags = [
+        record.tables.domains.politics.ScriptFlagRow { scope_kind: 1, scope_id: 31, token: 4, set_hour: 25, value: 1, remaining_days: 2 },
+        record.tables.domains.politics.ScriptFlagRow { scope_kind: 1, scope_id: 32, token: 4, set_hour: 25, value: 1, remaining_days: 2 },
+    ]
+    assert judged_shared(.ScriptFlags, [], [], flags, flags, ctx)? == (1, 1, 0)
+    flags[0].set_hour = 24
+    assert judged_shared(.ScriptFlags, [], [], flags, flags, ctx)? == (2, 0, 0)
+}
+
+test "a battle that ended leaves its participants open but no other unit" {
+    let ctx = behind("25,31:2:CCancelMovementCommand:1", false)?
+    let _ = ctx.changed.divisions.insert(DIVISION)
+    let old = [record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, ..blank(0, id)? } for id in [DIVISION, DIVISION + 1]]
+    let new = old.clone()
+    new[0].hit_points = 2
+    new[1].hit_points = 2
+    assert judged_shared(.Divisions, old, old, new, new, ctx)? == (1, 1, 0)
+}
+
+test "what isn't a list of commands is refused" {
+    assert (try ordered_of("25,31:2", 25)) is .Err(_)
+    assert (try ordered_of("25,x:2:CSome:1", 25)) is .Err(_)
+    let read = ordered_of("25,31:9:NFactions::CCreateFactionTheater:2,31:2:COrderAssignCommand:1", 25)?
+    assert read is .Ok(ordered) && ordered.countries.lookup(31) == .Some([OrderCount { kind: "NFactions::CCreateFactionTheater", count: 2 }, OrderCount { kind: "COrderAssignCommand", count: 1 }])
+}

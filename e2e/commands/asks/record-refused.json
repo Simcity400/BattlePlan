@@ -1,0 +1,31 @@
+{
+ "about": "What the recorder refuses reaches the caller with its code, its words and the exit status of its class, a saturated recorder's recorder.busy matches schema and exit 5, an older build is told apart, and help/schema/MCP omit retired switches",
+ "from": [],
+ "ours": true,
+ "steps": [
+  {"check": [
+    "idle = {'recorder': 'running', 'phase': 'notRecording', 'recording': None, 'waiting': []}",
+    "busy = {'refused': {'class': 'busy', 'code': 'recorder.busy', 'message': 'BattlePlan Recorder has too many open connections.'}}",
+    "retired = ('capture-mode', 'capture_mode', 'capturemode', 'compression')"]},
+  {"recorder": {"record status": "$(idle)", "record start": {"refused": {"class": "failed", "code": "command.unknown", "message": "Unknown command."}}, "record stop": {"refused": {"class": "unavailable", "code": "recorder.notRecording", "message": "Nothing is being recorded."}}, "record finish": {"refused": {"class": "usage", "code": "recorder.notWaiting", "message": "No recording old is waiting."}}, "record settings": {"refused": {"class": "failed", "message": "BattlePlan Recorder didn't stop. Another program is using it.", "code": "recorder.refused"}}}, "times": 5},
+  [["record", "status"], "it.phase == 'notRecording'"],
+  [["record", "start", "--timeout", "5"], "fails recorder.refused", "'older build' in error.message and error.hint == 'Close it from the tray and start it again.'"],
+  [["record", "stop"], "fails recorder.notRecording", "error.message == 'Nothing is being recorded.'"],
+  [["record", "stop", "--waiting", "old"], "fails recorder.notWaiting"],
+  [["record", "settings", "--set", "autoSave=on"], "fails recorder.refused", "error.message == \"BattlePlan Recorder didn't stop. Another program is using it.\""],
+  {"recorder": {"record start": "$(busy)", "record settings": "$(busy)"}, "times": 2},
+  [["record", "start", "--timeout", "5"], "fails *", "error.code == 'recorder.busy' and error['class'] == 'busy' and exit == 5"],
+  [["record", "settings"], "fails *", "error.code == 'recorder.busy' and error['class'] == 'busy' and exit == 5"],
+  {"each": [["--help"], ["dev", "--help"], ["dev", "record", "--help"]], "so": ["exit == 0", "not any(word in out.lower() for word in retired)"]},
+  [["schema", "dev", "record"], "len(it.commands) == 1 and it.commands[0].name == 'dev record' and not any(word in compact(it).lower() for word in retired)"],
+  [["schema", "record", "start", "record", "settings"], "all(has(command.errors, code='recorder.busy', **{'class': 'busy'}) for command in it.commands)"],
+  {"serve": "retired", "words": ["--groups", "schema,library,data,simulator,export,session,app,record,dev"]},
+  {"tell": "retired", "message": {"id": 1, "method": "tools/list", "params": {}}},
+  {"answer": "retired", "so": [
+    "it.id == 1",
+    "it.error is None",
+    "isinstance(it.result.tools, list) and len(it.result.tools) > 0 and any(tool.name == 'dev_record' for tool in it.result.tools)",
+    "not any(word in compact(tool.inputSchema).lower() or word in (tool.description or '').lower() for tool in it.result.tools for word in retired)"]},
+  {"close": "retired"}
+ ]
+}

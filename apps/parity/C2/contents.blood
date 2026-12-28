@@ -1,0 +1,138 @@
+/// Every reader of single blocks, and the readers of whole files, on every block there is.
+namespace parity_c2
+
+fn block_lines(mut out: std.bytes.Bytes, words: content.script.Vocabulary, items: [content.parser.Item], names: content.script.key_names.KeyNames, mut failures: content.script.modifiers.ScanFailures, depth: u64) {
+    for item in items {
+        let .Some(inner) = item.value.items() else { continue }
+        let name = one_line(if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "-" })
+        let read = content.script.modifiers.values(inner)
+        let targeted = content.script.modifiers.targeted(inner)
+        let operand = if targeted.operand is .Some(text) { "Some(${quoted(hex(text))})" } else { "None" }
+        out.push_str("$name | ${short(show_modifiers(read))} | ${some_quoted(targeted.tag)} $operand")
+        let unheld = content.parser.Unheld.default()
+        let bonuses: Vec<str> = []
+        for bonus in content.script.modifiers.equipment_bonuses(inner, mut unheld) {
+            let values: Vec<str> = []
+            for v in bonus.values { values.push("${v.name}=${v.value}") }
+            bonuses.push("${bonus.equipment} ${yes(bonus.instant)} ${std.text.join(values, ",")}")
+        }
+        let research = content.script.modifiers.research_bonuses(inner, mut unheld).len()
+        let cause: Option<str> = if unheld.cause() is .Some(cause) { .Some("$cause") } else { .None }
+        out.push_str(" | ${short(std.text.join(bonuses, "; "))} | $research ${some_quoted(cause)}")
+        out.push_str(" | ${ok_bool(try is_empty(read))} ${listed(read.copied().tooltips())}")
+        let kept = read.clone()
+        kept.retain_values({ value, scalar => scalar && value.value != 0 })
+        out.push_str(" | ${short(show_modifiers(kept))}")
+        failures.idea_modifiers(words, name, read, names)
+        out.push_str(" | ${short(show_bound(content.script.localization_binding.BoundLocalization.from_value(item.value)))}")
+        let scripted = content.script.scripted_keys.ScriptedKey.default()
+        let appended = match (try scripted.append(item.value)) { .Ok(_) => "", .Err(refused) => "!${refused.why}" }
+        if appended.is_empty() { appended = "${scripted.cases.len()}" }
+        let decided = content.script.triggers.decided_by(inner, { item => if item.key is .Some(key) && key.len() % 3 != 0 { .Some(key.len() % 2 == 0) } else { .None } })
+        let again = content.script.triggers.Body.of(inner).items()
+        out.push_str(" | $appended ${if decided is .Some(known) { yes(known) } else { "-" }} ${yes(again.view_of() == inner)}")
+        let adds = short(said_bool(try content.script.effect_keys.adds_child(words, item, names)))
+        let fields = short(said_items(try content.script.effect_keys.description_fields(words, item)))
+        out.push_str(" | $adds | $fields | ${show_items(content.script.effect_keys.random_member_fields(item))}")
+        if item.keyword_is("random_list") { out.push_str(" | ${said_items(try content.script.effect_keys.random_list_members(words, item))}") }
+        out.push_str("\n")
+        if depth > 0 { block_lines(mut out, words, inner, names, mut failures, depth - 1) }
+    }
+}
+fn is_empty(modifiers: content.script.modifiers.Modifiers) -> bool fails { content.Refused } { modifiers.effectively_empty({ name => name.contains("_") })? }
+
+fn contents(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, work: str, stack: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for file in files_of(work, "common/")? {
+        if file.1.len() > 600_000 { continue }
+        out.push_str("== ${file.0}\n")
+        let failures = content.script.modifiers.ScanFailures.distinct()
+        block_lines(mut out, words, effects(words, file.1, .Some(names)).items, names, mut failures, 5)
+        out.push_str("failures | ${if failures.warning() is .Some(text) { short(text) } else { "-" }}\n")
+        let items = conditions(words, file.1, .Some(names)).items.clone()
+        let logged: Vec<str> = []
+        content.script.trigger_grammar.empty_scalar_groups("here", mut items, mut logged)
+        out.push_str("groups | ${show_items(items)} | ${short(std.text.join(logged, "; "))}\n")
+    }
+    let made = blocks("$work/made.bin")?
+    for file in files_of(work, "common/terrain/")? { terrain_line(mut out, words, file.0, file.1) }
+    for at in 0..std.num.min(made.len(), 9000) { terrain_line(mut out, words, "$at", around("terrain = { a = { ", " } } categories = { b = { ", " } }", made[at])) }
+    for file in files_of(work, "map/default.map")? { map_line(mut out, words, file.0, file.1) }
+    map_line(mut out, words, "made", std.bytes.of_str("definitions = \"a\" provinces = b terrain = c rivers = d heightmap = e tree_definition = f tree = { 3 4 x } positions = p seasons = q seasons = r"))
+    map_line(mut out, words, "few", std.bytes.of_str("definitions = a tree = { 300 }"))
+    map_line(mut out, words, "less", std.bytes.of_str("definitions = a"))
+    for file in files_of(work, "common/autonomous_states/")? { autonomy_line(mut out, words, names, file.0, file.1) }
+    for at in 0..std.num.min(made.len(), 9000) { autonomy_line(mut out, words, names, "$at", around("autonomy_state = { ", " } autonomy_state = { modifier = { ", " } }", made[at])) }
+    for line in show_triggers(content.script.scripted_trigger_grammar.parse(words, files_of(work, "common/scripted_triggers/")?, names)).split("\n") { if !line.is_empty() { out.push_str("scripted | ${short(line)}\n") } }
+    for at in 0..std.num.min((made.len() + 2) / 3, 4000) { made_group(mut out, words, names, at, made[3 * at..std.num.min(3 * at + 3, made.len())]) }
+    let units = read_units(work, stack, words)?
+    let shown = show_units(units).split("\n")
+    for line in shown[..shown.len() - 1] { out.push_str("unit | ${short(line)}\n") }
+}
+fn around(first: str, second: str, third: str, text: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(first)
+    out.push_bytes(text)
+    out.push_str(second)
+    out.push_bytes(text)
+    out.push_str(third)
+    std.bytes.Bytes.into_vec(move out)
+}
+fn made_group(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, at: u64, texts: [Vec<u8>]) {
+    let list: Vec<(str, Vec<u8>)> = []
+    for text in texts { list.push(("made", text.clone())) }
+    out.push_str("scripted $at | ${short(show_triggers(content.script.scripted_trigger_grammar.parse(words, list, names)))}\n")
+    let constants = content.script.script_constants.parse(words, list)
+    out.push_str("constants $at | [${yes((try constants.integer(["a", "c"])).is_err())}, ${yes((try constants.integer(["b", "c"])).is_err())}]\n")
+    let units = content.script.sub_units.SubUnits.default()
+    for text in texts { units.read(words, around("sub_units = { inf = { ", " type = infantry group = g } ", " } ", text), "made") }
+    out.push_str("units $at | ${short(show_units(units))}\n")
+}
+fn show_triggers(triggers: content.script.scripted_trigger_grammar.ScriptedTriggers) -> str {
+    let out = ""
+    triggers.templates.for_each { key, template =>
+        let body = match template.body { .Ok(items) => show_items(items), .Err(why) => "!$why" }
+        out.push("${hex(key)} ${hex(template.name)} $body\n")
+    }
+    out.push(std.text.join(triggers.logged, "\n"))
+    out
+}
+
+fn show_adjuster(a: content.script.terrain.TerrainAdjuster) -> str { "${a.movement},${a.attack},${a.defence}" }
+fn show_category(c: content.script.terrain.TerrainCategory) -> str {
+    let adjusters: Vec<str> = []
+    for a in c.class_adjusters { adjusters.push(show_adjuster(a)) }
+    let classes = ""
+    for class in c.classes { classes.push("${hex(class.0)}${show_modifiers(class.1)}") }
+    let weight = if c.control_weight is .Some(weight) { "Some($weight)" } else { "None" }
+    let color = match (try c.color()) { .Ok(color) => "${color[0].to_bits()},${color[1].to_bits()},${color[2].to_bits()},${color[3].to_bits()}", .Err(refused) => "!${refused.why}" }
+    let head = "${hex(c.name)} ${yes(c.naval)} $weight ${c.movement_cost} ${c.combat_width} ${c.combat_support_width} ${c.supply_flow_penalty_factor} ${c.minimum_seazone_dominance}"
+    "$head ${show_adjuster(c.common_adjuster)} ${std.text.join(adjusters, ";")} $color ${show_modifiers(c.modifiers)} $classes"
+}
+fn terrain_line(mut out: std.bytes.Bytes, words: content.script.Vocabulary, path: str, text: [u8]) {
+    let terrain = content.script.terrain.TerrainDefinitions.default()
+    let refused: Option<str> = match (try terrain.append(words, text)) { .Ok(_) => .None, .Err(failure) => .Some(failure.why) }
+    let again = (try terrain.append(words, text)).is_ok()
+    let categories: Vec<str> = []
+    for c in terrain.categories { categories.push(show_category(c)) }
+    let palette: Vec<str> = []
+    terrain.palette.for_each { at, t => palette.push("$at ${t.name} ${some_number(t.category)} ${t.atlas_index} ${yes(t.perm_snow)} ${yes(t.spawn_city)}") }
+    out.push_str("terrain $path | ${some_quoted(refused)} ${yes(again)} | ${short(std.text.join(categories, "; "))} | ${short(std.text.join(palette, "; "))} | ${short(std.text.join(terrain.skipped, "; "))} | ${some_number(terrain.naval_category(.Some("deep_ocean")))}\n")
+}
+fn map_line(mut out: std.bytes.Bytes, words: content.script.Vocabulary, path: str, text: [u8]) {
+    match (try content.script.terrain.parse_default_map(words, text)) {
+        .Ok(map) => {
+            let trees: Vec<str> = []
+            for index in map.tree_indices { trees.push("$index") }
+            let other: Vec<str> = []
+            for own in map.other { other.push("(${quoted(own.0)}, ${quoted(own.1)})") }
+            let seasons = (try map.file("seasons")).ok()
+            let none: Option<str> = match (try map.file("none")) { .Ok(_) => .None, .Err(failure) => .Some(failure.why) }
+            out.push_str("map $path | ${map.definitions} ${map.provinces} ${map.terrain} ${map.rivers} ${map.heightmap} ${map.tree_definition} [${std.text.join(trees, ", ")}] [${std.text.join(other, ", ")}] | ${some_quoted(seasons)} ${some_quoted(none)}\n")
+        }
+        .Err(failure) => out.push_str("map $path | !${failure.why}\n")
+    }
+}
+fn autonomy_line(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, path: str, text: [u8]) {
+    let (definitions, cause) = content.script.autonomy_definitions.read_definitions(words, text, names)
+    out.push_str("autonomy $path | ${show_items(definitions)} | ${if cause is .Some(why) { short(why) } else { "-" }}\n")
+}

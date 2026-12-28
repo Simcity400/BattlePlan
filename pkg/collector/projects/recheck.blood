@@ -1,0 +1,53 @@
+/// What a reader has read, for what isn't looked at in every hour: the trees that a hook tells of. Not for what has its turn once a day: keeping its places costs more than reading it, and a day later much of it is another one (`collector.projects.supply`).
+namespace collector.projects
+
+/// The places that a reader went to under `Memory.Noting`, and their bytes. A reader goes where the values lead it, so as long as all of them are what they were it would find what it found. It is compared behind the shut gate, only when somebody asks, and in one guarded copy: that takes
+/// some nanoseconds for each place, and the reader some hundred. (What every hour asks for is a piece of a `collector.raw.Picture`.)
+struct Recheck { priv spans: Vec<engine.memory.Copied>, priv bytes: Vec<u8> }
+fn Recheck.nothing() -> Recheck { Recheck { spans: [], bytes: [] } }
+fn Recheck.is_empty(kept: Recheck) -> bool { kept.spans.is_empty() }
+/// When something couldn't be read, nothing of it may be kept.
+fn Recheck.of(log: collector.raw.Log) -> Recheck { if log.is_short() { Recheck.nothing() } else {
+    let kept = collector.raw.Log.new()
+    keep_noted(mut kept, log)
+    Recheck { spans: kept.spans().to_vec(), bytes: kept.bytes().to_vec() }
+} }
+/// Whether the game still has what was read. `room` is any list, so that not each needs one of its own.
+fn Recheck.holds(kept: Recheck, mut room: Vec<u8>) -> bool needs { engine.memory.Memory } {
+    if kept.spans.is_empty() { return false }
+    if room.len() < kept.bytes.len() { room.resize_u8(kept.bytes.len(), 0) }
+    let whole = engine.memory.Memory.spans(kept.spans, mut room[..kept.bytes.len()])
+    for span in kept.spans[whole..] {
+        let from = span.start.to_u64()
+        if !engine.memory.Memory.copy(span.address, mut room[from..from + span.length.to_u64()]) { return false }
+    }
+    room[..kept.bytes.len()].eq(kept.bytes.view_of())
+}
+
+/// The longest stretch that is compared in one go. A page that isn't there any more costs no more than this.
+priv const STRETCH: u64 = 4096
+/// Puts what a reader has read (`Noted.taken`) into the log of its piece: every place once, what lies side by side in one, and in the order of the addresses. A reader asks for a field at a time, and for many twice; compared at every hour each of these would cost its own look. For pieces whose rows are made while
+/// they are walked: `Picture.open` finds a read only where the reader's own stretch lies in one.
+fn keep_noted(mut log: collector.raw.Log, noted: collector.raw.Log) {
+    // Then the piece is walked again in the next hour anyway.
+    if noted.is_short() { return log.add(noted) }
+    let spans = noted.spans().to_vec()
+    spans.sort_by { a, b => a.address.cmp(b.address).then(b.length.cmp(a.length)) }
+    let bytes = noted.bytes()
+    let (first, together): (u64, Vec<u8>) = (0, [])
+    for span in spans {
+        let from = span.start.to_u64()
+        let own = bytes[from..from + span.length.to_u64()]
+        let end = first + together.len()
+        if together.len() > 0 && (span.address < end || span.address == end && together.len() < STRETCH) {
+            // While the gate is shut a place that is read twice holds the same twice.
+            if span.address + own.len() > end { together.push_bytes(own[end - span.address..]) }
+            continue
+        }
+        log.keep(first, together)
+        together.clear()
+        together.push_bytes(own)
+        first = span.address
+    }
+    log.keep(first, together)
+}

@@ -1,0 +1,410 @@
+/// FSE tables, their descriptions, and the sequence bitstream.
+namespace codec.zstd.pack
+
+/// A table block: 512 x u16 states, then 64 x u64 transforms, 64 x u16 costs, 64 x u16 norms, log.
+priv const T_TT: u64 = 1024
+priv const T_COST: u64 = 1536
+priv const T_NORM: u64 = 1664
+priv const T_LOG: u64 = 1792
+
+@inline(always) @overflow(wrap)
+priv fn tb(bank: u64, stream: u64) -> u64 { M_FSE + (bank & 3) * 6144 + (stream & 3) * 2048 }
+
+/// Scales `n` counts at `hist` to sum to `1 << log`, each present symbol at least 1.
+/// Rounding errors go where they cost the fewest bits.
+@overflow(wrap) @inline(never)
+priv fn fse_norm(mut m: [u8], hist: u64, n: u64, total: u64, log: u64, t: u64) -> bool {
+    if m.len < FIXED || n > 64 || log > 9 || t > M_SH2 || hist > M_FSE - 256 || total == 0 { return false }
+    let size: u64 = 1u64 << log
+    let sum: u64 = 0
+    let active: u64 = 0
+    let scale: u64 = (size << 32) / total
+    for s: u64 in 0..n {
+        let c: u64 = r32(m, hist + s * 4)
+        let v: u64 = if c == 0 { 0 } else { umax(1, (c * scale + (1u64 << 31)) >> 32) }
+        active = if c == 0 { active } else { active + 1 }
+        w16(mut m, t + T_NORM + s * 2, v)
+        sum = sum + v
+    }
+    if active > size { return false }
+    // The saving from one more slot is about c / (v + 1/2); fractions compare by cross products.
+    while sum < size {
+        let bc: u64 = 0
+        let bv: u64 = 1
+        let who: u64 = 0
+        for s: u64 in 0..n {
+            let c: u64 = r32(m, hist + s * 4)
+            let v: u64 = 2 * r16(m, t + T_NORM + s * 2) + 1
+            if c * bv > bc * v { bc = c; bv = v; who = s }
+        }
+        let a: u64 = t + T_NORM + (who & 63) * 2
+        w16(mut m, a, r16(m, a) + 1)
+        sum = sum + 1
+    }
+    while sum > size {
+        let bc: u64 = 1u64 << 30
+        let bv: u64 = 1
+        let who: u64 = 64
+        for s: u64 in 0..n {
+            let c: u64 = r32(m, hist + s * 4)
+            let v: u64 = 2 * r16(m, t + T_NORM + s * 2) - 1
+            if v < 1024 && v > 1 && c * bv < bc * v { bc = c; bv = v; who = s }
+        }
+        if who == 64 { return false }
+        let a: u64 = t + T_NORM + (who & 63) * 2
+        w16(mut m, a, r16(m, a) - 1)
+        sum = sum - 1
+    }
+    w64(mut m, t + T_LOG, log)
+    for s: u64 in 0..64u64 {
+        let v: u64 = if s < n { r16(m, t + T_NORM + s * 2) } else { 0 }
+        w16(mut m, t + T_COST + s * 2, if v == 0 { 65535 } else { (log << 8) - lg(v) })
+    }
+    true
+}
+
+/// Writes the RFC 8878 table description at `pos`; returns the new position.
+@overflow(wrap) @inline(never)
+priv fn fse_header(mut m: [u8], t: u64, n: u64, log: u64, pos: u64) -> u64 {
+    if m.len < FIXED || n > 64 || log > 9 || log < 5 || t > M_SH2 { return 0 }
+    let acc: u64 = log - 5
+    let used: u64 = 4
+    let left: u64 = (1u64 << log) + 1
+    let edge: u64 = 1u64 << log
+    let width: u64 = log + 1
+    let zero: bool = false
+    let s: u64 = 0
+    let at: u64 = pos
+    while s < n && left > 1 {
+        if zero {
+            let run: u64 = s
+            while s < n && r16(m, t + T_NORM + (s & 63) * 2) == 0 { s = s + 1 }
+            if s >= n { break }
+            while s >= run + 3 {
+                run = run + 3
+                acc = acc | (3u64 << (used & 63))
+                used = used + 2
+                if used >= 32 {
+                    w32(mut m, at, acc)
+                    at = at + 4
+                    acc = acc >> 32
+                    used = used - 32
+                }
+            }
+            acc = acc | ((s - run) << (used & 63))
+            used = used + 2
+        }
+        let c: u64 = r16(m, t + T_NORM + (s & 63) * 2)
+        s = s + 1
+        let most: u64 = 2 * edge - 1 - left
+        left = left - c
+        let v: u64 = c + 1
+        if v >= edge { v = v + most }
+        acc = acc | (v << (used & 63))
+        used = used + width - (if v < most { 1u64 } else { 0u64 })
+        zero = c == 0
+        while left < edge && width > 1 { width = width - 1; edge = edge >> 1 }
+        if used >= 32 {
+            w32(mut m, at, acc)
+            at = at + 4
+            acc = acc >> 32
+            used = used - 32
+        }
+    }
+    w64(mut m, at, acc)
+    at + ((used + 7) >> 3)
+}
+
+/// The encoder's transform for a symbol with `c` slots, `total` slots before it.
+@overflow(wrap) @inline(always)
+priv fn fse_entry(c: u64, total: u64, log: u64) -> u64 {
+    if c == 0 { return 0 }
+    if c == 1 { return ((log << 16) - (1u64 << (log & 63))) | ((total - 1) << 32) }
+    let out: u64 = log - hb(c - 1)
+    (((out << 16) - (c << (out & 63))) & 0xffff_ffff) | ((total - c) << 32)
+}
+
+/// Turns the spread symbols into next-state entries.
+@overflow(wrap) @inline(always)
+priv fn fse_fill(mut m: [u8], t: u64, size: u64) {
+    for u: u64 in 0..size {
+        if u > 511 { break }
+        let a: u64 = M_SPREAD + 512 + (r8(m, M_SPREAD + u) & 63) * 2
+        let c: u64 = r16(m, a)
+        w16(mut m, a, c + 1)
+        w16(mut m, t + (c & 511) * 2, size + u)
+    }
+}
+
+/// Builds the encoding table for the norms already at `t`.
+@overflow(wrap) @inline(never)
+priv fn fse_table(mut m: [u8], t: u64, n: u64, log: u64) {
+    if m.len < FIXED || n > 64 || log > 9 || t > M_SH2 { return }
+    let size: u64 = 1u64 << log
+    let step: u64 = (size >> 1) + (size >> 3) + 3
+    let p: u64 = 0
+    let total: u64 = 0
+    for s: u64 in 0..n {
+        let c: u64 = r16(m, t + T_NORM + s * 2)
+        w16(mut m, M_SPREAD + 512 + s * 2, total)
+        w64(mut m, t + T_TT + s * 8, fse_entry(c, total, log))
+        for _ in 0..c {
+            w8(mut m, M_SPREAD + (p & 511), s)
+            p = (p + step) & (size - 1)
+        }
+        total = total + c
+    }
+    fse_fill(mut m, t, size)
+}
+
+/// A table that codes one symbol in no bits.
+@overflow(wrap)
+priv fn fse_rle(mut m: [u8], t: u64) {
+    if m.len < FIXED || t > M_SH2 { return }
+    for s: u64 in 0..64u64 { w64(mut m, t + T_TT + s * 8, 0) }
+    w16(mut m, t, 0)
+    w64(mut m, t + T_LOG, 0)
+}
+
+@inline(always) @overflow(wrap)
+priv fn fse_first(m: [u8], t: u64, s: u64) -> u64 {
+    let e: u64 = r64(m, t + T_TT + s * 8)
+    let d: u64 = e & 0xffff_ffff
+    let out: u64 = ((d + 32768) & 0xffff_ffff) >> 16
+    let v: u64 = ((out << 16) - d) & 0xffff_ffff
+    r16(m, t + (((v >> (out & 63)) + (e >> 32)) & 511) * 2)
+}
+
+@inline(always) @overflow(wrap)
+priv fn fse_next(m: [u8], t: u64, s: u64, st: u64, mut acc: u64, mut used: u64) -> u64 {
+    let e: u64 = r64(m, t + T_TT + s * 8)
+    let out: u64 = ((st.to_u32() + e.to_u32()) >> 16u32).to_u64()
+    acc = acc | ((st & ((1u64 << (out & 63)) - 1)) << (used & 63))
+    used = used + out
+    r16(m, t + (((st >> (out & 63)) + (e >> 32)) & 511) * 2)
+}
+
+/// Bits (1/256) that `hist` takes with table `t`, or `NEVER` when a symbol is missing.
+@overflow(wrap) @inline(always)
+priv fn fse_cost(m: [u8], hist: u64, n: u64, t: u64) -> u64 {
+    let sum: u64 = 0
+    let bad: u64 = 0
+    for s: u64 in 0..n {
+        if s > 63 { break }
+        let c: u64 = r32(m, hist + s * 4)
+        let k: u64 = r16(m, t + T_COST + s * 2)
+        sum = sum + c * k
+        bad = bad | (if c != 0 && k == 65535 { 1u64 } else { 0u64 })
+    }
+    if bad != 0 { NEVER } else { sum }
+}
+
+priv const PRE_LL: [u16; 36] = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, 0, 0, 0, 0]
+priv const PRE_OF: [u16; 29] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+priv const PRE_ML: [u16; 53] = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+
+priv fn pre_count(k: u64, s: u64) -> u64 {
+    if k == 0 { return if s < 36 { PRE_LL[s].to_u64() } else { 99 } }
+    if k == 1 { return if s < 29 { PRE_OF[s].to_u64() } else { 99 } }
+    if s < 53 { PRE_ML[s].to_u64() } else { 99 }
+}
+
+/// Builds the three predefined tables. Zero marks a "less than one" symbol, which sits at the top.
+@overflow(wrap) @inline(never)
+priv fn fse_predefined(mut m: [u8]) {
+    if m.len < FIXED { return }
+    for k: u64 in 0..3u64 {
+        let t: u64 = tb(PRE, k)
+        let log: u64 = if k == 1 { 5 } else { 6 }
+        let size: u64 = 1u64 << log
+        let step: u64 = (size >> 1) + (size >> 3) + 3
+        let top: u64 = size - 1
+        for s: u64 in 0..64u64 {
+            if pre_count(k, s) == 0 { w8(mut m, M_SPREAD + (top & 511), s); top = top - 1 }
+        }
+        let p: u64 = 0
+        let total: u64 = 0
+        for s: u64 in 0..64u64 {
+            let c: u64 = pre_count(k, s)
+            let v: u64 = if c == 99 { 0 } else if c == 0 { 1 } else { c }
+            if c != 99 {
+                for _ in 0..c {
+                    w8(mut m, M_SPREAD + (p & 511), s)
+                    p = (p + step) & (size - 1)
+                    while p > top { p = (p + step) & (size - 1) }
+                }
+            }
+            w16(mut m, M_SPREAD + 512 + s * 2, total)
+            w64(mut m, t + T_TT + s * 8, fse_entry(v, total, log))
+            w16(mut m, t + T_COST + s * 2, if v == 0 { 65535 } else { (log << 8) - lg(v) })
+            total = total + v
+        }
+        fse_fill(mut m, t, size)
+        w64(mut m, t + T_LOG, log)
+    }
+}
+
+/// Counts the codes of the `n` sequences at `list` into `M_SH`. Two sets of counters break the
+/// chain between equal neighbours.
+@overflow(wrap) @inline(never)
+priv fn seq_hist(mut m: [u8], list: u64, n: u64) {
+    if m.len < FIXED { return }
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    for i: u64 in 0..24u64 {
+        std.simd.u8x32.store(zero, mut m, M_SH + i * 32)
+        std.simd.u8x32.store(zero, mut m, M_SH2 + i * 32)
+    }
+    let s: u64 = list
+    let end: u64 = list + n * 16
+    while s + 32 <= end {
+        seq_count(mut m, M_SH, r32(m, s + 8))
+        seq_count(mut m, M_SH2, r32(m, s + 24))
+        s = s + 32
+    }
+    if s < end { seq_count(mut m, M_SH, r32(m, s + 8)) }
+    for k: u64 in 0..24u64 {
+        std.simd.u32x8.store(std.simd.u32x8.load(m, M_SH + k * 32) + std.simd.u32x8.load(m, M_SH2 + k * 32), mut m, M_SH + k * 32)
+    }
+}
+@overflow(wrap) @inline(always)
+priv fn seq_count(mut m: [u8], t: u64, c: u64) {
+    let a: u64 = t + (c & 63) * 4
+    w32(mut m, a, r32(m, a) + 1)
+    let b: u64 = t + 256 + ((c >> 8) & 63) * 4
+    w32(mut m, b, r32(m, b) + 1)
+    let d: u64 = t + 512 + ((c >> 16) & 63) * 4
+    w32(mut m, d, r32(m, d) + 1)
+}
+
+/// Chooses how stream `k` is coded, writes its description at `pos` and names its table.
+/// `thorough` tries every table size up to one over the usual. Returns (mode, new position, table
+/// bank); position 0 means failure.
+@overflow(wrap) @inline(never)
+priv fn fse_choose(mut m: [u8], k: u64, n: u64, prev: u64, pos: u64, thorough: bool, ease: u64) -> (u64, u64, u64) {
+    if m.len < FIXED || k > 2 { return (0, 0, 0) }
+    let hist: u64 = M_SH + k * 256
+    let top: u64 = 0
+    let active: u64 = 0
+    for s: u64 in 0..64u64 {
+        let c: u64 = r32(m, hist + s * 4)
+        if c != 0 { top = s; active = active + 1 }
+    }
+    let next: u64 = if prev == 0 { 1 } else { 0 }
+    if active == 1 {
+        let limit: u64 = if k == 0 { 36 } else if k == 1 { 29 } else { 53 }
+        if n <= 2 && top < limit { return (0, pos, PRE) }
+        w8(mut m, pos, top)
+        fse_rle(mut m, tb(next, k))
+        return (1, pos + 1, next)
+    }
+    let best: u64 = fse_cost(m, hist, top + 1, tb(PRE, k))
+    let mode: u64 = 0
+    if prev < 2 {
+        let rep: u64 = fse_cost(m, hist, top + 1, tb(prev, k))
+        if rep <= best { best = rep; mode = 3 }
+    }
+    let ceiling: u64 = if k == 1 { 8 } else { 9 }
+    let log: u64 = umin(ceiling, umax(5, umax(umax(hb(n - 1), 2) - 2, hb(active - 1) + 1)))
+    let t: u64 = tb(next, k)
+    if n > 8 || thorough || best == NEVER {
+        let least: u64 = umax(5, hb(active - 1) + 1)
+        let size: u64 = 0
+        let last: u64 = 0
+        let close: u64 = 0
+        let less: u64 = best
+        for g: u64 in (if thorough { least } else { log })..(if thorough { umin(ceiling, log + 1) + 1 } else { log + 1 }) {
+            last = g
+            if fse_norm(mut m, hist, top + 1, n, g, t) {
+                let end: u64 = fse_header(mut m, t, top + 1, g, pos)
+                let own: u64 = fse_cost(m, hist, top + 1, t) + ((end - pos) << 11) + ease * 512
+                if end != 0 && own < less { less = own; size = g; close = end }
+            }
+        }
+        // The size tried last still has its description in place.
+        if size != 0 && size != last {
+            if !fse_norm(mut m, hist, top + 1, n, size, t) { return (0, 0, 0) }
+            close = fse_header(mut m, t, top + 1, size, pos)
+        }
+        if size != 0 {
+            fse_table(mut m, t, top + 1, size)
+            return (2, close, next)
+        }
+    }
+    if best == NEVER { return (0, 0, 0) }
+    (mode, pos, if mode == 3 { prev } else { PRE })
+}
+
+/// Writes the reverse bitstream of the `n` sequences at `list` to `pos`; returns the new position,
+/// or 0 when it would pass `lim`, which lies 32 bytes before the end of the buffer.
+@overflow(wrap) @inline(never)
+priv fn seq_emit(mut m: [u8], list: u64, n: u64, ul: u64, uo: u64, um: u64, pos: u64, lim: u64) -> u64 {
+    if m.len < FIXED || ul > M_SPREAD || uo > M_SPREAD || um > M_SPREAD || n == 0 || pos > lim { return 0 }
+    // Constant table addresses keep the loop's state in registers.
+    let tl: u64 = tb(3, 0)
+    let to: u64 = tb(3, 1)
+    let tm: u64 = tb(3, 2)
+    for k: u64 in 0..57u64 {
+        std.simd.u8x32.store(std.simd.u8x32.load(m, ul + k * 32), mut m, tl + k * 32)
+        std.simd.u8x32.store(std.simd.u8x32.load(m, uo + k * 32), mut m, to + k * 32)
+        std.simd.u8x32.store(std.simd.u8x32.load(m, um + k * 32), mut m, tm + k * 32)
+    }
+    let i: u64 = list + (n - 1) * 16
+    let at: u64 = pos
+    let c0: u64 = r32(m, i + 8)
+    let sl: u64 = fse_first(m, tl, c0 & 63)
+    let so: u64 = fse_first(m, to, (c0 >> 8) & 63)
+    let sm: u64 = fse_first(m, tm, (c0 >> 16) & 63)
+    let acc: u64 = r64(m, i)
+    let used: u64 = c0 >> 24
+    w64(mut m, at, acc)
+    at = at + (used >> 3)
+    acc = acc >> (used & 56)
+    used = used & 7
+    while i > list {
+        i = i - 16
+        if at > lim { return 0 }
+        let x: u64 = r64(m, i)
+        let c: u64 = r32(m, i + 8)
+        so = fse_next(m, to, (c >> 8) & 63, so, mut acc, mut used)
+        sm = fse_next(m, tm, (c >> 16) & 63, sm, mut acc, mut used)
+        sl = fse_next(m, tl, c & 63, sl, mut acc, mut used)
+        let w: u64 = c >> 24
+        if used + w > 63 {
+            w64(mut m, at, acc)
+            at = at + (used >> 3)
+            acc = acc >> (used & 56)
+            used = used & 7
+            if used + w > 63 {
+                let half: u64 = w >> 1
+                acc = acc | ((x & ((1u64 << (half & 63)) - 1)) << used)
+                used = used + half
+                w64(mut m, at, acc)
+                at = at + (used >> 3)
+                acc = acc >> (used & 56)
+                used = used & 7
+                x = x >> (half & 63)
+                w = w - half
+            }
+        }
+        acc = acc | (x << (used & 63))
+        used = used + w
+        w64(mut m, at, acc)
+        at = at + (used >> 3)
+        acc = acc >> (used & 56)
+        used = used & 7
+    }
+    let gl: u64 = r64(m, tl + T_LOG) & 15
+    let go: u64 = r64(m, to + T_LOG) & 15
+    let gm: u64 = r64(m, tm + T_LOG) & 15
+    acc = acc | ((sm & ((1u64 << gm) - 1)) << (used & 63))
+    used = used + gm
+    acc = acc | ((so & ((1u64 << go) - 1)) << (used & 63))
+    used = used + go
+    acc = acc | ((sl & ((1u64 << gl) - 1)) << (used & 63))
+    used = used + gl
+    acc = acc | (1u64 << (used & 63))
+    used = used + 1
+    if at > lim { return 0 }
+    w64(mut m, at, acc)
+    at + ((used + 7) >> 3)
+}

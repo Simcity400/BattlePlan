@@ -1,0 +1,97 @@
+/// Where the text of a reading goes, piece by piece: a year of hours is never held whole, but for a reply that has to be one value.
+namespace app.data
+
+/// Takes the pieces in their order.
+service Taking { fn take(bytes: [u8]) fails { agent.Failure } }
+/// The program's own output.
+layer Printed: Taking needs { std.sys.Stdio } {
+    fn take(bytes: [u8]) fails { agent.Failure } { std.sys.Stdio.write_out(bytes) catch { refused => fail not_written(refused) } }
+}
+/// A file that is open for writing.
+layer Filed(file: view std.os.Fd): Taking needs { std.sys.Fs } {
+    fn take(bytes: [u8]) fails { agent.Failure } { std.sys.Fs.write_all(file, bytes) catch { refused => fail not_written(refused) } }
+}
+/// Memory, for a reply. `most`: more than so many bytes can't be sent.
+layer Gathered(all: view Mutex<Vec<u8>>, most: u64): Taking {
+    fn take(bytes: [u8]) fails { agent.Failure } {
+        let length: u64 = all.with { mut held => { held.push_bytes(bytes); held.len() } }
+        if length > most { fail agent.reply_too_large() }
+    }
+}
+fn not_written(refused: std.sys.IoError) -> agent.Failure { agent.Failure.failed("write.failed", refused.kind.message()) }
+
+const PIECE: u64 = 65_536
+/// The text on its way. `before`: what stands in front of the first text, so that nothing at all goes out for a request that is refused. `is_quoted`: the text becomes the inside of a text of JSON.
+/// `is_pretty`: each value goes over many lines, as in the Rust app.
+struct Out { before: str, held: str, is_quoted: bool, is_pretty: bool, has_begun: bool, needs_comma: bool }
+fn Out.new(is_quoted: bool, is_pretty: bool) -> Out { Out { before: "", held: "", is_quoted, is_pretty, has_begun: false, needs_comma: false } }
+
+fn Out.push(mut out: Out, text: str) needs { Taking } fails { agent.Failure } {
+    if !out.has_begun {
+        out.has_begun = true
+        out.held = out.before.clone()
+    }
+    if out.is_quoted {
+        let quoted = std.json.encode(text)
+        out.held.push(quoted[1..quoted.len() - 1])
+    } else { out.held.push(text) }
+    if out.held.len() >= PIECE { out.flush()? }
+}
+fn Out.flush(mut out: Out) needs { Taking } fails { agent.Failure } {
+    if out.held.is_empty() { return }
+    let piece = std.mem.replace(mut out.held, "")
+    Taking.take(std.bytes.of_str(piece))?
+}
+/// The last of it, which is never quoted.
+fn Out.end(mut out: Out, text: str) needs { Taking } fails { agent.Failure } {
+    out.held.push(text)
+    out.flush()?
+}
+
+// An object of JSON, a field after the other: `out.push("{")`, the fields, `out.push("}")`.
+priv fn Out.comma(mut out: Out) needs { Taking } fails { agent.Failure } {
+    if out.needs_comma { out.push(",")? }
+    out.needs_comma = true
+}
+priv fn Out.value(mut out: Out, told: std.json.Value) needs { Taking } fails { agent.Failure } {
+    let text = sys.json.text(told)
+    if out.is_pretty {
+        let shown = std.json.format_pretty(text) ?? text.clone()
+        out.push(shown)?
+    } else { out.push(text)? }
+}
+fn Out.field(mut out: Out, key: str, told: std.json.Value) needs { Taking } fails { agent.Failure } {
+    out.comma()?
+    out.push("\"$key\":")?
+    out.value(told)?
+}
+/// A field whose value is a list that is written item by item: `begin_list`, `item`, `end_list`.
+fn Out.begin_list(mut out: Out, key: str) needs { Taking } fails { agent.Failure } {
+    out.comma()?
+    out.push("\"$key\":[")?
+    out.needs_comma = false
+}
+fn Out.item(mut out: Out, told: std.json.Value) needs { Taking } fails { agent.Failure } {
+    out.comma()?
+    out.value(told)?
+}
+fn Out.end_list(mut out: Out) needs { Taking } fails { agent.Failure } {
+    out.push("]")?
+    out.needs_comma = true
+}
+
+/// What was read, for the head of the reply and of the envelope around it.
+struct Head { recording: str, branch: u64, warnings: Vec<agent.Warning> }
+/// The envelope up to its result, for a command line that prints while it reads.
+fn Head.envelope(head: Head, command: str) -> str {
+    let text = "{\"schemaVersion\":${agent.SCHEMA_VERSION},\"ok\":true,\"command\":${std.json.encode(command)}"
+    if !head.warnings.is_empty() {
+        let warnings: Vec<std.json.Value> = [game.json.object([("code", game.json.of_text(warning.code)), ("message", game.json.of_text(warning.message))]) for warning in head.warnings]
+        text.push(",\"warnings\":${sys.json.text(game.json.list(move warnings))}")
+    }
+    text.push(",\"result\":")
+    text
+}
+
+/// How much it was. `unmatched`: the wanted keys that no row had.
+struct Summary { readings: u64 = 0, rows: u64 = 0, unmatched: Vec<str> = [] }

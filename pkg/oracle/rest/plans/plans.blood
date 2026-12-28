@@ -1,0 +1,276 @@
+/// The plans on the map: orders with their arrows and names, the groups that hold them, fronts and invasions.
+namespace oracle.rest.plans
+
+/// What an order is, as the game numbers it.
+priv const LINE: i32 = 2
+priv const INVASION: i32 = 3
+priv const PARADROP: i32 = 4
+
+/// Four groups, each under the name of its table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.ArmyOrderPlans) { mut report => try compare_orders(captured, save, mut report) }
+    let _ = report.attempt_table(.OrdersGroupPlans) { mut report => try compare_groups(captured, save.plans, mut report) }
+    let _ = report.attempt_table(.Fronts) { mut report => try compare_fronts(captured, save.plans, mut report) }
+    let _ = report.attempt_table(.InvasionPreparations) { mut report => try compare_invasions(captured, save.plans, mut report) }
+}
+
+/// Where the row of an order stands. Both tables have the group and the number of the order as their key.
+priv fn place_of(count: u64, key: (u64) -> (u64, u32), wanted: (u64, u32)) -> Option<u64> {
+    let (from, to) = (0u64, count)
+    while from < to {
+        let middle = from + (to - from) / 2
+        let own = key(middle)
+        if own.0 < wanted.0 || (own.0 == wanted.0 && own.1 < wanted.1) { from = middle + 1 } else { to = middle }
+    }
+    if from < count && key(from) == wanted { .Some(from) } else { .None }
+}
+
+priv fn compare_orders(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let groups = oracle.saved_groups(save.naval_history)
+    // The save writes behind each order those that follow it; the recording also has those before it.
+    let predecessors: std.BTreeMap<(u64, u32), Vec<u32>> = std.BTreeMap.new()
+    save.plans.orders.for_each { key, order =>
+        for successor in order.successors {
+            let own = predecessors.remove((key.0, successor)) ?? []
+            own.push(key.1)
+            predecessors.insert((key.0, successor), own)
+        }
+    }
+    let rows: Vec<record.tables.domains.land.ArmyOrderPlanRow> = captured.frame.complete()?
+    for row in rows { if row.owner_group.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { fail oracle.invalid("ArmyOrderPlans has invalid owner-group reference type") } }
+    save.plans.orders.for_each { key, saved =>
+        let label = "ArmyOrderPlans ${key.0}:${key.1}"
+        if place_of(rows.len(), { at => (rows[at].owner_group, rows[at].instance) }, key) is .Some(at) {
+            let has_path = if save.army_orders.get_view(key) is .Some(order) { !order.path.is_empty() } else { true }
+            let known: Option<(bool, u64)> = if groups.get_view(key.0) is .Some(group) { .Some((group.is_army_group, group.children.len())) } else { .None }
+            compare_order(rows[at], saved, has_path, known, predecessors.get_cloned(key) ?? [], label, mut report)?
+            report.compared("ArmyOrderPlans", 1)
+        } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.plans.orders.contains((row.owner_group, row.instance)) { report.difference("ArmyOrderPlans ${row.owner_group}:${row.instance}", "present", "absent") } }
+    report.limitation(
+        "save yes/no fields distinguish zero from nonzero, not distinct nonzero raw bytes; absent bindings do not preserve the invalid sentinel bits or unused section word; segment endpoints are compared only when serialized; same-hour post-sample commands may change plans",
+        "ArmyOrderPlans"
+    )
+    report.limitation(
+        "the save stores ordinary successors in native order but not predecessor order; reciprocal predecessor membership and multiplicity are compared, native predecessor order is not",
+        "ArmyOrderPlans.predecessors"
+    )
+    report.limitation(
+        "first-path controller-area size is unsaved and history-dependent; it needs independent matched native/write witnesses. Stored child-front count, current army-group child count and ordered group/relative spans are compared only where their native demands are reached",
+        "ArmyOrderPlans.child_fronts"
+    )
+    report.limitation(
+        "the save writes route_is_ok as boolean truth and accumulated preparation as time; type4 progress is compared only when the captured route byte is known nonzero. Target, country/relation/leader modifier terms and preparation-days terms are runtime getter operands, not certified by those saved fields; they need independent matched native/read witnesses",
+        "ArmyOrderPlans.execution.paradrop"
+    )
+    report.limitation(
+        "naval stat weight, paradrop eligibility and effective roster-country/selected-commander transport modifier terms are unsaved runtime inputs; agreement of saved plan, division and wing fields cannot certify them. Independent matched native/read witnesses remain required",
+        "DivisionMovement.order_transport"
+    )
+}
+
+/// `has_path`: whether the save draws a way for the order, or has nothing of it. `known`: whether its group is an army group in the save, and
+/// how many armies it has.
+priv fn compare_order(row: record.tables.domains.land.ArmyOrderPlanRow, saved: content.save.plans.Order, has_path: bool, known: Option<(bool, u64)>, move before: Vec<u32>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if saved.order_type == INVASION {
+        let .Some(expected) = saved.invasion_transports else { fail oracle.invalid("$label save lacks allocated invasion convoys") }
+        if report.recorded_copy(row.invasion_transports, "ArmyOrderPlans.invasion_transports", { => "$label.invasion_transports" }) is .Some(actual) { report.check({ => "$label.invasion_transports" }, actual, Option.Some(expected)) }
+    }
+    compare_execution(row, saved, label, mut report)
+    report.check({ => "$label.blitz" }, row.blitz != 0, saved.blitz)
+    report.check({ => "$label.withdraw" }, row.withdraw != 0, saved.withdraw)
+    report.check({ => "$label.fallback" }, row.fallback != 0, saved.fallback)
+    report.check({ => "$label.virtual_order" }, row.virtual_order != 0, saved.virtual_order)
+    let .Some(has_child) = saved.has_child else { fail oracle.invalid("$label save lacks unconditional manage_child_sections") }
+    report.check({ => "$label.has_child" }, row.has_child != 0, has_child)
+    compare_child_fronts(row, saved, has_path, known, label, mut report)
+    let front: Option<u64> = if row.front_valid != 0 { .Some(row.front) } else { .None }
+    report.check({ => "$label.front" }, front, saved.front)
+    if saved.front.is_some() { report.check({ => "$label.section" }, row.section, saved.section) }
+    if saved.segment_start is .Some(place) { report.check({ => "$label.segment_start" }, row.segment_start, place) }
+    if saved.segment_end is .Some(place) { report.check({ => "$label.segment_end" }, row.segment_end, place) }
+    report.check({ => "$label.assigned_divisions" }, row.assigned_divisions, saved.assigned)
+    report.check({ => "$label.owner_override" }, row.owner_override, saved.owner_override)
+    report.check({ => "$label.successors" }, row.successors, saved.successors)
+    let actual = row.predecessors.clone()
+    actual.sort()
+    before.sort()
+    report.check({ => "$label.predecessor membership" }, actual, before)
+    compare_names(row, saved, label, mut report)
+}
+/// Only these kinds have a name of their own.
+priv fn compare_names(row: record.tables.domains.land.ArmyOrderPlanRow, saved: content.save.plans.Order, label: str, mut report: oracle.Report) {
+    let is_named = saved.order_type == 1 || saved.order_type == INVASION || saved.order_type == PARADROP
+    let fields: [str; 6] = ["name_prefix", "name", "name_first", "name_second", "name_unique", "name_postfix"]
+    let actual: [Vec<u8>; 6] = [row.name_prefix.clone(), row.name.clone(), row.name_first.clone(), row.name_second.clone(), row.name_unique.clone(), row.name_postfix.clone()]
+    for at in 0..6u64 {
+        let expected: Vec<u8> = if is_named { saved.names[at].clone() } else { [] }
+        report.check({ => "$label.${fields[at]}" }, actual[at], expected)
+    }
+}
+
+/// The parts of an army group's front that its armies get.
+priv fn compare_child_fronts(row: record.tables.domains.land.ArmyOrderPlanRow, saved: content.save.plans.Order, has_path: bool, known: Option<(bool, u64)>, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.child_fronts, "ArmyOrderPlans.child_fronts", { => label.clone() }) else { return }
+    let .Some(inputs) = oracle.there(kept) else {
+        if saved.front.is_some() && has_path { report.difference("$label.child_fronts", "unavailable", "bound nonempty-path operands") }
+        return
+    }
+    if inputs.area_province_count <= 2 { return }
+    let stored = saved.child_fronts.len()
+    if inputs.count is .Some(count) { report.check({ => "$label.child_fronts.count" }, count.to_u64(), stored) } else { report.difference("$label.child_fronts.count", "unavailable", stored) }
+    let is_reached = stored > 0 && saved.order_type == LINE
+    // How many of the saved parts the game looks at. Nothing where the save doesn't tell.
+    let prefix: Option<u64> = if stored == 0 { .Some(0) } else { .None }
+    if is_reached {
+        if known is .Some((is_army_group, children)) {
+            if is_army_group {
+                prefix = .Some(std.num.min(stored, children))
+                if inputs.group_child_count is .Some(count) {
+                    report.check({ => "$label.child_fronts.group_child_count" }, count.to_i64(), children.to_i64())
+                    if count < 0 { report.limitation("negative native army-group child count is unsupported; its exact signed value requires a matched native witness", label.clone()) }
+                } else { report.difference("$label.child_fronts.group_child_count", "unavailable", children) }
+            }
+        } else { report.limitation("saved group kind/count is unavailable for child-payload demand", label.clone()) }
+    }
+    let field = "$label.child_fronts.sections"
+    if oracle.there(inputs.sections) is .Some(sections) {
+        if prefix is .Some(count) {
+            let actual: Vec<(u64, i32, i32)> = [(part.group, part.segment_start, part.segment_end) for part in sections.view_of()]
+            let expected: Vec<(u64, i32, i32)> = [(saved.child_fronts[at].group, saved.child_fronts[at].segment_start, saved.child_fronts[at].segment_end) for at in 0..count]
+            report.check({ => field.clone() }, actual, expected)
+        } else if !sections.is_empty() && (!is_reached || known.is_some()) { report.difference(field, "nonempty", "outside saved army-group demand") }
+    } else if (prefix ?? 0) > 0 { report.difference(field, "unavailable", "demanded stored army-group prefix") }
+}
+
+/// Whether an invasion or a paradrop can go, and how far a paradrop is prepared.
+priv fn compare_execution(row: record.tables.domains.land.ArmyOrderPlanRow, saved: content.save.plans.Order, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.execution, "ArmyOrderPlans.execution", { => label.clone() }) else { return }
+    if saved.order_type != INVASION && saved.order_type != PARADROP {
+        if kept.is_some() { report.difference("$label.execution", "present", "outside type3/4 scope") }
+        return
+    }
+    let .Some(inputs) = oracle.there(kept) else {
+        report.difference("$label.execution", "unavailable", "type3/4 route byte")
+        return
+    }
+    if inputs.route_is_ok is .Some(value) {
+        report.check({ => "$label.execution.route_is_ok" }, value != 0, saved.route_is_ok)
+        if value > 1 {
+            report.limitation(
+                "route_is_ok raw byte exceeds one; the saved yes/no establishes only its truth, so exact byte agreement requires an independent matched native/read witness",
+                "$label.execution.route_is_ok raw=$value"
+            )
+        }
+    } else { report.difference("$label.execution.route_is_ok", "unavailable", saved.route_is_ok) }
+    if saved.order_type != PARADROP {
+        if inputs.paradrop.is_some() { report.difference("$label.execution.paradrop", "present", "outside type4 scope") }
+        return
+    }
+    if (inputs.route_is_ok ?? 0) == 0 {
+        if inputs.paradrop.is_some() { report.difference("$label.execution.paradrop", "present", "outside known-nonzero route demand") }
+        return
+    }
+    let expected = oracle.raw(saved.preparation) ?? 0
+    if oracle.there(inputs.paradrop) is .Some(preparation) { report.check({ => "$label.execution.paradrop.progress" }, preparation.progress, expected) } else { report.difference("$label.execution.paradrop.progress", "unavailable", expected) }
+}
+
+priv fn compare_groups(captured: oracle.Captured, saved: content.save.plans.Tables, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.OrdersGroupPlanRow> = captured.frame.complete()?
+    let expected: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.colors.for_each { id, _ => let _ = expected.insert(id) }
+    report.check_set("OrdersGroupPlans.group census", oracle.numbers_of(rows.len(), { at => rows[at].group }), expected)
+    let orders: Option<Vec<record.tables.domains.land.ArmyOrderRow>> = (try captured.frame.complete<record.tables.domains.land.ArmyOrderRow>()).ok()
+    let census: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
+    if oracle.there(orders) is .Some(own) { for order in own.view_of() { let _ = census.insert((order.owner_group, order.instance)) } }
+    for row in rows {
+        let lists: [Vec<u32>; 2] = saved.group_orders.get_cloned(row.group) ?? [[], []]
+        let label = "OrdersGroupPlans ${row.group}"
+        let name = content.parser.c_string(row.name)
+        if name.len() < row.name.len() { report.limitation("native text serialization ends at the first NUL; captured trailing group-name bytes are not save-comparable", "$label.name") }
+        let written: Option<Vec<u8>> = if row.name.is_empty() { .None } else { .Some(name.to_vec()) }
+        report.check({ => "$label.name" }, Option.Some(written), saved.group_names.get_cloned(row.group))
+        report.check({ => "$label.fallback_orders" }, row.fallback_orders, lists[1])
+        if !lists[0].is_empty() {
+            let first: Option<u32> = if row.primary_orders.is_empty() { .None } else { .Some(row.primary_orders[0]) }
+            report.check({ => "$label.primary_orders[0]" }, first, Option.Some(lists[0][0]))
+        }
+        report.check({ => "$label.primary_orders order" }, stand_in_order(row.primary_orders, lists[0]), true)
+        if orders.is_none() { continue }
+        for instance in row.primary_orders { report.check({ => "$label root $instance in ArmyOrders" }, census.contains((row.group, instance)), true) }
+        for instance in row.fallback_orders { report.check({ => "$label root $instance in ArmyOrders" }, census.contains((row.group, instance)), true) }
+    }
+    if orders.is_none() { report.limitation("ArmyOrders is not complete this hour, so the root ids were not checked against the order census", "OrdersGroupPlans") }
+    report.compared("OrdersGroupPlans", rows.len())
+    report.limitation(
+        "save color is quantized RGB and omits alpha; the four raw 32-bit colour components are not independently compared by this oracle. Primary roots are checked as an ordered subsequence of the serialized order graphs led by the first saved instance. The saved virtual_fallback orders are not compared with any recorded list (UNVERIFIED until W2)",
+        "OrdersGroupPlans"
+    )
+}
+/// Whether all of `roots` come in `all` one behind the other, with others between them.
+priv fn stand_in_order(roots: [u32], all: [u32]) -> bool {
+    let at: u64 = 0
+    for root in roots {
+        while at < all.len() && all[at] != root { at += 1 }
+        if at == all.len() { return false }
+        at += 1
+    }
+    true
+}
+
+priv fn compare_fronts(captured: oracle.Captured, saved: content.save.plans.Tables, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.FrontRow> = captured.frame.complete()?
+    let required: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.orders.for_each { _, order => if order.front is .Some(front) && saved.fronts.contains(front) { let _ = required.insert(front) } }
+    report.check_set("Fronts.bound front census", oracle.numbers_of(rows.len(), { at => rows[at].front }), required)
+    for row in rows {
+        let label = "Fronts ${row.front}"
+        let .Some(expected) = saved.fronts.get_view(row.front) else {
+            report.difference(label, "present", "absent from save fronts")
+            continue
+        }
+        report.check({ => "$label.section_ids" }, row.section_ids, expected.section_ids)
+        report.check({ => "$label.section_ends" }, row.section_ends, expected.section_ends)
+        report.check({ => "$label.province_pairs" }, row.province_pairs, expected.pairs)
+        report.compared("Fronts", 1)
+    }
+    report.limitation(
+        "records all sections of fronts bound by the complete ArmyOrders census; unbound theatre fronts, per-country section metadata and unbound order cached sorted_pairs are outside this table's contract. A binding to a destroyed front is saved as root_front but has no live front or row; the save cannot show whether it resolved in the registry",
+        "Fronts scope"
+    )
+}
+
+priv fn compare_invasions(captured: oracle.Captured, saved: content.save.plans.Tables, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.InvasionPreparationRow> = captured.frame.complete()?
+    saved.orders.for_each { key, order =>
+        if order.order_type == INVASION {
+            let label = "InvasionPreparations ${key.0}:${key.1}"
+            if place_of(rows.len(), { at => (rows[at].owner_group, rows[at].instance) }, key) is .Some(at) {
+                report.check({ => "$label.progress" }, rows[at].progress, oracle.raw(order.preparation) ?? 0)
+                report.compared("InvasionPreparations", 1)
+            } else { report.difference(label, "absent", "present") }
+        }
+    }
+    for row in rows {
+        let is_saved = saved.orders.get_view((row.owner_group, row.instance)) is .Some(order) && order.order_type == INVASION
+        if !is_saved { report.difference("InvasionPreparations ${row.owner_group}:${row.instance}", "present", "absent") }
+    }
+    report.limitation(
+        "invasion preparation's operands are live getter inputs the order serializer does not write: the target (the first path province's state controller), the country, relation and leader modifier terms, and whether the leader term counts (the HQ provider's root order) are not compared; the invasion census and the accumulated preparation are",
+        "InvasionPreparations"
+    )
+    report.limitation(
+        "invasion routing's path-cost operands are runtime state the save never writes: the route unit's logical owner remains InvasionPreparations.unit_owner, while its owner's slot-0 war-pointer presence and retired byte and directed targets now come from shared CountryCounterInputs.zero_war/co_belligerents. Those runtime operands are not compared. The roster fallback unit is compared as CountryCounterInputs.first_division",
+        "InvasionPreparations.unit_owner; CountryCounterInputs.zero_war/co_belligerents"
+    )
+}
+
+test "roots stand in the order of the save with others between" {
+    assert stand_in_order([], []) && stand_in_order([3, 9], [3, 5, 9]) && stand_in_order([3, 3], [3, 5, 3])
+    assert !stand_in_order([9, 3], [3, 5, 9]) && !stand_in_order([3, 3], [3, 5]) && !stand_in_order([1], [])
+}
+test "orders are found by their group and number" {
+    let keys: [(u64, u32); 4] = [(5, 1), (5, 7), (9, 0), (9, 2)]
+    assert place_of(4, { at => keys[at] }, (5, 7)) == .Some(1) && place_of(4, { at => keys[at] }, (9, 2)) == .Some(3) && place_of(4, { at => keys[at] }, (9, 1)) == .None && place_of(0, { at => keys[at] }, (5, 1)) == .None
+}

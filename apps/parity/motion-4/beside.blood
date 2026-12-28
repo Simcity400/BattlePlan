@@ -1,0 +1,78 @@
+/// Another task of the program sends long work to the card and waits for it, as whoever uploads does, while pictures are handed over. A hand-over that begins meanwhile must not stand until that work is done: until 28 December 2026
+/// it did, for the one that waited held the device's lock, which present takes for itself.
+namespace motion_4
+
+/// `waits`: since when somebody waits, 0 for nobody; `done`: how many pieces are; `is_over`: the pictures have ended. `ahead`: so many pieces lie at the card, one behind the other without a rest, before one is waited for.
+struct Beside { ahead: u64, waits: std.sync.Atomic<u64>, done: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool>, hands: std.sync.Channel<wgpu.Card> }
+fn Beside.new(ahead: u64 = 0) -> Beside { Beside { ahead, waits: std.sync.Atomic.new(0u64), done: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false), hands: std.sync.Channel.unbounded<wgpu.Card>() } }
+
+const LONG: str = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(64)
+fn long(@builtin(global_invocation_id) id: vec3<u32>) {
+    var x = id.x + out[id.x % 4096u];
+    for (var i = 0u; i < 4096u; i++) { x = x * 1664525u + 1013904223u; }
+    out[id.x % 4096u] = x;
+}
+"
+const BYTES: u64 = 4096 * 4
+
+/// Until the pictures end: work of `wanted` nanoseconds at least, and the wait for it. The first pieces find out how much that is.
+fn Beside.work(beside: Beside, wanted: u64) needs { Showing } {
+    let came = try beside.hands.recv()
+    let .Ok(card) = move came else { return }
+    if (try beside.pieces(mut card, wanted)) is .Err(fault) { std.sys.Stdio.eprintln("FAIL beside: ${fault.why}") }
+    card.close()
+}
+priv fn Beside.pieces(beside: Beside, mut card: wgpu.Card, wanted: u64) needs { Showing } fails { wgpu.CardFault } {
+    let module = card.new_wgsl("long", LONG)?
+    defer module.release()
+    let group = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: BYTES, moves: false } }])?
+    defer group.release()
+    let layout = card.new_layout([group])?
+    defer layout.release()
+    let pipeline = card.new_compute_pipeline("long", layout, wgpu.Stage { module, entry: "long" })?
+    defer pipeline.release()
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: "long", size: BYTES, usage: wgpu.BufferUsage.STORAGE })?
+    defer buffer.release()
+    let bound = card.new_group(group, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer, at: 0, len: BYTES }) }])?
+    defer bound.release()
+    let (times, away): (u32, Vec<wgpu.Sent>) = (1, [])
+    let is_found = false
+    while !beside.is_over.load(.Acquire) {
+        let encoder = card.encoder()
+        for _ in 0..times {
+            let pass = encoder.compute("long")
+            pass.set_pipeline(pipeline)
+            pass.set_group(0, bound, [])
+            pass.dispatch(4096, 1, 1)
+            pass.end()
+        }
+        let sent = card.send_one(encoder.finish()?)?
+        if is_found && beside.ahead != 0 {
+            away.push(sent)
+            if away.len() > beside.ahead {
+                card.wait(away[0])?
+                let _ = try away.remove(0)
+                let _ = beside.done.fetch_add(1u64, .AcqRel)
+            }
+            continue
+        }
+        let from = std.sys.Clock.now()
+        let is_long = times > 1
+        if is_long { beside.waits.store(from, .Release) }
+        card.wait(sent)?
+        beside.waits.store(0, .Release)
+        if std.sys.Clock.now() - from < wanted && times < 65_536 { times *= 2 } else {
+            is_found = true
+            // The picture goes on by itself for a dozen beats.
+            if beside.ahead == 0 { let _ = try std.tasks.sleep(std.time.millis(120)) }
+        }
+    }
+}
+/// What stood while somebody waited: how many hand-overs began then, and the longest in nanoseconds. Of each wait only the first: a later one may stand behind the picture before it, which the card has not drawn yet.
+@derive(Copy, Eq)
+struct Stood { count: u64 = 0, longest: u64 = 0, last: u64 = 0 }
+fn Stood.note(mut stood: Stood, waited: u64, took: u64) {
+    if waited == 0 || waited == stood.last { return }
+    stood = Stood { count: stood.count + 1, longest: std.num.max(stood.longest, took), last: waited }
+}

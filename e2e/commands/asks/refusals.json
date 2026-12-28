@@ -1,0 +1,12 @@
+{
+ "about": "Arguments out of their range or against each other are refused before anything runs",
+ "from": ["agent_contract.rs arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"each": [["library", "list", "--limit", "-1"], ["data", "read", "$(campaign)", "world.factories", "--hour", "3", "--every", "0"], ["data", "read", "$(campaign)", "world.factories", "--hour", "3", "--from", "1", "--to", "2"], ["session", "start", "s", "--idle", "-5"], ["session", "start", "s", "--scale", "0"], ["session", "start", "s", "--size", "0x10"], ["session", "start", "s", "--size", "99999x99999"], ["session", "start", "s", "--size", "wide"], ["app", "resize", "0x0"], ["app", "resize", "99999x99999"], ["app", "resize", "800x600", "--scale", "-1"], ["app", "playback", "--hours-per-second", "-5"], ["app", "playback", "--hours-per-second", "1441"], ["app", "drag", "at:10,10", "--to", "map:1,1"], ["app", "playback", "--play", "--pause"], ["app", "playback", "--speed", "9"], ["app", "widget", "1", "--expand", "--restore"], ["app", "widget", "1", "--title", "A", "--no-title"], ["app", "map", "--move", "1,2,3", "--frame", "province:1"], ["app", "wait", "--pictured", "--seconds", "1"], ["app", "wait", "--timeout", "4000", "--pictured"], ["app", "state", "--fields", "bogus"], ["recording", "info", "$(campaign)", "--fields", "bogus"], ["data", "datasets", "--kind", "tables"]], "so": ["fails args.invalid"]},
+  [["data", "datasets", "--mach", "x"], "fails args.unknown"],
+  {"each": [["data", "read", "$(campaign)"], ["app", "wait", "--timeout", "5"], ["app", "drag", "at:10,10"], ["session", "stop"]], "so": ["fails args.missing"]},
+  [["schema", "app", "playback"], "given = it.commands[0].args.properties", "0 < given.hoursPerSecond.minimum and given.hoursPerSecond.maximum == 1440", "[given.speed.minimum, given.speed.maximum] == [1, 5]"],
+  [["session", "list"], "it.sessions == []"]
+ ]
+}

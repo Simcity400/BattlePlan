@@ -1,0 +1,22 @@
+{
+ "about": "Widgets follow the player of the campaign they read, also when that country becomes another, and a pinned hour keeps the one it had",
+ "from": ["acceptance.rs compared_widgets_follow_their_campaign_and_player_slot"],
+ "recordings": {"first": "player-first", "late": "player-late"},
+ "steps": [
+  [["recording", "info", "$(first)"], "origin = it.span.first.hour"],
+  [["recording", "info", "$(late)"], "began = it.span.first.hour"],
+  {"pages": {"fixture": [{"view": "factories/country", "reads": {"Role": 0}}, {"view": "factories/country", "reads": {"Role": 1}}, {"view": "factories/country", "reads": {"Role": 1}, "time": {"Pin": "$(began)"}}, {"view": "naval-losses/race", "reads": {"Role": 0}}, {"view": "naval-losses/race", "reads": {"Role": 1}}, {"view": "casualties/race", "reads": {"Role": 1}, "options": {"countries": {"Countries": ["ZZA", "ZZB"]}}}]}, "alignment": {"Anchors": {"0": 0, "1": 0}}},
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(late)"}}, {"seek": "$(origin)"}, {"settled": "players"}, {"app": {"Show": 1}}, {"seek": "$(began)"}, 1, {"app": {"Header": [1, {"Pick": {"tag": "ZZA", "slot": 7}}]}}, {"settled": "turned"}, {"app": {"Show": 0}}, {"seek": "$(origin + 1)"}, {"settled": "picked"}, {"seek": "$(origin + 2)"}, {"settled": "moved"}, {"app": {"Frames": {"Open": [2, "Countries"]}}}, {"settled": "chooser"}, {"app": {"Frames": "Close"}}, {"app": {"Frames": {"Open": [3, "Countries"]}}}, {"settled": "pinned"}], "points": true,
+   "so": [
+    "country = lambda seen, place: (widget(seen, place).resolved.country, widget(seen, place).country)",
+    "country(players, 1) == ({'Country': 'ZZA'}, 'Zedland') and country(players, 2) == ({'Country': 'ZZB'}, 'Bravo')",
+    "widget(picked, 2).country == 'Alpha'",
+    "country(moved, 2) == ({'Country': 'ZZC'}, 'Charlie') and widget(moved, 3).country == 'Alpha'",
+    "on(chooser, 'Charlie (ZZC)') and on(pinned, 'Alpha (ZZA)')",
+    "chip = [part.shown for part in parts(players, 6) if part.name and part.name.endswith(': choose countries')][0]",
+    "all(widget(seen, place).counted is None for seen in (players, turned) for place in (4, 5, 6))"]},
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(late)"}}, "settle", {"app": {"Show": 0}}, {"seek": "$(origin)"}, {"settled": "before"}, {"move": "$(middle(chip))"}, 15], "points": true,
+   "so": [
+    "on(it, 'Alpha, Bravo')"]}
+ ]
+}

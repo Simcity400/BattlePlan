@@ -1,0 +1,292 @@
+/// Reading at an hour. The recording is a made-up one of the package `record`. Its table of stock, which is missing for some
+/// hours, stands here for the campaign's.
+namespace facts.kit
+
+/// Opens the recording with its table of stock in the place of the campaign's.
+priv fn with_campaign(mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    on.hold_epochs()
+    for run in mut on.runs {
+        for table in mut run.directory.tables {
+            if table.table != .Recorded(200) { continue }
+            table.table = .Recorded(CAMPAIGN.id)
+            for column in mut table.columns {
+                if column.field == .Value(CAMPAIGN_START.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(CAMPAIGN_START.column) }
+            }
+        }
+    }
+    on
+}
+priv fn vector(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+/// Writes other bytes into the file that is open.
+priv fn write_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let again = std.sys.Fs.open("r", .Truncate)?
+    defer std.sys.Fs.close_quiet(move again)
+    std.sys.Fs.write_all(again, bytes)?
+}
+/// The file with the lowest bit of one byte changed in every section of the campaign's table.
+priv fn damaged(on: record.file.Recording, file: [u8]) -> Vec<u8> {
+    let extents: Vec<record.file.Extent> = []
+    for run in on.runs {
+        let .Some(table) = run.directory.table(.Recorded(CAMPAIGN.id)) else { continue }
+        for column in table.columns { on.container.sections_of(column, mut extents) }
+    }
+    extents.sort_by_key { extent => extent.offset }
+    let bytes = file.to_vec()
+    let last: u64 = 0
+    for extent in extents {
+        if extent.offset == last { continue }
+        last = extent.offset
+        bytes[extent.offset] = bytes[extent.offset] ^ 1
+    }
+    bytes
+}
+
+test "when the campaign began is known also in an hour that has no table of it" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        let asked = wanted([CAMPAIGN_START])
+        let kept = record.hour.Kept.nothing()
+        let (last, _) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 6_999 })?
+        let (gone, held) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 7_004 })?
+        assert last.at(CAMPAIGN).complete() && last.start is .None && campaign_start(last) == .Some(7_003)
+        assert !gone.at(CAMPAIGN).complete() && campaign_start(gone) == .Some(7_003)
+        // The recorder said that it has no table for this hour, so nothing has to be looked at again.
+        assert gone.lost.is_empty() && held.holds(7_004)
+        // Where the run never said it, the game does.
+        assert campaign_start(Tables.nothing(asked, 7_004)) == Content.first_hour()
+    }
+}
+
+test "a campaign's table that cannot be read is looked for once, however long the run is, and is there again when the file is" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        let asked = wanted([CAMPAIGN_START])
+        let kept = record.hour.Kept.nothing()
+        write_over(damaged(on, file))?
+        // 9,000 hours into the run, and in an hour for which the recorder has no table.
+        for hour in [10_000i32, 7_004] {
+            let (tables, held) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour })?
+            assert tables.at(CAMPAIGN).stand == .Unavailable && campaign_start(tables) == Content.first_hour()
+            assert tables.lacks(asked[0].fields) && !tables.lacks([PRODUCTION_LINES.rows()]) && !held.holds(hour)
+        }
+        write_over(file)?
+        let (again, held) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 10_000 })?
+        assert again.at(CAMPAIGN).complete() && campaign_start(again) == .Some(10_000 + (10_000 / 7) % 5) && !again.lacks(asked[0].fields) && held.holds(10_000)
+    }
+}
+
+test "in the first hour that cannot be read, when the campaign began is known from the hour before it" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        let asked = wanted([CAMPAIGN_START])
+        let run = on.runs[0].directory
+        let .Some(table) = run.table(.Recorded(CAMPAIGN.id)) else { assert false; return }
+        let .Some(column) = table.column(.Value(CAMPAIGN_START.column)) else { assert false; return }
+        let list = on.container.epochs_of_year(column, run.first, 0, mut unpacker)?
+        let tried: u64 = 0
+        for entry in list.entries {
+            if entry.first <= run.first { continue }
+            let bytes = file.clone()
+            for part in list.parts_of(entry) { bytes[part.section.extent.offset] = bytes[part.section.extent.offset] ^ 1 }
+            write_over(bytes)?
+            for hour in [entry.first, entry.first + 1] {
+                let (before, _) = read_tables(on, record.hour.Kept.nothing(), asked, record.file.RunHour { run: run.run, hour: hour - 1 })?
+                let (gone, _) = read_tables(on, record.hour.Kept.nothing(), asked, record.file.RunHour { run: run.run, hour })?
+                if !before.at(CAMPAIGN).complete() || gone.at(CAMPAIGN).complete() { continue }
+                assert gone.start is .Some(_) && gone.start == before.at(CAMPAIGN).small_number(CAMPAIGN_START, before.at(CAMPAIGN).find(0, 0) ?? 0)
+                tried += 1
+            }
+        }
+        assert tried > 0
+    }
+}
+
+test "a table that the run got only later is not there before, which nobody has to look at again" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        // Its first epoch begins with hour 6,003.
+        let later = [Field { table: 201, column: 0, letter: 'n' }]
+        let (before, _) = read_tables(on, record.hour.Kept.nothing(), wanted(later), record.file.RunHour { run: 1, hour: 6_002 })?
+        let (since, _) = read_tables(on, record.hour.Kept.nothing(), wanted(later), record.file.RunHour { run: 1, hour: 6_003 })?
+        assert before.stand_of(later[0]) == .Unavailable && !before.lacks(later)
+        assert since.stand_of(later[0]) == .Complete
+        // One that the run never has is told apart from one that it only lacks in this hour.
+        let never = [Field { table: 299, column: 0, letter: 'n' }]
+        let (gone, _) = read_tables(on, record.hour.Kept.nothing(), wanted(never), record.file.RunHour { run: 1, hour: 6_003 })?
+        assert gone.stand_of(never[0]) == .Unavailable && !gone.at(Table { id: 299, name: "", columns: "" }).in_run() && before.at(Table { id: 201, name: "", columns: "" }).in_run()
+    }
+}
+
+test "a recording that was written anew, cut or emptied refuses the whole read by name" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    let rewritten = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        let asked = wanted([CAMPAIGN_START])
+        let kept = record.hour.Kept.nothing()
+        for other in [rewritten.view_of(), file.view_of()[..file.len() / 2], []] {
+            write_over(other)?
+            for hour in [10_000i32, 7_004] {
+                let read = try read_tables(on, kept, asked, record.file.RunHour { run: 1, hour })
+                // What the earlier hour needs lies before the cut and is still what was written.
+                if hour == 7_004 && other.len() == file.len() / 2 { assert read is .Ok(there) && there.0.start == .Some(7_003); continue }
+                assert read is .Err(record.file.Refused.Superseded { .. })
+            }
+        }
+        write_over(file)?
+        let (again, _) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 7_004 })?
+        assert campaign_start(again) == .Some(7_003)
+    }
+}
+
+const STOCK: Field = Field { table: 200, column: 0, letter: 'n' }
+const STOCK_NAME: Field = Field { table: 200, column: 2, letter: 'b' }
+const LATER: Field = Field { table: 201, column: 0, letter: 'n' }
+/// How the tables of some columns stand, and every cell of those that have any.
+priv fn cells_of(tables: Tables, fields: [Field]) -> str {
+    let told: str = ""
+    for field in fields {
+        let table: view TableAt = tables.held[tables.place(field.table)]
+        told.push(table.stand.refused("${field.column}").why)
+        if table.stand != .Complete { continue }
+        for row in table.rows() {
+            told.push(" ${table.key(row).low}=")
+            if field.letter == 'b' { told.push(std.text.from_utf8_lossy(table.bytes(field, row) ?? [])) } else { told.push("${table.number(field, row) ?? -1}") }
+        }
+    }
+    told
+}
+
+test "tables that go along from hour to hour are those that each hour has alone" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let pages = [[STOCK, STOCK_NAME, LATER].to_vec(), [STOCK].to_vec(), [STOCK_NAME, LATER].to_vec()]
+        let along = Tables.none()
+        let (hour, seed) = (5_990i32, 7u64)
+        for turn in 0..400u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            // Mostly an hour on or back, now and then a few, seldom far; a part of the page may be asked for alone.
+            let draw = (seed >> 33) % 40
+            hour += if draw < 18 { 1 } else if draw < 30 { -1 } else if draw < 36 { (draw % 13).to_i32() - 4 } else { ((seed >> 40) % 2_000).to_i32() - 1_000 }
+            hour = std.num.min(std.num.max(hour, 5_900), 8_000)
+            let page: u64 = if turn % 7 == 3 { 1 } else if turn % 11 == 5 { 2 } else { 0 }
+            let fields = pages[page].clone()
+            let at = record.file.RunHour { run: 1, hour }
+            along.bring(on, kept, wanted(fields), at)?
+            let (alone, held) = read_tables(on, kept, wanted(fields), at)?
+            assert cells_of(along, fields) == cells_of(alone, fields)
+            // What they say of the hours around may be less than the truth, never more.
+            let own = along.held(fields)
+            assert own.holds(hour) == held.holds(hour)
+            for end in [own.from, own.until - 1] {
+                if !own.holds(end) || end < 1 { continue }
+                let (there, _) = read_tables(on, kept, wanted(fields), record.file.RunHour { run: 1, hour: end })?
+                assert cells_of(there, fields) == cells_of(alone, fields)
+            }
+        }
+    }
+}
+
+test "a damaged column costs only whoever reads it" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let at = record.file.RunHour { run: 1, hour: 6_500 }
+        let extents: Vec<record.file.Extent> = []
+        for run in on.runs { if run.directory.table(.Recorded(200)) is .Some(table) { for column in table.columns { if column.field == .Value(STOCK_NAME.column) { on.container.sections_of(column, mut extents) } } } }
+        let bytes = file.clone()
+        for extent in extents { bytes[extent.offset] = file[extent.offset] ^ 1 }
+        write_over(bytes)?
+        let tables = Tables.none()
+        tables.bring(on, kept, wanted([STOCK, STOCK_NAME, LATER]), at)?
+        // Seen as a whole the table is not there; for the reader of the numbers it is, and he need not look again.
+        assert tables.at(Table { id: 200, name: "", columns: "" }).stand == .Unavailable && tables.lacks([STOCK_NAME]) && !tables.lacks([STOCK, LATER])
+        tables.turn_to(wanted([STOCK, LATER]))
+        let (alone, _) = read_tables(on, kept, wanted([STOCK, LATER]), at)?
+        assert cells_of(tables, [STOCK, LATER]) == cells_of(alone, [STOCK, LATER]) && alone.stand_of(STOCK) == .Complete
+        assert tables.held([STOCK, LATER]).holds(at.hour) && !tables.held([STOCK_NAME]).holds(at.hour)
+        write_over(file)?
+        tables.bring(on, kept, wanted([STOCK, STOCK_NAME, LATER]), at)?
+        assert tables.at(Table { id: 200, name: "", columns: "" }).complete() && !tables.lacks([STOCK_NAME])
+    }
+}
+
+test "a table that the first format cannot name was not recorded, as the converted recording says of it, and in a later format it is not there" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let newer = PRODUCTION_LINE_CONVERSIONS.field("state")
+        let older = PRODUCTION_LINES.field("variant")
+        let at = record.file.RunHour { run: 1, hour: 6_999 }
+        let kept = record.hour.Kept.nothing()
+        // Read real columns only with the file's own codec. The format override below tests directory lookup alone.
+        on.hold_epochs()
+        let absent = Field { table: STOCK.table, column: 4, letter: 'n' }
+        let (source, _) = read_tables(on, kept, wanted([absent]), at)?
+        let lines = ColumnLines { key: .Slot, parts: [LinePart { units: absent, missing: "Amount" }] }
+        let scales = [value.number.Scale.Decimal(0)]
+        let single = column_rows(source, lines, scales, at)
+        let told = [Hours { first: at.hour, last: at.hour, by: .Run(at.run) }]
+        let points = Points.new(at.hour, at.hour, .None)
+        draw_columns(on, kept, told, lines, mut points)?
+        let chart = points.rows(scales, at)
+        assert single.missing is .None && chart.missing is .None
+        assert !single.keys.is_empty() && [key.low for key in chart.keys] == [key.high for key in single.keys]
+        assert !single.sayings.is_empty() && chart.figures[0].said == single.figures[0].said && chart.sayings == single.sayings
+        for (format, stand) in [(on.container.format, Stand.Unavailable), (1, Stand.NotRecorded)] {
+            on.container.format = format
+            let (tables, held) = read_tables(on, kept, wanted([newer, older]), at)?
+            assert tables.at(PRODUCTION_LINE_CONVERSIONS).stand == stand && !tables.at(PRODUCTION_LINE_CONVERSIONS).in_run() && held.holds(7_000)
+            // Of a table that the first format knows, the run alone lacks it.
+            assert tables.at(PRODUCTION_LINES).stand == .Unavailable
+            for field in [newer, older] {
+                let missing = ColumnLines { key: .Slot, parts: [LinePart { units: field, missing: "Amount" }] }
+                let empty = Points.new(at.hour, at.hour, .None)
+                draw_columns(on, kept, told, missing, mut empty)?
+                assert empty.rows(scales, at).missing == column_rows(tables, missing, scales, at).missing
+            }
+        }
+    }
+}

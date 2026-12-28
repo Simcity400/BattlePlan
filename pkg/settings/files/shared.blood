@@ -1,0 +1,73 @@
+/// The two folders that belong to folders.json, whichever program changes them.
+namespace settings.files
+
+/// Nothing for a field means the recorder's latest choice stands. A user folder can also be cleared.
+@derive(Eq)
+pub struct Sharing {
+    pub recordings: Option<str> = .None
+    pub user: Option<Option<str>> = .None
+    pub preferences: bool = true
+}
+/// What has to be written so that the files hold `next`. `common`: what folders.json holds.
+pub fn Sharing.of(saved: settings.machine.Persisted<settings.choices.Settings>, next: settings.choices.Settings, common: settings.choices.Folders) -> Sharing {
+    let before: view settings.choices.Settings = saved.disk()
+    let share = Sharing {}
+    // Neither path is serialized in settings.json. A move (including a poll from the recorder)
+    // must never rewrite the user's settings, even if they could not be opened at startup.
+    // After a save that was only partly done `before` doesn't say what settings.json holds.
+    if !saved.is_mixed() && (before.folders.recordings != next.folders.recordings || before.folders.user != next.folders.user) {
+        let compared = before.to_owned()
+        compared.folders.recordings = next.folders.recordings.clone()
+        compared.folders.user = next.folders.user.clone()
+        share.preferences = compared != next
+    }
+    if next.folders.recordings is .Some(chosen) {
+        let is_known = if common.recordings is .Some(own) { record.settings.same_path(own.text, chosen.text) } else { false }
+        if !is_known { share.recordings = .Some(chosen.text.clone()) }
+    }
+    if next.folders.user != common.user { share.user = .Some(if next.folders.user is .Some(own) { .Some(own.text.clone()) } else { .None }) }
+    share
+}
+pub fn Sharing.changes(share: Sharing) -> bool { share.recordings.is_some() || share.user.is_some() }
+/// What a save of the settings has come to, also one that was refused: which of its files are written.
+pub struct Reached { pub result: Result<Option<str>, str>, pub has_preferences: bool = false, pub has_folders: bool = false, pub is_foreign: bool = false }
+pub fn Reached.of(result: Result<Option<str>, NotSaved>) -> Reached {
+    match result {
+        .Ok(warning) => Reached { result: .Ok(warning.clone()), has_preferences: true }
+        .Err(refused) => Reached { result: .Err(refused.why.clone()), is_foreign: refused.is_foreign }
+    }
+}
+pub fn Reached.is_partly(reached: Reached) -> bool { reached.result.is_err() && (reached.has_preferences || reached.has_folders) }
+pub fn Sharing.save(share: Sharing, store: record.settings.FolderStore, exit: record.settings.Exit, write: () -> Result<Option<str>, NotSaved>) -> Reached needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    // Commit unrelated edits first. A crash on either side of the atomic folder replacement
+    // leaves both programs with the very same choice when they start again.
+    let reached = if share.preferences { Reached.of(write()) } else { Reached { result: .Ok(.None) } }
+    // Waiting won't make a newer document readable. The recorder can still take its own paths.
+    if !share.changes() || (reached.result.is_err() && !reached.is_foreign) { return reached }
+    let changed = try store.change(exit, { mut folders =>
+        try {
+            if share.recordings is .Some(chosen) { folders.choose_recordings(chosen, store.default_recordings)? }
+            if share.user is .Some(user) { folders.user = user.clone() }
+        }
+    })
+    match changed {
+        .Err(refused) => Reached { result: .Err("BattlePlan Recorder keeps its earlier folders until this saves.\n${refused.why}"), has_preferences: reached.has_preferences }
+        .Ok(applied) => {
+            reached.has_folders = true
+            if applied.warning.is_some() && reached.result.is_ok() { reached.result = .Ok(applied.warning.clone()) }
+            reached
+        }
+    }
+}
+
+/// A poll by the desktop app. Folders are returned only when the recorder's choices need to be taken over.
+pub fn poll(store: record.settings.FolderStore, exit: record.settings.Exit, mut known: Option<record.settings.FolderStamp>) -> Option<settings.choices.Folders> needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let stamp = store.stamp()
+    if stamp.is_some() && stamp == known { return .None }
+    let .Ok(read) = (try store.read(exit)) else { return .None }
+    // A missing stamp does not establish that the file is unchanged. Remember only a successful read.
+    known = stamp
+    let folders = shared_folders(read.folders)
+    folders.recordings = .Some(settings.paths.Path.of(store.effective_recordings(read.folders)))
+    .Some(folders)
+}

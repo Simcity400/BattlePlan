@@ -1,0 +1,64 @@
+/// `names-4.exe keeper GAME USER CACHE OUT RECORDING MS`: the app's keeper behind the first picture. How long each turn of `Files.settle` lasts, for whoever asks for something
+/// meanwhile waits for it; with MS above 0 `stop` is asked for that long after the first turn began.
+namespace parity_names_and_gaps
+
+pub bundle All = { campaign.content.Reading, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+fn keeper(args: Vec<str>, stop: content.layers.Stop) needs { All, record.file.Reading } fails { content.Failure } {
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), program: "parity", compares_later: true }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[5].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail failed("${args[5]} does not say what it was recorded with") }
+    let (records, memory) = (told_of.to_owned(), content.layers.Memory.new())
+    let from = now_ms()
+    let files = campaign.content.Files.open(own.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    std.sys.Stdio.eprintln("files ${now_ms() - from} ms")
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, [facts.kit.ContentPart.Texts].to_vec(), stop)?
+    std.sys.Stdio.eprintln("files and texts ${now_ms() - from} ms, compared ${files.is_compared()}")
+    if (try files.mount()) is .Ok(mount) { std.sys.Stdio.eprintln("made ${mount.made().len()}: ${std.text.join(mount.made()[..std.num.min(mount.made().len(), 4)].to_vec(), ", ")}") }
+    let rest = now_ms()
+    while known.next() is .Some(part) { known.read(files, [part], stop)? }
+    std.sys.Stdio.eprintln("all other parts ${now_ms() - rest} ms")
+    let after = std.num.parse_u64(args[6]) catch { _ => fail failed("no number") }
+    let begins = now_ms()
+    let ended = std.sync.Atomic.new(0u64)
+    let done: Result<(), content.Failure> = scope {
+        let asks = fork { if after > 0 {
+            std.sys.Clock.sleep(std.time.nanos(after * 1_000_000))
+            stop.request()
+        } }
+        let done = try settled(files, stop, begins)
+        ended.store(now_ms() - begins, .Release)
+        asks.join_ok()
+        done
+    }
+    let took = ended.load(.Acquire)
+    if after > 0 { std.sys.Stdio.eprintln("stop asked after $after ms, back ${took.saturating_sub(after)} ms later") }
+    if done is .Err(failure) { std.sys.Stdio.eprintln("ended: ${failure.why}") }
+    for line in files.told() { std.sys.Stdio.eprintln("told: $line") }
+}
+fn settled(files: campaign.content.Files, stop: content.layers.Stop, begins: u64) needs { All } fails { content.Failure } {
+    let (turns, longest): (u64, u64) = (0, 0)
+    loop {
+        let from = now_ms()
+        let more = files.settle(stop)?
+        let took = now_ms() - from
+        longest = std.num.max(longest, took)
+        turns += 1
+        if took >= 100 { std.sys.Stdio.eprintln("  turn $turns: $took ms, at ${from - begins} ms") }
+        if !more { break }
+    }
+    let last = now_ms()
+    files.keep_made()
+    std.sys.Stdio.eprintln("$turns turns in ${last - begins} ms, the longest $longest ms; kept again in ${now_ms() - last} ms")
+}
+
+fn said(answer: Result<Option<str>, str>) -> str { match answer { .Ok(.Some(own)) => own.clone(), .Ok(.None) => "", .Err(why) => "!$why" } }
+priv fn line_of(mut lines: Vec<str>, what: str, key: str, answer: Result<Option<str>, str>) { if !(answer is .Ok(.None)) { lines.push("$what|$key|${said(answer)}") } }
+priv fn choice(answer: Result<Option<facts.rules.DoctrineChoice>, str>) -> Result<Option<str>, str> { match answer { .Ok(.Some(own)) => own.name_key.clone(), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }

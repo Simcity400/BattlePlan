@@ -1,0 +1,226 @@
+/// Single pictures of the map that lie in a window of the app: the framings of a film's camera, the map in Add Widgets, the sea below a battle's window. Rust makes a film's painter with a map
+/// of its own for each of them (`export::preview`); ours are drawn one after the other with one map, over the same still map as everything else.
+///
+/// ```blood
+/// while windows.next_sea() is .Some(sea) { stills.ask(StillAsk { ticket, branch: sea.branch, hour: sea.hour, size: sea.size, place: sea_place(basis, sea.province, sea.height), options }) }
+/// // when nobody waits (`App.after`)
+/// if stills.step(lent, held, world, mut card, mut ring)? is .Some(done) { windows.sea_drawn(sea, done.still) }
+/// while stills.next_job(world) is .Some(job) { queue.put(move job) }
+/// ```
+namespace app.film
+
+/// `ticket`: by which the caller knows it again. `place`: none for where the game opens its map. `projection_scale`: that of the map it was taken from. `options`: what the map shows; its bar
+/// of modes is always hidden.
+@derive(Eq)
+pub struct StillAsk {
+    pub ticket: u64
+    pub branch: u64
+    pub hour: i32
+    pub size: [u32; 2]
+    pub place: Option<settings.map.Place> = .None
+    pub projection_scale: Option<f32> = .None
+    pub options: settings.map.ViewerOptions
+}
+/// The size of the map in Add Widgets.
+pub const MAP_STILL: [u32; 2] = [960, 540]
+/// Four bytes a pixel, opaque, without room between the rows.
+@derive(Eq)
+pub struct Still { pub size: [u32; 2], pub rgba: Vec<u8> }
+/// Why there is none stands in it as the user reads it.
+pub struct StillDone { pub ticket: u64, pub still: Result<Still, str> }
+
+/// Installed fonts for map stills so theme typefaces outside Inter match the live map and exports.
+fn stills_fonts() -> glyph.Fonts needs { std.sys.Env } { .Installed(glyph.fonts.Whereabouts.read()) }
+
+/// What a still is drawn with.
+priv linear struct StillDesk { store: draw.card.Store, frame: draw.Frame, text: glyph.Text, shelf: campaign.art.Shelf }
+/// The picture that is being made: the map for it, and the way back from the card.
+priv linear struct StillWork { ask: StillAsk, line: u64, recipe: Recipe, schedule: Schedule, painter: Painter, readback: Readback, is_drawn: bool }
+
+/// One for a program. Its map is opened with the first ask and given back when none was asked for a while.
+pub linear struct Stills {
+    /// The first one is being made.
+    priv asks: Vec<StillAsk>
+    /// None or one of each.
+    priv desks: Vec<StillDesk>
+    priv works: Vec<StillWork>
+    /// Since when nobody wants any, in nanoseconds; 0: somebody does.
+    priv rests_since: u64
+    /// Since when nothing has come that the first one waits for; 0: it doesn't wait.
+    priv waits_since: u64
+}
+/// So long the map of the stills stays, for the next one may come soon: opening it anew costs 5 ms, keeping it some MB.
+priv const RESTS: u64 = 30_000_000_000
+pub fn Stills.new() -> Stills { Stills { asks: [], desks: Vec.new_linear<StillDesk>(), works: Vec.new_linear<StillWork>(), rests_since: 0, waits_since: 0 } }
+pub fn Stills.close(move stills: Stills, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Stills { desks, works, .. } = move stills
+    // A picture is begun only once there is a desk.
+    Vec.drain_with(move works) { move work => drop_work(move work, mut desks[0].store, mut ring) }
+    Vec.drain_with(move desks) { move desk => drop_desk(move desk, mut ring) }
+}
+priv fn drop_work(move work: StillWork, mut store: draw.card.Store, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let StillWork { painter, readback, .. } = move work
+    readback.close()
+    painter.close(mut store, mut ring)
+}
+priv fn drop_desk(move desk: StillDesk, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let StillDesk { store, frame, text, shelf } = move desk
+    frame.close(mut ring)
+    shelf.close()
+    store.close()
+    text.close()
+}
+priv fn Stills.let_go(mut stills: Stills, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    // What it waited for was for the map that goes.
+    stills.waits_since = 0
+    let work = try stills.works.pop_linear()
+    if move work is .Ok(own) { drop_work(move own, mut stills.desks[0].store, mut ring) }
+    let desk = try stills.desks.pop_linear()
+    if move desk is .Ok(own) { drop_desk(move own, mut ring) }
+}
+/// The card was lost, or goes. What was asked for is drawn on the next one.
+pub fn Stills.lose_card(mut stills: Stills, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } { stills.let_go(mut ring) }
+/// Behind those that wait already. Free.
+pub fn Stills.ask(mut stills: Stills, ask: StillAsk) { stills.asks.push(ask.clone()) }
+/// Nobody wants it any more.
+pub fn Stills.forget(mut stills: Stills, ticket: u64) {
+    if !stills.asks.is_empty() && stills.asks[0].ticket == ticket { stills.waits_since = 0 }
+    stills.asks.retain({ own => own.ticket != ticket })
+}
+pub fn Stills.is_idle(stills: Stills) -> bool { stills.asks.is_empty() }
+
+/// The job that a still is, for the painter of films.
+priv fn still_job(ask: StillAsk, recording: settings.campaigns.RecordingId, extent: game.time.Extent) -> settings.export.Job {
+    let config = settings.export.ExportConfig { output: .Picture, at: ask.hour.to_f64(), width: ask.size[0], height: ask.size[1], date_stamp: false, audio: false, ..settings.export.ExportConfig.new(extent) }
+    let framed = settings.export.Framed { hour: ask.hour, place: ask.place, projection_scale: ask.projection_scale, viewport: .Some(ask.size), map: ask.options.clone(), board: settings.export.Board.of_map(), ..settings.export.Framed.new() }
+    settings.export.Job { recording: recording.clone(), branch: ask.branch, extent, target: .Map, config, destination: .None, framed }
+}
+/// Goes on with the first one: draws it once everything that belongs to its hour is there, and hands it over in one of the next steps, when the card is done with it. Never waits. Nothing to do:
+/// 20 ns. A picture 1.5 to 4 ms, the first one 5 more.
+///
+/// `held`: the campaign that is shown; an ask for a history that it doesn't have is refused by name.
+pub fn Stills.step(mut stills: Stills, lent: AppLent, held: app.turn.Held, world: MapLent, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<StillDone> needs { Painting } fails { wgpu.CardFault } {
+    if stills.asks.is_empty() {
+        if stills.desks.is_empty() { return .None }
+        let now = std.sys.Clock.now()
+        if stills.rests_since == 0 { stills.rests_since = now } else if now.saturating_sub(stills.rests_since) > RESTS { stills.let_go(mut ring) }
+        return .None
+    }
+    stills.rests_since = 0
+    let ask = stills.asks[0].clone()
+    let is_begun = !stills.works.is_empty() && stills.works[0].ask == ask
+    if !is_begun {
+        let refused = stills.begin(ask, lent, held, card, mut ring)?
+        if refused is .Some(why) { return stills.done(.Err(why.clone())) }
+    }
+    if stills.works[0].is_drawn {
+        if !stills.works[0].readback.is_ready(card)? { return .None }
+        let shot = stills.works[0].readback.take(mut card)?
+        let .Some(own) = move shot else { return .None }
+        return stills.done(.Ok(Still { size: ask.size, rgba: tight(own, ask.size) }))
+    }
+    let drawn = stills.draw(lent, held, world, mut card, mut ring)?
+    match drawn {
+        .Ready => {
+            stills.works[0].is_drawn = true
+            stills.waits_since = 0
+            .None
+        }
+        // As long as a film: else one that never gets what it lacks would hold up all behind it.
+        .Waits(what) | .Lacks(what) => {
+            let now = std.sys.Clock.now()
+            if stills.waits_since == 0 { stills.waits_since = now }
+            if now.saturating_sub(stills.waits_since) > PATIENCE { stills.done(.Err("$STALLED: $what")) } else { .None }
+        }
+        .Refused(why) => stills.done(.Err(why.clone()))
+    }
+}
+priv fn Stills.done(mut stills: Stills, move still: Result<Still, str>) -> Option<StillDone> {
+    let ticket = stills.asks[0].ticket
+    let _ = stills.asks.try_remove(0)
+    stills.waits_since = 0
+    if !stills.works.is_empty() { stills.works[0].is_drawn = false }
+    .Some(StillDone { ticket, still })
+}
+/// Turns to another one: the same map serves it, where size and history are the same and it says where it stands.
+priv fn Stills.begin(mut stills: Stills, ask: StillAsk, lent: AppLent, held: app.turn.Held, card: wgpu.Card, mut ring: wgpu.Ring) -> Option<str> needs { Painting } fails { wgpu.CardFault } {
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: ask.branch }) else { return .Some("Couldn’t read the recording’s history ${ask.branch}") }
+    let recording = held.campaign.about(campaign.open.ToldByContent {})
+    let extent = if recording.branch(record.hour.BranchId { number: ask.branch }) is .Some(branch) { branch.extent } else { game.time.Extent { first: ask.hour, last: ask.hour } }
+    let job = still_job(ask, recording.id, extent)
+    let recipe = Recipe.frozen(job, lent, .Dialog, nowhere(), Whom { role: .Some(held.role), follow: .Player }) catch { app.agent.NotFilmed { why, .. } => return .Some(why) }
+    let schedule = Schedule.still(held.campaign.lines[line], ask.hour, 0.0, job.config.hours_per_second) catch { NoSchedule { why } => return .Some(why) }
+    if !stills.works.is_empty() {
+        let own: view StillAsk = stills.works[0].ask
+        if own.size == ask.size && ask.place is .Some(_) && stills.works[0].recipe.loads_same_maps(recipe) {
+            stills.works[0].ask = ask.clone()
+            stills.works[0].line = line
+            stills.works[0].recipe = recipe
+            stills.works[0].schedule = schedule
+            stills.works[0].is_drawn = false
+            // The one before may have been forgotten while the card had it: else its picture would pass for this one.
+            stills.works[0].readback.forget()
+            return .None
+        }
+        let before = try stills.works.pop_linear()
+        if move before is .Ok(work) { drop_work(move work, mut stills.desks[0].store, mut ring) }
+    }
+    if stills.desks.is_empty() {
+        let store = draw.card.Store.open(card, FILM_FORMAT)?
+        stills.desks.push_linear(StillDesk { store: move store, frame: draw.Frame.new(), text: glyph.Text.open(stills_fonts()), shelf: campaign.art.Shelf.new() })
+    }
+    let readback = Readback.open(card, ask.size, false)?
+    let painter = Painter.new(recipe, schedule, lent.tools) catch { app.agent.NotFilmed { why, .. } => {
+        readback.close()
+        return .Some(why)
+    } }
+    stills.works.push_linear(StillWork { ask: ask.clone(), line, recipe, schedule, painter: move painter, readback: move readback, is_drawn: false })
+    .None
+}
+priv fn Stills.draw(mut stills: Stills, lent: AppLent, held: app.turn.Held, world: MapLent, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Prepared needs { Painting } fails { wgpu.CardFault } {
+    let (recipe, schedule) = (stills.works[0].recipe.clone(), stills.works[0].schedule.clone())
+    let given = PaintGiven { recipe, schedule, tools: lent.tools, held, world: .Some(world), text: stills.desks[0].text, shelf: stills.desks[0].shelf }
+    let frame = schedule.at_hour(stills.works[0].ask.hour)
+    stills.works[0].painter.open(mut stills.desks[0].store, card)?
+    let prepared = stills.works[0].painter.prepare(given, frame, mut card, mut ring)?
+    if prepared != .Ready { return prepared }
+    let _ = stills.works[0].painter.draw(given, frame, mut stills.desks[0].store, card, mut ring, mut stills.desks[0].frame) catch {
+        app.agent.NotFilmed { why, .. } => return .Refused(why)
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    let target = stills.works[0].painter.target()
+    stills.works[0].readback.record(card, mut stills.desks[0].frame, target, frame)
+    let sent = stills.desks[0].frame.send(mut card, mut ring)?
+    if sent is .Some(own) {
+        stills.works[0].readback.sent(own)
+        stills.works[0].painter.sent(own)
+    }
+    .Ready
+}
+
+// The map's jobs, as `map.input.LiveMap` has them.
+
+/// `held`: the campaign that the asks are of.
+pub fn Stills.next_job(mut stills: Stills, held: app.turn.Held, world: MapLent) -> Option<map.input.MapJob> {
+    if stills.asks.is_empty() || stills.works.is_empty() || stills.works[0].line >= held.campaign.lines.len() { return .None }
+    let line = stills.works[0].line
+    stills.works[0].painter.next_job(world.given, map.view.Source { on: held.campaign.recording, held: world.held, line: held.campaign.lines[line] })
+}
+pub fn Stills.wants(stills: Stills, ticket: u64) -> bool { !stills.works.is_empty() && stills.works[0].painter.wants(ticket) }
+pub fn Stills.take_job(mut stills: Stills, given: map.view.MapGiven, move done: map.input.MapDone, mut card: wgpu.Card) needs { map.world.Loading } fails { wgpu.CardFault } {
+    if stills.works.is_empty() {
+        done.discard()
+        return
+    }
+    stills.waits_since = 0
+    stills.works[0].painter.take(given, move done, mut card)?
+}
+/// As `Film` has them.
+pub fn Stills.has_arrived(mut stills: Stills, ticket: u64) {
+    if stills.works.is_empty() || !stills.works[0].painter.wants(ticket) { return }
+    stills.waits_since = 0
+    stills.works[0].painter.has_arrived(ticket)
+}
+pub fn Stills.looks(stills: Stills) -> Option<Vec<FilmLook>> { if stills.works.is_empty() { .None } else { stills.works[0].painter.looks() } }
+pub fn Stills.has_to_teach(stills: Stills) -> bool { !stills.works.is_empty() && stills.works[0].painter.has_to_teach() }
+pub fn Stills.teach(mut stills: Stills, mut parts: map.world.Parts, basis: map.world.Basis) { if !stills.works.is_empty() { stills.works[0].painter.teach(mut parts, basis) } }

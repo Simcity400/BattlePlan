@@ -1,0 +1,367 @@
+/// The small programs that TrueType fonts bring along to fit their glyphs to the pixels, run as FreeType's version 40 runs them
+/// for smooth letters of linear width: a program moves points up and down, never sideways.
+namespace glyph.hint
+
+/// The program did what is not allowed, or ran too long. What it had moved until then stays moved.
+@derive(Copy, Eq)
+struct Halt {}
+
+/// 26.6 pixels, or font units.
+@derive(Copy, Eq)
+struct Spot { x: i32, y: i32 }
+
+const ON_CURVE: u8 = 1
+const TOUCHED_X: u8 = 2
+const TOUCHED_Y: u8 = 4
+
+/// The points that a program works on: a glyph's, or those that only programs use (the twilight zone).
+struct Zone {
+    /// In font units, for a glyph of parts in 26.6 pixels.
+    unscaled: Vec<Spot>
+    original: Vec<Spot>
+    points: Vec<Spot>
+    flags: Vec<u8>
+    ends: Vec<u16>
+}
+fn no_points() -> Zone { Zone { unscaled: [], original: [], points: [], flags: [], ends: [] } }
+
+const TWILIGHT: u8 = 0
+const GLYPH: u8 = 1
+
+/// The font's three programs: one that defines routines, one that sets the control values for a size, one for each glyph.
+@derive(Copy)
+struct Programs { font: [u8], control: [u8], glyph: [u8] }
+@derive(Copy, Eq)
+enum Program { Font, Control, Glyph }
+fn Programs.of(programs: Programs, one: Program) -> [u8] from { programs } {
+    match one { .Font => programs.font, .Control => programs.control, .Glyph => programs.glyph }
+}
+
+@derive(Copy)
+struct Routine { active: bool, key: i32, program: Program, start: u64 }
+const NO_ROUTINE: Routine = Routine { active: false, key: 0, program: .Font, start: 0 }
+
+@derive(Copy)
+struct Call { back_to: Program, at: u64, left: u32, routine: Routine }
+const DEEPEST_CALL: u64 = 32
+
+/// Steps one run may take.
+const MOST_STEPS: u32 = 1_000_000
+
+@derive(Copy, Eq)
+enum Along { Both, X, Y }
+
+@derive(Copy, Eq)
+enum Rounding { Grid, HalfGrid, DoubleGrid, Down, Up, Off, Super, Super45 }
+
+/// What the control program leaves behind for the glyphs.
+@derive(Copy)
+struct Settings {
+    auto_flip: bool = true
+    cut_in: i32 = 68
+    delta_base: u16 = 9
+    delta_shift: u16 = 3
+    control: u8 = 0
+    least: i32 = 64
+    single_cut_in: i32 = 0
+    single: i32 = 0
+    scale: i32 = 0
+    ppem: i32 = 0
+}
+
+/// What every run starts with anew.
+@derive(Copy)
+struct State {
+    projection: Spot = Spot { x: 0x4000, y: 0 }
+    projection_along: Along = .Both
+    dual: Spot = Spot { x: 0x4000, y: 0 }
+    dual_along: Along = .Both
+    freedom: Spot = Spot { x: 0x4000, y: 0 }
+    freedom_along: Along = .Both
+    /// Freedom on projection, in 2.14.
+    share: i32 = 0x4000
+    rounding: Rounding = .Grid
+    threshold: i32 = 0
+    phase: i32 = 0
+    period: i32 = 64
+    rp0: u64 = 0
+    rp1: u64 = 0
+    rp2: u64 = 0
+    repeat: u32 = 1
+    zp0: u8 = 1
+    zp1: u8 = 1
+    zp2: u8 = 1
+    /// Nothing moves sideways, and nothing at all once both directions were filled in.
+    calm: bool = true
+    filled_x: bool = false
+    filled_y: bool = false
+}
+fn State.settled(s: State) -> bool { s.calm && s.filled_x && s.filled_y }
+
+/// Runs the programs of one font. The first part belongs to a size and a place on the axes, the rest to the run.
+struct Machine {
+    routines: Vec<Routine>
+    steps_of_its_own: Vec<Routine>
+    cvt: Vec<i32>
+    storage: Vec<i32>
+    settings: Settings
+    twilight: Zone
+    axes: u16
+    place: Vec<i16>
+
+    now: Settings
+    state: State
+    zones: [Zone; 2]
+    parts: bool
+    /// A glyph's program changes copies.
+    own_cvt: Vec<i32>
+    cvt_is_own: bool
+    own_storage: Vec<i32>
+    storage_is_own: bool
+    stack: Vec<i32>
+    waiting: u64
+    calls: Vec<Call>
+    first: Program
+    program: Program
+    at: u64
+    most_jumps: u64
+    jumps: u64
+    loops: u64
+}
+
+fn idle_machine() -> Machine {
+    Machine {
+        routines: [], steps_of_its_own: [], cvt: [], storage: [], settings: Settings {}, twilight: no_points(), axes: 0, place: []
+        now: Settings {}, state: State {}, zones: [no_points(), no_points()], parts: false
+        own_cvt: [], cvt_is_own: true, own_storage: [], storage_is_own: true
+        stack: [], waiting: 0, calls: [], first: .Font, program: .Font, at: 0, most_jumps: 0, jumps: 0, loops: 0
+    }
+}
+
+/// Sets the machine up for a size and a place, which runs the font's first two programs. After a failure the font can't be
+/// fitted at this size.
+fn Machine.prepare(mut m: Machine, tables: Tables, scale: i32, ppem: i32, place: [i16]) fails { Halt } {
+    m.routines = [NO_ROUTINE for _ in 0..tables.most_routines]
+    m.steps_of_its_own = [NO_ROUTINE for _ in 0..tables.most_steps]
+    m.cvt = tables.control_values(scale, place)
+    m.storage = [0 for _ in 0..tables.most_storage]
+    let still = Spot { x: 0, y: 0 }
+    let count = tables.most_twilight.to_u64()
+    m.zones[0] = Zone { unscaled: [], original: [still for _ in 0..count], points: [still for _ in 0..count], flags: [0 for _ in 0..count], ends: [count.to_u16()] }
+    m.zones[1] = no_points()
+    // What the first program leaves waiting is there for the second.
+    m.stack = [0 for _ in 0..tables.most_waiting]
+    m.waiting = 0
+    m.axes = tables.axes
+    m.place = place.to_vec()
+    m.parts = false
+    m.now = Settings { scale, ppem }
+    m.own_cvt = m.cvt.clone()
+    m.cvt_is_own = true
+    m.own_storage = m.storage.clone()
+    m.storage_is_own = true
+    m.most_jumps = 300 + 22 * tables.cvt_count
+    let programs = Programs { font: tables.fpgm, control: tables.prep, glyph: tables.prep[0..0] }
+    m.run(programs, .Font)?
+    m.run(programs, .Control)?
+    m.settings = m.now
+    m.cvt = m.own_cvt.clone()
+    m.storage = m.own_storage.clone()
+    m.twilight = m.zones[0].clone()
+}
+/// Whether the control program lets glyphs be fitted at this size.
+fn Machine.is_on(m: Machine) -> bool { m.settings.control & 1 == 0 }
+
+/// Runs a glyph's program on the points in `zones[1]`.
+fn Machine.fit(mut m: Machine, tables: Tables, code: [u8], parts: bool) fails { Halt } {
+    m.zones[0] = m.twilight.clone()
+    m.now = m.settings
+    m.cvt_is_own = false
+    m.storage_is_own = false
+    m.parts = parts
+    m.waiting = 0
+    m.most_jumps = std.num.max(m.zones[1].points.len() * 10, 50) + std.num.max(tables.cvt_count / 10, 50)
+    m.run(Programs { font: tables.fpgm, control: tables.prep, glyph: code }, .Glyph)?
+}
+
+fn Machine.run(mut m: Machine, programs: Programs, program: Program) fails { Halt } {
+    m.first = program
+    m.program = program
+    m.at = 0
+    m.calls.clear()
+    m.state = State {}
+    m.settle_directions()
+    m.jumps = 0
+    m.loops = 0
+    if program == .Font {
+        for one in mut m.routines { one = NO_ROUTINE }
+        for one in mut m.steps_of_its_own { one = NO_ROUTINE }
+    }
+    if program == .Control { m.state.calm = false }
+    if program == .Glyph && m.now.control & 2 != 0 { m.now = Settings { scale: m.now.scale, ppem: m.now.ppem } }
+    let count: u32 = 0
+    while m.next(programs)? is .Some(step) {
+        m.take(programs, step)?
+        count += 1
+        if count > MOST_STEPS { fail Halt {} }
+    }
+}
+
+/// One step, and the bytes behind it that it pushes.
+@derive(Copy)
+struct Step { code: u8, at: u64, from: u64, bytes: u64, words: bool }
+
+/// The step at the place, which moves behind it. `.None` at the end of the program.
+fn Machine.next(mut m: Machine, programs: Programs) -> Option<Step> fails { Halt } {
+    let code = programs.of(m.program)
+    if m.at >= code.len() { return .None }
+    let step = code[m.at]
+    let from = m.at + 1
+    let bytes: u64 = 0
+    let words = false
+    if step == 0x40 || step == 0x41 {
+        if from >= code.len() { fail Halt {} }
+        words = step == 0x41
+        bytes = code[from].to_u64() * (if words { 2 } else { 1 })
+        from += 1
+    } else if step >= 0xb0 && step < 0xc0 {
+        words = step >= 0xb8
+        bytes = (step & 7).to_u64() * (if words { 2 } else { 1 }) + (if words { 2 } else { 1 })
+    }
+    if bytes > code.len() - from { fail Halt {} }
+    let at = m.at
+    m.at = from + bytes
+    .Some(Step { code: step, at, from, bytes, words })
+}
+
+fn Machine.push(mut m: Machine, value: i32) fails { Halt } {
+    if m.waiting >= m.stack.len() { fail Halt {} }
+    m.stack[m.waiting] = value
+    m.waiting += 1
+}
+/// The last number; 0 when none waits.
+fn Machine.pop(mut m: Machine) -> i32 {
+    if m.waiting == 0 { return 0 }
+    m.waiting -= 1
+    m.stack[m.waiting]
+}
+/// A number of a point or a value. A negative one is far beyond any list.
+fn Machine.pop_place(mut m: Machine) -> u64 { m.pop().to_u64() }
+
+fn Machine.push_bytes(mut m: Machine, code: [u8], step: Step) fails { Halt } {
+    let size: u64 = if step.words { 2 } else { 1 }
+    let count = step.bytes / size
+    if m.waiting + count > m.stack.len() { fail Halt {} }
+    for i in 0..count {
+        let at = step.from + i * size
+        m.stack[m.waiting + i] = if step.words { ((code[at].to_u16() << 8) | code[at + 1].to_u16()).to_i16().to_i32() } else { code[at].to_i32() }
+    }
+    m.waiting += count
+}
+
+fn Machine.control_value(m: Machine, at: u64) -> Option<i32> {
+    if at >= m.cvt.len() { return .None }
+    .Some(if m.cvt_is_own { m.own_cvt[at] } else { m.cvt[at] })
+}
+/// False when there is no such value.
+fn Machine.set_control_value(mut m: Machine, at: u64, value: i32) -> bool {
+    if !m.cvt_is_own {
+        m.own_cvt = m.cvt.clone()
+        m.cvt_is_own = true
+    }
+    if at >= m.own_cvt.len() { return false }
+    m.own_cvt[at] = value
+    true
+}
+fn Machine.stored(m: Machine, at: u64) -> i32 {
+    if at >= m.storage.len() { return 0 }
+    if m.storage_is_own { m.own_storage[at] } else { m.storage[at] }
+}
+fn Machine.store(mut m: Machine, at: u64, value: i32) {
+    if !m.storage_is_own {
+        m.own_storage = m.storage.clone()
+        m.storage_is_own = true
+    }
+    if at < m.own_storage.len() { m.own_storage[at] = value }
+}
+
+@overflow(wrap)
+fn Machine.jump(mut m: Machine, really: bool) fails { Halt } {
+    let by = m.pop() - 1
+    if !really { return }
+    if by < 0 {
+        if by == -1 { fail Halt {} }
+        m.jumps += 1
+        if m.jumps > m.most_jumps { fail Halt {} }
+    }
+    m.at = m.at + by.to_i64().to_u64()
+}
+
+/// Passes over the steps up to the end of a condition, or to its other half when `or_else`.
+fn Machine.skip(mut m: Machine, programs: Programs, or_else: bool) fails { Halt } {
+    let depth: u32 = 1
+    while depth > 0 {
+        let .Some(step) = m.next(programs)? else { fail Halt {} }
+        if step.code == 0x58 { depth += 1 }
+        else if step.code == 0x59 { depth -= 1 }
+        else if step.code == 0x1b && or_else && depth == 1 { return }
+    }
+}
+
+fn place_for(list: [Routine], key: i32) -> u64 fails { Halt } {
+    let at = key.to_u64()
+    if at < list.len() && (!list[at].active || list[at].key == key) { return at }
+    let free: Option<u64> = .None
+    for back in 0..list.len() {
+        let i = list.len() - 1 - back
+        if list[i].active {
+            if list[i].key == key { return i }
+        } else if free is .None { free = .Some(i) }
+    }
+    free ?? { fail Halt {} }
+}
+fn routine_of(list: [Routine], key: i32) -> Routine fails { Halt } {
+    let at = key.to_u64()
+    if at < list.len() && list[at].active && list[at].key == key { return list[at] }
+    for back in 0..list.len() {
+        let one = list[list.len() - 1 - back]
+        if one.active && one.key == key { return one }
+    }
+    fail Halt {}
+}
+
+/// Takes the steps up to the end of a definition as a routine, or as a step of the font's own.
+fn Machine.define(mut m: Machine, programs: Programs, own_step: bool) fails { Halt } {
+    let key = m.pop()
+    if m.first == .Glyph { fail Halt {} }
+    let at = if own_step { place_for(m.steps_of_its_own, key)? } else { place_for(m.routines, key)? }
+    // An empty routine stands there until the end is found.
+    let empty = Routine { active: true, key, program: .Font, start: 0 }
+    if own_step { m.steps_of_its_own[at] = empty } else { m.routines[at] = empty }
+    let start = m.at
+    while m.next(programs)? is .Some(step) {
+        if step.code == 0x2c || step.code == 0x89 { fail Halt {} }
+        if step.code == 0x2d {
+            let found = Routine { active: true, key, program: m.program, start }
+            if own_step { m.steps_of_its_own[at] = found } else { m.routines[at] = found }
+            return
+        }
+    }
+    fail Halt {}
+}
+fn Machine.call(mut m: Machine, routine: Routine, times: u32) fails { Halt } {
+    if m.calls.len() >= DEEPEST_CALL { fail Halt {} }
+    m.calls.push(Call { back_to: m.program, at: m.at, left: times, routine })
+    m.program = routine.program
+    m.at = routine.start
+}
+fn Machine.leave(mut m: Machine) fails { Halt } {
+    let call = m.calls.pop() catch { std.NotFound {} => fail Halt {} }
+    if call.left > 1 {
+        m.at = call.routine.start
+        m.calls.push(Call { left: call.left - 1, ..call })
+    } else {
+        m.program = call.back_to
+        m.at = call.at
+    }
+}

@@ -1,0 +1,48 @@
+/// What a country burns in fuel, from the packet that the recorder kept of the game's demand.
+namespace record.derive.economy
+
+/// Where the packet stands. `record.tables.domains.economy.assemble_demand_parts` puts the parts of a long one together.
+pub const FUEL_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .CountryFuel, columns: "demand" }
+    record.derive.Reads { table: .FuelDemandParts, columns: "*" }
+]
+
+priv fn refuse(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+pub fn wing_rate(pack: record.tables.domains.economy.FuelDemandRead, wing: record.tables.domains.economy.FuelDemandWing) -> i64 fails { record.Invalid } {
+    let .Some(inputs) = wing.inputs else { fail refuse("fuel current wing operands unavailable") }
+    let sums: Option<[i64; 24]> = .None
+    if wing.context is .Some(index) {
+        if index.to_u64() >= pack.contexts.len() || inputs.area != .Some(pack.contexts[index.to_u64()].area) { fail refuse("fuel current wing context identity unavailable") }
+        sums = .Some(pack.contexts[index.to_u64()].sums)
+    }
+    record.derive.told(try game.fuel.wing_rate_with_context(inputs, sums))?
+}
+
+/// The hourly rates of the army, the navy and the air force. Each may be refused alone.
+pub struct FuelRates { pub army: Result<i64, record.Invalid>, pub navy: Result<i64, record.Invalid>, pub air: Result<i64, record.Invalid> }
+pub fn fuel_rates(pack: record.tables.domains.economy.FuelDemandRead) -> FuelRates {
+    if !pack.reason.is_empty() {
+        let why = "fuel current demand read identity unavailable"
+        return FuelRates { army: .Err(refuse(why)), navy: .Err(refuse(why)), air: .Err(refuse(why)) }
+    }
+    FuelRates { army: try unit_rate(pack.divisions, pack.army_reason), navy: try unit_rate(pack.task_forces, pack.navy_reason), air: try air_rate(pack) }
+}
+priv fn unit_rate(units: [record.tables.domains.economy.FuelDemandUnit], reason: [u8]) -> i64 fails { record.Invalid } {
+    if !reason.is_empty() { fail refuse("fuel current cached-unit census incomplete") }
+    let sum: i64 = 0
+    for unit in units {
+        let .Some(rate) = unit.rate_raw else { fail refuse("fuel current cached-unit rate unavailable") }
+        sum = sum.wrapping_add(rate)
+    }
+    sum
+}
+priv fn air_rate(pack: record.tables.domains.economy.FuelDemandRead) -> i64 fails { record.Invalid } {
+    if !pack.air_reason.is_empty() { fail refuse("fuel current air-site census incomplete") }
+    let sum: i64 = 0
+    for site in pack.sites {
+        if !site.reason.is_empty() { fail refuse("fuel current air-site closure incomplete") }
+        for wing in site.wings { sum = sum.wrapping_add(wing_rate(pack, wing)?) }
+    }
+    sum
+}

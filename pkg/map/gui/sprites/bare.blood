@@ -1,0 +1,20 @@
+namespace map.gui.sprites
+
+/// The interface's pictures without a file and without a card, for tests of whoever holds them: one sprite that is declared and was never read, `GFX_a`.
+pub fn Sprites.bare() -> Sprites fails { content.Failure } {
+    let paths = FlagPaths { all: [] }
+    let small_flags = Flags.find(paths, .Small, [10, 7], 1024)?
+    let medium_flags = Flags.find(paths, .Medium, [41, 26], 1024)?
+    let large_flags = Flags.find(paths, .Normal, [82, 52], 1024)?
+    let art = Art.empty()
+    art.names = [b"GFX_a"]
+    art.declared = 1
+    art.grow()
+    let fonts = MapFonts { map: .None, counter: .None, arrow: .None, map_name: "", warnings: [] }
+    Sprites { art, fonts, small_flags, medium_flags, large_flags, overlay: .None, readings: reading_counts(), sees: .Recorded }
+}
+/// A reading that has found nothing, for the same tests. Nobody has counted it.
+fn SpriteArrival.bare() -> SpriteArrival {
+    let read = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    SpriteArrival { read, small: FlagDelivery { places: [] }, medium: FlagDelivery { places: [] }, large: FlagDelivery { places: [] } }
+}

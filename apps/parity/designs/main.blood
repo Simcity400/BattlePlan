@@ -1,0 +1,157 @@
+/// The windows of the game that stand by themselves, written down for the comparison with the Rust app: designers of equipment and divisions, organisations, events and the refusal.
+///
+/// `parity_designs RECORDING GAME USER CACHE OUT CASES DXC [FULL] [FRESH] [TIMED] [ALONE] [GOING]`
+///
+/// CASES is a list that reference/main.rs has chosen and clicked through; its head says what a line holds. OUT gets the same lines as the Rust side writes. Without FRESH one window of each kind
+/// serves all its cases one after the other, as an open window serves clicks and hours; with it each case gets a new one. FULL writes each sprite whole and not as a number. TIMED only writes the windows and tells how long the last writing of each took: for a list that holds its cases
+/// several times, so that from the second time on every picture is there. ALONE reads each hour for itself; else an open window goes on from the hour before, as in the app, and both have to say
+/// the same. GOING only reads the hours of CASES and compares each, gone on from the one before, with itself read alone (going_on.blood).
+namespace parity_designs
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let args = std.os.args()
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: RECORDING GAME USER CACHE OUT CASES DXC [FULL] [FRESH] [TIMED]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+        if (try run(args)) is .Err(broken) {
+            std.sys.Stdio.eprintln("refused: ${broken.why}")
+            return 1
+        }
+        0
+    } }
+}
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, campaign.content.Reading, record.file.Reading, std.tasks.Tasks, wgpu.Gpu, sys.maths.C, sys.maths.C64, std.sys.Stdio, std.sys.Env, std.sys.Fs }
+/// The parts of the content that these windows ask.
+const PARTS: [facts.kit.ContentPart; 10] = [.Texts, .Defines, .Keys, .Scripts, .Sprites, .Pictures, .Doctrines, .Ideas, .SubUnits, .UnitNeeds]
+
+/// What every window works with.
+@derive(Copy)
+struct Bench {
+    on: view record.file.Recording
+    kept: view record.hour.Kept
+    line: view record.hour.Line
+    files: view campaign.content.Files
+    shaders: view shade.Store
+    stop: view content.layers.Stop
+    map_size: [u32; 2]
+    decode: content.image.Decode
+    is_full: bool
+    is_fresh: bool
+    is_timed: bool
+    is_alone: bool
+    is_going: bool
+    /// Bits of `SimulationFeatures.dlc_mask` that count as not there (DP_NO_DLC).
+    without_dlc: u32
+}
+
+priv fn run(args: Vec<str>) needs { All } fails { Broken } {
+    let never = record.write.Stop.new()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[0].clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Broken { why: why.text() } }
+    let done = try with_campaign(own, args)
+    own.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn with_campaign(open: campaign.open.Campaign, args: Vec<str>) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = open.records() else { fail Broken { why: "${args[0]} does not say what it was recorded with" } }
+    let .Some(campaign.open.LineIndex { index: line }) = open.main_line() else { fail Broken { why: "${args[0]} holds no history" } }
+    let stop = content.layers.Stop.new()
+    let memory = content.layers.Memory.new()
+    let files = campaign.content.Files.open(open.recording, records, content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }, stop, mut memory, mut unpacker)
+    defer files.close()
+    for told in files.told() { std.sys.Stdio.eprintln("files: $told") }
+    let decode = match campaign.art.decode_of(files) { .Ok(held) => held, .Err(why) => fail Broken { why } }
+    let layers = files.layers() catch { refused => fail Broken { why: refused.why } }
+    let map_size = campaign.art.map_size_in(layers) catch { failure => fail Broken { why: failure.why } }
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/shaders"))
+    let bench = Bench {
+        on: open.recording, kept: open.held_columns(), line: open.lines[line], files, shaders, stop, map_size, decode
+        is_full: args.contains("FULL"), is_fresh: args.contains("FRESH"), is_timed: args.contains("TIMED"), is_alone: args.contains("ALONE"), is_going: args.contains("GOING"), without_dlc: (whole(std.sys.Env.var("DP_NO_DLC") ?? "0") ?? 0).to_u32()
+    }
+    let done = try with_content(bench, args)
+    shaders.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn with_content(bench: Bench, args: Vec<str>) needs { All } fails { Broken } {
+    let own = campaign.content.Content.nothing(bench.files)
+    defer own.close()
+    own.read(bench.files, PARTS, bench.stop) catch { failure => fail Broken { why: failure.why } }
+    let book = campaign.content.NameBook.new()
+    let countries = campaign.content.Countries.read(mut own, bench.files, mut book, bench.on, bench.kept, bench.line, bench.stop) catch { failure => fail Broken { why: failure.why } }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = try with_card(bench, args, mut own, countries, telling, mut card)
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn with_card(bench: Bench, args: Vec<str>, mut own: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let layers = bench.files.layers() catch { refused => fail Broken { why: refused.why } }
+    let read: Result<GameFiles, content.Refused> = own.lend({ lent => try read_files(lent, layers) })
+    let files: GameFiles = match move read { .Ok(found) => found, .Err(refused) => fail Broken { why: refused.why } }
+    let uploads = map.base.Uploads.new(card)
+    let opened: Result<map.windows.host.Host, str> = own.lend({ lent => open_host(bench, lent, layers, card, mut uploads) })
+    let host: map.windows.host.Host = match move opened {
+        .Ok(found) => found
+        .Err(why) => {
+            uploads.discard()
+            fail Broken { why }
+        }
+    }
+    let sent = try uploads.send(mut card)
+    let done: Result<(), Broken> = if sent is .Err(fault) { .Err(Broken { why: fault.why.clone() }) } else { try every_case(bench, args, mut own, countries, telling, files, mut host, mut card) }
+    host.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// One line of the list.
+struct Case { line: str, name: str, kind: str, hour: i32, subject: str, seen: map.windows.host.WindowView }
+priv fn whole(text: str) -> Option<i64> { content.parser.scan_i64(std.bytes.of_str(text)).stored() }
+priv fn Case.of(line: str) -> Case fails { Broken } {
+    let words = line.split(" ")
+    if words.len() != 12 { fail Broken { why: "a case has ${words.len()} words and not 12: $line" } }
+    let scroll: Vec<(str, f32)> = []
+    if words[11] != "~" { for one in words[11].split("|") {
+        let pair = one.split("=")
+        scroll.push((unword(pair[0]), content.parser.scan_f32(std.bytes.of_str(pair[1])) ?? 0.0f32))
+    } }
+    Case {
+        line: line.clone(), name: words[0].clone(), kind: words[1].clone(), hour: (whole(words[2]) ?? 0).to_i32(), subject: unword(words[3])
+        seen: map.windows.host.WindowView {
+            scale: content.parser.scan_f32(std.bytes.of_str(words[4])) ?? 1.0f32, sub_view: unword_or_none(words[5]), scroll, unlocked_only: words[6] == "1", is_draft: words[7] == "1", design_name: unword_or_none(words[8])
+            name_caret: if whole(words[9]) is .Some(at) { .Some(at.to_u64()) } else { .None }, saved_edit: unword_or_none(words[10])
+        }
+    }
+}
+priv fn every_of(cases: Vec<u8>) -> Vec<Case> fails { Broken } {
+    let all: Vec<Case> = []
+    for line in std.text.from_utf8_lossy(cases).split("\n") { if !std.text.trim(line).is_empty() { all.push(Case.of(std.text.trim(line))?) } }
+    all
+}
+priv fn every_case(bench: Bench, args: Vec<str>, mut own: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, files: GameFiles, mut host: map.windows.host.Host, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let cases = std.sys.Fs.read(args[5]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    if bench.is_going {
+        go_on(bench, [case.hour for case in every_of(cases)?])?
+        return
+    }
+    let out = std.bytes.Bytes.new()
+    let (pens, windows) = (Pens.new(), Windows.new())
+    let sources = files.sources.clone()
+    for line in std.text.from_utf8_lossy(cases).split("\n") {
+        if std.text.trim(line).is_empty() { continue }
+        let case = Case.of(std.text.trim(line))?
+        if bench.is_fresh { windows = Windows.new() }
+        let lines: Vec<str> = ["case ${case.line}"]
+        let began = std.perf.now_ns()
+        show_case(bench, case, mut own, countries, telling, files, mut sources, mut host, mut card, mut pens, mut windows, mut lines)?
+        std.sys.Stdio.eprintln("${case.name} ${case.kind}: ${lines.len()} lines, ${(std.perf.now_ns() - began) / 1000} us, the last writing ${pens.took / 1000} us, of these ${pens.lending / 1000} for the content alone")
+        out.push_str(std.text.join(lines, "\n"))
+        out.push_str("\n")
+    }
+    std.sys.Fs.write(args[4], out.view_of().to_vec()) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot write $path" } }
+}

@@ -1,0 +1,27 @@
+namespace collector.designs
+
+/// Opens the watches of this unit, plays some hours of a made-up game, and closes them again.
+priv fn played(which: u64) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let all: Vec<collector.timing.Watch> = []
+    for (watch, _) in watches() { all.push(watch) }
+    let _ = collector.observe.changes.begin(all)
+    match which {
+        0 => subunits.scenario()
+        1 => templates.scenario()
+        2 => groups.scenario()
+        _ => ships.scenario()
+    }
+    collector.observe.changes.end(all)
+}
+test "of the battalions only what was touched is read and told again, and all of it after a frame that was lost" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } { played(0) }
+}
+test "of the templates only what was touched is read and told again, and all of it after a frame that was lost" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } { played(1) }
+}
+test "of the armies only what was touched is read and told again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } { played(2) }
+}
+test "of the ships only what was touched is read and told again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } { played(3) }
+}

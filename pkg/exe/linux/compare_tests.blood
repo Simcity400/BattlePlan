@@ -1,0 +1,229 @@
+namespace exe.linux
+
+/// A program of functions that are made of these bytes, each 0x40 behind the one before. The first instruction of each reaches `data`.
+priv fn made_of(from: u32, data: u32, functions: [Vec<u8>]) -> exe.elf.File fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    let at = from
+    for bytes in functions {
+        let code = exe.synthetic_program.Code.new(at)
+        code.rip([0x48, 0x8d, 0x05], data)
+        code.raw(bytes)
+        code.call(data)
+        code.ret()
+        image.function(code)
+        at += 0x40
+    }
+    image.read()?
+}
+/// A synthetic ELF with one tracked class `name` whose vtable holds `methods`.
+priv fn class_file(name: str, from: u32, data: u32, methods: [Vec<u8>]) -> (exe.elf.File, Set<u32>) fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.class(0x4020, 0x2010, name)
+    let slots: Vec<u32> = []
+    let at = from
+    for bytes in methods {
+        let code = exe.synthetic_program.Code.new(at)
+        code.rip([0x48, 0x8d, 0x05], data)
+        code.raw(bytes)
+        code.ret()
+        image.function(code)
+        slots.push(at)
+        at += 0x40
+    }
+    image.table(0x4110, 0x4020, 0, slots)
+    let file = image.read()?
+    let tracked: Set<u32> = Set.new()
+    let _ = tracked.insert(0x4020)
+    (file, tracked)
+}
+/// A building's constructor writes its healthy level and its level.
+priv const BOTH: [u8; 6] = [0x89, 0x4f, 0x10, 0x89, 0x57, 0x14]
+/// Read a member, skip a nop, then read the stack.
+priv const ONE: [u8; 10] = [0x8b, 0x47, 0x78, 0x0f, 0x1f, 0x00, 0x8b, 0x44, 0x24, 0x08]
+/// An indirect call, a constant, a member read and a step to the next element.
+priv const LOOP: [u8; 15] = [0xff, 0x50, 0x60, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18]
+
+priv fn compare_nonowned(known_fns: [Vec<u8>], update_fns: [Vec<u8>]) -> (u64, u64, u64) fails { exe.Invalid } {
+    let known = made_of(0x1000, 0x5010, known_fns)?
+    let update = made_of(0x1100, 0x5030, update_fns)?
+    let empty: Set<u32> = Set.new()
+    let (cls, shp) = record_all(known, empty)
+    let .Compared { moved_agree, isolated_moved, constants_changed, .. } = objects_in(update, empty, classes_in(cls), shapes_in(shp)) else { return (99, 99, 99) }
+    (moved_agree, isolated_moved, constants_changed)
+}
+
+test "an update that only moves code and data has moved no member" {
+    assert compare_nonowned([BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()], [ONE.to_vec(), LOOP.to_vec(), BOTH.to_vec()])? == (0, 0, 0)
+}
+test "one mended non-virtual function is isolated; two agreeing shifts move the layout; disagreeing shifts stay isolated" {
+    // One mended function (0x78 -> 0x80): isolated, does not agree with another.
+    assert compare_nonowned([BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()], [BOTH.to_vec(), [0x8b, 0x87, 0x80, 0, 0, 0, 0x8b, 0x44, 0x24, 0x08], LOOP.to_vec()])? == (0, 1, 0)
+    // Both functions move by eight bytes.
+    assert compare_nonowned(
+        [BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()]
+        [BOTH.to_vec(), [0x8b, 0x87, 0x80, 0, 0, 0, 0x8b, 0x44, 0x24, 0x08], [0xff, 0x50, 0x60, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x20]]
+    )? == (2, 0, 0)
+    // The two functions move by different amounts, so both are isolated.
+    assert compare_nonowned(
+        [BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()]
+        [BOTH.to_vec(), [0x8b, 0x87, 0x80, 0, 0, 0, 0x8b, 0x44, 0x24, 0x08], [0xff, 0x50, 0x60, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x1c]]
+    )? == (0, 2, 0)
+}
+test "an edited function moves no member; constant-only changes are counted without withholding layouts" {
+    // It returns one more thing.
+    assert compare_nonowned([BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()], [BOTH.to_vec(), [0x8b, 0x47, 0x78, 0x8b, 0x57, 0x7c, 0x8b, 0x44, 0x24, 0x08], LOOP.to_vec()])? == (0, 0, 0)
+    // A renumbered constant (`mov esi, 5` -> `mov esi, 6`) is counted in constants_changed, not as a moved member.
+    assert compare_nonowned([BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()], [BOTH.to_vec(), ONE.to_vec(), [0xff, 0x50, 0x60, 0xbe, 6, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18]])? == (0, 0, 1)
+    // A pure constant-only function with no members (`cmp edi, 5; sete al` -> `cmp edi, 6; sete al`) is also counted.
+    assert compare_nonowned([[0x83, 0xff, 0x05, 0x0f, 0x94, 0xc0]], [[0x83, 0xff, 0x06, 0x0f, 0x94, 0xc0]])? == (0, 0, 1)
+    // A vtable slot change is neither a moved member nor a constant change.
+    assert compare_nonowned([BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()], [BOTH.to_vec(), ONE.to_vec(), [0xff, 0x50, 0x68, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18]])? == (0, 0, 0)
+}
+test "locals at a negative offset from RBP belong to the form and not to members" {
+    let locals: Vec<u8> = [0x89, 0x45, 0xd0, 0x89, 0x75, 0xd4, 0x8b, 0x47, 0x10]
+    let swapped: Vec<u8> = [0x89, 0x45, 0xd4, 0x89, 0x75, 0xd0, 0x8b, 0x47, 0x10]
+    assert compare_nonowned([locals, ONE.to_vec()], [swapped, ONE.to_vec()])? == (0, 0, 0)
+    let locals_only = made_of(0x1000, 0x5010, [[0x89, 0x45, 0xd0, 0x89, 0x75, 0xd4]])?
+    let (only_start, only_end) = locals_only.program.functions()[0]
+    assert shape_of(locals_only.program, only_start, only_end).is_none()
+    // Positive RBP offset is still counted as a member.
+    assert compare_nonowned([[0x8b, 0x45, 0x10]], [[0x8b, 0x45, 0x18]])? == (0, 1, 0)
+}
+test "a tracked class decides by agreement of its own methods, catches swapped getters, counts constant changes, and tolerates inserted slots" {
+    // Three distinct methods read the same member.
+    let m1: Vec<u8> = [0x8b, 0x47, 0x14]
+    let m2: Vec<u8> = [0x8b, 0x4f, 0x14, 0x01, 0xc8]
+    let m3: Vec<u8> = [0x8b, 0x57, 0x14, 0x83, 0xfa, 0x05]
+    let m1_moved: Vec<u8> = [0x8b, 0x47, 0x18]
+    let m2_moved: Vec<u8> = [0x8b, 0x4f, 0x18, 0x01, 0xc8]
+    let m3_moved: Vec<u8> = [0x8b, 0x57, 0x18, 0x83, 0xfa, 0x05]
+    let m3_const: Vec<u8> = [0x8b, 0x57, 0x14, 0x83, 0xfa, 0x06]
+    let (known, tracked) = class_file("6CState", 0x1000, 0x5010, [m1.clone(), m2.clone(), m3.clone()])?
+    let (cls, shp) = record_all(known, tracked)
+
+    // 1 of 3 methods mended while 2 still read 0x14: class stays verified, 1 isolated warning.
+    let (one_mended, t1) = class_file("6CState", 0x1100, 0x5030, [m1.clone(), m2_moved.clone(), m3.clone()])?
+    let .Compared { moved_agree: ma1, isolated_moved: iso1, classes: c1, .. } = objects_in(one_mended, t1, classes_in(cls), shapes_in(shp)) else {
+        assert false
+        return
+    }
+    assert ma1 == 0 && iso1 == 1 && c1.is_empty()
+
+    // A constant renumbered in m3 (`cmp edx, 5` -> `6`): class stays verified, constants_changed == 1.
+    let (const_bump, tc) = class_file("6CState", 0x1100, 0x5030, [m1.clone(), m2.clone(), m3_const])?
+    let .Compared { constants_changed: cc, isolated_moved: isoc, classes: cc_map, .. } = objects_in(const_bump, tc, classes_in(cls), shapes_in(shp)) else {
+        assert false
+        return
+    }
+    assert cc == 1 && isoc == 0 && cc_map.is_empty()
+
+    // All 3 methods move 0x14 -> 0x18: class is Moved(3) by name, not global.
+    let (all_moved, t2) = class_file("6CState", 0x1100, 0x5030, [m1_moved.clone(), m2_moved.clone(), m3_moved])?
+    let .Compared { moved_agree: ma2, classes: c2, .. } = objects_in(all_moved, t2, classes_in(cls), shapes_in(shp)) else {
+        assert false
+        return
+    }
+    assert ma2 == 0 && c2.lookup(0x4020) == .Some(.Moved(3))
+
+    // Two methods agree on the move even though the third still reads the old location.
+    let (two_moved, t2b) = class_file("6CState", 0x1100, 0x5030, [m1_moved, m2_moved, m3.clone()])?
+    let .Compared { classes: c2b, .. } = objects_in(two_moved, t2b, classes_in(cls), shapes_in(shp)) else {
+        assert false
+        return
+    }
+    assert c2b.lookup(0x4020) == .Some(.Moved(2))
+
+    // A new virtual method inserted at slot 0 shifts all slots by 1: LCS aligns them as unchanged.
+    let inserted: Vec<u8> = [0x48, 0x8b, 0x47, 0x40]
+    let (shifted, t3) = class_file("6CState", 0x1100, 0x5030, [inserted, m1, m2, m3])?
+    let .Compared { classes: c3, isolated_moved: iso3, .. } = objects_in(shifted, t3, classes_in(cls), shapes_in(shp)) else {
+        assert false
+        return
+    }
+    assert c3.is_empty() && iso3 == 0
+
+    // Adjacent getters can exchange positions even when both have the same form.
+    let get_str: Vec<u8> = [0x48, 0x8b, 0x87, 0x20, 0x04, 0, 0]
+    let get_org: Vec<u8> = [0x48, 0x8b, 0x87, 0x28, 0x04, 0, 0]
+    let (army_known, ta0) = class_file("5CArmy", 0x1000, 0x5010, [get_str.clone(), get_org.clone()])?
+    let (acls, ashp) = record_all(army_known, ta0)
+    let (army_swapped, ta1) = class_file("5CArmy", 0x1100, 0x5030, [get_org, get_str])?
+    let .Compared { moved_agree: ma4, classes: c4, .. } = objects_in(army_swapped, ta1, classes_in(acls), shapes_in(ashp)) else {
+        assert false
+        return
+    }
+    assert ma4 == 0 && c4.lookup(0x4020) == .Some(.Moved(2))
+
+    // One moved member loses its own proof. The rest of the class has not been shown to move.
+    let only_user: Vec<u8> = [0x8b, 0x47, 0x30]
+    let only_moved: Vec<u8> = [0x8b, 0x47, 0x34]
+    let other_method: Vec<u8> = [0x8b, 0x4f, 0x50, 0x01, 0xc8]
+    let (u_known, tu0) = class_file("5CTest", 0x1000, 0x5010, [only_user, other_method.clone()])?
+    let (ucls, ushp) = record_all(u_known, tu0)
+    let (u_moved, tu1) = class_file("5CTest", 0x1100, 0x5030, [only_moved, other_method])?
+    let .Compared { classes: c5, .. } = objects_in(u_moved, tu1, classes_in(ucls), shapes_in(ushp)) else {
+        assert false
+        return
+    }
+    assert c5.is_empty()
+}
+test "a number and a zigzagged signed offset roundtrip cleanly, including full 64-bit forms" {
+    let letters: Vec<u8> = []
+    let numbers: Vec<u64> = [0, 1, 11, 12, 13, 31, 32, 43, 44, 45, 1023, 1024, 0xffffffffff, 1u64 << 63, 0xfedcba9876543210, std.u64.MAX]
+    for number in numbers { put_number(mut letters, number) }
+    assert !letters.any({ letter => letter < 0x30 || letter > 0x70 || letter == 0x5c })
+    let at: u64 = 0
+    for number in numbers { assert take_number(letters, mut at) == number }
+    assert at == letters.len()
+    for off in [0u32, 1, 0x14, 0x420, 0x7fff_ffff, 0x8000_0000, 0xffff_ffd0, 0xffff_ffff] {
+        assert zigzag_decode(zigzag_encode(off)) == off
+    }
+    // Verify `form` uses the full 64-bit hash (wider than 24 bits).
+    let file = made_of(0x1000, 0x5010, [BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()])?
+    let has_wide = false
+    for (start, end) in file.program.functions() {
+        if shape_of(file.program, start, end) is .Some(key) && key.form > 0xffff_ffff { has_wide = true }
+    }
+    assert has_wide
+}
+test "the shapes of a whole known game are recorded" {
+    // If this fails, `parity_lx3 shapes` has to write shapes.blood again.
+    let count: u64 = 0
+    for of_one in known_shapes().values_view() { count += of_one }
+    assert count > 100000 && known_classes().len() > 200
+}
+
+test "only accesses through the receiver count, with their actual widths" {
+    // Save this in rbx, load a foreign pointer, increment it by a stride,
+    // read its field, then read one byte from the receiver after a call.
+    let code: Vec<u8> = [0x48, 0x89, 0xfb, 0x48, 0x8b, 0x47, 8, 0x48, 0x83, 0xc0, 0x18, 0x8b, 0x48, 0x18,
+        0xe8, 0, 0, 0, 0, 0x8b, 0x47, 0x18, 0x0f, 0xb6, 0x43, 0x18]
+    let file = made_of(0x1000, 0x5010, [code])?
+    let (start, end) = file.program.functions()[0]
+    assert own_accesses(file.program, start, end) == [Access { offset: 8, width: 8 }, Access { offset: 24, width: 1 }]
+}
+
+test "a contrary or vanished method, including a changed width, defeats two survivors" {
+    let a: Vec<u8> = [0x8b, 0x47, 0x18]
+    let b: Vec<u8> = [0x8b, 0x57, 0x18]
+    let c: Vec<u8> = [0x8b, 0x4f, 0x18]
+    let (known, tracked) = class_file("5CNuke", 0x1000, 0x5010, [a.clone(), b.clone(), c.clone()])?
+    let (cls, shp) = record_all(known, tracked)
+    let key = (class_hash("5CNuke"), Access { offset: 24, width: 4 })
+    let edits: Vec<Vec<u8>> = [c, [0x8b, 0x4f, 0x40], [0x48, 0x8b, 0x4f, 0x18], [0x90]]
+    for i in 0..edits.len() {
+        let (update, chosen) = class_file("5CNuke", 0x1100, 0x5030, [a.clone(), b.clone(), edits[i].clone()])?
+        let facts = no_evidence()
+        let _ = compare_objects(update, chosen, classes_in(cls), shapes_in(shp), mut facts)
+        assert facts.users.lookup(key) == .Some(3)
+        assert facts.disputed.contains(key) == (i != 0)
+    }
+}
+
+test "two fields with the same users are ambiguous even when every byte still matches" {
+    let (file, tracked) = class_file("6CState", 0x1000, 0x5010, [BOTH.to_vec(), [0x8b, 0x47, 16, 0x8b, 0x4f, 20]])?
+    let (cls, shp) = record_all(file, tracked)
+    let facts = no_evidence()
+    let _ = compare_objects(file, tracked, classes_in(cls), shapes_in(shp), mut facts)
+    for offset in [16u32, 20] { assert facts.disputed.contains((class_hash("6CState"), Access { offset, width: 4 })) }
+}

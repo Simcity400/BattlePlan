@@ -1,0 +1,135 @@
+/// The buttons and the chart of the window of an air region (Rust: `air_menu.rs`, `air_menu/history.rs`). What the player has chosen lies in M19's `AirMenu`; the rules of the buttons stand here.
+namespace map.windows.regions
+
+/// How many lines the chart can have.
+const CHANNELS_SHOWN: u64 = 24
+
+/// A number that counts from 1 in the name of an element, from 0.
+priv fn counted(text: str) -> Option<u64> {
+    let number = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    if number == 0 { .None } else { .Some(number - 1) }
+}
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None } }
+
+/// Which button of the window an element is, by its path. None: it is none of them. A few comparisons, no memory; ask when the window was laid anew.
+///
+/// ```blood
+/// air_action("details_wnd/channel_3/btn_channel_3") == .Some(.Channel(2))
+/// air_action("air_combat_wnd/enemy_missions") == .Some(.Enemy(true))
+/// ```
+pub fn air_action(path: str) -> Option<map.windows.land_combat.host.AirAction> {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    match name {
+        "details_open" => return .Some(.Details)
+        "our_missions_btn" => return .Some(.Enemy(false))
+        "enemy_missions" => return .Some(.Enemy(true))
+        "btn_days" => return .Some(.Range(0))
+        "btn_months" => return .Some(.Range(1))
+        "btn_years" => return .Some(.Range(2))
+        "channel_checkbox" => {
+            // The box itself has no number: the first part of the path that has one names the line.
+            for part in parts {
+                let .Some(number) = after(part, "channel_") else { continue }
+                let given = std.num.parse_u64(number) catch { std.Malformed { .. } | std.Overflow {} => continue }
+                return if given == 0 { .None } else { .Some(.Channel(given - 1)) }
+            }
+            return .None
+        }
+        _ => ()
+    }
+    if after(name, "btn_channel_") is .Some(number) { return if counted(number) is .Some(at) { .Some(.Channel(at)) } else { .None } }
+    if after(name, "mission_btn_") is .Some(number) { return if counted(number) is .Some(at) { .Some(.Mission(at)) } else { .None } }
+    .None
+}
+
+/// What a click on a button changes. A mission button with Control held switches all three groups on or off, with Shift it leaves only its own; both keys stand in the menu. Without `mission_groups` those
+/// buttons do nothing. A few comparisons, no memory.
+///
+/// ```blood
+/// menu.shift = true
+/// click_air(mut menu, .Mission(1))        // menu.missions is the second of menu.mission_groups now
+/// ```
+pub fn click_air(mut menu: map.windows.land_combat.host.AirMenu, action: map.windows.land_combat.host.AirAction) {
+    match action {
+        .Details => { menu.details = !menu.details }
+        .Enemy(enemy) => {
+            menu.enemy = enemy
+            menu.initial_side = false
+        }
+        .Mission(at) => {
+            let groups: [u32; 3] = match menu.mission_groups { .Ok(own) => own, .Err(_) => return }
+            if at >= 3 { return }
+            let (own, all) = (groups[at], groups[0] | groups[1] | groups[2])
+            menu.missions = if menu.control { if menu.missions & all == 0 { all } else { 0 } } else if menu.shift { own } else if menu.missions & own != 0 { menu.missions & ~own } else { menu.missions | own }
+        }
+        .Range(range) => { menu.range = range }
+        .Channel(channel) => if channel < CHANNELS_SHOWN { menu.channels = menu.channels ^ (1u32 << channel.to_u32()) }
+    }
+}
+
+priv const CHART: str = "details_wnd/linechart"
+
+/// Paints the lines of the chart over its element `details_wnd/linechart`, as a section of the batch of its own. `bind_air` has filled the chart: one graph for each chosen channel, and each point of it is
+/// the colour of the channel (red, green, blue) and then the height of its value, as M12's `line_chart` takes them. No point has an x: they stand in the order of time.
+///
+/// Call it after `BoundWindow.paint`, with a key of its own, the next free layer and the same `zoom`. `version` is that of the values: with the same one the lines of the last picture are taken over, and
+/// it costs what `Batch.keep` costs, under a microsecond. Otherwise one line for each chosen channel is laid, at most 24, without memory of its own.
+///
+/// ```blood
+/// for chart in bindings.air_chart { draw_chart(chart, root, WindowKey { view_, id: CHART }, version, layer, zoom, art, mut batch)? }
+/// ```
+pub fn draw_chart(
+    chart: map.windows.land_combat.host.Chart, own: map.windows.land_combat.host.BoundWindow, key: map.gui.sprites.WindowKey, version: u64, layer: u64, zoom: Option<map.gui.sprites.Zoom>
+    art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch
+) needs { sys.maths.C } fails { content.Refused } {
+    let window = own.window()
+    let .Some(spot) = window.named_path(CHART) else { fail map.cards.refused("air history chart control is absent from the content") }
+    let .Some(layout) = own.instance().layout() else { fail map.cards.refused("air history chart has no native layout region") }
+    // A layout names elements of one path by the first of them.
+    let known = window.element(spot).known
+    let place: Option<([f32; 4], Option<[i32; 4]>)> = .None
+    for area in layout.regions { if place is .None && area.path == known { place = .Some((area.rect, area.clip)) } }
+    let .Some((rect, clip)) = place else { fail map.cards.refused("air history chart has no native layout region") }
+    if !is_seen(rect, clip) { return }
+    let .Some(icon) = window.element(spot).icon() else { fail map.cards.refused("air history chart: air history chart is not an icon") }
+    let name = std.text.from_utf8_lossy(icon.sprite)
+    let line: Option<(map.gui.files.EffectId, f32)> = if art.find(icon.sprite) is .Some(sprite) { art.line_chart(sprite) } else { .None }
+    let .Some((effect, half_width)) = line else { fail map.cards.refused("air history chart: line chart $name is not loaded") }
+    let origin = own.position()
+    let at: [f32; 4] = [rect[0] + origin[0].to_f32(), rect[1] + origin[1].to_f32(), rect[2], rect[3]]
+    let scissor: Option<[i32; 4]> = if clip is .Some(own_clip) { .Some([own_clip[0].wrapping_add(origin[0]), own_clip[1].wrapping_add(origin[1]), own_clip[2].wrapping_add(origin[0]), own_clip[3].wrapping_add(origin[1])]) } else { .None }
+    // Where the chart lies in the window and how large it is drawn counts like another value; where the window stands is `origin`.
+    let laid_as = version
+    for part in [rect[0], rect[1], rect[2], rect[3]] { laid_as = mixed(laid_as, part) }
+    if zoom is .Some(own_zoom) { for part in [own_zoom.pivot[0], own_zoom.pivot[1], own_zoom.scale, own_zoom.shift[0], own_zoom.shift[1]] { laid_as = mixed(laid_as, part) } }
+    batch.at_layer(layer)
+    batch.at_anchor(.None)
+    let kept = try batch.keep(key, laid_as, origin, { mut own_batch =>
+        let lacking: Option<map.gui.sprites.Lacking> = .None
+        for points in chart.graphs {
+            if lacking is .Some(_) { continue }
+            let first = own_batch.now.quads.len()
+            let laid = try map.gui.sprites.line_chart(effect, .LineChart, at, half_width, points, mut own_batch)
+            if laid is .Err(refusal) { lacking = .Some(map.gui.sprites.Lacking { path: spot, kind: .MissingResource, detail: refusal.why.clone() }) }
+            for index in first..own_batch.now.quads.len() {
+                own_batch.now.quads[index].zoom = zoom
+                if own_batch.now.quads[index].exact is .Some(exact) { own_batch.now.quads[index].exact = .Some(map.gui.sprites.Exact { scissor, ..exact }) }
+            }
+        }
+        lacking
+    })
+    if kept is .Err(lacking) { fail map.cards.refused("air history chart: ${lacking.detail}") }
+}
+priv fn mixed(sum: u64, part: f32) -> u64 { (sum ^ part.to_bits().to_u64()).wrapping_mul(0x100_0000_01b3) }
+/// Whether anything of an element lies within what cuts it.
+priv fn is_seen(rect: [f32; 4], clip: Option<[i32; 4]>) -> bool {
+    let (left, top, right, bottom) = (rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3])
+    if clip is .Some(own) {
+        left = std.num.max(left, own[0].to_f32())
+        top = std.num.max(top, own[1].to_f32())
+        right = std.num.min(right, own[2].to_f32())
+        bottom = std.num.min(bottom, own[3].to_f32())
+    }
+    right > left && bottom > top
+}

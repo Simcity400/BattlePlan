@@ -1,0 +1,17 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Production` and calls these three; whoever adds a part adds it here.
+namespace collector.production
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut production: collector.capture.sampling.Production, visit: (mut collector.raw.Picture) -> ()) { production.orders.each_picture(visit) }
+
+/// The hour was handed over.
+pub fn settle_group(mut production: collector.capture.sampling.Production) { production.designs.settled() }
+
+/// Nothing that was kept stands. `Orders` rests on its pictures alone, which their driver forgets.
+pub fn forget_group(mut production: collector.capture.sampling.Production) {
+    production.designs.forget()
+    production.equipment.forget()
+    production.industry.forget()
+    production.modifiers.forget()
+    production.organisations.forget()
+}

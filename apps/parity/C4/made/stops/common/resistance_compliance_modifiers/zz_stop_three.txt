@@ -1,0 +1,3 @@
+zz_fine = { }
+zz_bytes = { icon = "a:3" icon = "é:3" }
+"é" = { }

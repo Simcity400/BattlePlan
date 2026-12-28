@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirBaseAccessRelation {}
+
+pub const AirBaseAccessRelation.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x1a13b10 }
+pub const AirBaseAccessRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a8d0 }

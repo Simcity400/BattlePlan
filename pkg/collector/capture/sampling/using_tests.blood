@@ -1,0 +1,96 @@
+/// How the other units use this one: `extended` (K18) tells what is read here, the core (K20) opens and closes it, a comparison plays a recorded run with it. The examples are compiled with all calls that they make, and not run.
+namespace collector.capture.sampling
+
+/// K18: some of the telling. A part is told in a function that has all it needs as parameters, for a closure that asks one field of `Parts` borrows all of it.
+struct Said {
+    clock: collector.projection.Told<record.tables.domains.world.ClockRow>
+    campaign: collector.projection.Told<record.tables.domains.world.CampaignRow>
+    countries: CountryTables
+    provinces: ProvinceTables
+    factions: FactionTables
+    power: collector.governance.power.Tables
+    wars: collector.projection.Told<record.tables.domains.world.WarRelationRow>
+    panels: collector.divisions.panels.PanelsTold
+    industry: collector.production.industry.IndustryTables
+    withheld: Vec<(record.tables.Table, str)>
+    reading_ns: u64
+    table_ns: Vec<u64>
+}
+fn tell_power(mut power: collector.governance.power.Power, read: HourRead, stretch: collector.projection.Stretch, countries: Countries, words: collector.workers.words.Words, why: Option<str>, mut times: collector.timing.TableTimes) -> collector.governance.power.Tables needs { collector.core.Afterwards } {
+    power.tell(read.at_of(.Power), stretch, read.events, countries.rows(), countries.is_whole(), words, why, mut times)
+}
+fn tell_army(mut army: Army, read: HourRead, stretch: collector.projection.Stretch) -> collector.divisions.panels.PanelsTold {
+    let _ = army.speeds.tell(read.at, stretch)
+    match read.transports {
+        .Ok(rows) => army.panels.tell(read.at, stretch, army.speeds, .Some(rows))
+        .Err(_) => army.panels.tell(read.at, stretch, army.speeds, .None)
+    }
+}
+fn tell_hour(mut parts: Parts, read: HourRead, stretch: collector.projection.Stretch, standing: Standing, mut costs: Costs) -> Said needs { collector.core.Afterwards } {
+    let at = read.at
+    let countries = costs.telling(.Sampling) { mut times => parts.countries.tell(at, stretch, mut times) }
+    let provinces = costs.telling(.Sampling) { mut times => parts.provinces.tell(at, stretch, mut times) }
+    let factions = costs.telling(.Sampling) { mut times => parts.factions.tell(at, stretch, mut times) }
+    let power = costs.telling(.Government) { mut times => tell_power(mut parts.government.power, read, stretch, parts.countries, parts.words, standing.no_politics.clone(), mut times) }
+    let wars = costs.telling(.World) { mut times => parts.world.wars.tell(stretch, mut times) }
+    let panels = costs.telling(.Army) { mut _times => tell_army(mut parts.army, read, stretch) }
+    let industry = costs.telling(.Production) { mut _times => parts.production.industry.tell(stretch, read.at_of(.Industry)) }
+    let clock = tell_clock(read.clock, read.counters, parts.combat.lines.sample(), parts.combat.construction.sample())
+    let withheld = standing.withheld.clone()
+    for one in move parts.countries.withheld.told() { withheld.push(move one) }
+    let (reading_ns, table_ns) = costs.take(at)
+    Said { clock, campaign: tell_campaign(read.clock), countries, provinces, factions, power, wars, panels, industry, withheld, reading_ns, table_ns }
+}
+
+/// K9 and whoever else goes through all countries: the list instead of a walk of his own.
+fn addresses(countries: Countries) -> Vec<u64> { [country.pointer for country in countries.listed().all] }
+
+/// A comparison plays a recorded hour. In the DLL the core opens the gate where the comment stands, and `spool` says whether the hour was handed over.
+fn play_hour(mut parts: Parts, mut costs: Costs, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, is_handed_over: bool) -> Option<Said> needs { collector.core.Reading, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances } {
+    let standing = Standing.all()
+    let .Some(read) = parts.read(at, stretch, move given, standing, mut costs) else {
+        parts.forget(false)
+        costs.drop()
+        return .None
+    }
+    // The gate opens here.
+    let said = tell_hour(mut parts, read, stretch, standing, mut costs)
+    if is_handed_over { parts.settled() } else { parts.forget(false) }
+    .Some(move said)
+}
+
+/// Another thread tells the world while this one does something else, here nothing.
+fn lend_world(mut parts: Parts) {
+    let world = std.mem.replace(mut parts.world, World.vacant())
+    parts.world = move world
+}
+
+/// The state of everything lies in a `Root` of the DLL, so it has to be able to.
+fn can_be_kept<T: std.Portable + std.Storable>() {}
+
+fn given_hour() -> HourGiven needs { engine.memory.Game } {
+    let clock = engine.world.GameStateClock { game_state: 1, hour: 8, start: .Some(0), play_time: 0, play_session_started_at: 1, seed: 0, campaign_id: b"a".to_vec(), speed: 1, tick_busy: 0 }
+    HourGiven { clock, counters: engine.army.SaveAllocationCounters.read_counters(1), closing: 1, events: [] }
+}
+
+test "an hour of a game of which nothing can be read is compiled, with everybody who uses this folder" {
+    // The crew reads the living game, so this is never played.
+    if std.u64.black_box(0) == 0 { return }
+    can_be_kept<Parts>()
+    can_be_kept<Standing>()
+    can_be_kept<Costs>()
+    can_be_kept<Unheard>()
+    let config: collector.core.Config = sys.missing()
+    let parts = Parts.new(.Full, config, no_numbers())?
+    let costs = Costs.new()
+    let at = collector.projection.At { game: 1, world: 1, hour: 8, look: 1, is_forced: false }
+    let stretch = collector.projection.Stretch.from_hour(1, 8)
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, collector.raw.Comparing, std.sys.Clock.Live } {
+        let given = given_hour()
+        let _ = play_hour(mut parts, mut costs, at, stretch, move given, true)
+        sample_roster(.Some(8))
+        need_roster(.Some(8))
+    }
+    assert addresses(parts.countries).is_empty()
+    lend_world(mut parts)
+}

@@ -1,0 +1,129 @@
+/// What pictures lack while a campaign plays. The steps come from `map.view.Held.due`, as in the app; nothing is drawn.
+namespace parity_marks_first
+
+priv const PICTURE_NS: u64 = 16_666_667
+/// As the app has it (`PIECE_OF_PAST`).
+priv const PIECE_NS: u64 = 250_000_000
+priv const CAMERA: map.layers.run.Heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
+
+/// A hand that goes from an hour on, so fast.
+@derive(Copy)
+priv struct Playing { from: i32, last: i32, speed: f64, began: u64, until: u64 }
+priv fn Playing.hour(own: Playing, now: u64) -> i32 { std.num.min(own.last, own.from + (now.saturating_sub(own.began).to_f64() / 1.0e9 * own.speed).to_i32()) }
+
+/// What the pictures of one play were like.
+priv struct Pictures {
+    count: u64 = 0
+    /// Without marks of battles, without standings of straits, without any raids, and with those of an hour before: how many, the longest row, and how many hours before at most.
+    no_marks: u64 = 0
+    no_straits: u64 = 0
+    no_raids: u64 = 0
+    late: u64 = 0
+    row: u64 = 0
+    longest: u64 = 0
+    farthest: i32 = 0
+    /// When the last picture came that had no raids at all, since the beginning.
+    empty_until: u64 = 0
+    raids_at: Option<record.file.RunHour> = .None
+    pieces: u64 = 0
+    hours: Vec<i32> = []
+}
+priv fn Pictures.told(own: Pictures) -> str {
+    "${own.count} pictures, ${own.pieces} pieces: ${own.no_marks} without marks, ${own.no_straits} without straits, ${own.no_raids} without raids (the last after ${ms(own.empty_until)} ms), ${own.late} with raids of an hour before, ${own.longest} in a row and ${own.farthest} hours before at most"
+}
+priv fn Pictures.look(mut own: Pictures, held: map.view.Held, at: record.file.RunHour, countries: [u32], since: u64) {
+    held.tell(at, at, CAMERA, false, false)
+    own.count += 1
+    if own.hours.is_empty() || own.hours[own.hours.len() - 1] != at.hour { own.hours.push(at.hour) }
+    if !held.past.marks.knows(at) { own.no_marks += 1 }
+    if !held.past.straits.reaches(at) || !held.past.straits.covers(countries) { own.no_straits += 1 }
+    own.raids_at = held.raids_at(at, own.raids_at, false)
+    match own.raids_at {
+        .None => {
+            own.no_raids += 1
+            own.empty_until = since
+        }
+        .Some(there) if there != at => {
+            own.late += 1
+            own.row += 1
+            own.longest = std.num.max(own.longest, own.row)
+            own.farthest = std.num.max(own.farthest, at.hour - there.hour)
+        }
+        .Some(_) => { own.row = 0 }
+    }
+}
+
+/// One step of the hours beside the pictures, or pictures alone until one is due, as a round of the app.
+priv fn round(bench: Bench, known: Known, countries: [u32], mut held: map.view.Held, hand: Playing, mut owes: bool, mut seen: Pictures) needs { All } {
+    let ask = map.view.PastAsk { world: .Some(known.world), facts: .Some(known.facts), countries, at: .Some(bench.hour_at(hand.hour(std.perf.now_ns()))), moves: .Plays, speed: hand.speed }
+    let due = held.due(bench.on, [ask], owes)
+    owes = due is .Some(.Past(_))
+    if owes { seen.pieces += 1 }
+    let is_over = std.sync.Atomic.new(false)
+    let (news, _) = map.world.beside({ =>
+        let found: Option<map.view.HeldNews> = match due {
+            .Some(.Step(step)) => .Some(held.read(bench.on, step))
+            .Some(.Past(_)) => .Some(held.read_past(bench.on, ask, std.perf.now_ns() + PIECE_NS))
+            .None => .None
+        }
+        is_over.store(true, .Release)
+        found
+    }, { =>
+        loop {
+            let now = std.perf.now_ns()
+            let at = bench.hour_at(hand.hour(now))
+            seen.look(held, at, countries, now - hand.began)
+            let asked = map.view.PastAsk { at: .Some(at), ..ask }
+            // As the app ends its rounds: for the hour that is looked at at once, for what comes soon when nothing is read.
+            if !owes && held.lacks_first(bench.on, [asked]) is .Some(_) { held.hurry() }
+            if is_over.load(.Acquire) && (due is .Some(_) || now >= hand.until || held.next() is .Some(_) || held.lacks_soon(bench.on, asked)) { break }
+            let _ = try std.tasks.sleep(std.time.Duration { ns: PICTURE_NS.saturating_sub(std.perf.now_ns() - now).to_i64() })
+        }
+    })
+    if move news is .Some(one) { let _ = held.take(one) }
+}
+
+fn play(bench: Bench, known: Known) needs { All } fails { Broken } {
+    let stretch = bench.line.stretches[0]
+    let moves = known.moves()?
+    let countries = player_at(bench)
+    let speed = if bench.args.len() > 8 { number_of(bench.args[8]).to_f64() } else { 1440.0 }
+    let seconds = if bench.args.len() > 9 { number_of(bench.args[9]).to_u64() } else { 8 }
+    let (held, _) = map.view.Held.at_first(bench.on, known.options, CAMERA, known.basis.limits, map.hour.Moment { at: bench.hour_at(bench.hour), read_from: stretch.read_from })
+    // Somebody has looked at the hour for a while, then starts the play.
+    let (rests, owes) = (map.view.PastAsk { world: .Some(known.world), facts: .Some(known.facts), countries, at: .Some(bench.hour_at(bench.hour)), moves: .Rests, speed }, false)
+    let begun = std.perf.now_ns()
+    while held.due(bench.on, [rests], owes) is .Some(due) {
+        owes = due is .Past(_)
+        let news = match due { .Step(step) => held.read(bench.on, step), .Past(_) => held.read_past(bench.on, rests, std.perf.now_ns() + PIECE_NS) }
+        let _ = held.take(news)
+    }
+    say("${std.tasks.Tasks.width()} threads, $speed hours a second; at rest everything is there after ${ms(std.perf.now_ns() - begun)} ms")
+    let wrong: Vec<str> = []
+    // The second time the hand jumps while time plays, to where nobody has been.
+    for (what, from) in [("from rest", bench.hour), ("behind a jump", bench.hour + (stretch.last - bench.hour) / 2)] {
+        let now = std.perf.now_ns()
+        let (hand, seen) = (Playing { from, last: stretch.last, speed, began: now, until: now + seconds * 1_000_000_000 }, Pictures {})
+        while std.perf.now_ns() < hand.until { round(bench, known, countries, mut held, hand, mut owes, mut seen) }
+        say("$what, hour $from on: ${seen.told()}")
+        if what == "from rest" && seen.no_marks + seen.no_straits + seen.no_raids != 0 { wrong.push("$what pictures lack something") }
+        if seen.empty_until > 1_000_000_000 { wrong.push("$what raids come after more than a second") }
+        if seen.farthest.to_f64() > std.num.max(speed.to_i32(), 1).to_f64() { wrong.push("$what raids are more than a second old") }
+        // What was shown is what each hour says by itself.
+        let before = wrong.len()
+        let (told, step): (u64, u64) = (0, std.num.max(seen.hours.len() / 30, 1))
+        for place in 0..seen.hours.len() {
+            let at = bench.hour_at(seen.hours[place])
+            if place % step != 0 || !held.past.raids.knows(at) || !held.past.marks.knows(at) || !held.past.straits.reaches(at) { continue }
+            let spent: [u64; 3] = [0, 0, 0]
+            let alone = one_hour(bench, known, moves, countries, at, mut spent)?
+            told += 1
+            if held.past.raids.compared_at(alone.raids, at) is .Some(why) { wrong.push("hour ${at.hour}: raids: $why") }
+            let (hours, other) = held.past.marks.told_otherwise(alone.marks)
+            if hours != 1 || other != 0 { wrong.push("hour ${at.hour}: marks of battles") }
+            for rule in 0..moves.graph.rules().len() { for country in countries { if standing(held.past.straits, rule, country, at) != standing(alone.straits, rule, country, at) { wrong.push("hour ${at.hour}: strait $rule") } } }
+        }
+        say("$told of these hours by themselves: ${wrong.len() - before} differ")
+    }
+    if !wrong.is_empty() { fail Broken { why: std.text.join(wrong, " | ") } }
+}

@@ -1,0 +1,101 @@
+/// What the text of a command means: a code, a file, a fleet, two fleets, or a battle of the recording.
+namespace app.agent.simulator
+
+priv const VERSUS: str = " vs "
+priv const BATTLE: str = "battle "
+
+fn not_saved(why: str) -> agent.Failure { agent.Failure.usage("simulator.setup", why).with_hint("Pass a code that starts with BPN1, or a JSON file from `simulator setup`.") }
+fn unreadable(why: str) -> agent.Failure { agent.Failure.failed("data.unreadable", why) }
+
+/// What a code or a JSON file holds: one, or none when the text is neither. Reads the file and nothing else.
+fn saved(text: str) -> Vec<naval.setup.Shared> needs { app.agent.Outside } fails { agent.Failure } {
+    let is_there = app.data.is_file(text)
+    if text.contains(VERSUS) && !is_there { return [] }
+    if game.text.trim_start(text).starts_with("BPN") {
+        let held = naval.setup.Shared.of_code(text) catch { error => fail not_saved(error.text()) }
+        return [held]
+    }
+    if !is_there && !is_json(text) { return [] }
+    let bytes = std.sys.Fs.read(text) catch { refused => fail not_saved("$text: ${sys.files.why_unreadable(text) ?? refused.kind.message()}") }
+    let held = shared_in(bytes) catch { unread => fail not_saved("$text: ${unread.text()}") }
+    [held]
+}
+fn is_json(text: str) -> bool {
+    let path = settings.paths.Path.of(text)
+    let .Some(ending) = path.ending() else { return false }
+    std.text.eq_ignore_ascii_case(ending, "json")
+}
+/// Everything that a code can hold, or a battle written by itself. Of a text that is neither, what stands in the way of the battle is told.
+fn shared_in(bytes: [u8]) -> naval.setup.Shared fails { game.json.Unread } {
+    let value = game.json.read(bytes)?
+    match move (try game.json.from_value<naval.setup.Shared>(value)) {
+        .Ok(held) => held
+        .Err(_) => .Battle(game.json.from_value<naval.setup.Setup>(value)?)
+    }
+}
+
+/// The place of a ready-made enemy; large and small letters are the same.
+fn ready_made(catalogue: naval.setup.Catalogue, name: str) -> Option<u64> {
+    for at in 0..catalogue.enemies.len() { if std.text.eq_ignore_ascii_case(catalogue.enemies[at].0, name) { return .Some(at) } }
+    .None
+}
+/// `GER:1936`, or `GER` at the first start. Nothing for another text, and for a tag alone where the files have no start.
+fn navy_named(text: str, years: [i32]) -> Option<(str, i32)> {
+    let mark: Option<u64> = try text.find(":")
+    if mark is .Some(at) {
+        let year: Option<i32> = try std.num.parse_i32(text[at + 1..])
+        let .Some(own) = year else { return .None }
+        return .Some((text[..at].clone(), own))
+    }
+    if years.is_empty() { .None } else { .Some((text.clone(), years[0])) }
+}
+priv fn fleet(bench: app.simulator.host.Bench, text: str) -> naval.setup.Side needs { app.agent.Outside } fails { agent.Failure } {
+    let wanted = "${game.text.trim(text)}"
+    if ready_made(bench.catalogue, wanted) is .Some(at) { return bench.catalogue.enemies[at].1.clone() }
+    for held in move saved(wanted)? {
+        let .Fleet(side) = move held else { fail agent.Failure.usage("simulator.setup", "$wanted does not hold a fleet.") }
+        return side
+    }
+    let .Some((tag, year)) = navy_named(wanted, bench.catalogue.years) else { fail agent.Failure.usage("simulator.navy", "$wanted is not a country and start year, such as GER:1936.") }
+    let navy = bench.lab.navy(tag, year) catch { content.Failure { why, .. } => fail agent.Failure.usage("simulator.navy", why) }
+    navy.side.clone()
+}
+/// What a text names that is no code and no file.
+fn named(request: agent.request.Request, mut opened: Opened, wanted: str) -> naval.setup.Shared needs { app.agent.Outside } fails { agent.Failure } {
+    if wanted.starts_with(BATTLE) { return .Battle(battle(request, mut opened, wanted[BATTLE.len()..])?) }
+    let mark: Option<u64> = try wanted.find(VERSUS)
+    let .Some(at) = mark else { return .Fleet(fleet(opened.bench, wanted)?) }
+    let own = fleet(opened.bench, wanted[..at])?
+    let enemy = fleet(opened.bench, wanted[at + VERSUS.len()..])?
+    .Battle(naval.setup.Setup { sides: [own, enemy], ..naval.setup.Setup.usual() })
+}
+
+/// The history that commands read, the one the app opens with, and the hour that was asked for.
+struct History { branch: u64, last: i32, asked: Option<i32> }
+fn history_of(request: agent.request.Request, opened: Opened) -> History fails { agent.Failure } {
+    if opened.on.is_empty() { fail agent.Failure.usage("args.missing", "`battle N` needs --recording, the recording that holds the battle.") }
+    let own: view campaign.open.Campaign = opened.on[0].campaign
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail unreadable("The recording holds no history.") }
+    let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
+    let extent = game.time.Extent { first: stretches[0].first, last: stretches[stretches.len() - 1].last }
+    if extent.first > extent.last { fail unreadable("The recording holds no history.") }
+    let branch = own.lines[line].branch.id
+    let asked = app.agent.hour_of(request, "hour")?
+    if asked is .Some(hour) && (hour < extent.first || hour > extent.last) { fail app.data.outside(hour, branch, extent) }
+    History { branch, last: extent.last, asked }
+}
+/// A battle of the recording by its number in the catalogue, ready to be fought.
+priv fn battle(request: agent.request.Request, mut opened: Opened, number: str) -> naval.setup.Setup needs { app.agent.Outside } fails { agent.Failure } {
+    let at = history_of(request, opened)?
+    let keys = app.simulator.host.battles_of(mut opened.on[0], at.branch) catch { app.simulator.host.Unanswered { why } => fail unreadable(why) }
+    let place: Option<u64> = try std.num.parse_u64(game.text.trim(number))
+    let .Some(own) = place else { fail no_battle(keys.len()) }
+    if own >= keys.len() { fail no_battle(keys.len()) }
+    if opened.centres.is_empty() {
+        let never = content.layers.Stop.new()
+        let centres = app.simulator.host.centres_of(opened.mounts, never)
+        opened.centres.push(centres)
+    }
+    app.simulator.host.battle_of(mut opened.on[0], at.branch, at.asked ?? keys[own].first_hour, keys[own], opened.bench.lab.own, opened.centres[0]) catch { app.simulator.host.Unanswered { why } => fail unreadable(why) }
+}
+priv fn no_battle(count: u64) -> agent.Failure { agent.Failure.usage("simulator.battle", "The recording has $count naval battles, numbered from 0.") }

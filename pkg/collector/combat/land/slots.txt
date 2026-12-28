@@ -1,0 +1,2 @@
+LandExits the divisions that the game is taking out of a battle
+thread LandDispatched the battle whose leaders this thread has written down last, 0 for none

@@ -1,0 +1,163 @@
+/// What the game itself is set to, as the app takes it over: its keys, its graphics and its sound.
+namespace app.base
+
+/// Where the keys of buttons come from, for the sentence about one that can't be read.
+pub const INTERFACE_FILES: str = "The Game\u{2019}s Interface Files"
+/// Behind the id of a slot of the map's modes: the mode that it shows.
+pub const SLOT_MODE: str = ".mode"
+
+/// The player's own keys, from the folders of the installed game. Reads files, never in a frame.
+pub fn read_keybinds(folders: settings.choices.Folders) -> Result<content.settings.keybinds.Keybinds, str> needs { content.Files } {
+    let .Some(game_folder) = folders.game else { return .Err(CHOOSE_FOLDERS) }
+    let .Some(user) = folders.user else { return .Err(CHOOSE_FOLDERS) }
+    match (try content.settings.keybinds.read_keybinds(game_folder.text, user.text)) { .Ok(read) => .Ok(read.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// What the game's own keys are set to, for `AppEvent.GameKeys`. `buttons`: by the id of the action, from the interface files of the campaign that is shown (`map.input.game_buttons`).
+/// `binds`: the player's. Nothing for what was not read yet: such an action says so until it is. Some 40 looks into lists, made anew when one of the two is another.
+pub fn game_keys(buttons: Option<view Result<Vec<(str, str)>, str>>, binds: Option<view Result<content.settings.keybinds.Keybinds, str>>) -> settings.keys.GameKeys {
+    let own = settings.keys.GameKeys.new()
+    for action in settings.keys.actions() {
+        let .Game(key) = action.source() else { continue }
+        match key {
+            .Zoom { .. } => {}
+            .Keybind(name) => if binds is .Some(read) { own.defaults.insert(action, keybound(read, name)) }
+            _ => if buttons is .Some(read) { own.defaults.insert(action, on_a_button(read, action.id())) }
+        }
+    }
+    if buttons is .Some(read) && read is .Ok(held) {
+        for slot in 1..=settings.keys.MAP_SLOTS {
+            let id = "${settings.keys.Action.Slot(slot).id()}$SLOT_MODE"
+            if held.find_index({ one => one.0 == id }) is .Some(at) { own.modes.insert(slot, held[at].1.clone()) }
+        }
+    }
+    own
+}
+priv fn keybound(read: Result<content.settings.keybinds.Keybinds, str>, name: str) -> settings.keys.Bound {
+    match read {
+        .Ok(binds) => if binds.named.get_view(name) is .Some(bind) { settings.keys.game_chords(bind.file, bind.keys) } else { .Keys([]) }
+        .Err(why) => .NotRead(why.clone())
+    }
+}
+priv fn on_a_button(read: Result<Vec<(str, str)>, str>, id: str) -> settings.keys.Bound {
+    match read {
+        .Ok(buttons) => {
+            for one in buttons { if one.0 == id { return settings.keys.game_chords(INTERFACE_FILES, [one.1.clone()]) } }
+            .Keys([])
+        }
+        .Err(why) => .NotRead(why.clone())
+    }
+}
+
+/// The graphics and the sound of the map: what the game is set to with the user's own choices over it. For `map.view.ViewShape`, `MapOptions`, the settings page and the sound.
+/// A copy of some 70 numbers; kept until `App.changes` or the game's settings are others.
+pub fn map_settings(own_game: content.settings.map_settings.Game, choices: settings.choices.MapChoices) -> content.settings.map_display.ResolvedMapSettings {
+    let whole = content.settings.map_display.ResolvedMapSettings { graphics: own_game.graphics, audio: own_game.audio, visual_mods: .None }
+    let shown = whole.child(chosen(choices))
+    // A set: sorted by id, each once, and empty when nothing was chosen.
+    let mods: Vec<content.layers.visual.Choice> = shown.visual_mods.clone() ?? []
+    mods.sort_by({ a, b => a.id.cmp(b.id) })
+    mods.dedup_by({ a, b => a.id == b.id })
+    shown.visual_mods = .Some(mods)
+    shown
+}
+/// Only what the user has set.
+fn chosen(choices: settings.choices.MapChoices) -> content.settings.map_display.CampaignMapSettings {
+    let own = content.settings.map_display.CampaignMapSettings.default()
+    for item in choices.switches.entries_cloned() { set_switch(mut own.graphics, item.0, item.1) }
+    if choices.samples is .Some(samples) { own.graphics.samples = .Some(samples.to_u32()) }
+    if choices.texture is .Some(texture) { own.graphics.texture_quality = .Some(texture_quality(texture)) }
+    for item in choices.volumes.entries_cloned() { set_volume(mut own.audio, item.0, item.1.to_f32()) }
+    if choices.visual_mods is .Some(mods) { own.visual_mods = .Some([content.layers.visual.Choice { id: one.id.clone(), name: one.name.clone() } for one in mods]) }
+    own
+}
+/// The game's number for it.
+pub fn texture_quality(texture: settings.choices.Texture) -> u8 {
+    match texture {
+        .High => 0
+        .Medium => 1
+        .Low => 2
+    }
+}
+priv fn set_volume(mut own: content.settings.map_display.MapAudioOverrides, sound: settings.choices.Sound, level: f32) {
+    match sound {
+        .Master => own.master = .Some(level)
+        .Ambient => own.ambient = .Some(level)
+        .Units => own.units = .Some(level)
+        .Combat => own.combat = .Some(level)
+        .Interface => own.interface = .Some(level)
+        .Voice => own.voice = .Some(level)
+        .Music => own.music = .Some(level)
+    }
+}
+priv fn set_switch(mut own: content.settings.map_display.MapGraphicsOverrides, switch: settings.choices.Switch, on: bool) {
+    match switch {
+        .FullResolution => own.full_resolution = .Some(on)
+        .HighGfxShaders => own.high_gfx_shaders = .Some(on)
+        .WaterReflections => own.water_reflections = .Some(on)
+        .Shadows => own.shadows = .Some(on)
+        .DayNight => own.day_night = .Some(on)
+        .Water => own.water = .Some(on)
+        .Borders => own.borders = .Some(on)
+        .LandBorders => own.land_borders = .Some(on)
+        .SeaBorders => own.sea_borders = .Some(on)
+        .DemilitarizedZones => own.demilitarized_zones = .Some(on)
+        .StraitCrossings => own.strait_crossings = .Some(on)
+        .Rivers => own.rivers = .Some(on)
+        .Trees => own.trees = .Some(on)
+        .Railways => own.railways = .Some(on)
+        .Rails => own.rails = .Some(on)
+        .RailwayBridges => own.railway_bridges = .Some(on)
+        .SupplyTrains => own.supply_trains = .Some(on)
+        .CitySprawl => own.city_sprawl = .Some(on)
+        .Buildings => own.buildings = .Some(on)
+        .MapTable => own.map_table = .Some(on)
+        .NuclearStrikes => own.nuclear_strikes = .Some(on)
+        .BombardmentExplosions => own.bombardment_explosions = .Some(on)
+        .MissileExplosions => own.missile_explosions = .Some(on)
+        .Weather => own.weather = .Some(on)
+        .Sky => own.sky = .Some(on)
+        .CountryNames => own.country_names = .Some(on)
+        .CityNames => own.city_names = .Some(on)
+        .MapText => own.map_text = .Some(on)
+        .TextFakeDivisions => own.text_fake_divisions = .Some(on)
+        .TextRailwayGuns => own.text_railway_guns = .Some(on)
+        .TextBombardments => own.text_bombardments = .Some(on)
+        .TextGenerals => own.text_generals = .Some(on)
+        .TextParadrops => own.text_paradrops = .Some(on)
+        .TextResistance => own.text_resistance = .Some(on)
+        .TextBuildings => own.text_buildings = .Some(on)
+        .Tooltips => own.tooltips = .Some(on)
+        .Units => own.units = .Some(on)
+        .UnitFigures => own.unit_figures = .Some(on)
+        .Aircraft => own.aircraft = .Some(on)
+        .Counters => own.counters = .Some(on)
+        .LandCounters => own.land_counters = .Some(on)
+        .RailwayGunCounters => own.railway_gun_counters = .Some(on)
+        .NavalCounters => own.naval_counters = .Some(on)
+        .PortCounters => own.port_counters = .Some(on)
+        .BaseIcons => own.base_icons = .Some(on)
+        .TheatrePins => own.theatre_pins = .Some(on)
+        .LandCombatMarkers => own.land_combat_markers = .Some(on)
+        .NavalMarkers => own.naval_markers = .Some(on)
+        .RaidIcons => own.raid_icons = .Some(on)
+        .NatoCounters => own.nato_counters = .Some(on)
+        .MovementArrows => own.movement_arrows = .Some(on)
+        .BattlePlans => own.battle_plans = .Some(on)
+        .FrontLines => own.front_lines = .Some(on)
+        .OffensiveLines => own.offensive_lines = .Some(on)
+        .PlannedMovement => own.planned_movement = .Some(on)
+        .NavalInvasions => own.naval_invasions = .Some(on)
+        .Paradrops => own.paradrops = .Some(on)
+        .RaidPaths => own.raid_paths = .Some(on)
+        .PlanLabels => own.plan_labels = .Some(on)
+        .ShowAlliedPlans => own.show_allied_plans = .Some(on)
+        .AirPatrols => own.air_patrols = .Some(on)
+        .AirReconnaissance => own.air_reconnaissance = .Some(on)
+        .AirSupport => own.air_support = .Some(on)
+        .AirBombing => own.air_bombing = .Some(on)
+        .AirCombat => own.air_combat = .Some(on)
+        .AirKamikaze => own.air_kamikaze = .Some(on)
+        .AirSupply => own.air_supply = .Some(on)
+        .AirMissiles => own.air_missiles = .Some(on)
+    }
+}

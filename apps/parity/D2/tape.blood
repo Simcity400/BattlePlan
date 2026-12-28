@@ -1,0 +1,77 @@
+/// A tape: what the Rust renderer was told and what it drew, as lines of a name of four letters, a length and that many bytes.
+namespace parity_d2
+
+/// The bytes of one line, read from the front.
+pub struct Line { bytes: Vec<u8>, at: u64 }
+pub fn Line.u32(mut line: Line) -> u32 {
+    let word = std.bytes.load_u32_le(line.bytes, line.at)
+    line.at += 4
+    word
+}
+pub fn Line.f32(mut line: Line) -> f32 { std.f32.from_bits(line.u32()) }
+pub fn Line.f64(mut line: Line) -> f64 {
+    let bits = std.bytes.load_u64_le(line.bytes, line.at)
+    line.at += 8
+    std.f64.from_bits(bits)
+}
+pub fn Line.yes(mut line: Line) -> bool { line.u32() != 0 }
+pub fn Line.four(mut line: Line) -> [f32; 4] {
+    let (a, b) = (line.f32(), line.f32())
+    let (c, d) = (line.f32(), line.f32())
+    [a, b, c, d]
+}
+pub fn Line.rect(mut line: Line) -> draw.marks.Rect {
+    let r = line.four()
+    draw.marks.Rect.of(r[0], r[1], r[2], r[3])
+}
+pub fn Line.area(mut line: Line) -> draw.Area {
+    let (x0, y0) = (line.u32(), line.u32())
+    let (x1, y1) = (line.u32(), line.u32())
+    draw.Area.of(x0, y0, x1, y1)
+}
+pub fn Line.color(mut line: Line) -> draw.marks.Rgba { draw.marks.Rgba { bits: line.u32() } }
+pub fn Line.some_bytes(mut line: Line) -> Vec<u8> {
+    let len = line.u32().to_u64()
+    let bytes = line.bytes[line.at..line.at + len].to_vec()
+    line.at += len
+    bytes
+}
+pub fn Line.maybe(mut line: Line) -> Option<u32> {
+    let is_there = line.yes()
+    let value = line.u32()
+    if is_there { .Some(value) } else { .None }
+}
+pub fn Line.runs(mut line: Line) -> Vec<draw.marks.Run> {
+    let runs: Vec<draw.marks.Run> = []
+    for _ in 0..line.u32() {
+        let first = line.u32()
+        runs.push(draw.marks.Run { first, count: line.u32() })
+    }
+    let _ = line.u32()
+    runs
+}
+pub fn Line.mark(mut line: Line) -> draw.marks.Mark {
+    let (a, f) = (line.four(), line.four())
+    let b = line.four()
+    let (color, color2) = (line.u32(), line.u32())
+    let (one, two) = (line.u32(), line.u32())
+    draw.marks.Mark { a, f, b, color, color2, kind: one.to_u8(), flags: (one >> 8).to_u8(), slot: (one >> 16).to_u16(), clip: two.to_u16(), widget: 0 }
+}
+pub fn Line.slot(mut line: Line) -> draw.marks.Slot {
+    let (place, look) = (line.four(), line.four())
+    let nudge = line.four()
+    let tail = line.four()
+    let parent = line.u32()
+    line.at += 12
+    draw.marks.Slot { translate: [place[0], place[1]], scale: [place[2], place[3]], opacity: look[0], wave: [look[1], look[2]], phase: look[3], nudge, shade: tail[0], tint: [tail[1], tail[2], tail[3]], parent }
+}
+
+/// The next line of a tape from byte `at` on, and its name. `at` stands behind it afterwards.
+pub fn next_line(tape: [u8], mut at: u64) -> Option<(str, Line)> {
+    if at + 8 > tape.len() { return .None }
+    let len = std.bytes.load_u32_le(tape, at + 4).to_u64()
+    let name = std.text.from_utf8_lossy(tape[at..at + 4])
+    let line = Line { bytes: tape[at + 8..at + 8 + len].to_vec(), at: 0 }
+    at += 8 + len
+    .Some((name, move line))
+}

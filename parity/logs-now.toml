@@ -1,0 +1,18 @@
+folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/politics", "pkg/facts/intelligence", "pkg/facts/production", "pkg/campaign/open", "pkg/views/politics", "pkg/views/intelligence", "apps/parity/growth", "parity/growth-log"]
+
+
+[[cost]]
+what = "the first thirty rows, nothing kept, at 1, 3, 11, 22 years of the 22-year file, ms by the clock, one round on a busy sandbox; before (23b1f78b2f) and after (2c720b37bf). On a sandbox twice as busy the last state took up to twice as long, and so did the whole logs beside it"
+ours = "land battles 552, 296, 604, 625 to 23, 18, 27, 26. Naval battles 94, 82, 96, 99 to 63, 47, 73, 87. Decisions 3,200 (the whole log) to 59, 35, 37, 60. Construction 52, 65, 167, 314 to 21, 26, 23, 30. Raids 920 to 1,250 (the whole log) to 72, 108, 136, 104. Event choices 34, 51 to 23, 34 at 1 and 3 years. The goal is 50"
+[[cost]]
+what = "the same, ms of all processors (steps of 10)"
+ours = "land 250, 230, 270, 280 to 20, 20, 20, 20. Naval 90, 80, 110, 100 to 60, 50, 60, 60. Decisions 3,880 to 50, 40, 40, 50. Construction 50, 70, 170, 300 to 20, 20, 20, 40. Raids 870 to 80, 110, 100, 100. The goal is 16"
+[[cost]]
+what = "the same, reads and MB"
+ours = "land 189, 181, 180, 169 and 1.9, 1.6, 1.6, 1.4 to 85, 76, 76, 75 and 1.0, 0.7, 0.7, 0.5. Naval 113, 107, 109, 100 and 0.7, 0.9, 0.9, 0.8 to 71, 67, 68, 70 and 0.6, 0.8, 0.8, 0.8. Decisions 2,038 and 98 to 100, 113, 104, 137 and 0.9, 1.1, 0.9, 0.9. Construction 101, 118, 195, 300 and 1.1, 1.4, 2.8, 4.9 to 89, 81, 76, 73 and 0.8, 0.8, 0.8, 0.7. Raids 763 and 14.7 to 80, 193, 185, 187 and 1.0, 2.2, 2.5, 2.3"
+[[cost]]
+what = "event choices, the first thirty rows, nothing kept, ms by the clock and of all processors, reads and MB; one round on a sandbox: 22 years at 3, 11, 17 and 22, then uk8 at 60793000, 60800000, 60808000, 60815000 and its end. Before (e382fb18f6) the pages at 11 years and later and two of uk8 waited for the whole log"
+ours = "31, 52, 92, 90 ms by the clock (whole log 6,104); 40, 60, 100, 90 of processors (6,430); 67, 154, 206, 301 reads and 1.0, 1.9, 2.8, 3.2 MB (2,346 and 102.5). uk8: 8, 17, 15, 28, 74 ms (whole log 748, before at the third and fourth 1,124 and 1,658 together with the search that was given up)"
+[[cost]]
+what = "all six logs on the last state (c179f2bfd0), 696 pages on five recordings, none with a difference; the first thirty rows of the 22-year file at its five hours, lowest to highest, ms by the clock (of processors); busy sandbox, one round"
+ours = "land battles 20 to 27 (20 to 40), construction 20 to 26 (20 to 30), decisions 35 to 69 (30 to 60), event choices 17 to 97 (20 to 100), naval battles 65 to 108 (40 to 70), raids 71 to 161 (70 to 120). The whole logs beside them: 4,856, 2,375, 3,517, 6,141, 9,772 and 1,135"

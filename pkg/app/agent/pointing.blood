@@ -1,0 +1,380 @@
+/// `app hover`, `click`, `key`, `type`, `scroll` and `drag`: a hand on the app. In the user's window it waits while he uses it himself.
+namespace app.agent
+
+/// How long the pointer rests before a card must be there.
+priv const HOVER_TURNS: u64 = 20
+priv const HOVER_TURN: f64 = 0.05
+
+/// Where a hand goes: `at` in points, `said` for the answer, `named` when it was found by name or ref. `camera`: the map has to be looked at from there first.
+struct Target { at: window.input.Point, said: std.json.Value, named: Option<str> = .None, camera: Option<settings.map.Place> = .None }
+
+/// The user has the window for himself while he uses it.
+priv fn Operator.hands_off(own: Operator) fails { agent.Failure } {
+    if own.seen.is_user_active { fail agent.Failure.busy("window.userActive", "The user is using the window right now, so pointer and key commands wait.").with_hint("Try again in a few seconds.") }
+}
+/// Waits until what is on the screen stands still, so that a hand meets what it was sent to.
+priv fn Operator.steady(mut own: Operator, request: agent.request.Request, asker: Asker) needs { Outside, Frames } fails { agent.Failure } {
+    own.hands_off()?
+    if request.flag("noSettle") || own.seen.is_pictured() { return }
+    let _ = own.settle(request, asker)?
+    own.hands_off()?
+}
+
+// Where to.
+
+/// The point again, if it lies in the window.
+fn on_frame(at: window.input.Point, said: str, size: [f32; 2]) -> window.input.Point fails { agent.Failure } {
+    if at.x >= 0.0f32 && at.x < size[0] && at.y >= 0.0f32 && at.y < size[1] { return at }
+    fail agent.Failure.usage("ui.offScreen", "$said is outside the frame, which is ${game.text.fixed_f32(size[0], 0)} by ${game.text.fixed_f32(size[1], 0)}.")
+}
+/// What the argument `key` names: a node by its name or as `ref:e12`, `at:X,Y`, or `map:X,Z`.
+priv fn Operator.target(mut own: Operator, request: agent.request.Request, key: str) -> Target needs { Frames } fails { agent.Failure } {
+    let text = request.text(key) ?? ""
+    let size = own.seen.points()
+    if text.starts_with("at:") {
+        let place = pair_of("${text["at:".len()..]}", "at:")?
+        let at = on_frame(window.input.Point { x: place[0], y: place[1] }, text, size)?
+        return Target { at, said: game.json.object([("at", game.json.list([game.json.of_f32(place[0]), game.json.of_f32(place[1])]))]) }
+    }
+    if text.starts_with("map:") { return own.map_target("${text["map:".len()..]}")? }
+    let (number, node) = own.find_node(request, text)?
+    let (left, top) = (std.num.max(node.rect[0], 0.0f32), std.num.max(node.rect[1], 0.0f32))
+    let (right, bottom) = (std.num.min(node.rect[2], size[0]), std.num.min(node.rect[3], size[1]))
+    Target { at: window.input.Point { x: middle(left, right), y: middle(top, bottom) }, said: node_json(node, number), named: .Some(node.name.clone()) }
+}
+priv fn middle(a: f32, b: f32) -> f32 { (a + b) / 2.0f32 }
+priv fn Operator.map_target(own: Operator, text: str) -> Target fails { agent.Failure } {
+    let place = pair_of(text, "map:")?
+    if !(own.seen.location is .Map) { fail agent.Failure.usage("map.notOpen", "The map isn't showing.").with_hint("`app show map` first.") }
+    if !own.seen.map.is_on_page {
+        let why = if own.seen.map.is_open { "The map is open in another window, so it isn't on this page." } else { own.seen.map_closed() ?? "The map is still loading." }
+        fail agent.Failure.usage("map.notOpen", why).with_hint("`app state --fields map` says what the map is doing.")
+    }
+    let height = if own.seen.map.camera is .Some(now) { now.height } else { 600.0f32 }
+    let page = own.seen.page
+    Target {
+        at: window.input.Point { x: middle(page[0], page[2]), y: middle(page[1], page[3]) }, said: game.json.object([("cameraMoved", game.json.of_bool(true)), ("map", game.json.list([game.json.of_f32(place[0]), game.json.of_f32(place[1])]))])
+        camera: .Some(settings.map.Place { x: place[0], z: place[1], height })
+    }
+}
+/// The node that a text names, with its number among all that were ever listed.
+fn Operator.find_node(mut own: Operator, request: agent.request.Request, text: str) -> (u64, Node) needs { Frames } fails { agent.Failure } {
+    own.list_nodes()?
+    node_named(own.memory, text, request.text("role"), request.text("within"))?
+}
+fn Operator.memory_node(mut own: Operator, request: agent.request.Request, text: str) -> Node needs { Frames } fails { agent.Failure } {
+    let (_, node) = own.find_node(request, text)?
+    node
+}
+fn node_named(memory: Memory, text: str, role: Option<str>, within: Option<str>) -> (u64, Node) fails { agent.Failure } {
+    let nodes = memory.nodes.view_of()
+    if text.starts_with("ref:") { return node_at_ref(memory, text)? }
+    let outer: Vec<u64> = if within is .Some(name) { named_outer(nodes, name)? } else { [] }
+    let found: Vec<u64> = []
+    for at in 0..nodes.len() {
+        let node: view Node = nodes[at]
+        if !node.is_visible || node.name != text { continue }
+        if role is .Some(wanted) && node.role != wanted { continue }
+        if !outer.is_empty() && !outer.any({ place => node.is_inside(nodes[place]) }) { continue }
+        found.push(at)
+    }
+    // What only holds others steps back: "Settings" means its button also while the dialog of that name is open. The Rust app gives most dialogs and rows of choices no place and doesn't list them.
+    let things: Vec<u64> = [at for at in found if !(nodes[at].role == "dialog" || nodes[at].role == "radio-group" || nodes[at].role == "region") || nodes[at].takes_clicks()]
+    if found.len() > 1 && things.len() == 1 { found = things }
+    if found.len() == 1 { return (memory.ref_offset + found[0], nodes[found[0]].clone()) }
+    if found.is_empty() {
+        let near = agent.request.nearest(text, [node.name.clone() for node in nodes if !node.name.is_empty()].view_of())
+        fail agent.Failure.usage("ui.notFound", "Nothing on screen is named ${game.text.quoted(text)}.").with_hint("Nearest: ${std.text.join(near, ", ")}. `app ui --match TEXT` lists names.").with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+    }
+    let candidates = [node_json(nodes[found[i]], memory.ref_offset + found[i]) for i in 0..std.num.min(found.len(), 8)]
+    fail agent.Failure.usage("ui.ambiguous", "${found.len()} nodes are named ${game.text.quoted(text)}.").with_hint("Narrow with --role or --within, or use a ref.").with_details(game.json.object([("candidates", game.json.list(move candidates))]))
+}
+/// `ref:e12`: only as long as nothing changed since `app ui` gave it out.
+priv fn node_at_ref(memory: Memory, text: str) -> (u64, Node) fails { agent.Failure } {
+    let digits = "${text["ref:".len()..]}"
+    while digits.starts_with("e") { digits = "${digits[1..]}" }
+    let number: Option<u64> = try std.num.parse_u64(digits)
+    let asked = number ?? 0
+    if asked == 0 { fail agent.Failure.usage("args.invalid", "$text isn't a ref like ref:e12.") }
+    let index = asked - 1
+    if !memory.is_published || index < memory.ref_offset || index - memory.ref_offset >= memory.nodes.len() {
+        fail agent.Failure.usage("ui.stale", "$text is from an older UI; what is on screen changed.").with_hint("Run `app ui` again for fresh refs.")
+    }
+    let node = memory.nodes[index - memory.ref_offset].clone()
+    if !node.is_visible { fail agent.Failure.usage("ui.notFound", "$text is off screen.") }
+    (index, node)
+}
+/// Brings a place on the map under the middle of the page.
+priv fn Operator.reach(mut own: Operator, asker: Asker, target: Target) needs { Frames } fails { agent.Failure } {
+    let .Some(place) = target.camera else { return }
+    own.acts.push(.PlaceMap(place))
+    own.turn(asker, Turn {})?
+}
+
+// Keys and buttons.
+
+/// The keys that are held meanwhile: `ctrl`, `shift`, `alt`.
+fn mods_of(names: [str]) -> window.input.Mods fails { agent.Failure } {
+    let mods = window.input.Mods {}
+    for name in names {
+        let small = game.text.lower(name)
+        match small {
+            "ctrl" | "control" => mods.ctrl = true
+            "shift" => mods.shift = true
+            "alt" => mods.alt = true
+            _ => fail agent.Failure.usage("key.unknown", "$small isn't a modifier: use ctrl, shift or alt.")
+        }
+    }
+    mods
+}
+priv fn key_named(name: str) -> Option<window.input.Key> {
+    if window.input.Key.named(name) is .Some(key) { return .Some(key) }
+    let large = game.text.upper(name)
+    if window.input.Key.named(large) is .Some(key) { return .Some(key) }
+    // `escape` for `Escape`.
+    let written: str = ""
+    for letter in name.chars() {
+        let one: str = ""
+        one.push_char(letter)
+        written.push(if written.is_empty() { game.text.upper(one) } else { game.text.lower(one) })
+    }
+    window.input.Key.named(written)
+}
+/// `ctrl+z` as the key going down and up.
+fn key_events(combo: str) -> Vec<window.input.Event> fails { agent.Failure } {
+    let parts: Vec<str> = []
+    for part in combo.split("+") {
+        let own = game.text.trim(part).to_owned()
+        if !own.is_empty() { parts.push(own) }
+    }
+    let last = parts.pop() catch { _ => fail agent.Failure.usage("key.unknown", "An empty key was given.") }
+    let .Some(key) = key_named(last) else { fail agent.Failure.usage("key.unknown", "${game.text.quoted(last)} isn't a key name (try Escape, Enter, Tab, Space, ArrowUp, A, F1).") }
+    let mods = mods_of(parts)?
+    [key_event(key, mods, true), key_event(key, mods, false)]
+}
+fn key_event(key: window.input.Key, mods: window.input.Mods, is_pressed: bool) -> window.input.Event { .Key { key, physical: .Some(key), pad: false, pressed: is_pressed, repeat: false, mods } }
+priv fn button_of(request: agent.request.Request) -> window.input.Button {
+    match request.text("button") ?? "" {
+        "secondary" => .Secondary
+        "middle" => .Middle
+        _ => .Primary
+    }
+}
+priv fn pressed(at: window.input.Point, button: window.input.Button, mods: window.input.Mods, is_down: bool) -> window.input.Event { .Button { at, button, pressed: is_down, mods } }
+
+/// Holds keys down from now on, if there are any.
+priv fn Operator.hold(mut own: Operator, asker: Asker, mods: window.input.Mods) needs { Frames } fails { agent.Failure } { if is_holding(mods) { own.turn(asker, Turn { input: [.Mods(mods)] })? } }
+priv fn is_holding(mods: window.input.Mods) -> bool { mods.ctrl || mods.shift || mods.alt }
+/// Lets them go, whether the command goes on or not.
+priv fn Operator.release(mut own: Operator, mods: window.input.Mods) needs { Frames } fails { agent.Failure } { if is_holding(mods) { own.take_turn(Turn { input: [.Mods(window.input.Mods {})] })? } }
+
+// What happens by hand may open a window for a file. An agent gives the file with the command.
+
+priv fn Operator.give_file(mut own: Operator, request: agent.request.Request) needs { Outside } {
+    let path = request.text("file")
+    let refusal: Option<agent.Failure> = if path is .Some(own_path) { unwritable(own_path, request.data) } else { .None }
+    own.acts.push(.GiveFile { path, refusal })
+}
+/// Ends what `give_file` began, and says what became of the file. `done`: how the hand did.
+priv fn Operator.take_file(mut own: Operator, request: agent.request.Request, asker: Asker, move done: Result<(), agent.Failure>) needs { Outside, Frames } fails { agent.Failure } {
+    let used = if done.is_ok() { try own.file_used(asker, request.text("file") ?? "") } else { done }
+    let file = own.seen.file.clone()
+    own.acts.push(.TakeFile)
+    used?
+    if file.refused is .Some(why) { fail why.clone() }
+    let path = request.text("file")
+    if file.is_asked && path.is_none() {
+        // The menu that asked for it is there again.
+        own.hold_clock(true)
+        let rested = try own.run_for(asker, 0.2)
+        own.hold_clock(false)
+        rested?
+        fail agent.Failure.usage("ui.needsFile", "That opens a file window, which an agent can't use.").with_hint("Give the file or folder with `app click TARGET --file PATH`.")
+    }
+    if path is .Some(given) && !file.is_asked { own.warnings.push(agent.Warning { code: "ui.fileUnused", message: "Nothing asked for a file, so $given was not used." }) }
+}
+/// Waits while the app works with the file. `path`: the one that was given.
+priv fn Operator.file_used(mut own: Operator, asker: Asker, path: str) needs { Outside, Frames } fails { agent.Failure } {
+    own.turn(asker, Turn {})?
+    let end = until(60.0)
+    loop {
+        if own.seen.file.refused is .Some(why) {
+            let failure = why.clone()
+            // The app's own word about it would stay on the screen.
+            if failure.code == "ui.fileRefused" { own.turn(asker, Turn { events: [.Files(.Dismiss)] })? }
+            fail failure
+        }
+        if !own.seen.file.is_asked || !own.seen.file.is_busy { return }
+        if is_past(end) { fail agent.Failure.timeout("BattlePlan was still working with $path after a minute.") }
+        own.breathe()?
+        own.turn(asker, Turn {})?
+    }
+}
+
+// The commands.
+
+fn Operator.hover(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.steady(request, asker)?
+    let target = own.target(request, "target")?
+    own.reach(asker, target)?
+    own.turn(asker, Turn { input: [.Moved(target.at)] })?
+    own.hold_clock(true)
+    let card = try own.card_under(request, asker, target.at)
+    own.hold_clock(false)
+    [("target", target.said.clone()), ("tooltip", card?)]
+}
+/// What the pointer shows after a while: the card of a widget, else that of the map below it.
+priv fn Operator.card_under(mut own: Operator, request: agent.request.Request, asker: Asker, at: window.input.Point) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    for _ in 0..HOVER_TURNS {
+        own.turn(asker, Turn { seconds: HOVER_TURN, look: Look { is_card_wanted: true } })?
+        if !own.seen.card.is_empty() && !own.seen.card[0].is_of_map { return card_json(own.seen.card[0]) }
+    }
+    let page = own.seen.page
+    if !own.seen.map.is_on_page || at.x < page[0] || at.x > page[2] || at.y < page[1] || at.y > page[3] { return .Null }
+    let (end, unseen) = (until(request.number("timeout") ?? 5.0), until(1.0))
+    loop {
+        own.look(Look { is_card_wanted: true })?
+        let is_late = is_past(end)
+        if !own.seen.card.is_empty() {
+            let card = own.seen.card[0].clone()
+            if card.is_whole || is_late {
+                if !card.is_whole { own.warnings.push(agent.Warning { code: "map.cardPartial", message: "The map was still writing this card when the time ran out, so it may be cut short." }) }
+                return card_json(card)
+            }
+        } else if is_late || is_past(unseen) { return .Null }
+        own.run_for(asker, 1.0 / 60.0)?
+    }
+}
+fn card_json(card: CardSeen) -> std.json.Value {
+    let rows = [game.json.object([("label", game.json.of_text(row.0)), ("value", game.json.of_text(row.1))]) for row in card.rows]
+    // The map drops blank lines. Without a first line there is no tail either.
+    if card.is_of_map && card.title.is_empty() && card.lines.is_empty() {
+        return game.json.object([("rows", game.json.list(move rows)), ("title", .Null), ("lines", .Null)])
+    }
+    let out: Vec<(str, std.json.Value)> = [("rows", game.json.list(move rows)), ("title", game.json.of_text(card.title))]
+    if card.is_of_map { out.push(("lines", game.json.of_texts(card.lines))) } else { out.push(("at", if card.hour is .Some(hour) { app.data.time(hour) } else { .Null })) }
+    game.json.object(move out)
+}
+
+fn Operator.click(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.steady(request, asker)?
+    let target = own.target(request, "target")?
+    own.reach(asker, target)?
+    own.list_nodes()?
+    let at = target.at
+    let is_met = own.memory.nodes.any({ node => node.is_visible && node.takes_clicks() && at.x >= node.rect[0] && at.x <= node.rect[2] && at.y >= node.rect[1] && at.y <= node.rect[3] })
+    if !is_met {
+        if target.named is .Some(name) { fail agent.Failure.usage("ui.notActionable", "${game.text.quoted(name)} takes no click.").with_hint("`app ui` lists each node's actions.") }
+        own.warnings.push(agent.Warning { code: "ui.nothingThere", message: "No control is listed at ${game.text.fixed_f32(at.x, 0)},${game.text.fixed_f32(at.y, 0)}, so this click may have reached nothing. `app ui` lists what takes a click." })
+    }
+    let (button, mods) = (button_of(request), mods_of(request.list("hold"))?)
+    own.give_file(request)
+    let clicked = try own.clicked(asker, at, button, mods, if request.flag("double") { 2 } else { 1 })
+    // Of a press that was not let go of nothing may stay.
+    if clicked.is_err() { own.acts.push(.LetGo) }
+    let released = try own.release(mods)
+    own.take_file(request, asker, if released.is_ok() { clicked } else { released })?
+    [("target", target.said.clone())]
+}
+priv fn Operator.clicked(mut own: Operator, asker: Asker, at: window.input.Point, button: window.input.Button, mods: window.input.Mods, count: u64) needs { Outside, Frames } fails { agent.Failure } {
+    own.hold(asker, mods)?
+    for _ in 0..count {
+        own.acts.push(.Redraw)
+        own.turn(asker, Turn { input: [.Moved(at), pressed(at, button, mods, true)] })?
+        own.acts.push(.Redraw)
+        own.turn(asker, Turn { input: [pressed(at, button, mods, false)] })?
+    }
+}
+
+/// `app key`: presses one combination after the other. With `--seconds` the last one stays down for so long.
+fn Operator.press_keys(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.hands_off()?
+    let events: Vec<window.input.Event> = []
+    for combo in request.list("combo") { for event in key_events(combo)? { events.push(event.clone()) } }
+    let seconds = request.number("seconds") ?? 0.0
+    let last: Option<window.input.Event> = if seconds > 0.0 { try events.pop() } else { .None }
+    let .Some(up) = last else {
+        own.give_file(request)
+        let done = try own.turn(asker, Turn { input: move events })
+        own.take_file(request, asker, done)?
+        return []
+    }
+    let mods = if up is .Key { mods: held, .. } { held } else { window.input.Mods {} }
+    let done = try own.press_for(request, asker, move events, up, mods, seconds)
+    own.release(mods)?
+    done?
+    []
+}
+priv fn Operator.press_for(mut own: Operator, request: agent.request.Request, asker: Asker, move events: Vec<window.input.Event>, last: window.input.Event, mods: window.input.Mods, seconds: f64) needs { Outside, Frames } fails { agent.Failure } {
+    own.hold(asker, mods)?
+    own.give_file(request)
+    let done = try own.turn(asker, Turn { input: move events })
+    let kept = try own.take_file(request, asker, done)
+    if kept.is_ok() { kept = try own.run_for(asker, seconds) }
+    // The key goes up whatever happened.
+    own.give_file(request)
+    let up = try own.take_turn(Turn { input: [last.clone()] })
+    let released = try own.take_file(request, asker, up)
+    kept?
+    released?
+}
+
+fn Operator.write_text(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.hands_off()?
+    if !own.seen.is_typing { fail agent.Failure.usage("ui.notFocused", "No text field has the focus, so nothing was typed.").with_hint("`app click` a field first.") }
+    own.turn(asker, Turn { input: [.Text(request.text("text") ?? "")] })?
+    []
+}
+
+fn Operator.scroll(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.steady(request, asker)?
+    let target = own.target(request, "target")?
+    own.reach(asker, target)?
+    let by = window.input.Point { x: (request.number("dx") ?? 0.0).to_f32(), y: (request.number("by") ?? 0.0).to_f32() }
+    let mods = mods_of(request.list("hold"))?
+    let (way, unit) = turned_by(by, request.text("unit") ?? "", own.seen.points()[1])
+    let done = try own.wheel(asker, target.at, way, unit, mods)
+    own.release(mods)?
+    done?
+    [("target", target.said.clone())]
+}
+/// How far a wheel turns by so many of `point`, `page` or lines. No wheel of ours turns by pages: one is as high as the window, `height` in points, as egui has it.
+fn turned_by(by: window.input.Point, unit: str, height: f32) -> (window.input.Point, window.input.WheelUnit) {
+    match unit {
+        "point" => (by, window.input.WheelUnit.Points)
+        "page" => (window.input.Point { x: by.x * height, y: by.y * height }, window.input.WheelUnit.Points)
+        _ => (by, window.input.WheelUnit.Lines)
+    }
+}
+priv fn Operator.wheel(mut own: Operator, asker: Asker, at: window.input.Point, by: window.input.Point, unit: window.input.WheelUnit, mods: window.input.Mods) needs { Frames } fails { agent.Failure } {
+    own.hold(asker, mods)?
+    own.turn(asker, Turn { input: [.Moved(at), .Wheel { by, unit, mods }] })?
+}
+
+fn Operator.drag(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    own.steady(request, asker)?
+    let from = own.target(request, "target")?
+    let to = from.at
+    if request.text("by") is .Some(by) {
+        let way = pair_of(by, "--by")?
+        to = on_frame(window.input.Point { x: from.at.x + way[0], y: from.at.y + way[1] }, "A drag by $by from there", own.seen.points())?
+    } else { to = own.target(request, "to")?.at }
+    let (button, mods) = (button_of(request), mods_of(request.list("hold"))?)
+    own.reach(asker, from)?
+    own.give_file(request)
+    let dragged = try own.dragged(asker, from.at, to, button, mods)
+    if dragged.is_err() { own.acts.push(.LetGo) }
+    let released = try own.release(mods)
+    own.take_file(request, asker, if released.is_ok() { dragged } else { released })?
+    [("target", from.said.clone())]
+}
+/// Ten steps, a sixtieth of a second each.
+priv fn Operator.dragged(mut own: Operator, asker: Asker, from: window.input.Point, to: window.input.Point, button: window.input.Button, mods: window.input.Mods) needs { Frames } fails { agent.Failure } {
+    own.hold(asker, mods)?
+    own.turn(asker, Turn { input: [.Moved(from), pressed(from, button, mods, true)] })?
+    for step in 1..11u32 {
+        let share = step.to_f32() / 10.0f32
+        own.turn(asker, Turn { seconds: 1.0 / 60.0, input: [.Moved(window.input.Point { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share })] })?
+    }
+    own.turn(asker, Turn { input: [.Moved(to), pressed(to, button, mods, false)] })?
+}

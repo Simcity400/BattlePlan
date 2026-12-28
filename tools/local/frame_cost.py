@@ -2,7 +2,7 @@
 
 Runs a pre-built release `battleplan` binary (built on Boat or locally by the developer)
 against a recording and an all-widgets page template under integrated-GPU (`WGPU_POWER_PREF=low`),
-4x extrapolated CPU, and optional constrained-core affinity conditions. Never builds via Cargo
+4x extrapolated CPU, and optional constrained-core affinity conditions. Never builds anything
 and never writes to the game install, Paradox user folder, or user app data.
 """
 

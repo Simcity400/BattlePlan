@@ -1,0 +1,177 @@
+/// What the map shows of players, battles, ships and armies (Rust: `collector-map-capture`, `collector-army-icons`, and `map_spool.rs` of the spool, which made the rows). Each struct is a part of its own.
+///
+/// Nobody vouches for these tables, in Rust neither: battles, ships and players change at places that no hook of ours sees. So everything is read at every hour behind the gate, and what costs is made once the gate is open: rows are
+/// compared, and only those that differ are made.
+namespace collector.world.map
+
+priv const LAND: record.tables.Table = .LandCombats
+priv const NAVAL: record.tables.Table = .NavalCombats
+priv const PARTICIPANTS: record.tables.Table = .NavalCombatParticipants
+
+pub struct CombatTables {
+    pub land: collector.projection.Told<record.tables.domains.land.LandCombatRow>
+    pub naval: collector.projection.Told<record.tables.domains.naval.NavalCombatRow>
+    pub participants: collector.projection.Told<record.tables.domains.naval.NavalCombatParticipantRow>
+}
+
+/// What the row of a battle is made from besides its members, who are its record.
+@derive(Copy, Eq)
+priv struct BattleNote { province: u32, duration: i32, day: i32 }
+
+/// The battles on land and at sea and who fights in them. What a battle is made of in detail is in `collector.workers.battles` (land) and with K12 (sea).
+pub struct Combats {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv battles: Vec<engine.army.LandCombatRow>
+    /// The members of all battles by their handles, and what each is.
+    priv members: Vec<u64>
+    priv classes: Vec<u32>
+    priv battles_went: engine.memory.Outcome
+    priv naval: Vec<engine.ship.NavalCombatRow>
+    priv ships: Vec<engine.ship.NavalCombatantRow>
+    priv naval_went: engine.ship.NavalCombatCapture
+    priv held: collector.projection.Held<BattleNote>
+    priv kept_naval: collector.projection.Rows<record.tables.domains.naval.NavalCombatRow>
+    priv kept_ships: collector.projection.Rows<record.tables.domains.naval.NavalCombatParticipantRow>
+}
+priv const NOT_READ: str = "the map was not read"
+pub fn Combats.new() -> Combats {
+    Combats {
+        withheld: collector.memory.Withheld.nothing(), hour: 0, battles: [], members: [], classes: [], battles_went: .Unavailable(NOT_READ)
+        naval: [], ships: [], naval_went: engine.ship.NavalCombatCapture { combats: .Unavailable(NOT_READ), participants: .Unavailable(NOT_READ) }
+        held: collector.projection.Held.new(), kept_naval: collector.projection.Rows.new(), kept_ships: collector.projection.Rows.new()
+    }
+}
+
+/// One walk of the engine fills several tables and says which one it is at. What this build of the game withholds counts for the table that was being read (Rust: `read_accounting::select`).
+struct Phases { priv tables: Vec<record.tables.Table>, priv current: u64, priv sites: Vec<Option<exe.Rva>>, priv words: Vec<Option<game.values.fixed_tokens.FixedToken>> }
+fn Phases.new(move tables: Vec<record.tables.Table>) -> Phases {
+    let count = tables.len()
+    Phases { tables: move tables, current: 0, sites: Vec.filled(count, .None), words: Vec.filled(count, .None) }
+}
+/// From here on the walk reads the table with this place. The answer stands for the time that the walk asks for, which nobody wants here.
+fn Phases.turn(mut phases: Phases, next: u64) -> u64 needs { exe.sites.Sites } {
+    let (site, word) = (exe.sites.Sites.take_taint(), exe.sites.Sites.take_tainted_token())
+    let at = phases.current
+    if site.is_some() && phases.sites[at].is_none() { phases.sites[at] = site }
+    if word.is_some() && phases.words[at].is_none() { phases.words[at] = word }
+    phases.current = next
+    0
+}
+fn Phases.note(phases: Phases, mut withheld: collector.memory.Withheld) needs { exe.sites.Sites } {
+    for i in 0..phases.tables.len() {
+        if phases.sites[i] is .Some(site) { withheld.reading(phases.tables[i], { => exe.sites.Sites.taint(site) }) }
+        if phases.words[i] is .Some(word) { withheld.reading(phases.tables[i], { => exe.sites.Sites.taint_token(word) }) }
+    }
+}
+
+/// Behind the closed gate. `goes_along` is called for every battle on land that was read, in the game's order, while the game stands: the progress of battles (K15) reads what it needs there. Answers how the walk over the
+/// battles on land went, which K15 wants to know at the end. If it isn't `.Rows`, `goes_along` hasn't seen all.
+///
+///     progress.begin()
+///     let land = combats.read(at, mut times) { battle => progress.visit(battle) }
+///     progress.finish(land)
+///
+/// **Cost, counted and not measured:** the plain fields of each battle and of its two sides, and for each division or ship in it a pointer and who that is. In peace two empty lists.
+pub fn Combats.read(mut combats: Combats, at: collector.projection.At, mut times: collector.timing.TableTimes, goes_along: (engine.army.LandCombatSource) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
+    combats.hour = at.hour
+    times.timed(LAND) { mut _inner =>
+        let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
+        battles.clear()
+        members.clear()
+        classes.clear()
+        let walked = combats.withheld.reading(LAND, { => try engine.army.LandCombat.walk_units(at.game, mut battles, mut members, mut classes, goes_along) })
+        combats.battles_went = engine.memory.Outcome.of(walked, mut battles, 0)
+        combats.battles = move battles
+        combats.members = move members
+        combats.classes = move classes
+    }
+    times.timed(NAVAL) { mut _inner =>
+        let (naval, ships) = (std.mem.take(mut combats.naval), std.mem.take(mut combats.ships))
+        naval.clear()
+        ships.clear()
+        let phases = Phases.new([NAVAL, PARTICIPANTS])
+        let walk = combats.withheld.reading(NAVAL, { =>
+            let walk = engine.ship.NavalCombat.walk_timed(at.game, mut naval, mut ships, { phase => phases.turn(phase) })
+            let _ = phases.turn(0)
+            walk
+        })
+        phases.note(mut combats.withheld)
+        combats.naval_went = walk.capture.clone()
+        combats.naval = move naval
+        combats.ships = move ships
+    }
+    combats.battles_went.clone()
+}
+
+priv const TWICE: str = "land combat side contains duplicate army references"
+priv const ODD_SIDE: str = "naval combat participant has an invalid side"
+priv fn attackers_of<T>(battle: engine.army.LandCombatRow, members: [T]) -> [T] from { members } { members[battle.attacker_start..battle.attacker_start + battle.attacker_len] }
+priv fn defenders_of<T>(battle: engine.army.LandCombatRow, members: [T]) -> [T] from { members } { members[battle.defender_start..battle.defender_start + battle.defender_len] }
+priv fn has_twice(side: [u64], mut sorted: Vec<u64>) -> bool {
+    sorted.clear()
+    for member in side { sorted.push(member) }
+    sorted.sort()
+    for i in 1..std.num.max(sorted.len(), 1) { if sorted[i - 1] == sorted[i] { return true } }
+    false
+}
+/// Whether no side of any battle names somebody twice.
+priv fn are_single(battles: [engine.army.LandCombatRow], members: [u64]) -> bool {
+    let sorted: Vec<u64> = []
+    for battle in battles { if has_twice(attackers_of(battle, members), mut sorted) || has_twice(defenders_of(battle, members), mut sorted) { return false } }
+    true
+}
+priv fn put_handles(mut record: collector.projection.Record, handles: [u64]) {
+    record.number(handles.len())
+    for handle in handles { record.number(handle) }
+}
+
+/// The tables of the hour that was read last. Once for each `read`. The members of a battle are a record of its note, so a battle as it was costs a comparison.
+pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CombatTables needs { collector.core.Afterwards } {
+    let hour = combats.hour
+    let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
+    let land = times.timed(LAND) { mut _inner =>
+        let went: engine.memory.Outcome = if are_single(battles, members) { combats.battles_went.clone() } else { .Unavailable(TWICE) }
+        combats.held.tell_noted(stretch.at(LAND, hour), went, battles, { battle, mut record =>
+            put_handles(mut record, attackers_of(battle, members))
+            put_handles(mut record, defenders_of(battle, members))
+            record.ids(attackers_of(battle, classes))
+            record.ids(defenders_of(battle, classes))
+            (uint.U128.from_u64(battle.id), .Some(BattleNote { province: battle.province, duration: battle.duration, day: battle.day }))
+        }, { battle => record.tables.domains.land.LandCombatRow {
+            id: battle.id, province: battle.province, duration: battle.duration, day: battle.day
+            attackers: attackers_of(battle, members).to_vec(), defenders: defenders_of(battle, members).to_vec()
+            attacker_classes: attackers_of(battle, classes).to_vec(), defender_classes: defenders_of(battle, classes).to_vec()
+        } })
+    }
+    combats.battles = move battles
+    combats.members = move members
+    combats.classes = move classes
+    let naval = times.timed(NAVAL) { mut _inner =>
+        let rows: Vec<record.tables.domains.naval.NavalCombatRow> = [record.tables.domains.naval.NavalCombatRow {
+            id: one.id, province: one.province, attacker_positioning: one.attacker_positioning, defender_positioning: one.defender_positioning
+            attacker_anti_air: one.attacker_anti_air, defender_anti_air: one.defender_anti_air, registry_ordinal: one.registry_ordinal
+        } for one in combats.naval]
+        combats.kept_naval.tell(stretch.at(NAVAL, hour), combats.naval_went.combats, move rows)
+    }
+    let participants = times.timed(PARTICIPANTS) { mut _inner =>
+        let is_odd = combats.ships.any({ ship => ship.side > 1 })
+        let went: engine.memory.Outcome = if is_odd { .Unavailable(ODD_SIDE) } else { combats.naval_went.participants.clone() }
+        let rows: Vec<record.tables.domains.naval.NavalCombatParticipantRow> = if is_odd { [] } else { [record.tables.domains.naval.NavalCombatParticipantRow { combat: one.combat, side: one.side, battle_slot: one.battle_slot, ship: one.ship, owner: one.owner, state: one.state } for one in combats.ships] }
+        combats.kept_ships.tell(stretch.at(PARTICIPANTS, hour), went, move rows)
+    }
+    CombatTables { land, naval, participants }
+}
+pub fn Combats.missed(mut combats: Combats, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> CombatTables {
+    CombatTables {
+        land: combats.held.missed(LAND, stretch.at(LAND, at.hour), at.is_forced, why)
+        naval: combats.kept_naval.missed(NAVAL, stretch.at(NAVAL, at.hour), at.is_forced, why)
+        participants: combats.kept_ships.missed(PARTICIPANTS, stretch.at(PARTICIPANTS, at.hour), at.is_forced, why)
+    }
+}
+pub fn Combats.forget(mut combats: Combats) {
+    combats.held.forget()
+    combats.kept_naval.forget()
+    combats.kept_ships.forget()
+}

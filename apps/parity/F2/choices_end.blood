@@ -1,0 +1,43 @@
+/// What the end of each run knows of the event choices: how the game numbers its events, whether one that is asked again says so, and from which hour on
+/// the last hours tell all of them (`facts.politics.ChoiceSweep.of_last`).
+namespace parity_f2
+
+fn list_choice_ends(path: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    for run in on.runs {
+        let (first, through) = (run.directory.first, run.directory.through)
+        let made = facts.all.find(on, run, [.EventChoices], record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+        let (lower, asked, silent): (u64, u64, u64) = (0, 0, 0)
+        let seen: Set<(u64, u32)> = Set.new()
+        let highest: Map<u64, u32> = Map.new()
+        let shown: Vec<str> = []
+        for event in (made.found.choices ?? facts.politics.ChoiceEvents.nothing()).events {
+            let .Some(number) = event.instance else { continue }
+            if event.what != .CountryEvent && event.what != .NewsEvent { continue }
+            asked += 1
+            if !seen.insert((event.generation, number)) {
+                // The recorder says of an event that is asked again that it waits already (8).
+                if event.window != 8 { silent += 1 }
+                continue
+            }
+            let before = highest.get_cloned(event.generation) ?? 0
+            if number < before { lower += 1; if shown.len() < 6 { shown.push("$number behind $before at ${event.at}") } } else { highest.insert(event.generation, number) }
+        }
+        say("run ${run.directory.run} $first..$through: $asked asked in ${highest.len()} generations, $silent asked again without a word, $lower with a number below one before: ${std.text.join(shown, ", ")}")?
+        for rows in [160u64, 640, 2_560, 10_240] {
+            let from = facts.politics.hour_before_choices(on.container, run, through, rows, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            let .Some(begins) = from else { say("  $rows rows: the run has no more")?; break }
+            let known = facts.politics.numbers_before(on.container, run, begins, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            let sweeps: Vec<facts.politics.ChoiceSweep> = [facts.politics.ChoiceSweep.of_last(begins, move known ?? Map.new())]
+            let is_whole = facts.sweep.sweep_between(on, run, (begins, through), mut sweeps, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+            let _ = sweeps[0].prove(on.container, run, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            let told: str = if sweeps[0].is_told_from() is .Some(hour) { "$hour" } else { "nothing" }
+            let events = sweeps[0].found().events
+            let behind: Vec<i32> = [event.at for event in events if event.what == .CountryEvent || event.what == .NewsEvent]
+            say("  $rows rows: from $begins, told from $told, whole $is_whole, ${behind.len()} asked since")?
+        }
+    }
+}

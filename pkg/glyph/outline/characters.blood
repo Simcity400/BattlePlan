@@ -1,0 +1,240 @@
+/// From characters to glyphs. Which of a font's maps counts follows FreeType, except that a map of symbols comes first.
+namespace glyph.outline
+
+@derive(Copy, Eq)
+enum Format { None, Segments, Groups, Constant }
+
+@derive(Copy, Eq)
+enum SymbolMap { None, Plain, SimpArabic, TradArabic, Unknown }
+
+@derive(Copy)
+pub struct Characters {
+    priv format: Format
+    priv symbol_map: SymbolMap
+    priv map: [u8]
+    priv variants: [u8]
+}
+
+/// What a variation selector does to a character: nothing, or it has a glyph of its own.
+@derive(Copy, Eq)
+pub enum Variant { Usual, Own(u32) }
+
+priv fn symbol_map_of(os2: [u8]) -> SymbolMap {
+    if os2.len() < 64 || (u16_at(os2, 0) ?? 1) != 0 { return .Plain }
+    match (u16_at(os2, 62) ?? 0) & 0xff00 {
+        0 => .Plain
+        0xb200 => .SimpArabic
+        0xb300 => .TradArabic
+        _ => .Unknown
+    }
+}
+
+/// A symbol cmap stays a symbol cmap even when its font page has no known remapping.
+fn Characters.is_symbol(characters: Characters) -> bool { characters.symbol_map != .None }
+
+priv fn characters_of(cmap: [u8], os2: [u8]) -> Characters from { cmap } {
+    let found = Characters { format: .None, symbol_map: .None, map: cmap[0..0], variants: cmap[0..0] }
+    let best: u8 = 0
+    let count = (u16_at(cmap, 2) ?? 0).to_u64()
+    if 4 + count * 8 > cmap.len() { return found }
+    for back in 0..count {
+        let at = 4 + (count - 1 - back) * 8
+        let platform = u16_at(cmap, at) ?? 0
+        let encoding = u16_at(cmap, at + 2) ?? 0
+        let map = rest(cmap, (u32_at(cmap, at + 4) ?? 0).to_u64()) ?? cmap[0..0]
+        let format = u16_at(map, 0) ?? 0xffff
+        if platform == 0 && encoding == 5 {
+            if format == 14 && found.variants.len() == 0 { found.variants = map }
+            continue
+        }
+        let rank: u8 = if platform == 3 && encoding == 0 { 3 }
+            else if (platform == 3 && encoding == 10) || (platform == 0 && encoding == 4) { 2 }
+            else if platform == 0 || platform == 2 || (platform == 3 && encoding == 1) { 1 }
+            else { 0 }
+        let known: Format = if format == 4 && map.len() >= 16 { .Segments } else if format == 12 && map.len() >= 16 { .Groups } else if format == 13 && map.len() >= 16 { .Constant } else { .None }
+        if rank > best && known != .None {
+            best = rank
+            found.format = known
+            found.symbol_map = if rank == 3 { symbol_map_of(os2) } else { .None }
+            found.map = map
+        }
+    }
+    found
+}
+
+/// The glyph the text shaper can draw, including HarfRust's legacy Arabic font pages.
+pub fn Font.glyph(font: Font, character: u32) -> Option<u32> {
+    font.characters.glyph(character, font.characters.symbol_map)
+}
+
+/// The dashboard chooses a face before shaping, using Skrifa's charmap. Its only symbol
+/// fallback is U+F000 plus a byte. An Arabic font page must not take over that choice.
+pub fn Font.layout_glyph(font: Font, character: u32) -> Option<u32> {
+    font.characters.glyph(character, if font.characters.is_symbol() { .Plain } else { .None })
+}
+
+priv fn Characters.glyph(characters: Characters, character: u32, symbols: SymbolMap) -> Option<u32> {
+    match characters.find(character) {
+        .Some(glyph) => .Some(glyph)
+        .None => {
+            let mapped = match symbols {
+                .None | .Unknown => 0u32
+                .Plain => if character <= 0xff { character + 0xf000 } else { 0 }
+                .SimpArabic => arabic_pua_simp(character)
+                .TradArabic => arabic_pua_trad(character)
+            }
+            if mapped != 0 { characters.find(mapped) } else { .None }
+        }
+    }
+}
+pub fn Font.covers(font: Font, character: u32) -> bool { font.glyph(character) is .Some(_) }
+
+priv fn Characters.find(characters: Characters, character: u32) -> Option<u32> {
+    let glyph: Option<u32> = match characters.format {
+        .None => .None
+        .Segments => (try in_segments(characters.map, character)).ok()
+        .Groups => (try in_groups(characters.map, character, false)).ok()
+        .Constant => (try in_groups(characters.map, character, true)).ok()
+    }
+    if glyph is .Some(0) { .None } else { glyph }
+}
+
+priv fn in_segments(map: [u8], character: u32) -> u32 fails { Broken } {
+    if character > 0xffff { fail Broken {} }
+    let count = u16_at(map, 6)?.to_u64() / 2
+    let ends: u64 = 14
+    let starts = ends + count * 2 + 2
+    let steps = starts + count * 2
+    let ranges = steps + count * 2
+    let glyphs = ranges + count * 2
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let i = (low + high) / 2
+        let start = u16_at(map, starts + i * 2)?.to_u32()
+        if character < start { high = i }
+        else if character > u16_at(map, ends + i * 2)?.to_u32() { low = i + 1 }
+        else {
+            let step = u16_at(map, steps + i * 2)?
+            let range = u16_at(map, ranges + i * 2)?.to_u64()
+            if range == 0 { return character.to_u16().wrapping_add(step).to_u32() }
+            let at = (range / 2 + (character - start).to_u64()).saturating_sub(count - i)
+            let glyph = u16_at(map, glyphs + at * 2)?
+            if glyph == 0 { fail Broken {} }
+            return glyph.wrapping_add(step).to_u32()
+        }
+    }
+    fail Broken {}
+}
+
+priv fn in_groups(map: [u8], character: u32, constant: bool) -> u32 fails { Broken } {
+    let low: u64 = 0
+    let high = u32_at(map, 12)?.to_u64()
+    // The list has to lie in the table as a whole.
+    let _ = part(map, 16, high * 12)?
+    while low < high {
+        let i = (low + high) / 2
+        let at = 16 + i * 12
+        let start = u32_at(map, at)?
+        if character < start { high = i }
+        else if character > u32_at(map, at + 4)? { low = i + 1 }
+        else {
+            let glyph = u32_at(map, at + 8)?
+            return if constant { glyph } else { glyph.wrapping_add(character - start) }
+        }
+    }
+    fail Broken {}
+}
+
+pub fn Font.variant(font: Font, character: u32, selector: u32) -> Option<Variant> { (try variant_in(font.characters.variants, character, selector)).ok() }
+
+priv fn variant_in(map: [u8], character: u32, selector: u32) -> Variant fails { Broken } {
+    let low: u64 = 0
+    let high = u32_at(map, 6)?.to_u64()
+    let _ = part(map, 10, high * 11)?
+    while low < high {
+        let i = (low + high) / 2
+        let at = 10 + i * 11
+        let here = u24_at(map, at)?
+        if here < selector { low = i + 1 }
+        else if here > selector { high = i }
+        else {
+            let usual = u32_at(map, at + 3)?.to_u64()
+            if usual != 0 && (is_usual(map, usual, character) ?? false) { return .Usual }
+            let own = u32_at(map, at + 7)?.to_u64()
+            if own == 0 { fail Broken {} }
+            return .Own(own_glyph(map, own, character)?)
+        }
+    }
+    fail Broken {}
+}
+
+priv fn is_usual(map: [u8], list: u64, character: u32) -> bool fails { Broken } {
+    let low: u64 = 0
+    let high = u32_at(map, list)?.to_u64()
+    let _ = part(map, list + 4, high * 4)?
+    while low < high {
+        let i = (low + high) / 2
+        let start = u24_at(map, list + 4 + i * 4)?
+        if character < start { high = i }
+        else if character > start + u8_at(map, list + 7 + i * 4)?.to_u32() { low = i + 1 }
+        else { return true }
+    }
+    false
+}
+
+priv fn own_glyph(map: [u8], list: u64, character: u32) -> u32 fails { Broken } {
+    let low: u64 = 0
+    let high = u32_at(map, list)?.to_u64()
+    let _ = part(map, list + 4, high * 5)?
+    while low < high {
+        let i = (low + high) / 2
+        let here = u24_at(map, list + 4 + i * 5)?
+        if here < character { low = i + 1 }
+        else if here > character { high = i }
+        else { return u16_at(map, list + 7 + i * 5)?.to_u32() }
+    }
+    fail Broken {}
+}
+
+/// Hands over every character and its glyph, in the font's order.
+fn Font.each_character(font: Font, take: (u32, u32) -> () from { take }) {
+    let map = font.characters.map
+    let past: u32 = 0
+    match font.characters.format {
+        .Segments => {
+            let count = (u16_at(map, 6) ?? 0).to_u64() / 2
+            let (ends, starts) = (14u64, 16 + count * 2)
+            for i in 0..count {
+                let start = std.num.max((u16_at(map, starts + i * 2) ?? { return }).to_u32(), past)
+                let end = std.num.max((u16_at(map, ends + i * 2) ?? { return }).to_u32() + 1, past)
+                let step = u16_at(map, starts + count * 2 + i * 2) ?? { return }
+                let range = (u16_at(map, starts + count * 4 + i * 2) ?? { return }).to_u64()
+                for c in start..end {
+                    let one: u16 = if range == 0 { c.to_u16().wrapping_add(step) } else {
+                        let at = (range / 2 + (c - start).to_u64()).saturating_sub(count - i)
+                        let raw = u16_at(map, starts + count * 6 + at * 2) ?? 0
+                        if raw == 0 { 0 } else { raw.wrapping_add(step) }
+                    }
+                    if one != 0 { take(c, one.to_u32()) }
+                }
+                past = end
+            }
+        }
+        .Groups => {
+            let count = (u32_at(map, 12) ?? 0).to_u64()
+            let _ = part(map, 16, count * 12) ?? { return }
+            for i in 0..count {
+                let at = 16 + i * 12
+                let (first, last, glyph) = (u32_at(map, at) ?? 0, u32_at(map, at + 4) ?? 0, u32_at(map, at + 8) ?? 0)
+                let end = std.num.min(first.to_u64() + font.glyphs.saturating_sub(glyph).to_u64(), std.num.min(last.to_u64() + 1, 0x10_ffff)).to_u32()
+                for c in std.num.max(first, past)..std.num.max(end, std.num.max(first, past)) {
+                    let one = glyph.wrapping_add(c - first)
+                    if one != 0 { take(c, one) }
+                }
+                past = end
+            }
+        }
+        _ => {}
+    }
+}

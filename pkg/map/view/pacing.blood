@@ -1,0 +1,42 @@
+/// When the next picture is due (crates/viewer-runtime/src/{display_refresh, frame_limit}.rs).
+namespace map.view
+
+/// How often pictures are wanted.
+@derive(Copy, Eq)
+pub struct Refresh {
+    /// How often the window's screen shows one a second. None where the system does not say.
+    pub screen: Option<f64> = .None
+    /// The most that the user wants.
+    pub limit: Option<f64> = .None
+}
+
+/// Pictures a second: that of the screen, at most the limit; 60 when nobody knows.
+pub fn Refresh.rate(refresh: Refresh) -> f64 {
+    let (screen, limit) = (usable(refresh.screen), usable(refresh.limit))
+    if screen is .Some(shown) { if limit is .Some(most) { shown.min(most) } else { shown } } else { limit ?? 60.0 }
+}
+
+/// A rate that says something. None is what a system answers for a screen it does not know.
+priv fn usable(rate: Option<f64>) -> Option<f64> { if rate is .Some(own) && own.is_finite() && own > 0.0 { .Some(own) } else { .None } }
+
+/// Seconds from one to the next. `map.gui.sprites.FrameHead.take` wants it.
+pub fn Refresh.interval(refresh: Refresh) -> f64 { 1.0 / refresh.rate() }
+
+/// Keeps pictures to an even beat, so that a limit below the screen's rate gives no stutter.
+@derive(Copy, Eq)
+pub struct Beat { next: Option<u64> = .None }
+
+/// How many nanoseconds are left until the next picture. 0: now. `now` is any clock that only goes on.
+pub fn Beat.until(beat: Beat, now: u64) -> u64 { if beat.next is .Some(due) { due.saturating_sub(now) } else { 0 } }
+
+/// A picture is shown now. One that came late does not push those behind it back.
+pub fn Beat.take(mut beat: Beat, now: u64, refresh: Refresh) {
+    // Without a limit the screen itself keeps the beat.
+    let .Some(most) = usable(refresh.limit) else {
+        beat.next = .None
+        return
+    }
+    let step = (1000000000.0 / most).round().to_u64()
+    let due = beat.next ?? now
+    beat.next = .Some(if beat.next is .Some(_) && now.saturating_sub(due) < step { due.saturating_add(step) } else { now.saturating_add(step) })
+}

@@ -1,0 +1,235 @@
+folders = ["pkg/facts", "pkg/campaign"]
+
+[[cost]]
+what = "politics.power-spending: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,475 ms against 25,850, 0.096 (0.082 to 0.150); at most 181 MB private against 1846 MB resident"
+uk8 = "4,815 ms against 23,360, 0.206 (0.178 to 0.217); at most 137 MB private against 510 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 460 ms, uk8 430 ms"
+[[cost]]
+what = "politics.event-choices: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,450 ms against 16,640, 0.147 (0.111 to 0.177); at most 178 MB private against 277 MB resident"
+uk8 = "1,635 ms against 13,840, 0.118 (0.087 to 0.162); at most 158 MB private against 455 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 210 ms, uk8 230 ms"
+[[cost]]
+what = "politics.decisions: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "1,425 ms against 8,450, 0.169 (0.087 to 0.735); at most 188 MB private against 319 MB resident"
+uk8 = "1,785 ms against 11,370, 0.157 (0.113 to 0.182); at most 155 MB private against 449 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 230 ms, uk8 250 ms"
+[[cost]]
+what = "politics.feed: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "4,530 ms against 16,740, 0.271 (0.220 to 0.292); at most 276 MB private against 384 MB resident"
+uk8 = "2,850 ms against 12,340, 0.231 (0.164 to 0.382); at most 199 MB private against 386 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 240 ms, uk8 260 ms"
+[[cost]]
+what = "how it was measured"
+how = "one Boat machine for each line, ours three times before and three times after three openings of the Rust app with an empty cache folder; its first opening, which also reads the game's files, is left out. The two figures of memory are not the same measure. The Rust app's second opening, out of its cache folder, was not measured"
+goes_into = "not ten times where the finding has to be made: every hour in which something moves is looked at, and for uk8 233 MB are unpacked for the decisions alone, 222 of them EventFeedHistory"
+[[cost]]
+what = "the second opening: the Rust app out of its cache folder, ours without a finding in the recording and with nothing kept beside it; measured by the unit's reviewer, processor time of all threads"
+feed = "Rust 120 ms on long8 and 40 on uk8, ours 2,520 and 1,100; with the finding in the recording 240 and 260"
+power_spending = "Rust 9,460 to 10,420 ms on long8 and 3,790 to 3,880 on uk8, ours 2,010 and 2,890; with the finding in the recording 460 and 430"
+how = "three times each. The Rust app answers one hour, for spending with names; ours shows 256 rows of a log and no names. So whoever opens the feed of a recording without findings waits longer than with the Rust app from the second time on: the recorder and the pass after play write them (Q4, Q5)"
+[[cost]]
+what = "from hour to hour on an open page, 200 steps each on long8 and uk8, measured by the unit's reviewer"
+power_spending = "one country 200 to 350 us a day's step, all countries 2,550 to 4,800 us (2,849 to 5,195 rows), hour by hour at most 400 us"
+logs = "a page of any of the three at most 200 us"
+[[cost]]
+what = "Sweep.reads_first: the finding of commanders (F4) with the sides of all battles read in the first hour of a run alone, against the same finding with them read all through; both programs in turn on one Boat machine, six rounds"
+uk8 = "250 ms (240 to 270) against 1,970 (1,880 to 2,020), 41 MB private at most against 47"
+long8 = "115 ms (80 to 160) against 3,070 (2,960 to 3,210), 34 to 37 MB against 48 to 53"
+bytes = "the finding is byte for byte the same"
+[[cost]]
+what = "decisions, feed and choices with what the review asked for, against the program before it, on one machine, six rounds each on uk8 and long8"
+result = "the same within the noise: decisions 1.03 and 1.03 times, feed 1.07 and 1.04, choices 1.14 and 0.97; at most 80 and 47, 143 and 95, 91 and 57 MB as before"
+[[cost]]
+what = "decisions with everything that an event may have meant kept (b4c4032e01) against the program before it, in turn on one machine, three rounds, processor time"
+uk8 = "1,000, 900 and 1,060 ms against 1,050, 1,010 and 1,020; at most 79 MB against 79"
+long8 = "880, 830 and 950 ms against 850, 900 and 760; at most 49 MB against 48"
+bytes = "all five findings of both recordings are byte for byte the same"
+
+[[cost]]
+what = "opening a recording without findings for one dataset, the first time and again in the same session (`f2 session RECORDING 3 IMAGE`, `SessionFindings`): opening, sweep, answer at the last hour and, for logs, the names of forty rows; ms of processor time, three rounds, 26 December. Rust: `reference logs --cost 1`, once with an empty cache folder, then twice out of it"
+uk8 = "feed 187 to 281, again 46 to 93, Rust 4,906 and 31; power-spending 1,343 to 1,609, again 46 to 125, Rust 9,891 and 2,093 to 2,156; event-choices 781 to 1,093, again 31, Rust 4,485 and 1,563 to 1,640; decisions 484 to 687, again 15 to 62, Rust 5,110 and 1,719 to 1,922; battles-log 890 to 1,046, again 15 to 46, Rust 4,438 and 703 to 890; battle-details 2,359 to 2,515, again 46 to 78, Rust 2,578 and 1,046 to 1,125; naval battles-log 1,218 to 1,390, again 15 to 31, Rust 4,203 and 937 to 1,047; projects 1,296 to 1,453, again 390 to 578, Rust 2,140 and 719 to 781; market-ledger 421 to 515, again 0 to 46, Rust 2,172 and 594 to 781; construction-log 234 to 343, again 31, Rust 3,422 and 703; leader-commands 375 to 406, again 15 to 62, Rust 2,594 and 187"
+long8 = "feed 406 to 515, again 125 to 218, Rust 6,281 and 31; power-spending 890 to 1,000, again 109 to 171, Rust 14,812 and 6,312 to 6,969; event-choices 734 to 843, again 46 to 109, Rust 6,672 and 500 to 703; decisions 234 to 406, again 15, Rust 4,046 and 687 to 813; battles-log 984 to 1,234, again 46 to 62, Rust 4,234 and 313 to 391; battle-details 2,796 to 2,937, again 93 to 140, Rust 4,922 and 4,328 to 4,407; naval battles-log 484 to 609, again 15 to 31, Rust 2,297 and 78 to 93; projects 2,484 to 2,812, again 1,031 to 1,093, Rust 3,297 and 218 to 453; market-ledger 484 to 640, again 31 to 62, Rust 2,078 and 532 to 578; construction-log 156 to 250, again 15 to 31, Rust 3,625 and 219 to 250; leader-commands 125 to 171, again 15, Rust 1,453 and 47; equipment-losses-months 2,531 to 2,671, again 1,343 to 1,437, Rust 4,375 and 875 to 937"
+elapsed = "ours, on sixteen threads of a busy computer: the feed 116 to 187 ms the first time but for each recording's first opening of all (854 and 1,917, a cold file), 39 to 64 again; every other dataset 11 to 225 again"
+slower_than_rust = "see the entry of feed-rest below; what stood here was measured before it"
+not_alike = "Rust answers one hour of a log, ours a page of forty rows with names; Rust reads names out of the game's files, ours out of a picture of them; processor time is counted in steps of 15.6 ms. The widget's own page in Rust (`feed_page_cached`) is written as `REFERENCE_FEED_PAGE` on blood/feed-first-reference and was not built: no sandbox had 20 GB of disk"
+[[cost]]
+what = "the event feed's first page, cycles of the process a round (`f2 first`, seven rounds less one), the program before this round and after it by turns, three times"
+uk8 = "1,159 to 1,267 million before, 873 to 994 after; the Rust app out of its cache folder 97 to 102 for one hour's answer"
+long8 = "1,325 to 1,452 before, 1,068 to 1,110 after; Rust 306 to 315"
+goes_into = "by a profile with one thread: a quarter hears the changes of FeedEvents, a tenth unpacks, a third is the feed's own logic (countries behind events, names, wars), a quarter opening, page and closing"
+[[cost]]
+what = "`f2 moments RECORDING HOURS IMAGE`: pages out of the short sweep against the same pages out of the whole feed, six questions, at hours of every line, with names, gaps and totals"
+result = "0 pages differ: long8 1,200 pages with 120,227 rows, uk8 150 with 18,148, fixture8 150 with 548, damaged-uk8 48 with 6,130, damaged-fixture8 72 with 326 (long8, uk8 and fixture8 so with the program before the last change, afterwards long8 288 and uk8 72 pages)"
+limits = "both sides use our code for moments and pages, so a fault in that is not seen here; which rows make a moment was not held against the Rust app. No wrong values were planted"
+
+[[cost]]
+what = "held against the Rust app after the second round of feed-first: `f2 logs` with `F2.py logs`, now with the kind of an event as the page names it"
+result = "0 hours and 0 dark spans differ: long8 29 hours with 245,830 rows, uk8 3 hours with 32,652 rows, fixture8 20 hours with 1,367 rows, and uk8's last hour with 20,750 rows of which 174 lines are air ace events"
+[[cost]]
+what = "the event feed's first page out of the end of the last run (`f2 first`, `facts.all.newest_feed`), cycles of the process a round, by turns with the Rust app out of its filled cache folder, five rounds on a busy computer"
+uk8 = "119 to 137 million, Rust 101 to 107; before this 941 to 1,008"
+long8 = "306 to 334 million, Rust 253 to 396; before this 1,197 to 1,238"
+elapsed = "20 to 23 ms on uk8 as the program counts them while the computer was quieter (128 before); the elapsed times by turns were noise and tell nothing. Rust by turns in the quieter rounds: 17 to 27"
+not_alike = "Rust answers one hour of the log, ours a page of forty moments with names. The Spain copy was not timed: there is no picture of its texts for the program"
+[[cost]]
+what = "`f2 newest RECORDING HOURS IMAGE`: the first page out of the end of a run against the same page out of the whole feed, opened as the app opens it, with names, positions and gaps"
+result = "0 pages differ: long8 152 with 29,564 rows, uk8 38 with 7,668, damaged-uk8 18 with 3,098; 37 more hold all moments and are equal too"
+limits = "both sides use our code for moments and names"
+
+[[cost]]
+what = "the other slow logs after a start of the app, by turns with the Rust app out of its filled cache folder: `f2 session RECORDING 1 IMAGE DATASET`, first, against `reference logs --cost 1`; processor time in ms until the page can be asked and with its answer, three rounds on this busy computer, 26 December. In brackets the program before (b2ca991951)"
+uk8 = "event-choices 109 to 203, Rust 1,484 to 1,907 (781 to 1,093); battles-log 625 to 859, Rust 859 to 1,079 (890 to 1,046); naval battles-log 687 to 890, Rust 985 to 1,141 (1,218 to 1,390); projects 109 to 250, Rust 829 to 875 (1,296 to 1,453); leader-commands 125 to 140, Rust 172 to 235 (375 to 406); equipment-losses-months 265 to 312, Rust 1,094 to 1,375; battle-details 3,109 to 3,828, Rust 1,125 to 1,250"
+long8 = "event-choices 46 to 93, Rust 625 to 735 (734 to 843); battles-log 921 to 984, Rust 344 to 625 (984 to 1,234); naval battles-log 296 to 390, Rust 94 to 141 (484 to 609); projects 203 to 359, Rust 218 to 344 (2,484 to 2,812, with the columns); leader-commands 78 to 125, Rust 63 to 125 (125 to 171); equipment-losses-months 734 to 1,031, Rust 875 to 1,172 (2,531 to 2,671, with the columns); battle-details 2,734 to 2,937, Rust 4,328 to 4,781"
+slower_than_rust = "battle-details on uk8. The two battle logs have a first page out of the end of the last run since the merge with feed-first (below); when they are sorted or chosen by a country they wait for the whole sweep and are slower than Rust on long8. Only recordings that hold no findings, those of the Rust app, are concerned; no more work goes into them (the lead, 26 December, 20:36). blood/feed-rest-battle 3922ba5f7d has a window with a battle out of the hours of that battle alone: 26 to 37 ms elapsed on uk8 where Rust takes 969 to 1,281 of processor time, 711 windows on seven recordings with 0 that differ; put aside"
+again = "in the same session 0 to 265 ms, for projects and equipment-losses-months as well: the 1.0 to 1.4 s that stood here were the columns that make a drag quick, which are read when the page is there already. `session` tells them apart now, behind the plus"
+not_alike = "Rust answers one hour, ours a page of forty rows with names; Rust's names come out of the game's files, ours out of a picture of them. Processor time is counted in steps of 15.6 ms"
+[[cost]]
+what = "the sweeps alone, one thread, processor time in ms (`f2 cost`), before and after feed-rest"
+uk8 = "projects 890 to 906, now 78; leader-commands 375 to 406, now 46 to 62; equipment-losses 453 to 500, now 203; land-battles 1,218 to 1,265, now 609 to 656; naval-battles 1,515 to 1,546, now 843 to 953 for all three logs; event-choices 828 to 968, now 703"
+long8 = "projects 1,734 to 1,890, now 171 to 187; leader-commands 109 to 171, now 15 to 31; equipment-losses 1,875, now 578; land-battles 1,078 to 1,109, now 781; naval-battles 656 to 671, now 515; event-choices 843 to 984, now 578 to 609"
+goes_into = "whole tables were walked every hour: all commands, all battles that ever were, every project of a country whenever it was read again, every slot for the marks of a month. What is left of land-battles and naval-battles is mostly reading: a third to a half goes into unpacking and hearing columns"
+[[cost]]
+what = "`f2 swept` against the same program before feed-rest: the ten dear findings of every run, also of damaged ones, by the SHA-256 of their bytes"
+result = "all equal: uk8 10, long8 80, loads8 30, damaged-uk8 10 and damaged-fixture8 10 (all of damaged runs), and with the program two steps earlier fixture8 10 and damaged-long8 80. The naval finding made in two halves is the whole one in every run"
+[[cost]]
+what = "`f2 newest RECORDING HOURS IMAGE choices`: the first page of the event choices out of the end of a run against the same page out of the whole log, with figures, words, names, positions and gaps"
+result = "0 pages differ: long8 199 pages with 7,960 rows and 41 told by the whole log, uk8 43 with 1,720 and 17; fixture8 (too few events) and damaged-uk8 (damaged where it would have to look) leave all 25 and 20 to the whole log. The feed's own pages: uk8 6 with 1,395 rows, 0 differ"
+found_on_the_way = "a first rule told 6 wrong pages of 200 on long8: an event that waited since the run before was taken for a new one. The rule that stands knows the numbers of all events that the run had seen"
+limits = "both sides use our code for rows and names"
+[[cost]]
+what = "how large the findings are, for whoever wants them in a recording: the recorder writes all of them when a run ends and in its pass after play (`recorder.after`), so only recordings of the Rust app lack them, and those are never changed"
+bytes = "unpacked, uk8: projects 6 KB, leader-commands 1.0 MB, event-choices 1.4, naval-battles 1.5, land-battles 6.8. All 55 together 96 MB on uk8 and 114 on long8, which make the file 7.5 and 9.1 percent larger (`f2 store`)"
+[[cost]]
+what = "the logs that were slower than the Rust app after every start of the app (`f2 start RECORDING ROUNDS IMAGE DATASET`): opening, what has to be made and the answer at the last hour, with the names of forty rows for a log, until it stands; millions of cycles of the process a round, three paired rounds by turns with the Rust app out of its filled cache folder, 26 December, all on one busy computer"
+uk8 = "land.battles-log 194 to 238, Rust 4,531 to 4,905; naval.battles-log 261 to 280, Rust 5,501 to 5,943; research.projects 460 to 509, Rust 3,494 to 3,631; land.leader-commands 314 to 336, Rust 1,005 to 1,138; politics.event-choices 3,649 to 3,760, Rust 6,853 to 7,335"
+long8 = "land.battles-log 392 to 414, Rust 1,925 to 2,130; naval.battles-log 316 to 412, Rust 582 to 648; research.projects 989 to 1,042, Rust 1,067 to 1,169; land.leader-commands 361 to 385, Rust 470 to 486; politics.event-choices 3,564 to 3,656, Rust 3,079 to 3,532"
+how = "the sweeps of land battles, projects and commands look at the rows that moved and no longer at every row that a table ever had; the two battle logs show the end of the last run first; the columns that a playback goes through (4,900 of the 6,800 million cycles for projects on long8) are read behind the page, and so is where all epochs lie"
+one_thread = "the whole sweeps on uk8, before and after: land battles 5,959 and 2,997, projects 4,541 and 393, commands 2,034 and 285, event choices 4,921 and 3,243; naval battles 6,206 and 7,731 in single rounds, not made faster"
+elapsed = "taken as the difference of two runs of the program on a busy computer: noise, it tells nothing"
+slower_than_rust = "event choices on long8, by 1 to 19 percent. A battle log at an hour before which fewer than some sixty battles of its line began, or that asks for one country with fewer than forty battles in the hours that are told, waits for the whole log: at sea on long8 some 3,200 million cycles for the sweep"
+not_alike = "Rust answers one hour of a log, ours a page of forty rows with names. Rust's columns for a playback are not in its figure either"
+[[cost]]
+what = "held against each other after that: every finding against the program before it, and the first page of both battle logs out of the end of a run against the same page out of the whole log (`f2 newest RECORDING HOURS IMAGE DATASET`), with all figures and names but which battle of its place it is"
+result = "the 550 findings of uk8, long8 and fixture8 are byte for byte what they were; 0 pages differ: on land uk8 12, long8 32, damaged-uk8 6 pages of forty rows, at sea uk8 12, long8 4, damaged-uk8 6, and 28 on long8 that waited for the whole log; the feed on uk8 8 pages, 0 differ"
+limits = "both sides use our code for the rows"
+[[cost]]
+what = "after the merge of feed-first 086a03652f: a log that lies at hand is not looked for in the end of a run first (`Dataset.is_at_hand`), and nothing is tried twice. Copies of the recordings with all their findings in them (`f2 store`), as our recorder writes them: `f2 start COPY 1 IMAGE DATASET` by turns with feed-first's program, three rounds on a sandbox, elapsed ms until the page stands"
+long8 = "naval.battles-log 69 to 85, before 133 to 151; land.battles-log 125 to 144, before 117 to 152"
+loads8 = "naval.battles-log 14 to 35, before 24 to 32; land.battles-log 14 to 26, before 28 to 44"
+hang = "`f2 anew COPY IMAGE`: twelve dear datasets, for each of which what is missing is asked anew before every piece, as a film did: ready after one or two pieces on fixture8, loads8 and long8. The reader of feed-first had 60 pieces and never ready for both battle logs on fixture8 and loads8"
+findings = "the ten dear findings of every run are byte for byte those of the program before this unit: uk8 10, long8 80, damaged-fixture8 10; the naval one made in two halves is the whole one in every run"
+pages = "0 pages differ out of the end of a run against the whole log: event choices uk8 22 of 30 and long8 53 of 64 told early; both battle logs uk8 12 of 12 each; the feed damaged-uk8 5 of 6, the feed uk8 8 of 8, naval.battles-log long8 6 of 48 (the other 42 waited for the whole log), the feed long8 40 of 40, land.battles-log damaged-uk8 6 of 6, land.battles-log long8 48 of 48"
+
+[[allowed]]
+where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
+ours = "a row for each of the two"
+rust = "one row: the later one takes the place of the earlier, whose points are then missing from the list"
+why = "The Rust app names both rows alike, because the kind is not part of a row's key (native-politics/src/power_spending.rs), and keeps one row a key. The category's own sum still holds both, so the parts no longer add up to it. Ours puts the kind into the key where two would meet. F2.py counts these rows apart (`rows that the Rust app lost`) and allows nothing else."
+approved = true
+
+[[allowed]]
+where = "politics.decisions: how a decision or one of its steps stands in hours for which something damaged hides the event feed's history (damaged-uk8)"
+ours = "`Not known: the event feed of these hours could not be read`, wherever what cannot be read could change the word"
+rust = "another word without a sign: `Timed out` for `Failed`, `Taken` for `Available` (native-politics/src/feed_logs.rs:1676, game-model/src/decisions.rs:129)"
+why = "A recording may lack something, but it may not say something wrong (the lead, 25 December, 13:49). Where nothing is damaged the words are the app's, also in hours whose history the recorder itself could not tell. The Rust app refuses damaged-uk8 as a whole, so the evidence is ours against the undamaged recording: `F2.py silent`."
+approved = true
+
+[[case]]
+name = "power-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "politics.power-spending", "--image", "{answer:power-long8}"]
+
+[[case]]
+name = "power-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "politics.power-spending", "--image", "{answer:power-uk8}"]
+
+[[case]]
+name = "power-fixture8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--image", "{answer:power-fixture8}"]
+
+[[case]]
+name = "power-few-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-uk8}"]
+
+[[case]]
+name = "power-few-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-long8}"]
+
+[[case]]
+name = "feed-fixture8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--image", "{answer:feed-fixture8}"]
+
+[[case]]
+name = "feed-few-uk8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--image", "{answer:feed-few-uk8}"]
+
+[[case]]
+name = "feed-few-long8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--image", "{answer:feed-few-long8}"]
+
+[[case]]
+name = "choices-fixture8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--image", "{answer:choices-fixture8}"]
+
+[[case]]
+name = "choices-few-uk8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-uk8}"]
+
+[[case]]
+name = "choices-few-long8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-long8}"]
+
+[[case]]
+name = "decisions-fixture8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--image", "{answer:decisions-fixture8}"]
+
+[[case]]
+name = "decisions-few-uk8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-uk8}"]
+
+[[case]]
+name = "decisions-few-long8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-long8}"]

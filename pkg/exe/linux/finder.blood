@@ -1,0 +1,149 @@
+/// Finding a piece of a known build in the file at hand: by its place, or in a build that nobody knows by what its code looks like.
+namespace exe.linux
+
+/// A place in the file at hand and the stretch of code that holds it, a function or what lies between two. Both ends are 0 for data.
+@derive(Copy, Eq)
+priv struct Found { at: u32, start: u32, end: u32 }
+
+pub struct Finder {
+    /// Which of the known builds it is, if it is one. Its bytes are then known by the hash of the whole file.
+    priv layout: Option<Layout>
+    /// In another build everywhere that a wanted piece of code is, by its length and hash.
+    priv starts: Map<(u32, u64), Vec<u32>>
+}
+
+/// For the places `natives` of 1.20.2.0. No other can be asked for in an unknown build.
+priv fn finder_for(program: exe.program.Program, layout: Option<Layout>, natives: [u32]) -> Finder {
+    indexed(program, layout, natives, false)
+}
+
+priv fn indexed(program: exe.program.Program, layout: Option<Layout>, natives: [u32], readers: bool) -> Finder {
+    let finder = Finder { layout: layout.clone(), starts: Map.new() }
+    if layout.is_some() { return finder }
+    let wanted: Set<(u32, u64)> = Set.new()
+    if readers {
+        for (_, owner, _, _, parent, _, len, hash) in PROOF_METHODS {
+            if owner.is_empty() && parent == 0 { let _ = wanted.insert((len, hash)) }
+        }
+        if known_code(REGISTRATION) is .Some(code) { let _ = wanted.insert((code.len, code.hash)) }
+    }
+    for native in natives {
+        if known_code(native) is .Some(code) { let _ = wanted.insert((code.len, code.hash)) }
+        for (data, len, hash, _, _) in KNOWN_USERS { if data == block_of(native) { let _ = wanted.insert((len, hash)) } }
+    }
+    finder.starts = starts_of(program, wanted)
+    finder
+}
+
+/// Everywhere that one of these pieces of code begins.
+priv fn starts_of(program: exe.program.Program, wanted: Set<(u32, u64)>) -> Map<(u32, u64), Vec<u32>> {
+    let lengths: Set<u32> = Set.new()
+    for (len, _) in wanted.items_view() { let _ = lengths.insert(len) }
+    let found: Map<(u32, u64), Vec<u32>> = Map.new()
+    for (from, to) in program.executable_ranges() {
+        let at = from
+        while at < to {
+            let .Some((start, end)) = program.stretch_at(at) else { break }
+            at = end
+            if !lengths.contains(end - start) { continue }
+            let .Ok(hash) = try code_hash(program, start, end) else { continue }
+            if !wanted.contains((end - start, hash)) { continue }
+            let starts = found.remove((end - start, hash)) ?? []
+            starts.push(start)
+            found.insert((end - start, hash), starts)
+        }
+    }
+    found
+}
+
+priv fn find_code(finder: Finder, program: exe.program.Program, native: u32) -> Result<Found, exe.sites.Missing> {
+    if finder.layout is .Some(layout) {
+        let at = layout.address(native)
+        let .Some((start, end)) = program.stretch_at(at) else { return .Err(.Changed) }
+        return .Ok(Found { at, start, end })
+    }
+    let .Some(code) = known_code(native) else { return .Err(.Unrecorded) }
+    place_of(finder, program, code)
+}
+priv fn place_of(finder: Finder, program: exe.program.Program, code: KnownCode) -> Result<Found, exe.sites.Missing> {
+    let starts = finder.starts.lookup((code.len, code.hash)) ?? []
+    // Of twins it is the one behind the same functions as before. That is asked too when only one is left, for it may be the other.
+    if code.fronts > 0 { starts = [start for start in starts if front_hash(program, start, code.fronts) == .Some(code.front)] }
+    if starts.is_empty() { return .Err(.Changed) }
+    if starts.len() > 1 { return .Err(.Ambiguous) }
+    .Ok(Found { at: starts[0] + code.offset, start: starts[0], end: starts[0] + code.len })
+}
+/// The hash of the last `fronts` functions in front of a place, if there are so many.
+priv fn front_hash(program: exe.program.Program, start: u32, fronts: u32) -> Option<u64> {
+    let before = if start == 0 { 0 } else { program.functions_until(start - 1) }
+    if before < fronts.to_u64() { return .None }
+    let hash: u64 = 0
+    for (from, to) in program.functions()[before - fronts.to_u64()..before] { hash = mixed(hash, (try code_hash(program, from, to)).ok()?) }
+    .Some(hash)
+}
+/// Where the block begins from which the code reaches this data: for most of it the data itself.
+priv fn block_of(native: u32) -> u32 {
+    for (data, block) in BLOCKS { if data == native { return block } }
+    native
+}
+/// Data has no form of its own: it lies where the code that uses it says, and all of that must agree.
+priv fn find_data(finder: Finder, program: exe.program.Program, native: u32) -> Result<Found, exe.sites.Missing> {
+    if finder.layout is .Some(layout) { return .Ok(Found { at: layout.address(native), start: 0, end: 0 }) }
+    let is_recorded = false
+    let found: Option<u32> = .None
+    let block = block_of(native)
+    // Evidence for one member of a block says nothing about its neighbours.
+    // Named counters are resolved separately through their actual users.
+    if native != block { return .Err(.Unrecorded) }
+    for (data, len, hash, field, after) in KNOWN_USERS {
+        if data != block { continue }
+        is_recorded = true
+        let starts = finder.starts.lookup((len, hash)) ?? []
+        if starts.len() != 1 { continue }
+        let start = starts[0]
+        let .Ok(distance) = try program.u32_at(start + field) else { continue }
+        let target = (start + after).to_i64() + distance.to_i32().to_i64()
+        if target < 0 || target > std.u32.MAX.to_i64() { return .Err(.Changed) }
+        if found.is_some() && found != .Some(target.to_u32()) { return .Err(.Ambiguous) }
+        found = .Some(target.to_u32())
+    }
+    if found is .Some(at) { .Ok(Found { at, start: 0, end: 0 }) } else { .Err(if is_recorded { .Changed } else { .Unrecorded }) }
+}
+
+/// What `known.blood` says of the code at a place of 1.20.2.0: the length and hash of its stretch, and where in it the place lies. Code that
+/// is there several times is known by the hash `front` of the `fronts` functions before it.
+@derive(Copy)
+priv struct KnownCode { offset: u32, len: u32, hash: u64, fronts: u32, front: u64 }
+priv fn known_code(native: u32) -> Option<KnownCode> {
+    let low: u64 = 0
+    let high = KNOWN_CODE.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if KNOWN_CODE[middle].0 < native { low = middle + 1 } else { high = middle }
+    }
+    if low == KNOWN_CODE.len() || KNOWN_CODE[low].0 != native { return .None }
+    let (_, offset, len, hash, fronts, front) = KNOWN_CODE[low]
+    .Some(KnownCode { offset, len, hash, fronts, front })
+}
+
+/// The hash of a stretch of code without the addresses in it: those of data, and of the calls and jumps that leave it. Behind the first
+/// bytes that are no instruction everything counts as it is.
+priv fn code_hash(program: exe.program.Program, start: u32, end: u32) -> u64 fails { exe.Invalid } {
+    let code = program.bytes_at(start, (end - start).to_u64())?
+    let plain = code.to_vec()
+    let decoder = x86.Decoder.new(code, program.address_of(start))
+    let at: u64 = 0
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        if i.is_invalid() { break }
+        let offsets = i.constant_offsets()
+        if i.is_ip_rel_memory_operand() { clear(mut plain, at + offsets.displacement_offset) }
+        if i.op0_kind() == .NearBranch64 && offsets.immediate_size == 4 {
+            let target = i.near_branch_target()
+            if target < program.address_of(start) || target >= program.address_of(end) { clear(mut plain, at + offsets.immediate_offset) }
+        }
+        at += i.len()
+    }
+    std.bytes.load_u64_le(std.crypto.sha256(plain), 0)
+}
+priv fn clear(mut code: Vec<u8>, from: u64) { for i in from..std.num.min(from + 4, code.len()) { code[i] = 0 } }

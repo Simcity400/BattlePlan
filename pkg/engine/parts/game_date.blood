@@ -1,0 +1,12 @@
+namespace engine.parts
+
+/// The game's date, `CGameDate`: a number of hours behind two method tables.
+@derive(Copy)
+pub struct GameDate {}
+pub const GameDate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27963d0 }
+pub const GameDate.PERSISTENT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796400 }
+/// Where the date's second and third base class begin.
+pub const GameDate.DATE_BASE: engine.memory.Field<GameDate, engine.memory.Place> = engine.memory.Field { offset: 0x08 }
+pub const GameDate.PERSISTENT_BASE: engine.memory.Field<GameDate, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+/// The hour of a date that was never set.
+pub const GameDate.NULL_RAW_HOUR: i32 = 43_808_760

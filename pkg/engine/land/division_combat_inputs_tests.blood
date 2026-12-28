@@ -1,0 +1,228 @@
+namespace engine.land
+
+priv const RECRUIT: u64 = 0x1000
+priv const RECRUIT_STATS: u64 = 0x2000
+priv const RECRUIT_NAME: u64 = 0x3800
+priv const RECRUIT_COUNTRY: u64 = 0x9000
+priv const RECRUIT_TEMPLATE: u64 = 0xb000
+priv const RECRUIT_GROUP: u64 = 0xe000
+priv const RECRUIT_LEADER: u64 = 0x3_0000
+priv const RECRUIT_HANDLE: u64 = 0x1234_0000_0033
+priv const RECRUIT_LISTS: u64 = 0xa000
+
+/// A division with two modifiers from its battle and two kinds of battalions, in the only country of the game at 0x5000.
+priv fn recruited() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x3_2000)
+    made.put_u64(RECRUIT, engine.army.Army.VTABLE_RVA.at)
+    made.put_u64(RECRUIT + engine.army.Unit.HANDLE.offset, RECRUIT_HANDLE)
+    made.put_u64(RECRUIT + engine.army.Unit.STAT_BLOCK.offset, RECRUIT_STATS)
+    made.put_u64(RECRUIT + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, RECRUIT_NAME)
+    made.put_u64(RECRUIT_NAME, engine.army.NameGroupMember.VTABLE_RVA.at)
+    made.put_i32(RECRUIT_NAME + engine.army.NameGroupMember.ORDER.offset, std.i32.MAX)
+    made.put_u8(RECRUIT_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset, 0xff)
+    made.put_u64(RECRUIT_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset + 16, 1)
+    made.put_u64(RECRUIT_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset + 24, 15)
+    made.put_u8(RECRUIT_NAME + engine.army.NameGroupMember.FLAG_A.offset, 1)
+    made.put_list(RECRUIT + engine.army.Unit.COMBAT_MODIFIER_DATA.offset, 0x3000, 2)
+    made.put_u32(0x3000, 27)
+    made.put_i64(0x3008, -900)
+    made.put_i64(0x3010, 800)
+    made.put_u32(0x3018, 2)
+    made.put_u64(RECRUIT_STATS, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+    made.put_u32(RECRUIT + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_list(0x5000 + engine.world.GameState.COUNTRIES.offset, 0x6000, 2)
+    made.put_list(0x5000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x6100, 2)
+    made.put_u64(0x6008, RECRUIT_COUNTRY)
+    made.put_u32(0x6104, 1)
+    made.put_u64(RECRUIT_COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(RECRUIT_COUNTRY + engine.country.Country.ID.offset, 1)
+    made.put_modifiers(RECRUIT_COUNTRY + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, RECRUIT_LISTS, [(CONTEXT_KEYS[0], -111i64), (CONTEXT_KEYS[1], -112), (CONTEXT_KEYS[2], -113)])
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, 0x1_0000)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, 0)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0)
+    made.put_u64(RECRUIT + engine.army.Army.STANDARD_TEMPLATE.offset, RECRUIT_TEMPLATE)
+    made.put_u64(RECRUIT_TEMPLATE, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA.at)
+    made.put_u64(RECRUIT_TEMPLATE + 8, (1 << 32) | engine.equipment.ReferencedDivisionTemplate.REFERENCE_TYPE.to_u64())
+    made.put_list(RECRUIT_TEMPLATE + TEMPLATE_BATTALIONS.offset, 0xc000, 2)
+    made.put_u64(0xc000, 0xd000)
+    made.put_i32(0xc008, 3)
+    made.put_u64(0xc010, 0xd000)
+    made.put_i32(0xc018, -2)
+    made.put_u64(0xd000, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+    made.put_u32(0xd000 + engine.army.SubUnitDefinition.TOKEN.offset, 7)
+    made.put_i64(0xd000 + engine.army.SubUnitDefinition.COMBAT_WIDTH, 12345)
+    made
+}
+/// An army with a leader, whose list of modifiers has this one entry.
+priv fn put_recruit_leader(mut made: engine.ship.MadeGame, key: u32, value: i64) {
+    made.put_u64(RECRUIT + engine.army.Army.ORDERS_GROUP.offset, RECRUIT_GROUP)
+    made.put_u64(RECRUIT_GROUP, engine.army.OrdersGroup.VTABLE_RVA.at)
+    made.put_u64(RECRUIT_GROUP + engine.army.OrdersGroup.HANDLE.offset, (1 << 32) | 53)
+    made.put_u64(RECRUIT_GROUP + engine.army.OrdersGroup.LEADER.offset, RECRUIT_LEADER)
+    made.put_u64(RECRUIT_LEADER, engine.army.ArmyLeader.VTABLE_RVA.at)
+    made.put_u64(RECRUIT_LEADER + engine.army.UnitLeader.TYPE.offset, (77 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64())
+    made.put_modifier(RECRUIT_LEADER + engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset, RECRUIT_LISTS + 0x100, key, value)
+}
+
+priv struct Drill { row: DivisionCombatInputsRow, names: Vec<u8> }
+priv fn drill_of(made: engine.ship.MadeGame, is_postern: bool) -> Result<Drill, engine.memory.Refused> {
+    let names: Vec<u8> = []
+    let groups = engine.army.GroupKeys.new()
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try DivisionCombatInputs.capture_stats(RECRUIT, RECRUIT_HANDLE, mut groups, mut names) }
+    match read {
+        .Ok(row) => .Ok(Drill { row, names: move names })
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn given_modifiers(made: engine.ship.MadeGame, handle: u64) -> Result<Vec<DivisionCombatInputsModifier>, engine.memory.Refused> {
+    let modifiers: Vec<DivisionCombatInputsModifier> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try DivisionCombatInputs.capture_modifiers(RECRUIT, handle, mut modifiers) }
+    match read {
+        .Ok(_) => .Ok(move modifiers)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "every number of a division comes from its own place, in Postern 1.20.2 too" {
+    let expected: Vec<i64> = [std.i64.MIN + i for i in 0i64..17]
+    for shift in [0u64, 8] {
+        let made = recruited()
+        put_recruit_leader(mut made, 1, 0)
+        let places = [
+            RECRUIT_STATS + ARMOUR.original + shift, RECRUIT_STATS + ARMOUR.original + shift + 8, RECRUIT + engine.army.Army.STRENGTH_FACTOR.offset, RECRUIT + engine.army.Army.FUEL.offset
+            RECRUIT_STATS + FUEL_CAPACITY.offset, RECRUIT_STATS + 0xa8, RECRUIT_STATS + 0xb0, RECRUIT_STATS + 0xb8, RECRUIT_STATS + 0xc0, RECRUIT_STATS + 0xc8, RECRUIT_STATS + AIR_ATTACK.offset, RECRUIT_STATS + RECONNAISSANCE.offset
+            RECRUIT_STATS + INITIATIVE.offset, RECRUIT + 0x188, RECRUIT + 0x190, RECRUIT + 0x198, RECRUIT + 0x1a0
+        ]
+        for i in 0..places.len() { made.put_i64(places[i], expected[i]) }
+        made.put_i32(RECRUIT + DIRECTION_GROUP.offset, -3)
+        made.put_u64(RECRUIT_STATS + engine.army.SubUnitDefinition.AIR_FLAGS.original + shift, 0x8000_0000_0000_0020)
+        let drill = drill_of(made, shift != 0)?
+        let row = drill.row
+        assert [row.armour, row.piercing, row.strength_combat_factor, row.fuel_inputs[0], row.fuel_inputs[1]][..] == expected[0..5]
+        assert row.stat_values[..] == expected[5..10] && [row.air_attack, row.reconnaissance, row.initiative][..] == expected[10..13] && row.scales[..] == expected[13..17]
+        assert row.direction_group == -3 && row.categories == 0x8000_0000_0000_0020 && row.commander == (77 << 32) | 4713
+        assert drill.names.view_of() == [0xffu8][..] && row.naming.order == std.i32.MAX && row.naming.custom.length == 1
+    }
+}
+
+test "modifiers keep their order and signs, and do not depend on the stats" {
+    let made = recruited()
+    let expected = [DivisionCombatInputsModifier { id: 27, value_a: -900, value_b: 800 }, DivisionCombatInputsModifier { id: 2, value_a: 0, value_b: 0 }].to_vec()
+    assert given_modifiers(made, RECRUIT_HANDLE) == .Ok(expected)
+    assert why(given_modifiers(made, 1)) == "land combat division identity mismatch"
+    made.put_u64(RECRUIT_STATS, 0)
+    assert why(drill_of(made, false)) == "land combat division stat identity mismatch"
+    assert given_modifiers(made, RECRUIT_HANDLE)?.len() == 2
+    // As many as a mod gives.
+    let many = recruited()
+    many.put_list(RECRUIT + engine.army.Unit.COMBAT_MODIFIER_DATA.offset, 0x1_8000, 1000)
+    many.put_u32(0x1_8000 + 999 * 24, 5)
+    let found = given_modifiers(many, RECRUIT_HANDLE)?
+    assert found.len() == 1000 && found[999].id == 5
+}
+
+priv struct Surroundings { row: DivisionCombatInputsContextRow, terms: Vec<WidthTerm> }
+priv fn surroundings_of(made: engine.ship.MadeGame) -> Result<Surroundings, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try read_surroundings() }
+}
+/// Read three times: anew, from what the hour remembers, and after the hour has ended.
+priv fn read_surroundings() -> Surroundings needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(0x5000)?
+    let sources = CombatSources.new()
+    let terms: Vec<WidthTerm> = []
+    let row = DivisionCombatInputs.capture_context(countries, mut sources, RECRUIT, RECRUIT_HANDLE, mut terms)?
+    let count = terms.len()
+    let again = DivisionCombatInputs.capture_context(countries, mut sources, RECRUIT, RECRUIT_HANDLE, mut terms)?
+    sources.clear()
+    let anew = DivisionCombatInputs.capture_context(countries, mut sources, RECRUIT, RECRUIT_HANDLE, mut terms)?
+    assert again == row && anew == row && terms.len() == 3 * count && terms[..count] == terms[count..2 * count]
+    terms.truncate(count)
+    Surroundings { row, terms: move terms }
+}
+
+test "the width keeps the battalions in the design's order with their signs" {
+    let found = surroundings_of(recruited())?
+    assert found.terms == [WidthTerm { subunit: 7, count: 3, width: 12345 }, WidthTerm { subunit: 7, count: -2, width: 12345 }].to_vec()
+    assert found.row.width_term_count == 2 && found.row.template == (1 << 32) | 52 && found.row.leader_modifier_kind == 0 && found.row.owner == 1
+    let raw = [found.row.country_modifiers[i].raw for i in 0u64..3]
+    assert raw == [-111i64, -112, -113].to_vec()
+    for modifier in found.row.leader_modifiers { assert modifier == ContextModifier { raw: 0, present: 0 } }
+}
+
+test "a leader's own list counts, with what it lacks as missing" {
+    let made = recruited()
+    put_recruit_leader(mut made, CONTEXT_KEYS[1], -777)
+    let row = surroundings_of(made)?.row
+    assert row.leader_modifier_kind == 1 && row.leader_modifiers[0].present == 0 && row.leader_modifiers[1] == ContextModifier { raw: -777, present: 1 }
+    made.put_u64(RECRUIT_GROUP + engine.army.OrdersGroup.HANDLE.offset, (1 << 32) | 99)
+    assert why(drill_of(made, false)) == "land combat division group identity mismatch"
+}
+
+test "a list of modifiers is read to its end, and refused when it is out of order behind the 64th" {
+    let made = recruited()
+    let keys = CONTEXT_KEYS.to_vec()
+    for key in 1003u32..1065 { keys.push(key) }
+    let entries = [(keys[i], i.to_i64() + 1) for i in 0..keys.len()]
+    let list = RECRUIT_COUNTRY + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+    made.put_modifiers(list, 0x2_0000, entries)
+    let row = surroundings_of(made)?.row
+    assert row.country_modifiers[0].raw == 1 && row.country_modifiers[1].raw == 2 && row.country_modifiers[2].raw == 3
+    made.put_u32(0x2_0000 + 64 * 16, 1)
+    assert why(surroundings_of(made)) == "land combat context modifier keys not increasing"
+    let gone = recruited()
+    gone.take_away(list, 16)
+    assert why(surroundings_of(gone)) == INPUTS_LOST
+}
+
+priv struct Exile { row: Option<ExileRow>, tags: Vec<u32> }
+priv fn exile_of(made: engine.ship.MadeGame) -> Result<Exile, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try read_exile() }
+}
+priv fn read_exile() -> Exile needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(0x5000)?
+    let tags: Vec<u32> = []
+    let row = DivisionCombatInputs.capture_exile(countries, RECRUIT, mut tags)?
+    Exile { row, tags: move tags }
+}
+/// The division stands in a state with two cores, and one country occupies its home.
+priv fn exiled() -> engine.ship.MadeGame {
+    let made = recruited()
+    made.put_i32(RECRUIT_TEMPLATE + DivisionCombatInputs.TEMPLATE_COUNTRY.offset, 1)
+    made.put_i32(RECRUIT_TEMPLATE + DivisionCombatInputs.TEMPLATE_ORIGIN_TYPE.offset, 2)
+    made.put_u64(RECRUIT + engine.army.Unit.LOCATION.offset, 0x7000)
+    made.put_u64(0x7000 + engine.world.Province.STATE.offset, 0x7800)
+    made.put_list(0x7800 + engine.world.State.CORES.offset, 0x7c00, 2)
+    made.put_u32(0x7c00, 1)
+    made.put_u32(0x7c04, 2)
+    made.put_u64(RECRUIT_COUNTRY + engine.country.Country.DIPLOMACY_STATUS.offset, 0xe800)
+    made.put_list(0xe800 + DivisionCombatInputs.OCCUPIER_SET.offset, 0xec00, 1)
+    made.put_u32(0xec00, 2)
+    made
+}
+
+test "a division in exile lists the cores where it stands and who occupies its home" {
+    let made = exiled()
+    let found = exile_of(made)?
+    assert found.row == .Some(ExileRow { origin_type: 2, country: 1, country_fallback: 0, cores: engine.memory.Span { start: 0, length: 2 }, occupiers: engine.memory.Span { start: 2, length: 1 } })
+    assert found.tags == [1u32, 2, 2].to_vec()
+    for count in [3u32, 0x7fff_ffff] {
+        made.put_list(0x7800 + engine.world.State.CORES.offset, 0x7c00, count)
+        assert why(exile_of(made)) == "exile country list exceeds the live country count"
+    }
+    for origin in [0i32, 1, 3, 7, -1, std.i32.MIN, std.i32.MAX] {
+        made.put_i32(RECRUIT_TEMPLATE + DivisionCombatInputs.TEMPLATE_ORIGIN_TYPE.offset, origin)
+        assert exile_of(made)?.row.is_none()
+    }
+}
+
+test "a home that is no country, or has no diplomacy, refuses the division in exile" {
+    let made = exiled()
+    made.put_i32(RECRUIT_TEMPLATE + DivisionCombatInputs.TEMPLATE_COUNTRY.offset, 5)
+    assert why(exile_of(made)) == "country link unreadable or outside country table"
+    made.put_i32(RECRUIT_TEMPLATE + DivisionCombatInputs.TEMPLATE_COUNTRY.offset, 1)
+    made.put_u64(RECRUIT_COUNTRY + engine.country.Country.DIPLOMACY_STATUS.offset, 0)
+    assert why(exile_of(made)) == "exile country diplomacy status missing"
+    let gone = exiled()
+    gone.take_away(RECRUIT_COUNTRY + engine.country.Country.DIPLOMACY_STATUS.offset, 8)
+    assert why(exile_of(gone)) == INPUTS_LOST
+}

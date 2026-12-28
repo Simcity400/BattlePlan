@@ -1,0 +1,23 @@
+namespace collector.observe.changes.doctrines
+
+test "a day that goes by makes the grants of a status older and what the tracks of each of its folders gain new" {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(0x5000 + engine.land.DoctrineState.FOLDERS.offset, 0x9000, [0, 0])
+    made.put_64(0x9000 + engine.land.DoctrineState.FOLDER_STRIDE, 0)
+    let torn = 0x7000 + engine.land.DoctrineState.FOLDERS.offset
+    made.put_64(torn, 0x90_0000)
+    made.put_32(torn + 8, 2)
+    made.put_32(torn + 12, 2)
+    provide { collector.timing.Marking, collector.slots.Native, collector.memory.Keeping, collector.core.Words, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([DOCTRINES])
+        let call = collector.observe.changes.call_of(.DoctrineDailyGrants, [0x5000])
+        assert doctrine_daily_grants_before(mut call) && call.reported() == .Some([0x5000, 0, 0, 0, 0, 0])
+        let all: Vec<u64> = [part(.GrantExpiry, 0x5000), part(.StatusFolders, 0x5000), part(.Gains, 0x9000), part(.Gains, 0x9000 + engine.land.DoctrineState.FOLDER_STRIDE)]
+        all.sort()
+        assert collector.observe.changes.taken(DOCTRINES, mut look) == all
+        // A status whose folders can't be read.
+        let lost = collector.observe.changes.call_of(.DoctrineDailyGrants, [0x7000])
+        assert doctrine_daily_grants_before(mut lost) && collector.observe.changes.taken(DOCTRINES, mut look) == [collector.observe.changes.EVERY]
+        collector.observe.changes.end([DOCTRINES])
+    }
+}

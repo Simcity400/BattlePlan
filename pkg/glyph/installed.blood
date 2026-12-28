@@ -1,0 +1,13 @@
+/// The installed fonts, read apart from any `Text`.
+namespace glyph
+
+/// Every installed face with its names, and the faces that together cover Chinese, Japanese and Korean.
+pub struct InstalledFonts { catalogue: glyph.fonts.Catalogue, cjk: Vec<glyph.fonts.Listed> }
+
+/// Opens every font file of this computer, which takes longer than a picture may. It asks neither a `Text` nor `Env`, so a
+/// forked task can do it while text goes on being laid out. [[Text.take_installed]] takes the answer.
+pub fn InstalledFonts.read(places: glyph.fonts.Whereabouts) -> InstalledFonts needs { glyph.fonts.Folders, std.sys.Fs } {
+    let catalogue = glyph.fonts.Catalogue.over(glyph.fonts.list_installed(places))
+    let cjk = catalogue.cjk()
+    InstalledFonts { catalogue, cjk }
+}

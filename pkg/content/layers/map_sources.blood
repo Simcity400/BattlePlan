@@ -1,0 +1,128 @@
+/// A map table's format and consumers follow its role in default.map. The mod
+/// selecting the path and the layer supplying the file need not be the same.
+namespace content.layers
+
+priv const MAP_FILES: [(str, str); 5] = [
+    ("definitions", "map/definition.csv"), ("adjacency_rules", "map/adjacency_rules.txt")
+    ("provinces", "map/provinces.bmp"), ("adjacencies", "map/adjacencies.csv"), ("seasons", "map/seasons.txt")
+]
+
+/// The selector contributes which inputs exist. Their names are resolved
+/// separately: renaming a file leaves the graph intact when its contents agree.
+fn map_roles(bytes: [u8]) -> Definitions {
+    let out = Definitions.default()
+    let .Ok(map) = try content.script.terrain.parse_default_map(content.script.Vocabulary.none(), bytes) else {
+        out.add("map/default.map", std.hash.xxh64(bytes, 0))
+        return out
+    }
+    for (field, role) in MAP_FILES {
+        if (try map.file(field)) is .Ok(path) { out.add(role, if content.parser.same_word(path, role) { 0u64 } else { 1u64 }) }
+    }
+    out
+}
+
+/// Standard paths already have entries in the layer indexes. Only additional
+/// paths need an index by the whole ordered stack.
+@derive(content.kept.Keep)
+struct MapTarget {
+    role: str
+    path: str
+    digest: (u64, u64)
+    names: Definitions
+}
+
+priv fn map_index(folder: str, key: [u8; 32]) -> str { joined(folder, "map-sources-${content.kept.tag(key)}.bin") }
+
+priv fn Layers.target_paths(layers: Layers) -> Vec<(str, str)> needs { content.Reading } {
+    let out: Vec<(str, str)> = []
+    if seen_below(layers, b"map/default.map").is_empty() { return out }
+    let .Ok(map) = try content.map.terrain.read_default_map(layers.for_load()) else { return out }
+    for (field, role) in MAP_FILES {
+        if (try map.file(field)) is .Ok(path) && !content.parser.same_word(path, role) {
+            out.push((role.clone(), std.text.ascii_lower_str(path)))
+        }
+    }
+    out
+}
+priv fn Layers.target_file(layers: Layers, path: str) -> Option<(Vec<u8>, u64)> {
+    let .Ok(wanted) = try normalize_path(path) else { return .None }
+    for (actual, layer) in move seen_below(layers, wanted) {
+        if content.parser.same_word(actual, wanted) { return .Some((actual, layer)) }
+    }
+    .None
+}
+
+fn Mount.extra_targets(mount: Mount) -> Option<([u8; 32], Vec<MapTarget>)> needs { content.Reading } {
+    let layers = mount.layers()
+    let paths = layers.target_paths()
+    if paths.is_empty() { return .None }
+    let .Some(key) = mount.layer_set_key(false) else { return .None }
+    if mount.name_caches.any({ folder => !folder.is_empty() && is_file(map_index(folder, key)) }) { return .None }
+    let targets: Vec<MapTarget> = []
+    for (role, path) in move paths {
+        let .Some((actual, layer)) = layers.target_file(path) else { continue }
+        let .Some(digest) = layers.digest_at(layer, actual) else { return .None }
+        let names = layers.names_as(layer, actual, role)?
+        targets.push(MapTarget { role, path, digest: half_of(digest), names })
+    }
+    if targets.is_empty() { .None } else { .Some((key, targets)) }
+}
+fn Remembering.save_targets(mut own: Remembering) needs { std.sys.Fs } {
+    if own.targets is .Some((key, targets)) {
+        let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 16))
+        content.kept.Keep.put(targets, mut out)
+        let _ = try content.kept.write(map_index(own.folder, key), key, out.into_vec())
+    }
+    own.targets = .None
+}
+priv fn Mount.recorded_targets(mount: Mount) -> Vec<MapTarget> needs { std.sys.Fs } {
+    let .Some(key) = mount.layer_set_key(true) else { return [] }
+    for folder in mount.name_caches {
+        if folder.is_empty() { continue }
+        let .Some(bytes) = content.kept.read(map_index(folder, key), key) else { continue }
+        let read: Result<Vec<MapTarget>, std.Malformed> = try content.kept.kept_value(bytes)
+        if move read is .Ok(targets) { return targets }
+    }
+    []
+}
+
+/// A layer index can predate or survive the loss of the stack index. In that
+/// case unused tables under the standard names cannot prove the selected ones.
+priv fn Layers.custom_roles(layers: Layers, files: [NameSource], active: [(str, str)], selector: Option<(Vec<u8>, u64)>) -> Vec<str> needs { content.Reading } {
+    for file in files {
+        if !content.parser.same_word(file.path, "map/default.map") { continue }
+        if selector is .Some((path, layer)) && layers.digest_at(layer, path) is .Some(digest) && half_of(digest) == file.digest {
+            return [role.clone() for (role, _) in active]
+        }
+        let roles = if file.withheld is .Some(_) { file.definitions.clone() } else { layers.names_at(file.layer, file.path) ?? return [role.clone() for (_, role) in MAP_FILES] }
+        // Older indexes kept only the digest of default.map, so the paths are lost.
+        if roles.keys == ["map/default.map"] || roles.marks.len() != roles.keys.len() { return [role.clone() for (_, role) in MAP_FILES] }
+        return [roles.keys[at].clone() for at in 0..roles.keys.len() if roles.marks[at] == 1]
+    }
+    []
+}
+
+/// Substitute the two effective paths independently, before matching files.
+/// The same doubts apply to a lookup by role and one by the selected path.
+fn Layers.redirect_map(layers: Layers, mut redirects: Vec<(str, str)>, mut files: Vec<NameSource>, mut today: Map<Vec<u8>, (Vec<u8>, u64)>) needs { content.Reading } {
+    let active = layers.target_paths()
+    let recorded = layers.mount.recorded_targets()
+    if recorded.is_empty() {
+        let roles = layers.custom_roles(files, active, today.get_cloned(std.bytes.of_str("map/default.map")))
+        for role in roles {
+            files.retain { file => !content.parser.same_word(file.path, role) }
+            files.push(NameSource { path: std.bytes.of_str(role), layer: 0, withheld: .Some("the original map table index is unavailable") })
+        }
+    }
+    for target in move recorded {
+        let MapTarget { role, path, digest, names } = move target
+        files.retain { file => !content.parser.same_word(file.path, role) }
+        files.push(NameSource { path: std.bytes.of_str(role), layer: 0, digest, withheld: .Some("the map selected $path, which has changed since the recording"), definitions: names })
+        redirects.push((role, path))
+    }
+    for (role, path) in move active {
+        let _ = today.remove(std.bytes.of_str(role))
+        if layers.target_file(path) is .Some(selected) { today.insert(std.bytes.of_str(role), selected.clone()) }
+        redirects.push((role, path))
+    }
+}

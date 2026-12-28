@@ -1,0 +1,11 @@
+CollectorNative what the native game has of us from its start to its end
+CollectorSites where the sites of the running game lie
+CollectorKnown who we are, the build of the game and the session's folder, from the start to the end
+CollectorLeftOut the families of hooks that a part of ours can't hear
+CollectorRefused the families of hooks that didn't get into the game, once all are placed
+CollectorLastFields what the parts told last for the status, once they are closed
+CollectorWorld the number of the world that was read last
+FamiliesUnheard a bit for each of the first 64 families of hooks whose events nobody plays
+FamiliesUnheardBehind the same for the families behind them
+CollectorNest where the code of the hooks lies
+CollectorNestTable the table of functions that Windows was given for it

@@ -1,0 +1,201 @@
+/// Whether a map goes on with visual mods that break something, or shows the recording's own files (Rust: visual_fallback.rs). The maps of all
+/// windows report here, and whoever opens a map asks here first. Lists of texts rise and hold each text once.
+namespace map.units
+
+/// A recording, and the visual mods that are switched on, as one text.
+@derive(Eq, Ord)
+pub struct FallBackKey { pub recording: str, pub revision: str }
+
+/// How `FallBackKey.recording` is written (Rust: `visual_fallback::recording`).
+pub fn recording_key(source: str, revision: str) -> str { "$source@$revision" }
+
+/// What a map is opened with.
+@derive(Eq)
+pub enum Under {
+    /// The visual mods. What is `excused` the recording alone refuses as well.
+    Mods { excused: Vec<str> }
+    /// The recording's own files, because of these.
+    Recording { failures: Vec<str> }
+}
+
+@derive(Eq)
+pub enum Decision {
+    /// The recording alone is tried, for as many pictures as the mods had.
+    Probing { failures: Vec<str>, excused: Vec<str>, frames_needed: u32, frames_seen: u32 }
+    Confirmed { failures: Vec<str>, excused: Vec<str> }
+    Restored { excused: Vec<str> }
+}
+/// The sentence that a person reads, none when the mods are shown.
+pub fn Decision.reason(decision: Decision) -> Option<str> {
+    match decision {
+        .Probing { failures, .. } => .Some("the map checks whether the recording alone refuses the same: ${std.text.join(failures, "; ")}")
+        .Confirmed { failures, .. } => .Some("the recording alone does not refuse the same: ${std.text.join(failures, "; ")}")
+        .Restored { .. } => .None
+    }
+}
+
+/// What a map found out while it was drawn under `under`. `settled`: it was a whole picture of the hour that was asked for.
+pub struct FallBackReport { pub key: FallBackKey, pub under: Under, pub refusals: Vec<str>, pub settled: bool }
+
+/// Whether a picture counts as `FallBackReport.settled`: it was drawn at the hour that was asked for, it shows that hour whole, and nothing is
+/// loading (Rust: `visual_fallback::settled`). `shown` is the hour that the layers have, and whether something of it failed.
+pub fn is_settled(drew: bool, asked: record.file.RunHour, drawn: Option<record.file.RunHour>, shown: Option<(record.file.RunHour, bool)>, loading: bool) -> bool {
+    let .Some((held, failed)) = shown else { return false }
+    drew && drawn == .Some(asked) && held.run == asked.run && record.derive.whole_picture_drawn(!failed, .Some(held.hour), asked.hour, asked.hour) && !loading
+}
+
+priv struct FallBackState {
+    key: FallBackKey
+    decision: Option<Decision>
+    /// What the recording alone has refused so far.
+    seen: Vec<str>
+    /// How many whole pictures the mods had.
+    modded: u32
+}
+pub struct FallBacks {
+    /// Rising by key.
+    states: Vec<FallBackState>
+}
+pub fn FallBacks.new() -> FallBacks { FallBacks { states: [] } }
+
+/// Where the state of a key is, or where it belongs.
+priv fn FallBacks.place(known: FallBacks, key: FallBackKey) -> (u64, bool) {
+    for at in 0..known.states.len() {
+        if known.states[at].key == key { return (at, true) }
+        if known.states[at].key > key { return (at, false) }
+    }
+    (known.states.len(), false)
+}
+/// The place of a key's state, which is made when there is none.
+priv fn FallBacks.at_home(mut known: FallBacks, key: FallBackKey) -> u64 {
+    let (at, is_there) = known.place(key)
+    if !is_there { assert (try known.states.insert(at, FallBackState { key: key.clone(), decision: .None, seen: [], modded: 0 })).is_ok() }
+    at
+}
+
+pub fn FallBacks.under(known: FallBacks, key: FallBackKey) -> Under {
+    let (at, is_there) = known.place(key)
+    if !is_there { return .Mods { excused: [] } }
+    match known.states[at].decision {
+        .None => .Mods { excused: [] }
+        .Some(decision) => match decision {
+            .Probing { failures, .. } => .Recording { failures: failures.clone() }
+            .Confirmed { failures, .. } => .Recording { failures: failures.clone() }
+            .Restored { excused } => .Mods { excused: excused.clone() }
+        }
+    }
+}
+/// The same question without a copy: whether a map was opened as it would be now (Rust: `Fallbacks::current`).
+priv fn FallBacks.is_current(known: FallBacks, key: FallBackKey, under: Under) -> bool {
+    let (at, is_there) = known.place(key)
+    let none: Vec<str> = []
+    if !is_there || known.states[at].decision is .None { return if under is .Mods { excused } { excused == none } else { false } }
+    match known.states[at].decision {
+        .None => false
+        .Some(decision) => match decision {
+            .Probing { failures, .. } => if under is .Recording { failures: held } { held == failures } else { false }
+            .Confirmed { failures, .. } => if under is .Recording { failures: held } { held == failures } else { false }
+            .Restored { excused } => if under is .Mods { excused: held } { held == excused } else { false }
+        }
+    }
+}
+
+pub fn FallBacks.decisions(known: FallBacks, recording: str) -> Vec<(FallBackKey, Decision)> {
+    let out: Vec<(FallBackKey, Decision)> = []
+    for state in known.states { if state.key.recording == recording && state.decision is .Some(decision) { out.push((state.key.clone(), decision.clone())) } }
+    out
+}
+
+/// Takes over what another window decided.
+pub fn FallBacks.adopt(mut known: FallBacks, key: FallBackKey, decision: Decision) {
+    let at = known.at_home(key)
+    let is_open = match known.states[at].decision {
+        .None => true
+        .Some(held) => held is .Restored { .. }
+    }
+    if !is_open { return }
+    known.states[at].decision = .Some(decision.clone())
+    known.states[at].seen.clear()
+}
+
+/// Puts a text into a rising list that holds each once.
+priv fn put_text(mut texts: Vec<str>, text: str) {
+    let at = texts.view_of().partition_point({ held => held < text })
+    if at < texts.len() && texts[at] == text { return }
+    assert (try texts.insert(at, text.clone())).is_ok()
+}
+priv fn holds_text(texts: [str], text: str) -> bool {
+    let at = texts.partition_point({ held => held < text })
+    at < texts.len() && texts[at] == text
+}
+priv fn holds_all(texts: [str], wanted: [str]) -> bool {
+    for text in wanted { if !holds_text(texts, text) { return false } }
+    true
+}
+
+/// Decides after a picture. The answer names the maps that must be opened anew. Nothing to do and nothing taken when no map refused anything
+/// new, which is every picture but a few.
+pub fn FallBacks.decide(mut known: FallBacks, reports: [FallBackReport]) -> Vec<FallBackKey> {
+    // A map that was opened under what no longer holds tells nothing. This is judged before anything is decided.
+    let counted: Vec<bool> = []
+    for report in reports { counted.push(known.is_current(report.key, report.under)) }
+    let changed: Vec<FallBackKey> = []
+    for first in 0..reports.len() {
+        if !counted[first] { continue }
+        let settled = false
+        let refused: Vec<str> = []
+        for at in first..reports.len() {
+            if !counted[at] || reports[at].key != reports[first].key { continue }
+            counted[at] = false
+            if reports[at].settled { settled = true }
+            for text in reports[at].refusals { put_text(mut refused, text) }
+        }
+        if known.decide_one(reports[first].key, refused, settled) { changed.push(reports[first].key.clone()) }
+    }
+    changed.sort()
+    changed
+}
+
+/// Whether the map of this key has to be opened anew.
+priv fn FallBacks.decide_one(mut known: FallBacks, key: FallBackKey, refused: [str], settled: bool) -> bool {
+    let under = known.under(key)
+    let at = known.at_home(key)
+    let count: u32 = if settled { 1 } else { 0 }
+    match under {
+        .Mods { excused } => {
+            let failures: Vec<str> = []
+            for text in refused { if !holds_text(excused, text) { failures.push(text.clone()) } }
+            if failures.is_empty() {
+                known.states[at].modded = known.states[at].modded.saturating_add(count)
+                return false
+            }
+            let frames_needed = known.states[at].modded
+            known.states[at].decision = .Some(.Probing { failures, excused: excused.clone(), frames_needed, frames_seen: 0 })
+            known.states[at].seen.clear()
+            known.states[at].modded = 0
+            true
+        }
+        .Recording { failures } => {
+            for text in refused { put_text(mut known.states[at].seen, text) }
+            let (excused, probing): (Vec<str>, Option<(u32, u32)>) = match known.states[at].decision {
+                .None => return false
+                .Some(decision) => match decision {
+                    .Probing { excused, frames_needed, frames_seen, .. } => (excused.clone(), .Some((frames_needed, frames_seen)))
+                    .Confirmed { excused, .. } => (excused.clone(), .None)
+                    .Restored { .. } => return false
+                }
+            }
+            if holds_all(known.states[at].seen, failures) {
+                for text in failures { put_text(mut excused, text) }
+                known.states[at].decision = .Some(.Restored { excused })
+                known.states[at].seen.clear()
+                return true
+            }
+            if probing is .Some((frames_needed, frames_seen)) {
+                let seen = frames_seen.saturating_add(count)
+                known.states[at].decision = if settled && seen >= std.num.max(frames_needed, 1) { .Some(.Confirmed { failures: failures.clone(), excused }) } else { .Some(.Probing { failures: failures.clone(), excused, frames_needed, frames_seen: seen }) }
+            }
+            false
+        }
+    }
+}

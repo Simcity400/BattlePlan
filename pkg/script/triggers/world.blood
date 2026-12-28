@@ -1,0 +1,421 @@
+/// The world at an hour: the recorded rows, and what is looked up in them so often that it is worked out once.
+namespace script.triggers
+
+/// 1.0 in the game's numbers.
+const ONE: i64 = content.tables.state_resources.ONE
+
+/// It may be shared by many threads. What is worked out of the rows is made when a trigger first asks for it (`Lists`).
+pub struct World {
+    pub rows: Rows
+    /// The tables without which nothing can be placed, if they are not whole.
+    priv gaps: Vec<(record.tables.Table, Failure)>
+    /// The slot of every country with the place of its row, by slot. Of several rows the last counts.
+    countries: Vec<(u32, u32)>
+    /// The slots that numbers lead to, and those numbers beside them, by slot.
+    priv slots: Vec<u32>
+    priv numbers: Vec<u32>
+    /// By number: the slot that it leads to and one more, 0 for a number that leads nowhere. Empty if the numbers are too far apart.
+    priv by_number: Vec<u32>
+    lists: Lists
+    /// The files in which characters were made while the game ran, and what was read in them (`World.learn`).
+    placed: RoleFiles
+    /// Whether every commander's file is among them.
+    learned: bool
+    priv marks: record.hour.LastReads
+    /// Tables that change from hour to hour, read ahead for whoever goes on.
+    priv following: record.hour.Following
+    /// Which of `TABLES` somebody looked at since `begin_looks`, a bit for each. Behind them stands `HOUR_LOOKED`. `dear`: what of `Dear` he looked for in vain.
+    priv looks: Looks
+}
+priv struct Looks { first: std.sync.Atomic<u64>, second: std.sync.Atomic<u64>, dear: std.sync.Atomic<u64> }
+priv fn Looks.none() -> Looks { Looks { first: std.sync.Atomic.new(0u64), second: std.sync.Atomic.new(0u64), dear: std.sync.Atomic.new(0u64) } }
+/// In `Looks.second`: the hour itself was asked for.
+priv const HOUR_LOOKED: u64 = 1 << 63
+/// Most looks are at something that was looked at before, so they only read.
+@inline
+priv fn mark(bits: std.sync.Atomic<u64>, bit: u64) { if bits.load(.Relaxed) & bit != bit { let _ = bits.fetch_or(bit, .Relaxed) } }
+
+/// Whoever wants to know for how long an answer holds calls this before the question and `holds_for` after it. Nobody else may ask the world
+/// anything in between, or forget its looks: a world that several threads share is not for this.
+pub fn World.begin_looks(world: World) {
+    world.looks.first.store(0, .Relaxed)
+    world.looks.second.store(0, .Relaxed)
+    world.looks.dear.store(0, .Relaxed)
+}
+/// What of `Dear` somebody looked for since `begin_looks` and what is not read yet, a bit for each. An answer for which there is any is none: read it
+/// (`Facts.read_more`), and ask again.
+pub fn World.looked_for(world: World) -> u64 { world.looks.dear.load(.Relaxed) }
+fn World.look_for(world: World, dear: Dear) { mark(world.looks.dear, dear.bit()) }
+/// The hours around the world's own in which nothing changes in any table that was looked at since. Whatever this package keeps of a table is
+/// noted as a look at that table each time it is used. In `script.triggers` and `script.texts` every function that reads rows says at its head
+/// of which tables (`look_at`; `looks_tests.blood` holds them to it); what goes through `World.all_rows` counts as a look at the hour itself.
+pub fn World.holds_for(world: World) -> record.hour.Held {
+    let (first, second) = (world.looks.first.load(.Relaxed), world.looks.second.load(.Relaxed))
+    if second & HOUR_LOOKED != 0 { return record.hour.Held.at(world.rows.hour) }
+    let held = record.hour.Held.EVER
+    for place in 0..PLACES { if (if place < 64 { first >> place } else { second >> (place - 64) }) & 1 == 1 { held = held.and(world.rows.held[place]) } }
+    held
+}
+/// Which of `TABLES` were looked at since.
+pub fn World.looked_at(world: World) -> TableSet { TableSet { first: world.looks.first.load(.Relaxed), second: world.looks.second.load(.Relaxed) & TableSet.ALL.second } }
+/// Those among them that this world was read without (`World.after`). An answer for which there are any is none: read the world on with them, and ask
+/// again.
+pub fn World.unread(world: World) -> TableSet { world.looked_at().without(world.rows.read) }
+pub fn World.has_read(world: World, tables: TableSet) -> bool { tables.without(world.rows.read).is_empty() }
+/// Those of some tables that need not be read for an hour of the same recording when a world of it goes on from this one.
+pub fn World.stands_at(world: World, at: record.file.RunHour, tables: TableSet) -> TableSet {
+    let standing = TableSet {}
+    let .Some(source) = world.rows.source else { return standing }
+    if source.run != at.run { return standing }
+    for place in 0..PLACES { if tables.holds(place) && world.rows.read.holds(place) && world.rows.held[place].holds(at.hour) { standing = standing.and(TableSet.at(place)) } }
+    standing
+}
+/// For whoever reads `rows` himself: he says which table before he does.
+@inline
+pub fn World.look_at(world: World, table: record.tables.Table) {
+    let place = place_of(table)
+    if place < 64 { mark(world.looks.first, 1u64 << place) } else { mark(world.looks.second, 1u64 << (place - 64)) }
+}
+/// At the columns of a table that move every day (`MOVING`), beside `look_at`: how many follow a party, and who is left to be called up.
+fn World.look_at_moving(world: World, table: record.tables.Table) { if moving_place(table) is .Some(place) { mark(world.looks.second, 1u64 << (place - 64)) } }
+/// Whether somebody looked at the table that stands there in `TABLES`.
+fn World.has_looked(world: World, place: u64) -> bool { (if place < 64 { world.looks.first.load(.Relaxed) >> place } else { world.looks.second.load(.Relaxed) >> (place - 64) }) & 1 == 1 }
+fn World.look_at_hour(world: World) { mark(world.looks.second, HOUR_LOOKED) }
+/// The rows of tables that the caller of a function has looked at already.
+@inline
+fn World.looked(world: World) -> view Rows from { world } { world.rows }
+/// The rows for whoever does not say in time what is looked at: the answer holds for this hour alone. He names each table all the same, for its rows may not be made yet (`HourWorld`).
+fn World.all_rows(world: World) -> view Rows from { world } {
+    mark(world.looks.second, HOUR_LOOKED)
+    world.rows
+}
+fn World.state(world: World, table: record.tables.Table) -> view TableState from { world } {
+    world.look_at(table)
+    world.rows.state(table)
+}
+fn World.is_complete(world: World, table: record.tables.Table) -> bool { world.state(table) is .Complete }
+/// Why the table is not whole, in a sentence that names the hour. It is a look at the table.
+pub fn World.refusal(world: World, table: record.tables.Table) -> Option<str> {
+    if world.is_complete(table) { return .None }
+    world.look_at_hour()
+    world.rows.state(table).refusal(table, world.rows.hour)
+}
+
+priv const CORE: [record.tables.Table; 4] = [.CountryLinks, .Countries, .Provinces, .States]
+
+pub fn World.of(move rows: Rows) -> World {
+    let nothing = World { rows: Rows.default(), gaps: [], countries: [], slots: [], numbers: [], by_number: [], lists: Lists.none(), placed: RoleFiles.nothing(), learned: false, marks: record.hour.LastReads.nothing(), following: record.hour.Following.nothing(), looks: Looks.none() }
+    nothing.follow(move rows, Unchanged.nothing())
+}
+/// The world of these rows. What `before` has made out of tables that are the same stays.
+fn World.follow(move before: World, move rows: Rows, same: Unchanged) -> World {
+    let World { countries: old_countries, slots: old_slots, numbers: old_numbers, by_number: old_by_number, lists: old_lists, placed, learned, marks, following, .. } = move before
+    let notes = Notes.new()
+    let gaps: Vec<(record.tables.Table, Failure)> = []
+    for table in CORE { if rows.state(table).lack(table) is .Some(why) { gaps.push((table, notes.input(table, "", .None, why))) } }
+    let countries = old_countries
+    if !same.holds([.Countries]) {
+        let every = [(rows.countries[at].canonical_slot, at.to_u32()) for at in 0..rows.countries.len()]
+        every.sort()
+        countries = [every[at] for at in 0..every.len() if at + 1 == every.len() || every[at + 1].0 != every[at].0]
+    }
+    let slots = old_slots
+    let numbers = old_numbers
+    let by_number = old_by_number
+    if !same.holds([.CountryLinks]) {
+        let links = [(link.canonical_slot, link.id) for link in rows.country_links]
+        links.sort()
+        slots = [link.0 for link in links]
+        numbers = [link.1 for link in links]
+        by_number = []
+        let known = rows.country_links.len()
+        if known > 0 && rows.country_links[known - 1].id < 65_536 {
+            by_number = Vec.filled(rows.country_links[known - 1].id.to_u64() + 1, 0)
+            for link in rows.country_links { by_number[link.id.to_u64()] = link.canonical_slot + 1 }
+        }
+    }
+    let lists = Lists.after(move old_lists, same, rows)
+    World { rows, gaps, countries, slots, numbers, by_number, lists, placed, learned: learned && same.holds([.UnitLeaders]), marks, following, looks: Looks.none() }
+}
+
+/// A world of some tables of an hour that somebody holds already. Every other table is unavailable and says so by its name, and so is one that
+/// lacks a column which scripts ask for: its default would pass for a value.
+pub fn World.of_held(hour: i32, held: [record.derive.Held]) -> World {
+    let rows = Rows.empty(hour)
+    for table in TABLES { rows.set_state(table, .Unavailable { reason: record.derive.NOT_SELECTED }) }
+    for own in held { if std.slice.any(TABLES, { table => table == own.table }) { rows.hold(own) } }
+    World.of(move rows)
+}
+fn Rows.hold(mut rows: Rows, held: record.derive.Held) {
+    if !rows.take_stand(held) { return }
+    let table = held.table
+    let hour = rows.hour
+    rows.take_held(held) catch {
+        record.Invalid { why } => {
+            let head = "hour $hour ${table.name()} is unavailable: "
+            rows.set_state(table, .Unavailable { reason: if why.starts_with(head) { "${why[head.len()..]}" } else { why.clone() } })
+        }
+    }
+}
+
+/// Takes over how a held table stands. False: none of its rows can be taken, for there are none, or it lacks a column that scripts ask for.
+fn Rows.take_stand(mut rows: Rows, held: record.derive.Held) -> bool {
+    let table = held.table
+    for column in every_part(table).columns {
+        if held.mask >> column.to_u64() & 1 == 1 { continue }
+        rows.set_state(table, .Unavailable { reason: "its column ${table.columns()[column.to_u64()].name} was not selected" })
+        return false
+    }
+    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
+    // They were read with the others.
+    if moving_place(table) is .Some(place) { rows.moving[place - TABLES.len()] = .Complete }
+    if table == .StateResistance { rows.resistance_read = held.sampled }
+    held.stand.has_rows()
+}
+
+/// Reads the rows of an hour. `floor`: see `Rows.read`. Call `World.learn` before anybody asks it.
+pub fn World.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } { World.after(World.nothing(at.hour), on, kept, at, floor, TableSet.ALL) }
+/// A world without anything, to go on from.
+pub fn World.nothing(hour: i32) -> World { World.of(Rows.empty(hour)) }
+/// The same when there is a world of another hour that nobody needs any more: tables in which nothing has changed between the hours are
+/// not read again, and what was made out of them stays. `tables`: those that are wanted; whoever does not want all of them has to look at `World.unread`
+/// after each question.
+pub fn World.after(move before: World, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32, tables: TableSet) -> World needs { record.file.Reading, std.tasks.Tasks } {
+    let earlier = before
+    let old = std.mem.replace(mut earlier.rows, Rows.default())
+    let (rows, same) = Rows.after(move old, mut earlier.marks, mut earlier.following, on, kept, at, floor, tables)
+    let next = earlier.follow(move rows, same)
+    if same.tokens is .Some(count) { next.add_tokens(count) }
+    next
+}
+
+/// The same for whoever asks questions again and again: only the tables are read that were looked at since `before` was read, and `more`. Most questions look at a handful of the ninety, and making
+/// the rows of all of them takes longer than everything that is asked. While `World.unread` names some behind a question, its answer counts for nothing: go on to the same hour once more and ask again.
+/// Each round reads something that was not there, so it ends.
+pub fn World.on_demand(move before: World, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32, more: TableSet) -> World needs { record.file.Reading, std.tasks.Tasks } {
+    let tables = before.looked_at().and(more)
+    World.after(move before, on, kept, at, floor, tables)
+}
+
+/// Hands what was read ahead to the world that will be read next, for whoever goes on with two in turn: hours that were read ahead for one serve
+/// both, and only one holds them.
+pub fn World.hand_on(mut world: World, mut next: World) { std.mem.swap(mut world.following, mut next.following) }
+
+pub fn World.hour(world: World) -> i32 {
+    world.look_at_hour()
+    world.rows.hour
+}
+
+/// The table has to be whole. Its rows follow by name.
+fn World.whole(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    if world.refusal(table) is .Some(why) { fail notes.input(table, "", .None, why) }
+}
+/// The same of its columns that move every day (`MOVING`) as well.
+fn World.whole_moving(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    world.look_at(table)
+    world.look_at_moving(table)
+    if world.moving_refusal(table) is .Some(why) { fail notes.input(table, "", .None, why) }
+}
+/// Why the table with its columns that move is not whole, in a sentence that names the hour. The caller has looked at them.
+fn World.moving_refusal(world: World, table: record.tables.Table) -> Option<str> {
+    if world.rows.moving_state(table) is .Complete { return .None }
+    world.look_at_hour()
+    world.rows.moving_state(table).refusal(table, world.rows.hour)
+}
+/// The same as `whole_moving`, with the sentence around it that some triggers use.
+fn World.whole_hour(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    world.whole_moving(mut notes, table) catch {
+        failure => {
+            let message = "${table.words()} is not complete this hour: ${failure.message}"
+            fail failure.told(message)
+        }
+    }
+}
+/// Refuses values that the table carries from an earlier hour.
+fn World.fresh(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    world.look_at(table)
+    // An hour later the same values are older.
+    world.look_at_hour()
+    if table == .StateResistance && world.rows.resistance_read == .Some(world.rows.hour) { return }
+    fail notes.input(table, "acquisition", .None, "${table.words()}: not read this hour, so the values carried from an earlier hour cannot answer this exactly")
+}
+
+/// The first of the tables without which nothing can be placed.
+pub fn World.core_gap(world: World, mut notes: Notes) -> Option<Failure> {
+    for table in CORE { world.look_at(table) }
+    if world.gaps.is_empty() { return .None }
+    notes.reach(world.gaps[0].1)
+    .Some(world.gaps[0].1.clone())
+}
+fn World.gap(world: World, mut notes: Notes, table: record.tables.Table) -> Option<Failure> {
+    world.look_at(table)
+    let .Some(at) = world.gaps.find_index({ held => held.0 == table }) else { return .None }
+    notes.reach(world.gaps[at].1)
+    .Some(world.gaps[at].1.clone())
+}
+priv fn World.gap_held(world: World, table: record.tables.Table) -> Option<Failure> {
+    world.look_at(table)
+    let .Some(at) = world.gaps.find_index({ held => held.0 == table }) else { return .None }
+    .Some(world.gaps[at].1.clone())
+}
+
+fn World.unlinked(_world: World, mut notes: Notes, table: str) -> Failure { notes.input(.CountryLinks, "canonical_slot", .None, "$table names a country that no recorded country link holds") }
+
+/// The slot of the country that a recorded number leads to.
+pub fn World.slot(world: World, mut notes: Notes, raw: u32) -> Option<u32> {
+    let slot = world.link(raw)
+    if slot is .None && raw != 0 { world.note_unlinked(mut notes) }
+    slot
+}
+/// The same without a note when there is none.
+fn World.link(world: World, raw: u32) -> Option<u32> {
+    world.look_at(.CountryLinks)
+    if !world.by_number.is_empty() {
+        if raw.to_u64() >= world.by_number.len() { return .None }
+        let held = world.by_number[raw.to_u64()]
+        return if held == 0 { .None } else { .Some(held - 1) }
+    }
+    if at_number(world.rows.country_links, raw) is .Some(at) { .Some(world.rows.country_links[at].canonical_slot) } else { .None }
+}
+fn World.note_unlinked(world: World, mut notes: Notes) {
+    let failure = world.gap(mut notes, .CountryLinks) ?? world.unlinked(mut notes, "a country reference")
+    notes.reach(failure)
+}
+/// The same for a list that has to name every country.
+fn World.slot_in(world: World, mut notes: Notes, raw: u32, table: str) -> u32 fails { Failure } {
+    if world.slot(mut notes, raw) is .Some(slot) { slot } else { fail world.unlinked(mut notes, table) }
+}
+/// The same for a list where 0 is nobody.
+fn World.slot_or_nobody(world: World, mut notes: Notes, raw: u32, table: str) -> u32 fails { Failure } { if raw == 0 { 0 } else { world.slot_in(mut notes, raw, table)? } }
+
+priv fn World.lost_country(world: World, mut notes: Notes, slot: u32) {
+    let failure = world.gap(mut notes, .Countries) ?? notes.lost_reference(.Countries, .Some(.Country(slot)))
+    notes.reach(failure)
+}
+/// The number that the country has for itself.
+pub fn World.raw_country(world: World, mut notes: Notes, slot: u32) -> Option<u32> {
+    if world.country_at(slot) is .Some(at) { return .Some(world.country_row(at).id) }
+    if slot != 0 { world.lost_country(mut notes, slot) }
+    .None
+}
+/// The place of a slot in `World.countries`.
+fn World.country_at(world: World, slot: u32) -> Option<u64> {
+    world.look_at(.Countries)
+    let at = std.slice.partition_point(world.countries, { own => own.0 < slot })
+    if at < world.countries.len() && world.countries[at].0 == slot { .Some(at) } else { .None }
+}
+fn World.country_row(world: World, at: u64) -> view record.tables.domains.world.CountryRow from { world } {
+    world.look_at(.Countries)
+    world.rows.countries[world.countries[at].1.to_u64()]
+}
+pub fn World.tag(world: World, mut notes: Notes, slot: u32) -> Option<[u8]> from { world } {
+    if world.country_at(slot) is .Some(at) { return .Some(world.country_row(at).tag.view_of()) }
+    if slot != 0 { world.lost_country(mut notes, slot) }
+    .None
+}
+/// The country's own number, for a table that has a row for each.
+fn World.own_number(world: World, mut notes: Notes, slot: u32) -> u32 fails { Failure } {
+    if world.raw_country(mut notes, slot) is .Some(raw) { raw } else { fail notes.refuse("country slot $slot has no Countries row") }
+}
+/// Every number that leads to the country.
+fn World.numbers_of(world: World, slot: u32) -> [u32] from { world } {
+    world.look_at(.CountryLinks)
+    let first = std.slice.partition_point(world.slots, { own => own < slot })
+    let last = first
+    while last < world.slots.len() && world.slots[last] == slot { last += 1 }
+    world.numbers[first..last]
+}
+
+/// A state's row. State 0 is no state.
+fn World.state_at(world: World, mut notes: Notes, state: u32) -> Option<u64> {
+    world.look_at(.States)
+    let at = at_number(world.rows.states, state)
+    if at is .None && state != 0 {
+        let failure = world.gap_held(.States) ?? notes.lost_reference(.States, .Some(.State(state)))
+        notes.reach(failure)
+    }
+    at
+}
+/// The state's owner and controller.
+pub fn World.state_row(world: World, mut notes: Notes, state: u32) -> Option<(u32, u32)> {
+    world.look_at(.States)
+    if world.state_at(mut notes, state) is .Some(at) { .Some((world.rows.states[at].owner, world.rows.states[at].controller)) } else { .None }
+}
+fn World.province_at(world: World, mut notes: Notes, province: u32) -> Option<u64> {
+    world.look_at(.Provinces)
+    let at = at_number(world.rows.provinces, province)
+    if at is .None && province != 0 {
+        let failure = world.gap_held(.Provinces) ?? notes.lost_reference(.Provinces, .None)
+        notes.reach(failure)
+    }
+    at
+}
+pub fn World.province_row(world: World, mut notes: Notes, province: u32) -> Option<(u32, u32)> {
+    world.look_at(.Provinces)
+    if world.province_at(mut notes, province) is .Some(at) { .Some((world.rows.provinces[at].owner, world.rows.provinces[at].controller)) } else { .None }
+}
+pub fn World.state_controller(world: World, mut notes: Notes, state: u32) -> Option<u32> {
+    if world.state_row(mut notes, state) is .Some(row) { world.slot(mut notes, row.1) } else { .None }
+}
+pub fn World.province_controller(world: World, mut notes: Notes, province: u32) -> Option<u32> {
+    if world.province_row(mut notes, province) is .Some(row) { world.slot(mut notes, row.1) } else { .None }
+}
+fn World.state_exists(world: World, mut notes: Notes, state: u32) -> bool fails { Failure } {
+    world.whole(mut notes, .States)?
+    world.state_at(mut notes, state) is .Some(_)
+}
+fn World.state_ids(world: World, mut notes: Notes) -> Vec<u32> fails { Failure } {
+    world.look_at(.States)
+    world.whole(mut notes, .States)?
+    [state.id for state in world.rows.states]
+}
+fn World.country_slots(world: World, mut notes: Notes) -> Vec<u32> fails { Failure } {
+    world.look_at(.Countries)
+    world.whole(mut notes, .Countries)?
+    let slots = [country.canonical_slot for country in world.rows.countries]
+    slots.sort()
+    slots
+}
+/// How a token is written.
+pub fn World.token(world: World, mut notes: Notes, token: u32) -> Option<[u8]> from { world } fails { Failure } {
+    world.look_at(.LexicalTokens)
+    world.whole(mut notes, .LexicalTokens)?
+    let found = world.rows.lexical_tokens.place(token)
+    if found is .Some(at) { return .Some(world.rows.lexical_tokens.literal(at)) }
+    if token != 0 {
+        let failure = notes.lost_reference(.LexicalTokens, .None)
+        notes.reach(failure)
+    }
+    .None
+}
+/// The token of a word, whatever the case of its letters.
+pub fn World.token_of(world: World, mut notes: Notes, name: [u8]) -> Option<u32> fails { Failure } {
+    world.look_at(.LexicalTokens)
+    world.whole(mut notes, .LexicalTokens)?
+    let .Some((first, last)) = world.places_called(.Tokens, name) else { return .None }
+    if first != last { fail notes.refuse_token("${lossy(world.rows.lexical_tokens.literal(last))} names several lexer tokens") }
+    .Some(world.rows.lexical_tokens.number(first))
+}
+
+/// The number of a script variable's name.
+fn World.variable_number(world: World, mut notes: Notes, name: [u8]) -> Option<u32> fails { Failure } {
+    world.look_at(.ScriptVariableNames)
+    world.whole(mut notes, .ScriptVariableNames)?
+    if world.places_called(.Variables, name) is .Some(found) { .Some(world.rows.script_variable_names[found.1].id) } else { .None }
+}
+
+/// What the game computes for its fixed numbers when it rounds one to a whole.
+fn fixed_round(value: i64) -> i64 { content.tables.fixed_round(value) }
+
+/// The state behind a number of a script: a state's own value, or its id as a number.
+fn World.state_of_value(world: World, mut notes: Notes, facts: Facts, raw: i64) -> u32 fails { Failure } {
+    world.look_at(.States)
+    let bits = raw.to_u64()
+    let id = if bits & 0xffff_ffff_f000_0000 == 0xffff_ffff_c000_0000 { (bits & 0x0fff_ffff).to_i64() } else { fixed_round(raw) }
+    if id <= 0 || id > std.u32.MAX.to_i64() { return NULL_STATE }
+    let state = id.to_u32()
+    if at_number(world.rows.states, state) is .Some(_) { return state }
+    if facts.provinces_of.contains(state) { fail notes.refuse("state $state is in the content but not recorded") }
+    if world.gap(mut notes, .States) is .Some(why) { fail why.within("state $state is not recorded") }
+    NULL_STATE
+}

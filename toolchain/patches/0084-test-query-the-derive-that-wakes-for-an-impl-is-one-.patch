@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:55:49 +1100
+Subject: [PATCH 84/85] test(query): the derive that wakes for an impl is one
+ that is kept
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/stage/type_page_tests.blood | 52 ++++++++++++++++++----
+ 1 file changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/compiler/query/stage/type_page_tests.blood b/compiler/query/stage/type_page_tests.blood
+index ecdb0904..ba8e1580 100644
+--- a/compiler/query/stage/type_page_tests.blood
++++ b/compiler/query/stage/type_page_tests.blood
+@@ -129,6 +129,38 @@ test "an impl for one type wakes no reader of another" {
+     }
+ }
+
++/// A deriver's program with its library, taken in but not yet published: only `check` itself carries on
++/// from what the last one kept.
++priv fn tp_deriving(source: str) -> (blood.store_v2.Session, blood_core.Product, Vec<RuntimeRoot>) needs { std.sys.Fs } fails { QueryFault, NotFound, blood.store_v2.DiskFault, std.sys.IoError, blood.drive.ImportFault } {
++    let library = blood.PkgMeta { id: blood.PackageId.of_root("std"), root: "std", entry: "", trust: .Std, allow_ffi: false }
++    let app = blood.PkgMeta { id: blood.PackageId.of_root("app"), root: "app", entry: "", trust: .User, allow_ffi: false }
++    let names = Map.new<blood.PackageId, str>()
++    names.insert(library.id, "std")
++    names.insert(app.id, "app")
++    let delta = blood.ingest.IngestDelta {
++        pkgs: [library, app]
++        ops: [
++            .Upsert { unit: blood.ingest.SourceUnit { path: "std/probe.blood", batch: "std", text: LIVE_DERIVER_STD_SRC } }
++            .Upsert { unit: blood.ingest.SourceUnit { path: "app/main.blood", batch: "app", text: source.clone() } }
++        ]
++    }
++    let owner = blood.store_v2.recover_tip("/store")?
++    let registry: Vec<blood.drive.V2Decl> = []
++    let sites = blood.drive.ImportSites {}
++    let edits = blood.drive.import_query_edits(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names, mut registry, mut sites)?
++    let _ = ingest_k2(mut owner, move edits)?
++    let holder: Option<blood_core.DefId> = .None
++    let runtime: Vec<RuntimeRoot> = []
++    for e in owner.admit_catalog()? {
++        if e.name.label == "FieldCount_for_Holder" { holder = .Some(e.id) }
++        if e.name.ns == "std.rt" {
++            let full = "std.rt.${e.name.label}"
++            if blood.link.rt_known_helper(full) { runtime.push(RuntimeRoot { name: full, id: e.id }) }
++        }
++    }
++    (move owner, member_product(holder ?? fail NotFound {}, .Expand), runtime)
++}
++
+ /// A deriver is told which types have its trait, and its answer stands whether or not one has: an
+ /// impl that comes later is read by nobody yet. Only the look at the page can wake the derive.
+ test "a derive that saw no impl is written anew when one comes, for a type of its own and for a plain one" {
+@@ -148,23 +180,25 @@ test "a derive that saw no impl is written anew when one comes, for a type of it
+             let plain = "impl FieldCount for u64 { fn count(x: Self) -> u64 { 2u64 } }\n"
+             let far = "impl FieldCount for Far { fn count(x: Self) -> u64 { 3u64 } }\n"
+             let written: Vec<Vec<u8>> = []
+-            for src in ["$base", "$base$own", "$base$own$plain", "$base$plain", "$base$far", "$base$own"] {
+-                let (ids, runtime) = se_import_derive(LIVE_DERIVER_STD_SRC, src)?
+-                let holder = member_product(ids.get_cloned("FieldCount_for_Holder") ?? fail NotFound {}, .Expand)
++            for (src, stands) in [("$base", false), ("${base}pub struct Word {}\n", true), ("$base$own", false), ("$base$own$plain", false), ("$base$plain", false), ("$base$far", false), ("$base$own", false)] {
++                let (owner, holder, runtime) = tp_deriving(src)?
+                 let ask = cutoff_request()
+-                ask.scope = .Roots([holder.clone()])
+                 ask.parameters.insert(close_target_key(), blood_core.packed(CloseTarget { triple: "x86_64-unknown-linux-gnu", runtime }))
+-                let warm = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, ask.clone())?
++                let warm = QuerySession.check(move owner, ask.clone())?
+                 assert di_fmt_issues(warm.result.issues) == ""
++                // What doesn't concern it leaves it standing: without that nothing here is asked.
++                if stands { assert warm.result.stats.producers <= 8 && warm.result.stats.checks <= 1 }
++                ask.scope = .Roots([holder.clone()])
++                let still = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, ask.clone())?
+                 ask.mode = .Cold
+                 let cold = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, ask)?
+-                let kept = warm.generated(holder.clone()) ?? fail NotFound {}
++                let kept = still.generated(holder.clone()) ?? fail NotFound {}
+                 assert kept == (cold.generated(holder) ?? fail NotFound {})
+                 written.push(kept)
+             }
+-            // None, one, two, one: the number stands in what is written. The far type's changes nothing.
+-            assert written[0] != written[1] && written[1] != written[2] && written[2] != written[3]
+-            assert written[4] == written[0] && written[5] == written[1] && written[3] == written[1]
++            // None, none, one, two, one: the number stands in what is written. The far type's changes nothing.
++            assert written[0] != written[2] && written[2] != written[3] && written[3] != written[4]
++            assert written[1] == written[0] && written[5] == written[0] && written[4] == written[2] && written[6] == written[2]
+         }
+     }
+ }
+--
+2.52.0.windows.1

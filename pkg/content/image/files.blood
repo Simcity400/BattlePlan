@@ -1,0 +1,246 @@
+/// The kinds of picture file that the app reads itself: Targa, eight bit BMP and Windows cursors.
+namespace content.image
+
+priv fn invalid(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
+
+/// A Targa file of any of the usual kinds.
+pub fn decode_tga(bytes: [u8]) -> Rgba fails { content.Failure } {
+    if bytes.len() < 18 { fail invalid("truncated Targa header") }
+    let image_type = bytes[2]
+    let (width, height) = (std.bytes.load_u16_le(bytes, 12).to_u32(), std.bytes.load_u16_le(bytes, 14).to_u32())
+    let depth = bytes[16]
+    if bytes[1] != 0 { fail invalid("colour-mapped Targa images are not supported") }
+    if !(image_type is 2 | 10 | 3 | 11) { fail invalid("unsupported Targa image type $image_type; only 2, 3, 10 and 11 are read") }
+    let greyscale = image_type is 3 | 11
+    if !(depth is 8 | 16 | 24 | 32) { fail invalid("unsupported Targa pixel depth $depth") }
+    if greyscale && depth != 8 { fail invalid("greyscale Targa images must be 8-bit, not $depth-bit") }
+    if !greyscale && depth == 8 { fail invalid("true-colour Targa images must be at least 16-bit") }
+    if width == 0 || height == 0 { fail invalid("Targa dimensions must be nonzero") }
+    let unit = depth.to_u64() / 8
+    let count = width.to_u64() * height.to_u64()
+    let start = 18 + bytes[0].to_u64()
+    if start > bytes.len() { fail invalid("truncated Targa identification field") }
+    let body = bytes[start..]
+    let packed = image_type >= 9
+    if !packed && body.len() < count * unit { fail invalid("truncated Targa pixel array") }
+    let unpacked = if packed { unpack_tga(body, unit, count)? } else { [] }
+    let stored = if packed { unpacked.view_of() } else { body }
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    for index in 0..count { push_pixel(mut pixels, stored, index * unit, depth) }
+    Rgba { width, height, pixels: turned(pixels, width.to_u64(), height.to_u64(), bytes[17] & 0x20 != 0, bytes[17] & 0x10 != 0) }
+}
+priv fn push_pixel(mut out: Vec<u8>, bytes: [u8], at: u64, depth: u8) {
+    match depth {
+        8 => {
+            for _ in 0u64..3 { out.push(bytes[at]) }
+            out.push(255)
+        }
+        16 => {
+            let value = std.bytes.load_u16_le(bytes, at)
+            for shift in [10u16, 5, 0] { out.push((((value >> shift & 0x1f).to_u32() * 255 + 15) / 31).to_u8()) }
+            out.push(255)
+        }
+        _ => {
+            out.push(bytes[at + 2])
+            out.push(bytes[at + 1])
+            out.push(bytes[at])
+            out.push(if depth == 32 { bytes[at + 3] } else { 255 })
+        }
+    }
+}
+priv fn unpack_tga(bytes: [u8], unit: u64, count: u64) -> Vec<u8> fails { content.Failure } {
+    let total = count * unit
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while out.len() < total {
+        if at >= bytes.len() { fail invalid("truncated Targa run-length packet") }
+        let run = (bytes[at] & 0x7f).to_u64() + 1
+        let repeated = bytes[at] & 0x80 != 0
+        at += 1
+        let end = at + (if repeated { unit } else { run * unit })
+        if end > bytes.len() { fail invalid("truncated Targa run-length data") }
+        if out.len() + run * unit > total { fail invalid("Targa run-length data overruns the image") }
+        for _ in 0..(if repeated { run } else { 1 }) { out.push_bytes(bytes[at..end]) }
+        at = end
+    }
+    out.into_vec()
+}
+
+priv struct Bmp { width: u32, height: u32, top_down: bool, pixels: u64, row_bytes: u64, stride: u64, palette: u64, palette_entries: u64 }
+
+priv fn bmp_u32(bytes: [u8], at: u64) -> u32 fails { content.Failure } {
+    if at + 4 > bytes.len() { fail invalid("truncated BMP header") }
+    std.bytes.load_u32_le(bytes, at)
+}
+priv fn bmp_u16(bytes: [u8], at: u64) -> u16 fails { content.Failure } {
+    if at + 2 > bytes.len() { fail invalid("truncated BMP header") }
+    std.bytes.load_u16_le(bytes, at)
+}
+priv fn bmp_header(bytes: [u8], bits: u16) -> Bmp fails { content.Failure } {
+    if !std.bytes.starts_with(bytes, "BM") { fail invalid("file does not start with the BMP magic") }
+    let pixels = bmp_u32(bytes, 10)?.to_u64()
+    let size = bmp_u32(bytes, 14)?
+    if !(size is 40 | 52 | 56 | 108 | 124) { fail invalid("unsupported BMP DIB header size $size") }
+    let end = 14 + size.to_u64()
+    if end > pixels || end > bytes.len() { fail invalid("BMP needs a complete DIB header before its color table") }
+    let (width, height) = (bmp_u32(bytes, 18)?.to_i32(), bmp_u32(bytes, 22)?.to_i32())
+    if width <= 0 || height == 0 || height == std.i32.MIN { fail invalid("BMP dimensions must be nonzero and width must be positive") }
+    if bmp_u16(bytes, 26)? != 1 { fail invalid("BMP must have exactly one plane") }
+    let own = bmp_u16(bytes, 28)?
+    if own != bits { fail invalid("BMP has $own-bit pixels where $bits-bit were required") }
+    if bmp_u32(bytes, 30)? != 0 { fail invalid("BMP must use BI_RGB, uncompressed pixels") }
+    let row_bits = width.to_u64() * bits.to_u64()
+    let declared = bmp_u32(bytes, 46)?.to_u64()
+    if declared > 256 { fail invalid("BMP color table declares $declared entries, more than 256") }
+    let available = (pixels - end) / 4
+    let entries: u64 = if declared != 0 || bits > 8 { declared } else { std.num.min(1u64 << bits, available) }
+    if entries > available { fail invalid("BMP color table does not fit before the pixel array") }
+    Bmp { width: width.to_u32(), height: height.unsigned_abs(), top_down: height < 0, pixels, row_bytes: (row_bits + 7) / 8, stride: (row_bits + 31) / 32 * 4, palette: end, palette_entries: entries }
+}
+
+/// Width and height of a 24 bit BMP from its first bytes and its length.
+pub fn bmp_dimensions(prefix: [u8], length: u64) -> (u32, u32) fails { content.Failure } {
+    let header = bmp_header(prefix, 24)?
+    if header.stride * header.height.to_u64() + header.pixels > length { fail invalid("truncated BMP pixel array") }
+    (header.width, header.height)
+}
+
+/// An eight bit BMP with its colours.
+pub fn decode_indexed_bmp(bytes: [u8]) -> Indexed fails { content.Failure } {
+    let header = bmp_header(bytes, 8)?
+    let palette: Vec<[u8; 4]> = Vec.with_capacity(256)
+    for index in 0u64..256 {
+        let at = header.palette + index * 4
+        if index >= header.palette_entries {
+            palette.push([0, 0, 0, 0])
+        } else {
+            if at + 4 > bytes.len() { fail invalid("truncated BMP color table") }
+            palette.push([bytes[at + 2], bytes[at + 1], bytes[at], 255])
+        }
+    }
+    let height = header.height.to_u64()
+    if header.stride * height + header.pixels > bytes.len() { fail invalid("truncated BMP pixel array") }
+    let indices = std.bytes.Bytes.with_capacity(header.row_bytes * height)
+    for y in 0..height {
+        let from = header.pixels + (if header.top_down { y } else { height - 1 - y }) * header.stride
+        indices.push_bytes(bytes[from..from + header.row_bytes])
+    }
+    Indexed { width: header.width, height: header.height, indices: indices.into_vec(), palette }
+}
+
+priv fn cur_u32(bytes: [u8], at: u64) -> u32 fails { content.Failure } {
+    if at + 4 > bytes.len() { fail invalid("cursor is truncated") }
+    std.bytes.load_u32_le(bytes, at)
+}
+priv fn cur_u16(bytes: [u8], at: u64) -> u16 fails { content.Failure } {
+    if at + 2 > bytes.len() { fail invalid("cursor is truncated") }
+    std.bytes.load_u16_le(bytes, at)
+}
+
+/// A Windows cursor with one uncompressed 32 bit picture.
+pub fn decode_cursor(bytes: [u8]) -> Cursor fails { content.Failure } {
+    if cur_u16(bytes, 0)? != 0 || cur_u16(bytes, 2)? != 2 { fail invalid("is not a cursor resource file") }
+    let count = cur_u16(bytes, 4)?
+    if count != 1 { fail invalid("holds $count images, which Windows chooses among by the system cursor size") }
+    let hotspot = (cur_u16(bytes, 10)?, cur_u16(bytes, 12)?)
+    let size = cur_u32(bytes, 14)?.to_u64()
+    let offset = cur_u32(bytes, 18)?.to_u64()
+    if offset + size > bytes.len() { fail invalid("cursor is truncated") }
+    let image = bytes[offset..offset + size]
+    if std.bytes.starts_with(image, b"\x89PNG") { fail invalid("holds a PNG image, which this reader does not decode") }
+    let colour = cur_u32(image, 0)?.to_u64()
+    let (wide, high) = (cur_u32(image, 4)?.to_i32(), cur_u32(image, 8)?.to_i32() / 2)
+    let bits = cur_u16(image, 14)?
+    let compression = cur_u32(image, 16)?
+    if wide <= 0 || high <= 0 { fail invalid("cursor image has no pixels or runs top-down") }
+    if bits != 32 || compression != 0 { fail invalid("cursor image has $bits bits per pixel and compression $compression; only uncompressed 32-bit images are decoded") }
+    let (width, height) = (wide.to_u64(), high.to_u64())
+    let mask = colour + width * height * 4
+    let mask_stride = (width + 31) / 32 * 4
+    if image.len() < mask + mask_stride * height { fail invalid("cursor image is truncated") }
+    let alpha = false
+    for pixel in 0..width * height { if image[colour + pixel * 4 + 3] != 0 { alpha = true } }
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for row in 0..height {
+        let stored_row = height - 1 - row
+        for column in 0..width {
+            let at = colour + (stored_row * width + column) * 4
+            let (b, g, r) = (image[at], image[at + 1], image[at + 2])
+            let a = image[at + 3]
+            if !alpha {
+                let shift: u8 = 7 - (column % 8).to_u8()
+                let masked = image[mask + stored_row * mask_stride + column / 8] >> shift & 1 == 1
+                if masked && r | g | b != 0 { fail invalid("cursor image inverts the screen under its AND mask: no RGBA form") }
+                a = if masked { 0 } else { 255 }
+            }
+            for value in [r, g, b, a] { pixels.push(value) }
+        }
+    }
+    Cursor { image: Rgba { width: wide.to_u32(), height: high.to_u32(), pixels }, hotspot }
+}
+
+@derive(Copy)
+priv struct Chunk { id: u32, from: u64, to: u64 }
+/// The chunks of a RIFF file between two places.
+priv fn chunks(bytes: [u8], from: u64, to: u64) -> Vec<Chunk> fails { content.Failure } {
+    let found: Vec<Chunk> = []
+    let at = from
+    while at + 8 <= to {
+        let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let after = at + 8 + size
+        if after > to { fail invalid("animated cursor chunk is truncated") }
+        found.push(Chunk { id: std.bytes.load_u32_le(bytes, at), from: at + 8, to: after })
+        at = after + (size & 1)
+    }
+    found
+}
+priv fn entries(bytes: [u8], chunk: Chunk, steps: u64, what: str) -> Vec<u32> fails { content.Failure } {
+    if chunk.to - chunk.from < steps * 4 { fail invalid("animated cursor $what chunk is shorter than its $steps steps") }
+    let out: Vec<u32> = []
+    for step in 0..steps { out.push(std.bytes.load_u32_le(bytes, chunk.from + step * 4)) }
+    out
+}
+
+pub fn decode_animated_cursor(bytes: [u8]) -> AnimatedCursor fails { content.Failure } {
+    if bytes.len() < 12 || bytes[..4] != b"RIFF" || bytes[8..12] != b"ACON" { fail invalid("is not an animated cursor (RIFF ACON) file") }
+    let end = word(bytes, 4).to_u64() + 8
+    if end > bytes.len() || end < 12 { fail invalid("animated cursor is truncated") }
+    let (header, rate, sequence): (Option<Chunk>, Option<Chunk>, Option<Chunk>) = (.None, .None, .None)
+    let icons: Vec<Chunk> = []
+    for chunk in chunks(bytes, 12, end)? {
+        if chunk.id == word("anih", 0) {
+            header = .Some(chunk)
+        } else if chunk.id == word("rate", 0) {
+            rate = .Some(chunk)
+        } else if chunk.id == word("seq ", 0) {
+            sequence = .Some(chunk)
+        } else if chunk.id == word("LIST", 0) && chunk.to - chunk.from >= 4 && word(bytes, chunk.from) == word("fram", 0) {
+            for icon in chunks(bytes, chunk.from + 4, chunk.to)? { if icon.id == word("icon", 0) { icons.push(icon) } }
+        }
+    }
+    let .Some(header) = header else { fail invalid("animated cursor has no anih header") }
+    if header.to - header.from < 36 { fail invalid("animated cursor anih header is truncated") }
+    let (frames, count) = (word(bytes, header.from + 4), word(bytes, header.from + 8).to_u64())
+    let (usual, flags) = (word(bytes, header.from + 28), word(bytes, header.from + 32))
+    if flags & 1 == 0 { fail invalid("animated cursor stores raw bitmaps, not cursor resources") }
+    if icons.len() != frames.to_u64() { fail invalid("animated cursor declares $frames frames and holds ${icons.len()}") }
+    let rates = if rate is .Some(chunk) { entries(bytes, chunk, count, "rate")? } else { [] }
+    let ordered = flags & 2 != 0
+    if ordered && sequence is .None { fail invalid("animated cursor declares a sequence and has no seq chunk") }
+    let order = if ordered && sequence is .Some(chunk) { entries(bytes, chunk, count, "seq")? } else { [] }
+    let steps: Vec<(u32, u32)> = []
+    for step in 0..count {
+        let frame = if ordered { order[step] } else { step.to_u32() }
+        let jiffies = if rate is .Some(_) { rates[step] } else { usual }
+        if frame >= frames { fail invalid("animated cursor step $step shows frame $frame of $frames") }
+        if jiffies == 0 { fail invalid("animated cursor step $step shows for no time") }
+        steps.push((frame, jiffies))
+    }
+    if steps.len() == 0 { fail invalid("animated cursor has no steps") }
+    let pictures: Vec<Cursor> = []
+    for at in 0..icons.len() {
+        let picture = decode_cursor(bytes[icons[at].from..icons[at].to]) catch { content.Failure { why, .. } => fail invalid("animated cursor frame $at $why") }
+        pictures.push(picture)
+    }
+    AnimatedCursor { frames: pictures, steps }
+}

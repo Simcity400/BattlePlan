@@ -1,0 +1,76 @@
+unit = "E10"
+folders = ["pkg/engine/naval", "pkg/engine/raids", "pkg/engine/fuel"]
+rust = "naval battles GAMES SEEDS RATE OUT | naval trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | naval made GAME_FILE TRACE CAPTURES FIRST-LAST SEEDS RATE GRAFTS_FILE OUT"
+blood = "parity_e10 battles .. | parity_e10 trace .. | parity_e10 made .., with the same words behind it"
+compare = "python apps/parity/E10/compare.py OUT PART INPUT.. --rust PROGRAM --blood PROGRAM for each part, then compare.py OUT --cells for all of them"
+inputs = "Z6's recorded run of a day in August 1939, build 1.20.2.1; apps/parity/E10/compare.py says how both programs are built"
+
+[[case]]
+kind = "trace"
+part = "hours"
+what = "every reader of the three folders at each of 26 hours: naval bases, navies, missions, patrols, dominance, modifier trees, fuel and what asks for it, air bases, wings on missions, radars, rockets, states, facilities, secrets, supply from the air and who rules the air"
+
+[[case]]
+kind = "trace"
+part = "damaged"
+what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null, unreadable, or a list that says it has 262,144 elements and more; rows or the words of the refusal"
+
+[[case]]
+kind = "trace"
+part = "made"
+what = "the same memory with what that day has not: missions of every kind, mines, sunk ships and convoys, results, raids and their targets, projects, agents, aces, light by the hour, overridden numbers and orders; each game again with damage"
+
+[[case]]
+kind = "trace"
+part = "lists"
+what = "two lists of each kind that those games hold, one after the other, saying that they have 262,144 elements and more: the same lines, and no reader of ours asks for more memory than in the sound game"
+
+[[case]]
+kind = "vectors"
+part = "battles"
+what = "made-up sea battles with transports, results, ships and planes in them, in the layout before 1.20.2 and in the one since; each game again with damage"
+
+[[case]]
+kind = "vectors"
+part = "sites"
+what = "the places in the game that only hooks use, the lines `site`, `birth` and `slice`"
+
+[[case]]
+kind = "vectors"
+part = "kinds"
+what = "that every kind of line had values and every value changed somewhere: what never did stands in REFUSED and SAME of compare.py with the reason"
+
+[[allowed]]
+case = "made"
+line = "convoy design of a country renumbered after its convoy pool was made"
+lines = 0
+shown = "pkg/engine/naval/naval_mission_tests.blood: a renumbered country keeps its convoy design only when the pool belongs to the same slot"
+reason = "The game leaves the original number in the pool when it renumbers a country. Resolve that number to the same slot, as for convoy use. Rust compares the two numbers directly and loses the design."
+approved = true
+agreed = "the lead, 2026-12-26, 13:15"
+
+[[allowed]]
+case = "damaged, made, lists"
+line = "a country's list of air bases that says it has far more bases than there are (`demand country`, `demand site`)"
+lines = 0
+shown = "apps/parity/E10/bases.rs: fn torn_sites("
+reason = "When the pointer array has a hole, Blood finishes the current page and reports 'fuel demand air bases end before their count'. Rust continues through the declared count. Both comparison writers print the same prefix and the stopping position."
+approved = true
+agreed = "the lead, 2026-12-26, 17:07"
+
+[[allowed]]
+case = "damaged, made, lists"
+line = "the game's list of navies that says it has far more places than there are (`navies told`)"
+lines = 0
+shown = "apps/parity/E10/fleets.rs: told = Some(slot as usize + 1)"
+reason = "Blood finishes the page containing the first unreadable navy pointer. Rust continues through the declared count. The Rust comparison writer reports the same prefix and stopping position."
+approved = true
+agreed = "the lead, 2026-12-26, 17:07"
+
+[[allowed]]
+case = "made"
+line = "a refusal where Rust says `capture buffer allocation failed` and ours names what is wrong with the list"
+lines = 1
+reason = "Rust makes room for as many rows as a count of the game's says before it looks at one of them (raid_path_memo.rs: `rows.ensure(count)`, up to 100 GB). Ours never does, so it gets to the fault itself. compare.py counts these places by themselves; both sides refuse."
+approved = true
+agreed = "the lead, 2026-12-24, 17:08: agreed, ours names the fault where Rust ran out of memory"

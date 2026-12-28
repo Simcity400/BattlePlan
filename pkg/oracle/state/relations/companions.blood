@@ -1,0 +1,208 @@
+/// What a faction keeps beside its members: upgrades, doctrine, shared research, variables, rules, programs and manpower.
+namespace oracle.state.relations
+
+/// The rows of each faction, rising by its handle. Refuses a row without a faction, and rows that are not numbered 0, 1, 2 and so on.
+priv fn by_faction(count: u64, faction: (u64) -> u64, ordinal: (u64) -> u32) -> Vec<oracle.Group> fails { record.Invalid } {
+    let groups: Vec<oracle.Group> = []
+    for at in 0..count {
+        let own = faction(at)
+        if own == 0 { fail oracle.invalid("null faction companion owner") }
+        if groups.is_empty() || groups[groups.len() - 1].parent != own { groups.push(oracle.Group { parent: own, from: at, to: at }) }
+        let last = groups.len() - 1
+        if ordinal(at).to_u64() != groups[last].to - groups[last].from { fail oracle.invalid("noncontiguous faction companion ordinals") }
+        groups[last].to = at + 1
+    }
+    groups
+}
+/// Whether a faction has rows and the save does not know it.
+priv fn has_strangers(groups: [oracle.Group], save: content.save.Save) -> bool { groups.any({ own => !save.factions.contains(own.parent) }) }
+/// Names each of them.
+priv fn tell_strangers(groups: [oracle.Group], save: content.save.Save, field: str, mut report: oracle.Report) { for own in groups { if !save.factions.contains(own.parent) { report.difference("faction ${own.parent}.$field", "present", "absent") } } }
+
+/// Compares two lists as a whole. Each entry counts, and a list without any as one.
+priv fn compare_list<T: Eq + oracle.Debug>(mut report: oracle.Report, faction: u64, field: str, actual: [T], expected: [T]) {
+    report.scalar_checks += std.num.max(std.num.max(actual.len(), expected.len()), 1)
+    if actual != expected { report.difference("faction $faction.$field", actual, expected) }
+}
+
+fn compare_minimum_upgrades(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionMinimumUpgradeRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    let tokens = whole_words(captured, mut report)?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        let order: Vec<u64> = [at for at in own.from..own.to]
+        order.sort_by { a, b => rows[a].group.cmp(rows[b].group) }
+        let words: Vec<Vec<u8>> = []
+        for at in order { words.push(spelled(tokens, rows[at].token, "faction minimum upgrade token spelling unavailable")?) }
+        compare_list(mut report, id, "upgrades.member_upgrades", words, saved.companions.minimum_upgrades)
+    }
+    if has_strangers(groups, save) { fail oracle.invalid("faction minimum upgrades have absent owners") }
+    report.compared("FactionMinimumUpgrades", rows.len())
+}
+
+fn compare_doctrine(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionDoctrineRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    let tokens = whole_words(captured, mut report)?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        let words: Vec<Vec<u8>> = []
+        for at in own.from..own.to { words.push(spelled(tokens, rows[at].token, "faction doctrine folder token spelling unavailable")?) }
+        compare_list(mut report, id, "upgrades.doctrine.folder", words, saved.companions.doctrine_folders)
+    }
+    if has_strangers(groups, save) { fail oracle.invalid("faction doctrine folders have absent owners") }
+    report.compared("FactionDoctrine", rows.len())
+}
+
+/// The first row of a faction names the countries that share, each other one is a bonus.
+fn compare_research(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.wars.FactionResearchRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        if own.len() == 0 { fail oracle.invalid("faction research owner missing") }
+        let tags: Vec<Vec<u8>> = []
+        for raw in rows[own.from].countries { tags.push(country_or_reserved(raw, captured, countries, "faction research country zero naming unavailable")?) }
+        compare_list(mut report, id, "upgrades.tech_sharing_group.countries", tags, saved.companions.sharing_countries)
+        let bonuses = own.len() - 1
+        report.check({ => "faction $id.research bonus count" }, bonuses, saved.companions.sharing_bonuses.len())
+        for index in 0..std.num.min(bonuses, saved.companions.sharing_bonuses.len()) {
+            report.scalar("faction $id", "research bonus[$index]", .Some(rows[own.from + 1 + index].bonus_raw), .Some(saved.companions.sharing_bonuses[index].raw))
+        }
+    }
+    if has_strangers(groups, save) { fail oracle.invalid("faction research contains absent owners") }
+    if !rows.is_empty() { report.limitation("faction scientist base is an unsaved retained sharing cache; verify the matching research sharing screen", "FactionResearch.scientist_base_raw") }
+    report.compared("FactionResearch", rows.len())
+}
+/// The tag behind a number; 0 is the reserved country, whose name the recording has once.
+priv fn country_or_reserved(raw: u32, captured: oracle.Captured, countries: oracle.Countries, why: str) -> Vec<u8> fails { record.Invalid } {
+    if raw == 0 { return reserved_naming(captured, why)?.tag.clone() }
+    countries.required_tag(raw)?.to_owned()
+}
+
+/// Amounts by name, rising, as Rust writes such a map.
+@derive(Eq)
+priv struct Amounts { by_name: Vec<(Vec<u8>, Vec<i64>)> }
+impl oracle.Debug for Amounts {
+    fn debug(value: Self, mut out: str) {
+        out.push("{")
+        for at in 0..value.by_name.len() {
+            if at > 0 { out.push(", ") }
+            oracle.Debug.debug(value.by_name[at].0, mut out)
+            out.push(": ")
+            oracle.Debug.debug(value.by_name[at].1, mut out)
+        }
+        out.push("}")
+    }
+}
+/// Each name once with all its amounts, rising.
+priv fn gathered(move entries: Vec<(Vec<u8>, i64)>) -> Amounts {
+    entries.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let by_name: Vec<(Vec<u8>, Vec<i64>)> = []
+    for (name, amount) in move entries {
+        if by_name.is_empty() || by_name[by_name.len() - 1].0 != name { by_name.push((name, [amount])) } else {
+            let last = by_name.len() - 1
+            by_name[last].1.push(amount)
+        }
+    }
+    Amounts { by_name }
+}
+/// The first row of a faction is the seed of its chance, each other one a variable.
+fn compare_variables(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionVariableRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    let none = content.save.intel.Variables { entries: [], seed: .None, reserved_entries: 0 }
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        if own.len() == 0 { fail oracle.invalid("faction variable owner is missing") }
+        let .Some(seed) = rows[own.from].seed else { fail oracle.invalid("faction variable seed occurrence missing") }
+        if oracle.there(saved.companions.variables) is .Some(expected) { compare_faction_variables(id, rows.view_of()[own.from + 1..own.to], seed, expected, mut report)? } else {
+            compare_faction_variables(id, rows.view_of()[own.from + 1..own.to], seed, none, mut report)?
+        }
+    }
+    if has_strangers(groups, save) { fail oracle.invalid("faction variable rows have absent owners") }
+    report.compared("FactionVariables", rows.len())
+}
+priv fn compare_faction_variables(id: u64, rows: [record.tables.domains.wars.FactionVariableRow], seed: u32, expected: content.save.intel.Variables, mut report: oracle.Report) fails { record.Invalid } {
+    if expected.seed is .Some(saved) { compare_list(mut report, id, "variables.seed", [seed], [saved]) } else if seed != 1 { report.difference("faction $id.variables.seed", seed, 1u32) }
+    let actual: Vec<(Vec<u8>, i64)> = []
+    for row in rows {
+        if row.name.contains(0) || row.name.view_of() == b"random" { fail oracle.invalid("faction variable literal serialization is unproved for interior NUL or reserved random key") }
+        actual.push((row.name.clone(), row.value_raw))
+    }
+    if expected.reserved_entries != 0 { fail oracle.invalid("faction variable save contains ambiguous random entries") }
+    let saved: Vec<(Vec<u8>, i64)> = [(entry.name.clone(), entry.value.raw) for entry in expected.entries]
+    report.scalar_checks += std.num.max(std.num.max(actual.len(), saved.len()), 1)
+    let (ours, theirs) = (gathered(move actual), gathered(move saved))
+    if ours != theirs { report.difference("faction $id.variables", ours, theirs) }
+}
+
+fn compare_rules(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionRuleRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    let tokens = whole_words(captured, mut report)?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        let words: Vec<Vec<u8>> = []
+        for at in own.from..own.to { words.push(spelled(tokens, rows[at].token, "faction rule token is absent from LexicalTokens")?) }
+        compare_list(mut report, id, "rule_status.rules", words, saved.companions.rules)
+    }
+    tell_strangers(groups, save, "rule_status", mut report)
+    report.compared("FactionRules", rows.len())
+}
+
+fn compare_programmes(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionProgramRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        let references: Vec<u64> = [rows[at].reference for at in own.from..own.to]
+        compare_list(mut report, id, "faction_programs", references, saved.companions.programmes)
+    }
+    tell_strangers(groups, save, "faction_programs", mut report)
+    report.compared("FactionPrograms", rows.len())
+}
+
+/// Men that a country has given. The save's own type is shown by other checks too, so this one has its own.
+@derive(Eq)
+priv struct Given { source_country: Vec<u8>, amount: i32 }
+impl oracle.Debug for Given {
+    fn debug(value: Self, mut out: str) {
+        out.push("Manpower { source_country: ")
+        oracle.Debug.debug(value.source_country, mut out)
+        out.push(", amount: ${value.amount} }")
+    }
+}
+fn compare_manpower(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.wars.FactionManpowerRow> = captured.frame.complete()?
+    let groups = by_faction(rows.len(), { at => rows[at].faction }, { at => rows[at].ordinal })?
+    save.factions.for_each { id, saved =>
+        let own = oracle.group_of(groups, id)
+        let actual: Vec<Given> = []
+        for at in own.from..own.to {
+            if rows[at].value <= 0 { continue }
+            actual.push(Given { source_country: country_or_reserved(rows[at].country, captured, countries, "faction manpower raw zero requires one reserved naming row")?, amount: rows[at].value })
+        }
+        let expected: Vec<Given> = [Given { source_country: entry.source_country.clone(), amount: entry.amount } for entry in saved.companions.manpower]
+        compare_list(mut report, id, "manpower_pool", actual, expected)
+    }
+    tell_strangers(groups, save, "manpower_pool", mut report)
+    report.compared("FactionManpower", rows.len())
+}
+
+fn compare_unlocks(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionUnlockRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].faction == 0 || (at > 0 && rows[at - 1].faction == rows[at].faction) { fail oracle.invalid("invalid faction unlock owner") } }
+    save.factions.for_each { id, saved =>
+        report.scalar_checks += 2
+        let expected: (Option<bool>, Option<bool>) = (saved.companions.research, saved.companions.manpower_unlocked)
+        let at = rows.view_of().partition_point({ row => row.faction < id })
+        let actual: Option<(Option<bool>, Option<bool>)> = if at < rows.len() && rows[at].faction == id { .Some((.Some(rows[at].research != 0), .Some(rows[at].manpower != 0))) } else { .None }
+        if actual != .Some(expected) { report.difference("faction $id.unlocks", actual, expected) }
+    }
+    for row in rows { if !save.factions.contains(row.faction) { report.difference("faction ${row.faction}.unlocks", "present", "absent") } }
+    report.compared("FactionUnlocks", rows.len())
+}

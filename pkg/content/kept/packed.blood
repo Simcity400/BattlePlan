@@ -1,0 +1,56 @@
+/// Bytes that wait to be written, packed. What readers make at a first opening is over 100 MB for the map alone, and lies there until the first picture stands.
+///
+///     let file = content.kept.Packed.of(front)
+///     file.push(rest)
+///     std.sys.Fs.write_atomic(path, content.kept.sealed(key, file.whole()))?
+namespace content.kept
+
+/// In blocks, each packed by itself.
+pub struct Packed { priv blocks: Vec<Block>, priv length: u64 }
+priv struct Block { packed: Vec<u8>, length: u64 }
+/// In bytes. The packer looks back no farther.
+priv const BLOCK: u64 = 65_536
+
+pub fn Packed.nothing() -> Packed { Packed { blocks: [], length: 0 } }
+pub fn Packed.of(bytes: [u8]) -> Packed {
+    let out = Packed.nothing()
+    out.push(bytes)
+    out
+}
+pub fn Packed.push(mut packed: Packed, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + BLOCK, bytes.len())
+        // The packer's own list has room for what can't be packed.
+        packed.blocks.push(Block { packed: codec.lz4.compress(bytes[at..end]).view_of().to_vec(), length: end - at })
+        at = end
+    }
+    packed.length += bytes.len()
+}
+/// Puts another one behind it, as it lies.
+pub fn Packed.join(mut packed: Packed, move more: Packed) {
+    let Packed { blocks, length } = move more
+    for one in move blocks { packed.blocks.push(one) }
+    packed.length += length
+}
+/// All bytes as they were.
+pub fn Packed.whole(packed: Packed) -> Vec<u8> {
+    let out = Vec.zeroed_u8(packed.length)
+    let at: u64 = 0
+    for one in packed.blocks {
+        let end = at + one.length
+        let made = lz4.decompress_block_slice(one.packed.view_of(), mut out[at..end]) catch { _ => 0 }
+        // It was packed by this program.
+        assert made == one.length
+        at = end
+    }
+    out
+}
+/// How many bytes it stands for.
+pub fn Packed.len(packed: Packed) -> u64 { packed.length }
+/// How many it takes.
+pub fn Packed.held(packed: Packed) -> u64 {
+    let bytes: u64 = 0
+    for one in packed.blocks { bytes += one.packed.len() }
+    bytes
+}

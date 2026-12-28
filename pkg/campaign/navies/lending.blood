@@ -1,0 +1,137 @@
+/// Orders for recorded fleets share a hand on the recording, including orders placed before that hand arrives.
+/// T is the app's open campaign. Every value returned for disposal is closed by the caller, outside the lock.
+namespace campaign.navies
+
+/// Only these parts are read by listed, side and battle: a battle asks what the ground of its province is. Countries are already named separately for the requested history.
+pub fn missing(own: campaign.content.Content) -> campaign.content.Lacked {
+    campaign.content.Lacked { parts: own.lacking([.Texts, .Regions, .Provinces, .ProvinceTerrain, .Terrain]) }
+}
+
+/// A history that has no names to give can still answer with the recording's own tags and numbers.
+pub fn ready(own: [campaign.content.Content], is_named: bool, no_content: Option<str>) -> bool {
+    no_content is .Some(_) || (is_named && !own.is_empty() && missing(own[0]).is_empty())
+}
+
+/// Two recordings can both show their first branch, and a slot can open another recording.
+@derive(Copy, Eq)
+pub struct FleetHistory { pub role: u16, pub opening: u64, pub branch: u64 }
+
+priv linear struct Loan<T> {
+    number: u64, history: Option<FleetHistory>, users: u64
+    way: Vec<std.sync.Channel<T>>, free: Vec<T>
+}
+
+/// One reservation per job, including jobs refused before reading. The host holds these under a mutex.
+/// Only receiving and reading wait for the previous reader. Both run outside the mutex.
+pub linear struct Loans<T> { priv all: Vec<Loan<T>>, priv last: u64 }
+pub fn Loans.new<T: ?Discard + std.Portable + std.Storable>() -> Loans<T> {
+    Loans { all: Vec.new_linear<Loan<T>>(), last: 0 }
+}
+
+priv fn current<T: ?Discard + std.Portable + std.Storable>(all: [Loan<T>]) -> Option<u64> {
+    for at in 0..all.len() { if all[at].history.is_some() { return .Some(at) } }
+    .None
+}
+
+/// True on the first use. The turn must pass way_in() to the lender before sending this job.
+pub fn Loans.lend<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>, history: FleetHistory) -> (u64, bool) {
+    if current(loans.all) is .Some(at) {
+        if loans.all[at].history == .Some(history) {
+            loans.all[at].users += 1
+            return (loans.all[at].number, false)
+        }
+        loans.all[at].history = .None
+    }
+    loans.last += 1
+    loans.all.push_linear(Loan { number: loans.last, history: .Some(history), users: 1, way: Vec.new_linear(), free: Vec.new_linear() })
+    (loans.last, true)
+}
+
+/// Releasing this sink without sending tells all the jobs that the recording has gone.
+pub fn Loans.way_in<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>) -> std.sync.Sink<T> {
+    let way = std.sync.Channel.unbounded<T>()
+    let sink = way.sink()
+    let at = current(loans.all) ?? loans.all.len()
+    if at == loans.all.len() { loans.all.push_linear(Loan { number: 0, history: .None, users: 0, way: Vec.new_linear(), free: Vec.new_linear() }) }
+    loans.all[at].way.push_linear(move way)
+    sink
+}
+
+/// Extract the hand or the channel it will arrive on. The job calls receive after releasing the mutex.
+pub fn Loans.take<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>, number: u64) -> (Vec<T>, Vec<std.sync.Channel<T>>) {
+    for at in 0..loans.all.len() {
+        if loans.all[at].number == number {
+            let free = std.mem.replace(mut loans.all[at].free, Vec.new_linear())
+            let way = std.mem.replace(mut loans.all[at].way, Vec.new_linear())
+            return (free, way)
+        }
+    }
+    (Vec.new_linear<T>(), Vec.new_linear<std.sync.Channel<T>>())
+}
+
+pub fn receive<T: ?Discard + std.Portable + std.Storable>(move sent: (Vec<T>, Vec<std.sync.Channel<T>>)) -> Vec<T> {
+    let (held, ways) = move sent
+    for way in move ways {
+        if move (try way.recv()) is .Ok(hand) { held.push_linear(move hand) }
+        for late in move way.into_vec() { held.push_linear(move late) }
+    }
+    held
+}
+
+/// After a read, even one that failed. An absent hand must be asked for again next time.
+pub fn Loans.give_back<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>, number: u64, move held: Vec<T>) -> Vec<T> {
+    finish(mut loans.all, number, move held, false)
+}
+
+/// The job was refused before borrowing. It owns a reservation but never acquired the reader.
+pub fn Loans.cancel<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>, number: u64) -> Vec<T> {
+    finish(mut loans.all, number, Vec.new_linear<T>(), true)
+}
+
+/// A reader discovered that the recording advanced. Keep it for jobs already waiting for this version.
+pub fn Loans.forget<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>, number: u64) {
+    for at in 0..loans.all.len() {
+        if loans.all[at].number == number { loans.all[at].history = .None }
+    }
+}
+
+priv fn finish<T: ?Discard + std.Portable + std.Storable>(mut all: Vec<Loan<T>>, number: u64, move held: Vec<T>, cancelled: bool) -> Vec<T> {
+    let place: Option<u64> = .None
+    for at in 0..all.len() { if all[at].number == number { place = .Some(at) } }
+    let .Some(at) = place else { return held }
+    all[at].users -= 1
+    if held.is_empty() && (!cancelled || all[at].users == 0) { all[at].history = .None }
+    for hand in move held { all[at].free.push_linear(move hand) }
+    retired(mut all)
+}
+
+/// On a change of recording: jobs already sent still read the recording they were meant for.
+pub fn Loans.end<T: ?Discard + std.Portable + std.Storable>(mut loans: Loans<T>) -> Vec<T> {
+    if current(loans.all) is .Some(at) { loans.all[at].history = .None }
+    retired(mut loans.all)
+}
+
+priv fn retired<T: ?Discard + std.Portable + std.Storable>(mut all: Vec<Loan<T>>) -> Vec<T> {
+    let gone = Vec.new_linear<T>()
+    let at: u64 = 0
+    while at < all.len() {
+        if all[at].history.is_some() || all[at].users > 0 { at += 1; continue }
+        let loan = all.swap_remove(at) catch { std.NotFound {} => break }
+        loan.drain(mut gone)
+    }
+    gone
+}
+
+priv fn Loan.drain<T: ?Discard + std.Portable + std.Storable>(move loan: Loan<T>, mut gone: Vec<T>) {
+    let Loan { way, free, .. } = move loan
+    for hand in move free { gone.push_linear(move hand) }
+    for own in move way { for hand in move own.into_vec() { gone.push_linear(move hand) } }
+}
+
+/// After the last worker has stopped.
+pub fn Loans.close<T: ?Discard + std.Portable + std.Storable>(move loans: Loans<T>) -> Vec<T> {
+    let Loans { all, .. } = move loans
+    let gone = Vec.new_linear<T>()
+    for loan in move all { loan.drain(mut gone) }
+    gone
+}

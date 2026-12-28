@@ -1,0 +1,57 @@
+/// Which commands an hour tells of, when only the rows that moved are looked at and when all of them are.
+namespace facts.land
+
+priv const RUN_FIRST: i32 = 1_000
+/// An army or a fleet as a row has it. `first`: nothing where the recorder did not say since when.
+@derive(Copy)
+priv struct Led { source: u64, formation: u64, leader: i64, first: Option<i32>, is_there: bool }
+priv fn command_of_row(formation: u64, leader: i64, first: i32) -> Led { Led { source: 0, formation, leader, first: .Some(first), is_there: true } }
+priv fn led_tables(hour: i32, rows: [Led], stand: facts.kit.Stand) -> Vec<facts.kit.TableAt> {
+    let made: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for own in rows { made.push((facts.kit.key(own.source, own.formation), [.Number(own.leader), if own.first is .Some(first) { .Number(first.to_i64()) } else { .Missing }, .Number(1), .Missing])) }
+    let spans = facts.kit.made_table([SPAN_LEADER, SPAN_FIRST, SPAN_KIND, SPAN_NAME], stand, made)
+    for at in 0..rows.len() { if !rows[at].is_there { spans = facts.kit.without(move spans, at) } }
+    facts.kit.standing(hour, COMMAND_READS, [spans]).held.clone()
+}
+/// Leads the sweep through the hours. `at_all`: every hour looks at every row, as the first one does.
+priv fn commands_told(hours: [(i32, Vec<Led>, facts.kit.Stand)], at_all: bool) -> LeaderCommands {
+    let sweep = CommandSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, led_tables(RUN_FIRST, hours[0].1, hours[0].2))
+    for own in hours {
+        past.becomes(own.0, RUN_FIRST, led_tables(own.0, own.1, own.2))
+        if at_all { sweep.is_placed = false }
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(own.0)
+    }
+    facts.sweep.Sweep.end(mut sweep, 1_100)
+    CommandSweep.found(move sweep)
+}
+test "an hour that looks only at the commands that moved tells what one tells that looks at all of them" {
+    let gone = Led { is_there: false, ..command_of_row(3, 21, 1_002) }
+    // Two formations that fall together under one key, for the four highest bits of a formation are folded in.
+    let twin = 5u64 ^ (1u64.wrapping_mul(0x9e37_79b9_7f4a_7c15) & ((1u64 << 60) - 1))
+    let same_key = Led { formation: (1u64 << 60) | twin, ..command_of_row(0, 40, 1_004) }
+    assert command_key(0, 1, same_key.formation) == command_key(0, 1, 5)
+    let away = Led { is_there: false, ..same_key }
+    let undated = Led { first: .None, ..command_of_row(7, 50, 0) }
+    let hours: Vec<(i32, Vec<Led>, facts.kit.Stand)> = [
+        (1_000, [command_of_row(1, 10, 900), command_of_row(2, 20, 950), gone, command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        // Nothing moved; another commander; the same one from another hour on; one formation more; one gone.
+        (1_001, [command_of_row(1, 10, 900), command_of_row(2, 20, 950), gone, command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        (1_002, [command_of_row(1, 11, 1_002), command_of_row(2, 20, 1_002), command_of_row(3, 21, 1_002), command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        (1_003, [command_of_row(1, 0, 1_002), command_of_row(2, 20, 1_002), gone, command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        // Two under one key, and one again.
+        (1_004, [command_of_row(1, 11, 1_002), command_of_row(2, 20, 1_002), gone, command_of_row(5, 30, 990), same_key, command_of_row(7, 50, 995)], .Complete)
+        (1_005, [command_of_row(1, 11, 1_002), command_of_row(2, 20, 1_002), gone, command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        // Hours that nobody can tell, in which something moves.
+        (1_006, [command_of_row(1, 12, 1_006), command_of_row(2, 20, 1_002), gone, command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Unavailable)
+        (1_007, [command_of_row(1, 12, 1_006), command_of_row(2, 20, 1_002), command_of_row(3, 21, 1_007), command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        // One that does not say since when, in two hours.
+        (1_008, [command_of_row(1, 12, 1_006), command_of_row(2, 20, 1_002), command_of_row(3, 21, 1_007), command_of_row(5, 30, 990), away, undated], .Complete)
+        (1_009, [command_of_row(1, 13, 1_009), command_of_row(2, 20, 1_002), command_of_row(3, 21, 1_007), command_of_row(5, 30, 990), away, undated], .Complete)
+        (1_010, [command_of_row(1, 13, 1_009), command_of_row(2, 24, 1_010), command_of_row(3, 21, 1_007), command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+        (1_011, [command_of_row(1, 13, 1_009), command_of_row(2, 25, 1_011), command_of_row(3, 21, 1_007), command_of_row(5, 30, 990), away, command_of_row(7, 50, 995)], .Complete)
+    ]
+    let (few, all) = (commands_told(hours, false), commands_told(hours, true))
+    assert few == all && few.spans.spans.len() > 12 && few.spans.dark.len() == 2
+}

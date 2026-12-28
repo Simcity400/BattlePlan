@@ -1,0 +1,598 @@
+/// `make`: the campaign goes round and round. Each lap takes the real one's hours again from the beginning, three years of the game later, so the
+/// seasons stay right; in the first 720 hours of a lap the rows go over from the old one to the new one, each in an hour of its own, while both go on.
+namespace parity_decades
+
+/// Three years of the game, which knows no leap days.
+const LAP: i64 = 26_280
+/// How long the rows take to go over.
+const WINDOW: i64 = 720
+
+const NO_ROW: u32 = std.u32.MAX
+priv const NOT_MOVED: u64 = std.u64.MAX
+/// A total that nobody has told yet.
+priv const NEVER: i64 = std.i64.MIN
+
+/// A column that only grows: what it stood at, and what the laps before added.
+priv struct Total { last: Vec<i64>, carry: Vec<i64> }
+
+/// A table in the making.
+priv struct Work {
+    at: Option<record.write.TableAt>
+    from: i32
+    keys: Vec<record.file.Key>
+    /// In which hour of the window each row goes over, and the rows of each such hour.
+    phase: Vec<u32>
+    by_phase: Vec<Vec<u32>>
+    rule: Option<u64>
+    totals: Vec<Total>
+    log: record.file.LogRows
+    amendments: Vec<record.file.Amendments>
+}
+
+/// How far a lap is in a log, and where its rows lie in the new one.
+struct LogAt { row: u64, block: u64, at: u64, rows: Vec<u64> }
+
+/// The laps on their way: the streams of one, and where each of its rows lies in the new run.
+struct Round { lap: Lap, moves: Moves, rows: Vec<Vec<u32>>, logs: Vec<LogAt> }
+
+priv fn begin_round(plan: Plan, container: record.file.Container, run: record.file.Run, number: u64, mut unpacker: record.file.Unpacker) -> Round needs { record.file.Reading } fails { Failed } {
+    let lap = Lap.open(container, run, mut unpacker) catch { why => fail unread(why) }
+    let rows: Vec<Vec<u32>> = [Vec.filled(count, NO_ROW) for count in lap.keys]
+    Round {
+        lap: move lap, moves: Moves { lap: number, hours: LAP * number.to_i64(), handles: plan.handles.clone() }, rows: move rows
+        logs: [LogAt { row: 0, block: 0, at: 0, rows: [] } for _ in run.directory.tables]
+    }
+}
+
+priv fn no_log() -> record.file.LogRows { record.file.LogRows { first_row: 0, born: [], keys: [], columns: [] } }
+
+/// Rows of one country or one division go over in the same hour in every table that begins its key with it.
+fn phase_of(rule: Option<view TableRule>, key: record.file.Key) -> u32 {
+    let value = key.low ^ key.high
+    if rule is .Some(own) { if !own.keys.is_empty() { value = key_part(key_number(key), own.keys[0].shift, own.keys[0].width) } }
+    (value.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33).to_u32() % WINDOW.to_u32()
+}
+
+priv fn read_work(plan: Plan, container: record.file.Container, run: record.file.Run, number: u64, mut unpacker: record.file.Unpacker) -> Work needs { record.file.Reading } fails { Failed } {
+    let table: view record.file.TableDirectory = run.directory.tables[number]
+    let rule = plan.table(container.root.table_name(table.table))
+    let work = Work { at: .None, from: run.directory.first, keys: [], phase: [], by_phase: [[] for _ in 0..WINDOW], rule, totals: [Total { last: [], carry: [] } for _ in table.columns], log: no_log(), amendments: [] }
+    if table.shape == .Log {
+        for block in table.log_blocks {
+            let rows = container.log_rows(table, block, mut unpacker) catch { why => fail unread(why) }
+            if work.log.columns.is_empty() {
+                work.log = rows
+                continue
+            }
+            for hour in rows.born { work.log.born.push(hour) }
+            for key in rows.keys { work.log.keys.push(key) }
+            for column in 0..rows.columns.len() { work.log.columns[column].append(rows.columns[column]) catch { why => fail unread(why) } }
+        }
+        for block in table.amendments { work.amendments.push(container.log_amendments(table, block, mut unpacker) catch { why => fail unread(why) }) }
+        work.keys = work.log.keys.clone()
+    } else { work.keys = keys_of(container, table, mut unpacker) catch { why => fail unread(why) } }
+    for row in 0..work.keys.len() {
+        let phase = if rule is .Some(at) { phase_of(.Some(plan.tables[at]), work.keys[row]) } else { phase_of(.None, work.keys[row]) }
+        work.phase.push(phase)
+        work.by_phase[phase.to_u64()].push(row.to_u32())
+    }
+    work
+}
+
+/// The declaration of a table, without what the other file holds of it.
+priv fn declared(table: record.file.TableDirectory) -> record.file.TableDirectory {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(column.field, column.kind, column.class) for column in table.columns]
+    let own = record.write.table_of(table.table, table.shape, columns)
+    own.spatial = table.spatial
+    own.refresh = table.refresh
+    own.truncatable = table.truncatable
+    own.capture = table.capture
+    own.owner = table.owner
+    own
+}
+
+priv fn rule_of(plan: Plan, work: Work, field: record.file.Field) -> Rule {
+    let (.Some(at), .Value(column)) = (work.rule, field) else { return SAME }
+    plan.tables[at].columns[column.to_u64()]
+}
+
+priv fn keeps(plan: Plan, work: Work) -> bool { if work.rule is .Some(at) { plan.tables[at].keeps } else { false } }
+
+priv fn moved_key(plan: Plan, work: Work, row: u64, moves: Moves) -> record.file.Key { if work.rule is .Some(at) { plan.tables[at].key(work.keys[row], moves) } else { work.keys[row] } }
+
+priv fn Total.reach(mut total: Total, row: u64) {
+    while total.last.len() <= row {
+        total.last.push(NEVER)
+        total.carry.push(0)
+    }
+}
+
+/// Tells one cell of a row.
+priv fn put_cell(layouts: Layouts, rule: Rule, shape: Option<u32>, moves: Moves, stream: Stream, field: record.file.Field, row: u32, to: u32, goes_over: bool, mut total: Total, mut out: record.write.StateTable) fails { record.write.NotWritten } {
+    let place = row.to_u64()
+    let state = stream.now.state(place)
+    match field {
+        .Read => return out.set_read(to, stream.now.number(place) != 0)?
+        // The recorder's own place of a row: two laps have the same ones.
+        .Slot => return out.set_slot(to, if moves.lap == 0 { stream.now.number(place).to_u32() } else { to })?
+        .Alive => return
+        .Value(_) => ()
+    }
+    let .Value(at) = field else { return }
+    if state == .Value && stream.now.kind == .Number && rule.what != .Same {
+        let value = rule.number(stream.now.number(place), moves)
+        if rule.what == .Total {
+            total.reach(to.to_u64())
+            if goes_over && total.last[to.to_u64()] != NEVER { total.carry[to.to_u64()] = std.num.max(0, total.last[to.to_u64()] - value) }
+            value += total.carry[to.to_u64()]
+            total.last[to.to_u64()] = value
+        }
+        return out.set(to, at, .Number(value))?
+    }
+    if state == .Value && rule.what == .Handles && moves.lap > 0 {
+        let bytes = moved_handles(stream.now.bytes(place), moves)
+        return out.set(to, at, .Bytes(bytes))?
+    }
+    if state == .Value && rule.what == .Value && shape is .Some(number) && moves.lap > 0 {
+        if layouts.shapes.moved(number, false, stream.now.bytes(place), moves) is .Some(bytes) { return out.set(to, at, .Bytes(bytes))? }
+    }
+    out.set(to, at, record.write.Cell.in_plane(stream.now, place))?
+}
+
+/// Tells what became of a lap's rows in this hour. `within` is the hour of the window, or nothing outside of it; `is_new` says which of the two laps
+/// this is. Rows that go over in this very hour are told whole by the new one.
+priv fn tell_state(layouts: Layouts, plan: Plan, work: Work, table: record.file.TableDirectory, layout: Option<u64>, streams: [Stream], moves: Moves, within: Option<u32>, is_new: bool, over: [u32], mut rows: Vec<u32>, mut totals: Vec<Total>, mut out: record.write.StateTable) fails { record.write.NotWritten } {
+    // With those that the lap tells for the first time: what they add up goes on from what stood there.
+    let came: Vec<(u32, bool)> = []
+    for row in streams[0].touched {
+        if !owns(work.phase[row.to_u64()], within, is_new) { continue }
+        let to = rows[row.to_u64()]
+        if to != NO_ROW && out.is_alive(to) { out.died(to)? }
+        if streams[0].now.state(row.to_u64()) == .Absent { continue }
+        rows[row.to_u64()] = out.born_to_fill(moved_key(plan, work, row.to_u64(), moves))?
+        came.push((row, to == NO_ROW))
+    }
+    let whole = came.len() + over.len()
+    for at in 1..streams.len() {
+        let field = table.columns[at].field
+        let rule = rule_of(plan, work, field)
+        let shape = shape_of(layouts, layout, field)
+        let changed: view Vec<u32> = streams[at].touched
+        if whole == 0 && changed.is_empty() { continue }
+        let told: Vec<(u32, bool)> = Vec.with_capacity(whole + changed.len())
+        for row in over { told.push((row, true)) }
+        for one in came { told.push(one) }
+        for row in streams[at].touched { if owns(work.phase[row.to_u64()], within, is_new) { told.push((row, false)) } }
+        // A row that is told twice is told whole.
+        told.sort_by { a, b => a.0.cmp(b.0).then((if a.1 { 0u8 } else { 1 }).cmp(if b.1 { 0u8 } else { 1 })) }
+        let before = NO_ROW
+        for (row, goes_over) in told {
+            if row == before { continue }
+            before = row
+            let to = rows[row.to_u64()]
+            if to == NO_ROW || !out.is_alive(to) { continue }
+            put_cell(layouts, rule, shape, moves, streams[at], field, row, to, goes_over, mut totals[at], mut out)?
+        }
+    }
+}
+
+fn shape_of(layouts: Layouts, layout: Option<u64>, field: record.file.Field) -> Option<u32> {
+    let (.Some(place), .Value(column)) = (layout, field) else { return .None }
+    layouts.tables[place].columns[column.to_u64()].shape
+}
+
+/// Whether a row belongs to a lap: before its hour to the old one, behind it to the new one, in it to nobody, since it is told whole then.
+priv fn owns(phase: u32, within: Option<u32>, is_new: bool) -> bool {
+    let .Some(hour) = within else { return is_new }
+    if is_new { phase < hour } else { phase > hour }
+}
+
+/// The rows that go over in this hour. Those that the old lap leaves behind end, unless nothing of the table ever ends.
+priv fn go_over(plan: Plan, work: Work, old: Round, new: Round, number: u64, hour: u32, mut rows: Vec<u32>, mut out: record.write.StateTable) -> Vec<u32> fails { record.write.NotWritten } {
+    let over: Vec<u32> = []
+    for row in work.by_phase[hour.to_u64()] {
+        let place = row.to_u64()
+        let is_there = new.lap.streams[number][0].now.state(place) != .Absent
+        let before = old.rows[number][place]
+        let was_there = before != NO_ROW && out.is_alive(before)
+        let key = moved_key(plan, work, place, new.moves)
+        if was_there && !keeps(plan, work) && !(is_there && key == moved_key(plan, work, place, old.moves)) { out.died(before)? }
+        if is_there {
+            rows[place] = out.born_to_fill(key)?
+            over.push(row)
+        }
+    }
+    over
+}
+
+priv fn put_log(layouts: Layouts, plan: Plan, work: Work, table: record.file.TableDirectory, layout: Option<u64>, moves: Moves, within: Option<u32>, is_new: bool, hour: i32, out_hour: i32, mut at: LogAt, mut out: record.write.LogTable) fails { record.write.NotWritten } {
+    while at.row < work.log.born.len() && work.log.born[at.row] <= hour {
+        let row = at.row
+        at.row += 1
+        // A later lap does not tell again what the real campaign began with.
+        let is_history = moves.lap > 0 && work.log.born[row] == work.from
+        let is_own = if within is .Some(now) { if is_new { work.phase[row] <= now } else { work.phase[row] > now } } else { is_new }
+        if is_history || !is_own {
+            at.rows.push(std.u64.MAX)
+            continue
+        }
+        let heap: Vec<u8> = []
+        // Where a value lies in it that was written anew.
+        let spans: Vec<(u64, u64)> = []
+        for column in 0..work.log.columns.len() {
+            let from = heap.len()
+            if moved_bytes(layouts, plan, work, layout, table.columns[column].field, work.log.columns[column], row, moves) is .Some(bytes) {
+                heap.push_bytes(bytes)
+                spans.push((from, heap.len()))
+            } else { spans.push((from, NOT_MOVED)) }
+        }
+        let cells: Vec<record.write.Cell> = Vec.with_capacity(work.log.columns.len())
+        for column in 0..work.log.columns.len() {
+            let plane: view record.file.Plane = work.log.columns[column]
+            let rule = rule_of(plan, work, table.columns[column].field)
+            let (begins, ends) = spans[column]
+            if ends != NOT_MOVED { cells.push(.Bytes(heap[begins..ends])) } else if plane.kind == .Number && plane.state(row) == .Value { cells.push(.Number(rule.number(plane.number(row), moves))) } else { cells.push(record.write.Cell.in_plane(plane, row)) }
+        }
+        at.rows.push(out.born(out_hour, moved_key(plan, work, row, moves), cells)?)
+    }
+    while at.block < work.amendments.len() {
+        let block: view record.file.Amendments = work.amendments[at.block]
+        if at.at == block.hours.len() {
+            at.block += 1
+            at.at = 0
+            continue
+        }
+        if block.hours[at.at] > hour { break }
+        let (one, row, field) = (at.at, block.rows[at.at], block.columns[at.at])
+        at.at += 1
+        if row >= at.rows.len() || at.rows[row] == std.u64.MAX { continue }
+        let rule = rule_of(plan, work, table.columns[field].field)
+        if block.cells.state(one) == .Value && table.columns[field].kind == .Number {
+            out.amend(out_hour, at.rows[row], field.to_u16(), .Number(rule.number(block.numbers[one], moves)))?
+            continue
+        }
+        if moved_bytes(layouts, plan, work, layout, table.columns[field].field, block.cells, one, moves) is .Some(bytes) { out.amend(out_hour, at.rows[row], field.to_u16(), .Bytes(bytes))? } else { out.amend(out_hour, at.rows[row], field.to_u16(), record.write.Cell.in_plane(block.cells, one))? }
+    }
+}
+
+priv fn moved_bytes(layouts: Layouts, plan: Plan, work: Work, layout: Option<u64>, field: record.file.Field, plane: record.file.Plane, row: u64, moves: Moves) -> Option<Vec<u8>> {
+    if moves.lap == 0 || plane.kind != .Bytes || plane.state(row) != .Value { return .None }
+    let what = rule_of(plan, work, field).what
+    if what == .Handles { return .Some(moved_handles(plane.bytes(row), moves)) }
+    if what != .Value { return .None }
+    let (.Some(place), .Value(column)) = (layout, field) else { return .None }
+    let .Some(shape) = layouts.tables[place].columns[column.to_u64()].shape else { return .None }
+    layouts.shapes.moved(shape, false, plane.bytes(row), moves)
+}
+
+priv struct Cut { run: u32, branch: u64, first: i32, join: Option<record.file.Parent> }
+
+/// Everything that a run holds in its last hour, for the one that goes on behind a load.
+priv struct Whole { keys: Vec<record.file.Key>, from: Vec<u32>, cells: Vec<Vec<Kept>> }
+priv struct Kept { state: record.file.State, is_bytes: bool, number: i64, bytes: Vec<u8> }
+
+priv fn whole_of(mut table: record.write.StateTable, fields: [record.file.Field]) -> Whole fails { record.write.NotWritten } {
+    let whole = Whole { keys: [], from: [], cells: [] }
+    for row in 0..table.rows().to_u32() {
+        if !table.is_alive(row) { continue }
+        whole.keys.push(table.key(row)?)
+        whole.from.push(row)
+        let cells: Vec<Kept> = []
+        for field in fields {
+            let .Value(at) = field else { continue }
+            cells.push(match table.cell(row, at)? {
+                .Number(number) => Kept { state: .Value, is_bytes: false, number, bytes: [] }
+                .Bytes(bytes) => Kept { state: .Value, is_bytes: true, number: 0, bytes: bytes.to_vec() }
+                .Missing(why) => Kept { state: .Missing, is_bytes: false, number: why.to_i64(), bytes: [] }
+                .Unrecorded => Kept { state: .Unrecorded, is_bytes: false, number: 0, bytes: [] }
+                .Absent => Kept { state: .Absent, is_bytes: false, number: 0, bytes: [] }
+            })
+        }
+        whole.cells.push(move cells)
+    }
+    whole
+}
+
+/// The program's own clock, in milliseconds.
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+
+/// `rhythm`: so many hours from one compaction to the next, 168 as in the recorder.
+fn make(layouts: Layouts, plan: Plan, from: str, into: str, hours: u64, runs: u64, rhythm: u64, keeps_name: bool, until: u64) needs { record.write.Writing, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let container = open(from)?
+    defer container.close()
+    if container.runs.len() != 1 { fail Failed { why: "the campaign must have one run" } }
+    let run = container.read_run(container.runs[0]) catch { why => fail unread(why) }
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    if run.directory.through.to_i64() - run.directory.first.to_i64() < LAP + WINDOW { fail Failed { why: "the campaign is too short to go round" } }
+    let left = try std.sys.Fs.read("$into.state")
+    let state: Option<Vec<u8>> = if move left is .Ok(bytes) { .Some(bytes) } else { .None }
+    if state.is_none() { let _ = try std.sys.Fs.remove(into) }
+    let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { _ => fail Failed { why: "$into can't be written" } }
+    let taking = now_ms()
+    let writer = if state.is_none() { record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail refused(why) } } else { take_up(into, move fd)? }
+    if state.is_some() {
+        let held = writer.held()
+        line("the writer takes ${writer.len()} bytes up again in ${now_ms() - taking} ms and holds ${held.total()} bytes, ${held.keys} of them keys")
+    }
+    let done = try go_round(layouts, plan, container, run, mut writer, into, hours, runs, rhythm, keeps_name, until, state, mut unpacker)
+    writer.close()
+    (move done)?
+}
+
+/// The file as the last program left it, open to be written on.
+priv fn take_up(into: str, move fd: std.os.Fd) -> record.write.Writer needs { record.write.Writing } fails { Failed } {
+    let container = record.file.Container.open(into, .Today) catch { why => {
+        std.sys.Fs.close_quiet(move fd)
+        fail unread(why)
+    } }
+    defer container.close()
+    record.write.Writer.resume(move fd, container, record.write.LIVE_RULES) catch { why => fail refused(why) }
+}
+
+priv fn go_round(layouts: Layouts, plan: Plan, container: record.file.Container, run: record.file.Run, mut writer: record.write.Writer, path: str, hours: u64, runs: u64, rhythm: u64, keeps_name: bool, until: u64, state: Option<Vec<u8>>, mut unpacker: record.file.Unpacker) needs { record.write.Writing, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let directory: view record.file.RunDirectory = run.directory
+    let first = directory.first
+    let branch = if state.is_none() { tell_beside(container, mut writer, mut unpacker, first, hours, runs, keeps_name)? } else { first_branch(container, mut unpacker)? }
+    let works: Vec<Work> = []
+    for number in 0..directory.tables.len() { works.push(read_work(plan, container, run, number, mut unpacker)?) }
+    let known: Vec<Option<u64>> = [layouts.table(container.root.table_name(table.table)) for table in directory.tables]
+    let new = begin_round(plan, container, run, 0, mut unpacker)?
+    let old: Option<Round> = .None
+    // One run at a time is under way.
+    let at: u64 = 0
+    let (begins, committed, number) = (0u64, 0u64, 0u32)
+    if state is .Some(bytes) {
+        for table in 0..works.len() { works[table].at = .Some(writer.runs[at].place_at(table)) }
+        let place = StatePlace { at: 0 }
+        begins = take_number(bytes, mut place)?
+        committed = begins
+        number = take_number(bytes, mut place)?.to_u32()
+        let (lap, inside) = ((begins - 1) / LAP.to_u64(), ((begins - 1) % LAP.to_u64()).to_i32())
+        new = begin_round(plan, container, run, lap, mut unpacker)?
+        new.take(bytes, mut place)?
+        new.lap.go_to(container, first, first + inside)?
+        if lap > 0 && inside.to_i64() < WINDOW {
+            let held = begin_round(plan, container, run, lap - 1, mut unpacker)?
+            held.take(bytes, mut place)?
+            held.lap.go_to(container, first, first + inside + LAP.to_i32())?
+            old = .Some(move held)
+        }
+        for table in 0..works.len() { for column in 0..works[table].totals.len() {
+            works[table].totals[column].last = [value.to_i64() for value in take_numbers(bytes, mut place)?]
+            works[table].totals[column].carry = [value.to_i64() for value in take_numbers(bytes, mut place)?]
+        } }
+        if place.at != bytes.len() { fail Failed { why: "the state holds more than this program knows" } }
+        line("goes on behind $begins hours")
+    } else { let _ = begin(mut writer, run, mut works, Cut { run: 0, branch, first, join: .None })? }
+    let (began, commits_ms, compactions_ms, year_began) = (now_ms(), 0u64, 0u64, now_ms())
+    for offset in begins..hours {
+        let out_hour = first + offset.to_i32()
+        let lap = offset / LAP.to_u64()
+        if lap > new.moves.lap {
+            let next = begin_round(plan, container, run, lap, mut unpacker)?
+            old = .Some(std.mem.replace(mut new, move next))
+        }
+        let inside = (offset - lap * LAP.to_u64()).to_i64()
+        if inside == WINDOW { old = .None }
+        let within: Option<u32> = if old.is_some() { .Some(inside.to_u32()) } else { .None }
+        let hour = first + inside.to_i32()
+        new.lap.step(container, hour) catch { why => fail unread(why) }
+        if std.mem.replace(mut old, .None) is .Some(held) {
+            let before = held
+            before.lap.step(container, hour + LAP.to_i32()) catch { why => fail unread(why) }
+            old = .Some(move before)
+        }
+        for place in 0..works.len() {
+            let table: view record.file.TableDirectory = directory.tables[place]
+            let .Some(spot) = works[place].at else { continue }
+            let done = try tell_table(layouts, plan, mut works[place], table, known[place], mut new, mut old, place, within, hour, out_hour, spot, mut writer.runs[at])
+            if done is .Err(why) { fail Failed { why: "${container.root.table_name(table.table)} at $out_hour: ${why.text()}" } }
+            if writer.runs[at].first() == out_hour { writer.end_table(at, spot, out_hour) catch { why => fail refused(why) } }
+        }
+        writer.end_hour(at, out_hour) catch { why => fail refused(why) }
+        if offset + 1 - committed >= 168 && offset + 1 < hours {
+            let (one, two) = commit(mut writer, path, rhythm)?
+            commits_ms += one
+            compactions_ms += two
+            committed = offset + 1
+        }
+        if until > 0 && offset + 1 >= until && offset + 1 < hours && committed == offset + 1 {
+            let out = std.bytes.Bytes.new()
+            out.push_u64_le(offset + 1)
+            out.push_u64_le(number.to_u64())
+            new.put(mut out)
+            if old is .Some(held) { held.put(mut out) }
+            for work in works { for total in work.totals {
+                let last: Vec<u64> = [value.to_u64() for value in total.last]
+                let carry: Vec<u64> = [value.to_u64() for value in total.carry]
+                put_numbers(mut out, last)
+                put_numbers(mut out, carry)
+            } }
+            // Whole or not at all: the next program believes what it finds.
+            std.sys.Fs.write("$path.state.part", out.into_vec()) catch { _ => fail Failed { why: "the state can't be written" } }
+            std.sys.Fs.rename("$path.state.part", "$path.state") catch { _ => fail Failed { why: "the state can't be named" } }
+            line("stops behind ${offset + 1} hours: ${writer.len()} bytes; since the last line ${now_ms() - year_began} ms, of them commits $commits_ms and compactions $compactions_ms")
+            return
+        }
+        if (offset + 1) % 8_760 == 0 || offset + 1 == hours {
+            line("${offset + 1} hours: ${writer.len()} bytes; the last year took ${now_ms() - year_began} ms, of them commits $commits_ms and compactions $compactions_ms")
+            year_began = now_ms()
+            commits_ms = 0
+            compactions_ms = 0
+        }
+        if runs > 1 && number.to_u64() + 1 < runs && offset + 1 == (number.to_u64() + 1) * hours / runs {
+            let parent = record.file.Parent { run: number, hour: out_hour, evidence: 0 }
+            number += 1
+            go_on_behind_a_load(plan, directory, mut writer, mut works, mut new, mut old, run, Cut { run: number, branch: branch + number.to_u64(), first: out_hour, join: .Some(parent) })?
+        }
+    }
+    let last = number
+    writer.put_named(record.session.OURS_NAME, record.session.ours_section(last, first + hours.to_i32() - 1)) catch { why => fail refused(why) }
+    writer.finish_run(last, []) catch { why => fail refused(why) }
+    let ending = now_ms()
+    let _ = writer.compact_end(path, .ByReader, record.write.PIECES, writer.facts_end()) catch { why => fail refused(why) }
+    let _ = try std.sys.Fs.remove("$path.state")
+    line("the end: ${now_ms() - ending} ms, ${writer.len()} bytes; all of it ${now_ms() - began} ms")
+}
+
+/// As the recorder does it every 168 hours.
+priv fn commit(mut writer: record.write.Writer, path: str, rhythm: u64) -> (u64, u64) needs { record.write.Writing, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let began = now_ms()
+    writer.commit() catch { why => fail refused(why) }
+    let committed = now_ms()
+    let (laid_ms, begun_from) = (0u64, 0u64)
+    if writer.is_compaction_due(rhythm) catch { why => fail refused(why) } {
+        let floor = writer.facts_end()
+        let begun = writer.begin_compaction(floor, false) catch { why => fail refused(why) }
+        if begun is .Some(one) {
+            let image = writer.lay_out_here(path, one, record.write.Manner { ends: false, groups: .ByReader, budget: record.write.PIECES }) catch { why => fail refused(why) }
+            laid_ms = now_ms() - committed
+            begun_from = one.length - one.from
+            let _ = writer.compact(move image, floor) catch { why => fail refused(why) }
+        }
+    }
+    if laid_ms > 0 { line("  commit ${committed - began} ms; compaction of $begun_from bytes: laid out in $laid_ms ms, put in in ${now_ms() - committed - laid_ms} ms") }
+    (committed - began, now_ms() - committed)
+}
+
+priv fn begin(mut writer: record.write.Writer, run: record.file.Run, mut works: Vec<Work>, cut: Cut) -> u64 fails { Failed } {
+    let start = record.file.RunStart { reason: 0, ..run.directory.start.clone() }
+    start.first = cut.first
+    start.branch = .Some(cut.branch)
+    if cut.join is .Some(parent) { start = record.file.RunStart { first: cut.first, reason: 1, join: .Some(parent), carried: true, candidates: [], branch: .Some(cut.branch), loaded: .Some(cut.first) } }
+    let at = writer.begin_run(cut.run, move start) catch { why => fail refused(why) }
+    for word in run.words { let _ = writer.runs[at].words.number(word) }
+    for number in 0..works.len() { works[number].at = .Some(writer.declare(at, declared(run.directory.tables[number])) catch { why => fail refused(why) }) }
+    at
+}
+
+priv fn standing_at(table: record.file.TableDirectory, hour: i32) -> Option<record.file.Standing> {
+    let held: Option<record.file.Standing> = .None
+    for one in table.standings { if one.from <= hour { held = .Some(one.standing) } }
+    held
+}
+
+priv fn tell_table(layouts: Layouts, plan: Plan, mut work: Work, table: record.file.TableDirectory, layout: Option<u64>, mut new: Round, mut old: Option<Round>, number: u64, within: Option<u32>, hour: i32, out_hour: i32, spot: record.write.TableAt, mut out: record.write.OpenRun) fails { record.write.NotWritten } {
+    // The recorder's word on the table: the old lap's until all rows have gone over.
+    let standing = standing_at(table, if within is .Some(_) { hour + LAP.to_i32() } else { hour })
+    let totals = std.mem.take(mut work.totals)
+    match spot {
+        .State(place) => {
+            let into = place.to_u64()
+            if standing is .Some(one) { if table.standings.len() > 1 || out_hour == out.first() { out.states[into].stand(one) } }
+            // Rows that are numbered by their place on the map get their numbers in that order.
+            if table.spatial && out_hour == work.from { for row in 0..work.keys.len() { let _ = out.states[into].born_to_fill(work.keys[row])?; out.states[into].died(row.to_u32())? } }
+            let over: Vec<u32> = []
+            if std.mem.replace(mut old, .None) is .Some(held) {
+                let before = held
+                if within is .Some(now) { over = go_over(plan, work, before, new, number, now, mut new.rows[number], mut out.states[into])? }
+                tell_state(layouts, plan, work, table, layout, before.lap.streams[number], before.moves, within, false, [], mut before.rows[number], mut totals, mut out.states[into])?
+                old = .Some(move before)
+            }
+            tell_state(layouts, plan, work, table, layout, new.lap.streams[number], new.moves, within, true, over, mut new.rows[number], mut totals, mut out.states[into])?
+        }
+        .Log(place) => {
+            let into = place.to_u64()
+            if standing is .Some(one) { if table.standings.len() > 1 || out_hour == out.first() { out.logs[into].stand(one) } }
+            if std.mem.replace(mut old, .None) is .Some(held) {
+                let before = held
+                put_log(layouts, plan, work, table, layout, before.moves, within, false, hour + LAP.to_i32(), out_hour, mut before.logs[number], mut out.logs[into])?
+                old = .Some(move before)
+            }
+            put_log(layouts, plan, work, table, layout, new.moves, within, true, hour, out_hour, mut new.logs[number], mut out.logs[into])?
+        }
+    }
+    work.totals = move totals
+}
+
+/// Ends the run and begins the next one in the same hour, as behind a load: every table whole, and its logs empty.
+priv fn go_on_behind_a_load(plan: Plan, directory: record.file.RunDirectory, mut writer: record.write.Writer, mut works: Vec<Work>, mut new: Round, mut old: Option<Round>, run: record.file.Run, cut: Cut) needs { record.write.Writing } fails { Failed } {
+    let _ = plan.tables.len()
+    let fields: Vec<Vec<record.file.Field>> = [[column.field for column in table.columns] for table in directory.tables]
+    let wholes: Vec<Whole> = []
+    for number in 0..works.len() {
+        let .Some(.State(place)) = works[number].at else {
+            wholes.push(Whole { keys: [], from: [], cells: [] })
+            continue
+        }
+        wholes.push(whole_of(mut writer.runs[0].states[place.to_u64()], fields[number]) catch { why => fail refused(why) })
+    }
+    writer.finish_run(cut.run - 1, []) catch { why => fail refused(why) }
+    let at = begin(mut writer, run, mut works, cut)?
+    for number in 0..works.len() {
+        let .Some(spot) = works[number].at else { continue }
+        if spot is .State(place) {
+            let to: Vec<u32> = []
+            let table: view Whole = wholes[number]
+            for one in 0..table.keys.len() {
+                let row = writer.runs[at].states[place.to_u64()].born_to_fill(table.keys[one]) catch { why => fail refused(why) }
+                while to.len() <= table.from[one].to_u64() { to.push(NO_ROW) }
+                to[table.from[one].to_u64()] = row
+                let next: u64 = 0
+                for field in fields[number] {
+                    let into = writer.runs[at].states[place.to_u64()].put_kept(field, row, table.cells[one], mut next) catch { why => fail refused(why) }
+                    let _ = into
+                }
+            }
+            turn_rows(mut new.rows[number], to)
+            if std.mem.replace(mut old, .None) is .Some(held) {
+                let before = held
+                turn_rows(mut before.rows[number], to)
+                old = .Some(move before)
+            }
+            for column in 0..works[number].totals.len() { works[number].totals[column].turn(to) }
+        } else {
+            for row in 0..new.logs[number].rows.len() { new.logs[number].rows[row] = std.u64.MAX }
+            if std.mem.replace(mut old, .None) is .Some(held) {
+                let before = held
+                for row in 0..before.logs[number].rows.len() { before.logs[number].rows[row] = std.u64.MAX }
+                old = .Some(move before)
+            }
+        }
+        let standing = standing_at(directory.tables[number], directory.through)
+        if standing is .Some(one) {
+            match spot {
+                .State(place) => writer.runs[at].states[place.to_u64()].stand(one)
+                .Log(place) => writer.runs[at].logs[place.to_u64()].stand(one)
+            }
+        }
+        writer.end_table(at, spot, cut.first) catch { why => fail refused(why) }
+    }
+    writer.end_hour(at, cut.first) catch { why => fail refused(why) }
+}
+
+priv fn record.write.StateTable.put_kept(mut table: record.write.StateTable, field: record.file.Field, row: u32, cells: [Kept], mut next: u64) -> bool fails { record.write.NotWritten } {
+    match field {
+        .Alive => ()
+        .Read => table.set_read(row, true)?
+        .Slot => table.set_slot(row, row)?
+        .Value(at) => {
+            let one: view Kept = cells[next]
+            next += 1
+            let cell: record.write.Cell = match one.state {
+                .Value => if one.is_bytes { .Bytes(one.bytes) } else { .Number(one.number) }
+                .Missing => .Missing(one.number.to_u32())
+                .Unrecorded => .Unrecorded
+                .Absent => .Absent
+            }
+            table.set(row, at, cell)?
+        }
+    }
+    true
+}
+
+priv fn turn_rows(mut rows: Vec<u32>, to: [u32]) { for at in 0..rows.len() { if rows[at] != NO_ROW { rows[at] = if rows[at].to_u64() < to.len() { to[rows[at].to_u64()] } else { NO_ROW } } } }
+
+priv fn Total.turn(mut total: Total, to: [u32]) {
+    let turned = Total { last: [], carry: [] }
+    for row in 0..total.last.len() {
+        if row >= to.len() || to[row] == NO_ROW { continue }
+        turned.reach(to[row].to_u64())
+        turned.last[to[row].to_u64()] = total.last[row]
+        turned.carry[to[row].to_u64()] = total.carry[row]
+    }
+    total = move turned
+}

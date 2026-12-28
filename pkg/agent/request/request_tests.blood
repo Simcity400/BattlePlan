@@ -1,0 +1,25 @@
+namespace agent.request
+
+test "an argument that is no text is refused before anything else" {
+    let refused = not_unicode("\"a\u{fffd}\"")
+    assert refused.command.is_none() && refused.failure.code == "args.invalid"
+    assert refused.failure.message == "Every argument must be Unicode text, and \"a\u{fffd}\" is not."
+}
+
+test "recorder admission errors and the removed capture option agree with help" {
+    for name in ["record start", "record settings"] {
+        let .Some(command) = agent.registry.find(name) else { assert false; return }
+        assert command.known_errors().any({ error => error.code == "recorder.busy" && error.class == .Busy })
+        assert sys.json.text(entry(command)).contains("recorder.busy")
+        assert help(command).contains("${agent.Class.Busy.exit()} busy")
+    }
+    let .Some(dev) = agent.registry.find("dev record") else { assert false; return }
+    assert !agent.registry.COMMANDS[dev.at].notes.contains("--capture-mode")
+    assert !help(dev).contains("--capture-mode") && !sys.json.text(entry(dev)).contains("--capture-mode")
+}
+
+test "MCP help names each offered group" {
+    let .Some(command) = agent.registry.find("mcp") else { assert false; return }
+    let text = help(command)
+    for group in agent.registry.GROUP_NAMES { assert text.contains(group) }
+}

@@ -1,0 +1,167 @@
+/// Which groups of the war overview are one war, on a made-up campaign: Germany (slot 5) is at war with Poland (6), and since hour 120 with
+/// France (7), which Italy (8) fights too.
+namespace facts.wars
+
+/// The relations: Germany with Poland, Germany with France, Italy with France. The groups: the first alone; Germany and Italy against
+/// France; Germany against both. The second group is called after a relation that the third has too, the third after one that the second lacks.
+priv fn two_fronts(again: Vec<u64>) -> WarOverview {
+    let relations: Vec<WarRelation> = [
+        WarRelation { slot_a: 5, country_a: 1, slot_b: 6, country_b: 2, start: 90 }, WarRelation { slot_a: 5, country_a: 1, slot_b: 7, country_b: 3, start: 119 }
+        WarRelation { slot_a: 7, country_a: 3, slot_b: 8, country_b: 4, start: 119 }
+    ]
+    let groups: Vec<FoundGroup> = [FoundGroup { first: [5], second: [6], relations: [0] }, FoundGroup { first: [5, 8], second: [7], relations: [1, 2] }, FoundGroup { first: [5], second: [6, 7], relations: [0, 1] }]
+    let sights: Vec<FoundSight> = [
+        FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }, FoundSight { group: 1, named: .Some(1), instigator: 5, defender: 7 }, FoundSight { group: 2, named: .Some(0), instigator: 5, defender: 6 }
+    ]
+    let scenes: Vec<FoundScene> = [FoundScene { hour: 100, slot: 5, country: 1, sights: [0] }, FoundScene { hour: 120, slot: 5, country: 1, sights: [1, 2] }]
+    WarOverview { relations, groups, sights, scenes, again: again.clone(), ..WarOverview.nothing() }
+}
+/// Each look with its hour and the wars in it.
+priv fn looks_of(found: WarOverview) -> Vec<(i32, Vec<str>)> {
+    let entry = WarsEntry.empty(100, Following.nothing())
+    entry.follow_scenes(found)
+    [(entry.looks[at].hour, [entry.wars[seat.war.to_u64()].id.text() for seat in entry.seats_of(at)]) for at in 0..entry.looks.len()]
+}
+
+test "a group that joined a war for a relation of another group is a war of its own when somebody looks again" {
+    let once = two_fronts([])
+    assert facts.sweep.Lasting.is_sound(once, 100, 200)
+    // A damaged file may name a relation and hold none.
+    let named: Vec<FoundSight> = [FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }]
+    assert !facts.sweep.Lasting.is_sound(WarOverview { groups: [FoundGroup { first: [5], second: [6], relations: [] }], sights: named, ..WarOverview.nothing() }, 100, 200)
+    assert looks_of(once) == [(100, ["100.0"]), (120, ["100.0"])]
+    // Something moved at 123 and at 125. By the second time the wars are what they were.
+    let again = two_fronts([(1u64 << 23) | (1u64 << 25)])
+    assert facts.sweep.Lasting.is_sound(again, 100, 200) && !facts.sweep.Lasting.is_sound(two_fronts([0, 0, 0]), 100, 200)
+    assert again.next_look(100, std.i32.MAX) == .Some(123) && again.next_look(123, 125) is .None && again.next_look(125, std.i32.MAX) is .None
+    assert looks_of(again) == [(100, ["100.0"]), (120, ["100.0"]), (123, ["100.0", "123.0"])]
+}
+test "what rests on the wars holds until they stand another way" {
+    let found = two_fronts([])
+    let entry = WarsEntry.empty(100, Following.nothing())
+    entry.follow_scenes(found)
+    let held = entry.held_around(found, 110)
+    assert held.from == 100 && held.until == 120 && entry.held_around(found, 120).from == 120
+}
+
+test "a war may end where a group is followed by none, or several by fewer" {
+    let found = two_fronts([])
+    assert !found.may_end(0, [0]) && !found.may_end(0, [2]) && !found.may_end(0, [1, 2])
+    assert found.may_end(0, [1]) && found.may_end(0, [])
+    assert !found.may_end(1, [1, 2]) && !found.may_end(1, [2, 1])
+    // One of the two wars that these may have been has nobody to go on with.
+    assert found.may_end(1, [2])
+}
+
+test "a member that the game lists twice has one row and counts twice in the whole of its side" {
+    let roster = Roster { sights: [0], viewpoint: [5, 5, 8], opposing: [7], first: [5, 5, 8], second: [7], shown: .Some(0), participants: 3, outside: 0 }
+    let own = MemberSums { scores: game.values.war_participation.Scores { equipment_damage: 100_000, ..MemberSums.NOTHING.scores }, history: MemberSums.NOTHING.history }
+    let sides: Vec<SideNow> = [SideNow { sums: [own, own, own], unknown: "", tags: [] }, SideNow { sums: [], unknown: "not told", tags: [("FRA", true)] }]
+    let rows = share_rows(roster, sides, .Some(true), 130, .Ok(LeaseFactors { industry_given: 0, fuel_given: 0, industry_received: 0, fuel_received: 0 }))
+    assert [row.slot for row in rows] == [5u32, 7, 8]
+    // A third each, less what the game cuts off.
+    assert rows[0].figures[0] > 33_000 && rows[0].figures[0] < 33_334 && rows[0].figures[1] == 100_000
+    assert rows[1].unknown == "not told" && rows[1].tag == "FRA" && rows[1].shared && rows[1].attacks == .Some(false)
+}
+
+test "point 110: missing lend-lease factors takes precedence over missing or ambiguous ledger" {
+    let roster = Roster { sights: [0], viewpoint: [5], opposing: [7], first: [5], second: [7], shown: .Some(0), participants: 2, outside: 0 }
+    let sides: Vec<SideNow> = [SideNow { sums: [], unknown: MISSING_LEDGER, tags: [] }, SideNow { sums: [], unknown: AMBIGUOUS_LEDGER, tags: [] }]
+    let factor_err = "A lend-lease rule is not in the recording's game content"
+    let rows = share_rows(roster, sides, .Some(true), 130, .Err(factor_err.clone()))
+    assert rows[0].unknown == factor_err && rows[1].unknown == factor_err
+    let kept = share_rows(roster, [SideNow { sums: [], unknown: NO_GROUP, tags: [] }, SideNow { sums: [], unknown: "input failed", tags: [] }], .Some(true), 130, .Err(factor_err.clone()))
+    assert kept[0].unknown == NO_GROUP && kept[1].unknown == "input failed"
+}
+
+test "point 110: goal country on multi-tag slot uses Rust country-name refusal" {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])
+        (facts.kit.holder(2, 6, 2), [facts.kit.text("FRA")])
+        (facts.kit.holder(3, 7, 3), [facts.kit.text("DDR")])
+        (facts.kit.holder(4, 7, 4), [facts.kit.text("BRD")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [
+        (facts.kit.key(0, 1), [.Number(5)]), (facts.kit.key(0, 2), [.Number(6)]), (facts.kit.key(0, 3), [.Number(7)])
+    ])
+    let owned = facts.kit.made_table(OWNED_FIELDS, .Complete, [
+        (facts.kit.key(0, 1u64 << 32), [.Number(1), .Number(2), .Number(0), .Number(1), .Number(0)])
+    ])
+    let rules = facts.kit.made_table([NAME_PREFIX], .Complete, [(facts.kit.key(0, 0), [facts.kit.text("WAR_NAME")])])
+    let gkey = game.model.war_overview.goal_key(1, 0, 0)
+    let goals = facts.kit.made_table(WAR_GOAL_FIELDS, .Complete, [
+        (facts.kit.key(gkey.high_u64(), gkey.low_u64()), [.Number(1), .Number(10), .Number(0), .Number(0), .Number(1), .Number(3)])
+    ])
+    let words = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 10), [facts.kit.text("conquer")])])
+    let tables = facts.kit.standing(100, war_name_reads(), [holders, links, owned, rules, goals, words])
+    let stands = Stands.at(tables)
+    let sides = WarSides { instigator: 5, defender: 6, side: 0, allied: [.Ok(true), .Ok(false)] }
+    let of = war_operands(tables, stands, .Some((5u32, 6u32)), .Some(sides))
+    assert std.text.from_utf8_lossy(of.failed) == "Slot 7 holds DDR and BRD at this hour, so its name and colour cannot be given to one of them"
+}
+
+/// The relation that a country fights in, by its slot.
+priv fn life_of(entry: BreakdownEntry, slot: u32) -> u64 {
+    entry.casualties.lives.find_index({ life =>
+        let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(life.key.high, life.key.low))
+        ends.a.0 == slot || ends.b.0 == slot
+    }) ?? std.u64.MAX
+}
+test "an own war that the recording country's overview takes over keeps its number from the war that begins in the same hour" {
+    // Germany (5) and Poland (6) fight since 100. At 120 the recording country England (8) joins against Germany, so its overview shows both,
+    // and Germany's war with France (7) begins, which only the two of them show. The app: casualty_breakdown.rs, own_wars before update_lives.
+    let relations: Vec<WarRelation> = [WarRelation { slot_a: 5, country_a: 1, slot_b: 6, country_b: 2, start: 100 }, WarRelation { slot_a: 5, country_a: 1, slot_b: 7, country_b: 3, start: 120 }]
+    let lives: Vec<FoundLife> = []
+    for relation in relations {
+        let key = relation.life_key()
+        lives.push(FoundLife { high: key.high, low: key.low, first: relation.start, last: facts.kit.STILL, taken_a: .None, taken_b: .None, unseen: false })
+    }
+    lives.sort_by_key { life => (life.high, life.low, life.first) }
+    let casualties = Casualties { lives, ..Casualties.nothing() }
+    let overview = WarOverview {
+        relations: relations.clone(), groups: [FoundGroup { first: [8, 6], second: [5], relations: [0] }]
+        sights: [FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }], scenes: [FoundScene { hour: 120, slot: 8, country: 4, sights: [0] }], ..WarOverview.nothing()
+    }
+    let first_war = FoundOwnWar { oldest: 100, relations: [0] }
+    let own = OwnWars {
+        relations, scenes: [
+            FoundOwnScene { hour: 100, slot: 5, wars: [first_war.clone()] }, FoundOwnScene { hour: 100, slot: 6, wars: [first_war.clone()] }
+            FoundOwnScene { hour: 120, slot: 5, wars: [first_war, FoundOwnWar { oldest: 120, relations: [1] }] }, FoundOwnScene { hour: 120, slot: 7, wars: [FoundOwnWar { oldest: 120, relations: [1] }] }
+        ], ..OwnWars.nothing()
+    }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let entry = BreakdownEntry.first(100, .Some(BreakdownFound { casualties, overview, own }))
+        assert entry.placed_at(life_of(entry, 6), 119) is .Some(before) && before.0.text() == "own:100.0" && before.1.text() == "own:100.0"
+        assert entry.placed_at(life_of(entry, 6), 120) is .Some(shown) && shown.0.text() == "120.0"
+        assert entry.placed_at(life_of(entry, 7), 120) is .Some(added) && added.0.text() == "own:120.0" && added.1.text() == "own:120.0"
+    }
+}
+
+/// Germany (5) fights Poland (6), as seen by Germany. `member`: the number of the only country that is in a faction. `is_whole`: whether the
+/// factions were read whole.
+priv fn war_of_two(member: u32, is_whole: bool, first: u32 = 1, second: u32 = 2, scored: u32 = 1) -> facts.kit.Tables {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("POL")])])
+    // Nobody holds the slot of country 3, and no slot belongs to country 4.
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(5)]), (facts.kit.key(0, 2), [.Number(6)]), (facts.kit.key(0, 3), [.Number(7)])])
+    let relations = facts.kit.made_table(RELATION_FIELDS, .Complete, [(facts.kit.key(0, (first.to_u64() << 32) | second.to_u64()), [.Number(90), .Number(1)])])
+    let members = facts.kit.made_table([MEMBER_FACTION], if is_whole { .Complete } else { .InPart }, [(facts.kit.key(0, member.to_u64()), [.Number(4)])])
+    let scores = facts.kit.made_table([SCORE_SUBJECT, SCORE_AVAILABLE], .Complete, [(facts.kit.key(0, scored.to_u64()), [.Number(0), .Number(1)])])
+    facts.kit.standing(100, war_name_reads(), [holders, links, relations, members, scores])
+}
+priv fn why_untold(tables: facts.kit.Tables) -> str needs { facts.kit.Content } {
+    if label_at(tables, Stands.at(tables), 5, .Some((5u32, 6u32)), 100) is .Absent { reason, .. } { reason.text().to_owned() } else { "" }
+}
+test "a war is not named out of tables that the overview refuses, and says why" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for (country, why) in [(4u32, NOT_KNOWN_COUNTRY), (3, NOT_HELD_COUNTRY)] {
+            assert why_untold(war_of_two(1, true, country, 2)) == why
+            assert why_untold(war_of_two(1, true, 1, country)) == why
+            assert why_untold(war_of_two(country, true)) == why
+            assert why_untold(war_of_two(1, true, 1, 2, country)) == why
+        }
+        let part = war_of_two(1, false)
+        assert why_untold(part) == part.at(facts.kit.FACTION_MEMBERS).refusal().why
+        // With tables that can be read it goes on to the name, for which these lack the goals.
+        assert why_untold(war_of_two(1, true)) == NO_OWNED_GOALS
+    }
+}

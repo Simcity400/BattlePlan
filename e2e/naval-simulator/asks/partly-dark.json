@@ -1,0 +1,29 @@
+{
+ "about": "At a place on the map an hour can be partly dark: planes find the battle more often at dusk than at night, and less often than by day",
+ "from": ["#2060 naval_simulator.rs at_a_place_on_the_map_an_hour_can_be_partly_dark"],
+ "folders": {"dusk": "navy-long-dusk"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(dusk + '/user'))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "scale = 100000",
+    "wing = {'name': 'Kite', 'planes': 200, 'fighter': False, 'carrier': False, 'strike_attack': scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale, 'night_penalty': -50000}",
+    "raid = changed(versus({'Perch': 2, 'Picket': 4}, {'Rover': 40}), 'sides.0.nations.0.planes', [wing])",
+    "skies = {'by-day': {'conditions.sunrise': 0, 'conditions.sunset': 24}, 'by-night': {'conditions.sunrise': 0, 'conditions.sunset': 0}, 'between': {'conditions.place': [0, 0], 'conditions.game_hour': 7}}",
+    "struck = {}"]},
+  {"for": "case", "in": "$(list(skies))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(altered(raid, skies[case]))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(dusk)/navy.battleplan", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "struck = {**struck, case: it.report.sides[0].dealt[4]}"]]},
+  {"check": ["struck['by-night'] < struck['between'] * 0.8 and struck['between'] < struck['by-day'] * 0.95"]}
+ ]
+}

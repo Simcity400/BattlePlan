@@ -1,0 +1,14 @@
+/// Work that nobody has asked for yet makes room for what somebody waits for: it asks between two pieces of a few ms, keeps what it has and goes on from there later.
+///
+/// ```blood
+/// way.ask(true)                                        // whoever takes turns: something is missing that was asked for
+/// if map.base.gives_way(given.way) { return }          // the work, wherever what it has is whole
+/// ```
+namespace map.base
+
+pub struct GiveWay { priv is_wanted: std.sync.Atomic<bool> }
+pub fn GiveWay.new() -> GiveWay { GiveWay { is_wanted: std.sync.Atomic.new(false) } }
+pub fn GiveWay.ask(way: GiveWay, is_wanted: bool) { way.is_wanted.store(is_wanted, .Release) }
+pub fn GiveWay.is_asked(way: GiveWay) -> bool { way.is_wanted.load(.Acquire) }
+/// None: somebody waits for this work itself, and it goes through to its end.
+pub fn gives_way(way: Option<view GiveWay>) -> bool { if way is .Some(own) { own.is_asked() } else { false } }

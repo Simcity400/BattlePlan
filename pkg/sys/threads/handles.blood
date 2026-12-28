@@ -1,0 +1,55 @@
+namespace sys.threads
+
+pub shareable extern service Handles {
+    @target(os = "windows") fn wait(count: u32, @ptr handles: [u64], all: i32, milliseconds: u32) -> u32 = "WaitForMultipleObjects"
+    @target(os = "windows") fn register(mut wait: u64, handle: u64, call: std.ffi.CFn<fn(u64, u8) -> u32>, argument: u64, milliseconds: u32, flags: u32) -> i32 = "RegisterWaitForSingleObject"
+    @target(os = "windows") fn unregister(wait: u64, until: u64) -> i32 = "UnregisterWaitEx"
+    @target(os = "windows") @c_symbol("sys_waited") fn waited() -> std.ffi.CFn<fn(u64, u8) -> u32>
+}
+
+/// What a program provides for threads and waits.
+pub bundle System = { Native, Handles }
+
+priv const FOREVER: u32 = 0xffff_ffff
+
+/// Waits until one of these handles of Windows is set (an event that is reset by hand, a process, a thread) and says which:
+/// the first, if several are. `.None` when so many milliseconds have passed. One of Windows' own threads does the waiting, so
+/// the task's place goes to others.
+pub fn wait_for(handles: [u64], within: Option<u32>) -> Option<u64> needs { Handles } {
+    if !(std.os.target() is .Windows) { return .None }
+    let count = handles.len().to_u32()
+    let set = Handles.wait(count, handles, 0, 0)
+    if set < count { return .Some(set.to_u64()) }
+    if within == .Some(0) { return .None }
+    let (heard, teller) = line<bool>(0)
+    let (waits, all): (Vec<(u64, u64)>, bool) = ([], true)
+    for handle in handles {
+        match move std.hot.try_box_new_shared<Teller<bool>>(teller.share()) {
+            .Ok(key) => {
+                let wait: u64 = 0
+                // Once, and on the thread that waits.
+                if Handles.register(mut wait, handle, Handles.waited(), key, within ?? FOREVER, 0x8 | 0x4) == 0 { all = false }
+                waits.push((wait, key))
+            }
+            .Err(teller) => { teller.close(); all = false }
+        }
+    }
+    teller.close()
+    if all { let _ = heard.next(.None) }
+    for (wait, key) in waits {
+        // When this has come back, Windows calls no more.
+        if wait != 0 { let _ = Handles.unregister(wait, 0xffff_ffff_ffff_ffff) }
+        let told = std.hot.box_into_inner<Teller<bool>>(key)
+        told.close()
+    }
+    heard.close()
+    // Without Windows' help the place is kept: better than no answer.
+    set = Handles.wait(count, handles, 0, if all { 0 } else { within ?? FOREVER })
+    if set < count { .Some(set.to_u64()) } else { .None }
+}
+
+@c_fn("sys_waited")
+pub fn waited(key: u64, _passed: u8) -> u32 {
+    std.hot.with_box(key) { teller: Teller<bool> => { let _ = teller.tell(true) } }
+    0
+}

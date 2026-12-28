@@ -1,0 +1,97 @@
+namespace record.hour
+
+priv fn state_opened() -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    on.hold_epochs()
+    on
+}
+/// All columns of the table with everything in it.
+priv fn all_of(on: record.file.Recording) -> Vec<Wish> {
+    let out: Vec<Wish> = []
+    for table in on.runs[0].directory.tables {
+        if !(table.table is .Recorded(_)) || table.columns.is_empty() { continue }
+        out.push(Wish { table: table.table, fields: [own.field for own in table.columns if own.field is .Value(_)], rows: .All })
+    }
+    out
+}
+priv fn are_alike(a: Planes, b: Planes) -> bool {
+    if a.len() != b.len() || a.standing != b.standing || a.columns.len() != b.columns.len() { return false }
+    for row in 0..a.len() {
+        if a.shows(row) != b.shows(row) || !a.alive.same_cell(row, b.alive, row) { return false }
+        for i in 0..a.columns.len() { if !a.columns[i].same_cell(row, b.columns[i], row) { return false } }
+    }
+    true
+}
+
+test "what the state of an hour tells is what the file tells, at its own hour and at any other, forth and back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (wishes, run) = (all_of(on), on.runs[0].directory.run)
+        let shelf = StateShelf.new(wishes.clone())
+        defer shelf.close()
+        let answered: u64 = 0
+        for hour in [0i32, 1, 2, 123, 124, 399, 122, 1] {
+            let at = record.file.RunHour { run, hour }
+            // The hour itself, then one that nobody made a state for.
+            for asked in [hour, std.num.min(hour + 1, 399), std.num.max(hour - 1, 0)] {
+                let there = record.file.RunHour { run, hour: asked }
+                let plain = read(on, Kept.nothing(), wishes, [there])
+                let (told, held, lacked) = shelf.look(on, if asked == hour { at } else { there }, asked == hour) { kept =>
+                    let (held, lacked): (u64, u64) = (0, 0)
+                    for wish in wishes { for field in wish.fields { if kept.in_state(on, there, record.file.Column { table: wish.table, field }) is .Some(_) { held += 1 } else { lacked += 1 } } }
+                    (read(on, kept, wishes, [there]), held, lacked)
+                }
+                answered += held
+                // Of its own hour nothing comes from the file.
+                assert asked != hour || lacked == 0
+                for i in 0..wishes.len() {
+                    assert are_alike(told[i], plain[i])
+                    assert told[i].held.holds(asked)
+                }
+            }
+        }
+        assert answered > 0
+    }
+}
+test "some rows come out of the state as they come out of the file" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (at, shelf) = (record.file.RunHour { run: on.runs[0].directory.run, hour: 123 }, StateShelf.new(all_of(on)))
+        defer shelf.close()
+        let fields: Vec<record.file.Field> = [record.file.Field.Value(0), record.file.Field.Value(3)]
+        let some = [Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows([0u32, 7, 1_023, 2_999]) }, Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows([]) }]
+        let plain = read(on, Kept.nothing(), some, [at])
+        let told = shelf.look(on, at, true) { kept => read(on, kept, some, [at]) }
+        for i in 0..some.len() { assert are_alike(told[i], plain[i]) && told[i].listed == plain[i].listed }
+    }
+}
+test "a state is made once for all who ask for its hour, and nobody makes one who only looks" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let shelf = StateShelf.new(all_of(on))
+        defer shelf.close()
+        let at = record.file.RunHour { run: on.runs[0].directory.run, hour: 5 }
+        assert shelf.look(on, at, false) { kept => kept.state.is_empty() } && !shelf.has(on, at)
+        scope {
+            let one = fork { shelf.look(on, at, true) { kept => kept.state[0].at.hour } }
+            let other = fork { shelf.look(on, at, true) { kept => kept.state[0].at.hour } }
+            let (first, second) = (one.join_ok(), other.join_ok())
+            assert first == 5 && second == 5
+        }
+        assert shelf.has(on, at) && !shelf.has(on, record.file.RunHour { hour: 9, ..at })
+        assert shelf.look(on, record.file.RunHour { hour: 9, ..at }, false) { kept => !kept.state.is_empty() && kept.state[0].at.hour == 5 }
+        shelf.forget()
+        assert shelf.look(on, at, false) { kept => kept.state.is_empty() }
+    }
+}

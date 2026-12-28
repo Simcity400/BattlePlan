@@ -1,0 +1,19 @@
+/// Which columns of the shown hour lie decoded in the memory, for clicks, windows, cards and scripts alike (`record.hour.StateShelf`): whatever one of them may ask for. A column that is missing here is no
+/// fault: it comes from the file and takes its time.
+namespace map.input
+
+pub fn state_wishes() -> Vec<record.hour.Wish> {
+    let all: Vec<record.derive.Reads> = []
+    for selection in [map.reads.combat.Selection.Land(0), .Naval(0), .NavalResult(0), .AirRegion(0), .State(0), .NavalRegion(0), .Raid(0)] { map.cards.join_reads(mut all, map.windows.land_combat.host.window_reads(selection)) }
+    for list in [
+        map.windows.regions.rule_reads(), map.windows.land_combat.card_reads(), map.windows.land_combat.division_reads(), map.windows.naval_combat.marker_reads(), map.windows.regions.TERRAIN_READS.to_vec(), map.cards.all_reads(), map.raids.all_reads(), march_reads()
+        ORDER_READS.to_vec(), map.input.clicks.all_reads()
+    ] { map.cards.join_reads(mut all, list) }
+    // What the texts and rules of scripts look at, whole as their world reads it.
+    for table in SCRIPT_TABLES { all.push(record.derive.Reads { table, columns: "*" }) }
+    [own.wish() for own in record.derive.gathered(all)]
+}
+priv const SCRIPT_TABLES: [record.tables.Table; 29] = [
+    .Countries, .LexicalTokens, .CountryLinks, .CountryCounterInputs, .CountryAppearance, .Politics, .PoliticalParties, .ResearchTechnologies, .TechnologyDefinitions, .Projects, .ScriptVariables, .ModifierDefinitions, .SimulationFeatures, .UnitLeaders, .UnitLeaderTraits, .CharacterRoleTraits, .Characters
+    .Provinces, .States, .Raids, .RaidTargetStatuses, .RaidCountries, .RaidPlayerAllowedTypes, .RaidCountryInputs, .Divisions, .FactionMembers, .Nukes, .WarRelations, .RelationTuples
+]

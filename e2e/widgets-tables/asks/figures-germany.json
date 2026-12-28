@@ -1,0 +1,49 @@
+{
+ "about": "Read every displayed row and figure at hour 60820000 with GER selected, including each row's date. Compare with the same page in Rust, but for the amounts in five views that the Rust app gets wrong: widgets-tables/losses-in-full has those.",
+ "from": [],
+ "recordings": {"campaign":"long8"},
+ "steps": [
+  {
+   "check": [
+    "views = [\"agency-upgrades/default\",\"air-missions/default\",\"army-casualties/default\",\"command-power-spending/default\",\"design-comparison/default\",\"volunteers/default\",\"air-equipment-losses/mosaic\",\"air-equipment-losses/parts\",\"air-equipment-losses/ring\",\"bombing-damage-breakdown/mosaic\",\"bombing-damage-breakdown/parts\",\"bombing-damage-breakdown/ring\",\"casualties-breakdown/mosaic\",\"casualties-breakdown/parts\",\"casualties-breakdown/ring\",\"equipment-losses/mosaic\",\"equipment-losses/parts\",\"equipment-losses/ring\",\"naval-equipment-losses/mosaic\",\"naval-equipment-losses/parts\",\"naval-equipment-losses/ring\",\"army-losses-by-month/equipment\",\"casualties-between/opponents\",\"eapm/players\",\"eapm/table\",\"faction-pooled-strength/research\",\"naval-supremacy/shares\",\"special-projects/live\"]",
+    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if (part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') or part.role == 'Label' and part.name == 'Total') and (part.name or part.value)]",
+    "populated = lambda item: item.body == 'picture' and not item.hidden and not item.excluded and any(value for role, label, value, hour in figures(item))"
+   ]
+  },
+  {
+   "pages": {
+    "fixture": "$([{'view': view, 'cell': [('0', '1/3', '2/3')[at % 3], 10 * (at // 3), '1/3', 10]} for at, view in enumerate(views)])"
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    1,
+    "settle",
+    1,
+    {"until-snapshot":{"at":"/dashboard/widgets/0/body","is":"picture","seconds":600}},
+    {"until-snapshot":{"at":"/dashboard/widgets/21/body","is":"picture","seconds":600}},
+    {"settled":"shown"}
+   ],
+   "size": "1920x3390",
+   "so": [
+    "it.app.playback.hour == 60820000",
+    "it.app.header_countries == [{'role': 0, 'slot': 1, 'tag': 'GER', 'state': 'picked'}]",
+    "[each.kind + '/' + each.view for each in it.app.page.widgets] == views",
+    "[view for n, view in enumerate(views, 1) if not populated(widget(it, n))] == []",
+    "app_errs = ('naval-equipment-losses/mosaic', 'naval-equipment-losses/parts', 'naval-equipment-losses/ring', 'army-losses-by-month/equipment')",
+    "shown_rows = {view: figures(widget(it, n)) for n, view in enumerate(views, 1) if view not in app_errs}",
+    "compared = {**shown_rows, 'army-casualties/default': [row for row in shown_rows['army-casualties/default'] if row[1] in ('Year', 'Opponents Faced')]}"
+   ]
+  },
+  {"kept":"figures-germany","is":"$(compared)","digest":true}
+ ]
+}

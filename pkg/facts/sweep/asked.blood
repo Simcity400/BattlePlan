@@ -1,0 +1,81 @@
+/// Some countries that somebody asks about, so that a sweep goes through their rows alone. What it finds says of them what a pass over everybody says, and of nobody else anything.
+namespace facts.sweep
+
+/// `slots`: in rising order. `countries`: every country that ever held one of them or whose link names one, in rising order. `armies`: those that the countries ever have in the log of losses, and all that these ever stood
+/// under, where some sweep goes by them. `combats`, `ships`: the same of the battles at sea in which the countries had a part, and of who fought in them.
+@derive(Eq)
+pub struct CountriesAsked { pub slots: Vec<u32>, pub countries: Vec<u32>, pub armies: Vec<u64> = [], pub combats: Vec<u64> = [], pub ships: Vec<u64> = [] }
+priv const LINKED_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+priv const STANDS_UNDER: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("parent")
+/// For whoever wants to know whether something comes in part at all.
+pub fn CountriesAsked.nobody() -> CountriesAsked { CountriesAsked { slots: [], countries: [] } }
+/// `runs`: those of a line, by their numbers. `reads`: the columns of the sweeps that will go by it: what these don't look at isn't looked for. Nothing when it cannot be read who held the slots, or what else is theirs: then only
+/// a pass over everybody can say it.
+pub fn CountriesAsked.in_runs(on: record.file.Recording, runs: [u32], slots: [u32], reads: [facts.kit.Field], mut unpacker: record.file.Unpacker) -> Option<CountriesAsked> needs { record.file.Reading } fails { record.file.Refused } {
+    let asked = CountriesAsked { slots: slots.to_vec(), countries: [] }
+    for number in runs {
+        let .Some(run) = on.run(number) else { continue }
+        let .Some(holders) = keys_in(on.container, run, facts.kit.TAG_HOLDERS, mut unpacker)? else { return .None }
+        for key in holders { if asked.has_slot((key.low >> 32).to_u32()) { asked.countries.push(key.low.to_u32()) } }
+        let .Some(told) = values_in(on.container, run, (run.directory.first, run.directory.through), LINKED_SLOT, mut unpacker)? else { return .None }
+        let .Some(linked) = keys_in(on.container, run, facts.kit.COUNTRY_LINKS, mut unpacker)? else { return .None }
+        for (row, slot) in told { if slot >= 0 && slot < std.u32.MAX.to_i64() && asked.has_slot(slot.to_u32()) && row.to_u64() < linked.len() { asked.countries.push(linked[row.to_u64()].low.to_u32()) } }
+    }
+    asked.countries.sort()
+    asked.countries.dedup()
+    if reads.any({ field => field.table == facts.kit.COMBAT_LOG_GROUPS.id }) && !asked.find_armies(on, runs, mut unpacker)? { return .None }
+    if reads.any({ field => field.table == facts.kit.NAVAL_COMBAT_PARTICIPANTS.id }) {
+        let (combats, ships): (Vec<u64>, Vec<u64>) = ([], [])
+        if !facts.naval.find_battles(on, runs, asked.countries, mut combats, mut ships, mut unpacker)? { return .None }
+        asked.combats = combats
+        asked.ships = ships
+    }
+    .Some(asked)
+}
+priv fn CountriesAsked.find_armies(mut asked: CountriesAsked, on: record.file.Recording, runs: [u32], mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    for number in runs {
+        let .Some(run) = on.run(number) else { continue }
+        let .Some(groups) = keys_in(on.container, run, facts.kit.COMBAT_LOG_GROUPS, mut unpacker)? else { return false }
+        for key in groups { if asked.has_country(key.high) { asked.armies.push(key.low) } }
+    }
+    asked.armies.sort_u64()
+    asked.armies.dedup()
+    let above: Vec<u64> = []
+    for number in runs {
+        let .Some(run) = on.run(number) else { continue }
+        let .Some(told) = values_in(on.container, run, (run.directory.first, run.directory.through), STANDS_UNDER, mut unpacker)? else { return false }
+        let .Some(keys) = keys_in(on.container, run, facts.kit.ORDERS_GROUPS, mut unpacker)? else { return false }
+        let is_asked: Vec<bool> = [asked.has_army(key.low) for key in keys]
+        for (row, parent) in told { if parent > 0 && row.to_u64() < keys.len() && is_asked[row.to_u64()] { above.push(parent.to_u64()) } }
+    }
+    asked.armies.append_copy(above)
+    asked.armies.sort_u64()
+    asked.armies.dedup()
+    true
+}
+pub fn CountriesAsked.has_slot(asked: CountriesAsked, slot: u32) -> bool {
+    let at = asked.slots.view_of().partition_point({ own => own < slot })
+    at < asked.slots.len() && asked.slots[at] == slot
+}
+/// `country`: a number of a country as a key has it.
+pub fn CountriesAsked.has_country(asked: CountriesAsked, country: u64) -> bool {
+    let at = asked.countries.view_of().partition_point({ own => own.to_u64() < country })
+    at < asked.countries.len() && asked.countries[at].to_u64() == country
+}
+priv fn CountriesAsked.has_army(asked: CountriesAsked, army: u64) -> bool {
+    let at = asked.armies.view_of().partition_point({ own => own < army })
+    at < asked.armies.len() && asked.armies[at] == army
+}
+/// The rows of a table whose key is the number of a country.
+pub fn CountriesAsked.rows_of(asked: CountriesAsked, table: facts.kit.Table) -> Vec<facts.kit.KeyRange> { asked.rows_low(table, 0) }
+/// The rows of a table that has the number of a country in the lower half of its key, behind `below` bits of something else. The upper half is 0.
+pub fn CountriesAsked.rows_low(asked: CountriesAsked, table: facts.kit.Table, below: u64) -> Vec<facts.kit.KeyRange> { [table.between(record.file.Key { high: 0, low: number << below }, record.file.Key { high: 0, low: (number << below) | rest_of(below) }) for number in numbers_or_nobody(asked.countries)] }
+/// The same in the upper half, whatever stands in the lower one.
+pub fn CountriesAsked.rows_high(asked: CountriesAsked, table: facts.kit.Table, below: u64) -> Vec<facts.kit.KeyRange> { ranges_high(table, asked.countries, below) }
+/// The rows of a table that has the slot in the lower half of its key, and in the upper one.
+pub fn CountriesAsked.slots_low(asked: CountriesAsked, table: facts.kit.Table, below: u64) -> Vec<facts.kit.KeyRange> { [table.between(record.file.Key { high: 0, low: number << below }, record.file.Key { high: 0, low: (number << below) | rest_of(below) }) for number in numbers_or_nobody(asked.slots)] }
+pub fn CountriesAsked.slots_high(asked: CountriesAsked, table: facts.kit.Table, below: u64) -> Vec<facts.kit.KeyRange> { ranges_high(table, asked.slots, below) }
+priv fn ranges_high(table: facts.kit.Table, numbers: [u32], below: u64) -> Vec<facts.kit.KeyRange> { [table.between(record.file.Key { high: number << below, low: 0 }, record.file.Key { high: (number << below) | rest_of(below), low: std.u64.MAX }) for number in numbers_or_nobody(numbers)] }
+priv fn rest_of(below: u64) -> u64 { (1u64 << below) - 1 }
+/// Where no country ever held the slots no row is looked at: a table of which none is named would be looked at whole.
+priv fn numbers_or_nobody(numbers: [u32]) -> Vec<u64> { if numbers.is_empty() { [0x7fff_ffff] } else { [number.to_u64() for number in numbers] } }

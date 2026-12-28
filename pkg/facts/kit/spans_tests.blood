@@ -1,0 +1,62 @@
+/// A history over several runs says of each hour what the run says that the line has there. Hours that nobody knows: `facts.all`.
+namespace facts.kit
+
+/// The next number of a row that looks like chance and is the same every time.
+priv fn next_of(mut state: u64, below: u64) -> u64 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (state >> 33) % below
+}
+test "spans over the runs of a line hold in each hour what the runs tell, in order" {
+    for seed in 1..60u64 {
+        let state = seed
+        let stretches: Vec<SpanStretch> = []
+        let began: i32 = 100
+        for _ in 0..3 {
+            let (first, last) = (began - 5, began + 40)
+            let spans: Vec<FoundSpan> = []
+            for key in 0..6u64 {
+                // One thing after the other in each row, some of them right behind each other.
+                let hour = first + next_of(mut state, 20).to_i32()
+                while hour <= last {
+                    let ends = hour + next_of(mut state, 12).to_i32()
+                    let is_last = ends >= last
+                    spans.push(FoundSpan { first: hour, last: if is_last { STILL } else { ends }, key: 7 - key, lane: next_of(mut state, 2), id: next_of(mut state, 3).to_i64(), began: next_of(mut state, 2) == 0 })
+                    if is_last { break }
+                    hour = ends + 1 + next_of(mut state, 4).to_i32()
+                }
+            }
+            spans.sort_by_key { span => (span.first, span.key) }
+            stretches.push(SpanStretch { first: began, last: began + 30, rows: SpanRows { spans, dark: [], reasons: [] } })
+            began += 31 + next_of(mut state, 2).to_i32() * 4
+        }
+        let whole = Spans.over(stretches)
+        for at in 1..whole.spans.len() { assert (whole.spans[at - 1].start, whole.spans[at - 1].key) < (whole.spans[at].start, whole.spans[at].key) }
+        // Behind the last run the line has no hours.
+        for hour in 100..=stretches[2].last {
+            let told: Vec<(u64, u64, i64)> = []
+            for stretch in stretches {
+                if hour < stretch.first || hour > stretch.last { continue }
+                for span in stretch.rows.spans { if span.first <= hour && hour <= span.last { told.push((span.key, span.lane, span.id)) } }
+            }
+            let shown = [(span.key, span.lane, span.id) for span in whole.spans if span.start <= hour && hour <= (span.end ?? std.i32.MAX)]
+            told.sort()
+            shown.sort()
+            assert told == shown
+        }
+    }
+}
+
+test "packed span changes keep their order and cases across negative hours" {
+    let cases: Vec<(i32, ChangeAtHour)> = [(-5, .Ends(0)), (-5, .Light), (-5, .Dark(0)), (-5, .Begins(0)), (0, .Ends(3)), (0, .Dark(2))]
+    let packed = [pack_edge(hour, change) for (hour, change) in cases]
+    for at in 1..packed.len() { assert packed[at - 1] < packed[at] }
+    for at in 0..cases.len() { assert unpack_edge(packed[at]) == cases[at] }
+    let rows = SpanRows {
+        spans: [FoundSpan { first: -10, last: -9, key: 1, lane: 0, id: 1, began: true }, FoundSpan { first: -5, last: -3, key: 2, lane: 0, id: 2, began: true }, FoundSpan { first: 1, last: STILL, key: 3, lane: 0, id: 3, began: true }]
+        dark: [DarkHours { first: -8, last: -6, why: 0 }, DarkHours { first: -2, last: 0, why: 1 }]
+        reasons: [b"a".to_vec(), b"b".to_vec()]
+    }
+    let out = Spans.over([SpanStretch { first: -10, last: 5, rows }])
+    assert out.spans.len() == 3 && out.spans[0].end == .Some(-9) && out.spans[0].unseen && out.spans[1].end == .Some(-3) && out.spans[1].unseen && out.spans[2].end is .None
+    assert out.gaps.len() == 2 && out.gaps[0].first == -8 && out.gaps[0].last == .Some(-6) && out.gaps[1].first == -2 && out.gaps[1].last == .Some(0)
+}

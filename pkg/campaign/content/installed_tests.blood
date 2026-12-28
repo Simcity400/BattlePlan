@@ -1,0 +1,43 @@
+namespace campaign.content
+
+/// Only the file the piece reads should invalidate it.
+priv fn kept_text(files: Files, name: str) -> (str, bool) needs { Reading } fails { content.Failure } {
+    let layers = files.layers() catch { why => fail content.Failure.content(why.why) }
+    let made = false
+    let text = layers.kept(name, "1", { stack =>
+        made = true
+        match (try stack.read("common/ideas/$name.txt")) {
+            .Ok(bytes) => .Ok(std.text.from_utf8_lossy(bytes))
+            .Err(why) => .Err(why.clone())
+        }
+    })?
+    (text, made)
+}
+
+test "installed content reuses the same program's pieces and reads a changed sibling afresh" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-installed-keep")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache" }
+        std.sys.Fs.make_dir_all("$root/game/common/ideas")?
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/user")?
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        std.sys.Fs.write("$root/game/hoi4.exe", b"exe")?
+        std.sys.Fs.write("$root/game/common/ideas/one.txt", b"one")?
+        std.sys.Fs.write("$root/game/common/ideas/two.txt", b"two")?
+        let stop = content.layers.Stop.new()
+        let memory = content.layers.Memory.new()
+        for (version, changes, reads) in [("", false, true), ("", false, true), ("1", false, true), ("1", false, false), ("1", true, false), ("2", true, true)] {
+            places.program = version.clone()
+            if changes && !reads { std.sys.Fs.write("$root/game/common/ideas/two.txt", b"new")? }
+            let files = Files.installed(places, stop, mut memory)?
+            defer files.close()
+            assert kept_text(files, "one")? == ("one", reads)
+            assert kept_text(files, "two")? == (if changes { "new" } else { "two" }, changes || reads)
+            files.keep_made()
+        }
+    }
+}

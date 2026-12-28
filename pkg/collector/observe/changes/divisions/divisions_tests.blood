@@ -1,0 +1,22 @@
+namespace collector.observe.changes.divisions
+
+priv const COUNTRY: u64 = 0x10000
+priv const DIVISION: u64 = 0x20000
+
+test "names made anew touch the members of the country's divisions, and all when one can't be read" {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(COUNTRY + engine.country.Country.DIVISIONS.offset, 0x18000, [DIVISION, 0, DIVISION + 0x1000])
+    made.put_64(DIVISION + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, 0x5000)
+    made.put_64(DIVISION + 0x1000 + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, 0)
+    made.put_list(COUNTRY + 0x4000 + engine.country.Country.DIVISIONS.offset, 0x19000, [DIVISION, DIVISION + 0x2000])
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([ARMY_STATS])
+        let call = collector.observe.changes.call_of(.RefreshCountryNames, [0, COUNTRY])
+        assert refresh_country_names_after(mut call) && collector.observe.changes.taken(ARMY_STATS, mut look) == [0x5000]
+        for country in [COUNTRY + 0x4000, COUNTRY + 0x8000] {
+            call = collector.observe.changes.call_of(.RefreshCountryNames, [0, country])
+            assert refresh_country_names_after(mut call) && collector.observe.changes.taken(ARMY_STATS, mut look) == [collector.observe.changes.EVERY]
+        }
+        collector.observe.changes.end([ARMY_STATS])
+    }
+}

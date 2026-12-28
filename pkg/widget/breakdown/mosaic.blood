@@ -1,0 +1,227 @@
+/// The parts as tiles that fill the body, each as large as its amount, with their own parts as tiles within them.
+namespace widget.breakdown
+
+/// How far the worst of the tiles in a row is from a square.
+priv fn worst(row: [f64], sum: f64, short: f64, scale: f64) -> f64 {
+    if row.is_empty() || short <= 0.0 || sum <= 0.0 { return std.f64.INFINITY }
+    let side = short * short
+    let area = sum * scale
+    let (high, low): (f64, f64) = (0.0, std.f64.INFINITY)
+    for weight in row { let a = weight * scale; high = high.max(a); low = low.min(a) }
+    if low <= 0.0 { return std.f64.INFINITY }
+    (side * high / (area * area)).max(area * area / (side * low))
+}
+/// A box for each weight, as square as can be. One that would be less than `least` wide or high has none.
+priv fn squarify(weights: [f64], bounds: draw.marks.Rect, gap: f32, least: f32) -> Vec<Option<draw.marks.Rect>> {
+    let boxes: Vec<Option<draw.marks.Rect>> = Vec.filled(weights.len(), .None)
+    let items = [i for i in 0..weights.len() if weights[i] > 0.0]
+    let left: f64 = -0.0
+    for i in items { left += weights[i] }
+    if left <= 0.0 || bounds.width() <= 0.0 || bounds.height() <= 0.0 { return boxes }
+    let (x, y, width, height) = (bounds.x0.to_f64(), bounds.y0.to_f64(), bounds.width().to_f64(), bounds.height().to_f64())
+    let (between, tiny) = (gap.to_f64(), least.to_f64())
+    let next: u64 = 0
+    while next < items.len() && width > tiny && height > tiny {
+        let scale = width * height / left
+        let is_across = width >= height
+        let short = if is_across { height } else { width }
+        let row: Vec<f64> = []
+        let first = next
+        let (sum, best): (f64, f64) = (0.0, std.f64.INFINITY)
+        while next < items.len() {
+            let weight = weights[items[next]]
+            row.push(weight)
+            let now = worst(row, sum + weight, short, scale)
+            if next > first && now > best { break }
+            sum += weight
+            best = now
+            next += 1
+        }
+        let thick = if short > 0.0 { sum * scale / short } else { 0.0 }
+        let along: f64 = 0.0
+        for i in first..next {
+            let length = if sum > 0.0 { weights[items[i]] / sum * short } else { 0.0 }
+            let at: (f64, f64, f64, f64) = if is_across { (x, y + along, thick, length) } else { (x + along, y, length, thick) }
+            let (w, h) = ((at.2 - between).max(0.0), (at.3 - between).max(0.0))
+            if w > tiny && h > tiny { boxes[items[i]] = .Some(draw.marks.Rect.from_size((at.0 + between * 0.5).to_f32(), (at.1 + between * 0.5).to_f32(), w.to_f32(), h.to_f32())) }
+            along += length
+        }
+        if is_across { x += thick; width = (width - thick).max(0.0) } else { y += thick; height = (height - thick).max(0.0) }
+        left -= sum
+    }
+    boxes
+}
+
+/// The parts that have an amount, the largest first, and others and the rest behind them.
+priv fn tile_order(parts: [Shown]) -> Vec<u64> {
+    let order = [i for i in 0..parts.len() if parts[i].amount is .Some(_)]
+    order.sort_by({ a, b =>
+        let (x, y) = (is_special(parts[a]), is_special(parts[b]))
+        if x != y { if x { .Greater } else { .Less } } else { game.number.total_cmp(parts[b].amount ?? 0.0, parts[a].amount ?? 0.0) }
+    })
+    order
+}
+priv fn is_special(s: Shown) -> bool { !(s.piece is .Part(_)) || s.hue is .Other }
+
+/// Writes the name of a tile, and its amount if there is room. Answers whether anything tells what it is.
+priv fn tile_label(c: Scene, s: Shown, rect: draw.marks.Rect, under: draw.marks.Rgba, mut marks: Vec<Mark>, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let p = s.piece
+    let pad = st.tile_pad
+    let room = rect.width() - pad - pad
+    let step = cx.letters(st.tile_name_font).line_height
+    if room <= 0.0 || rect.height() < step + pad { return false }
+    let ink = ink_on(seen_over(s.colour, is_dim(c, p), under, cx), cx)
+    let top = rect.y0 + pad * st.tile_top_ratio
+    let flag: Option<value.Art> = if room >= st.flag_w && rect.height() >= st.flag_h + pad + pad { flag_of(c.own, s) } else { .None }
+    let lead: f32 = if flag is .Some(_) { st.flag_w + st.art_gap } else { 0.0 }
+    let lines: Vec<draw.text.Line> = []
+    if caption(s.name, st.tile_name_font, room - lead, cx) is .Some(own) { if rect.height() >= step * own.len().to_f32() + pad { lines = own } }
+    if lines.is_empty() && flag is .None { return false }
+    if flag is .Some(art) { marks.push(.Picture { key: piece_key("tile flag", p), rect: draw.marks.Rect.from_size(rect.x0 + pad, (top + draw.marks.midpoint(step, -st.flag_h)).round(), st.flag_w, st.flag_h), art: art.clone() }) }
+    for i in 0..lines.len() { marks.push(words_mark(piece_key("tile name", p).child(i), rect.x0 + pad + lead, top + step * i.to_f32(), step, lines[i].clone(), ink)) }
+    let names = step * std.num.max(lines.len(), 1).to_f32()
+    let height = cx.letters(st.tile_value_font).line_height
+    if c.size is .Tiny || rect.height() < names + height + pad + pad { return true }
+    let words = amount_words(c, s, is_compact(c))
+    if share_words(s) is .Some(share) { words = "$words · $share" }
+    let line = cx.shape(words, st.tile_value_font, .None)
+    if line.width <= room { marks.push(words_mark(piece_key("tile value", p), rect.x0 + pad, top + names + st.tile_line_gap, height, line, ink)) }
+    true
+}
+priv fn tile_marks(c: Scene, s: Shown, rect: draw.marks.Rect, radius: f32, mut l: Laid, cx: widget.core.Cx) {
+    let p = s.piece
+    l.anchors.push((p.place(c.is_cell), rect))
+    l.picture.push(.Own(.Some(p.clone())))
+    if s.hue is .Hatch { l.picture.push(.Hatch { key: piece_key("tile", p), rect, radius }) } else { l.picture.push(.Fill { key: piece_key("tile", p), rect, colour: dimmed(s.colour, is_dim(c, p), cx), radius, corners: .Round }) }
+    l.picture.push(.Own(.None))
+    l.picture.push(.Area { piece: p.clone(), rect })
+}
+/// `has_legend`: the legend names all parts, so that a large tile without a name is no loss.
+priv fn lay_tiles(c: Scene, area: draw.marks.Rect, has_legend: bool, mut l: Laid, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let parts = c.level.parts
+    let order = tile_order(parts)
+    let weights: Vec<f64> = [if is_hidden_tile(c.own, parts[i].piece) { 0.0 } else { parts[i].amount ?? 0.0 } for i in order]
+    let boxes = squarify(weights, area, st.mosaic_gap, st.tile_min)
+    for n in 0..order.len() {
+        let s = parts[order[n]]
+        let p = s.piece
+        let .Some(r) = boxes[n] else { l.cut.push(p.clone()); continue }
+        tile_marks(c, s, r, st.mosaic_radius, mut l, cx)
+        if s.hue is .Hatch { continue }
+        let is_roomy = r.width() > st.group_min_w && r.height() > st.group_min_h
+        let is_named = is_roomy && has_legend
+        if s.own.is_empty() || !is_roomy {
+            if !tile_label(c, s, r, ground(cx), mut l.picture, cx) && !is_named { l.cut.push(p.clone()) }
+            continue
+        }
+        // Its own parts are tiles in it, below a line with its name.
+        let head = r.with_y(r.y0, r.y0 + st.group_height)
+        let flag = flag_of(c.own, s)
+        let lead: f32 = if flag is .Some(_) { st.flag_w + st.art_gap } else { 0.0 }
+        let room = head.width() - st.tile_pad - st.tile_pad - lead
+        let line: Option<draw.text.Line> = .None
+        if share_words(s) is .Some(share) { line = cx.fit_entire("${s.name} · $share", st.group_font, room) }
+        if line is .None { line = cx.fit_entire(s.name, st.group_font, room) }
+        if line is .Some(own) { l.picture.push(words_mark(piece_key("group name", p), head.x0 + st.tile_pad + lead, head.y0, head.height(), own, ink_on(seen_over(s.colour, is_dim(c, p), ground(cx), cx), cx))) } else if !is_named && flag is .None { l.cut.push(p.clone()) }
+        if flag is .Some(art) { l.picture.push(.Picture { key: piece_key("group flag", p), rect: draw.marks.Rect.from_size(head.x0 + st.tile_pad, (head.y0 + draw.marks.midpoint(head.height(), -st.flag_h)).round(), st.flag_w, st.flag_h), art: art.clone() }) }
+        let inner = draw.marks.Rect.of(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap)
+        let under = seen_over(s.colour, is_dim(c, p), ground(cx), cx)
+        let own = tile_order(s.own)
+        let own_weights: Vec<f64> = [s.own[i].amount ?? 0.0 for i in own]
+        let own_boxes = squarify(own_weights, inner, st.mosaic_child_gap, st.tile_min)
+        for k in 0..own.len() {
+            let .Some(rect) = own_boxes[k] else { continue }
+            let o = s.own[own[k]]
+            tile_marks(c, o, rect, st.mosaic_child_radius, mut l, cx)
+            if !(o.hue is .Hatch) { let _ = tile_label(c, o, rect, under, mut l.picture, cx) }
+        }
+    }
+}
+
+/// The legend of a mosaic, or the hidden parts of a ring: a click hides a part or shows it again. Answers its height.
+priv fn lay_tile_legend(c: Scene, area: draw.marks.Rect, room: f32, at: widget.core.LegendAt, mut l: Laid, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas } {
+    let st = cx.styles.legend
+    let is_ring = c.form is .Ring
+    let parts = if is_ring { c.level.hidden.view_of() } else { c.level.parts.view_of() }
+    let ids: Vec<Option<str>> = [if is_ring { .Some(s.piece.id()) } else { tile_id(s.piece) } for s in parts]
+    let given: Vec<widget.core.LegendEntry> = []
+    for i in 0..parts.len() { given.push(widget.core.LegendEntry { id: ids[i].clone(), hidden: is_ring || is_hidden_tile(c.own, parts[i].piece), hatched: parts[i].hue is .Hatch, art: flag_of(c.own, parts[i]), size: parts[i].amount, ..widget.core.LegendEntry.of(parts[i].name, parts[i].colour) }) }
+    let fold = widget.core.Fold { lines: widget.core.legend_lines(at, room, cx), open: c.is_legend_open }
+    let entries = widget.core.legend_fold(given, area.width(), fold, .None, .None, at, cx)
+    let rows = widget.core.legend_rows(entries, area.width(), .None, at, cx).len()
+    let rect = area.with_y(area.y0, area.y0 + rows.to_f32() * st.row_height)
+    let places = widget.core.legend_places(entries, rect, .None, at, cx)
+    let (ink, hidden_ink) = (ink_of(cx).secondary, cx.ink(st.hidden_ink))
+    let radius = cx.radius(st.swatch_radius).min(st.swatch_radius_max)
+    for i in 0..std.num.min(entries.len(), places.len()) {
+        let entry = entries[i]
+        let place = places[i]
+        let found: Option<u64> = .None
+        if !(entry.pattern is .Words) { for n in 0..parts.len() { if found is .None && ids[n] == entry.id && (entry.id is .Some(_) || parts[n].name == entry.label) { found = .Some(n) } } }
+        let .Some(n) = found else {
+            l.picture.push(words_mark(draw.marks.Key.of(("breakdown", "legend more")), place.x0, place.y0, place.height(), cx.shape(entry.label, st.font, .None), hidden_ink))
+            l.picture.push(.Area { piece: .Legend(widget.core.MORE_ID.clone()), rect: place })
+            l.picture.push(.Toggle { key: draw.marks.Key.of(("breakdown", "legend more toggle")), rect: place, name: entry.spoken(), id: widget.core.MORE_ID.clone(), hidden: entry.hidden })
+            l.more = .Some(entry.clone())
+            continue
+        }
+        let p = parts[n].piece
+        let sample = draw.marks.Rect.from_size(place.x0.round(), (place.y0 + draw.marks.midpoint(place.height(), -st.swatch)).round(), st.swatch, st.swatch)
+        let key = piece_key("legend swatch", p)
+        if entry.hidden { l.picture.push(.Outline { key, rect: sample, colour: hidden_ink, radius }) } else if entry.hatched { l.picture.push(.Hatch { key, rect: sample, radius }) } else { l.picture.push(.Fill { key, rect: sample, colour: entry.colour, radius, corners: .Round }) }
+        let x = sample.x1 + st.swatch_gap
+        let line = cx.fit_whole(entry.label, st.font, (rect.x1 - x).max(0.0))
+        let end = x + line.width
+        l.picture.push(words_mark(piece_key("legend name", p), x, place.y0, place.height(), line, if entry.hidden { hidden_ink } else { ink }))
+        if entry.hidden {
+            let middle = (place.y0 + place.height() * 0.5).round()
+            l.picture.push(.Line { key: piece_key("legend strike", p), from: draw.marks.Point { x: x.round(), y: middle }, to: draw.marks.Point { x: end.round(), y: middle }, colour: hidden_ink })
+        }
+        if entry.id is .Some(id) {
+            l.picture.push(.Area { piece: .Legend(id.clone()), rect: place })
+            l.picture.push(.Toggle { key: piece_key("legend toggle", p), rect: place, name: entry.label.clone(), id: id.clone(), hidden: entry.hidden })
+        }
+    }
+    rect.height() + cx.styles.breakdown.legend_bottom
+}
+
+priv fn lay_mosaic(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let l = Laid { form: c.form }
+    if says_nothing(c.own) { return l }
+    let content = split_outside(c, body, mut l.picture, cx)
+    if is_whole_missing(c) { say_missing(content, mut l.picture, cx); return l }
+    let details = level_details(c)
+    let has_parts = !c.level.parts.is_empty()
+    let upper = content.with_y(content.y0, (content.y1 - details_height(c, details, content.height(), !has_parts, cx)).max(content.y0))
+    if !details.is_empty() { draw_details(c, details, content.with_y(upper.y1, content.y1), mut l.picture, cx) }
+    if has_parts {
+        let area = upper
+        let at: widget.core.LegendAt = if c.own.spec.placed is .Side && !(c.size is .Wide) { .Top } else { c.own.spec.placed }
+        if !(c.size is .Tiny) {
+            match at {
+                .Top => area.y0 = upper.y0 + lay_tile_legend(c, upper, upper.height(), at, mut l, cx)
+                .Bottom => {
+                    let trial = Laid { form: c.form }
+                    area.y1 = (upper.y1 - lay_tile_legend(c, upper, upper.height(), at, mut trial, cx)).max(upper.y0)
+                    let _ = lay_tile_legend(c, upper.with_y(area.y1, upper.y1), upper.height(), at, mut l, cx)
+                }
+                .Side => {
+                    let named = [widget.core.LegendEntry { art: flag_of(c.own, s), ..widget.core.LegendEntry.of(s.name, s.colour) } for s in c.level.parts]
+                    let side = widget.core.legend_side_width(named, cx).min(upper.width())
+                    let _ = lay_tile_legend(c, upper.with_x(upper.x1 - side, upper.x1), upper.height(), at, mut l, cx)
+                    area.x1 = (upper.x1 - side - cx.styles.legend.entry_gap).max(upper.x0)
+                }
+            }
+        }
+        lay_tiles(c, area, !(c.size is .Tiny) && l.more is .None, mut l, cx)
+        for part in c.level.parts { if tile_entry(part, l.anchors, c.is_cell) is .Some(own) { l.entries.push(own) }; for o in part.own { if tile_entry(o, l.anchors, c.is_cell) is .Some(own) { l.entries.push(own) } } }
+    }
+    shown_whether(c, mut l.picture)
+    l
+}
+priv fn tile_entry(s: Shown, anchors: [(draw.marks.Key, draw.marks.Rect)], is_cell: bool) -> Option<Entry> {
+    let key = s.piece.place(is_cell)
+    if anchor_of(anchors, key) is .Some(_) { .Some(Entry { piece: s.piece.clone(), key, name: s.name.clone(), span: (0.0, 0.0) }) } else { .None }
+}

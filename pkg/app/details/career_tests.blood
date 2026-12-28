@@ -1,0 +1,119 @@
+/// The career of a commander, laid out and drawn. Letters are six pixels wide (`facts_tests.blood`).
+namespace app.details
+
+priv fn points(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn named(words: str) -> value.Value<value.Text> { value.text_or(.Some(words.clone()), value.Reason.of("not known")) }
+priv fn learned(whole: i64, goal: Option<i64>) -> facts.land.ExperienceRead { facts.land.ExperienceRead { raw: points(whole), required_raw: points(goal ?? 0), whole: .Some(whole), required_whole: goal, exact_text: .Some("$whole"), required_exact_text: if goal is .Some(own) { .Some("$own") } else { .None }, progress: .Some(0.5), at_max: goal is .None } }
+priv fn skill(label: str, units: i64) -> facts.land.SkillComponent { facts.land.SkillComponent { label: label.clone(), figure: points(units) } }
+priv fn a_commander() -> facts.land.CommanderDossier {
+    facts.land.CommanderDossier {
+        reference: "7", hour: 5000, serving: true, status: .None, name: named("Erwin Rommel"), portrait: .None, portrait_missing: .None, rank: named("General"), country: named("GER"), flag: .None, kind: .Some(1), skill: points(4), max_skill: points(10)
+        components: [skill("Attack", 5), skill("Defense", 3), skill("Planning", 2), skill("Logistics", 1)], service_start: .Before(100)
+        combat: facts.land.CombatRecordRead { fought: points(12), won: points(9), lost: points(3), unresolved: .None, win_share: .Some(0.75) }, experience: learned(1200, .Some(4000))
+        assignments: facts.land.AssignmentsRead { current_missing: .None, current: [], past: [] }
+        traits: .Ok([facts.land.HeldTraitEntry { name: named("Desert Fox"), art: .None, date: .Gained(700) }]), training: .Ok([]), choices: []
+    }
+}
+priv fn laid_out(career: Career, shut: [draw.acts.DossierPart], columns: settings.choices.DossierColumns, width: f32, cx: widget.core.Cx) -> CareerLaid needs { draw.text.Measure, value.missing.Met } { CareerLaid.of(career, 5000, .Some("German Reich"), shut, columns, false, .None, width, cx) }
+priv fn act_of(spots: [Spot], act: draw.acts.DetailAct) -> Option<u64> { spots.find_index({ spot => spot.act == act }) }
+
+test "a section that is folded away leaves its heading, and the window becomes lower" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let career = Career { state: .Ready, dossier: [a_commander()] }
+            let whole = laid_out(career, [], .One, 560.0, cx)
+            let less = laid_out(career, [.Traits], .One, 560.0, cx)
+            assert career.title() == "Erwin Rommel" && whole.content > less.content
+            let spots: Vec<Spot> = []
+            less.put_spots(mut spots)
+            assert act_of(spots, .Unfold(.Traits)) is .Some(at) && spots[at].value == .Some("collapsed")
+            assert !(spots.any { spot => spot.name == "Desert Fox" })
+            // Two columns side by side need less height than one below the other.
+            assert laid_out(career, [], .Two, 900.0, cx).content < whole.content
+            assert whole.body_at(300.0).y1 == 300.0 && whole.most(300.0) > 0.0 && whole.most(5000.0) == 0.0
+        }
+    }
+}
+test "the arrows are there only when they lead somewhere" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let own = a_commander()
+            let alone = laid_out(Career { state: .Ready, dossier: [own.clone()] }, [], .One, 560.0, cx)
+            assert alone.buttons.len() == 3 && act_of(alone.head.spots, .Next) == .None
+            own.choices = [facts.land.CommanderChoice { reference: "7", name: named("a"), country: .None, kind: 1, serving: true }, facts.land.CommanderChoice { reference: "8", name: named("b"), country: .None, kind: 1, serving: true }]
+            assert laid_out(Career { state: .Ready, dossier: [own] }, [], .One, 560.0, cx).buttons.len() == 5
+        }
+    }
+}
+test "a career that can't be read says why and can be tried again, one that is on its way waits" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let failed = laid_out(Career { state: .Failed("no answer"), dossier: [] }, [], .One, 560.0, cx)
+            assert act_of(failed.body.spots, .Retry) is .Some(_) && failed.body.spots[0].name == "no answer"
+            let busy = laid_out(Career { state: .Busy, dossier: [] }, [], .One, 560.0, cx)
+            assert busy.body.items.len() == 1 && busy.head.spots.any { spot => spot.act == .Title && spot.name == CAREER }
+            assert laid_out(Career { state: .Missing("gone"), dossier: [] }, [], .One, 560.0, cx).body.items.is_empty()
+        }
+    }
+}
+test "pointing at a button draws the header again and shows its name" {
+    provide { Ruled, NoPictures, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let laid = laid_out(Career { state: .Ready, dossier: [a_commander()] }, [], .One, 560.0, cx)
+            let sheet = draw.marks.Sheet.new()
+            laid.draw(mut sheet.out, 800.0, 0.0, Pointed {}, 1, cx)
+            assert sheet.out.faults.is_empty()
+            sheet.settle(draw.marks.Fades.NONE)
+            let over = laid.buttons[0].rect.centre()
+            laid.draw(mut sheet.out, 800.0, 0.0, Pointed { at: .Some(over), over: .Some(.Close) }, 1, cx)
+            // The header and the tip, but not the lines and their bar.
+            assert sheet.out.fresh.len() == 2 && sheet.out.kept == 2
+            sheet.settle(draw.marks.Fades.NONE)
+            let with_menu = CareerLaid.of(Career { state: .Ready, dossier: [a_commander()] }, 5000, .None, [], .Two, true, .Some("no page"), 560.0, cx)
+            assert with_menu.menu.len() == 1 && with_menu.menu[0].spots[1].is_on == .Some(true) && with_menu.hint_at(over, 800.0, 0.0) == .None
+            assert with_menu.head.spots[2].is_held && with_menu.head.spots[2].name == "Can’t pin: no page"
+            with_menu.draw(mut sheet.out, 800.0, 0.0, Pointed {}, 2, cx)
+            assert sheet.out.faults.is_empty()
+            sheet.settle(draw.marks.Fades.NONE)
+        }
+    }
+}
+test "a tip breaks at its spaces, and inside a word only when it must" {
+    assert broken("one two three", { line => line.len() <= 7 }) == ["one two", "three"]
+    assert broken("abcdefgh ij", { line => line.len() <= 3 }) == ["abc", "def", "gh", "ij"]
+    assert broken("", { _ => true }) == [""] && broken("ä", { _ => false }) == ["ä"]
+}
+
+test "a commander uses the country name at the hour of its own window" {
+    let held = Held.of(opened(.Dossier, 820.0), .Dossier)
+    held.career = Career { state: .Ready, dossier: [a_commander()] }
+    held.name_country(1, { _ => .Some("First") })
+    assert held.country == .Some("First")
+    held.hour += 1
+    held.name_country(1, { _ => .Some("Second") })
+    assert held.country == .Some("Second")
+}
+
+/// Everything is there in the size it was asked for, but no larger than the game has it: the plate of a commander's level is 35 by 50 there, and its place 38 by 54.
+priv layer AllThere: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .Some(draw.marks.ArtId { number: if handle.contains("skill_bg") { 2 } else { 1 } }) }
+    fn is_coming(handle: str, size: [u32; 2]) -> bool { false }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> {
+        let size: [u32; 2] = if sprite.number == 2 { [35, 50] } else { [600, 400] }
+        .Some(draw.icons.ArtLook { size, luminance: 0.9, opaque: true, content: [0, 0, size[0], size[1]] })
+    }
+    fn revision() -> u64 { 1 }
+    fn invalidation_revision() -> u64 { 1 }
+}
+test "a commander whose pictures are all there waits for none, although the game has one smaller than its place" {
+    provide { Ruled, AllThere, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let laid = laid_out(Career { state: .Ready, dossier: [a_commander()] }, [], .One, 560.0, cx)
+            let sheet = draw.marks.Sheet.new()
+            laid.draw(mut sheet.out, 600.0, 0.0, Pointed {}, 1, cx)
+            sheet.settle(draw.marks.Fades.NONE)
+            assert !sheet.is_waiting
+        }
+    }
+}

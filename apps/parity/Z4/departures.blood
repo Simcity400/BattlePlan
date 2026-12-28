@@ -1,0 +1,217 @@
+namespace parity_z4
+
+/// A command kind and a country identify neither the division nor the battle. Require the
+/// game's matching changes in both lists and in the departing divisions' movement packets.
+fn Owners.add_departures(mut owners: Owners, ending: [Result<record.hour.TableRows, record.hour.TableRefused>], starting: [Result<record.hour.TableRows, record.hour.TableRefused>]) fails { record.Invalid } {
+    let battles = record.tables.Table.LandCombats.id().to_u64()
+    let moves = record.tables.Table.DivisionMovement.id().to_u64()
+    let .Ok(before) = ending[battles] else { return }
+    let .Ok(after) = starting[battles] else { return }
+    let .Ok(moving) = ending[moves] else { return }
+    let .Ok(stopped) = starting[moves] else { return }
+    let cells = record.rows.Cells.new()
+    for place in before.rows {
+        let at = place.to_u64()
+        let .Some(there) = after.row_of(before.keys[at]) else { continue }
+        let old: record.tables.domains.land.LandCombatRow = before.typed(at, mut cells)?
+        let now: record.tables.domains.land.LandCombatRow = after.typed(there, mut cells)?
+        if old.attackers.len() <= now.attackers.len() || old.province != now.province || old.defenders != now.defenders { continue }
+        let stayed: Vec<u64> = []
+        let classes: Vec<u32> = []
+        let left: Vec<u64> = []
+        if old.attacker_classes.len() != old.attackers.len() { continue }
+        for i in 0..old.attackers.len() {
+            let unit = old.attackers[i]
+            if now.attackers.any({ one => one == unit }) {
+                stayed.push(unit)
+                classes.push(old.attacker_classes[i])
+            } else { left.push(unit) }
+        }
+        if stayed != now.attackers || classes != now.attacker_classes { continue }
+        let countries: Vec<u32> = []
+        for unit in left {
+            let key = record.file.Key { high: 0, low: unit }
+            let .Some(a) = moving.row_of(key) else { break }
+            let .Some(b) = stopped.row_of(key) else { break }
+            let from: record.tables.domains.land.DivisionMovementRow = moving.typed(a, mut cells)?
+            let to: record.tables.domains.land.DivisionMovementRow = stopped.typed(b, mut cells)?
+            let .Value(.Some(was)) = from.combat_references else { break }
+            let .Value(.Some(present)) = to.combat_references else { break }
+            if was.entries.len() != 1 || was.entries[0].combat != old.id || !present.entries.is_empty() { break }
+            if from.target != 0 && from.target != old.province { break }
+            if from.combat_count != 1 || from.combat_role != 1 || from.combat_province != old.province || from.path != [old.province] || from.path_total != 1 { break }
+            if to.combat_count != 0 || to.combat_role != 0 || to.combat_province != 0 || !to.path.is_empty() || to.path_total != 0 || to.target != 0 || to.numerator != 0 { break }
+            let .Some(country) = owners.objects.lookup(unit) else { break }
+            countries.push(country)
+        }
+        if countries.len() != left.len() { continue }
+        owners.count_losses(old, left, ending, starting, mut cells)?
+        for unit in left { let _ = owners.left.insert(unit, old.id) }
+        let _ = owners.attackers.insert(old.id, old.attackers.clone())
+        let _ = owners.departures.insert(old.id, move countries)
+    }
+}
+
+priv fn departure_evidence(ctx: SharedContext, combat: u64, effect: str) -> Verdict {
+    let .Some(countries) = ctx.owners.departures.lookup(combat) else { return .Wrong(", no corresponding departure in movement and combat") }
+    let .Ok(ordered) = ctx.ordered else { return .Open("$effect in combat $combat, no command list") }
+    for country in countries {
+        if country == 0 || !cancelled(ordered, country) {
+            if cancelled(ordered, 0) { return .Open("movement cancellation, country unknown") }
+            return .Wrong(", no movement cancellation for country $country in combat $combat")
+        }
+    }
+    .Open("$effect in combat $combat, the cancellations do not name their units")
+}
+
+priv fn cancelled(ordered: Ordered, country: u32) -> bool {
+    ordered.has(country, "CCancelMovementCommand") || ordered.has(country, "CMassCancelMovementCommand")
+}
+
+/// The combat list is indexed by position. Verify the exact rows before and after
+/// compaction, including every modifier of the divisions that stayed.
+priv fn compacted_attackers(table: record.tables.Table, a: record.hour.TableRows, b: record.hour.TableRows, key: record.file.Key, ctx: SharedContext, mut cells: record.rows.Cells) -> Verdict fails { record.Invalid } {
+    let combat = key.high << 31 | key.low >> 33
+    let .Some(attackers) = ctx.owners.attackers.lookup(combat) else { return .Wrong(", no attackers left this combat") }
+    if (key.low >> 32 & 1) != 0 || (key.low & 0xffff_ffff) >= attackers.len() { return .Wrong(", outside the old attacker list") }
+    let first = key.low & 0xffff_ffff_0000_0000
+    let kept: u64 = 0
+    for i in 0..attackers.len() {
+        let .Some(ha) = a.row_of(record.file.Key { high: key.high, low: first | i }) else { return .Wrong(", missing old attacker slot") }
+        let unit = attackers[i]
+        if table == .LandCombatDivisions {
+            let row: record.tables.domains.land.LandCombatDivisionRow = a.typed(ha, mut cells)?
+            if row.division != unit { return .Wrong(", wrong division in old slot") }
+        } else {
+            let row: record.tables.domains.land.LandCombatDivisionModifierRow = a.typed(ha, mut cells)?
+            if row.division != .Some(unit) { return .Wrong(", wrong modifier owner in old slot") }
+        }
+        if ctx.owners.left.lookup(unit) == .Some(combat) { continue }
+        let .Some(hb) = b.row_of(record.file.Key { high: key.high, low: first | kept }) else { return .Wrong(", missing surviving attacker") }
+        for col in 0..a.columns.len() {
+            if !a.columns[col].same_cell(ha, b.columns[col], hb) { return .Wrong(", a surviving attacker's row changed") }
+        }
+        kept += 1
+    }
+    for i in kept..attackers.len() {
+        if b.row_of(record.file.Key { high: key.high, low: first | i }).is_some() { return .Wrong(", extra attacker after compaction") }
+    }
+    departure_evidence(ctx, combat, "exact surviving attacker rows in their new slots")
+}
+
+/// A manpower loss can be checked in independent game records. Only handle single-country
+/// contributors whose loss is also on their career counter and sums to the battle delta.
+struct Losses {
+    divisions: Map<u64, u64>
+    battles: Set<u64>
+    by_country: Map<u32, (u64, i64)>
+    enemies: Map<u64, Vec<u32>>
+}
+
+fn Losses.new() -> Losses {
+    Losses { divisions: Map.new(), battles: Set.new(), by_country: Map.new(), enemies: Map.new() }
+}
+
+priv fn sampled<T: record.rows.Row>(side: [Result<record.hour.TableRows, record.hour.TableRefused>], table: record.tables.Table, id: u64, mut cells: record.rows.Cells) -> Option<T> fails { record.Invalid } {
+    let .Ok(rows) = side[table.id().to_u64()] else { return .None }
+    let .Some(at) = rows.row_of(record.file.Key { high: 0, low: id }) else { return .None }
+    .Some(rows.typed(at, mut cells)?)
+}
+
+fn Owners.count_losses(mut owners: Owners, old: record.tables.domains.land.LandCombatRow, left: [u64],
+    ending: [Result<record.hour.TableRows, record.hour.TableRefused>], starting: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let .Some(before) = sampled<record.tables.domains.land.LandCombatProgressRow>(ending, .LandCombatProgress, old.id, mut cells)? else { return }
+    let .Some(after) = sampled<record.tables.domains.land.LandCombatProgressRow>(starting, .LandCombatProgress, old.id, mut cells)? else { return }
+    let .Value(a) = before.attacker_manpower_loss else { return }
+    let .Value(b) = after.attacker_manpower_loss else { return }
+    if b <= a { return }
+    let total: i64 = 0
+    let losses: Vec<(u64, u32, i64)> = []
+    for unit in left {
+        let .Some(from) = sampled<record.tables.domains.land.DivisionLandInputsRow>(ending, .DivisionLandInputs, unit, mut cells)? else { return }
+        let .Some(to) = sampled<record.tables.domains.land.DivisionLandInputsRow>(starting, .DivisionLandInputs, unit, mut cells)? else { return }
+        if from.manpower == to.manpower { continue }
+        if from.manpower.len() != 1 || to.manpower.len() != 1 { return }
+        let country = from.manpower[0].country
+        if to.manpower[0].country != country || owners.objects.lookup(unit) != .Some(country) { return }
+        let loss = from.manpower[0].amount.to_i64() - to.manpower[0].amount.to_i64()
+        let .Some(was) = sampled<record.tables.domains.land.DivisionStatusRow>(ending, .DivisionStatus, unit, mut cells)? else { return }
+        let .Some(now) = sampled<record.tables.domains.land.DivisionStatusRow>(starting, .DivisionStatus, unit, mut cells)? else { return }
+        let .Value(.Some(start)) = was.career_counter else { return }
+        let .Value(.Some(end)) = now.career_counter else { return }
+        if loss <= 0 || end.to_i64() - start.to_i64() != loss { return }
+        losses.push((unit, country, loss))
+        total += loss
+    }
+    if b.to_i64() - a.to_i64() != total { return }
+    let enemies: Vec<u32> = []
+    for unit in old.defenders { if owners.objects.lookup(unit) is .Some(country) { enemies.push(country) } }
+    let _ = owners.losses.enemies.insert(old.id, move enemies)
+    let _ = owners.losses.battles.insert(old.id)
+    for (unit, country, amount) in losses {
+        let _ = owners.losses.divisions.insert(unit, old.id)
+        // A national log is ambiguous when more than one battle contributed.
+        let (combat, prior) = owners.losses.by_country.lookup(country) ?? (old.id, 0i64)
+        let _ = owners.losses.by_country.insert(country, (if combat == old.id { combat } else { 0 }, prior + amount))
+    }
+}
+
+priv fn affected(ctx: SharedContext, combat: u64, reason: str) -> Verdict {
+    departure_evidence(ctx, combat, "need the exact $reason on departure")
+}
+
+/// Where the precise amount cannot be checked, ask for the specific cancellation
+/// and still leave the value open. A departure never vouches for an arbitrary stat.
+priv fn judged_loss(table: record.tables.Table, column: str, cell: SharedCell, a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext, mut cells: record.rows.Cells) -> Option<Verdict> fails { record.Invalid } {
+    let SharedCell { key, ha, hb, column: i } = cell
+    if table == .LandCombatSides && column == "attacker_primary" && ctx.owners.attackers.lookup(key.low) is .Some(attackers) {
+        let before: record.tables.domains.land.LandCombatSideRow = a.typed(ha, mut cells)?
+        let after: record.tables.domains.land.LandCombatSideRow = b.typed(hb, mut cells)?
+        let stayed: Set<u32> = Set.new()
+        let removed: Set<u32> = Set.new()
+        for unit in attackers {
+            let .Some(country) = ctx.owners.objects.lookup(unit) else { return .None }
+            if ctx.owners.left.lookup(unit) == .Some(key.low) { let _ = removed.insert(country) } else { let _ = stayed.insert(country) }
+        }
+        let expected: Vec<u32> = [country for country in before.attacker_primary if !removed.contains(country) || stayed.contains(country)]
+        if expected != after.attacker_primary { return .Some(.Wrong(", country list disagrees with the departing attackers")) }
+        return .Some(departure_evidence(ctx, key.low, "only countries losing their final attacker left the side"))
+    }
+    if table == .LandCombatDetails && (column is "sides" | "side_inputs" | "tactic_inputs") && ctx.owners.departures.contains(key.low) {
+        return .Some(affected(ctx, key.low, column))
+    }
+    if (table == .DivisionLandInputs && column == "manpower") || (table == .DivisionStatus && column == "career_counter") {
+        if ctx.owners.losses.divisions.lookup(key.low) is .Some(combat) {
+            return .Some(departure_evidence(ctx, combat, "manpower, career and battle losses balance"))
+        }
+    }
+    if table == .LandCombatProgress && ctx.owners.losses.battles.contains(key.low) {
+        if column == "attacker_manpower_loss" { return .Some(departure_evidence(ctx, key.low, "the division losses sum to the battle delta")) }
+        if column == "attacker_equipment_losses" { return .Some(affected(ctx, key.low, "equipment damage")) }
+    }
+    if table == .WarRelations && column == "first_casualties" {
+        let .Some((combat, lost)) = ctx.owners.losses.by_country.lookup((key.low >> 32).to_u32()) else { return .None }
+        let enemy = (key.low & 0xffff_ffff).to_u32()
+        let defenders = ctx.owners.losses.enemies.lookup(combat) ?? []
+        if defenders.any({ country => country == enemy }) && b.columns[i].numbers[hb].wrapping_sub(a.columns[i].numbers[ha]) == lost {
+            return .Some(departure_evidence(ctx, combat, "the attacker's losses against this defender balance"))
+        }
+    }
+    if table == .CombatLogManpower && column == "losses_0" {
+        let from: record.tables.domains.economy.CombatLogManpowerRow = a.typed(ha, mut cells)?
+        let to: record.tables.domains.economy.CombatLogManpowerRow = b.typed(hb, mut cells)?
+        let .Some((combat, lost)) = ctx.owners.losses.by_country.lookup(from.country) else { return .None }
+        if combat != 0 && from.reason == 0 && to.reason == 0 && from.date == to.date && to.losses_0.to_i64() - from.losses_0.to_i64() == lost {
+            return .Some(departure_evidence(ctx, combat, "the country's combat log and division losses balance"))
+        }
+    }
+    if ctx.owners.left.lookup(key.low) is .Some(combat) {
+        if (table == .Divisions && column == "hit_points")
+            || (table == .DivisionStatus && (column is "strength_factor" | "entrenchment_cap" | "attack_stats" | "movement_stats"))
+            || (table == .DivisionPanelStats && (column == "suppression" || column.starts_with("panel_stats["))) {
+            return .Some(affected(ctx, combat, column))
+        }
+    }
+    .None
+}

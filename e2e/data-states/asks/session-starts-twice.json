@@ -1,0 +1,11 @@
+{
+ "about": "A recording whose session starts more than once opens as one history: where it was not recorded what a stretch goes on from, the join says so and names the candidates. The Rust program refuses such a file: `session has multiple process-start branches`",
+ "from": [],
+ "recordings": {"loads": "loads8"},
+ "ours": true,
+ "steps": [
+  [["recording", "info", "$(loads)"], "it.span.first.hour < it.span.last.hour", "last = it.span.last.hour"],
+  [["recording", "branches", "$(loads)"], "len(it.branches) == 1 and it.branches[0].main", "[join.evidence for join in it.branches[0].joins] == ['only', 'unrecorded']", "it.branches[0].start.hour == min(run.span.first.hour for join in it.branches[0].joins for run in join.candidates)"],
+  [["data", "read", "$(loads)", "wars.casualty-totals", "--hour", "$(last)", "--limit", "5"], "it.readings[0].hour == last"]
+ ]
+}

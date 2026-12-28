@@ -1,0 +1,495 @@
+/// Frames in which a widget has the same rows, bars and labels in the same places as in the last one, which are nearly all:
+/// bars grow, axes follow, cues fade, a picture plays. Everything stands in lists beside those of `Moves` then, with its
+/// slot known, so that such a frame looks nothing up and takes no memory. It does what `Pose.step` does with the same things,
+/// number by number. Whatever comes, goes or changes places is left to `Pose.step`, which keeps all by key.
+namespace widget.core
+
+priv const NO_ENTRY: u32 = 0xffff_ffff
+
+@derive(Copy)
+priv struct RowNow { slot: u16, now: draw.style.Follower, at: draw.marks.Transform, axis: u32, length: u32, is_ranked: bool }
+@derive(Copy)
+priv struct SlidNow { slot: u16, now: Slid }
+@derive(Copy)
+priv struct LengthNow { key: draw.marks.Key, now: draw.style.Follower, axis: u32, ratio: f32 = 1.0f32 }
+@derive(Copy)
+priv struct AxisNow { key: draw.marks.Key, now: draw.marks.AxisFollower, has_bars: bool = false, reached: f32 = 0.0f32, aimed: f32 = 0.0f32 }
+@derive(Copy)
+priv struct DomainNow { key: draw.marks.Key, now: draw.marks.DomainFollower, is_moving: bool = false }
+@derive(Copy)
+priv struct ProjectedNow { key: draw.marks.Key, slot: u16, domain: u32 }
+@derive(Copy)
+priv struct StackNow { axis: draw.marks.Key, domain: u32, first: u64, count: u64, glide: bool, is_resting: bool = false }
+@derive(Copy)
+priv struct StackedNow { key: draw.marks.Key, slot: u16, leader: Option<draw.marks.Key>, leader_slot: u16, now: draw.style.Follower }
+@derive(Copy)
+priv struct WordsNow { axis: draw.marks.Key, at: u32, first: u64, count: u64, shown: f32 = 0.0f32 }
+@derive(Copy)
+priv struct WordNow { key: draw.marks.Key, slot: u16 }
+@derive(Copy)
+priv struct EasedNow { key: draw.marks.Key, within: draw.marks.Key, slot: u16, on: u16, now: Ease }
+@derive(Copy)
+priv struct RankNow { row: u32, up: u16, down: u16, place: u32, cue: Option<Cue>, up_at: draw.marks.Transform, down_at: draw.marks.Transform }
+/// `row`: nothing for one that is not ranked, which cuts nothing off and is not cut.
+@derive(Copy)
+priv struct ClippedNow { key: draw.marks.Key, row: u32 }
+@derive(Copy)
+priv struct PulseNow { key: draw.marks.Key, slot: u16 }
+
+priv struct Steady {
+    /// Whether everything is kept here and not in the maps of the pose.
+    is_on: bool = false
+    /// The build its places are those of, and whether no frame of it has been shown yet.
+    number: u64 = 0
+    is_fresh: bool = true
+    fraction: f32 = 0.0f32
+    // What the last build said of its rows.
+    moving: Vec<Moving> = []
+    slides: Vec<Slide> = []
+    ranked: Vec<Ranked> = []
+    rows: Vec<RowNow> = []
+    slid: Vec<SlidNow> = []
+    lengths: Vec<LengthNow> = []
+    axes: Vec<AxisNow> = []
+    domains: Vec<DomainNow> = []
+    projected: Vec<ProjectedNow> = []
+    stacks: Vec<StackNow> = []
+    stacked: Vec<StackedNow> = []
+    words: Vec<WordsNow> = []
+    word: Vec<WordNow> = []
+    eased: Vec<EasedNow> = []
+    ranks: Vec<RankNow> = []
+    /// The row of each clip.
+    clipped: Vec<ClippedNow> = []
+    pulses: Vec<PulseNow> = []
+    // Kept for their memory.
+    places: Map<draw.marks.Key, u32> = Map.new()
+    desk: LabelDesk = LabelDesk {}
+    clip_rows: Vec<ClippedRow> = []
+}
+
+priv fn place_in(places: Map<draw.marks.Key, u32>, key: draw.marks.Key) -> u32 { places.lookup(key) ?? NO_ENTRY }
+priv fn axis_place(axes: [AxisNow], key: draw.marks.Key) -> u32 { for i in 0..axes.len() { if axes[i].key == key { return i.to_u32() } }; NO_ENTRY }
+priv fn domain_place(domains: [DomainNow], key: draw.marks.Key) -> u32 { for i in 0..domains.len() { if domains[i].key == key { return i.to_u32() } }; NO_ENTRY }
+
+/// Takes everything over from the maps, if this build has what they have, in the same places. `false` when it has not.
+priv fn freeze(mut pose: Pose, moves: Moves, sheet: draw.marks.Sheet) -> bool {
+    if moves.level is .Some(_) || pose.level is .Some(_) || pose.relaid is .Some(_) || pose.opening is .Some(_) { return false }
+    if !pose.gone.is_empty() || !pose.leaving.is_empty() || !pose.departures.is_empty() || !pose.arrivals.is_empty() { return false }
+    if pose.slid.len() != moves.slides.len() || pose.lengths.len() != moves.lengths.len() || pose.eases.len() != moves.eased.len() || pose.ranks.len() != moves.ranked.len() || pose.axes.len() != moves.axes.len() || pose.domains.len() != moves.domains.len() { return false }
+    let s = std.mem.replace(mut pose.steady, Steady {})
+    let is_taken = freeze_into(pose, moves, sheet, mut s)
+    s.is_on = is_taken
+    pose.steady = move s
+    is_taken
+}
+priv fn freeze_into(pose: Pose, moves: Moves, sheet: draw.marks.Sheet, mut s: Steady) -> bool {
+    s.number = moves.number
+    s.is_fresh = true
+    s.axes.clear()
+    for own in moves.axes { if pose.axes.lookup(own.key) is .Some(now) { s.axes.push(AxisNow { key: own.key, now }) } else { return false } }
+    s.domains.clear()
+    for own in moves.domains { if pose.domains.lookup(own.key) is .Some(now) { s.domains.push(DomainNow { key: own.key, now }) } else { return false } }
+    // Rows, each in the place it had.
+    s.places.clear()
+    s.rows.clear()
+    let (listed, held): (u64, u64) = (0, 0)
+    for i in 0..moves.moving.len() {
+        let own = moves.moving[i]
+        let row = RowNow { slot: sheet.slot_place(own.key), now: at_rest(own.y), at: draw.marks.Transform {}, axis: NO_ENTRY, length: NO_ENTRY, is_ranked: false }
+        if pose.held.lookup(own.key) is .Some(y) {
+            if y != own.y { return false }
+            row.is_ranked = true
+            held += 1
+        }
+        if own.glide {
+            listed += 1
+            let .Some(place) = pose.listed.lookup(own.key) else { return false }
+            let .Some(now) = pose.glides.lookup(own.key) else { return false }
+            if place.target != own.y || moves.row_clips.is_empty() && now != row.now { return false }
+            row.now = now
+        }
+        if own.axis is .Some(on) { row.axis = axis_place(s.axes, on.0) }
+        s.places.insert(own.key, i.to_u32())
+        s.rows.push(row)
+    }
+    if held != pose.held.len() || listed != pose.glides.len() || s.places.len() != moves.moving.len() { return false }
+    s.slid.clear()
+    for own in moves.slides {
+        let .Some(at) = pose.slides.lookup(own.key) else { return false }
+        if own.listed {
+            listed += 1
+            let .Some(place) = pose.listed.lookup(own.key) else { return false }
+            if place.target != own.at.y || moves.row_clips.is_empty() && pose.slid[at].0.y != at_rest(own.at.y) { return false }
+        }
+        s.slid.push(SlidNow { slot: sheet.slot_place(own.key), now: pose.slid[at].0 })
+    }
+    if listed != pose.listed.len() || pose.slides.len() != moves.slides.len() { return false }
+    s.lengths.clear()
+    for i in 0..moves.lengths.len() {
+        let key = moves.lengths[i].key
+        let .Some(now) = pose.lengths.lookup(key) else { return false }
+        let row = place_in(s.places, key)
+        let axis = NO_ENTRY
+        if row != NO_ENTRY {
+            s.rows[row.to_u64()].length = i.to_u32()
+            axis = s.rows[row.to_u64()].axis
+        }
+        s.lengths.push(LengthNow { key, now, axis })
+    }
+    s.eased.clear()
+    for own in moves.eased {
+        if pose.eases.lookup(own.key) is .Some(now) { s.eased.push(EasedNow { key: own.key, within: own.within, slot: sheet.slot_place(own.key), on: sheet.slot_place(own.within), now }) } else { return false }
+    }
+    s.ranks.clear()
+    for own in moves.ranked {
+        let row = place_in(s.places, own.row)
+        if row == NO_ENTRY || !s.rows[row.to_u64()].is_ranked { return false }
+        let held_at: Option<(u32, f32, Option<Cue>)> = if pose.ranks.get_view(own.row) is .Some(was) { .Some((was.place, was.target, was.cue)) } else { .None }
+        let .Some(was) = held_at else { return false }
+        if was.1 != moves.moving[row.to_u64()].y { return false }
+        s.ranks.push(RankNow { row, up: sheet.slot_place(own.up), down: sheet.slot_place(own.down), place: was.0, cue: was.2, up_at: draw.marks.Transform {}, down_at: draw.marks.Transform {} })
+    }
+    s.projected.clear()
+    for own in moves.projections { s.projected.push(ProjectedNow { key: own.key, slot: sheet.slot_place(own.key), domain: if own.y is .Some(axis) { domain_place(s.domains, axis.0) } else { NO_ENTRY } }) }
+    s.stacks.clear()
+    s.stacked.clear()
+    let gliding: u64 = 0
+    for own in moves.stacks {
+        let domain = domain_place(s.domains, own.axis)
+        if domain == NO_ENTRY { return false }
+        s.stacks.push(StackNow { axis: own.axis, domain, first: s.stacked.len(), count: own.items.len(), glide: own.glide })
+        for item in own.items {
+            let now = draw.style.Follower {}
+            if own.glide {
+                gliding += 1
+                let .Some(held_now) = pose.labels.lookup(item.key) else { return false }
+                now = held_now
+            }
+            let leader: Option<draw.marks.Key> = if item.leader is .Some(line) { .Some(line.key) } else { .None }
+            s.stacked.push(StackedNow { key: item.key, slot: sheet.slot_place(item.key), leader, leader_slot: if leader is .Some(key) { sheet.slot_place(key) } else { 0 }, now })
+        }
+    }
+    if gliding != pose.labels.len() { return false }
+    s.words.clear()
+    s.word.clear()
+    for own in moves.labels {
+        s.words.push(WordsNow { axis: own.axis, at: axis_place(s.axes, own.axis), first: s.word.len(), count: own.labels.len() })
+        for label in own.labels { s.word.push(WordNow { key: label.key, slot: sheet.slot_place(label.key) }) }
+    }
+    s.clipped.clear()
+    for own in moves.row_clips { let row = place_in(s.places, own.row); s.clipped.push(ClippedNow { key: own.row, row: if row != NO_ENTRY && s.rows[row.to_u64()].is_ranked { row } else { NO_ENTRY } }) }
+    s.pulses.clear()
+    for own in moves.pulses { s.pulses.push(PulseNow { key: own.key, slot: sheet.slot_place(own.key) }) }
+    remember_steady(mut s, moves)
+    true
+}
+priv fn remember_steady(mut s: Steady, moves: Moves) {
+    s.moving.clear()
+    for own in moves.moving { s.moving.push(own) }
+    s.slides.clear()
+    for own in moves.slides { s.slides.push(own) }
+    s.ranked.clear()
+    for own in moves.ranked { s.ranked.push(own) }
+}
+
+/// Whether this build has what the last one had, each at its place in the lists, and the rows where they were.
+priv fn steady_fits(s: Steady, moves: Moves, sheet: draw.marks.Sheet) -> bool {
+    if moves.level is .Some(_) || s.moving.len() != moves.moving.len() || s.slides.len() != moves.slides.len() || s.lengths.len() != moves.lengths.len() || s.eased.len() != moves.eased.len() || s.ranked.len() != moves.ranked.len() { return false }
+    if s.axes.len() != moves.axes.len() || s.domains.len() != moves.domains.len() || s.projected.len() != moves.projections.len() || s.stacks.len() != moves.stacks.len() || s.words.len() != moves.labels.len() || s.pulses.len() != moves.pulses.len() || s.clipped.len() != moves.row_clips.len() { return false }
+    for i in 0..s.moving.len() {
+        let (was, own) = (s.moving[i], moves.moving[i])
+        if own.key != was.key || own.glide != was.glide || own.axis != was.axis || !sheet.is_slot(s.rows[i].slot, own.key) { return false }
+        if (own.glide || s.rows[i].is_ranked) && own.y != was.y { return false }
+    }
+    for i in 0..s.slides.len() {
+        let (was, own) = (s.slides[i], moves.slides[i])
+        if own.key != was.key || own.listed != was.listed || own.listed && own.at.y != was.at.y || !sheet.is_slot(s.slid[i].slot, own.key) { return false }
+    }
+    for i in 0..s.lengths.len() { if s.lengths[i].key != moves.lengths[i].key { return false } }
+    for i in 0..s.axes.len() { if s.axes[i].key != moves.axes[i].key { return false } }
+    for i in 0..s.domains.len() { if s.domains[i].key != moves.domains[i].key { return false } }
+    for i in 0..s.eased.len() { let own = moves.eased[i]; if s.eased[i].key != own.key || s.eased[i].within != own.within || !sheet.is_slot(s.eased[i].slot, own.key) || !sheet.is_slot(s.eased[i].on, own.within) { return false } }
+    for i in 0..s.ranked.len() {
+        let (was, own) = (s.ranked[i], moves.ranked[i])
+        if own.row != was.row || own.with != was.with || own.up != was.up || own.down != was.down || !sheet.is_slot(s.ranks[i].up, own.up) || !sheet.is_slot(s.ranks[i].down, own.down) { return false }
+    }
+    for i in 0..s.clipped.len() { if s.clipped[i].key != moves.row_clips[i].row { return false } }
+    for i in 0..s.projected.len() {
+        let (was, own) = (s.projected[i], moves.projections[i])
+        if own.key != was.key || !sheet.is_slot(was.slot, own.key) { return false }
+        if own.y is .Some(axis) { if was.domain == NO_ENTRY || s.domains[was.domain.to_u64()].key != axis.0 { return false } } else if was.domain != NO_ENTRY { return false }
+    }
+    for i in 0..s.stacks.len() {
+        let was = s.stacks[i]
+        if moves.stacks[i].axis != was.axis || moves.stacks[i].items.len() != was.count || moves.stacks[i].glide != was.glide { return false }
+        for j in 0..was.count {
+            let (item, held) = (moves.stacks[i].items[j], s.stacked[was.first + j])
+            let leader: Option<draw.marks.Key> = if item.leader is .Some(line) { .Some(line.key) } else { .None }
+            if item.key != held.key || leader != held.leader || !sheet.is_slot(held.slot, item.key) { return false }
+            if leader is .Some(key) { if !sheet.is_slot(held.leader_slot, key) { return false } }
+        }
+    }
+    for i in 0..s.words.len() {
+        let was = s.words[i]
+        if moves.labels[i].axis != was.axis || moves.labels[i].labels.len() != was.count { return false }
+        for j in 0..was.count { let key = moves.labels[i].labels[j].key; if s.word[was.first + j].key != key || !sheet.is_slot(s.word[was.first + j].slot, key) { return false } }
+    }
+    for i in 0..s.pulses.len() { if s.pulses[i].key != moves.pulses[i].key || !sheet.is_slot(s.pulses[i].slot, s.pulses[i].key) { return false } }
+    true
+}
+
+/// Gives everything back to the maps, as `Pose.step` would have left it.
+priv fn thaw(mut pose: Pose) {
+    let s = std.mem.replace(mut pose.steady, Steady {})
+    pose.axes.clear()
+    for own in s.axes { let _ = pose.axes.insert(own.key, own.now) }
+    pose.domains.clear()
+    for own in s.domains { let _ = pose.domains.insert(own.key, own.now) }
+    pose.lengths.clear()
+    for own in s.lengths { let _ = pose.lengths.insert(own.key, own.now) }
+    pose.eases.clear()
+    for own in s.eased { let _ = pose.eases.insert(own.key, own.now) }
+    pose.labels.clear()
+    for own in s.stacks { if own.glide { for j in 0..own.count { let _ = pose.labels.insert(s.stacked[own.first + j].key, s.stacked[own.first + j].now) } } }
+    pose.glides.clear()
+    pose.listed.clear()
+    pose.offsets.clear()
+    for i in 0..s.moving.len() {
+        let own = s.moving[i]
+        if !own.glide { continue }
+        let _ = pose.glides.insert(own.key, s.rows[i].now)
+        list_row(mut pose, own.key, ListPlace { target: own.y, offset: own.offset })
+    }
+    pose.slides.clear()
+    pose.slid.clear()
+    for i in 0..s.slides.len() {
+        let own = s.slides[i]
+        let _ = pose.slides.insert(own.key, i)
+        pose.slid.push((s.slid[i].now, own))
+        if own.listed { list_row(mut pose, own.key, ListPlace { target: own.at.y, offset: own.offset.y }) }
+    }
+    pose.ranks.clear()
+    if !s.ranked.is_empty() {
+        s.places.clear()
+        for i in 0..s.moving.len() { s.places.insert(s.moving[i].key, i.to_u32()) }
+    }
+    for i in 0..s.ranked.len() {
+        let (own, was) = (s.ranked[i], s.ranks[i])
+        let (row, now) = (s.moving[was.row.to_u64()], s.rows[was.row.to_u64()])
+        let slots: Vec<(draw.marks.Key, draw.marks.Transform)> = []
+        for key in own.keys() {
+            let at = place_in(s.places, key)
+            if at == NO_ENTRY { continue }
+            let posed = s.rows[at.to_u64()].at
+            slots.push((key, posed))
+            for rider in s.eased { if rider.within == key { slots.push((rider.key, posed)) } }
+        }
+        slots.push((own.up, was.up_at))
+        slots.push((own.down, was.down_at))
+        let _ = pose.ranks.insert(own.row, Placing { place: was.place, target: row.y, cue: was.cue, leave: own.leave, offset: row.offset, follower: if row.glide { now.now } else { at_rest(row.y) }, slots })
+    }
+    s.is_on = false
+    pose.steady = move s
+}
+
+/// One frame. Answers whether anything moved but the ranks, and whether anything moved.
+priv fn step_steady(mut s: Steady, moves: Moves, step: Pace, rules: draw.marks.AxisRules, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> (bool, bool) needs { sys.maths.C64 } {
+    let (fraction, dt) = (step.time.fraction, step.time.dt)
+    let is_fresh = s.is_fresh
+    let is_other_moment = is_fresh || fraction != s.fraction
+    s.is_fresh = false
+    s.fraction = fraction
+    let bars = draw.style.Spring.settling_in(seconds(tokens.followers.bar_follower.settle_ms), tokens.spring)
+    let moved = false
+    // Bars on their way to their lengths.
+    for a in mut s.axes { a.has_bars = false; a.reached = 0.0; a.aimed = 0.0 }
+    for i in 0..s.lengths.len() {
+        let own = moves.lengths[i].length
+        let target = draw.marks.between(own.from, own.to, fraction).max(0.0)
+        let was = s.lengths[i].now
+        let now = at_rest(target)
+        if !step.quick && target > std.f32.EPSILON && was != now {
+            now = bars.step(was, target, dt)
+            now.position = now.position.max(0.0)
+        }
+        if was != now { moved = true }
+        s.lengths[i].now = now
+        s.lengths[i].ratio = if target > std.f32.EPSILON { now.position / target } else { 1.0 }
+        let axis = s.lengths[i].axis
+        if axis != NO_ENTRY {
+            let a = axis.to_u64()
+            s.axes[a].has_bars = true
+            s.axes[a].reached = s.axes[a].reached.max(now.position)
+            s.axes[a].aimed = s.axes[a].aimed.max(target)
+        }
+    }
+    for i in 0..s.axes.len() {
+        let (own, held) = (moves.axes[i], s.axes[i])
+        let data = draw.marks.between(own.data.from, own.data.to, fraction)
+        let floor = if held.has_bars { held.reached } else { data }
+        let target = own.target.max(data)
+        let is_fitted = own.target <= data && held.has_bars && held.aimed > 0.0 && (held.aimed - data).abs() <= data * draw.marks.AXIS_FIT_TOLERANCE
+        let now = held.now
+        if is_fitted { now = draw.marks.AxisFollower.standing(floor) } else { let _ = now.step(target, floor, rules, dt) }
+        if held.now != now { moved = true }
+        s.axes[i].now = now
+    }
+    for i in 0..s.domains.len() {
+        let own = moves.domains[i]
+        let data = own.data_at(fraction)
+        let target = (own.target.0.min(data.0), own.target.1.max(data.1))
+        let was = s.domains[i].now
+        let now = was
+        let _ = now.step(target, data, rules, dt)
+        let is_moving = was != now
+        if is_moving { moved = true }
+        s.domains[i].is_moving = is_moving
+        s.domains[i].now = now
+    }
+    for i in 0..s.projected.len() {
+        let own = s.projected[i]
+        let domain: Option<(f32, f32)> = .None
+        let is_other = is_other_moment
+        if own.domain != NO_ENTRY {
+            domain = .Some(s.domains[own.domain.to_u64()].now.value())
+            is_other = is_other || s.domains[own.domain.to_u64()].is_moving
+        }
+        if is_other { sheet.put_transform(own.slot, moves.projections[i].transform(fraction, domain)) }
+    }
+    for i in 0..s.stacks.len() { if s.follow_stack(i, moves.stacks[i], step, is_other_moment, mut sheet) { moved = true } }
+    // Rows and their bars.
+    let has_moved_rows = is_fresh
+    for i in 0..s.rows.len() {
+        let (own, held) = (moves.moving[i], s.rows[i])
+        let y = own.y
+        if own.glide {
+            let now = if held.now == at_rest(own.y) { held.now } else { pixel_step(step.glide, held.now, own.y, dt) }
+            if held.now != now { moved = true }
+            s.rows[i].now = now
+            y = now.position
+        }
+        let scale: f32 = 1.0
+        if own.axis is .Some(on) {
+            scale = 0.0
+            if held.axis != NO_ENTRY {
+                let a = held.axis.to_u64()
+                scale = on.1 * moves.axes[a].scale_at(s.axes[a].now.value()) * (if held.length != NO_ENTRY { s.lengths[held.length.to_u64()].ratio } else { 1.0 })
+            }
+        }
+        let at = draw.marks.Transform { translate: draw.marks.Point { x: own.x, y: (own.offset + y).round() }, scale: draw.marks.Point { x: scale, y: 1.0 }, opacity: own.opacity }
+        if at.translate.y != held.at.translate.y { has_moved_rows = true }
+        s.rows[i].at = at
+        sheet.put_transform(held.slot, at)
+    }
+    for i in 0..s.slid.len() {
+        let (own, held) = (moves.slides[i], s.slid[i])
+        let target = slid_at(own.at, UNSCALED)
+        let now = if held.now == target { held.now } else { slid_step(held.now, target, step.glide, dt) }
+        if held.now != now { moved = true }
+        s.slid[i].now = now
+        sheet.put_transform(held.slot, slid_transform(own, now))
+    }
+    if !s.clipped.is_empty() && has_moved_rows { s.clip_rows_now(moves, mut sheet) }
+    for i in 0..s.words.len() {
+        let own = s.words[i]
+        if own.at == NO_ENTRY { continue }
+        let shown = s.axes[own.at.to_u64()].now.value()
+        if !is_fresh && shown == own.shown { continue }
+        s.words[i].shown = shown
+        let labels = moves.labels[i]
+        place_words(labels, moves.axes[own.at.to_u64()].scale_at(shown), shown, mut s.desk)
+        for j in 0..own.count { sheet.put_transform(s.word[own.first + j].slot, label_transform(s.desk.lefts[j], labels.opacity)) }
+    }
+    if s.ease(moves, step, bars, mut sheet) { moved = true }
+    let has_moved = moved
+    if s.rank(moves, step, tokens, mut sheet) { moved = true }
+    for i in 0..s.pulses.len() {
+        let own = moves.pulses[i]
+        sheet.put_transform(s.pulses[i].slot, draw.marks.Transform.IDENTITY.with_opacity(own.high))
+        let lives = !step.time.reduced && (step.time.playing || !own.only_playing) && own.period > 0.0
+        sheet.put_wave(s.pulses[i].slot, if lives { .Some(own.wave()) } else { .None })
+    }
+    (has_moved, moved)
+}
+priv fn Steady.follow_stack(mut s: Steady, i: u64, stack: LabelStack, step: Pace, is_other_moment: bool, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let own = s.stacks[i]
+    if own.is_resting && !is_other_moment && !s.domains[own.domain.to_u64()].is_moving { return false }
+    let domain = s.domains[own.domain.to_u64()].now.value()
+    let desk = std.mem.replace(mut s.desk, LabelDesk {})
+    want_labels(stack, step.time.fraction, domain, mut desk.wanted)
+    desk.stood.clear()
+    if own.glide { for j in 0..own.count { desk.stood.push(.Some(s.stacked[own.first + j].now.position)) } }
+    place_labels(stack, mut desk)
+    let (moved, is_rested) = (false, true)
+    desk.at.clear()
+    for y in desk.placed { desk.at.push(y) }
+    if own.glide {
+        for j in 0..own.count {
+            let now = if step.quick { at_rest(desk.placed[j]) } else { step.spring.step(s.stacked[own.first + j].now, desk.placed[j], step.time.dt) }
+            desk.at[j] = now.position
+            desk.velocities[j] = now.velocity
+        }
+        keep_labels_apart(stack, mut desk)
+        for j in 0..own.count { if (desk.at[j] - desk.placed[j]).abs().round() != 0.0 { is_rested = false } }
+        for j in 0..own.count {
+            if is_rested { desk.at[j] = desk.placed[j] }
+            let now = draw.style.Follower { position: desk.at[j], velocity: if is_rested { 0.0 } else { desk.velocities[j] } }
+            if s.stacked[own.first + j].now != now { moved = true }
+            s.stacked[own.first + j].now = now
+        }
+    }
+    for j in 0..own.count {
+        let (item, held) = (stack.items[j], s.stacked[own.first + j])
+        sheet.put_transform(held.slot, draw.marks.Transform.moving(item.x, desk.at[j]).with_opacity(stack.opacity))
+        if item.leader is .Some(leader) { sheet.put_transform(held.leader_slot, leader.transform(desk.wanted[j], desk.at[j], stack.opacity)) }
+    }
+    // Standing still for a frame is not enough: no time may have passed in it.
+    s.stacks[i].is_resting = is_rested
+    s.desk = move desk
+    moved
+}
+priv fn Steady.clip_rows_now(mut s: Steady, moves: Moves, mut sheet: draw.marks.Sheet) {
+    s.clip_rows.clear()
+    for i in 0..s.clipped.len() {
+        if s.clipped[i].row == NO_ENTRY { continue }
+        let row = s.clipped[i].row.to_u64()
+        let (own, at, clip) = (moves.moving[row], s.rows[row].at, moves.row_clips[i])
+        s.clip_rows.push(ClippedRow { clip, belongs: own.y + own.offset, top: at.translate.y, bottom: at.translate.y + clip.height })
+    }
+    cut_overtaken(mut s.clip_rows, mut sheet)
+}
+priv fn Steady.ease(mut s: Steady, moves: Moves, step: Pace, spring: draw.style.Spring, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let moved = false
+    for i in 0..s.eased.len() {
+        let own = moves.eased[i]
+        let (to, shade) = own.at(step.time.fraction)
+        let held = s.eased[i].now
+        let now = ease_at(to, shade)
+        if !step.quick && held != now { now = ease_towards(held, to, shade, spring, step.time.dt) }
+        if held != now { moved = true }
+        s.eased[i].now = now
+        put_eased(own, now, to, shade, s.eased[i].slot, s.eased[i].on, mut sheet)
+    }
+    moved
+}
+priv fn Steady.rank(mut s: Steady, moves: Moves, step: Pace, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> bool {
+    let cue = tokens.followers.rank_cue
+    let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms))
+    let moved = false
+    for i in 0..s.ranks.len() {
+        let held = s.ranks[i]
+        let (own, shown) = (moves.moving[held.row.to_u64()], s.rows[held.row.to_u64()].at)
+        // The row belongs where it did, so it keeps its place, whatever the ranking calls it.
+        let cued: Option<Cue> = .None
+        if !step.quick && held.cue is .Some(c) { if c.age + step.time.dt < show + fade { cued = .Some(Cue { up: c.up, age: c.age + step.time.dt }) } }
+        if cued is .Some(_) || (shown.translate.y - (own.offset + own.y).round()).abs() >= 1.0 { moved = true }
+        let (up_at, down_at) = cue_places(cued, shown, show, fade)
+        s.ranks[i].cue = cued
+        s.ranks[i].up_at = up_at
+        s.ranks[i].down_at = down_at
+        sheet.put_transform(held.up, up_at)
+        sheet.put_transform(held.down, down_at)
+    }
+    moved
+}

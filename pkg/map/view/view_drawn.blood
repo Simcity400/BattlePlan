@@ -1,0 +1,789 @@
+/// How a view draws: the numbers of a picture, what is tied to them, the commands, and when the next picture is due (Rust: `render_frame`, scene.rs).
+///
+/// `go` has found out who stands where. `prepare` lays that out for the card, `write_head` sends it over in front of everything else, and the commands themselves
+/// come from `Drawing.record`. A far picture does this twice, for the ground and for the rest.
+namespace map.view
+
+/// The hour and what the camera sees of it. More may come to it: ask it.
+pub struct SeenHour {
+    slot: HourSlot
+    sight: Vec<Sight>
+    terrain: Vec<map.gui.sprites.TerrainSight>
+    camera: map.base.Camera
+    size: [u32; 2]
+    went: Went
+}
+/// What two threads make a picture of, out of the view's hands meanwhile: one of them prepares and writes the ground down (`View.write`), the other moves the figures and lays the interface over them. The view has nothing in
+/// their place until `give_back`.
+///
+/// ```blood
+/// let lent = view_.lend(given)
+/// let done = try view_.write(lent, given, source, card, mut ring)     // and beside it on another thread:
+///                                                                     // let glides = lent.glides(given, source); lay(lent.seen.shown(given, source), mut glides); lent.lay_back(move glides)
+/// view_.give_back(move lent)
+/// ```
+///
+/// Whoever comes first moves the figures: the other thread at once, or this one where none was free. So nobody waits for somebody who has not begun.
+pub linear struct LentPicture {
+    pub seen: SeenHour
+    /// Whether figures are lent with it: not those of a far picture, which have moved before.
+    has_figures: bool
+    todo: std.sync.Channel<FiguresToMove>
+    moved: std.sync.Channel<FiguresMoved>
+    gliding: std.sync.Channel<map.reads.routes.Glides>
+}
+struct FiguresToMove { figures: FiguresShown, glides: map.reads.routes.Glides, left: FiguresLeft }
+struct FiguresMoved { figures: FiguresShown, glides_run: bool }
+
+pub fn View.lend(mut view_: View, given: MapGiven) -> LentPicture {
+    // It takes a look at every height of the map: a camera that moves goes without it until somebody has read it (`View.asks`), and hills hide nothing until then.
+    if view_.camera.is_free() && view_.terrain.is_empty() && !(view_.now is .Some(now) && now.later) { view_.terrain = [map.gui.sprites.TerrainSight.new(given.world.basis().heights())] }
+    let glides = std.mem.replace(mut view_.glides, map.reads.routes.Glides.new())
+    let lent = LentPicture { seen: view_.take_seen(), has_figures: !view_.left.is_empty(), todo: std.sync.Channel.unbounded<FiguresToMove>(), moved: std.sync.Channel.unbounded<FiguresMoved>(), gliding: std.sync.Channel.unbounded<map.reads.routes.Glides>() }
+    let left = view_.left.swap_remove(0) catch {
+        std.NotFound {} => {
+            view_.glides_run = glides.are_running()
+            let _ = lent.gliding.send(glides)
+            return lent
+        }
+    }
+    let empty = view_.figures_room.swap_remove(0) catch { std.NotFound {} => FiguresShown.new() }
+    let _ = lent.todo.send(FiguresToMove { figures: std.mem.replace(mut view_.figures, empty), glides, left })
+    lent
+}
+priv fn LentPicture.move_figures(lent: LentPicture, given: MapGiven, source: Source) needs { sys.maths.C } {
+    let .Ok(work) = lent.todo.try_recv() else { return }
+    let FiguresToMove { figures, glides, left } = move work
+    figures.go_on(left, lent.seen, given, source, mut glides)
+    let glides_run = glides.are_running()
+    let _ = lent.gliding.send(glides)
+    let _ = lent.moved.send(FiguresMoved { figures, glides_run })
+}
+/// What glides, once the figures have moved.
+pub fn LentPicture.glides(lent: LentPicture, given: MapGiven, source: Source) -> map.reads.routes.Glides needs { sys.maths.C } {
+    lent.move_figures(given, source)
+    lent.gliding.recv() catch { std.sync.ChannelClosed {} => map.reads.routes.Glides.new() }
+}
+pub fn LentPicture.lay_back(lent: LentPicture, move glides: map.reads.routes.Glides) { let _ = lent.gliding.send(glides) }
+/// Takes the figures back, once they have moved.
+priv fn View.take_figures(mut view_: View, lent: LentPicture, given: MapGiven, source: Source) needs { sys.maths.C } {
+    if !lent.has_figures { return }
+    lent.move_figures(given, source)
+    view_.put_figures(lent.moved.recv() catch { std.sync.ChannelClosed {} => return })
+}
+priv fn View.put_figures(mut view_: View, move moved: FiguresMoved) {
+    let FiguresMoved { figures, glides_run } = move moved
+    view_.figures_room = [std.mem.replace(mut view_.figures, figures)]
+    view_.glides_run = glides_run
+}
+priv fn View.take_seen(mut view_: View) -> SeenHour {
+    let empty = view_.slot_room.swap_remove(0) catch { std.NotFound {} => HourSlot.new(map.hour.History.nothing()) }
+    SeenHour { slot: std.mem.replace(mut view_.slot, empty), sight: std.mem.replace(mut view_.sight, []), terrain: std.mem.replace(mut view_.terrain, []), camera: view_.camera, size: view_.shape.size, went: view_.went }
+}
+pub fn View.give_back(mut view_: View, move lent: LentPicture) {
+    let LentPicture { seen, todo, moved, gliding, .. } = move lent
+    // Nobody has taken them where the picture has failed before.
+    if todo.try_recv() is .Ok(work) {
+        let FiguresToMove { figures, glides, left } = move work
+        view_.figures_room = [std.mem.replace(mut view_.figures, figures)]
+        view_.glides = glides
+        view_.left = [left]
+    }
+    if moved.try_recv() is .Ok(own) { view_.put_figures(own) }
+    if gliding.try_recv() is .Ok(own) { view_.glides = own }
+    todo.release()
+    moved.release()
+    gliding.release()
+    view_.put_seen(move seen)
+}
+priv fn View.put_seen(mut view_: View, move seen: SeenHour) {
+    let SeenHour { slot, sight, terrain, .. } = move seen
+    view_.slot_room = [std.mem.replace(mut view_.slot, slot)]
+    view_.sight = sight
+    view_.terrain = terrain
+}
+/// Moves what `go` has left of the figures, for a picture that nobody has drawn.
+fn View.catch_up(mut view_: View, given: MapGiven, source: Source) needs { sys.maths.C } {
+    if view_.left.is_empty() { return }
+    let lent = view_.lend(given)
+    view_.take_figures(lent, given, source)
+    view_.give_back(move lent)
+}
+/// What the picture shows, for whoever lays something over it.
+pub fn SeenHour.shown(seen: SeenHour, given: MapGiven, source: Source) -> Shown from { seen, given, source } {
+    let sight: view Sight = seen.sight[0]
+    Shown {
+        hour: seen.slot.hour(source.held.history), layers: seen.slot.layers, camera: seen.camera, size: seen.size, matrix: sight.matrix, admission: sight.admission, went: seen.went
+        ground: if seen.camera.is_free() && !seen.terrain.is_empty() { .Some(map.gui.sprites.Ground { field: given.world.basis().heights(), sight: seen.terrain[0] }) } else { .None }
+    }
+}
+
+/// Begins the constants: the frame of each copy of the ground, that of each camera for what stands on it, and that of the light.
+priv fn View.begin(mut view_: View, seen: SeenHour, given: MapGiven, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
+    let .Some(now) = view_.now else { return }
+    let sight: view Sight = seen.sight[0]
+    let snow_fade = if view_.passes.snow.is_empty() { 1.0f32 } else { view_.passes.snow[0].faded() }
+    let painting = painting_of(seen.slot, view_.hour, view_.asked_mode(), now.shows.has_gradient)
+    let frame = FrameGiven { camera: sight.camera, size: sight.size, light: now.light, time: now.times.ambient, fog: now.shows.fog, snow_fade, channels: painting.constants }
+    let .Some(first) = frame_constants(frame) else { fail wgpu.CardFault { why: "Map shader inputs: 1 refused frame: camera projection has no finite inverse", lost: false } }
+    let stages = ShadowStages.of(sight.camera, now.shows.graphics.shadows)
+    now.shadows = if stages.receives && sight.seen is .Some(_) { light_of(sight.camera, sight.size, [first[36], first[37], first[38]], [first[40], first[41], first[42]]) } else { .None }
+    now.receives = now.shadows is .Some(_)
+    now.casts = now.receives && stages.casts
+    view_.constants.begin()
+    view_.frames.casting.clear()
+    view_.frames.actors.clear()
+    for at in 0..sight.copies.len() {
+        let block: Option<[f32; 104]> = if sight.copies[at] == 0.0f32 { .Some(first) } else { frame_constants(FrameGiven { camera: sight.camera.moved(-sight.copies[at]), ..frame }) }
+        let .Some(own) = block else { fail wgpu.CardFault { why: "Map shader scene: 1 refused frame: wrapped camera has no finite inverse", lost: false } }
+        let place = view_.constants.add_floats(own)
+        if at == 0 { view_.constants.frames = place }
+    }
+    for at in 0..sight.views.len() {
+        let .Some(own) = frame_constants(FrameGiven { camera: sight.views[at], ..frame }) else { fail wgpu.CardFault { why: "Map shader scene: 1 refused actor frame: camera has no finite inverse", lost: false } }
+        let place = view_.constants.add_floats(own)
+        if at == 0 { view_.constants.actors = place }
+        view_.frames.actors.push(place)
+    }
+    if now.casts && now.shadows is .Some(shadows) {
+        for offset in sight.copies {
+            let .Some(own) = frame_constants(FrameGiven { camera: sight.camera.moved(-offset), ..frame }) else { continue }
+            let matrix = beside_copy(shadows.cast, offset)
+            for at in 0..16 { own[at] = matrix[at / 4][at % 4] }
+            view_.frames.casting.push(view_.constants.add_floats(own))
+        }
+    }
+    // Their place, for what stands behind it is never to move with them: the lamps themselves come later.
+    view_.constants.light_grid = view_.constants.add_floats(view_.lamps[0].cells.grid)
+    view_.now = .Some(now)
+    if now.receives && view_.targets[0].light_up(card, now.casts)? { view_.cast_held.lost() }
+}
+/// The lamps, once everything has moved that has some.
+priv fn View.lay_lamps(mut view_: View, camera: map.base.Camera) needs { sys.maths.C } {
+    view_.lamps[0].lay(camera, view_.figures.lights, mut view_.writes)
+    view_.constants.put_floats(view_.constants.light_grid, view_.lamps[0].cells.grid)
+}
+
+/// The mode of the picture before the options are noted.
+priv fn View.asked_mode(view_: View) -> view map.modes.MapMode from { view_ } { view_.own.asked[0].mode }
+
+/// Works out and writes what the ground is drawn with. Whether commands that were finished ahead no longer fit.
+priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, shape: ViewShape, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card, mut laps: sys.marks.Laps) -> bool needs { ViewWork } fails { wgpu.CardFault } {
+    let graphics = now.shows.graphics
+    let changed = false
+    let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
+    if !given.world.parts.fills.is_empty() {
+        // What it answers is about its own commands, which stand in the head of the picture and are never kept.
+        for own in mut passes.fills { let _ = own.prepare(given.world.parts.fills[0], painting, hour.fleets.seas, card, mut writes)? }
+        if stripes.any { for own in mut passes.stripes { own.prepare(given.world.parts.fills[0], stripes, mut writes) } }
+    }
+    if !given.world.parts.snow.is_empty() { for own in mut passes.snow { own.prepare(given.world.parts.snow[0], mut writes) } }
+    if !given.world.parts.intel.is_empty() { for own in mut passes.fog { own.prepare(given.world.parts.intel[0], mut writes) } }
+    laps.lap(.Colours)
+    if !given.world.parts.ground.is_empty() {
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
+        for own in mut passes.ground {
+            if own.prepare(ground, card, mut constants, mut writes)? { changed = true }
+            if passes.snow.is_empty() || given.world.parts.snow.is_empty() { continue }
+            if own.prepare_hatch(passes.snow[0].coverage, given.world.parts.snow[0].grid, ground, card, mut constants, mut writes)? { changed = true }
+        }
+    }
+    laps.lap(.Ground)
+    let lines = map.lines.LinesGiven { seen, world_size: shape.world_size(), graphics, interface: now.interface, province_borders: now.shows.mode.province_borders, time: now.times.ambient, rail_alpha, later: now.later }
+    if passes.lines.prepare(map.lines.LinesOf.of(given.world), lines, card, mut constants, mut writes)? { changed = true }
+    if graphics.trees && !given.world.parts.trees.is_empty() { for own in mut passes.trees { if own.prepare(given.world.parts.trees[0], seen, mut constants) { changed = true } } }
+    laps.lap(.Lines)
+    changed
+}
+
+/// The pictures that shaders of the map read. An empty one stands in for each that is not there.
+priv fn pictures_of(world: map.world.World, passes: PassSet, targets: Targets, lamps: map.ground.LightTiles, has_stripes: bool, receives: bool) -> map.ground.ViewPictures {
+    let nothing = world.parts.relief[0].picture(.Nothing).view_
+    let shadow = targets.picture(if receives { .Shadow } else { .Unshadowed }).view_
+    map.ground.ViewPictures {
+        snow_mud: if passes.snow.is_empty() { nothing } else { passes.snow[0].picture.view_ }, unknown: if passes.snow.is_empty() { nothing } else { passes.snow[0].unknown.view_ }
+        fog: if passes.fog.is_empty() { nothing } else { passes.fog[0].picture.view_ }
+        first: if passes.fills.is_empty() { nothing } else { passes.fills[0].colors.view_ }, second: if passes.fills.is_empty() { nothing } else { passes.fills[0].effects.view_ }
+        stripes: if has_stripes && !passes.stripes.is_empty() { passes.stripes[0].picture.view_ } else { nothing }
+        light_places: lamps.places.view_, light_data: lamps.data.view_, shadow, sea_bed_shadow: shadow, light_depth: if targets.has(.Light) { targets.picture(.Light).view_ } else { nothing }, sea_bed: targets.picture(.SeaBed).view_
+    }
+}
+
+/// Ties buffers and pictures to the passes of the ground. Whether anything was tied anew.
+priv fn bind_ground(given: MapGiven, now: PictureNow, sight: Sight, pictures: map.ground.ViewPictures, mut passes: PassSet, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    let relief: view map.world.Relief = given.world.parts.relief[0]
+    let changed = false
+    let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
+    if !given.world.parts.ground.is_empty() {
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief, heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
+        for own in mut passes.ground {
+            if own.bind(ground, given.passes, pictures, constants, card)? { changed = true }
+            if !passes.snow.is_empty() && own.bind_hatch(ground, pictures, constants, card)? { changed = true }
+        }
+    }
+    if passes.lines.bind(map.lines.LinesOf.of(given.world), relief, pictures, given.passes, constants, card)? { changed = true }
+    if now.shows.graphics.trees && !given.world.parts.trees.is_empty() { for own in mut passes.trees { if own.bind(given.world.parts.trees[0], relief, seen, given.passes, pictures, constants, card)? { changed = true } } }
+    changed
+}
+
+/// Makes the picture of the stripes with the first hour that has some, and gives it back when another mode is chosen. Everybody lets go of it before: a picture that
+/// is made later may get its number.
+priv fn View.fit_stripes(mut view_: View, world: map.world.World, mode: map.modes.MapMode, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.passes.stripes.is_empty() {
+        if view_.hour.laid(mode).any && !world.parts.fills.is_empty() { view_.passes.stripes.push(map.modes.StripesView.open(world.parts.fills[0], card)?) }
+        return
+    }
+    if lays_stripes(mode) { return }
+    view_.drop_ahead()
+    view_.passes.untie()
+    view_.figures.models.untie()
+    for own in view_.passes.stripes { own.release() }
+    view_.passes.stripes.clear()
+}
+
+priv fn View.prepare_ground(mut view_: View, seen: SeenHour, given: MapGiven, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
+    let .Some(now) = view_.now else { return }
+    let mode = view_.own.asked[0].mode.clone()
+    let painting = painting_of(seen.slot, view_.hour, mode, now.shows.has_gradient)
+    let changed = prepare_ground(given, now, seen.sight[0], view_.shape, painting, view_.hour, view_.hour.laid(mode), now.rail_alpha, mut view_.passes, mut view_.constants, mut view_.writes, card, mut view_.laps)?
+    if changed { view_.drop_ahead() }
+}
+
+priv fn View.bind_ground(mut view_: View, seen: SeenHour, given: MapGiven, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
+    let .Some(now) = view_.now else { return }
+    let pictures = pictures_of(given.world, view_.passes, view_.targets[0], view_.lamps[0], view_.hour.laid(view_.own.asked[0].mode).any, now.receives)
+    let changed = bind_ground(given, now, seen.sight[0], pictures, mut view_.passes, view_.constants, card) catch {
+        // A fault of ours or of a mod that no list caught before: the picture is not drawn, and the words say why.
+        shade.ShaderFault { why } => fail wgpu.CardFault { why, lost: false }
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    if changed { view_.drop_ahead() }
+}
+
+/// Which commands the ground needs. It asks whether the sea bed stands, so once a picture and behind everything that is tied.
+priv fn View.ground_key(mut view_: View, seen: SeenHour, world: map.world.World, cast: CastStep) -> GroundKey {
+    let .Some(now) = view_.now else { return GroundKey {} }
+    let (parts, graphics): (view map.world.Parts, content.settings.map_display.MapGraphics) = (world.parts, now.shows.graphics)
+    if now.receives || view_.was_shadowed { view_.shadows_drawn += 1 }
+    view_.was_shadowed = now.receives
+    let has_ground = !parts.ground.is_empty() && !view_.passes.ground.is_empty()
+    let water = has_ground && graphics.water
+    let key = GroundKey {
+        copies: seen.sight[0].copies.len().to_u32(), cast, receives: now.receives, blurs: now.casts, lights_up: !view_.is_lit, trees: graphics.trees && !parts.trees.is_empty() && !view_.passes.trees.is_empty(), water
+        hatch: has_ground && !parts.snow.is_empty() && !view_.passes.snow.is_empty() && !view_.passes.snow[0].coverage.is_empty()
+    }
+    if water { key.sea_bed = !view_.passes.ground[0].sea_bed_stands(view_.constants, view_.lamps[0].version, view_.shadows_drawn) }
+    view_.is_lit = true
+    key
+}
+
+/// Writes the first half of a far picture down and sends it.
+fn View.send_ground(mut view_: View, given: MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> wgpu.Sent needs { ViewWork } fails { wgpu.CardFault } {
+    view_.fit_stripes(given.world, view_.own.asked[0].mode.clone(), card)?
+    let seen = view_.take_seen()
+    let sent = try view_.write_ground(seen, given, mut card, mut ring)
+    view_.put_seen(move seen)
+    sent?
+}
+priv fn View.write_ground(mut view_: View, seen: SeenHour, given: MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> wgpu.Sent needs { ViewWork } fails { wgpu.CardFault } {
+    view_.begin(seen, given, card)?
+    view_.prepare_ground(seen, given, card)?
+    view_.lay_lamps(seen.camera)
+    view_.constants.settle(card, mut view_.writes)?
+    view_.bind_ground(seen, given, card)?
+    let ground = view_.ground_key(seen, given.world, .Nothing)
+    view_.key = ListKey { half: .First, ground }
+    view_.first_key = .Some(view_.key)
+    view_.write_head(given.world, card, mut ring, true)?
+    if !view_.take_ahead(view_.key) {
+        let commands = view_.drawing(given.world, view_.key).record(card, false)?
+        view_.work.push_linear(move commands)
+    }
+    if view_.now is .Some(now) { view_.now = .Some(PictureNow { is_halved: true, ..now }) }
+    let sent = try ring.send(mut card, mut view_.pieces, mut view_.work)
+    match sent {
+        .Ok(own) => own
+        .Err(fault) => {
+            view_.lost()
+            fail fault.clone()
+        }
+    }
+}
+
+/// The first commands of a send: what was written for the card goes over, and what it works out itself.
+priv fn View.write_head(mut view_: View, world: map.world.World, card: wgpu.Card, mut ring: wgpu.Ring, computes: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let piece = ring.take(card, view_.note_written(computes))?
+    let encoder = card.encoder()
+    view_.writes.record(mut piece, mut encoder)
+    if computes { compute(world, view_.passes, view_.has_stripes(), mut encoder) }
+    view_.pieces.push_linear(move piece)
+    view_.work.push_linear(encoder.finish()?)
+}
+
+/// How much is written for the card.
+priv fn View.note_written(mut view_: View, computes: bool) -> u64 {
+    let size = view_.writes.size()
+    view_.told_counts.bytes_written = if computes { size } else { view_.told_counts.bytes_written + size }
+    size
+}
+priv fn View.has_stripes(view_: View) -> bool { view_.hour.laid(view_.own.asked[0].mode).any }
+
+fn View.drawing(view_: View, world: map.world.World, key: ListKey) -> Drawing from { view_, world } { Drawing { world, passes: view_.passes, figures: view_.figures, targets: view_.targets[0], constants: view_.constants, key } }
+
+// ---- The rest of a picture.
+
+/// What a picture shows, for whoever lays the interface over it. More may come to it: take it apart by names only.
+@derive(Copy)
+pub struct Shown {
+    pub hour: map.hour.Hour
+    pub layers: view map.layers.run.Layers
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// From the world to the picture: `Camera.view_projection`, worked out once.
+    pub matrix: [[f32; 4]; 4]
+    /// Which boxes of the ground this picture shows.
+    pub admission: view map.base.Admission
+    pub went: Went
+    /// The ground that can hide something from a free camera. None for the map's own.
+    pub ground: Option<map.gui.sprites.Ground>
+}
+
+/// The rest of the picture, for whoever lays nothing over it.
+pub fn View.draw(mut view_: View, given: MapGiven, source: Source, card: wgpu.Card, mut ring: wgpu.Ring) needs { ViewWork } fails { wgpu.CardFault } {
+    view_.make_ready(given.world, card)?
+    let lent = view_.lend(given)
+    let done = try view_.write(lent, given, source, card, mut ring)
+    view_.give_back(move lent)
+    done?
+}
+/// What has to be there before anything is lent: the picture of the stripes, whose exchange lets go of everything that is tied, figures too.
+pub fn View.make_ready(mut view_: View, world: map.world.World, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } { if !(view_.now is .Some(now) && now.is_halved) { view_.fit_stripes(world, view_.own.asked[0].mode.clone(), card)? } }
+/// Prepares the rest of the picture here and writes it down on another thread. `lent`: what `lend` gave, behind `make_ready`. With commands that were finished ahead and still fit, the ground costs a copy of what is new.
+pub fn View.write(mut view_: View, lent: LentPicture, given: MapGiven, source: Source, card: wgpu.Card, mut ring: wgpu.Ring) needs { ViewWork } fails { wgpu.CardFault } {
+    view_.write_picture(lent, given, source, card, mut ring)?
+    view_.note_drawn()
+    view_.laps.lap(.Written)
+}
+priv fn View.write_picture(mut view_: View, lent: LentPicture, given: MapGiven, source: Source, card: wgpu.Card, mut ring: wgpu.Ring) needs { ViewWork } fails { wgpu.CardFault } {
+    view_.prepare(lent, given, source, card)?
+    view_.laps.lap(.Told)
+    let is_halved = if view_.now is .Some(now) { now.is_halved } else { false }
+    view_.told_counts.was_ahead = view_.has_ahead(view_.key)
+    if view_.told_counts.was_ahead {
+        view_.write_head(given.world, card, mut ring, !is_halved)?
+        let _ = view_.take_ahead(view_.key)
+        return view_.write_finish(given.world, card)?
+    }
+    // A `fork` can neither be lent a card nor be given a list of commands or give one back: hence the callback and the channels. One list holds all of the picture. The thread that writes it down works at the level of
+    // this one, and where none is free by then this one does it itself.
+    let piece = ring.take(card, view_.note_written(!is_halved))?
+    let (heads, pieces, lists) = (std.sync.Channel.unbounded<Head>(), std.sync.Channel.unbounded<wgpu.Piece>(), std.sync.Channel.unbounded<wgpu.CommandBuffer>())
+    hand_on(Head { encoder: card.encoder(), piece: move piece }, heads, mut ring)
+    view_.laps.lap(.Head)
+    let (drawing, heading) = (view_.drawing(given.world, view_.key), Heading { writes: view_.writes, computes: !is_halved, has_stripes: view_.has_stripes() })
+    let turns = std.sync.Channel.unbounded<bool>()
+    let (fault, _) = map.world.beside({ => drawing.go_on_in(heading, heads, pieces, lists, turns) }, { => sleep_beside(turns) })
+    turns.release()
+    view_.writes.forget()
+    heads.close_drain { move head => drop_head(move head, mut ring) }
+    pieces.close_drain { move piece => view_.pieces.push_linear(move piece) }
+    take_written(move lists, mut view_.work)
+    if fault is .Some(own) {
+        view_.lost()
+        fail own.clone()
+    }
+}
+/// Waits for whoever writes the commands down: a millisecond, in which this thread rests. Without it the thread that has just begun a task and joins it takes it back and does all of it itself.
+priv fn sleep_beside(turns: std.sync.Channel<bool>) { if turns.recv_timeout(BEGINS) is .Ok(_) { let _ = try turns.recv() } }
+/// So long, in nanoseconds, somebody may take to begin. Where no thread is free by then this one does the work.
+priv const BEGINS: u64 = 200_000
+priv fn hand_on(move head: Head, heads: std.sync.Channel<Head>, mut ring: wgpu.Ring) needs { wgpu.Gpu } { match move heads.send(move head) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => drop_head(move item, mut ring) } }
+priv fn drop_head(move head: Head, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let Head { encoder, piece } = move head
+    ring.give_back(move piece)
+    drop_open(move encoder)
+}
+
+/// The picture that is there once more, for whoever lays another interface over it or looks at it, here and with everything that glides. Only when there was one.
+pub fn View.look<T>(mut view_: View, given: MapGiven, source: Source, act: |Shown, mut map.reads.routes.Glides| -> T) -> T needs { sys.maths.C } {
+    view_.catch_up(given, source)
+    let glides = std.mem.replace(mut view_.glides, map.reads.routes.Glides.new())
+    let seen = view_.take_seen()
+    let answer = act(seen.shown(given, source), mut glides)
+    view_.glides = move glides
+    view_.put_seen(move seen)
+    answer
+}
+/// The figures of units, as they stand in the picture that is there.
+pub fn View.units(view_: View) -> view map.units.UnitsShown from { view_ } { view_.figures.units }
+
+/// Takes over the commands that the other thread wrote down.
+priv fn take_written(move lists: std.sync.Channel<wgpu.CommandBuffer>, mut work: Vec<wgpu.CommandBuffer>) { lists.close_drain { move commands => work.push_linear(move commands) } }
+
+/// All of a picture is written down.
+priv fn View.note_drawn(mut view_: View) {
+    view_.is_drawn = true
+    for own in mut view_.passes.finish { own.is_written() }
+}
+
+/// The passes of the finish behind commands that were finished ahead.
+priv fn View.write_finish(mut view_: View, world: map.world.World, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if world.parts.finish.is_empty() || view_.passes.finish.is_empty() { return }
+    let encoder = card.encoder()
+    view_.drawing(world, view_.key).finish(mut encoder)
+    view_.work.push_linear(encoder.finish()?)
+}
+
+/// Works out and writes everything that the rest of the picture is drawn with, ties it, and says which commands it needs.
+priv fn View.prepare(mut view_: View, lent: LentPicture, given: MapGiven, source: Source, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
+    let .Some(before) = view_.now else { return }
+    let seen: view SeenHour = lent.seen
+    if before.is_halved {
+        // The numbers of the first half are with the card already. Those of the rest go behind them.
+        view_.constants.go_on()
+    } else {
+        view_.begin(seen, given, card)?
+        view_.laps.lap(.Frame)
+        view_.prepare_ground(seen, given, card)?
+    }
+    let .Some(now) = view_.now else { return }
+    let (over, changed) = view_.prepare_flat_over(seen, given, now, card)?
+    view_.take_figures(lent, given, source)
+    if !now.is_halved { view_.lay_lamps(seen.camera) }
+    view_.laps.lap(.Table)
+    if view_.prepare_figures(seen, given, now, mut over, card)? { changed = true }
+    // Texts and smoke change from picture to picture, so commands with them are never kept.
+    if changed || over.texts || over.smoke { view_.drop_ahead() }
+    view_.laps.lap(.Names)
+    let cast = view_.cast_step(seen, given.world, now)
+    view_.constants.settle(card, mut view_.writes)?
+    if view_.figures.models.settle(card, mut view_.writes)? { view_.drop_ahead() }
+    view_.laps.lap(.Settle)
+    view_.bind_ground(seen, given, card)?
+    view_.bind_over(given, now, over, card)?
+    view_.laps.lap(.Tie)
+    // What was left out of this picture casts no shadow in it either, so the next one draws anew what the light sees.
+    if view_.figures.models.is_behind { view_.cast_held.lost() }
+    view_.key = if now.is_halved { ListKey { half: .Rest, over } } else { ListKey { half: .Whole, ground: view_.ground_key(seen, given.world, cast), over } }
+    view_.note_due(seen, given, now, over)
+}
+
+/// Whether what the light sees is drawn, cleared or kept.
+priv fn View.cast_step(mut view_: View, seen: SeenHour, world: map.world.World, now: PictureNow) -> CastStep {
+    if now.is_halved || !now.receives { return .Nothing }
+    let .Some(shadows) = now.shadows else { return .Nothing }
+    if !now.casts { return view_.cast_held.rest() }
+    let has_trees = now.shows.graphics.trees && !world.parts.trees.is_empty() && !view_.passes.trees.is_empty()
+    view_.figures.casting.push(if has_trees { 1 } else { 0 })
+    let arrows = !view_.passes.bands.is_empty() && now.shows.plans && view_.passes.bands[0].casts()
+    let sight: view Sight = seen.sight[0]
+    view_.cast_held.step(shadows.cast, sight.camera, sight.size, sight.copies, view_.figures.casting, arrows)
+}
+
+/// Works out ribbons, signs, arrows, texts and the finish: all that needs no figure. Answers whether something was laid out otherwise, too.
+priv fn View.prepare_flat_over(mut view_: View, hour: SeenHour, given: MapGiven, now: PictureNow, card: wgpu.Card) -> (OverKey, bool) needs { ViewWork } fails { wgpu.CardFault } {
+    let (parts, basis): (view map.world.Parts, view map.world.Basis) = (given.world.parts, given.world.basis())
+    let (shows, times, graphics) = (now.shows, now.times, now.shows.graphics)
+    let sight: view Sight = hour.sight[0]
+    let (camera, size) = (sight.camera, sight.size)
+    let seen = map.ground.Seen { camera, size, copies: sight.copies, shadows: now.shadows }
+    let key = OverKey { copies: sight.copies.len().to_u32(), cameras: sight.views.len().to_u32(), sky: graphics.sky }
+    let changed = false
+    // The finish comes first, for the blur of shadows belongs to the commands of the ground: its constants must not move with those of figures.
+    if !parts.finish.is_empty() && !view_.passes.finish.is_empty() {
+        let snow: [Option<f32>] = if hour.slot.out(.Snow) is .Some(out) { out.snow[0].factors.view_of() } else { [] }
+        let no_winter: Vec<Option<f32>> = if shows.has_winter { [] } else { [if own is .Some(_) { .Some(0.0f32) } else { .None } for own in snow] }
+        let since: Option<f32> = if times.jumps || times.film_starts || times.waited <= 0.0f32 { .None } else { .Some(times.waited) }
+        view_.passes.finish[0].prepare(parts.finish[0], FinishGiven { camera, light: now.light, snow: if shows.has_winter { snow } else { no_winter.view_of() }, since, shows: shows.has_finish, casts: now.casts, shape: view_.targets[0].shape }, mut view_.constants)
+    }
+    let has_arrows = !parts.arrows.is_empty()
+    if has_arrows && shows.plans && !view_.passes.bands.is_empty() {
+        key.ribbons = true
+        if view_.passes.bands[0].prepare(parts.arrows[0], basis.heights(), seen, times.ambient, { ribbon => shows.ribbon(ribbon.is_air, ribbon.kind) }, card, mut view_.constants, mut view_.writes)? { changed = true }
+        if graphics.plan_labels() && !parts.sprites.is_empty() && !view_.passes.labels.is_empty() {
+            key.labels = true
+            let labels: view map.names.GroundTexts = if hour.slot.out(.Orders) is .Some(out) { out.orders[0].plans.labels } else { view_.hour.no_labels }
+            if view_.passes.labels[0].prepare(labels, view_.passes.bands[0].labels(), parts.sprites[0], card, mut view_.constants, mut view_.writes)? { changed = true }
+        }
+    }
+    if has_arrows && now.interface {
+        let is_repeated = times.jumps || view_.before is .Some((_, .Film { .. }))
+        let radar: view map.aircraft.Symbols = if hour.slot.out(.Radar) is .Some(out) { out.radar[0].symbols } else { view_.hour.no_signs }
+        let fields = [radar, view_.hour.rings.signs, view_.hour.transfers.signs]
+        for kind in 0..3 {
+            if view_.passes.signs[kind].is_empty() || (kind > 0 && !shows.is_air) { continue }
+            key.signs[kind] = true
+            let ask = if kind == 0 { map.aircraft.SymbolsAsk { is_on: now.shows_radar, hovered: view_.hour.marked.pointed_radar } } else { map.aircraft.SymbolsAsk {} }
+            if view_.passes.signs[kind][0].prepare(fields[kind], ask, camera, size, times.waited, times.ambient, is_repeated, card, mut view_.constants, mut view_.writes)? { changed = true }
+        }
+    }
+    if has_arrows && now.interface && graphics.movement_arrows && !view_.passes.moving.is_empty() {
+        key.arrows = true
+        let moving = MovingGiven { camera, views: sight.moving, delta: times.glided, jumps: now.moved.jumps, backwards: times.went_back }
+        if view_.passes.moving[0].prepare(parts.arrows[0].moving, moving, { province => shows.mode.unit_arrows && sight.shows(basis, province) }, card, mut view_.constants, mut view_.writes)? { changed = true }
+    }
+    view_.laps.lap(.Ribbons)
+    if !parts.letters.is_empty() && !parts.sprites.is_empty() && !view_.passes.texts.is_empty() {
+        let ground: Option<map.gui.sprites.Ground> = if camera.is_free() && !hour.terrain.is_empty() { .Some(map.gui.sprites.Ground { field: basis.heights(), sight: hour.terrain[0] }) } else { .None }
+        let texts = map.names.TextsSeen { camera, size, copies: sight.offsets, graphics, interface: now.interface, ground }
+        key.texts = view_.passes.texts[0].prepare(view_.texts, parts.letters[0], parts.sprites[0], texts, card, mut view_.constants, mut view_.writes)?
+    }
+    view_.laps.lap(.Texts)
+    (key, changed)
+}
+
+/// Works out smoke, figures and names, behind everything that was moved. Whether something was laid out otherwise.
+priv fn View.prepare_figures(mut view_: View, hour: SeenHour, given: MapGiven, now: PictureNow, mut key: OverKey, card: wgpu.Card) -> bool needs { ViewWork } fails { wgpu.CardFault } {
+    let parts: view map.world.Parts = given.world.parts
+    let (shows, graphics) = (now.shows, now.shows.graphics)
+    let sight: view Sight = hour.sight[0]
+    let (camera, size) = (sight.camera, sight.size)
+    let changed = false
+    let has_weather = shows.has_particles && !parts.weather.is_empty() && !view_.passes.weather.is_empty() && !view_.figures.weather.is_empty()
+    if has_weather { key.smoke = view_.passes.weather[0].prepare(mut view_.figures.weather[0], card, camera, size, mut view_.constants, mut view_.writes)? }
+    key.person = view_.figures.person.is_there()
+    view_.frame_person(hour.sight[0], now)?
+    let moves = FiguresTurn { world: given.world, slot: hour.slot, now: hour.sight[0], times: now.moved, shows, selected: [] }
+    view_.figures.list(moves, view_.frames, now.casts, key.arrows, key.texts, has_weather, mut view_.passes.lines, mut view_.constants)
+    view_.laps.lap(.Lists)
+    if now.interface && graphics.country_names && !parts.sprites.is_empty() && !view_.passes.names.is_empty() {
+        key.names = true
+        let fade = view_.fade_names(is_away(hour.slot, .Names), given.world, now)
+        let names: view map.names.Names = if hour.slot.out(.Names) is .Some(out) { out.names[0] } else { view_.hour.no_names }
+        let asked = map.names.NamesGiven { camera, size, copies: sight.copies, fade, regions: now.names, sprites: parts.sprites[0] }
+        if view_.passes.names[0].prepare(names, asked, card, mut view_.constants, mut view_.writes)? { changed = true }
+    }
+    changed
+}
+
+/// How strongly the names of afar show. They go over into those near the ground within a second, but for the names of regions under the pointer.
+fn View.fade_names(mut view_: View, awaits_names: bool, world: map.world.World, now: PictureNow) -> map.names.NamesFade {
+    let camera = view_.camera
+    let seconds = if view_.before is .Some((_, pace)) { now.times.faded(pace) } else { 0.0f32 }
+    let fade = if now.times.jumps || now.times.film_starts || now.times.went_back { map.names.NamesFade.settled(camera) } else { (view_.names_fade ?? map.names.NamesFade.settled(camera)).step(camera, seconds) }
+    // Names that are still to come come up from nothing.
+    if now.later && awaits_names { fade = map.names.NamesFade { far: 0.0f32 } }
+    if now.names is .Around(province) {
+        let area: Option<u32> = if province is .Some(own) && !world.parts.counters.is_empty() { world.parts.counters[0].region(own) } else { .None }
+        fade = fade.pointed(false, area, view_.pointed_region)
+        view_.pointed_region = area
+    } else { view_.pointed_region = .None }
+    view_.names_fade = .Some(fade)
+    fade
+}
+
+priv fn View.bind_over(mut view_: View, given: MapGiven, now: PictureNow, key: OverKey, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
+    let changed = view_.tie_over(given, now, key, card) catch {
+        // A fault of ours or of a mod that no list caught before: the picture is not drawn, and the words say why.
+        shade.ShaderFault { why } => fail wgpu.CardFault { why, lost: false }
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    if changed { view_.drop_ahead() }
+}
+
+priv fn View.tie_over(mut view_: View, given: MapGiven, now: PictureNow, key: OverKey, card: wgpu.Card) -> bool needs { ViewWork } fails { shade.ShaderFault, wgpu.CardFault } {
+    let (relief, shaders): (view map.world.Relief, view shade.Passes) = (given.world.parts.relief[0], given.passes)
+    let pictures = pictures_of(given.world, view_.passes, view_.targets[0], view_.lamps[0], view_.hour.laid(view_.own.asked[0].mode).any, now.receives)
+    let changed = false
+    if key.ribbons && view_.passes.bands[0].bind(relief, shaders, pictures, view_.constants, card)? { changed = true }
+    if key.labels && view_.passes.labels[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? { changed = true }
+    for kind in 0..3 { if key.signs[kind] && view_.passes.signs[kind][0].bind(relief, shaders, pictures, view_.constants, card)? { changed = true } }
+    if key.arrows { view_.passes.moving[0].bind(given.world.parts.arrows[0].moving, relief.picture(.Nothing).view_, shaders, view_.constants, card)? }
+    if key.texts { view_.passes.texts[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? }
+    if key.smoke { view_.passes.weather[0].bind(given.world.parts.weather[0], relief, shaders, pictures, view_.constants, card)? }
+    if view_.figures.models.bind(relief, pictures, shaders, view_.constants, card, if now.later { .Some(OPENING_SHARE) } else { .None })? { changed = true }
+    if key.names && view_.passes.names[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? { changed = true }
+    if !given.world.parts.finish.is_empty() && !view_.passes.finish.is_empty() {
+        view_.passes.finish[0].see(card, view_.targets[0])?
+        view_.passes.finish[0].bind(given.world.parts.finish[0], view_.targets[0], shaders, view_.constants, card)?
+    }
+    changed
+}
+
+// ---- Sending, and lists that are finished ahead.
+
+/// Puts what has to be sent behind these lists, for `Ring.send` or for the frame of the window. They go before the commands that paint.
+pub fn View.hand_over(mut view_: View, mut pieces: Vec<wgpu.Piece>, mut work: Vec<wgpu.CommandBuffer>) {
+    // What was put in last comes out first, and the order counts: so they go through another list.
+    while true {
+        let commands = view_.work.pop_linear() catch { std.NotFound {} => break }
+        view_.work_room.push_linear(move commands)
+    }
+    while true {
+        let commands = view_.work_room.pop_linear() catch { std.NotFound {} => break }
+        work.push_linear(move commands)
+    }
+    while true {
+        let piece = view_.pieces.pop_linear() catch { std.NotFound {} => break }
+        pieces.push_linear(move piece)
+    }
+}
+
+/// Draws the ground into a picture that somebody has open, `whole` large: its top left corner at `at`, and only what lies within `cut` (left, top,
+/// right, bottom). The colours are finished right here, which saves the card a whole picture. One draw. It leaves the pass with a pipeline, groups
+/// and a cut of its own: set yours anew. The viewport is that of the whole picture again. While there is no picture, because the view is away or has new targets, it draws nothing.
+///
+/// `at` and the window's picture have no part in what the pixels are: the same view has the same ones everywhere.
+pub fn View.paint(view_: View, world: map.world.World, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4], whole: [u32; 2]) needs { wgpu.Gpu } {
+    if !view_.is_drawn || view_.targets.is_empty() || world.parts.finish.is_empty() || view_.passes.finish.is_empty() { return }
+    view_.passes.finish[0].paint(world.parts.finish[0], view_.targets[0], mut pass, at, cut, whole)
+}
+
+/// The picture was sent.
+pub fn View.sent(mut view_: View, sent: wgpu.Sent) {
+    view_.last_sent = .Some(sent)
+    view_.is_made_anew = false
+    view_.told_counts.pictures += 1
+}
+
+/// It never reached the card: the next one brings everything. What was handed over is not the view's any more.
+pub fn View.lost(mut view_: View) {
+    view_.writes.forget()
+    view_.constants.lost()
+    view_.lamps[0].lost()
+    view_.passes.lost()
+    view_.figures.models.lost()
+    view_.cast_held.lost()
+    view_.is_lit = false
+    view_.asked.clear()
+}
+
+/// What a picture wrote down that nobody sent. Its writes never reached the card.
+fn View.drop_unsent(mut view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    if view_.pieces.is_empty() && view_.work.is_empty() { return }
+    while true {
+        let piece = view_.pieces.pop_linear() catch { std.NotFound {} => break }
+        ring.give_back(move piece)
+    }
+    while true {
+        let commands = view_.work.pop_linear() catch { std.NotFound {} => break }
+        commands.discard()
+    }
+    view_.lost()
+}
+
+fn View.drop_ahead(mut view_: View) needs { wgpu.Gpu } {
+    while true {
+        let list = view_.ahead.pop_linear() catch { std.NotFound {} => break }
+        list.discard()
+    }
+}
+
+/// Uses commands that were finished ahead. Whether there were some that fit.
+priv fn View.take_ahead(mut view_: View, key: ListKey) -> bool {
+    let found = false
+    while true {
+        let list = view_.ahead.pop_linear() catch { std.NotFound {} => break }
+        if found || list.key != key {
+            view_.ahead_room.push_linear(move list)
+            continue
+        }
+        let AheadList { commands, .. } = move list
+        view_.work.push_linear(move commands)
+        found = true
+    }
+    while true {
+        let list = view_.ahead_room.pop_linear() catch { std.NotFound {} => break }
+        view_.ahead.push_linear(move list)
+    }
+    found
+}
+
+/// Finishes the commands of the next picture while nobody waits: for this camera with the hour standing still, and for a step of the hour. Whether there is
+/// more to do, so call it again. Each call at most 1 ms. They are thrown away when anything is laid out or tied otherwise.
+pub fn View.finish_ahead(mut view_: View, given: MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    // Away and back, or with other targets, nothing is tied to the passes until the next picture has been drawn.
+    if !view_.is_drawn || view_.targets.is_empty() || view_.shown is .None || !view_.work.is_empty() || given.world.parts.relief.is_empty() { return false }
+    let is_done = false
+    for key in keys_ahead(view_.key, view_.first_key) {
+        if view_.has_ahead(key) { continue }
+        if is_done { return true }
+        let commands = view_.drawing(given.world, key).record(card, false)?
+        view_.ahead.push_linear(AheadList { key, commands: move commands })
+        is_done = true
+    }
+    false
+}
+priv fn View.has_ahead(view_: View, key: ListKey) -> bool {
+    for at in 0..view_.ahead.len() { if view_.ahead[at].key == key { return true } }
+    false
+}
+
+/// What the next pictures will need behind this one: with the hour standing still, and with another one, whose light draws the sea bed again and lets
+/// figures cast anew. `first` is the first half that was sent last. Texts and smoke are others in each picture, so nothing is finished for them.
+fn keys_ahead(key: ListKey, first: Option<ListKey>) -> Vec<ListKey> {
+    let out: Vec<ListKey> = []
+    let has_rest = !key.over.texts && !key.over.smoke
+    if key.half == .Rest {
+        if first is .Some(own) { for ground in grounds_ahead(own.ground) { out.push(ListKey { half: .First, ground }) } }
+        if has_rest { out.push(key) }
+        return out
+    }
+    if key.half == .Whole && has_rest { for ground in grounds_ahead(key.ground) { out.push(ListKey { half: .Whole, ground, over: key.over }) } }
+    out
+}
+priv fn grounds_ahead(ground: GroundKey) -> Vec<GroundKey> {
+    let still = GroundKey { lights_up: false, sea_bed: ground.water && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, ..ground }
+    let stepped = GroundKey { sea_bed: ground.water, cast: if ground.blurs { .Draw } else { .Nothing }, ..still }
+    if stepped == still { [still] } else { [still, stepped] }
+}
+
+// ---- When the next picture is due.
+
+/// Notes in how many seconds the picture is another one. The cheap questions come first.
+priv fn View.note_due(mut view_: View, seen: SeenHour, given: MapGiven, now: PictureNow, key: OverKey) needs { ViewWork } {
+    view_.count(given.world)
+    let moves = FiguresTurn { world: given.world, slot: seen.slot, now: seen.sight[0], times: now.moved, shows: now.shows, selected: [] }
+    if view_.waits_with(seen.slot) || view_.glides_run || view_.glides_on(given.world, now, key) || view_.figures.are_changing(moves) {
+        // With the next picture this is asked again, so nobody has to know now when water and idle figures move.
+        view_.due = Due { glides: true, moves: .Some(0.0f32) }
+        return
+    }
+    let next: Option<f32> = if view_.moves_at_once(now, key) { .Some(0.0f32) } else { view_.figures.next_due(moves, mut view_.passes.lines) }
+    view_.due = Due { moves: next }
+}
+
+/// Whether light, texts, names, snow or arrows are still on their way, by the clock of what glides.
+priv fn View.glides_on(view_: View, world: map.world.World, now: PictureNow, key: OverKey) -> bool {
+    if now.light_moves || view_.texts.moves() || view_.glide_head.arrives { return true }
+    if view_.names_fade is .Some(fade) && key.names && fade != map.names.NamesFade.settled(view_.camera) { return true }
+    for own in view_.passes.snow { if own.is_changing() { return true } }
+    key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving)
+}
+
+/// Whether something of the ground or of what lies on it moves in every picture, by the clock that the game's shaders are given.
+priv fn View.moves_at_once(view_: View, now: PictureNow, key: OverKey) -> bool {
+    let (graphics, fog) = (now.shows.graphics, now.shows.fog)
+    let pulses = !view_.passes.fills.is_empty() && view_.passes.fills[0].pulses()
+    let motion = map.base.Motion.Still
+    if !view_.passes.ground.is_empty() {
+        let own = view_.passes.ground[0].motion(fog, pulses)
+        motion = own.land
+        if graphics.water { motion = motion.or(own.water).or(own.sea_bed) }
+        if graphics.sky { motion = motion.or(own.sky) }
+        if now.receives { motion = motion.or(own.shadowed) }
+    }
+    if graphics.trees { for own in view_.passes.trees { for one in own.motion(fog, pulses) { motion = motion.or(one) } } }
+    for one in view_.passes.lines.motion(fog) { motion = motion.or(one) }
+    if key.ribbons { motion = motion.or(view_.passes.bands[0].motion()) }
+    for kind in 0..3 { if key.signs[kind] { motion = motion.or(view_.passes.signs[kind][0].motion()) } }
+    motion.or(view_.figures.models.motion(fog)) != .Still
+}
+
+/// In how many seconds the picture is another one although the hour and the camera stand: 0 while something moves, none when nothing will. None also while
+/// `Clocks.ambient` stands and nothing glides. Ask behind every `go`, whatever it answered, for only `go` sees that a clock stands, and once more behind `draw`,
+/// for only `draw` knows what the picture still awaits.
+pub fn View.next_due(view_: View) -> Option<f32> { view_.due.seconds(view_.is_held) }
+
+/// Everything begins at its end value with the next picture: after a pause in which nobody looked.
+pub fn View.restart(mut view_: View) {
+    view_.shown = .None
+    view_.before = .None
+    view_.left = []
+    view_.light = LightGlide {}
+    view_.names_fade = .None
+    view_.glides.clear()
+    view_.glide_head.forget()
+    view_.figures.restart(mut view_.passes.lines)
+    view_.asked.clear()
+}

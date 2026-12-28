@@ -1,0 +1,9 @@
+unit = "A1"
+folders = ["pkg/app/bars", "pkg/draw/acts"]
+note = "Written ahead: there are no cases yet, and nothing was compared or timed. The places to look at first stand in the unit's notes."
+
+[[allowed]]
+where = "the controls over a full screen: the arrows while the line of time has the keyboard"
+why = "overlay.rs steps through the hours with Left and Right but never tells egui that it keeps these keys, as the top bar's timeline and its steps of speed do (frame/input.rs). The same press can so take the keyboard to a button beside the line. Ours stays on the line."
+approved = true
+agreed = "2026-12-25"

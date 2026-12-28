@@ -1,0 +1,96 @@
+/// The units that stand in view, and which of them share a counter (land.rs: `LandUnit.can_join`, `joins_disclosed`, `GunUnit.can_join`, `first_fit`).
+namespace map.counters.land
+
+/// A unit as columns ask of it. What only its counter shows stays where M15 and M17 have it.
+@derive(Copy)
+struct StackUnit {
+    unit: map.base.Unit
+    /// Its place in the list of its province's units.
+    ordinal: u32
+    /// For a division its stack among `Counters.stacks`, and its place there. For others `at` is the place among the guns or the forces at sea.
+    stack: u32
+    at: u32
+    /// The slot of the country that leads it, and whether that is the one that looks.
+    owner: u32
+    is_own: bool
+    is_selected: bool
+    /// Whether it has a counter of its own, unless whole countries are drawn.
+    is_alone: bool
+    /// Whether its country sees what we see, if anybody can tell.
+    shares: Option<bool>
+    alternate_template: u64
+    /// How its template and the one whose picture it shows are drawn. None for one that the recording does not have.
+    look: Option<TemplateLook>
+    alternate_look: Option<TemplateLook>
+    /// Whether it neither goes nor fights. None without a row of its movement.
+    is_idle: Option<bool>
+    orders_group: u64
+    /// The group above its own, and whether it follows that one's orders.
+    parent: Option<u64>
+    is_branch: bool
+}
+
+/// By which rules units share a counter.
+@derive(Copy)
+struct JoinRules {
+    is_coarse: bool
+    by_country: bool
+    nato: bool
+    /// Whether every selected unit has a counter of its own.
+    splits_selected: bool
+}
+
+/// Selected and other units never share a counter.
+fn selection_joins(first: bool, other: bool, splits: bool) -> bool { first == other && !(splits && first) }
+
+/// The picture of its kind that decides whether two divisions share a counter: the name of the unit and the picture that a player chose.
+priv fn StackUnit.shown_kind(own: StackUnit, shared: bool, nato: bool) -> Option<(u32, i32)> {
+    let .Some(plain) = own.alternate_look else { return .None }
+    let .Some(custom) = (if shared { own.look } else { own.alternate_look }) else { return .None }
+    // A template without a name takes no part.
+    if plain.name == 0 || custom.name == 0 { return .None }
+    .Some((plain.name, map.base.counter_custom_icon(custom.custom_icon, custom.custom_icon_nato, nato)))
+}
+
+/// Whether two divisions share a counter, if what `shared` says about seeing what we see is right.
+priv fn joins_seen(own: StackUnit, first: StackUnit, shared: bool, nato: bool) -> bool {
+    if shared && first.owner != own.owner { return false }
+    let (one, other) = (first.shown_kind(shared, nato), own.shown_kind(shared, nato))
+    if one != other || one is .None && first.alternate_template != own.alternate_template { return false }
+    if shared && priority_of(first.look) != priority_of(own.look) { return false }
+    if !first.is_own { return true }
+    if first.is_idle != own.is_idle { return false }
+    let has_one_parent = first.orders_group != 0 && own.orders_group != 0 && first.parent is .Some(_) && first.parent == own.parent && first.is_branch && own.is_branch
+    has_one_parent || first.orders_group == own.orders_group
+}
+priv fn priority_of(look: Option<TemplateLook>) -> Option<u32> { if look is .Some(own) { .Some(own.priority) } else { .None } }
+
+/// Whether a division shares the counter that `first` began. `may_join` says whether their countries do. None when that rests on whether its country
+/// sees what we see, and nobody knows.
+fn division_joins(own: StackUnit, first: StackUnit, rules: JoinRules, may_join: bool) -> Option<bool> {
+    if !rules.is_coarse && (own.is_alone || first.is_alone) || !may_join { return .Some(false) }
+    if rules.is_coarse { return .Some(true) }
+    if own.shares is .Some(shared) { return .Some(joins_seen(own, first, shared, rules.nato)) }
+    let yes = joins_seen(own, first, true, rules.nato)
+    if yes == joins_seen(own, first, false, rules.nato) { .Some(yes) } else { .None }
+}
+
+/// The signs of a gun that stands: it waits, or something refers to it.
+priv fn is_standing_sign(sign: u8) -> bool { sign == 1 || sign == 12 }
+
+/// The same for railway guns, whose kinds have to be equal.
+fn gun_joins(own: map.layers.counters.GunMember, first: map.layers.counters.GunMember, has_one_name: bool, rules: JoinRules, may_join: bool) -> bool {
+    if !may_join { return false }
+    if rules.is_coarse { return true }
+    if !has_one_name { return false }
+    if !first.own { return true }
+    if own.stacking_sign != first.stacking_sign && (is_standing_sign(own.stacking_sign) || is_standing_sign(first.stacking_sign)) { return false }
+    own.orders_group == first.orders_group
+}
+
+/// Whether two countries' units may share a counter.
+fn owners_join(made: map.layers.counters.Made, first: u32, other: u32, by_country: bool) -> bool {
+    if first == other { return true }
+    if by_country { return false }
+    if made.countries is .Some(countries) { countries.is_same_group(first, other) } else { false }
+}

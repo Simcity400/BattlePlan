@@ -1,0 +1,177 @@
+/// The sums behind the icons of intelligence (crates/viewer-raids/src/map/intel_icons/values.rs), in the game's fixed numbers.
+namespace map.raids
+
+/// 1.0 in the game's numbers.
+const ONE: i64 = 100_000
+
+/// What shows that a colour is missing.
+priv const MAGENTA: [f32; 4] = [1.0f32, 0.0f32, 1.0f32, 1.0f32]
+
+/// A share of something. None where the sum has no answer.
+@overflow(wrap)
+fn share_of(a: i64, b: i64) -> Option<i64> {
+    let scaled = a * ONE
+    if b == 0 || (b == -1 && scaled == std.i64.MIN) { return .None }
+    .Some(scaled / b)
+}
+
+/// The colour of the shield of an agency that is so busy.
+fn activity_color(activity: i64, thresholds: [i64], colors: [[f32; 4]]) -> [f32; 4] {
+    let level: u64 = 0
+    while level < thresholds.len() && activity >= thresholds[level] { level += 1 }
+    if level < colors.len() { colors[level] } else { MAGENTA }
+}
+
+/// What each operative adds to the defence of a country, the best first: every further one adds a smaller share of what he could.
+@overflow(wrap)
+fn counter_contributions(operatives: [record.tables.domains.projects.RaidCounterOperative], rules: CounterRules) -> Vec<(u64, i64)> fails { content.Refused } {
+    let own: Vec<(u64, i64)> = []
+    for operative in operatives {
+        let value = rules.operative_base + operative.defense + operative.context
+        if rules.foreign_agent != 0 { value = times(value, ONE + rules.foreign_agent) }
+        if place_of(own, operative.handle) is .Some(at) {
+            if own[at].1 != value { fail content.Refused { why: "repeated counteroperative has conflicting operands" } }
+        } else { own.push((operative.handle, value)) }
+    }
+    best_first(mut own)
+    let weight = ONE
+    for at in 0..own.len() {
+        if at > 0 { own[at].1 = times(own[at].1, weight) }
+        weight = if at == 0 { rules.stacking } else { times(weight, rules.stacking) }
+    }
+    own
+}
+priv fn place_of(held: [(u64, i64)], handle: u64) -> Option<u64> { std.slice.find_index(held, { own => own.0 == handle }) }
+/// Of two with the same value the one with the higher number comes first; the lower half of a number counts before the upper.
+priv fn best_first(mut own: Vec<(u64, i64)>) { own.sort_by { a, b => b.1.cmp(a.1).then(b.0.to_u32().cmp(a.0.to_u32())).then((b.0 >> 32).cmp(a.0 >> 32)) } }
+
+/// How well a country's operatives guard it.
+@overflow(wrap)
+fn counter_rating(row: record.tables.domains.projects.RaidIntelInputRow, rules: CounterRules) -> i64 fails { content.Refused } {
+    if row.strategic_present == 0 { return 0 }
+    if row.strategic_present != 1 { fail content.Refused { why: "RaidIntelInputs strategic_present is not a boolean" } }
+    let sum: i64 = 0
+    for own in counter_contributions(row.operatives, rules)? { sum += own.1 }
+    rules.base + row.country_defense + std.num.max(sum, 0)
+}
+/// The number on the shield of an agency.
+@overflow(wrap)
+fn agency_defense(rating: i64, rules: CounterRules) -> i64 needs { sys.maths.C64 } fails { content.Refused } {
+    let defense: i64 = 0
+    if rules.log_factor != 0 {
+        let logarithm = sys.maths.C64.ln((ONE + rating).to_f64() / ONE.to_f64()) * ONE.to_f64()
+        if !logarithm.is_finite() { fail content.Refused { why: "the logarithm of one plus the rating $rating has no fixed-point value" } }
+        defense += times(rules.log_factor, logarithm.to_i64())
+    }
+    if rules.divisor != 0 {
+        let .Some(share) = share_of(rating, rules.divisor) else { fail content.Refused { why: "the rating's division by the divisor overflows" } }
+        defense += share
+    }
+    defense
+}
+@overflow(wrap)
+fn round_whole(value: i64) -> i64 { if value < 0 { (value - ONE / 2) / ONE } else { (value + ONE / 2) / ONE } }
+
+/// What an operative does against resistance by himself.
+@overflow(wrap)
+fn root_out_alone(base: i64, country: i64, operative: i64, nationality: i64) -> i64 { std.num.max(times(base, ONE + country + operative + nationality), 0) }
+/// What is left of it when several do it in one state.
+fn root_out_together(operatives: [(u64, i64)], factor: i64) -> Vec<(u64, i64)> {
+    let own: Vec<(u64, i64)> = []
+    for one in operatives { if !own.any({ held => held.0 == one.0 }) { own.push(one) } }
+    best_first(mut own)
+    let weight = ONE
+    for at in 0..own.len() {
+        if at > 0 { own[at].1 = times(own[at].1, weight) }
+        weight = times(weight, factor)
+    }
+    own
+}
+
+/// Where an operation stands.
+@derive(Copy, Eq)
+enum OperationState { Preparing, Running { elapsed: i32, remaining: i32 }, Finished }
+
+@overflow(wrap)
+fn elapsed_days(start: i32, hour: i32) -> i32 { (hour - game.time.HOUR_EPOCH) / 24 - (start - game.time.HOUR_EPOCH) / 24 }
+@overflow(wrap)
+fn operation_state(row: record.tables.domains.intelligence.OperationRow, hour: i32) -> OperationState {
+    if row.terminal != 0 { return .Finished }
+    if row.duration_days == 0 { return .Preparing }
+    let elapsed = elapsed_days(row.start_hour, hour)
+    .Running { elapsed, remaining: row.duration_days - elapsed }
+}
+/// The phase that a running operation is in.
+@overflow(wrap)
+fn current_phase(row: record.tables.domains.intelligence.OperationRow, hour: i32) -> Option<u32> {
+    let .Running { elapsed, .. } = operation_state(row, hour) else { return .None }
+    if elapsed == -1 || elapsed == row.duration_days { return .None }
+    let done = elapsed * row.phase_count.to_i32()
+    if row.duration_days == -1 && done == std.i32.MIN { return .None }
+    let phase = done / row.duration_days
+    if phase >= 0 && phase.to_u32() < row.phase_count { .Some(phase.to_u32()) } else { .None }
+}
+fn phase_progress(elapsed: i32, duration: i32) -> i32 {
+    let share = elapsed.to_f32() / duration.to_f32() * 100.0f32
+    if share.is_finite() { share.to_i32() } else { 0 }
+}
+
+/// How much of a kind of equipment an operation has received.
+priv fn total_of(row: record.tables.domains.intelligence.OperationRow, archetype: u32) -> Option<i64> {
+    for total in row.equipment_totals { if total.archetype == archetype { return .Some(total.amount) } }
+    .None
+}
+/// How far the preparation of an operation has come: its equipment, and the time that the rest takes.
+@overflow(wrap)
+fn preparation(row: record.tables.domains.intelligence.OperationRow) -> i64 fails { content.Refused } {
+    let (required, received, timed) = (0i64, 0i64, 0i64)
+    for need in row.requirements {
+        if need.uses_time != 0 {
+            timed += 1
+            continue
+        }
+        required += need.amount
+        if total_of(row, need.archetype) is .Some(amount) { received += amount }
+    }
+    let ratio = ONE
+    if required > 0 { ratio = share_of(received, required) ?? { fail content.Refused { why: "the received share's division overflows" } } }
+    if row.preparation_current >= row.preparation_required { return ratio }
+    let time = share_of(row.preparation_current, row.preparation_required) ?? { fail content.Refused { why: "the preparation share's division has no result" } }
+    let lacking = times(ratio, ONE - time) * timed
+    let share = share_of(lacking, row.requirements.len().to_i64() * ONE) ?? { fail content.Refused { why: "the timed share's division by the requirement count has no result" } }
+    ratio - share
+}
+
+/// Whether something grows (1), shrinks (2) or stays (3), as the picture counts it.
+fn growth_frame(gain: i64) -> i32 { if gain > 0 { 1 } else if gain < 0 { 2 } else { 3 } }
+
+@overflow(wrap)
+fn ideology_share(matching: i64, total: i64) -> i64 {
+    if total == 0 { return 0 }
+    // The game's fixed numbers have three that stand for no number.
+    if matching == std.i64.MAX || matching == std.i64.MIN || matching == std.i64.MIN + 1 { return 0xffff_ffff }
+    let scaled = matching * ONE
+    if total == -1 { -scaled } else { scaled / total }
+}
+
+/// How the game writes a text of an entry. `texts` are the game's own.
+fn IntelText.told(text: IntelText, texts: content.texts.localisation.Localisation) -> str fails { content.Refused } {
+    match text {
+        .Nothing | .Withheld(_) => ""
+        .Whole(value) => "${round_whole(value)}"
+        .Amount(value) => game.values.fixed5.fixed5_to_string(value, 2)
+        .Share(value) => game.values.fixed5.fixed5_percent(value, 0, true)
+        .Points(value) => game.values.fixed5.fixed5_percent(value, 0, false)
+        .Days(days) => localised(texts, "ABILITY_DUR_DAYS", "$days")?
+        .DaysLeft(days) => localised(texts, "ABILITY_DUR_DAYS", coloured("G", "$days"))?
+        .Rest(hours) => if hours / 24 >= 1 { coloured("Y", "${hours / 24}${localised(texts, "DAY_UNIT_SHORT", "")?}") } else { "$hours${localised(texts, "HOUR_UNIT_SHORT", "")?}" }
+        .Prepared => coloured("Y", localised(texts, "PREPARED", "")?)
+        .Finished => coloured("G", localised(texts, "FINISHED", "")?)
+    }
+}
+priv fn localised(texts: content.texts.localisation.Localisation, key: str, number: str) -> str fails { content.Refused } {
+    let given: Vec<(str, content.texts.localisation.Argument)> = if number.is_empty() { [] } else { [("num", .Text(number.clone()))] }
+    texts.localise_with(key, given) catch { refused => fail content.Refused { why: refused.why() } }
+}
+/// The game's letter for a colour stands before the text, and an end behind it.
+fn coloured(letter: str, text: str) -> str { "\u{11}$letter$text\u{11}!" }

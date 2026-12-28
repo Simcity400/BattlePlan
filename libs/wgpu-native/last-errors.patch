@@ -1,0 +1,120 @@
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index fdadd86..fe4813e 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1604,6 +1604,12 @@ extern "C"
+      */
+     void wgpuGetHeldObjects(WGPUStringView *names);
+     void wgpuStringFree(WGPUStringView text);
++
++    /**
++     * The last four errors that wgpu's own layers logged, the oldest first, with `; ` between them. The driver's reason for a
++     * failure often stands only there. Empty when there were none. Free it with @ref wgpuStringFree.
++     */
++    void wgpuGetLastErrors(WGPUStringView *errors);
+     WGPUShaderModule wgpuDeviceCreateShaderModuleSpirV(WGPUDevice device, WGPUShaderModuleDescriptorSpirV const *descriptor);
+ 
+     void wgpuSetLogCallback(WGPULogCallback callback, void *userdata);
+diff --git a/src/lib.rs b/src/lib.rs
+index 25858c9..4ca6083 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -852,6 +852,7 @@ fn handle_error_of(
+ pub unsafe extern "C" fn wgpuCreateInstance(
+     descriptor: Option<&native::WGPUInstanceDescriptor>,
+ ) -> native::WGPUInstance {
++    logging::listen();
+     let instance_desc = match descriptor {
+         Some(descriptor) => {
+             // Timed WaitAny is expressed ONLY via instance limits now
+@@ -3104,12 +3105,11 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+     let surface_id = match created {
+         Ok(surface_id) => surface_id,
+         Err(cause) => {
+-            let message = format_error("wgpuInstanceCreateSurface", &cause);
+             let mut faults = instance.faults.lock();
+             faults.keep(
+                 thread::current().id(),
+                 native::WGPUErrorType_Validation,
+-                message,
++                cause.to_string(),
+             );
+             return std::ptr::null();
+         }
+diff --git a/src/logging.rs b/src/logging.rs
+index f396750..2f5b6bd 100644
+--- a/src/logging.rs
++++ b/src/logging.rs
+@@ -1,6 +1,7 @@
+ use crate::{map_enum, native, utils};
+ use log::{Level, LevelFilter, Metadata, Record};
+-use parking_lot::RwLock;
++use parking_lot::{Mutex, RwLock};
++use std::{collections::VecDeque, sync::Once};
+ 
+ #[no_mangle]
+ pub extern "C" fn wgpuGetVersion() -> std::os::raw::c_uint {
+@@ -24,6 +25,44 @@ pub extern "C" fn wgpuGetVersion() -> std::os::raw::c_uint {
+     version
+ }
+ 
++/// How many of them are kept.
++const LAST: usize = 4;
++
++/// The last errors of wgpu's own layers. The reason a driver gives often stands only here: the failure that comes back says no
++/// more than that the surface is invalid.
++static LAST_ERRORS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
++
++fn keep(record: &Record) {
++    let ours = ["wgpu_hal", "wgpu_core"];
++    if record.level() != Level::Error || !ours.iter().any(|from| record.target().starts_with(from)) {
++        return;
++    }
++    let text = record.args().to_string();
++    let mut last = LAST_ERRORS.lock();
++    if last.len() == LAST {
++        last.pop_front();
++    }
++    last.push_back(text.split_whitespace().collect::<Vec<_>>().join(" "));
++}
++
++/// From the first instance on. Who asks for more, by a callback or a level, gets it.
++pub(crate) fn listen() {
++    static LISTENING: Once = Once::new();
++    LISTENING.call_once(|| {
++        if log::set_logger(&Logger).is_ok() && log::max_level() == LevelFilter::Off {
++            log::set_max_level(LevelFilter::Error);
++        }
++    });
++}
++
++/// The last errors of wgpu's own layers, the oldest first.
++#[no_mangle]
++pub unsafe extern "C" fn wgpuGetLastErrors(errors: Option<&mut native::WGPUStringView>) {
++    let last = LAST_ERRORS.lock().iter().cloned().collect::<Vec<_>>();
++    *errors.expect("invalid return pointer \"errors\"") =
++        utils::str_into_owned_string_view(&last.join("; "));
++}
++
+ struct Logger;
+ 
+ impl log::Log for Logger {
+@@ -32,6 +71,7 @@ impl log::Log for Logger {
+     }
+ 
+     fn log(&self, record: &Record) {
++        keep(record);
+         let logger = LOGGER_INFO.read();
+ 
+         if let Some(callback) = logger.callback {
+@@ -80,8 +120,8 @@ pub extern "C" fn wgpuSetLogCallback(
+     logger.userdata = userdata;
+     if !logger.initialized {
+         logger.initialized = true;
+-        log::set_logger(&Logger).unwrap();
+-        if log::max_level() == LevelFilter::Off {
++        listen();
++        if log::max_level() <= LevelFilter::Error {
+             log::set_max_level(LevelFilter::Warn);
+         }
+     }

@@ -1,0 +1,27 @@
+# Sources of threat that come, change and go, and the sum of all countries.
+writers Threats,ThreatTotals
+run 1 100
+hour
+CountryLinks 9 canonical_slot=3
+ThreatSources 0 country=9 second_country=8 date=50 reason="war" final_raw=100
+ThreatSources 1 country=9 second_country=8 date=50 reason="war" final_raw=200
+ThreatCountryAggregates 3 total_raw=300
+hour  # one more, one changed
+ThreatSources 2 country=8 second_country=0 date=60 reason="focus" final_raw=5
+ThreatSources 1 country=9 second_country=8 date=50 reason="war" final_raw=201
+ThreatCountryAggregates 5 total_raw=5
+hour
+hour  # the first of two alike goes
+ThreatSources 0 gone
+resume
+hour
+ThreatSources 1 country=9 second_country=8 date=50 reason="war" final_raw=7
+ThreatCountryAggregates 3 total_raw=9223372036854775807
+hour
+ThreatSources 2 gone
+ThreatCountryAggregates 3 total_raw=?
+hour
+CountryLinks is unavailable "a test"
+ThreatSources 1 gone
+hour 109
+ThreatSources 4 country=9 second_country=8 date=50 reason="war" final_raw=7

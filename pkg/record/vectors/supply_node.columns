@@ -1,0 +1,10 @@
+province	U32	-
+kind	U32	-
+flag	U8	-
+available	I64	-
+consumed	I64	-
+parent	I32	-
+route_from	U16	-
+route_to	U16	-
+break_after	U8	-
+path	U32List	-

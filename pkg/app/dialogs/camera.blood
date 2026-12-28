@@ -1,0 +1,142 @@
+/// The settings of the map in an export: a camera that stays, one that moves between framings, or one that keeps a front, a country or a unit in view.
+namespace app.dialogs
+
+const CAMERA: str = "Camera"
+const COUNTRY: str = "Country"
+const UNIT: str = "Unit"
+const CHOOSE_A_COUNTRY: str = "Choose A Country"
+const CHOOSE_A_UNIT: str = "Choose A Unit"
+const FRAME_THIS_DATE: str = "Frame This Date"
+const CAMERA_MODES: [settings.export.CameraMode; 3] = [.Fixed, .Scripted, .Follow]
+const FOLLOW_TARGETS: [settings.export.FollowTarget; 3] = [.Front, .Territory, .Unit]
+
+/// What a camera that follows is still to be told, and the menu that asks for it.
+@derive(Eq)
+struct Needed { title: str, action: str, menu: ExportMenu }
+fn needed(camera: settings.export.CameraSpec) -> Option<Needed> {
+    if camera.refusal().is_none() { return .None }
+    if camera.follow is .Unit && camera.unit.is_none() { .Some(Needed { title: "Choose A Unit To Follow", action: CHOOSE_A_UNIT, menu: .Unit }) } else { .Some(Needed { title: "Choose A Country To Follow", action: CHOOSE_A_COUNTRY, menu: .Country }) }
+}
+/// Where the framing for this hour stands among all of them.
+fn Form.framing_at(fm: Form, hour: i32) -> Option<u64> { if fm.job.framed.camera.mode is .Scripted { fm.job.framed.camera.framings.find_index({ own => own.hour == hour }) } else { .None } }
+/// Where the camera is at the hour of the preview: as it was moved there by hand, as the hour is framed, or on its way between two framings.
+fn Form.framing_place(fm: Form) -> Option<settings.map.Place> needs { sys.maths.C64 } {
+    let framed: view settings.export.Framed = fm.job.framed
+    if framed.pending is .Some(own) { return .Some(own) }
+    let hour = fm.job.preview_hour()
+    for own in framed.camera.framings { if own.hour == hour { return .Some(own.place) } }
+    if framed.camera.framings.is_empty() { return framed.place }
+    if app.film.scripted(framed.camera.framings, hour) is .Some(own) { .Some(own) } else { framed.place }
+}
+fn framing_key(hour: i32) -> draw.marks.Key { export_key("framing").child(hour) }
+
+fn ExportHeld.camera_settings(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let camera: view settings.export.CameraSpec = fm.job.framed.camera
+    e.back_row(mut m, { mut e, mut m => m.text(app.bars.CAMPAIGN_MAP, m.kit.c.heading_font, m.kit.c.overlay_ink) })
+    group(mut m, .Some(CAMERA)) { mut m =>
+        let segments = app.menus.Segments {
+            name: CAMERA, labels: ["Still", "Move", "Follow"], chosen: CAMERA_MODES.find_index({ own => own == camera.mode }), is_full: true,
+            tips: ["The camera stays where you put it: drag the map to move it, turn the wheel to zoom", "Frame the map at dates you choose; the camera moves between them", "The camera keeps a country’s front, its territory or a unit in view"],
+        }
+        m.boxed(ui.flex.Style { padding: row_pad(m), ..ui.flex.column(0.0) }, { mut m => e.acts.on(m.segments(export_key("camera mode"), segments), .Mode) })
+        match camera.mode {
+            .Fixed => {}
+            .Scripted => e.framings(mut m, fm)
+            .Follow => e.followed(mut m, fm)
+        }
+    }
+}
+priv fn ExportHeld.framings(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let shown = fm.framing_at(fm.job.preview_hour())
+    for at in 0..fm.job.framed.camera.framings.len() { e.framing_row(mut m, fm, c, at, shown == .Some(at)) }
+    hair(mut m, true)
+    let why: str = if shown is .Some(_) { "${full_date(fm.job.preview_hour())} already has a framing" } else { "" }
+    m.boxed(ui.flex.Style { padding: row_pad(m), ..ui.flex.row(0.0) }) { mut m =>
+        e.acts.on(m.button(export_key("frame this date"), app.menus.Button { label: FRAME_THIS_DATE, kind: .Quiet, icon: .Some(.Plus), availability: draw.controls.Availability.held_if(shown.is_some(), why) }), .Frame)
+    }
+}
+priv fn ExportHeld.framing_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, c: draw.style.ChromeStyle, at: u64, is_chosen: bool) needs { draw.text.Measure } {
+    hair(mut m, true)
+    let config = fm.job.config
+    let framing = fm.job.framed.camera.framings[at]
+    let date = value.date.format_date_time(framing.hour)
+    // A camera that an agent sends may have any hour.
+    let moment = settings.export.clock((framing.hour.to_i64() - config.from.to_i64()).to_f64() / config.hours_per_second.max(std.f64.MIN_POSITIVE))
+    let art: Option<draw.marks.ArtId> = .None
+    for thumb in fm.film.thumbs { if thumb.framing == framing { art = .Some(thumb.art) } }
+    let key = framing_key(framing.hour)
+    let row = m.menu_row(key, app.menus.RowState { said: ui.spoken.button("${at + 1} $date $moment", .Open), is_chosen }, row_box(m)) { mut m =>
+        m.text("${at + 1}", .LabelFigure, c.overlay_quiet_ink)
+        m.add(ui.flex.fixed(c.export_thumb_width, c.export_thumb_height), if art is .Some(own) { .Picture { art: own, radius: 0.0 } } else { .Hatch { radius: 0.0 } })
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.text(date, .Figure, c.overlay_ink)
+            m.text(moment, .Label, c.overlay_quiet_ink)
+        }
+        if is_chosen || e.pointed_framing == .Some(framing.hour) { e.acts.on(m.icon_button(key.child("remove"), app.menus.IconButton { icon: .Close, label: "Remove This Framing" }), .Unframe(framing.hour)) }
+    }
+    e.acts.on(row, .Tell(.Seek(framing.hour)))
+}
+priv fn full_date(hour: i32) -> str { if value.date.date_parts(hour) is .Some(own) { own.full.clone() } else { value.date.format_date_time(hour) } }
+fn Form.frame_this_hour(fm: Form, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let hour = fm.job.preview_hour()
+    if fm.framing_at(hour).is_some() { return }
+    let place = fm.framing_place() ?? return
+    let next = fm.job.framed.camera.clone()
+    let _ = next.add_framing(settings.export.KeyFraming { hour, place })
+    wishes.push(told(.Camera(next)))
+}
+fn Form.remove_framing(fm: Form, hour: i32, mut wishes: Vec<app.bars.Wish>) {
+    let next = fm.job.framed.camera.clone()
+    next.framings.retain({ own => own.hour != hour })
+    wishes.push(told(.Camera(next)))
+}
+/// Up and Down go from the framing that is shown to the next one, Delete takes it away.
+fn Form.press_framing(fm: Form, to: draw.marks.Key, key: window.input.Key, mut wishes: Vec<app.bars.Wish>) {
+    let hour = fm.job.preview_hour()
+    let at = fm.framing_at(hour) ?? return
+    if to != framing_key(hour) { return }
+    let framings: [settings.export.KeyFraming] = fm.job.framed.camera.framings
+    match key {
+        .Up => if at > 0 { wishes.push(told(.Seek(framings[at - 1].hour))) }
+        .Down => if at + 1 < framings.len() { wishes.push(told(.Seek(framings[at + 1].hour))) }
+        .Delete => fm.remove_framing(hour, mut wishes)
+        _ => {}
+    }
+}
+/// What `Frame This Date` would do, with the date: it is said by hand, because another hour builds nothing.
+fn ExportHeld.show_framing_tip(e: ExportHeld, mut s: app.menus.Surfaces, fm: Form, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = export_key("frame this date")
+    if !router.is_hovered(key) || fm.framing_at(fm.job.preview_hour()).is_some() { return }
+    if s.place_of(DialogSurface.Export.key(), key) is .Some(rect) { s.tip(key, rect, app.menus.Tip { text: "Adds the preview's framing at ${full_date(fm.job.preview_hour())}" }) }
+}
+
+/// The country that is followed, by its slot, or by its tag in a preset.
+fn Form.followed_country(fm: Form) -> Option<u64> {
+    let camera: view settings.export.CameraSpec = fm.job.framed.camera
+    if camera.country_slot is .Some(slot) { return fm.film.countries.find_index({ own => own.slot == slot }) }
+    let tag = camera.country ?? return .None
+    fm.film.countries.find_index({ own => own.entry.key == tag })
+}
+fn unit_text(unit: settings.export.UnitRef) -> str { match unit { .Army(id) => "army:$id", .Division(id) => "division:$id" } }
+priv fn ExportHeld.followed(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let camera: view settings.export.CameraSpec = fm.job.framed.camera
+    hair(mut m, true)
+    let key = export_key("follow target")
+    let segments = app.menus.Segments { name: "Follow", labels: ["Front", "Territory", "Unit"], chosen: FOLLOW_TARGETS.find_index({ own => own == camera.follow }) }
+    row(mut m, key, "Keep In View", { mut m => e.acts.on(m.segments(key, segments), .Target) })
+    hair(mut m, true)
+    let text: str = if fm.followed_country() is .Some(at) { fm.film.countries[at].title.clone() } else if camera.country is .Some(tag) { tag.clone() } else { CHOOSE_A_COUNTRY.clone() }
+    row(mut m, export_key("country"), COUNTRY, { mut m => e.chip(mut m, .Country, text, COUNTRY, e.view.open_menu == .Some(.Country), .None) })
+    if !(camera.follow is .Unit) { return }
+    hair(mut m, true)
+    let (name, warn): (str, Option<str>) = (CHOOSE_A_UNIT.clone(), .None)
+    if camera.unit is .Some(unit) {
+        name = unit_text(unit)
+        for own in fm.film.units { if own.unit == unit {
+            name = own.name.clone()
+            warn = own.ended.clone()
+        } }
+    }
+    row(mut m, export_key("unit"), UNIT, { mut m => e.chip(mut m, .Unit, name, UNIT, e.view.open_menu == .Some(.Unit), warn) })
+}

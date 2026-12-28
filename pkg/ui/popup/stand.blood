@@ -1,0 +1,185 @@
+/// Where popups, tips and cards stand: beside what they belong to, and never out of the window.
+namespace ui.popup
+
+@derive(Copy, Eq)
+pub enum Align { Start, Middle, End }
+/// What a popup hangs on. `aside`: where it may stand instead, to the right of this x, when there is no room below.
+@derive(Copy, Eq)
+pub struct Anchor { pub rect: draw.marks.Rect, pub aside: Option<f32> = .None }
+@derive(Copy, Eq)
+pub struct Extent { pub width: f32, pub height: f32 }
+
+priv fn point(x: f32, y: f32) -> draw.marks.Point { draw.marks.Point { x, y } }
+priv fn middle_x(r: draw.marks.Rect) -> f32 { draw.marks.midpoint(r.x0, r.x1) }
+priv fn middle_y(r: draw.marks.Rect) -> f32 { draw.marks.midpoint(r.y0, r.y1) }
+/// Like `clamp`, but the lower end wins when there is no room at all.
+priv fn between(value: f32, low: f32, high: f32) -> f32 { value.clamp(low, high.max(low)) }
+
+/// A menu: below its button, above it when there is no room, or beside it.
+pub fn menu_at(c: draw.style.ChromeStyle, anchor: Anchor, size: Extent, window: draw.marks.Rect, align: Align) -> draw.marks.Point {
+    let below = anchor.rect.y1 + c.popover_gap
+    let fits_below = below + size.height <= window.y1 - c.popover_edge
+    let left: f32 = match align {
+        .Start => anchor.rect.x0
+        .Middle => middle_x(anchor.rect) - draw.marks.midpoint(size.width, 0.0)
+        .End => anchor.rect.x1 - size.width
+    }
+    let top = if fits_below { below } else { anchor.rect.y0 - size.height - c.popover_gap }
+    if !fits_below && anchor.aside is .Some(aside) {
+        left = aside + c.popover_gap
+        top = anchor.rect.y0
+    }
+    point(between(left, window.x0 + c.popover_edge, window.x1 - size.width - c.popover_edge), between(top, window.y0 + c.popover_edge, window.y1 - size.height - c.popover_edge))
+}
+/// A menu that grows while it is open keeps the upper edge it had when it opened, and is at least as wide as then. The anchor is
+/// kept as it lies from `origin`, so that both move with what they belong to.
+@derive(Copy, Eq)
+pub struct Kept { anchor: draw.marks.Rect, size: Extent }
+pub fn Kept.new(anchor: draw.marks.Rect, size: Extent, origin: draw.marks.Point) -> Kept { Kept { anchor: anchor.moved(-origin.x, -origin.y), size } }
+pub fn Kept.least_width(kept: Kept) -> f32 { kept.size.width }
+/// Its upper edge, and how high it may become.
+pub fn Kept.top(kept: Kept, c: draw.style.ChromeStyle, origin: draw.marks.Point, window: draw.marks.Rect, align: Align) -> (f32, f32) {
+    let top = menu_at(c, kept.anchor_at(origin), kept.size, window, align).y
+    (top, (window.y1 - c.popover_edge - top).max(0.0))
+}
+pub fn Kept.anchor_at(kept: Kept, origin: draw.marks.Point) -> Anchor { Anchor { rect: kept.anchor.moved(origin.x, origin.y) } }
+/// A dialog in the middle of the window, on whole points.
+pub fn dialog_at(size: Extent, window: draw.marks.Rect) -> draw.marks.Point { point((middle_x(window) - size.width * 0.5).round(), (middle_y(window) - size.height * 0.5).round()) }
+/// How large a dialog may be that wants to be `most`.
+pub fn dialog_room(c: draw.style.ChromeStyle, most: Extent, window: draw.marks.Rect) -> Extent {
+    let edge = c.popover_edge + c.popover_edge
+    Extent { width: most.width.min(window.width() - edge).max(c.popover_min_size), height: most.height.min(window.height() - edge).max(c.popover_min_size) }
+}
+/// A notice at the lower edge. `lane` is kept free below it.
+pub fn notice_at(c: draw.style.ChromeStyle, size: Extent, window: draw.marks.Rect, lane: f32) -> draw.marks.Point { point(middle_x(window) - draw.marks.midpoint(size.width, 0.0), window.y1 - c.toast_edge - lane - size.height) }
+
+// Tips.
+
+priv fn tip_left(c: draw.style.ChromeStyle, x: f32, width: f32, window: draw.marks.Rect) -> f32 { between(x, window.x0 + c.text_tooltip_edge, window.x1 - width - c.text_tooltip_edge) }
+priv fn tip_top(c: draw.style.ChromeStyle, anchor: draw.marks.Rect, height: f32, window: draw.marks.Rect, floor: f32, below_first: bool) -> f32 {
+    let edge = c.text_tooltip_edge
+    let above = anchor.y0 - c.popover_gap - height
+    let below = anchor.y1 + c.popover_gap
+    if below_first { return if below + height <= window.y1 - edge { below } else { above.max(floor) } }
+    if above >= floor { above } else { below.min(window.y1 - edge - height).max(window.y0 + edge) }
+}
+/// The tip of a button: below it, or beside the menu that the button is in.
+pub fn tip_at(c: draw.style.ChromeStyle, anchor: draw.marks.Rect, menu: Option<draw.marks.Rect>, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
+    let edge = c.text_tooltip_edge
+    if menu is .Some(beside) {
+        let top = between(middle_y(anchor) - draw.marks.midpoint(size.height, 0.0), window.y0 + edge, window.y1 - size.height - edge)
+        let right = beside.x1 + c.popover_gap
+        if right + size.width <= window.x1 - edge { return point(right, top) }
+        let left = beside.x0 - c.popover_gap - size.width
+        if left >= window.x0 + edge { return point(left, top) }
+    }
+    point(tip_left(c, middle_x(anchor) - draw.marks.midpoint(size.width, 0.0), size.width, window), tip_top(c, anchor, size.height, window, window.y0 + edge, true))
+}
+/// The tip of a title that is cut off: over its own start.
+pub fn title_tip_at(c: draw.style.ChromeStyle, title: draw.marks.Rect, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
+    point(tip_left(c, title.x0, size.width, window), tip_top(c, title, size.height, window, window.y0 + c.text_tooltip_edge, true))
+}
+/// What a sign in a header stands for: to its left, in its middle.
+pub fn sign_tip_at(c: draw.style.ChromeStyle, sign: draw.marks.Rect, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
+    point(tip_left(c, sign.x0 - c.popover_gap - size.width, size.width, window), (middle_y(sign) - draw.marks.midpoint(size.height, 0.0)).max(window.y0 + c.text_tooltip_edge))
+}
+
+// Cards that say what is under the pointer.
+
+/// What a card speaks of: the mark, the widget it lies in, and for a ring the hole and the name beside the mark.
+@derive(Copy, Eq)
+pub struct Marked { pub mark: draw.marks.Rect, pub within: draw.marks.Rect, pub hole: Option<draw.marks.Rect> = .None, pub label: Option<draw.marks.Rect> = .None }
+
+priv fn holds(r: draw.marks.Rect, p: draw.marks.Point) -> bool { r.x0 <= p.x && p.x <= r.x1 && r.y0 <= p.y && p.y <= r.y1 }
+/// The pointer, when it is in a mark that is higher than wide, as the column of an hour is: then the card goes with it.
+pub fn in_column(c: draw.style.ChromeStyle, pointer: Option<draw.marks.Point>, at: Marked) -> Option<draw.marks.Point> {
+    let .Some(p) = pointer else { return .None }
+    if c.tooltip_align is .Cursor && at.mark.height() > at.mark.width() && holds(at.within, p) && at.mark.y0 <= p.y && p.y <= at.mark.y1 { .Some(p) } else { .None }
+}
+/// `band` is the height of the widget's header, `beside` whether the card may stand beside the widget.
+pub fn card_at(c: draw.style.ChromeStyle, pointer: Option<draw.marks.Point>, at: Marked, band: f32, size: Extent, window: draw.marks.Rect, beside: bool) -> draw.marks.Point {
+    if at.hole is .Some(hole) { return around_ring(c, pointer, at, hole, size, window) }
+    let (mark, within) = (at.mark, at.within)
+    let edge = c.text_tooltip_edge
+    let room = window.inset(edge)
+    if beside && !(mark.y0 < (within.y0 + band).min(within.y1)) {
+        let top = between(mark.y0, room.y0, room.y1 - size.height)
+        let after = within.x1 + c.popover_gap
+        let before = within.x0 - c.popover_gap - size.width
+        if after + size.width <= room.x1 { return point(after, top) }
+        if before >= room.x0 { return point(before, top) }
+    }
+    if in_column(c, pointer, at) is .Some(p) {
+        let right = p.x + c.tooltip_offset
+        let left = p.x - c.tooltip_offset - size.width
+        let goes_left = left >= window.x0 + edge && (middle_x(within) > middle_x(window) || right + size.width > window.x1 - edge)
+        return point(tip_left(c, if goes_left { left } else { right }, size.width, window), between(p.y - draw.marks.midpoint(size.height, 0.0), room.y0, room.y1 - size.height))
+    }
+    let x = middle_x(mark) - draw.marks.midpoint(size.width, 0.0)
+    if c.tooltip_align is .Cursor {
+        x = mark.x1 + c.tooltip_offset
+        if pointer is .Some(p) { if holds(mark, p) { x = p.x + c.tooltip_offset } }
+    }
+    let body = draw.marks.Rect { y0: (within.y0 + band).min(within.y1), ..within }
+    if mark.y0 < body.y0 { return point(tip_left(c, x, size.width, window), tip_top(c, mark, size.height, window, window.y0 + edge, true)) }
+    if mark.width() > mark.height() { return beside_row(c, x, mark, body, size, window) }
+    point(tip_left(c, x, size.width, window), tip_top(c, mark, size.height, window, body.y0.max(window.y0 + edge), c.tooltip_align is .Below))
+}
+/// The card of a wide mark, such as a row: right or left of it, below it or above it, as far as possible inside its widget.
+priv fn beside_row(c: draw.style.ChromeStyle, x: f32, mark: draw.marks.Rect, body: draw.marks.Rect, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
+    let view = window.inset(c.text_tooltip_edge)
+    let room = draw.marks.Rect { x0: body.x0.max(view.x0), y0: body.y0.max(view.y0), x1: body.x1.min(view.x1), y1: body.y1.min(view.y1) }
+    if size.height <= room.height() {
+        let top = mark.y0.clamp(room.y0, room.y1 - size.height)
+        let after = mark.x1 + c.popover_gap
+        if after + size.width <= room.x1 { return point(after, top) }
+        let before = mark.x0 - c.popover_gap - size.width
+        if before >= room.x0 { return point(before, top) }
+    }
+    let left = if size.width <= room.width() { room.x0.max(mark.x0.min(x)).min(room.x1 - size.width) } else { tip_left(c, x, size.width, window) }
+    let below = mark.y1 + c.popover_gap
+    let above = mark.y0 - c.popover_gap - size.height
+    let top = below.min(view.y1 - size.height).max(view.y0)
+    if below + size.height <= room.y1 { top = below } else { if above >= room.y0 { top = above } else { if below + size.height <= view.y1 { top = below } else { if above >= view.y0 { top = above } } } }
+    point(left, top)
+}
+priv fn around(p: draw.marks.Point, width: f32, height: f32) -> draw.marks.Rect { draw.marks.Rect { x0: p.x - width * 0.5, y0: p.y - height * 0.5, x1: p.x + width * 0.5, y1: p.y + height * 0.5 } }
+priv fn grown(r: draw.marks.Rect, by: f32) -> draw.marks.Rect { r.inset(-by) }
+/// The card of a slice: outside the ring, on the slice's side, and off the slice and its name where that is possible.
+priv fn around_ring(c: draw.style.ChromeStyle, pointer: Option<draw.marks.Point>, at: Marked, hole: draw.marks.Rect, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
+    let hovered = grown(at.mark, c.popover_gap)
+    if pointer is .Some(p) { if !(at.mark.width() > at.mark.height() + c.control_stroke) && holds(at.within, p) { hovered = grown(draw.marks.Rect.of(p.x, p.y, p.x, p.y), c.tooltip_offset) } }
+    let parts = [grown(hole, c.popover_gap), hovered, if at.label is .Some(label) { grown(label, c.popover_gap) } else { hovered }]
+    let room = window.inset(c.text_tooltip_edge)
+    let (last_x, last_y) = ((room.x1 - size.width).max(room.x0), (room.y1 - size.height).max(room.y0))
+    let (x, y) = (hovered.centre().x - parts[0].centre().x, hovered.centre().y - parts[0].centre().y)
+    let longest = x.abs().max(y.abs()).max(std.f32.EPSILON)
+    let reach = around(hovered.centre(), hovered.width() + size.width, hovered.height() + size.height)
+    let middle = point(reach.centre().x + x / longest * (reach.x1 - reach.centre().x), reach.centre().y + y / longest * (reach.y1 - reach.centre().y))
+    let wanted = point((middle.x - size.width * 0.5).clamp(room.x0, last_x), (middle.y - size.height * 0.5).clamp(room.y0, last_y))
+    let xs = [wanted.x, parts[0].x1, parts[0].x0 - size.width, parts[1].x1, parts[1].x0 - size.width, parts[2].x1, parts[2].x0 - size.width]
+    let ys = [wanted.y, parts[0].y1, parts[0].y0 - size.height, parts[1].y1, parts[1].y0 - size.height, parts[2].y1, parts[2].y0 - size.height]
+    let kept: u64 = 3
+    while kept > 0 {
+        let best = wanted
+        let nearest = std.f32.INFINITY
+        for left in xs { for top in ys {
+            if !(room.x0 <= left && left <= last_x && room.y0 <= top && top <= last_y) { continue }
+            let away = (left - wanted.x) * (left - wanted.x) + (top - wanted.y) * (top - wanted.y)
+            if away < nearest && !covers_any(parts, kept, draw.marks.Rect.from_size(left, top, size.width, size.height), c.control_stroke) {
+                nearest = away
+                best = point(left, top)
+            }
+        } }
+        if nearest < std.f32.INFINITY { return best }
+        kept -= 1
+    }
+    wanted
+}
+priv fn covers_any(parts: [draw.marks.Rect; 3], count: u64, card: draw.marks.Rect, least: f32) -> bool {
+    for i in 0..count {
+        let part = parts[i]
+        if (card.x1.min(part.x1) - card.x0.max(part.x0)).min(card.y1.min(part.y1) - card.y0.max(part.y0)) >= least { return true }
+    }
+    false
+}

@@ -1,0 +1,111 @@
+/// The list a widget shows when somebody has to choose first: which country, which row, which template.
+namespace widget.core
+
+/// Where the rows of the list lie. A row's key is that of what it chooses, so that it stays the same row under other words.
+pub struct Choices { pub area: draw.marks.Rect, pitch: f32, keys: Vec<draw.marks.Key> }
+pub fn Choices.of(asked: [value.body.PickRow], body: draw.marks.Rect, cx: Cx) -> Choices {
+    let st = cx.styles.card
+    let pitch = st.item_tall_height.max(cx.letters(.BodyStrong).line_height + cx.letters(st.sub_font).line_height)
+    Choices { area: body.centred(body.width().min(st.row_max_width), body.height().min(asked.len().to_f32() * pitch)), pitch, keys: [choice_key(row.pick.set) for row in asked] }
+}
+priv fn Choices.extent(choices: Choices) -> f32 { choices.keys.len().to_f32() * choices.pitch }
+/// Whether a wheel over this place scrolls the list.
+pub fn Choices.wheels(choices: Choices, at: draw.marks.Point) -> bool { choices.area.contains(at) && choices.extent() > choices.area.height() }
+/// The list with its words.
+@derive(Copy)
+pub struct ChoiceRows { choices: view Choices, asked: [value.body.PickRow] }
+pub fn Choices.rows(choices: Choices, asked: [value.body.PickRow]) -> ChoiceRows from { choices, asked } { ChoiceRows { choices, asked } }
+impl Rows for ChoiceRows {
+    fn row_count(rows: ChoiceRows) -> u64 { rows.choices.keys.len() }
+    fn key(rows: ChoiceRows, at: u64) -> draw.marks.Key { rows.choices.keys[at] }
+    fn place(rows: ChoiceRows, key: draw.marks.Key) -> Option<u64> { rows.choices.keys.find_index { held => held == key } }
+    fn span(rows: ChoiceRows, at: u64) -> (f32, f32) { (at.to_f32() * rows.choices.pitch, rows.choices.pitch) }
+    fn name(rows: ChoiceRows, at: u64) -> str { rows.asked[at].pick.label.clone() }
+    fn track(rows: ChoiceRows) -> Track { Track.even(rows.choices.pitch, rows.choices.extent(), rows.choices.area.height()) }
+}
+
+/// Draws the list. Answers the card of a row that is cut and pointed at.
+pub fn draw_choices(mut out: draw.marks.Out, mut rails: Rails, choices: Choices, rows: [value.body.PickRow], list: ListState, lit: Option<Lit>, cx: Cx) -> Option<Tooltip> needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.card
+    let tip: Option<Tooltip> = .None
+    if choices.area.is_empty() { return tip }
+    let scroll = list.scroll.at().round()
+    let first = (scroll / choices.pitch).floor().to_u64()
+    let end = std.num.min(((scroll + choices.area.height()) / choices.pitch).ceil().to_u64(), rows.len())
+    out.set_clip(out.clip(choices.area))
+    for i in first..end {
+        let row = rows[i]
+        let y = choices.area.y0 + i.to_f32() * choices.pitch - scroll
+        let rect = choices.area.with_y(y, y + choices.pitch)
+        let key = choices.keys[i]
+        let action: value.body.Action = .Pick(row.pick.clone())
+        let place_key = action_key(action)
+        let is_focused = list.keyboard && list.focus == .Some(key)
+        let is_hovered = false
+        if lit is .Some(own) { is_hovered = own.action == action }
+        if is_hovered || is_focused {
+            draw_hover_band(mut out, key.child("lit"), body_slot(), rect, st.hover_band, cx)
+            back_to_body(mut out)
+        }
+        if is_focused { draw_focus(mut out, key.child("focus"), rect.inset(cx.hairline()), cx) }
+        let place = rect.with_y(rect.y0.max(choices.area.y0), rect.y1.min(choices.area.y1))
+        let is_cut = draw_choice(mut out, key, row, rect, cx)
+        if is_cut && (is_hovered || is_focused) { tip = .Some(Tooltip { title: row.pick.label.clone(), sub: .Some(row.detail.clone()), hour: .None, rows: [], anchor: place }) }
+        if i + 1 < rows.len() { out.line(key.child("rule"), draw.marks.Point { x: rect.x0 + st.gap, y: rect.y1 }, draw.marks.Point { x: rect.x1 - st.gap, y: rect.y1 }, cx.hairline(), cx.ink(st.item_divider)) }
+        out.hit(place_key, place, .Named)
+        let _ = out.say_in(draw.acts.Said { key: place_key, role: .Button, bounds: place, name: row.pick.label.clone(), value: .Some(draw.acts.SpokenValue { printed: row.detail.clone(), spoken: row.detail.clone() }) }, region_key())
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    rails.beside(mut out, draw.marks.Key.of("choices rail"), choices.area, scroll, choices.rows(rows).track(), cx)
+    back_to_body(mut out)
+    tip
+}
+/// Draws the flags, the two lines and the arrow of one row. Answers whether a line is cut.
+priv fn draw_choice(mut out: draw.marks.Out, key: draw.marks.Key, row: value.body.PickRow, rect: draw.marks.Rect, cx: Cx) -> bool needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.card
+    let middle = rect.centre().y
+    let x = rect.x0 + st.gap
+    let arrow = rect.x1 - st.gap - st.chevron_size
+    if arrow - x > st.title_min + st.item_flag_w + st.gap {
+        let flags: Vec<value.Art> = []
+        if row.flags.0 is .Some(own) { flags.push(own.clone()) }
+        if row.flags.1 is .Some(own) { flags.push(own.clone()) }
+        let y = (middle - flags.len().to_f32() * st.item_flag_h * 0.5).round()
+        for i in 0..flags.len() {
+            draw_flag(mut out, key.child(("flag", i)), draw.marks.Rect.from_size(x, y, st.item_flag_w, st.item_flag_h), flags[i], cx)
+            y += st.item_flag_h + cx.hairline()
+        }
+        if !flags.is_empty() { x += st.item_flag_w + st.gap }
+    }
+    let width = (arrow - st.gap - x).max(0.0)
+    let title = cx.shape(row.pick.label, .BodyStrong, .Some(width))
+    let detail = cx.shape(row.detail, st.sub_font, .Some(width))
+    let (upper, lower) = (cx.letters(.BodyStrong).line_height, cx.letters(st.sub_font).line_height)
+    let y = (middle - draw.marks.midpoint(upper, lower)).round()
+    out.text(key.child("name"), draw.marks.Point { x, y: baseline(y, upper, title) }, title, cx.ink(st.title_ink))
+    out.text(key.child("detail"), draw.marks.Point { x, y: baseline(y + upper, lower, detail) }, detail, cx.ink(if row.active { .AccentInk } else { st.sub_ink }))
+    draw_icon(mut out, key.child("arrow"), rect.with_x(arrow, arrow + st.chevron_size).centred(st.chevron_size, st.chevron_size), .ChevronRight, cx.ink(st.chevron_ink), cx)
+    title.truncated || detail.truncated
+}
+
+/// The rails of what is drawn: they show how far it is scrolled, and drag it. `edge`: the right ends of the column and of the
+/// panel, where the rail beside the rows moves out of the column.
+pub struct Rails { pub edge: Option<(f32, f32)> = .None, pub all: Vec<Rail> = [] }
+/// Draws the rail beside rows, if they do not all fit.
+pub fn Rails.beside(mut rails: Rails, mut out: draw.marks.Out, key: draw.marks.Key, area: draw.marks.Rect, scroll: f32, track: Track, cx: Cx) {
+    let f = cx.styles.frame
+    let rows = area
+    if rails.edge is .Some(own) { if (area.x1 - own.0).abs() <= f.fit_slack { rows = area.with_x(area.x0, own.1) } }
+    rails.put(mut out, key, Rail.down(rows, scroll, track.end(), f), cx)
+}
+/// The same below columns of which `end` more pixels do not fit; it stays inside the widget.
+pub fn Rails.below(mut rails: Rails, mut out: draw.marks.Out, key: draw.marks.Key, area: draw.marks.Rect, scroll: f32, end: f32, cx: Cx) {
+    let f = cx.styles.frame
+    let gap = f.rail_gap.min((f.body_pad_bottom - f.rail_width).max(0.0))
+    rails.put(mut out, key, Rail.across(area.moved(0.0, gap - f.rail_gap), scroll, end, f), cx)
+}
+priv fn Rails.put(mut rails: Rails, mut out: draw.marks.Out, key: draw.marks.Key, rail: Option<Rail>, cx: Cx) {
+    let .Some(own) = rail else { return }
+    draw_rail(mut out, key, own.track, own.thumb, cx)
+    rails.all.push(own)
+}

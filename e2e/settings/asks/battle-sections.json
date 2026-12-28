@@ -1,0 +1,105 @@
+{
+ "about": "Change the starting side, collapsed state, six naval folds, and four battle section choices. Read them back through settings and from the saved document, then remove every explicit section override.",
+ "from": [],
+ "session": "default",
+ "steps": [
+  {
+   "write": "$(run)/selectors.json",
+   "json": {
+    "windows.battle.naval": "Map",
+    "windows.battle.collapsed": "on",
+    "windows.battle.folds.naval.Ships": "on",
+    "windows.battle.folds.naval.Damage": "off",
+    "windows.battle.folds.naval.Sources": "on",
+    "windows.battle.folds.naval.Sunk": "on",
+    "windows.battle.folds.naval.Damaged": "on",
+    "windows.battle.folds.naval.Weather": "on",
+    "windows.battle.choices.land.Forces": "Strength",
+    "windows.battle.choices.naval.Ships": "Sunk",
+    "windows.battle.choices.naval.Damage": "ToDefender",
+    "windows.battle.choices.naval.Fleet": "Strength"
+   }
+  },
+  [
+   ["app","settings"],
+   "wanted = read_json(run + '/selectors.json')",
+   "all(one(it.settings, name=name)['value'] != value for name, value in wanted.items())",
+   "matches = lambda reply: all(one(reply.settings, name=name)['value'] == value for name, value in wanted.items())",
+   "reset_values = {name: one(it.settings, name=name)['value'] for name in wanted}"
+  ],
+  [
+   [
+    "app",
+    "settings",
+    "--set",
+    "windows.battle.naval=Map",
+    "--set",
+    "windows.battle.collapsed=on",
+    "--set",
+    "windows.battle.folds.naval.Ships=on",
+    "--set",
+    "windows.battle.folds.naval.Damage=off",
+    "--set",
+    "windows.battle.folds.naval.Sources=on",
+    "--set",
+    "windows.battle.folds.naval.Sunk=on",
+    "--set",
+    "windows.battle.folds.naval.Damaged=on",
+    "--set",
+    "windows.battle.folds.naval.Weather=on",
+    "--set",
+    "windows.battle.choices.land.Forces=Strength",
+    "--set",
+    "windows.battle.choices.naval.Ships=Sunk",
+    "--set",
+    "windows.battle.choices.naval.Damage=ToDefender",
+    "--set",
+    "windows.battle.choices.naval.Fleet=Strength"
+   ],
+   "matches(it)"
+  ],
+  [["app","settings"],"matches(it)"],
+  [
+   ["app","state","--debug"],
+   "battle = read_json(it.path).documents.settings.windows.battle",
+   "battle.naval == 'Map' and battle.collapsed is True",
+   "battle.folds == {'naval.Ships': True, 'naval.Damage': False, 'naval.Sources': True, 'naval.Sunk': True, 'naval.Damaged': True, 'naval.Weather': True}",
+   "battle.choices == {'land.Forces': 1, 'naval.Ships': 1, 'naval.Damage': 1, 'naval.Fleet': 1}"
+  ],
+  [
+   [
+    "app",
+    "settings",
+    "--set",
+    "windows.battle.naval=Details",
+    "--set",
+    "windows.battle.collapsed=off",
+    "--set",
+    "windows.battle.folds.naval.Ships=default",
+    "--set",
+    "windows.battle.folds.naval.Damage=default",
+    "--set",
+    "windows.battle.folds.naval.Sources=default",
+    "--set",
+    "windows.battle.folds.naval.Sunk=default",
+    "--set",
+    "windows.battle.folds.naval.Damaged=default",
+    "--set",
+    "windows.battle.folds.naval.Weather=default",
+    "--set",
+    "windows.battle.choices.land.Forces=default",
+    "--set",
+    "windows.battle.choices.naval.Ships=default",
+    "--set",
+    "windows.battle.choices.naval.Damage=default",
+    "--set",
+    "windows.battle.choices.naval.Fleet=default"
+   ],
+   "all(one(it.settings, name=name)['value'] == value for name, value in reset_values.items())"
+  ],
+  [
+   ["app","state","--debug"],
+   "read_json(it.path).documents.settings.windows.battle == defaults.settings.windows.battle"
+  ]
+ ]
+}

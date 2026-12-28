@@ -1,0 +1,24 @@
+namespace tasking.run
+
+priv fn row(mut out: str, name: str, got: u64) { out.push("${if got == 0 { "ok    " } else { "WRONG " }}$name $got\n") }
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let out = ""
+    provide { std.tasks.PoolTasks } {
+        for _ in 0..5u64 {
+            row(mut out, "map_order", tasking.map_order())
+            row(mut out, "map_owned", tasking.map_owned())
+            row(mut out, "map_dynamic", tasking.map_dynamic())
+            row(mut out, "chunks", tasking.chunks())
+            row(mut out, "counter", tasking.counter())
+            row(mut out, "locked", tasking.locked())
+            row(mut out, "locked_push", tasking.locked_push())
+            row(mut out, "channel_all_arrive", tasking.channel_all_arrive())
+            row(mut out, "join_values", tasking.join_values())
+            row(mut out, "failure_reaches", tasking.failure_reaches())
+            row(mut out, "fork_limit", tasking.fork_limit())
+            row(mut out, "parent_edits_number", tasking.parent_edits_number())
+        }
+    }
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 2 }
+    0
+}

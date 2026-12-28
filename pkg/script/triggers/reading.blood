@@ -1,0 +1,302 @@
+/// How the rows of an hour are read, and what is said of a table that is not whole.
+namespace script.triggers
+
+/// Whether a table can be believed at the hour.
+@derive(Eq)
+pub enum TableState {
+    Complete
+    Truncated { missing: u32 }
+    Unavailable { reason: str }
+    NotRecorded { capture: record.file.CaptureMode }
+}
+priv fn mode(capture: record.file.CaptureMode) -> str { if capture == .Full { "full" } else { "map" } }
+
+/// Why the table is not whole, in a sentence about the hour.
+pub fn TableState.refusal(state: TableState, table: record.tables.Table, hour: i32) -> Option<str> {
+    match state {
+        .Complete => .None
+        .Truncated { missing } => .Some("hour $hour ${table.name()} is truncated ($missing missing rows)")
+        .Unavailable { reason } => .Some("hour $hour ${table.name()} is unavailable: $reason")
+        .NotRecorded { capture } => .Some("hour $hour ${table.name()} is not recorded in a ${mode(capture)} recording")
+    }
+}
+/// Why a row is missing.
+pub fn TableState.gap(state: TableState) -> str {
+    match state {
+        .Complete => "the complete table has no row for it"
+        .Truncated { missing } => "the table is truncated ($missing rows missing)"
+        .Unavailable { reason } => "the table is unavailable: $reason"
+        .NotRecorded { capture } => "the table is not recorded in a ${mode(capture)} recording"
+    }
+}
+/// The same with the table's name in front.
+pub fn TableState.lack(state: TableState, table: record.tables.Table) -> Option<str> {
+    if state is .Complete { return .None }
+    let what = table.words()
+    match state {
+        .Complete => .None
+        .Truncated { missing } => .Some("$what: only partly recorded ($missing rows not recorded)")
+        .Unavailable { reason } => .Some("$what: not available: $reason")
+        .NotRecorded { capture } => .Some("$what: not recorded in a ${mode(capture)} recording")
+    }
+}
+
+/// Some of `TABLES` and of the columns that move in them (`MOVING`).
+@derive(Copy, Eq, Default)
+pub struct TableSet { first: u64 = 0, second: u64 = 0 }
+pub const TableSet.ALL: TableSet = TableSet { first: std.u64.MAX, second: (1u64 << (PLACES - 64)) - 1 }
+pub fn TableSet.of(tables: [record.tables.Table]) -> TableSet {
+    let set = TableSet {}
+    for table in tables { set = set.and(TableSet.at(place_of(table))) }
+    set
+}
+fn TableSet.at(place: u64) -> TableSet { if place < 64 { TableSet { first: 1u64 << place, second: 0 } } else { TableSet { first: 0, second: 1u64 << (place - 64) } } }
+fn TableSet.holds(set: TableSet, place: u64) -> bool { (if place < 64 { set.first >> place } else { set.second >> (place - 64) }) & 1 == 1 }
+/// Those of both.
+pub fn TableSet.and(set: TableSet, other: TableSet) -> TableSet { TableSet { first: set.first | other.first, second: set.second | other.second } }
+/// Those that the other has not.
+pub fn TableSet.without(set: TableSet, other: TableSet) -> TableSet { TableSet { first: set.first & ~other.first, second: set.second & ~other.second } }
+pub fn TableSet.is_empty(set: TableSet) -> bool { set.first == 0 && set.second == 0 }
+/// Each of them alone, with its name.
+pub fn TableSet.each(set: TableSet) -> Vec<(str, TableSet)> {
+    let all: Vec<(str, TableSet)> = []
+    for place in 0..PLACES {
+        if !set.holds(place) { continue }
+        let name = table_at(place).name()
+        all.push(if place < TABLES.len() { ("$name", TableSet.at(place)) } else { ("$name, what moves", TableSet.at(place).and(TableSet.at(place_of(table_at(place))))) })
+    }
+    all
+}
+pub fn TableSet.count(set: TableSet) -> u64 { [place for place in 0..PLACES if set.holds(place)].len() }
+/// The columns that are read of these tables.
+pub fn columns_of(tables: TableSet) -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = []
+    for place in 0..PLACES { if tables.holds(place) { let part = part_at(place); for column in part.columns { columns.push(record.file.Column { table: .Recorded(part.table.id()), field: .Value(column) }) } } }
+    columns
+}
+
+/// Every table complete and empty: what a small made-up world starts from.
+pub fn Rows.empty(hour: i32) -> Rows { Rows { hour, standings: Vec.filled(TABLES.len(), TableState.Complete), moving: Vec.filled(MOVING.len(), TableState.Complete), held: Vec.filled(PLACES, record.hour.Held.at(hour)), read: TableSet.ALL, ..Rows.default() } }
+
+pub fn Rows.state(rows: Rows, table: record.tables.Table) -> view TableState from { rows } { rows.standings[place_of(table)] }
+pub fn Rows.is_complete(rows: Rows, table: record.tables.Table) -> bool { rows.state(table) is .Complete }
+pub fn Rows.set_state(mut rows: Rows, table: record.tables.Table, move state: TableState) { rows.standings[place_of(table)] = state }
+/// How the columns of a table stand that move every day, where its other ones are told (`MOVING`).
+pub fn Rows.moving_state(rows: Rows, table: record.tables.Table) -> view TableState from { rows } {
+    let own = place_of(table)
+    let .Some(place) = moving_place(table) else { return rows.standings[own] }
+    let moving: view TableState = rows.moving[place - TABLES.len()]
+    // A truncated table still has rows. Their moving column can fail independently.
+    if rows.standings[own] is .Complete { return moving }
+    if rows.standings[own] is .Truncated { .. } && moving is .Unavailable { .. } | .NotRecorded { .. } { return moving }
+    rows.standings[own]
+}
+/// The state of one of the places: a table, or what moves in it.
+priv fn Rows.set_state_at(mut rows: Rows, place: u64, move state: TableState) { if place < TABLES.len() { rows.standings[place] = state } else { rows.moving[place - TABLES.len()] = state } }
+
+/// The place of the row with this key.
+fn at_key<T: record.rows.Row>(rows: [T], key: uint.U128) -> Option<u64> { (record.rows.find_row(rows, key)).ok() }
+/// The same for a table of numbers. They mostly run from 1 without a hole.
+fn at_number<T: record.rows.Row>(rows: [T], key: u32) -> Option<u64> {
+    let place = key.to_u64()
+    let wanted = uint.U128.from_u64(place)
+    if place > 0 && place <= rows.len() && record.rows.Row.key(rows[place - 1]) == wanted { return .Some(place - 1) }
+    at_key(rows, wanted)
+}
+/// A key of two numbers: the first in the higher half.
+fn pair(high: u32, low: u32) -> uint.U128 { uint.U128.from_u64((high.to_u64() << 32) | low.to_u64()) }
+/// A key below a reference.
+fn below(reference: u64, low: u32) -> uint.U128 { uint.U128.from_halves(reference >> 32, (reference << 32) | low.to_u64()) }
+/// A key of a kind, whose it is, and what of it.
+fn of_kind(kind: u8, id: u32, low: u32) -> uint.U128 { uint.U128.from_halves(kind.to_u64(), (id.to_u64() << 32) | low.to_u64()) }
+/// The places of the rows whose keys lie from `first` to `last`.
+fn span<T: record.rows.Row>(rows: [T], first: uint.U128, last: uint.U128) -> (u64, u64) {
+    let r#from = std.slice.partition_point(rows, { row => record.rows.Row.key(row).lt(first) })
+    let until = std.slice.partition_point(rows, { row => record.rows.Row.key(row).le(last) })
+    (r#from, std.num.max(r#from, until))
+}
+
+/// What was read of one table: cells by place, and the places of the rows that count, by key. `mask`: which columns of the row these are.
+struct Cut { keys: Vec<record.file.Key>, rows: Vec<u32>, columns: Vec<record.file.Plane>, mask: u64 }
+fn are_same_rows<T: record.rows.Row>(rows: [T], others: [T]) -> bool {
+    if rows.len() != others.len() { return false }
+    for at in 0..rows.len() { if record.rows.Row.key(rows[at]) != record.rows.Row.key(others[at]) { return false } }
+    true
+}
+
+fn typed<T: record.rows.Row>(cut: Cut) -> Vec<T> fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let rows: Vec<T> = Vec.with_capacity(cut.rows.len())
+    for place in cut.rows {
+        cells.clear()
+        let next: u64 = 0
+        for column in 0..record.rows.Row.columns<T>().len() {
+            if cut.mask >> column & 1 == 0 { cells.push(.Absent, 0); continue }
+            cells.push_from(cut.columns[next], place.to_u64())
+            next += 1
+        }
+        let key = cut.keys[place.to_u64()]
+        let row: T = record.rows.row_from_cells(uint.U128.from_halves(key.high, key.low), cut.mask, cells)?
+        rows.push(move row)
+    }
+    rows
+}
+
+/// A run, and what its directory looked like: no two runs of any recording share that.
+@derive(Copy, Eq)
+struct Source { run: u32, directory: record.file.Extent }
+
+/// Reads the rows of an hour. `floor` is the first hour whose values the run read on the line that is asked (`Stretch.read_from`).
+/// A table that can't be read refuses only itself, and says why when somebody asks for it.
+pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } {
+    let (marks, following) = (record.hour.LastReads.nothing(), record.hour.Following.nothing())
+    Rows.after(Rows.empty(at.hour), mut marks, mut following, on, kept, at, floor, TableSet.ALL).0
+}
+
+/// The rows of another hour. A table in which nothing has changed since `before` is taken over, the others are read if they are among `tables`, ahead where somebody goes from hour to hour.
+fn Rows.after(move before: Rows, mut marks: record.hour.LastReads, mut following: record.hour.Following, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32, tables: TableSet) -> (Rows, Unchanged) needs { record.file.Reading, std.tasks.Tasks } {
+    let rows = Rows.empty(at.hour)
+    let same = Unchanged.nothing()
+    let .Some(run) = on.run(at.run) else {
+        for table in TABLES { rows.set_state(table, .Unavailable { reason: "the recording has no run ${at.run}" }) }
+        return (rows, same)
+    }
+    if on.container.runs.find_index({ own => own.run == at.run }) is .Some(place) && on.container.runs[place].directory is .Some(directory) { rows.source = .Some(Source { run: at.run, directory }) }
+    let wanted: Vec<u64> = []
+    for place in 0..PLACES {
+        let own = place_of(table_at(place))
+        // What moves stands in the rows of the table, so it stays only where those do, and is read only where they are there.
+        let (is_moving, has_rows) = (own != place, own == place || same.tables[own])
+        if rows.source is .None || rows.source != before.source || !before.held[place].holds(at.hour) || !has_rows {
+            if tables.holds(place) && (has_rows || tables.holds(own)) { wanted.push(place); continue }
+            if !is_moving { rows.standings[place] = .Unavailable { reason: record.derive.NOT_SELECTED } }
+            rows.held[place] = record.hour.Held.NEVER
+            rows.read = rows.read.without(TableSet.at(place))
+            continue
+        }
+        if !is_moving {
+            before.hand_over(TABLES[place], mut rows)
+            rows.standings[place] = before.standings[place].clone()
+        } else { rows.moving[place - TABLES.len()] = before.moving[place - TABLES.len()].clone() }
+        rows.held[place] = before.held[place]
+        same.tables[place] = true
+    }
+    let cut_short: Vec<u64> = []
+    let parts: Vec<record.hour.Part> = [part_at(place) for place in wanted]
+    let read = record.hour.rows_following(mut following, on, kept, run, parts, at.hour)
+    let next: u64 = 0
+    let fresh: Vec<Fresh> = []
+    for found in move read {
+        let place = wanted[next]
+        next += 1
+        let table = table_at(place)
+        let record.hour.Found { rows: own, held } = move found
+        rows.held[place] = held
+        match move own {
+            .Ok(table_rows) => {
+                let record.hour.TableRows { keys, rows: listed, columns } = move table_rows
+                fresh.push(Fresh { place, cut: Cut { keys, rows: listed, columns, mask: columns_mask(table, part_at(place).columns) } })
+            }
+            // Columns that move and can't be read refuse only whoever asks for them.
+            .Err(refused) => match refused {
+                .Unavailable { reason, .. } | .Unread { reason, .. } => rows.set_state_at(place, .Unavailable { reason: reason.clone() })
+                .NotRecorded { capture, .. } => rows.set_state_at(place, .NotRecorded { capture })
+                .Truncated { missing, .. } => {
+                    rows.set_state_at(place, .Truncated { missing })
+                    cut_short.push(place)
+                }
+            }
+        }
+    }
+    if fresh.find_index({ own => own.place == place_of(.LexicalTokens) }) is .Some(at) {
+        let words = std.mem.take(mut before.lexical_tokens)
+        let count = words.len()
+        if words.follow(fresh[at].cut) is .Some(stay) {
+            rows.lexical_tokens = move words
+            if count > 0 && stay == count { if rows.lexical_tokens.len() == count { same.tables[place_of(.LexicalTokens)] = true } else { same.tokens = .Some(count) } }
+            let _ = fresh.try_remove(at)
+        }
+    }
+    rows.keep_all(move fresh)
+    for short in cut_short { rows.take_cut_short(on, kept, run, at, short) }
+    if rows.is_complete(.StateResistance) {
+        match (try marks.last_read(on, run, RESISTANCE, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => {
+            rows.set_state(.StateResistance, .Unavailable { reason: refused.text() })
+            rows.held[place_of(.StateResistance)] = if refused.is_damage() { record.hour.Held.at(at.hour) } else { record.hour.Held.NEVER }
+        } }
+    }
+    same.members = same.holds([.Provinces]) || same_members(before.provinces, rows.provinces)
+    (rows, same)
+}
+/// What was read of one of the places.
+priv struct Fresh { place: u64, cut: Cut }
+/// Makes the rows of all of them. Large tables are made side by side, for the largest decides how long somebody waits; what moves in a table comes last, because it stands in the rows of the others.
+priv fn Rows.keep_all(mut rows: Rows, move fresh: Vec<Fresh>) needs { std.tasks.Tasks } {
+    let large = [at for at in 0..fresh.len() if fresh[at].place < TABLES.len() && fresh[at].cut.rows.len() * fresh[at].cut.columns.len() >= LARGE]
+    if large.len() < 2 { large.clear() }
+    let made = std.tasks.par_map_dynamic(large, 1) { at =>
+        let alone = Rows.empty(0)
+        alone.keep(TABLES[fresh[at].place], fresh[at].cut)
+        alone
+    }
+    let next: u64 = 0
+    for alone in move made {
+        let table = TABLES[fresh[large[next]].place]
+        next += 1
+        alone.hand_over(table, mut rows)
+        rows.standings[place_of(table)] = alone.standings[place_of(table)].clone()
+    }
+    for at in 0..fresh.len() { if !large.contains(at) { rows.keep_at(fresh[at].place, fresh[at].cut) } }
+}
+/// So many cells take longer to make than a task to begin: some 0.2 ms.
+priv const LARGE: u64 = 4_000
+
+/// Whether the same provinces belong to the same states.
+fn same_members(before: [ProvinceRow], now: [ProvinceRow]) -> bool {
+    if before.is_empty() || before.len() != now.len() { return false }
+    for at in 0..now.len() { if before[at].id != now[at].id || before[at].state != now[at].state { return false } }
+    true
+}
+
+/// The rows, or why they can't be made of the cells.
+fn Rows.keep(mut rows: Rows, table: record.tables.Table, cut: Cut) { rows.keep_at(place_of(table), cut) }
+priv fn Rows.keep_at(mut rows: Rows, place: u64, cut: Cut) {
+    let table = table_at(place)
+    // Without the rows of the table there are none that its other columns could stand in; it says already why.
+    if place >= TABLES.len() && !(rows.state(table) is .Complete | .Truncated { .. }) { return }
+    let taken: Result<(), record.Invalid> = if place < TABLES.len() { try rows.take(table, cut) } else { try rows.take_moving(table, cut) }
+    if taken is .Err(refused) { rows.set_state_at(place, .Unavailable { reason: "${table.name()}: ${refused.why}" }) }
+}
+
+/// Of a table that the recorder left rows out of, those that it read.
+priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, at: record.file.RunHour, place: u64) needs { record.file.Reading, std.tasks.Tasks } {
+    let part = part_at(place)
+    let table = part.table
+    let id = record.file.TableId.Recorded(table.id())
+    let .Some(directory) = run.directory.table(id) else { return }
+    // The first read established the missing count alone. Only the second one can vouch for the rows we keep.
+    rows.held[place] = record.hour.Held.NEVER
+    let wish = record.hour.Wish { table: id, fields: [record.file.Field.Value(i) for i in part.columns], rows: .All }
+    let planes = record.hour.read(on, kept, [move wish], [at])
+    let keys = on.keys_of(kept, directory) catch {
+        refused => {
+            rows.set_state_at(place, .Unavailable { reason: refused.text() })
+            return
+        }
+    }
+    for held in move planes {
+        if held.standing is .Unreadable(damage) {
+            rows.set_state_at(place, .Unavailable { reason: damage.told_of(table.name(), at.hour) })
+            return
+        }
+        if !held.standing.has_values() { continue }
+        let listed: Vec<u32> = []
+        for row in 0..std.num.min(held.len(), keys.len()) { if held.shows(row) { listed.push(row.to_u32()) } }
+        listed.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+        let record.hour.Planes { columns: cells, held: hours, .. } = move held
+        rows.held[place] = hours
+        rows.keep_at(place, Cut { keys: keys.clone(), rows: listed, columns: cells, mask: columns_mask(table, part.columns) })
+    }
+}
+/// The one table whose rows don't tell when they were read, and whose readers have to know.
+const RESISTANCE: record.file.TableId = .Recorded(record.tables.Table.StateResistance.id())

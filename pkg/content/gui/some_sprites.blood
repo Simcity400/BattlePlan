@@ -1,0 +1,121 @@
+/// The sprites of a few names, for whoever does not need all: every file of the interface is looked through for names, and only those that name one of them are read.
+namespace content.gui.native.sprites
+
+/// In which files each name stands. A file may stand here for a name that it gives to something else; one that declares the sprite is never missing.
+pub struct NamesInFiles {
+    paths: Vec<Vec<u8>>
+    /// By the number of the name, and then in the order of the files.
+    places: Vec<Place>
+    /// Files in which variables stand (`@`), so that only reading them tells their names.
+    unclear: Vec<u32>
+}
+@derive(Copy)
+priv struct Place { name: u64, file: u32 }
+/// Two names with one number only mean that a file is read for nothing. `is_small`: of the name in small letters.
+@overflow(wrap)
+priv fn number_of(name: [u8], is_small: bool) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in name { hash = (hash ^ (if is_small { content.parser.small(byte) } else { byte }).to_u64()) * 0x100_0000_01b3 }
+    hash
+}
+
+pub fn NamesInFiles.read(layers: content.layers.Layers) -> NamesInFiles needs { content.Reading } fails { content.Failure } {
+    let paths = gfx_order(layers)?
+    let found = std.tasks.par_map_dynamic(paths, 1) { path => try names_at(layers, path) }
+    let out = NamesInFiles { paths, places: [], unclear: [] }
+    for at in 0..found.len() {
+        match found[at] {
+            .Err(failure) => fail failure.clone()
+            .Ok(own) => {
+                if own.is_unclear { out.unclear.push(at.to_u32()) }
+                for name in own.names { out.places.push(Place { name, file: at.to_u32() }) }
+            }
+        }
+    }
+    out.places.sort_by { a, b => a.name.cmp(b.name).then(a.file.cmp(b.file)) }
+    out
+}
+/// The files that must be read to know the sprite, by their places. `Refused.of` also asks for the name in small letters.
+pub fn NamesInFiles.files_of(all: NamesInFiles, name: [u8]) -> Vec<u32> {
+    let files = all.unclear.clone()
+    for is_small in [false, true] {
+        let number = number_of(name, is_small)
+        let at = all.first_of(number)
+        while at < all.places.len() && all.places[at].name == number {
+            files.push(all.places[at].file)
+            at += 1
+        }
+    }
+    files.sort()
+    files.dedup()
+    files
+}
+/// Whether all of them are among these, which are in order. Nothing is laid by for it: a table asks for thousands of names that no file has.
+pub fn NamesInFiles.are_among(all: NamesInFiles, name: [u8], read: Vec<u32>) -> bool {
+    for file in all.unclear { if (try read.binary_search(file)) is .Err(_) { return false } }
+    for is_small in [false, true] {
+        let number = number_of(name, is_small)
+        let at = all.first_of(number)
+        while at < all.places.len() && all.places[at].name == number {
+            if (try read.binary_search(all.places[at].file)) is .Err(_) { return false }
+            at += 1
+        }
+    }
+    true
+}
+priv fn NamesInFiles.first_of(all: NamesInFiles, number: u64) -> u64 { all.places.view_of().partition_point({ place => place.name < number }) }
+/// Reads these files, in the order of the game.
+pub fn NamesInFiles.read_files(all: NamesInFiles, layers: content.layers.Layers, files: [u32]) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, [all.paths[file.to_u64()].clone() for file in files])? }
+
+struct FoundNames { names: Vec<u64>, is_unclear: bool }
+priv fn names_at(layers: content.layers.Layers, path: Vec<u8>) -> FoundNames needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    names_in(bytes)
+}
+/// Goes through the words of a file as `content.script.native.lex` cuts them, and takes each that follows the word `name`.
+fn names_in(bytes: [u8]) -> FoundNames {
+    let found = FoundNames { names: Vec.with_capacity(bytes.len() / 200), is_unclear: false }
+    let end = bytes.len()
+    let at: u64 = 0
+    let is_value = false
+    while at < end {
+        let byte = bytes[at]
+        at += 1
+        if byte <= ' ' || byte is '=' | '<' | '>' | 0xff { continue }
+        if byte is '{' | '}' {
+            is_value = false
+            continue
+        }
+        if byte is '!' | '#' | ';' {
+            while at < end && bytes[at] != '\n' && bytes[at] != 0xff { at += 1 }
+            continue
+        }
+        let from = at
+        let to = at
+        if byte == '"' {
+            let has_escape = false
+            while at < end && bytes[at] != '"' && bytes[at] != 0xff {
+                if bytes[at] == '\\' && at + 1 < end && bytes[at + 1] is '"' | '\\' {
+                    has_escape = true
+                    at += 1
+                }
+                at += 1
+            }
+            to = std.num.min(at, end)
+            at += 1
+            if is_value && has_escape { found.is_unclear = true }
+        } else {
+            from = at - 1
+            while at < end && !content.script.native.ends_word(bytes[at]) { at += 1 }
+            to = at
+            if byte == '@' { found.is_unclear = true }
+        }
+        let word: [u8] = bytes[from..to]
+        if is_value && !word.is_empty() {
+            if std.bytes.find_byte(word, 0, word.len(), 0) < word.len() { found.is_unclear = true }
+            found.names.push(number_of(word, false))
+        }
+        is_value = word.len() == 4 && content.parser.same_word(word, "name")
+    }
+    found
+}

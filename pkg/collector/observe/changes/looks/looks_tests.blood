@@ -1,0 +1,220 @@
+namespace collector.observe.changes.looks
+
+/// Two countries, 1 and 2, in their slots behind that of nobody. Each has its diplomacy, a list of modifiers, its characters and the opinions of both.
+priv const WORLD: u64 = 0x10_0000
+priv const COUNTRIES: [u64; 2] = [0x20_0000, 0x21_0000]
+priv const DIPLOMACIES: [u64; 2] = [0x30_0000, 0x31_0000]
+priv const STATUSES: [u64; 4] = [0x40_0000, 0x40_1000, 0x40_2000, 0x40_3000]
+priv const ENTRIES: u64 = 0x50_0000
+priv const GOAL: u64 = 0x60_0000
+priv const TABLES: exe.sites.Synthetic = exe.sites.Synthetic { base: 0 }
+
+@derive(Copy)
+priv struct Scene { opinions: [i32; 4] = [5, -3, 0, 7], days: u32 = 30, value: u64 = 9, armies: u32 = 4, expires: u32 = 100, has_goal: bool = true, is_torn: bool = false }
+priv fn Scene.image(scene: Scene) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(WORLD + engine.world.GameState.COUNTRIES.offset, 0x11_0000, [0, COUNTRIES[0], COUNTRIES[1]])
+    made.put_64(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, 0x12_0000)
+    for at in [8u64, 12] { made.put_32(WORLD + engine.world.GameState.COUNTRY_LINKS.offset + at, 3) }
+    for slot in 0u32..3 { made.put_32(0x12_0000 + slot.to_u64() * 4, slot) }
+    for i in 0u64..2 {
+        let country = COUNTRIES[i]
+        made.put_64(country, engine.country.Country.VTABLE_RVA.at)
+        made.put_32(country + engine.country.Country.ID.offset, i.to_u32() + 1)
+        made.put_32(country + engine.country.Country.OWNED_STATE_COUNT.offset, 1)
+        made.put_64(country + engine.country.Country.DIPLOMACY_STATUS.offset, DIPLOMACIES[i])
+        made.put_list(DIPLOMACIES[i] + engine.parts.DiplomacyStatus.RELATIONS.offset, DIPLOMACIES[i] + 0x1000, [0, STATUSES[i * 2], STATUSES[i * 2 + 1]])
+        made.put_list(DIPLOMACIES[i] + engine.parts.DiplomacyStatus.OWNED_WARGOALS.offset, 0, [])
+        let goals: Vec<u64> = if i == 0 && scene.has_goal { [GOAL] } else { [] }
+        made.put_list(DIPLOMACIES[i] + engine.country.WarRelationGoalsInventory.ALL_GOALS.offset, DIPLOMACIES[i] + 0x2000, goals)
+        let modifiers = country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES
+        made.put_64(modifiers, ENTRIES)
+        for at in [8u64, 12] { made.put_32(modifiers + at, if i == 0 { 1 } else { 0 }) }
+        made.put_64(country + engine.country.Country.CHARACTERS.offset, if i == 0 { 0x70_0000 } else { 0 })
+    }
+    for i in 0u64..4 { if !scene.is_torn || i != 3 { made.put_32(STATUSES[i] + engine.country.RelationStatus.OPINION.offset, scene.opinions[i].to_u32()) } }
+    for at in 0u64..8 { made.put_64(ENTRIES + at * 8, 0) }
+    made.put_64(ENTRIES, 0x285_3ec8)
+    made.put_32(ENTRIES + 0x10, scene.days)
+    made.put_64(ENTRIES + 0x18, 0x55)
+    made.put_list(ENTRIES + 0x28, ENTRIES + 0x100, [scene.value])
+    made.put_32(0x70_0000 + engine.country.CountryRosters.ARMY_LEADERS.offset + 12, scene.armies)
+    made.put_32(0x70_0000 + engine.country.CountryRosters.NAVY_LEADERS.offset + 12, 2)
+    for at in 0u64..18 { made.put_64(GOAL + at * 8, 0) }
+    made.put_32(GOAL + engine.country.WarRelationGoals.EXPIRES.offset, scene.expires)
+    made.image()
+}
+
+/// One look at a scene. The opinions are those of two countries of which one lives now and the other did an hour ago.
+priv fn look_at(of: u64, scene: Scene, mut pieces: Pieces) -> bool {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } {
+        let countries: Vec<engine.memory.Country> = []
+        assert (try push_countries(WORLD, mut countries)).is_ok() && countries.len() == 2
+        pieces.begin_look()
+        let read = match of {
+            0 => try push_opinions(countries, [COUNTRIES[0]], [COUNTRIES[1]], mut pieces)
+            1 => try push_modifiers(countries, mut pieces)
+            2 => try push_commanders(countries, mut pieces)
+            _ => try push_goals(countries, mut pieces)
+        }
+        read.is_ok()
+    }
+}
+/// Each change names its key, and so does going back. In between nothing is named. A look that can't read names all, and so does the first one after it.
+priv fn check_look(of: u64, watch: collector.timing.Watch, cases: Vec<(Scene, u64)>) needs { collector.timing.Marking } {
+    let since = collector.observe.changes.begin([watch])
+    let pieces = Pieces.new()
+    let every: Vec<u64> = [collector.observe.changes.EVERY]
+    let scene = Scene {}
+    let first = look_at(of, scene, mut pieces)
+    assert pieces.tell(watch, first) && collector.observe.changes.taken(watch, mut since) == every
+    for (changed, key) in cases {
+        for (shown, named) in [(changed, true), (changed, false), (scene, true), (scene, false)] {
+            let read = look_at(of, shown, mut pieces)
+            assert pieces.tell(watch, read)
+            assert collector.observe.changes.taken(watch, mut since) == (if named { [key] } else { [] })
+        }
+    }
+    for is_read in [false, true] {
+        let read = look_at(of, scene, mut pieces) && is_read
+        assert pieces.tell(watch, read) == is_read && collector.observe.changes.taken(watch, mut since) == every
+    }
+    pieces.forget()
+    let again = look_at(of, scene, mut pieces)
+    assert pieces.tell(watch, again) && collector.observe.changes.taken(watch, mut since) == every
+    collector.observe.changes.end([watch])
+}
+// Watches that no other test opens. The opinions and the goals have those of others, for other tests need their own.
+test "an opinion of or towards whoever lives or lived is named when it is another one" {
+    let scene = Scene {}
+    provide { collector.timing.Marking } { check_look(0, collector.observe.changes.countries.STABILITY, [(Scene { opinions: [6, -3, 0, 7], ..scene }, STATUSES[0]), (Scene { opinions: [5, -3, 0, 8], ..scene }, STATUSES[3])]) }
+    // One that can't be read.
+    let pieces = Pieces.new()
+    assert !look_at(0, Scene { is_torn: true, ..scene }, mut pieces)
+}
+/// A reader who keeps every opinion until somebody names it, as `engine.country.RelationStatusBaseline` does, has the game's at each hour. The first three are of uk8, where the relations of country 80 were emptied at 23:00 (hour
+/// 60791279) and worked out anew at midnight; the fourth is one of country 1 in long8 (hours 60794811 and 60794832).
+test "whoever keeps an opinion has the game's, also when the round puts back what changed by day" {
+    let hours: Vec<([i32; 4], Vec<u64>)> = [([-10, 20, 10, -10], [collector.observe.changes.EVERY])]
+    for hour in 1u64..121 {
+        let game: [i32; 4] = [-10, 20, 10, -10]
+        let named: Vec<u64> = []
+        if hour >= 3 && hour < 24 { game[3] = -85 }
+        if hour == 23 { game = [0, 0, 0, -85] }
+        // A round that changes one by itself, and what changed by day and is left so.
+        if hour >= 48 { game[1] = 25 }
+        if hour >= 50 { game[2] = 11 }
+        if hour == 3 { named = [STATUSES[3]] }
+        if hour == 23 { named = [STATUSES[0], STATUSES[1], STATUSES[2]] }
+        if hour == 24 { named = [STATUSES[0], STATUSES[1], STATUSES[2], STATUSES[3]] }
+        if hour == 48 { named = [STATUSES[1]] }
+        if hour == 50 || hour == 72 { named = [STATUSES[2]] }
+        // Somebody touches all, and one is another one until the round.
+        if hour == 80 || hour == 96 { named = [collector.observe.changes.EVERY] }
+        if hour >= 80 && hour < 96 { game[0] = 7 }
+        hours.push((game, named))
+    }
+    provide { collector.timing.Marking } {
+        let watch = collector.observe.changes.countries.WEATHER
+        let since = collector.observe.changes.begin([watch])
+        let opinions = Opinions.new()
+        let kept: [i32; 4] = [0; 4]
+        let last: [i32; 4] = [0; 4]
+        for hour in 0..hours.len() {
+            let (game, named) = hours[hour]
+            // By day a hook names what changes, and the round has none.
+            if hour == 80 { watch.touch_every() }
+            if hour % 24 != 0 { for i in 0u64..4 { if game[i] != last[i] { watch.touch_also(STATUSES[i]) } } }
+            provide { engine.memory.Memory.Recorded(Scene { opinions: game, ..Scene {} }.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } {
+                let countries: Vec<engine.memory.Country> = []
+                assert (try push_countries(WORLD, mut countries)).is_ok()
+                assert opinions.look(countries, true, hour % 24 == 0, watch)
+            }
+            let told = collector.observe.changes.taken(watch, mut since)
+            assert told == named
+            for i in 0u64..4 { if told == [collector.observe.changes.EVERY] || told.any({ one => one == STATUSES[i] }) { kept[i] = game[i] } }
+            assert kept == game
+            last = game
+        }
+        collector.observe.changes.end([watch])
+    }
+}
+/// The hours between two rounds, of which the first is read in the middle of one: the game had come to -40, and the hour ended with 5. A later round puts -40 there, and only who has kept nothing of that hour names it.
+test "of an hour that was read in the middle of a change nothing is kept" {
+    // Watches that no other test opens.
+    let watches: [collector.timing.Watch; 4] = [collector.observe.changes.relations.WARS, collector.observe.changes.countries.FOCUSES, collector.observe.changes.countries.RESEARCH, collector.observe.changes.countries.STABILITY_LINES]
+    let scene = Scene {}
+    let half = Scene { opinions: [-40, -3, 0, 7], days: 12, armies: 9, expires: 1, ..scene }
+    provide { collector.timing.Marking } {
+        let since = collector.observe.changes.begin(watches)
+        let looks = Looks.new()
+        let every: Vec<u64> = [collector.observe.changes.EVERY]
+        for (shown, has_round, is_half_done, opinions, modifiers) in [
+            (scene, true, false, every.clone(), every.clone()), (scene, true, false, [], []), (half, true, true, [STATUSES[0]], [COUNTRIES[0]]), (scene, false, false, every.clone(), every.clone()), (scene, false, false, [], [])
+            (half, true, false, [STATUSES[0]], [COUNTRIES[0]])
+        ] {
+            provide { engine.memory.Memory.Recorded(shown.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { looks.look_for(WORLD, 1, has_round, is_half_done, watches) }
+            let look = since
+            assert collector.observe.changes.taken(watches[0], mut look) == opinions
+            assert collector.observe.changes.taken(watches[1], mut since) == modifiers
+        }
+        collector.observe.changes.end(watches)
+    }
+}
+test "a country is named when a modifier has another day or value" {
+    let scene = Scene {}
+    provide { collector.timing.Marking } { check_look(1, collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, [(Scene { days: 29, ..scene }, COUNTRIES[0]), (Scene { value: 10, ..scene }, COUNTRIES[0])]) }
+}
+test "a country is named when it has more or fewer commanders" {
+    provide { collector.timing.Marking } { check_look(2, collector.observe.changes.countries.COUNTERS, [(Scene { armies: 3, ..Scene {} }, 1)]) }
+}
+test "a country is named when a goal of it is another one or gone" {
+    let scene = Scene {}
+    provide { collector.timing.Marking } { check_look(3, collector.observe.changes.raids.TIMED_RESOURCES, [(Scene { expires: 99, ..scene }, 1), (Scene { has_goal: false, ..scene }, 1)]) }
+}
+
+test "a country lives while it owns a state or hosts somebody, and what the others are thought of isn't read" {
+    let scene = Scene {}
+    let made = collector.observe.changes.Made.new()
+    for i in 0u64..2 {
+        made.put_32(COUNTRIES[i] + engine.country.Country.OWNED_STATE_COUNT.offset, 0)
+        made.put_64(COUNTRIES[i] + engine.country.Country.DIPLOMACY_STATUS.offset, DIPLOMACIES[i])
+        made.put_32(DIPLOMACIES[i] + HOSTED.offset, i.to_u32())
+    }
+    let countries: Vec<engine.memory.Country> = [engine.memory.Country { pointer: COUNTRIES[i], canonical_slot: i.to_u32() + 1, id: i.to_u32() + 1 } for i in 0u64..2]
+    let living: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { assert (try push_living(countries, mut living)).is_ok() }
+    assert living == [COUNTRIES[1]]
+    let pieces = Pieces.new()
+    pieces.begin_look()
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { assert (try push_opinions(countries, [], living, mut pieces)).is_ok() }
+    assert pieces.keys() == [STATUSES[1], STATUSES[3]]
+}
+
+test "pieces are held against those with the same key, in whatever order they come" {
+    provide { collector.timing.Marking } {
+        let watch = collector.observe.changes.raids.AIR_CLEARS
+        let since = collector.observe.changes.begin([watch])
+        let pieces = Pieces.new()
+        let looks: Vec<(Vec<(u64, u32)>, Vec<u64>)> = [
+            ([(7, 1), (9, 2), (7, 3)], [collector.observe.changes.EVERY])
+            ([(9, 2), (7, 1), (7, 3)], [])
+            // The two of one key have changed places.
+            ([(9, 2), (7, 3), (7, 1)], [7])
+            ([(9, 2), (7, 3)], [7])
+            ([(7, 3), (8, 5)], [8, 9])
+            ([], [7, 8])
+            ([(7, 3)], [7])
+        ]
+        for (shown, touched) in looks {
+            pieces.begin_look()
+            for (key, value) in shown {
+                pieces.begin(key)
+                pieces.push_u32(value)
+            }
+            assert pieces.tell(watch, true)
+            assert collector.observe.changes.taken(watch, mut since) == touched
+        }
+        collector.observe.changes.end([watch])
+    }
+}

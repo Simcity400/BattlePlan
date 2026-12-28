@@ -1,0 +1,12 @@
+{
+ "about": "Typed text reaches the field that was clicked",
+ "from": ["agent_contract.rs typed_text_reaches_the_field_that_was_clicked"],
+ "session": "default",
+ "steps": [
+  [["app", "show", "settings:key-bindings"]],
+  [["app", "ui", "--limit", "0"], "field = [node for node in it.nodes if 'input' in node.role][0]"],
+  [["app", "click", "ref:$(field.ref)"]],
+  [["app", "type", "zoom"]],
+  [["app", "ui", "--limit", "0", "--match", "zoom"], "any(node.role == field.role and node.value == 'zoom' for node in it.nodes)"]
+ ]
+}

@@ -1,0 +1,224 @@
+/// Programs that go on by themselves: hidden sessions, the window and the recorder. They get no window of a console, nothing of this program's input and output, and don't end
+/// with whatever ends this one.
+namespace app.agent
+
+pub shareable extern service Programs {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn create(name: u64, @ptr mut line: [u16], process: u64, thread: u64, inherits: i32, flags: u32, variables: u64, folder: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW"
+    @target(os = "windows") fn standard(which: u32) -> u64 = "GetStdHandle"
+    @target(os = "windows") fn set_inherited(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    @target(os = "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn open(access: u32, inherits: i32, pid: u32) -> u64 = "OpenProcess"
+    @target(os = "windows") fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    @target(os = "windows") fn terminate(process: u64, code: u32) -> i32 = "TerminateProcess"
+    @target(os = "windows") fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") fn is_in_job(process: u64, job: u64, mut inside: i32) -> i32 = "IsProcessInJob"
+    @target(os = "windows") fn query_job(job: u64, kind: u32, @ptr mut into: [u8], length: u32, returned: u64) -> i32 = "QueryInformationJobObject"
+    @target(os = "windows") fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    @target(os = "linux") fn leave(code: i32) = "_exit"
+}
+/// Ends this program at once with this exit code, and lets go of nothing. The library's own exit calls what `native/stopped.c` puts in place of its words for a program that has stopped, and on Windows
+/// every library says its farewell in it. With two processors that others were using 1.7 seconds passed between that exit and the end (28 December); how much of it was the farewell is not measured.
+fn end_at_once(code: u8) needs { Programs } { if std.os.target() is .Windows { let _ = Programs.terminate(Programs.this_process(), code.to_u32()) } else { Programs.leave(code.to_i32()) } }
+/// Lets another program bring its window to the front, which Windows allows only while this one may.
+fn let_come_forward(pid: u32) needs { Programs } { if std.os.target() is .Windows { let _ = Programs.allow_foreground(pid) } }
+/// What starting and watching programs takes from outside.
+bundle Starting = { Programs, sys.threads.Handles, sys.threads.Native, sys.errors.Native, sys.process.Native, std.sys.Process, std.sys.Clock }
+
+priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv fn is_handle(handle: u64) -> bool { handle != 0 && handle != NO_HANDLE }
+
+/// Why a program was not started: the system's words, and its number on Windows.
+struct NotStarted { why: str, code: u32 = 0 }
+/// A program that this one has started, for as long as somebody watches it. `leave` lets it go on alone.
+linear struct Started { pid: u32, priv process: u64, priv child: Option<std.sys.IoChild> }
+/// How it ended. No code when the system gave none.
+@derive(Copy, Eq)
+struct Ended { code: Option<u32> }
+
+/// What the program shows on the console: nothing at all, or none of its own and what it writes in a log.
+enum Output { Nowhere, Log(str) }
+/// `CREATE_NO_WINDOW`, `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`.
+priv const NO_WINDOW: u32 = 0x0800_0000
+priv const DETACHED: u32 = 0x8
+priv const OWN_GROUP: u32 = 0x200
+priv const BREAKAWAY: u32 = 0x0100_0000
+
+/// Starts a program that goes on when this one ends. A log must not be there yet.
+fn start(program: str, words: [str], output: Output) -> Started needs { Starting } fails { NotStarted } {
+    if std.os.target() is .Windows { return start_on_windows(program, words, output, NO_WINDOW | OWN_GROUP | (if job_allows_breakaway() { BREAKAWAY } else { 0u32 }))? }
+    let command = std.sys.command(program)
+    for word in words { command.args.push(word.clone()) }
+    let (out, errors): (std.sys.Stream, std.sys.Stream) = match output { .Nowhere => (.Null, .Null), .Log(path) => (.File { path: path.clone(), append: true }, .MergeStdout) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: out, stderr: errors, own_group: true, reset_sigpipe: true, detached: true }) catch { refused => fail NotStarted { why: refused.kind.message() } }
+    let pid = child.pid()
+    Started { pid, process: 0, child: .Some(move child) }
+}
+/// This and the four below ask for the system themselves: the compiler refuses a test for Linux that reaches a call of Windows, also where only their caller asks.
+priv fn start_on_windows(program: str, words: [str], output: Output, flags: u32) -> Started needs { Starting } fails { NotStarted } {
+    if !(std.os.target() is .Windows) { fail NotStarted { why: "only Windows starts a program so" } }
+    keep_own_handles()
+    let input = inherited_file("NUL", 0x8000_0000, 3)?
+    let log = opened_output(output) catch { refused => {
+        let _ = Programs.close(input)
+        fail NotStarted { why: refused.why.clone(), code: refused.code }
+    } }
+    // `STARTUPINFOW`: its size first, `STARTF_USESTDHANDLES` in the upper half of the eighth word, the three handles last.
+    let startup: [u64; 13] = [0; 13]
+    startup[0] = 104
+    startup[7] = 0x100u64 << 32
+    startup[10] = input
+    startup[11] = log
+    startup[12] = log
+    // `PROCESS_INFORMATION`: the process, its thread, and both their numbers.
+    let made: [u64; 3] = [0; 3]
+    let line = wide(std.sys.win_build_command_line(program, words.to_vec()))
+    let is_made = Programs.create(0, mut line, 0, 0, 1, flags, 0, 0, startup, mut made) != 0
+    let code = if is_made { 0 } else { Programs.last_error() }
+    for handle in [input, log] { let _ = Programs.close(handle) }
+    if !is_made { fail NotStarted { why: sys.errors.text(code), code } }
+    let _ = Programs.close(made[1])
+    Started { pid: (made[2] & 0xffff_ffff).to_u32(), process: made[0], child: .None }
+}
+priv fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+priv fn opened_output(output: Output) -> u64 needs { Programs, sys.errors.Native } fails { NotStarted } {
+    match output {
+        .Nowhere => inherited_file("NUL", 0x4000_0000, 3)?
+        .Log(path) => inherited_file(path, 0x4000_0000, 1)?
+    }
+}
+/// Opens a file for a program that inherits it. `how`: 1 for one that must not be there, 3 for one that is.
+priv fn inherited_file(path: str, access: u32, how: u32) -> u64 needs { Programs, sys.errors.Native } fails { NotStarted } {
+    if !(std.os.target() is .Windows) { fail NotStarted { why: "only Windows starts a program so" } }
+    let file = Programs.open_file(wide(path), access, 7, 0, how, 0x80, 0)
+    if file == NO_HANDLE {
+        let code = Programs.last_error()
+        fail NotStarted { why: sys.errors.text(code), code }
+    }
+    let _ = Programs.set_inherited(file, 1, 1)
+    file
+}
+/// No program that is started from here on inherits this one's input and output: whoever reads them would wait until that program has ended as well.
+priv fn keep_own_handles() needs { Programs } {
+    if !(std.os.target() is .Windows) { return }
+    // `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE` and `STD_ERROR_HANDLE`.
+    for which in [0xffff_fff6u32, 0xffff_fff5u32, 0xffff_fff4u32] {
+        let handle = Programs.standard(which)
+        if is_handle(handle) { let _ = Programs.set_inherited(handle, 1, 0) }
+    }
+}
+/// Whether this program is in a job that lets others out. One that ends all its programs when it is closed, as some clients of MCP have it, would end the session too.
+priv fn job_allows_breakaway() -> bool needs { Programs } {
+    if !(std.os.target() is .Windows) { return false }
+    if is_in_job(Programs.this_process()) != .Some(true) { return false }
+    // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`; its flags stand at 16, `JOB_OBJECT_LIMIT_BREAKAWAY_OK` among them.
+    let limits: [u8; 144] = [0; 144]
+    Programs.query_job(0, 9, mut limits, 144, 0) != 0 && std.bytes.load_u32_le(limits, 16) & 0x800 != 0
+}
+/// Nothing when Windows doesn't say.
+priv fn is_in_job(process: u64) -> Option<bool> needs { Programs } {
+    if !(std.os.target() is .Windows) { return .None }
+    let inside: i32 = 1
+    if Programs.is_in_job(process, 0, mut inside) == 0 { .None } else { .Some(inside != 0) }
+}
+
+/// Whether the program has ended by now, and how.
+fn Started.ended(mut started: Started) -> Option<Ended> needs { Starting } {
+    if std.os.target() is .Windows { return ended_within(started.process, 0) }
+    let said: Option<Option<std.sys.Exit>> = if started.child is .Some(_) { waited(mut started.child) } else { .None }
+    match said ?? .None {
+        .Some(.Code { code }) => .Some(Ended { code: .Some(code.to_u32()) })
+        .Some(_) => .Some(Ended { code: .None })
+        .None => .None
+    }
+}
+priv fn waited(mut child: Option<std.sys.IoChild>) -> Option<Option<std.sys.Exit>> needs { std.sys.Process } {
+    let .Some(own) = std.mem.replace(mut child, .None) else { return .None }
+    let said: Option<Option<std.sys.Exit>> = try own.try_wait()
+    // Nothing stands there meanwhile, but the compiler wants to see it go.
+    if move std.mem.replace(mut child, .Some(move own)) is .Some(other) { other.abort() }
+    said
+}
+/// Lets it go on alone.
+fn Started.leave(move started: Started) needs { Starting } {
+    let Started { process, child, .. } = move started
+    if std.os.target() is .Windows { if is_handle(process) { let _ = Programs.close(process) } }
+    if move child is .Some(own) {
+        match move own.detach() {
+            .Ok(_) => {}
+            .Err(left) => {
+                let std.sys.IoDetachError { child, .. } = move left
+                child.abort()
+            }
+        }
+    }
+}
+/// Windows: how a process ended, if it does within so many milliseconds.
+priv fn ended_within(process: u64, milliseconds: u32) -> Option<Ended> needs { Programs, sys.threads.Handles } {
+    if !(std.os.target() is .Windows) { return .None }
+    if sys.threads.wait_for([process], .Some(milliseconds)) is .None { return .None }
+    let code: u32 = 0
+    .Some(Ended { code: if Programs.exit_code(process, mut code) != 0 { .Some(code) } else { .None } })
+}
+
+/// Another program, held so that its number can't pass to a new one.
+linear struct Watched { priv pid: u32, priv process: u64 }
+fn Watched.new(pid: u32) -> Watched needs { Programs } {
+    // `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE`.
+    Watched { pid, process: if std.os.target() is .Windows { Programs.open(0x0010_1000, 0, pid) } else { 0 } }
+}
+/// How it ended, if it does within so many milliseconds. Linux tells the code only to whoever started it.
+fn Watched.ended(watched: Watched, milliseconds: u32) -> Option<Ended> needs { Starting } {
+    if std.os.target() is .Windows { return if is_handle(watched.process) { ended_within(watched.process, milliseconds) } else { .Some(Ended { code: .None }) } }
+    let until = std.sys.Clock.now() + milliseconds.to_u64() * 1_000_000
+    loop {
+        if sys.process.ended(watched.pid) { return .Some(Ended { code: .None }) }
+        if std.sys.Clock.now() >= until { return .None }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+fn Watched.close(move watched: Watched) needs { Programs } {
+    let Watched { process, .. } = move watched
+    if std.os.target() is .Windows { if is_handle(process) { let _ = Programs.close(process) } }
+}
+/// Ends a program that no longer answers. Whoever calls has made sure that the number is still that program's.
+fn end_program(pid: u32) -> Option<str> needs { Programs, std.sys.Process, sys.errors.Native } {
+    if !(std.os.target() is .Windows) {
+        if (try std.sys.Process.kill(pid.to_u64(), 15)) is .Err(refused) { return .Some(refused.message()) }
+        return .None
+    }
+    // `PROCESS_TERMINATE`.
+    let process = Programs.open(1, 0, pid)
+    if !is_handle(process) { return .Some(sys.errors.text(Programs.last_error())) }
+    defer { let _ = Programs.close(process) }
+    if Programs.terminate(process, 1) == 0 { .Some(sys.errors.text(Programs.last_error())) } else { .None }
+}
+
+pub const RECORDER: str = "battleplan-recorder.exe"
+pub const RECORDER_HELD: str = "BattlePlan Recorder wasn\u{2019}t started with BattlePlan: whatever opened BattlePlan would close the recorder with it, ending a recording. Start BattlePlan Recorder from the Start menu, or turn on Start with Windows in its settings."
+priv const RECORDER_NOT_STARTED: str = "BattlePlan Recorder couldn\u{2019}t start"
+/// Starts the recorder of the tray so that nothing which ends this program ends a recording, or says why not. Windows only. A7 calls it at the start, too.
+///
+///     start_recorder(game.text.join_path(own_folder, RECORDER), [record.settings.STARTED_WITH_REPLAY])?
+pub fn start_recorder(path: str, words: [str]) needs { Outside } fails { agent.Failure } {
+    if !(std.os.target() is .Windows) { fail unreachable_recorder("Recording runs on Windows, where the game runs.") }
+    let started = start_on_windows(path, words, .Nowhere, DETACHED | OWN_GROUP | BREAKAWAY) catch { refused => {
+        // `ERROR_ACCESS_DENIED`: the job lets nobody out.
+        let is_held = refused.code == 5 && is_in_job(Programs.this_process()) == .Some(true)
+        fail unreachable_recorder(if is_held { RECORDER_HELD } else { "$RECORDER_NOT_STARTED: ${refused.why}" })
+    } }
+    let held = is_in_job(started.process)
+    let refusal = if held is .Some(own) { if own { RECORDER_HELD } else { "" } } else { "$RECORDER_NOT_STARTED: ${sys.errors.text(Programs.last_error())}" }
+    if refusal != "" {
+        let _ = Programs.terminate(started.process, 1)
+        let _ = ended_within(started.process, 5_000)
+    }
+    started.leave()
+    if refusal != "" { fail unreachable_recorder(refusal) }
+}
+fn unreachable_recorder(why: str) -> agent.Failure { agent.Failure.unavailable("recorder.unreachable", why) }

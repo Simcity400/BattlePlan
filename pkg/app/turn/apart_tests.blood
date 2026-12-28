@@ -1,0 +1,31 @@
+namespace app.turn
+
+test "the desktop gets rows without room between them, blue first" {
+    // Two rows of two pixels, with four bytes of room behind each.
+    let bytes: [u8; 24] = [1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 11, 12, 13, 14, 15, 16, 17, 18, 0, 0, 0, 0]
+    assert rows_for_desktop(bytes, 12, 8, true) == [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18]
+    assert rows_for_desktop(bytes, 12, 8, false) == [3, 2, 1, 4, 7, 6, 5, 8, 13, 12, 11, 14, 17, 16, 15, 18]
+}
+test "what changes while a part is on its way is added up" {
+    let (one, other) = (draw.Area.of(10, 10, 20, 20), draw.Area.of(40, 5, 50, 12))
+    assert with_all(.None, []) is .None && with_all(.Some(one), []) == .Some(one) && with_all(.None, [one]) == .Some(one)
+    assert with_all(.Some(one), [other]) == .Some(draw.Area.of(10, 5, 50, 20))
+}
+test "the controls lie over the map that has the whole screen, its own window first" {
+    assert full_screen_window(false, false) is .None && full_screen_window(true, false) == .Some(MAIN)
+    assert full_screen_window(false, true) == .Some(POPOUT) && full_screen_window(true, true) == .Some(POPOUT)
+}
+test "a pointer that leaves the controls has not left the map" {
+    let at = window.input.Point { x: 5.0, y: 6.0 }
+    assert !counts_below(.Left) && !counts_below(.Focused(false)) && counts_below(.Moved(at))
+}
+test "what Windows refuses of the controls is said in words" {
+    assert refused_words("NotCaptured", "error 5") == "Windows refused WDA_EXCLUDEFROMCAPTURE for the full-screen controls: error 5"
+    assert refused_words("Paint", "out of memory") == "The full-screen controls couldn\u{2019}t be drawn: out of memory" && refused_words("Pick", "no") == "Pick: no"
+}
+test "on Windows full-screen controls stay apart without a window too" {
+    assert controls_state(true, false, true, false) == .Some(ControlsWindow { over: MAIN, is_open: true })
+    assert controls_state(true, false, false, true) == .Some(ControlsWindow { over: POPOUT, is_open: true })
+    assert controls_state(true, true, true, false) == .Some(ControlsWindow { over: MAIN, is_open: false })
+    assert controls_state(false, false, true, false) is .None && controls_state(true, false, false, false) is .None
+}

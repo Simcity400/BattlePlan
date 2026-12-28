@@ -1,0 +1,186 @@
+/// The code that names one of the game's own texts or classes: where each of these tables is found.
+namespace exe.auxiliary
+
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Text {
+    CategoryError
+    StatDuplicateError
+    StatModifierLabel
+    StatDesignerLabel
+    StrategyMissionError
+    OperativeMissionError
+    EquipmentMissionError
+    SelectorTargetPrefix
+    AirChannelLabel
+    AirDetectionLabel
+    InvalidCategoryError
+    VariantIconCheck
+}
+priv const TEXTS: [(str, exe.program.Hashed); 12] = [
+    ("the category lookup error", exe.program.Hashed { len: 23, fnv: 0xe9b2cb4ff62f6abc })
+    ("the duplicate stat error", exe.program.Hashed { len: 31, fnv: 0x47443d409978ac64 })
+    ("the stat modifier label", exe.program.Hashed { len: 19, fnv: 0x95af13d6e9945da3 })
+    ("the designer stat tooltip label", exe.program.Hashed { len: 26, fnv: 0x6d1684e757f1cab5 })
+    ("the strategy mission error", exe.program.Hashed { len: 16, fnv: 0xaa2e4172c73e9eb2 })
+    ("the operative mission error", exe.program.Hashed { len: 35, fnv: 0x48d4737e76de60ea })
+    ("the equipment mission error", exe.program.Hashed { len: 25, fnv: 0x7f66e3d3284d1d8c })
+    ("the event target prefix", exe.program.Hashed { len: 13, fnv: 0x2c8a603d59231069 })
+    ("the air view channel label", exe.program.Hashed { len: 24, fnv: 0xb8cfd0731807af9c })
+    ("the air detection label", exe.program.Hashed { len: 31, fnv: 0x1e6518e38c26892d })
+    ("the invalid category error", exe.program.Hashed { len: 27, fnv: 0x9f4f7efcd0c2b930 })
+    ("the variant icon offset check", exe.program.Hashed { len: 59, fnv: 0xece57ceda286b113 })
+]
+
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Class { FrontControl, AirView, Rule }
+priv const CLASSES: [(str, exe.program.Hashed); 3] = [
+    ("the front control strategy type", exe.program.Hashed { len: 31, fnv: 0xa5a620d1a16562b7 })
+    ("the air view type", exe.program.Hashed { len: 21, fnv: 0x2c190a005c10bb27 })
+    ("the rule definition type", exe.program.Hashed { len: 21, fnv: 0x601694fcf84594a5 })
+]
+
+priv struct Named { vtable: u32, references: Vec<u32> }
+priv struct Anchors {
+    /// The references to each text, one list for each of `TEXTS`.
+    texts: Vec<Vec<u32>>
+    classes: Vec<Result<Named, exe.Invalid>>
+}
+
+priv fn find_anchors(program: exe.program.Program) -> Anchors needs { std.tasks.Tasks } {
+    let wanted: Vec<exe.program.Hashed> = [text.1 for text in TEXTS]
+    let copies = program.find_hashed_texts(wanted)
+    let vtables = [try primary_vtable(program, class) for class in 0..CLASSES.len()]
+    let targets: Vec<u32> = []
+    for list in copies { for at in list { targets.push(at) } }
+    for vtable in vtables { if vtable is .Ok(at) { targets.push(at) } }
+    let references = program.references_to_each(targets)
+    let next: u64 = 0
+    let anchors = Anchors { texts: [], classes: [] }
+    for list in copies {
+        let all: Vec<u32> = []
+        for _ in list {
+            for reference in references[next] { all.push(reference) }
+            next += 1
+        }
+        anchors.texts.push(move all)
+    }
+    for vtable in vtables {
+        match vtable {
+            .Ok(vtable) => {
+                anchors.classes.push(.Ok(Named { vtable, references: references[next].clone() }))
+                next += 1
+            }
+            .Err(refusal) => { anchors.classes.push(.Err(refusal.clone())) }
+        }
+    }
+    anchors
+}
+priv fn primary_vtable(program: exe.program.Program, class: u64) -> u32 fails { exe.Invalid } {
+    let tables: Vec<u32> = [found.vtable for found in program.classes_named(CLASSES[class].1) if found.offset == 0]
+    exe.machine.sole(tables, "vtable of ${CLASSES[class].0}")?
+}
+
+priv fn references_of(anchors: Anchors, text: Text) -> [u32] from { anchors } fails { exe.Invalid } {
+    let place = std.arena.Ordinal.index(text)
+    if anchors.texts[place].is_empty() { fail invalid("no code references ${TEXTS[place].0}") }
+    anchors.texts[place]
+}
+/// The functions that hold these instructions, in order and each once.
+priv fn holders(program: exe.program.Program, references: [u32]) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    let found: Vec<(u32, u32)> = []
+    for reference in references { found.push(program.function_at(reference)?) }
+    found.sort()
+    found.dedup()
+    found
+}
+priv fn functions_of(program: exe.program.Program, anchors: Anchors, text: Text) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    holders(program, references_of(anchors, text)?)?
+}
+/// The code of the one function that names a text.
+priv fn function_of(program: exe.program.Program, anchors: Anchors, text: Text) -> (u32, u32) fails { exe.Invalid } {
+    let found = functions_of(program, anchors, text)?
+    exe.machine.sole(found, "function referencing ${TEXTS[std.arena.Ordinal.index(text)].0}")?
+}
+priv fn vtable_of_class(anchors: Anchors, class: Class) -> u32 fails { exe.Invalid } {
+    match anchors.classes[std.arena.Ordinal.index(class)] { .Ok(named) => named.vtable, .Err(refusal) => fail invalid(refusal.why) }
+}
+priv fn references_of_class(anchors: Anchors, class: Class) -> Vec<u32> fails { exe.Invalid } {
+    match anchors.classes[std.arena.Ordinal.index(class)] { .Ok(named) => named.references.clone(), .Err(refusal) => fail invalid(refusal.why) }
+}
+
+/// The instructions of a function up to the first that is none.
+priv fn code_of(program: exe.program.Program, bounds: (u32, u32)) -> Vec<x86.Instruction> fails { exe.Invalid } {
+    let decoder = x86.Decoder.new(program.bytes_at(bounds.0, (bounds.1 - bounds.0).to_u64())?, program.address_of(bounds.0))
+    let code: Vec<x86.Instruction> = []
+    while decoder.can_decode() {
+        let instruction = decoder.decode()
+        if instruction.is_invalid() { break }
+        code.push(instruction)
+    }
+    code
+}
+priv fn call_target(program: exe.program.Program, i: x86.Instruction) -> Option<u32> {
+    if i.op0_kind() == .NearBranch64 { exe.machine.call_target(program, i) } else { .None }
+}
+priv fn is_immediate(i: x86.Instruction, n: u64) -> bool { n < i.op_count() && exe.machine.immediate(i, n).is_some() }
+priv fn number_of(i: x86.Instruction, n: u64) -> u64 fails { exe.Invalid } { exe.machine.immediate(i, n) ?? fail invalid("metadata: immediate operand is missing") }
+/// The first function that a function calls.
+priv fn first_call(program: exe.program.Program, bounds: (u32, u32)) -> u32 fails { exe.Invalid } {
+    for i in code_of(program, bounds)? { if call_target(program, i) is .Some(target) { return target } }
+    fail invalid("the anchored function calls nothing")
+}
+/// The instruction at an address. They stand in the order of their addresses.
+priv fn index_of(code: [x86.Instruction], address: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = code.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if code[middle].ip() < address { low = middle + 1 } else { high = middle }
+    }
+    if low < code.len() && code[low].ip() == address { .Some(low) } else { .None }
+}
+
+/// The code of the methods of a class, as far as each is a whole function.
+priv fn methods_of(program: exe.program.Program, vtable: u32) -> Vec<Vec<x86.Instruction>> fails { exe.Invalid } {
+    let methods: Vec<Vec<x86.Instruction>> = []
+    let at = vtable
+    loop {
+        let .Ok(pointer) = try program.u64_at(at) else { break }
+        if !program.is_code_pointer(pointer) { break }
+        let method = program.rva_of(pointer)?
+        if (try program.function_at(method)) is .Ok(bounds) && bounds.0 == method { methods.push(code_of(program, bounds)?) }
+        if at > std.u32.MAX - 8 { break }
+        at += 8
+    }
+    methods
+}
+
+/// Calls that hand back a value together with whether there is one: (where, what is called). Such a result is tested
+/// four bytes behind the value.
+@overflow(wrap)
+priv fn optional_calls(program: exe.program.Program, code: [x86.Instruction]) -> Vec<(u64, u32)> {
+    let found: Vec<(u64, u32)> = []
+    for index in 0..code.len() {
+        let .Some(target) = call_target(program, code[index]) else { continue }
+        let after = index + 1
+        while after < code.len() && code[after].mnemonic() == .Nop { after += 1 }
+        if after == code.len() { continue }
+        let checked = code[after]
+        if checked.mnemonic() != .Cmp || checked.op0_kind() != .Memory || checked.memory_size().size() != 1 || checked.memory_index() != .None
+            || exe.machine.immediate(checked, 1) != .Some(0) { continue }
+        let value: Option<u64> = .None
+        if checked.memory_base() == .RAX { value = .Some(0) }
+        else {
+            let back = index
+            while back > 0 && code[back - 1].mnemonic() != .Call {
+                back -= 1
+                let receiver = code[back]
+                if receiver.op0_kind() != .Register || receiver.op0_register().full_register() != .RCX { continue }
+                if receiver.mnemonic() == .Lea && receiver.memory_base() == checked.memory_base() && receiver.memory_index() == .None { value = .Some(receiver.memory_displacement64()) }
+                break
+            }
+        }
+        if value is .Some(value) && checked.memory_displacement64() == value + 4 { found.push((code[index].ip(), target)) }
+    }
+    found
+}

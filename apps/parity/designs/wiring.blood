@@ -1,0 +1,178 @@
+/// What the windows are given, as `app.details.games` and `app.details.work` of the app give it: what the files say, the hour's tables, the texts of scripts, pictures and models.
+namespace parity_designs
+
+struct GameFiles {
+    words: content.script.Vocabulary
+    organisations: map.windows.organisation.Organisations
+    designs: map.windows.equipment.DesignFiles
+    divisions: map.windows.division.DivisionFiles
+    models: Models
+    sheets: Sheets
+    sources: Sources
+}
+struct Sheets { all: Vec<script.texts.sub_units.Content>, lost: str }
+struct Models { all: Vec<map.world.Models>, lost: str }
+fn Models.roster(models: Models) -> Result<view content.map.mesh.descriptors.Roster, view str> from { models } { if models.all.is_empty() { .Err(models.lost) } else { .Ok(models.all[0].roster) } }
+/// The parts of the scripts that effects are told with, and which of them were read.
+struct Sources { content: script.effects.Content, read: Vec<script.effects.Source>, no_technologies: str, no_units: str }
+
+priv fn models_of(layers: content.layers.Layers) -> map.world.Models needs { campaign.content.Reading } fails { content.Failure } {
+    let shown = layers.presentation()
+    map.world.Models { roster: content.map.mesh.descriptors.Roster.read(shown)?, textures: content.map.mesh.descriptors.TextureIndex.read(shown)? }
+}
+priv fn lent_part<T>(part: Result<view T, content.Refused>) -> view T from { part } fails { content.Refused } { match part { .Ok(own) => own, .Err(refused) => fail refused.clone() } }
+fn read_files(lent: campaign.content.Lent, layers: content.layers.Layers) -> GameFiles needs { campaign.content.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let (defines, products) = (lent_part(lent.defines)?, lent_part(lent.key_names)?)
+    let before = script.effects.ReadBefore { defines, products, rules: lent.rules }
+    let organisations = map.windows.organisation.Organisations.read(layers, products.names, defines)
+    let read = try models_of(layers)
+    let models = match move read { .Ok(own) => Models { all: [move own], lost: "" }, .Err(failure) => Models { all: [], lost: failure.why.clone() } }
+    let told = script.effects.Content.nothing()
+    let first: Vec<script.effects.Source> = [.Doctrines, .IndustrialOrganisations, .Withheld]
+    told.read(layers, before, script.triggers.World.of_held(0, []), first)
+    let lacking: str = if (try told.technologies()) is .Err(refused) { refused.why.clone() } else { "" }
+    let sources = Sources { content: told, read: first, no_technologies: lacking, no_units: "The recording's sub-unit definitions are unreadable" }
+    let units = try script.texts.sub_units.Content.read(layers, products.equipment)
+    let sheets = match move units { .Ok(own) => Sheets { all: [move own], lost: "" }, .Err(failure) => Sheets { all: [], lost: failure.why.clone() } }
+    let words = layers.words().to_owned()
+    let designs = map.windows.equipment.DesignFiles.read(layers, design_content(words, organisations, models, sources, sheets, lent))
+    let divisions = map.windows.division.DivisionFiles.read(layers)
+    GameFiles { words, organisations, designs, divisions, models, sheets, sources }
+}
+fn grow(mut sources: Sources, more: Vec<script.effects.Source>, lent: campaign.content.Lent, layers: content.layers.Layers) needs { campaign.content.Reading, std.tasks.Tasks } fails { content.Refused } {
+    sources.content.read(layers, script.effects.ReadBefore { defines: lent_part(lent.defines)?, products: lent_part(lent.key_names)?, rules: lent.rules }, script.triggers.World.of_held(0, []), more)
+    for source in more { sources.read.push(source) }
+}
+priv fn host_given(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers) -> map.windows.host.HostGiven from { bench, lent, layers } fails { content.Refused } {
+    map.windows.host.HostGiven { layers, texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, decode: bench.decode, language: bench.files.language, map_size: bench.map_size, shaders: bench.shaders }
+}
+fn open_host(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<map.windows.host.Host, str> needs { map.world.Loading } {
+    let from = host_given(bench, lent, layers) catch { refused => return .Err(refused.why.clone()) }
+    let host = map.windows.host.Host.open(from, card, mut uploads) catch {
+        content.Failure { why, .. } => return .Err(why.clone())
+        wgpu.CardFault { why, .. } => return .Err(why.clone())
+    }
+    .Ok(host)
+}
+fn read_wanted(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
+    let from = host_given(bench, lent, layers) catch { refused => return .Err(refused.why.clone()) }
+    let arrival = host.read(from, card, move wanted) catch {
+        content.Failure { why, .. } => return .Err(why.clone())
+        wgpu.CardFault { why, .. } => return .Err(why.clone())
+    }
+    .Ok(arrival)
+}
+
+fn told_part<T>(part: Result<view T, content.Refused>) -> Result<view T, view str> from { part } { match part { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+priv fn equipment_in(products: Result<view content.names.key_name_products.KeyNameProducts, content.Refused>) -> Result<view content.names.equipment.Database, view str> from { products } { match products { .Ok(own) => .Ok(own.equipment), .Err(refused) => .Err(refused.why) } }
+priv fn units_of(products: content.names.key_name_products.KeyNameProducts) -> Option<view content.script.sub_units.SubUnits> from { products } { if products.names.sub_units is .Some(units) { .Some(units) } else { .None } }
+priv fn units_in(products: Result<view content.names.key_name_products.KeyNameProducts, content.Refused>, sources: Sources) -> Result<view content.script.sub_units.SubUnits, view str> from { products, sources } {
+    match products {
+        .Ok(own) => match units_of(own) { .Some(units) => .Ok(units), .None => .Err(sources.no_units) }
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn technologies_in(sources: Sources) -> Result<view content.military.technology.descriptions.Catalog, view str> from { sources } {
+    let read = try sources.content.technologies()
+    match read { .Ok(own) => .Ok(own), .Err(_) => .Err(sources.no_technologies) }
+}
+priv fn whole_sheets(sheets: Sheets) -> view script.texts.sub_units.Content from { sheets } fails { content.Refused } { if sheets.all.is_empty() { fail content.Refused { why: sheets.lost.clone() } } else { sheets.all[0] } }
+priv fn sheets_in(sheets: Sheets) -> Result<view script.texts.sub_units.Content, view str> from { sheets } {
+    let read = try whole_sheets(sheets)
+    match read { .Ok(own) => .Ok(own), .Err(_) => .Err(sheets.lost) }
+}
+fn design_content(words: content.script.Vocabulary, organisations: map.windows.organisation.Organisations, models: Models, sources: Sources, sheets: Sheets, lent: campaign.content.Lent) -> map.windows.equipment.DesignContent from { words, organisations, models, sources, sheets, lent } {
+    map.windows.equipment.DesignContent {
+        words, defines: told_part(lent.defines), equipment: equipment_in(lent.key_names), technologies: technologies_in(sources), doctrines: told_part(lent.doctrines), sub_units: units_in(lent.key_names, sources), sheets: sheets_in(sheets), organisations
+        roster: models.roster()
+    }
+}
+
+/// What windows ask for in vain while they are written. `found`: where the file of each picture is, once somebody has looked.
+struct Pens {
+    portraits: map.windows.equipment.Portraits
+    found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>
+    icons: Vec<map.windows.host.Icon>
+    wanted: Vec<map.gui.sprites.Wanted>
+    models: Vec<map.windows.equipment.PortraitAsk>
+    sources: Vec<script.effects.Source>
+    tables: Vec<record.tables.Table>
+    pictures: campaign.art.Pictures
+    tips: std.BTreeMap<str, str>
+    is_lacking: bool
+    took: u64
+    /// How long it takes to be lent the content and nothing else, in ns.
+    lending: u64
+    /// What was read for each set of tables that a menu or a tab asks for. The shown one comes first.
+    hours: Vec<HeldHour>
+}
+/// `tables`: how many effects had asked for when it was read.
+struct HeldHour { key: str, hour: GameHour, tables: u64, is_there: bool }
+fn Pens.new() -> Pens { Pens { portraits: map.windows.equipment.Portraits.new(), found: [], icons: [], wanted: [], models: [], sources: [], tables: [], pictures: campaign.art.Pictures.new(), tips: std.BTreeMap.new(), is_lacking: false, took: 0, lending: 0, hours: [] } }
+fn Pens.find(mut pens: Pens, icon: map.windows.host.Icon) -> map.windows.equipment.Finding {
+    if pens.found.find_index({ own => own.0 == icon }) is .Some(at) { return pens.found[at].1.clone() }
+    pens.is_lacking = true
+    if !pens.icons.contains(icon) { pens.icons.push(icon.clone()) }
+    .NotYet
+}
+fn Pens.want(mut pens: Pens, move wanted: map.gui.sprites.Wanted) { if wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() > 0 { pens.wanted.push(wanted) } }
+fn Pens.note_missing(mut pens: Pens, missing: script.effects.Missing, read: [script.effects.Source]) {
+    for source in missing.sources { if !std.slice.any(read, { own => own == source }) && !pens.sources.contains(source) { pens.sources.push(source) } }
+    for table in missing.tables {
+        if !pens.tables.contains(table) {
+            pens.tables.push(table)
+            pens.is_lacking = true
+        }
+    }
+}
+
+fn icon_of(picture: facts.kit.Picture) -> map.windows.host.Icon { match picture { .Sprite(name) => .Sprite(name.clone()), .Path(file) => .File(file.clone()) } }
+fn picture_of(icon: map.windows.host.Icon) -> facts.kit.Picture { match icon { .Sprite(name) => .Sprite(name.clone()), .File(file) => .Path(file.clone()) } }
+fn finding_of(move found: Result<campaign.art.Found, campaign.art.Unfound>) -> map.windows.equipment.Finding {
+    match move found {
+        .Ok(own) => .Found { icon: icon_of(own.picture), label: own.label }
+        .Err(lost) => match lost.lack {
+            .Missing => .Missing(lost.reason)
+            .Refused => .Refused { why: lost.reason, construct: lost.construct }
+            .Failed => .Failed(lost.reason)
+        }
+    }
+}
+
+/// What the designers ask of the campaign's content.
+struct Answers { at: view Result<facts.shared.DesignHour, str>, own: view campaign.content.Content, models: view Models, notes: Pens }
+priv const NO_ICON_HOUR: str = "Equipment icon hour context is unavailable"
+impl map.windows.equipment.DesignSource for Answers {
+    fn refusal(own: Answers) -> Option<str> { if own.at is .Err(why) { .Some("$NO_ICON_HOUR: $why") } else { .None } }
+    fn picture(own: Answers, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        match (try campaign.art.picture(at, own.own, design, equipment)) { .Ok(.Some(found)) => .Ok(.Some(icon_of(found))), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn find(mut own: Answers, icon: map.windows.host.Icon) -> map.windows.equipment.Finding { own.notes.find(icon) }
+    fn pictures(own: Answers, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        match (try campaign.art.pictures(at, own.own, country, equipment)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn models(own: Answers, country: u32, equipment: str) -> Result<Vec<str>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        if own.models.all.is_empty() { return .Err(own.models.lost.clone()) }
+        let roster: view content.map.mesh.descriptors.Roster = own.models.all[0].roster
+        match (try campaign.art.models(at, own.own, country, equipment, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn idea_name(own: Answers, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> {
+        let query = facts.rules.IdeaQuery { token: ask.token.clone(), tag: ask.tag.clone(), slot: ask.slot, cosmetic_tag: ask.cosmetic_tag.clone(), name_tag: ask.name_tag.clone(), original_or_own_tag: ask.original_or_own_tag.clone(), civil_war: ask.civil_war }
+        match (try own.own.idea_name(query)) { .Ok(.Some(.Key(key))) => .Ok(.Some(.Key(key.clone()))), .Ok(.Some(.Generated(name))) => .Ok(.Some(.Generated(name.clone()))), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+    }
+}
+fn Answers.shown(mut own: Answers, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, (str, str)> {
+    if own.at is .Err(why) { return .Err(("equipment icon", "equipment icon hour context is unavailable: $why")) }
+    let chosen = map.windows.equipment.DesignSource.picture(own, design, equipment)
+    let icon: map.windows.host.Icon = match move chosen { .Ok(.Some(found)) => found, .Ok(.None) => return .Ok(.None), .Err(why) => return .Err(("equipment icon", why)) }
+    let name: str = match icon { .Sprite(sprite) => sprite.clone(), .File(file) => file.clone() }
+    match own.notes.find(icon) {
+        .NotYet => .Ok(.None)
+        .Found { icon: found, .. } => .Ok(.Some(found.clone()))
+        .Missing(why) | .Failed(why) => .Err((name, why.clone()))
+        .Refused { why, construct } => .Err((name, "refused ($construct): $why"))
+    }
+}

@@ -1,0 +1,23 @@
+/// Finished commands that nobody sends. A picture is given up whenever the next one comes first, so they may cost nothing once they are gone.
+namespace parity_bgpu
+
+/// How much more 200 turns may hold than the first 40. One turn that is not given back holds about a megabyte.
+const UNSENT_MOST: u64 = 16 << 20
+
+fn unsent(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made.new(card, 1, 1000)?
+    defer Made.release(move made)
+    let before: u64 = 0
+    for turn in 0u64..240 {
+        for _ in 0..3 {
+            let commands = made.listed(card, 0, 1000)?
+            commands.discard()
+        }
+        if turn == 39 { before = sys.process.memory().private }
+    }
+    let after = sys.process.memory().private
+    let more = if after > before { after - before } else { 0 }
+    let good = before > 0 && more <= UNSENT_MOST
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} unsent: 600 lists of 1,000 draws that nobody sent hold ${more >> 20} MiB more, at most ${UNSENT_MOST >> 20}\n")?
+    good
+}

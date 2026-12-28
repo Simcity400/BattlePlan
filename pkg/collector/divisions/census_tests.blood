@@ -1,0 +1,34 @@
+namespace collector.divisions
+
+priv fn refused(why: str) -> engine.memory.Outcome { .Unavailable(why.clone()) }
+
+test "the census has every division, country after country, and every place of the lists" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        // The second one moves: its way begins in province 1.
+        world.list(A2 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, FREE, 1)
+        world.u32(FREE, 1)
+        let census = census_of(world.image())
+        assert census.outcome == .Rows(3) && census.viewers_outcome == .Rows(5) && census.countries.len() == 2
+        let places: Vec<(u64, u32)> = [(one.pointer, one.canonical) for one in census.viewers]
+        assert places == [(A1, 1), (0, 1), (A2, 1), (0, 2), (A3, 2)]
+        let found: Vec<(u64, u64, Option<u32>)> = [(seed.pointer, seed.division, seed.country_ordinal) for seed in census.seeds]
+        assert found == [(A1, reference(9, 51), .Some(0)), (A2, reference(8, 51), .Some(2)), (A3, reference(1, 51), .Some(1))]
+        assert census.seeds[0].route_head == .None && census.seeds[1].route_head == .Some(.Some(1)) && census.seeds[1].location_id == .Some(.Some(2))
+        for seed in census.seeds { assert seed.selected.is_some() }
+        // A division whose handle can't be read has none, and stays in the list.
+        let torn = census_of(world.torn([A2 + engine.army.Unit.HANDLE.offset]))
+        assert torn.outcome == .Rows(3) && torn.seeds[1].handle == .None && torn.seeds[1].division == 0
+    }
+}
+
+test "a list that can't be read costs the census of all" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        for (hole, why) in [(SECOND_ROSTER, "division roster pointer unreadable"), (SECOND_LAND + engine.country.Country.DIVISIONS.offset, "division roster unreadable or invalid"), (0x3010, "country pointer unreadable"), (GAME + engine.world.GameState.COUNTRIES.offset, "country array unreadable or invalid")] {
+            let census = census_of(world.torn([hole]))
+            assert census.outcome == refused(why) && census.viewers_outcome == refused(why)
+            assert census.seeds.is_empty() && census.viewers.is_empty()
+        }
+    }
+}

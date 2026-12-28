@@ -1,0 +1,28 @@
+{
+ "about": "A widget fills the page by Ctrl+Enter or by a double click on its header, and Escape closes its menu before it goes back",
+ "from": ["acceptance.rs a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone_and_esc_closes_its_menu_before_restoring"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true, "so": ["tile = widget(it, 1).shown", "title = widget(it, 1).title"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"click": "$([tile[0] + 44, tile[1] + 14])"}, 1, {"app": {"ExportOf": {"Widget": ["fixture", 1]}}}, 3, {"snapshot": "tile_export"}, {"app": {"Export": "Dismiss"}}, 2, 30, {"click": "$([tile[0] + 44, tile[1] + 14])"}, 1, {"key": "ctrl+Enter"}, [30, "settle", 2], {"snapshot": "expanded"}, {"app": {"ExportOf": {"Widget": ["fixture", 1]}}}, 3, {"snapshot": "expanded_export"}, {"app": {"Export": "Dismiss"}}, 2, {"press": "Configure $(title)"}, 10, {"snapshot": "menu"}, {"key": "Escape"}, 10, {"snapshot": "menu_closed"}, {"key": "Escape"}, [30, "settle", 2], {"snapshot": "restored"}, {"click": "$([tile[0] + 44, tile[1] + 14])"}, {"click": "$([tile[0] + 44, tile[1] + 14])"}, [30, "settle", 2], {"snapshot": "double"}, {"key": "ctrl+Enter"}, [30, "settle", 2], {"snapshot": "toggled"}, {"click": "$([tile[0] + 44, tile[1] + 14])"}, 1, {"key": "ctrl+Enter"}, 5, {"app": {"Pages": "Edit"}}, [30, "settle", 2], {"key": "ctrl+Enter"}, {"click": "$([tile[0] + 44, tile[1] + 14])"}, {"click": "$([tile[0] + 44, tile[1] + 14])"}, 30], "points": true,
+   "so": [
+    "area = expanded.dashboard.area",
+    "gap = tile[0] - area[0]",
+    "gap > 0 and abs(tile[1] - area[1]) < 0.5",
+    "expanded.app.page.expanded == 1",
+    "widget(expanded, 1).shown == [area[0] + gap, area[1], area[2] - gap, area[3]]",
+    "others = [drawn for drawn in expanded.dashboard.widgets if drawn.placement != 1]",
+    "len(others) > 0 and all(drawn.excluded is True and drawn.hidden is True for drawn in others)",
+    "'Widget(PlacementId(1))' in expanded.focus",
+    "named = lambda seen, start: [text for text in words(seen) if text.startswith(start)]",
+    "named(expanded, 'Configure ') == ['Configure ' + title] and named(expanded, 'Restore ') == ['Restore ' + title] and named(expanded, 'Expand ') == []",
+    "tile_export.app.export.viewport == size(tile) and expanded_export.app.export.viewport == size(widget(expanded, 1).shown)",
+    "menu.popover == 1 and menu.app.page.expanded == 1",
+    "menu_closed.popover is None and menu_closed.app.page.expanded == 1",
+    "restored.app.page.expanded is None and widget(restored, 1).shown == tile and all(drawn.excluded is False for drawn in restored.dashboard.widgets)",
+    "len(named(restored, 'Expand ')) == len([drawn for drawn in restored.dashboard.widgets if drawn.hidden is False])",
+    "double.app.page.expanded == 1 and toggled.app.page.expanded is None",
+    "it.app.page.expanded is None and it.app.page.state == 'editing' and named(it, 'Expand ') == []"]}
+ ]
+}

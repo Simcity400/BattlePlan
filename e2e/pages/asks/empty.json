@@ -1,0 +1,10 @@
+{
+ "about": "An empty page says so and offers a widget, which opens the catalogue",
+ "from": ["acceptance.rs empty_analytics_page_shows_empty_state_and_opens_widget_picker"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"press": "Add Page"}, 2, {"key": "Enter"}, 3, {"snapshot": "empty"}, "hold-previews", {"press": "Add Widget"}, 3],
+   "so": [
+    "on(empty, 'No Widgets') and on(empty, 'Add Widget') and on(it, 'Done Adding')"]}
+ ]
+}

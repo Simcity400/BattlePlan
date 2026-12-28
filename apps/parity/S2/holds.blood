@@ -1,0 +1,69 @@
+/// For how long a told text holds (`World.holds_for`): the texts of the language that have brackets, each about the same country, state, faction or
+/// event in every hour of a list. In each hour all of them are told anew, and where the hours of an answer reach over the next or the last hour of
+/// the list, the text there has to be the same. GROUPS `#`; the texts themselves are compared with the Rust app by the other groups.
+namespace parity_s2
+
+priv struct Before { held: record.hour.Held, answer: str }
+/// `kept`: answers that hold for the hour before or the next as well. `changed`: those of them that read another way there. `ended`: answers whose
+/// hours ended between the two, `alike` those of them that read the same all the same.
+priv struct Count { kept: u64, changed: u64, ended: u64, alike: u64 }
+
+fn holds_told(asked: Asked, read: Read, layers: content.layers.Layers, recording: record.file.Recording, kept: record.hour.Kept, histories: record.hour.Histories) needs { content.Reading, record.file.Reading, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let hours = std.sys.Fs.read_text(asked.hours) catch { _ => fail Failed { why: "the hours can't be read" } }
+    let raw: Vec<Named> = [one.clone() for one in read.texts[0] if one.text.contains("[")]
+    let before: Vec<Option<Before>> = [Option<Before>.None for _ in raw]
+    let (last_hour, x): (Option<i32>, script.texts.Expander) = (.None, script.texts.Expander.new())
+    let last: Option<Standing> = .None
+    let sum = Count { kept: 0, changed: 0, ended: 0, alike: 0 }
+    let (steps, stepping, telling): (u64, u64, u64) = (0, 0, 0)
+    let turn: Option<Hour> = .None
+    for line in hours.split("\n") {
+        let parts = line.split(" ")
+        if parts.len() != 2 { continue }
+        let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
+        let timer = std.time.Timer.start()
+        let Standing { world, names } = stand_at(std.mem.replace(mut last, .None), read, layers, recording, kept, at, floor_of(histories, at))
+        stepping += timer.elapsed_ns()
+        if turn is .None { turn = .Some(Hour.of(world)) }
+        let .Some(hour) = turn else { fail Failed { why: "no hour" } }
+        let texts_timer = std.time.Timer.start()
+        for place in 0..raw.len() {
+            world.begin_looks()
+            let code = script.triggers.Code.new(.Caller)
+            let given = script.triggers.Given { world, facts: read.facts, words: layers.words(), battle: .None, code, texts: .Some(read.stored) }
+            let texts = script.texts.Texts { given, content: read.content, names, key_names: read.key_names, localisation: read.localisation, country: 0, viewer: .None }
+            let event = graph(.Country(hour.country(place)), .Country(hour.country(place / 11 + 1)), .State(hour.state(place)))
+            let told = match (try texts.plain(mut x, raw[place].name, raw[place].text, about_of(hour, place, event))) { .Ok(words) => "S$words", .Err(refusal) => "R${refusal.why}" }
+            let held = world.holds_for()
+            if last_hour is .Some(earlier) && std.mem.replace(mut before[place], .None) is .Some(old) {
+                if old.held.holds(at.hour) || held.holds(earlier) {
+                    sum.kept += 1
+                    if old.answer != told {
+                        sum.changed += 1
+                        if sum.changed <= 5 { std.sys.Stdio.eprintln("${raw[place].name} from $earlier to ${at.hour}: ${old.answer} | $told") }
+                    }
+                } else {
+                    sum.ended += 1
+                    if old.answer == told { sum.alike += 1 }
+                }
+            }
+            before[place] = .Some(Before { held, answer: told })
+        }
+        telling += texts_timer.elapsed_ns()
+        if steps < 3 { std.sys.Stdio.eprintln("hour ${at.hour} after ${timer.elapsed_ns() / 1_000} us") }
+        steps += 1
+        last_hour = .Some(at.hour)
+        last = .Some(Standing { world, names })
+    }
+    std.sys.Stdio.eprintln("holds | $steps hours, ${raw.len()} texts with brackets | ${sum.kept} answers hold over a step, ${sum.changed} of them read another way there | ${sum.ended} ended, ${sum.alike} of them for the same text | a step ${stepping / std.num.max(steps, 1) / 1_000} us, all texts of an hour ${telling / std.num.max(steps, 1) / 1_000} us")
+}
+/// Whom the text at this place is about, in every hour the same.
+priv fn about_of(hour: Hour, place: u64, event: script.triggers.EventScopes) -> script.texts.About from { event } {
+    match place % 6 {
+        0 | 1 => .Country(hour.country(place))
+        2 => .State(hour.state(place))
+        3 => if hour.factions.is_empty() { .Country(hour.country(place / 11 + 1)) } else { .Faction(hour.factions[place / 6 % hour.factions.len()]) }
+        4 => .Tag("GER".clone())
+        _ => .Occurrence(event)
+    }
+}

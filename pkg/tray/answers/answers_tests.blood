@@ -1,0 +1,300 @@
+/// The pipe's answers over a recorder that only remembers what it was asked.
+namespace tray.answers
+
+/// The folder of the recorder that answers here. A request that names it writes the one above it.
+priv const OWN: str = if std.os.target() is .Windows { "C:\\one\\BattlePlan" } else { "/one/battleplan" }
+priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+
+/// `waits`: how many campaigns wait to be saved, all of one session.
+priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.state.Snapshot>): tray.state.Recorder {
+    let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let launched: Mutex<str> = Mutex.new<str>("")
+    let looks: Mutex<u64> = Mutex.new<u64>(0)
+
+    /// One that connects has connected when it is asked for the third time.
+    fn snapshot() -> tray.state.Snapshot {
+        let count = looks.with { mut looks => looks += 1; looks }
+        if snapshot.phase is .Connecting && count > 2 { tray.state.Snapshot { phase: .Recording, session_key: .Some(1), ..snapshot.clone() } } else { snapshot.clone() }
+    }
+    fn begin() fails { tray.state.Fault } {}
+    fn begin_within(limit: u64) -> Option<tray.state.Snapshot> { if limit < 2_000_000_000 { .None } else { ends.clone() } }
+    fn stop_trying() fails { tray.state.Fault } {}
+    fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } {}
+    fn stop_within(_discard: bool, session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
+        if session_key == 9 { fail tray.state.Fault.said("The session you asked about has already ended, so nothing was changed.") }
+        ends.clone()
+    }
+    fn cancel(_prompt: u64) fails { tray.state.Fault } {}
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r", folders_unread: .Some("no") } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "broken", recordings_folder: "/r", starts_with_windows: .Some(true) } }
+    fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } {
+        let settings = record.settings.RecorderSettings.new()
+        patch.apply(mut settings)
+        tray.state.SettingsView { settings, recordings_folder: patch.recordings_folder.clone() ?? "/r", warning: .Some("not confirmed") }
+    }
+    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
+    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
+    fn waiting() -> Vec<tray.state.Waited> {
+        // What was finished is gone.
+        let is_done = asked.with { mut asked => !asked.is_empty() }
+        if is_done { [] } else { [tray.state.Waited { campaign: if i == 0 { CAMPAIGN } else { "other" }, status: .Waiting, session: "/r/sessions/1", folder: "/r" } for i in 0..waits] }
+    }
+    fn finish_waiting(_session: str, campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } {
+        asked.with { mut asked => asked.push(campaign.clone()) }
+        .None
+    }
+    fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { fail tray.state.Fault.said("asked for ${wish.game ?? "none"}, ${wish.user ?? "none"}, ${wish.resumes}") }
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
+}
+priv fn asks(line: str) -> str needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let request = game.json.read(std.bytes.of_str(line)) ?? .Null
+    sys.json.text(answer(request, .Some(OWN)).envelope(game.json.text_at(request, "command") ?? ""))
+}
+
+test "a request that nobody knows, and one while nothing is recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+        assert asks("{\"command\":\"record fly\"}").contains("\"code\":\"command.unknown\"")
+        assert asks("{\"command\":\"record stop\"}").contains("\"code\":\"recorder.notRecording\"")
+        let late = asks("{\"command\":\"record start\",\"args\":{\"timeout\":1}}")
+        assert late.contains("\"code\":\"timeout\"") && late.contains("\"phase\":\"noGame\"")
+    } }
+}
+
+test "status names what can't be read" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot { phase: .Recording, hour: .Some(24), campaign: .Some(CAMPAIGN) }, 1, .None) } {
+        let said = asks("{\"command\":\"record status\"}")
+        assert said.contains("\"saveFolder\":null") && said.contains("\"unread\":[\"no\"]") && said.contains("\"state\":\"waiting\"") && said.contains("\"recorder\":\"running\"")
+        assert said.contains("\"campaign\":\"$CAMPAIGN\"") && said.contains("\"hour\":24")
+    } }
+}
+
+test "a broken file of settings hides no folder" {
+    let told = sys.json.text(status(tray.state.Snapshot {}, Around { remains: .Some(tray.state.Remains { why: "broken", recordings_folder: "/r", chosen_user_folder: .Some("/u"), starts_with_windows: .Some(true) }) }))
+    assert told.contains("\"saveFolder\":\"/r\"") && told.contains("\"gameUserFolder\":\"/u\"") && told.contains("\"startWithWindows\":true") && told.contains("\"autoSave\":null")
+    assert told.contains("\"unread\":[\"The recorder's settings could not be read: broken\"]")
+}
+
+test "whoever asks for the end while the recorder takes over what another one left gets it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot { phase: .Connecting }, 0, .Some(tray.state.Snapshot { phase: .Saved })) } { assert asks("{\"command\":\"record stop\"}").contains("\"phase\":\"saved\"") }
+        // At the main menu nothing is recorded, and that can last.
+        provide { Told(tray.state.Snapshot { phase: .WaitingForCampaign }, 0, .None) } { assert asks("{\"command\":\"record stop\"}").contains("\"code\":\"recorder.notRecording\"") }
+    }
+}
+
+test "a stop that ended otherwise is refused, and one of an old session too" {
+    let live = tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(live, 0, .Some(tray.state.Snapshot { phase: .Discarded })) } {
+            assert asks("{\"command\":\"record stop\"}").contains("didn't save the recording")
+            assert asks("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"discarded\":true")
+        }
+        provide { Told(tray.state.Snapshot { session_key: .Some(9), ..live }, 0, .None) } { assert asks("{\"command\":\"record stop\"}").contains("already ended") }
+    }
+}
+
+test "hours that wait are finished by campaign, and a session with several of them is asked back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot {}, 2, .None) } {
+            assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"/r/sessions/1\"}}").contains("2 recordings set aside are")
+            assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"nobody\"}}").contains("Nothing set aside is")
+            let done = asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"$CAMPAIGN\"}}")
+            assert done.contains("\"ok\":true") && done.contains("\"waiting\":[]")
+        }
+    }
+}
+
+test "settings are changed all at once, and a wrong word changes none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+        let done = asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"on\"},\"campaign\":{\"$CAMPAIGN\":\"off, new-file\"}}}")
+        assert done.contains("\"autoSave\":true") && done.contains("\"nextLoad\":\"newFile\"") && done.contains("\"record\":false") && done.contains("setting.unconfirmed")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"maybe\"}}}").contains("autoSave is on or off")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"colour\":\"on\"}}}").contains("setting.unknown")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"saveFolder\":\"here\"}}}").contains("full folder path")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"campaign\":{\"x\":\"on\"}}}").contains("isn't a campaign id")
+    } }
+}
+
+test "a request that means another recorder's folder changes nothing here" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }, 0, .Some(tray.state.Snapshot { phase: .Discarded })) } {
+            let (own, other) = if std.os.target() is .Windows { ("C:/one", "C:/two") } else { ("/one", "/two") }
+            for command in ["record stop", "record status", "record settings", "record launch"] {
+                let refused = asks("{\"args\":{\"discard\":true},\"command\":\"$command\",\"data\":\"$other\"}")
+                assert refused.contains("\"code\":\"recorder.refused\"") && refused.contains("has its recordings in") && !refused.contains("asked for")
+            }
+            assert asks("{\"args\":{\"discard\":true},\"command\":\"record stop\",\"data\":\"$own\"}").contains("\"discarded\":true")
+            assert asks("{\"args\":{\"discard\":true},\"command\":\"record stop\",\"data\":null}").contains("\"discarded\":true")
+        }
+    }
+}
+
+/// A task gets the listener by a channel, for it can't be lent one to change.
+priv fn serve_first(callers: std.sync.Channel<agent.channel.Listener>, attendance: Attendance) needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let .Ok(listener) = move callers.try_recv() else { return }
+    serve(mut listener, .None, attendance)
+    listener.close()
+}
+/// Asks, and takes the answer late. Whether he counts as there until then, whether an answer came, and whether he counts as gone afterwards.
+priv fn asks_and_waits(name: str, attendance: Attendance) -> (bool, bool, bool) needs { agent.channel.System, std.sys.Net, std.sys.Clock } fails { agent.channel.Broken } {
+    let stream = agent.channel.connect(name, 1_000_000_000, .None)?
+    defer stream.close()
+    agent.channel.write_frame(stream, game.json.object([("command", game.json.of_text("record status"))]))?
+    std.sys.Clock.sleep(std.time.millis(1_500))
+    let is_there = attendance.quiet_for(std.sys.Clock.now()) == 0
+    let answer = agent.channel.read_frame(mut stream)?
+    std.sys.Clock.sleep(std.time.millis(200))
+    (is_there, answer.is_some(), attendance.quiet_for(std.sys.Clock.now()) > 0)
+}
+test "somebody is there until his answer is written" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, sys.errors.Native, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks } {
+        // Far more than a pipe holds, so that it can't be written before somebody reads it.
+        provide { Told(tray.state.Snapshot {}, 40_000, .None), NotStanding } {
+            let name = agent.channel.endpoint("proof", [agent.channel.part("attendance ${std.sys.Clock.now()}")])?
+            let listener = agent.channel.Listener.bind(name)?
+            let stopper = listener.stopper()
+            let attendance = Attendance.new(0)
+            let callers: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
+            match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+            scope {
+                let work = fork { serve_first(callers, attendance) }
+                let seen = try asks_and_waits(name, attendance)
+                stopper.stop()
+                work.join_ok()
+                assert seen == .Ok((true, true, true))
+            }
+            callers.close_drain { move listener => listener.close() }
+        }
+    }
+}
+
+test "it is quiet since the last answer, and not while somebody waits for one" {
+    let attendance = Attendance.new(100)
+    assert attendance.quiet_for(160) == 60
+    attendance.is_asked()
+    attendance.is_asked()
+    attendance.is_answered(200)
+    assert attendance.quiet_for(900) == 0
+    attendance.is_answered(300)
+    assert attendance.quiet_for(360) == 60 && attendance.quiet_for(250) == 0
+}
+
+priv fn test_endpoint(what: str) -> str needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } {
+    agent.channel.endpoint("test", [agent.channel.part("tray-$what"), agent.channel.part("${std.os.current_pid()}")])?
+}
+
+priv fn serve_recorded(listeners: std.sync.Channel<agent.channel.Listener>, attendance: Attendance, limits: agent.channel.Limits) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let listener = match move listeners.try_recv() {
+        .Ok(listener) => listener
+        .Err(_) => return
+    }
+    provide { NotStanding } { serve_with_limits(mut listener, .None, attendance, limits) }
+    listener.close()
+}
+
+test "300 silent clients on the recorder host do not block record status or stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, agent.channel.System } {
+        provide { Told(tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }, 0, .Some(tray.state.Snapshot { phase: .Saved })) } {
+            let name = test_endpoint("silent 300")?
+            let listener = agent.channel.Listener.bind(name)?
+            let stopper = listener.stopper()
+            let listeners = std.sync.Channel.unbounded<agent.channel.Listener>()
+            match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+            let attendance = Attendance.new(std.sys.Clock.now())
+            let total = std.num.max(300u64, agent.channel.default_limit() + 40)
+            let outcome = scope {
+                let serving = fork { serve_recorded(listeners, attendance, agent.channel.Limits {}) }
+                let silent = Vec.new_linear<agent.channel.Stream>()
+                for _ in 0..total {
+                    match move (try agent.channel.connect(name, 5_000_000_000, .None)) {
+                        .Ok(stream) => silent.push_linear(move stream)
+                        .Err(_) => {}
+                    }
+                }
+                let asked = try agent.channel.ask(name, game.json.object([("command", game.json.of_text("record status"))]), 5_000_000_000, .None)
+                let got_status = asked is .Ok(reply) && sys.json.text(reply).contains("\"recorder\":\"running\"")
+                let stopped = try agent.channel.ask(name, game.json.object([("command", game.json.of_text("record stop"))]), 5_000_000_000, .None)
+                let did_stop = stopped is .Ok(reply) && game.json.bool_at(reply, "ok") == .Some(true)
+                stopper.share().stop()
+                std.tasks.Task.join_ok(move serving)
+                let opened = silent.len()
+                for stream in move silent { stream.close() }
+                (opened == total, got_status && did_stop)
+            }
+            listeners.close_drain { move l => l.close() }
+            stopper.close()
+            assert outcome == (true, true)
+        }
+    }
+}
+
+/// Test recorder whose `begin_within` signals `entered` when `target` callers have arrived and blocks until `release` fires.
+priv layer BlockingRecorder(entered: std.sync.Atomic<u64>, target: u64, all_in: std.sync.WaitFlag, release: std.sync.WaitFlag): tray.state.Recorder {
+    fn snapshot() -> tray.state.Snapshot { tray.state.Snapshot {} }
+    fn begin() fails { tray.state.Fault } {}
+    fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> {
+        let count = entered.fetch_add(1, .AcqRel) + 1
+        if count >= target { all_in.notify_all() }
+        let _ = release.wait_timeout(5_000_000_000)
+        .Some(tray.state.Snapshot { phase: .Recording, hour: .Some(1) })
+    }
+    fn stop_trying() fails { tray.state.Fault } {}
+    fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } {}
+    fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
+    fn cancel(_prompt: u64) {}
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r" } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "none", recordings_folder: "/r" } }
+    fn change(_patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r" } }
+    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
+    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
+    fn waiting() -> Vec<tray.state.Waited> { [] }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
+    fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
+}
+
+priv fn run_busy_refusal(entered: std.sync.Atomic<u64>, all_in: std.sync.WaitFlag, release: std.sync.WaitFlag) -> (bool, bool, bool) needs { agent.channel.System, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { agent.channel.Broken } {
+    provide { BlockingRecorder(entered, 2, all_in, release) } {
+        let name = test_endpoint("busy refusal")?
+        let listener = agent.channel.Listener.bind(name)?
+        let stopper = listener.stopper()
+        let listeners = std.sync.Channel.unbounded<agent.channel.Listener>()
+        match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        let attendance = Attendance.new(std.sys.Clock.now())
+        let limits = agent.channel.Limits { max_connections: 2, control_slots: 2 }
+        let outcome = scope {
+            let serving = fork { serve_recorded(listeners, attendance, limits) }
+            let start_req = game.json.object([("command", game.json.of_text("record start")), ("args", game.json.object([("timeout", game.json.of_u64(5))]))])
+            let c1 = fork { (try agent.channel.ask(name, start_req.clone(), 5_000_000_000, .None)).is_ok() }
+            let c2 = fork { (try agent.channel.ask(name, start_req.clone(), 5_000_000_000, .None)).is_ok() }
+            let both_in = all_in.wait_timeout(5_000_000_000)
+            let refused = try agent.channel.ask(name, game.json.object([("command", game.json.of_text("record settings"))]), 5_000_000_000, .None)
+            let is_busy = refused is .Ok(reply) && agent.Reply.from_envelope(reply) is .Some(answer) && answer.exit() == 5 && answer.result is .Err(why) && why.code == "recorder.busy"
+            let status_res = try agent.channel.ask(name, game.json.object([("command", game.json.of_text("record status"))]), 5_000_000_000, .None)
+            let status_ok = status_res is .Ok(reply) && sys.json.text(reply).contains("\"recorder\":\"running\"")
+            let stopped = try agent.channel.ask(name, game.json.object([("command", game.json.of_text("record stop"))]), 5_000_000_000, .None)
+            let stop_ok = stopped is .Ok(reply) && sys.json.text(reply).contains("recorder.notRecording")
+            release.notify_all()
+            let r1 = std.tasks.Task.join_ok(move c1)
+            let r2 = std.tasks.Task.join_ok(move c2)
+            stopper.share().stop()
+            std.tasks.Task.join_ok(move serving)
+            (both_in && r1 && r2, is_busy, status_ok && stop_ok)
+        }
+        listeners.close_drain { move l => l.close() }
+        stopper.close()
+        outcome
+    }
+}
+
+test "when all regular slots of the recorder host are busy, an extra command gets recorder.busy while record status succeeds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, agent.channel.System } {
+        let (entered, all_in, release) = (std.sync.Atomic.new(0u64), std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+        let outcome = try run_busy_refusal(entered, all_in, release)
+        all_in.close()
+        release.close()
+        assert outcome? == (true, true, true)
+    }
+}

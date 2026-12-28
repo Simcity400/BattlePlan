@@ -1,0 +1,6 @@
+FAMILY(world_lifetime, "world_lifetime", "invalidates every retained native observer across world loads")
+TAP(world_reset, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0x1e74c5)
+TAP(world_construct, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0x1d74c9)
+HOOK(state_reload, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0x1bedbf0, u64, 4, (u64, u64, u64, u64))
+HOOK(straits_reload, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0xab3660, u64, 4, (u64, u64, u64, u64))
+COUNTED(world_delete, world_lifetime, NO_MARKS, VOIDS, NEITHER, 0x1dfbd0)

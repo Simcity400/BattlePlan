@@ -1,0 +1,7 @@
+/// How far a start or a closing has come, for whoever measures it.
+namespace app.base
+
+/// With this variable set each step goes on standard error as `step NANOSECONDS NAME`, by the clock that all programs of the computer share, so that somebody who started this one can say how
+/// long after its beginning that was. Without it one look at the variable; some twenty steps in a run.
+pub const STEPS: str = "BATTLEPLAN_START_STEPS"
+pub fn reached(step: str) needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } { if std.sys.Env.var(STEPS) is .Some(_) { std.sys.Stdio.eprintln("step ${std.sys.Clock.now()} $step") } }

@@ -1,0 +1,163 @@
+/// The map_text layer: what happened in the hour that the game writes over the place where it happened, as far as the country that looks
+/// may know of it.
+namespace map.names
+
+/// Which of the two kinds of floating text the game uses.
+@derive(Copy, Eq)
+enum TextStyle { CombatLoss, Siege }
+
+pub struct MapText {
+    /// The slot of the country that looks. Another one begins anew.
+    ours: u32
+    /// The stretch of the recording that the events are from, if one was recorded.
+    interval: Option<EventInterval>
+    /// Why it is not that of this hour.
+    fault: Option<str>
+    /// Whether some events of it were still on their way when it was recorded.
+    in_flight: bool
+    events: Vec<FloatingEvent>
+    /// What was not watched, in the app's words; and a number for what they were made of.
+    gaps: Vec<str>
+    priv gaps_of: u64
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    priv rows: Vec<u32>
+    priv bytes: Vec<u8>
+}
+
+@derive(Copy, Eq)
+struct EventInterval {
+    run: u32
+    epoch: u64
+    from_hour: i32
+    to_hour: i32
+    first: u64
+    next: u64
+}
+
+struct FloatingEvent {
+    sequence: u64
+    family: record.tables.domains.events.MapEventFamily
+    /// None for an event that the country does not see, or that shows no words.
+    text: Result<Option<FloatingWords>, str>
+    explosion: Option<Result<map.models.Impact, str>>
+}
+
+struct FloatingWords {
+    province: u32
+    style: TextStyle
+    bytes: Vec<u8>
+}
+
+priv const EVENTS: map.hour.ByteColumn = map.hour.bytes(.MapEvents, "events")
+priv const HEALTH: map.hour.ByteColumn = map.hour.bytes(.MapEvents, "health")
+priv const EPOCH: map.hour.NumberColumn = map.hour.number(.MapEvents, "epoch")
+priv const FROM_HOUR: map.hour.NumberColumn = map.hour.number(.MapEvents, "from_hour")
+priv const TO_HOUR: map.hour.NumberColumn = map.hour.number(.MapEvents, "to_hour")
+priv const FIRST_EVENT: map.hour.NumberColumn = map.hour.number(.MapEvents, "first_sequence")
+priv const NEXT_EVENT: map.hour.NumberColumn = map.hour.number(.MapEvents, "next_sequence")
+
+pub fn MapText.nothing() -> MapText { MapText { ours: 0, interval: .None, fault: .None, in_flight: false, events: [], gaps: [], gaps_of: 0, version: first_version(), rows: [], bytes: [] } }
+
+/// In an hour without events, which nearly all are, it reads one row and asks nothing of the vision.
+pub fn MapText.build(mut out: MapText, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let seen = given.vision()?
+    out.version += 1
+    out.ours = seen.seen.ours
+    out.interval = .None
+    out.events.clear()
+    let read = try out.read(given, seen.seen)
+    if read is .Err(refused) {
+        out.fault = .Some(refused.why.clone())
+        out.events.clear()
+        out.gaps.clear()
+        out.gaps_of = 0
+    } else { out.fault = .None }
+}
+
+priv fn MapText.read(mut out: MapText, given: map.layers.run.LayerGiven, seen: map.base.sight.Vision) fails { content.Refused } {
+    let hour = given.hour
+    let table = hour.known(.MapEvents) catch { map.hour.Withheld { .. } => fail content.Refused { why: NO_INTERVAL } }
+    let there = table.there(mut out.rows)
+    if there.len() != 1 { fail content.Refused { why: NO_INTERVAL } }
+    let row = there[0].to_u64()
+    let healths = nested_cells(table, HEALTH)?
+    let .Some(health) = healths.value(row, mut out.bytes) else { fail unrecorded(HEALTH) }
+    let watched = record.rows.nested_of<[record.tables.domains.events.MapEventFamilyHealth; 8]>(health) catch { record.Invalid { why } => fail content.Refused { why: "map text table malformed: $why" } }
+    let health_sum = mixed(std.hash.xxh64(health, 0), if table.missing == 0 { 1 } else { 0 })
+    let now = hour.hour() ?? std.i32.MIN
+    let run = (if hour.moment() is .Some(moment) { moment.at.run } else { 0 })
+    let own = EventInterval {
+        run, epoch: event_number(table, EPOCH, row)?.to_u64(), from_hour: event_number(table, FROM_HOUR, row)?.to_i32(), to_hour: event_number(table, TO_HOUR, row)?.to_i32()
+        first: event_number(table, FIRST_EVENT, row)?.to_u64(), next: event_number(table, NEXT_EVENT, row)?.to_u64()
+    }
+    out.interval = .Some(own)
+    if own.to_hour != now { fail content.Refused { why: "map text interval is not this hour's; coverage unknown" } }
+    if own.from_hour > own.to_hour || own.first > own.next { fail content.Refused { why: "map text malformed interval: map event interval boundaries reversed" } }
+    out.read_coverage(watched, table.missing == 0, health_sum)
+    let lists = nested_cells(table, EVENTS)?
+    let .Some(events) = lists.value(row, mut out.bytes) else { fail unrecorded(EVENTS) }
+    if is_no_list(events) { return }
+    let told = record.rows.nested_of<Vec<record.tables.domains.events.MapEvent>>(events) catch { record.Invalid { why } => fail content.Refused { why: "map text table malformed: $why" } }
+    let before: u64 = 0
+    for event in told {
+        if event.sequence <= before || event.sequence >= own.next { fail content.Refused { why: "map text malformed interval: map event outside its interval or out of order" } }
+        before = event.sequence
+    }
+    if told.is_empty() { return }
+    let sight = EventSight.read(hour, seen, given.world.basis())
+    for event in told { out.events.push(FloatingEvent { sequence: event.sequence, family: event.payload.family(), text: sight.words(hour, seen, given.world.basis(), event.payload), explosion: explosion_of(event, given.world.basis()) }) }
+}
+priv const NO_INTERVAL: str = "map text interval unavailable or not a singleton; coverage unknown"
+
+priv fn nested_cells(table: map.hour.TableAt, column: map.hour.ByteColumn) -> map.hour.Bytes from { table } fails { content.Refused } {
+    table.bytes(column) catch { map.hour.Withheld { why } => fail content.Refused { why: "map text table malformed: $why" } }
+}
+priv fn unrecorded(column: map.hour.ByteColumn) -> content.Refused { content.Refused { why: "map text table malformed: ${column_text(column)} is not recorded" } }
+priv fn column_text(column: map.hour.ByteColumn) -> str { if column == EVENTS { "events" } else { "health" } }
+priv fn event_number(table: map.hour.TableAt, column: map.hour.NumberColumn, row: u64) -> i64 fails { content.Refused } {
+    let cells = table.numbers(column) catch { map.hour.Withheld { why } => fail content.Refused { why: "map text table malformed: $why" } }
+    cells.value(row) ?? 0
+}
+/// Whether a stored list has nothing in it: its length is a single zero.
+fn is_no_list(bytes: [u8]) -> bool { bytes.len() == 1 && bytes[0] == 0 }
+
+/// Says which kinds of events were not watched the whole time. In most hours that is what it was in the hour before.
+priv fn MapText.read_coverage(mut out: MapText, watched: [record.tables.domains.events.MapEventFamilyHealth; 8], is_whole: bool, sum: u64) {
+    out.in_flight = false
+    for at in 0u64..8 { if at != record.tables.domains.events.MapEventFamily.ScriptedMapRefresh.index() && watched[at].faults.contains(.InFlight) { out.in_flight = true } }
+    if out.gaps_of == sum { return }
+    out.gaps_of = sum
+    out.gaps.clear()
+    for at in 0u64..8 {
+        let family: record.tables.domains.events.MapEventFamily = std.arena.Ordinal.of(at)
+        let own = watched[at]
+        if family == .ScriptedMapRefresh || is_whole && own.complete { continue }
+        let faults = std.text.join([fault.name() for fault in own.faults.list()], ", ")
+        out.gaps.push("map text ${family.name()} coverage unknown ($faults; ${own.missed} refused)")
+    }
+}
+
+/// The blast of a shore bombardment that hit hard.
+priv fn explosion_of(event: record.tables.domains.events.MapEvent, basis: map.world.Basis) -> Option<Result<map.models.Impact, str>> {
+    let province: u32 = match event.payload { .CriticalShoreBombardment(own) => own.province, _ => return .None }
+    let .Some((position, bounds)) = map.layers.infrastructure.impact_place(basis, province) else { return .Some(.Err("critical shore bombardment has no explosion: its province has no standstill anchor or painted box")) }
+    .Some(.Ok(map.models.Impact { id: event.sequence, province, effect: .CriticalBombardment, position, bounds }))
+}
+
+/// Whether anything happened in the hour that may be written over the map. Whoever plays faster than an hour a picture asks this for each hour
+/// that no picture shows, and hands those with a yes to `FloatingTexts.receive` as well, in their order:
+///
+///     for passed in last + 1..shown { columns.show(passed); if map.names.has_events(columns.look(history))? { .. } }
+///
+/// It looks at one cell, `MapEvents.events`, which `events_wanted` names.
+pub fn has_events(hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    if !(hour.seen(.MapEvents)? is .Complete | .Truncated { .. }) { return false }
+    let table = hour.known(.MapEvents)?
+    let events = table.bytes(EVENTS)?
+    let room: Vec<u8> = []
+    for row in 0..table.count { if table.holds(row) && events.value(row, mut room) is .Some(bytes) && !is_no_list(bytes) { return true } }
+    false
+}
+
+pub fn events_wanted(mut wanted: map.hour.Wanted) { wanted.bytes(EVENTS) }

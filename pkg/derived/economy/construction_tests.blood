@@ -1,0 +1,31 @@
+namespace derived.economy
+
+priv fn counted_line(since: i32, built: i64, repaired: i64) -> record.tables.domains.economy.ConstructionLineOutputRow {
+    record.tables.domains.economy.ConstructionLineOutputRow {
+        line: 1, railway: false, construction_raw: 0, repair_raw: 0, bank_raw: 0, instant_raw: 0, carry_raw: 0, ticks: 0, since_hour: since, observed_since_creation: true, linked: false, ended: false, exact: true
+        repair_ticks: 0, completion: .NotRecorded, count_reset: .NotRecorded, country: .NotRecorded, building_type: .NotRecorded, target_flags: .NotRecorded, target_location: .NotRecorded, target_state: .NotRecorded
+        target_country: .NotRecorded, route_first: .NotRecorded, route_last: .NotRecorded, built_levels: .Value(.Some(built)), repaired_levels: .Value(.Some(repaired))
+    }
+}
+
+test "counts of levels go on over a new counting, and wrap where no number can hold them" {
+    let tally = LineTally.new()
+    tally.observe(counted_line(10, 3, 1))
+    tally.observe(counted_line(20, 4, 0))
+    assert tally.counted() == .Some(CountedLevels { since: 20, built: 7, repaired: 1 })
+    let most = LineTally.new()
+    most.observe(counted_line(10, std.i64.MAX, std.i64.MIN))
+    most.observe(counted_line(20, 1, -1))
+    assert most.counted() == .Some(CountedLevels { since: 20, built: std.i64.MIN, repaired: std.i64.MAX })
+}
+
+test "what a project gained wraps too when its counts are damaged" {
+    let row = new_project(1, 0, 0)
+    row.built = 5
+    let (low, high) = (CountedLevels { since: 1, built: std.i64.MIN, repaired: 0 }, CountedLevels { since: 1, built: std.i64.MAX, repaired: 2 })
+    assert settle_counted(mut row, levels_left(1, 0), .None, low, high) == record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED
+    assert row.built == 5
+    assert row.repaired == 2
+    assert settle_counted(mut row, levels_left(1, 2), .None, CountedLevels { since: 1, built: 0, repaired: 0 }, high) == record.tables.derived.ConstructionProjectRow.NOTHING_LEFT
+    assert row.built == std.i64.MAX.wrapping_add(5)
+}

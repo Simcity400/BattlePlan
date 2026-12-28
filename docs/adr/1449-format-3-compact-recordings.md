@@ -2,7 +2,7 @@
 
 ## Context
 
-Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) removed embedded derived forms and introduced key-major delta-of-delta numeric change runs. Profiling real multi-year Millennium Dawn (36,589 hours) and Spain multiplayer (65,107 hours) recordings showed four large remaining lossless compression opportunities:
+Format 2 removed embedded derived forms and introduced key-major delta-of-delta numeric change runs. Profiling real multi-year Millennium Dawn (36,589 hours) and Spain multiplayer (65,107 hours) recordings showed four large remaining lossless compression opportunities:
 
 - `ColumnKind::Bytes` columns still used hour-major `front/back/middle` runs (`RUN_HOUR_MAJOR`), re-emitting unchanged interior bytes on fixed-size binary structs (`DivisionStatus.supply`), shifted/appended blobs (`WeatherProvinces.temperature_pass`, `DivisionPanelSources.node`), and high-repetition payloads (`WeatherProvinces.modifiers`, `DivisionPanelSources.node`).
 - Co-changing numeric columns within the same table (`LandCombatDivisions`, `LandCombatDetails`, `LandCombatDivisionModifiers`, `DivisionPanelStats`, `DivisionMovement`, `DivisionStatus`, `ProducedValues`, `ProductionTypeTotals`) repeated identical `(key, hour)` coordinate streams and compressed identical column pairs in separate Zstd frames.
@@ -13,7 +13,7 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 
 ### 1. Format 3 (`FORMAT = 3`)
 
-- Bump `recording_format::FORMAT` from `2` to `3` under `BPRECORD`. Pre-release Format 1 and Format 2 files (`format < FORMAT`) are refused by name as `Refused::OlderFormat`.
+- Format 3 names these encodings. See [ADR 1418](1418-recording-cutover-and-form-cache.md) for the formats the reader accepts.
 - Every recorded fact remains strictly lossless at exact hourly resolution.
 
 ### 2. Key-major `Bytes` change runs (`RUN_KEY_MAJOR_BYTES`)
@@ -27,7 +27,7 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 
 ### 3. Table-epoch shared-coordinate bundles (`SectionKind::Bundle`)
 
-- During compaction (`writer/cycle.rs`), closed `Role::Final` numeric full epochs in the same `Shape::State` table sharing `(first, through, keys)` are packed in batches of up to 64 columns and 2 MiB raw into a single `SectionKind::Bundle` section.
+- During compaction ([writer](../../pkg/record/write/compact.blood)), closed `Role::Final` numeric full epochs in the same `Shape::State` table sharing `(first, through, keys)` are packed in batches of up to 64 columns and 2 MiB raw into a single `SectionKind::Bundle` section.
 - A bundle stores each column's snapshot, one shared 1,024-key chunked `(key, hour, u64_mask)` coordinate stream, and per-column length-prefixed state and `D1`/`D2` value planes.
 - `EpochPart` carries an optional `slot: Option<u16>`. `RecordingFile` caches decompressed bundle sections in an 8-entry / 8 MiB LRU (`BundleCache`) and extracts requested slots on demand into standard `SectionKind::Epoch` buffers by copying snapshot, state, and value slices verbatim.
 - Compaction copy (`Laying::work`), `copy_table_dir_buf`, and `write_rebuilt_run` deduplicate shared bundle extents by full `Extent` metadata (`offset`, `stored`, `raw`, `codec`, `check`) so recompaction or copying never duplicates bundled bytes.
@@ -38,13 +38,13 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 - `KeyBlock` and `LogRows` encode 128-bit keys as a 4-bit active-lane mask plus four independent 32-bit delta zigzag-varint streams (`write_keys_split`).
 - `LogRows` and `Amendments` adaptively choose fixed-width `pack_signed`, zigzag-varint, or row-delta zigzag-varint per numeric field.
 - `layout_settled` recompresses standalone single-part Zstd `Role::Final` epochs (>= 4 KiB) in parallel at `ZSTD_FINAL_LEVEL`, keeping the smaller of recompressed or original bytes.
-- `H4FP` (`content-reader-layers`) omits directories verified unread across playback (`history/units`, `history/general`, `common/ai_*`, `common/scripted_guis`, `common/bookmarks`, `common/units/names`, `interface/**/*.sfx`, non-`.yml` under `localisation/`) and sorts the packed file stream by `(extension, lowercase_path)` within the existing `H4FP` v1 container.
+- `H4FP` omits directories verified unread across playback (`history/units`, `history/general`, `common/ai_*`, `common/scripted_guis`, `common/bookmarks`, `common/units/names`, `interface/**/*.sfx`, non-`.yml` under `localisation/`) and sorts the packed file stream by `(extension, lowercase_path)` within the existing `H4FP` v1 container.
 
 ## Links
 
-- [Header version](../../crates/recording-format/src/header.rs)
-- [Key-major bytes codecs](../../crates/recording-format/src/epoch.rs)
-- [Table-epoch bundles](../../crates/recording-format/src/bundle.rs)
-- [Split keys](../../crates/recording-format/src/keys.rs)
-- [Compaction bundling and dedup](../../crates/recording-format/src/writer/cycle.rs)
-- [Fact pack filtering and ordering](../../crates/content-reader-layers/src/content/facts.rs)
+- [Header version](../../pkg/record/file/container.blood)
+- [Key-major bytes codecs](../../pkg/record/file/epoch.blood)
+- [Table-epoch bundles](../../pkg/record/write/bundle.blood)
+- [Split keys](../../pkg/record/file/keys.blood)
+- [Compaction bundling and dedup](../../pkg/record/write/compact.blood)
+- [Fact pack filtering and ordering](../../pkg/content/layers/pack.blood)

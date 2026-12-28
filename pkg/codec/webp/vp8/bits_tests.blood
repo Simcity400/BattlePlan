@@ -1,0 +1,79 @@
+namespace codec.webp.vp8
+
+/// The other direction, as RFC 6386 describes it in 7.3. Behind the last byte it reads zeros.
+struct BitReader { bytes: Vec<u8>, at: u64, value: u32, range: u32, shifted: u32 }
+
+fn BitReader.new(bytes: [u8]) -> BitReader {
+    let r = BitReader { bytes: bytes.to_vec(), at: 0, value: 0, range: 255, shifted: 0 }
+    r.value = (r.byte() << 8) | r.byte()
+    r
+}
+
+priv fn BitReader.byte(mut r: BitReader) -> u32 {
+    r.at += 1
+    if r.at <= r.bytes.len() { r.bytes[r.at - 1].to_u32() } else { 0 }
+}
+
+fn BitReader.bit(mut r: BitReader, odds: u32) -> bool {
+    let split = 1 + (((r.range - 1) * odds) >> 8)
+    let one = r.value >= split << 8
+    if one {
+        r.range -= split
+        r.value -= split << 8
+    } else { r.range = split }
+    while r.range < 128 {
+        r.range <<= 1
+        r.value <<= 1
+        r.shifted += 1
+        if r.shifted % 8 == 0 { r.value |= r.byte() }
+    }
+    one
+}
+
+/// Numbers that look random and are the same in every run.
+fn shuffled(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    state >> 33
+}
+
+test "two partitions are read back as they were written" {
+    let state: u64 = 1
+    for round in 0u64..200 {
+        let odds: [u8; 1056] = [0; 1056]
+        for i in 0u64..1056 { odds[i] = shuffled(mut state).to_u8() }
+        let weights = Weights.new()
+        weights.take(odds)
+        let coder = Coder.new()
+        let lists: Vec<Vec<i16>> = []
+        let ends: [u64; 2] = [0; 2]
+        for part in 0u64..2 {
+            let list: Vec<i16> = []
+            for _ in 0..(if round == 0 { 9_000 } else { shuffled(mut state) % 200 }) { list.push(token((shuffled(mut state) % 1312).to_u32(), shuffled(mut state) % 3 == 0)) }
+            coder.write(list, weights)
+            coder.finish(weights)
+            ends[part] = coder.written().len()
+            lists.push(move list)
+        }
+        for part in 0u64..2 {
+            let reader = BitReader.new(coder.written()[(if part == 0 { 0 } else { ends[0] })..ends[part]])
+            for wanted in lists[part] {
+                let place = wanted.to_u32() / 2
+                assert reader.bit(if place < 1056 { odds[place.to_u64()].to_u32() } else { place - 1056 }) == (wanted % 2 == 1)
+            }
+        }
+    }
+}
+
+test "a carry runs through bytes of 255 and stops where the partition begins" {
+    let coder = Coder.new()
+    coder.skip(3)
+    coder.out[0] = 7
+    coder.out[1] = 255
+    coder.out[2] = 255
+    coder.start = 1
+    coder.carry()
+    assert coder.written() == [7u8, 0, 0]
+    coder.start = 0
+    coder.carry()
+    assert coder.written() == [7u8, 0, 1]
+}

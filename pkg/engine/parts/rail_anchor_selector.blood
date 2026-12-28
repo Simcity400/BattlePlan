@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct RailAnchorSelector {}
+
+pub const RailAnchorSelector.BUCKETS: engine.memory.Field<RailAnchorSelector, u64> = engine.memory.Field { offset: 0x28 }
+pub const RailAnchorSelector.HASH_MULTIPLIER: u32 = 0x45d9f3b
+pub const RailAnchorSelector.MASK: engine.memory.Field<RailAnchorSelector, u32> = engine.memory.Field { offset: 0x34 }
+pub const RailAnchorSelector.MAX_PROBE: engine.memory.Field<RailAnchorSelector, u8> = engine.memory.Field { offset: 0x38 }

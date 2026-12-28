@@ -1,0 +1,79 @@
+/// What BattlePlan's own windows have in common: the plate they stand on, their buttons, the bar beside what scrolls, and the list of what is where in them.
+///
+/// Everything is laid out in pixels from the upper left corner of the window. `Spot` is the one record of it: from the same list come the places for the pointer and
+/// the keyboard, what is read out, and the answers for scripts.
+namespace app.details
+
+/// A control or a line. `is_on`: it is the one chosen of several, or stays pressed. One that can't be pressed is only read out.
+/// `is_held`: a press only says why it can't be done now. `scrolls`: `rect` is where it is while the window isn't scrolled, so that the list stays the same while it is.
+struct Spot { act: draw.acts.DetailAct, rect: draw.marks.Rect, role: window.access.Role, name: str, value: Option<str> = .None, can_press: bool = false, is_on: Option<bool> = .None, expanded: Option<bool> = .None, is_held: bool = false, scrolls: bool = false }
+/// Where it is now, also out of sight.
+fn Spot.at(spot: Spot, scroll: f32) -> draw.marks.Rect { if spot.scrolls { spot.rect.moved(0.0, -scroll) } else { spot.rect } }
+/// What is seen of it. `body`: where the lines are seen that scroll.
+fn Spot.seen(spot: Spot, body: draw.marks.Rect, scroll: f32) -> draw.marks.Rect {
+    let rect = spot.at(scroll)
+    if spot.scrolls { rect.with_y(rect.y0.max(body.y0), rect.y1.min(body.y1)) } else { rect }
+}
+
+/// What the pointer and the keyboard are on in one window. `at`: the pointer, from the window's corner; nothing when something else is under it.
+@derive(Copy, Eq)
+struct Pointed { at: Option<draw.marks.Point> = .None, over: Option<draw.acts.DetailAct> = .None, ring: Option<draw.acts.DetailAct> = .None }
+fn Pointed.live(p: Pointed, act: draw.acts.DetailAct) -> draw.controls.Live { draw.controls.Live { hovered: p.over == .Some(act), ring: p.ring == .Some(act) } }
+fn Pointed.is_in(p: Pointed, rect: draw.marks.Rect) -> bool { if p.at is .Some(at) { rect.contains(at) } else { false } }
+
+fn half(v: f32) -> f32 { draw.marks.midpoint(v, 0.0) }
+fn paint_of(cx: widget.core.Cx) -> draw.controls.Paint from { cx } { draw.controls.Paint { c: cx.styles.chrome, tokens: cx.tokens } }
+
+/// The ground of a window or of a tip in one. `is_raised`: it casts a shadow on what lies below it.
+fn draw_plate(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, surface: draw.style.FloatingSurface, radius: f32, is_raised: bool, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    let elevation: Option<draw.style.ElevationRole> = match surface {
+        .Hover => .Some(c.tooltip_elevation)
+        .Menu => .None
+        .Popup | .Dialog => if is_raised { .Some(c.modal_elevation) } else { .None }
+    }
+    draw.controls.floating_surface(mut out, paint_of(cx), key, rect, surface, radius, elevation)
+}
+/// An icon in the middle of a box.
+fn draw_glyph(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.style.ColourRole, cx: widget.core.Cx) needs { sys.maths.C } {
+    let size = draw.controls.icon_button_size(cx.styles.chrome, .Regular).glyph
+    let (x, y, reach) = (draw.marks.midpoint(rect.x0, rect.x1), draw.marks.midpoint(rect.y0, rect.y1), half(size))
+    widget.core.draw_icon(mut out, key.child("glyph"), draw.marks.Rect.of(x - reach, y - reach, x + reach, y + reach), icon, cx.ink(ink), cx)
+}
+fn draw_icon_button(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, live: draw.controls.Live, cx: widget.core.Cx) needs { sys.maths.C } {
+    draw.controls.icon_button(mut out, paint_of(cx), key.child("face"), rect, false, live)
+    draw_glyph(mut out, key, rect, icon, if live.held { cx.styles.chrome.quiet_ink } else { draw.controls.icon_ink(cx.styles.chrome, false, live) }, cx)
+}
+/// The two bands around what has the keyboard.
+fn draw_ring(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, cx: widget.core.Cx) { draw.controls.ring(mut out, paint_of(cx), key, rect, cx.radius(cx.styles.chrome.chip_radius), false) }
+/// The bar beside something that is `height` high and scrolled by `scroll`, where not all of it is seen.
+fn draw_rail(mut out: draw.marks.Out, body: draw.marks.Rect, scroll: f32, height: f32, cx: widget.core.Cx) {
+    let f = cx.styles.frame
+    let .Some(rail) = widget.core.Rail.inside(body, scroll, height, f) else { return }
+    out.rect(draw.marks.Key.of("detail track"), rail.track, draw.marks.RectStyle.filled(cx.ink(f.rail_track)).with_radius(half(f.rail_width)))
+    out.rect(draw.marks.Key.of("detail thumb"), rail.thumb, draw.marks.RectStyle.filled(cx.ink(f.rail_mark)).with_radius(half(f.rail_width)))
+}
+/// A line of text in the middle of a row that begins at `top`.
+fn put_line(mut out: draw.marks.Out, key: draw.marks.Key, x: f32, top: f32, height: f32, line: draw.text.Line, ink: draw.style.ColourRole, cx: widget.core.Cx) {
+    out.text(key, draw.marks.Point { x, y: widget.core.baseline(top, height, line) }, line, cx.ink(ink))
+}
+/// One face of a row of choices, with its word in the middle. One that can't be chosen now is paler.
+fn draw_segment(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, label: draw.text.Line, is_chosen: bool, live: draw.controls.Live, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    draw.controls.segment(mut out, paint_of(cx), key.child("face"), rect, is_chosen, live)
+    let ink = cx.ink(draw.controls.segment_ink(c, is_chosen, live))
+    out.text(key, draw.marks.Point { x: rect.x0 + half(rect.width() - label.width).max(0.0), y: widget.core.baseline(rect.y0, rect.height(), label) }, label, if live.held { ink.faded(c.disabled_opacity) } else { ink })
+}
+/// The dots of something that is on its way. `phase`: how far they are in their round, from 0 to 1.
+fn draw_dots(mut out: draw.marks.Out, key: draw.marks.Key, area: draw.marks.Rect, phase: f32, cx: widget.core.Cx) needs { sys.maths.C } {
+    let f = cx.styles.frame
+    let dots = widget.core.busy_dots(area, f)
+    for at in 0..dots.len() {
+        let turn = (phase + widget.core.busy_phase(at, dots.len())).fract() * std.f32.TAU
+        let lit = f.busy_low_opacity + (1.0 - f.busy_low_opacity) * half(1.0 + sys.maths.C.cos(turn))
+        out.rect(key.child(at), dots[at], draw.marks.RectStyle.filled(cx.ink(f.busy_mark).with_alpha(lit)).with_radius(dots[at].width()))
+    }
+}
+
+/// How far a window is scrolled by a wheel. egui tells it in points, in lines or in pages: what a touchpad says is followed, a wheel glides.
+fn wheel(mut scroll: widget.core.PageScroll, by: f32, most: f32, glides: bool) { if glides { scroll.glide_by(by, most) } else { scroll.move_by(by, most) } }

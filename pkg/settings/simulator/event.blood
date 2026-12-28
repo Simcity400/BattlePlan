@@ -1,0 +1,106 @@
+/// What can happen to the simulator and what it asks for. A side is 0 for the user's own; every other number means the enemy.
+namespace settings.simulator
+
+/// A place in a list of a side: its countries, or the designs of the country that is shown.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Spot { pub side: u8, pub at: u64 }
+/// The setup as it is after a change. Changes in a row with the same `step` are undone together, as those of a slider that moves.
+@derive(Eq, game.json.Serde)
+pub struct NewSetup { pub setup: naval.setup.Setup, pub step: Option<str> }
+/// The starting navy of a country, in place of the side or, as an `ally`, beside those who are there.
+@derive(Eq, game.json.Serde)
+pub struct NavyAsked { pub side: u8, pub ally: bool, pub tag: str, pub year: i32 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct ListAsked { pub branch: u64, pub hour: i32 }
+/// Recorded task forces by their ids, from the hour of the list.
+@derive(Eq, game.json.Serde)
+pub struct FleetsAsked { pub side: u8, pub ally: bool, pub ids: Vec<u64> }
+/// A recorded battle by its place in the list, as it stood at an hour.
+@derive(Copy, Eq, game.json.Serde)
+pub struct BattleAsked { pub battle: u64, pub hour: i32 }
+
+/// What the user does, or an agent as JSON. What comes back from work that was asked for is a `SimulatorAnswer`.
+@derive(Eq, game.json.Serde)
+pub enum SimulatorEvent {
+    /// Reads the game's ships again after they could not be read.
+    Retry
+    Tab(Tab)
+    Panel(Option<(u8, Panel)>)
+    @game.json.Serde(fields: true) Nation(Spot)
+    @game.json.Serde(fields: true) Design(Spot)
+    Hour(Option<u64>)
+    @game.json.Serde(fields: true) Change(NewSetup)
+    Undo
+    Redo
+    New
+    @game.json.Serde(fields: true) Country(NavyAsked)
+    /// One of the catalogue's ready-made enemies.
+    Enemy(u64)
+    @game.json.Serde(fields: true) List(ListAsked)
+    @game.json.Serde(fields: true) TakeFleets(FleetsAsked)
+    @game.json.Serde(fields: true) TakeBattle(BattleAsked)
+    Run
+    /// Stops the search. Battles are stopped by the next change.
+    Stop
+    Hunt(Hunt)
+    Search
+    UseFound(u64)
+    Compare
+    Uncompare(u64)
+    UseCompared(u64)
+    Save(str)
+    Load(u64)
+    Delete(u64)
+    /// Uses a share code. Its answer is the effect `Unpack`.
+    Import(str)
+    ShareBattle
+    ShareFleet(u8)
+    @game.json.Serde(fields: true) ShareDesign(Spot)
+    Write(settings.machine.SaveEvent)
+}
+pub fn SimulatorEvent.reply(event: SimulatorEvent) -> Option<settings.machine.Token> { if event is .Write(own) { own.reply() } else { .None } }
+
+/// What was read out of a recording, as `simulator.lab` settled it.
+@derive(Eq)
+pub enum Taken { Fleets { side: u8, ally: bool, held: naval.setup.Side }, Battle(naval.setup.Setup) }
+
+/// What came of an effect. It is handed over whole, because a catalogue, a report or a battle is large: `App.simulated` takes it.
+/// An answer to a request that nobody waits for any more fails with `Stale`.
+@derive(Eq)
+pub enum SimulatorAnswer {
+    Read { token: settings.machine.Token, result: Result<naval.setup.Catalogue, str> }
+    Sailed { token: settings.machine.Token, side: u8, ally: bool, result: Result<naval.setup.Navy, str> }
+    Listed { token: settings.machine.Token, result: Result<naval.setup.Recorded, str> }
+    Taken { token: settings.machine.Token, result: Result<Taken, str> }
+    /// After each round of battles, with the report over all of them so far.
+    Fought { token: settings.machine.Token, report: naval.setup.Report }
+    Searched { token: settings.machine.Token, progress: naval.setup.Progress }
+    /// The battles or the search are over, with a reason if they broke off.
+    Ended { token: settings.machine.Token, failed: Option<str> }
+    /// To `Unpack`, before the app gets any other event. When this is refused, so is the `Import` that asked for it: whoever sent that is
+    /// told so, as if `step` had refused it.
+    Unpacked(Result<naval.setup.Shared, naval.setup.ShareError>)
+    /// To `Pack`, only when no code came of it. Its refusal is that of the event that shares, in the same way.
+    NotPacked(naval.setup.ShareError)
+}
+/// Whether it answers a request with a token. Such an answer counts also while the app is closing.
+pub fn SimulatorAnswer.is_reply(answer: SimulatorAnswer) -> bool { !(answer is .Unpacked(_) | .NotPacked(_)) }
+
+/// What the host has to do. What has a token is answered with it; `Stop` names what was begun with that token.
+@derive(Eq)
+pub enum SimulatorEffect {
+    /// The catalogue of the game with the mods of that recording, or of the installed game.
+    Read { token: settings.machine.Token, recording: Option<settings.campaigns.RecordingId> }
+    Sail { token: settings.machine.Token, side: u8, ally: bool, tag: str, year: i32 }
+    List { token: settings.machine.Token, branch: u64, hour: i32 }
+    TakeFleets { token: settings.machine.Token, side: u8, ally: bool, ids: Vec<u64>, branch: u64, hour: i32 }
+    TakeBattle { token: settings.machine.Token, battle: u64, branch: u64, hour: i32 }
+    Fight { token: settings.machine.Token, setup: naval.setup.Setup }
+    Search { token: settings.machine.Token, request: naval.setup.Request }
+    Stop { token: settings.machine.Token }
+    /// The text of a share code that somebody wants to use.
+    Unpack(str)
+    /// Goes into the clipboard as a share code.
+    Pack(naval.setup.Shared)
+    Write(settings.machine.Write<Shelf>)
+}

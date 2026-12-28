@@ -1,0 +1,274 @@
+/// How the keeper of a campaign's files gets his hand on the recording.
+namespace app.turn
+
+/// The first `left` openings are refused.
+priv layer Refusing(left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if std.sync.Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) > 0 { fail std.sys.io(.Denied, "") }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+fn an_opening(path: str) -> OpeningAsk {
+    let mint = settings.machine.Mint.new()
+    OpeningAsk { role: settings.campaigns.Role { number: 0 }, token: mint.next(), opening: campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, places: content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }
+}
+/// The keeper's ordinary mail, in order. n: no content, o: other files, c: countries, l: list, p: pictures.
+priv fn said(inbox: Inbox) -> str needs { std.sys.Fs, wgpu.Gpu } {
+    let out: Vec<u8> = []
+    while move inbox.next_made() is .Some(made) {
+        match move made {
+            .Campaign(piece) => {
+                let Piece { what, .. } = move piece
+                match move what {
+                    .NoContent(_) => out.push('n')
+                    .OtherFiles { .. } => out.push('o')
+                    .Names { .. } => out.push('c')
+                    .Listed { .. } => out.push('l')
+                    .Pictures(_) => out.push('p')
+                    other => {
+                        out.push('?')
+                        other.discard()
+                    }
+                }
+            }
+            other => other.discard()
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+test "two changes of files keep their names and picker behind the last picture of the old files" {
+    provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory } {
+        let (ask, inbox) = (an_opening("r.battleplan"), Inbox.new())
+        for folder in ["B", "C"] {
+            ask.say_of_files(.Pictures([]), inbox)
+            ask.say_of_files(.OtherFiles { than_recorded: false }, inbox)
+            ask.say(.Names { line: 5, countries: campaign.content.Countries.unknown(folder) }, inbox)
+            ask.say(.Listed { line: 5, countries: dash.countries.Countries.of([], std.BTreeMap.new()) }, inbox)
+        }
+        // A playing turn drains priority mail first, then takes just one ordinary piece.
+        if move inbox.next_for_now() is .Some(early) { early.discard(); assert false }
+        let order = said(inbox)
+        inbox.close()
+        assert order == "poclpocl"
+    }
+}
+
+test "live recording: a keeper that meets the recorder waits for the next state without a word, and what he had to refuse for longer he takes back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
+        std.sys.Fs.write("r.battleplan", file.slice(0, 661))?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let (known, line) = (campaign_.known(), campaign_.lines[0].clone())
+        campaign_.close()
+        let anew = file.slice(300, 1_470)
+        let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [] }
+        // Twice it can't be opened, then it can: nobody hears of it.
+        let (inbox, orders) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>())
+        let left = std.sync.Shared.new(std.sync.Atomic.new(2i64))
+        let own = provide { Refusing(left) } { keeping.open(ask, known, stops, orders, inbox) }
+        let is_open = own.len() == 1
+        for hand in move own { hand.close() }
+        let quiet = said(inbox)
+        // It goes on failing: that is said once, and taken back when it opens after all.
+        std.sync.Shared.with(left, { own => own.store(MISSES_TOLD.to_i64() + 2, .Release) })
+        let late = provide { Refusing(left) } { keeping.open(ask, known, stops, orders, inbox) }
+        let is_late = late.len() == 1
+        for hand in move late { hand.close() }
+        let told = said(inbox)
+        // The recorder has laid the file anew. The next state comes, and what else was asked meanwhile is still to do.
+        let is_written = (try std.sys.Fs.write("r.battleplan", anew)).is_ok()
+        let _ = orders.send(.Line(line.clone()))
+        let _ = orders.send(.Release([]))
+        let _ = orders.send(.State(Begun { known: known.clone(), records: .None, line: .Some(line) }))
+        let none = keeping.open(ask, known, stops, orders, inbox)
+        let is_gone = none.is_empty()
+        for hand in move none { hand.close() }
+        let last = said(inbox)
+        left.release()
+        orders.release()
+        inbox.close()
+        assert is_written && is_open && quiet == "" && is_late && told == "no"
+        assert is_gone && last == "" && keeping.next.len() == 1 && keeping.waiting.len() == 1
+    }
+}
+test "a keeper takes the last of several changes, and forgets only what was asked before it" {
+    provide { std.sys.MemFs } {
+        let first = an_opening("r.battleplan").places
+        let last = content.layers.ResolveOptions { game_dir: "C:/last", ..first.clone() }
+        let keeping = Keeping { memory: content.layers.Memory.new(), places: first.clone(), waiting: [], next: [], gives_way: true }
+        let orders: Vec<KeeperWork> = [.Release([]), .Anew(first.clone()), .Release([.Scripts]), .GiveWay(false), .Anew(last.clone()), .Release([.Texts])]
+        for order in move orders { keeping.hear(move order) }
+        assert keeping.waiting.len() == 1 && keeping.waiting[0] is .Release(needed) && needed == [facts.kit.ContentPart.Texts]
+        // The app hears once that what comes is of other files, and that it need not give way any more is no matter of the files.
+        assert keeping.places.game_dir == "C:/last" && keeping.heard == Since { mount: 2 } && keeping.owes == .Some(false) && !keeping.gives_way && !keeping.is_left
+        keeping.hear(.Stop)
+        assert keeping.is_left
+    }
+}
+test "live recording: the game's files stay open with what was read of them while the recorder saves, and are closed with the campaign" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, shade.Loader, value.missing.Met.Gathering } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let begun = Begun { known: campaign_.known(), records: if campaign_.records() is .Some(own) { .Some(own.to_owned()) } else { .None }, line: .None }
+        campaign_.close()
+        let hand = campaign.open.Hand.open(begun.known, stops.recording)?
+        let host = app.simulator.host.Host.new()
+        provide { shade.Com, app.simulator.host.Through(host) } {
+            let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [] }
+            let (inbox, orders, works) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+            let lists = LaneLists.new()
+            let (store, artwork, held) = (shade.Store.open("", .None), shade.Artwork.open(Option<wgpu.Card>.None), Vec.new_linear<HeldFiles>())
+            // The recorder saves right behind the first parts.
+            let _ = orders.send(.State(begun.clone()))
+            keep_with(ask, begun, hand.recording, mut held, mut keeping, stops, works, orders, lists, Shades { store, artwork }, host, inbox)
+            let (stay, is_next) = (held.len() == 1 && held[0].own.lacking([facts.kit.ContentPart.Texts]).is_empty(), keeping.next.len() == 1)
+            let _ = orders.send(.Stop)
+            keep_with(ask, begun, hand.recording, mut held, mut keeping, stops, works, orders, lists, Shades { store, artwork }, host, inbox)
+            let are_closed = held.is_empty()
+            for own in move held { own.close() }
+            hand.close()
+            lists.close()
+            artwork.close()
+            store.close()
+            works.close_drain { move left => left.discard() }
+            orders.release()
+            inbox.close()
+            assert stay && is_next && are_closed
+        }
+        host.close()
+    } }
+}
+/// A made game with a mod that is another one since it was recorded: what the recording says of it, the pack that it carries, and where it lies.
+fn a_changed_game(root: str) -> (record.identity.Identity, Vec<u8>, content.layers.ResolveOptions) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let (game, mod_folder) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+    for (path, text) in [
+        ("$game/hoi4.exe", "exe"), ("$game/common/ideas/a.txt", "ideas = { }"), ("$game/dlc/readme.txt", ""), ("$mod_folder/descriptor.mod", "name=\"Mine\"\nremote_file_id=\"111\"\n")
+        ("$mod_folder/common/ideas/mod.txt", "ideas = { b = 1 }"), ("$root/user/settings.txt", "language=\"l_english\"\n"), ("$root/user/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\"],\"disabled_dlcs\":[]}")
+        ("$root/user/mod/mine.mod", "name=\"Mine\"\npath=\"$mod_folder\"\nremote_file_id=\"111\"\n")
+    ] {
+        std.sys.Fs.make_dir_all(path[..path.rfind("/") ?? 0])?
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    }
+    let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    let identity = record.identity.Identity {
+        game_version: "", exe_hash: std.crypto.sha256("exe"), exe_size: 3, vanilla_hash: found.vanilla_hash, language: found.language.clone(), recorder_version: "", collector_hash: [0u8; 32], coverage_policy: 0, verification: .Unchecked
+        dlc: [], mods: [record.identity.Mod { id: own.id.clone(), display_name: own.display_name.clone(), declared_version: own.declared_version.clone(), hash: own.hash } for own in found.mods]
+    }
+    let written = try content.layers.write_pack(mount, campaign.content.mounted_as(identity), found.language, found.withheld, .Err("no tables"), "no equipment")
+    let _ = mount.close()
+    let bytes = written?
+    std.sys.Fs.write("$mod_folder/common/ideas/mod.txt", std.bytes.of_str("ideas = { b = 2 }"))?
+    (identity, bytes, content.layers.ResolveOptions { game_dir: game, user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true })
+}
+/// The map's own mount of it, which compares nothing.
+fn mounted_for_map(identity: record.identity.Identity, bytes: Vec<u8>, places: content.layers.ResolveOptions) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let memory = content.layers.Memory.new()
+    content.layers.mount_recorded_with(campaign.content.mounted_as(identity), .Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), "", places, .None, mut memory)?
+}
+/// What the map's list says of its files: that the mod has changed, and that nobody has compared them yet.
+fn told_on_map(mount: content.layers.Mount) -> (bool, bool) {
+    let lines: Vec<str> = []
+    map.world.told_of_files(mount, mut lines)
+    (lines.any({ line => line.starts_with("Mod 111 changed since the recording") }), lines.contains(content.layers.NOT_COMPARED))
+}
+priv fn keep_alone(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) needs { Outside } {
+    let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
+    let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [] }
+    let finished = try keep_round(given, records, mut own, mut line, mut keeping, work)
+    own.close()
+    assert finished is .Ok(.Compared)
+}
+/// Takes what the keeper has said out of the inbox, and of that what the comparison has found.
+priv fn findings(inbox: Inbox, mut out: Vec<content.layers.Finding>) needs { std.sys.Fs, wgpu.Gpu } {
+    while move inbox.next_made() is .Some(made) {
+        match move made {
+            .Campaign(piece) => {
+                let Piece { what, .. } = move piece
+                match move what {
+                    .Compared(finding) => out.push(finding)
+                    other => other.discard()
+                }
+            }
+            other => other.discard()
+        }
+    }
+}
+test "the keeper compares the installed files behind everything else and says once what he has found, and the map's mount then names the mod that has changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { wgpu.Calls, wgpu.Memory, shade.Loader, value.missing.Met.Gathering } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-keeper-finds")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes, places) = a_changed_game(root)?
+        std.sys.Fs.write("$root/r.battleplan", std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let (ask, stops) = (an_opening("$root/r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let (known, records): (campaign.open.Known, Vec<record.session.RecordedCampaign>) = (campaign_.known(), if campaign_.records() is .Some(own) { [own.to_owned()] } else { [] })
+        campaign_.close()
+        let hand = campaign.open.Hand.open(known, stops.recording)?
+        errdefer hand.close()
+        let on_map = mounted_for_map(identity, bytes, places)?
+        errdefer { let _ = on_map.close() }
+        let memory = content.layers.Memory.new()
+        let files = campaign.content.Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stops.files, mut memory)
+        let (host, found) = (app.simulator.host.Host.new(), Vec.new<content.layers.Finding>())
+        let (waits, before) = (!files.is_compared(), told_on_map(on_map))
+        provide { shade.Com, app.simulator.host.Through(host) } {
+            let (inbox, orders, works, lists) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), LaneLists.new())
+            let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(Option<wgpu.Card>.None))
+            let given = LaneGiven { since: Since {}, ask, on: hand.recording, files, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+            // Nobody asks for anything any more, so he ends where he would sleep.
+            orders.close()
+            keep_alone(given, records[0], works)
+            findings(inbox, mut found)
+            lists.close()
+            artwork.close()
+            store.close()
+            works.close_drain { move left => left.discard() }
+            orders.release()
+            inbox.close()
+        }
+        host.close()
+        let heard = !found.is_empty() && on_map.hear(found[0])
+        let after = told_on_map(on_map)
+        let _ = on_map.close()
+        files.close()
+        hand.close()
+        assert waits && before == (false, true) && found.len() == 1 && heard && after == (true, false)
+    } }
+}
+
+test "after cancelling a close the original keeper can read the campaign again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
+        std.sys.Fs.write("r.battleplan", file.slice(0, 661))?
+        let ask = an_opening("r.battleplan")
+        let campaign_ = campaign.open.Campaign.start(ask.opening, record.write.Stop.new())?
+        let known = campaign_.known()
+        campaign_.close()
+        let beside = Beside.new()
+        let (id, stops) = beside.begin_campaign()
+        beside.only_save()
+        beside.resume()
+        let answered = stops.with { own =>
+            let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [] }
+            let (inbox, orders) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>())
+            let hands = keeping.open(ask, known, own, orders, inbox)
+            let read = hands.len() == 1 && !own.files.requested()
+            for hand in move hands { hand.close() }
+            orders.release()
+            inbox.close()
+            read
+        }
+        beside.stop_reads()
+        let stopped = stops.with({ own => own.recording.is_asked() && own.files.requested() })
+        beside.shut()
+        beside.end_campaign(id)
+        stops.release()
+        beside.close()
+        assert answered && stopped
+    }
+}

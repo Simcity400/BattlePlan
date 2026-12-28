@@ -1,0 +1,1 @@
+{"allow": ["large_copy_struct", "error_other_variant"], "affine": ["bgpu_vk.Entry", "bgpu_vk.Instance", "bgpu_vk.Device"]}

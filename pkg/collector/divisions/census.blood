@@ -1,0 +1,357 @@
+/// The divisions of the game, for the sixteen tables that are made of them alone, and for every other unit that starts from a division.
+///
+/// An hour, as K17 plays it (`hour_tests.blood` has it whole):
+///
+///     // Behind the closed gate. The census comes first, and everybody else waits for it.
+///     if move CENSUS.take() is .Some(before) { units.census.takes_back(move before) }
+///     let is_open = CENSUS.open(units.census.read(at))
+///     CENSUS.look { census =>
+///         units.divisions.read(at, census)            // these four in any order, or beside each other: each is a value of its own,
+///         units.provinces.read(at, census)            // and any number of threads may look at the census at once
+///         units.speeds.read(at, census, templates, sees_buildings)
+///     }
+///     units.panels.read(at, variants, true)
+///     // The gate is open again.
+///     let speeds = units.speeds.tell(at, stretch)
+///     let panels = units.panels.tell(at, stretch, units.speeds, transports)
+///     let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)     // K2's six tables, with `Panels.tells`
+///     CENSUS.close()
+///
+/// **Each reader has the same four functions.** `new` once; `read` behind the closed gate, which leaves in the reader what it has copied; `tell` when the game goes on, which
+/// reads nothing of the game and so asks for no service; and `forget` when the core says that a world or a frame was lost (`collector.capture.forget`). What a reader keeps from hour to hour is as of
+/// its last `read`. So a frame that was lost must be followed by `forget`, or the next hour would stand on values that nobody recorded.
+///
+/// **What can't be read costs its own tables.** Nothing here fails: a table that can't be told is `.Unavailable` with Rust's words, and is told whole the next time.
+///
+/// **What nobody vouches for is read every hour:** a division's place, strength, organisation, supply and orders run on without any hook. What a hook vouches for (names, numbers of the
+/// template, history, equipment, modifiers) is read again only when that hook has touched it.
+namespace collector.divisions
+
+/// What every reader of divisions starts from: one pass over the lists of all countries. The order is the game's: country after country by their places in its list, and in each the
+/// divisions as they stand in its own.
+pub struct Census {
+    /// What lies in each division itself, its commander, and for one that moves its first province.
+    pub seeds: Vec<engine.army.DivisionSeed>
+    /// `.Rows` with as many as there are seeds, or why there are none: Rust gives no part of a census away.
+    pub outcome: engine.memory.Outcome
+    /// Every place of the lists, empty ones too, for `UnitViewerEntry.walk_with_divisions` (K7). It has an outcome of its own, for it stands even where the seeds don't.
+    pub viewers: Vec<engine.projects.DivisionSource>
+    pub viewers_outcome: engine.memory.Outcome
+    /// The countries whose lists these are, in the same order, also those without a division.
+    countries: Vec<engine.memory.Country> = []
+    /// The look that it is of, and the one that `others` counts from.
+    look: u32 = 0
+    before: u32 = 0
+    /// The places of the divisions that aren't what they were at the look `before`, rising: in their own fields but for those that run on (`DivisionSeed.RUNNING`), in the provinces of both their ways, in the list of their battles, or in their men.
+    /// **Whose place isn't here says the same in all of that,** so whoever reads nothing else of him may keep what he has. `.None`: other divisions, or nobody can say.
+    others: Option<Vec<u32>> = .None
+    /// Whether anybody's commander, or what is known of him, may be another one.
+    has_other_leaders: bool = true
+}
+/// A census of an hour in which it wasn't read, for this reason. Every table that starts from it then says the same.
+pub fn Census.unread(why: str) -> Census { Census { seeds: [], outcome: .Unavailable(why.clone()), viewers: [], viewers_outcome: .Unavailable(why.clone()) } }
+
+/// The census of the hour at hand, for all threads that read. `look` costs a few atomic steps and copies nothing. K17 opens it once `CensusReader.read` is back, and gives it back to that one before
+/// the next: a copy of all divisions would cost more than reading them. A closed one is no error: whoever looks hears `.None`.
+///
+///     let transports = CENSUS.look { census => plans.transports(at, orders.walked(), census.seeds, census.outcome) }
+pub const CENSUS: collector.slots.Fixed<Census> = collector.slots.Fixed.at(.DivisionCensus)
+
+/// The words of an hour in which nobody has read it.
+const NOT_CAPTURED: str = "division census not captured"
+
+/// Reads the census.
+///
+/// **Two kept pictures.** In `picture` the lists of all countries are one piece, and each division another. What runs on in every hour (`DivisionSeed.RUNNING`: the grace of its supply in all of them, its progress in all that move) is in no
+/// piece, or each would be another one in every hour: it is read plainly, 80 bytes of each division in one pass. Who commands whom hangs on the armies of all divisions together. So it is one piece of a picture of its own, `commanders`, which is
+/// forgotten when a division has another army.
+pub struct CensusReader {
+    /// What this build of the game withholds from it.
+    pub withheld: collector.memory.Withheld
+    priv picture: collector.raw.Picture
+    priv commanders: collector.raw.Picture
+    /// As of the look `looked`, 0 for none: the lists, the divisions, and the place of each by its address, none where two have the same. The divisions are lent to the hour's census, and until that is back (`takes_back`) nothing is known of any.
+    priv rosters: Rosters
+    priv seeds: Vec<engine.army.DivisionSeed>
+    priv places: Map<u64, u32>
+    priv looked: u32
+    priv world: u64
+}
+/// The lists of all countries.
+priv struct Rosters { countries: Vec<engine.memory.Country>, viewers: Vec<engine.projects.DivisionSource>, divisions: Vec<(u64, u32)> }
+priv fn Rosters.nothing() -> Rosters { Rosters { countries: [], viewers: [], divisions: [] } }
+
+pub fn CensusReader.new() -> CensusReader {
+    CensusReader {
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), commanders: collector.raw.Picture.new("DivisionStatus"), rosters: Rosters.nothing(), seeds: [], places: Map.new(), looked: 0, world: 0
+    }
+}
+fn CensusReader.each_picture(mut reader: CensusReader, visit: (mut collector.raw.Picture) -> ()) {
+    visit(mut reader.picture)
+    visit(mut reader.commanders)
+}
+pub fn CensusReader.forget(mut reader: CensusReader) {
+    reader.picture.forget()
+    reader.commanders.forget()
+    reader.rosters = Rosters.nothing()
+    reader.seeds = []
+    reader.places = Map.new()
+    reader.looked = 0
+}
+
+/// The key of the lists. No division lies there.
+priv const ROSTERS: u64 = 1
+/// The one key of the other picture.
+priv const COMMANDERS: u64 = 1
+/// This reader's bit in a log.
+priv const FIELDS: u32 = 1
+
+/// The census of the hour before, which nobody looks at any more. One that isn't given back costs the next hour a look at every division.
+pub fn CensusReader.takes_back(mut reader: CensusReader, move census: Census) {
+    if reader.looked == 0 || census.look != reader.looked { return }
+    let Census { seeds, .. } = move census
+    reader.seeds = move seeds
+}
+
+/// Behind the closed gate and the pass, before anybody else who needs divisions.
+///
+/// **Cost:** a byte for each division that stands, and for each that has changed a walk of some twenty places. One pass over 80 bytes of every division. The lists, the armies and their leaders are read again only when one of them is another one.
+pub fn CensusReader.read(mut reader: CensusReader, at: collector.projection.At) -> Census needs { collector.core.Reading } {
+    if reader.world != at.world { reader.forget() }
+    reader.world = at.world
+    // Out of the way, so that the rest can change while it is noted what this build withholds.
+    let withheld = std.mem.replace(mut reader.withheld, collector.memory.Withheld.nothing())
+    let census = withheld.reading(.Divisions, { => reader.look(at) })
+    reader.withheld = move withheld
+    census
+}
+priv fn CensusReader.look(mut reader: CensusReader, at: collector.projection.At) -> Census needs { collector.core.Reading } {
+    let before = if reader.seeds.len() == reader.rosters.divisions.len() { reader.looked } else { 0 }
+    // A look that fails leaves nothing that the next one could go on from.
+    reader.looked = 0
+    if before == 0 {
+        reader.picture.forget()
+        reader.seeds = []
+        reader.places = Map.new()
+    }
+    let read: Vec<Result<Rosters, engine.memory.Refused>> = []
+    let seen = look_at_rosters(mut reader.picture, at.game, mut read)
+    let others: Option<Vec<u32>> = .None
+    if seen == .Same && before != 0 { others = .Some(reader.look_again()) } else {
+        for one in move read {
+            match move one {
+                .Ok(rosters) => reader.take_over(move rosters)
+                .Err(refused) => {
+                    reader.forget()
+                    return Census.unread(refused.why)
+                }
+            }
+        }
+        reader.look_at_all(before != 0)
+    }
+    engine.army.DivisionSeed.capture_running(mut reader.seeds)
+    let has_other_leaders = look_at_commanders(mut reader.commanders, mut reader.seeds) != .Same
+    reader.looked = at.look
+    let count = reader.seeds.len()
+    Census {
+        seeds: std.mem.take(mut reader.seeds)
+        outcome: .Rows(count)
+        viewers: reader.rosters.viewers.clone()
+        viewers_outcome: .Rows(reader.rosters.viewers.len())
+        countries: reader.rosters.countries.clone()
+        look: at.look
+        before
+        others: move others
+        has_other_leaders
+    }
+}
+/// For `count` divisions from place `first` on whether each is what it was at the look `since`. Empty when nobody can say.
+fn Census.standing(census: Census, since: u32, first: u64, count: u64) -> Vec<bool> {
+    let .Some(others) = census.others else { return [] }
+    if since == 0 || census.before != since { return [] }
+    let stand: Vec<bool> = Vec.filled(count, true)
+    for at in others { if at.to_u64() >= first && at.to_u64() < first + count { stand[at.to_u64() - first] = false } }
+    stand
+}
+
+/// `read` gets what the walk has found, if it went.
+priv fn look_at_rosters(mut picture: collector.raw.Picture, game: u64, mut read: Vec<Result<Rosters, engine.memory.Refused>>) -> collector.raw.Seen needs { collector.core.Reading } {
+    picture.piece(ROSTERS) { mut log =>
+        // What the hour knows of the countries already would stand in no log.
+        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+            read.push(try read_rosters(game))
+            log.add(collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(FIELDS) }
+    }
+}
+/// The lists of the countries, and the divisions in them.
+priv fn read_rosters(game: u64) -> Rosters needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rosters = Rosters.nothing()
+    let reader = engine.country.CountryReader.new(game)?
+    for slot in 1u32..reader.count() {
+        let found = reader.at(slot) catch { engine.memory.Refused { why } => fail engine.memory.Refused { why: if why == "country pointer unreadable or outside country table" { "country pointer unreadable" } else { why.clone() } } }
+        let .Some(country) = found else { continue }
+        rosters.countries.push(country)
+        let .Some(roster) = engine.memory.Object<engine.country.Country> { address: country.pointer }.list(engine.country.Country.DIVISIONS, 8) else { fail engine.memory.Refused { why: "division roster unreadable or invalid" } }
+        roster.pointers("division roster pointer unreadable") { ordinal, pointer =>
+            rosters.viewers.push(engine.projects.DivisionSource { pointer, canonical: country.canonical_slot })
+            if pointer != 0 { rosters.divisions.push((pointer, ordinal)) }
+        }?
+    }
+    rosters
+}
+/// Puts the divisions into the order of these lists. Those that were there before stay as they are known, until they are looked at.
+priv fn CensusReader.take_over(mut reader: CensusReader, move rosters: Rosters) {
+    let old = std.mem.take(mut reader.seeds)
+    let places = std.mem.replace(mut reader.places, Map.with_capacity(rosters.divisions.len()))
+    let has_twice = false
+    reader.seeds.reserve(rosters.divisions.len())
+    for (pointer, ordinal) in rosters.divisions {
+        let seed = engine.army.DivisionSeed { pointer, division: 0, country_ordinal: .Some(ordinal) }
+        if reader.places.contains(pointer) { has_twice = true } else if places.lookup(pointer) is .Some(at) {
+            std.mem.swap(mut seed, mut old[at.to_u64()])
+            seed.country_ordinal = .Some(ordinal)
+        }
+        reader.places.insert(pointer, reader.seeds.len().to_u32())
+        reader.seeds.push(move seed)
+    }
+    if has_twice { reader.places = Map.new() }
+    reader.rosters = move rosters
+}
+/// Looks at each division. Without `is_known` nobody has kept one from the hour before.
+priv fn CensusReader.look_at_all(mut reader: CensusReader, is_known: bool) needs { collector.core.Reading } {
+    for i in 0..reader.seeds.len() {
+        let pointer = reader.seeds[i].pointer
+        let seen = reader.picture.piece(pointer) { mut log => walk_division(mut log, pointer) }
+        // `handle` is missing in one that nobody has read yet, and in one whose handle can't be read, which is read again.
+        if seen == .Same && is_known && reader.seeds[i].handle.is_some() { continue }
+        let _ = take_division(reader.picture, mut reader.seeds[i])
+    }
+    // Who commands whom is asked of all together.
+    reader.commanders.forget()
+}
+/// The same divisions as before: looks at those that differ, and answers their places, rising.
+priv fn CensusReader.look_again(mut reader: CensusReader) -> Vec<u32> needs { collector.core.Reading } {
+    let others: Vec<u32> = []
+    // Without places one stands in the lists twice.
+    let found: Option<Vec<(u64, collector.raw.Seen)>> = if reader.places.is_empty() { .None } else { reader.picture.again({ pointer, mut log => walk_division(mut log, pointer) }) }
+    if found is .Some(differing) {
+        for (pointer, _) in differing { if reader.places.lookup(pointer) is .Some(at) { others.push(at) } }
+        others.sort()
+    } else {
+        for i in 0..reader.seeds.len() {
+            let pointer = reader.seeds[i].pointer
+            let seen = reader.picture.piece(pointer) { mut log => walk_division(mut log, pointer) }
+            if seen != .Same { others.push(i.to_u32()) }
+        }
+    }
+    let has_other_army = false
+    for at in others { if take_division(reader.picture, mut reader.seeds[at.to_u64()]) { has_other_army = true } }
+    if has_other_army { reader.commanders.forget() }
+    others
+}
+
+/// Copies what a division's seed is made of, a row of `DivisionSeed.STILL`. Behind it for one that moves the number of the province it stands in and those of its way, and then what is in its other lists: nobody reads that here, but a division of
+/// which it changed is another one (`Census.others`).
+priv fn walk_division(mut log: collector.raw.Log, division: u64) needs { engine.memory.Memory } {
+    let parts = engine.army.DivisionSeed.STILL.parts()
+    let .Some(way) = log.read_four(division.wrapping_add(parts[0].from), FIELDS) else { return }
+    let heads: [u8; 56] = [0; 56]
+    let at: u64 = 0
+    for part in parts[1..engine.army.DivisionSeed.LEADING] {
+        let from = division.wrapping_add(part.from)
+        if !engine.memory.Memory.copy(from, mut heads[at..at + part.length]) { return log.fail_tables(FIELDS) }
+        // It was looked at, so the walk goes again when it changes.
+        log.keep(from, heads[at..at + part.length])
+        at += part.length
+    }
+    if log.take_rows([division], parts[engine.army.DivisionSeed.LEADING..], engine.army.DivisionSeed.STILL.stride() - 32 - at, FIELDS).whole == 0 { return }
+    if way_in(way[2], way[3]) is .Some(steps) && steps.count != 0 {
+        if way[0] != 0 { let _ = log.take(way[0].wrapping_add(engine.world.Province.ID.offset), 4, FIELDS) }
+        let _ = log.take_elements(steps.data, 4, steps.count.to_u64(), FIELDS)
+    }
+    take_list(mut log, engine.memory.List.from_header(heads[..16], 4), 4)
+    take_list(mut log, engine.memory.List.from_header(heads[16..32], 8), 8)
+    take_list(mut log, engine.memory.List.from_header(heads[32 + engine.parts.ArmyManpowerValues.DATA.offset..], engine.country.ManpowerValueEntry.STRIDE), engine.country.ManpowerValueEntry.STRIDE)
+}
+priv fn take_list(mut log: collector.raw.Log, list: Option<engine.memory.List>, stride: u64) needs { engine.memory.Memory } {
+    if list is .Some(some) && some.count != 0 { let _ = log.take_elements(some.data, stride, some.count.to_u64(), FIELDS) }
+}
+/// A way, from the two words of its head.
+priv fn way_in(data: u64, ends: u64) -> Option<engine.memory.List> {
+    let head: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut head, 0, data)
+    std.bytes.store_u64_le_slice(mut head, 8, ends)
+    engine.memory.List.from_header(head, 4)
+}
+/// Fills a seed from its piece, or from the game where the walk couldn't read something: then each field that can be read is there. Answers whether the division has another army, or stands otherwise to its commander.
+priv fn take_division(picture: collector.raw.Picture, mut seed: engine.army.DivisionSeed) -> bool needs { engine.memory.Game } {
+    let (army, class) = (seed.orders_group, seed.class)
+    if (try picture.has_failed(seed.pointer, FIELDS)) != .Ok(false) {
+        engine.army.DivisionSeed.capture_still(mut seed)
+        seed.route_head = .None
+        seed.location_id = .None
+        let alone = [seed.clone()]
+        engine.army.DivisionSeed.capture_movers(mut alone)
+        seed.route_head = alone[0].route_head
+        seed.location_id = alone[0].location_id
+    } else if (try picture.bytes(seed.pointer)) is .Ok(bytes) {
+        let stride = engine.army.DivisionSeed.STILL.stride()
+        let row = bytes[..stride].to_vec()
+        provide { engine.memory.Memory.Row(row) } { engine.army.DivisionSeed.capture_still(mut seed) }
+        let moves = if way_in(std.bytes.load_u64_le(bytes, 16), std.bytes.load_u64_le(bytes, 24)) is .Some(steps) { steps.count != 0 } else { false }
+        let has_place = (seed.location ?? 0) != 0
+        seed.route_head = if moves { .Some(.Some(std.bytes.load_u32_le(bytes, if has_place { stride + 4 } else { stride }))) } else { .None }
+        seed.location_id = if !moves { .None } else if has_place { .Some(.Some(std.bytes.load_u32_le(bytes, stride))) } else { .Some(.None) }
+    }
+    seed.division = seed.handle ?? 0
+    army != seed.orders_group || class != seed.class
+}
+/// One row that a walk has copied, for the reader that gathers it.
+priv layer engine.memory.Memory.Row(row: view Vec<u8>): engine.memory.Memory {
+    fn word(_address: u64, _width: u64) -> Option<u64> { .None }
+    fn copy(_address: u64, mut _to: [u8]) -> bool { false }
+    fn rows(objects: [u64], _parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        assert objects.len() == 1 && stride == row.len()
+        sys.bytes.copy(mut to[..stride], row.view_of())
+        1
+    }
+}
+
+/// Whose commander leads each division. All at once, for an army and a leader answer many of them.
+priv fn look_at_commanders(mut picture: collector.raw.Picture, mut seeds: Vec<engine.army.DivisionSeed>) -> collector.raw.Seen needs { collector.core.Reading } {
+    picture.piece(COMMANDERS) { mut log =>
+        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing, engine.army.SelectionCarry.Nothing } {
+            let _ = engine.army.ArmyLeader.capture_selections(mut seeds)
+            log.add(collector.raw.Noted.taken())
+        }
+        // What couldn't be read stands in no log, so all of it is asked again in the next hour.
+        if seeds.any({ seed => is_torn(seed) }) { log.fail_tables(FIELDS) }
+    }
+}
+priv fn is_torn(seed: engine.army.DivisionSeed) -> bool {
+    let .Some(selected) = seed.selected else { return true }
+    if selected.block is .Err(_) || selected.training is .Some(.Err(_)) { return true }
+    match selected.leader {
+        .None => false
+        .Some(.Err(_)) => true
+        .Some(.Ok(leader)) => leader != 0 && selected.handle.is_none()
+    }
+}
+
+/// A value that the census has, or why there is none.
+fn known<T: std.Clone>(value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = value else { fail engine.memory.Refused { why: why.clone() } }
+    found.clone()
+}
+/// What an earlier reading came to, as if it were read now.
+fn settled<T: std.Clone>(result: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match result {
+        .Ok(value) => value.clone()
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+fn site(site: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { known(exe.sites.at(site), "module address overflow")? }
+/// Who a division fights for: the country it was lent to, or its own.
+fn owner_of(expeditionary: u32, roster: u32) -> u32 { if expeditionary != 0 && expeditionary <= 0x7fff_ffff { expeditionary } else { roster } }

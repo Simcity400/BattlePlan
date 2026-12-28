@@ -1,0 +1,249 @@
+namespace publish.inspect
+
+priv fn is_said(lines: [str], start: str) -> bool { lines.any({ line => line.starts_with(start) }) }
+
+test "a recording is told of line by line" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("inspected")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, first) = (std.path.join(folder.path(), "a.battleplan"), publish.made.FIRST)
+        let segment = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first, count: 60, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: first + 30, count: 20, load: 77, players: 2 }
+        ])?
+        for (hour, how) in [(first + 48, record.records.Lateness.Newer), (first + 49, .Newer), (first + 40, .HalfDone)] { segment.push_bytes(record.spool.SpoolRecord.Control(.Late { session: 1, branch: 2, hour, how }).encode()?) }
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let lines: Vec<str> = []
+        recording(path, { line => lines.push(line.clone()) })?
+        for start in [
+            "replay=$path format="
+            "header: game=\"1.20.2\" exe_sha256=0101"
+            "content_verified=false sessions=1 branches=2 runs=2"
+            "session=1 pid=4 process_start_filetime=9 qpc_frequency=10000000 sample_boundary=after_hourly_update"
+            "session 1: verification=unchecked"
+            "run branch=2 hours=${first + 30}..=${first + 49} run="
+            "script_events branch=1 hour=$first unavailable=hour $first EventFeedHistory is not recorded in a full recording"
+            "branch=1 session=1 loaded_hour=None first_hour=$first reason=SessionStart parent=unknown"
+            "branch=2 session=1 loaded_hour=Some(${first + 30}) first_hour=${first + 30} reason=LoadSignal parent="
+            "hours=80 read_times=not_recorded"
+            "late branch=2 hours=${first + 48}..=${first + 49}: the game went on before these hours were read"
+            "half_done branch=2 hours=${first + 40}..=${first + 40}: "
+            "Provinces 80 0 0"
+            "map_events family=paradrop_landing events=0 complete_intervals=0 incomplete_intervals=0"
+            "oracle=not run"
+        ] { assert is_said(lines, start) }
+        // What was not recorded is no gap. Only the recorder's own tables have some here, because they lack what they are worked out from.
+        assert !lines.view_of().any({ line => line.starts_with("table_gap") && line.contains(" table=Characters ") }) && !is_said(lines, "Characters")
+        let refused = try characters(path, "Tito", first, 1, { _ => () })
+        assert refused is .Err(publish.Failed { why }) && why == "hour $first Characters is not recorded in a full recording"
+        let gap = try characters(path, "Tito", first + 60, 1, { _ => () })
+        assert gap is .Err(publish.Failed { why }) && why == "branch 1, hour ${first + 60} is a gap: hour was not recorded"
+    }
+}
+
+priv fn a_span(first_hour: i32, last_hour: i32) -> record.session.Span { record.session.Span { branch: 1, run: 0, why: 0, first_hour, last_hour } }
+
+test "hours between runs are missing" {
+    assert missing_ranges(5, [a_span(20, 29), a_span(8, 11)]) == [(5i32, 7i32), (12, 19)] && missing_ranges(5, [a_span(5, 9), a_span(10, 11)]).is_empty()
+}
+
+test "values are shown as Rust shows them" {
+    let scope: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    scope.country = 7
+    scope.strategic_region = .Some(3)
+    scope.country_names = .Some([b"GER".to_vec(), [], b"a\"b".to_vec()])
+    let head = "[EventFeedScope { country: 7, random: [0, 0], bindings: [0, 0, 0], state: 0, references: [0, 0, 0, 0, 0, 0, 0, 0, 0], strategic_region: Some(3), combat_context_unrecorded: false, "
+    let rest = "target_storage_unrecorded: false, tooltip_storage_unrecorded: false, country_attempted: false, country_id: None, country_names: Some([\"GER\", \"\", \"a\\\"b\"]) }]"
+    assert shown_scopes([scope]) == "$head$rest"
+    assert shown_country(record.tables.domains.events.EventFeedCountry { reference: 1, id: 2, instance: 3 }) == "EventFeedCountry { reference: 1, id: 2, instance: 3 }"
+    assert shown_roster(record.identity.Roster { dlc: ["a"], mods: [] }) == "Roster { dlc: [\"a\"], mods: [] }" && shown_hour(.Some(-1)) == "Some(-1)" && shown_number(.None) == "None"
+}
+
+test "coverage reports header and per-hour table states including key digests" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("coverage")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, first) = (std.path.join(folder.path(), "c.battleplan"), publish.made.FIRST)
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 4, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let lines: Vec<str> = []
+        coverage(path, { line => lines.push(line.clone()) })?
+        assert lines.len() == 5
+        let head = game.json.read(std.bytes.of_str(lines[0]))?
+        assert game.json.u64_at(head, "hours") == .Some(4)
+        let first_hour = game.json.read(std.bytes.of_str(lines[1]))?
+        assert game.json.copy_at(first_hour, "hour").as_i64() == .Some(first.to_i64())
+        let tables = game.json.copy_at(first_hour, "tables")
+        let provinces = game.json.copy_at(tables, "Provinces")
+        assert game.json.u64_at(provinces, "missing") == .Some(0) && game.json.u64_at(provinces, "rows") is .Some(n) && n > 0
+        assert game.json.text_at(provinces, "keys") is .Some(digest) && digest.len() == 64
+    }
+}
+
+test "coverage says when a table was read last, by the recorder's notes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("reads")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, first) = (std.path.join(folder.path(), "r.battleplan"), publish.made.FIRST)
+        let stretches = [
+            publish.made.Stretch { branch: 1, first, count: 90, load: 0, players: 1, reads_rarely: true }
+            // The save of hour 40 was loaded, so this run reads that hour itself.
+            publish.made.Stretch { branch: 2, first: first + 40, count: 40, load: 77, players: 1, reads_rarely: true }
+        ]
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [publish.made.a_segment(1, stretches)?], .None)?
+        let lines: Vec<str> = []
+        coverage(path, { line => lines.push(line.clone()) })?
+        assert lines.len() == 131
+        let older: u64 = 0
+        for line in lines.view_of()[1..] {
+            let told = game.json.read(std.bytes.of_str(line))?
+            let (branch, at) = (game.json.u64_at(told, "branch") ?? 0, game.json.copy_at(told, "hour").as_i64() ?? 0)
+            let stretch = stretches[branch - 1]
+            let tables = game.json.copy_at(told, "tables")
+            for table in [record.tables.Table.LexicalTokens, .PreferredTactics, .Provinces] {
+                let last = at.to_i32()
+                while !stretch.is_read_now(table, last) { last -= 1 }
+                assert game.json.copy_at(game.json.copy_at(tables, table.name()), "sampled").as_i64() == .Some(last.to_i64())
+                if last.to_i64() < at { older += 1 }
+            }
+        }
+        assert older > 200
+    }
+}
+
+test "a session that another recorder took over is no problem of the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("restarted")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "t.battleplan")
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 2, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_newest(path, mut unpacker)?
+        defer on.close()
+        let held = record.session.RecordedCampaign.of(on, mut unpacker)?
+        let before = problems_of(on, held, [], mut unpacker)
+        held.records.notes.push(record.records.RecoveryNote { session: .None, segment: 1, valid_bytes: 0, reason: "the recorder restarted: recorder 7 stopped while the game ran and recorder 8 took the session up after hour 9; the collector's journal held every hour meanwhile" })
+        assert problems_of(on, held, [], mut unpacker) == before
+        held.records.notes.push(record.records.RecoveryNote { session: .None, segment: 1, valid_bytes: 0, reason: "torn" })
+        assert problems_of(on, held, ["x"], mut unpacker).len() == before.len() + 2
+    }
+}
+
+test "table_coverage reports truncated, unavailable, partial feed, and equipment destruction marker rows" {
+    let frame = record.derive.Frame.empty(11)
+    let links_row = record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }
+    frame.put(record.derive.Held.of_rows([links_row], .Truncated { missing: 2 }, .Some(11))?)
+    let trunc = table_coverage(frame, .CountryLinks, 11, .Some(11))
+    assert game.json.u64_at(trunc, "rows") == .Some(1) && game.json.u64_at(trunc, "missing") == .Some(2) && game.json.copy_at(trunc, "sampled") is .Null
+
+    let unavail_frame = record.derive.Frame.empty(12)
+    unavail_frame.put(record.derive.Held.without(.CountryLinks, .Unavailable { reason: "missing country link array" }))
+    let unavail = table_coverage(unavail_frame, .CountryLinks, 12, .None)
+    assert game.json.text_at(unavail, "unavailable") == .Some("missing country link array")
+
+    let feed_row = record.tables.domains.events.EventFeedHistoryRow {
+        generation: 1, read_hour: 11, coverage: .Partial, counts: .None, outstanding: 0, failure: .None
+        events: record.tables.domains.events.EventFeedBatch { list: [], read: .None }
+        script_tokens: [], script_scopes: [], script_refusals: 0, windows: .NotRecorded
+    }
+    frame.put(record.derive.Held.of_rows([feed_row], .Complete, .Some(11))?)
+    let feed = table_coverage(frame, .EventFeedHistory, 11, .Some(11))
+    assert game.json.text_at(game.json.copy_at(game.json.copy_at(feed, "events"), "history"), "coverage") == .Some("Partial")
+
+    let marker = record.tables.domains.economy.EquipmentDestructionRow {
+        country: 0, cause: .Unknown, variant: 0, amount_raw: 0, coverage: .Value(.SupplementalUnavailable), unavailable_reason: .Value("missing transfer observations")
+    }
+    let amount = record.tables.domains.economy.EquipmentDestructionRow {
+        country: 1, cause: .LandCombat, variant: 7, amount_raw: 1000, coverage: .Value(.Complete), unavailable_reason: .Value("")
+    }
+    let marker_only = record.derive.Frame.empty(10)
+    marker_only.put(record.derive.Held.of_rows([marker.clone()], .Complete, .Some(10))?)
+    let h0 = table_coverage(marker_only, .EquipmentDestruction, 10, .Some(10))
+    assert sys.json.text(game.json.copy_at(h0, "data")) == "{\"rows\":0}"
+
+    frame.put(record.derive.Held.of_rows([marker, amount.clone()], .Complete, .Some(11))?)
+    let h1 = table_coverage(frame, .EquipmentDestruction, 11, .Some(11))
+    let h3_frame = record.derive.Frame.empty(13)
+    h3_frame.put(record.derive.Held.of_rows([amount], .Complete, .Some(13))?)
+    let h3 = table_coverage(h3_frame, .EquipmentDestruction, 13, .Some(13))
+    let data = game.json.copy_at(h1, "data")
+    assert game.json.u64_at(h1, "rows") == .Some(2) && game.json.u64_at(data, "rows") == .Some(1)
+    assert game.json.text_at(h1, "keys") != game.json.text_at(data, "keys")
+    assert game.json.text_at(data, "keys") == game.json.text_at(h3, "keys")
+    assert game.json.text_at(game.json.copy_at(game.json.copy_at(h1, "events"), "losses"), "reason") == .Some("missing transfer observations")
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+priv struct RawLandCombatDetailsRow {
+    @record.rows.Row(key_shift: 0) combat: u64
+    province: u32
+    phase: i32
+    width_factor: i64
+    attacker_bonus: i64
+    defender_bonus: i64
+    stored_terrain_valid: u8
+    stored_terrain_name: Vec<u8>
+    sides: Vec<u8>
+    tactic_inputs: Vec<u8>
+    border_war: Vec<u8>
+    side_inputs: Vec<u8>
+}
+
+priv fn compact_bytes<T: record.rows.Value>(x: T) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(x, mut out)?
+    out.view_of().to_vec()
+}
+
+test "table_coverage inspects nested combat fields and refuses unreadable nested payloads" {
+    let sides = compact_bytes([record.rows.Value.zero<record.tables.domains.land.LandCombatSideDetails>(), record.rows.Value.zero<record.tables.domains.land.LandCombatSideDetails>()])?
+    let tactic = compact_bytes(record.rows.Value.zero<record.tables.domains.land.LandCombatTacticInputs>())?
+    let side_in = compact_bytes([record.rows.Value.zero<record.tables.domains.land.LandCombatSideInputs>(), record.rows.Value.zero<record.tables.domains.land.LandCombatSideInputs>()])?
+    // Compact Option::Some(LandBorderWarInputs) with mask 0 omits required combat_width.
+    let bad = RawLandCombatDetailsRow {
+        combat: 7, province: 1, phase: 0, width_factor: 0, attacker_bonus: 0, defender_bonus: 0, stored_terrain_valid: 0, stored_terrain_name: []
+        sides, tactic_inputs: tactic, border_war: [1u8, 0u8], side_inputs: side_in
+    }
+    let frame = record.derive.Frame.empty(11)
+    frame.put(record.derive.Held.of_rows_in(.LandCombatDetails, [bad], .Complete, .Some(11))?)
+    let res = table_coverage(frame, .LandCombatDetails, 11, .Some(11))
+    assert game.json.text_at(res, "unavailable") is .Some(why) && why.contains("missing required field")
+
+    // A complete LandCombatDetailsRow decodes cleanly and omits "nested".
+    let good: record.tables.domains.land.LandCombatDetailsRow = record.rows.blank_row(uint.U128.from_u64(8))?
+    let good_frame = record.derive.Frame.empty(12)
+    good_frame.put(record.derive.Held.of_rows([good.clone()], .Complete, .Some(12))?)
+    let ok = table_coverage(good_frame, .LandCombatDetails, 12, .Some(12))
+    assert game.json.u64_at(ok, "rows") == .Some(1) && game.json.copy_at(ok, "nested") is .Null
+
+    // All four nested NotRecorded tables count their nested gaps and serialize in sorted key order.
+    let air_rec: record.tables.domains.air.AirCombatRecord = record.rows.Value.zero()
+    let air_gap = record.tables.domains.air.AirCombatRecord { equipment: .NotRecorded, ..air_rec.clone() }
+    let air_row: record.tables.domains.air.AirRegionCombatRow = record.rows.blank_row(uint.U128.from_u64(1))?
+    air_row.own = [air_gap.clone(), air_rec.clone()]
+    air_row.foreign = [air_gap]
+
+    let land_bw: record.tables.domains.land.LandBorderWarInputs = record.rows.Value.zero()
+    let land_gap = record.tables.domains.land.LandCombatDetailsRow { border_war: .Value(.Some(record.tables.domains.land.LandBorderWarInputs { combat_width: .NotRecorded, ..land_bw })), ..good }
+
+    let cmd: record.tables.domains.land.NavalCommanderInputs = record.rows.Value.zero()
+    let cmd_gap = record.tables.domains.land.NavalCommanderInputs { timed_traits: .NotRecorded, ..cmd.clone() }
+    let naval_row: record.tables.domains.land.NavalCombatDetailsRow = record.rows.blank_row(uint.U128.from_u64(2))?
+    naval_row.sides[0].commander_inputs = .Some(cmd_gap.clone())
+    naval_row.sides[1].commander_inputs = .Some(cmd.clone())
+
+    let result_row: record.tables.domains.land.NavalCombatResultDetailsRow = record.rows.blank_row(uint.U128.from_u64(3))?
+    result_row.sides[0].commander_context = .Some(cmd_gap.clone())
+    result_row.sides[0].hq_commander_context = .Some(cmd_gap)
+    result_row.sides[1].commander_context = .Some(cmd)
+
+    let counts: Vec<(str, u64)> = []
+    nested_gaps_naval_result([result_row], mut counts)
+    nested_gaps_naval_combat([naval_row], mut counts)
+    nested_gaps_land_combat([land_gap], mut counts)
+    nested_gaps_air_combat([air_row], mut counts)
+    assert sys.json.text(nested_gaps_json(counts)) == "{\"AirCombatRecord.equipment\":2,\"LandBorderWarInputs.combat_width\":1,\"NavalCommanderInputs.timed_traits\":3}"
+}
