@@ -65,15 +65,15 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/compilers"
           cd "$RUNNER_TEMP/compilers"
-          archive=battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz
-          gh api -H 'Accept: application/octet-stream' repos/Simcity400/BattlePlan/releases/assets/965214544 > "$archive"
-          echo "ea2ef9b0d291d867cb91d299537520bc5694751bdaa476e877f9e56e903ddec4  $archive" | sha256sum --check
+          archive=battleplan-compiler-73201244df36-linux-x64-no-gcc.tar.xz
+          gh api -H 'Accept: application/octet-stream' repos/Simcity400/BattlePlan/releases/assets/966704237 > "$archive"
+          echo "e6022a3c90f4f4ea2fa18ee90e34478b0367dd0389f4ac220de1b902822f8973  $archive" | sha256sum --check
 
       - name: Share this compiler with the two builds
         uses: actions/cache/save@v6
         with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz
-          key: candidate-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compilers/battleplan-compiler-73201244df36-linux-x64-no-gcc.tar.xz
+          key: candidate-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}
 
   previous:
     name: Check the previous rehearsal's Windows collector

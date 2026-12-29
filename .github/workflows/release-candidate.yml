@@ -116,8 +116,8 @@ jobs:
         if: github.ref == 'refs/heads/release/blood-nightly' && github.repository == 'Simcity400/BattlePlan'
         uses: actions/cache/restore@v6
         with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz
-          key: candidate-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compilers/battleplan-compiler-73201244df36-linux-x64-no-gcc.tar.xz
+          key: candidate-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
 
       - name: Make the runner ready for Blood
@@ -154,7 +154,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .draft/signer
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
 
       - name: Check that Windows can unwind the compiled programs and libraries
         if: matrix.system == 'windows'
@@ -181,7 +181,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .draft/bin-${{ matrix.system }}
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-${{ matrix.system }}
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-${{ matrix.system }}
           enableCrossOsArchive: true
 
   windows:
@@ -222,7 +222,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/bin-windows
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -299,7 +299,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .draft/windows
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-windows
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-windows
           enableCrossOsArchive: true
 
   linux:
@@ -340,7 +340,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/bin-linux
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-linux
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-linux
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -348,7 +348,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/bin-windows
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -403,7 +403,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .draft/deb
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-deb
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-deb
           enableCrossOsArchive: true
 
       - name: Stage appimage in the branch cache
@@ -415,7 +415,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .draft/appimage
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-appimage
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-appimage
           enableCrossOsArchive: true
 
   candidate:
@@ -446,7 +446,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/windows
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-windows
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-windows
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -454,7 +454,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/deb
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-deb
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-deb
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -462,7 +462,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/appimage
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-appimage
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-appimage
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
@@ -484,7 +484,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .draft/signer
-          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+          key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
           fail-on-cache-miss: true
 
       - name: Encrypt the candidate for the private installation test

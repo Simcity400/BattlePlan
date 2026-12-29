@@ -1,6 +1,6 @@
 [release]
-tag = "blood-b07684778963"
-archive = "battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz"
-sha256 = "ea2ef9b0d291d867cb91d299537520bc5694751bdaa476e877f9e56e903ddec4"
-compiler = "34ee29db90e1d86715386c451e1951bb522ab53c5540faa58d797867bd3bbf0d"
-toolchain = "5837904ea97f7c82ce65417f644603afe7c82fe7c179880d4126a1d1034e4a9e"
+tag = "blood-73201244df36"
+archive = "battleplan-compiler-73201244df36-linux-x64-no-gcc.tar.xz"
+sha256 = "e6022a3c90f4f4ea2fa18ee90e34478b0367dd0389f4ac220de1b902822f8973"
+compiler = "2d2978af00609b09a643d3ca64e44fb4319cfb2402d3aaa83458a44154418a31"
+toolchain = "f1a139819e394114c34290406c95f33a81cb1f6f2e85ceb7d0cb8cf0642337d6"
