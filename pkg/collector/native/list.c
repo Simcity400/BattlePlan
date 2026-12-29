@@ -200,7 +200,7 @@ static inline const uint8_t *address_of(const Chunk *c, uint32_t line) { return 
 static uint32_t count_words(uint32_t mask) { return (uint32_t)__builtin_popcount(mask); }
 static uint64_t whole_bytes(uint8_t some) {
     uint64_t x = some * EACH_BYTE & 0x8040201008040201ull;
-    return (((x & ~(EACH_BYTE << 7)) + (EACH_BYTE * 127) | x) >> 7 & EACH_BYTE) * 255;
+    return ((((x & ~(EACH_BYTE << 7)) + (EACH_BYTE * 127)) | x) >> 7 & EACH_BYTE) * 255;
 }
 static uint32_t words_of(uint64_t looks) {
     uint32_t mask = 0;
