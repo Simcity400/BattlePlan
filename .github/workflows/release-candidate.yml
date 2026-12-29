@@ -390,7 +390,7 @@ jobs:
       - name: Launch the installed packages in each supported Linux runtime
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp -noreset" \
-            python tools/release_runtime.py "$RUNNER_TEMP"/deb/*.deb "$RUNNER_TEMP"/appimage/*.AppImage
+            python tools/release_runtime.py --sudo-bwrap "$RUNNER_TEMP"/deb/*.deb "$RUNNER_TEMP"/appimage/*.AppImage
 
       - name: Check for leaks
         env:
