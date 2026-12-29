@@ -4,8 +4,9 @@
 /// beside them or waits for the game's files, `here` puts them together once those are there. A question is ready as soon as its part is there. The whole finding is made behind it and takes its place without a figure becoming another one.
 namespace campaign.open
 
-/// A question about some alone, in a history by its id. `is_alone`: nobody on the page asks more of the dataset than such parts, so its finding is not made for the page.
-pub struct PartAsk { dataset: facts.all.Dataset, line: u64, focus: facts.all.Focus, is_alone: bool = false }
+/// A question about some alone, in a history by its id. `is_alone`: nobody on the page asks more of the dataset than such parts, so its finding is not made for the page. `is_told`: it asks which hours are known, and rests on no finding
+/// (`facts.all.LinesQuestion.asks_lights`), so there is no part to be made either.
+pub struct PartAsk { dataset: facts.all.Dataset, line: u64, focus: facts.all.Focus, is_alone: bool = false, is_told: bool = false }
 impl std.Eq for PartAsk { fn eq(ask: PartAsk, other: PartAsk) -> bool { ask.dataset == other.dataset && ask.line == other.line && ask.focus == other.focus } }
 /// Whether a part that was made for this one tells the other: one part has to tell all that a question asks (`facts.all.has_part_for`), two that tell half of it each tell nothing.
 fn PartAsk.tells(told: PartAsk, asked: PartAsk) -> bool { told.dataset == asked.dataset && told.line == asked.line && told.focus.covers(asked.focus) }
@@ -55,18 +56,22 @@ fn Campaign.parts_of(campaign: Campaign, line: u64, questions: facts.all.Questio
         let part = PartAsk { dataset, line: campaign.lines[line].id, focus: own.clone(), is_alone: !whole.contains(dataset) }
         if !parts.contains(part) { parts.push(part) }
     }
+    for own in questions.lines {
+        if !own.asks_lights() || whole.contains(own.dataset) || campaign.is_made(own.dataset) || parts.any({ part => part.dataset == own.dataset }) { continue }
+        parts.push(PartAsk { dataset: own.dataset, line: campaign.lines[line].id, focus: .Slots([]), is_alone: true, is_told: true })
+    }
     parts
 }
 /// Whether a part of the dataset can be made for them, by a pass over the runs or out of the leaves of a country.
 priv fn Campaign.has_part(campaign: Campaign, line: u64, dataset: facts.all.Dataset, focus: facts.all.Focus) -> bool { !dataset.part_findings(focus).is_empty() || dataset.lies_by_country(campaign.recording, campaign.lines[line], focus) }
 /// Says what the widgets of the shown page ask about some alone, behind `want_newest`. True when that is news, and somebody has to make it. In a frame: nothing where all is there.
 pub fn Campaign.want_parts(mut campaign: Campaign, asked: [PartAsk]) -> bool {
-    let fresh: Vec<PartAsk> = [own.clone() for own in asked if !campaign.is_made(own.dataset) && !campaign.is_partless(own) && !facts.all.has_part_for(campaign.found, own.dataset, own.line, own.focus)]
+    let fresh: Vec<PartAsk> = [own.clone() for own in asked if !own.is_told && !campaign.is_made(own.dataset) && !campaign.is_partless(own) && !facts.all.has_part_for(campaign.found, own.dataset, own.line, own.focus)]
     let is_news = fresh.any({ own => !campaign.wants.parts.contains(own) })
     if fresh.is_empty() { campaign.wants.parts.clear() } else { campaign.wants.parts = fresh }
     let in_part: Vec<facts.all.Dataset> = []
     for own in asked { if own.is_alone && !in_part.contains(own.dataset) { in_part.push(own.dataset) } }
-    for own in asked { if !own.is_alone || campaign.is_partless(own) { in_part.retain { held => held != own.dataset } } }
+    for own in asked { if !own.is_alone || !own.is_told && campaign.is_partless(own) { in_part.retain { held => held != own.dataset } } }
     // One that somebody asks more of by now has to be made for the page.
     let needs_whole = campaign.wants.in_part.any({ own => !in_part.contains(own) && !campaign.is_made(own) })
     if in_part != campaign.wants.in_part { campaign.wants.in_part = in_part }

@@ -195,13 +195,12 @@ pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, art: ma
 }
 
 /// Where the search, `show_province` or `show_battle` want the camera, once: the next call has none. `camera_x` is where the camera stands now. `attacker_of` tells from which province a battle on land is
-/// attacked, and the place for stacks that the attacker takes there: `LandMarker.attacker` of M15's markers has both. The outer none means that the markers of the hour are not there yet, and then the wish
-/// waits. Nothing to do: one look.
+/// attacked and which stack it occupies. With no marker at this zoom or hour the camera goes to the defender, as in the Rust app's `battle_centre`.
 ///
 /// ```blood
-/// let wish = own.take_wish(world, camera.map.x(), { battle => if made.land_markers is .Some(markers) { .Some(attacker_in(markers, battle)) } else { .None } })
+/// let wish = own.take_wish(world, camera.map.x(), { battle => if made.land_markers is .Some(markers) { attacker_in(markers, battle) } else { .None } })
 /// ```
-pub fn ControlsView.take_wish(mut own: ControlsView, world: map.world.World, camera_x: f32, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<CameraWish> needs { sys.maths.C } {
+pub fn ControlsView.take_wish(mut own: ControlsView, world: map.world.World, camera_x: f32, attacker_of: (u64) -> Option<(u32, u32)>) -> Option<CameraWish> needs { sys.maths.C } {
     if !own.find.is_going() { return .None }
     own.find.take_wish(world.basis(), camera_x, attacker_of)
 }

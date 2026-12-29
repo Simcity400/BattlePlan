@@ -202,6 +202,31 @@ test "widgets about two countries are told by one pass, a third asks only for wh
         assert own.is_made(dataset)
     }
 }
+test "who asks for one country's months and which hours are known has no pass over everybody, until somebody asks for the lines" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let own = Campaign.of(move one, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        own.show_line(line)
+        let lights = facts.all.LinesQuestion { dataset: .MenLostMonths, reach: facts.kit.Reach { across: 256 }, which: facts.all.no_line() }
+        own.want([facts.all.Dataset.MenLostMonthTotals { split: .Source }, .MenLostMonths], [])
+        let _ = own.want_newest([])
+        let page = facts.all.Questions { rows: [lost_by(5)], lines: [lights.clone()] }
+        let asked = own.parts_of(line, page)
+        assert asked.len() == 2 && own.want_parts(asked) && !own.want_parts(asked)
+        let missing = own.missing()
+        assert missing.shown.is_empty() && missing.parts.len() == 1 && own.readiness_of_lines(line, lights) is .Ready
+        let jobs = all_made(mut own)
+        assert jobs.contains("the part of men-lost that is shown") && !jobs.any({ job => job.starts_with("a sweep of men-lost") })
+        // The lines themselves are everybody's.
+        let more = facts.all.Questions { rows: [lost_by(5)], lines: [lights, facts.all.LinesQuestion { dataset: .MenLostMonths, reach: facts.kit.Reach { across: 256 } }] }
+        assert own.want_parts(own.parts_of(line, more)) && own.missing().shown == [facts.all.Dataset.MenLostMonths].to_vec()
+    }
+}
 test "a dataset of which somebody asks everybody is made whole for the page, whoever asks a part of it" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
         assert (try write_losses("losses")) is .Ok(_)

@@ -1134,6 +1134,11 @@ fn nearest(whole: content.image.Rgba, edge: u32) -> content.image.Rgba {
     content.image.Rgba { width, height, pixels }
 }
 
+/// Learns where the sprites of the game have their files, for whoever is sure to ask for one (`find`): beside other work, for it can take 150 ms.
+pub fn Pictures.know_sprites(mut pictures: Pictures, files: campaign.content.Files, own: campaign.content.Content, stop: content.layers.Stop) needs { campaign.content.Reading } {
+    if !files.mounts.is_empty() { files.mounts[0].loading({ => pictures.known.read_sprites(files, own, stop) }) }
+    if stop.requested() { pictures.known.forget_half() }
+}
 /// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it. It reads and unpacks the file, and the
 /// interface's sprites when nobody has yet, so ask beside the frames. A sprite is the one that is drawn: as visual mods declare it, or as the
 /// recording does where theirs can't be shown. Nothing is noted of that, for whoever draws the picture notes it.

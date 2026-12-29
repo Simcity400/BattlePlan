@@ -449,10 +449,11 @@ fn LiveMap.move_eye(mut own: LiveMap, given: map.view.MapGiven, source: map.view
     let lines = own.ear.lines.clone()
     let keys = own.ear.keys.clone()
     let _ = own.steer_by(basis, now, keymap, lines, pulls, keys)
-    if own.over[0].controls.is_going() || !own.eye.map.is_empty() {
-        let camera_x = if own.eye.map.is_empty() { 0.0f32 } else { own.eye.map[0].center[0] }
+    if own.over[0].controls.is_going() && !own.eye.map.is_empty() {
+        let camera_x = own.eye.map[0].center[0]
+        let current = own.shown is .Some(shown) && shown.at.hour == now.sample.hour()
         let markers = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history)).land_markers
-        let wish = own.over[0].controls.take_wish(given.world, camera_x, { battle => attacker_of(markers, battle) })
+        let wish = own.over[0].controls.take_wish(given.world, camera_x, { battle => if current { attacker_of(markers, battle) } else { .None } })
         if wish is .Some(there) { own.eye.go_to(there, basis.picked_land()) }
     }
     // Where it has come to rest is kept: where it stands in two turns, one after the other.
@@ -475,9 +476,9 @@ fn LiveMap.steer_by(mut own: LiveMap, basis: map.world.Basis, now: MapNow, keyma
     let hand = EyeHand { size: now.size, pointer: own.free_pointer(now), is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
     own.eye.steer_map(basis.picked_land(), keymap, own.steering, hand)
 }
-fn attacker_of(markers: Option<view map.layers.counters.LandMarkers>, battle: u64) -> Option<Option<(u32, u32)>> {
+fn attacker_of(markers: Option<view map.layers.counters.LandMarkers>, battle: u64) -> Option<(u32, u32)> {
     let .Some(own) = markers else { return .None }
-    for marker in own.markers { if marker.id == battle { return .Some(marker.attacker) } }
+    for marker in own.markers { if marker.id == battle { return marker.attacker } }
     .None
 }
 

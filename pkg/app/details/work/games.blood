@@ -185,11 +185,11 @@ priv fn Bench.staged(mut bench: Bench, of: Option<app.details.games.HourAsked>, 
     let lent = given.lent_drawings(installation)
     // What the files and the host stand on is there: the rest of the content is read into a hold of its own.
     let news = std.sync.Channel.unbounded<campaign.content.Content>()
-    let ((read, sources, more), opened) = map.world.beside({ =>
+    let ((read, sources, more, pictures), opened) = map.world.beside({ =>
         let from = given.marks.begin()
-        let (more, (read, sources)) = map.world.beside({ => read_apart(late, own, given, news) }, { => map.world.beside({ => try read_parts(missing, own, layers, given.marks) }, { => try first_sources(wanted, own, layers) }) })
+        let ((more, pictures), (read, sources)) = map.world.beside({ => map.world.beside({ => read_apart(late, own, given, news) }, { => first_pictures(of, given, own) }) }, { => map.world.beside({ => try read_parts(missing, own, layers, given.marks) }, { => try first_sources(wanted, own, layers) }) })
         given.marks.end(from, { => "window of the game: its files" })
-        (read, sources, more)
+        (read, sources, more, pictures)
     }, { =>
         let from = given.marks.begin()
         let opened = own.lend({ held => open_on(given, held, layers, card, lent) })
@@ -216,8 +216,18 @@ priv fn Bench.staged(mut bench: Bench, of: Option<app.details.games.HourAsked>, 
     if move read is .Ok(found) { for one in move found { put_part(mut files, move one) } }
     let told = match move sources { .Ok(own) => own, .Err(_) => app.details.games.GameSources { content: script.effects.Content.nothing(), read: [] } }
     std.mem.replace(mut bench.stage, Vec.new_linear<BenchStage>()).drain_with { move one => one.close() }
-    bench.stage.push_linear(BenchStage { lane: std.sync.Channel.unbounded<app.details.games.Handed>(), card: move card, files: move files, sources: std.sync.Shared.new(told), pictures: campaign.art.Pictures.new() })
+    bench.stage.push_linear(BenchStage { lane: std.sync.Channel.unbounded<app.details.games.Handed>(), card: move card, files: move files, sources: std.sync.Shared.new(told), pictures })
     host
+}
+/// Every design has an icon that is found by the name of its sprite. Other windows look for one now and then.
+priv fn first_pictures(of: Option<app.details.games.HourAsked>, given: WorkGiven, own: campaign.content.Content) -> campaign.art.Pictures needs { campaign.content.Reading, map.world.Loading } {
+    let pictures = campaign.art.Pictures.new()
+    if of is .Some(asked) && asked.what is .Design { .. } {
+        let from = given.marks.begin()
+        pictures.know_sprites(given.files, own, given.stop)
+        given.marks.end(from, { => "window of the game: where the sprites have their files" })
+    }
+    pictures
 }
 /// Reads parts of the content into another hold on it, which comes through `news`. The answer: why they can't be had.
 priv fn read_apart(parts: Vec<facts.kit.ContentPart>, own: campaign.content.Content, given: WorkGiven, news: std.sync.Channel<campaign.content.Content>) -> Option<str> needs { campaign.content.Reading, map.world.Loading } {
