@@ -46,6 +46,23 @@ class TestProgram(unittest.TestCase):
                 run.assert_called_once_with([sys.executable, "-B", compiler / "check.py", "--target", "windows",
                                              "--workspace", self.root, "pkg/example"])
 
+    def test_default_check_uses_all_workspace_members_and_not_the_compiler_examples(self):
+        (self.root / "workspace.blood").write_text('Workspace { members: ["pkg/*", "apps/parity/*"] }')
+        for name in ("pkg/example", "apps/parity/another", "toolchain/faults/invalid", "vendor/bgpu/pkg/separate"):
+            folder = self.root / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "package.blood").write_text(f'Package {{ name: "{folder.name}" }}')
+            (folder / "main.blood").write_text(f"namespace {folder.name}\n")
+        with patch.object(kit.subprocess, "run") as run:
+            kit.check(self.root, self.root / "compiler", "linux", [])
+            self.assertEqual(run.call_args.args[0][-2:], ["apps/parity/another", "pkg/example"])
+
+    def test_a_workspace_without_members_cannot_fall_back_to_a_directory_scan(self):
+        (self.root / "workspace.blood").write_text('Workspace { members: ["apps/*"] }')
+        with patch.object(kit.subprocess, "run") as run, self.assertRaises(SystemExit):
+            kit.check(self.root, self.root / "compiler", "linux", [])
+        run.assert_not_called()
+
     def test_an_empty_source_selection_is_rejected_before_checking(self):
         (self.root / "pkg/empty").mkdir()
         with patch.object(kit.subprocess, "run") as run, self.assertRaises(SystemExit):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+import graph
 import libraries
 
 
@@ -40,6 +41,10 @@ def sources(root):
 
 
 def check(root, kit, target, paths):
+    if not paths:
+        paths = [manifest.parent.relative_to(root).as_posix() for manifest in graph.manifests(root)]
+        if not paths:
+            raise SystemExit(f"No workspace packages in {root}")
     for name in paths:
         path = root / name
         candidates = path.rglob("*.blood") if path.is_dir() else [path]
